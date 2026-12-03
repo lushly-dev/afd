@@ -42,6 +42,7 @@ type Opened = (Arc<dyn LimitStore>, Arc<Vec<u8>>);
 /// open is not kept, so the next limited call tries again.
 pub(crate) struct LazyLimits {
     workspace: Arc<Workspace>,
+    preset: Option<Arc<dyn LimitStore>>,
     opened: std::sync::Mutex<Option<Opened>>,
 }
 
@@ -49,6 +50,16 @@ impl LazyLimits {
     pub(crate) fn new(workspace: Arc<Workspace>) -> Self {
         Self {
             workspace,
+            preset: None,
+            opened: std::sync::Mutex::new(None),
+        }
+    }
+
+    #[cfg_attr(not(feature = "store-postgres"), allow(dead_code))]
+    pub(crate) fn with_store(workspace: Arc<Workspace>, store: Arc<dyn LimitStore>) -> Self {
+        Self {
+            workspace,
+            preset: Some(store),
             opened: std::sync::Mutex::new(None),
         }
     }
@@ -72,13 +83,16 @@ impl LazyLimits {
                 .limits_key()
                 .map_err(|error| failed(&error))?,
         );
-        let store: Arc<dyn LimitStore> = Arc::new(
-            SqliteLimits::open(
-                &self.workspace.layout().limits_store(),
-                self.workspace.config().store.lock_timeout_ms,
-            )
-            .map_err(|error| failed(&error))?,
-        );
+        let store: Arc<dyn LimitStore> = match &self.preset {
+            Some(preset) => Arc::clone(preset),
+            None => Arc::new(
+                SqliteLimits::open(
+                    &self.workspace.layout().limits_store(),
+                    self.workspace.config().store.lock_timeout_ms,
+                )
+                .map_err(|error| failed(&error))?,
+            ),
+        };
         *opened = Some((Arc::clone(&store), Arc::clone(&key)));
         Ok((store, key))
     }

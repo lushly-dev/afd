@@ -247,6 +247,7 @@ fn check(words: &[String], known: &Known) -> Option<String> {
             (command.clone(), rest.to_vec())
         }
         Verb::External(words) => {
+            let words = super::rewrite_store_move_flags(words);
             let (words, _) = parse::split_flags(&words);
             // A registered command's full name as the first word (`umbel store-check for the
             // space`) is the old spelling, unless the projection happens to name a command too.

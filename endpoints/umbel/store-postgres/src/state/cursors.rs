@@ -3,7 +3,7 @@
 use umbel_store::StoreError;
 use umbel_store::state::{CursorRecord, CursorStore, StateError, StateResult, StoredCursor};
 
-use crate::error::{map_pg_error, map_pool_error};
+use crate::error::map_pg_error;
 use crate::keyservice::now_ms;
 use crate::mirrors::composite_row_pk;
 use crate::seal::{LookupDomain, PaddingBucket, encode_hex, lookup_value};
@@ -116,13 +116,12 @@ impl CursorStore for PgCursorStore {
             .chain(legacy_keys.iter().cloned())
             .collect();
         let space_owned = space.to_owned();
-        let inner = self.ctx.pool().inner().clone();
         let s = self.ctx.schema().as_str().to_owned();
         let ctx_bg = self.ctx.clone();
 
         let res: Result<Option<StoredCursor>, StoreError> =
             self.ctx.pool().runtime().block_on(async move {
-                let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+                let mut client = ctx_bg.checkout_client().await?;
                 let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
                 let head = read_state_head(&tx, ctx_bg.schema()).await?;
                 let mut space_lookups = Vec::with_capacity(head.live_epochs.len());

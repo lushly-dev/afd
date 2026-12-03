@@ -3,19 +3,17 @@
 //! checks and `backends.pooling` (phase 6 specification, sections 4.1 and 4.2; D135).
 
 use std::fmt;
-#[cfg(unix)]
 use std::future::Future;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-#[cfg(unix)]
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-#[cfg(unix)]
-use deadpool_postgres::Connect;
-use deadpool_postgres::{
-    Manager, ManagerConfig, Pool, RecyclingMethod, Runtime as DeadpoolRuntime,
+use deadpool::Runtime as DeadpoolRuntime;
+use deadpool::managed::{
+    Manager as ManagedManager, Metrics as ManagedMetrics, Object as ManagedObject,
+    Pool as ManagedPool, RecycleError, RecycleResult,
 };
 use rustls::ClientConfig;
 use rustls::RootCertStore;
@@ -24,13 +22,10 @@ use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::PemObject;
 #[cfg(unix)]
 use tokio::net::UnixStream;
-#[cfg(unix)]
-use tokio::task::JoinHandle;
 use tokio_postgres::Client;
 #[cfg(unix)]
 use tokio_postgres::NoTls;
 use tokio_postgres::config::{ChannelBinding, SslMode};
-use tokio_postgres_rustls::MakeRustlsConnect;
 use umbel_store::{ServerInfo, StoreError};
 use zeroize::Zeroizing;
 
@@ -88,6 +83,17 @@ pub enum PgEndpoint {
         /// Socket port number; defaults to 5432 when `None`.
         port: Option<u16>,
     },
+}
+
+impl PgEndpoint {
+    /// Canonical endpoint key identifying the provisioned primary target independently of copied
+    /// database bytes (attaching host machine identity on host-local socket and loopback endpoints).
+    ///
+    /// # Errors
+    /// [`StoreError::Unavailable`] / [`StoreError::Invalid`] if the endpoint identity cannot be resolved.
+    pub fn canonical_key(&self) -> Result<String, StoreError> {
+        crate::keyring::canonical_endpoint_with_ip(self, None, None)
+    }
 }
 
 /// Credentials for one PostgreSQL role; redacted in `Debug` and zeroized on drop here.
@@ -156,6 +162,10 @@ pub struct PgConnectConfig {
     statement_timeout_ms: u64,
     lock_timeout_ms: u64,
     idle_in_transaction_session_timeout_ms: u64,
+    #[cfg(any(test, feature = "testkit"))]
+    host_identity_override: Option<String>,
+    #[cfg(any(test, feature = "testkit"))]
+    endpoint_identity_override: Option<(String, Option<IpAddr>)>,
 }
 
 impl PgConnectConfig {
@@ -195,7 +205,55 @@ impl PgConnectConfig {
             statement_timeout_ms: DEFAULT_STATEMENT_TIMEOUT_MS,
             lock_timeout_ms: DEFAULT_LOCK_TIMEOUT_MS,
             idle_in_transaction_session_timeout_ms: DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT_MS,
+            #[cfg(any(test, feature = "testkit"))]
+            host_identity_override: None,
+            #[cfg(any(test, feature = "testkit"))]
+            endpoint_identity_override: None,
         }
+    }
+
+    /// Test-only override for the machine identity attached to host-local endpoints (simulating
+    /// two physical hosts using identical `/run/postgresql` or loopback endpoints; Astra B2).
+    #[cfg(any(test, feature = "testkit"))]
+    #[must_use]
+    pub fn with_host_identity_override(mut self, id: impl Into<String>) -> Self {
+        self.host_identity_override = Some(id.into());
+        self
+    }
+
+    /// Test-only override for the logical TCP `(host, peer_ip)` fed into endpoint locality
+    /// classification (testing remote session poolers vs direct loopback DNS aliases against a
+    /// local PostgreSQL test cluster; Astra B4).
+    #[cfg(any(test, feature = "testkit"))]
+    #[must_use]
+    pub fn with_endpoint_identity_override(
+        mut self,
+        logical_host: impl Into<String>,
+        peer_ip: Option<IpAddr>,
+    ) -> Self {
+        self.endpoint_identity_override = Some((logical_host.into(), peer_ip));
+        self
+    }
+
+    pub(crate) fn canonical_endpoint_for_peer_ip(
+        &self,
+        peer_ip: Option<IpAddr>,
+    ) -> Result<String, StoreError> {
+        #[cfg(any(test, feature = "testkit"))]
+        let ov = self.host_identity_override.as_deref();
+        #[cfg(not(any(test, feature = "testkit")))]
+        let ov: Option<&str> = None;
+        #[cfg(any(test, feature = "testkit"))]
+        if let Some((ref logical_host, override_ip)) = self.endpoint_identity_override
+            && let PgEndpoint::Tcp { port, .. } = &self.endpoint
+        {
+            let synthetic = PgEndpoint::Tcp {
+                host: logical_host.clone(),
+                port: *port,
+            };
+            return crate::keyring::canonical_endpoint_with_ip(&synthetic, ov, override_ip);
+        }
+        crate::keyring::canonical_endpoint_with_ip(&self.endpoint, ov, peer_ip)
     }
 
     /// Trust ONLY the root certificates in `ca_file`, never the platform's roots (section 2.1/4.2).
@@ -415,66 +473,71 @@ fn build_rustls_config(ca_file: Option<&Path>) -> Result<ClientConfig, StoreErro
     }
 }
 
-/// Custom deadpool connector for Unix domain sockets enforcing [`check_socket_dir_permissions`]
-/// and [`SocketAuthGuard`] on every pooled connection before `tokio-postgres` sees any
-/// authentication challenge.
-#[cfg(unix)]
-struct SocketConnectImpl {
-    socket_dir: PathBuf,
-    socket_path: PathBuf,
-    policy: SocketAuthPolicy,
+/// Per-physical-connection authority verifier invoked once inside [`PgConnectionManager::create`]
+/// before a newly established or reconnected PostgreSQL connection enters the pool (Astra #1).
+pub type ConnectionAuthorityCheck = Arc<
+    dyn Fn(
+            &mut Client,
+            Option<IpAddr>,
+        ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + '_>>
+        + Send
+        + Sync,
+>;
+
+/// Custom `deadpool` manager creating connections via [`connect_raw_client`] and running an
+/// optional per-physical-connection authority fence check before first use.
+pub struct PgConnectionManager {
+    config: PgConnectConfig,
+    rustls_cfg: Option<rustls::ClientConfig>,
+    authority_check: Option<ConnectionAuthorityCheck>,
 }
 
-#[cfg(unix)]
-impl Connect for SocketConnectImpl {
-    fn connect(
+impl ManagedManager for PgConnectionManager {
+    type Type = Client;
+    type Error = StoreError;
+
+    async fn create(&self) -> Result<Client, StoreError> {
+        let (mut client, peer_ip) =
+            connect_raw_client(&self.config, self.rustls_cfg.clone()).await?;
+        if let Some(check) = &self.authority_check {
+            check(&mut client, peer_ip).await?;
+        }
+        Ok(client)
+    }
+
+    async fn recycle(
         &self,
-        pg_config: &tokio_postgres::Config,
-    ) -> Pin<
-        Box<
-            dyn Future<Output = Result<(Client, JoinHandle<()>), tokio_postgres::Error>>
-                + Send
-                + '_,
-        >,
-    > {
-        let socket_dir = self.socket_dir.clone();
-        let socket_path = self.socket_path.clone();
-        let policy = self.policy;
-        let pg_config = pg_config.clone();
-        Box::pin(async move {
-            if let Err(err) = check_socket_dir_permissions(&socket_dir) {
-                let io_err =
-                    std::io::Error::new(std::io::ErrorKind::PermissionDenied, err.to_string());
-                return crate::connect_tcp::fail_as_pg_error(&pg_config, io_err).await;
-            }
-            let stream = match UnixStream::connect(&socket_path).await {
-                Ok(s) => s,
-                Err(err) => return crate::connect_tcp::fail_as_pg_error(&pg_config, err).await,
-            };
-            let guarded = SocketAuthGuard::new(stream, policy);
-            let (client, connection) = pg_config.connect_raw(guarded, NoTls).await?;
-            let handle = tokio::spawn(async move {
-                if let Err(error) = connection.await {
-                    tracing::debug!(%error, "postgresql socket connection closed");
-                }
-            });
-            Ok((client, handle))
-        })
+        client: &mut Client,
+        _metrics: &ManagedMetrics,
+    ) -> RecycleResult<StoreError> {
+        if client.is_closed() {
+            return Err(RecycleError::Message("postgresql connection closed".into()));
+        }
+        Ok(())
     }
 }
+
+/// Underlying `deadpool` pool type backed by [`PgConnectionManager`].
+pub type ManagedPgPool = ManagedPool<PgConnectionManager>;
+/// Checked-out pooled PostgreSQL client backed by [`PgConnectionManager`].
+pub type PooledPgClient = ManagedObject<PgConnectionManager>;
 
 /// Establish one dedicated `tokio_postgres::Client` with a bounded full-handshake timeout (TCP +
 /// TLS + SCRAM, or Unix socket + [`SocketAuthGuard`]), returning `(client, tcp_peer_ip)`.
 async fn connect_raw_client(
     config: &PgConnectConfig,
+    cached_tls: Option<rustls::ClientConfig>,
 ) -> Result<(Client, Option<IpAddr>), StoreError> {
     let pg = config.build_tokio_config()?;
     let timeout = config.handshake_timeout();
     let connect_fut = async {
         match &config.endpoint {
             PgEndpoint::Tcp { host, port } => {
-                let rustls_cfg = build_rustls_config(config.ca_file.as_deref())?;
-                let (client, peer_ip) = connect_tcp_raw(host, *port, rustls_cfg, &pg).await?;
+                let tls = match cached_tls {
+                    Some(cfg) => cfg,
+                    None => build_rustls_config(config.ca_file.as_deref())?,
+                };
+                let (client, peer_ip) = connect_tcp_raw(host, *port, tls, &pg).await?;
                 Ok((client, Some(peer_ip)))
             }
             PgEndpoint::Socket { dir, port } => {
@@ -578,13 +641,10 @@ impl RoleCheckReport {
 }
 
 /// Bounded connection pool for the **runtime** PostgreSQL role (section 4.2).
-///
-/// Refuses [`PgRole::Admin`] configurations to separate runtime and admin call sites in code;
-/// server-side least-privilege enforcement is verified by [`Self::check_runtime_role`]
-/// (`backends.roles`).
+/// Refuses [`PgRole::Admin`] configs; least-privilege enforcement is checked by [`Self::check_runtime_role`].
 #[derive(Clone)]
 pub struct PgPool {
-    pool: Pool,
+    pool: ManagedPgPool,
     config: PgConnectConfig,
     runtime: Arc<PgRuntime>,
 }
@@ -622,44 +682,48 @@ impl PgPool {
         config: PgConnectConfig,
         runtime: Arc<PgRuntime>,
     ) -> Result<Self, StoreError> {
+        Self::connect_runtime_inner(config, runtime, None)
+    }
+
+    /// Build a fresh bounded runtime pool sharing this pool's configuration and [`PgRuntime`]
+    /// whose connection factory runs `check` on EVERY newly created or reconnected physical
+    /// PostgreSQL connection before its first use, and verify connectivity on one initial
+    /// connection immediately (Astra #1).
+    ///
+    /// # Errors
+    /// Same as [`Self::connect_runtime`], plus any [`StoreError`] returned by `check` on the
+    /// initial physical connection.
+    pub fn with_authority_check(
+        &self,
+        check: ConnectionAuthorityCheck,
+    ) -> Result<Self, StoreError> {
+        Self::connect_runtime_inner(self.config.clone(), Arc::clone(&self.runtime), Some(check))
+    }
+
+    fn connect_runtime_inner(
+        config: PgConnectConfig,
+        runtime: Arc<PgRuntime>,
+        authority_check: Option<ConnectionAuthorityCheck>,
+    ) -> Result<Self, StoreError> {
         umbel_store::blocking::check()?;
         if config.role != PgRole::Runtime {
             return Err(StoreError::invalid(
                 "PgPool requires a Runtime role configuration; use PgAdminConnection for Admin",
             ));
         }
-        let pg = config.build_tokio_config()?;
-        let mgr_cfg = ManagerConfig {
-            recycling_method: RecyclingMethod::Fast,
-        };
-        let manager = match &config.endpoint {
-            PgEndpoint::Tcp { .. } => {
-                let tls = MakeRustlsConnect::new(build_rustls_config(config.ca_file.as_deref())?);
-                Manager::from_config(pg, tls, mgr_cfg)
-            }
-            PgEndpoint::Socket { dir, port } => {
+        // Validate config & TLS/socket settings eagerly before building the pool.
+        let _ = config.build_tokio_config()?;
+        let rustls_cfg = match &config.endpoint {
+            PgEndpoint::Tcp { .. } => Some(build_rustls_config(config.ca_file.as_deref())?),
+            PgEndpoint::Socket { dir, .. } => {
                 #[cfg(unix)]
                 {
                     check_socket_dir_permissions(dir)?;
-                    let socket_path = dir.join(format!(".s.PGSQL.{}", port.unwrap_or(5432)));
-                    let policy = if config.credentials.password.is_some() {
-                        SocketAuthPolicy::ScramOnly
-                    } else {
-                        SocketAuthPolicy::PeerOnly
-                    };
-                    Manager::from_connect(
-                        pg,
-                        SocketConnectImpl {
-                            socket_dir: dir.clone(),
-                            socket_path,
-                            policy,
-                        },
-                        mgr_cfg,
-                    )
+                    None
                 }
                 #[cfg(not(unix))]
                 {
-                    let _ = (dir, port);
+                    let _ = dir;
                     return Err(StoreError::Unsupported(
                         "Unix domain sockets are only supported on Unix".to_owned(),
                     ));
@@ -668,7 +732,12 @@ impl PgPool {
         };
         let wait = Duration::from_millis(config.lock_timeout_ms);
         let handshake = config.handshake_timeout();
-        let pool = Pool::builder(manager)
+        let manager = PgConnectionManager {
+            config: config.clone(),
+            rustls_cfg,
+            authority_check,
+        };
+        let pool: ManagedPgPool = ManagedPool::builder(manager)
             .max_size(config.pool_size)
             .runtime(DeadpoolRuntime::Tokio1)
             .wait_timeout(Some(wait))
@@ -698,15 +767,27 @@ impl PgPool {
         })
     }
 
+    /// Close this pool so no cached or new physical connections can be checked out (called when a
+    /// shared host's serving lease heartbeat detects authority loss or rebind).
+    pub fn close(&self) {
+        self.pool.close();
+    }
+
+    /// Evict all currently idle connections from this pool, forcing the next checkout to establish
+    /// a fresh physical connection through the connection factory.
+    pub fn evict_idle(&self) {
+        self.pool.retain(|_, _| false);
+    }
+
     /// Shared handle to this pool's dedicated blocking runtime.
     #[must_use]
     pub fn runtime(&self) -> &Arc<PgRuntime> {
         &self.runtime
     }
 
-    /// Access the underlying `deadpool_postgres::Pool` for internal async queries.
+    /// Access the underlying managed pool for internal async queries.
     #[must_use]
-    pub fn inner(&self) -> &Pool {
+    pub fn inner(&self) -> &ManagedPgPool {
         &self.pool
     }
 
@@ -742,7 +823,7 @@ impl PgPool {
         let cfg = self.config.clone();
         let (client, peer_ip) = self
             .runtime
-            .block_on(async move { connect_raw_client(&cfg).await })?;
+            .block_on(async move { connect_raw_client(&cfg, None).await })?;
         Ok(PgDedicatedConnection {
             client: Arc::new(tokio::sync::Mutex::new(client)),
             runtime: Arc::clone(&self.runtime),
@@ -803,6 +884,22 @@ impl PgPool {
         })
     }
 
+    /// Canonical endpoint key for this pool's configured target PostgreSQL endpoint (without a
+    /// live socket peer IP; authority checks always pass a connection's own `peer_ip`).
+    ///
+    /// # Errors
+    /// [`StoreError::Unavailable`] or [`StoreError::Invalid`] if identity cannot be resolved.
+    pub fn canonical_endpoint(&self) -> Result<String, StoreError> {
+        self.canonical_endpoint_for_peer_ip(None)
+    }
+
+    pub(crate) fn canonical_endpoint_for_peer_ip(
+        &self,
+        peer_ip: Option<IpAddr>,
+    ) -> Result<String, StoreError> {
+        self.config.canonical_endpoint_for_peer_ip(peer_ip)
+    }
+
     /// Inspect the runtime role's privileges against section 4.2 / `backends.roles`.
     ///
     /// # Errors
@@ -826,8 +923,8 @@ impl PgPool {
     pub fn check_pooling(&self) -> Result<(), StoreError> {
         let cfg = self.config.clone();
         self.runtime.block_on(async move {
-            let (dedicated, _) = connect_raw_client(&cfg).await?;
-            let (observer, _) = connect_raw_client(&cfg).await?;
+            let (dedicated, _) = connect_raw_client(&cfg, None).await?;
+            let (observer, _) = connect_raw_client(&cfg, None).await?;
             check_pooling_roundtrip(&dedicated, &dedicated, &observer).await
         })
     }
@@ -852,6 +949,10 @@ impl PgDedicatedConnection {
     #[must_use]
     pub fn peer_ip(&self) -> Option<IpAddr> {
         self.peer_ip
+    }
+
+    pub(crate) fn client(&self) -> &Arc<tokio::sync::Mutex<Client>> {
+        &self.client
     }
 
     /// Run a closure with exclusive access to this dedicated connection's `tokio_postgres::Client`.
@@ -917,7 +1018,8 @@ impl PgAdminConnection {
             ));
         }
         let cfg_clone = config.clone();
-        let (client, _) = runtime.block_on(async move { connect_raw_client(&cfg_clone).await })?;
+        let (client, _) =
+            runtime.block_on(async move { connect_raw_client(&cfg_clone, None).await })?;
         Ok(Self {
             client: Arc::new(tokio::sync::Mutex::new(client)),
             config,

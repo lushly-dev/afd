@@ -3,7 +3,7 @@
 use umbel_store::StoreError;
 use umbel_store::state::{MAX_KEEP_MS, MAX_KEY_BYTES, NonceStore, StateResult};
 
-use crate::error::{map_pg_error, map_pool_error};
+use crate::error::map_pg_error;
 use crate::seal::{LookupDomain, PaddingBucket, encode_hex};
 use crate::tx::{TxAccess, TxMode, begin_read_tx, begin_write_tx};
 
@@ -213,11 +213,10 @@ impl PgNonceStore {
         let ctx = self.ctx.clone();
         let key_owned = key.to_owned();
         let res: Result<bool, StoreError> = {
-            let inner = ctx.pool().inner().clone();
             let s = ctx.schema().as_str().to_owned();
             let ctx_bg = ctx.clone();
             self.ctx.pool().runtime().block_on(async move {
-                let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+                let mut client = ctx_bg.checkout_client().await?;
                 let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
                 let head = share_state_head(&tx, ctx_bg.schema()).await?;
 

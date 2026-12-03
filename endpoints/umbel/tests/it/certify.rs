@@ -127,6 +127,7 @@ fn store_init_certify_scope_tamper_and_exposure_end_to_end() {
                 for (name, sample_input) in [
                     ("store-init", json!({})),
                     ("store-certify", json!({"backend": "pg"})),
+                    ("store-rebind", json!({"state": true})),
                 ] {
                     let def = host
                         .registry()
@@ -832,10 +833,10 @@ allow = ["main"]
                 );
             }
 
-            // 6. D235 scope enforcement (PR 1):
+            // 6. D235 scope enforcement (step 9):
             // 6a. The real `Full`-scope certification from `store-certify` (38 groups, 249 cases)
-            // NOW SATISFIES `deployment.state = "pg"` at startup and in `workspace-doctor`
-            // (`backends.certified`, `backends.rls`, `store.epochs`).
+            // NOW SATISFIES `deployment.state = "pg"` at startup, on HTTP/MCP boundaries, and in
+            // `workspace-doctor` (`backends.certified`, `backends.rls`, `store.epochs`, `deployment.*`).
             {
                 let state_toml = render_pg_toml(&PgTomlOptions {
                     content: &content,
@@ -847,6 +848,19 @@ allow = ["main"]
                     extra_toml: "",
                 });
                 let ws_state = write_workspace(&state_toml);
+                let (st_init_out, st_init_json) =
+                    run_umbel_json(ws_state.path(), &["call", "store-init"]);
+                assert!(
+                    st_init_out.status.success() && st_init_json["success"] == json!(true),
+                    "store-init with deployment.state failed: {st_init_json}"
+                );
+                assert!(
+                    st_init_json["data"]["backends"][0]["state"]["schema"]
+                        .as_str()
+                        .is_some_and(|s| s.starts_with("us_")),
+                    "store-init must initialize @state schema: {st_init_json}"
+                );
+
                 let host = HostBuilder::open(ws_state.path()).unwrap().seal().unwrap();
                 host.check_backends_at_start()
                     .expect("Full-scope certification must satisfy deployment.state startup check");
@@ -860,12 +874,27 @@ allow = ["main"]
                 assert_eq!(
                     find_check(&doc_json, "backends.rls")["status"],
                     json!("pass"),
-                    "backends.rls must pass: {doc_json}"
+                    "@state RLS must pass: {doc_json}"
                 );
                 assert_eq!(
                     find_check(&doc_json, "store.epochs")["status"],
                     json!("pass"),
-                    "store.epochs must pass: {doc_json}"
+                    "@state epochs must pass: {doc_json}"
+                );
+                assert_eq!(
+                    find_check(&doc_json, "deployment.local_state")["status"],
+                    json!("pass"),
+                    "{doc_json}"
+                );
+                assert_eq!(
+                    find_check(&doc_json, "deployment.config")["status"],
+                    json!("pass"),
+                    "{doc_json}"
+                );
+                assert_eq!(
+                    find_check(&doc_json, "deployment.clock")["status"],
+                    json!("pass"),
+                    "{doc_json}"
                 );
 
                 // 6b. Replace the certification row temporarily with a valid MAC-signed

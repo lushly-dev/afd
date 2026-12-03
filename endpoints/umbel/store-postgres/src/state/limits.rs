@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use umbel_store::StoreError;
 use umbel_store::state::{Admission, LimitStore, StateResult};
 
-use crate::error::{map_pg_error, map_pool_error};
+use crate::error::map_pg_error;
 use crate::seal::{LookupDomain, PaddingBucket, encode_hex};
 use crate::tx::{TxAccess, TxMode, begin_read_tx, begin_write_tx};
 
@@ -50,13 +50,12 @@ impl PgLimitStore {
         // consistent `(state_lookup, state_lookup_prev)` pair inside the transaction.
         let lock_keys: BTreeSet<String> = raw_hits.iter().map(|(k, _)| k.clone()).collect();
 
-        let inner = self.ctx.pool().inner().clone();
         let s = self.ctx.schema().as_str().to_owned();
         let ctx_bg = self.ctx.clone();
         let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
 
         self.ctx.pool().runtime().block_on(async move {
-            let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+            let mut client = ctx_bg.checkout_client().await?;
             let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
             let head = share_state_head(&tx, ctx_bg.schema()).await?;
             let epoch = head.current_epoch;
@@ -686,12 +685,11 @@ impl LimitStore for PgLimitStore {
         umbel_store::blocking::check().map_err(|e| map_store_to_state(STORE, e))?;
         let res: Result<Admission, StoreError> = {
             let key_bytes = key.as_bytes().to_vec();
-            let inner = self.ctx.pool().inner().clone();
             let s = self.ctx.schema().as_str().to_owned();
             let ctx_bg = self.ctx.clone();
             let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
             self.ctx.pool().runtime().block_on(async move {
-                let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+                let mut client = ctx_bg.checkout_client().await?;
                 let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
                 // Refresh a consistent lookup-key generation so a peer's concurrent `bytes_add`
                 // under a freshly rotated `state_lookup` key is never missed by a stale cache.
@@ -770,13 +768,12 @@ impl LimitStore for PgLimitStore {
     fn bytes_add(&self, key: &str, bytes: u64, window_ms: i64, now_ms: i64) -> StateResult<()> {
         umbel_store::blocking::check().map_err(|e| map_store_to_state(STORE, e))?;
         let res: Result<(), StoreError> = {
-            let inner = self.ctx.pool().inner().clone();
             let s = self.ctx.schema().as_str().to_owned();
             let ctx_bg = self.ctx.clone();
             let key_owned = key.to_owned();
             let amount_i64 = i64::try_from(bytes).unwrap_or(i64::MAX);
             self.ctx.pool().runtime().block_on(async move {
-                let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+                let mut client = ctx_bg.checkout_client().await?;
                 let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
                 let head = share_state_head(&tx, ctx_bg.schema()).await?;
                 let (k1, k2) = ctx_bg.secret_advisory_lock_key("limit-bytes-key", &key_owned)?;

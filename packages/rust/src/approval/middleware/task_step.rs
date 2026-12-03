@@ -46,27 +46,27 @@ impl Gate {
         let name_for_hold = name.clone();
         let input_binding_for_hold = input_binding.clone();
         let make_hold: TaskHoldBuilder = Arc::new(move |note| {
-            let hold_now = gate_for_hold.clock().now();
-            let question = gate_for_hold
-                .question(bindings_for_hold.clone(), hold_now)
-                .map_err(|message| {
+            let gate = Arc::clone(&gate_for_hold);
+            let bindings = bindings_for_hold.clone();
+            let summary = summary_for_hold.clone();
+            let name = name_for_hold.clone();
+            let input_binding = input_binding_for_hold.clone();
+            Box::pin(async move {
+                let hold_now = gate.clock_now().await;
+                let question = gate.question(bindings, hold_now).map_err(|message| {
                     Box::new(
                         CommandError::new(error_codes::COMMAND_EXECUTION_ERROR, message)
                             .with_suggestion("The system random source failed; try again later"),
                     )
                 })?;
-            Ok((
-                ApprovalHold {
-                    questions: vec![question],
-                    message: relay_message(
-                        &summary_for_hold,
-                        &name_for_hold,
-                        &input_binding_for_hold,
-                        note,
-                    ),
-                },
-                hold_now,
-            ))
+                Ok((
+                    ApprovalHold {
+                        questions: vec![question],
+                        message: relay_message(&summary, &name, &input_binding, note.as_deref()),
+                    },
+                    hold_now,
+                ))
+            })
         });
 
         let gate_for_admit = Arc::clone(self);
@@ -75,7 +75,7 @@ impl Gate {
             let gate = Arc::clone(&gate_for_admit);
             let bindings = bindings_for_admit.clone();
             Box::pin(async move {
-                let admit_now = gate.clock().now();
+                let admit_now = gate.clock_now().await;
                 gate.relayed_approval_holds(
                     &bindings,
                     &answer.binding,

@@ -200,6 +200,326 @@ impl DirFiles {
     }
 }
 
+/// Caching wrapper around a [`PluginFiles`] reader that reads each relative path at most once
+/// and serves identical cached bytes on every subsequent read, eliminating TOCTOU drift between
+/// manifest parsing, schema validation/registration, component loading, and deployment config
+/// digest computation.
+/// Caching wrapper around any [`PluginFiles`] implementation used during `plugins::load` so
+/// manifest parsing, schema loading, component `.wasm` loading, and `deployment_config_digest`
+/// all read the exact same cached bytes (eliminating TOCTOU). Note: metadata probes (`is_file`,
+/// `is_dir`, `list`, and `len` on a cache miss) delegate to the underlying `PluginFiles`, and
+/// cached byte slices remain in memory for the lifetime of the `RecordingFiles` handle (including
+/// default packs retained by `PackCopy`).
+pub(crate) struct RecordingFiles<F> {
+    inner: F,
+    cached: std::sync::Mutex<std::collections::BTreeMap<String, Vec<u8>>>,
+}
+
+impl<F> RecordingFiles<F> {
+    pub(crate) fn new(inner: F) -> Self {
+        Self {
+            inner,
+            cached: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+        }
+    }
+}
+
+impl<F: PluginFiles> PluginFiles for RecordingFiles<F> {
+    fn read(&self, rel: &str) -> Result<Vec<u8>, String> {
+        let key = normalize(rel);
+        if let Some(bytes) = self
+            .cached
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&key)
+        {
+            return Ok(bytes.clone());
+        }
+        let bytes = self.inner.read(rel)?;
+        let mut guard = self
+            .cached
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(guard.entry(key).or_insert(bytes).clone())
+    }
+
+    fn len(&self, rel: &str) -> Result<u64, String> {
+        let key = normalize(rel);
+        if let Some(bytes) = self
+            .cached
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&key)
+        {
+            return Ok(bytes.len() as u64);
+        }
+        self.inner.len(rel)
+    }
+
+    fn is_file(&self, rel: &str) -> bool {
+        self.inner.is_file(rel)
+    }
+
+    fn is_dir(&self, rel: &str) -> bool {
+        self.inner.is_dir(rel)
+    }
+
+    fn list(&self, rel: &str) -> Result<Vec<String>, String> {
+        self.inner.list(rel)
+    }
+}
+
+/// The `plugin.id` of an embedded manifest, read leniently: the catalog is keyed by it even
+/// when the rest of the manifest is invalid, which loading an instance reports.
+pub(crate) fn embedded_id(text: &str) -> Result<String, super::PluginError> {
+    let table: toml::Table = text.parse().map_err(|error: toml::de::Error| {
+        super::PluginError::manifest_invalid(
+            "compiled plugin manifest",
+            "umbel-plugin.toml",
+            format!("is not valid TOML: {}", error.message()),
+        )
+    })?;
+    table
+        .get("plugin")
+        .and_then(|plugin| plugin.get("id"))
+        .and_then(toml::Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            super::PluginError::manifest_invalid(
+                "compiled plugin manifest",
+                "plugin.id",
+                "is required",
+            )
+        })
+}
+
+/// Parsed manifest, exact manifest bytes, and caching file handle returned by recorded loaders.
+pub(crate) type RecordedPluginLoad = (
+    super::Manifest,
+    Vec<u8>,
+    std::sync::Arc<dyn PluginFiles + Send + Sync>,
+);
+
+/// Parse, validate, and wrap a compiled plugin's manifest and static assets in [`RecordingFiles`].
+pub(crate) fn load_compiled_recorded(
+    id: &str,
+    manifest_text: &str,
+    assets: &'static [Asset],
+) -> Result<RecordedPluginLoad, (super::PluginError, bool)> {
+    let manifest_bytes = manifest_text.as_bytes().to_vec();
+    let manifest = super::Manifest::parse(manifest_text, &format!("compiled:{id}"))
+        .map_err(|error| (error, false))?;
+    let files = std::sync::Arc::new(RecordingFiles::new(AssetFiles::new(assets)));
+    manifest
+        .validate_files(files.as_ref())
+        .map_err(|error| (error, manifest.is_http_mount()))?;
+    Ok((manifest, manifest_bytes, files))
+}
+
+/// Wrapper around [`compute_plugin_artifact_entry`] mapping errors to [`super::PluginError`].
+pub(crate) fn compute_loaded_plugin_digest(
+    instance_id: &str,
+    compiled_id: Option<&str>,
+    manifest_bytes: &[u8],
+    manifest: &super::Manifest,
+    files: &dyn PluginFiles,
+) -> Result<serde_json::Value, super::PluginError> {
+    compute_plugin_artifact_entry(instance_id, compiled_id, manifest_bytes, manifest, files)
+        .map_err(|problem| super::PluginError::load_failed(instance_id, problem))
+}
+
+/// Canonical digest entry for a loaded mounted plugin, extending [`compute_loaded_plugin_digest`]
+/// with the exact live mounted tool surface (including validation, advertised input, and output
+/// schemas) discovered from the mounted MCP server.
+#[cfg(feature = "mounted")]
+pub(crate) fn compute_mounted_plugin_digest(
+    instance_id: &str,
+    manifest_bytes: &[u8],
+    manifest: &super::Manifest,
+    files: &dyn PluginFiles,
+    mount: &super::loader::MountReport,
+    commands: &[(afd::CommandDefinition, serde_json::Value)],
+    advertised: &std::collections::BTreeMap<String, serde_json::Value>,
+) -> Result<serde_json::Value, super::PluginError> {
+    let mut entry =
+        compute_loaded_plugin_digest(instance_id, None, manifest_bytes, manifest, files)?;
+    let by_name: std::collections::BTreeMap<&str, (&afd::CommandDefinition, &serde_json::Value)> =
+        commands
+            .iter()
+            .map(|(def, schema)| (def.name.as_str(), (def, schema)))
+            .collect();
+    let mut tools: Vec<serde_json::Value> = mount
+        .tools
+        .iter()
+        .map(|t| {
+            let mut effects: Vec<String> = t.effects.iter().map(|e| format!("{e:?}")).collect();
+            effects.sort();
+            let input_schema = by_name
+                .get(t.command.as_str())
+                .map_or(serde_json::Value::Null, |(_, schema)| (*schema).clone());
+            // Hash the ORIGINAL upstream `outputSchema` JSON (not the narrowed `afd::JsonSchema`),
+            // so distinct JSON Schema constructs such as `oneOf` never collapse to `null`.
+            let output_schema = t
+                .raw_output_schema
+                .clone()
+                .unwrap_or(serde_json::Value::Null);
+            let advertised_schema = advertised
+                .get(&t.command)
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
+            serde_json::json!({
+                "command": t.command,
+                "tool": t.tool,
+                "effects": effects,
+                "mutation": t.mutation,
+                "bindSpace": t.bind_space,
+                "firstClass": t.first_class,
+                "inputSchema": input_schema,
+                "advertisedInputSchema": advertised_schema,
+                "outputSchema": output_schema,
+            })
+        })
+        .collect();
+    tools.sort_by(|a, b| a["command"].as_str().cmp(&b["command"].as_str()));
+    if let Some(obj) = entry.as_object_mut() {
+        obj.insert("mountPrefix".to_owned(), serde_json::json!(mount.prefix));
+        obj.insert(
+            "mountTransport".to_owned(),
+            serde_json::json!(format!("{:?}", mount.transport)),
+        );
+        obj.insert(
+            "mountedCommands".to_owned(),
+            serde_json::Value::Array(tools),
+        );
+    }
+    Ok(entry)
+}
+
+/// Canonical digest entry for an optional plugin instance that failed to load during `plugins::load`
+/// so a peer where the optional plugin failed can never match a peer where it loaded.
+pub(crate) fn failed_plugin_digest(instance_id: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": instance_id,
+        "status": "failed",
+    })
+}
+
+/// Read, validate, and cache a directory plugin's manifest through a single [`RecordingFiles`]
+/// handle so manifest parsing, schema validation, component loading, and digest computation all
+/// observe the exact same bytes (zero TOCTOU).
+pub(crate) fn load_directory_recorded(
+    instance_id: &str,
+    dir: &Path,
+) -> Result<RecordedPluginLoad, (super::PluginError, bool)> {
+    let file = dir.join(super::MANIFEST_FILE).display().to_string();
+    let dir_files = DirFiles::new(dir)
+        .map_err(|error| (super::PluginError::not_found(instance_id, error), false))?;
+    let files = std::sync::Arc::new(RecordingFiles::new(dir_files));
+    let size = files.len(super::MANIFEST_FILE).map_err(|problem| {
+        (
+            super::PluginError::manifest_invalid(&file, super::MANIFEST_FILE, problem),
+            false,
+        )
+    })?;
+    if size > super::manifest::MAX_MANIFEST_BYTES {
+        return Err((
+            super::PluginError::manifest_invalid(
+                &file,
+                super::MANIFEST_FILE,
+                format!(
+                    "is {size} bytes; the limit is {}",
+                    super::manifest::MAX_MANIFEST_BYTES
+                ),
+            ),
+            false,
+        ));
+    }
+    let manifest_bytes = files.read(super::MANIFEST_FILE).map_err(|problem| {
+        (
+            super::PluginError::manifest_invalid(&file, super::MANIFEST_FILE, problem),
+            false,
+        )
+    })?;
+    let text = String::from_utf8(manifest_bytes.clone()).map_err(|_| {
+        (
+            super::PluginError::manifest_invalid(&file, super::MANIFEST_FILE, "is not valid UTF-8"),
+            false,
+        )
+    })?;
+    let manifest = super::Manifest::parse(&text, &file).map_err(|error| (error, false))?;
+    manifest
+        .validate_files(files.as_ref())
+        .map_err(|error| (error, manifest.is_http_mount()))?;
+    Ok((manifest, manifest_bytes, files))
+}
+
+/// Compute the canonical plugin artifact digest entry from the EXACT manifest, schema, and
+/// component bytes cached inside `files` (`RecordingFiles`), shared by both `plugins::load` and
+/// `backends::config_digest`.
+pub(crate) fn compute_plugin_artifact_entry(
+    instance_id: &str,
+    compiled_id: Option<&str>,
+    manifest_bytes: &[u8],
+    manifest: &super::Manifest,
+    files: &dyn PluginFiles,
+) -> Result<serde_json::Value, String> {
+    use sha2::{Digest as _, Sha256};
+    let hash_hex = |bytes: &[u8]| -> String {
+        let digest = Sha256::digest(bytes);
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        format!("sha256:{hex}")
+    };
+    let manifest_digest = hash_hex(manifest_bytes);
+    let artifact_digest = match &manifest.component {
+        Some(comp) => {
+            let wasm_bytes = files.read(&comp.path)?;
+            Some(hash_hex(&wasm_bytes))
+        }
+        None => None,
+    };
+    let mut schema_digests = std::collections::BTreeMap::<String, String>::new();
+    let mut record_schema = |schema_ref: &super::SchemaRef| -> Result<(), String> {
+        if let super::SchemaRef::File(rel) = schema_ref
+            && !schema_digests.contains_key(rel)
+        {
+            let bytes = files.read(rel)?;
+            schema_digests.insert(rel.clone(), hash_hex(&bytes));
+        }
+        Ok(())
+    };
+    for cmd in &manifest.commands {
+        record_schema(&cmd.input_schema)?;
+        if let Some(returns) = &cmd.returns {
+            record_schema(returns)?;
+        }
+    }
+    for pipeline in &manifest.pipelines {
+        record_schema(&pipeline.input_schema)?;
+    }
+    if let Some(cfg) = &manifest.config {
+        record_schema(&cfg.schema)?;
+    }
+    if let Some(cid) = compiled_id {
+        Ok(serde_json::json!({
+            "id": instance_id,
+            "status": "loaded",
+            "kind": "compiled",
+            "compiledId": cid,
+            "manifestDigest": manifest_digest,
+            "schemaDigests": schema_digests,
+        }))
+    } else {
+        Ok(serde_json::json!({
+            "id": instance_id,
+            "status": "loaded",
+            "kind": format!("{:?}", manifest.plugin.kind),
+            "manifestDigest": manifest_digest,
+            "artifactDigest": artifact_digest,
+            "schemaDigests": schema_digests,
+        }))
+    }
+}
+
 /// The files a compiled plugin embeds (`Plugin::assets`, `CompiledPlugin::assets`), by relative
 /// path.
 #[derive(Debug, Clone, Copy)]
@@ -326,5 +646,69 @@ mod tests {
             }
             assert!(lexical_problem(bad).is_some(), "{bad}");
         }
+    }
+
+    #[cfg(feature = "mounted")]
+    #[test]
+    fn mounted_plugin_digest_distinguishes_raw_oneof_output_schemas() {
+        let manifest_text = r#"manifest_version = 5
+protocol = 1
+
+[plugin]
+id = "ext"
+title = "Ext"
+version = "0.1.0"
+description = "mounted"
+kind = "mounted"
+domains = ["ext"]
+
+[mount]
+prefix = "ext"
+transport = "stdio"
+command = ["echo"]
+"#;
+        let manifest = super::super::Manifest::parse(manifest_text, "ext").unwrap();
+        let files = AssetFiles::new(&[]);
+        let mk_report = |out_schema: serde_json::Value| super::super::loader::MountReport {
+            prefix: "ext".to_owned(),
+            transport: super::super::manifest::Transport::Stdio,
+            bearer_configured: false,
+            tools: vec![super::super::loader::MountToolReport {
+                tool: "run".to_owned(),
+                command: "ext-run".to_owned(),
+                description: "run".to_owned(),
+                effects: vec![super::super::manifest::Effect::External],
+                mutation: true,
+                bind_space: false,
+                first_class: false,
+                raw_output_schema: Some(out_schema),
+            }],
+            skipped: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let d_a = compute_mounted_plugin_digest(
+            "ext",
+            manifest_text.as_bytes(),
+            &manifest,
+            &files,
+            &mk_report(serde_json::json!({ "oneOf": [{ "type": "string" }] })),
+            &[],
+            &std::collections::BTreeMap::new(),
+        )
+        .unwrap();
+        let d_b = compute_mounted_plugin_digest(
+            "ext",
+            manifest_text.as_bytes(),
+            &manifest,
+            &files,
+            &mk_report(serde_json::json!({ "oneOf": [{ "type": "integer" }] })),
+            &[],
+            &std::collections::BTreeMap::new(),
+        )
+        .unwrap();
+        assert_ne!(
+            d_a, d_b,
+            "distinct raw oneOf outputSchema contracts MUST produce different mounted digests"
+        );
     }
 }

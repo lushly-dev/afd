@@ -21,8 +21,9 @@ use async_trait::async_trait;
 use std::sync::Arc;
 use umbel_store::ReaderFilter;
 use umbel_store::state::{
-    EventLog, EventTail, EventView, ReadableCount, ReadableRange, StateError,
+    CursorStore, EventLog, EventTail, EventView, ReadableCount, ReadableRange, StateError,
 };
+use umbel_store_embedded::state::FileCursors;
 
 /// What a catch-up or a repair did for one space.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,10 +88,11 @@ fn events_of(views: Vec<Box<dyn EventView>>) -> Result<Vec<Event>, EventsError> 
         .collect()
 }
 
-/// The workspace's event log and the spaces it projects.
+/// The workspace's event log and cursor store, and the spaces they project.
 pub(crate) struct Projector {
     workspace: Arc<Workspace>,
     log: Arc<dyn EventLog>,
+    cursors: Arc<dyn CursorStore>,
 }
 
 impl Projector {
@@ -105,7 +107,32 @@ impl Projector {
             &workspace.config().journal,
             clock,
         ));
-        Self { workspace, log }
+        let cursors: Arc<dyn CursorStore> =
+            Arc::new(FileCursors::new(&workspace.layout().space_states_dir()));
+        Self {
+            workspace,
+            log,
+            cursors,
+        }
+    }
+
+    #[cfg(feature = "store-postgres")]
+    pub(crate) fn with_stores(
+        workspace: Arc<Workspace>,
+        log: Arc<dyn EventLog>,
+        cursors: Arc<dyn CursorStore>,
+    ) -> Self {
+        Self {
+            workspace,
+            log,
+            cursors,
+        }
+    }
+
+    /// The workspace's cursor store (`FileCursors` in `single` mode, `PgCursorStore` in `shared`
+    /// mode).
+    pub(crate) fn cursors(&self) -> &dyn CursorStore {
+        self.cursors.as_ref()
     }
 
     fn lock_timeout_ms(&self) -> u64 {
@@ -117,12 +144,15 @@ impl Projector {
         EventsError::from_state(error, self.lock_timeout_ms())
     }
 
-    /// Call the log holding the blocking guard, as the host always did this work inline.
-    fn call<T>(
+    /// Call the log off any active Tokio worker thread with the blocking guard set, so a
+    /// PostgreSQL `EventLog` never blocks a Tokio worker and an embedded `FileEventLog` passes
+    /// `umbel_store::blocking::check()`.
+    fn call<T: Send>(
         &self,
-        work: impl FnOnce(&dyn EventLog) -> Result<T, StateError>,
+        work: impl FnOnce(&dyn EventLog) -> Result<T, StateError> + Send,
     ) -> Result<T, EventsError> {
-        umbel_store::blocking::in_blocking(|| work(self.log.as_ref())).map_err(|e| self.error(e))
+        let log = self.log.as_ref();
+        crate::store::run_off_runtime(|| work(log)).map_err(|e| self.error(e))
     }
 
     /// The declared spaces, in configuration order.
@@ -203,7 +233,14 @@ impl Projector {
         limit: usize,
         head: u64,
     ) -> Result<Vec<Event>, EventsError> {
-        events_of(self.call(|log| log.read_events(space.as_str(), after, limit, head))?)
+        let log = self.log.as_ref();
+        let timeout = self.lock_timeout_ms();
+        crate::store::run_off_runtime(|| {
+            let views = log
+                .read_events(space.as_str(), after, limit, head)
+                .map_err(|e| EventsError::from_state(e, timeout))?;
+            events_of(views)
+        })
     }
 
     /// What `reader` can read of `space`: up to `limit` events after `start`, and its last
@@ -214,12 +251,18 @@ impl Projector {
         range: ReadableRange,
         reader: &ReaderFilter,
     ) -> Result<ReadableScan, EventsError> {
-        let scan = self.call(|log| log.scan_readable(space.as_str(), range, reader))?;
-        Ok(ReadableScan {
-            events: events_of(scan.events)?,
-            cursor: scan.cursor,
-            head: scan.head,
-            marked: scan.marked,
+        let log = self.log.as_ref();
+        let timeout = self.lock_timeout_ms();
+        crate::store::run_off_runtime(|| {
+            let scan = log
+                .scan_readable(space.as_str(), range, reader)
+                .map_err(|e| EventsError::from_state(e, timeout))?;
+            Ok(ReadableScan {
+                events: events_of(scan.events)?,
+                cursor: scan.cursor,
+                head: scan.head,
+                marked: scan.marked,
+            })
         })
     }
 

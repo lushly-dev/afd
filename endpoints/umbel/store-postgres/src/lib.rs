@@ -72,10 +72,11 @@ pub use archive_keys::{
     unwrap_archive_memory_keys_multi,
 };
 pub use connect::{
-    DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT_MS, DEFAULT_LOCK_TIMEOUT_MS, DEFAULT_POOL_SIZE,
-    DEFAULT_STATEMENT_TIMEOUT_MS, MIN_SUPPORTED_MAJOR, PgAdminConnection, PgConnectConfig,
-    PgDedicatedConnection, PgEndpoint, PgPool, PgRole, PgRoleCredentials, RoleCheckReport,
-    SUPPORTED_MAJORS, check_pooling_roundtrip, check_server_support, today_utc,
+    ConnectionAuthorityCheck, DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT_MS, DEFAULT_LOCK_TIMEOUT_MS,
+    DEFAULT_POOL_SIZE, DEFAULT_STATEMENT_TIMEOUT_MS, MIN_SUPPORTED_MAJOR, PgAdminConnection,
+    PgConnectConfig, PgDedicatedConnection, PgEndpoint, PgPool, PgRole, PgRoleCredentials,
+    PooledPgClient, RoleCheckReport, SUPPORTED_MAJORS, check_pooling_roundtrip,
+    check_server_support, today_utc,
 };
 pub use documents::PgDocumentStore;
 pub use graph::PgGraphStore;
@@ -97,9 +98,9 @@ pub use keyring::{
     EpochEntryMeta, EpochState, ErasureHorizon, FilesKeyring, HOST_KEY_NAMES, KEYRING_SCHEMA,
     KEYRING_SCHEMA_VERSION, KEYRING_TABLES, Keyring, KeyringBackend, KeyringCache, KeyringKind,
     KeyringSeparationReport, MAX_EXTENDED_LONG_LIVED_BYTES, NAMING_KEY, PgKeyringIdentity,
-    PostgresKeyring, RootKeyInfo, STATE_LOOKUP_KEY, STATE_LOOKUP_PREV_KEY,
-    check_keyring_separation, cleanup_certify_long_lived_keys, has_certify_long_lived_keys,
-    host_key_name, migrate_keyring,
+    PostgresKeyring, RootKeyInfo, STATE_LOOKUP_KEY, STATE_LOOKUP_PREV_KEY, StateAuthorityProof,
+    StatePrimaryIdentity, StateRebindReport, check_keyring_separation,
+    cleanup_certify_long_lived_keys, has_certify_long_lived_keys, host_key_name, migrate_keyring,
 };
 #[cfg(feature = "testkit")]
 pub use keyservice::TestKeyService;
@@ -157,10 +158,12 @@ pub use space::{
 };
 pub use state::person::StoredLoginRecord;
 pub use state::{
-    EventConsistencyReport, PgCursorStore, PgEventLog, PgKeyStore, PgLimitStore, PgNonceStore,
-    PgPersonStore, PgStateContext, PgStateKeyAdmin, PgStateStores, PgTaskStore, PgUsageStore,
-    STATE_ACCESS_TABLES, STATE_EPOCH_TABLES, STATE_SHARED_TABLES, StateClockMode, StateHeadRow,
-    all_state_tables, check_state_rls, migrate_state,
+    AuthorityPinnedConn, DEFAULT_INSTANCE_LIVE_TTL_MS, DeploymentInstance, EventConsistencyReport,
+    HostKeyBootstrapLock, PgCursorStore, PgDeploymentRegistry, PgEventLog, PgKeyStore,
+    PgLimitStore, PgNonceStore, PgPersonStore, PgStateContext, PgStateKeyAdmin, PgStateStores,
+    PgTaskStore, PgUsageStore, STATE_ACCESS_TABLES, STATE_EPOCH_TABLES, STATE_SHARED_TABLES,
+    StartupKeyLoadFence, StateClockMode, StateHeadRow, all_state_tables, check_state_rls,
+    migrate_state, verify_migrated_keys_in_keyring_map, versions_compatible,
 };
 pub use tx::{
     AdvisoryNamespace, HeadRow, TxAccess, TxMode, advisory_lock_key, begin_read_tx,

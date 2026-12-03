@@ -72,21 +72,27 @@ impl CommandHandler for Handler {
                 Cursor::within(&text, &space, head)?
             };
             let layout = workspace.layout();
-            // A damaged previous file is replaced, so it does not block the acknowledgement.
             let person = person_of(&actor, &presenter);
-            let previous = read_cursor_as(
+            let previous = match read_cursor_as(
+                projector.cursors(),
                 layout,
                 &space,
                 (&actor, &id, person),
                 &consumer,
                 &legacy_of(&workspace, &actor, &id, reader.principal()),
-            )
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| Cursor::zero(space.clone()));
+            ) {
+                Ok(Some(found)) => found,
+                Ok(None) => Cursor::zero(space.clone()),
+                Err(_) if !workspace.is_shared_deployment() => {
+                    // Local file cursor: a damaged previous file is replaced so it does not block ack.
+                    Cursor::zero(space.clone())
+                }
+                Err(error) => return Err(error.to_command_error()),
+            };
             let updated_at =
                 chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
             write_cursor(
+                projector.cursors(),
                 layout,
                 (&actor, &id, person),
                 &consumer,

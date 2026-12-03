@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use tokio_postgres::Transaction;
 use umbel_store::StoreError;
 
+use crate::connect::PgDedicatedConnection;
 use crate::error::map_pg_error;
 use crate::mirrors::composite_row_pk;
 use crate::schema::{STATE_SPACE_NAME, SchemaName};
@@ -12,6 +13,8 @@ use crate::seal::{
     AAD_VERSION_V2, DataKey, EpochKey, LookupDomain, LookupKey, encode_hex, lookup_value,
     seal_mirror, wrap_data_key,
 };
+
+use crate::tx::{AdvisoryNamespace, TxAccess, advisory_lock_key, begin_read_tx};
 
 use super::PgStateContext;
 use super::mirrors::{
@@ -984,6 +987,182 @@ pub(crate) async fn rewrap_state_batch(
     }
 
     Ok(moved)
+}
+
+/// Shared session-level advisory lock held on a dedicated PostgreSQL connection while a starting
+/// shared host loads or mints `host:*` keyring entries. Mutually exclusive with
+/// `PgStateKeyAdmin::reserve_for_state_move` (which takes the matching exclusive xact lock before
+/// verifying emptiness and inserting `move:<id>`). Process death releases the session lock
+/// automatically, and elapsed time can never expire it.
+#[must_use = "dropping StartupKeyLoadFence releases the startup key-load lock"]
+pub struct StartupKeyLoadFence {
+    conn: Option<PgDedicatedConnection>,
+    key: (i32, i32),
+}
+
+impl std::fmt::Debug for StartupKeyLoadFence {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StartupKeyLoadFence")
+            .field("active", &self.conn.is_some())
+            .finish()
+    }
+}
+
+impl StartupKeyLoadFence {
+    /// Acquire the shared session lock on a dedicated connection, verify `@state` primary
+    /// authority + `authority:fence` on that lock-owning connection, and verify no `move:*`
+    /// reservation is active on `@state`.
+    pub(crate) fn acquire(ctx: &PgStateContext) -> Result<Self, StoreError> {
+        let s = ctx.schema().as_str().to_owned();
+        let key = startup_key_load_lock_key(&s);
+        let (k1, k2) = key;
+        let check_authority = ctx.key_namespace().is_none();
+        let conn = ctx.pool().connect_dedicated()?;
+        let peer_ip = conn.peer_ip();
+        let ctx_bg = ctx.clone();
+        let res: Result<(), StoreError> = conn.with_client(move |client_mutex| async move {
+            let mut client = client_mutex.lock().await;
+            client
+                .query_one(
+                    "SELECT pg_catalog.pg_advisory_lock_shared($1, $2)",
+                    &[&k1, &k2],
+                )
+                .await
+                .map_err(|e| map_pg_error(&e))?;
+            let check_res: Result<(), StoreError> = async {
+                let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
+                if check_authority {
+                    let (dk1, dk2) = advisory_lock_key(
+                        AdvisoryNamespace::StateOp,
+                        &format!("{s}:deployment-instances"),
+                    );
+                    tx.query_one(
+                        "SELECT pg_catalog.pg_advisory_xact_lock_shared($1, $2)",
+                        &[&dk1, &dk2],
+                    )
+                    .await
+                    .map_err(|e| map_pg_error(&e))?;
+                    let _ =
+                        super::authority::verify_authority_fence_on_tx(&tx, &ctx_bg, peer_ip)
+                            .await?;
+                }
+                let active_move: Option<String> = tx
+                    .query_opt(
+                        &format!(
+                            "SELECT instance_id FROM {s}.{DEPLOYMENT_TABLE} \
+                             WHERE pg_catalog.starts_with(instance_id, 'move:') \
+                             ORDER BY instance_id ASC LIMIT 1"
+                        ),
+                        &[],
+                    )
+                    .await
+                    .map_err(|e| map_pg_error(&e))?
+                    .map(|r| r.get(0));
+                tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                if let Some(move_id) = active_move {
+                    return Err(StoreError::invalid(format!(
+                        "deployment.config mismatch: incomplete store-move --state reservation `{move_id}` is active on @state; finish the migration before starting shared hosts"
+                    )));
+                }
+                Ok(())
+            }
+            .await;
+            if let Err(err) = check_res {
+                let _ = client
+                    .query_one(
+                        "SELECT pg_catalog.pg_advisory_unlock_shared($1, $2)",
+                        &[&k1, &k2],
+                    )
+                    .await;
+                return Err(err);
+            }
+            Ok(())
+        });
+        res?;
+        Ok(Self {
+            conn: Some(conn),
+            key,
+        })
+    }
+
+    /// Explicitly unlock the shared session advisory lock and close the dedicated connection.
+    pub fn release(mut self) {
+        self.unlock_now();
+    }
+
+    fn unlock_now(&mut self) {
+        if let Some(conn) = self.conn.take() {
+            let (k1, k2) = self.key;
+            let _ = conn.with_client(move |client_mutex| async move {
+                let client = client_mutex.lock().await;
+                let _ = client
+                    .query_one(
+                        "SELECT pg_catalog.pg_advisory_unlock_shared($1, $2)",
+                        &[&k1, &k2],
+                    )
+                    .await;
+                Ok(())
+            });
+        }
+    }
+}
+
+impl Drop for StartupKeyLoadFence {
+    fn drop(&mut self) {
+        self.unlock_now();
+    }
+}
+
+pub(crate) fn verify_deployment_marker_row(
+    ctx: &PgStateContext,
+    row: &tokio_postgres::Row,
+    expected_id: &str,
+    expected_version: &str,
+    expected_digest: Option<&str>,
+) -> Result<DeploymentInstanceMirror, StoreError> {
+    let inst_id: String = row.get(0);
+    let ep = u64::try_from(row.get::<_, i64>(1))
+        .map_err(|_| StoreError::Corrupt("negative deployment marker epoch".to_owned()))?;
+    let ver: String = row.get(2);
+    let dig: String = row.get(3);
+    let started_at: i64 = row.get(4);
+    let heartbeat_at: i64 = row.get(5);
+    let wk: Vec<u8> = row.get(6);
+    let sm: Vec<u8> = row.get(7);
+    if inst_id != expected_id {
+        return Err(StoreError::Corrupt(format!(
+            "deployment marker id `{inst_id}` did not match expected `{expected_id}`"
+        )));
+    }
+    let (_dk, mirror) = open_state_mirror::<DeploymentInstanceMirror>(
+        ctx,
+        ep,
+        DEPLOYMENT_TABLE,
+        &inst_id,
+        &wk,
+        &sm,
+    )?;
+    mirror.verify(&inst_id, &ver, &dig, started_at, heartbeat_at)?;
+    if ver != expected_version {
+        return Err(StoreError::Corrupt(format!(
+            "deployment marker `{inst_id}` has unexpected binary_version `{ver}` (expected `{expected_version}`)"
+        )));
+    }
+    if let Some(expected) = expected_digest
+        && dig != expected
+    {
+        return Err(StoreError::Corrupt(format!(
+            "deployment marker `{inst_id}` has unexpected config_digest `{dig}` (expected `{expected}`)"
+        )));
+    }
+    Ok(mirror)
+}
+
+pub(crate) fn startup_key_load_lock_key(schema: &str) -> (i32, i32) {
+    advisory_lock_key(
+        AdvisoryNamespace::StateOp,
+        &format!("{schema}:startup-key-load"),
+    )
 }
 
 pub(super) fn decode_hex(s: &str) -> Option<Vec<u8>> {

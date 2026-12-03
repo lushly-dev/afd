@@ -50,6 +50,7 @@ mod migrate;
 mod rls;
 mod rotation;
 mod state;
+mod state_authority;
 mod state_hardening;
 mod tamper;
 

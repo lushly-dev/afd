@@ -117,6 +117,89 @@ pub trait JournalStorage: Send + Sync + 'static {
     }
 }
 
+/// Synchronization guard for direct-CLI `store-move-abort --state` write-ahead intents.
+///
+/// Wraps ANY selected [`JournalStorage`] (default [`FileStorage`] or embedder `with_storage(...)`)
+/// via [`AbortGuardedStorage`] so every `check_ahead` / `append_ahead` takes the shared
+/// `state/locks/state-move.lock`, acquires the destination PostgreSQL move-operation lease via
+/// `lock_and_verify_no_receipt`, and verifies that `state/state-moved.json` is absent,
+/// `state/state-move.json` is present in `copy` phase for `expected_move_id`, and PostgreSQL
+/// `@state` holds no committed `move-receipt:<expected_move_id>` through the storage's sync.
+#[derive(Clone)]
+pub(crate) struct AbortPolicyGuard {
+    pub(crate) expected_move_id: String,
+    pub(crate) lock_and_verify_no_receipt:
+        Arc<dyn Fn() -> Result<Box<dyn Send>, String> + Send + Sync>,
+}
+
+struct AcquiredAbortGuards {
+    _local: umbel_store_embedded::state::StateMoveWriteGuard,
+    _remote: Option<Box<dyn Send>>,
+}
+
+/// Wrapper that enforces [`AbortPolicyGuard`] around ANY [`JournalStorage`] (default file storage
+/// or custom embedder storage supplied via [`JournalPolicies::with_storage`], Astra B1).
+struct AbortGuardedStorage {
+    inner: Arc<dyn JournalStorage>,
+    state_dir: PathBuf,
+    guard: AbortPolicyGuard,
+    /// Set ONLY when an `"intent"` record was durably appended by this instance (Claude I1): only
+    /// then may an `"outcome"` record settle when `state/state-move.json` has been removed.
+    intent_recorded: AtomicBool,
+}
+
+impl AbortGuardedStorage {
+    fn acquire_guards(&self, allow_absent_marker: bool) -> io::Result<AcquiredAbortGuards> {
+        let local = umbel_store_embedded::state::acquire_state_cutover_guard(
+            &self.state_dir,
+            "journal-ahead",
+        )
+        .map_err(|err| io::Error::new(io::ErrorKind::ResourceBusy, err.to_string()))?;
+        let remote = match verify_abort_marker_for_move_id(
+            &self.state_dir,
+            &self.guard.expected_move_id,
+            allow_absent_marker,
+        )? {
+            AbortMarkerState::CopyMatch => {
+                let lease = (self.guard.lock_and_verify_no_receipt)()
+                    .map_err(|why| io::Error::new(io::ErrorKind::ResourceBusy, why))?;
+                Some(lease)
+            }
+            AbortMarkerState::AbsentAfterAbort => None,
+        };
+        Ok(AcquiredAbortGuards {
+            _local: local,
+            _remote: remote,
+        })
+    }
+}
+
+impl JournalStorage for AbortGuardedStorage {
+    fn append_ahead(&self, line: &[u8]) -> io::Result<()> {
+        let is_outcome = record_kind_is(line, "outcome");
+        let allow_absent_marker = is_outcome && self.intent_recorded.load(Ordering::SeqCst);
+        let _guards = self.acquire_guards(allow_absent_marker)?;
+        self.inner.append_ahead(line)?;
+        if record_kind_is(line, "intent") {
+            self.intent_recorded.store(true, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+
+    fn read_ahead(&self) -> io::Result<Vec<u8>> {
+        self.inner.read_ahead()
+    }
+
+    fn check_ahead(&self) -> io::Result<()> {
+        let _guards = self.acquire_guards(false)?;
+        self.inner.check_ahead()
+    }
+
+    fn check_journal(&self) -> io::Result<()> {
+        self.inner.check_journal()
+    }
+}
+
 /// The host's write-ahead file.
 struct FileStorage {
     path: PathBuf,
@@ -124,14 +207,103 @@ struct FileStorage {
     /// Whether this process has synced the file's directory since it last appended: until it
     /// has, the file's own entry may not be durable, whoever made the file.
     directory_synced: AtomicBool,
+    /// `true` only when wrapped inside [`AbortGuardedStorage`], which already holds the shared
+    /// `state/locks/state-move.lock` and destination PG lease across `append_ahead`/`check_ahead`.
+    externally_guarded: bool,
 }
 
 impl FileStorage {
-    fn new(path: PathBuf) -> Self {
+    fn new(path: PathBuf, externally_guarded: bool) -> Self {
         Self {
             path,
             lock: Mutex::new(()),
             directory_synced: AtomicBool::new(false),
+            externally_guarded,
+        }
+    }
+
+    fn acquire_move_guard(
+        &self,
+    ) -> io::Result<Option<umbel_store_embedded::state::StateMoveWriteGuard>> {
+        if self.externally_guarded {
+            return Ok(None);
+        }
+        let Some(state_dir) = self.path.parent() else {
+            return Ok(None);
+        };
+        umbel_store_embedded::state::acquire_state_write_guard(state_dir, "journal-ahead")
+            .map(Some)
+            .map_err(|err| io::Error::new(io::ErrorKind::ResourceBusy, err.to_string()))
+    }
+}
+
+enum AbortMarkerState {
+    CopyMatch,
+    AbsentAfterAbort,
+}
+
+fn record_kind_is(line: &[u8], expected: &str) -> bool {
+    serde_json::from_slice::<serde_json::Value>(line)
+        .ok()
+        .and_then(|v| {
+            v.get("kind")
+                .and_then(serde_json::Value::as_str)
+                .map(|k| k == expected)
+        })
+        .unwrap_or(false)
+}
+
+fn verify_abort_marker_for_move_id(
+    state_dir: &std::path::Path,
+    expected_move_id: &str,
+    allow_absent_marker: bool,
+) -> io::Result<AbortMarkerState> {
+    let path = state_dir.join("state-move.json");
+    match std::fs::symlink_metadata(&path) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            if allow_absent_marker {
+                Ok(AbortMarkerState::AbsentAfterAbort)
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::ResourceBusy,
+                    "journal-ahead fenced: state-move.json disappeared before abort intent was recorded",
+                ))
+            }
+        }
+        Err(err) => Err(io::Error::new(
+            io::ErrorKind::ResourceBusy,
+            format!("journal-ahead fenced: cannot inspect state-move.json: {err}"),
+        )),
+        Ok(meta) if !meta.file_type().is_file() => Err(io::Error::new(
+            io::ErrorKind::ResourceBusy,
+            "journal-ahead fenced: state-move.json is not a regular file",
+        )),
+        Ok(_) => {
+            let bytes = std::fs::read(&path).map_err(|err| {
+                io::Error::new(
+                    io::ErrorKind::ResourceBusy,
+                    format!("journal-ahead fenced: cannot read state-move.json: {err}"),
+                )
+            })?;
+            let val: serde_json::Value = serde_json::from_slice(&bytes).map_err(|err| {
+                io::Error::new(
+                    io::ErrorKind::ResourceBusy,
+                    format!("journal-ahead fenced: malformed state-move.json: {err}"),
+                )
+            })?;
+            if val.get("phase").and_then(serde_json::Value::as_str) != Some("copy") {
+                return Err(io::Error::new(
+                    io::ErrorKind::ResourceBusy,
+                    "journal-ahead fenced: state move is past copy phase",
+                ));
+            }
+            if val.get("moveId").and_then(serde_json::Value::as_str) != Some(expected_move_id) {
+                return Err(io::Error::new(
+                    io::ErrorKind::ResourceBusy,
+                    "journal-ahead fenced: state-move.json moveId changed after preflight",
+                ));
+            }
+            Ok(AbortMarkerState::CopyMatch)
         }
     }
 }
@@ -143,6 +315,7 @@ impl JournalStorage for FileStorage {
             .lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _move_guard = self.acquire_move_guard()?;
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .read(true)
@@ -160,12 +333,21 @@ impl JournalStorage for FileStorage {
         }
         file.write_all(line)?;
         file.sync_data()?;
-        // The file's directory entry must be durable too, or a crash can lose the file whole.
-        // Synced on this process's first append, and on each later one until a sync succeeds.
+        // The file's directory entry (and `state/` itself in the workspace root when freshly
+        // created on the first call or writability probe) must be durable too, or a power loss can
+        // lose the directory entry after the handler has been admitted (Astra B4). Synced on this
+        // process's first append, and on each later one until a sync succeeds.
         if !self.directory_synced.load(Ordering::SeqCst) {
             #[cfg(unix)]
-            if let Some(parent) = self.path.parent() {
+            if let Some(parent) = self.path.parent()
+                && !parent.as_os_str().is_empty()
+            {
                 std::fs::File::open(parent)?.sync_all()?;
+                if let Some(grandparent) = parent.parent()
+                    && !grandparent.as_os_str().is_empty()
+                {
+                    std::fs::File::open(grandparent)?.sync_all()?;
+                }
             }
             self.directory_synced.store(true, Ordering::SeqCst);
         }
@@ -180,16 +362,18 @@ impl JournalStorage for FileStorage {
     }
 
     fn check_ahead(&self) -> io::Result<()> {
+        let _move_guard = self.acquire_move_guard()?;
         if self.path.exists() {
             return std::fs::OpenOptions::new()
                 .append(true)
                 .open(&self.path)
                 .map(drop);
         }
-        // No file yet: one is made by the first required call and not before, so that a fresh
-        // workspace stays empty for a restore. A probe beside it shows the directory takes one.
-        // Named for this process and this check, so two checks (two flushes, two processes) or a
-        // probe a crash left never make a writable directory look unwritable.
+        // No write-ahead file yet: one is created by the first required call and not before.
+        // (`acquire_move_guard` above may create `state/locks/state-move.lock`, which restore and
+        // `check_local_state_empty` permit.) A probe beside the ahead file shows the directory
+        // accepts writes; named for this process and check so concurrent checks or a leftover
+        // crash probe never make a writable directory look unwritable.
         static PROBES: AtomicU64 = AtomicU64::new(0);
         let mut probe = self.path.clone().into_os_string();
         probe.push(format!(
@@ -520,6 +704,11 @@ impl JournalPolicies {
         self.policies.get(command).copied()
     }
 
+    #[cfg(feature = "cli")]
+    pub(crate) fn unavailable_suggestion(&self) -> &str {
+        &self.suggestion
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.policies.is_empty()
     }
@@ -536,13 +725,38 @@ impl JournalPolicies {
         clock: Option<Arc<dyn Clock>>,
         kept: BTreeMap<String, Vec<String>>,
     ) -> Result<Arc<Policies>, String> {
+        self.open_with_abort_guard(ahead_file, clock, kept, None)
+    }
+
+    /// Variant of [`Self::open`] that attaches an [`AbortPolicyGuard`] to the built-in
+    /// [`FileStorage`] so an eligible pre-receipt `copy`-phase `store-move-abort --state` can
+    /// enforce `JournalPolicy::Required` while synchronizing intent writes against cutover, live
+    /// moves, move-ID changes, and PostgreSQL receipt publication.
+    pub(crate) fn open_with_abort_guard(
+        self,
+        ahead_file: PathBuf,
+        clock: Option<Arc<dyn Clock>>,
+        kept: BTreeMap<String, Vec<String>>,
+        abort_guard: Option<AbortPolicyGuard>,
+    ) -> Result<Arc<Policies>, String> {
         let live = Arc::clone(&self.health.live);
         if live.opened.swap(true, Ordering::SeqCst) {
             return Err("these journal policies already belong to a sealed host".to_owned());
         }
-        let storage = self
+        let state_dir = ahead_file.parent().map(std::path::Path::to_path_buf);
+        let will_wrap = abort_guard.is_some() && state_dir.is_some();
+        let base_storage: Arc<dyn JournalStorage> = self
             .storage
-            .unwrap_or_else(|| Arc::new(FileStorage::new(ahead_file)));
+            .unwrap_or_else(|| Arc::new(FileStorage::new(ahead_file, will_wrap)));
+        let storage: Arc<dyn JournalStorage> = match (abort_guard, state_dir) {
+            (Some(guard), Some(state_dir)) => Arc::new(AbortGuardedStorage {
+                inner: base_storage,
+                state_dir,
+                guard,
+                intent_recorded: AtomicBool::new(false),
+            }),
+            _ => base_storage,
+        };
         let next_seq = match storage.read_ahead() {
             Ok(bytes) => {
                 let report = read_report(&bytes);
@@ -899,207 +1113,116 @@ impl SinkCore {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use afd::{CommandDefinition, CommandRegistry, success};
-
-    #[derive(Default)]
-    struct Memory(Mutex<Vec<u8>>);
-
-    impl JournalStorage for Arc<Memory> {
-        fn append_ahead(&self, line: &[u8]) -> io::Result<()> {
-            self.0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .extend_from_slice(line);
-            Ok(())
+/// Attach direct-CLI journal policy middleware and local audit journaling to `registry` for
+/// operator commands (`store-init`, `store-certify`, `store-move`, `store-move-abort`).
+///
+/// Enforces the single-mode cutover/in-progress move fence BEFORE opening or writing any local
+/// file (`state/journal.ahead.jsonl` or `state/journal.jsonl`):
+/// - Post-cutover (`state/state-moved.json`), `cleanup`-phase, and post-receipt aborts write
+///   zero local files; eligible pre-receipt `copy`-phase aborts enforce `JournalPolicy::Required`.
+/// - Other mutations (`store-init`, `store-certify`, resumed `store-move`) with `Required`
+///   configured while any move/cutover marker exists fail closed with [`JOURNAL_UNAVAILABLE`]
+///   without writing local files.
+#[cfg(feature = "cli")]
+pub(crate) async fn attach_direct_cli_journaling(
+    registry: &afd::CommandRegistry,
+    ws: &Arc<crate::workspace::Workspace>,
+    command: &str,
+    _input_value: &Value,
+    journal_policies: Option<JournalPolicies>,
+    configured_clock: Option<Arc<dyn Clock>>,
+) -> Result<(), afd::CommandResult<Value>> {
+    let single_markers_clear = crate::backends::state::check_single_mode_markers(ws).is_ok();
+    let policy_allowed = !ws.is_shared_deployment() && single_markers_clear;
+    let local_journal_allowed = !ws.is_shared_deployment() && single_markers_clear;
+    let opened_policies = if let Some(policies) = journal_policies {
+        if policy_allowed {
+            let ahead_file = ws.layout().journal_ahead_file();
+            let clock_for_open = configured_clock.clone();
+            let opened_res = crate::store::store_blocking(move || {
+                policies.open_with_abort_guard(ahead_file, clock_for_open, BTreeMap::new(), None)
+            })
+            .await
+            .map_err(|err| {
+                afd::failure(
+                    afd::CommandError::new(
+                        afd::error_codes::INTERNAL_ERROR,
+                        format!("journal policy open task failed: {err}"),
+                    )
+                    .with_suggestion("Retry the command."),
+                )
+            })?;
+            match opened_res {
+                Ok(opened) => {
+                    registry.add_middleware(middleware(Arc::clone(&opened)));
+                    Some(opened)
+                }
+                Err(problem) => {
+                    return Err(crate::host::HostError::config_invalid(
+                        "Journal policies",
+                        &problem,
+                        "Build a new JournalPolicies for each host.",
+                    )
+                    .into_result());
+                }
+            }
+        } else if policies.policy(command) == Some(JournalPolicy::Required) {
+            if ws.is_shared_deployment() {
+                return Err(afd::failure(
+                    afd::CommandError::new(
+                        crate::workspace::codes::WORKSPACE_CONFIG_INVALID,
+                        "Embedder journal policies (`state/journal.ahead.jsonl`) are not supported when `deployment.instances = \"shared\"`",
+                    )
+                    .with_suggestion(
+                        "Remove `HostBuilder::with_journal_policies` in shared deployments so no mutable journal state lives on local disk (section 5.1).",
+                    )
+                    .with_retryable(false),
+                ));
+            }
+            let cutover_fenced =
+                umbel_store_embedded::state::state_cutover_fenced(&ws.layout().state_dir());
+            return Err(afd::failure(
+                afd::CommandError::new(
+                    JOURNAL_UNAVAILABLE,
+                    format!(
+                        "Command '{command}' requires a durable write-ahead journal, which is fenced while a state move is in progress or after cutover"
+                    ),
+                )
+                .with_suggestion(policies.unavailable_suggestion())
+                .with_retryable(!cutover_fenced),
+            ));
+        } else {
+            None
         }
-        fn read_ahead(&self) -> io::Result<Vec<u8>> {
-            Ok(self
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone())
-        }
-        fn check_ahead(&self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    fn records(memory: &Memory) -> Vec<Value> {
-        let bytes = memory
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        String::from_utf8_lossy(&bytes)
-            .lines()
-            .filter_map(|line| serde_json::from_str(line).ok())
-            .collect()
-    }
-
-    fn opened(memory: &Arc<Memory>) -> Arc<Policies> {
-        JournalPolicies::new()
-            .with("job-start", JournalPolicy::Required)
-            .with_storage(Arc::clone(memory))
-            .open(PathBuf::new(), None, BTreeMap::new())
-            .unwrap_or_else(|problem| panic!("{problem}"))
-    }
-
-    struct Counter(Arc<AtomicUsize>);
-
-    #[async_trait]
-    impl afd::CommandHandler for Counter {
-        async fn execute(&self, _input: Value, _context: CommandContext) -> CommandResult<Value> {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            success(json!({}))
-        }
-    }
-
-    fn counting(runs: &Arc<AtomicUsize>) -> MiddlewareNext {
-        let runs = Arc::clone(runs);
-        Arc::new(move |_| {
-            runs.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async { success(json!({})) })
-        })
-    }
-
-    #[tokio::test]
-    async fn a_required_call_with_no_dispatch_id_is_refused_before_the_handler() {
-        let memory = Arc::new(Memory::default());
-        let layer = middleware(opened(&memory));
-        let runs = Arc::new(AtomicUsize::new(0));
-        // Called outside a registry: the context has no dispatch id.
-        let result = layer(
-            "job-start".to_owned(),
-            Arc::new(json!({})),
-            CommandContext::new(),
-            counting(&runs),
-        )
-        .await;
-        let error = result.error.unwrap_or_else(|| panic!("refused"));
-        assert_eq!(error.code, DISPATCH_ID_MISSING);
-        assert_eq!(error.retryable, Some(false));
-        assert_eq!(runs.load(Ordering::SeqCst), 0);
-        assert!(records(&memory).is_empty());
-        // A command with no policy passes untouched, dispatch id or not.
-        let passed = layer(
-            "job-look".to_owned(),
-            Arc::new(json!({})),
-            CommandContext::new(),
-            counting(&runs),
-        )
-        .await;
-        assert!(passed.success);
-        assert_eq!(runs.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test]
-    async fn a_retry_outside_the_policy_is_a_new_attempt_under_the_same_id() {
-        let memory = Arc::new(Memory::default());
-        let registry = CommandRegistry::new();
-        // A retrying middleware outside the policy's: it runs the inner links twice.
-        registry.add_middleware(Arc::new(
-            |_name: String, _input: Arc<Value>, context: CommandContext, next: MiddlewareNext| {
-                Box::pin(async move {
-                    let _ = next(context.clone()).await;
-                    next(context).await
-                }) as BoxFuture<'static, CommandResult<Value>>
-            },
+    } else {
+        None
+    };
+    if local_journal_allowed && command != "store-rebind" {
+        let projector = Arc::new(crate::events::Projector::with_clock(
+            Arc::clone(ws),
+            configured_clock,
         ));
-        registry.add_middleware(middleware(opened(&memory)));
-        let runs = Arc::new(AtomicUsize::new(0));
-        let counter = Arc::clone(&runs);
-        registry
-            .register(CommandDefinition::new(
-                "job-start",
-                "Start a job",
-                vec![],
-                Counter(counter),
-            ))
-            .unwrap_or_else(|problem| panic!("{problem}"));
-        let result = registry.execute("job-start", json!({}), None).await;
-        assert!(result.success, "{result:?}");
-        assert_eq!(runs.load(Ordering::SeqCst), 2);
-        let written = records(&memory);
-        let kinds: Vec<&str> = written.iter().filter_map(|r| r["kind"].as_str()).collect();
-        assert_eq!(kinds, vec!["intent", "outcome", "intent", "outcome"]);
-        assert_eq!(written[0]["dispatchId"], written[2]["dispatchId"]);
-        assert_ne!(written[0]["seq"], written[2]["seq"]);
-        // Read back, the two are attempts 1 and 2, both settled.
-        let report = read_report(&memory.read_ahead().unwrap_or_default());
-        assert!(report.unsettled.is_empty());
-        assert_eq!(report.next_seq, 3);
-    }
-
-    #[test]
-    fn an_append_after_a_torn_line_starts_a_line_of_its_own() {
-        let dir = std::env::temp_dir().join(format!(
-            "umbel-ahead-{}-{}",
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
-        ));
-        std::fs::create_dir_all(&dir).unwrap_or_else(|error| panic!("{error}"));
-        let path = dir.join("journal.ahead.jsonl");
-        let storage = FileStorage::new(path.clone());
-        assert!(storage.check_ahead().is_ok());
-        assert!(!path.exists(), "the check makes no file");
-        // A crash tore the last record.
-        std::fs::write(&path, br#"{"v":1,"kind":"intent","seq":1,"dispa"#)
-            .unwrap_or_else(|error| panic!("{error}"));
-        let line = b"{\"v\":1,\"kind\":\"intent\",\"seq\":2,\"dispatchId\":\"b\",\"command\":\"x\",\"at\":\"t\"}\n";
-        storage
-            .append_ahead(line)
-            .unwrap_or_else(|error| panic!("{error}"));
-        let report = read_report(&storage.read_ahead().unwrap_or_default());
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(report.unreadable, 1);
-        assert_eq!(report.unsettled.len(), 1, "the new intent is read");
-        assert_eq!(report.unsettled[0].dispatch_id, "b");
-    }
-
-    #[test]
-    fn a_second_open_of_one_set_of_policies_is_refused() {
-        let memory = Arc::new(Memory::default());
-        let policies = JournalPolicies::new()
-            .with("job-start", JournalPolicy::Required)
-            .with_storage(Arc::clone(&memory));
-        let health = policies.health();
-        assert!(policies.open(PathBuf::new(), None, BTreeMap::new()).is_ok());
-        let again = JournalPolicies {
-            health,
-            ..JournalPolicies::new()
+        let journal_sink: Arc<dyn JournalSink> = match opened_policies.as_ref() {
+            Some(opened) => Arc::new(PolicySink::new(
+                projector.journal_only_sink(),
+                opened,
+                Some(Arc::clone(&projector)),
+            )),
+            None => projector.journal_only_sink(),
         };
-        assert!(again.open(PathBuf::new(), None, BTreeMap::new()).is_err());
-    }
-
-    #[test]
-    fn the_report_pairs_outcomes_with_attempts_and_skips_a_torn_line() {
-        let file = concat!(
-            r#"{"v":1,"kind":"intent","seq":1,"dispatchId":"a","command":"x","at":"t"}"#,
-            "\n",
-            r#"{"v":1,"kind":"outcome","seq":1,"dispatchId":"a","success":true}"#,
-            "\n",
-            r#"{"v":1,"kind":"intent","seq":2,"dispatchId":"a","command":"x","at":"t"}"#,
-            "\n",
-            r#"{"v":1,"kind":"approval","dispatchId":"a","approval":{"via":"token"}}"#,
-            "\n",
-            r#"{"v":1,"kind":"intent","seq":3,"dispatchId":"b","command":"y","at":"t","input":{"k":1}}"#,
-            "\n",
-            r#"{"v":1,"kind":"outcome","seq":3,"dispatchId":"b","success":false,"code":"E"}"#,
-            "\n",
-            r#"{"v":1,"kind":"intent","seq":9,"dispa"#,
+        let sink: Arc<dyn JournalSink> = Arc::new(crate::events::ProjectingSink::new(
+            Arc::clone(&projector),
+            journal_sink,
+        ));
+        registry.set_journal(
+            afd::JournalRecorder::new(sink)
+                .with_record_failures(ws.config().journal.record_failures)
+                .with_on_error(|message| tracing::error!("journal: {message}")),
         );
-        let report = read_report(file.as_bytes());
-        assert_eq!(report.unreadable, 1);
-        assert_eq!(report.next_seq, 4);
-        assert_eq!(report.unsettled.len(), 1);
-        let left = &report.unsettled[0];
-        assert_eq!(
-            (left.dispatch_id.as_str(), left.attempt, left.seq),
-            ("a", 2, 2)
-        );
-        assert_eq!(left.approval, Some(json!({"via": "token"})));
     }
+    Ok(())
 }
+
+#[cfg(test)]
+#[path = "journal_policy_tests.rs"]
+mod tests;

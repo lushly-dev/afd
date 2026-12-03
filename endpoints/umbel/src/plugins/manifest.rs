@@ -39,7 +39,7 @@ pub use v7::MAX_INSTRUCTIONS_CHARS;
 
 /// The largest `component.path` file the host compiles.
 pub const MAX_COMPONENT_BYTES: u64 = 32 * 1024 * 1024;
-const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+pub(crate) const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 
 const TOP_KEYS: &[&str] = &[
     "manifest_version",

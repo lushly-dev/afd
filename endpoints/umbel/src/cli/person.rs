@@ -144,7 +144,11 @@ async fn verified(
         };
         // Decided and unexpired: a decision used after its expiry is refused like one never
         // decided.
-        if !read.live(service.now()) {
+        let now_ms = match service.now().await {
+            Ok(ms) => ms,
+            Err(error) => return failure(error),
+        };
+        if !read.live(now_ms) {
             return failure(expired(command));
         }
         match read.status {
@@ -162,7 +166,7 @@ async fn verified(
             Status::Approved => break read,
         }
     };
-    match service.spend(&decided.id).await {
+    match service.spend(&decided.id, Some(decided.expires_ms)).await {
         Ok(true) => {}
         Ok(false) => return failure(crate::person::not_decided(command)),
         Err(error) => return failure(crate::person::service::store_failure(&error)),

@@ -53,6 +53,8 @@ pub(crate) use doctor::{
 };
 pub(crate) use erasure_sweep::{Drained, ErasureDrain, ErasureSweeper};
 pub use error::{PluginError, codes};
+#[cfg(feature = "store-postgres")]
+pub(crate) use files::compute_plugin_artifact_entry;
 pub use files::{AssetFiles, DirFiles, PluginFiles};
 #[cfg(feature = "auth")]
 pub(crate) use grants::TASK_SPACE_UNREADABLE;

@@ -7,6 +7,7 @@ pub mod cache;
 pub mod files;
 mod pg_long_lived;
 mod pg_migrate;
+mod pg_state_authority;
 pub mod postgres;
 mod types;
 
@@ -33,6 +34,10 @@ pub(crate) use pg_long_lived::{
     check_prev_state_lookup_retirable_pg_unchecked, retire_prev_state_lookup_pg_unchecked,
 };
 pub use pg_migrate::{KEYRING_SCHEMA, KEYRING_SCHEMA_VERSION, KEYRING_TABLES, migrate_keyring};
+pub use pg_state_authority::{StateAuthorityProof, StatePrimaryIdentity, StateRebindReport};
+pub(crate) use pg_state_authority::{
+    bind_state_database_admin_pg, canonical_endpoint_with_ip, verify_state_authority_fence_tx,
+};
 pub use postgres::PostgresKeyring;
 #[cfg(test)]
 pub(crate) use types::MAX_EXTENDED_CHUNKS;
@@ -322,6 +327,118 @@ pub trait KeyringBackend: Send + Sync {
     /// [`StoreError`] on database error.
     fn pg_naming_key_fingerprint(&self) -> Result<Option<PgKeyringIdentity>, StoreError> {
         Ok(None)
+    }
+
+    /// Return the underlying runtime [`crate::connect::PgPool`] when backed by PostgreSQL (`None`
+    /// for file keyrings), enabling authority-locked lease commits.
+    fn pg_pool(&self) -> Option<&crate::connect::PgPool> {
+        None
+    }
+
+    /// Claim initial `@state` authority binding for `(primary, initial_nonce)` when absent.
+    ///
+    /// # Errors
+    /// [`StoreError::Conflict`] if already bound to a different primary or nonce.
+    fn claim_state_binding(
+        &self,
+        _primary: &StatePrimaryIdentity,
+        _initial_nonce: &str,
+    ) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    /// Advance `umbel_keyring.state_binding` fence from `(cur_seq, cur_nonce)` to `pending_nonce`.
+    ///
+    /// # Errors
+    /// [`StoreError::Conflict`] if authority was revoked or rebound.
+    fn advance_state_authority_fence(
+        &self,
+        primary: &StatePrimaryIdentity,
+        cur_seq: u64,
+        _cur_nonce: &str,
+        pending_nonce: &str,
+    ) -> Result<StateAuthorityProof, StoreError> {
+        Ok(StateAuthorityProof::new(
+            primary.clone(),
+            cur_seq.saturating_add(1),
+            pending_nonce.to_owned(),
+        ))
+    }
+
+    /// Verify read-only that `(primary, cur_seq, cur_nonce, pending_nonce)` matches
+    /// `umbel_keyring.state_binding`.
+    ///
+    /// # Errors
+    /// [`StoreError::Conflict`] if authority was revoked or rebound.
+    fn verify_state_authority_fence(
+        &self,
+        primary: &StatePrimaryIdentity,
+        cur_seq: u64,
+        cur_nonce: &str,
+        _pending_nonce: Option<&str>,
+    ) -> Result<StateAuthorityProof, StoreError> {
+        Ok(StateAuthorityProof::new(
+            primary.clone(),
+            cur_seq,
+            cur_nonce.to_owned(),
+        ))
+    }
+
+    /// Create or load an epoch key while verifying `authority` against `state_binding`.
+    ///
+    /// # Errors
+    /// [`StoreError::Conflict`] if `authority` is stale, or backend errors.
+    fn ensure_epoch_key_in_allocation_bound(
+        &self,
+        backend_id: &str,
+        schema_name: &str,
+        epoch: u64,
+        allocation: PeriodAllocation,
+        _authority: &StateAuthorityProof,
+    ) -> Result<(EpochKey, u64), StoreError> {
+        self.ensure_epoch_key_in_allocation(backend_id, schema_name, epoch, allocation)
+    }
+
+    /// Mark an epoch `'current'` while verifying `authority` against `state_binding`.
+    ///
+    /// # Errors
+    /// [`StoreError::Conflict`] if `authority` is stale, or backend errors.
+    fn mark_epoch_current_bound(
+        &self,
+        backend_id: &str,
+        schema_name: &str,
+        epoch: u64,
+        _authority: &StateAuthorityProof,
+    ) -> Result<(), StoreError> {
+        self.mark_epoch_current(backend_id, schema_name, epoch)
+    }
+
+    /// Mark an epoch `'retired'` while verifying `authority` against `state_binding`.
+    ///
+    /// # Errors
+    /// [`StoreError::Conflict`] if `authority` is stale, or backend errors.
+    fn mark_epoch_retired_bound(
+        &self,
+        backend_id: &str,
+        schema_name: &str,
+        epoch: u64,
+        _authority: &StateAuthorityProof,
+    ) -> Result<(), StoreError> {
+        self.mark_epoch_retired(backend_id, schema_name, epoch)
+    }
+
+    /// Destroy an epoch key while verifying `authority` against `state_binding`.
+    ///
+    /// # Errors
+    /// [`StoreError::Conflict`] if `authority` is stale, or backend errors.
+    fn destroy_epoch_key_bound(
+        &self,
+        backend_id: &str,
+        schema_name: &str,
+        epoch: u64,
+        _authority: &StateAuthorityProof,
+    ) -> Result<u64, StoreError> {
+        self.destroy_epoch_key(backend_id, schema_name, epoch)
     }
 
     /// Record a verified keyring backup timestamp (`store-keyring-verify`, section 4.7).
@@ -823,6 +940,100 @@ impl Keyring {
     ///
     /// # Errors
     /// [`StoreError`] on database error.
+    pub(crate) fn ensure_epoch_key_in_allocation_bound(
+        &self,
+        backend_id: &str,
+        schema_name: &str,
+        epoch: u64,
+        allocation: PeriodAllocation,
+        authority: &StateAuthorityProof,
+    ) -> Result<(EpochKey, u64), StoreError> {
+        let gen_before = self.cache.maybe_refresh(self.backend.as_ref())?;
+        let (key, period_id) = self.backend.ensure_epoch_key_in_allocation_bound(
+            backend_id,
+            schema_name,
+            epoch,
+            allocation,
+            authority,
+        )?;
+        self.cache
+            .insert_epoch(backend_id, schema_name, epoch, key.clone(), gen_before);
+        self.notify_reaper();
+        Ok((key, period_id))
+    }
+
+    pub(crate) fn mark_epoch_current_bound(
+        &self,
+        backend_id: &str,
+        schema_name: &str,
+        epoch: u64,
+        authority: &StateAuthorityProof,
+    ) -> Result<(), StoreError> {
+        self.backend
+            .mark_epoch_current_bound(backend_id, schema_name, epoch, authority)
+    }
+
+    pub(crate) fn mark_epoch_retired_bound(
+        &self,
+        backend_id: &str,
+        schema_name: &str,
+        epoch: u64,
+        authority: &StateAuthorityProof,
+    ) -> Result<(), StoreError> {
+        self.backend
+            .mark_epoch_retired_bound(backend_id, schema_name, epoch, authority)
+    }
+
+    pub(crate) fn destroy_epoch_key_bound(
+        &self,
+        backend_id: &str,
+        schema_name: &str,
+        epoch: u64,
+        authority: &StateAuthorityProof,
+    ) -> Result<u64, StoreError> {
+        let new_gen =
+            self.backend
+                .destroy_epoch_key_bound(backend_id, schema_name, epoch, authority)?;
+        self.cache.evict_epoch(backend_id, schema_name, epoch);
+        let _ = self.cache.force_refresh(self.backend.as_ref());
+        self.notify_reaper();
+        Ok(new_gen)
+    }
+
+    pub(crate) fn pg_pool(&self) -> Option<&crate::connect::PgPool> {
+        self.backend.pg_pool()
+    }
+
+    pub(crate) fn claim_state_binding(
+        &self,
+        primary: &StatePrimaryIdentity,
+        initial_nonce: &str,
+    ) -> Result<(), StoreError> {
+        self.backend.claim_state_binding(primary, initial_nonce)
+    }
+
+    pub(crate) fn advance_state_authority_fence(
+        &self,
+        primary: &StatePrimaryIdentity,
+        cur_seq: u64,
+        cur_nonce: &str,
+        pending_nonce: &str,
+    ) -> Result<StateAuthorityProof, StoreError> {
+        self.backend
+            .advance_state_authority_fence(primary, cur_seq, cur_nonce, pending_nonce)
+    }
+
+    pub(crate) fn verify_state_authority_fence(
+        &self,
+        primary: &StatePrimaryIdentity,
+        cur_seq: u64,
+        cur_nonce: &str,
+        pending_nonce: Option<&str>,
+    ) -> Result<StateAuthorityProof, StoreError> {
+        self.backend
+            .verify_state_authority_fence(primary, cur_seq, cur_nonce, pending_nonce)
+    }
+
     /// Return the PostgreSQL keyring's cluster/database and `naming` row identity, or `None` for
     /// non-PostgreSQL keyrings.
     ///

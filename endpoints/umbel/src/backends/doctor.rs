@@ -7,15 +7,22 @@ use std::sync::Arc;
 use umbel_store::ServerInfo;
 use umbel_store::conformance::CertificationScope;
 use umbel_store_postgres::{
-    KeyService, KeyServiceDescriptor, KeyState, Keyring, NAMING_KEY, PgPool, SCHEMA_VERSION,
-    SchemaName, check_database_schemas, check_keyring_separation, check_rls, check_schema_version,
-    check_server_support, inspect_space_epochs, space_schema_exists, today_utc,
+    DEFAULT_INSTANCE_LIVE_TTL_MS, KeyService, KeyServiceDescriptor, KeyState, Keyring, NAMING_KEY,
+    PgPool, PgStateContext, SCHEMA_VERSION, STATE_SPACE_NAME, SchemaName, check_database_schemas,
+    check_keyring_separation, check_rls, check_schema_version, check_server_support,
+    check_state_rls, inspect_space_epochs, space_schema_exists, today_utc,
 };
 
 use super::cert::{CertFailure, verify_backend_certification};
+use super::config_digest::{
+    VerifiedBackendIdentity, bind_host_keys_digest, deployment_config_digest,
+    has_configured_mounted_plugin, read_host_keys_digest_readonly,
+};
 use super::postgres::{connect_backend_runtime, open_keyring};
+use super::state::{CLOCK_SKEW_WARN_MS, check_local_state_empty};
 use crate::doctor::Check;
-use crate::workspace::{BackendConfig, Config, KeyringConfig};
+use crate::plugins::CompiledCatalog;
+use crate::workspace::{BackendConfig, Config, Instances, KeyringConfig};
 
 /// Warn when the keyring root key is older than 400 days (section 4.7, 7.2).
 const ROOT_KEY_MAX_AGE_DAYS: i64 = 400;
@@ -29,8 +36,16 @@ struct LiveBackend<'a> {
     schema_ok: bool,
 }
 
-/// Run all 14 phase 6 doctor checks (`backends.*`, `keyring.*`, `store.epochs`).
-pub(crate) fn checks(config: &Config, root: &Path, now_ms: i64) -> Vec<Check> {
+/// Run all 14 phase 6 doctor checks (`backends.*`, `keyring.*`, `store.epochs`, `deployment.*`).
+pub(crate) fn checks(
+    config: &Config,
+    root: &Path,
+    call_limits: Result<crate::workspace::CallLimits, String>,
+    override_now_ms: Option<i64>,
+    catalog: Option<&CompiledCatalog>,
+    loaded_plugin_digests: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
+) -> Vec<Check> {
+    let now_ms = override_now_ms.unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
     let mut out = Vec::with_capacity(14);
     let mut live: Vec<LiveBackend<'_>> = Vec::new();
     let mut unreachable = Vec::new();
@@ -267,6 +282,21 @@ pub(crate) fn checks(config: &Config, root: &Path, now_ms: i64) -> Vec<Check> {
         now_ms,
     ));
 
+    // 15–17. deployment.{local_state, config, clock} when shared or deployment.state is configured.
+    if config.backends.instances == Instances::Shared || config.backends.state.is_some() {
+        out.extend(check_deployment(
+            config,
+            root,
+            call_limits,
+            &live,
+            opened_kr.map(|k| &k.keyring),
+            opened_kr.and_then(|k| k.pg_pool.as_ref()),
+            override_now_ms,
+            catalog,
+            loaded_plugin_digests,
+        ));
+    }
+
     out
 }
 
@@ -374,6 +404,20 @@ fn check_rls_all(
         }
     }
 
+    // Account for `deployment.state` when configured so `backends.rls` never passes while skipping
+    // `@state` on an unreachable or uninitialized backend.
+    if let Some(state_backend_id) = config.backends.state.as_deref() {
+        match live.iter().find(|b| b.config.id == state_backend_id) {
+            None => errors.push(format!(
+                "@state: assigned backend `{state_backend_id}` is unreachable; state RLS not verified"
+            )),
+            Some(b) if !b.schema_ok => missing.push(format!(
+                "@state: assigned backend `{state_backend_id}` has no initialized Umbel metadata schema; state RLS not verified"
+            )),
+            Some(_) => {}
+        }
+    }
+
     for b in live {
         if !b.schema_ok {
             continue;
@@ -383,8 +427,10 @@ fn check_rls_all(
             .iter()
             .filter(|space| config.backends.backend_of(&space.id) == b.config.id)
             .collect();
+        let has_state = config.backends.state.as_deref() == Some(b.config.id.as_str());
         let mut schemas = Vec::new();
-        if !configured_spaces.is_empty() {
+        let mut state_schema: Option<SchemaName> = None;
+        if !configured_spaces.is_empty() || has_state {
             match &naming_key_result {
                 Some(Ok(nk)) => {
                     for space in &configured_spaces {
@@ -400,6 +446,21 @@ fn check_rls_all(
                             Err(err) => errors.push(format!(
                                 "{}: space `{}` schema check failed: {err}",
                                 b.config.id, space.id
+                            )),
+                        }
+                    }
+                    if has_state {
+                        let schema = SchemaName::for_space(nk, STATE_SPACE_NAME);
+                        match space_schema_exists(&b.pool, &schema) {
+                            Ok(true) => state_schema = Some(schema),
+                            Ok(false) => missing.push(format!(
+                                "{}: configured @state schema `{}` is missing",
+                                b.config.id,
+                                schema.as_str()
+                            )),
+                            Err(err) => errors.push(format!(
+                                "{}: @state schema check failed: {err}",
+                                b.config.id
                             )),
                         }
                     }
@@ -427,6 +488,17 @@ fn check_rls_all(
             Ok(report) if report.is_ok() => {}
             Ok(report) => missing.push(format!("{}: {}", b.config.id, report.missing.join(", "))),
             Err(err) => errors.push(format!("{}: {err}", b.config.id)),
+        }
+        if let Some(st_schema) = &state_schema {
+            match check_state_rls(&b.pool, st_schema) {
+                Ok(report) if report.is_ok() => {}
+                Ok(report) => missing.push(format!(
+                    "{} (@state): {}",
+                    b.config.id,
+                    report.missing.join(", ")
+                )),
+                Err(err) => errors.push(format!("{} (@state): {err}", b.config.id)),
+            }
         }
     }
     if !errors.is_empty() {
@@ -492,8 +564,11 @@ fn check_keyring(
     let opens = Check::pass(
         "keyring.opens",
         match kr_cfg {
-            KeyringConfig::Files => "file keyring opens and passes state validation",
-            KeyringConfig::Postgres { .. } => "PostgreSQL keyring opens at schema version 1",
+            KeyringConfig::Files => "file keyring opens and passes state validation".to_owned(),
+            KeyringConfig::Postgres { .. } => format!(
+                "PostgreSQL keyring opens at schema version {}",
+                umbel_store_postgres::KEYRING_SCHEMA_VERSION
+            ),
         },
     );
 
@@ -672,7 +747,8 @@ fn check_store_epochs(
     let Some(keyring) = keyring else {
         return Check::skip("store.epochs", "needs an open keyring");
     };
-    let has_pg_spaces = !config.backends.space_backends.is_empty();
+    let has_pg_spaces =
+        !config.backends.space_backends.is_empty() || config.backends.state.is_some();
     let naming_key = match keyring.load_long_lived_key(NAMING_KEY) {
         Ok(nk) => nk,
         Err(err) => {
@@ -739,40 +815,67 @@ fn check_store_epochs(
         match inspect_space_epochs(&b.pool, keyring, &b.config.id, &schema) {
             Ok(diag) => {
                 checked += 1;
-                if !diag.retired_epochs_in_use.is_empty() {
-                    let detail: Vec<String> = diag
-                        .retired_epochs_in_use
-                        .iter()
-                        .map(|(ep, rows)| format!("epoch {ep} ({rows} row(s))"))
-                        .collect();
-                    fails.push(format!(
-                        "{}: EpochInUse — retired epoch(s) still referenced: {}",
-                        space.id,
-                        detail.join(", ")
-                    ));
-                }
-                let overdue_epochs = diag
-                    .current_epoch_started_at
-                    .map(|started| {
-                        let elapsed_hours =
-                            u64::try_from((now_ms - started).max(0) / MS_PER_HOUR).unwrap_or(0);
-                        (elapsed_hours / b.config.rotate_hours.max(1)).saturating_sub(1)
-                    })
-                    .unwrap_or(0);
-                let lag = diag.epochs_behind.max(overdue_epochs);
-                if lag >= 4 {
-                    fails.push(format!(
-                        "{}: epoch rotation is {lag} epoch(s) late (current {}, live {:?}, {} row(s) below current)",
-                        space.id, diag.current_epoch, diag.live_epochs, diag.rows_below_current
-                    ));
-                } else if lag >= 1 {
-                    warns.push(format!(
-                        "{}: epoch rotation is {lag} epoch(s) late (current {}, live {:?}, {} row(s) below current)",
-                        space.id, diag.current_epoch, diag.live_epochs, diag.rows_below_current
-                    ));
-                }
+                record_epoch_diagnostics(
+                    space.id.as_str(),
+                    &diag,
+                    now_ms,
+                    b.config.rotate_hours,
+                    &mut fails,
+                    &mut warns,
+                );
             }
             Err(err) => fails.push(format!("{}: {err}", space.id)),
+        }
+    }
+
+    // Also inspect `@state` epoch status when `deployment.state` is configured.
+    if let Some(state_backend_id) = config.backends.state.as_deref() {
+        match live.iter().find(|b| b.config.id == state_backend_id) {
+            None => fails.push(format!(
+                "@state: assigned backend `{state_backend_id}` is unreachable; epochs not verified"
+            )),
+            Some(b) if !b.schema_ok => fails.push(format!(
+                "@state: assigned backend `{state_backend_id}` has no initialized Umbel metadata schema; epochs not verified"
+            )),
+            Some(b) => {
+                let schema = SchemaName::for_space(&naming_key, STATE_SPACE_NAME);
+                match space_schema_exists(&b.pool, &schema) {
+                    Ok(true) => {
+                        let ctx = PgStateContext::new(
+                            b.pool.clone(),
+                            Arc::clone(keyring),
+                            b.config.id.clone(),
+                            schema,
+                            b.config.rotate_hours,
+                        );
+                        let res = crate::store::run_off_runtime(|| {
+                            let admin = ctx.key_admin();
+                            let _ = admin.verify_current_epoch_readonly()?;
+                            admin.inspect_epochs()
+                        });
+                        match res {
+                            Ok(diag) => {
+                                checked += 1;
+                                record_epoch_diagnostics(
+                                    "@state",
+                                    &diag,
+                                    now_ms,
+                                    b.config.rotate_hours,
+                                    &mut fails,
+                                    &mut warns,
+                                );
+                            }
+                            Err(err) => fails.push(format!("@state: {err}")),
+                        }
+                    }
+                    Ok(false) => fails.push(format!(
+                        "@state: configured @state schema `{}` does not exist on backend `{}`",
+                        schema.as_str(),
+                        b.config.id
+                    )),
+                    Err(err) => fails.push(format!("@state: {err}")),
+                }
+            }
         }
     }
 
@@ -799,6 +902,524 @@ fn check_store_epochs(
             format!("{checked} PostgreSQL space(s) on current epoch with no overdue rotation"),
         )
     }
+}
+
+fn record_epoch_diagnostics(
+    label: &str,
+    diag: &umbel_store_postgres::SpaceEpochDiagnostics,
+    now_ms: i64,
+    rotate_hours: u64,
+    fails: &mut Vec<String>,
+    warns: &mut Vec<String>,
+) {
+    if !diag.retired_epochs_in_use.is_empty() {
+        let detail: Vec<String> = diag
+            .retired_epochs_in_use
+            .iter()
+            .map(|(ep, rows)| format!("epoch {ep} ({rows} row(s))"))
+            .collect();
+        fails.push(format!(
+            "{label}: EpochInUse — retired epoch(s) still referenced: {}",
+            detail.join(", ")
+        ));
+    }
+    let overdue_epochs = diag
+        .current_epoch_started_at
+        .map(|started| {
+            let elapsed_hours = u64::try_from((now_ms - started).max(0) / MS_PER_HOUR).unwrap_or(0);
+            (elapsed_hours / rotate_hours.max(1)).saturating_sub(1)
+        })
+        .unwrap_or(0);
+    let lag = diag.epochs_behind.max(overdue_epochs);
+    if lag >= 4 {
+        fails.push(format!(
+            "{label}: epoch rotation is {lag} epoch(s) late (current {}, live {:?}, {} row(s) below current)",
+            diag.current_epoch, diag.live_epochs, diag.rows_below_current
+        ));
+    } else if lag >= 1 {
+        warns.push(format!(
+            "{label}: epoch rotation is {lag} epoch(s) late (current {}, live {:?}, {} row(s) below current)",
+            diag.current_epoch, diag.live_epochs, diag.rows_below_current
+        ));
+    }
+}
+
+/// Shared-deployment checks: `deployment.local_state`, `deployment.config`, and `deployment.clock`
+/// (phase 6 specification, sections 5.4, 5.5, 5.6 and 7.2).
+#[allow(clippy::too_many_arguments)]
+fn check_deployment(
+    config: &Config,
+    root: &Path,
+    call_limits: Result<crate::workspace::CallLimits, String>,
+    live: &[LiveBackend<'_>],
+    keyring: Option<&Arc<Keyring>>,
+    keyring_pool: Option<&PgPool>,
+    override_now_ms: Option<i64>,
+    catalog: Option<&CompiledCatalog>,
+    loaded_plugin_digests: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
+) -> [Check; 3] {
+    // 1. deployment.local_state
+    let local_state = if config.backends.instances == Instances::Shared {
+        let leftovers = check_local_state_empty(root);
+        if leftovers.is_empty() {
+            Check::pass(
+                "deployment.local_state",
+                "no local host-state files present in shared deployment",
+            )
+        } else {
+            Check::fail(
+                "deployment.local_state",
+                format!(
+                    "local state files present in shared deployment: {}",
+                    leftovers.join(", ")
+                ),
+                "Remove stale local state files before starting in shared mode, or keep `deployment.instances = \"single\"` until local state has been migrated.",
+            )
+        }
+    } else {
+        Check::pass(
+            "deployment.local_state",
+            "single-instance deployment permits local state files",
+        )
+    };
+
+    let Some(state_backend_id) = config.backends.state.as_deref() else {
+        return [
+            local_state,
+            Check::skip("deployment.config", "no deployment.state configured"),
+            Check::skip("deployment.clock", "no deployment.state configured"),
+        ];
+    };
+    let Some(backend) = live.iter().find(|b| b.config.id == state_backend_id) else {
+        return [
+            local_state,
+            Check::skip(
+                "deployment.config",
+                "deployment.state backend is unreachable",
+            ),
+            Check::skip(
+                "deployment.clock",
+                "deployment.state backend is unreachable",
+            ),
+        ];
+    };
+    if !backend.schema_ok {
+        return [
+            local_state,
+            Check::skip(
+                "deployment.config",
+                "deployment.state backend schema is not initialized",
+            ),
+            Check::skip(
+                "deployment.clock",
+                "deployment.state backend schema is not initialized",
+            ),
+        ];
+    }
+    let Some(keyring) = keyring else {
+        return [
+            local_state,
+            Check::skip(
+                "deployment.config",
+                "needs an open keyring to inspect @state deployment instances",
+            ),
+            Check::skip(
+                "deployment.clock",
+                "needs an open keyring to inspect @state clock",
+            ),
+        ];
+    };
+    let naming_key = match keyring.load_long_lived_key(NAMING_KEY) {
+        Ok(nk) => nk,
+        Err(err) => {
+            return [
+                local_state,
+                Check::fail(
+                    "deployment.config",
+                    format!("cannot load keyring naming key to inspect @state: {err}"),
+                    "Restore the keyring naming key or run `umbel call store-init` on a new deployment.",
+                ),
+                Check::skip("deployment.clock", "needs keyring naming key"),
+            ];
+        }
+    };
+    let state_schema = SchemaName::for_space(&naming_key, STATE_SPACE_NAME);
+    match space_schema_exists(&backend.pool, &state_schema) {
+        Ok(true) => {}
+        Ok(false) => {
+            return [
+                local_state,
+                Check::fail(
+                    "deployment.config",
+                    format!(
+                        "@state schema `{}` does not exist on backend `{state_backend_id}`",
+                        state_schema.as_str()
+                    ),
+                    "Run `umbel call store-init` to provision the @state schema.",
+                ),
+                Check::skip("deployment.clock", "@state schema is not initialized"),
+            ];
+        }
+        Err(err) => {
+            return [
+                local_state,
+                Check::fail(
+                    "deployment.config",
+                    format!("@state schema lookup failed: {err}"),
+                    "Check state backend connectivity and runtime role permissions.",
+                ),
+                Check::skip("deployment.clock", "@state schema lookup failed"),
+            ];
+        }
+    }
+
+    let ctx = PgStateContext::new(
+        backend.pool.clone(),
+        Arc::clone(keyring),
+        backend.config.id.clone(),
+        state_schema,
+        backend.config.rotate_hours,
+    );
+    let mut backend_identities = std::collections::BTreeMap::new();
+    let mut identity_err: Option<String> = None;
+    for b in live {
+        match crate::store::run_off_runtime(|| b.pool.probe_database_identity()) {
+            Ok((system_identifier, database)) => {
+                backend_identities.insert(
+                    b.config.id.clone(),
+                    VerifiedBackendIdentity {
+                        system_identifier,
+                        database,
+                    },
+                );
+            }
+            Err(err) => {
+                identity_err = Some(format!(
+                    "backend `{}` identity probe failed: {err}",
+                    b.config.id
+                ));
+                break;
+            }
+        }
+    }
+    let keyring_identity = match (identity_err.as_ref(), keyring_pool) {
+        (None, Some(pool)) => {
+            match crate::store::run_off_runtime(|| pool.probe_database_identity()) {
+                Ok((system_identifier, database)) => Some(VerifiedBackendIdentity {
+                    system_identifier,
+                    database,
+                }),
+                Err(err) => {
+                    identity_err = Some(format!("keyring identity probe failed: {err}"));
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
+    let my_version = env!("CARGO_PKG_VERSION");
+
+    // 2. deployment.config — check local config validity (`call_limits`, backend identities) BEFORE
+    //    skipping offline mounted-plugin peer comparison so invalid limits are never hidden by SKIP.
+    let config_check = match call_limits {
+        Err(parse_err) => Check::fail(
+            "deployment.config",
+            format!("cannot compute canonical deployment configuration digest: {parse_err}"),
+            "Fix [limits] compiled_calls / compiled_timeout_ms in umbel.toml and re-run workspace-doctor.",
+        ),
+        Ok(_)
+            if loaded_plugin_digests.is_none()
+                && has_configured_mounted_plugin(config, root, catalog) =>
+        {
+            Check::skip(
+                "deployment.config",
+                "offline doctor lacks live mounted-plugin schemas needed to compare against shared peers; run workspace-doctor on a sealed host",
+            )
+        }
+        Ok(_) if identity_err.is_some() => Check::fail(
+            "deployment.config",
+            format!(
+                "cannot compute canonical deployment configuration digest: {}",
+                identity_err.as_deref().unwrap_or_default()
+            ),
+            "Ensure all assigned backends, keyring, gateway keys, and plugins are valid and reachable.",
+        ),
+        Ok(limits) => match deployment_config_digest(
+            config,
+            root,
+            limits,
+            &backend_identities,
+            keyring_identity.as_ref(),
+            catalog,
+            loaded_plugin_digests,
+            #[cfg(feature = "auth")]
+            None,
+            #[cfg(feature = "auth")]
+            None,
+            #[cfg(feature = "auth")]
+            None,
+        )
+        .map_err(|e| e.to_string())
+        {
+            Err(err) => Check::fail(
+                "deployment.config",
+                format!("cannot compute canonical deployment configuration digest: {err}"),
+                "Ensure all assigned backends, keyring, gateway keys, and plugins are valid and reachable.",
+            ),
+            Ok(ref base_digest) => match crate::store::run_off_runtime(|| {
+                // Verify all durable `move-receipt:*` and `host-keys:sealed` anchors first so
+                // doctor never reports PASS when a missing or rolled-back signing key would fail
+                // startup even with zero live peers (Opus I2 + Astra I1).
+                ctx.key_admin().verify_all_move_receipt_keys()?;
+                match read_host_keys_digest_readonly(ctx.keyring())? {
+                    Some(keys_digest) => {
+                        let bound = bind_host_keys_digest(base_digest, &keys_digest);
+                        ctx.deployment_registry().check_peers_compatible(
+                            my_version,
+                            &bound,
+                            DEFAULT_INSTANCE_LIVE_TTL_MS,
+                        )
+                    }
+                    None => {
+                        let peers = ctx
+                            .deployment_registry()
+                            .list_live_instances(DEFAULT_INSTANCE_LIVE_TTL_MS)?;
+                        if !peers.is_empty() {
+                            return Err(umbel_store::StoreError::Corrupt(
+                                "live peer instance(s) are registered while one or more `host:*` keys are missing from the keyring"
+                                    .to_owned(),
+                            ));
+                        }
+                        Ok(peers)
+                    }
+                }
+            }) {
+                Ok(peers) => Check::pass(
+                    "deployment.config",
+                    if peers.is_empty() {
+                        "no live peer instances registered; configuration digest verified"
+                            .to_owned()
+                    } else {
+                        format!(
+                            "{} live peer instance(s) match configuration digest and binary version compatibility",
+                            peers.len()
+                        )
+                    },
+                ),
+                Err(err) => Check::fail(
+                    "deployment.config",
+                    err.to_string(),
+                    "Deploy the same umbel.toml and compatible Umbel binary versions (within one minor release) across all instances in this shared deployment.",
+                ),
+            },
+        },
+    };
+
+    // 3. deployment.clock (warn when |local - db| > 5_000 ms, section 5.4).
+    // In production (`override_now_ms == None`), sample the local wall clock right alongside the
+    // database query via `clock_skew_ms()` so earlier diagnostic checks never count as skew.
+    let skew_result = crate::store::run_off_runtime(|| match override_now_ms {
+        Some(fixed_ms) => ctx
+            .query_db_clock_ms()
+            .map(|db_ms| fixed_ms.saturating_sub(db_ms)),
+        None => ctx
+            .deployment_registry()
+            .clock_skew_ms()
+            .map(|(_, _, skew)| skew),
+    });
+    let clock_check = match skew_result {
+        Ok(skew_ms) => {
+            if skew_ms.abs() > CLOCK_SKEW_WARN_MS {
+                Check::warn(
+                    "deployment.clock",
+                    format!(
+                        "local host clock differs from state database clock by {skew_ms} ms (threshold: +/-{CLOCK_SKEW_WARN_MS} ms)"
+                    ),
+                    "Synchronize this machine's NTP clock with the PostgreSQL state server (section 5.4).",
+                )
+            } else {
+                Check::pass(
+                    "deployment.clock",
+                    format!("host clock within {skew_ms} ms of PostgreSQL clock_timestamp()"),
+                )
+            }
+        }
+        Err(err) => Check::fail(
+            "deployment.clock",
+            format!("cannot read PostgreSQL clock_timestamp(): {err}"),
+            "Check state backend connectivity and retry.",
+        ),
+    };
+
+    [local_state, config_check, clock_check]
+}
+
+/// Inspect `journal.readable` and `events.consistent` directly against the PostgreSQL `@state`
+/// event log when `deployment.instances = "shared"`, instead of checking local `state/` files.
+pub(crate) fn shared_journal_and_events_checks(
+    config: &Config,
+    root: &Path,
+    spaces: Option<&[crate::workspace::SpaceId]>,
+) -> [Check; 2] {
+    let Some(state_id) = config.backends.state.as_deref() else {
+        return [
+            Check::fail(
+                "journal.readable",
+                "shared deployment has no deployment.state backend configured",
+                "Configure deployment.state in umbel.toml.",
+            ),
+            Check::skip(
+                "events.consistent",
+                "no deployment.state backend configured",
+            ),
+        ];
+    };
+    let backend = match super::postgres::find_backend(config, state_id) {
+        Ok(b) => b,
+        Err(err) => {
+            return [
+                Check::fail(
+                    "journal.readable",
+                    format!("cannot locate state backend `{state_id}`: {err}"),
+                    "Check [backends] and [deployment] in umbel.toml.",
+                ),
+                Check::skip("events.consistent", "state backend unavailable"),
+            ];
+        }
+    };
+    let pool = match super::postgres::connect_backend_runtime(config, root, backend) {
+        Ok(p) => p,
+        Err(err) => {
+            return [
+                Check::fail(
+                    "journal.readable",
+                    format!("cannot connect to shared state backend `{state_id}`: {err}"),
+                    "Check PostgreSQL connectivity and runtime credentials.",
+                ),
+                Check::skip("events.consistent", "shared state backend unreachable"),
+            ];
+        }
+    };
+    let opened_kr = match super::postgres::open_keyring(config, root, false) {
+        Ok(k) => k,
+        Err(err) => {
+            return [
+                Check::fail(
+                    "journal.readable",
+                    format!("cannot open keyring to verify shared journal: {err}"),
+                    "Check keyring availability and retry.",
+                ),
+                Check::skip("events.consistent", "keyring unavailable"),
+            ];
+        }
+    };
+    let naming = match opened_kr.keyring.load_long_lived_key(NAMING_KEY) {
+        Ok(nk) => nk,
+        Err(err) => {
+            return [
+                Check::fail(
+                    "journal.readable",
+                    format!("cannot load naming key for @state schema: {err}"),
+                    "Run `umbel call store-init` to initialize the backend.",
+                ),
+                Check::skip("events.consistent", "naming key unavailable"),
+            ];
+        }
+    };
+    let state_schema = SchemaName::for_space(&naming, STATE_SPACE_NAME);
+    match space_schema_exists(&pool, &state_schema) {
+        Ok(true) => {}
+        Ok(false) => {
+            return [
+                Check::fail(
+                    "journal.readable",
+                    format!(
+                        "shared @state schema `{}` is not initialized",
+                        state_schema.as_str()
+                    ),
+                    "Run `umbel call store-init` with admin credentials to provision @state.",
+                ),
+                Check::skip("events.consistent", "@state schema not initialized"),
+            ];
+        }
+        Err(err) => {
+            return [
+                Check::fail(
+                    "journal.readable",
+                    format!("cannot inspect @state schema: {err}"),
+                    "Check PostgreSQL connectivity and retry.",
+                ),
+                Check::skip("events.consistent", "@state schema inspection failed"),
+            ];
+        }
+    }
+    let ctx = PgStateContext::new(
+        pool,
+        Arc::clone(&opened_kr.keyring),
+        state_id.to_owned(),
+        state_schema,
+        backend.rotate_hours,
+    );
+    let log = umbel_store_postgres::PgEventLog::new(ctx, Arc::new(crate::events::HostProjection));
+    let space_names: Option<Vec<String>> =
+        spaces.map(|list| list.iter().map(|sp| sp.as_str().to_owned()).collect());
+    let report = match log.verify_consistency_snapshot(space_names.as_deref(), |view| {
+        crate::events::entry_of(view).map(|_| ())
+    }) {
+        Ok(report) => report,
+        Err(err) => {
+            return [
+                Check::fail(
+                    "journal.readable",
+                    format!("shared PostgreSQL journal cannot be read: {err}"),
+                    "Inspect @state journal integrity and run `umbel call event-rebuild` if needed.",
+                ),
+                Check::skip("events.consistent", "shared journal unreadable"),
+            ];
+        }
+    };
+    if let Some(err) = report.journal_error {
+        return [
+            Check::fail(
+                "journal.readable",
+                format!("shared PostgreSQL journal cannot be read: {err}"),
+                "Inspect @state journal integrity and run `umbel call event-rebuild` if needed.",
+            ),
+            Check::skip("events.consistent", "shared journal unreadable"),
+        ];
+    }
+    let journal_check = Check::pass(
+        "journal.readable",
+        format!(
+            "shared PostgreSQL journal readable ({} retained entries)",
+            report.journal_entries
+        ),
+    );
+    let Some(spaces) = spaces else {
+        return [
+            journal_check,
+            Check::skip("events.consistent", "no declared spaces"),
+        ];
+    };
+    if let Some(err) = report.events_error {
+        return [
+            journal_check,
+            Check::fail(
+                "events.consistent",
+                err,
+                "Run `umbel call event-rebuild` to rebuild event streams from the shared journal.",
+            ),
+        ];
+    }
+    let events_check = Check::pass(
+        "events.consistent",
+        format!(
+            "shared PostgreSQL event streams consistent across {} space(s) ({} events)",
+            spaces.len(),
+            report.total_events
+        ),
+    );
+    [journal_check, events_check]
 }
 
 fn check_software_token_policy(desc: &KeyServiceDescriptor, allow_software: bool) -> Option<Check> {

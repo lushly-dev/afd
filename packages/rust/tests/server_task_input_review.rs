@@ -2399,3 +2399,120 @@ async fn reads_keeps_input_once_so_the_check_and_the_run_agree() {
         assert_eq!(store.asked.load(Ordering::SeqCst), 1);
     }
 }
+
+#[tokio::test]
+async fn delayed_handler_started_ack_past_confirmation_expiry_never_runs_handler() {
+    struct AdvancingHandlerStartedStore {
+        inner: InMemoryTaskStore,
+        clock: afd::ManualClock,
+    }
+    #[async_trait]
+    impl TaskStore for AdvancingHandlerStartedStore {
+        async fn create(&self, record: TaskRecord) -> Result<(), TaskStoreError> {
+            self.inner.create(record).await
+        }
+        async fn get(
+            &self,
+            id: &str,
+            owner: &TaskOwner,
+        ) -> Result<Option<TaskRecord>, TaskStoreError> {
+            self.inner.get(id, owner).await
+        }
+        async fn update(
+            &self,
+            id: &str,
+            owner: &TaskOwner,
+            change: TaskChange,
+        ) -> Result<(), TaskStoreError> {
+            let is_handler_started = matches!(change, TaskChange::HandlerStarted { .. });
+            self.inner.update(id, owner, change).await?;
+            if is_handler_started {
+                // Simulate a delayed store acknowledgement during which the confirmation expires.
+                self.clock
+                    .advance(DEFAULT_TASK_FORM_TIMEOUT_MS as i64 + 100);
+            }
+            Ok(())
+        }
+        async fn apply_update(
+            &self,
+            id: &str,
+            owner: &TaskOwner,
+            change: TaskChange,
+        ) -> Result<Option<bool>, TaskStoreError> {
+            let is_handler_started = matches!(change, TaskChange::HandlerStarted { .. });
+            let res = self.inner.apply_update(id, owner, change).await?;
+            if is_handler_started {
+                self.clock
+                    .advance(DEFAULT_TASK_FORM_TIMEOUT_MS as i64 + 100);
+            }
+            Ok(res)
+        }
+        async fn expire(&self, now: i64) -> Result<u64, TaskStoreError> {
+            self.inner.expire(now).await
+        }
+    }
+
+    let clock = fixed_clock(NOW_MS);
+    let runs = Arc::new(AtomicUsize::new(0));
+    let reg = Arc::new(CommandRegistry::new());
+    reg.set_allow_task_input(true);
+    reg.register(exposed(
+        CommandDefinition::new(
+            "job-c-delay",
+            "Confirm",
+            vec![],
+            CountHandler(Arc::clone(&runs)),
+        )
+        .with_confirm_prompt("Run?")
+        .with_task(TaskSupport::Optional),
+    ))
+    .unwrap();
+    let server = identifying_hook(
+        McpServer::new(reg, "srv", "1.0.0")
+            .with_confirmations(ConfirmationMode::Enforce)
+            .with_task_store(AdvancingHandlerStartedStore {
+                inner: InMemoryTaskStore::new(),
+                clock: clock.clone(),
+            })
+            .with_clock(clock)
+            .with_task_options(
+                TaskOptions::new()
+                    .with_max_run_ms(60 * 60_000)
+                    .with_ttl_ms(60 * 60_000)
+                    .with_check_interval_ms(2)
+                    .with_callers_identified_by_hook()
+                    .with_allow_input(true),
+            ),
+    );
+    let id = send_http(
+        &server,
+        None,
+        "tools/call",
+        json!({ "name": "job-c-delay", "arguments": {} }),
+        Caps::TASKS_FORM,
+        &[("x-actor", "alice")],
+    )
+    .await["result"]["taskId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let k1 = wait_question(&server, None, &id, Caps::TASKS_FORM, None).await;
+    send_http(
+        &server,
+        None,
+        "tasks/update",
+        json!({ "taskId": id, "inputResponses": { &k1: { "action": "accept", "content": { "confirm": true } } } }),
+        Caps::TASKS_FORM,
+        &[("x-actor", "alice")],
+    )
+    .await;
+    let done = wait_terminal(&server, None, &id, Caps::TASKS_FORM).await;
+    assert_eq!(done["result"]["status"], "completed", "{done}");
+    let err = &done["result"]["result"]["structuredContent"]["error"];
+    assert_eq!(err["code"], error_codes::CONFIRMATION_REQUIRED, "{done}");
+    assert_eq!(
+        runs.load(Ordering::SeqCst),
+        0,
+        "handler must never run when confirmation expires during HandlerStarted store await"
+    );
+}

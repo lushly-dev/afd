@@ -196,6 +196,73 @@ impl UsageStore for SqliteUsage {
     }
 }
 
+/// Adapter backing [`UsageStore`] with any [`umbel_store::state::UsageStore`] (e.g.
+/// `PgUsageStore` in a `shared` deployment), running off the Tokio async runtime.
+pub(crate) struct BackendUsage {
+    inner: std::sync::Arc<dyn umbel_store::state::UsageStore>,
+}
+
+impl BackendUsage {
+    #[cfg_attr(not(feature = "store-postgres"), allow(dead_code))]
+    pub(crate) fn new(inner: std::sync::Arc<dyn umbel_store::state::UsageStore>) -> Self {
+        Self { inner }
+    }
+}
+
+impl UsageStore for BackendUsage {
+    fn append(
+        &self,
+        records: &[Value],
+        dropped: u64,
+        now_ms: i64,
+        keep_from_ms: i64,
+    ) -> Result<(), SharedError> {
+        crate::store::run_off_runtime(|| self.inner.append(records, dropped, now_ms, keep_from_ms))
+            .map_err(|error| super::from_state_error(STORE, error))
+    }
+
+    fn creation(
+        &self,
+        task: &str,
+        principal: &str,
+        actor: &str,
+    ) -> Result<Option<Creation>, SharedError> {
+        crate::store::run_off_runtime(|| self.inner.creation(task, principal, actor))
+            .map_err(|error| super::from_state_error(STORE, error))
+    }
+
+    fn list(&self, query: &UsageQuery) -> Result<UsagePage, SharedError> {
+        let converted = umbel_store::state::UsageQuery {
+            readable: match &query.readable {
+                Readable::All => umbel_store::state::Readable::All,
+                Readable::Own(own) => umbel_store::state::Readable::Own(own.clone()),
+            },
+            principal: query.principal.clone(),
+            since_ms: query.since_ms,
+            until_ms: query.until_ms,
+            before: query.before,
+            limit: query.limit,
+            keep_from_ms: query.keep_from_ms,
+        };
+        crate::store::run_off_runtime(|| self.inner.list(&converted))
+            .map(|page| UsagePage {
+                rows: page.rows,
+                more: page.more,
+            })
+            .map_err(|error| super::from_state_error(STORE, error))
+    }
+
+    fn dropped(&self, keep_from_ms: i64) -> Result<u64, SharedError> {
+        crate::store::run_off_runtime(|| self.inner.dropped(keep_from_ms))
+            .map_err(|error| super::from_state_error(STORE, error))
+    }
+
+    fn purge(&self, keep_from_ms: i64) -> Result<u64, SharedError> {
+        crate::store::run_off_runtime(|| self.inner.purge(keep_from_ms))
+            .map_err(|error| super::from_state_error(STORE, error))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]

@@ -451,6 +451,7 @@ where
             ) {
                 return Box::pin(run_certify_child_cli(cli.workspace.as_deref())).await;
             }
+            let words = rewrite_store_move_flags(words);
             let (words, flags) = parse::split_flags(&words);
             match parse::project(bin_name, &words) {
                 Ok((command, rest)) => (command, Target::Words(rest), flags),
@@ -506,13 +507,29 @@ where
                     );
                 }
             }
+            if request
+                .commands
+                .iter()
+                .any(|item| is_direct_store_cli_command(&item.command))
+            {
+                return writers.failure(
+                    error_codes::INVALID_INPUT,
+                    "store-init, store-certify, and store-rebind cannot run inside a batch because they manage storage outside a sealed host",
+                    "Run `umbel store init`, `umbel store certify`, or `umbel store rebind --state` as a standalone CLI command.",
+                );
+            }
+            let doctor_only = !request.commands.is_empty()
+                && request
+                    .commands
+                    .iter()
+                    .all(|item| item.command == "workspace-doctor");
             let Some(host) = open_host(
                 &cli.workspace,
                 &cli.log,
                 environment,
                 configure,
                 &mut writers,
-                None,
+                doctor_only.then_some("workspace-doctor"),
             )
             .await
             else {
@@ -556,6 +573,24 @@ where
             .await;
         }
     }
+    let mut configure = Some(configure);
+    if is_direct_store_cli_command(&command)
+        && let Some(code) = Box::pin(try_run_direct_cli_command(
+            &cli.workspace,
+            &cli.log,
+            &command,
+            &input,
+            environment,
+            &mut configure,
+            &mut writers,
+        ))
+        .await
+    {
+        return code;
+    }
+    let Some(configure) = configure else {
+        return 1;
+    };
     let Some(host) = open_host(
         &cli.workspace,
         &cli.log,
@@ -577,6 +612,156 @@ where
         &mut writers,
     ))
     .await
+}
+
+/// Translate `umbel store rebind --state` flags into `key=value` pairs (`state=true`).
+fn rewrite_store_move_flags(words: Vec<String>) -> Vec<String> {
+    if !matches!(
+        words.as_slice(),
+        [d, a, ..] if d == "store" && a == "rebind"
+    ) {
+        return words;
+    }
+    let mut out = Vec::with_capacity(words.len());
+    let mut iter = words.into_iter();
+    if let Some(d) = iter.next() {
+        out.push(d);
+    }
+    if let Some(a) = iter.next() {
+        out.push(a);
+    }
+    for word in iter {
+        if word == "--state" {
+            out.push("state=true".to_owned());
+        } else {
+            out.push(word);
+        }
+    }
+    out
+}
+
+/// CLI-only, operator-only storage management commands that run outside a sealed [`Host`]
+/// (`UNPROJECTED_MUTATIONS`, refused inside CLI batches) in both `single` and `shared` modes so
+/// neither `Projector` nor `Usage` creates local state files or requires `@state` to be
+/// initialized/certified beforehand.
+fn is_direct_store_cli_command(command: &str) -> bool {
+    matches!(command, "store-init" | "store-certify" | "store-rebind")
+}
+
+/// Run CLI-only operator storage commands directly against an opened workspace without sealing a
+/// full [`Host`] in both `single` and `shared` modes (`store-init`, `store-certify`, `store-move`,
+/// `store-move-abort`, `store-rebind`).
+///
+/// Still invokes the embedder's `configure` callback once the workspace opens so configured
+/// [`crate::JournalPolicies`] (including [`crate::JournalPolicy::Required`]) and custom clocks
+/// take effect before the command handler runs.
+async fn try_run_direct_cli_command<F>(
+    flag: &Option<PathBuf>,
+    log: &Option<String>,
+    command: &str,
+    input: &Input,
+    environment: &Environment,
+    configure: &mut Option<F>,
+    writers: &mut Writers<'_>,
+) -> Option<i32>
+where
+    F: FnOnce(HostBuilder) -> HostBuilder,
+{
+    if !is_direct_store_cli_command(command) {
+        return None;
+    }
+    let located = discover(
+        flag.as_deref(),
+        environment.workspace.as_ref(),
+        &environment.cwd,
+    );
+    let located = located.ok()?;
+    let flags = Overrides {
+        http_bind: None,
+        log_filter: log.clone(),
+        http_person_bind: None,
+    };
+    let workspace = Workspace::open_located_without_state_init(
+        &located,
+        &flags.or(environment.overrides.clone()),
+    )
+    .ok()?;
+    logging::init(
+        workspace.config().log.filter(),
+        workspace.config().log.format == LogFormat::Json,
+    );
+    let configure = configure.take()?;
+    let (workspace, journal_policies, configured_clock) =
+        configure(HostBuilder::from_workspace(workspace)).into_direct_cli_parts();
+    if workspace.is_shared_deployment() && journal_policies.is_some() {
+        return Some(writers.host_error(HostError::new(
+            crate::workspace::codes::WORKSPACE_CONFIG_INVALID,
+            "Embedder journal policies (`state/journal.ahead.jsonl`) are not supported when `deployment.instances = \"shared\"`".to_owned(),
+            "Remove `HostBuilder::with_journal_policies` in shared deployments so no mutable journal state lives on local disk (section 5.1).".to_owned(),
+        )));
+    }
+    let input_value = match input {
+        Input::Ready(value) => value.clone(),
+        Input::Stdin => match stdin::read_object(environment.console.as_ref()) {
+            Ok(value) => value,
+            Err(error) => {
+                writers.result(&afd::failure(*error));
+                return Some(1);
+            }
+        },
+    };
+    let ws = Arc::new(workspace);
+    let actor = afd::Actor::new(afd::ActorKind::Human).with_id(&ws.config().principal.local_id);
+    let mut ctx = afd::CommandContext::new()
+        .with_trace_id(crate::host::new_trace_id())
+        .with_interface(CommandInterface::Cli);
+    crate::principal::Principal::new(
+        actor,
+        crate::principal::Transport::Cli,
+        crate::principal::Authentication::Process,
+    )
+    .with_policy_version(ws.config().policy_version.clone())
+    .apply(&mut ctx);
+    if let Some(clock) = configured_clock.as_ref() {
+        ctx.clock = Some(Arc::clone(clock));
+    } else if let Some(at) = environment.clock {
+        ctx.clock = Some(Arc::new(afd::fixed_clock(at)));
+    }
+    crate::authority::seal_cli(&mut ctx);
+    let registry = afd::CommandRegistry::new();
+    if let Err(err_result) = crate::journal_policy::attach_direct_cli_journaling(
+        &registry,
+        &ws,
+        command,
+        &input_value,
+        journal_policies,
+        configured_clock,
+    )
+    .await
+    {
+        return Some(writers.exit_for(&err_result));
+    }
+    let builtin = match command {
+        "store-init" => crate::commands::store_init(Arc::clone(&ws)),
+        "store-certify" => crate::commands::store_certify(Arc::clone(&ws)),
+        "store-rebind" => crate::commands::store_rebind(Arc::clone(&ws)),
+        _ => {
+            return Some(writers.failure(
+                error_codes::INTERNAL_ERROR,
+                &format!("unexpected direct CLI command `{command}`"),
+                "Report this internal error.",
+            ));
+        }
+    };
+    if let Err(err) = registry.register_with_schema(builtin.definition, builtin.schema) {
+        return Some(writers.failure(
+            error_codes::INTERNAL_ERROR,
+            &format!("failed to register direct CLI command `{command}`: {err}"),
+            "Report this internal error.",
+        ));
+    }
+    let result = registry.execute(command, input_value, Some(ctx)).await;
+    Some(writers.exit_for(&result))
 }
 
 /// The metrics listener's address (D217): `--metrics-bind`, else `UMBEL_METRICS_BIND` (an empty
@@ -630,7 +815,7 @@ async fn serve_host(
     options: serve::Options,
     out: &mut dyn Write,
 ) -> i32 {
-    let (sealed, _, _) = build_host(flag, log, bind, environment, configure);
+    let (sealed, _, _) = build_host(flag, log, bind, environment, configure, false);
     let outcome = match sealed {
         Ok(host) => serve::serve(&host, options, out).await,
         Err(error) => Err(error),
@@ -664,7 +849,15 @@ async fn open_host(
     writers: &mut Writers<'_>,
     command: Option<&str>,
 ) -> Option<Host> {
-    let (sealed, located, catalog) = build_host(flag, log, (None, None), environment, configure);
+    let read_only_state = command == Some("workspace-doctor");
+    let (sealed, located, catalog) = build_host(
+        flag,
+        log,
+        (None, None),
+        environment,
+        configure,
+        read_only_state,
+    );
     match sealed {
         Ok(host) => Some(host),
         Err(error) => {
@@ -690,6 +883,7 @@ fn build_host(
     bind: (Option<String>, Option<String>),
     environment: &Environment,
     configure: impl FnOnce(HostBuilder) -> HostBuilder,
+    read_only_state: bool,
 ) -> (
     Result<Host, HostError>,
     Result<Located, WorkspaceError>,
@@ -707,7 +901,8 @@ fn build_host(
             workspace.config().log.filter(),
             workspace.config().log.format == LogFormat::Json,
         );
-        let builder = configure(HostBuilder::from_workspace(workspace));
+        let builder =
+            configure(HostBuilder::from_workspace(workspace)).with_read_only_state(read_only_state);
         catalog = builder.compiled_catalog().ok();
         builder.seal()
     });

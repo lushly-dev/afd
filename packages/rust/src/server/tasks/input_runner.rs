@@ -340,7 +340,7 @@ struct AskParams {
 }
 
 async fn ask_question(shared: &JobShared, params: AskParams) -> AskedOutcome {
-    let asked_at = shared.clock.now();
+    let asked_at = crate::clock::read_clock(&shared.clock).await;
     if let Some(stop) = due(shared.token_deadline, shared.ttl_deadline, None, asked_at) {
         shared.running.stop(stop);
         return AskedOutcome::Stopped(stop);
@@ -432,7 +432,7 @@ async fn ask_question(shared: &JobShared, params: AskParams) -> AskedOutcome {
         tokio::pin!(notified);
         notified.as_mut().enable();
 
-        let now = shared.clock.now();
+        let now = crate::clock::read_clock(&shared.clock).await;
         if let Some(stop) = shared.running.reason() {
             return AskedOutcome::Stopped(stop);
         }
@@ -474,7 +474,7 @@ async fn ask_question(shared: &JobShared, params: AskParams) -> AskedOutcome {
             }
         }
 
-        let after_now = shared.clock.now();
+        let after_now = crate::clock::read_clock(&shared.clock).await;
         if let Some(stop) = shared.running.reason() {
             return AskedOutcome::Stopped(stop);
         }
@@ -518,7 +518,7 @@ async fn classify_refused_update(shared: &JobShared, now: i64) -> Outcome {
 /// by re-reading the record so a remote cancellation is observed before spending an approval
 /// nonce or invoking relay `resume`.
 async fn apply_working_transition(shared: &JobShared) -> Result<(), Outcome> {
-    let now = shared.clock.now();
+    let now = crate::clock::read_clock(&shared.clock).await;
     match shared
         .store
         .apply_update(&shared.id, &shared.owner, TaskChange::Working { at: now })
@@ -583,9 +583,8 @@ pub(crate) async fn ask_confirm_in_task(shared: &JobShared) -> Result<(), Outcom
             ),
             private_state: Some(private_state),
             status_message: format!("Waiting for confirmation of '{}'", shared.command),
-            question_deadline: shared
-                .clock
-                .now()
+            question_deadline: crate::clock::read_clock(&shared.clock)
+                .await
                 .saturating_add(DEFAULT_TASK_FORM_TIMEOUT_MS as i64),
             approval_summary: None,
         },
@@ -718,7 +717,7 @@ pub(crate) async fn run_relay_gate(
         let _clear_pending = ClearPendingWait(shared);
 
         loop {
-            let check_now = shared.clock.now();
+            let check_now = crate::clock::read_clock(&shared.clock).await;
             if let Some(stop) = shared.running.reason() {
                 return Err(Outcome::Stopped(stop, Stage::NotStarted));
             }
@@ -757,7 +756,7 @@ pub(crate) async fn run_relay_gate(
                 }
                 Ok(Some(_)) | Err(_) => {}
             }
-            let after_check = shared.clock.now();
+            let after_check = crate::clock::read_clock(&shared.clock).await;
             if let Some(stop) = shared.running.reason().or_else(|| {
                 due(
                     shared.token_deadline,
@@ -781,14 +780,16 @@ pub(crate) async fn run_relay_gate(
             // Yield supervision to `drive` while awaiting `relay.resume`.
             shared.waiting_for_input.store(false, Ordering::SeqCst);
             let outcome = gate.relay.resume(&state_to_resume, &gate.call).await;
-            if let Some(stop) = shared.running.reason().or_else(|| {
-                due(
+            let stop_after_resume = match shared.running.reason() {
+                Some(stop) => Some(stop),
+                None => due(
                     shared.token_deadline,
                     shared.ttl_deadline,
                     None,
-                    shared.clock.now(),
-                )
-            }) {
+                    crate::clock::read_clock(&shared.clock).await,
+                ),
+            };
+            if let Some(stop) = stop_after_resume {
                 shared.running.stop(stop);
                 return Err(Outcome::Stopped(stop, Stage::NotStarted));
             }
@@ -837,7 +838,7 @@ pub(crate) async fn run_relay_gate(
                     shared.waiting_for_input.store(true, Ordering::SeqCst);
                     shared.relay_pending_wait.store(true, Ordering::SeqCst);
                     state_to_resume = next_built.0.state;
-                    let now = shared.clock.now();
+                    let now = crate::clock::read_clock(&shared.clock).await;
                     let _ = shared
                         .store
                         .apply_update(
@@ -870,18 +871,26 @@ pub(crate) async fn run_relay_gate(
 /// during middleware execution) run immediately before a task's handler runs (`spec/tasks.md`).
 pub(crate) async fn mark_handler_started(shared: &JobShared) -> bool {
     // Re-ask confirmation if an earlier confirmation stopped counting while middleware ran.
-    let confirm_expired = {
-        let valid_until = *lock(&shared.confirm_valid_until);
-        valid_until.is_some_and(|until| shared.clock.now() >= until)
+    let mut now = crate::clock::read_clock(&shared.clock).await;
+    let confirm_expired = match *lock(&shared.confirm_valid_until) {
+        Some(until) => now >= until,
+        None => false,
     };
     if confirm_expired {
         if let Err(outcome) = ask_confirm_in_task(shared).await {
             shared.set_early_outcome(outcome);
             return false;
         }
+        now = crate::clock::read_clock(&shared.clock).await;
     }
-
-    let now = shared.clock.now();
+    if let Some(until) = *lock(&shared.confirm_valid_until) {
+        if now >= until {
+            shared.set_early_outcome(Outcome::Finished(Box::new(failure(
+                confirm_unanswered_error(&shared.command),
+            ))));
+            return false;
+        }
+    }
     if let Some(stop) = due(
         shared.token_deadline,
         shared.ttl_deadline,
@@ -952,18 +961,30 @@ pub(crate) async fn mark_handler_started(shared: &JobShared) -> bool {
         }
     }
 
-    // Recheck stop signal and deadlines synchronously after the store await so a delayed
-    // `handler-started` acknowledgement never starts a handler after timeout or token expiry.
-    if let Some(stop) = shared.running.reason().or_else(|| {
-        due(
+    // Recheck stop signal, deadlines, and confirmation expiry after the store await so a delayed
+    // `handler-started` acknowledgement never starts a handler after timeout, token expiry, or
+    // confirmation expiry.
+    let after_now = crate::clock::read_clock(&shared.clock).await;
+    let stop_after_start = match shared.running.reason() {
+        Some(stop) => Some(stop),
+        None => due(
             shared.token_deadline,
             shared.ttl_deadline,
             Some(shared.run_deadline),
-            shared.clock.now(),
-        )
-    }) {
+            after_now,
+        ),
+    };
+    if let Some(stop) = stop_after_start {
         shared.running.stop(stop);
         return false;
+    }
+    if let Some(until) = *lock(&shared.confirm_valid_until) {
+        if after_now >= until {
+            shared.set_early_outcome(Outcome::Finished(Box::new(failure(
+                confirm_unanswered_error(&shared.command),
+            ))));
+            return false;
+        }
     }
     shared.handler_started.store(true, Ordering::SeqCst);
     true
@@ -1077,7 +1098,10 @@ async fn run_approval_in_task(
     }
 
     loop {
-        let (hold, hold_now) = match (step.make_hold)(retry_note) {
+        // Sample the task clock BEFORE issuing the approval hold so a slow/blocking task-clock
+        // read can never extend the published question deadline past the hold's actual expiry.
+        let task_now_before_hold = crate::clock::read_clock(&shared.clock).await;
+        let (hold, hold_now) = match (step.make_hold)(retry_note.map(str::to_owned)).await {
             Ok(pair) => pair,
             Err(error) => return failure(*error),
         };
@@ -1086,12 +1110,15 @@ async fn run_approval_in_task(
             return failure(CommandError::internal("Approval question missing"));
         };
         // Project the hold's remaining TTL from the approval middleware's clock (`hold_now`) onto
-        // the server's task clock so distinct approval and task clocks never skew deadlines.
-        let hold_remaining_ms = question
-            .expires_at
-            .saturating_sub(hold_now)
-            .clamp(0, DEFAULT_TASK_FORM_TIMEOUT_MS as i64);
-        let task_approval_deadline = shared.clock.now().saturating_add(hold_remaining_ms);
+        // the server's pre-hold task clock so distinct approval and task clocks never widen the
+        // hold's lifetime.
+        let hold_remaining_ms = question.expires_at.saturating_sub(hold_now);
+        let task_approval_deadline = if hold_remaining_ms <= 0 {
+            i64::MIN
+        } else {
+            task_now_before_hold
+                .saturating_add(hold_remaining_ms.min(DEFAULT_TASK_FORM_TIMEOUT_MS as i64))
+        };
         let asked_at;
         {
             let _guard = WaitingGuard::enter(&shared, None);
@@ -1142,7 +1169,7 @@ async fn run_approval_in_task(
 
         let approval_form_deadline = task_approval_deadline
             .min(asked_at.saturating_add(DEFAULT_TASK_FORM_TIMEOUT_MS as i64));
-        if shared.clock.now() >= approval_form_deadline {
+        if crate::clock::read_clock(&shared.clock).await >= approval_form_deadline {
             retry_note =
                 Some("The earlier approval expired or was already used; approve again to run it.");
             continue;
@@ -1150,16 +1177,17 @@ async fn run_approval_in_task(
 
         // If an earlier confirmation stopped counting while the approval waited, ask confirmation
         // again under a new key before admitting the approval (`spec/tasks.md`).
-        let confirm_expired = {
-            let valid_until = *lock(&shared.confirm_valid_until);
-            valid_until.is_some_and(|until| shared.clock.now() >= until)
+        let valid_until = *lock(&shared.confirm_valid_until);
+        let confirm_expired = match valid_until {
+            Some(until) => crate::clock::read_clock(&shared.clock).await >= until,
+            None => false,
         };
         if confirm_expired {
             if let Err(outcome) = ask_confirm_in_task(&shared).await {
                 shared.set_early_outcome(outcome);
                 return failure(crate::commands::command_cancelled_error(&command_name));
             }
-            if shared.clock.now() >= approval_form_deadline {
+            if crate::clock::read_clock(&shared.clock).await >= approval_form_deadline {
                 retry_note = Some(
                     "The earlier approval expired or was already used; approve again to run it.",
                 );

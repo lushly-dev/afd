@@ -395,8 +395,8 @@ impl PersonPage {
                 let Some(subject) = super::local_subject(config) else {
                     return self.unavailable_now();
                 };
-                self.list_page(super::LOCAL_NAMESPACE, &subject, self.service.now())
-                    .await
+                let now = page_now!(self);
+                self.list_page(super::LOCAL_NAMESPACE, &subject, now).await
             }
             (id, &Method::GET) if is_id(id) => {
                 self.open_local(id, request.uri().query(), request.headers())
@@ -449,7 +449,7 @@ impl PersonPage {
             Ok(None) => return self.not_found(),
             Err(_) => return self.unavailable_now(),
         };
-        let now = self.service.now();
+        let now = page_now!(self);
         if decision.status != Status::Pending || !decision.live(now) || !decision.is_local() {
             return self.not_found();
         }
@@ -545,7 +545,7 @@ impl PersonPage {
             Ok(None) => return self.not_found(),
             Err(_) => return self.unavailable_now(),
         };
-        let now = self.service.now();
+        let now = page_now!(self);
         if decision.status != Status::Pending || !decision.live(now) {
             return self.not_found();
         }
@@ -726,7 +726,7 @@ impl PersonPage {
         ) else {
             return self.unavailable_now();
         };
-        let now = self.service.now();
+        let now = page_now!(self);
         let started = {
             let store = Arc::clone(&self.service.store);
             let row = NewListLogin {
@@ -847,7 +847,7 @@ impl PersonPage {
             log_refusal("cookie");
             return refused(self);
         };
-        let now = self.service.now();
+        let now = page_now!(self);
         // Taken once: a replayed `state` finds nothing.
         let taken = {
             let store = Arc::clone(&self.service.store);
@@ -1099,7 +1099,7 @@ impl PersonPage {
                     items: shown.items.iter().map(|(id, _)| id.clone()).collect(),
                     ttl_ms: self.service.ttl_ms(),
                 };
-                let now = self.service.now();
+                let now = page_now!(self);
                 crate::store::store_blocking(move || store.render(&render, now)).await
             };
             match rendered {
@@ -1366,7 +1366,7 @@ impl PersonPage {
             };
             Some(cookie)
         };
-        let now = self.service.now();
+        let now = page_now!(self);
         let decided = {
             let store = Arc::clone(&self.service.store);
             let (id, login) = (id.to_owned(), login.clone());

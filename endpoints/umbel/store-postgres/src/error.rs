@@ -1,7 +1,7 @@
 //! Mapping PostgreSQL and pool errors onto [`umbel_store::StoreError`] (phase 6 specification,
 //! sections 4.2, 4.10 and 7.4).
 
-use deadpool_postgres::{PoolError, TimeoutType};
+use deadpool::managed::{HookError, PoolError, TimeoutType};
 use tokio_postgres::error::SqlState;
 use umbel_store::StoreError;
 
@@ -66,24 +66,23 @@ pub(crate) fn map_pg_error(error: &tokio_postgres::Error) -> StoreError {
     StoreError::Unavailable { retryable: true }
 }
 
-/// Map a [`deadpool_postgres::PoolError`] onto [`StoreError`].
+/// Map a managed pool error onto [`StoreError`].
 ///
 /// - Waiting for a busy pool slot (`TimeoutType::Wait`) maps to [`StoreError::Busy`] (section 4.2).
 /// - Connection creation / recycling timeouts (`TimeoutType::Create` / `TimeoutType::Recycle`)
-///   and backend connection failures map to [`StoreError::Unavailable`].
-pub(crate) fn map_pool_error(error: &PoolError) -> StoreError {
+///   map to [`StoreError::Unavailable`].
+/// - Backend errors (including per-physical-connection authority fence rejections) preserve their
+///   exact [`StoreError`] variant.
+pub(crate) fn map_pool_error(error: &PoolError<StoreError>) -> StoreError {
     match error {
         PoolError::Timeout(TimeoutType::Wait) => StoreError::Busy,
-        PoolError::Timeout(TimeoutType::Create | TimeoutType::Recycle) => {
-            StoreError::Unavailable { retryable: true }
-        }
-        PoolError::Backend(pg) => map_pg_error(pg),
-        PoolError::Closed | PoolError::NoRuntimeSpecified => {
-            StoreError::Unavailable { retryable: true }
-        }
+        PoolError::Timeout(TimeoutType::Create | TimeoutType::Recycle)
+        | PoolError::Closed
+        | PoolError::NoRuntimeSpecified => StoreError::Unavailable { retryable: true },
+        PoolError::Backend(err) => err.clone(),
         PoolError::PostCreateHook(hook) => match hook {
-            deadpool_postgres::HookError::Message(_) => StoreError::Unavailable { retryable: true },
-            deadpool_postgres::HookError::Backend(pg) => map_pg_error(pg),
+            HookError::Message(_) => StoreError::Unavailable { retryable: true },
+            HookError::Backend(err) => err.clone(),
         },
     }
 }

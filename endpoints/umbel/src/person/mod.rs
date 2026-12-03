@@ -36,6 +36,16 @@
 //! recorded as `local`, never `verified`.
 
 #[cfg(feature = "auth")]
+macro_rules! page_now {
+    ($self:expr) => {
+        match $self.service.now().await {
+            Ok(now) => now,
+            Err(_) => return $self.unavailable_now(),
+        }
+    };
+}
+
+#[cfg(feature = "auth")]
 pub(crate) mod oidc;
 #[cfg(feature = "auth")]
 pub(crate) mod page;

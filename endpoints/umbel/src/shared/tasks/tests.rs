@@ -2153,3 +2153,342 @@ async fn a_migrated_store_a_late_version_2_open_marked_again_is_restored_with_it
     });
     assert_eq!(version, TASKS_SCHEMA_VERSION);
 }
+
+/// Astra B3: `attach_shared_approval_options` MUST bind AFD's approval middleware to the
+/// shared PostgreSQL clock (`SharedDbClock::new_exact`) so approval issuance and expiry follow
+/// the database clock even when the host wall clock lags far behind.
+#[cfg(feature = "store-postgres")]
+#[tokio::test]
+async fn attach_shared_approval_options_uses_shared_db_clock_for_expiry() {
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    use afd::{
+        ApprovalMiddlewareOptions, ApprovalPolicy, CommandContext, CommandDefinition,
+        CommandHandler, CommandRegistry, CommandResult, create_approval_middleware, error_codes,
+        success,
+    };
+    use async_trait::async_trait;
+
+    struct NoopHandler;
+    #[async_trait]
+    impl CommandHandler for NoopHandler {
+        async fn execute(&self, _input: Value, _context: CommandContext) -> CommandResult<Value> {
+            success(json!({ "ok": true }))
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("umbel.toml"),
+        "config_version = 9\n\
+         default_space = \"main\"\n\
+         [principal]\n\
+         local_id = \"corp/ops\"\n\
+         [http]\n\
+         bind = \"127.0.0.1:0\"\n\
+         public_url = \"https://umbel.example.com/mcp\"\n\
+         allowed_hosts = [\"umbel.example.com\"]\n\
+         [auth]\n\
+         mode = \"oauth\"\n\
+         [auth.namespaces.corp]\n\
+         [auth.issuers.corp]\n\
+         issuer = \"https://idp.example.test\"\n\
+         access_tokens = true\n\
+         namespace = \"corp\"\n\
+         [spaces.main]\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.path().join("spaces/main")).unwrap();
+    let ws = crate::Workspace::open(dir.path()).unwrap();
+
+    let registry = CommandRegistry::new();
+    registry
+        .register(
+            CommandDefinition::new("doc-delete", "Delete doc", vec![], NoopHandler)
+                .with_approval(ApprovalPolicy::Required),
+        )
+        .unwrap();
+
+    // Mock PostgreSQL clock far ahead of host `SYSTEM_CLOCK` (+10 years).
+    let db_now = Arc::new(AtomicI64::new(2_000_000_000_000));
+    let db_now_reader = Arc::clone(&db_now);
+    let shared_fn: crate::backends::state::SharedClockFn =
+        Arc::new(move || Ok(db_now_reader.load(Ordering::SeqCst)));
+    let overrides = crate::backends::state::BackendStateOverrides {
+        shared_clock: Some(shared_fn),
+        ..Default::default()
+    };
+    let options = ApprovalMiddlewareOptions::new([0x55u8; 32], registry.list())
+        .with_include_token(true)
+        .with_ttl_ms(1_000);
+    let options = crate::backends::state::attach_shared_approval_options(options, &ws, &overrides)
+        .expect("attach shared approval options");
+    registry.add_middleware(create_approval_middleware(options).expect("approval middleware"));
+
+    // First call issues a token expiring at `db_now + 1_000`.
+    let held = registry
+        .execute("doc-delete", json!({}), Some(CommandContext::new()))
+        .await;
+    assert!(!held.success);
+    let err = held.error.as_ref().expect("approval required error");
+    assert_eq!(err.code, error_codes::APPROVAL_REQUIRED);
+    let token = err
+        .details
+        .as_ref()
+        .and_then(|d| d.get("approvalToken"))
+        .and_then(Value::as_str)
+        .expect("approvalToken")
+        .to_owned();
+
+    // Advance ONLY the shared DB clock past the 1s TTL (host wall clock is still years behind).
+    db_now.fetch_add(5_000, Ordering::SeqCst);
+
+    let expired = registry
+        .execute(
+            "doc-delete",
+            json!({}),
+            Some(CommandContext::new().with_approval(&token)),
+        )
+        .await;
+    assert!(
+        !expired.success,
+        "approval token MUST expire on the shared DB clock even when host wall clock lags behind"
+    );
+    let exp_err = expired.error.as_ref().expect("expired error");
+    assert_eq!(exp_err.code, error_codes::APPROVAL_REQUIRED);
+    assert_eq!(
+        exp_err
+            .details
+            .as_ref()
+            .and_then(|d| d.get("reason"))
+            .and_then(Value::as_str),
+        Some("expired"),
+        "expected reason == \"expired\" on shared DB clock advance, got {exp_err:?}"
+    );
+}
+
+/// Astra B3: `SharedDbClock::new_exact` MUST NOT short-circuit concurrent callers onto a stale
+/// extrapolated sample while another caller's refresh is in flight.
+#[cfg(feature = "store-postgres")]
+#[test]
+fn shared_db_clock_exact_does_not_extrapolate_during_concurrent_refresh() {
+    use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+    use std::sync::mpsc;
+
+    let db_now = Arc::new(AtomicI64::new(1_000_000));
+    let call_num = Arc::new(AtomicUsize::new(0));
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let release_rx = Arc::new(std::sync::Mutex::new(release_rx));
+
+    let db_now_c = Arc::clone(&db_now);
+    let call_num_c = Arc::clone(&call_num);
+    let entered_tx_c = std::sync::Mutex::new(Some(entered_tx));
+    let shared_fn: crate::backends::state::SharedClockFn = Arc::new(move || {
+        let n = call_num_c.fetch_add(1, Ordering::SeqCst);
+        if n == 1 {
+            // Pause caller 1 inside the DB query while caller 2 runs concurrently!
+            if let Some(tx) = entered_tx_c.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            let _ = release_rx
+                .lock()
+                .unwrap()
+                .recv_timeout(std::time::Duration::from_secs(5));
+        }
+        Ok(db_now_c.load(Ordering::SeqCst))
+    });
+
+    let clock =
+        Arc::new(super::SharedDbClock::new_exact(shared_fn).expect("init exact shared db clock"));
+    let c1 = Arc::clone(&clock);
+    let t1 = std::thread::spawn(move || c1.now());
+    // Wait until t1 is actively inside `shared_clock()`.
+    entered_rx.recv().unwrap();
+    // Advance DB clock by +60s while t1's refresh is in flight.
+    db_now.store(1_060_000, Ordering::SeqCst);
+    // Concurrent caller MUST query the live DB clock and observe 1_060_000 (NOT ~1_000_000)!
+    let concurrent_reading = clock.now();
+    release_tx.send(()).unwrap();
+    let _ = t1.join().unwrap();
+    assert!(
+        concurrent_reading >= 1_060_000,
+        "exact SharedDbClock MUST observe authoritative DB clock ({concurrent_reading} < 1_060_000) instead of extrapolating during concurrent refresh"
+    );
+}
+
+/// Astra B3: On a current-thread Tokio runtime (1 worker thread), delayed `SharedDbClock` reads
+/// inside BOTH AFD's approval middleware (exact clock) and AFD's MCP task lookup/creation (cached
+/// clock) MUST offload off the Tokio worker thread so unrelated tasks and timers on the SAME
+/// current-thread runtime keep progressing while the database round-trip is in flight.
+#[cfg(feature = "store-postgres")]
+#[tokio::test]
+async fn delayed_shared_db_clock_does_not_block_current_thread_worker_for_approvals_or_tasks() {
+    use afd::{
+        ApprovalMiddlewareOptions, CommandContext, CommandDefinition, CommandHandler,
+        CommandRegistry, CommandResult, create_approval_middleware, error_codes,
+        server::{InMemoryTaskStore, McpServer},
+        success,
+    };
+    use async_trait::async_trait;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::mpsc;
+
+    struct Noop;
+    #[async_trait]
+    impl CommandHandler for Noop {
+        async fn execute(&self, _input: Value, _context: CommandContext) -> CommandResult<Value> {
+            success(json!({ "ok": true }))
+        }
+    }
+
+    // Helper: creates a `SharedClockFn` whose next post-init call signals `entered_tx` and then
+    // blocks on `release_rx.recv()`. On a single-threaded Tokio runtime, the concurrent Tokio task
+    // that sends `release_tx` can ONLY run if the worker thread is NOT blocked by `clock.now()`.
+    fn blocking_clock_fn(
+        base_ms: i64,
+    ) -> (
+        crate::backends::state::SharedClockFn,
+        tokio::sync::oneshot::Receiver<()>,
+        mpsc::Sender<()>,
+    ) {
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let entered_tx = std::sync::Mutex::new(Some(entered_tx));
+        let release_rx = std::sync::Mutex::new(release_rx);
+        let calls = AtomicUsize::new(0);
+        let f: crate::backends::state::SharedClockFn = Arc::new(move || {
+            let n = calls.fetch_add(1, Ordering::SeqCst);
+            if n == 1 {
+                if let Some(tx) = entered_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                let _ = release_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(std::time::Duration::from_secs(5));
+            }
+            Ok(base_ms + i64::try_from(n).unwrap() * 1_000)
+        });
+        (f, entered_rx, release_tx)
+    }
+
+    // 1. Approval middleware (exact `SharedDbClock::new_exact`, zero cache TTL).
+    {
+        let (clock_fn, entered_rx, release_tx) = blocking_clock_fn(1_750_000_000_000);
+        let clock = Arc::new(super::SharedDbClock::new_exact(clock_fn).expect("init exact clock"));
+        assert!(clock.may_block());
+        let registry = CommandRegistry::new();
+        let mut def = CommandDefinition::new("doc-delete", "Delete", vec![], Noop);
+        def.expose.mcp = true;
+        def.mutation = Some(true);
+        def.approval = Some(afd::ApprovalPolicy::Required);
+        registry.register(def).unwrap();
+        let opts = ApprovalMiddlewareOptions::new([0x33u8; 32], registry.list()).with_clock(clock);
+        registry.add_middleware(create_approval_middleware(opts).expect("approval middleware"));
+
+        let progressed = Arc::new(AtomicBool::new(false));
+        let progressed_c = Arc::clone(&progressed);
+        let unblocker = tokio::spawn(async move {
+            entered_rx.await.expect("clock entered on blocking thread");
+            progressed_c.store(true, Ordering::SeqCst);
+            release_tx.send(()).expect("release approval clock");
+        });
+
+        let res = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            registry.execute("doc-delete", json!({}), Some(CommandContext::new())),
+        )
+        .await
+        .expect("approval middleware must not deadlock current-thread Tokio runtime");
+        unblocker.await.unwrap();
+        assert!(progressed.load(Ordering::SeqCst));
+        assert_eq!(
+            res.error.as_ref().map(|e| e.code.as_str()),
+            Some(error_codes::APPROVAL_REQUIRED)
+        );
+    }
+
+    // 2. MCP server task path (`SharedDbClock::new` after cache TTL expires).
+    {
+        let (clock_fn, entered_rx, release_tx) = blocking_clock_fn(1_750_000_000_000);
+        let clock = Arc::new(super::SharedDbClock::new(clock_fn).expect("init cached clock"));
+        assert!(clock.may_block());
+        // Wait out the 25ms cache TTL so the next task clock read hits the DB callback.
+        tokio::time::sleep(std::time::Duration::from_millis(35)).await;
+
+        let registry = CommandRegistry::new();
+        let mut def = CommandDefinition::new("job-run", "Run", vec![], Noop)
+            .with_task(afd::TaskSupport::Required);
+        def.expose.mcp = true;
+        registry.register(def).unwrap();
+        let server = McpServer::new(Arc::new(registry), "t", "1.0.0")
+            .with_task_store(Arc::new(InMemoryTaskStore::new()))
+            .with_task_options(afd::server::TaskOptions::new().with_callers_identified_by_hook())
+            .with_task_clock(clock)
+            .with_context_hook(|_req, mut ctx| async move {
+                ctx.actor = Some(Actor::new(ActorKind::Agent).with_id("agent:test"));
+                Ok(ctx)
+            });
+
+        let progressed = Arc::new(AtomicBool::new(false));
+        let progressed_c = Arc::clone(&progressed);
+        let unblocker = tokio::spawn(async move {
+            entered_rx
+                .await
+                .expect("task clock entered on blocking thread");
+            progressed_c.store(true, Ordering::SeqCst);
+            release_tx.send(()).expect("release task clock");
+        });
+
+        use http_body_util::{BodyExt as _, Full};
+        use tower::ServiceExt as _;
+        let body = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "job-run",
+                "arguments": {},
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {
+                        "extensions": { afd::server::TASKS_EXTENSION_ID: {} }
+                    }
+                }
+            }
+        });
+        let req = http::Request::post("/mcp")
+            .header("host", "localhost")
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", "2026-07-28")
+            .header("mcp-method", "tools/call")
+            .header("mcp-name", "job-run")
+            .body(Full::new(bytes::Bytes::from(body.to_string())))
+            .unwrap();
+        let service = server.streamable_http_service(afd::server::HttpOptions::default());
+        let resp = tokio::time::timeout(std::time::Duration::from_secs(5), service.oneshot(req))
+            .await
+            .expect("MCP task creation must not deadlock current-thread Tokio runtime")
+            .expect("HTTP service response");
+        let text = String::from_utf8(
+            resp.into_body()
+                .collect()
+                .await
+                .expect("read body")
+                .to_bytes()
+                .to_vec(),
+        )
+        .expect("utf8 body");
+        assert!(
+            text.contains("taskId"),
+            "expected task creation response: {text}"
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(5), unblocker)
+            .await
+            .expect("unblocker task should have observed task clock entry")
+            .unwrap();
+        assert!(progressed.load(Ordering::SeqCst));
+    }
+}

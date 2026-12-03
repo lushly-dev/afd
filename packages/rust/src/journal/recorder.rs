@@ -473,6 +473,10 @@ impl Clock for RecordingClock {
         reading
     }
 
+    fn may_block(&self) -> bool {
+        self.inner.may_block()
+    }
+
     #[allow(private_interfaces)]
     fn journal_taping(&self) -> Option<&Taping<dyn Clock>> {
         Some(&self.taping)

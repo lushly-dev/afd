@@ -17,7 +17,7 @@ use umbel_store::state::{
 };
 use umbel_store::{ReaderFilter, StoreError};
 
-use crate::error::{map_pg_error, map_pool_error};
+use crate::error::map_pg_error;
 use crate::keyservice::now_ms;
 use crate::seal::{LookupDomain, PaddingBucket, lookup_value};
 use crate::tx::{TxAccess, TxMode, begin_read_tx, begin_write_tx};
@@ -554,12 +554,11 @@ impl EventLog for PgEventLog {
         let line_fn = entry.line;
         let target_space = entry.space;
         let projection = Arc::clone(&self.projection);
-        let inner = self.ctx.pool().inner().clone();
         let s = self.ctx.schema().as_str().to_owned();
         let ctx_bg = self.ctx.clone();
 
         let res: Result<u64, StoreError> = self.ctx.pool().runtime().block_on(async move {
-            let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+            let mut client = ctx_bg.checkout_client().await?;
             let tx = begin_write_tx(&mut client, TxMode::Derivation).await?;
             if let Some(sp) = target_space.as_deref() {
                 lock_space_events_op(&tx, &ctx_bg, sp).await?;
@@ -1023,14 +1022,13 @@ impl EventLog for PgEventLog {
         validate_space_id(space)?;
         let space_owned = space.to_owned();
         let reader_owned = reader.clone();
-        let inner = self.ctx.pool().inner().clone();
         let s = self.ctx.schema().as_str().to_owned();
         let this = self.clone();
 
         type EventPageRaw = (Vec<(u64, Vec<u8>)>, u64, u64, u64);
         let res: Result<EventPageRaw, StoreError> =
             self.ctx.pool().runtime().block_on(async move {
-                let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+                let mut client = this.ctx.checkout_client().await?;
                 for _attempt in 0..3 {
                     let epochs = read_live_epochs_for_rls(&mut client, &this.ctx).await?;
                     let reader_lookups = this.reader_lookups_for(&epochs, &reader_owned)?;
@@ -1149,11 +1147,10 @@ impl EventLog for PgEventLog {
         }
         let space_owned = space.to_owned();
         let reader_owned = reader.clone();
-        let inner = self.ctx.pool().inner().clone();
         let this = self.clone();
 
         let res: Result<u64, StoreError> = self.ctx.pool().runtime().block_on(async move {
-            let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+            let mut client = this.ctx.checkout_client().await?;
             for _attempt in 0..3 {
                 let epochs = read_live_epochs_for_rls(&mut client, &this.ctx).await?;
                 let reader_lookups = this.reader_lookups_for(&epochs, &reader_owned)?;
@@ -1198,13 +1195,12 @@ impl EventLog for PgEventLog {
         let space_owned = space.to_owned();
         let reader_owned = reader.clone();
         let head_i64 = i64::try_from(head_seq).unwrap_or(i64::MAX);
-        let inner = self.ctx.pool().inner().clone();
         let s = self.ctx.schema().as_str().to_owned();
         let this = self.clone();
 
         let res: Result<ReadableCount, StoreError> =
             self.ctx.pool().runtime().block_on(async move {
-                let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+                let mut client = this.ctx.checkout_client().await?;
                 for _attempt in 0..3 {
                     let epochs = read_live_epochs_for_rls(&mut client, &this.ctx).await?;
                     let reader_lookups = this.reader_lookups_for(&epochs, &reader_owned)?;

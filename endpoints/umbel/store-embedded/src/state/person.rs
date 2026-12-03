@@ -46,6 +46,37 @@ impl std::fmt::Debug for SqlitePerson {
     }
 }
 
+/// Exported person login row for `store-move --state` (section 6.4).
+#[derive(Debug, Clone)]
+pub struct ExportedLogin {
+    /// Login id.
+    pub id: String,
+    /// Decision id (or empty string for list logins).
+    pub decision: String,
+    /// PKCE code verifier.
+    pub verifier: String,
+    /// OIDC nonce.
+    pub nonce: String,
+    /// Browser cookie hash.
+    pub browser_hash: String,
+    /// Creation timestamp (epoch ms).
+    pub created_ms: i64,
+    /// Expiry timestamp (epoch ms).
+    pub expires_ms: i64,
+    /// Login status.
+    pub status: LoginStatus,
+    /// IdP `auth_time` (epoch ms).
+    pub auth_time_ms: Option<i64>,
+    /// IdP `acr` claim.
+    pub acr: Option<String>,
+    /// Preview hash seen by the login.
+    pub preview_hash: Option<String>,
+    /// Whether the login has seen the current preview.
+    pub preview_ok: bool,
+    /// Optional login namespace.
+    pub namespace: Option<String>,
+}
+
 impl SqlitePerson {
     /// Create a lazy handle to the SQLite person store at `path`.
     #[must_use]
@@ -58,6 +89,7 @@ impl SqlitePerson {
     }
 
     fn with<T>(&self, work: impl FnOnce(&mut Connection) -> StateResult<T>) -> StateResult<T> {
+        let _move_guard = super::acquire_sqlite_write_guard(&self.path, STORE)?;
         let mut guard = self
             .connection
             .lock()
@@ -155,6 +187,244 @@ impl SqlitePerson {
             }
         }
         Ok(conn)
+    }
+
+    /// Export all decisions and logins sorted by `id` for `store-move --state`.
+    /// Returns empty vectors when the file does not exist yet.
+    ///
+    /// # Errors
+    /// [`StateError`] on SQLite read failure.
+    pub fn export_all(&self) -> StateResult<(Vec<Decision>, Vec<ExportedLogin>)> {
+        check_blocking(STORE)?;
+        if !self.path.exists() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let conn = super::open_readonly(STORE, &self.path, self.lock_timeout_ms)?;
+        Self::export_from_conn(&conn)
+    }
+
+    pub(crate) fn export_from_conn(
+        conn: &Connection,
+    ) -> StateResult<(Vec<Decision>, Vec<ExportedLogin>)> {
+        let version = super::read_user_version(STORE, conn)?;
+        let has_decisions = super::table_exists(STORE, conn, "decisions")?;
+        let has_logins = super::table_exists(STORE, conn, "logins")?;
+        match (version, has_decisions, has_logins) {
+            (0, false, false) => {
+                super::ensure_empty_v0(STORE, conn)?;
+                return Ok((Vec::new(), Vec::new()));
+            }
+            (1 | 2 | SCHEMA_VERSION, true, true) => {}
+            (0 | 1 | 2 | SCHEMA_VERSION, _, _) => {
+                return Err(StateError::Corrupt {
+                    store: STORE,
+                    message: format!(
+                        "inconsistent person schema (version {version}, decisions={has_decisions}, logins={has_logins})"
+                    ),
+                });
+            }
+            (other, _, _) => {
+                return Err(state_failed(
+                    STORE,
+                    format!(
+                        "the store has schema version {other}; this host reads {SCHEMA_VERSION}"
+                    ),
+                ));
+            }
+        }
+        let dec_cols: &[&str] = match version {
+            1 => &[
+                "id",
+                "for_json",
+                "command",
+                "input_digest",
+                "properties",
+                "spaces",
+                "chain",
+                "trace_id",
+                "created_ms",
+                "expires_ms",
+                "status",
+                "decided_ms",
+                "auth_time_ms",
+                "acr",
+                "preview_hash",
+            ],
+            2 => &[
+                "id",
+                "for_json",
+                "command",
+                "input_digest",
+                "properties",
+                "spaces",
+                "chain",
+                "trace_id",
+                "created_ms",
+                "expires_ms",
+                "status",
+                "decided_ms",
+                "auth_time_ms",
+                "acr",
+                "preview_hash",
+                "pages_total",
+                "pages",
+                "excluded",
+            ],
+            _ => &[
+                "id",
+                "for_json",
+                "command",
+                "input_digest",
+                "properties",
+                "spaces",
+                "chain",
+                "trace_id",
+                "created_ms",
+                "expires_ms",
+                "status",
+                "decided_ms",
+                "auth_time_ms",
+                "acr",
+                "preview_hash",
+                "pages_total",
+                "pages",
+                "excluded",
+                "binding",
+            ],
+        };
+        let login_cols: &[&str] = if version == 1 {
+            &[
+                "id",
+                "decision",
+                "verifier",
+                "nonce",
+                "browser_hash",
+                "created_ms",
+                "expires_ms",
+                "status",
+                "auth_time_ms",
+                "acr",
+                "preview_hash",
+                "preview_ok",
+            ]
+        } else {
+            &[
+                "id",
+                "decision",
+                "verifier",
+                "nonce",
+                "browser_hash",
+                "created_ms",
+                "expires_ms",
+                "status",
+                "auth_time_ms",
+                "acr",
+                "preview_hash",
+                "preview_ok",
+                "namespace",
+            ]
+        };
+        super::ensure_exact_schema(
+            STORE,
+            conn,
+            &[("decisions", dec_cols), ("logins", login_cols)],
+            &[],
+        )?;
+        let decisions_sql = match version {
+            1 => {
+                "SELECT id, for_json, command, input_digest, properties, spaces, chain, trace_id, \
+                         created_ms, expires_ms, status, decided_ms, auth_time_ms, acr, \
+                         preview_hash, NULL, '[]', '[]', NULL \
+                  FROM decisions ORDER BY id ASC"
+            }
+            2 => {
+                "SELECT id, for_json, command, input_digest, properties, spaces, chain, trace_id, \
+                         created_ms, expires_ms, status, decided_ms, auth_time_ms, acr, \
+                         preview_hash, pages_total, pages, excluded, NULL \
+                  FROM decisions ORDER BY id ASC"
+            }
+            _ => &format!("SELECT {DECISION_COLUMNS} FROM decisions ORDER BY id ASC"),
+        };
+        let mut d_stmt = conn
+            .prepare(decisions_sql)
+            .map_err(|e| map_sql_state(STORE, &e))?;
+        let raw_decisions = d_stmt
+            .query_map([], decision_row_strict)
+            .map_err(|e| map_sql_state(STORE, &e))?;
+        let mut decisions = Vec::new();
+        for row in raw_decisions {
+            let raw = row.map_err(|e| map_sql_state(STORE, &e))?;
+            decisions.push(checked_strict(raw)?);
+        }
+        let logins_sql = if version == 1 {
+            "SELECT id, decision, verifier, nonce, browser_hash, created_ms, expires_ms, \
+                    status, auth_time_ms, acr, preview_hash, preview_ok, NULL \
+             FROM logins ORDER BY id ASC"
+        } else {
+            "SELECT id, decision, verifier, nonce, browser_hash, created_ms, expires_ms, \
+                    status, auth_time_ms, acr, preview_hash, preview_ok, namespace \
+             FROM logins ORDER BY id ASC"
+        };
+        let mut l_stmt = conn
+            .prepare(logins_sql)
+            .map_err(|e| map_sql_state(STORE, &e))?;
+        let raw_logins = l_stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, i64>(5)?,
+                    row.get::<_, i64>(6)?,
+                    row.get::<_, String>(7)?,
+                    row.get::<_, Option<i64>>(8)?,
+                    row.get::<_, Option<String>>(9)?,
+                    row.get::<_, Option<String>>(10)?,
+                    row.get::<_, i64>(11)? != 0,
+                    row.get::<_, Option<String>>(12)?,
+                ))
+            })
+            .map_err(|e| map_sql_state(STORE, &e))?;
+        let mut logins = Vec::new();
+        for row in raw_logins {
+            let (
+                id,
+                decision,
+                verifier,
+                nonce,
+                browser_hash,
+                created_ms,
+                expires_ms,
+                status_str,
+                auth_time_ms,
+                acr,
+                preview_hash,
+                preview_ok,
+                namespace,
+            ) = row.map_err(|e| map_sql_state(STORE, &e))?;
+            let status = LoginStatus::parse(&status_str).ok_or_else(|| StateError::Corrupt {
+                store: STORE,
+                message: format!("person login `{id}` has unknown status `{status_str}`"),
+            })?;
+            logins.push(ExportedLogin {
+                id,
+                decision,
+                verifier,
+                nonce,
+                browser_hash,
+                created_ms,
+                expires_ms,
+                status,
+                auth_time_ms,
+                acr,
+                preview_hash,
+                preview_ok,
+                namespace,
+            });
+        }
+        Ok((decisions, logins))
     }
 
     fn decide_as(
@@ -374,6 +644,112 @@ fn checked(found: Option<RawDecision>) -> StateResult<Option<Decision>> {
     })?;
     decision.status = status;
     Ok(Some(decision))
+}
+
+struct StrictRawDecision {
+    decision: Decision,
+    status: String,
+    for_json: String,
+    properties_json: String,
+    spaces_json: String,
+    chain_json: String,
+    pages_json: String,
+    excluded_json: String,
+}
+
+fn decision_row_strict(row: &rusqlite::Row<'_>) -> rusqlite::Result<StrictRawDecision> {
+    let status: String = row.get(10)?;
+    let for_json: String = row.get(1)?;
+    let properties_json: String = row.get(4)?;
+    let spaces_json: String = row.get(5)?;
+    let chain_json: String = row.get(6)?;
+    let pages_json: String = row.get(16)?;
+    let excluded_json: String = row.get(17)?;
+    let decision = Decision {
+        id: row.get(0)?,
+        for_: PersonDecisionFor {
+            actor: PersonActorRef {
+                kind: ActorKind::Test,
+                id: None,
+                on_behalf_of: None,
+            },
+            client_id: None,
+            issuer: None,
+            namespace: String::new(),
+            subject: String::new(),
+        },
+        command: row.get(2)?,
+        input_digest: row.get(3)?,
+        properties: serde_json::Map::new(),
+        spaces: Vec::new(),
+        chain: Vec::new(),
+        trace_id: row.get(7)?,
+        created_ms: row.get(8)?,
+        expires_ms: row.get(9)?,
+        status: DecisionStatus::Pending,
+        decided_ms: row.get(11)?,
+        auth_time_ms: row.get(12)?,
+        acr: row.get(13)?,
+        preview_hash: row.get(14)?,
+        pages_total: row.get(15)?,
+        pages: Vec::new(),
+        excluded: Vec::new(),
+        binding: row.get(18)?,
+    };
+    Ok(StrictRawDecision {
+        decision,
+        status,
+        for_json,
+        properties_json,
+        spaces_json,
+        chain_json,
+        pages_json,
+        excluded_json,
+    })
+}
+
+fn checked_strict(raw: StrictRawDecision) -> StateResult<Decision> {
+    let mut decision = raw.decision;
+    decision.status = DecisionStatus::parse(&raw.status).ok_or_else(|| StateError::Corrupt {
+        store: STORE,
+        message: format!(
+            "person decision `{}` has unknown status `{}`",
+            decision.id, raw.status
+        ),
+    })?;
+    decision.for_ = serde_json::from_str(&raw.for_json).map_err(|_| StateError::Corrupt {
+        store: STORE,
+        message: format!("person decision `{}` `for` JSON is corrupt", decision.id),
+    })?;
+    decision.properties =
+        serde_json::from_str(&raw.properties_json).map_err(|_| StateError::Corrupt {
+            store: STORE,
+            message: format!(
+                "person decision `{}` `properties` JSON is corrupt",
+                decision.id
+            ),
+        })?;
+    decision.spaces = serde_json::from_str(&raw.spaces_json).map_err(|_| StateError::Corrupt {
+        store: STORE,
+        message: format!("person decision `{}` `spaces` JSON is corrupt", decision.id),
+    })?;
+    decision.chain = serde_json::from_str(&raw.chain_json).map_err(|_| StateError::Corrupt {
+        store: STORE,
+        message: format!("person decision `{}` `chain` JSON is corrupt", decision.id),
+    })?;
+    decision.pages = serde_json::from_str(&raw.pages_json).map_err(|_| StateError::Corrupt {
+        store: STORE,
+        message: format!("person decision `{}` `pages` JSON is corrupt", decision.id),
+    })?;
+    decision.excluded =
+        serde_json::from_str(&raw.excluded_json).map_err(|_| StateError::Corrupt {
+            store: STORE,
+            message: format!(
+                "person decision `{}` `excluded` JSON is corrupt",
+                decision.id
+            ),
+        })?;
+    Ok(decision)
 }
 
 fn excluded_after(decision: &Decision, number: u32, checked_pos: &[usize]) -> Option<Vec<String>> {

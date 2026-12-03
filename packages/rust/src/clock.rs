@@ -26,6 +26,13 @@ pub trait Clock: Send + Sync {
     /// Milliseconds since the Unix epoch, like TypeScript's `Date.now()`.
     fn now(&self) -> i64;
 
+    /// Whether [`Self::now`] may perform blocking I/O (for example, querying a remote database
+    /// clock). Async callers inside AFD's approval middleware and MCP task runtime offload `now`
+    /// onto Tokio's blocking pool when this returns `true`, avoiding stalling async worker threads.
+    fn may_block(&self) -> bool {
+        false
+    }
+
     /// Set only by a journal's recording clock (and forwarded by `Arc`): the clock under it and
     /// the tapes its readings reach. Code outside the crate cannot name or build one, and need
     /// not: a recording tape itself refuses a secret call's readings, through any wrapper.
@@ -61,10 +68,41 @@ impl<C: Clock + ?Sized> Clock for Arc<C> {
         (**self).now()
     }
 
+    fn may_block(&self) -> bool {
+        (**self).may_block()
+    }
+
     #[allow(private_interfaces)]
     fn journal_taping(&self) -> Option<&crate::journal::Taping<dyn Clock>> {
         (**self).journal_taping()
     }
+}
+
+/// Read `clock` without blocking an async Tokio worker when [`Clock::may_block`] is `true`.
+///
+/// Propagates panics (and fails closed if the blocking worker is cancelled) rather than
+/// substituting [`SYSTEM_CLOCK`], so a failed clock never changes the authority used for
+/// approval or task expiry checks.
+#[cfg(any(feature = "approval", feature = "server"))]
+pub(crate) async fn read_clock(clock: &Arc<dyn Clock>) -> i64 {
+    #[cfg(feature = "native")]
+    if clock.may_block() {
+        let clock = Arc::clone(clock);
+        #[cfg(feature = "server")]
+        let lifecycle_guard = crate::server::current_lifecycle_guard();
+        match tokio::task::spawn_blocking(move || {
+            #[cfg(feature = "server")]
+            let _lifecycle_guard = lifecycle_guard;
+            clock.now()
+        })
+        .await
+        {
+            Ok(ms) => return ms,
+            Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
+            Err(err) => panic!("blocking clock worker cancelled before returning: {err}"),
+        }
+    }
+    clock.now()
 }
 
 impl<R: RandomSource + ?Sized> RandomSource for Arc<R> {
@@ -453,5 +491,102 @@ mod tests {
             "Invalid clock instant: not a date"
         );
         assert!(ClockInstant::parse("2026-02-30").is_err());
+    }
+
+    #[cfg(all(feature = "native", any(feature = "approval", feature = "server")))]
+    #[tokio::test]
+    async fn read_clock_propagates_blocking_worker_panic_instead_of_system_clock_fallback() {
+        struct PanickingBlockingClock;
+        impl Clock for PanickingBlockingClock {
+            fn now(&self) -> i64 {
+                panic!("configured shared clock failed")
+            }
+
+            fn may_block(&self) -> bool {
+                true
+            }
+        }
+
+        let clock: Arc<dyn Clock> = Arc::new(PanickingBlockingClock);
+        let joined = tokio::spawn(async move { read_clock(&clock).await }).await;
+        let err = joined.expect_err("panicking blocking clock must not fall back to SYSTEM_CLOCK");
+        assert!(err.is_panic(), "expected panic propagation, got: {err}");
+    }
+
+    #[cfg(all(feature = "native", feature = "server"))]
+    #[tokio::test]
+    async fn read_clock_retains_lifecycle_guard_until_blocking_worker_exits() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{mpsc, Mutex};
+
+        struct DropGuard(Arc<AtomicBool>);
+        impl Drop for DropGuard {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        struct BlockingClock {
+            entered: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+            release: Mutex<mpsc::Receiver<()>>,
+            done: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+        }
+        impl Clock for BlockingClock {
+            fn now(&self) -> i64 {
+                if let Some(tx) = self.entered.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                let _ = self
+                    .release
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(std::time::Duration::from_secs(5));
+                if let Some(tx) = self.done.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                42
+            }
+
+            fn may_block(&self) -> bool {
+                true
+            }
+        }
+
+        let dropped = Arc::new(AtomicBool::new(false));
+        let guard: Arc<dyn std::any::Any + Send + Sync> = Arc::new(DropGuard(Arc::clone(&dropped)));
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        let clock: Arc<dyn Clock> = Arc::new(BlockingClock {
+            entered: Mutex::new(Some(entered_tx)),
+            release: Mutex::new(release_rx),
+            done: Mutex::new(Some(done_tx)),
+        });
+
+        let task = tokio::spawn(crate::server::scope_lifecycle_guard(
+            Some(guard),
+            async move { read_clock(&clock).await },
+        ));
+        entered_rx.await.expect("clock entered blocking pool");
+        // Cancel the awaiting request while the blocking read is still in flight.
+        task.abort();
+        let _ = task.await;
+        assert!(
+            !dropped.load(Ordering::SeqCst),
+            "lifecycle guard must remain held while detached blocking clock worker is still running"
+        );
+        release_tx.send(()).unwrap();
+        done_rx.await.expect("clock exited");
+        // Yield briefly so the blocking thread drops `_lifecycle_guard` after `now()` returns.
+        for _ in 0..50 {
+            if dropped.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(
+            dropped.load(Ordering::SeqCst),
+            "lifecycle guard must be released once blocking clock worker completes"
+        );
     }
 }

@@ -699,7 +699,7 @@ pub(crate) fn import_items_with_keys(
 
 #[allow(clippy::too_many_arguments)]
 async fn run_streaming_import_tx(
-    pool: deadpool_postgres::Pool,
+    pool: crate::connect::ManagedPgPool,
     schema: SchemaName,
     space_id: String,
     mut keys: EpochKeyMap,

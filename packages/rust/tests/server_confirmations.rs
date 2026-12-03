@@ -1323,3 +1323,143 @@ async fn single_command_approval_refuses_stripped_unsafe_integer_instead_of_inte
     );
     assert_eq!(runs.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn shared_task_clock_governs_cross_peer_confirmation_issuance_and_expiry_boundary() {
+    // Shared clock placed in 1970 (decades behind host wall time) so ANY fallback to host wall
+    // clock or rmcp's wall-clock envelope TTL immediately fails the cross-peer handoff.
+    const SHARED_KEY: [u8; 32] = [7u8; 32];
+    let shared_clock = afd::fixed_clock(1_000_000_000);
+    let runs_b = Arc::new(AtomicUsize::new(0));
+    let build_peer = |runs: Arc<AtomicUsize>| {
+        let registry = CommandRegistry::new();
+        let mut delete = CommandDefinition::new("todo-delete", "Delete", vec![], Clear(runs))
+            .with_confirm_prompt("Delete everything?");
+        delete.expose.mcp = true;
+        registry.register(delete).unwrap();
+        McpServer::new(Arc::new(registry), "test", "0.1.0")
+            .with_confirmations(ConfirmationMode::RequireHuman)
+            .with_confirmation_key(SHARED_KEY.to_vec())
+            .unwrap()
+            .with_task_clock(shared_clock.clone())
+    };
+    let peer_a = build_peer(Arc::new(AtomicUsize::new(0)));
+    let peer_b = build_peer(Arc::clone(&runs_b));
+    let call_req = |id: u64, state: Option<&str>| {
+        let mut params = json!({
+            "name": "todo-delete",
+            "arguments": {},
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": { "elicitation": { "form": {} } }
+            }
+        });
+        if let Some(state) = state {
+            params["requestState"] = json!(state);
+            params["inputResponses"] = json!({
+                "confirm": { "action": "accept", "content": { "confirm": true } }
+            });
+        }
+        json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params })
+    };
+
+    // Peer A issues the confirmation requestState at shared_clock = 1_000_000_000 (TTL = 600_000ms).
+    let asked = post(&peer_a, call_req(1, None), "todo-delete").await;
+    let state = asked["result"]["requestState"]
+        .as_str()
+        .expect("requestState from peer A")
+        .to_owned();
+
+    // At 1ms before expiry (1_000_599_999), Peer B accepts the confirmation and executes.
+    shared_clock.set(1_000_599_999);
+    let ok_resp = post(&peer_b, call_req(2, Some(&state)), "todo-delete").await;
+    assert_eq!(body(&ok_resp)["success"], json!(true), "{ok_resp}");
+    assert_eq!(runs_b.load(Ordering::SeqCst), 1);
+
+    // At the exact expiry boundary (1_000_600_000), Peer B rejects the expired state and asks again.
+    shared_clock.set(1_000_600_000);
+    let expired_resp = post(&peer_b, call_req(3, Some(&state)), "todo-delete").await;
+    assert_eq!(
+        expired_resp["result"]["resultType"],
+        json!("input_required"),
+        "expired shared-clock state must be rejected at exact boundary: {expired_resp}"
+    );
+    assert_eq!(runs_b.load(Ordering::SeqCst), 1);
+}
+
+#[cfg(feature = "approval")]
+#[tokio::test]
+async fn shared_clock_approval_issuance_samples_fresh_time_after_slow_middleware() {
+    use afd::{
+        create_approval_middleware, ApprovalMiddlewareOptions, ApprovalPolicy, ApprovalRelay,
+    };
+    use std::sync::atomic::AtomicBool;
+
+    const SHARED_KEY: [u8; 32] = [8u8; 32];
+    let shared_clock = afd::fixed_clock(1_000_000_000);
+    let runs = Arc::new(AtomicUsize::new(0));
+    let registry = CommandRegistry::new();
+    let mut delete =
+        CommandDefinition::new("todo-delete", "Delete", vec![], Clear(Arc::clone(&runs)))
+            .with_approval(ApprovalPolicy::Required);
+    delete.expose.mcp = true;
+    registry.register(delete).unwrap();
+
+    // Advance `shared_clock` by the full 10-minute TTL during the first middleware invocation
+    // (before the approval middleware mints its hold).
+    let advanced_once = Arc::new(AtomicBool::new(false));
+    let mw_clock = shared_clock.clone();
+    registry.add_middleware(Arc::new(move |_cmd, _input, ctx, next| {
+        let advanced = Arc::clone(&advanced_once);
+        let clock = mw_clock.clone();
+        Box::pin(async move {
+            if !advanced.swap(true, Ordering::SeqCst) {
+                clock.advance(600_000);
+            }
+            next(ctx).await
+        })
+    }));
+    let options =
+        ApprovalMiddlewareOptions::new("test-approval-secret-0123456789abcdef", registry.list())
+            .with_include_token(false)
+            .with_clock(shared_clock.clone())
+            .with_relay(ApprovalRelay::McpElicitation);
+    registry.add_middleware(create_approval_middleware(options).unwrap());
+
+    let server = McpServer::new(Arc::new(registry), "test", "0.1.0")
+        .with_confirmation_key(SHARED_KEY.to_vec())
+        .unwrap()
+        .with_task_clock(shared_clock.clone());
+
+    let make_req = |id: u64, state: Option<&str>| {
+        let mut params = json!({
+            "name": "todo-delete",
+            "arguments": {},
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": { "elicitation": { "form": {} } }
+            }
+        });
+        if let Some(state) = state {
+            params["requestState"] = json!(state);
+            params["inputResponses"] = json!({
+                "approval": { "action": "accept", "content": { "approve": true } }
+            });
+        }
+        json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params })
+    };
+
+    // Call 1: middleware advances `shared_clock` from 1_000_000_000 to 1_000_600_000 before the
+    // approval hold is created. The issued form MUST use the post-middleware time (deadline
+    // 1_001_200_000), NOT the pre-middleware round-start time (1_000_600_000, already expired!).
+    let asked = post(&server, make_req(1, None), "todo-delete").await;
+    let state = asked["result"]["requestState"]
+        .as_str()
+        .expect("requestState from slow middleware")
+        .to_owned();
+
+    // Immediately answering at 1_000_600_000 MUST succeed and run the handler.
+    let answered = post(&server, make_req(2, Some(&state)), "todo-delete").await;
+    assert_eq!(body(&answered)["success"], json!(true), "{answered}");
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+}

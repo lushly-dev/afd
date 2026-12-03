@@ -172,6 +172,71 @@ impl LimitStore for SqliteLimits {
     }
 }
 
+/// Adapter backing [`LimitStore`] with any [`umbel_store::state::LimitStore`] (e.g.
+/// `PgLimitStore` in a `shared` deployment), running off the Tokio async runtime.
+pub(crate) struct BackendLimits {
+    inner: std::sync::Arc<dyn umbel_store::state::LimitStore>,
+}
+
+impl BackendLimits {
+    #[cfg_attr(not(feature = "store-postgres"), allow(dead_code))]
+    pub(crate) fn new(inner: std::sync::Arc<dyn umbel_store::state::LimitStore>) -> Self {
+        Self { inner }
+    }
+}
+
+impl LimitStore for BackendLimits {
+    fn hit(
+        &self,
+        key: &str,
+        limit: u64,
+        window_ms: i64,
+        now_ms: i64,
+    ) -> Result<Admission, SharedError> {
+        crate::store::run_off_runtime(|| self.inner.hit(key, limit, window_ms, now_ms))
+            .map(map_admission)
+            .map_err(|error| super::from_state_error(STORE, error))
+    }
+
+    fn hit_all(
+        &self,
+        hits: &[(&str, i64)],
+        limit: u64,
+        window_ms: i64,
+    ) -> Vec<Result<Admission, SharedError>> {
+        crate::store::run_off_runtime(|| self.inner.hit_all(hits, limit, window_ms))
+            .into_iter()
+            .map(|res| {
+                res.map(map_admission)
+                    .map_err(|error| super::from_state_error(STORE, error))
+            })
+            .collect()
+    }
+
+    fn bytes_admit(
+        &self,
+        key: &str,
+        limit: u64,
+        window_ms: i64,
+        now_ms: i64,
+    ) -> Result<Admission, SharedError> {
+        crate::store::run_off_runtime(|| self.inner.bytes_admit(key, limit, window_ms, now_ms))
+            .map(map_admission)
+            .map_err(|error| super::from_state_error(STORE, error))
+    }
+
+    fn bytes_add(
+        &self,
+        key: &str,
+        bytes: u64,
+        window_ms: i64,
+        now_ms: i64,
+    ) -> Result<(), SharedError> {
+        crate::store::run_off_runtime(|| self.inner.bytes_add(key, bytes, window_ms, now_ms))
+            .map_err(|error| super::from_state_error(STORE, error))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]

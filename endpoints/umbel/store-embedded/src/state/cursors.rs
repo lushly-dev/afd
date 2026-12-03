@@ -102,6 +102,16 @@ impl CursorStore for FileCursors {
         check_blocking(STORE)?;
         let target = self.file(space, key)?;
         let dir = self.dir(space)?;
+        // Always open/create `state/locks/state-move.lock` and hold a shared lock through the
+        // atomic rename so `store-move --state` can never race a concurrent first cursor write.
+        let _move_shared_guard = if self.spaces_dir.file_name().and_then(|name| name.to_str())
+            == Some("spaces")
+            && let Some(state_dir) = self.spaces_dir.parent()
+        {
+            Some(super::acquire_state_write_guard(state_dir, STORE)?)
+        } else {
+            None
+        };
         let failed = |error: std::io::Error| state_failed(STORE, format!("{key}.json: {error}"));
         let mut text = serde_json::to_string_pretty(record)
             .map_err(|error| state_failed(STORE, format!("{key}.json: {error}")))?;

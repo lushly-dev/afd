@@ -8,11 +8,19 @@
 mod approvals;
 mod digest;
 mod error;
+mod helpers;
 mod journal_redact;
 mod space;
 
 pub(crate) use approvals::as_registered;
 pub(crate) use digest::kept_input;
+use helpers::{
+    has_property, open_journal_policies, reserved_verb, serve_skills, task_refusal,
+    terminal_prompts,
+};
+pub(crate) use helpers::{new_trace_id, random_trace_id};
+#[cfg(feature = "auth")]
+use helpers::{person_commands, task_lease_outlasts_lock_wait};
 
 pub use error::HostError;
 pub use space::SPACE_NOT_FOUND;
@@ -20,15 +28,14 @@ pub use space::SPACE_NOT_FOUND;
 use crate::commands::{self, Builtin};
 use crate::events::{EventsError, Projector, RepairReport};
 use crate::middleware;
-use crate::plugins::{self, Catalog, CompiledPlugin, ErasureDrain, LoadedPlugins, LoadedSkill};
-use crate::principal::{Authentication, Principal, Transport};
+use crate::plugins::{self, Catalog, CompiledPlugin, ErasureDrain, LoadedPlugins};
 use crate::store::{Hub, Stores};
 use crate::surfaces;
 use crate::workspace::{Workspace, codes};
-use afd::server::{McpServer, SkillCatalog};
+use afd::server::McpServer;
 use afd::{
-    Actor, ApprovalMiddlewareOptions, Clock, CommandContext, CommandDefinition, CommandInterface,
-    CommandRegistry, DirectClient, create_approval_middleware, get_bootstrap_commands,
+    ApprovalMiddlewareOptions, Clock, CommandDefinition, CommandRegistry,
+    create_approval_middleware, get_bootstrap_commands,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
@@ -57,46 +64,6 @@ impl Pending {
     }
 }
 
-/// In a hosted mode, a task's lease (phase 5 section 12.2, ten seconds) must outlast the longest
-/// wait for another process's write by a clear margin: a runner's renewal that waits
-/// `store.lock_timeout_ms` must still land before the lease runs out, or a live task would be
-/// declared lost. So `store.lock_timeout_ms` may be at most half the lease.
-#[cfg(feature = "auth")]
-fn task_lease_outlasts_lock_wait(config: &crate::workspace::Config) -> Result<(), HostError> {
-    let wait = config.store.lock_timeout_ms;
-    let most = crate::shared::tasks::MAX_LOCK_WAIT_MS;
-    if config.auth.mode.is_hosted() && wait > most {
-        return Err(HostError::from(
-            crate::workspace::WorkspaceError::config_invalid(
-                "store.lock_timeout_ms",
-                format!(
-                    "is {wait}, longer than a hosted workspace allows ({most}): a task's lease lasts {} ms, and a renewal waiting this long for another process's write could let a live task be declared lost; set it to {most} or less",
-                    crate::shared::tasks::LEASE_MS
-                ),
-            ),
-        ));
-    }
-    Ok(())
-}
-
-/// Why an embedder's command may not run as an MCP task, if it may not (phase 5 section 12.2,
-/// as manifest version 5 refuses `task` on a plugin's command, section 2.3): only a command
-/// exposed to MCP becomes a task, and a read's result carries content, which a task record must
-/// not keep. AFD's registration refuses the rest (a confirmation, an approval).
-fn task_refusal(command: &CommandDefinition) -> Option<&'static str> {
-    if !command.task_support().allows_task() {
-        None
-    } else if !command.expose.mcp {
-        Some("may run as a task but is not exposed to MCP: only an MCP tools/call becomes a task")
-    } else if !command.is_mutation() {
-        Some(
-            "may run as a task but is not a mutation: a read's result carries content, which a task record must not keep",
-        )
-    } else {
-        None
-    }
-}
-
 /// Opens a workspace and collects the commands to register before sealing.
 pub struct HostBuilder {
     workspace: Workspace,
@@ -120,6 +87,11 @@ pub struct HostBuilder {
     server_identity: surfaces::mcp::ServerIdentity,
     /// The embedder's journal policies per command (D208, D221, D224); none by default.
     journal: Option<crate::journal_policy::JournalPolicies>,
+    /// Override the binary version registered in `deployment_instances` (`testkit` only).
+    #[cfg(feature = "testkit")]
+    binary_version: Option<String>,
+    /// Strictly read-only PostgreSQL startup (for `workspace-doctor`: no key destructions/writes).
+    read_only_state: bool,
 }
 
 /// What a test sees of a held approval: AFD's request, its token included.
@@ -136,7 +108,11 @@ impl HostBuilder {
 
     /// Build over a workspace that was opened with overrides (the CLI's `--log` and
     /// `--bind`).
-    pub fn from_workspace(workspace: Workspace) -> Self {
+    pub fn from_workspace(
+        #[cfg_attr(not(feature = "store-postgres"), allow(unused_mut))] mut workspace: Workspace,
+    ) -> Self {
+        #[cfg(feature = "store-postgres")]
+        workspace.reset_shared_slots();
         Self {
             workspace,
             commands: Vec::new(),
@@ -153,7 +129,17 @@ impl HostBuilder {
             usage: crate::usage::Setup::default(),
             server_identity: surfaces::mcp::ServerIdentity::default(),
             journal: None,
+            #[cfg(feature = "testkit")]
+            binary_version: None,
+            read_only_state: false,
         }
+    }
+
+    /// Seal in read-only PostgreSQL mode (`workspace-doctor`: no key destructions or writes).
+    #[cfg(feature = "cli")]
+    pub(crate) fn with_read_only_state(mut self, read_only: bool) -> Self {
+        self.read_only_state = read_only;
+        self
     }
 
     /// The workspace this builder opened, for an embedder that keeps state of its own beside the
@@ -355,6 +341,15 @@ impl HostBuilder {
         self
     }
 
+    /// Override the binary version string recorded in `<state>.deployment_instances` for
+    /// multi-instance minor-version compatibility tests (`testkit` only).
+    #[cfg(feature = "testkit")]
+    #[must_use]
+    pub fn with_binary_version(mut self, version: impl Into<String>) -> Self {
+        self.binary_version = Some(version.into());
+        self
+    }
+
     /// Add a command. A registration problem (a reserved CLI verb, a name already taken) is
     /// reported by [`seal`](Self::seal), which is where every command is checked together.
     #[must_use]
@@ -395,11 +390,102 @@ impl HostBuilder {
             Arc::new(OnceLock::new());
         let plan_cell: Arc<OnceLock<surfaces::FirstClassPlan>> = Arc::new(OnceLock::new());
         let loaded_cell: Arc<OnceLock<Arc<LoadedPlugins>>> = Arc::new(OnceLock::new());
-        let projector = Arc::new(Projector::with_clock(
+        let stores: Hub = Arc::new(Stores::new_with_read_only(
             Arc::clone(&workspace),
-            self.clock.clone(),
+            self.read_only_state,
         ));
-        let stores: Hub = Arc::new(Stores::new(Arc::clone(&workspace)));
+        crate::backends::state::check_single_mode_markers(&workspace)?;
+        if workspace.is_shared_deployment() && self.journal.is_some() {
+            return Err(HostError::new(
+                crate::workspace::codes::WORKSPACE_CONFIG_INVALID,
+                "Embedder journal policies (`state/journal.ahead.jsonl`) are not supported when `deployment.instances = \"shared\"`".to_owned(),
+                "Remove `HostBuilder::with_journal_policies` in shared deployments so no mutable journal state lives on local disk (section 5.1).".to_owned(),
+            ));
+        }
+        #[cfg(not(feature = "store-postgres"))]
+        if workspace.is_shared_deployment() {
+            return Err(HostError::new(
+                crate::store::codes::STORE_UNAVAILABLE,
+                "This workspace configures deployment.instances = \"shared\", which requires the `store-postgres` feature".to_owned(),
+                "Rebuild umbel with `--features store-postgres`.".to_owned(),
+            ));
+        }
+        let catalog = Catalog::new(&self.compiled)?;
+        let compiled_catalog = Arc::new(catalog.manifests().clone());
+        #[cfg(feature = "store-postgres")]
+        let binary_version = {
+            #[cfg(feature = "testkit")]
+            {
+                self.binary_version
+                    .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned())
+            }
+            #[cfg(not(feature = "testkit"))]
+            {
+                env!("CARGO_PKG_VERSION").to_owned()
+            }
+        };
+        #[cfg(feature = "store-postgres")]
+        let shared_state = crate::backends::state::open_for_seal(
+            &workspace,
+            &stores,
+            binary_version,
+            #[cfg(feature = "auth")]
+            self.auth_environment.clock.now().div_euclid(1000),
+            self.read_only_state,
+        )?;
+        #[cfg(feature = "auth")]
+        let state_overrides = {
+            #[cfg(feature = "store-postgres")]
+            {
+                shared_state
+                    .as_ref()
+                    .map(|hub| hub.overrides())
+                    .unwrap_or_default()
+            }
+            #[cfg(not(feature = "store-postgres"))]
+            {
+                crate::backends::state::BackendStateOverrides::default()
+            }
+        };
+        #[cfg(feature = "auth")]
+        let mut usage = self.usage;
+        #[cfg(feature = "auth")]
+        if let Some(usage_store) = &state_overrides.usage {
+            usage.store = Some(Arc::clone(usage_store));
+        }
+        #[cfg(feature = "auth")]
+        if let Some(shared_clock) = &state_overrides.shared_clock {
+            usage.shared_clock = Some(Arc::clone(shared_clock));
+            #[cfg(feature = "store-postgres")]
+            {
+                usage.clock = Arc::new(crate::shared::tasks::SharedDbClock::new(Arc::clone(
+                    shared_clock,
+                ))?);
+            }
+        }
+        let projector = {
+            #[cfg(feature = "store-postgres")]
+            if let Some(shared) = &shared_state {
+                Arc::new(Projector::with_stores(
+                    Arc::clone(&workspace),
+                    Arc::clone(&shared.stores().events) as Arc<dyn umbel_store::state::EventLog>,
+                    Arc::clone(&shared.stores().cursors)
+                        as Arc<dyn umbel_store::state::CursorStore>,
+                ))
+            } else {
+                Arc::new(Projector::with_clock(
+                    Arc::clone(&workspace),
+                    self.clock.clone(),
+                ))
+            }
+            #[cfg(not(feature = "store-postgres"))]
+            {
+                Arc::new(Projector::with_clock(
+                    Arc::clone(&workspace),
+                    self.clock.clone(),
+                ))
+            }
+        };
         let meaning = Arc::new(crate::meaning::MeaningHub::load(
             Arc::clone(&workspace),
             self.embedders,
@@ -414,8 +500,6 @@ impl HostBuilder {
         let local_page_cell: Arc<OnceLock<Arc<crate::person::service::PersonService>>> =
             Arc::new(OnceLock::new());
         let prompts: Arc<OnceLock<crate::authority::Prompts>> = Arc::new(OnceLock::new());
-        let catalog = Catalog::new(&self.compiled)?;
-        let compiled_catalog = Arc::new(catalog.manifests().clone());
 
         #[cfg_attr(
             not(any(feature = "store-embedded", feature = "store-postgres")),
@@ -432,8 +516,10 @@ impl HostBuilder {
             #[cfg(feature = "auth")]
             commands::usage_list(
                 Arc::clone(&workspace),
-                Arc::clone(&self.usage.clock),
+                Arc::clone(&usage.clock),
+                state_overrides.shared_clock.clone(),
                 Arc::clone(&policy_cell),
+                state_overrides.usage.clone(),
             ),
             commands::plugin_list(Arc::clone(&workspace), Arc::clone(&loaded_cell)),
             commands::plugin_show(Arc::clone(&workspace), Arc::clone(&loaded_cell)),
@@ -512,6 +598,7 @@ impl HostBuilder {
         }
         builtins.push(commands::store_init(Arc::clone(&workspace)));
         builtins.push(commands::store_certify(Arc::clone(&workspace)));
+        builtins.push(commands::store_rebind(Arc::clone(&workspace)));
         let builtin_names: HashSet<String> = builtins
             .iter()
             .map(|builtin| builtin.definition.name.clone())
@@ -552,6 +639,13 @@ impl HostBuilder {
             local_marks: &local_marks,
             meaning: &meaning,
         })?);
+        #[cfg(feature = "store-postgres")]
+        crate::backends::state::finalize_for_seal(
+            shared_state.as_ref(),
+            &workspace,
+            &compiled_catalog,
+            &loaded.artifact_digests,
+        )?;
         meaning.populate_gates(&loaded);
         let erasure = Arc::new(ErasureDrain::new(
             loaded.sweepers.clone(),
@@ -621,18 +715,22 @@ impl HostBuilder {
             journal.as_ref(),
             #[cfg(feature = "auth")]
             Arc::clone(&self.auth_environment.clock),
+            #[cfg(feature = "auth")]
+            &state_overrides,
         )?;
         #[cfg(feature = "auth")]
         let _ = policy_cell.set(Arc::downgrade(&scope_policy));
-        journal_redact::install_journal(
-            &registry,
-            &workspace,
-            &projector,
-            &loaded,
-            journal_redact::digest_commands(&loaded),
-            stash,
-            journal.as_ref(),
-        );
+        if !self.read_only_state {
+            journal_redact::install_journal(
+                &registry,
+                &workspace,
+                &projector,
+                &loaded,
+                journal_redact::digest_commands(&loaded),
+                stash,
+                journal.as_ref(),
+            );
+        }
 
         // The person page and Umbel's relay (phase 5 step 5), in a hosted mode: a command a
         // person decides over MCP is served only through the relay, and only to callers whose
@@ -644,6 +742,7 @@ impl HostBuilder {
             &projector,
             person_commands(&registry, &loaded),
             &self.auth_environment,
+            &state_overrides,
         )?;
         // The local page's service is no relay's: the plugin gate's local arm decides for it, and
         // `person-page-serve` serves its page (the Ideas host-review specification, section 6.2).
@@ -665,15 +764,13 @@ impl HostBuilder {
             None => server,
         };
 
-        // A marker left by a crash or a failed projection is repaired before anything else. A
-        // stream too damaged to repair does not stop the open: `umbel event rebuild` needs the
-        // host, and the doctor reports it.
-        match projector.catch_up_if_pending() {
-            Err(EventsError::Lock(error)) => return Err(error.into()),
-            Err(error) => tracing::warn!("{error}"),
-            Ok(()) => {}
-        }
-        let _ = crate::store::run_off_runtime(|| erasure.drain(None, None)); // A crash's leftovers (8.5).
+        crate::backends::state::schedule_or_run_startup_maintenance(
+            self.read_only_state,
+            #[cfg(feature = "store-postgres")]
+            shared_state.as_ref(),
+            &projector,
+            &erasure,
+        )?;
 
         Ok(Host {
             journal_health: journal.as_ref().map(|journal| journal.health()),
@@ -696,66 +793,13 @@ impl HostBuilder {
             #[cfg(feature = "auth")]
             local_person,
             #[cfg(feature = "auth")]
-            usage: self.usage,
+            usage,
+            #[cfg(feature = "auth")]
+            state_overrides,
+            #[cfg(feature = "store-postgres")]
+            shared_state,
         })
     }
-}
-
-/// The gated commands with a `verified` surface, and what their decisions need: the preview and
-/// the input properties it declares (phase 5 sections 2.3 and 7.2).
-#[cfg(feature = "auth")]
-fn person_commands(
-    registry: &CommandRegistry,
-    loaded: &LoadedPlugins,
-) -> BTreeMap<String, crate::person::service::PersonCommand> {
-    loaded
-        .gate
-        .iter()
-        .filter_map(|(name, entry)| {
-            let person = entry.person.filter(|person| person.needs_preview())?;
-            if !entry.require_human || entry.pipeline {
-                return None;
-            }
-            let preview = entry.preview.clone()?;
-            let properties: Vec<String> = registry
-                .get_tool(&preview)
-                .and_then(|tool| {
-                    tool.get("inputSchema")?
-                        .get("properties")?
-                        .as_object()
-                        .map(|properties| properties.keys().cloned().collect())
-                })
-                .unwrap_or_default();
-            Some((
-                name.clone(),
-                crate::person::service::PersonCommand {
-                    preview,
-                    properties,
-                    shown: entry.shown.clone(),
-                    cli: person.cli,
-                    mcp: person.mcp,
-                    spaced: entry.space_command || entry.spaces_command,
-                },
-            ))
-        })
-        .collect()
-}
-
-/// Serve the loaded plugins' skills on the Skills extension and as resources (specification
-/// section 8.3). With no skill the server is unchanged: it declares neither.
-fn serve_skills(server: McpServer, loaded: &LoadedPlugins) -> Result<McpServer, HostError> {
-    if loaded.skills.is_empty() {
-        return Ok(server);
-    }
-    let catalog = SkillCatalog::new(loaded.skills.iter().map(LoadedSkill::to_skill).collect())
-        .map_err(|problem| HostError::from(plugins::PluginError::load_failed("skills", problem)))?;
-    Ok(server.with_skills(catalog))
-}
-
-/// The reserved CLI verb a command name starts with, if any.
-fn reserved_verb(name: &str) -> Option<&'static str> {
-    let first = name.split('-').next().unwrap_or(name);
-    RESERVED_VERBS.iter().copied().find(|verb| *verb == first)
 }
 
 /// Register a host command (a built-in, an embedder's or a bootstrap one) with the approval policy
@@ -783,19 +827,6 @@ fn register(
     })
 }
 
-/// Whether the command's input schema has a property called `property`.
-fn has_property(registry: &CommandRegistry, name: &str, property: &str) -> bool {
-    registry
-        .get_tool(name)
-        .and_then(|tool| {
-            tool.get("inputSchema")?
-                .get("properties")?
-                .get(property)
-                .cloned()
-        })
-        .is_some()
-}
-
 /// Install the middleware inside the metrics layer `seal` adds first, outermost first: the event
 /// stamp, the hidden-instance check, the space
 /// check, the access check, the scope gate, the read limit (hosted modes), the plugin gate, the
@@ -820,6 +851,7 @@ fn install_middleware(
     ),
     journal: Option<&Arc<crate::journal_policy::Policies>>,
     #[cfg(feature = "auth")] auth_clock: Arc<dyn Clock>,
+    #[cfg(feature = "auth")] state_overrides: &crate::backends::state::BackendStateOverrides,
 ) -> Result<Arc<crate::auth::scopes::ScopePolicy>, HostError> {
     let commands = registry.list();
     let with_space: Arc<HashSet<String>> = Arc::new(
@@ -963,11 +995,16 @@ fn install_middleware(
     #[cfg(feature = "auth")]
     if workspace.config().auth.mode.is_hosted() {
         let config = workspace.config();
+        let lazy_limits = match &state_overrides.limits {
+            Some(store) => crate::shared::read_limit::LazyLimits::with_store(
+                Arc::clone(workspace),
+                Arc::clone(store),
+            ),
+            None => crate::shared::read_limit::LazyLimits::new(Arc::clone(workspace)),
+        };
         registry.add_middleware(crate::shared::read_limit::read_limit(
             Arc::clone(workspace),
-            Arc::new(crate::shared::read_limit::LazyLimits::new(Arc::clone(
-                workspace,
-            ))),
+            Arc::new(lazy_limits),
             config.limits.read_bytes_per_minute,
             std::time::Duration::from_millis(config.store.lock_timeout_ms),
         ));
@@ -990,6 +1027,7 @@ fn install_middleware(
                 Arc::new(crate::person::service::Ledger::new(
                     workspace,
                     Arc::clone(&auth_clock),
+                    state_overrides,
                 )) as Arc<dyn crate::person::DecisionLedger>
             }),
             #[cfg(not(feature = "auth"))]
@@ -1020,18 +1058,11 @@ fn install_middleware(
     // spend is reported as the shared store's, not as a spent token. Mode `none` keeps AFD's store
     // in memory, as phases 2 to 4 did.
     #[cfg(feature = "auth")]
-    let hosted_nonces = workspace.config().auth.mode.is_hosted();
-    #[cfg(feature = "auth")]
-    let options = if hosted_nonces {
-        options.with_nonce_store(crate::shared::nonces::SharedApprovalNonces::new(Arc::new(
-            crate::shared::nonces::SqliteNonces::new(
-                &workspace.layout().nonces_store(),
-                workspace.config().store.lock_timeout_ms,
-            ),
-        )))
-    } else {
-        options
-    };
+    let options = crate::backends::state::attach_shared_approval_options(
+        options,
+        workspace,
+        state_overrides,
+    )?;
     let options = match observer {
         Some(observer) => options.with_on_approval_required(move |request| {
             observer(request);
@@ -1067,7 +1098,7 @@ fn install_middleware(
         )
     })?;
     #[cfg(feature = "auth")]
-    if hosted_nonces {
+    if workspace.config().auth.mode.is_hosted() {
         registry.add_middleware(crate::shared::nonces::spend_failures());
     }
     registry.add_middleware(approval);
@@ -1076,58 +1107,6 @@ fn install_middleware(
         registry.add_middleware(crate::journal_policy::middleware(Arc::clone(journal)));
     }
     Ok(policy)
-}
-
-/// Open the embedder's journal policies over the sealed commands: each must name a registered
-/// command; the write-ahead file is read for the unsettled report.
-fn open_journal_policies(
-    policies: crate::JournalPolicies,
-    registry: &CommandRegistry,
-    workspace: &Workspace,
-    clock: Option<Arc<dyn Clock>>,
-    loaded: &LoadedPlugins,
-) -> Result<Arc<crate::journal_policy::Policies>, HostError> {
-    let names: HashSet<String> = registry
-        .list()
-        .iter()
-        .map(|command| command.name.clone())
-        .collect();
-    if let Some(unknown) = policies.names().find(|name| !names.contains(*name)) {
-        return Err(HostError::config_invalid(
-            &format!("Journal policy for `{unknown}`"),
-            "names a command this host does not register",
-            "Name a command the host registers (a built-in, the embedder's own or a loaded plugin's), or remove the policy.",
-        ));
-    }
-    policies
-        .open(
-            workspace.layout().journal_ahead_file(),
-            clock,
-            journal_redact::digest_commands(loaded),
-        )
-        .map_err(|problem| {
-            HostError::config_invalid(
-                "Journal policies",
-                &problem,
-                "Build a new JournalPolicies for each host.",
-            )
-        })
-}
-
-/// The terminal prompts and pipeline steps of the loaded plugins (phase 3 section 3.3).
-fn terminal_prompts(loaded: &LoadedPlugins) -> crate::authority::Prompts {
-    let mut prompts = crate::authority::Prompts::default();
-    for (name, entry) in &loaded.gate {
-        if let Some(prompt) = &entry.authority_prompt {
-            prompts.prompts.insert(name.clone(), prompt.clone());
-        }
-        if entry.pipeline {
-            prompts
-                .steps
-                .insert(name.clone(), entry.steps.iter().cloned().collect());
-        }
-    }
-    prompts
 }
 
 /// A sealed host: the registry, the workspace, and the surfaces built over them.
@@ -1139,7 +1118,7 @@ pub struct Host {
     registry: Arc<CommandRegistry>,
     first_class: Vec<String>,
     projector: Arc<Projector>,
-    server: McpServer,
+    pub(crate) server: McpServer,
     clock: Option<Arc<dyn Clock>>,
     loaded: Arc<LoadedPlugins>,
     /// Section 5.2's rules over the sealed commands, for the resolver and the scope gate.
@@ -1161,6 +1140,12 @@ pub struct Host {
     /// How usage is recorded (phase 5 section 12.1).
     #[cfg(feature = "auth")]
     usage: crate::usage::Setup,
+    /// Optional PostgreSQL `@state` store overrides in `shared` mode.
+    #[cfg(feature = "auth")]
+    state_overrides: crate::backends::state::BackendStateOverrides,
+    /// Live shared-deployment state hub (`Some` when `deployment.instances = "shared"`).
+    #[cfg(feature = "store-postgres")]
+    shared_state: Option<Arc<crate::backends::state::SharedStateHub>>,
 }
 
 impl Host {
@@ -1205,7 +1190,66 @@ impl Host {
     pub fn check_backends_at_start(&self) -> Result<(), HostError> {
         let workspace = Arc::clone(&self.workspace);
         let stores = Arc::clone(&self.stores);
-        crate::store::run_off_runtime(move || crate::backends::check_at_start(&workspace, &stores))
+        #[cfg(feature = "store-postgres")]
+        let shared = self.shared_state.clone();
+        crate::store::run_off_runtime(move || {
+            crate::backends::check_at_start(
+                &workspace,
+                &stores,
+                #[cfg(feature = "store-postgres")]
+                shared.as_ref(),
+            )
+        })
+    }
+
+    /// Acquire a ref-counted serving lease (fresh serve-time registration + monotonic-deadline
+    /// heartbeat + fail-closed revocation signal + deregister on last owner exit) in `shared` mode
+    /// (`Ok(None)` in `single` mode).
+    #[cfg(feature = "store-postgres")]
+    pub(crate) async fn acquire_shared_lease(
+        &self,
+    ) -> Result<
+        Option<(
+            crate::backends::state::SharedInstanceLease,
+            tokio::sync::watch::Receiver<Option<String>>,
+        )>,
+        HostError,
+    > {
+        let Some(shared) = &self.shared_state else {
+            return Ok(None);
+        };
+        shared
+            .acquire_serving_lease()
+            .await
+            .map(Some)
+            .map_err(|err| {
+                let cmd = crate::store::command_error(&err);
+                HostError::new(
+                    &cmd.code,
+                    format!(
+                        "Shared instance serving registration failed: {}",
+                        cmd.message
+                    ),
+                    cmd.suggestion.unwrap_or_default(),
+                )
+            })
+    }
+
+    /// Remove this instance's live registration from `<state>.deployment_instances` on clean
+    /// shutdown (no-op in `single` mode).
+    pub fn deregister_shared_instance(&self) -> Result<(), HostError> {
+        #[cfg(feature = "store-postgres")]
+        if let Some(shared) = self.shared_state.as_ref().map(Arc::clone) {
+            return crate::store::run_off_runtime(move || shared.deregister()).map_err(|err| {
+                let cmd = crate::store::command_error(&err);
+                HostError::new(
+                    &cmd.code,
+                    format!("Shared instance deregistration failed: {}", cmd.message),
+                    cmd.suggestion.unwrap_or_default(),
+                )
+            });
+        }
+        Ok(())
     }
 
     /// Whether `command` is a plugin command with `confirm = "require-human"`: only a person at a
@@ -1269,15 +1313,14 @@ impl Host {
     }
 
     /// The configured MCP server (hybrid strategy, the first-class tools, confirmations signed
-    /// with the workspace's shared key, the context hook of phase 5 section 4.2). It serves stdio and
-    /// Streamable HTTP; the hook tells them apart by whether the request has HTTP parts. In a hosted
-    /// mode it carries an authorization that admits no HTTP caller (phase 5 section 6.3): serve
-    /// HTTP with [`Self::http_server`], stdio with `serve_stdio`, and mark any other transport
-    /// trusted (`with_trusted_transport`) only when the process boundary vouches for its peer.
-    /// Cloning is cheap, but a stdio connection needs a server of its own
-    /// ([`McpServer::serve_stdio`] makes one).
+    /// with the workspace's shared key, the context hook of phase 5 section 4.2). In `shared`
+    /// mode direct serving through this clone fails closed so no peer can serve without a live
+    /// shared serving lease (use [`Self::serve_stdio`], [`Self::serve_stdio_until`],
+    /// [`Self::serve_transport`], or [`Self::http_server`]); metadata inspection such as
+    /// `McpServer::tools` remains available. In `single` mode direct serving enforces the
+    /// single-mode cutover lock across transports, requests, and background tasks.
     pub fn mcp_server(&self) -> McpServer {
-        self.server.clone()
+        helpers::guard_direct_mcp_server(&self.server, &self.workspace)
     }
 
     /// The HTTP router of mode `none` without TLS: the MCP endpoint at `http.path` and
@@ -1318,7 +1361,8 @@ impl Host {
     /// opened.
     pub fn http_server(&self) -> Result<crate::HttpServer, HostError> {
         self.check_backends_at_start()?;
-        surfaces::http::server(
+        #[cfg_attr(not(feature = "store-postgres"), allow(unused_mut))]
+        let mut server = surfaces::http::server(
             &self.server,
             &self.workspace,
             #[cfg(feature = "auth")]
@@ -1333,7 +1377,14 @@ impl Host {
             self.clock.as_ref(),
             #[cfg(feature = "auth")]
             &self.usage,
-        )
+            #[cfg(feature = "auth")]
+            &self.state_overrides,
+        )?;
+        #[cfg(feature = "store-postgres")]
+        if let Some(shared) = &self.shared_state {
+            server.attach_shared_state(Arc::clone(shared));
+        }
+        Ok(server)
     }
 
     /// The person page's own listener, in mode `gateway` with `[http.person]` (phase 5 step 5b,
@@ -1349,9 +1400,23 @@ impl Host {
     /// invalid; `WORKSPACE_STATE_UNWRITABLE` when `state/shared/limits.sqlite3` cannot be opened.
     pub fn person_server(&self) -> Result<Option<crate::HttpServer>, HostError> {
         #[cfg(feature = "auth")]
-        return surfaces::http::person_server(&self.workspace, self.person.as_ref());
+        {
+            #[cfg_attr(not(feature = "store-postgres"), allow(unused_mut))]
+            let mut server = surfaces::http::person_server(
+                &self.workspace,
+                self.person.as_ref(),
+                &self.state_overrides,
+            )?;
+            #[cfg(feature = "store-postgres")]
+            if let (Some(srv), Some(shared)) = (server.as_mut(), &self.shared_state) {
+                srv.attach_shared_state(Arc::clone(shared));
+            }
+            Ok(server)
+        }
         #[cfg(not(feature = "auth"))]
-        Ok(None)
+        {
+            Ok(None)
+        }
     }
 
     /// The local person page (the Ideas host-review specification, section 6.3), ready to serve
@@ -1367,7 +1432,9 @@ impl Host {
         return self
             .local_person
             .as_ref()
-            .map(|service| surfaces::http::local_person_server(&self.workspace, service))
+            .map(|service| {
+                surfaces::http::local_person_server(&self.workspace, service, &self.state_overrides)
+            })
             .transpose();
         #[cfg(not(feature = "auth"))]
         Ok(None)
@@ -1398,77 +1465,4 @@ impl Host {
             .filter(|entry| entry.require_human)
             .map(|entry| entry.person.unwrap_or_default())
     }
-
-    /// A context for a library call: `actor`, a new trace id, and the principal under
-    /// `extra["dev.umbel/principal"]` with transport `library` and authentication `embedder`.
-    pub fn context(&self, actor: Actor) -> CommandContext {
-        let mut context = with_request_id(CommandContext::new().with_trace_id(new_trace_id()));
-        Principal::new(actor, Transport::Library, Authentication::Embedder)
-            .with_policy_version(self.workspace.config().policy_version.clone())
-            .apply(&mut context);
-        self.apply_clock(&mut context);
-        context
-    }
-
-    fn apply_clock(&self, context: &mut CommandContext) {
-        if let Some(clock) = &self.clock {
-            context.clock = Some(Arc::clone(clock));
-        }
-    }
-
-    /// What the CLI projection calls through: a [`DirectClient`] with the CLI interface, so the
-    /// registry enforces `expose.cli`. Add the approval hook with `with_on_approval_needed`.
-    pub fn cli_client(&self) -> DirectClient {
-        DirectClient::new(self.registry()).with_interface(CommandInterface::Cli)
-    }
-
-    /// The context of a CLI call: a human, `principal.local_id`, transport `cli`, authentication
-    /// `process`.
-    #[cfg(feature = "cli")]
-    pub(crate) fn cli_context(&self) -> CommandContext {
-        let actor =
-            Actor::new(afd::ActorKind::Human).with_id(&self.workspace.config().principal.local_id);
-        let mut context = with_request_id(CommandContext::new().with_trace_id(new_trace_id()));
-        Principal::new(actor, Transport::Cli, Authentication::Process)
-            .with_policy_version(self.workspace.config().policy_version.clone())
-            .apply(&mut context);
-        self.apply_clock(&mut context);
-        crate::authority::seal_cli(&mut context);
-        context
-    }
-}
-
-/// `context` with its trace id as its request id (D217), so the calls it makes share the id.
-fn with_request_id(mut context: CommandContext) -> CommandContext {
-    if let Some(trace) = context.trace_id.clone() {
-        context.extra.insert(
-            crate::logging::REQUEST_ID_KEY.to_owned(),
-            Value::String(trace),
-        );
-    }
-    context
-}
-
-/// A new trace id: 16 random bytes as lowercase hex, or the clock's nanoseconds when the
-/// operating system's random source fails.
-pub(crate) fn new_trace_id() -> String {
-    random_trace_id().unwrap_or_else(|| {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_nanos());
-        hex(&nanos.to_be_bytes())
-    })
-}
-
-/// A new trace id from the operating system's random source alone: 16 random bytes as
-/// lowercase hex, `None` when the source fails. A pipeline step's trace id, which keys its
-/// attestation (phase 4 section 10.1), is never drawn from the clock.
-pub(crate) fn random_trace_id() -> Option<String> {
-    let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes).ok()?;
-    Some(hex(&bytes))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }

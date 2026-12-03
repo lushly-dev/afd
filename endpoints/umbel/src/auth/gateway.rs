@@ -218,12 +218,14 @@ impl From<Rule> for Refusal {
     }
 }
 
-/// One pinned key: its `kid`, its algorithm and its verification key.
+/// One pinned key: its `kid`, its algorithm, its verification key, and its canonical public JWK.
 struct PinnedKey {
     kid: String,
     alg: Algorithm,
     alg_name: &'static str,
     key: DecodingKey,
+    #[cfg_attr(not(feature = "store-postgres"), allow(dead_code))]
+    canonical_jwk: String,
 }
 
 /// The gateway's pinned key set (`[auth.gateway] keys`), read once at start.
@@ -322,14 +324,39 @@ impl PinnedKeys {
                 .map_err(|_| format!("{at} does not fit its alg (kty, crv, use or key_ops)"))?;
             let key = decoding_key(alg, entry)
                 .ok_or_else(|| format!("{at} holds key material that cannot verify (an RSA modulus of 2048 to 8192 bits and an exponent of at least 3, or a point on its curve)"))?;
+            let canonical_jwk = umbel_store::canonical_json(entry);
             keys.push(PinnedKey {
                 kid: kid.to_owned(),
                 alg,
                 alg_name,
                 key,
+                canonical_jwk,
             });
         }
         Ok(Self { keys })
+    }
+
+    /// Canonical SHA-256 fingerprint of the effective pinned verification key set (sorted by
+    /// `kid`, invariant to JSON formatting or key ordering; used in shared-deployment peer
+    /// compatibility checks).
+    #[cfg(feature = "store-postgres")]
+    pub(crate) fn fingerprint(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let mut entries: Vec<serde_json::Value> = self
+            .keys
+            .iter()
+            .map(|k| {
+                serde_json::json!({
+                    "kid": k.kid,
+                    "alg": k.alg_name,
+                    "jwk": k.canonical_jwk,
+                })
+            })
+            .collect();
+        entries.sort_by(|a, b| a["kid"].as_str().cmp(&b["kid"].as_str()));
+        let canonical = umbel_store::canonical_json(&serde_json::Value::Array(entries));
+        let digest = Sha256::digest(canonical.as_bytes());
+        format!("sha256:{}", umbel_store_postgres::encode_hex(&digest))
     }
 
     /// How many keys are pinned.
@@ -482,9 +509,10 @@ pub(crate) struct GatewayVerifier {
     pins: BTreeSet<String>,
     /// The pinned leg: `client_auth = "ca"` with pins. Otherwise the loopback leg.
     pinned_leg: bool,
-    keys: PinnedKeys,
+    keys: Arc<PinnedKeys>,
     nonces: Arc<dyn NonceStore>,
     clock: Arc<dyn afd::Clock>,
+    shared_clock: Option<crate::backends::state::SharedClockFn>,
 }
 
 impl fmt::Debug for GatewayVerifier {
@@ -509,11 +537,26 @@ impl GatewayVerifier {
     /// # Errors
     /// `WORKSPACE_CONFIG_INVALID` naming `auth.gateway` when the mode has no gateway,
     /// `auth.gateway.keys` when the pinned key set cannot be used, or `http.public_url`.
+    #[cfg(test)]
     pub(crate) fn from_config(
         config: &Config,
         root: &Path,
         environment: &AuthEnvironment,
         nonces: Arc<dyn NonceStore>,
+    ) -> Result<Self, WorkspaceError> {
+        Self::from_config_with_overrides(config, root, environment, nonces, None, None)
+    }
+
+    /// Like [`Self::from_config`], reusing preloaded `pinned_keys` (eliminating TOCTOU between
+    /// `deployment_config_digest` and serving in `shared` deployments) and validating assertion
+    /// lifetimes against `shared_clock` (`PostgreSQL clock_timestamp()`).
+    pub(crate) fn from_config_with_overrides(
+        config: &Config,
+        root: &Path,
+        environment: &AuthEnvironment,
+        nonces: Arc<dyn NonceStore>,
+        preloaded_keys: Option<Arc<PinnedKeys>>,
+        shared_clock: Option<crate::backends::state::SharedClockFn>,
     ) -> Result<Self, WorkspaceError> {
         let gateway =
             config.auth.gateway.as_ref().ok_or_else(|| {
@@ -525,8 +568,13 @@ impl GatewayVerifier {
                 "is required when auth.mode is not \"none\"",
             )
         })?;
-        let keys = PinnedKeys::load(root, gateway)
-            .map_err(|problem| invalid("auth.gateway.keys", problem))?;
+        let keys = match preloaded_keys {
+            Some(keys) => keys,
+            None => Arc::new(
+                PinnedKeys::load(root, gateway)
+                    .map_err(|problem| invalid("auth.gateway.keys", problem))?,
+            ),
+        };
         let prefix = config.auth.scope_prefix.clone();
         let ceiling = gateway
             .max_scopes
@@ -560,6 +608,7 @@ impl GatewayVerifier {
             keys,
             nonces,
             clock: Arc::clone(&environment.clock),
+            shared_clock,
         })
     }
 
@@ -608,13 +657,40 @@ impl GatewayVerifier {
             return Err(Rule::AssertionMalformed.into());
         }
         let assertion = assertion.to_str().map_err(|_| Rule::AssertionMalformed)?;
-        let checked = self.check(assertion, parts.method.as_str())?;
-        self.spend(&checked).await?;
+        // Verify header, pinned key, and cryptographic signature BEFORE querying PostgreSQL's
+        // shared clock so an invalid or unauthenticated assertion never triggers a DB round-trip.
+        let claims = self.verify_signature(assertion)?;
+        let now_ms = self.current_now_ms().await?;
+        let checked = self.check_claims(&claims, parts.method.as_str(), now_ms)?;
+        self.spend(&checked, now_ms).await?;
         Ok(self.caller(checked))
     }
 
-    /// Every rule but the `jti`'s spend, on the system clock (or the `testkit` seam's).
-    fn check(&self, assertion: &str, method: &str) -> Result<Checked, Rule> {
+    async fn current_now_ms(&self) -> Result<i64, Refusal> {
+        if let Some(clock_fn) = &self.shared_clock {
+            let clock_fn = Arc::clone(clock_fn);
+            let db_now = crate::store::store_blocking(move || clock_fn())
+                .await
+                .map_err(|error| {
+                    Refusal::Shared(SharedError::Failed {
+                        store: "clock",
+                        message: error.to_string(),
+                    })
+                })?
+                .map_err(|error| {
+                    Refusal::Shared(SharedError::Failed {
+                        store: "clock",
+                        message: format!("shared database clock unavailable: {error}"),
+                    })
+                })?;
+            Ok(db_now)
+        } else {
+            Ok(self.clock.now())
+        }
+    }
+
+    /// Verify JWS header, pinned key fit, and signature before decoding claims.
+    fn verify_signature(&self, assertion: &str) -> Result<Map<String, Value>, Rule> {
         let [header_part, payload_part, signature_part] =
             compact_parts(assertion).ok_or(Rule::AssertionMalformed)?;
         // The header: an object with unique members, `typ` exactly, then AFD's rule 2 (with the
@@ -651,13 +727,17 @@ impl GatewayVerifier {
             return Err(Rule::Signature);
         }
         // The claims, read only now that they are signed.
-        let claims = decode_part(payload_part).ok_or(Rule::Claims)?;
-        self.check_claims(&claims, method)
+        decode_part(payload_part).ok_or(Rule::Claims)
     }
 
     /// The claim rules, in order: who issued it and for what request, the required claims, no
     /// binding, the times, then the scopes.
-    fn check_claims(&self, claims: &Map<String, Value>, method: &str) -> Result<Checked, Rule> {
+    fn check_claims(
+        &self,
+        claims: &Map<String, Value>,
+        method: &str,
+        now_ms: i64,
+    ) -> Result<Checked, Rule> {
         if claims.get("iss").and_then(Value::as_str) != Some(self.issuer.as_str()) {
             return Err(Rule::Issuer);
         }
@@ -695,7 +775,7 @@ impl GatewayVerifier {
         if claims.contains_key("cnf") {
             return Err(Rule::Binding);
         }
-        let now = self.clock.now().div_euclid(1000);
+        let now = now_ms.div_euclid(1000);
         if iat > now.saturating_add(self.skew_s)
             || nbf.is_some_and(|nbf| nbf > now.saturating_add(self.skew_s))
         {
@@ -739,25 +819,33 @@ impl GatewayVerifier {
 
     /// Spend the `jti` once in the shared nonce store, kept until the assertion could no longer
     /// be accepted on its own times (its `exp`, and `iat` plus the longest age, plus the skew).
-    async fn spend(&self, checked: &Checked) -> Result<(), Refusal> {
+    async fn spend(&self, checked: &Checked, now_ms: i64) -> Result<(), Refusal> {
         let key = format!("{NONCE_PREFIX}{}", checked.jti);
+        // Validity deadline matches `check_claims`: `now_s < exp` AND `now_s <= iat + max_age_s`,
+        // enforced atomically inside PostgreSQL's spend transaction against `clock_timestamp()`
+        // even if waiting on the nonce lock crosses the validity boundary (Astra B4).
+        let valid_until_s = checked
+            .exp
+            .min(checked.iat.saturating_add(self.max_age_s).saturating_add(1));
+        let valid_until_ms = valid_until_s.saturating_mul(1000);
         let until_s = checked
             .exp
             .max(checked.iat.saturating_add(self.max_age_s))
             .saturating_add(self.skew_s)
             .saturating_add(1);
         let expires_ms = until_s.saturating_mul(1000);
-        let now_ms = self.clock.now();
         let store = Arc::clone(&self.nonces);
-        let spent = crate::store::store_blocking(move || store.consume(&key, expires_ms, now_ms))
-            .await
-            .map_err(|error| {
-                Refusal::Shared(SharedError::Failed {
-                    store: "nonces",
-                    message: error.to_string(),
-                })
-            })?
-            .map_err(Refusal::Shared)?;
+        let spent = crate::store::store_blocking(move || {
+            store.consume_before(&key, valid_until_ms, expires_ms, now_ms)
+        })
+        .await
+        .map_err(|error| {
+            Refusal::Shared(SharedError::Failed {
+                store: "nonces",
+                message: error.to_string(),
+            })
+        })?
+        .map_err(Refusal::Shared)?;
         if spent {
             Ok(())
         } else {
@@ -1384,3 +1472,7 @@ mod tests {
         assert_eq!(codes.len(), 25, "every rule has its own code");
     }
 }
+
+#[cfg(test)]
+#[path = "gateway_spend_tests.rs"]
+mod spend_tests;

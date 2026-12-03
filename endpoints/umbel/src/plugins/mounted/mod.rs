@@ -695,8 +695,9 @@ impl<'a> Plan<'a> {
             ));
         }
         let first_class = over.is_some_and(|entry| entry.first_class);
-        let returns = tool
-            .get("outputSchema")
+        let raw_output_schema = tool.get("outputSchema").cloned();
+        let returns = raw_output_schema
+            .as_ref()
             .and_then(|output| serde_json::from_value::<JsonSchema>(output.clone()).ok());
         let mut origin = json!({
             "plugin": instance,
@@ -751,6 +752,7 @@ impl<'a> Plan<'a> {
             mutation,
             bind_space,
             first_class,
+            raw_output_schema,
         });
         Ok(())
     }

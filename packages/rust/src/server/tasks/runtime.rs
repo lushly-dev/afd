@@ -181,6 +181,18 @@ impl TaskRuntime {
     fn running(&self, id: &str) -> Option<Arc<Running>> {
         lock(&self.running).get(id).cloned()
     }
+
+    pub(crate) fn cancel_all_running(&self) {
+        let tasks: Vec<Arc<Running>> = lock(&self.running).values().cloned().collect();
+        for task in tasks {
+            task.stop(Stop::Cancelled);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn running_count_for_test(&self) -> usize {
+        lock(&self.running).len()
+    }
 }
 
 /// The caller of a `tasks/*` request: its owner key and its verified credentials.
@@ -272,12 +284,13 @@ impl McpServer {
             || self.hook_identifies_callers()
     }
 
-    /// The clock tasks are timed by: the server's ([`McpServer::with_clock`]).
+    /// The clock tasks are timed by: [`McpServer::with_task_clock`], falling back to the
+    /// server's [`McpServer::with_clock`] or [`SYSTEM_CLOCK`].
     fn task_clock(&self) -> Arc<dyn Clock> {
         self.inner
-            .context_defaults
-            .clock
+            .task_clock
             .clone()
+            .or_else(|| self.inner.context_defaults.clock.clone())
             .unwrap_or_else(|| Arc::new(SYSTEM_CLOCK))
     }
 
@@ -392,9 +405,13 @@ impl McpServer {
                     return refused(confirm_declined_error(&command.name));
                 }
                 if let Some(accepted) = answers.accepted.iter().rev().find(|item| asks(item)) {
-                    let remaining = (accepted.t.saturating_sub(confirmations::now_ms()))
-                        .clamp(0, DEFAULT_TASK_FORM_TIMEOUT_MS as i64);
-                    confirm_valid_until = Some(clock.now().saturating_add(remaining));
+                    confirm_valid_until = Some(if round.uses_shared_clock() {
+                        // Already issued and verified in the shared task clock domain: keep the
+                        // exact shared deadline with no wall-clock domain conversion.
+                        accepted.t
+                    } else {
+                        convert_confirm_deadline(&clock, accepted.t, confirmations::now_ms).await
+                    });
                 } else {
                     let covered = self.inner.confirmations.mode == ConfirmationMode::Enforce
                         && (req_context.meta.get(AFD_CONFIRM_META_KEY) == Some(&Value::Bool(true))
@@ -426,7 +443,7 @@ impl McpServer {
         let Ok(id) = new_task_id() else {
             return Err(internal());
         };
-        let now = clock.now();
+        let now = crate::clock::read_clock(&clock).await;
         let _ = runtime.store.expire(now).await;
         let expires_at = context
             .credentials
@@ -451,11 +468,26 @@ impl McpServer {
         let ttl_deadline = record.expires_at();
         let run_deadline =
             created_at.saturating_add(i64::try_from(options.max_run_ms()).unwrap_or(i64::MAX));
-        // A place among the tasks this process runs, whatever the store allows.
+        // Reserve a slot in `runtime.running` BEFORE acquiring the host lifecycle guard so any
+        // concurrent `begin_shutdown()` + `cancel_running_tasks()` either causes `acquire()` to
+        // return `None` (refusing the task and dropping `registered` via RAII without recording
+        // or spawning anything) or observes this task in `runtime.running` and marks it cancelled
+        // before `drive(job)` can start the handler.
         let Some(running) = runtime.reserve(&id) else {
             return refused(task_limit());
         };
         let registered = Registered(Arc::clone(&runtime), id.clone());
+        let task_guard: Option<Arc<dyn std::any::Any + Send + Sync>> =
+            match self.acquire_task_guard() {
+                Ok(guard) => guard,
+                Err(message) => {
+                    return refused(
+                        CommandError::new(error_codes::INTERNAL_ERROR, message)
+                            .with_suggestion("Retry later.")
+                            .with_retryable(true),
+                    );
+                }
+            };
         // Durable before the server answers; a store that cannot record it fails the call.
         // Give the store its own clone of the validated input so nothing it does alters the run.
         let store_input = input.clone();
@@ -483,6 +515,7 @@ impl McpServer {
         context.cancellation = Some(running.signal.clone());
         context.server_mut().task_progress = Some(Arc::clone(&progress));
         context.server_mut().task_input = Some(Arc::new((command.name.clone(), input.clone())));
+        context.server_mut().lifecycle_guard = task_guard.clone();
         let token_deadline = expires_at.map(|exp| exp.saturating_mul(1000));
 
         let shared = Arc::new(JobShared {
@@ -552,7 +585,7 @@ impl McpServer {
             needs_confirm,
             relay_gate,
         };
-        tokio::spawn(run(job));
+        tokio::spawn(run(job, task_guard));
         Ok(CallToolResponse::Task(CreateTaskResult::new(task)))
     }
 
@@ -642,7 +675,7 @@ impl McpServer {
             .map_err(|_| internal())?;
         // Read after the store answered, so a task that expired while a host's store checked
         // its caller is not returned.
-        let now = self.task_clock().now();
+        let now = crate::clock::read_clock(&self.task_clock()).await;
         // The owner check again, whatever the store did, and the TTL, whether or not the store
         // purged. Also confirm this serving process knows the command (`spec/tasks.md`).
         let record = match found {
@@ -779,7 +812,7 @@ impl McpServer {
         let Some(validated) = validate_task_input_response(&pending.request, raw) else {
             return Ok(());
         };
-        let now = self.task_clock().now();
+        let now = crate::clock::read_clock(&self.task_clock()).await;
         let applied = runtime
             .store
             .apply_update(
@@ -906,84 +939,92 @@ fn finished(due: Option<Stop>, result: CommandResult<Value>) -> Outcome {
     }
 }
 
-async fn run(job: Job) {
-    let shared = Arc::clone(&job.shared);
-    let store = Arc::clone(&shared.store);
-    let clock = Arc::clone(&shared.clock);
-    let id = shared.id.clone();
-    let owner = shared.owner.clone();
-    let mutation = job.mutation;
-    let allow_input = job.allow_input;
-    let created_at = job.created_at;
-    let expires_at = job.expires_at;
-    let options = shared.options.clone();
-    let outcome = AssertUnwindSafe(drive(job))
-        .catch_unwind()
-        .await
-        .unwrap_or(Outcome::Internal);
-    let now = clock.now();
-    let final_ttl = options.finished_ttl_for(created_at, now, expires_at);
-    let change = match outcome {
-        Outcome::Finished(result) => {
-            let approval_refusal = allow_input
-                && !result.success
-                && result.error.as_ref().is_some_and(|err| {
-                    err.code == error_codes::APPROVAL_REQUIRED
-                        || err
-                            .details
-                            .as_ref()
-                            .is_some_and(|details| details.contains_key("approvalToken"))
-                });
-            completion(
-                &result,
-                options.max_result_bytes(),
+async fn run(job: Job, task_guard: Option<Arc<dyn std::any::Any + Send + Sync>>) {
+    // Scope `task_guard` as `current_lifecycle_guard` across the ENTIRE task runner execution
+    // (including `CommandRegistry::execute`, `JournalRecorder`, middlewares, handlers, and final
+    // store updates) so any blocking worker spawned inside any layer captures a clone of the
+    // guard automatically, and drop `task_guard` only after the runner exits.
+    crate::server::scope_lifecycle_guard(task_guard.clone(), async move {
+        let shared = Arc::clone(&job.shared);
+        let store = Arc::clone(&shared.store);
+        let clock = Arc::clone(&shared.clock);
+        let id = shared.id.clone();
+        let owner = shared.owner.clone();
+        let mutation = job.mutation;
+        let allow_input = job.allow_input;
+        let created_at = job.created_at;
+        let expires_at = job.expires_at;
+        let options = shared.options.clone();
+        let outcome = AssertUnwindSafe(drive(job))
+            .catch_unwind()
+            .await
+            .unwrap_or(Outcome::Internal);
+        let now = crate::clock::read_clock(&clock).await;
+        let final_ttl = options.finished_ttl_for(created_at, now, expires_at);
+        let change = match outcome {
+            Outcome::Finished(result) => {
+                let approval_refusal = allow_input
+                    && !result.success
+                    && result.error.as_ref().is_some_and(|err| {
+                        err.code == error_codes::APPROVAL_REQUIRED
+                            || err
+                                .details
+                                .as_ref()
+                                .is_some_and(|details| details.contains_key("approvalToken"))
+                    });
+                completion(
+                    &result,
+                    options.max_result_bytes(),
+                    now,
+                    Some(final_ttl),
+                    approval_refusal,
+                )
+            }
+            Outcome::Stopped(Stop::Cancelled, _) => TaskChange::Cancelled {
+                at: now,
+                ttl_ms: Some(final_ttl),
+            },
+            Outcome::Stopped(Stop::TokenExpired, stage) => completion(
+                &failure(token_expired(stage, mutation)),
+                usize::MAX,
                 now,
                 Some(final_ttl),
-                approval_refusal,
-            )
+                false,
+            ),
+            Outcome::Stopped(Stop::RunTimeout, stage) => completion(
+                &failure(run_timeout(stage, mutation)),
+                usize::MAX,
+                now,
+                Some(final_ttl),
+                false,
+            ),
+            Outcome::Stopped(Stop::TtlEnded, _) => {
+                // Gone: its record goes with its TTL.
+                let _ = store.expire(now).await;
+                return;
+            }
+            // Its record already holds its end, which this runner did not write.
+            Outcome::Stopped(Stop::Lost, _) => return,
+            Outcome::Internal => TaskChange::Failed {
+                error: internal_error_object(),
+                at: now,
+                ttl_ms: Some(final_ttl),
+            },
+        };
+        // A store that fails is asked again; the task stays `working` until its TTL if it never
+        // answers.
+        let pause = Duration::from_millis(options.check_interval_ms());
+        for attempt in 0..3 {
+            if store.update(&id, &owner, change.clone()).await.is_ok() {
+                break;
+            }
+            if attempt < 2 {
+                tokio::time::sleep(pause).await;
+            }
         }
-        Outcome::Stopped(Stop::Cancelled, _) => TaskChange::Cancelled {
-            at: now,
-            ttl_ms: Some(final_ttl),
-        },
-        Outcome::Stopped(Stop::TokenExpired, stage) => completion(
-            &failure(token_expired(stage, mutation)),
-            usize::MAX,
-            now,
-            Some(final_ttl),
-            false,
-        ),
-        Outcome::Stopped(Stop::RunTimeout, stage) => completion(
-            &failure(run_timeout(stage, mutation)),
-            usize::MAX,
-            now,
-            Some(final_ttl),
-            false,
-        ),
-        Outcome::Stopped(Stop::TtlEnded, _) => {
-            // Gone: its record goes with its TTL.
-            let _ = store.expire(now).await;
-            return;
-        }
-        // Its record already holds its end, which this runner did not write.
-        Outcome::Stopped(Stop::Lost, _) => return,
-        Outcome::Internal => TaskChange::Failed {
-            error: internal_error_object(),
-            at: now,
-            ttl_ms: Some(final_ttl),
-        },
-    };
-    // A store that fails is asked again; the task stays `working` until its TTL if it never
-    // answers.
-    let pause = Duration::from_millis(options.check_interval_ms());
-    for attempt in 0..3 {
-        if store.update(&id, &owner, change.clone()).await.is_ok() {
-            break;
-        }
-        if attempt < 2 {
-            tokio::time::sleep(pause).await;
-        }
-    }
+    })
+    .await;
+    drop(task_guard);
 }
 
 /// Run pre-executor gates and then the command until it finishes or the task is stopped.
@@ -1018,7 +1059,7 @@ async fn drive(job: Job) -> Outcome {
         token_deadline,
         ttl_deadline,
         Some(run_deadline),
-        clock.now(),
+        crate::clock::read_clock(&clock).await,
     )
     .or(running.reason())
     {
@@ -1036,14 +1077,15 @@ async fn drive(job: Job) -> Outcome {
                 return outcome;
             }
         }
-        let pre_exec = exec_shared.running.reason().or_else(|| {
-            due(
+        let pre_exec = match exec_shared.running.reason() {
+            Some(stop) => Some(stop),
+            None => due(
                 exec_shared.token_deadline,
                 exec_shared.ttl_deadline,
                 Some(exec_shared.run_deadline),
-                exec_shared.clock.now(),
-            )
-        });
+                crate::clock::read_clock(&exec_shared.clock).await,
+            ),
+        };
         if let Some(stop) = pre_exec {
             exec_shared.running.stop(stop);
             return Outcome::Stopped(stop, Stage::NotStarted);
@@ -1064,7 +1106,7 @@ async fn drive(job: Job) -> Outcome {
         if let Some(early) = shared.take_early_outcome() {
             return early;
         }
-        let now = clock.now();
+        let now = crate::clock::read_clock(&clock).await;
         let waiting = shared.waiting_for_input.load(Ordering::SeqCst);
         if waiting {
             // While an active question owns `waiting_for_input`, it enforces question expiry
@@ -1137,7 +1179,7 @@ async fn drive(job: Job) -> Outcome {
             }
             // Recheck deadlines after awaited store I/O so an expired run budget or token never
             // polls an unstarted handler (e.g. a mutation) with a stale clock reading.
-            let after_io = clock.now();
+            let after_io = crate::clock::read_clock(&clock).await;
             if let Some(stop) = due(token_deadline, ttl_deadline, Some(run_deadline), after_io) {
                 running.stop(stop);
             }
@@ -1162,7 +1204,7 @@ async fn drive(job: Job) -> Outcome {
             }
         }
 
-        let after_now = clock.now();
+        let after_now = crate::clock::read_clock(&clock).await;
         let budget = ttl_deadline.min(run_deadline);
         let nearest = token_deadline.map_or(budget, |token| token.min(budget));
         let until = u64::try_from(nearest.saturating_sub(after_now))
@@ -1186,7 +1228,12 @@ async fn drive(job: Job) -> Outcome {
                                 return Outcome::Stopped(stop, Stage::NotStarted);
                             }
                         }
-                        let stop_due = due(token_deadline, ttl_deadline, None, clock.now());
+                        let stop_due = due(
+                            token_deadline,
+                            ttl_deadline,
+                            None,
+                            crate::clock::read_clock(&clock).await,
+                        );
                         if handler_ran {
                             return finished(stop_due, *result);
                         }
@@ -1200,6 +1247,23 @@ async fn drive(job: Job) -> Outcome {
             }
             Either::Right(_) => continue,
         }
+    }
+}
+
+/// Convert an inline confirmation deadline from the confirmation source clock into the task clock
+/// domain. Samples `clock` BEFORE `source_now` so waiting on a slow/blocking task clock never
+/// extends a confirmation that expired during the wait.
+async fn convert_confirm_deadline(
+    clock: &Arc<dyn Clock>,
+    accepted_until_ms: i64,
+    source_now: impl Fn() -> i64,
+) -> i64 {
+    let task_now = crate::clock::read_clock(clock).await;
+    let remaining = accepted_until_ms.saturating_sub(source_now());
+    if remaining <= 0 {
+        i64::MIN
+    } else {
+        task_now.saturating_add(remaining.min(DEFAULT_TASK_FORM_TIMEOUT_MS as i64))
     }
 }
 
@@ -1229,5 +1293,44 @@ mod tests {
             finished(Some(Stop::TtlEnded), result()),
             Outcome::Stopped(Stop::TtlEnded, Stage::Finished)
         ));
+    }
+
+    #[tokio::test]
+    async fn slow_blocking_task_clock_does_not_extend_expired_confirmation() {
+        use std::sync::atomic::{AtomicI64, Ordering};
+
+        // Confirmation source clock starts at 1_000 with an accepted deadline at 1_050 (50ms left).
+        // The blocking task clock advances the source clock past 1_050 while "waiting" on I/O,
+        // then returns its own post-wait timestamp (5_000).
+        struct AdvancingBlockingClock {
+            source_clock: Arc<AtomicI64>,
+        }
+        impl Clock for AdvancingBlockingClock {
+            fn now(&self) -> i64 {
+                self.source_clock.store(1_200, Ordering::SeqCst);
+                5_000
+            }
+
+            fn may_block(&self) -> bool {
+                true
+            }
+        }
+
+        let source_clock = Arc::new(AtomicI64::new(1_000));
+        let task_clock: Arc<dyn Clock> = Arc::new(AdvancingBlockingClock {
+            source_clock: Arc::clone(&source_clock),
+        });
+        let source_reader = Arc::clone(&source_clock);
+        let valid_until = convert_confirm_deadline(&task_clock, 1_050, move || {
+            source_reader.load(Ordering::SeqCst)
+        })
+        .await;
+        // Post-wait, `source_clock` is 1_200 > 1_050, so the confirmation MUST already be expired
+        // under the handler-start check (`read_clock >= valid_until`).
+        assert!(
+            5_000 >= valid_until,
+            "expired confirmation must not be extended past task clock (valid_until={valid_until})"
+        );
+        assert_eq!(valid_until, i64::MIN);
     }
 }

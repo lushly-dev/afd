@@ -22,7 +22,7 @@ tantivy = { version = "0.27", default-features = false }
 # SCRAM-SHA-256 with required `tls-server-end-point` channel binding, and bounded pooling.
 tokio-postgres = { version = "0.7.18" }
 tokio-postgres-rustls = { version = "0.14.0", default-features = false, features = ["aws-lc-rs"] }
-deadpool-postgres = { version = "0.14.2", default-features = false, features = ["rt_tokio_1"] }
+deadpool = { version = "0.13.1", default-features = false, features = ["managed", "rt_tokio_1"] }
 tokio = { version = "1", features = ["net", "rt-multi-thread", "sync", "time"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-pki-types = { version = "1.15", features = ["std"] }
@@ -42,6 +42,9 @@ tracing = "0.1"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+umbel-windows = { path = "../windows" }
 
 [dev-dependencies]
 umbel-store-postgres = { path = ".", features = ["testkit"] }

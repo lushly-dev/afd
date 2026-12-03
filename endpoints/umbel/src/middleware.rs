@@ -97,6 +97,9 @@ pub(crate) const UNPROJECTED_MUTATIONS: &[&str] = &[
     "store-documents-hold",
     "store-init",
     "store-certify",
+    "store-move",
+    "store-move-abort",
+    "store-rebind",
 ];
 
 /// Resolves a call's space (`Workspace::resolve_space`).
@@ -370,6 +373,9 @@ pub(crate) fn backend_certification_check(
                         | "workspace-doctor"
                         | "store-init"
                         | "store-certify"
+                        | "store-move"
+                        | "store-move-abort"
+                        | "store-rebind"
                 )
             {
                 let cmd_name = name.clone();
@@ -399,6 +405,9 @@ pub(crate) fn backend_certification_check(
                     | "workspace-show"
                     | "store-init"
                     | "store-certify"
+                    | "store-move"
+                    | "store-move-abort"
+                    | "store-rebind"
                     | "event-rebuild"
             );
             let check_state = has_state_backend && !is_repair_or_inspect;

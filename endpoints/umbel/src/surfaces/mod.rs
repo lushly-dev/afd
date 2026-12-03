@@ -1,7 +1,10 @@
 //! How the host presents its registry: the first-class tool set, the MCP server.
 
 pub(crate) mod http;
+pub(crate) mod lifecycle;
 pub(crate) mod mcp;
+#[cfg(test)]
+mod mcp_guard_tests;
 
 use afd::CommandRegistry;
 use afd::server::MAX_FIRST_CLASS_TOOLS;

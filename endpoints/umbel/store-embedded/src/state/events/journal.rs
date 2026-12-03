@@ -686,7 +686,9 @@ pub(crate) fn write_pending_marker(
 }
 
 /// Parse a pending marker filename `<20 digits>` into its journal `seq`.
-pub(crate) fn parse_pending_name(name: &str) -> Option<u64> {
+/// Parse a per-space pending marker filename (`<20 decimal digits>`).
+#[must_use]
+pub fn parse_pending_name(name: &str) -> Option<u64> {
     if name.len() != 20 || !name.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -1063,6 +1065,15 @@ impl SegmentedJournal {
                     }
                 },
             )?;
+        // Refuse local journal appends while `store-move --state` holds its move lock or has
+        // persisted `state/state-move.json` (even if an open single-mode host survived a crash
+        // during cleanup).
+        let _move_guard =
+            crate::state::acquire_state_write_guard(self.paths.state_dir(), super::JOURNAL)
+                .map_err(|error| match error {
+                    StateError::Timeout { .. } => AppendError::Lock,
+                    other => AppendError::Failed(other.to_string()),
+                })?;
 
         let active_path = self.paths.journal_file();
         if let Some(parent) = active_path.parent() {

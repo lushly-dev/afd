@@ -189,6 +189,7 @@ impl CompiledGate {
         let begun = Arc::clone(&state);
         let future = call(context);
         let turn = Arc::new(turn);
+        let lifecycle_guard = afd::server::current_lifecycle_guard();
         let mut running = AbortOnDrop(tokio::spawn(async move {
             if begun
                 .compare_exchange(PENDING, STARTED, Ordering::SeqCst, Ordering::SeqCst)
@@ -196,7 +197,8 @@ impl CompiledGate {
             {
                 return None;
             }
-            let result = TURN.scope(turn, future).await;
+            let result =
+                afd::server::scope_lifecycle_guard(lifecycle_guard, TURN.scope(turn, future)).await;
             Some((result, Instant::now()))
         }));
         let joined = match deadline {

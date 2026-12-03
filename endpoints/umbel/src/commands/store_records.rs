@@ -953,9 +953,36 @@ pub(crate) fn checks(
     let mut failed = Vec::new();
     let (mut unheld, mut own_failed, mut own_collections) = (Vec::new(), Vec::new(), 0usize);
     for space in workspace.spaces() {
-        let dir = workspace.layout().space_state_dir(&space.id);
-        if !dir.join("store").join("store.sqlite3").is_file() {
-            continue;
+        let is_embedded =
+            workspace.config().backends.backend_of(&space.id) == crate::workspace::EMBEDDED_BACKEND;
+        if is_embedded {
+            let dir = workspace.layout().space_state_dir(&space.id);
+            if !dir.join("store").join("store.sqlite3").is_file() {
+                continue;
+            }
+        } else {
+            #[cfg(feature = "store-postgres")]
+            match stores.pg_space_schema_exists(&space.id) {
+                Ok(false) => continue,
+                Ok(true) => {}
+                Err(error) => {
+                    let msg = format!("{}: the store cannot be probed: {error}", space.id);
+                    own_failed.push(msg.clone());
+                    failed.push(msg);
+                    continue;
+                }
+            }
+            #[cfg(not(feature = "store-postgres"))]
+            {
+                let backend_id = workspace.config().backends.backend_of(&space.id);
+                let msg = format!(
+                    "{}: uses backend `{backend_id}`, which requires the `store-postgres` feature",
+                    space.id
+                );
+                own_failed.push(msg.clone());
+                failed.push(msg);
+                continue;
+            }
         }
         let own: Vec<&str> = space
             .collections
@@ -964,7 +991,7 @@ pub(crate) fn checks(
             .map(|collection| collection.id.as_str())
             .collect();
         if !own.is_empty() {
-            match stores.space(space.id.as_str()) {
+            match stores.space_readonly(space.id.as_str()) {
                 Ok(opened) => {
                     for collection in own {
                         own_collections += 1;
@@ -985,7 +1012,7 @@ pub(crate) fn checks(
         if declared.is_empty() {
             continue;
         }
-        let opened = match stores.space(space.id.as_str()) {
+        let opened = match stores.space_readonly(space.id.as_str()) {
             Ok(opened) => opened,
             Err(error) => {
                 failed.push(format!("{}: the store cannot be opened: {error}", space.id));

@@ -412,7 +412,7 @@ pub struct Config {
     /// The command-writable collections, as `(space, collection)` (the records host
     /// specification, section 3), judged when the configuration was read:
     /// [`Config::command_writable`] answers from it.
-    command_writable: Vec<(SpaceId, String)>,
+    pub(super) command_writable: Vec<(SpaceId, String)>,
 }
 
 /// Values that override the file: flags first, then environment variables.

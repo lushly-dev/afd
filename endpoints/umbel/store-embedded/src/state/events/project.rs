@@ -72,6 +72,25 @@ impl FileEventLog {
     /// Streams journal entries after the stream's tail in O(1) memory, skipping closed segments
     /// whose `last_seq <= tail.journal_seq`.
     pub(crate) fn catch_up_space(&self, space: &str) -> Result<CaughtUp, EventsError> {
+        self.catch_up_space_inner(space, false)
+    }
+
+    pub(crate) fn catch_up_space_inner(
+        &self,
+        space: &str,
+        allow_during_state_move: bool,
+    ) -> Result<CaughtUp, EventsError> {
+        let _move_guard = if allow_during_state_move {
+            None
+        } else {
+            Some(
+                crate::state::acquire_state_write_guard(self.paths().state_dir(), super::STORE)
+                    .map_err(|error| match error {
+                        umbel_store::state::StateError::Timeout { .. } => EventsError::Lock,
+                        other => EventsError::Io(other.to_string()),
+                    })?,
+            )
+        };
         let _space_lock = self.space_lock(space)?;
         let events_path = self.paths().events_file(space);
         let mut writer = StreamWriter::open_with(&events_path, Some(self.projection()))?;
@@ -146,13 +165,21 @@ impl FileEventLog {
     /// Catch up any of `spaces` that has pending markers (or every one when the legacy
     /// `state/projection.pending` marker is present); what `seal` and `space-list` do.
     pub(crate) fn catch_up_all_pending(&self, spaces: &[String]) -> Result<(), EventsError> {
+        self.catch_up_all_pending_inner(spaces, false)
+    }
+
+    pub(crate) fn catch_up_all_pending_inner(
+        &self,
+        spaces: &[String],
+        allow_during_state_move: bool,
+    ) -> Result<(), EventsError> {
         let legacy = self.legacy_marker_present();
         let mut sorted: Vec<&String> = spaces.iter().collect();
         sorted.sort();
         sorted.dedup();
         for space in sorted {
             if legacy || has_space_pending(self.paths(), space) {
-                self.catch_up_space(space)?;
+                self.catch_up_space_inner(space, allow_during_state_move)?;
             }
         }
         if legacy {
@@ -171,6 +198,12 @@ impl FileEventLog {
         spaces: &[String],
         declared: &[String],
     ) -> Result<Vec<u64>, EventsError> {
+        let _move_guard =
+            crate::state::acquire_state_write_guard(self.paths().state_dir(), super::STORE)
+                .map_err(|error| match error {
+                    umbel_store::state::StateError::Timeout { .. } => EventsError::Lock,
+                    other => EventsError::Io(other.to_string()),
+                })?;
         let mut sorted: Vec<String> = spaces.to_vec();
         sorted.sort();
         sorted.dedup();

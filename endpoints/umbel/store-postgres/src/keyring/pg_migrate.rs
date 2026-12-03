@@ -17,8 +17,8 @@ use crate::tx::{TxMode, begin_write_tx};
 
 /// Schema name holding the PostgreSQL keyring tables.
 pub const KEYRING_SCHEMA: &str = "umbel_keyring";
-/// Supported PostgreSQL keyring schema version.
-pub const KEYRING_SCHEMA_VERSION: u32 = 1;
+/// Supported PostgreSQL keyring schema version (`2` adds `state_binding`).
+pub const KEYRING_SCHEMA_VERSION: u32 = 2;
 /// Required key-handle prefix for period keys (disjoint from [`ROOT_KEY_PREFIX`]).
 pub(crate) const PERIOD_KEY_PREFIX: &str = "umbel-p-";
 /// Required key-handle prefix for root keys (disjoint from [`PERIOD_KEY_PREFIX`]).
@@ -31,6 +31,7 @@ pub const KEYRING_TABLES: &[&str] = &[
     "epoch_keys",
     "long_lived_keys",
     "pending_key_destructions",
+    "state_binding",
 ];
 
 fn keyring_tables_ddl() -> &'static str {
@@ -89,6 +90,17 @@ CREATE TABLE IF NOT EXISTS umbel_keyring.pending_key_destructions (
     kind         text COLLATE "C" NOT NULL,
     created_at   bigint           NOT NULL,
     destroyed_at bigint
+);
+
+CREATE TABLE IF NOT EXISTS umbel_keyring.state_binding (
+    id                      smallint         PRIMARY KEY CHECK (id = 1),
+    state_system_identifier text COLLATE "C" NOT NULL,
+    state_database          text COLLATE "C" NOT NULL,
+    state_endpoint          text COLLATE "C" NOT NULL DEFAULT '',
+    state_timeline_id       integer          NOT NULL DEFAULT 1 CHECK (state_timeline_id >= 1),
+    fence_seq               bigint           NOT NULL DEFAULT 1 CHECK (fence_seq >= 1),
+    fence_nonce             text COLLATE "C" NOT NULL DEFAULT '',
+    bound_at                bigint           NOT NULL
 );
 "#
 }
@@ -181,7 +193,10 @@ async fn migrate_keyring_tx(
          REVOKE ALL ON TABLE {KEYRING_SCHEMA}.period_keys FROM PUBLIC, {role_q};\n\
          GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {KEYRING_SCHEMA}.period_keys TO {role_q};\n\
          REVOKE ALL ON TABLE {KEYRING_SCHEMA}.epoch_keys FROM PUBLIC, {role_q};\n\
-         GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {KEYRING_SCHEMA}.epoch_keys TO {role_q};"
+         GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {KEYRING_SCHEMA}.epoch_keys TO {role_q};\n\
+         REVOKE ALL ON TABLE {KEYRING_SCHEMA}.state_binding FROM PUBLIC, {role_q};\n\
+         GRANT SELECT, INSERT, UPDATE (fence_seq, fence_nonce, bound_at) \
+             ON TABLE {KEYRING_SCHEMA}.state_binding TO {role_q};"
     ))
     .await
     .map_err(|e| map_pg_error(&e))?;

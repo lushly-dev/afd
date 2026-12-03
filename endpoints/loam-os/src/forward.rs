@@ -42,7 +42,7 @@ use umbel::{
 /// when the host does not start, and the commands Umbel registers for the command line and not for
 /// MCP, which no surface of the server reaches. A test holds the rest of this list to the sealed
 /// host's registry, so a new one of Umbel's cannot be forwarded by mistake.
-pub const LOCAL: [&str; 16] = [
+pub const LOCAL: [&str; 17] = [
     "event-rebuild",
     "person-page-serve",
     "plugin-check",
@@ -53,6 +53,7 @@ pub const LOCAL: [&str; 16] = [
     "store-check",
     "store-documents-hold",
     "store-init",
+    "store-rebind",
     "store-records-eval",
     "store-records-reindex",
     "store-restore",

@@ -376,6 +376,35 @@ impl tokio_rustls::rustls::client::danger::ServerCertVerifier for RootsInDate {
     }
 }
 
+/// Validated X.509 trust roots snapshotted once per issuer alias from `[auth.issuers.*.ca_file]`
+/// so `deployment_config_digest` and the live OAuth/OIDC TLS fetchers share the exact same
+/// certificate snapshot (zero TOCTOU on CA rotation).
+pub(crate) type PreloadedIssuerCas =
+    std::collections::BTreeMap<String, Vec<super::files::Certificate>>;
+
+/// Read and validate every configured issuer's `ca_file` once at `now_s`.
+///
+/// # Errors
+/// What is wrong with the failing `ca_file`, naming the issuer alias and path.
+#[cfg(feature = "store-postgres")]
+pub(crate) fn load_issuer_cas(
+    config: &crate::workspace::Config,
+    root: &std::path::Path,
+    now_s: i64,
+) -> Result<PreloadedIssuerCas, String> {
+    let mut out = PreloadedIssuerCas::new();
+    for issuer in &config.auth.issuers {
+        let Some(ca_rel) = &issuer.ca_file else {
+            continue;
+        };
+        let path = root.join(ca_rel);
+        let certs = super::files::roots(&path, now_s)
+            .map_err(|problem| format!("auth.issuers.{}.ca_file: {problem}", issuer.alias))?;
+        out.insert(issuer.alias.clone(), certs);
+    }
+    Ok(out)
+}
+
 /// The client for `issuer`: one trusting only its `ca_file`'s roots when it names one, else
 /// `platform`, the client over the platform's roots. `root` is the workspace a relative path is
 /// read from; the roots must be valid on `environment`'s clock.
@@ -388,12 +417,34 @@ pub(crate) fn for_issuer(
     environment: &AuthEnvironment,
     platform: &Fetcher,
 ) -> Result<Fetcher, String> {
+    for_issuer_with_cas(issuer, root, environment, platform, None)
+}
+
+/// Like [`for_issuer`], reusing a pre-validated [`PreloadedIssuerCas`] snapshot when provided so
+/// live TLS clients trust the exact certificate roots bound into `deployment_config_digest`.
+pub(crate) fn for_issuer_with_cas(
+    issuer: &crate::workspace::IssuerConfig,
+    root: &std::path::Path,
+    environment: &AuthEnvironment,
+    platform: &Fetcher,
+    preloaded: Option<&PreloadedIssuerCas>,
+) -> Result<Fetcher, String> {
     let Some(path) = &issuer.ca_file else {
         return Ok(platform.clone());
     };
     let path = root.join(path);
-    let now_s = environment.clock.now().div_euclid(1000);
-    let roots = super::files::roots(&path, now_s)?;
+    let roots = if let Some(snapshot) = preloaded {
+        snapshot.get(&issuer.alias).cloned().ok_or_else(|| {
+            format!(
+                "{} missing from preloaded issuer CA snapshot for `{}`",
+                path.display(),
+                issuer.alias
+            )
+        })?
+    } else {
+        let now_s = environment.clock.now().div_euclid(1000);
+        super::files::roots(&path, now_s)?
+    };
     Fetcher::with_roots(roots, environment)
         .map_err(|problem| format!("{} {problem}", path.display()))
 }

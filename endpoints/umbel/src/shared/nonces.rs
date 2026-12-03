@@ -41,6 +41,33 @@ pub(crate) trait NonceStore: Send + Sync {
     /// [`SharedError::Timeout`] when another process held the store past the lock timeout,
     /// [`SharedError::Failed`] when it cannot be opened, read or written. The caller fails closed.
     fn consume(&self, key: &str, expires_ms: i64, now_ms: i64) -> Result<bool, SharedError>;
+
+    /// Spend `key` only if `valid_until_ms` has not already passed on the store's authoritative
+    /// clock (PostgreSQL `clock_timestamp()` in shared deployments, `now_ms` locally), keeping
+    /// the spent row until `keep_until_ms` (Astra B4).
+    fn consume_before(
+        &self,
+        key: &str,
+        valid_until_ms: i64,
+        keep_until_ms: i64,
+        now_ms: i64,
+    ) -> Result<bool, SharedError> {
+        if valid_until_ms <= now_ms {
+            return Ok(false);
+        }
+        self.consume(key, keep_until_ms, now_ms)
+    }
+
+    /// Spend `key` only if `expires_ms` has not already passed on the store's authoritative clock
+    /// (PostgreSQL `clock_timestamp()` in shared deployments, `now_ms` locally; Astra B3).
+    fn consume_unexpired(
+        &self,
+        key: &str,
+        expires_ms: i64,
+        now_ms: i64,
+    ) -> Result<bool, SharedError> {
+        self.consume_before(key, expires_ms, expires_ms, now_ms)
+    }
 }
 
 /// The SQLite nonce store: `state/shared/nonces.sqlite3`, opened on first use.
@@ -62,6 +89,50 @@ impl SqliteNonces {
 impl NonceStore for SqliteNonces {
     fn consume(&self, key: &str, expires_ms: i64, now_ms: i64) -> Result<bool, SharedError> {
         umbel_store::state::NonceStore::consume(&self.inner, key, expires_ms, now_ms)
+            .map_err(|error| super::from_state_error(STORE, error))
+    }
+}
+
+/// Adapter backing [`NonceStore`] with any [`umbel_store::state::NonceStore`] (e.g.
+/// `PgNonceStore` in a `shared` deployment), always running off the Tokio async runtime.
+pub(crate) struct BackendNonces {
+    inner: std::sync::Arc<dyn umbel_store::state::NonceStore>,
+}
+
+impl BackendNonces {
+    #[cfg_attr(not(feature = "store-postgres"), allow(dead_code))]
+    pub(crate) fn new(inner: std::sync::Arc<dyn umbel_store::state::NonceStore>) -> Self {
+        Self { inner }
+    }
+}
+
+impl NonceStore for BackendNonces {
+    fn consume(&self, key: &str, expires_ms: i64, now_ms: i64) -> Result<bool, SharedError> {
+        crate::store::run_off_runtime(|| self.inner.consume(key, expires_ms, now_ms))
+            .map_err(|error| super::from_state_error(STORE, error))
+    }
+
+    fn consume_before(
+        &self,
+        key: &str,
+        valid_until_ms: i64,
+        keep_until_ms: i64,
+        now_ms: i64,
+    ) -> Result<bool, SharedError> {
+        crate::store::run_off_runtime(|| {
+            self.inner
+                .consume_before(key, valid_until_ms, keep_until_ms, now_ms)
+        })
+        .map_err(|error| super::from_state_error(STORE, error))
+    }
+
+    fn consume_unexpired(
+        &self,
+        key: &str,
+        expires_ms: i64,
+        now_ms: i64,
+    ) -> Result<bool, SharedError> {
+        crate::store::run_off_runtime(|| self.inner.consume_unexpired(key, expires_ms, now_ms))
             .map_err(|error| super::from_state_error(STORE, error))
     }
 }
@@ -131,8 +202,10 @@ impl afd::ApprovalNonceStore for SharedApprovalNonces {
     async fn consume(&self, nonce: &str, expires_at: i64) -> bool {
         let store = std::sync::Arc::clone(&self.store);
         let key = format!("afd:{nonce}");
-        let spent =
-            crate::store::store_blocking(move || store.consume(&key, expires_at, now_ms())).await;
+        let spent = crate::store::store_blocking(move || {
+            store.consume_unexpired(&key, expires_at, now_ms())
+        })
+        .await;
         let failure = match spent {
             Ok(Ok(spent)) => return spent,
             Ok(Err(error)) => {

@@ -734,20 +734,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "deadpool-postgres"
-version = "0.14.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65a536565624b97fc19f758cd01b15d12908d3344425066efc8162236fbd3749"
-dependencies = [
- "async-trait",
- "deadpool",
- "getrandom 0.4.3",
- "tokio",
- "tokio-postgres",
- "tracing",
-]
-
-[[package]]
 name = "deadpool-runtime"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3705,6 +3691,7 @@ dependencies = [
  "libc",
  "petgraph",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "tantivy",
@@ -3733,7 +3720,7 @@ version = "0.1.0"
 dependencies = [
  "chacha20poly1305",
  "cryptoki",
- "deadpool-postgres",
+ "deadpool",
  "getrandom 0.3.4",
  "hkdf",
  "hmac",
@@ -3751,6 +3738,7 @@ dependencies = [
  "tracing",
  "umbel-store",
  "umbel-store-lexical",
+ "umbel-windows",
  "zeroize",
 ]
 
