@@ -1,7 +1,8 @@
 //! Group `archive` (phase 6 section 3.3): `export` then `import` into a fresh store gives equal
 //! archive and content digests and byte-identical reads for three readers; `export` under
 //! concurrent writes gives one snapshot's items; import refuses a non-empty space, a stream that
-//! fails part-way, an item named twice and a malformed item, writing nothing. The archive files'
+//! fails part-way, an item named twice, a malformed item and a memory confirmation whose
+//! assurance the memory store would refuse, writing nothing. The archive files'
 //! own checks (each file's `sha256`, the manifest's digests) are `store-restore`'s (section 6.2),
 //! over these items.
 
@@ -365,15 +366,57 @@ fn bad_items(env: &Env<'_>) -> CaseResult {
     {
         "!!! not base64url !!!".clone_into(bytes);
     }
-    for (what, bad) in [
+    // A memory version's confirmation whose assurance the memory store would refuse: a
+    // `declared` one without its evidence (#3855).
+    let mut unproven = items.clone();
+    let confirmed = unproven.iter_mut().find_map(|item| match item {
+        ArchiveItem::Memory {
+            state: crate::archive::MemoryArchiveState::Live,
+            metadata,
+            ..
+        } => metadata.get_mut("envelope"),
+        _ => None,
+    });
+    let has_memory = confirmed.is_some();
+    if source.stores.memory.is_some() && !has_memory {
+        return Err("the export of the corpus holds no live memory item".into());
+    }
+    if let Some(envelope) = confirmed {
+        // Version 4, where a `declared` assurance is valid only with its evidence.
+        envelope["version"] = serde_json::json!(4);
+        envelope["confirmation"] = serde_json::json!({
+            "by": "human:ada",
+            "at": "2026-12-02T08:00:00Z",
+            "priorAuthority": "agent",
+            "assurance": {
+                "level": "declared",
+                "method": "person-page",
+                "namespace": "work",
+                "authTime": "2026-12-02T08:00:00Z",
+                "acr": "c1",
+            },
+        });
+    }
+    let mut cases = vec![
         ("an item named twice", twice),
         ("a malformed item", malformed),
-    ] {
+    ];
+    if has_memory {
+        cases.push(("a memory confirmation without its evidence", unproven));
+    }
+    for (what, bad) in cases {
         let target = env.fresh()?;
-        ensure(
-            import(&target.stores, bad).is_err(),
-            &format!("an import of {what} succeeded"),
-        )?;
+        let refused = import(&target.stores, bad);
+        ensure(refused.is_err(), &format!("an import of {what} succeeded"))?;
+        if let Err(err) = refused
+            && what.starts_with("a memory")
+        {
+            ensure(
+                matches!(err, StoreError::Invalid(_))
+                    && err.to_string().contains("archived memory"),
+                &format!("an import of {what} was refused for another reason: {err}"),
+            )?;
+        }
         ensure(
             empty(&target.stores)?,
             &format!("an import of {what} left something written"),

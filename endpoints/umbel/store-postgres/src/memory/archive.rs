@@ -725,6 +725,11 @@ pub(crate) async fn bind_one_staged_memory_record_in_tx(
                     id: rec_mirror.record_id.clone(),
                 })
             })?;
+        // The copy the store keeps: at aad 2 the sealed mirror's, not the plaintext (#3855).
+        umbel_store::archive::check_archived_memory_envelope(
+            &effective_ver_extra.envelope,
+            &rec_mirror.record_id,
+        )?;
         merge_version_sealed(
             &effective_vm.record_id,
             &effective_ver_extra,

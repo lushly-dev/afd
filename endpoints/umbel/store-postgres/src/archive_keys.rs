@@ -145,7 +145,8 @@ impl PgSpaceAdmin {
     ///
     /// # Errors
     /// [`StoreError::SealInvalid`] on authentication failure, [`StoreError::Conflict`] on archive
-    /// digest mismatch, or database/keyring errors.
+    /// digest mismatch, [`StoreError::Invalid`] when a sealed version's envelope holds a
+    /// confirmation the memory store would refuse (#3855), or database/keyring errors.
     pub fn bind_pending_memory_keys(
         &self,
         provided_keys: &HashMap<String, DataKey>,

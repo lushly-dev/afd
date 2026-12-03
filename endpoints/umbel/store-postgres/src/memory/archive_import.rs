@@ -14,7 +14,7 @@ use serde_json::Value;
 use tokio_postgres::Transaction;
 use umbel_store::archive::{ArchiveMemoryKey, MemoryArchiveState, base64url_decode};
 use umbel_store::memory::MemoryFlag;
-use umbel_store::{AccessSet, Actor, Envelope, Rev, StoreError};
+use umbel_store::{AccessSet, Actor, Rev, StoreError};
 
 use crate::archive_keys::DestroyedMemoryKey;
 use crate::error::map_pg_error;
@@ -287,9 +287,11 @@ impl<'a> StreamingMemoryImporter<'a> {
                 .map_err(|e| StoreError::invalid(format!("memory access: {e}")))?;
                 let canonical_access =
                     canonical_access_tokens(AccessSet::new(access_arr)?.tokens());
-                if obj.get("envelope").is_none() {
-                    return Err(StoreError::invalid("memory metadata missing `envelope`"));
-                }
+                let env = umbel_store::archive::archived_memory_envelope(
+                    obj.get("envelope")
+                        .ok_or_else(|| StoreError::invalid("memory metadata missing `envelope`"))?,
+                    &id,
+                )?;
                 let body_b64 = sealed
                     .get("body")
                     .ok_or_else(|| StoreError::invalid("live memory missing sealed.body"))?;
@@ -737,11 +739,6 @@ impl<'a> StreamingMemoryImporter<'a> {
                     )
                 };
 
-                let env: Envelope =
-                    serde_json::from_value(obj.get("envelope").cloned().ok_or_else(|| {
-                        StoreError::invalid("memory metadata missing `envelope`")
-                    })?)
-                    .map_err(|e| StoreError::invalid(format!("memory envelope: {e}")))?;
                 let ver_blob = sealed
                     .get("version")
                     .map(|b| base64url_decode(b))
@@ -850,6 +847,11 @@ impl<'a> StreamingMemoryImporter<'a> {
                             serde_json::from_value(v.clone())
                                 .map_err(|_| StoreError::SealInvalid { id: id.clone() })
                         })?;
+                    // The copy the store keeps: at aad 2 the sealed mirror's, not the plaintext (#3855).
+                    umbel_store::archive::check_archived_memory_envelope(
+                        &effective_ver_extra.envelope,
+                        &id,
+                    )?;
                     merge_version_sealed(
                         &effective_vm.record_id,
                         &effective_ver_extra,
