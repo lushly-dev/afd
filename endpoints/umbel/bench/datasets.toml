@@ -25,3 +25,64 @@ name = "longmemeval_s_cleaned.json"
 url = "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/98d7416c24c778c2fee6e6f3006e7a073259d48f/longmemeval_s_cleaned.json"
 size = 277383467
 sha256 = "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442"
+
+[[dataset]]
+id = "paws-wiki"
+title = "PAWS-Wiki, labelled final: the authors' dev and test files"
+homepage = "https://github.com/google-research-datasets/paws"
+# The dataset card: "The dataset may be freely used for any purpose, although acknowledgement of
+# Google LLC ("Google") as the data source would be appreciated." PAWS-QQP is not used: it needs
+# QQP's own licence.
+licence = "Any purpose, acknowledgement of Google appreciated"
+licence_source = "https://huggingface.co/datasets/google-research-datasets/paws/blob/161ece9501cf0a11f3e48bd356eaa82de46d6a09/README.md (dataset card, Licensing Information)"
+unit = "pair"
+units = 16000
+
+# The authors' own download (storage.googleapis.com/paws) refuses anonymous readers, so each file
+# is made from Hugging Face's Parquet conversion of the authors' files, in the
+# google-research-datasets organisation, at a fixed revision, in the authors' TSV layout.
+[[dataset.file]]
+name = "dev.tsv"
+url = "https://huggingface.co/datasets/google-research-datasets/paws/resolve/161ece9501cf0a11f3e48bd356eaa82de46d6a09/labeled_final/validation-00000-of-00001.parquet"
+size = 1886784
+sha256 = "069c5c604db421f5d3513e932e9b1025456f1ffa7321ddb8336189bbc627bd67"
+
+[dataset.file.from]
+name = "validation-00000-of-00001.parquet"
+size = 1230379
+sha256 = "7760d829453764ba342a6f562809a8ed21c2c3eec3fd9ffa544089f145d42f6d"
+how = "its rows as the authors' TSV: the header id, sentence1, sentence2, label, then one tab-separated line a pair, converted with pyarrow 18.1.0 on Python 3.12"
+
+[[dataset.file]]
+name = "test.tsv"
+url = "https://huggingface.co/datasets/google-research-datasets/paws/resolve/161ece9501cf0a11f3e48bd356eaa82de46d6a09/labeled_final/test-00000-of-00001.parquet"
+size = 1898716
+sha256 = "51fc5f45bf33e7991a0c09b38bb4ff1ee482afd170128ae5ae5d8c4ba1d250cf"
+
+[dataset.file.from]
+name = "test-00000-of-00001.parquet"
+size = 1235128
+sha256 = "ae342ff12bb84b84b95f468abf5db6cb7c7bd578271299fe9c99be75b8132f4d"
+how = "its rows as the authors' TSV: the header id, sentence1, sentence2, label, then one tab-separated line a pair, converted with pyarrow 18.1.0 on Python 3.12"
+
+[[dataset]]
+id = "tapaco-en"
+title = "TaPaCo 1.0, English"
+homepage = "https://zenodo.org/records/3707949"
+licence = "CC BY 2.0"
+licence_source = "https://zenodo.org/records/3707949 (the record's licence; the sentences come from Tatoeba)"
+unit = "paraphrase set"
+units = 62045
+
+[[dataset.file]]
+name = "en.txt"
+# A Zenodo record's files never change; a new release is a new record.
+url = "https://zenodo.org/records/3707949/files/tapaco_v1.0.zip"
+size = 9779029
+sha256 = "fa76f1059964d5ff9206fb7657656753214b8a2fda236bfe7c4efffd23ff7e9f"
+
+[dataset.file.from]
+name = "tapaco_v1.0.zip"
+size = 32213126
+sha256 = "b8463e8087df02ad1a077a12b8316a29fb1e2f3a8dac328841044611e75c67ff"
+how = "the archive's tapaco_v1.0/en.txt, extracted unchanged"

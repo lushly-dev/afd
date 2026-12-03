@@ -1,5 +1,6 @@
 //! One invented question through a real `umbel-first-party`: a fresh workspace, every session
-//! captured over MCP stdio, one recall, and the evidence session's rank. Ignored by default, like
+//! captured over MCP stdio, one recall, and the evidence session's rank. Then invented pairs
+//! through `ideas-capture` and `ideas-match` in one workspace. Ignored by default, like
 //! Umbel's `tests/it/records_scale.rs`, because it needs a built binary. Build one, then run:
 //!
 //! ```sh
@@ -15,7 +16,9 @@ use std::process::Command;
 
 use serde_json::json;
 use umbel_bench::driver::run_question;
+use umbel_bench::ideas_run::{Excluded, run_side};
 use umbel_bench::longmemeval::parse;
+use umbel_bench::pairs::{Kind, Pair};
 
 fn binary() -> PathBuf {
     if let Some(path) = std::env::var_os("BENCH_UMBEL_BIN") {
@@ -197,5 +200,115 @@ fn an_inherited_umbel_workspace_is_never_used() {
         std::fs::read_dir(decoy.path()).unwrap().count(),
         0,
         "the decoy workspace was written to"
+    );
+}
+
+fn invented_pair(id: &str, a: &str, b: &str, kind: Kind) -> Pair {
+    Pair {
+        id: id.into(),
+        a: a.into(),
+        b: b.into(),
+        kind,
+    }
+}
+
+/// Invented pairs through a real binary: one workspace, every side A captured, every scorable
+/// side B matched. They hold a paraphrase, a distinct pair, a side A already held (a sighting), a
+/// pair whose sides are identical, a side over the pack's limit, a side B held as another pair's
+/// side A, and enough long pairs that a first match does not fit its output budget.
+#[test]
+#[ignore = "needs a built umbel-first-party; see the module's comment"]
+fn pairs_run_through_a_real_binary() {
+    // Long pairs first, so the first match of 16 overflows 128,000 bytes and is sent in halves.
+    let filler = format!(
+        "{}and the greenhouse vents",
+        "orchard pruning compost mulch irrigation trellis seedling ".repeat(9)
+    );
+    let mut pairs: Vec<Pair> = (0..40)
+        .map(|n| {
+            invented_pair(
+                &format!("long-{n:02}"),
+                &format!("Garden note {n}: {filler}"),
+                &format!("Note {n} on the garden: {filler}"),
+                Kind::Paraphrase,
+            )
+        })
+        .collect();
+    pairs.extend([
+        invented_pair(
+            "p1",
+            "The teal kettle warms the cabin kitchen each winter morning.",
+            "Each winter morning the teal kettle warms the cabin kitchen.",
+            Kind::Paraphrase,
+        ),
+        invented_pair(
+            "p2",
+            "Ann sold the old boat to Bo in May.",
+            "Bo sold the old boat to Ann in May.",
+            Kind::Distinct,
+        ),
+        invented_pair(
+            "p3",
+            "the teal kettle warms the cabin kitchen each winter  morning.",
+            "A teal kettle heats the cabin.",
+            Kind::Paraphrase,
+        ),
+        invented_pair(
+            "p4",
+            "Raised beds warm earlier in spring.",
+            "raised beds warm  earlier in spring.",
+            Kind::Paraphrase,
+        ),
+        invented_pair(
+            "p5",
+            &"word ".repeat(121),
+            "A short side.",
+            Kind::Paraphrase,
+        ),
+        invented_pair(
+            "p6",
+            "Ann sold her old boat to Bo in May.",
+            "Ann sold the old boat to Bo in May.",
+            Kind::Paraphrase,
+        ),
+    ]);
+    let chosen: Vec<&Pair> = pairs.iter().collect();
+    let outcome = run_side(&binary(), &chosen, &mut |done| eprintln!("{done}")).unwrap();
+    let row = |id: &str| outcome.rows.iter().find(|row| row.id == id).unwrap();
+    println!("{:?}", outcome.counts);
+    for row in &outcome.rows {
+        println!("{row:?}");
+    }
+    assert_eq!(row("p1").rank, Some(1), "the rewording finds its partner");
+    assert!(row("p2").rank.is_some(), "the distinct partner appears");
+    assert!(row("p2").band.is_some());
+    assert_eq!(row("p3").excluded, Some(Excluded::Sighting));
+    assert_eq!(row("p4").excluded, Some(Excluded::IdenticalPair));
+    assert_eq!(row("p5").excluded, Some(Excluded::OverLimit));
+    assert!(row("p6").other_identical, "p6's side B is p2's side A");
+    assert_eq!(row("p6").rank, Some(1), "{:?}", row("p6"));
+    assert_eq!(outcome.haystack, 44, "every fit side A but the sighting");
+    assert_eq!(outcome.counts.capture_calls, 1);
+    assert!(
+        outcome.counts.match_calls_split >= 1,
+        "{:?}",
+        outcome.counts
+    );
+    assert_eq!(outcome.counts.results_limited, 0);
+    assert_eq!(
+        outcome.counts.bands_on.keys().collect::<Vec<_>>(),
+        ["words"]
+    );
+    for long in outcome
+        .rows
+        .iter()
+        .filter(|row| row.id.starts_with("long-"))
+    {
+        assert!(long.rank.is_some(), "{long:?}");
+    }
+    assert!(
+        pairs
+            .iter()
+            .all(|pair| pair.a.chars().count() <= 600 || pair.id == "p5")
     );
 }

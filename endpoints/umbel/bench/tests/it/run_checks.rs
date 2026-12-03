@@ -7,7 +7,9 @@ use std::path::Path;
 use std::process::Command;
 
 use serde_json::{Value, json};
-use umbel_bench::driver::{check_binary, check_empty, child_command, enable_memory};
+use umbel_bench::driver::{
+    check_binary, check_empty, check_no_ideas, child_command, enable_ideas, enable_memory,
+};
 use umbel_bench::run::{Checkout, RunOptions, Side, check_options, checkout, require_clean};
 
 fn options(side: Side, show_failures: bool, max_questions: Option<usize>) -> RunOptions {
@@ -168,6 +170,47 @@ fn the_workspace_enables_memory_with_its_write_grant() {
         enable_memory("not = [toml").unwrap_err().code,
         "WORKSPACE_UNEXPECTED"
     );
+}
+
+#[test]
+fn the_workspace_enables_ideas_with_its_write_grant() {
+    let config: toml::Table = toml::from_str(&enable_ideas(INIT).unwrap()).unwrap();
+    let plugins = &config["plugins"];
+    assert_eq!(
+        plugins["enabled"].as_array().unwrap(),
+        &vec![toml::Value::String("ideas".into())]
+    );
+    assert_eq!(plugins["ideas"]["source"].as_str(), Some("compiled:ideas"));
+    assert_eq!(
+        plugins["ideas"]["grants"]["records_write"]["allow"]
+            .as_array()
+            .unwrap(),
+        &vec![toml::Value::String("main".into())]
+    );
+    assert!(plugins.get("memory").is_none(), "only the plugin measured");
+    let configured = format!("{INIT}\n[plugins]\nenabled = [\"memory\"]\n");
+    assert_eq!(
+        enable_ideas(&configured).unwrap_err().code,
+        "WORKSPACE_UNEXPECTED"
+    );
+}
+
+#[test]
+fn an_ideas_store_that_holds_anything_is_refused_before_the_first_write() {
+    let found = |total: Value| json!({ "success": true, "data": { "ideas": [], "total": total } });
+    check_no_ideas(&found(json!(0)), &found(json!(0))).unwrap();
+    for (live, declined) in [
+        (found(json!(1)), found(json!(0))),
+        (found(json!(0)), found(json!(3))),
+        (found(json!(null)), found(json!(0))),
+        (json!({ "success": true }), found(json!(0))),
+    ] {
+        assert_eq!(
+            check_no_ideas(&live, &declined).unwrap_err().code,
+            "STORE_NOT_EMPTY",
+            "{live} {declined}"
+        );
+    }
 }
 
 fn status(provisioned: Value, total: Value, unreadable: Value) -> Value {

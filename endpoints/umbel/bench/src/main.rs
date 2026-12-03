@@ -12,13 +12,15 @@ use std::time::SystemTime;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
+use umbel_bench::BenchError;
+use umbel_bench::dataset::{self, Loaded, Units};
 use umbel_bench::driver::{self, run_question};
 use umbel_bench::heldout::{self, HeldOutRun, RUN_FORMAT};
+use umbel_bench::ideas_run::{self, IdeasTally};
 use umbel_bench::pins::{DatasetPin, Pins, default_cache_dir, sha256_file, verify_file};
 use umbel_bench::run::{self, Row, RunOptions, Side, Stamp, Tally};
 use umbel_bench::score::HostCounts;
-use umbel_bench::split::{self, SplitFile, Unit};
-use umbel_bench::{BenchError, longmemeval};
+use umbel_bench::split::{self, SplitFile, SplitSpec};
 
 #[derive(Parser)]
 #[command(
@@ -48,8 +50,9 @@ enum Command {
     },
     /// Check that the committed split covers the pinned file and equals a fresh cut of it.
     SplitCheck(DataArgs),
-    /// Run a split side through a built umbel-first-party's memory-capture and memory-recall,
-    /// one fresh workspace per question, and write the report to the cache directory.
+    /// Run a split side through a built umbel-first-party and write the report to the cache
+    /// directory: memory-recall for longmemeval-s, one fresh workspace per question, and
+    /// ideas-match for paws-wiki and tapaco-en, one fresh workspace for the side.
     Run {
         #[command(flatten)]
         data: DataArgs,
@@ -64,8 +67,8 @@ enum Command {
         /// version says it came after failures were read.
         #[arg(long)]
         show_failures: bool,
-        /// Dev only: run the first this many dev questions, for a quick look.
-        #[arg(long)]
+        /// Dev only: run the first this many dev questions, or pairs, for a quick look.
+        #[arg(long, visible_alias = "max-pairs")]
         max_questions: Option<usize>,
     },
 }
@@ -81,9 +84,10 @@ struct DataArgs {
     /// The dataset's id in datasets.toml, such as `longmemeval-s`.
     #[arg(long)]
     dataset: String,
-    /// The downloaded file. Defaults to `$XDG_CACHE_HOME/umbel-bench/<dataset>/<file>`.
+    /// The dataset's file, given once for each pinned file in dataset-list's order. Defaults to
+    /// `$XDG_CACHE_HOME/umbel-bench/<dataset>/<file>` for each.
     #[arg(long)]
-    data: Option<PathBuf>,
+    data: Vec<PathBuf>,
 }
 
 fn main() -> ExitCode {
@@ -138,15 +142,23 @@ fn run(command: Command) -> Result<Value, BenchError> {
     match command {
         Command::DatasetList => Ok(dataset_list(&pins)),
         Command::DatasetVerify(args) => {
-            let (dataset, path) = resolve(&pins, &args)?;
-            let verified = verify_file(&path, dataset.single_file()?)?;
-            Ok(json!({ "dataset": dataset.id, "file": verified }))
+            let (dataset, paths) = resolve(&pins, &args)?;
+            let files = dataset
+                .files
+                .iter()
+                .zip(&paths)
+                .map(|(pin, path)| verify_file(path, pin))
+                .collect::<Result<Vec<_>, _>>()?;
+            if let [file] = files.as_slice() {
+                return Ok(json!({ "dataset": dataset.id, "file": file }));
+            }
+            Ok(json!({ "dataset": dataset.id, "files": files, "digest": dataset.digest() }))
         }
         Command::SplitCut { data, out } => {
-            let (dataset, path) = resolve(&pins, &data)?;
-            let (sha256, units) = load_units(dataset, &path)?;
+            let (dataset, paths) = resolve(&pins, &data)?;
+            let loaded = dataset::load(dataset, &paths)?;
             let spec = split::current(&dataset.id)?;
-            let text = split::cut(spec, &sha256, &units)?.to_json()?;
+            let text = loaded.cut(spec)?.to_json()?;
             match out {
                 None => Ok(json!({ "split": serde_json::from_str::<Value>(&text).ok() })),
                 Some(out) => {
@@ -162,26 +174,29 @@ fn run(command: Command) -> Result<Value, BenchError> {
             }
         }
         Command::SplitCheck(args) => {
-            let (dataset, path) = resolve(&pins, &args)?;
-            let (sha256, units) = load_units(dataset, &path)?;
+            let (dataset, paths) = resolve(&pins, &args)?;
+            let loaded = dataset::load(dataset, &paths)?;
             let spec = split::current(&dataset.id)?;
             let committed = SplitFile::parse(spec.committed)?;
-            let ids: Vec<&str> = units.iter().map(|unit| unit.id.as_str()).collect();
-            committed.check_covers(&sha256, &ids)?;
-            if split::cut(spec, &sha256, &units)?.to_json()? != spec.committed {
+            loaded.check(&committed)?;
+            if loaded.cut(spec)?.to_json()? != spec.committed {
                 return Err(BenchError::new(
                     "SPLIT_NOT_REPRODUCED",
                     format!("a fresh cut of {} differs from {}", dataset.id, spec.path),
                     "Restore the committed split file; a changed method is a new split version",
                 ));
             }
-            Ok(json!({
+            let mut checked = json!({
                 "dataset": dataset.id,
                 "split": spec.path,
                 "dev": committed.dev.len(),
                 "heldOut": committed.held_out.len(),
                 "reproduced": true,
-            }))
+            });
+            if !matches!(loaded.units, Units::LongMemEval(_)) {
+                checked["sharedSentences"] = json!(0);
+            }
+            Ok(checked)
         }
         Command::Run {
             data,
@@ -203,7 +218,7 @@ fn run(command: Command) -> Result<Value, BenchError> {
     }
 }
 
-/// The `run` command: checks, the held-out record, every question, and the report.
+/// The `run` command: checks, the held-out record, the side's run, and the report.
 fn run_benchmark(
     pins: &Pins,
     args: &DataArgs,
@@ -212,7 +227,7 @@ fn run_benchmark(
 ) -> Result<Value, BenchError> {
     run::check_options(&options)?;
     let binary = driver::check_binary(umbel)?;
-    let (dataset, path) = resolve(pins, args)?;
+    let (dataset, paths) = resolve(pins, args)?;
     let spec = split::current(&dataset.id)?;
     let cache = default_cache_dir(&dataset.id).ok_or_else(|| {
         BenchError::new(
@@ -231,29 +246,13 @@ fn run_benchmark(
         Side::Dev => run::checkout(crate_dir).ok(),
     };
 
-    if dataset.id != "longmemeval-s" {
-        return Err(BenchError::new(
-            "DATASET_NO_DRIVER",
-            format!("dataset `{}` has no run yet", dataset.id),
-            "Use longmemeval-s",
-        ));
-    }
-    let (verified, questions) = longmemeval::load(&path, dataset.single_file()?)?;
+    let loaded = dataset::load(dataset, &paths)?;
     let committed = SplitFile::parse(spec.committed)?;
-    let ids: Vec<&str> = questions.iter().map(|q| q.question_id.as_str()).collect();
-    committed.check_covers(&verified.sha256, &ids)?;
-    let side: HashSet<&str> = match options.side {
-        Side::Dev => &committed.dev,
-        Side::HeldOut => &committed.held_out,
-    }
-    .iter()
-    .map(String::as_str)
-    .collect();
-    let mut chosen: Vec<&longmemeval::Question> = questions
-        .iter()
-        .filter(|question| side.contains(question.question_id.as_str()))
-        .collect();
-    chosen.sort_by(|a, b| a.question_id.cmp(&b.question_id));
+    loaded.check(&committed)?;
+    let command = match loaded.units {
+        Units::LongMemEval(_) => run::COMMAND,
+        Units::Paws { .. } | Units::Tapaco(_) => ideas_run::COMMAND,
+    };
     let (binary_sha256, _) = sha256_file(&binary).map_err(|error| {
         BenchError::new(
             "UMBEL_NOT_FOUND",
@@ -261,87 +260,164 @@ fn run_benchmark(
             "Pass the built umbel-first-party binary with --umbel",
         )
     })?;
-    let started_at = run::rfc3339(SystemTime::now());
-
-    let mut after_failures_read = false;
-    let mut recorded = None;
-    if options.side == Side::HeldOut {
-        let runs_path = heldout::runs_path();
-        let text = std::fs::read_to_string(&runs_path).map_err(|error| {
-            BenchError::new(
-                "HELD_OUT_RECORD_INVALID",
-                format!("{} could not be read: {error}", runs_path.display()),
-                "Run held-out from the checkout the benchmark was built in",
-            )
-        })?;
-        let record = HeldOutRun {
-            format: RUN_FORMAT.to_owned(),
-            dataset: dataset.id.clone(),
-            split_version: spec.version,
-            command: run::COMMAND.to_owned(),
-            commit: checkout
-                .as_ref()
-                .map(|checkout| checkout.commit.clone())
-                .unwrap_or_default(),
-            binary_sha256: binary_sha256.clone(),
-            dataset_sha256: verified.sha256.clone(),
-            show_failures: options.show_failures,
-            started_at: started_at.clone(),
-        };
-        // Before any question runs, so a run that stops part-way is recorded too.
-        let begun = heldout::begin(
-            &text,
-            &runs_path,
-            &heldout::marker_path(&cache, spec.version),
-            &record,
-        )?;
-        after_failures_read = begun.after_failures_read;
-        recorded = Some(json!({
-            "file": runs_path,
-            "lineSha256": begun.line_sha256,
-            "next": "Commit held-out-runs.jsonl with this lineSha256 appended to RECORDED in \
-                     tests/it/held_out_record.rs: the next held-out run refuses the tree until the \
-                     line is committed, and that test refuses a line whose SHA-256 is not there",
-        }));
-    }
-
-    let plan = run::plan(&chosen, options.max_questions);
-    let limit = plan.scored.len();
-    let mut rows = Vec::with_capacity(limit);
-    let mut counts = HostCounts::default();
-    for (done, question) in plan.scored.iter().enumerate() {
-        let outcome = run_question(&binary, question)?;
-        counts.merge(&outcome.counts);
-        rows.push(Row::of(question, &outcome));
-        eprintln!("umbel-bench: {}/{limit} questions", done + 1);
-    }
-    let tally = Tally {
-        dataset: &dataset.id,
-        side: options.side,
-        stamp: Stamp {
-            commit: checkout.as_ref().map(|checkout| checkout.commit.clone()),
-            dirty: checkout.as_ref().map(|checkout| checkout.dirty),
-            binary_sha256,
-            dataset_sha256: verified.sha256,
-            split_version: spec.version,
-            started_at,
-            finished_at: run::rfc3339(SystemTime::now()),
-            show_failures: options.show_failures,
-            after_failures_read,
-        },
-        on_side: plan.on_side,
-        abstentions: plan.abstentions,
-        not_run: plan.not_run,
-        rows,
-        counts,
+    let mut stamp = Stamp {
+        commit: checkout.as_ref().map(|checkout| checkout.commit.clone()),
+        dirty: checkout.as_ref().map(|checkout| checkout.dirty),
+        binary_sha256,
+        dataset_sha256: loaded.digest.clone(),
+        split_version: spec.version,
+        started_at: run::rfc3339(SystemTime::now()),
+        finished_at: String::new(),
+        show_failures: options.show_failures,
+        after_failures_read: false,
     };
-    let report = run::report(&tally);
+    let recorded = match options.side {
+        Side::HeldOut => Some(begin_held_out(
+            &cache,
+            spec,
+            &dataset.id,
+            command,
+            &mut stamp,
+        )?),
+        Side::Dev => None,
+    };
+
+    let report = match &loaded.units {
+        Units::LongMemEval(_) => recall_run(&binary, &loaded, &committed, options, stamp, dataset)?,
+        Units::Paws { .. } | Units::Tapaco(_) => {
+            match_run(&binary, &loaded, &committed, options, stamp, dataset)?
+        }
+    };
     let written = run::write_report(&cache, options.side, &report)?;
     let mut summary = run::summary(&report, &written);
     if let Some(recorded) = recorded {
         summary["heldOutRecord"] = recorded;
     }
     Ok(summary)
+}
+
+/// Appends the held-out run's line before anything runs, so a run that stops part-way is
+/// recorded too, and marks the stamp when failures were read on this split version.
+fn begin_held_out(
+    cache: &Path,
+    spec: &SplitSpec,
+    dataset: &str,
+    command: &str,
+    stamp: &mut Stamp,
+) -> Result<Value, BenchError> {
+    let runs_path = heldout::runs_path();
+    let text = std::fs::read_to_string(&runs_path).map_err(|error| {
+        BenchError::new(
+            "HELD_OUT_RECORD_INVALID",
+            format!("{} could not be read: {error}", runs_path.display()),
+            "Run held-out from the checkout the benchmark was built in",
+        )
+    })?;
+    let record = HeldOutRun {
+        format: RUN_FORMAT.to_owned(),
+        dataset: dataset.to_owned(),
+        split_version: spec.version,
+        command: command.to_owned(),
+        commit: stamp.commit.clone().unwrap_or_default(),
+        binary_sha256: stamp.binary_sha256.clone(),
+        dataset_sha256: stamp.dataset_sha256.clone(),
+        show_failures: stamp.show_failures,
+        started_at: stamp.started_at.clone(),
+    };
+    let begun = heldout::begin(
+        &text,
+        &runs_path,
+        &heldout::marker_path(cache, spec.version),
+        &record,
+    )?;
+    stamp.after_failures_read = begun.after_failures_read;
+    Ok(json!({
+        "file": runs_path,
+        "lineSha256": begun.line_sha256,
+        "next": "Commit held-out-runs.jsonl with this lineSha256 appended to RECORDED in \
+                 tests/it/held_out_record.rs: the next held-out run refuses the tree until the \
+                 line is committed, and that test refuses a line whose SHA-256 is not there",
+    }))
+}
+
+/// The `memory-recall` run: one fresh workspace per question of the side.
+fn recall_run(
+    binary: &Path,
+    loaded: &Loaded,
+    committed: &SplitFile,
+    options: RunOptions,
+    mut stamp: Stamp,
+    dataset: &DatasetPin,
+) -> Result<Value, BenchError> {
+    let Units::LongMemEval(questions) = &loaded.units else {
+        return Err(BenchError::new(
+            "DATASET_NO_DRIVER",
+            "memory-recall runs on longmemeval-s",
+            "Use longmemeval-s",
+        ));
+    };
+    let side: HashSet<&str> = match options.side {
+        Side::Dev => &committed.dev,
+        Side::HeldOut => &committed.held_out,
+    }
+    .iter()
+    .map(String::as_str)
+    .collect();
+    let mut chosen: Vec<&umbel_bench::longmemeval::Question> = questions
+        .iter()
+        .filter(|question| side.contains(question.question_id.as_str()))
+        .collect();
+    chosen.sort_by(|a, b| a.question_id.cmp(&b.question_id));
+    let plan = run::plan(&chosen, options.max_questions);
+    let limit = plan.scored.len();
+    let mut rows = Vec::with_capacity(limit);
+    let mut counts = HostCounts::default();
+    for (done, question) in plan.scored.iter().enumerate() {
+        let outcome = run_question(binary, question)?;
+        counts.merge(&outcome.counts);
+        rows.push(Row::of(question, &outcome));
+        eprintln!("umbel-bench: {}/{limit} questions", done + 1);
+    }
+    stamp.finished_at = run::rfc3339(SystemTime::now());
+    Ok(run::report(&Tally {
+        dataset: &dataset.id,
+        side: options.side,
+        stamp,
+        on_side: plan.on_side,
+        abstentions: plan.abstentions,
+        not_run: plan.not_run,
+        rows,
+        counts,
+    }))
+}
+
+/// The `ideas-match` run: one fresh workspace for the side, whose haystack is every side A.
+fn match_run(
+    binary: &Path,
+    loaded: &Loaded,
+    committed: &SplitFile,
+    options: RunOptions,
+    mut stamp: Stamp,
+    dataset: &DatasetPin,
+) -> Result<Value, BenchError> {
+    let pairs = loaded.pairs(committed, options.side).unwrap_or_default();
+    let keep = options
+        .max_questions
+        .unwrap_or(pairs.len())
+        .min(pairs.len());
+    let chosen: Vec<&umbel_bench::pairs::Pair> = pairs[..keep].iter().collect();
+    let outcome = ideas_run::run_side(binary, &chosen, &mut |done| {
+        eprintln!("umbel-bench: {done}");
+    })?;
+    stamp.finished_at = run::rfc3339(SystemTime::now());
+    Ok(ideas_run::report(&IdeasTally {
+        dataset: &dataset.id,
+        side: options.side,
+        stamp,
+        on_side: pairs.len(),
+        not_run: pairs.len() - keep,
+        outcome,
+    }))
 }
 
 fn dataset_list(pins: &Pins) -> Value {
@@ -353,13 +429,22 @@ fn dataset_list(pins: &Pins) -> Value {
                 .files
                 .iter()
                 .map(|file| {
-                    json!({
+                    let mut entry = json!({
                         "name": file.name,
                         "url": file.url,
                         "size": file.size,
                         "sha256": file.sha256,
                         "cachePath": default_cache_dir(&dataset.id).map(|dir| dir.join(&file.name)),
-                    })
+                    });
+                    if let Some(from) = &file.from {
+                        entry["from"] = json!({
+                            "name": from.name,
+                            "size": from.size,
+                            "sha256": from.sha256,
+                            "how": from.how,
+                        });
+                    }
+                    entry
                 })
                 .collect();
             json!({
@@ -369,6 +454,7 @@ fn dataset_list(pins: &Pins) -> Value {
                 "licenceSource": dataset.licence_source,
                 "unit": dataset.unit,
                 "units": dataset.units,
+                "digest": dataset.digest(),
                 "files": files,
             })
         })
@@ -376,58 +462,42 @@ fn dataset_list(pins: &Pins) -> Value {
     json!({ "datasets": datasets })
 }
 
-fn resolve<'a>(pins: &'a Pins, args: &DataArgs) -> Result<(&'a DatasetPin, PathBuf), BenchError> {
+/// The dataset `args` names and a path for each of its pinned files: `--data`, given once per
+/// file in `datasets.toml`'s order, or each file's place in the cache directory.
+fn resolve<'a>(
+    pins: &'a Pins,
+    args: &DataArgs,
+) -> Result<(&'a DatasetPin, Vec<PathBuf>), BenchError> {
     let dataset = pins.dataset(&args.dataset)?;
-    let file = dataset.single_file()?;
-    let path = match &args.data {
-        Some(path) => path.clone(),
-        None => default_cache_dir(&dataset.id)
-            .map(|dir| dir.join(&file.name))
-            .ok_or_else(|| {
-                BenchError::new(
-                    "DATASET_PATH_UNKNOWN",
-                    "neither XDG_CACHE_HOME nor HOME gives an absolute cache directory",
-                    "Pass the downloaded file's path with --data",
-                )
-            })?,
-    };
-    Ok((dataset, path))
-}
-
-/// Loads the dataset and returns its file's SHA-256 and each unit's id, stratum and group.
-fn load_units(dataset: &DatasetPin, path: &Path) -> Result<(String, Vec<Unit>), BenchError> {
-    let file = dataset.single_file()?;
-    let (verified, units) = match dataset.id.as_str() {
-        "longmemeval-s" => {
-            let (verified, questions) = longmemeval::load(path, file)?;
-            let units = questions
-                .into_iter()
-                .map(|question| Unit {
-                    group: longmemeval::split_group(&question.question_id).to_owned(),
-                    id: question.question_id,
-                    stratum: question.question_type,
-                })
-                .collect::<Vec<_>>();
-            (verified, units)
-        }
-        other => {
+    let names: Vec<&str> = dataset
+        .files
+        .iter()
+        .map(|file| file.name.as_str())
+        .collect();
+    if !args.data.is_empty() {
+        if args.data.len() != dataset.files.len() {
             return Err(BenchError::new(
-                "DATASET_NO_LOADER",
-                format!("dataset `{other}` is pinned but has no loader yet"),
-                "Use longmemeval-s",
+                "DATASET_FILES_MISMATCH",
+                format!(
+                    "--data was given {} times, and `{}` pins {} files",
+                    args.data.len(),
+                    dataset.id,
+                    dataset.files.len()
+                ),
+                format!(
+                    "Pass --data once for each file, in this order: {}",
+                    names.join(", ")
+                ),
             ));
         }
-    };
-    if units.len() != dataset.units {
-        return Err(BenchError::new(
-            "DATASET_INVALID",
-            format!(
-                "the file holds {} units, and its pin says {}",
-                units.len(),
-                dataset.units
-            ),
-            "Fix `units` in datasets.toml together with the file's pin",
-        ));
+        return Ok((dataset, args.data.clone()));
     }
-    Ok((verified.sha256, units))
+    let dir = default_cache_dir(&dataset.id).ok_or_else(|| {
+        BenchError::new(
+            "DATASET_PATH_UNKNOWN",
+            "neither XDG_CACHE_HOME nor HOME gives an absolute cache directory",
+            "Pass the downloaded file's path with --data",
+        )
+    })?;
+    Ok((dataset, names.iter().map(|name| dir.join(name)).collect()))
 }

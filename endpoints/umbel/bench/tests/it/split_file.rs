@@ -7,7 +7,8 @@ use sha2::{Digest, Sha256};
 use umbel_bench::longmemeval::split_group;
 use umbel_bench::pins::Pins;
 use umbel_bench::split::{
-    self, LONGMEMEVAL_S_V1, SPLITS, SplitFile, SplitSpec, Unit, assignment_key,
+    self, LONGMEMEVAL_S_V1, PAWS_WIKI_V1, SPLITS, SplitFile, SplitSpec, TAPACO_EN_V1, Unit,
+    assignment_key,
 };
 
 /// The SHA-256 of `splits/longmemeval-s.v1.json`. A split is never edited: a changed split is a
@@ -16,6 +17,14 @@ use umbel_bench::split::{
 /// abstention question and its base question share a side.
 const LONGMEMEVAL_S_V1_SHA256: &str =
     "7f0012141e720467b597d7709949a21f51ce5ae963e1cad4ed113b452e1b0dc6";
+
+/// The SHA-256 of `splits/paws-wiki.v1.json`: the authors' dev and test files.
+const PAWS_WIKI_V1_SHA256: &str =
+    "9c6ad0c1967b5758c56409aa0a0be9046fb30567014d7f5aca8550c2aaae197b";
+
+/// The SHA-256 of `splits/tapaco-en.v1.json`: TaPaCo's sets in halves, by set.
+const TAPACO_EN_V1_SHA256: &str =
+    "5efab01e88ffe5394cbb56fc161aebe57ca8e91fbbb0b96af33febb303fa1eeb";
 
 fn crate_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -30,13 +39,20 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 #[test]
 fn the_committed_split_file_has_its_recorded_sha256() {
-    let on_disk = std::fs::read(crate_dir().join(LONGMEMEVAL_S_V1.path)).unwrap();
-    assert_eq!(sha256_hex(&on_disk), LONGMEMEVAL_S_V1_SHA256);
-    assert_eq!(
-        on_disk,
-        LONGMEMEVAL_S_V1.committed.as_bytes(),
-        "the binary carries the file on disk"
-    );
+    for (spec, sha256) in [
+        (LONGMEMEVAL_S_V1, LONGMEMEVAL_S_V1_SHA256),
+        (PAWS_WIKI_V1, PAWS_WIKI_V1_SHA256),
+        (TAPACO_EN_V1, TAPACO_EN_V1_SHA256),
+    ] {
+        let on_disk = std::fs::read(crate_dir().join(spec.path)).unwrap();
+        assert_eq!(sha256_hex(&on_disk), sha256, "{}", spec.path);
+        assert_eq!(
+            on_disk,
+            spec.committed.as_bytes(),
+            "the binary carries the file on disk"
+        );
+    }
+    assert_eq!(SPLITS.len(), 3, "every split has its SHA-256 here");
 }
 
 #[test]
@@ -48,12 +64,7 @@ fn dev_and_held_out_are_disjoint_and_cover_the_pinned_dataset() {
         assert_eq!(split.dataset, spec.dataset);
         assert_eq!(split.version, spec.version);
         // Cut from the pinned bytes, so it covers exactly the questions those bytes hold.
-        assert_eq!(
-            split.dataset_sha256,
-            pin.single_file().unwrap().sha256,
-            "{}",
-            spec.path
-        );
+        assert_eq!(split.dataset_sha256, pin.digest(), "{}", spec.path);
 
         let dev: HashSet<&str> = split.dev.iter().map(String::as_str).collect();
         let held_out: HashSet<&str> = split.held_out.iter().map(String::as_str).collect();
@@ -73,6 +84,52 @@ fn dev_and_held_out_are_disjoint_and_cover_the_pinned_dataset() {
     }
     let v1 = SplitFile::parse(LONGMEMEVAL_S_V1.committed).unwrap();
     assert_eq!((v1.dev.len(), v1.held_out.len()), (100, 400));
+    let paws = SplitFile::parse(PAWS_WIKI_V1.committed).unwrap();
+    assert_eq!((paws.dev.len(), paws.held_out.len()), (8000, 8000));
+    let tapaco = SplitFile::parse(TAPACO_EN_V1.committed).unwrap();
+    assert_eq!((tapaco.dev.len(), tapaco.held_out.len()), (31_022, 31_023));
+}
+
+/// PAWS-Wiki's sides are the authors' files: every dev id names dev.tsv and every held-out id
+/// test.tsv, and each file's ids run 1 to 8,000.
+#[test]
+fn the_paws_split_is_the_authors_dev_and_test_files() {
+    let split = SplitFile::parse(PAWS_WIKI_V1.committed).unwrap();
+    assert!(
+        split
+            .method
+            .key
+            .starts_with("none: each unit's side is its file")
+    );
+    for (side, prefix) in [(&split.dev, "dev-"), (&split.held_out, "test-")] {
+        let mut ids: Vec<u32> = side
+            .iter()
+            .map(|id| id.strip_prefix(prefix).unwrap().parse().unwrap())
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, (1..=8000).collect::<Vec<_>>(), "{prefix}");
+    }
+}
+
+/// TaPaCo's units are set ids, assigned by key over each set's group.
+#[test]
+fn the_tapaco_split_holds_set_ids_and_its_method() {
+    let split = SplitFile::parse(TAPACO_EN_V1.committed).unwrap();
+    assert_eq!(split.method.stratify_by, "none");
+    assert!(
+        split
+            .method
+            .key
+            .starts_with("sha256(\"umbel-bench:tapaco-en:v1:\" + group)"),
+        "{}",
+        split.method.key
+    );
+    for id in split.dev.iter().chain(&split.held_out) {
+        assert!(
+            id.parse::<u64>().is_ok_and(|n| n > 0),
+            "`{id}` is not a set id"
+        );
+    }
 }
 
 #[test]
@@ -161,6 +218,9 @@ const INVENTED: SplitSpec = SplitSpec {
     version: 1,
     dev: 10,
     stratify_by: "question_type",
+    group_rule: "a question's group is its id without the suffix `_abs`, so an abstention \
+                 question and its base question share one key",
+    by_files: None,
     path: "splits/invented.v1.json",
     committed: "",
 };

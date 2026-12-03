@@ -10,9 +10,16 @@
 //! they fit in its share; a group that would overflow the share is held out, and the next is
 //! tried. Every other unit is held out.
 //!
-//! A split file holds unit ids, the SHA-256 of the dataset file it was cut from and the method,
-//! and nothing of the dataset's text. Changing it means a new version, never an edit: a test
-//! holds each committed file's SHA-256.
+//! A dataset whose authors publish their own dev and test files (PAWS-Wiki) is split by file
+//! instead ([`by_files`]): every unit of the dev file is dev, and every unit of the test file is
+//! held out.
+//!
+//! No sentence lies on both sides ([`check_no_shared_sentence`]): PAWS reuses source sentences
+//! across pairs, and TaPaCo's sets that share a sentence form one group.
+//!
+//! A split file holds unit ids, the SHA-256 of the dataset it was cut from and the method, and
+//! nothing of the dataset's text. Changing it means a new version, never an edit: a test holds
+//! each committed file's SHA-256.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -33,8 +40,12 @@ pub struct SplitSpec {
     pub version: u32,
     /// How many units dev takes; the rest are held out.
     pub dev: usize,
-    /// The field the split is stratified by.
+    /// The field the split is stratified by, or `none`.
     pub stratify_by: &'static str,
+    /// What a unit's group is, completing "where ..." in the method's `key`.
+    pub group_rule: &'static str,
+    /// For a split by file, the dev file and the held-out file; `None` for a cut by hash.
+    pub by_files: Option<[&'static str; 2]>,
     /// The committed file's path, relative to the crate.
     pub path: &'static str,
     /// The committed file's text.
@@ -48,12 +59,43 @@ pub const LONGMEMEVAL_S_V1: SplitSpec = SplitSpec {
     version: 1,
     dev: 100,
     stratify_by: "question_type",
+    group_rule: "a question's group is its id without the suffix `_abs`, so an abstention \
+                 question and its base question share one key",
+    by_files: None,
     path: "splits/longmemeval-s.v1.json",
     committed: include_str!("../splits/longmemeval-s.v1.json"),
 };
 
+/// PAWS-Wiki, labelled final, version 1: the authors' 8,000 dev pairs and 8,000 test pairs, the
+/// test pairs held out.
+pub const PAWS_WIKI_V1: SplitSpec = SplitSpec {
+    dataset: "paws-wiki",
+    version: 1,
+    dev: 8000,
+    stratify_by: "none",
+    group_rule: "",
+    by_files: Some(["dev.tsv", "test.tsv"]),
+    path: "splits/paws-wiki.v1.json",
+    committed: include_str!("../splits/paws-wiki.v1.json"),
+};
+
+/// TaPaCo English, version 1: its 62,045 paraphrase sets in two halves, assigned by set, so a
+/// split's haystack is about the size of the other's.
+pub const TAPACO_EN_V1: SplitSpec = SplitSpec {
+    dataset: "tapaco-en",
+    version: 1,
+    dev: 31022,
+    stratify_by: "none",
+    group_rule: "a set's group is the smallest set id among the sets it shares a sentence with, \
+                 directly or through others (a sentence's letters and digits, lowercased), so \
+                 no sentence lies on both sides",
+    by_files: None,
+    path: "splits/tapaco-en.v1.json",
+    committed: include_str!("../splits/tapaco-en.v1.json"),
+};
+
 /// Every committed split.
-pub const SPLITS: &[SplitSpec] = &[LONGMEMEVAL_S_V1];
+pub const SPLITS: &[SplitSpec] = &[LONGMEMEVAL_S_V1, PAWS_WIKI_V1, TAPACO_EN_V1];
 
 /// The current split of `dataset`: its highest version.
 pub fn current(dataset: &str) -> Result<&'static SplitSpec, BenchError> {
@@ -141,12 +183,26 @@ pub fn assignment_key(dataset: &str, version: u32, id: &str) -> String {
 }
 
 fn method(spec: &SplitSpec, held_out: usize) -> Method {
+    if let Some([dev_file, held_out_file]) = spec.by_files {
+        return Method {
+            key: format!(
+                "none: each unit's side is its file, the authors' {dev_file} or {held_out_file}"
+            ),
+            stratify_by: spec.stratify_by.to_owned(),
+            allocation: format!(
+                "every unit of {dev_file} is dev, and every unit of {held_out_file} is held out"
+            ),
+            selection: "a unit's id is its file's name without `.tsv`, a hyphen and the \
+                        authors' id, such as `dev-1`; ids are listed in ascending order"
+                .to_owned(),
+            dev: spec.dev,
+            held_out,
+        };
+    }
     Method {
         key: format!(
-            "sha256(\"umbel-bench:{}:v{}:\" + group), as lowercase hex, where a question's group \
-             is its id without the suffix `_abs`, so an abstention question and its base question \
-             share one key",
-            spec.dataset, spec.version
+            "sha256(\"umbel-bench:{}:v{}:\" + group), as lowercase hex, where {}",
+            spec.dataset, spec.version, spec.group_rule
         ),
         stratify_by: spec.stratify_by.to_owned(),
         allocation: "dev's total shared among the strata in proportion to their sizes by the \
@@ -252,6 +308,63 @@ pub fn cut(
         dev,
         held_out,
     })
+}
+
+/// The split `spec` names when the authors' files decide each unit's side: `dev` from the dev
+/// file and `held_out` from the test file. It refuses an id that repeats, and a dev file whose
+/// size is not the spec's.
+pub fn by_files(
+    spec: &SplitSpec,
+    dataset_sha256: &str,
+    dev: &[&str],
+    held_out: &[&str],
+) -> Result<SplitFile, BenchError> {
+    let mut seen = HashSet::new();
+    if let Some(id) = dev.iter().chain(held_out).find(|id| !seen.insert(**id)) {
+        return Err(units_invalid(format!("unit id `{id}` repeats")));
+    }
+    if dev.len() != spec.dev {
+        return Err(units_invalid(format!(
+            "the dev file holds {} units, and the split says {}",
+            dev.len(),
+            spec.dev
+        )));
+    }
+    let mut dev: Vec<String> = dev.iter().map(|id| (*id).to_owned()).collect();
+    let mut held_out: Vec<String> = held_out.iter().map(|id| (*id).to_owned()).collect();
+    dev.sort();
+    held_out.sort();
+    Ok(SplitFile {
+        format: SPLIT_FORMAT.to_owned(),
+        dataset: spec.dataset.to_owned(),
+        version: spec.version,
+        dataset_sha256: dataset_sha256.to_owned(),
+        method: method(spec, held_out.len()),
+        dev,
+        held_out,
+    })
+}
+
+/// Refuses a split where one sentence lies on both sides: `dev` and `held_out` are the sentences
+/// of each side's units, compared by [`crate::pairs::sentence_digest`].
+pub fn check_no_shared_sentence<'a>(
+    dev: impl IntoIterator<Item = &'a str>,
+    held_out: impl IntoIterator<Item = &'a str>,
+) -> Result<(), BenchError> {
+    let dev: HashSet<[u8; 32]> = dev.into_iter().map(crate::pairs::sentence_digest).collect();
+    let shared = held_out
+        .into_iter()
+        .filter(|text| dev.contains(&crate::pairs::sentence_digest(text)))
+        .count();
+    if shared > 0 {
+        return Err(BenchError::new(
+            "SPLIT_LEAK",
+            format!("{shared} held-out sentences also appear on dev"),
+            "Tuning on dev would inform held-out: cut a new split version that keeps every \
+             sentence on one side",
+        ));
+    }
+    Ok(())
 }
 
 fn units_invalid(message: String) -> BenchError {
