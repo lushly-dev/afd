@@ -426,45 +426,76 @@ fn deferred_deletion_allows_grace_reads_and_purges_after_expiry() {
     let payload: Vec<u8> = (0..(INDEX_CHUNK_BYTES + 4096))
         .map(|i| u8::try_from(i % 251).unwrap())
         .collect();
-    let seg_path = Path::new("deferred-seg.dat");
-    {
-        let mut w = idx_a.directory().open_write(seg_path).expect("open_write");
-        w.write_all(&payload).expect("write");
-        w.terminate().expect("terminate");
+
+    // The grace window runs on PostgreSQL's clock from the delete, and either instance's idle
+    // purge thread may purge as soon as it closes. A slow runner can start B's fetch after that
+    // (#3901), so each attempt records the time just before its delete, which is no later than
+    // the delete's own timestamp. A purge or a miss is a failure only when the call returned
+    // inside the window, since PostgreSQL reads its clock somewhere within the call; a miss that
+    // returned after the window proves nothing, and the attempt is repeated with a new segment.
+    // `pg_clock_ms` truncates to whole milliseconds, so the window can close up to 1 ms early.
+    let window = grace.saturating_sub(Duration::from_millis(1));
+    let mut seg_name = None;
+    for attempt in 0..5 {
+        let name = format!("deferred-seg-{attempt}.dat");
+        let seg_path = Path::new(&name);
+        {
+            let mut w = idx_a.directory().open_write(seg_path).expect("open_write");
+            w.write_all(&payload).expect("write");
+            w.terminate().expect("terminate");
+        }
+        assert!(
+            idx_a
+                .directory()
+                .exists(seg_path)
+                .expect("exists before delete")
+        );
+
+        // Mark deleted: `exists` becomes false immediately, yet `index_files` + `index_chunks`
+        // stay intact so Instance B (cold cache, holding prior generation) can still fetch it!
+        let before_delete = Instant::now();
+        idx_a.directory().delete(seg_path).expect("delete");
+        assert!(
+            !idx_a
+                .directory()
+                .exists(seg_path)
+                .expect("exists after delete")
+        );
+        let purged = idx_a.purge_deleted_files().expect("early purge");
+        if before_delete.elapsed() < window {
+            assert_eq!(purged, 0, "must not purge before grace window expires");
+        }
+
+        let fetched = idx_b.directory().get_file_handle(seg_path);
+        let fetch_returned = before_delete.elapsed();
+        match fetched {
+            Ok(fh_b) => {
+                let got_b = fh_b.read_bytes(0..payload.len()).expect("read bytes");
+                assert_eq!(got_b.as_slice(), payload.as_slice());
+                seg_name = Some(name);
+                break;
+            }
+            Err(OpenReadError::FileDoesNotExist(_)) if fetch_returned >= window => {
+                // B's own cache prune can unlink the fetched file before PostgreSQL purges the
+                // row, so drain the missed segment now; the next attempt's early purge must
+                // count only its own.
+                std::thread::sleep(grace);
+                idx_a
+                    .purge_deleted_files()
+                    .expect("purge the missed attempt's segment");
+            }
+            Err(error) => panic!(
+                "remote reader fetches deferred-deleted file within grace window \
+                 (returned {fetch_returned:?} after the delete): {error:?}"
+            ),
+        }
     }
-    assert!(
-        idx_a
-            .directory()
-            .exists(seg_path)
-            .expect("exists before delete")
-    );
-
-    // Mark deleted: `exists` becomes false immediately, yet `index_files` + `index_chunks` stay
-    // intact so Instance B (cold cache, holding prior generation) can still fetch it!
-    idx_a.directory().delete(seg_path).expect("delete");
-    assert!(
-        !idx_a
-            .directory()
-            .exists(seg_path)
-            .expect("exists after delete")
-    );
-    assert_eq!(
-        idx_a.purge_deleted_files().expect("early purge"),
-        0,
-        "must not purge before grace window expires"
-    );
-
-    let fh_b = idx_b
-        .directory()
-        .get_file_handle(seg_path)
-        .expect("remote reader fetches deferred-deleted file within grace window");
-    let got_b = fh_b.read_bytes(0..payload.len()).expect("read bytes");
-    assert_eq!(got_b.as_slice(), payload.as_slice());
+    let seg_name = seg_name.expect("no attempt fetched the segment before its grace window closed");
 
     // After grace window expires, the background idle purge maintenance thread purges the expired
     // segment automatically with ZERO new commits and ZERO manual `purge_deleted_files()` calls,
     // cascading `index_chunks` to zero and removing local cache files on both instances.
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + grace + Duration::from_secs(3);
     loop {
         let remaining_chunks: i64 = {
             let inner = env.content_pool.inner().clone();
@@ -488,16 +519,16 @@ fn deferred_deletion_allows_grace_reads_and_purges_after_expiry() {
                 .expect("count chunks")
         };
         if remaining_chunks == 0
-            && !idx_a.cache_dir().join("deferred-seg.dat").exists()
-            && !idx_b.cache_dir().join("deferred-seg.dat").exists()
+            && !idx_a.cache_dir().join(&seg_name).exists()
+            && !idx_b.cache_dir().join(&seg_name).exists()
         {
             break;
         }
         assert!(
             Instant::now() < deadline,
             "idle maintenance purge did not finish in time (remaining_chunks={remaining_chunks}, a_cached={}, b_cached={})",
-            idx_a.cache_dir().join("deferred-seg.dat").exists(),
-            idx_b.cache_dir().join("deferred-seg.dat").exists(),
+            idx_a.cache_dir().join(&seg_name).exists(),
+            idx_b.cache_dir().join(&seg_name).exists(),
         );
         // Zero foreground calls on either idx_a or idx_b: both instances must purge/prune purely
         // from their background maintenance threads.
@@ -615,7 +646,7 @@ fn deferred_deletion_allows_grace_reads_and_purges_after_expiry() {
     let idx_c = PgIndex::open_with_delete_grace(ctx, cache_c.path(), Duration::from_secs(5), grace)
         .expect("idx_c");
     assert!(matches!(
-        idx_c.directory().get_file_handle(seg_path),
+        idx_c.directory().get_file_handle(Path::new(&seg_name)),
         Err(OpenReadError::FileDoesNotExist(_))
     ));
 }

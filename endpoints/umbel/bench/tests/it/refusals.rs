@@ -186,11 +186,35 @@ fn a_path_inside_a_git_checkout_is_refused_even_when_its_digest_matches() {
     let path = write(&dir.path().join("cache"), "invented.json", b"[]");
     let error = verify_file(&path, &pin_for("invented.json", b"[]")).unwrap_err();
     assert_eq!(error.code, "DATASET_INSIDE_CHECKOUT");
-    // The suggestion names the checkout that refused it and the way around it.
+    // The suggestion names the checkout that refused it, as it was given, and the way around it.
+    // The temporary directory's path is the given form: on macOS `/var` is a link to
+    // `/private/var`, so its canonical form differs (#3897). The given form is a suffix of the
+    // canonical one there, so this cannot tell them apart; the next test pins the given form.
     assert!(error.suggestion.contains("--data"), "{error}");
-    let checkout = dir.path().canonicalize().unwrap();
     assert!(
-        error.suggestion.contains(&checkout.display().to_string()),
+        error.suggestion.contains(&dir.path().display().to_string()),
+        "{error}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_checkout_reached_through_a_link_is_named_as_it_was_given() {
+    // The same shape as macOS's `/var` -> `/private/var`, on any Unix (#3897).
+    let root = tempfile::tempdir().unwrap();
+    let real = root.path().join("real");
+    std::fs::create_dir_all(real.join(".git")).unwrap();
+    let named = root.path().join("named");
+    std::os::unix::fs::symlink(&real, &named).unwrap();
+    let path = write(&named, "invented.json", b"[]");
+    let error = verify_file(&path, &pin_for("invented.json", b"[]")).unwrap_err();
+    assert_eq!(error.code, "DATASET_INSIDE_CHECKOUT");
+    assert!(
+        error.suggestion.contains(&named.display().to_string()),
+        "{error}"
+    );
+    assert!(
+        !error.suggestion.contains(&real.display().to_string()),
         "{error}"
     );
 }
