@@ -90,6 +90,10 @@ pub trait EventView: Send {
     /// The tokens that may read it, or `None` for an event that carries no access set (event
     /// version 0, written before access sets), which every reader of the space reads.
     fn access(&self) -> Option<&[String]>;
+    /// The space recorded in the event body, when the host's event type carries one.
+    fn space(&self) -> Option<&str> {
+        None
+    }
     /// The host's own value, for the host to take back.
     fn into_any(self: Box<Self>) -> Box<dyn Any + Send>;
 }

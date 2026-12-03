@@ -1,7 +1,7 @@
-//! `store-certify`: run conformance suite v4 (`run_space`, 30 space groups) under the runtime
-//! role against ephemeral scratch schemas on a PostgreSQL backend, sign the `certification.v1.json`
-//! report (`scope = "space"`, D235) under the keyring's `attest` key, and store it in
-//! `umbel_meta.certifications` (phase 6 specification, sections 2.4, 4.11 and 7.1).
+//! `store-certify`: run conformance suite v4 (`run_suite`, all 38 groups: 30 space + 8 `state_*`)
+//! under the runtime role against ephemeral scratch schemas on a PostgreSQL backend, sign the
+//! `certification.v1.json` report (`scope = "full"`, D235) under the keyring's `attest` key, and
+//! store it in `umbel_meta.certifications` (phase 6 specification, sections 2.4, 4.11 and 7.1).
 //!
 //! CLI-only and operator-only in every auth mode (`COMMAND_NOT_EXPOSED` otherwise). Refuses
 //! over-privileged runtime roles, pooling proxies, unsupported server versions, and unseparated

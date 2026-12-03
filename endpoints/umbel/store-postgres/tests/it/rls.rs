@@ -11,7 +11,7 @@ use tokio_postgres::Client;
 use umbel_store_postgres::{
     META_SCHEMA, META_TABLES, SPACE_ACCESS_TABLES, SPACE_PRIVILEGED_TABLES, SPACE_SHARED_TABLES,
     SchemaName, TxAccess, TxMode, all_space_tables, begin_read_tx, begin_write_tx, migrate_meta,
-    migrate_space,
+    migrate_space, record_certify_scratch,
 };
 use umbel_testkit_pg::PgCluster;
 
@@ -446,6 +446,37 @@ fn unfiltered_select_on_every_table_enforces_rls_for_conformance_readers_and_und
     let schema = test_schema("rls-space");
     migrate_meta(&admin, cluster.runtime().user()).expect("meta");
     migrate_space(&admin, &schema, cluster.runtime().user(), "store-rls").expect("space");
+    record_certify_scratch(
+        &admin,
+        &test_schema("scratch-rls"),
+        false,
+        "pg",
+        "files:rls",
+    )
+    .expect("admin seed certify_scratch");
+
+    // Runtime role must NEVER be able to INSERT into admin-owned umbel_meta.certify_scratch.
+    {
+        let inner = pool.inner().clone();
+        let forbidden = pool.runtime().block_on(async move {
+            let mut client = inner.get().await.expect("client");
+            let tx = begin_write_tx(&mut client, TxMode::Admin)
+                .await
+                .expect("begin tx");
+            let res = tx
+                .execute(
+                    "INSERT INTO umbel_meta.certify_scratch (schema_name, is_state, created_at) \
+                     VALUES ('us_aaaaaaaaaaaaaaaaaaaaaaaaaa', false, 1)",
+                    &[],
+                )
+                .await;
+            Ok(res.is_err())
+        });
+        assert!(
+            forbidden.expect("query"),
+            "runtime role must be denied INSERT on umbel_meta.certify_scratch"
+        );
+    }
 
     // Seed every table using the runtime role in `derivation` mode.
     let inner = pool.inner().clone();

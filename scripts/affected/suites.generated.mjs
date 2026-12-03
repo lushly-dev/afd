@@ -1556,6 +1556,23 @@ export const SUITES = [
 					"darwin"
 				],
 				"tools": [
+					"cargo"
+				],
+				"cwd": "endpoints/umbel",
+				"run": "cargo test --locked --no-fail-fast -p umbel --features store-postgres --lib",
+				"origin": {
+					"job": "Umbel backends (${{ matrix.os }}, PostgreSQL ${{ matrix.pg }})",
+					"leg": null,
+					"step": "Test (host backends, unit)"
+				}
+			},
+			{
+				"gate": "host",
+				"platform": [
+					"linux",
+					"darwin"
+				],
+				"tools": [
 					"cargo",
 					"initdb",
 					"postgres",

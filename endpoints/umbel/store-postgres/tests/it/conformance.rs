@@ -1,14 +1,14 @@
-//! Conformance suite v4 (`#3513`, phase 6 section 3.3, step 4f `#3311`, D235) against real
-//! PostgreSQL (separate content and keyring clusters), SoftHSM (`Pkcs11KeyService`), and the
-//! production [`PgDocumentStore`], [`PgGraphStore`], [`PgIndex`], [`PgMemoryStore`], and
-//! [`PgSpaceAdmin`] implementations.
+//! Conformance suite v4 (`#3513`, phase 6 section 3.3, step 4f `#3311`, step 9 `#3317`, D235)
+//! against real PostgreSQL (separate content and keyring clusters), SoftHSM (`Pkcs11KeyService`),
+//! and the production [`PgDocumentStore`], [`PgGraphStore`], [`PgIndex`], [`PgMemoryStore`],
+//! [`PgSpaceAdmin`], and [`PgStateStores`] implementations.
 //!
-//! Runs `run_space` + `Report::assert_space_certified` as the runtime role across all 30 space
-//! conformance groups (215 cases, 0 failures, 0 skips — including `concurrency`, `durability`,
-//! `instances`, `crash`, `rotation`, `exactness`, `memory_exactness`, `memory_erase`, and the four
-//! record-lane groups `lane`, `standing`, `matching`, `quota`), and signs the `certification.v1.json`
-//! report under the keyring's `attest` key. The eight `state_*` groups move to `Full` scope in
-//! phase 6 step 9 (`#3317`) once `store-postgres/src/state/` is built.
+//! Runs `run_suite` + `Report::assert_certified` as the runtime role across all 38 conformance
+//! groups (30 space groups + 8 `state_*` groups = 249 cases, 0 failures, 0 skips — including
+//! `concurrency`, `durability`, `instances`, `crash`, `rotation`, `exactness`, `memory_exactness`,
+//! `memory_erase`, the four record-lane groups `lane`, `standing`, `matching`, `quota`, and all
+//! eight `state_*` groups), and signs the `certification.v1.json` report at `Full` scope under
+//! the keyring's `attest` key.
 //!
 //! Plus focused PostgreSQL integration tests covering the 60-second host-side sorted-id cache,
 //! held documents, `forget_record_history` fresh-DataKey re-sealing, graph-origin access sync on
@@ -31,10 +31,12 @@ use umbel_store::admin::{KeyAdmin, RetiredMark, StoreAdmin};
 use umbel_store::archive::ArchiveItem;
 use umbel_store::conformance::{
     BeginEpoch, CarryKeys, Certification, CertificationScope, Damage, ENV_COUNT, ENV_ID, ENV_KIND,
-    ENV_WRITER, Hooks, LaneOpen, SPACE_GROUP_NAMES, SealedRow, SealedUnder, SeededFault, Stores,
-    WROTE_PREFIX, run_child, run_space, samples, space_suite_cases,
+    ENV_WRITER, GROUP_NAMES, Hooks, LaneOpen, STATE_GROUPS, SealedRow, SealedUnder, SeededFault,
+    StateStores, Stores, Suite, WROTE_PREFIX, is_state_child, run_child, run_state_child,
+    run_suite, samples, suite_cases, suite_projection,
 };
 use umbel_store::lane::LaneLimits;
+use umbel_store::state::{Projection, StateError};
 use umbel_store::{
     BackendDescriptor, BackendKind, ContentHash, DocGraph, DocumentStore, DocumentWrite, Edge,
     Envelope, Expect, GraphBatch, GraphStore, ListQuery, Node, ReaderFilter, StoreError,
@@ -42,11 +44,11 @@ use umbel_store::{
 use umbel_store_postgres::{
     ATTEST_KEY, DEFAULT_ROTATE_HOURS, KeyService, Keyring, KeyringBackend, LookupDomain,
     PaddingBucket, PgAdminConnection, PgConnectConfig, PgDocumentStore, PgEndpoint, PgGraphStore,
-    PgIndex, PgMemoryStore, PgPool, PgRoleCredentials, PgSpaceAdmin, PgSpaceContext, Pkcs11Config,
-    Pkcs11KeyService, PostgresKeyring, SCHEMA_VERSION, SchemaName, TestKeyService, TxAccess,
-    ValueAad, begin_read_tx, carry_memory_keys_after_import, check_readable_head, encode_hex,
-    fill_random, lookup_value, migrate_keyring, migrate_meta, migrate_space, open_value,
-    unwrap_data_key,
+    PgIndex, PgMemoryStore, PgPool, PgRoleCredentials, PgSpaceAdmin, PgSpaceContext,
+    PgStateContext, PgStateStores, Pkcs11Config, Pkcs11KeyService, PostgresKeyring, SCHEMA_VERSION,
+    SchemaName, StateClockMode, TestKeyService, TxAccess, ValueAad, begin_read_tx,
+    carry_memory_keys_after_import, check_readable_head, encode_hex, fill_random, lookup_value,
+    migrate_keyring, migrate_meta, migrate_space, migrate_state, open_value, unwrap_data_key,
 };
 use umbel_testkit_pg::PgCluster;
 
@@ -58,6 +60,7 @@ use crate::support::{
 };
 
 const SPACE_META_FILE: &str = "pg-space.json";
+const STATE_META_FILE: &str = "pg-state.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ClusterRef {
@@ -469,6 +472,65 @@ fn build_stores_from_dir(dir: &Path) -> Result<Stores, StoreError> {
     })
 }
 
+fn open_state_context(desc: &SpaceDescriptor) -> Result<PgStateContext, StoreError> {
+    let content_pool = connect_runtime_pool(&desc.content)?;
+    let keyring_pool = connect_runtime_pool(&desc.keyring)?;
+    let ks_cfg = Pkcs11Config::from_pin_file(
+        &desc.pkcs11_module,
+        &desc.pkcs11_label,
+        &desc.pkcs11_pin_file,
+        0,
+    )
+    .map_err(|e| e.to_store_error())?;
+    let ks: Arc<dyn KeyService> = Arc::new(open_pkcs11_serialized(desc, ks_cfg)?);
+    let pg_kr = Arc::new(PostgresKeyring::open_verified(
+        &content_pool,
+        keyring_pool,
+        ks,
+    )?);
+    let keyring = Arc::new(Keyring::new(pg_kr as Arc<dyn KeyringBackend>));
+    let schema = SchemaName::parse(&desc.schema_name)?;
+    Ok(PgStateContext::new(
+        content_pool,
+        keyring,
+        desc.backend_id.clone(),
+        schema.clone(),
+        DEFAULT_ROTATE_HOURS,
+    )
+    .with_clock_mode(StateClockMode::Caller)
+    .with_key_namespace(schema.as_str()))
+}
+
+fn read_state_descriptor(dir: &Path) -> Result<SpaceDescriptor, StateError> {
+    let raw = fs::read(dir.join(STATE_META_FILE)).map_err(|e| StateError::Failed {
+        store: "state",
+        message: format!("read {STATE_META_FILE}: {e}"),
+    })?;
+    serde_json::from_slice(&raw).map_err(|e| StateError::Corrupt {
+        store: "state",
+        message: format!("parse {STATE_META_FILE}: {e}"),
+    })
+}
+
+fn build_state_stores_from_dir(
+    dir: &Path,
+    projection: Arc<dyn Projection>,
+) -> Result<StateStores, StateError> {
+    let desc = read_state_descriptor(dir)?;
+    let ctx = open_state_context(&desc).map_err(StateError::from)?;
+    let pg = PgStateStores::new(ctx, projection);
+    Ok(StateStores {
+        nonces: pg.nonces,
+        limits: pg.limits,
+        person: pg.person,
+        events: pg.events,
+        cursors: pg.cursors,
+        tasks: pg.tasks,
+        usage: pg.usage,
+        keys: pg.keys,
+    })
+}
+
 fn spawn_writer_child(dir: &Path) -> Command {
     let mut cmd = Command::new(std::env::current_exe().expect("current_exe"));
     cmd.args(["--exact", "conformance::writer_child", "--nocapture"])
@@ -476,26 +538,30 @@ fn spawn_writer_child(dir: &Path) -> Command {
     cmd
 }
 
-/// Child entry point for multi-process conformance cases (`hold`, `retire`, `rotate`).
+/// Child entry point for multi-process conformance cases (space and `state_*` groups).
 #[test]
 fn writer_child() {
     let Some(dir) = std::env::var_os(ENV_WRITER) else {
         return;
     };
     let dir = PathBuf::from(dir);
+    if is_state_child() {
+        let stores =
+            build_state_stores_from_dir(&dir, suite_projection()).expect("open state stores");
+        run_state_child(&stores).expect("conformance state child");
+        return;
+    }
     let stores = build_stores_from_dir(&dir).expect("open stores in writer child");
     run_child(&stores).expect("conformance writer child");
 }
 
-/// Certify `umbel-store-postgres` at [`CertificationScope::Space`] (all 30 space groups,
-/// 0 failures, 0 skips — including `concurrency`, `durability`, `instances`, `crash`, `rotation`,
-/// `exactness`, `memory_exactness`, `memory_erase`, and the four record-lane groups) running as
-/// the runtime role against separate PostgreSQL content and keyring clusters with SoftHSM
-/// (`Pkcs11KeyService`).
+/// Certify `umbel-store-postgres` at [`CertificationScope::Full`] (all 38 conformance groups:
+/// 30 space groups + 8 `state_*` groups = 249 cases, 0 failures, 0 skips) running as the runtime
+/// role against separate PostgreSQL content and keyring clusters with SoftHSM (`Pkcs11KeyService`).
 #[test]
-fn the_suite_certifies_the_postgres_backend_at_space_scope() {
+fn the_suite_certifies_the_postgres_backend_at_full_scope() {
     run_with_isolated_softhsm(
-        "conformance::the_suite_certifies_the_postgres_backend_at_space_scope",
+        "conformance::the_suite_certifies_the_postgres_backend_at_full_scope",
         |pkcs11_svc| {
             let content_cluster = PgCluster::start().expect("content cluster");
             let keyring_cluster = PgCluster::start().expect("keyring cluster");
@@ -509,10 +575,14 @@ fn the_suite_certifies_the_postgres_backend_at_space_scope() {
             let server_info = content_pool
                 .probe_server_info()
                 .expect("probe server info as runtime role");
-            let attest_kr = Keyring::new(Arc::new(
+            let pg_kr = Arc::new(
                 PostgresKeyring::open_verified(&content_pool, keyring_pool, Arc::new(pkcs11_svc))
                     .expect("open verified keyring for attest key"),
-            ));
+            );
+            pg_kr
+                .bootstrap_root_and_core_keys()
+                .expect("bootstrap core keyring keys");
+            let attest_kr = Keyring::new(pg_kr as Arc<dyn KeyringBackend>);
             let attest_key = attest_kr
                 .long_lived_key(ATTEST_KEY)
                 .expect("mint/load attest key");
@@ -609,11 +679,58 @@ fn the_suite_certifies_the_postgres_backend_at_space_scope() {
                 build_stores_from_dir(dir)
             };
 
+            let state_factory =
+                |dir: &Path, projection: Arc<dyn Projection>| -> Result<StateStores, StateError> {
+                    let meta_path = dir.join(STATE_META_FILE);
+                    if !meta_path.exists() {
+                        let env = LIVE_ENV.get().expect("live env");
+                        let mut rand = [0u8; 8];
+                        fill_random(&mut rand).map_err(StateError::from)?;
+                        let unique_state = format!("state-{}", encode_hex(&rand));
+                        let mut naming_key = [0u8; 32];
+                        fill_random(&mut naming_key).map_err(StateError::from)?;
+                        let schema = SchemaName::for_space(&naming_key, &unique_state);
+                        migrate_state(
+                            &env.content_admin,
+                            &schema,
+                            &env.content_runtime_user,
+                            &format!("st-{unique_state}"),
+                        )
+                        .map_err(StateError::from)?;
+                        let desc = SpaceDescriptor {
+                            backend_id: "main".to_owned(),
+                            space_id: "@state".to_owned(),
+                            schema_name: schema.as_str().to_owned(),
+                            content: env.content.clone(),
+                            content_superuser: env.content_superuser.clone(),
+                            psql_bin: env.psql_bin.clone(),
+                            keyring: env.keyring.clone(),
+                            pkcs11_module: env.pkcs11_module.clone(),
+                            pkcs11_label: env.pkcs11_label.clone(),
+                            pkcs11_pin_file: env.pkcs11_pin_file.clone(),
+                        };
+                        let json = serde_json::to_vec(&desc).unwrap();
+                        fs::write(&meta_path, json).map_err(|e| StateError::Failed {
+                            store: "state",
+                            message: e.to_string(),
+                        })?;
+                        let ctx = open_state_context(&desc).map_err(StateError::from)?;
+                        ctx.key_admin()
+                            .initialize_epoch()
+                            .map_err(StateError::from)?;
+                    }
+                    build_state_stores_from_dir(dir, projection)
+                };
+
             let started = Instant::now();
-            let report = run_space(&factory, Some(spawn_writer_child));
+            let report = run_suite(&Suite {
+                factory: &factory,
+                spawn_writer: Some(spawn_writer_child),
+                state: Some(&state_factory),
+            });
             println!("{report}");
             println!(
-                "postgres space certification: {} groups, {} cases, {} skipped, {} failed (PG {}, {:.2}s)",
+                "postgres full certification: {} groups, {} cases, {} skipped, {} failed (PG {}, {:.2}s)",
                 report.groups.len(),
                 report.cases(),
                 report.skipped().len(),
@@ -642,23 +759,19 @@ fn the_suite_certifies_the_postgres_backend_at_space_scope() {
                 .map_or(0, |elapsed| {
                     i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
                 });
-            let certification = report.assert_space_certified(&backend, at);
-            let expected_cases: usize = space_suite_cases().iter().map(|(_, c)| c.len()).sum();
-            assert_eq!(report.groups.len(), SPACE_GROUP_NAMES.len());
-            assert_eq!(certification.scope, CertificationScope::Space);
-            assert_eq!(certification.suite.groups, 30);
+            let certification = report.assert_certified(&backend, at);
+            let expected_cases: usize = suite_cases().iter().map(|(_, c)| c.len()).sum();
+            assert_eq!(report.groups.len(), GROUP_NAMES.len());
+            assert_eq!(certification.scope, CertificationScope::Full);
+            assert_eq!(certification.suite.groups, 38);
             assert_eq!(certification.suite.cases as usize, expected_cases);
             assert_eq!(certification.suite.cases as usize, report.cases());
             assert_eq!(certification.suite.store_traits, 4);
             assert!(certification.passed());
             assert!(certification.satisfies(CertificationScope::Space));
             assert!(
-                !certification.satisfies(CertificationScope::Full),
-                "space-scope certification must never satisfy a Full / deployment.state check"
-            );
-            assert!(
-                std::panic::catch_unwind(|| report.assert_certified(&backend, at)).is_err(),
-                "space-only run must not pass full assert_certified"
+                certification.satisfies(CertificationScope::Full),
+                "Full certification must satisfy deployment.state checks"
             );
             assert!(
                 certification.server.is_some(),
@@ -668,7 +781,13 @@ fn the_suite_certifies_the_postgres_backend_at_space_scope() {
             for group in MEMORY_CONFORMANCE_GROUPS {
                 assert!(
                     report.group(group).is_some(),
-                    "memory group `{group}` must run in space certification"
+                    "memory group `{group}` must run in full certification"
+                );
+            }
+            for group in STATE_GROUPS {
+                assert!(
+                    report.group(group).is_some(),
+                    "state group `{group}` must run in full certification"
                 );
             }
             for (group, cases) in [
@@ -684,6 +803,14 @@ fn the_suite_certifies_the_postgres_backend_at_space_scope() {
                 ("rotation", 5),
                 ("memory_erase", 8),
                 ("memory_exactness", 3),
+                ("state_events", 6),
+                ("state_cursors", 4),
+                ("state_nonces", 3),
+                ("state_limits", 4),
+                ("state_person", 4),
+                ("state_tasks", 5),
+                ("state_usage", 4),
+                ("state_keys", 4),
             ] {
                 let found = report.group(group).unwrap_or_else(|| panic!("{group} ran"));
                 assert_eq!(found.cases.len(), cases, "{found:?}");
@@ -691,7 +818,7 @@ fn the_suite_certifies_the_postgres_backend_at_space_scope() {
 
             let signed = certification.sign(attest_key.as_slice());
             assert_eq!(signed["outcome"], "passed");
-            assert_eq!(signed["scope"], "space");
+            assert_eq!(signed["scope"], "full");
             assert_eq!(signed["suite"]["cases"], report.cases());
             assert!(Certification::verify_signed_for_scope(
                 &signed,
@@ -699,22 +826,22 @@ fn the_suite_certifies_the_postgres_backend_at_space_scope() {
                 CertificationScope::Space
             ));
             assert!(
-                !Certification::verify_signed_for_scope(
+                Certification::verify_signed_for_scope(
                     &signed,
                     attest_key.as_slice(),
                     CertificationScope::Full
                 ),
-                "signed space-scope report must not verify for Full scope"
+                "signed Full report must verify for deployment.state (Full scope)"
             );
             let mut tampered = signed.clone();
-            tampered["scope"] = json!("full");
+            tampered["scope"] = json!("space");
             assert!(
                 !Certification::verify_signed_for_scope(
                     &tampered,
                     attest_key.as_slice(),
-                    CertificationScope::Full
+                    CertificationScope::Space
                 ),
-                "tampering scope from space to full must break MAC verification"
+                "tampering scope on a signed Full report must break MAC verification"
             );
             if let Ok(path) = std::env::var("UMBEL_PG_CERTIFICATION_OUT") {
                 let text = serde_json::to_string_pretty(&signed).expect("the report as JSON");

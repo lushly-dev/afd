@@ -5,8 +5,10 @@
 
 pub mod cache;
 pub mod files;
+mod pg_long_lived;
 mod pg_migrate;
 pub mod postgres;
+mod types;
 
 use std::collections::HashSet;
 use std::fmt;
@@ -16,225 +18,35 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
 use umbel_store::StoreError;
 use zeroize::Zeroizing;
 
 pub use cache::{DEFAULT_GENERATION_CHECK_INTERVAL, KeyringCache};
 pub use files::FilesKeyring;
+pub use pg_long_lived::{
+    DEFAULT_STATE_LOOKUP_RETENTION_MS, PgKeyringIdentity, cleanup_certify_long_lived_keys,
+    has_certify_long_lived_keys,
+};
+pub(crate) use pg_long_lived::{check_prev_state_lookup_retirable_pg, retire_prev_state_lookup_pg};
+#[cfg(any(test, feature = "testkit"))]
+pub(crate) use pg_long_lived::{
+    check_prev_state_lookup_retirable_pg_unchecked, retire_prev_state_lookup_pg_unchecked,
+};
 pub use pg_migrate::{KEYRING_SCHEMA, KEYRING_SCHEMA_VERSION, KEYRING_TABLES, migrate_keyring};
 pub use postgres::PostgresKeyring;
+#[cfg(test)]
+pub(crate) use types::MAX_EXTENDED_CHUNKS;
+pub use types::{
+    ATTEST_KEY, EpochEntryMeta, EpochState, ErasureHorizon, HOST_KEY_NAMES, KeyringKind,
+    KeyringSeparationReport, MAX_EXTENDED_LONG_LIVED_BYTES, NAMING_KEY, PeriodAllocation,
+    RootKeyInfo, STATE_LOOKUP_KEY, STATE_LOOKUP_PREV_KEY, check_keyring_separation, host_key_name,
+};
+pub(crate) use types::{
+    decode_extended_len_header, encode_extended_len_header, is_extended_chunk_name,
+    verify_extended_digest,
+};
 
-use crate::connect::PgPool;
-use crate::keyservice::KeyHandle;
 use crate::seal::{EpochKey, KEY_BYTES, LookupKey, derive_space_lookup_key};
-
-/// Standard long-lived keyring entry name for the schema naming key (section 4.3, 4.7).
-pub const NAMING_KEY: &str = "naming";
-/// Standard long-lived keyring entry name for the attestation MAC key (sections 2.3, 2.4, 4.7).
-pub const ATTEST_KEY: &str = "attest";
-/// Standard long-lived keyring entry name for the shared state lookup key (sections 4.7, 5.3).
-pub const STATE_LOOKUP_KEY: &str = "state_lookup";
-/// Previous shared state lookup key retained during root rotation until older rows expire (5.3).
-pub const STATE_LOOKUP_PREV_KEY: &str = "state_lookup_prev";
-
-/// Format a host-key name in the keyring (section 5.5).
-#[must_use]
-pub fn host_key_name(name: &str) -> String {
-    format!("host:{name}")
-}
-
-/// Kind of keyring storage (`postgres` or `files`, section 2.1 and 4.7).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum KeyringKind {
-    /// Separate PostgreSQL cluster storing only keys wrapped by a [`crate::KeyService`].
-    Postgres,
-    /// Local files under `state/keys/keyring/` (`instances = "single"` only).
-    Files,
-}
-
-/// Lifecycle state of an epoch entry in the keyring (section 4.7).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum EpochState {
-    /// Step 1: epoch key written and wrapped; not yet active on `head`.
-    Created,
-    /// Step 2: active on `head.current_epoch`.
-    Current,
-    /// Step 4: zero rows remain; kept through `recovery_days` before destruction.
-    Retired,
-}
-
-impl EpochState {
-    /// Wire value stored in PostgreSQL and files metadata.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Created => "created",
-            Self::Current => "current",
-            Self::Retired => "retired",
-        }
-    }
-
-    /// Parse from wire value.
-    ///
-    /// # Errors
-    /// [`StoreError::Corrupt`] on unrecognized state string.
-    pub fn parse(s: &str) -> Result<Self, StoreError> {
-        match s {
-            "created" => Ok(Self::Created),
-            "current" => Ok(Self::Current),
-            "retired" => Ok(Self::Retired),
-            other => Err(StoreError::Corrupt(format!(
-                "unknown epoch state `{other}`"
-            ))),
-        }
-    }
-}
-
-/// Metadata of one epoch stored in the keyring (never holds key bytes).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EpochEntryMeta {
-    /// Epoch number (>= 1).
-    pub epoch: u64,
-    /// Period id whose period key wraps this epoch key (0 for `files` keyring).
-    pub period_id: u64,
-    /// Current lifecycle state.
-    pub state: EpochState,
-    /// Creation time in Unix epoch milliseconds.
-    pub created_at: i64,
-    /// Switch time in Unix epoch milliseconds, once `Current`.
-    pub switched_at: Option<i64>,
-    /// Retirement time in Unix epoch milliseconds, once `Retired`.
-    pub retired_at: Option<i64>,
-}
-
-/// Summary of the keyring's root key and backup verification state (section 4.7).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RootKeyInfo {
-    /// Active root key handle in the key service (`None` for `files` keyring).
-    pub handle: Option<KeyHandle>,
-    /// When the current root key was created (for the 400-day `keyring.root_age` warning).
-    pub created_at_ms: i64,
-    /// Monotonic keyring generation counter.
-    pub generation: u64,
-    /// Last verified backup timestamp (`store-keyring-verify` / `keyring.backup`).
-    pub last_verified_at_ms: Option<i64>,
-}
-
-/// Honest erasure-horizon statement for a space (section 4.7, D138, D149).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ErasureHorizon {
-    /// Keyring kind (`postgres` or `files`).
-    pub keyring_kind: KeyringKind,
-    /// Epoch rotation interval in hours (`1..=168`).
-    pub rotate_hours: u64,
-    /// Recovery window in days (`1..=90`, default 30).
-    pub recovery_days: u64,
-    /// Key-service deletion delay in days (`Some` for `postgres`, `None` for `files`).
-    pub key_service_delay_days: Option<u64>,
-    /// True for `files` keyrings, whose file-level copies Umbel cannot bound.
-    pub unbounded_file_copies: bool,
-}
-
-impl fmt::Display for ErasureHorizon {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match (self.keyring_kind, self.key_service_delay_days) {
-            (KeyringKind::Postgres, Some(delay)) => write!(
-                f,
-                "up to {}h (one epoch) + {}d recovery window + {}d key-service deletion delay \
-                 (excluding plaintext archives, the local index cache, and external copies)",
-                self.rotate_hours, self.recovery_days, delay
-            ),
-            _ => write!(
-                f,
-                "up to {}h (one epoch) + {}d recovery window + life of any file-level copy of \
-                 state/keys/ (unbounded by Umbel; excluding plaintext archives, the local index \
-                 cache, and external copies)",
-                self.rotate_hours, self.recovery_days
-            ),
-        }
-    }
-}
-
-/// Result of verifying that a content PostgreSQL cluster and a keyring PostgreSQL cluster have
-/// distinct `pg_control_system()` system identifiers (section 4.7).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeyringSeparationReport {
-    /// `system_identifier` of the content database cluster.
-    pub content_system_id: String,
-    /// `system_identifier` of the keyring database cluster.
-    pub keyring_system_id: String,
-}
-
-/// Verify under the **runtime role** that the content cluster and keyring cluster have distinct
-/// `pg_control_system().system_identifier` values (section 4.7, I7).
-///
-/// Fails closed if either cluster cannot read `pg_control_system()` (naming the `GRANT EXECUTE`
-/// needed to restore it) or if the two clusters report equal identifiers.
-///
-/// # Errors
-/// [`StoreError::Invalid`] if identifiers match or `pg_control_system()` is unreadable;
-/// [`StoreError::Unavailable`] / [`StoreError::Busy`] on connection error.
-pub fn check_keyring_separation(
-    content_pool: &PgPool,
-    keyring_pool: &PgPool,
-) -> Result<KeyringSeparationReport, StoreError> {
-    let content_info = content_pool
-        .probe_server_info()
-        .map_err(|err| annotate_control_system_err("content", content_pool.config().user(), err))?;
-    let keyring_info = keyring_pool
-        .probe_server_info()
-        .map_err(|err| annotate_control_system_err("keyring", keyring_pool.config().user(), err))?;
-    if content_info.system_identifier.trim().is_empty()
-        || keyring_info.system_identifier.trim().is_empty()
-    {
-        return Err(StoreError::invalid(
-            "pg_control_system() returned an empty system_identifier; \
-             restore `GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO <runtime_role>`",
-        ));
-    }
-    if content_info.system_identifier == keyring_info.system_identifier {
-        return Err(StoreError::invalid(format!(
-            "keyring cluster and content cluster share system_identifier `{}`: \
-             the keyring must live on a separate PostgreSQL cluster (section 4.7)",
-            content_info.system_identifier
-        )));
-    }
-    Ok(KeyringSeparationReport {
-        content_system_id: content_info.system_identifier,
-        keyring_system_id: keyring_info.system_identifier,
-    })
-}
-
-fn annotate_control_system_err(which: &str, role: &str, err: StoreError) -> StoreError {
-    match err {
-        StoreError::Invalid(msg) => StoreError::Invalid(format!(
-            "{which} cluster cannot read pg_control_system() under runtime role `{role}` ({msg}); \
-             restore `GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO \"{role}\"`"
-        )),
-        other => other,
-    }
-}
-
-/// Period selection policy executed atomically under the backend's period lock.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PeriodAllocation {
-    /// Use this exact period id (must be absent or `active`).
-    Exact(u64),
-    /// Use `scheduled` if above all existing periods or currently `active`, otherwise reuse the
-    /// highest `active` period or allocate `max_period_id + 1`.
-    ActiveOrNext {
-        /// Scheduled period bucket computed from wall clock and `rotate_hours`.
-        scheduled: u64,
-    },
-    /// Allocate a brand-new period strictly above every existing period (`max_period_id + 1`)
-    /// under the backend's period lock (`store-rekey --now`).
-    FreshNext,
-}
 
 /// Storage backend behind [`Keyring`] (`PostgresKeyring` or `FilesKeyring`).
 pub trait KeyringBackend: Send + Sync {
@@ -398,6 +210,119 @@ pub trait KeyringBackend: Send + Sync {
     /// [`StoreError::Unavailable`] / [`StoreError::Corrupt`].
     fn load_long_lived(&self, name: &str)
     -> Result<Option<Zeroizing<[u8; KEY_BYTES]>>, StoreError>;
+
+    /// Import an existing 32-byte long-lived key (`host:<name>`, etc.) into the keyring if absent.
+    /// Idempotent when identical bytes are already stored; returns [`StoreError::Conflict`] if
+    /// different bytes exist under `name`.
+    ///
+    /// # Errors
+    /// [`StoreError::Conflict`] / [`StoreError::Unavailable`] / [`StoreError::Corrupt`] /
+    /// [`StoreError::Io`].
+    fn import_long_lived(&self, name: &str, key: &[u8; KEY_BYTES]) -> Result<(), StoreError>;
+
+    /// Atomically import a 32..=4096-byte long-lived key (`base`, plus `:len` and `:p1..:pk` when
+    /// longer than 32 bytes) in a single serialized keyring transaction/lock. Idempotent when
+    /// identical full bytes already exist; returns [`StoreError::Conflict`] if different bytes
+    /// exist under `base`.
+    ///
+    /// # Errors
+    /// [`StoreError::Invalid`] / [`StoreError::Conflict`] / [`StoreError::Corrupt`] /
+    /// [`StoreError::Unavailable`] / [`StoreError::Io`].
+    fn import_extended_long_lived(&self, base: &str, bytes: &[u8]) -> Result<(), StoreError>;
+
+    /// Atomically load an existing extended long-lived key (assembling `:len` and `:p1..:pk` in
+    /// the same transaction/lock) or create a fresh 32-byte key if absent.
+    ///
+    /// # Errors
+    /// [`StoreError::Unavailable`] / [`StoreError::Corrupt`] / [`StoreError::Io`].
+    fn get_or_create_extended_long_lived(
+        &self,
+        base: &str,
+    ) -> Result<Zeroizing<Vec<u8>>, StoreError>;
+
+    /// Atomically load an existing extended long-lived key (`None` if absent) from a single
+    /// consistent snapshot.
+    ///
+    /// # Errors
+    /// [`StoreError::Unavailable`] / [`StoreError::Corrupt`] / [`StoreError::Io`].
+    fn load_extended_long_lived(
+        &self,
+        base: &str,
+    ) -> Result<Option<Zeroizing<Vec<u8>>>, StoreError>;
+
+    /// Destroy every epoch key (including `PendingCreate` / `Destroying` entries and any
+    /// unpublished temporary key files) for an ephemeral `store-certify` scratch schema
+    /// `(backend_id, schema_name)`.
+    ///
+    /// # Errors
+    /// [`StoreError::Unavailable`] / [`StoreError::Io`] / [`StoreError::Corrupt`].
+    fn cleanup_scratch_schema_epochs(
+        &self,
+        backend_id: &str,
+        schema_name: &str,
+    ) -> Result<u64, StoreError> {
+        let entries = self.list_epochs(backend_id, schema_name)?;
+        let mut removed = 0_u64;
+        for entry in entries {
+            let _ = self.destroy_epoch_key(backend_id, schema_name, entry.epoch)?;
+            removed = removed.saturating_add(1);
+        }
+        let _ = self.resume_pending_destructions()?;
+        Ok(removed)
+    }
+
+    /// Return every `backend_id` in this keyring that currently holds any epoch key (including
+    /// `PendingCreate` / `Destroying` entries or unpublished temp files on `FilesKeyring`) for
+    /// `schema_name` (used to recover legacy `certify_scratch` rows lacking `backend_id`).
+    ///
+    /// # Errors
+    /// [`StoreError::Unavailable`] / [`StoreError::Io`] / [`StoreError::Corrupt`].
+    fn scratch_schema_backend_ids(&self, schema_name: &str) -> Result<Vec<String>, StoreError> {
+        let mut backends: Vec<String> = self
+            .list_all_live_epoch_keys()?
+            .into_iter()
+            .filter_map(|(b, s, _)| (s == schema_name).then_some(b))
+            .collect();
+        backends.sort();
+        backends.dedup();
+        Ok(backends)
+    }
+
+    /// Return whether this keyring holds any scratch `certify:<namespace>:*` long-lived keys
+    /// (published or temporary on `FilesKeyring`).
+    ///
+    /// # Errors
+    /// [`StoreError::Invalid`] if the backend requires an admin connection (`PostgresKeyring`) or
+    /// `namespace` is invalid, or [`StoreError::Io`] on filesystem error.
+    fn has_certify_long_lived_keys(&self, _namespace: &str) -> Result<bool, StoreError> {
+        Err(StoreError::invalid(
+            "checking certify long-lived keys requires a keyring admin connection for postgres keyrings",
+        ))
+    }
+
+    /// Remove scratch `certify:<namespace>:*` long-lived keys created during `store-certify`.
+    ///
+    /// Implemented directly for `FilesKeyring`; `PostgresKeyring` requires an admin connection via
+    /// [`cleanup_certify_long_lived_keys`].
+    ///
+    /// # Errors
+    /// [`StoreError::Invalid`] if the backend requires an admin connection or `namespace` is
+    /// invalid, or [`StoreError::Io`] on filesystem error.
+    fn cleanup_certify_long_lived_keys(&self, _namespace: &str) -> Result<u64, StoreError> {
+        Err(StoreError::invalid(
+            "certify long-lived key cleanup requires a keyring admin connection for postgres keyrings",
+        ))
+    }
+
+    /// Return the PostgreSQL keyring's cluster/database and `naming` row identity, binding
+    /// admin-connection operations (such as `state_lookup_prev` retirement) to the exact
+    /// keyring database backing a `PgStateContext`; `None` for non-PostgreSQL keyrings.
+    ///
+    /// # Errors
+    /// [`StoreError`] on database error.
+    fn pg_naming_key_fingerprint(&self) -> Result<Option<PgKeyringIdentity>, StoreError> {
+        Ok(None)
+    }
 
     /// Record a verified keyring backup timestamp (`store-keyring-verify`, section 4.7).
     ///
@@ -714,6 +639,205 @@ impl Keyring {
         Ok(key)
     }
 
+    /// Load an optional long-lived key (`Ok(None)` when absent), checking generation first so
+    /// rotated keys such as `state_lookup_prev` are picked up or cleared cleanly.
+    ///
+    /// # Errors
+    /// [`StoreError`] from the backend (never [`StoreError::NotFound`]).
+    pub fn load_long_lived_optional(
+        &self,
+        name: &str,
+    ) -> Result<Option<Zeroizing<[u8; KEY_BYTES]>>, StoreError> {
+        match self.load_long_lived_key(name) {
+            Ok(key) => Ok(Some(key)),
+            Err(StoreError::NotFound) => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Import an existing 32-byte long-lived key (e.g. `store-move --state` carrying host keys
+    /// from `state/keys/` into the keyring under the root key) and refresh the cache.
+    ///
+    /// # Errors
+    /// [`StoreError::Conflict`] if different bytes already exist under `name`, or [`StoreError`]
+    /// from the backend.
+    pub fn import_long_lived_key(
+        &self,
+        name: &str,
+        key: &[u8; KEY_BYTES],
+    ) -> Result<(), StoreError> {
+        self.backend.import_long_lived(name, key)?;
+        self.cache.clear_long_lived();
+        let _ = self.cache.force_refresh(self.backend.as_ref());
+        self.notify_reaper();
+        Ok(())
+    }
+
+    /// Atomically import a `32..=MAX_EXTENDED_LONG_LIVED_BYTES` (65,536-byte) extended long-lived
+    /// key (such as a `host:<name>` key) and refresh the cache.
+    ///
+    /// # Errors
+    /// [`StoreError::Conflict`] if different bytes already exist under `base`, or [`StoreError`]
+    /// from the backend.
+    pub fn import_extended_long_lived_key(
+        &self,
+        base: &str,
+        bytes: &[u8],
+    ) -> Result<(), StoreError> {
+        self.backend.import_extended_long_lived(base, bytes)?;
+        self.cache.clear_long_lived();
+        let _ = self.cache.force_refresh(self.backend.as_ref());
+        self.notify_reaper();
+        Ok(())
+    }
+
+    /// Atomically get or create a `32..=MAX_EXTENDED_LONG_LIVED_BYTES` (65,536-byte) extended
+    /// long-lived key.
+    ///
+    /// # Errors
+    /// [`StoreError`] from the backend.
+    pub fn extended_long_lived_key(&self, base: &str) -> Result<Zeroizing<Vec<u8>>, StoreError> {
+        let key = self.backend.get_or_create_extended_long_lived(base)?;
+        self.notify_reaper();
+        Ok(key)
+    }
+
+    /// Atomically load an existing `32..=MAX_EXTENDED_LONG_LIVED_BYTES` (65,536-byte) extended
+    /// long-lived key (`Ok(None)` if absent).
+    ///
+    /// # Errors
+    /// [`StoreError`] from the backend.
+    pub fn load_extended_long_lived_key(
+        &self,
+        base: &str,
+    ) -> Result<Option<Zeroizing<Vec<u8>>>, StoreError> {
+        let key = self.backend.load_extended_long_lived(base)?;
+        self.notify_reaper();
+        Ok(key)
+    }
+
+    /// Destroy every epoch key (including `PendingCreate` / `Destroying` lifecycle entries and
+    /// unpublished temporary key files on `FilesKeyring`) for an ephemeral `store-certify` scratch
+    /// schema `(backend_id, schema_name)`, evicting cached entries and refreshing generation.
+    ///
+    /// # Errors
+    /// [`StoreError`] from the backend.
+    pub fn cleanup_scratch_schema_epochs(
+        &self,
+        backend_id: &str,
+        schema_name: &str,
+    ) -> Result<u64, StoreError> {
+        let removed = self
+            .backend
+            .cleanup_scratch_schema_epochs(backend_id, schema_name)?;
+        if removed > 0 {
+            let _ = self.cache.force_refresh(self.backend.as_ref());
+            self.notify_reaper();
+        }
+        Ok(removed)
+    }
+
+    /// Return every `backend_id` in this keyring holding any epoch key or unpublished temp key
+    /// file for `schema_name`.
+    ///
+    /// # Errors
+    /// [`StoreError`] from the backend.
+    pub fn scratch_schema_backend_ids(&self, schema_name: &str) -> Result<Vec<String>, StoreError> {
+        self.backend.scratch_schema_backend_ids(schema_name)
+    }
+
+    /// Return whether this keyring holds any scratch `certify:<namespace>:*` long-lived keys
+    /// (published or temporary on `FilesKeyring`).
+    ///
+    /// # Errors
+    /// [`StoreError`] from the backend.
+    pub fn has_certify_long_lived_keys(&self, namespace: &str) -> Result<bool, StoreError> {
+        self.backend.has_certify_long_lived_keys(namespace)
+    }
+
+    /// Remove scratch `certify:<namespace>:*` long-lived keys on backends that support direct
+    /// cleanup (such as `FilesKeyring`), and refresh the local cache.
+    ///
+    /// # Errors
+    /// [`StoreError`] if cleanup fails or requires a PostgreSQL keyring admin connection.
+    pub fn cleanup_certify_long_lived_keys(&self, namespace: &str) -> Result<u64, StoreError> {
+        let removed = self.backend.cleanup_certify_long_lived_keys(namespace)?;
+        if removed > 0 {
+            self.cache.clear_long_lived();
+            let _ = self.cache.force_refresh(self.backend.as_ref());
+        }
+        Ok(removed)
+    }
+
+    /// Load `(state_lookup, state_lookup_prev)` from a single consistent keyring generation after
+    /// forcing a generation check against the backend (used under serialization locks for
+    /// rotation-safe single-use operations like `NonceStore::consume`).
+    ///
+    /// # Errors
+    /// [`StoreError::Busy`] if the keyring generation kept advancing across retries, or
+    /// [`StoreError`] from the backend.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn load_state_lookup_pair_fresh(
+        &self,
+    ) -> Result<
+        (
+            Zeroizing<[u8; KEY_BYTES]>,
+            Option<Zeroizing<[u8; KEY_BYTES]>>,
+        ),
+        StoreError,
+    > {
+        for _ in 0..3 {
+            let gen_before = self.cache.force_refresh(self.backend.as_ref())?;
+            let cur = match self
+                .cache
+                .load_long_lived(self.backend.as_ref(), STATE_LOOKUP_KEY)
+            {
+                Ok(k) => k,
+                Err(StoreError::NotFound) => {
+                    return Err(StoreError::Corrupt(
+                        "missing `state_lookup` key in keyring; the keyring database may be incomplete or rolled back"
+                            .to_owned(),
+                    ));
+                }
+                Err(err) => return Err(err),
+            };
+            let prev = match self
+                .cache
+                .load_long_lived(self.backend.as_ref(), STATE_LOOKUP_PREV_KEY)
+            {
+                Ok(k) => Some(k),
+                Err(StoreError::NotFound) => None,
+                Err(err) => return Err(err),
+            };
+            let gen_after = self.cache.force_refresh(self.backend.as_ref())?;
+            if gen_before == gen_after {
+                self.notify_reaper();
+                return Ok((cur, prev));
+            }
+        }
+        Err(StoreError::Busy)
+    }
+
+    /// Return the PostgreSQL keyring's cluster/database and `naming` row identity (`None` for
+    /// non-PostgreSQL keyrings).
+    ///
+    /// # Errors
+    /// [`StoreError`] on database error.
+    /// Return the PostgreSQL keyring's cluster/database and `naming` row identity, or `None` for
+    /// non-PostgreSQL keyrings.
+    ///
+    /// # Errors
+    /// [`StoreError`] from the backend.
+    pub fn pg_naming_key_fingerprint(&self) -> Result<Option<PgKeyringIdentity>, StoreError> {
+        self.backend.pg_naming_key_fingerprint()
+    }
+
+    /// Inspect whether long-lived key `name` is currently negative-cached as absent.
+    #[must_use]
+    pub fn has_cached_absent_long_lived(&self, name: &str) -> bool {
+        self.cache.has_cached_absent_long_lived(name)
+    }
+
     /// Copy `epochs` from `src_schema` to `dst_schema` in the underlying keyring backend and
     /// refresh this cache's generation.
     ///
@@ -764,5 +888,41 @@ impl Keyring {
     #[must_use]
     pub fn reaper_idle_park_count(&self) -> usize {
         self.reaper_idle_parks.load(Ordering::Acquire)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_EXTENDED_CHUNKS, is_extended_chunk_name};
+
+    #[test]
+    fn extended_chunk_name_accepts_only_canonical_positive_chunk_indices() {
+        assert_eq!(MAX_EXTENDED_CHUNKS, 2047);
+        assert!(is_extended_chunk_name("account", "account:p1"));
+        assert!(is_extended_chunk_name("account", "account:p2"));
+        assert!(is_extended_chunk_name("account", "account:p127"));
+        assert!(is_extended_chunk_name("account", "account:p2047"));
+        assert!(is_extended_chunk_name("host:cursor", "host:cursor:p1"));
+
+        // Non-canonical, out-of-range, and sibling key names must be rejected.
+        for bad in [
+            "account",
+            "account:p",
+            "account:p0",
+            "account:p01",
+            "account:p2048",
+            "account:p9999",
+            "account:p-1",
+            "account:p+1",
+            "account:p1a",
+            "account:primary",
+            "account:len",
+            "other:p1",
+        ] {
+            assert!(
+                !is_extended_chunk_name("account", bad),
+                "expected `{bad}` to be rejected as an extended chunk of `account`"
+            );
+        }
     }
 }

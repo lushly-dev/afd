@@ -293,7 +293,8 @@ pub trait TaskStore: Send + Sync {
     ) -> StateResult<Option<TaskRecord>>;
 
     /// Apply `change` to working task `id` owned by `owner_digest`, then purge what has gone by
-    /// `clock`, read once the store is open and before the write lock is taken.
+    /// `clock` (embedded SQLite reads `clock` once the store is open before taking the write lock;
+    /// PostgreSQL samples its clock inside the write transaction).
     ///
     /// Returns whether a working task was found. A terminal task is never modified.
     /// [`TaskUpdate::CancelRequested`] sets `cancel_requested = true` while keeping

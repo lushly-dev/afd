@@ -19,4 +19,33 @@ pub trait NonceStore: Send + Sync {
     /// [`super::StateError::Timeout`], [`super::StateError::Unavailable`], or
     /// [`super::StateError::Failed`]; callers fail closed.
     fn consume(&self, key: &str, expires_ms: i64, now_ms: i64) -> StateResult<bool>;
+
+    /// Spend `key` only when `valid_until_ms` has not already passed on the store's authoritative
+    /// clock (PostgreSQL `clock_timestamp()` in shared deployments, `now_ms` locally), while
+    /// retaining the spent-nonce row until `keep_until_ms` (which may be longer than
+    /// `valid_until_ms`, e.g. replay retention for gateway assertions and person decisions; Astra B4).
+    ///
+    /// # Errors
+    /// Same as [`Self::consume`].
+    fn consume_before(
+        &self,
+        key: &str,
+        valid_until_ms: i64,
+        keep_until_ms: i64,
+        now_ms: i64,
+    ) -> StateResult<bool> {
+        if valid_until_ms <= now_ms {
+            return Ok(false);
+        }
+        self.consume(key, keep_until_ms, now_ms)
+    }
+
+    /// Spend `key` only when `expires_ms` has not already passed on the store's authoritative
+    /// clock (PostgreSQL `clock_timestamp()` in shared deployments, `now_ms` locally).
+    ///
+    /// # Errors
+    /// Same as [`Self::consume`].
+    fn consume_unexpired(&self, key: &str, expires_ms: i64, now_ms: i64) -> StateResult<bool> {
+        self.consume_before(key, expires_ms, expires_ms, now_ms)
+    }
 }

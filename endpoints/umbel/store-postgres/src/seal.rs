@@ -234,6 +234,34 @@ pub enum LookupDomain {
     MemoryPrefix,
     /// Shared host-state random key lookup (`state_lookup`, section 5.3).
     StateKey,
+    /// Open (version-0, no-access-set) event marker token inside `events.access` (section 5.3).
+    OpenEvent,
+    /// Event cursor key lookup (`cursors.key_lookup`, section 5.3).
+    CursorKey,
+    /// Rate-limit counter key lookup (`limit_hits.key_lookup`, `limit_bytes.key_lookup`, section 5.3).
+    LimitKey,
+    /// Person decision id lookup (`person_decisions.id_lookup`, section 5.3).
+    PersonDecisionId,
+    /// Person login id lookup (`person_logins.id_lookup`, section 5.3).
+    PersonLoginId,
+    /// Person login browser cookie hash lookup (`person_logins.browser_lookup`, section 5.3).
+    PersonBrowser,
+    /// Person decision `(command, input_digest)` lookup (`person_decisions.call_lookup`, section 5.3).
+    PersonCall,
+    /// Person decision `(namespace, subject)` lookup (`person_decisions.subject_lookup`, section 5.3).
+    PersonSubject,
+    /// Person login kind lookup (`person_logins.kind_lookup`, epoch-keyed `"list"` vs `"decision"`).
+    PersonLoginKind,
+    /// Task id lookup (`tasks.id_lookup`, section 5.3).
+    TaskId,
+    /// Task owner digest lookup (`tasks.owner_lookup`, section 5.3).
+    TaskOwner,
+    /// Task status lookup (`tasks.status_lookup`, epoch-keyed status string, section 5.3).
+    TaskStatus,
+    /// Usage event id lookup (`usage_events.id_lookup`, section 5.3).
+    UsageId,
+    /// Usage task-creation lookup (`usage_events.task_lookup`, section 5.3).
+    UsageTask,
     /// Record-lane extracted term (`record_terms.term_lookup`).
     LaneTerm,
     /// Record-lane extracted key value (`record_keys.value_lookup`).
@@ -266,6 +294,20 @@ impl LookupDomain {
             Self::MemoryTerm => "umbel-lookup/1:memory_term",
             Self::MemoryPrefix => "umbel-lookup/1:memory_prefix",
             Self::StateKey => "umbel-lookup/1:state_key",
+            Self::OpenEvent => "umbel-lookup/1:open_event",
+            Self::CursorKey => "umbel-lookup/1:cursor_key",
+            Self::LimitKey => "umbel-lookup/1:limit_key",
+            Self::PersonDecisionId => "umbel-lookup/1:person_decision_id",
+            Self::PersonLoginId => "umbel-lookup/1:person_login_id",
+            Self::PersonBrowser => "umbel-lookup/1:person_browser",
+            Self::PersonCall => "umbel-lookup/1:person_call",
+            Self::PersonSubject => "umbel-lookup/1:person_subject",
+            Self::PersonLoginKind => "umbel-lookup/1:person_login_kind",
+            Self::TaskId => "umbel-lookup/1:task_id",
+            Self::TaskOwner => "umbel-lookup/1:task_owner",
+            Self::TaskStatus => "umbel-lookup/1:task_status",
+            Self::UsageId => "umbel-lookup/1:usage_id",
+            Self::UsageTask => "umbel-lookup/1:usage_task",
             Self::LaneTerm => "umbel-lookup/1:lane_term",
             Self::LaneKeyValue => "umbel-lookup/1:lane_key_value",
             Self::LaneMatchDigest => "umbel-lookup/1:lane_match_digest",

@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Map, json};
-use umbel_store::conformance::samples;
+use umbel_store::conformance::{samples, suite_projection};
 use umbel_store::lane::{
     Decision, Evidence, LaneWrite, OwnMark, Pointer, RecordDecision, RecordDecl, Standing,
     StandingView,
@@ -27,18 +27,28 @@ use umbel_store::memory::{
     Erase, Forget, ForgetSelector, Invalidate, InvalidationReason, MemoryClass, MemoryStore,
     erase_plan,
 };
+use umbel_store::state::{
+    CursorActor, CursorRecord, CursorStore, EventLog, JournalAppend, LimitStore, NewDecision,
+    NewLogin, NonceStore, PersonActorRef, PersonChainEntry, PersonDecisionFor, PersonStore,
+    TaskLease, TaskLimits, TaskRecord, TaskStatus, TaskStore, TaskUpdate, UsageStore,
+};
 use umbel_store::{
     Actor, ActorKind, Assurance, DocGraph, DocumentStore, Edge, Expect, GraphBatch, GraphStore,
     ModelId, Node, Origin, ReaderFilter, SearchIndex, Sensitivity,
 };
 use umbel_store_postgres::{
     DEFAULT_ROTATE_HOURS, Keyring, KeyringBackend, PgDocumentStore, PgGraphStore, PgIndex,
-    PgMemoryStore, PgSpaceContext, PostgresKeyring, SchemaName, TestKeyService, encode_hex,
-    migrate_keyring, migrate_meta, migrate_space,
+    PgMemoryStore, PgSpaceContext, PgStateContext, PgStateStores, PostgresKeyring,
+    STATE_SPACE_NAME, SchemaName, StateClockMode, TestKeyService, encode_hex, migrate_keyring,
+    migrate_meta, migrate_space, migrate_state,
 };
 use umbel_testkit_pg::PgCluster;
 
 use crate::support::open_runtime_and_admin;
+
+/// Distinctive byte-limit sample amount whose decimal text AND 8-byte little/big-endian binary
+/// representations must never appear in `pg_dump`, `PGDATA/base`, or `PGDATA/pg_wal`.
+const CANARY_LIMIT_BYTES_AMOUNT: u64 = 73_194_826_153;
 
 const CANARIES: &[(&str, &str)] = &[
     ("doc_body", "CNRY-DOCBODY-9f8e7d6c5b4a3210-quasar"),
@@ -103,6 +113,49 @@ const CANARIES: &[(&str, &str)] = &[
     (
         "lane_overwritten_text",
         "CNRY-LANEOVER-7d8e9fa0b1c2d3e4-hydra",
+    ),
+    (
+        "state_journal_input",
+        "CNRY-STJRNIN-1122334455667788-polaris",
+    ),
+    (
+        "state_journal_result",
+        "CNRY-STJRNRES-2233445566778899-denebola",
+    ),
+    (
+        "state_event_actor",
+        "human:cnry-stevact-33445566778899aa-antlia",
+    ),
+    (
+        "state_event_access",
+        "group:cnry-stevacc-445566778899aabb-carina",
+    ),
+    (
+        "state_cursor_consumer",
+        "cnry-stcur-5566778899aabbcc-dorado",
+    ),
+    ("state_nonce_key", "cnry-stnonce-66778899aabbccdd-eridanus"),
+    (
+        "state_deleted_nonce",
+        "cnry-stdeln-0011223344556677-reticulum",
+    ),
+    ("state_limit_key", "cnry-stlim-778899aabbccddee-fornax"),
+    ("state_pkce_verifier", "CNRY-STPKCE-8899aabbccddeeff-grus"),
+    (
+        "state_oidc_nonce",
+        "CNRY-STOIDC-99aabbccddeeff00-horologium",
+    ),
+    ("state_browser_hash", "cnry-stbrow-aabbccddeeff0011-indus"),
+    (
+        "state_person_subject",
+        "cnry-stpsub-bbccddeeff001122-lacerta",
+    ),
+    ("state_person_binding", "CNRY-STPBND-ccddeeff00112233-mensa"),
+    ("state_task_owner", "cnry-sttown-ddeeff0011223344-norma"),
+    ("state_task_result", "CNRY-STTRES-eeff001122334455-octans"),
+    (
+        "state_usage_principal",
+        "human:cnry-stusg-ff00112233445566-pavo",
     ),
 ];
 
@@ -265,7 +318,35 @@ fn canary_absent_from_pgdata_wal_and_pg_dump() {
     let pg_kr = Arc::new(
         PostgresKeyring::open_verified(&content_pool, keyring_pool, ks).expect("open keyring"),
     );
+    pg_kr
+        .bootstrap_root_and_core_keys()
+        .expect("bootstrap core keyring keys");
     let keyring = Arc::new(Keyring::new(pg_kr as Arc<dyn KeyringBackend>));
+    let naming_key = keyring
+        .load_long_lived_key(umbel_store_postgres::keyring::NAMING_KEY)
+        .expect("load keyring naming key");
+    let state_schema = SchemaName::for_space(&naming_key, STATE_SPACE_NAME);
+    migrate_state(
+        &content_admin,
+        &state_schema,
+        content_cluster.runtime().user(),
+        "st-canary-state",
+    )
+    .expect("migrate_state");
+    let state_ctx = PgStateContext::new(
+        content_pool.clone(),
+        Arc::clone(&keyring),
+        "main".to_owned(),
+        state_schema,
+        DEFAULT_ROTATE_HOURS,
+    )
+    .with_clock_mode(StateClockMode::Caller);
+    state_ctx
+        .key_admin()
+        .initialize_epoch()
+        .expect("init state epoch 1");
+    let state_stores = PgStateStores::new(state_ctx, suite_projection());
+
     let ctx = PgSpaceContext::new(
         content_pool,
         keyring,
@@ -658,12 +739,199 @@ fn canary_absent_from_pgdata_wal_and_pg_dump() {
         })
         .expect("erase canary memory");
 
+    // 7. `@state` tables (journal, events, cursors, nonces, limits, person decisions/logins,
+    //    tasks, usage): write unique canaries into every sealed state payload and purge an expired
+    //    nonce so dead tuples/WAL are also verified clean.
+    {
+        let j_in = canary("state_journal_input").to_owned();
+        let j_res = canary("state_journal_result").to_owned();
+        let ev_act = canary("state_event_actor").to_owned();
+        let ev_acc = canary("state_event_access").to_owned();
+        state_stores
+            .events
+            .append(JournalAppend::new(
+                move |seq| {
+                    json!({
+                        "seq": seq,
+                        "at": "2026-12-01T12:00:00.000Z",
+                        "traceId": "trace-state-canary",
+                        "space": "canary-space",
+                        "access": [ev_acc],
+                        "payload": format!("{j_in}|{j_res}|{ev_act}"),
+                    })
+                    .to_string()
+                },
+                Some("canary-space".to_owned()),
+            ))
+            .expect("append state canary journal/event");
+
+        state_stores
+            .cursors
+            .write(
+                "canary-space",
+                &"c".repeat(64),
+                &CursorRecord {
+                    version: 0,
+                    actor: CursorActor {
+                        kind: "human".to_owned(),
+                        id: canary("state_event_actor").to_owned(),
+                    },
+                    consumer: canary("state_cursor_consumer").to_owned(),
+                    cursor: "canary-space:1".to_owned(),
+                    updated_at: "2026-12-01T12:00:00.000Z".to_owned(),
+                },
+            )
+            .expect("write state canary cursor");
+
+        state_stores
+            .nonces
+            .consume(canary("state_deleted_nonce"), 2_000, 1_000)
+            .expect("consume expired state canary nonce");
+        state_stores
+            .nonces
+            .consume(canary("state_nonce_key"), 900_000, 10_000)
+            .expect("consume live state canary nonce (purges expired)");
+
+        state_stores
+            .limits
+            .hit(canary("state_limit_key"), 10, 60_000, 10_000)
+            .expect("hit state canary limit");
+        state_stores
+            .limits
+            .bytes_add(
+                canary("state_limit_key"),
+                CANARY_LIMIT_BYTES_AMOUNT,
+                60_000,
+                10_000,
+            )
+            .expect("bytes_add state canary limit");
+
+        let mut props = Map::new();
+        props.insert("subject".to_owned(), json!(canary("state_person_subject")));
+        state_stores
+            .person
+            .create(
+                &NewDecision {
+                    id: "dec-canary-state".to_owned(),
+                    for_: PersonDecisionFor {
+                        actor: PersonActorRef {
+                            kind: ActorKind::Agent,
+                            id: Some(canary("state_event_actor").to_owned()),
+                            on_behalf_of: Some(canary("state_person_subject").to_owned()),
+                        },
+                        client_id: Some("cli-canary".to_owned()),
+                        issuer: Some("issuer".to_owned()),
+                        namespace: "corp".to_owned(),
+                        subject: canary("state_person_subject").to_owned(),
+                    },
+                    command: "doc-delete".to_owned(),
+                    input_digest: "sha256:canary".to_owned(),
+                    properties: props,
+                    spaces: vec!["canary-space".to_owned()],
+                    chain: vec![PersonChainEntry {
+                        kind: ActorKind::Service,
+                        id: canary("state_event_actor").to_owned(),
+                    }],
+                    trace_id: Some("trace-state-canary".to_owned()),
+                    created_ms: 10_000,
+                    expires_ms: 610_000,
+                    binding: Some(canary("state_person_binding").to_owned()),
+                },
+                10_000,
+            )
+            .expect("create state canary decision");
+        state_stores
+            .person
+            .start_login(
+                &NewLogin {
+                    id: "log-canary-state".to_owned(),
+                    decision: "dec-canary-state".to_owned(),
+                    verifier: canary("state_pkce_verifier").to_owned(),
+                    nonce: canary("state_oidc_nonce").to_owned(),
+                    browser_hash: canary("state_browser_hash").to_owned(),
+                    created_ms: 10_001,
+                    expires_ms: 610_000,
+                },
+                10_001,
+            )
+            .expect("start state canary login");
+
+        state_stores
+            .tasks
+            .create(
+                &TaskRecord {
+                    id: "task-canary-00000000000000".to_owned(),
+                    owner_digest: canary("state_task_owner").to_owned(),
+                    owner: json!({ "effectivePrincipal": canary("state_task_owner") }),
+                    command: "sources-sync".to_owned(),
+                    space: "canary-space".to_owned(),
+                    readers: vec![canary("state_event_access").to_owned()],
+                    mutation: false,
+                    status: TaskStatus::Working,
+                    status_message: None,
+                    created_ms: 10_000,
+                    updated_ms: 10_000,
+                    ttl_ms: 3_600_000,
+                    expires_ms: 3_610_000,
+                    poll_interval_ms: 1_000,
+                    cancel_requested: false,
+                    lease: Some(TaskLease {
+                        process: "runner-canary".to_owned(),
+                        until_ms: 40_000,
+                    }),
+                    result: None,
+                    error: None,
+                },
+                TaskLimits {
+                    max_per_owner: 10,
+                    max_total: 100,
+                },
+                &|| 10_000,
+            )
+            .expect("create state canary task");
+        state_stores
+            .tasks
+            .update(
+                "task-canary-00000000000000",
+                canary("state_task_owner"),
+                &TaskUpdate::Completed {
+                    result: json!({ "content": [], "isError": false, "summary": canary("state_task_result") }),
+                    mutation_result: json!({ "content": [], "isError": false }),
+                    updated_ms: 11_000,
+                    ttl_ms: None,
+                },
+                &|| 11_000,
+            )
+            .expect("complete state canary task");
+
+        state_stores
+            .usage
+            .append(
+                &[json!({
+                    "id": "usg-canary-1",
+                    "at": "2026-12-01T12:00:00.000Z",
+                    "method": "tools/call",
+                    "command": "sources-sync",
+                    "space": "canary-space",
+                    "task": "task-canary-00000000000000",
+                    "principal": canary("state_usage_principal"),
+                    "actor": canary("state_event_actor"),
+                    "outcome": "ok",
+                })],
+                0,
+                10_000,
+                0,
+            )
+            .expect("append state canary usage");
+    }
+
     // Dump the entire database as superuser (bypasses RLS, dumps every table and column).
     let dump_bytes = run_pg_dump(&content_cluster);
 
     // Close all client handles and background index maintenance, flush dirty shared buffers and
     // WAL with `CHECKPOINT`, and stop the cluster cleanly so PGDATA (including `pg_wal/`) is
     // completely quiescent and every file can be read without skipping `NotFound`.
+    drop(state_stores);
     drop(memory);
     drop(index);
     drop(graph);
@@ -699,6 +967,19 @@ fn canary_absent_from_pgdata_wal_and_pg_dump() {
     for &(label, val) in CANARIES {
         needles.extend(canary_needles(label, val));
     }
+    let amt_i64 = i64::try_from(CANARY_LIMIT_BYTES_AMOUNT).expect("canary amount fits i64");
+    needles.extend(canary_needles(
+        "state_limit_bytes_amount_dec",
+        &CANARY_LIMIT_BYTES_AMOUNT.to_string(),
+    ));
+    needles.push((
+        "state_limit_bytes_amount_le".to_owned(),
+        amt_i64.to_le_bytes().to_vec(),
+    ));
+    needles.push((
+        "state_limit_bytes_amount_be".to_owned(),
+        amt_i64.to_be_bytes().to_vec(),
+    ));
 
     // 1. Scan pg_dump output.
     for (needle_name, needle) in &needles {
