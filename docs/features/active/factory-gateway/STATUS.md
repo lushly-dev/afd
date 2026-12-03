@@ -30,7 +30,8 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   [For the owner](factory-gateway.proposal.md#for-the-owner) and the App (G0) are still his.
   Superseded: the App was made on 2026-11-15, and questions 4 (in part), 5 and 6 are answered
   (Owner decisions, below).
-- **Last verified:** 2026-11-28 (dates in this file are Pacific time): the gateway updated to
+- **Last verified:** 2026-12-03 (dates in this file are Pacific time): Lushly's half of G1's exit
+  run, in the 2026-12-03 entry below. 2026-11-28: the gateway updated to
   `9488cfc4` and a live `issue-create` and `issue-set` run on two test issues, in the
   2026-11-28 entry below. 2026-11-24: the gateway updated to
   `c22624e1` by the new `install.sh`, built beside the running code, below; earlier the same
@@ -295,8 +296,9 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   - G4: [#3472](https://github.com/lushly-dev/afd/issues/3472).
 
   - Operations: the gateway installable and operable on Linux, so it can move from the always-on
-    Mac to the Linux lane host, [#3892](https://github.com/lushly-dev/afd/issues/3892) (in review
-    in #3898; the cut-over is the owner's).
+    Mac to the Linux lane host, [#3892](https://github.com/lushly-dev/afd/issues/3892) (~~in review
+    in #3898; the cut-over is the owner's~~; superseded 2026-12-03: merged in #3898 and cut over,
+    session log).
 
 - **Not done:** every milestone below. Superseded on 2026-11-30: each milestone's row below
   gives its state.
@@ -306,7 +308,7 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
 | Milestone | State | Jobs | Process files changed |
 |---|---|---|---|
 | G0: stand it up | Landed in AFD 2026-11-30 (`process.json`, [#3529](https://github.com/lushly-dev/afd/pull/3529)); Lushly's half landed 2026-11-30 in [lushly#3214](https://github.com/lushly-dev/lushly/pull/3214). Before that: the App created and installed 2026-11-15; the adapter ([#1290](https://github.com/lushly-dev/afd/pull/1290)); the service on the gateway host with its key, service user and start at boot, installed 2026-11-19; test writes for every write permission 2026-11-20 and 2026-11-21; credit settled 2026-11-21 (rebase, done in Lushly; AFD in [#1809](https://github.com/lushly-dev/afd/issues/1809)); the runbook; exit met 2026-11-21 (`gateway-status` on each route from the gateway host, the laptop and the Windows machine after a restart of the gateway host); the rate-limit replay 2026-11-23; ~~open: the two process checks, which G1 builds, so `process.json` keeps G0 unlanded~~ (superseded: both run in both repositories since 2026-11-27, so G0 is marked landed without waiting for G1, by the owner's decision of 2026-11-30) | — | AFD: `docs/operations/factory-gateway.md` and `SETUP.md` ([#1834](https://github.com/lushly-dev/afd/pull/1834)). Lushly: `SETUP.md` ([lushly#2707](https://github.com/lushly-dev/lushly/pull/2707), [lushly#2782](https://github.com/lushly-dev/lushly/pull/2782), [lushly#2809](https://github.com/lushly-dev/lushly/pull/2809), which names `gateway-status`; merged by the gateway by rebase as `482ee117`, the owner its author) |
-| G1: one writer (MVP) | In progress since 2026-11-14: botcore host changes ([#1230](https://github.com/lushly-dev/afd/pull/1230)) and the command skeleton against a fake GitHub ([#1232](https://github.com/lushly-dev/afd/pull/1232)), all fifteen jobs passing, both merged 2026-11-15; job 16 (a stopped lane) added and passing 2026-11-24; job 17 (issue types and parents, `issue-set`) added and passing 2026-11-27; Lushly side tracked in [lushly#2392](https://github.com/lushly-dev/lushly/issues/2392); AFD's remaining pieces in [#3464](https://github.com/lushly-dev/afd/issues/3464) to [#3469](https://github.com/lushly-dev/afd/issues/3469) | `mvp` (01–11, 15–17) | — |
+| G1: one writer (MVP) | In progress since 2026-11-14: botcore host changes ([#1230](https://github.com/lushly-dev/afd/pull/1230)) and the command skeleton against a fake GitHub ([#1232](https://github.com/lushly-dev/afd/pull/1232)), all fifteen jobs passing, both merged 2026-11-15; job 16 (a stopped lane) added and passing 2026-11-24; job 17 (issue types and parents, `issue-set`) added and passing 2026-11-27; Lushly side tracked in [lushly#2392](https://github.com/lushly-dev/lushly/issues/2392); AFD's remaining pieces in [#3464](https://github.com/lushly-dev/afd/issues/3464) to [#3469](https://github.com/lushly-dev/afd/issues/3469); all merged but the exit, #3469; Lushly's exit run done 2026-12-03 (session log), AFD's to come with [#3279](https://github.com/lushly-dev/afd/issues/3279) | `mvp` (01–11, 15–17) | — |
 | G2: review as a record | Open ([#3470](https://github.com/lushly-dev/afd/issues/3470)) | `records` (12) | — |
 | G3: events, not polling | Open ([#3471](https://github.com/lushly-dev/afd/issues/3471)) | `events` (13–14) | — |
 | G4: no credential outside the door | Open ([#3472](https://github.com/lushly-dev/afd/issues/3472)) | unit tests and the exit | — |
@@ -1106,6 +1108,68 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   - Importing an archive whose mirrors carried a hook and `core.fsmonitor` left neither, and
     the hook never ran.
 
+- 2026-12-03: Lushly's half of G1's exit run
+  ([#3469](https://github.com/lushly-dev/afd/issues/3469)), on the always-on Mac, with the lane on
+  lushly#3248's code or later. G1 stays unlanded until AFD's half, which is combined with the
+  factory's Phase 1 measured run ([#3279](https://github.com/lushly-dev/afd/issues/3279), the
+  owner's decision of 2026-12-02) and scheduled on the Linux lane host for 2026-12-05.
+  - **Before it:** the owner updated the Mac's gateway to `deb152204` and issued that machine's
+    `lane`, `session`, `foreman` and `cell` tokens on 2026-12-02. `gateway-status` answered on each
+    route.
+  - **The run:** one foreman and two cells (Opus 5.5 `medium`), 08:42Z to 11:13Z. lushly#2856 merged
+    as [lushly#3264](https://github.com/lushly-dev/lushly/pull/3264) (`1030b671`) and lushly#2987 as
+    [lushly#3269](https://github.com/lushly-dev/lushly/pull/3269) (`8529a5db`), with no ejection.
+    Two more issues were planned in turn, and other sessions claimed both first.
+  - **The bot made every write:** GitHub's timelines of both issues and both pull requests since
+    07:14Z hold only the bot and GitHub's merge queue, and the repository's activity log shows the
+    bot creating and deleting both branches. Both cells report no direct write, made or skipped.
+  - **The journal holds them:** for these two issues, two `issue-claim`, two `branch-push`, two
+    `verification-record`, two `pr-open` and four `pr-merge` (the second of each pair runs after the
+    merge and releases the claim), and the foreman's two `issue-create` and one `issue-comment`.
+  - **`gateway-audit`** for `lushly-dev/lushly`, from 07:14Z to 11:13Z: 36 entries from every
+    caller, 35 of them successful. By command: `branch-push` 5, `verification-record` 5, `pr-open` 5
+    (one refused, below), `pr-merge` 7, `issue-claim` 6, `issue-create` 3, `issue-comment` 2,
+    `issue-label` 3. `outside` had four rows: the queue removing the two pull requests as it merged
+    them, and a comment on each of lushly#2363 and lushly#2380 from the owner's account, made by
+    other sessions' work on issues they had claimed. An earlier read also listed a label removed
+    from lushly#2363 the same way. Sessions may write as the owner until G5, so these are reported
+    here and not counted as this run's.
+  - **Requests per merge, before:** Lushly kept no summary, but the lane writes each command it runs
+    for a branch to that attempt's log, and [`lushly_requests.py`](rate-replay/lushly_requests.py)
+    counts the `gh` commands and pushes there. In queue mode on the old code, from 2026-11-26 to
+    2026-12-02: 42 merges, 90 queuings and 71 ejections, with 7.3 writes, 128 reads of the merge
+    queue and 21 other reads a merge. A failed attempt's requests count towards the merges. Three of
+    the queued attempts are left out of the request counts: two whose merged pull requests the lane
+    still reads every minute (lushly#3266), and lushly#3248's own landing, which finished on the new
+    code.
+  - **Requests per merge, in the run:** the same script counts no direct write, 91.5 reads of the
+    queue and 8.5 other reads a merge, for two merges on their first queuing. In place of the writes
+    the lane made 5 gateway calls a merge, and one gateway call can be several GitHub requests.
+  - **Not measured: the gateway's own requests.** Both budgets were read every two minutes. The
+    App's showed 76 REST requests and 123 GraphQL points used, but it read zero just after writes
+    the journal holds, so the true figure is higher by an unknown amount. The owner's budget is
+    shared by every session on the account. Neither gives a figure per merge.
+  - **What the comparison shows:** the lane's direct writes are gone. The fall in reads is not the
+    gateway's doing: the lane still reads the queue with `gh` about once a minute for each queued
+    pull request, and neither of these was queued twice. For each time a branch was queued, the lane
+    read the queue 62 times before and 91.5 in the run. G3 replaces that polling. Two merges are too
+    few for a rate.
+  - **The gateway moved during the run.** The owner's cut-over to the Linux lane host
+    ([#3892](https://github.com/lushly-dev/afd/issues/3892)) stopped the Mac's daemon at 08:48Z, and
+    the lane paused at its next push with `GATEWAY_UNAVAILABLE`, with nothing pushed another way.
+    The new host answered with the same claims, journal and tokens. The lane resumed at 08:52Z and
+    pushed the same branch.
+  - **Found:** the gateway refused to update a pull request that the owner's account had opened
+    before Lushly's lane used the gateway (`NOT_GATEWAY_PR`, lushly#3239), so the lane ejected that
+    branch, which was another session's. Its message asks the owner to close such a pull request or
+    take it over. Screenshots still go to GitHub by a direct push of `refs/evidence/*`
+    ([#3963](https://github.com/lushly-dev/afd/issues/3963)); the run used issues with no visual
+    change, so it does not cover that path. `gateway-audit` shows only the first issue of a claim on
+    several, and its `outside` list changes between reads
+    ([#3964](https://github.com/lushly-dev/afd/issues/3964)).
+  - **Checks:** every gateway scenario passes (`pytest tests/test_gateway_scenarios.py`, 20 tests),
+    and `check-process.mjs` passes in both repositories.
+
 ## Follow-ups not yet issues
 
 | Raised | By | Follow-up |
@@ -1114,4 +1178,4 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
 | 2026-11-14 | Proposal session | botcore's host changes ([What botcore needs](factory-gateway.proposal.md#what-botcore-needs)) overlap the factory's Phase 1 host changes; whichever starts first does them once for both. Superseded: taken 2026-11-14 by the gateway's G1 session on the gateway host: the gateway's host changes are done once, for both |
 | 2026-11-18 | Commit-credit session | `lushly-dev/afd` now allows squash merges only, at the owner's direction: a merge commit or rebase merge carried branch commits, co-author lines included, onto `main` unchanged ([#1523](https://github.com/lushly-dev/afd/pull/1523)). A gateway that serves AFD needs `"mergeMethods": {"lushly-dev/afd": "squash"}`. Its default merge commit is now refused with `MERGE_METHOD_NOT_ALLOWED`. Its squashes already give their own commit message ([#1520](https://github.com/lushly-dev/afd/pull/1520)). Superseded: the merge queue rebases since 2026-11-22 ([#1809](https://github.com/lushly-dev/afd/issues/1809)), and the gateway's `mergeMethods` for AFD is `rebase` since 2026-11-23 |
 | 2026-11-21 | Gateway session, from the runbook's review | ~~The install script removes the running code before it builds the new, so a failed build leaves the gateway down: build beside it and switch~~ (done 2026-11-24, session log). Its update form ran as root on the gateway host on 2026-11-24; its first-install form and a real key passed in have not run as root in its present shape (the first install ran only against a scratch root). ~~`reconfigure.sh`'s state line can still end its run after the restart~~ (fixed 2026-11-24). ~~Separately, `gateway-status` does not report the key's age the proposal promises: [#1833](https://github.com/lushly-dev/afd/issues/1833)~~ (merged in [#2303](https://github.com/lushly-dev/afd/pull/2303) on 2026-11-23: `ages { appKey, token }` on every route, plus `rateLimit.graphql` when GitHub supplies the GraphQL budget; the gateway host serves them since its update to `3fe08c00` on 2026-11-23) |
-| 2026-12-02 | Linux gateway session ([#3892](https://github.com/lushly-dev/afd/issues/3892)) | Owner steps: the runbook's "Move the gateway to the Linux host", steps 1–4, install as root on the Linux lane host and check `gateway-status` while the Mac keeps serving (#3898), which is the first run of the account, `/opt`, `/etc` and the system unit with its full sandbox; then the cut-over by the runbook's "Move the gateway to the Linux host", whose Mac-side `tar --no-mac-metadata --no-xattrs` has not run. Record both here |
+| 2026-12-02 | Linux gateway session ([#3892](https://github.com/lushly-dev/afd/issues/3892)) | Owner steps: the runbook's "Move the gateway to the Linux host", steps 1–4, install as root on the Linux lane host and check `gateway-status` while the Mac keeps serving (#3898), which is the first run of the account, `/opt`, `/etc` and the system unit with its full sandbox; then the cut-over by the runbook's "Move the gateway to the Linux host", whose Mac-side `tar --no-mac-metadata --no-xattrs` has not run. Record both here. The cut-over ran on 2026-12-03, seen from the Mac's side in that day's session-log entry; the host's own checks and the runbook's clean-up (step 11) are still to record |
