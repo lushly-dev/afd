@@ -38,7 +38,7 @@ Code paths are relative to `endpoints/umbel/` unless they start with `packages/`
 
   - U1, shapes: merged in [#3796](https://github.com/lushly-dev/afd/pull/3796) ([#3624](https://github.com/lushly-dev/afd/issues/3624)); see the [amendments from step U1](#amendments-from-step-u1).
 
-  - U2, tokens: not started ([#3624](https://github.com/lushly-dev/afd/issues/3624)).
+  - U2, tokens: merged in [#3904](https://github.com/lushly-dev/afd/pull/3904) ([#3624](https://github.com/lushly-dev/afd/issues/3624)); see the [amendments from step U2](#amendments-from-step-u2).
 
   - U3, the person page: not started ([#3624](https://github.com/lushly-dev/afd/issues/3624)).
 
@@ -614,6 +614,14 @@ text it names.
 | 6.3, S0's correction | U3 changes the envelope's rule and its conformance case for `declared` | U1 did both: `Assurance::is_valid` admits `declared` at version 4 with its evidence, its `namespace` matching `^[a-z][a-z0-9-]{0,31}$` and its `authTime` an ISO 8601 UTC timestamp as the version 4 schema holds them (the `verified` arm is unchanged); an explicit `evidence: null` is refused, as the closed schema refuses it; `Envelope::check` holds version 4 for `local` or `declared`; the record lane's `check_decider` (`store/src/lane.rs`) admits a decision with a `declared` assurance and refuses one without its evidence; and the case `a_declared_assurance_needs_version_4` runs in both stores, making the space suite 212 cases. Nothing writes it before U3; the memory stores and the journal event are U3's, as S0 says | Shapes: the store's rule and the schema it mirrors change together |
 | 6.3 | `verified_levels` reads `declared` from U3 | `declared` is a configuration version 9 value: versions 7 and 8 refuse it with "needs config_version = 9" naming `spaces.<id>.verified_levels`, and their schemas are unchanged. Nothing records `declared` before U3, so listing it admits nothing yet | D236 puts every key and value the auth profiles add in version 9 |
 | 11 | "Nothing acts on them" | A login with declared rules only (the `entra` preset's default) fails `auth.person` with a failure naming step U3, so its namespace's verified commands are not served, and the return refuses its ID tokens with `PERSON_VERIFICATION_INSUFFICIENT` (`acr_values` is empty). `scopes` and `claims_supported_check` are parsed and not used, so the request and the check are today's | Fail closed until U2 and U3 act on the keys |
+
+## Amendments from step U2
+
+Step U2 ([#3624](https://github.com/lushly-dev/afd/issues/3624)) wired per-issuer claim profiles and `auth.scope_qualifier` into Umbel's verifier, metadata and scope gate on 2026-12-02. One host surface beside `protected_resource` also formats `INSUFFICIENT_SCOPE`:
+
+| Section | Said | Now | Why |
+| --- | --- | --- | --- |
+| 3.3 | Lists `token_rules`, `HostVerifier::from_config` and `protected_resource` | `src/auth/scope_gate.rs` (`insufficient_scope`) also prefixes each missing scope with `auth.scope_qualifier` in mode `oauth` (leaving mode `gateway` and mode `none` bare) | Keeps registry-side `INSUFFICIENT_SCOPE` (`details.scopes` and `suggestion`) aligned with AFD's `ProtectedResource` and 2.2 |
 
 ## Follow-ups
 

@@ -153,9 +153,8 @@ spelling!(ScopeClaim { Scope => "scope", Scp => "scp", Roles => "roles" });
 
 /// An issuer's claim profile (the auth profiles specification, 2.1 and 3.1): how its JWT access
 /// tokens are read. The defaults are RFC 9068's rules, which every issuer had before
-/// configuration version 9. Step U1 parses and checks it; nothing reads it yet: the verifier
-/// keeps the defaults, so a token only another profile admits is refused (step U2 builds AFD's
-/// `ClaimProfile` from it).
+/// configuration version 9. `crate::auth::verifier` builds AFD's `ClaimProfile` from it for each
+/// issuer of JWT access tokens.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ClaimProfileConfig {

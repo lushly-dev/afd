@@ -9,7 +9,9 @@
 //! per-issuer `ca_file` shares). Step 3 adds section 5's resolver (`scopes`) and scope gate
 //! (`scope_gate`), replacing step 2b's interim rule. Step 4 adds section 4.4's gateway-trusted
 //! mode (`gateway`): the pinned channel, the assertion's verification and its mapping. Step U1 of
-//! the auth profiles specification adds the provider presets as data (`presets`).
+//! the auth profiles specification adds the provider presets as data (`presets`), and step U2
+//! wires each JWT issuer's claim profile and `[auth] scope_qualifier` into the verifier, metadata
+//! and scope gate.
 
 use crate::workspace::SpaceId;
 

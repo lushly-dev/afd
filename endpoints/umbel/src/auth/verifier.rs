@@ -7,9 +7,10 @@
 //!   one introspection issuer, or is `unknown-issuer` without one. A token is never sent to an
 //!   issuer that did not issue it.
 //! - **The rules.** AFD's `TokenRules`: the audience `http.public_url`, `auth.clock_skew_s`,
-//!   `auth.max_token_lifetime_s`, at most 64 scopes under `auth.scope_prefix`, and
-//!   `auth.require_bound_tokens`; each issuer's `algorithms`; the certificate the listener put in
-//!   the request's extensions for rule 11.
+//!   `auth.max_token_lifetime_s`, at most 64 scopes under `auth.scope_prefix`,
+//!   `auth.scope_qualifier` when set, and `auth.require_bound_tokens`; each JWT issuer's
+//!   `algorithms` and claim profile (`ClaimProfile`, the auth profiles specification section 3.3);
+//!   the certificate the listener put in the request's extensions for rule 11.
 //! - **The caller.** A verified token's claims are mapped (section 4.1, [`super::mapping`]) and
 //!   the caller left in the request's [`CallerSlot`]; a token that cannot be mapped is refused
 //!   here, as `claims`, so nothing runs for it. A request without a slot (a layer missing) is
@@ -21,8 +22,9 @@ use std::sync::Arc;
 
 use afd::Credentials;
 use afd::server::auth::{
-    AuthRefusal, ClientCertificate, JwtIssuer, JwtVerifier, RuleCode, SigningAlgorithm, TokenRules,
-    TokenVerifier, is_compact_jws,
+    AuthRefusal, ClaimProfile, ClientCertificate, ClientIdClaim, JwtIssuer, JwtVerifier, RuleCode,
+    ScopeClaim, SigningAlgorithm, TokenIdClaim, TokenRules, TokenType, TokenVerifier,
+    is_compact_jws,
 };
 use async_trait::async_trait;
 use base64::Engine;
@@ -34,7 +36,9 @@ use super::fetch::{AuthEnvironment, Fetcher};
 use super::introspection::Introspector;
 use super::keys::IssuerKeys;
 use super::mapping;
-use crate::workspace::{AccessGroup, AuthConfig, Config, IssuerConfig, TokenCheck, WorkspaceError};
+use crate::workspace::{
+    AccessGroup, AuthConfig, ClaimProfileConfig, Config, IssuerConfig, TokenCheck, WorkspaceError,
+};
 
 /// The verifier of mode `oauth`.
 pub(crate) struct HostVerifier {
@@ -77,6 +81,40 @@ fn algorithm(name: &str) -> Option<SigningAlgorithm> {
     })
 }
 
+fn claim_profile(key: &str, config: &ClaimProfileConfig) -> Result<ClaimProfile, WorkspaceError> {
+    let token_types = config.token_types.iter().map(|kind| match kind {
+        crate::workspace::TokenType::AtJwt => TokenType::AtJwt,
+        crate::workspace::TokenType::Jwt => TokenType::Jwt,
+    });
+    let token_id_claim = match config.token_id_claim {
+        crate::workspace::TokenIdClaim::Jti => TokenIdClaim::Jti,
+        crate::workspace::TokenIdClaim::Uti => TokenIdClaim::Uti,
+    };
+    let client_id_claim = match config.client_id_claim {
+        crate::workspace::ClientIdClaim::ClientId => ClientIdClaim::ClientId,
+        crate::workspace::ClientIdClaim::Azp => ClientIdClaim::Azp,
+        crate::workspace::ClientIdClaim::Appid => ClientIdClaim::Appid,
+    };
+    let scope_claims = config.scope_claims.iter().map(|claim| match claim {
+        crate::workspace::ScopeClaim::Scope => ScopeClaim::Scope,
+        crate::workspace::ScopeClaim::Scp => ScopeClaim::Scp,
+        crate::workspace::ScopeClaim::Roles => ScopeClaim::Roles,
+    });
+    let profile = ClaimProfile::default()
+        .with_token_types(token_types)
+        .map_err(|message| invalid(&format!("{key}.token_types"), message))?
+        .with_token_id_claim(token_id_claim)
+        .with_client_id_claim(client_id_claim)
+        .with_scope_claims(scope_claims)
+        .map_err(|message| invalid(&format!("{key}.scope_claims"), message))?;
+    match &config.audience {
+        Some(audience) => profile
+            .with_audience(audience.clone())
+            .map_err(|message| invalid(&format!("{key}.audience"), message)),
+        None => Ok(profile),
+    }
+}
+
 /// AFD's claim rules from `[auth]` and `http.public_url`.
 ///
 /// # Errors
@@ -89,7 +127,7 @@ pub(crate) fn token_rules(config: &Config) -> Result<TokenRules, WorkspaceError>
             "is required when auth.mode is not \"none\"",
         )
     })?;
-    TokenRules::new(resource)
+    let rules = TokenRules::new(resource)
         .map_err(|message| invalid("http.public_url", message))?
         .with_clock_skew_s(auth.clock_skew_s)
         .map_err(|message| invalid("auth.clock_skew_s", message))?
@@ -98,8 +136,14 @@ pub(crate) fn token_rules(config: &Config) -> Result<TokenRules, WorkspaceError>
         .with_scope_prefix(auth.scope_prefix.clone())
         .map_err(|message| invalid("auth.scope_prefix", message))?
         .with_scope_limit(super::MAX_TOKEN_SCOPES)
-        .map_err(|message| invalid("auth.scope_prefix", message))
-        .map(|rules| rules.with_require_bound_tokens(auth.require_bound_tokens))
+        .map_err(|message| invalid("auth.scope_prefix", message))?
+        .with_require_bound_tokens(auth.require_bound_tokens);
+    match &auth.scope_qualifier {
+        Some(qualifier) => rules
+            .with_scope_qualifier(qualifier.clone())
+            .map_err(|message| invalid("auth.scope_qualifier", message)),
+        None => Ok(rules),
+    }
 }
 
 impl HostVerifier {
@@ -146,6 +190,7 @@ impl HostVerifier {
                             })
                         })
                         .collect::<Result<Vec<_>, _>>()?;
+                    let profile = claim_profile(&key, &issuer.profile)?;
                     let keys = IssuerKeys::new(&issuer.alias, &issuer.issuer, fetcher, environment);
                     jwt_issuers.push(
                         JwtIssuer::new(
@@ -154,7 +199,8 @@ impl HostVerifier {
                             algorithms,
                             keys,
                         )
-                        .map_err(|message| invalid(&key, message))?,
+                        .map_err(|message| invalid(&key, message))?
+                        .with_profile(profile),
                     );
                 }
                 TokenCheck::Introspection => {
@@ -370,5 +416,58 @@ algorithms = ["ES256"]
             .await
             .unwrap_err();
         assert_eq!(refusal.rule, RuleCode::UnknownIssuer);
+    }
+
+    #[test]
+    fn token_rules_and_claim_profile_carry_v9_auth_profile_settings() {
+        let config = ConfigFile::parse(
+            r#"
+config_version = 9
+[principal]
+local_id = "work/ada"
+[http]
+public_url = "https://umbel.example.com/mcp"
+allowed_hosts = ["umbel.example.com"]
+[auth]
+mode = "oauth"
+[auth.namespaces.work]
+[auth.issuers.entra]
+preset = "entra"
+issuer = "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0"
+namespace = "work"
+audience = "66666666-7777-8888-9999-000000000000"
+"#,
+        )
+        .and_then(|file| file.into_config(std::path::Path::new("/w")))
+        .unwrap();
+        let rules = token_rules(&config).unwrap();
+        assert_eq!(
+            rules.scope_qualifier(),
+            Some("https://umbel.example.com/mcp/")
+        );
+        let profile = claim_profile("auth.issuers.entra", &config.auth.issuers[0].profile).unwrap();
+        assert_eq!(profile.token_types(), &[TokenType::Jwt]);
+        assert_eq!(
+            profile.audience(),
+            Some("66666666-7777-8888-9999-000000000000")
+        );
+        assert_eq!(profile.token_id_claim(), TokenIdClaim::Uti);
+        assert_eq!(profile.client_id_claim(), ClientIdClaim::Azp);
+        assert_eq!(
+            profile.scope_claims(),
+            &[ScopeClaim::Scp, ScopeClaim::Roles]
+        );
+
+        let default_config = ConfigFile::parse(CONFIG)
+            .and_then(|file| file.into_config(std::path::Path::new("/w")))
+            .unwrap();
+        assert_eq!(
+            token_rules(&default_config).unwrap().scope_qualifier(),
+            None
+        );
+        assert_eq!(
+            claim_profile("auth.issuers.as", &default_config.auth.issuers[0].profile).unwrap(),
+            ClaimProfile::default()
+        );
     }
 }
