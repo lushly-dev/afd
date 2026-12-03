@@ -189,8 +189,13 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: foundations/specimen/host
           shared-key: specimen-host-release
+      # Half the Chromium suite, and browser conformance: the other half is "Chromium suite, shard 2 of 2", so neither
+      # job nears its limit (#3996). The step keeps its name, which the exit check's Chromium place reads with the
+      # other job's step (scripts/loam-exit-check-config.mjs).
       - name: Chromium suite against the built shell (phase 0's E1 to E10, phase 1's so far, A1 to A3; the walk is its own job)
-        run: pnpm -F @lushly-dev/loam-web test:browser
+        run: |
+          pnpm -F @lushly-dev/loam-web test:browser:shard --shard=1/2
+          pnpm -F @lushly-dev/loam-web test:conformance
       - name: Bundle budget
         run: pnpm -F @lushly-dev/loam-web budget
       - name: Build leaves tracked files unchanged
@@ -204,6 +209,47 @@ jobs:
           name: loam-test-results
           path: endpoints/loam/packages/web/test-results/
           # A passing run writes no results; that is not worth a warning.
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # The Chromium suite's second half, beside the `loam` job's first (#3996): about 17 minutes of browser files run one
+  # at a time, which with the `loam` job's build and units ran it at its 30-minute limit in the merge queue.
+  chromium:
+    name: Chromium suite, shard 2 of 2
+    needs: scope
+    if: needs.scope.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-node-pnpm
+      # The `loam` job's build, without the hosted server (D162).
+      - name: Build the web host and its dependencies
+        run: pnpm -F "@lushly-dev/loam-web..." -F "@lushly-dev/violet-server..." -F "!@lushly-dev/loam-host" build
+      - uses: ./.github/actions/playwright-install
+        with:
+          package: '@lushly-dev/loam-web'
+        timeout-minutes: 10
+      - name: Install Rust toolchain
+        working-directory: foundations/specimen/host
+        run: rustup toolchain install
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: foundations/specimen/host
+          shared-key: specimen-host-release
+      - name: Chromium suite against the built shell, shard 2 of 2
+        run: pnpm -F @lushly-dev/loam-web test:browser:shard --shard=2/2
+      - name: Build leaves tracked files unchanged
+        run: test -z "$(git status --porcelain)"
+      - name: Upload test results
+        if: ${{ always() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: loam-test-results-shard-2
+          path: endpoints/loam/packages/web/test-results/
           if-no-files-found: ignore
           retention-days: 7
 

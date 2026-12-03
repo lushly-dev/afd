@@ -366,12 +366,7 @@ export const SUITES = [
 			},
 			{
 				"gate": "run",
-				"run": "pnpm -F @lushly-dev/loam-web test:browser",
-				"origin": {
-					"job": "Build, unit and Chromium",
-					"leg": "Build, unit and Chromium",
-					"step": "Chromium suite against the built shell (phase 0's E1 to E10, phase 1's so far, A1 to A3; the walk is its own job)"
-				}
+				"run": "pnpm -F @lushly-dev/loam-web test:browser"
 			},
 			{
 				"gate": "run",

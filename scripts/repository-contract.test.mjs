@@ -641,6 +641,7 @@ test("loam.yml shows the titles Loam phase 2's exit check reads, and manual and 
 	// Each job past the gate reads a gate output the scope job sets from a gate step's `run`.
 	for (const [job, output] of [
 		['loam', 'run'],
+		['chromium', 'run'],
 		['walk', 'run'],
 		['firefox', 'run'],
 		['webkit', 'run'],

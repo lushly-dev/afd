@@ -17,6 +17,8 @@ export const WORKFLOWS = {
 			'Merge queue paths',
 			'Affected units',
 			'Build, unit and Chromium',
+			// #3996: the Chromium suite's second half, beside the first in "Build, unit and Chromium".
+			'Chromium suite, shard 2 of 2',
 			'Editor walk',
 			// #706: the mount, the view and phase 4's I8 chord in Firefox and in WebKit.
 			'Firefox suites',
@@ -25,6 +27,19 @@ export const WORKFLOWS = {
 			// Phase 6's step 2: the hosted criterion against the development profile.
 			'Hosted development profile',
 			// Phase 6's step 9: the hosted server OCI image (P6-I1).
+			'OCI image',
+		],
+		// The jobs before #3996 split the Chromium suite (2026-12-03), with the whole suite in "Build, unit and
+		// Chromium": the runs every phase's exit was recorded on. Accepted for any phase.
+		beforeChromiumSplitJobs: [
+			'Merge queue paths',
+			'Affected units',
+			'Build, unit and Chromium',
+			'Editor walk',
+			'Firefox suites',
+			'WebKit suites',
+			'Mounted against Umbel',
+			'Hosted development profile',
 			'OCI image',
 		],
 		// The exact four jobs `loam.yml` had at phase 2's exit on 2026-11-09, before "Merge queue paths",
@@ -84,10 +99,20 @@ const LOAM_JOB = 'Build, unit and Chromium';
 export const LOCATIONS = {
 	units: { label: 'Units', job: LOAM_JOB, step: 'Unit suites with coverage' },
 	lean: { label: "AFD's lean path", job: LOAM_JOB, step: "AFD's lean path" },
+	// One place in two jobs since #3996: the suite's first half and conformance in the `loam` job, its second half in
+	// its own. A title counts in either; each half's step must pass and print a Vitest result line, so a half that
+	// ran nothing is not hidden by the other's titles. A run from before the split has no second job.
 	chromium: {
 		label: 'Chromium',
 		job: LOAM_JOB,
 		step: "Chromium suite against the built shell (phase 0's E1 to E10, phase 1's so far, A1 to A3; the walk is its own job)",
+		silent: 'that half of the Chromium suite printed no result the check can read',
+		also: [
+			{
+				job: 'Chromium suite, shard 2 of 2',
+				step: 'Chromium suite against the built shell, shard 2 of 2',
+			},
+		],
 	},
 	budget: { label: 'Bundle budget', job: LOAM_JOB, step: 'Bundle budget', evidence: 'budget' },
 	walk: {

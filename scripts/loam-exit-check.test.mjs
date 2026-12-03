@@ -850,7 +850,7 @@ test("P4-E16: E14 fails on any phase 3 row, and on phase 2's through phase 3's E
 	input.log = without(input.log, 'P3-E11:');
 	input.phase2Minimums.D7.chromium = 2;
 	assert.deepEqual(problemsOf(input), [
-		'P4-E14: P3-E11: no passing title in Chromium ("Build, unit and Chromium", step "Chromium suite against the built shell (phase 0\'s E1 to E10, phase 1\'s so far, A1 to A3; the walk is its own job)")',
+		'P4-E14: P3-E11: no passing title in Chromium ("Build, unit and Chromium", step "Chromium suite against the built shell (phase 0\'s E1 to E10, phase 1\'s so far, A1 to A3; the walk is its own job)"; or "Chromium suite, shard 2 of 2", step "Chromium suite against the built shell, shard 2 of 2")',
 		`P4-E14: P3-E12: P2-D7: 1 passing titles in Chromium, fewer than the 2 ${MINIMUMS_FILE} records`,
 	]);
 });
@@ -1104,7 +1104,14 @@ test('#2181: UNKNOWN STEP log lines resolve from step timestamps and group bound
 test('checkRun accepts reusable queue job names and skipped pull-request-only jobs on manual runs', () => {
 	const loamRun = JSON.parse(fixture('loam-run.json'));
 	loamRun.jobs[0].name = 'Merge queue paths / Merge queue paths';
-	assert.deepEqual(checkRun(loamRun, WORKFLOWS.loam), []);
+	// The fixture is from before the Chromium split (#3996): its list is accepted only as a historical one.
+	assert.deepEqual(
+		checkRun(loamRun, WORKFLOWS.loam, { historicalJobs: [WORKFLOWS.loam.beforeChromiumSplitJobs] }),
+		[]
+	);
+	assert.deepEqual(checkRun(loamRun, WORKFLOWS.loam), [
+		`loam.yml run ${loamRun.databaseId}: job "Chromium suite, shard 2 of 2" is missing`,
+	]);
 
 	const ciRun = JSON.parse(fixture('ci-run.json'));
 	ciRun.jobs.push({ name: 'Pull request title', conclusion: 'skipped' });
@@ -1148,6 +1155,98 @@ test('P6-E8: M1 passes all green, with each of its rows where it ran and no othe
 	assert.deepEqual(observed, p6().minimums);
 	// No desktop run is read for a milestone, and a P2 title in the log is no P6 row.
 	assert.ok(!report.some((entry) => /desktop|P2-/.test(entry)));
+});
+
+// #3996: the Chromium suite runs in two jobs, its first shard in "Build, unit and Chromium" and its second in its own
+// job; a title in either counts toward the one Chromium place, and each half's step must pass.
+const splitChromium = ({ conclusion = 'success' } = {}) => {
+	const input = p6();
+	const [shard2] = LOCATIONS.chromium.also;
+	input.loam.jobs.push({
+		name: shard2.job,
+		conclusion: 'success',
+		steps: [{ name: shard2.step, number: 6, conclusion }],
+	});
+	// The fixture's one Chromium title moves to shard 2; shard 1 runs its shard and prints a result with no row.
+	const first = `${LOCATIONS.chromium.job}\t${LOCATIONS.chromium.step}\t`;
+	input.log = [
+		...input.log
+			.split('\n')
+			.map((entry) =>
+				entry.startsWith(first)
+					? `${shard2.job}\t${shard2.step}\t${entry.slice(first.length)}`
+					: entry
+			),
+		line(
+			LOCATIONS.chromium,
+			'##[group]Run pnpm -F @lushly-dev/loam-web test:browser:shard --shard=1/2'
+		),
+		line(
+			LOCATIONS.chromium,
+			' ^[[32m✓^[[39m test/browser/shell.test.ts^[[2m > ^[[22mboots the shell^[[32m 12^[[2mms'
+		),
+	].join('\n');
+	return input;
+};
+const shard2Lines = (input) =>
+	input.log.split('\n').filter((entry) => entry.startsWith(`${LOCATIONS.chromium.also[0].job}\t`));
+
+test("#3996: a title in the Chromium suite's second shard counts toward the Chromium place", () => {
+	const input = splitChromium();
+	assert.ok(input.log.includes('Chromium suite, shard 2 of 2\t'));
+	const { problems, report } = checkExit(input);
+	assert.deepEqual(problems, []);
+	assert.ok(
+		report.some((entry) => entry.startsWith('P6-E9: ') && entry.endsWith('; Chromium 1; Hosted 1'))
+	);
+});
+
+test("#3996: the Chromium suite's second shard must pass, and a split run is no older run's list", () => {
+	assert.ok(
+		problemsOf(splitChromium({ conclusion: 'failure' })).includes(
+			'Chromium: step "Chromium suite against the built shell, shard 2 of 2" is failure, not success'
+		)
+	);
+	// A run with the second job but without one of the others matches neither list.
+	const input = splitChromium();
+	input.loam.jobs = input.loam.jobs.filter((entry) => entry.name !== 'OCI image');
+	assert.ok(problemsOf(input).some((problem) => /job "OCI image" is missing/.test(problem)));
+	// A run that ran shard 1 is after the split: without the second job it is no pre-split run.
+	const noShard2 = splitChromium();
+	noShard2.loam.jobs = noShard2.loam.jobs.filter(
+		(entry) => entry.name !== 'Chromium suite, shard 2 of 2'
+	);
+	noShard2.log = noShard2.log.replace(shard2Lines(noShard2).join('\n'), '');
+	assert.ok(
+		problemsOf(noShard2).includes(
+			`loam.yml run ${noShard2.loam.databaseId}: job "Chromium suite, shard 2 of 2" is missing`
+		)
+	);
+});
+
+test('#3996: each half of the Chromium suite must print a result, and a missing title names both halves', () => {
+	const silent = splitChromium();
+	for (const entry of shard2Lines(silent)) silent.log = silent.log.replace(entry, '');
+	const problems = problemsOf(silent);
+	assert.ok(
+		problems.includes(
+			`Chromium: step "Chromium suite against the built shell, shard 2 of 2" of loam.yml's "Chromium suite, shard 2 of 2" printed no Vitest result line; ${LOCATIONS.chromium.silent}`
+		)
+	);
+	assert.ok(
+		problems.includes(
+			`P6-E9: no passing title in Chromium ("Build, unit and Chromium", step "${LOCATIONS.chromium.step}"; or "Chromium suite, shard 2 of 2", step "Chromium suite against the built shell, shard 2 of 2")`
+		)
+	);
+	// Shard 1 silent, its result line gone: said of shard 1 alone.
+	const silentFirst = splitChromium();
+	silentFirst.log = silentFirst.log.replace(/\n[^\n]*boots the shell[^\n]*/, '');
+	assert.deepEqual(
+		problemsOf(silentFirst).filter((problem) => /printed no Vitest result line/.test(problem)),
+		[
+			`Chromium: step "${LOCATIONS.chromium.step}" of loam.yml's "Build, unit and Chromium" printed no Vitest result line; ${LOCATIONS.chromium.silent}`,
+		]
+	);
 });
 
 test('P6-E8: phase 6 rejects unknown milestones, and M1 lists the rows of 5.3', () => {

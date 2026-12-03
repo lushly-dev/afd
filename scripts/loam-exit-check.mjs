@@ -244,12 +244,18 @@ export function readTitles(log, prefix = 'P2') {
 	return titles;
 }
 
-/** The text a step printed, without the log's prefix or colour. */
+/** A place's job and step, and the other halves it runs in (`also`, the Chromium suite's second shard since #3996). */
+function partsOf(location) {
+	return [{ job: location.job, step: location.step }, ...(location.also ?? [])];
+}
+
+/** The text a place's steps printed, without the log's prefix or colour. */
 function stepText(log, location) {
+	const parts = partsOf(location);
 	const lines = [];
 	for (const raw of log.split('\n')) {
 		const [job, step, ...rest] = raw.split('\t');
-		if (job === location.job && step === location.step && rest.length > 0)
+		if (rest.length > 0 && parts.some((part) => job === part.job && step === part.step))
 			lines.push(rest.join('\t').replace(ANSI, '').replace(TIMESTAMP, ''));
 	}
 	return lines;
@@ -441,15 +447,17 @@ export function checkRun(run, workflow, { allowRerun = false, historicalJobs = [
 	return problems;
 }
 
-/** A location's step, from its own run's jobs: present, and a success. */
+/** A location's steps, each from its own run's jobs: present, and a success. A missing job is `checkRun`'s. */
 function checkStep(run, location) {
-	const job = run.jobs.find((entry) => entry.name === location.job);
-	if (!job) return [];
-	const step = job.steps?.find((entry) => entry.name === location.step);
-	if (!step) return [`${location.label}: job "${location.job}" has no step "${location.step}"`];
-	if (step.conclusion !== 'success')
-		return [`${location.label}: step "${location.step}" is ${step.conclusion}, not success`];
-	return [];
+	return partsOf(location).flatMap((part) => {
+		const job = run.jobs.find((entry) => entry.name === part.job);
+		if (!job) return [];
+		const step = job.steps?.find((entry) => entry.name === part.step);
+		if (!step) return [`${location.label}: job "${part.job}" has no step "${part.step}"`];
+		if (step.conclusion !== 'success')
+			return [`${location.label}: step "${part.step}" is ${step.conclusion}, not success`];
+		return [];
+	});
 }
 
 function readMinimumsFile(file) {
@@ -561,8 +569,7 @@ function titlesOf(logs, prefix) {
 function ranIn(title, location) {
 	return (
 		title.run === (location.workflow ?? 'loam') &&
-		title.job === location.job &&
-		title.step === location.step &&
+		partsOf(location).some((part) => title.job === part.job && title.step === part.step) &&
 		(!location.within || location.within.test(title.text))
 	);
 }
@@ -663,7 +670,9 @@ function checkPhase(
 			const floor = minimums[row]?.[key];
 			if (passed === 0)
 				problems.push(
-					`${rowPrefix}-${row}: no passing title in ${location.label} ("${location.job}", step "${location.step}")`
+					`${rowPrefix}-${row}: no passing title in ${location.label} (${partsOf(location)
+						.map((part) => `"${part.job}", step "${part.step}"`)
+						.join('; or ')})`
 				);
 			else if (floor === undefined)
 				problems.push(
@@ -722,10 +731,18 @@ export function checkExit({
 	if (minimums !== undefined) given[phase] = minimums;
 	const fileOf = (id) => minimumsFiles[id] ?? PHASES[id].minimumsFile;
 	const minimumsOf = (id) => given[id] ?? fileMinimums(id, fileOf(id));
+	const resolvedLog = resolveLogSteps(log, loam);
+	// A run from before the Chromium split (#3996) is accepted for any phase, phase 2's older list for its own; a run
+	// whose Chromium step ran a shard is after the split, and must have the second shard's job.
+	const firstChromium = { job: LOCATIONS.chromium.job, step: LOCATIONS.chromium.step };
+	const splitRun = stepText(resolvedLog, firstChromium).some((text) => text.includes('--shard='));
 	const problems = [
 		...checkRun(loam, WORKFLOWS.loam, {
 			allowRerun,
-			historicalJobs: phase === 2 ? [WORKFLOWS.loam.phase2HistoricalJobs] : [],
+			historicalJobs: [
+				...(splitRun ? [] : [WORKFLOWS.loam.beforeChromiumSplitJobs]),
+				...(phase === 2 ? [WORKFLOWS.loam.phase2HistoricalJobs] : []),
+			],
 		}),
 		...checkRun(ci, WORKFLOWS.ci, { allowRerun }),
 	];
@@ -769,7 +786,6 @@ export function checkExit({
 			);
 	}
 
-	const resolvedLog = resolveLogSteps(log, loam);
 	const resolvedDesktopLog = withDesktop ? resolveLogSteps(desktopLog, desktop) : undefined;
 	const resolvedPluginsLog = withPlugins ? resolveLogSteps(pluginsLog, plugins) : undefined;
 	const runsByWorkflow = {
@@ -787,19 +803,17 @@ export function checkExit({
 		if (!entry) continue;
 		const stepProblems = checkStep(entry.run, location);
 		problems.push(...stepProblems);
-		// A step that ran, passed and printed nothing the check reads: said once, naming why, before its rows'
-		// counts. A missing job is condition 1's, and a missing or failed step `checkStep`'s.
-		const ran = entry.run.jobs.some((job) => job.name === location.job);
+		// A step that ran, passed and printed nothing the check reads: said once per step, naming why, before its
+		// rows' counts. A missing job is condition 1's, and a missing or failed step `checkStep`'s.
 		// Only a Vitest step says why it would be silent; a location of another kind is read as its rows say.
-		if (
-			location.silent &&
-			ran &&
-			stepProblems.length === 0 &&
-			resultLines(entry.log, location) === 0
-		)
-			problems.push(
-				`${location.label}: step "${location.step}" of ${entry.workflow.file}'s "${location.job}" printed no Vitest result line; ${location.silent}`
-			);
+		if (!location.silent || stepProblems.length > 0) continue;
+		for (const part of partsOf(location)) {
+			const ran = entry.run.jobs.some((job) => job.name === part.job);
+			if (ran && resultLines(entry.log, part) === 0)
+				problems.push(
+					`${location.label}: step "${part.step}" of ${entry.workflow.file}'s "${part.job}" printed no Vitest result line; ${location.silent}`
+				);
+		}
 	}
 
 	const own = checkPhase(phase, {
