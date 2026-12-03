@@ -321,17 +321,7 @@ class Step(Merging, Coverage):
                 ),
             )
             if flaky:
-                # Wake the foreman: a suite that flaked here may flake on the next branch (#3313).
-                self.event(
-                    "flaky",
-                    branch=entry["branch"],
-                    steps=flaky,
-                    detail=(
-                        f"Validating {entry['validatedHead']}: {', '.join(flaky)} passed only "
-                        + ("on their single retries" if len(flaky) > 1 else "on its single retry")
-                    ),
-                    logPath=entry.get("logPath"),
-                )
+                self.flaky_event(entry, flaky, entry.get("logPath"))
             if passed:
                 entry.pop("run", None)
                 entry["state"] = "validated"

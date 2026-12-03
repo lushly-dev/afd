@@ -83,11 +83,16 @@ validate_in = "machine"
 machine_repository = "afd"
 machine_workspace = "~/loam-os"
 machine_size = "lane"
-machine_step_policies = { install = "registries", validate = "none", coverage = "none" }
+machine_step_policies = { install = "registries", validate = "registries", coverage = "registries" }
 machine_step_timeouts = { install = 1800, validate = 21600, coverage = 21600 }
 machine_verify_record = ".git/afd-verify-record.json"
 ```
 
+- Validate and coverage run under `registries`, as install does, the fallback M1 step 6 names. The
+  install step fetches only pnpm's packages; `pnpm verify` then syncs the uv projects and fetches
+  the Cargo crates, which a cold machine or a branch with a new Python or Rust dependency does not
+  have, so under `none` such a validation fails for want of them. `registries` still refuses every
+  other host, GitHub included.
 - `machine_verify_record` must stay non-empty when `validate_in = "machine"`. Before pushing a
   validated commit with `--no-verify`, the lane checks both (1) the host-observed passing run's
   `state`, `head`, `tree`, `base`, and output file SHA-256 against the slot checkout, and (2)
@@ -168,10 +173,11 @@ layers:
    leftover cell machine (`created: false` or `ALREADY_EXISTS`) before validating, and requeues
    without counting an ejection if a run ends `cancelled` unexpectedly.
 3. **Host policy guard and cleanup:** no machine holds credentials. Because `policy_guard` refuses
-   overlapping runs on the same repository whenever any step's network policy differs (`install:
-   registries` + `validate: none` conflicts with any other mixed-policy run on that repository,
-   returning retryable `POLICY_CONFLICT`), a cell's run and the lane's validation are mutually
-   exclusive on the same repository. The lane holds `POLICY_CONFLICT` for up to
+   overlapping runs on the same repository whenever any step's network policy differs (the lane's
+   runs are `registries` on every step, so a cell's run with a step under `none`, as in the
+   reproduction above, conflicts with a lane run in progress, returning retryable
+   `POLICY_CONFLICT`), a cell's reproduction and the lane's validation are mutually exclusive on
+   the same repository. The lane holds `POLICY_CONFLICT` for up to
    `min(30, lane.checkTimeoutMinutes)` minutes before pausing with `lane-error`, so cells must keep
    reproduction runs short, start them only while the lane is idle, and repair from the log if
    `run-start` returns `POLICY_CONFLICT`. Automatic TTL reaping of forgotten idle cell machines
@@ -186,7 +192,7 @@ layers:
 | `HOST_CAPACITY_TOO_LOW` at `lane-start` | Run `loam-os --workspace ~/loam-os call host-status` and check `runtime.reachable` first (`lane-start` also raises `HOST_CAPACITY_TOO_LOW` when `runtime.reachable` is `false`, so fix the container runtime before editing config). If `runtime.reachable` is `true`, raise `capacity.machines` in `umbel.toml` to at least `lane.slots + 1` (or lower `lane.slots`), restart the host, then `lane-start`. |
 | `RUNTIME_UNAVAILABLE` or `host-status` shows `runtime.reachable: false` | Check the container engine (`colima status` / `docker info` on macOS, `podman info` or `docker info` on Linux). On the macOS lane host, check `COLIMA_HOME=/Volumes/Dev/colima` and `~/Library/Logs/dev.lushly.colima.log` for macOS external-volume consent ([Colima notes](loam-os-image.md#container-runtime-on-the-macos-lane-host)). Once reachable, the host runs `host-recover` automatically and the lane clears its hold. |
 | `HOST_FULL` or `lane-error` past 30-minute hold | Run `loam-os --workspace ~/loam-os call host-status` and `loam-os --workspace ~/loam-os call machine-list '{"state":"active"}'`. If a forgotten cell machine holds a seat, destroy it with `loam-os --workspace ~/loam-os call machine-destroy '{"id":"<id>","reason":"operator cleanup","force":true}'`. If `capacity.machines.max < lane.slots + 1`, raise `capacity.machines` in `umbel.toml` (or lower `lane.slots`) and restart. |
-| `lane-error` from `POLICY_CONFLICT` hold timeout | Mixed-policy runs (`install: registries` + `validate: none`) on the same repository are mutually exclusive; the lane holds `POLICY_CONFLICT` for at most `min(30, lane.checkTimeoutMinutes)` minutes before pausing. Run `loam-os --workspace ~/loam-os call machine-list '{"state":"active"}'` and `loam-os --workspace ~/loam-os call machine-get '{"id":"<id>"}'` to find the overlapping cell run, wait for it or stop/destroy the cell machine (`run-stop` / `machine-destroy` with `force: true`), then `lane-resume`. |
+| `lane-error` from `POLICY_CONFLICT` hold timeout | Runs of one repository whose steps' policies differ (a cell's `install: registries` + `repro: none` beside the lane's `registries` on every step) are mutually exclusive; the lane holds `POLICY_CONFLICT` for at most `min(30, lane.checkTimeoutMinutes)` minutes before pausing. Run `loam-os --workspace ~/loam-os call machine-list '{"state":"active"}'` and `loam-os --workspace ~/loam-os call machine-get '{"id":"<id>"}'` to find the overlapping cell run, wait for it or stop/destroy the cell machine (`run-stop` / `machine-destroy` with `force: true`), then `lane-resume`. |
 | `host-disk-full` (`over-limit`, `limit: disk`, `fault: host`) | Check `loam-os --workspace ~/loam-os call host-status` (`capacity.usedGb`, `unlisted`) and `machine-list`. Destroy stale machines; remove unlisted leftovers once `host-prune` is available (M1 step 8, `#2920`), or prune dangling images outside active digests, then verify `fstrim` reclaimed VM disk space (`colima ssh -- df -h /var/lib/docker`) before calling `lane-resume`. |
 | `JOURNAL_UNAVAILABLE` | Check disk space and file permissions on `~/loam-os/state/` and read `host-status` (`journal.writable`, `journal.pending`, `journal.dropped`). While down, `machine-create` and `run-start` fail closed while `machine-destroy` and `run-stop` still stop containers and buffer their journal entries. Free space / fix permissions so the journal flushes, then `lane-resume`. |
 | Host restarted while runs were in flight | Check `host-status` (`host.restartedAt`) and `machine-list`. On Docker/Podman, runs in flight across a restart settle as `lost` (`host-restarted`) and containers left missing mark machines `broken` (the lane automatically requeues lost runs in fresh machines without counting an ejection). Destroy any lingering `broken` machines if not already replaced. |

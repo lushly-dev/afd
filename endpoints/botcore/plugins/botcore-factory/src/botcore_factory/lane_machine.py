@@ -10,7 +10,7 @@ from __future__ import annotations
 import contextlib
 from typing import TYPE_CHECKING, Any
 
-from botcore_factory import loam_os
+from botcore_factory import job, loam_os
 from botcore_factory.claims import parse_time
 from botcore_factory.lane_base import INFRASTRUCTURE, LaneTrouble, first_lines
 from botcore_factory.world import HostCallResult, LoamOsHost, World, WorldError
@@ -26,6 +26,16 @@ MACHINE_HOLD_TIMEOUT_MINUTES = 30.0
 #: Pause with ``lane-error`` after this many ``lost`` runs with ``reason == "checkout-failed"``
 #: for the same ``(branch, head)`` (lushly-dev/afd#2923, #3347).
 MAX_CHECKOUT_FAILED_RETRIES = 2
+#: Lines asked of each ``run-log`` page: the host's most (``PAGE_MAX`` in loam-os's runs.rs).
+RUN_LOG_PAGE_LINES = 1_000
+#: The most ``run-log`` pages the lane reads of one step, so a host whose cursor never ends
+#: pauses the lane instead of holding a step for ever: 10 million lines.
+RUN_LOG_MAX_PAGES = 10_000
+#: The entry's hold while the host cannot give a passed run's validate log: kept apart from
+#: ``machineHoldSince``, which each answered ``run-get`` clears.
+LOG_HOLD = "machineLogHoldSince"
+#: The ``run-log`` warning that the host's retention removed the log (``host-prune``).
+LOG_EXPIRED = "LOG_EXPIRED"
 
 _HOLD_CODES = frozenset(
     {"HOST_FULL", "POLICY_CONFLICT", "RUNTIME_UNAVAILABLE", "JOURNAL_UNAVAILABLE"}
@@ -55,16 +65,18 @@ def _repo_key(step: Step) -> str:
     return loam_os.repository_name(step.config, step.world.github.repository())
 
 
-def _hold_or_trouble(step: Step, holder: dict[str, Any], detail: str) -> None:
+def _hold_or_trouble(
+    step: Step, holder: dict[str, Any], detail: str, *, key: str = "machineHoldSince"
+) -> None:
     """Hold ``holder`` on transient host unavailability, pausing with ``lane-error`` past limit."""
-    since = holder.get("machineHoldSince")
+    since = holder.get(key)
     if not since:
-        holder["machineHoldSince"] = step.at
+        holder[key] = step.at
         step.actions.append(f"holding on Loam OS host: {detail}")
         return
     limit = min(MACHINE_HOLD_TIMEOUT_MINUTES, float(step.dial("lane.checkTimeoutMinutes")))
     if step.minutes(since) > limit:
-        holder.pop("machineHoldSince", None)
+        holder.pop(key, None)
         raise LaneTrouble(
             f"Loam OS host stayed unavailable/full for over {limit:g} minutes ({detail}); "
             "check `loam-os host-status`, then lane-resume"
@@ -439,14 +451,74 @@ def _machine_peak_memory_gb(host: LoamOsHost, machine_id: str | None) -> float |
     return None
 
 
+def _validate_flaky(
+    step: Step, entry: dict[str, Any], host: LoamOsHost, run_id: str
+) -> list[str] | None:
+    """The suites a finished run's validate step says passed only on their single retry
+    (``job.flaky``), as the slot path reads them from its job's log (lushly-dev/afd#2997).
+
+    Verify prints its ``botcore-factory-flaky:`` lines at the end of a long log, past the run's
+    tail, so this reads the step's whole log, a ``run-log`` page at a time. None when the host
+    could not give all of it: on a refusal the host calls retryable the entry holds and the next
+    poll reads it again, and a log the host's retention removed (``LOG_EXPIRED``) validates the
+    branch again, since a result recorded without its log could hide a flake.
+    """
+    flaky: list[str] = []
+    cursor: str | None = None
+    for _ in range(RUN_LOG_MAX_PAGES):
+        try:
+            page = host.run_log(run_id, step="validate", limit=RUN_LOG_PAGE_LINES, cursor=cursor)
+        except WorldError as exc:
+            _hold_or_trouble(step, entry, f"run-log {run_id}: {exc}", key=LOG_HOLD)
+            return None
+        if not page.success:
+            if page.error_code in _HOLD_CODES or page.retryable:
+                _hold_or_trouble(step, entry, _result_detail(page), key=LOG_HOLD)
+                return None
+            raise LaneTrouble(
+                f"Loam OS run-log {run_id} failed reading the validate step of "
+                f"{entry['branch']}: {_result_detail(page)}. The lane reads it for suites that "
+                "passed only on their retry; check the run's log on the host, then lane-resume"
+            )
+        if LOG_EXPIRED in page.warnings:
+            step.requeue(
+                entry,
+                "log-expired",
+                detail=f"Loam OS removed the log of {run_id} before the lane read it",
+            )
+            return None
+        lines = page.data.get("lines")
+        if isinstance(lines, list):
+            text = "\n".join(str(line) for line in lines)
+            flaky.extend(name for name in job.flaky(text) if name not in flaky)
+        following = page.data.get("nextCursor")
+        if not isinstance(following, str) or not following:
+            entry.pop(LOG_HOLD, None)
+            return flaky
+        if following == cursor:
+            break
+        cursor = following
+    raise LaneTrouble(
+        f"Loam OS run-log {run_id} gave no end to the validate step of {entry['branch']}; "
+        "check the run's log on the host, then lane-resume"
+    )
+
+
 def _record_passed_validation(
     step: Step,
     entry: dict[str, Any],
+    host: LoamOsHost,
     run_id: str,
     log_loc: str,
     peak_memory_gb: float | None,
 ) -> None:
-    """Record a passed machine run on ``entry`` and release the host validation lock."""
+    """Record a passed machine run on ``entry`` and release the host validation lock. Suites
+    that passed only on their single retry go on the record, wake the foreman and are named on
+    the pull request (``entry["flaky"]``), as the slot path does (lushly-dev/afd#2997, #3313);
+    while the host cannot give the validate log, the entry holds unrecorded."""
+    flaky = _validate_flaky(step, entry, host, run_id)
+    if flaky is None:
+        return
     step.record(
         "validated",
         branch=entry["branch"],
@@ -461,8 +533,14 @@ def _record_passed_validation(
         machineRun=run_id,
         machineId=entry.get("machineId"),
         **({"peakMemoryGb": peak_memory_gb} if peak_memory_gb is not None else {}),
+        **({"flaky": flaky} if flaky else {}),
         **({"testChanges": entry["testChanges"]} if entry.get("testChanges") is not None else {}),
     )
+    if flaky:
+        step.flaky_event(entry, flaky, log_loc or entry.get("logPath"))
+        entry["flaky"] = flaky
+    else:
+        entry.pop("flaky", None)
     entry.pop("run", None)
     entry.pop("hostFaultCount", None)
     entry.pop("hostFaultKey", None)
@@ -516,7 +594,7 @@ def poll_validation(step: Step, entry: dict[str, Any]) -> None:
 
     # 1. Passed
     if state == "passed":
-        _record_passed_validation(step, entry, run_id, log_loc, peak_memory_gb)
+        _record_passed_validation(step, entry, host, run_id, log_loc, peak_memory_gb)
         return
 
     output = _run_log_text(host, run_id, run)
@@ -579,6 +657,45 @@ def poll_validation(step: Step, entry: dict[str, Any]) -> None:
         return
 
     # 6. Branch failure: failed, timed-out (no auto-retry), or over-limit memory/disk.
+    _eject_failed_validation(step, entry, host, run, run_id, log_loc, peak_memory_gb, output)
+
+
+def _ran_validate(run: dict[str, Any]) -> bool:
+    """Whether the run reached its validate step, whose log may name flaky suites: it failed
+    there, or run-get's row for it (which lists every step, run or not) has an exit or a time."""
+    if run.get("failed") == "validate":
+        return True
+    return any(
+        isinstance(row, dict)
+        and row.get("label") == "validate"
+        and (row.get("code") is not None or row.get("durationMs") is not None)
+        for row in run.get("steps") or []
+    )
+
+
+def _eject_failed_validation(
+    step: Step,
+    entry: dict[str, Any],
+    host: LoamOsHost,
+    run: dict[str, Any],
+    run_id: str,
+    log_loc: str,
+    peak_memory_gb: float | None,
+    output: str,
+) -> None:
+    """Record a branch's failed machine run and eject it. Suites that passed only on their
+    single retry while another failed go on the record and wake the foreman, as the slot path
+    does (lushly-dev/afd#2997, #3313); while the host cannot give the validate log, the entry
+    holds unrecorded."""
+    state = str(run.get("state") or "")
+    limit = str(run.get("limit") or "")
+    reason = str(run.get("reason") or "")
+    failed_step = run.get("failed")
+    flaky: list[str] | None = []
+    if _ran_validate(run):
+        flaky = _validate_flaky(step, entry, host, run_id)
+        if flaky is None:
+            return
     step.record(
         "validated",
         branch=entry["branch"],
@@ -593,8 +710,11 @@ def poll_validation(step: Step, entry: dict[str, Any]) -> None:
         machineRun=run_id,
         machineId=entry.get("machineId"),
         **({"peakMemoryGb": peak_memory_gb} if peak_memory_gb is not None else {}),
+        **({"flaky": flaky} if flaky else {}),
         **({"testChanges": entry["testChanges"]} if entry.get("testChanges") is not None else {}),
     )
+    if flaky:
+        step.flaky_event(entry, flaky, log_loc or entry.get("logPath"))
     prefix = ""
     if state == "timed-out":
         prefix = f"Step {failed_step or 'validate'} timed out in Loam OS ({run_id})\n"

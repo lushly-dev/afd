@@ -234,7 +234,15 @@ def _extract_command_result(payload: dict[str, Any]) -> HostCallResult:
     ok = bool(payload["success"])
     if ok:
         data = payload.get("data")
-        return HostCallResult(success=True, data=data if isinstance(data, dict) else {})
+        raw_warnings = payload.get("warnings")
+        warnings = tuple(
+            str(item["code"])
+            for item in (raw_warnings if isinstance(raw_warnings, list) else [])
+            if isinstance(item, dict) and item.get("code")
+        )
+        return HostCallResult(
+            success=True, data=data if isinstance(data, dict) else {}, warnings=warnings
+        )
     err = payload.get("error")
     if not isinstance(err, dict):
         return HostCallResult(success=False, error_code="UNKNOWN_ERROR", error_message="failed")
