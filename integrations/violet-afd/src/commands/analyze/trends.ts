@@ -274,7 +274,11 @@ export const analyzeTrendsCommand: CommandDefinition<typeof InputSchema, Output>
 				suggestion: 'Use an ISO date or time (2026-10-01) or a span back from now (30d, 12h, 2w)',
 			});
 		}
-		const dates = daysBetween(since, until);
+		// The stores read `until` as exclusive. With none given the range ends now, and a check or
+		// change made this very millisecond is in it, so the reads end one past now (#3925). The days
+		// run to the same end, so at midnight today is listed for what the reads find.
+		const readUntil = input.until ? until : new Date(now + 1).toISOString();
+		const dates = daysBetween(since, readUntil);
 		if (dates.length === 0 || dates.length > MAX_TREND_DAYS) {
 			return failure({
 				code: ErrorCodes.VALIDATION_ERROR,
@@ -299,7 +303,7 @@ export const analyzeTrendsCommand: CommandDefinition<typeof InputSchema, Output>
 		const audit = await db.queryAuditEvents({
 			nodeIds: effectiveRootId ? scope.map((node) => node.id) : undefined,
 			since,
-			until,
+			until: readUntil,
 			limit: 1,
 			offset: 0,
 		});
@@ -340,7 +344,7 @@ export const analyzeTrendsCommand: CommandDefinition<typeof InputSchema, Output>
 			if (effectiveRootId) {
 				covering.push(...(await db.getAncestryChain(effectiveRootId)), effectiveRootId);
 			}
-			const snapshots = await db.listCheckSnapshots({ rootIds: covering, since, until });
+			const snapshots = await db.listCheckSnapshots({ rootIds: covering, since, until: readUntil });
 			const nodeIds = effectiveRootId ? new Set(scope.map((node) => node.id)) : null;
 			summary.history = addHistory(days, snapshots, nodeIds);
 		}
