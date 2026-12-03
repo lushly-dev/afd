@@ -593,6 +593,8 @@ pub(crate) fn bind_pending_memory_keys_in_space(
                                 serde_json::from_value(v.clone())
                                     .map_err(|_| StoreError::SealInvalid { id: rec_id.clone() })
                             })?;
+                        // The copy the store keeps: at aad 2 the sealed mirror's, not the plaintext (#3855).
+                        umbel_store::archive::check_archived_memory_envelope(&effective_ver_extra.envelope, &rec_id)?;
                         merge_version_sealed(
                             &rec_id,
                             &effective_ver_extra,

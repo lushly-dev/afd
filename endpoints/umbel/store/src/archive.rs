@@ -20,7 +20,9 @@ use sha2::{Digest, Sha256};
 use crate::backend::BackendKind;
 use crate::canonical::{ContentHash, canonical_json};
 use crate::document::Rev;
-use crate::envelope::Assurance;
+use crate::envelope::{
+    Assurance, DECLARED_ASSURANCE_ENVELOPE_VERSION, Envelope, LATEST_ENVELOPE_VERSION,
+};
 use crate::error::{Result, StoreError};
 
 /// The space archive format version (`schemas/space-archive.v1.json`).
@@ -671,10 +673,150 @@ pub fn archived_assurance(value: &Value, what: &str) -> Result<Assurance> {
     Ok(assurance)
 }
 
+/// An archived memory version's envelope, parsed and checked by
+/// [`check_archived_memory_envelope`].
+pub fn archived_memory_envelope(value: &Value, id: &str) -> Result<Envelope> {
+    let envelope: Envelope = serde_json::from_value(value.clone())
+        .map_err(|e| StoreError::invalid(format!("archived memory `{id}` envelope: {e}")))?;
+    check_archived_memory_envelope(&envelope, id)?;
+    Ok(envelope)
+}
+
+/// Check an archived memory version's envelope as the memory store would have written it, so an
+/// import restores no confirmation `memory-confirm` would refuse (#3855): a version from 1 to
+/// the latest; a confirmation from version 2, with no assurance before version 3 and a valid
+/// one from it (never `local`, which memory does not record, the Ideas host-review
+/// specification, H3); and version 4 only for a `declared` confirmation, carrying its evidence
+/// (the auth profiles specification, 6.3; D237).
+pub fn check_archived_memory_envelope(envelope: &Envelope, id: &str) -> Result<()> {
+    // The version that made a confirmation's assurance required (phase 5 section 7.1), not
+    // `MEMORY_ENVELOPE_VERSION`, which follows what memory writes today.
+    const CONFIRMATION_ASSURANCE_VERSION: u32 = 3;
+    let refuse = |rule: &str| {
+        Err(StoreError::invalid(format!(
+            "archived memory `{id}`: envelope version {}: {rule}",
+            envelope.version
+        )))
+    };
+    if !(1..=LATEST_ENVELOPE_VERSION).contains(&envelope.version) {
+        return refuse("the version is not one the store writes");
+    }
+    let assurance = envelope
+        .confirmation
+        .as_ref()
+        .map(|confirmation| confirmation.assurance.as_ref());
+    match assurance {
+        None => {}
+        Some(_) if envelope.version < 2 => {
+            return refuse("a confirmation needs version 2");
+        }
+        Some(Some(_)) if envelope.version < CONFIRMATION_ASSURANCE_VERSION => {
+            return refuse("a confirmation's assurance needs version 3");
+        }
+        Some(None) if envelope.version >= CONFIRMATION_ASSURANCE_VERSION => {
+            return refuse("a confirmation records how the person was proven (assurance)");
+        }
+        Some(Some(assurance))
+            if assurance.level == "local" || !assurance.is_valid(envelope.version) =>
+        {
+            return refuse(
+                "a confirmation's assurance is not one memory records: terminal, verified or embedder, or declared with its evidence in version 4",
+            );
+        }
+        Some(_) => {}
+    }
+    let declared = assurance
+        .flatten()
+        .is_some_and(|assurance| assurance.level == "declared");
+    if envelope.version >= DECLARED_ASSURANCE_ENVELOPE_VERSION && !declared {
+        return refuse("version 4 holds a declared confirmation");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn an_archived_memory_confirmation_is_checked_by_its_envelope_version() {
+        let declared = |evidence: bool| {
+            let mut value = serde_json::to_value(crate::Assurance::declared(
+                "work",
+                "2026-12-02T08:00:00Z",
+                "c1",
+                crate::Evidence {
+                    rule: "entra-passkey".to_owned(),
+                    acr_claim: "acrs".to_owned(),
+                    amr: vec!["fido".to_owned()],
+                },
+            ))
+            .unwrap();
+            if !evidence {
+                value.as_object_mut().unwrap().remove("evidence");
+            }
+            value
+        };
+        let envelope = |version: u32, assurance: Option<Value>| {
+            let mut confirmation = json!({ "by": "human:ada", "at": "2026-12-02T08:00:00Z", "priorAuthority": "agent" });
+            if let Some(assurance) = assurance {
+                confirmation["assurance"] = assurance;
+            }
+            json!({
+                "version": version,
+                "origin": "agent-inferred", "observedAt": "2026-12-02T08:00:00Z", "access": ["space"],
+                "space": "main",
+                "confirmation": confirmation,
+            })
+        };
+        let terminal = serde_json::to_value(crate::Assurance::terminal()).unwrap();
+        let local = serde_json::to_value(crate::Assurance::local()).unwrap();
+        // Every shape `memory-confirm` has written: none before version 2, an unassured version 2,
+        // and version 3's terminal, verified and embedder; and U3's declared at version 4.
+        let verified = serde_json::to_value(crate::Assurance::verified(
+            "work",
+            "2026-12-02T08:00:00Z",
+            "c1",
+        ))
+        .unwrap();
+        let embedder = serde_json::to_value(crate::Assurance::embedder()).unwrap();
+        for (version, assurance) in [
+            (3, Some(terminal.clone())),
+            (3, Some(verified)),
+            (3, Some(embedder)),
+            (4, Some(declared(true))),
+            (2, None),
+        ] {
+            let value = envelope(version, assurance.clone());
+            archived_memory_envelope(&value, "m-1")
+                .unwrap_or_else(|e| panic!("version {version}, {assurance:?}: {e}"));
+        }
+        for (version, assurance) in [
+            (4, Some(declared(false))),
+            (3, Some(declared(true))),
+            (3, None),
+            (4, Some(local)),
+            (4, Some(terminal.clone())),
+            (2, Some(terminal.clone())),
+            (1, None),
+            (0, Some(terminal.clone())),
+            (99, Some(declared(true))),
+        ] {
+            let err = archived_memory_envelope(&envelope(version, assurance.clone()), "m-1")
+                .expect_err(&format!("version {version}, {assurance:?}"));
+            assert!(matches!(err, StoreError::Invalid(_)), "{err:?}");
+            assert!(err.to_string().contains("archived memory `m-1`"), "{err}");
+        }
+        // An unconfirmed memory version, at each version memory has written.
+        for version in 1..=3 {
+            archived_memory_envelope(
+                &json!({ "version": version, "origin": "agent-inferred", "observedAt": "2026-12-02T08:00:00Z", "access": ["space"], "space": "main" }),
+                "m-1",
+            )
+            .unwrap_or_else(|e| panic!("version {version}: {e}"));
+        }
+    }
 
     fn declared() -> crate::Assurance {
         crate::Assurance::declared(

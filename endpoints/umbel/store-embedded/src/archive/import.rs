@@ -1271,11 +1271,12 @@ fn insert_memory_item(
                 .get("version")
                 .map(|b64| base64url_decode(b64))
                 .transpose()?;
-            let envelope_json = serde_json::to_string(
-                obj.get("envelope")
-                    .ok_or_else(|| StoreError::invalid("memory metadata missing `envelope`"))?,
-            )
-            .map_err(|e| StoreError::invalid(format!("envelope json: {e}")))?;
+            let envelope = obj
+                .get("envelope")
+                .ok_or_else(|| StoreError::invalid("memory metadata missing `envelope`"))?;
+            umbel_store::archive::archived_memory_envelope(envelope, id)?;
+            let envelope_json = serde_json::to_string(envelope)
+                .map_err(|e| StoreError::invalid(format!("envelope json: {e}")))?;
 
             let is_first_version = !inserted_records.contains(id);
             if is_first_version {
