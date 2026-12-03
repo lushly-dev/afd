@@ -153,6 +153,21 @@ that hits a usage limit stalls while holding its claim. Dials (`dial-get`, `dial
   [Cells' read-only token](../../../../docs/operations/factory-gateway.md#cells-read-only-token-and-hooks)).
   Without one, `lane-status` itself refuses `GATEWAY_UNAVAILABLE`.
 
+- **Linux lane host (`t3code.service` gateway env):** the T3 Code user service on a Linux lane
+  host must carry `FACTORY_GATEWAY_URL`, `FACTORY_GATEWAY_ROUTE=foreman`, and
+  `FACTORY_GATEWAY_TOKEN_FILE` (for example through a systemd drop-in at
+  `~/.config/systemd/user/t3code.service.d/factory-gateway.conf` with a `[Service]` section
+  setting `EnvironmentFile=%h/.config/factory-gateway/t3.env`, mode `0600`, holding only the
+  URL, route, and token file path — never tokens inline or in the repository;
+  [Where callers keep the address](../../../../docs/operations/factory-gateway.md#where-callers-keep-the-address)).
+  `~/.config/environment.d/` loads only when the user manager starts or reloads and only
+  reaches services started after that, and agent sessions and MCP servers inherit the service's
+  environment rather than shell startup files (agent `bash -c` shells are non-login and
+  non-interactive), so relying on either leaves webhook-woken sessions without the variables
+  (#3893). Reload and restart the user service when idle (`systemctl --user daemon-reload` and
+  `systemctl --user restart t3code`), and verify that a webhook-woken foreman session's first
+  `factory call lane-status` succeeds without sourcing any shell file.
+
 - **Loam OS host (`validate_in = "machine"`):** when the adapter validates in Loam OS machines,
   the host service (`loam-os serve --http`) must be running on loopback with
   `capacity.machines.max >= lane.slots + 1` (keeping one seat for a cell's own reproduction run).
