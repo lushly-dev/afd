@@ -1169,6 +1169,21 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
     ([#3964](https://github.com/lushly-dev/afd/issues/3964)).
   - **Checks:** every gateway scenario passes (`pytest tests/test_gateway_scenarios.py`, 20 tests),
     and `check-process.mjs` passes in both repositories.
+- 2026-12-03: Cells hold only the read-only GitHub token
+  ([#4007](https://github.com/lushly-dev/afd/issues/4007), with
+  [#4006](https://github.com/lushly-dev/afd/issues/4006); merged in
+  [#4019](https://github.com/lushly-dev/afd/pull/4019)). AFD's measured run on the Linux lane host
+  found cells on the owner's sign-in: `factory-cell`'s own `gh` inherited it, and `SessionStart` ran
+  before `cell-attach` marked the worktree. `factory-cell` now binds the token or refuses; the cell
+  brief's `Factory cell: <branch>` line marks the worktree at the first prompt; and a guard in every
+  Claude Code session's Bash takes the token once the worktree is marked. A cell refused
+  `FACTORY_LANE_HOST` reads the lane host from the lane's published status.
+  - **Checks:** `tests/test_cell_credentials.py` runs the real `factory-cell` with a stub `gh` under an
+    inherited `GH_TOKEN` and a `gh` sign-in; `scripts/factory-cell-hook.test.mjs` covers the first
+    session. Not yet seen in a cell `delegate_task` started on a cell host.
+  - **Open:** Antigravity runs no repository hooks and Codex no prompt hook, so a cell's own shell
+    there keeps the host's sign-in
+    ([#4012](https://github.com/lushly-dev/afd/issues/4012)).
 
 ## Follow-ups not yet issues
 

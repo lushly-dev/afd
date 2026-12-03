@@ -43,6 +43,7 @@ from botcore_factory.gateway.secrets import (
     ref_is_well_formed,
 )
 from botcore_factory.lane_base import MERGE_QUEUED, first_lines, log_path
+from botcore_factory.lane_host import read_lane_host
 from botcore_factory.runtime import EXTERNAL, Factory, Refusal, call, fix_input, paginate
 from botcore_factory.status import _cell_view
 from botcore_factory.world import LANE_HOST_VARIABLE, GatewayUnavailable, WorldError
@@ -712,7 +713,7 @@ def lane_handoff_status(
 ) -> dict[str, Any]:
     """Read the lane's queue, active cell count and this machine's cells."""
     world = factory.world
-    lane_host = world.github.get_variable(LANE_HOST_VARIABLE)
+    lane_host = read_lane_host(factory)
     me = world.machine.alias()
     my_names = world.machine.names()
     is_lane_host = lane_host in my_names
@@ -927,7 +928,7 @@ def lane_handoff(
     """Hand a reviewed, committed branch from a non-lane machine (or interactive ``/session``)
     to the lane host."""
     world = factory.world
-    lane_host = world.github.get_variable(LANE_HOST_VARIABLE)
+    lane_host = read_lane_host(factory)
     if not lane_host:
         raise Refusal(
             "HOST_NOT_SET",
@@ -1190,7 +1191,7 @@ def lane_handoff_watch(
         )
     my_names = factory.world.machine.names()
     try:
-        lane_host = factory.world.github.get_variable(LANE_HOST_VARIABLE)
+        lane_host = read_lane_host(factory)
     except WorldError:
         lane_host = None
     is_lane_host = bool(lane_host) and lane_host in my_names

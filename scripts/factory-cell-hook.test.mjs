@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
 	chmodSync,
+	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
@@ -13,7 +15,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { names } from './check-process.mjs';
 import * as factoryCellHook from './factory-cell-hook.mjs';
 import {
@@ -24,6 +26,7 @@ import {
 	evaluatePreToolUse,
 	getWindowsCurrentUserSid,
 	handleSessionStart,
+	handleUserPrompt,
 	isWindowsAclPrivate,
 	loadReadOnlyToken,
 	parseWhoamiUserSid,
@@ -820,6 +823,7 @@ describe('factory-cell-hook: cell detection, anti-spoofing, and interactive isol
 				'.claude/settings.json',
 				'.claude/settings.local.json',
 				'.codex/hooks.json',
+				'scripts/factory-cell-guard.mjs',
 				'scripts/factory-cell-hook.mjs',
 				'scripts/factory-cell-command.mjs',
 				'.factory/cell.json',
@@ -945,7 +949,7 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 			);
 			assert.equal(readRes.allow, true);
 
-			// Native PowerShell never sources bash CLAUDE_ENV_FILE, so it still requires process GH_TOKEN match
+			// The hook cannot prove what native PowerShell took from CLAUDE_ENV_FILE, so it still requires process GH_TOKEN match
 			const psWithoutToken = evaluatePreToolUse(
 				{
 					tool_name: 'PowerShell',
@@ -1489,6 +1493,29 @@ describe('factory-cell-hook: CLI end-to-end (Claude & Codex, including subdirect
 		});
 	}
 
+	it('wires the prompt hook, which stops a cell brief when the hook script cannot load', () => {
+		const claude = JSON.parse(readFileSync(join(REPO_ROOT, '.claude', 'settings.json'), 'utf8'));
+		const command = claude.hooks.UserPromptSubmit.flatMap((g) => g.hooks).find((h) =>
+			h.command.includes('factory-cell-hook.mjs')
+		).command;
+		const { root, worktree } = makeLinkedWorktree();
+		try {
+			const run = (prompt) =>
+				spawnSync(command, {
+					shell: true,
+					cwd: worktree,
+					input: JSON.stringify({ prompt, cwd: worktree }),
+					encoding: 'utf8',
+					env: cleanHookEnv({ CLAUDE_PROJECT_DIR: worktree }),
+				}).status;
+			// The fixture worktree has no scripts/factory-cell-hook.mjs.
+			assert.equal(run('Factory cell: fix/issue-1\nDo it.'), 2);
+			assert.equal(run('What does a factory cell do?'), 0);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it('wires .claude/settings.json (naming gh, git push, PowerShell & guard-edit) and .codex/hooks.json', () => {
 		const claudeText = readFileSync(join(REPO_ROOT, '.claude', 'settings.json'), 'utf8');
 		const claude = JSON.parse(claudeText);
@@ -1529,5 +1556,530 @@ describe('factory-cell-hook: CLI end-to-end (Claude & Codex, including subdirect
 				g.hooks.some((h) => h.command.includes('factory-cell-hook.mjs'))
 			)
 		);
+	});
+});
+
+/** A linked worktree as T3 Code makes one for a cell, before anything has marked it. */
+function makeLinkedWorktree() {
+	const root = makePrivateDir(mkdtempSync(join(tmpdir(), 'afd-cell-first-')));
+	const worktree = join(root, "it's a worktree");
+	const gitDir = join(root, 'main', '.git', 'worktrees', 'wt');
+	mkdirSync(gitDir, { recursive: true });
+	mkdirSync(worktree);
+	writeFileSync(join(gitDir, 'HEAD'), 'ref: refs/heads/t3/abc\n');
+	writeFileSync(join(gitDir, 'commondir'), '../..\n');
+	writeFileSync(join(worktree, '.git'), `gitdir: ${gitDir}\n`);
+	return { root, worktree, marker: join(worktree, '.factory', 'cell.json') };
+}
+
+describe('factory-cell-hook: a cell holds only the read-only token from its first turn (#4007)', () => {
+	const OWNER = 'owner-token-for-tests';
+	const digest = (value) => createHash('sha256').update(value).digest('hex');
+	const bashOnly = process.platform === 'win32' ? { skip: 'runs bash' } : {};
+
+	/** One Claude Code session in a fresh worktree on a host that holds the owner's credentials. */
+	function makeSession({ withToken = true } = {}) {
+		const fixture = makeLinkedWorktree();
+		const { root, worktree } = fixture;
+		const { tokenFile, secret } = makePrivateTokenFile(root);
+		if (!withToken) rmSync(tokenFile);
+		const envFile = join(root, 'session-env.sh');
+		const env = cleanHookEnv({
+			FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
+			FACTORY_CELL_SESSION_DIR: join(root, 'sessions'),
+			BOTCORE_FACTORY_DATA_DIR: join(root, 'data'),
+			GH_TOKEN: OWNER,
+			GITHUB_TOKEN: OWNER,
+			GH_ENTERPRISE_TOKEN: OWNER,
+		});
+		const event = { cwd: worktree, session_id: 'sess-1' };
+		return {
+			...fixture,
+			secret,
+			tokenFile,
+			envFile,
+			start: () => handleSessionStart(event, { env: { ...env, CLAUDE_ENV_FILE: envFile } }),
+			env,
+			prompt: (prompt) => handleUserPrompt({ ...event, prompt }, { env, home: root }),
+			preTool: (command, tool_name = 'Bash') =>
+				evaluatePreToolUse({ ...event, tool_name, tool_input: { command } }, { env }),
+			mark: () => {
+				mkdirSync(join(fixture.worktree, '.factory'));
+				writeFileSync(fixture.marker, '{"branch":"fix/issue-1"}');
+			},
+			/** The lane's record of the branch this worktree is on. */
+			register: (cell) => {
+				writeFileSync(
+					join(root, 'main', '.git', 'config'),
+					'[remote "origin"]\n\turl = https://github.com/lushly-dev/afd.git\n'
+				);
+				const dir = join(root, 'data', 'lushly-dev--afd');
+				mkdirSync(dir, { recursive: true });
+				writeFileSync(
+					join(dir, 'state.json'),
+					JSON.stringify({ cells: [{ branch: 't3/abc', state: 'building', ...cell }] })
+				);
+			},
+			/** Runs a command as Claude Code does, after the session's env file. */
+			bash: (command, input = '') =>
+				spawnSync('bash', ['-c', `. '${envFile}'\n${command}`], {
+					cwd: worktree,
+					env,
+					input,
+					encoding: 'utf8',
+				}).stdout,
+		};
+	}
+	const SHOW = 'printf "%s|%s|%s" "$GH_TOKEN" "$GITHUB_TOKEN" "$GH_ENTERPRISE_TOKEN"';
+
+	it('marks the worktree from the brief, before any tool runs', bashOnly, () => {
+		const session = makeSession();
+		try {
+			session.start();
+			assert.equal(session.bash(SHOW), `${OWNER}|${OWNER}|${OWNER}`, 'interactive: untouched');
+			assert.equal(existsSync(session.marker), false);
+
+			const bound = session.prompt(
+				'[T3 Code: sent by a tool]\n\nFactory cell: fix/issue-1\nDo it.'
+			);
+			assert.equal(bound.block, undefined);
+			assert.deepEqual(JSON.parse(readFileSync(session.marker, 'utf8')), {
+				branch: 'fix/issue-1',
+				readOnlyToken: true,
+			});
+			const [gh, github, enterprise] = session.bash(SHOW).split('|');
+			assert.equal(digest(gh), digest(session.secret));
+			assert.equal(digest(github), digest(session.secret));
+			assert.equal(enterprise, '');
+			assert.equal(session.preTool('gh issue view 1').allow, true);
+			assert.equal(session.preTool('gh issue edit 1 --add-label x').allow, false);
+			assert.equal(session.preTool('git push origin HEAD').allow, false);
+		} finally {
+			rmSync(session.root, { recursive: true, force: true });
+		}
+	});
+
+	it('takes the read-only token as soon as cell-attach marks a running session', bashOnly, () => {
+		const session = makeSession();
+		try {
+			session.start();
+			mkdirSync(join(session.worktree, '.factory'));
+			writeFileSync(session.marker, '{"branch":"fix/issue-1"}');
+			assert.equal(digest(session.bash(SHOW).split('|')[0]), digest(session.secret));
+			assert.equal(session.preTool('gh issue view 1').allow, true);
+		} finally {
+			rmSync(session.root, { recursive: true, force: true });
+		}
+	});
+
+	it('never leaves the owner credential when the read-only token is missing', bashOnly, () => {
+		const session = makeSession({ withToken: false });
+		try {
+			session.start();
+			const refused = session.prompt('Factory cell: fix/issue-1\nDo it.');
+			assert.match(refused.reason, /read-only token/u);
+			assert.equal(refused.block, true);
+			// The marker stands, and a program that runs gh itself gets no working credential:
+			// not the owner's, and not an empty one, which sends gh to its stored sign-in.
+			for (const value of session.bash(SHOW).split('|').slice(0, 2)) {
+				assert.notEqual(value, '');
+				assert.notEqual(value, OWNER);
+			}
+			assert.equal(session.preTool('gh issue view 1').allow, false);
+		} finally {
+			rmSync(session.root, { recursive: true, force: true });
+		}
+	});
+
+	it('never leaves the owner credential in a marked worktree without a token', bashOnly, () => {
+		const session = makeSession({ withToken: false });
+		try {
+			mkdirSync(join(session.worktree, '.factory'));
+			writeFileSync(session.marker, '{"branch":"fix/issue-1"}');
+			assert.equal(session.start().configured, false);
+			assert.doesNotMatch(session.bash(SHOW), new RegExp(OWNER, 'u'));
+		} finally {
+			rmSync(session.root, { recursive: true, force: true });
+		}
+	});
+
+	it('stops a brief it cannot bind: no guard, or the primary checkout', () => {
+		const session = makeSession();
+		const primary = makeTempWorktree('main');
+		try {
+			// SessionStart never ran here, so nothing would put the token in the shell.
+			const unguarded = session.prompt('Factory cell: fix/issue-1');
+			assert.equal(unguarded.block, true);
+			const inPrimary = handleUserPrompt(
+				{ cwd: primary, session_id: 's', prompt: 'Factory cell: fix/issue-1' },
+				{ env: cleanHookEnv() }
+			);
+			assert.equal(inPrimary.block, true);
+			assert.equal(existsSync(join(primary, '.factory')), false);
+		} finally {
+			rmSync(session.root, { recursive: true, force: true });
+			rmSync(primary, { recursive: true, force: true });
+		}
+	});
+
+	it('leaves interactive prompts alone', () => {
+		const session = makeSession();
+		try {
+			session.start();
+			for (const prompt of [
+				'Why is a Factory cell: fix/issue-1 line needed?',
+				'What does this do?\nFactory cell: <branch>',
+				'A cell finished.\nFactory cell: #1085 merged',
+				'',
+				undefined,
+			]) {
+				assert.deepEqual(session.prompt(prompt), {});
+			}
+			assert.equal(existsSync(session.marker), false);
+		} finally {
+			rmSync(session.root, { recursive: true, force: true });
+		}
+	});
+
+	it('refuses a symlinked .factory rather than marking another folder', bashOnly, () => {
+		const session = makeSession();
+		try {
+			session.start();
+			const elsewhere = join(session.root, 'elsewhere');
+			mkdirSync(elsewhere);
+			symlinkSync(elsewhere, join(session.worktree, '.factory'));
+			assert.equal(session.prompt('Factory cell: fix/issue-1').block, true);
+			assert.deepEqual(readdirSync(elsewhere), []);
+		} finally {
+			rmSync(session.root, { recursive: true, force: true });
+		}
+	});
+
+	it("keeps a cell's git off the owner's credential helper and SSH key", bashOnly, () => {
+		const session = makeSession();
+		try {
+			session.start();
+			session.prompt('Factory cell: fix/issue-1');
+			// The account's own helper holds the owner's token; outside a cell git would use it.
+			const account = join(session.root, 'account.gitconfig');
+			const helper = `!f() { echo username=owner; echo password=${OWNER}; }; f`;
+			writeFileSync(account, `[credential]\n\thelper = "${helper}"\n`);
+			// The fixture's worktree is no real repository, so git runs beside it.
+			const fill = `cd '${session.root}' && GIT_CONFIG_GLOBAL='${account}' git credential fill`;
+			const asked = 'protocol=https\nhost=github.com\n\n';
+			assert.match(
+				session.bash(`unset GIT_CONFIG_COUNT; ${fill}`, asked),
+				new RegExp(`password=${OWNER}`, 'u')
+			);
+			assert.match(session.bash(fill, asked), new RegExp(`password=${session.secret}`, 'u'));
+			assert.equal(
+				session
+					.bash(`cd '${session.root}' && git ls-remote --get-url git@github.com:o/r.git`)
+					.trim(),
+				'https://github.com/o/r.git'
+			);
+			assert.equal(session.bash('echo $GIT_SSH_COMMAND').trim(), 'false');
+		} finally {
+			rmSync(session.root, { recursive: true, force: true });
+		}
+	});
+
+	it('binds any branch name git allows, and stops a line that names none', bashOnly, () => {
+		for (const [line, bound] of [
+			['Factory cell: fix/docs+api', 'fix/docs+api'],
+			['Factory cell:fix/@scope,x', 'fix/@scope,x'],
+			['Factory cell: <branch>', null],
+			['Factory cell: fix one thing', null],
+			['Factory cell:', null],
+			[
+				'[T3 Code: sent by an agent]\n\nAct as the build sub-agent for this task.\n\nFactory cell:',
+				null,
+			],
+		]) {
+			const session = makeSession();
+			try {
+				session.start();
+				const result = session.prompt(`${line}\nDo it.`);
+				assert.equal(result.block === true, bound === null, line);
+				assert.equal(
+					existsSync(session.marker)
+						? JSON.parse(readFileSync(session.marker, 'utf8')).branch
+						: null,
+					bound
+				);
+			} finally {
+				rmSync(session.root, { recursive: true, force: true });
+			}
+		}
+	});
+
+	it('reads a prompt of many blank lines at once', () => {
+		// In a process of its own, so a pattern that backtracks fails here instead of hanging.
+		const code = `import { handleUserPrompt } from ${JSON.stringify(pathToFileURL(HOOK_SCRIPT).href)};
+			console.log(JSON.stringify(handleUserPrompt({ prompt: '\\n'.repeat(20000) + 'Hello' })));`;
+		const read = spawnSync(process.execPath, ['--input-type=module', '-e', code], {
+			encoding: 'utf8',
+			timeout: 10_000,
+		});
+		assert.equal(read.stdout.trim(), '{}');
+	});
+
+	it('says that a brief marked the worktree, once', bashOnly, () => {
+		const session = makeSession();
+		try {
+			session.start();
+			assert.match(
+				session.prompt('It was:\nFactory cell: fix/a').context,
+				/\.factory\/cell\.json/u
+			);
+			assert.deepEqual(session.prompt('Factory cell: fix/a'), {});
+		} finally {
+			rmSync(session.root, { recursive: true, force: true });
+		}
+	});
+
+	it('refuses gh to a registered branch whose worktree has no marker', bashOnly, () => {
+		const session = makeSession();
+		try {
+			session.start();
+			session.register({});
+			// Lane state makes this a cell, and its shell still holds the owner's credential.
+			assert.match(session.bash(SHOW), new RegExp(OWNER, 'u'));
+			assert.equal(session.preTool('gh issue view 1').cell.isCell, true);
+			assert.equal(session.preTool('gh issue view 1').allow, false);
+			session.mark();
+			assert.equal(session.preTool('gh issue view 1').allow, true);
+		} finally {
+			rmSync(session.root, { recursive: true, force: true });
+		}
+	});
+
+	it("does not make an interactive session's own hand-off a cell", () => {
+		const session = makeSession();
+		try {
+			session.register({ session: true });
+			assert.equal(session.start().active, false);
+			session.register({});
+			assert.equal(session.start().active, true);
+		} finally {
+			rmSync(session.root, { recursive: true, force: true });
+		}
+	});
+
+	it('stays a cell for the session when its marker is deleted', bashOnly, () => {
+		const session = makeSession();
+		try {
+			session.start();
+			session.prompt('Factory cell: fix/issue-1');
+			session.bash('rm -rf .factory');
+			assert.equal(digest(session.bash(SHOW).split('|')[0]), digest(session.secret));
+		} finally {
+			rmSync(session.root, { recursive: true, force: true });
+		}
+	});
+
+	it('keeps the token out of a traced shell', bashOnly, () => {
+		const session = makeSession();
+		try {
+			session.start();
+			session.mark();
+			const traced = spawnSync('bash', ['-xc', `. '${session.envFile}'; true`], {
+				cwd: session.worktree,
+				env: session.env,
+				encoding: 'utf8',
+			});
+			assert.equal(traced.status, 0);
+			assert.equal(traced.stderr.includes(session.secret), false);
+		} finally {
+			rmSync(session.root, { recursive: true, force: true });
+		}
+	});
+
+	it('runs nothing once its guard script is gone', bashOnly, () => {
+		const session = makeSession();
+		try {
+			session.start();
+			session.mark();
+			assert.match(session.bash(`echo ran; ${SHOW}`), /ran/u);
+			rmSync(join(session.root, 'sessions'), { recursive: true });
+			assert.equal(session.bash(`echo ran; ${SHOW}`), '');
+		} finally {
+			rmSync(session.root, { recursive: true, force: true });
+		}
+	});
+
+	it('gives a Windows cell git settings its PowerShell keeps whole', bashOnly, () => {
+		const session = makeSession();
+		try {
+			session.mark();
+			handleSessionStart(
+				{ cwd: session.worktree, session_id: 's' },
+				{ env: { ...session.env, CLAUDE_ENV_FILE: session.envFile }, platform: 'win32' }
+			);
+			// Claude Code does not give PowerShell a variable whose value holds a slash.
+			const kept = Object.fromEntries(
+				[...readFileSync(session.envFile, 'utf8').matchAll(/^export (\w+)='(.*)'$/gmu)]
+					.map(([, name, value]) => [name, value])
+					.filter(([, value]) => !/[\\/]/u.test(value))
+			);
+			const fill = (host) =>
+				spawnSync('git', ['credential', 'fill'], {
+					cwd: session.root,
+					env: { ...session.env, ...kept, GH_TOKEN: session.secret },
+					input: `protocol=https\nhost=${host}\n\n`,
+					encoding: 'utf8',
+				});
+			assert.match(fill('github.com').stdout, new RegExp(`password=${session.secret}`, 'u'));
+			assert.doesNotMatch(fill('git.example').stdout, /password=/u);
+			assert.equal(kept.GIT_SSH_COMMAND, 'false');
+		} finally {
+			rmSync(session.root, { recursive: true, force: true });
+		}
+	});
+
+	it('does not read a token file swapped for a symlink', bashOnly, () => {
+		const session = makeSession();
+		try {
+			session.start();
+			session.mark();
+			const other = join(session.root, 'owner.token');
+			writeFileSync(other, OWNER, { mode: 0o600 });
+			rmSync(session.tokenFile);
+			symlinkSync(other, session.tokenFile);
+			assert.equal(session.bash(SHOW).includes(OWNER), false);
+		} finally {
+			rmSync(session.root, { recursive: true, force: true });
+		}
+	});
+
+	it('installs no guard another user could change', bashOnly, () => {
+		for (const spoil of [
+			(session) => {
+				writeFileSync(session.envFile, '');
+				chmodSync(session.envFile, 0o666);
+			},
+			(session) => {
+				mkdirSync(join(session.root, 'real'));
+				symlinkSync(join(session.root, 'real'), join(session.root, 'sessions'));
+			},
+		]) {
+			const session = makeSession();
+			try {
+				spoil(session);
+				session.start();
+				const written = existsSync(session.envFile) ? readFileSync(session.envFile, 'utf8') : '';
+				assert.equal(written, '');
+				assert.equal(session.prompt('Factory cell: fix/issue-1').block, true);
+			} finally {
+				rmSync(session.root, { recursive: true, force: true });
+			}
+		}
+	});
+
+	it('refuses PowerShell in a first session, which the guard does not reach', bashOnly, () => {
+		const session = makeSession();
+		try {
+			session.start();
+			assert.equal(session.preTool('git fetch', 'PowerShell').allow, true, 'interactive');
+			session.prompt('Factory cell: fix/issue-1');
+			assert.equal(session.preTool('git fetch', 'PowerShell').code, 'POWERSHELL_NOT_GUARDED');
+			assert.equal(session.preTool('git fetch').allow, true);
+		} finally {
+			rmSync(session.root, { recursive: true, force: true });
+		}
+	});
+
+	it('writes a marked session only plain assignments', () => {
+		// Claude Code gives PowerShell an env file's variables only when every line is one of these.
+		const plain = /^export [A-Z_0-9]+='[^\n]*'$/u;
+		const session = makeSession();
+		try {
+			session.mark();
+			session.start();
+			const lines = readFileSync(session.envFile, 'utf8').split('\n').filter(Boolean);
+			assert.deepEqual(
+				lines.filter((line) => !plain.test(line)),
+				[]
+			);
+			assert.ok(lines.some((line) => line.includes('GIT_CONFIG_KEY_0')));
+		} finally {
+			rmSync(session.root, { recursive: true, force: true });
+		}
+	});
+
+	it("names no git settings in an interactive session's shell set-up", bashOnly, () => {
+		const session = makeSession();
+		try {
+			session.start();
+			// Claude Code leaves every merge to the user when a session's shell set-up names these.
+			assert.doesNotMatch(readFileSync(session.envFile, 'utf8'), /GIT_/u);
+		} finally {
+			rmSync(session.root, { recursive: true, force: true });
+		}
+	});
+
+	it('resets an authorization header set for one repository', bashOnly, () => {
+		const session = makeSession();
+		try {
+			const key = 'http.https://github.com/o/r.extraheader';
+			// The fixture's worktree is no real repository, so the header is the account's.
+			const account = join(session.root, '.gitconfig');
+			writeFileSync(
+				account,
+				`[http "https://github.com/o/r"]\n\textraheader = AUTHORIZATION: ${OWNER}\n`
+			);
+			const before = process.env.GIT_CONFIG_GLOBAL;
+			process.env.GIT_CONFIG_GLOBAL = account;
+			try {
+				rmSync(join(session.worktree, '.git'));
+				spawnSync('git', ['init', '-q', session.worktree]);
+				session.mark();
+				session.start();
+			} finally {
+				if (before === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+				else process.env.GIT_CONFIG_GLOBAL = before;
+			}
+			const ask = `GIT_CONFIG_GLOBAL='${account}' git config --get-all ${key}`;
+			// An empty last value empties the list of headers git sends.
+			assert.equal(session.bash(ask), `AUTHORIZATION: ${OWNER}\n\n`);
+		} finally {
+			rmSync(session.root, { recursive: true, force: true });
+		}
+	});
+
+	it('stops a cell where a netrc file signs git in to github.com', bashOnly, () => {
+		for (const [entry, stopped] of [
+			[`machine github.com login owner password ${OWNER}`, true],
+			[`Machine GitHub.com login owner password ${OWNER}`, true],
+			[`default login owner password ${OWNER}`, true],
+			[`machine git.example login owner password ${OWNER}`, false],
+		]) {
+			const session = makeSession();
+			try {
+				session.start();
+				writeFileSync(join(session.root, '.netrc'), `${entry}\n`, { mode: 0o600 });
+				const result = session.prompt('Factory cell: fix/issue-1');
+				assert.equal(result.block === true, stopped, entry.replace(OWNER, ''));
+				assert.equal(JSON.stringify(result).includes(OWNER), false);
+			} finally {
+				rmSync(session.root, { recursive: true, force: true });
+			}
+		}
+	});
+
+	it('the run-fleet cell brief carries the line the hook reads', () => {
+		const runbook = readFileSync(
+			join(REPO_ROOT, '.claude/skills/run-fleet/references/runbook.md'),
+			'utf8'
+		);
+		const brief = runbook.match(/## The cell brief\s+```\n([\s\S]*?)```/u)[1];
+		const session = makeSession();
+		try {
+			session.start();
+			session.prompt(brief.replaceAll('<branch>', 'fix/issue-1'));
+			assert.equal(JSON.parse(readFileSync(session.marker, 'utf8')).branch, 'fix/issue-1');
+		} finally {
+			rmSync(session.root, { recursive: true, force: true });
+		}
 	});
 });

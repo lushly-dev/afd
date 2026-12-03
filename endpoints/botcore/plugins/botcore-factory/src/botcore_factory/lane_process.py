@@ -35,7 +35,8 @@ from botcore_factory import dials, experience, lane_machine, loam_os, wake
 from botcore_factory.claims import format_time
 from botcore_factory.lane import Step, step
 from botcore_factory.lane_base import AT_THE_FRONT, LaneTrouble
-from botcore_factory.lock import HostLock, LaneLocked
+from botcore_factory.lane_host import host_lock, ours
+from botcore_factory.lock import LaneLocked
 from botcore_factory.records import make
 from botcore_factory.runtime import EXTERNAL, Factory, Refusal, call
 from botcore_factory.state import StateLocked
@@ -49,11 +50,6 @@ LANE_MODULE = "botcore_factory.lane_main"
 #: The file a lane process writes its output to (``lane_main --log``), for ``run_loop`` to record.
 LANE_LOG_ENV = "BOTCORE_FACTORY_LANE_LOG"
 _VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
-
-
-def host_lock(factory: Factory) -> HostLock:
-    """The host-wide lock, above every repository's state directory."""
-    return HostLock(factory.store.root.parent / "lane.lock", factory.world.processes)
 
 
 def require_host(factory: Factory) -> str:
@@ -368,14 +364,6 @@ def lane_start(factory: Factory) -> dict[str, Any]:
     return {"running": True, "runId": run_id, "pid": pid}
 
 
-def ours(factory: Factory, holder: dict[str, Any] | None) -> bool:
-    """Whether the host's lane holder serves this repository (the lock is one per machine)."""
-    if holder is None:
-        return False
-    repository = holder.get("repository")
-    return repository is None or repository == factory.world.github.repository()
-
-
 def _end_run(
     factory: Factory, state: dict[str, Any], reason: str, *, kill: bool, pid: int | None
 ) -> None:
@@ -510,6 +498,8 @@ def resume(factory: Factory) -> list[str]:
                 with contextlib.suppress(WorldError):
                     factory.world.processes.kill(cov["run"])
         state["lane"].pop("waitingOnHostLock", None)
+        # Publish the status again, so it names this host even if the lane moved away and back.
+        state["lane"]["handoffStatusDigest"] = "lane-started"
         if factory.world.validation_lock is not None:
             with contextlib.suppress(WorldError):
                 repo = factory.world.github.repository()

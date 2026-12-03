@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -9,6 +10,7 @@ import pytest
 
 from botcore_factory import handoff
 from botcore_factory.lane import step
+from botcore_factory.lane_process import resume
 from botcore_factory.real_world import CliGit, make_runner
 from botcore_factory.world import WorldError
 
@@ -2981,3 +2983,116 @@ def test_recover_preserves_session_excused_and_last_ejection_history(make_run):
     assert rec["lastEjection"] == last_ej
     view = status._cell_view(rec)
     assert view["countedEjections"] == 1 and view["lastEjection"] == last_ej
+
+
+VARIABLE_403 = (
+    "gh variable get failed: failed to get variable FACTORY_LANE_HOST: HTTP 403: "
+    "Resource not accessible by personal access token"
+)
+
+
+def _without_variables(run, monkeypatch, message: str = VARIABLE_403) -> None:
+    from botcore_factory.fixture_parts import FixtureGitHub
+
+    def refuse(self, name):
+        raise WorldError(message)
+
+    monkeypatch.setattr(FixtureGitHub, "get_variable", refuse)
+
+
+async def test_a_cell_whose_token_cannot_read_variables_enqueues_on_the_lane_host(
+    make_run, monkeypatch
+):
+    """#4006: the lane's published status names the host, so the cell needs no variables scope."""
+    run = make_run("running", thisMachine="workstation")
+    run.factory().world.git.publish_handoff_status({"laneHost": "workstation", "queue": []})
+    _without_variables(run, monkeypatch)
+    result = await run.call(
+        "lane_enqueue",
+        run.host("factory-cell"),
+        worktree="wt/parser",
+        title="Accept empty parser input",
+        body_file="pr-body.md",
+    )
+    assert result.success, result.error
+
+
+async def test_a_cell_whose_token_cannot_read_variables_hands_off_elsewhere(make_run, monkeypatch):
+    run = make_run("running", thisMachine="laptop")
+    run.factory().world.git.publish_handoff_status({"laneHost": "workstation", "queue": []})
+    _without_variables(run, monkeypatch)
+    status = await run.call("lane_handoff_status", run.host("factory-cell"))
+    assert status.data["host"]["laneHost"] == "workstation"
+    refused = await run.call(
+        "lane_enqueue", run.host("factory-cell"), worktree="wt/parser", title="t"
+    )
+    assert refused.error.code == "NOT_LANE_HOST"
+
+
+@pytest.mark.parametrize(
+    ("message", "published"),
+    [
+        (VARIABLE_403, None),
+        (VARIABLE_403, {"queue": []}),
+        ("gh variable get failed: HTTP 502", {"laneHost": "workstation", "queue": []}),
+    ],
+    ids=["nothing-published", "no-host-published", "another-failure"],
+)
+async def test_the_lane_host_is_never_guessed(make_run, monkeypatch, message, published):
+    run = make_run("running", thisMachine="workstation")
+    if published is not None:
+        run.factory().world.git.publish_handoff_status(published)
+    _without_variables(run, monkeypatch, message)
+    result = await run.call(
+        "lane_enqueue", run.host("factory-cell"), worktree="wt/parser", title="t"
+    )
+    assert result.error.code == "READ_FAILED"
+    assert message in result.error.message
+
+
+@pytest.mark.parametrize(
+    "lane", [{"running": False}, {"stopRequested": True}], ids=["stopped", "stopping"]
+)
+async def test_a_status_from_before_the_lane_moved_never_makes_this_machine_the_host(
+    make_run, monkeypatch, lane
+):
+    """The variable names another host by now, so a branch queued here would never be taken."""
+    run = make_run("running", thisMachine="workstation", lane=lane)
+    run.factory().world.git.publish_handoff_status({"laneHost": "workstation", "queue": []})
+    _without_variables(run, monkeypatch)
+    result = await run.call(
+        "lane_enqueue", run.host("factory-cell"), worktree="wt/parser", title="t"
+    )
+    assert result.error.code == "READ_FAILED"
+    assert VARIABLE_403 in result.error.message
+
+
+async def test_another_repositorys_lane_never_makes_this_machine_the_host(make_run, monkeypatch):
+    """One lock serves the machine, and a lane that died leaves ``running`` set."""
+    run = make_run("running", thisMachine="workstation")
+    lock = run.store.root.parent / "lane.lock"
+    holder = json.loads(lock.read_text(encoding="utf-8"))
+    lock.write_text(json.dumps({**holder, "repository": "example-org/other"}), encoding="utf-8")
+    run.factory().world.git.publish_handoff_status({"laneHost": "workstation", "queue": []})
+    _without_variables(run, monkeypatch)
+    result = await run.call(
+        "lane_enqueue", run.host("factory-cell"), worktree="wt/parser", title="t"
+    )
+    assert result.error.code == "READ_FAILED"
+
+
+def test_a_lane_that_starts_publishes_its_status_again(make_run):
+    """Nothing changed here since it last published, but another host's status may stand now."""
+    run = make_run("running", thisMachine="workstation")
+    factory = run.factory()
+
+    def publish() -> bool:
+        with factory.store.update("test publish") as state:
+            return handoff.maybe_publish_status(factory, state, "2030-01-01T00:00:00Z")
+
+    publish()
+    assert publish() is False
+    factory.world.git.publish_handoff_status({"laneHost": "laptop", "queue": []})
+    resume(factory)
+    publish()
+    assert factory.world.git.handoff_status()["laneHost"] == "workstation"

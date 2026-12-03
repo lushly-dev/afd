@@ -24,11 +24,18 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from afd import error
 from botcore.context import ExecutionContext
 from botcore.host_surfaces import create_host_cli
 
-from botcore_factory.cell_env import CELL_MARKER_RELPATH, bind_cell_gateway_env
+from botcore_factory.cell_env import (
+    CELL_MARKER_RELPATH,
+    bind_cell_gateway_env,
+    bind_cell_github_env,
+    is_cell_process,
+)
 from botcore_factory.hosts import build_factory_host
+from botcore_factory.runtime import EXTERNAL
 
 TARGET_ENV = "BOTCORE_FACTORY_TARGET"
 
@@ -98,13 +105,35 @@ def session_call(args: Sequence[str]) -> bool:
     return isinstance(arguments, dict) and arguments.get("session") is True
 
 
+def _use_read_only_token(root: Path) -> None:
+    """Put this cell's GitHub access on the read-only token, or answer with a refusal and exit 1
+    before anything can reach GitHub with a credential the cell inherited."""
+    try:
+        bind_cell_github_env(cwd=root)
+    except (OSError, RuntimeError, ValueError) as exc:
+        refused = error(
+            "READ_ONLY_TOKEN_UNAVAILABLE",
+            f"This cell cannot be held to the read-only GitHub token: {exc}",
+            suggestion="Stop and tell the foreman what this machine lacks "
+            "(docs/operations/factory-gateway.md, Cells' read-only token and hooks). Never use "
+            "another GitHub credential",
+            recovery=EXTERNAL,
+        )
+        print(json.dumps(refused.model_dump(mode="json", exclude_none=True), indent=2))
+        raise SystemExit(1) from None
+
+
 def _main(name: str, argv: Sequence[str] | None = None) -> None:
     args = prepare(list(sys.argv[1:] if argv is None else argv))
     root = checkout()
-    if name == "factory-cell" and args[:1] == ["call"]:
-        bind_cell_gateway_env(
-            session_call=session_call(args), cell=(root / CELL_MARKER_RELPATH).is_file()
-        )
+    if "call" in args:  # Wherever click may find it: `--` can come first.
+        cell = (root / CELL_MARKER_RELPATH).is_file()
+        if name == "factory-cell":
+            bind_cell_gateway_env(session_call=session_call(args), cell=cell)
+            # Every call but an interactive session's, which kept its own route, is a cell's.
+            cell = cell or (os.environ.get("FACTORY_GATEWAY_ROUTE") or "").strip("/ ") == "cell"
+        if cell or is_cell_process():
+            _use_read_only_token(root)
     host = build_factory_host(name, ExecutionContext(root, profile="trusted-local"))
     create_host_cli(host)(args=args, prog_name=name)
 
@@ -116,6 +145,6 @@ def factory_cli() -> None:
 
 def cell_cli() -> None:
     """``factory-cell``: what a cell may call (status, intake, enqueue and hand-off), on the
-    gateway's ``cell`` route whatever route a cell inherited (#3921;
-    ``cell_env.bind_cell_gateway_env`` says when an interactive session keeps its own)."""
+    gateway's ``cell`` route and the read-only GitHub token whatever a cell inherited (#3921,
+    #4007; ``cell_env.bind_cell_gateway_env`` says when an interactive session keeps its own)."""
     _main("factory-cell")
