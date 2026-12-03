@@ -8,6 +8,7 @@ asks for before any specification is written. They are not the engine.
 | [`census.py`](census.py) | 0.1 and 0.2: counts from a real mailbox, and what the provider offers | Run on the owner's iCloud account 2026-11-10 and Gmail account 2026-11-11 |
 | [`store-bench/`](store-bench/src/main.rs) | 0.3: a local store at mailbox size | Run with a default shape and with the iCloud census's shape; every threshold met |
 | [`gmail_probe.py`](gmail_probe.py) | The engine's step B0: what Gmail's API does, read-only | Run on the owner's Gmail account 2026-11-24, and again 2026-12-01: the refresh token was refused after 183 hours |
+| [`gmail_write_probe.py`](gmail_write_probe.py) | The engine's step B0 (write half): scopes, `batchModify` to trash, and `messages.send` | Built and tested offline 2026-12-03; waits for the owner's Google Cloud Console toggle (`In Production`, unverified) and live run on a dedicated test label |
 
 ## The census
 
@@ -183,8 +184,9 @@ says nothing about the token: it exits 5 and records nothing. A failure after a 
 writes what was learned, with `complete: false`, and exits 5.
 
 **What it leaves for later.** Which scopes a label change and a send need, whether a batch label
-change moves mail to trash, and whether a sent message lands in Sent without an append. Each
-changes the mailbox and waits for the owner's approval and the wider scopes.
+change moves mail to trash, and whether a sent message lands in Sent without an append. Those
+live in the separate opt-in [`gmail_write_probe.py`](gmail_write_probe.py) below, so `gmail_probe.py`
+stays strictly read-only.
 
 **What it writes.** Counts, timings, status codes and error reasons. No address, subject, label
 name, message id, thread id or token.
@@ -219,6 +221,38 @@ say whether the token expired or was revoked; it matches
 [Google's documented seven-day limit](https://developers.google.com/identity/protocols/oauth2#expiration)
 for a client in testing status. The engine reports such a refusal as `SIGN_IN_REQUIRED`
 (section 5.5); whether to put the client in production is the owner's decision.
+
+## The Gmail API write probe
+
+`gmail_write_probe.py` is the opt-in write half of step B0 ([section 5.5](../../../../../endpoints/loam/plugins/mail/docs/engine.spec.md#55-gmail)),
+approved by the owner on 2026-12-03 UTC together with moving the personal Desktop OAuth client to
+**In Production** (unverified; no CASA assessment). It keeps its own token file
+(`~/.config/loam-mail/gmail-probe-write-token.json`) so the read-only probe's token is untouched.
+
+```sh
+# 1. In Google Cloud Console, switch the OAuth consent screen to In Production (unverified),
+#    and add gmail.modify and gmail.send if scopes are listed there.
+# 2. Sign in with the write probe (default preset: modify+send; also supports --scope modify
+#    and --scope readonly+send to isolate individual scope requirements):
+python3 gmail_write_probe.py signin --client-file ~/.config/loam-mail/gmail-client.json
+# 3. Put 1 disposable message under a dedicated user label (e.g. loam-mail-b0-test) and run:
+python3 gmail_write_probe.py probe --client-file ~/.config/loam-mail/gmail-client.json \
+    --test-label loam-mail-b0-test --send-self --out gmail-write-probe.results.json
+```
+
+**Safety guards.** Its scope allowlist permits only `gmail.readonly`, `gmail.modify` and
+`gmail.send` (refusing `https://mail.google.com/`, empty/missing scopes, or any unexpected grant on
+both sign-in and refresh). Its HTTP allowlist permits only `profile`, `labels`, `messages`
+list/minimal get, `messages.batchModify`, `messages.trash`, `messages.untrash`, `messages.send` and
+Google's token endpoint (never `DELETE`, `batchDelete`, `/upload/`, or label creation/deletion).
+`--test-label` refuses system labels, empty labels, labels holding more than `--max-label-messages`
+(default 10) messages, and messages already in `TRASH`, `SPAM` or `DRAFT`; the `batchModify` trash
+probe keeps `--test-label` attached so the message stays findable, and a `finally` block restores
+the message's original labels (recording any restore failure and warning on stderr). `--send-self`
+sends strictly to `profile.emailAddress`, never retries `messages.send`, and moves the sent test
+message to `TRASH` afterward when `gmail.modify` is held (unless `--keep-sent` is passed). The
+output JSON contains only counts, status codes, error reasons and system label names — no
+addresses, subjects, user label names/ids, message/thread ids or tokens.
 
 ## The store measurement
 
@@ -264,14 +298,18 @@ half its limit, so these gaps would have to matter a great deal to change the an
 ## Tests
 
 ```sh
-python3 -m unittest test_census test_gmail_probe -v
+python3 -m unittest test_census test_gmail_probe test_gmail_write_probe -v
 ```
 
-The probe's tests run it against a fake Gmail API, a fake token endpoint and a fake browser on
+The read-only probe's tests run `gmail_probe.py` against a fake Gmail API, a fake token endpoint and a fake browser on
 127.0.0.1: the sign-in with PKCE and its state, a broader grant refused and not kept, the read-only
 guard, the private token file, outages told apart from an expired token, rate limits retried,
 history too old, the large-message search, and no address, subject, label name, id or token in
-the output. The census's tests cover the fingerprints, the response splitter, the aggregation, and whole runs against a fake
+the output. `test_gmail_write_probe.py` tests `gmail_write_probe.py` offline the same way: its HTTP
+and scope allowlists, system/oversized/trashed label refusals, `batchModify` to `TRASH` with
+fallback to `messages.trash`/`untrash`, guaranteed `finally` restoration, `readonly+send` scope
+isolation, single-attempt self-addressed `messages.send` (never retried), and zero private values
+in the output. The census's tests cover the fingerprints, the response splitter, the aggregation, and whole runs against a fake
 connection: an iCloud-like and a Gmail-like account, a mailbox name sent as a literal, a dropped
 connection that recovers and one that does not, a mailbox that cannot be listed or opened,
 structures that cannot be fetched, a message listed but not returned, a mailbox left out by size, and the byte cap. They assert that only commands

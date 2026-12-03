@@ -64,6 +64,12 @@
 			"owner": "Falkicon",
 			"reason": "Standalone prototype test for the Gmail API probe (mail step B0), run manually via unittest beside the census",
 			"issue": "#1985"
+		},
+		{
+			"path": "docs/features/active/mail/prototype/test_gmail_write_probe.py",
+			"owner": "Falkicon",
+			"reason": "Standalone prototype test for the opt-in Gmail API write probe (mail step B0), run manually via unittest beside gmail_probe",
+			"issue": "#1985"
 		}
 	]
 }
