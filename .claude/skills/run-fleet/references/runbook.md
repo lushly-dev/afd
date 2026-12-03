@@ -2,8 +2,9 @@
 
 Detail for [`run-fleet`](../SKILL.md). `factory` is the plugin's command line, run from the
 repository root (`uv run --frozen --project endpoints/botcore/plugins/botcore-factory factory call
-...`); a cell uses `factory-cell`, which offers only `lane-status`, `issue-check` and
-`lane-enqueue`. The first `uv run` in a worktree builds that worktree's own plugin environment.
+...`); a cell uses `factory-cell`, which offers only status, intake and enqueue commands
+(`lane-status`, `issue-check`, `lane-enqueue`, the `lane-handoff` commands and the trunk
+checks). The first `uv run` in a worktree builds that worktree's own plugin environment.
 
 ## The cell brief
 
@@ -17,6 +18,10 @@ step 2 says, two reviewers first, one per provider (wait for them in this turn: 
 and repairs. Then run prepare-pr in lane mode: it records the review with
 scripts/review-record.mjs and enqueues with a title and body through factory-cell. End your
 turn once the branch is queued (or held); you are resumed only if it is ejected.
+Your shell inherits the T3 Code service's gateway route (foreman or session), which is not
+yours (until #3921): put FACTORY_GATEWAY_ROUTE=cell FACTORY_GATEWAY_TOKEN=
+FACTORY_GATEWAY_TOKEN_FILE=~/.config/factory-gateway/cell.token before `uv run` on every
+factory-cell call (lane-enqueue, the lane-handoff commands) and factory-gateway call.
 Run the tests you changed, not whole suites or reproduction loops: the lane's validation shares
 this host. A new or rebased worktree needs `pnpm install --frozen-lockfile` (start-session runs it)
 and a build of the packages your tests and the pre-queue typecheck import before they pass:
@@ -167,6 +172,17 @@ that hits a usage limit stalls while holding its claim. Dials (`dial-get`, `dial
   (#3893). Reload and restart the user service when idle (`systemctl --user daemon-reload` and
   `systemctl --user restart t3code`), and verify that a webhook-woken foreman session's first
   `factory call lane-status` succeeds without sourcing any shell file.
+
+- **Linux agent runner:** its T3 Code service carries the same drop-in with
+  `FACTORY_GATEWAY_ROUTE=session` and a `session` token, for the interactive sessions there.
+  Cells inherit that environment, since `delegate_task` and `t3_thread_launch` cannot apply
+  `build_cell_env`, so the cell brief has them name the `cell` route and token on each
+  `factory-cell` and `factory-gateway` call (until #3921). Any machine where cells run, the lane
+  host included while cells run there, therefore keeps `~/.config/factory-gateway/cell.token`
+  (mode `0600`) beside `read-only.token`. The prefix does not reach a cell's gateway MCP server
+  or `scripts/issue-claim.mjs`, which still run on the inherited route and token. A restart of
+  the service can end a turn or background command that is running, so restart it when no
+  thread there is mid-turn.
 
 - **Loam OS host (`validate_in = "machine"`):** when the adapter validates in Loam OS machines,
   the host service (`loam-os serve --http`) must be running on loopback with
