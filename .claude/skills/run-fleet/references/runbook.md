@@ -9,6 +9,7 @@ checks). The first `uv run` in a worktree builds that worktree's own plugin envi
 ## The cell brief
 
 ```
+Factory cell: <branch>
 Complete issue(s) #<n>: <acceptance>. Route: <model/effort>.
 First: git fetch origin '+refs/heads/main:refs/remotes/origin/main', then
 git switch -c <branch> origin/main, and start-session. The lane has claimed the issues;
@@ -48,6 +49,15 @@ Read .claude/skills/start-session/SKILL.md and .claude/skills/prepare-pr/SKILL.m
 listing may be truncated).
 Report the branch, the enqueue result, follow-up issues and anything left undone.
 ```
+
+In Claude Code the cell hook reads the brief's first line and marks the worktree from it before the
+cell's first command, so the cell's Bash never runs on the host's own GitHub sign-in. Keep it on a
+line of its own, with the branch `cell-register` took. Antigravity and Codex do not run that hook: a
+cell there keeps the host's sign-in in its own shell ([what is not
+covered](../../../../docs/operations/factory-gateway.md#cells-read-only-token-and-hooks)). A cell the hook stops ("This factory cell was not started")
+says what the host lacks: fix that, `lane-drop` the cell and start it again. On Windows every such
+cell is stopped once, at its first prompt: start the same session again in its worktree, which is
+marked by then, rather than dropping it.
 
 A cell whose worktree is still being prepared ten minutes after it started never will be:
 `task_cancel` it, `lane-drop` it and start it again. If `delegate_task`'s worktree isolation

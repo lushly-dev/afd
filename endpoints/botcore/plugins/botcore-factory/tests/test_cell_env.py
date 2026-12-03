@@ -484,6 +484,8 @@ def test_factory_cell_reaches_the_gateway_on_cell_under_an_inherited_foreman_rou
 
     monkeypatch.setattr(rg, "resolve_remote_client", fake_resolve)
     monkeypatch.setattr(cli, "build_factory_host", lambda name, context: object())
+    # test_cell_credentials.py covers the GitHub token; here it would stay in os.environ.
+    monkeypatch.setattr(cli, "bind_cell_github_env", lambda **_: None)
     monkeypatch.setattr(cli, "create_host_cli", fake_cli)
 
     monkeypatch.setenv("FACTORY_GATEWAY_ROUTE", "foreman")
@@ -578,6 +580,8 @@ def test_factory_cell_binds_cell_in_a_marked_worktree_under_owner(tmp_path, monk
     monkeypatch.setenv("FACTORY_GATEWAY_ROUTE", "owner")
     monkeypatch.setenv("FACTORY_GATEWAY_TOKEN", "owner-inline")
     monkeypatch.setattr(cli, "build_factory_host", lambda name, context: object())
+    # test_cell_credentials.py covers the GitHub token; here it would stay in os.environ.
+    monkeypatch.setattr(cli, "bind_cell_github_env", lambda **_: None)
     monkeypatch.setattr(cli, "create_host_cli", lambda host: lambda *, args, prog_name: None)
     monkeypatch.setattr(sys, "argv", ["factory-cell", "call", "lane-handoff", '{"session": true}'])
     cli.cell_cli()
@@ -628,6 +632,8 @@ def test_factory_cell_leaves_the_environment_alone_outside_call(tmp_path, monkey
 
     monkeypatch.setenv("FACTORY_GATEWAY_ROUTE", "foreman")
     monkeypatch.setattr(cli, "build_factory_host", lambda name, context: object())
+    # test_cell_credentials.py covers the GitHub token; here it would stay in os.environ.
+    monkeypatch.setattr(cli, "bind_cell_github_env", lambda **_: None)
     monkeypatch.setattr(cli, "create_host_cli", lambda host: lambda *, args, prog_name: None)
     monkeypatch.setattr(sys, "argv", ["factory-cell", "catalog"])
     cli.cell_cli()

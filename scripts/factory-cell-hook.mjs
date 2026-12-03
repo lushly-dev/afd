@@ -16,36 +16,53 @@
  * - On Claude Code `SessionStart`, validates source and destination descriptors (`O_NOFOLLOW`,
  *   `0600`/owner on POSIX, private ACL on Windows) before writing `GH_TOKEN` to `CLAUDE_ENV_FILE`.
  *
+ * - On every Claude Code `SessionStart`, also writes a guard (`factory-cell-guard.mjs`) that does nothing
+ *   until the worktree is a cell, and from then on puts each Bash command on the read-only token,
+ *   or on one GitHub refuses when there is none. `delegate_task` starts a cell before
+ *   `cell-attach` can mark its worktree, so `UserPromptSubmit` marks it from the brief's
+ *   `Factory cell: <branch>` line before the agent's first tool call (#4007).
+ *
  * Usage:
  *   node scripts/factory-cell-hook.mjs claude
+ *   node scripts/factory-cell-hook.mjs user-prompt
  *   node scripts/factory-cell-hook.mjs codex
  *   node scripts/factory-cell-hook.mjs guard-edit
  *   node scripts/factory-cell-hook.mjs session-start
  *   node scripts/factory-cell-hook.mjs codex-session-start
  */
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import {
-	chmodSync,
 	closeSync,
 	existsSync,
 	constants as fsConstants,
 	fstatSync,
 	lstatSync,
-	mkdirSync,
 	openSync,
 	readFileSync,
-	realpathSync,
 	statSync,
-	unlinkSync,
 	writeSync,
 } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { evaluateCellCommand, shellSingleQuote } from './factory-cell-command.mjs';
+import {
+	installCellExports,
+	installFirstSessionGuard,
+	netrcSignIn,
+	unresettableHeader,
+	writeCellMarker,
+} from './factory-cell-guard.mjs';
+import {
+	canonicalPath,
+	clearSessionInjection,
+	hasValidSessionInjection,
+	recordSessionInjection,
+	sessionGuardBase,
+	sessionProofDir,
+} from './factory-cell-session.mjs';
 
-export { evaluateCellCommand };
+export { clearSessionInjection, evaluateCellCommand };
 
 const DEFAULT_READ_ONLY_TOKEN_PARTS = ['.config', 'factory-gateway', 'read-only.token'];
 const ACTIVE_CELL_EXCLUDED_STATES = new Set(['merged', 'dropped']);
@@ -66,17 +83,15 @@ const PROTECTED_GUARDRAIL_PATHS = new Set([
 	'.codex/hooks.json',
 	'scripts/factory-cell-hook.mjs',
 	'scripts/factory-cell-command.mjs',
+	'scripts/factory-cell-guard.mjs',
+	'scripts/factory-cell-session.mjs',
 	'.factory/cell.json',
 ]);
-
-function canonicalPath(target) {
-	const resolved = resolve(target);
-	try {
-		return realpathSync(resolved);
-	} catch {
-		return resolved;
-	}
-}
+/** The line of a cell brief that names its branch (run-fleet's runbook, "The cell brief"). */
+const CELL_BRIEF_LINE = /^Factory cell:(.*)$/gmu;
+/** What T3 Code puts above a brief: these lines, and blank ones. */
+const T3_WRAPPER_LINE = /^(?:\[T3 Code:.*\]|Act as the .* sub-agent for this task\.)?$/u;
+const BRANCH_NAME = /^[^\s~^:?*[\\<>]+$/u;
 
 /**
  * Canonicalize a path even when its leaf (or intermediate directories) do not exist yet,
@@ -623,6 +638,7 @@ export function detectCellContext({
 				for (const cell of cells) {
 					if (!cell || typeof cell !== 'object') continue;
 					if (ACTIVE_CELL_EXCLUDED_STATES.has(cell.state)) continue;
+					if (cell.session === true) continue; // An interactive session's hand-off.
 					const branchMatches = Boolean(branch && cell.branch === branch);
 					const worktreeMatches = Boolean(
 						canonicalWorktree &&
@@ -820,186 +836,6 @@ export function appendPrivateEnvFile(
 	}
 }
 
-function sha256Hex(value) {
-	return createHash('sha256').update(String(value), 'utf8').digest('hex');
-}
-
-function sessionProofDir(env = process.env) {
-	return env.FACTORY_CELL_SESSION_DIR?.trim()
-		? resolve(env.FACTORY_CELL_SESSION_DIR.trim())
-		: join(tmpdir(), 'afd-factory-cell-sessions');
-}
-
-function sessionProofPath(sessionId, worktreeRoot, env = process.env) {
-	if (!sessionId || typeof sessionId !== 'string' || !sessionId.trim()) return null;
-	const scope = worktreeRoot ? canonicalPath(worktreeRoot) : '';
-	const key = sha256Hex(`${sessionId.trim()}\0${scope}`);
-	return join(sessionProofDir(env), `${key}.json`);
-}
-
-function sessionRevokedPath(sessionId, worktreeRoot, env = process.env) {
-	const path = sessionProofPath(sessionId, worktreeRoot, env);
-	return path ? `${path.slice(0, -'.json'.length)}.revoked` : null;
-}
-
-export function clearSessionInjection(sessionId, worktreeRoot, { env = process.env } = {}) {
-	const path = sessionProofPath(sessionId, worktreeRoot, env);
-	const revokedPath = sessionRevokedPath(sessionId, worktreeRoot, env);
-	if (!path) return { ok: true };
-	try {
-		unlinkSync(path);
-		return { ok: true };
-	} catch (error) {
-		if (error?.code === 'ENOENT') return { ok: true };
-		// Unlink failed (e.g., EACCES/EBUSY/EPERM on immutable file): try overwriting the proof file.
-		let fd = -1;
-		try {
-			const flags = fsConstants.O_WRONLY | fsConstants.O_TRUNC | (fsConstants.O_NOFOLLOW ?? 0);
-			fd = openSync(path, flags, 0o600);
-			const info = fstatSync(fd);
-			if (info.isFile()) {
-				writeSync(fd, '{"tokenHash":null,"revoked":true}\n', null, 'utf8');
-				return { ok: true };
-			}
-		} catch {
-			// Proof file itself is immutable or unwritable: fall through to sibling tombstone.
-		} finally {
-			if (fd >= 0) {
-				try {
-					closeSync(fd);
-				} catch {
-					// Ignore close errors.
-				}
-			}
-		}
-		// Fallback for immutable (e.g., macOS `uchg`) proof files retaining mode 0600 in a 0700 dir:
-		// write a sibling `.revoked` tombstone that `hasValidSessionInjection` checks before reading.
-		if (revokedPath) {
-			let rfd = -1;
-			try {
-				const rflags =
-					fsConstants.O_WRONLY |
-					fsConstants.O_CREAT |
-					fsConstants.O_TRUNC |
-					(fsConstants.O_NOFOLLOW ?? 0);
-				rfd = openSync(revokedPath, rflags, 0o600);
-				const rinfo = fstatSync(rfd);
-				if (rinfo.isFile()) {
-					writeSync(rfd, '{"revoked":true}\n', null, 'utf8');
-					return { ok: true };
-				}
-			} catch {
-				// Both proof mutation and sibling tombstone failed.
-			} finally {
-				if (rfd >= 0) {
-					try {
-						closeSync(rfd);
-					} catch {
-						// Ignore close errors.
-					}
-				}
-			}
-		}
-		return {
-			ok: false,
-			error: `Cannot invalidate prior session proof (${error?.code || error?.message || 'unknown error'}).`,
-		};
-	}
-}
-
-function recordSessionInjection(
-	sessionId,
-	worktreeRoot,
-	token,
-	{ env = process.env, platform = process.platform } = {}
-) {
-	const path = sessionProofPath(sessionId, worktreeRoot, env);
-	const revokedPath = sessionRevokedPath(sessionId, worktreeRoot, env);
-	if (!path) return;
-	const dir = dirname(path);
-	mkdirSync(dir, { recursive: true, mode: 0o700 });
-	if (platform !== 'win32') {
-		try {
-			chmodSync(dir, 0o700);
-		} catch {
-			// Best-effort tighten on pre-existing dir; verified on read below.
-		}
-	}
-	if (revokedPath) {
-		try {
-			unlinkSync(revokedPath);
-		} catch (error) {
-			if (error?.code !== 'ENOENT') return;
-		}
-	}
-	const payload = JSON.stringify({ tokenHash: sha256Hex(token) });
-	let fd = -1;
-	try {
-		const flags =
-			fsConstants.O_WRONLY |
-			fsConstants.O_CREAT |
-			fsConstants.O_TRUNC |
-			(fsConstants.O_NOFOLLOW ?? 0);
-		fd = openSync(path, flags, 0o600);
-		const info = fstatSync(fd);
-		if (info.isFile() && (platform === 'win32' || (info.mode & 0o077) === 0)) {
-			writeSync(fd, `${payload}\n`, null, 'utf8');
-		}
-	} catch {
-		// If proof cannot be recorded, PreToolUse will fail closed until fixed.
-	} finally {
-		if (fd >= 0) {
-			try {
-				closeSync(fd);
-			} catch {
-				// Ignore close errors.
-			}
-		}
-	}
-}
-
-function hasValidSessionInjection(
-	sessionId,
-	worktreeRoot,
-	token,
-	{ env = process.env, platform = process.platform } = {}
-) {
-	const path = sessionProofPath(sessionId, worktreeRoot, env);
-	const revokedPath = sessionRevokedPath(sessionId, worktreeRoot, env);
-	if (!path) return false;
-	if (revokedPath && existsSync(revokedPath)) return false;
-	let fd = -1;
-	try {
-		if (platform !== 'win32') {
-			const dirInfo = lstatSync(dirname(path));
-			if (!dirInfo.isDirectory() || (dirInfo.mode & 0o777) !== 0o700) return false;
-			if (typeof process.getuid === 'function' && dirInfo.uid !== process.getuid()) return false;
-		}
-		const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
-		fd = openSync(path, flags);
-		const info = fstatSync(fd);
-		if (!info.isFile()) return false;
-		if (platform !== 'win32') {
-			// Require exact owner-read-write (0600) so an immutable/read-only proof that
-			// `SessionStart` could neither unlink nor overwrite can never authorize `PreToolUse`.
-			if ((info.mode & 0o777) !== 0o600) return false;
-			if (typeof process.getuid === 'function' && info.uid !== process.getuid()) return false;
-		}
-		const parsed = JSON.parse(readFileSync(fd, 'utf8'));
-		return parsed?.tokenHash === sha256Hex(token);
-	} catch {
-		return false;
-	} finally {
-		if (fd >= 0) {
-			try {
-				closeSync(fd);
-			} catch {
-				// Ignore close errors.
-			}
-		}
-	}
-}
-
 /** Build the PreToolUse deny JSON envelope supported by both Claude Code and Codex. */
 export function denyEnvelope(reason) {
 	return {
@@ -1017,8 +853,8 @@ export function denyEnvelope(reason) {
  *   inherited `GH_TOKEN` with no configured read-only token is never trusted.
  * - If the process env already carries the exact configured token (`GH_TOKEN === loaded.token` or
  *   `GITHUB_TOKEN === loaded.token`), provenance is verified for any client/shell.
- * - For Codex or native PowerShell (neither sources bash `CLAUDE_ENV_FILE`), process env match is
- *   mandatory.
+ * - For Codex (no `CLAUDE_ENV_FILE`) or native PowerShell (given its variables only when every line
+ *   is a plain assignment, which this hook cannot prove), process env match is mandatory.
  * - For Claude Bash, requires a valid `SessionStart` proof record bound to `session_id`, worktree,
  *   and token hash proving `CLAUDE_ENV_FILE` received the configured read-only token.
  */
@@ -1129,6 +965,17 @@ export function evaluatePreToolUse(
 		home,
 		platform,
 	});
+	if (
+		isPowerShell &&
+		!tokenState.hasReadOnlyToken &&
+		existsSync(`${sessionGuardBase(event.session_id, cell.worktreeRoot, env)}.sh`)
+	) {
+		// Its other commands would reach GitHub through scripts and git on the inherited credential.
+		const reason =
+			"Refused in factory cell: PowerShell does not have the cell's read-only token in its first session. Use Bash.";
+		const code = 'POWERSHELL_NOT_GUARDED';
+		return { allow: false, code, reason, output: denyEnvelope(reason), cell };
+	}
 	const verdict = evaluateCellCommand(command, {
 		hasReadOnlyToken: tokenState.hasReadOnlyToken,
 		tokenRefusalCode: tokenState.code,
@@ -1214,6 +1061,62 @@ export function evaluateGuardEdit(
 }
 
 /**
+ * Handle Claude Code's `UserPromptSubmit`: a prompt with the brief's `Factory cell: <branch>` line
+ * makes this linked worktree a cell before the agent acts on it. Returns `{ block, reason }` when
+ * the session would not then be held to the read-only token, so the brief is never started on an
+ * inherited credential; `{}` otherwise, and for every other prompt.
+ */
+export function handleUserPrompt(
+	event,
+	{ cwd, env = process.env, platform = process.platform, home = homedir() } = {}
+) {
+	const prompt = String(event?.prompt ?? '');
+	const named = [...prompt.matchAll(CELL_BRIEF_LINE)].map(([, name]) => name.trim());
+	const branch = named.find((name) => BRANCH_NAME.test(name));
+	const lines = prompt.split('\n').map((line) => line.trim());
+	const head = lines.find((line) => !T3_WRAPPER_LINE.test(line));
+	// A prompt that only mentions the line is no brief.
+	if (!branch && !head?.startsWith('Factory cell:')) return {};
+	const stop = (why) => ({
+		block: true,
+		reason: `This factory cell was not started: ${why} Tell the foreman (docs/operations/factory-gateway.md, "Cells' read-only token and hooks").`,
+	});
+	const at = { cwd: event.cwd || cwd || env.CLAUDE_PROJECT_DIR || process.cwd(), env };
+	const cell = detectCellContext({ ...at, platform, home });
+	const root = cell.worktreeRoot;
+	if (!branch) {
+		return stop('the "Factory cell:" line of its brief does not name a branch.');
+	}
+	if (!root || !lstatSync(join(root, '.git')).isFile()) {
+		return stop('a cell runs in a linked worktree of its own, and this is not one.');
+	}
+	const netrc = netrcSignIn(home);
+	if (netrc) return stop(`${netrc} signs git in to github.com, and a cell's git would use it.`);
+	const header = unresettableHeader(root, platform);
+	if (header) return stop(`git is configured to send its own ${header}. Remove that setting.`);
+	const marked = existsSync(join(root, '.factory', 'cell.json'));
+	if (!marked) {
+		try {
+			writeCellMarker(root, branch);
+		} catch (error) {
+			return stop(`its marker could not be written (${error?.code || error?.message}).`);
+		}
+	}
+	const loaded = loadReadOnlyToken({ env, home, platform });
+	if (!loaded.ok) return stop(`it has no usable read-only token. ${loaded.error}`);
+	if (!hasValidSessionInjection(event.session_id, root, loaded.token, { env, platform })) {
+		return stop(
+			'its shell does not have the read-only token guard. Start its session again: the worktree is marked now.'
+		);
+	}
+	return marked
+		? {}
+		: {
+				context: `The "Factory cell: ${branch}" line made this worktree a factory cell: its Bash now holds the cells' read-only GitHub token. A cell does nothing about this. If this is an interactive session that only quoted a brief, tell the user to delete .factory/cell.json and start a new session.`,
+			};
+}
+
+/**
  * Handle `SessionStart` in Claude Code or Codex.
  * In Claude mode, invalidates any prior session proof before attempting injection, writes the
  * validated read-only token into `CLAUDE_ENV_FILE` through a validated private descriptor without
@@ -1237,10 +1140,29 @@ export function handleSessionStart(
 		platform,
 		home,
 	});
-	if (!cell.isCell) return { active: false, cell };
+	const envFile = mode === 'codex-session-start' ? null : env.CLAUDE_ENV_FILE?.trim();
+	const guarded = cell.isCell
+		? installCellExports(envFile, cell.worktreeRoot, platform)
+		: installFirstSessionGuard(envFile, cell.worktreeRoot, {
+				base: sessionGuardBase(event?.session_id, cell.worktreeRoot, env),
+				tokenPath: defaultReadOnlyTokenPath(env, home),
+				platform,
+			});
 
 	// Invalidate any stale injection proof for this session before attempting a fresh start/resume.
 	const cleared = clearSessionInjection(event?.session_id, cell.worktreeRoot, { env });
+	if (!cell.isCell) {
+		// The proof is for the marker a first session gets later: from the brief, or cell-attach.
+		const ready = guarded && cleared.ok ? loadReadOnlyToken({ env, home, platform }) : null;
+		if (ready?.ok) {
+			recordSessionInjection(event?.session_id, cell.worktreeRoot, ready.token, {
+				env,
+				platform,
+				firstSession: true,
+			});
+		}
+		return { active: false, cell };
+	}
 	if (!cleared.ok) {
 		return {
 			active: true,
@@ -1346,8 +1268,27 @@ function readStdinJson() {
 	}
 }
 
-/** Run the hook CLI entrypoint for a given mode (`claude`, `codex`, `guard-edit`, `session-start`, `codex-session-start`). */
+/** Run the hook CLI entrypoint for a given mode (`claude`, `codex`, `guard-edit`, `user-prompt`, `session-start`, `codex-session-start`). */
 export function runCli(mode = 'claude') {
+	if (mode === 'user-prompt') {
+		const event = readStdinJson();
+		let result;
+		try {
+			result = handleUserPrompt(event);
+		} catch (error) {
+			result = { block: true, reason: `Factory cell hook error (${error?.message}).` };
+		}
+		const output = result.block
+			? { decision: 'block', reason: result.reason }
+			: result.context && {
+					hookSpecificOutput: {
+						hookEventName: 'UserPromptSubmit',
+						additionalContext: result.context,
+					},
+				};
+		if (output) process.stdout.write(`${JSON.stringify(output)}\n`);
+		return;
+	}
 	try {
 		const event = readStdinJson();
 		if (mode === 'session-start' || mode === 'codex-session-start') {

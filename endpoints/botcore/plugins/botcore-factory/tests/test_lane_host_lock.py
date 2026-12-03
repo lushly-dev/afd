@@ -10,7 +10,8 @@ from test_lane import entry_of, events, queue, run_steps
 
 from botcore_factory.fixture_world import FIXTURE_LANE_PID
 from botcore_factory.lane import REVIEW_SLOT
-from botcore_factory.lane_process import host_lock, resume, run_loop
+from botcore_factory.lane_host import host_lock
+from botcore_factory.lane_process import resume, run_loop
 
 LUSHLY_PID = 5_555_001
 LUSHLY_JOB_PID = 5_555_002

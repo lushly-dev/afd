@@ -31,7 +31,7 @@ async def test_a_finished_run_s_numbers_and_their_change(make_run):
 
 async def test_the_open_run_is_computed_live_from_the_records(make_run):
     run = make_run("running", lane={"running": False, "runId": None})
-    from botcore_factory.lane_process import host_lock
+    from botcore_factory.lane_host import host_lock
 
     host_lock(run.factory()).release(FIXTURE_LANE_PID)
     run_loop(run.factory(), steps=3, sleep=lambda _: None, poll=0)

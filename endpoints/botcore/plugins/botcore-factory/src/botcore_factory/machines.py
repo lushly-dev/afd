@@ -23,7 +23,8 @@ from botcore_factory import capacity
 from botcore_factory.cells import seated
 from botcore_factory.claims import format_time, parse_time
 from botcore_factory.intake import read_backlog
-from botcore_factory.lane_process import host_lock, toolchain_mismatches
+from botcore_factory.lane_host import host_lock
+from botcore_factory.lane_process import toolchain_mismatches
 from botcore_factory.runtime import EXTERNAL, Factory, Refusal, call, fix_input
 from botcore_factory.world import LANE_HOST_VARIABLE, HostRecord, WorldError
 

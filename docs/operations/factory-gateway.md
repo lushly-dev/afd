@@ -288,10 +288,10 @@ credential control until G4/G5 removes the owner credential from cell hosts.
   `FACTORY_CELL_BRANCH`, and (when given a cell gateway token file) `FACTORY_GATEWAY_ROUTE=cell`.
   When the foreman calls `cell-attach` with `worktree`, `cells.attach` records `cell["worktree"]`
   in `state.json` and writes `<worktree>/.factory/cell.json` without following symlinks so the
-  worktree is recognized as a cell across branch switches and rebases. Note: T3 Code's
-  `delegate_task` does not yet expose an `env` parameter to inject `build_cell_env` before child
-  launch; cells without pre-injected env vars rely on `SessionStart` (`CLAUDE_ENV_FILE`) in Claude
-  Bash or use the gateway MCP read commands. `factory-cell` binds its own route whatever a cell
+  worktree is recognized as a cell across branch switches and rebases. T3 Code's `delegate_task`
+  has no `env` parameter, so it cannot apply `build_cell_env`, and it starts the cell before the
+  foreman knows the worktree: the next three points cover a cell started that way (#4007).
+  `factory-cell` binds its own route whatever a cell
   inherited (#3921): it keeps `FACTORY_GATEWAY_ROUTE=cell` with a usable credential, and
   otherwise clears the inherited token and points `FACTORY_GATEWAY_TOKEN_FILE` at
   `FACTORY_GATEWAY_CELL_TOKEN_FILE` or `~/.config/factory-gateway/cell.token`, so a missing
@@ -299,6 +299,45 @@ credential control until G4/G5 removes the owner credential from cell hosts.
   or `owner` route is kept only for an interactive session: a `"session": true` hand-off, or a
   machine with no cell token file, and never in a worktree with `.factory/cell.json` or under
   `FACTORY_CELL`.
+- **`factory-cell`'s own `gh` and `git`:** every call that runs on the `cell` route, and any
+  `factory` or `factory-cell` call in a marked worktree, first clears inherited GitHub credentials
+  and takes the read-only token. `gh` prefers it to a stored sign-in; `git` gets a configuration
+  whose only credential helper answers for `github.com` with it, reaches GitHub over HTTPS and has
+  no SSH, and whose authorization headers are reset. Without a usable token, or where the account's
+  `.netrc` signs git in to `github.com` (git asks it before any helper), the call refuses
+  `READ_ONLY_TOKEN_UNAVAILABLE` before anything reaches GitHub. An interactive session's
+  `"session": true` hand-off keeps its own sign-in when the route it inherited is `session` or
+  `owner`. On another route, such as the `foreman` route a lane host's service passes down, it is a
+  cell's call: set `FACTORY_GATEWAY_ROUTE=session` for it, or it takes the read-only token.
+- **A cell's first session:** the brief's line `Factory cell: <branch>`
+  ([the cell brief](../../.claude/skills/run-fleet/references/runbook.md#the-cell-brief)) is what
+  marks it. Claude Code's `UserPromptSubmit` hook writes `.factory/cell.json` from that line
+  before the agent's first tool call, and stops the prompt when a brief's first line names no branch, the
+  worktree is the primary checkout, the marker cannot be written, the read-only token or its guard
+  (next point) is missing, or a `.netrc` signs git in to `github.com`. A brief without the line
+  starts an unmarked session until `cell-attach`. An interactive session that quotes the line is
+  marked too, when it names a branch, and told so: delete `.factory/cell.json` and start a new session.
+- **The guard in a cell's Bash:** in a session that is not a cell yet, `SessionStart` adds one line
+  to `CLAUDE_ENV_FILE`, which each Bash command runs first. It does nothing until the worktree is
+  marked. From then on, for the rest of the session, it runs a script in the private session folder
+  that gives the command, and anything it starts, the read-only token and the same `git`
+  configuration, or a `GH_TOKEN` GitHub refuses when there is no token. Neither file holds a secret.
+  A session that is a cell when it starts gets the same as plain assignments instead, which Claude
+  Code also gives its PowerShell tool.
+- **Not covered** (until G4/G5 takes the owner's credential off cell hosts):
+  - Antigravity runs none of these hooks and Codex has neither an env file nor the prompt hook, so a
+    cell or a second reviewer running there keeps the host's sign-in in its own shell, unless
+    `build_cell_env` launched it (#4012). Its `factory-cell` calls do not.
+  - In a Claude Code first session the guard reaches Bash alone, so PowerShell is refused. On Windows
+    there is no guard: the first prompt marks the worktree and is stopped, and the same session works
+    once started again.
+  - A program that reads the account's stored credential itself.
+- **`FACTORY_LANE_HOST`:** reading it takes the "Variables: Read-only" permission, which the
+  token need not have. Refused it, `factory-cell` takes the host from the status the lane publishes
+  to `refs/factory/handoff/status` (#4006). That status can be older than a move of the lane, so it
+  can name this machine only while this repository's lane runs here; otherwise the call fails with
+  the refusal. A lane left running on its old host stops at its next merge, so until then, or until
+  the new host's lane publishes, a cell there still enqueues to it: stop the lane before moving it.
 - **Claude Code hooks (`.claude/settings.json`):**
   - Wrapped in a fail-closed `node -e` loader that verifies `.git` beside
     `scripts/factory-cell-hook.mjs` and exits `2` on any load or syntax error.
@@ -312,7 +351,7 @@ credential control until G4/G5 removes the owner credential from cell hosts.
     `git subtree push` / `git config alias.*` pushes, refuses `gh` auth mutations (and
     `gh auth status -t`/`--show-token`), `gh alias`/`gh extension`, and token tampering, and
     requires verified read-only token provenance (`SessionStart` proof for Claude Bash; matching
-    process `GH_TOKEN` for PowerShell, which does not source bash `CLAUDE_ENV_FILE`) before
+    process `GH_TOKEN` for PowerShell, whose environment the hook cannot prove) before
     allowing remaining `gh` reads.
   - `PreToolUse` on `Write|Edit` (`guard-edit`) refuses Write/Edit tool changes (not shell edits)
     to `.claude/settings.json`, `.claude/settings.local.json`, `.codex/hooks.json`,

@@ -29,8 +29,9 @@ from botcore_factory.events import open_events, view
 from botcore_factory.intake import Backlog, dispatchable, read_backlog
 from botcore_factory.labels import NEEDS_OWNER
 from botcore_factory.lane_base import counted_ejections
+from botcore_factory.lane_host import read_lane_host
 from botcore_factory.runtime import EXTERNAL, Factory, Refusal, call, fix_input, paginate
-from botcore_factory.world import LANE_HOST_VARIABLE, Plan, WorldError
+from botcore_factory.world import Plan, WorldError
 
 CELL_FIELDS = (
     "branch",
@@ -146,7 +147,7 @@ def lane_status(factory: Factory, limit: int | None, cursor: str | None) -> dict
     state = factory.store.read()
     backlog = read_backlog(factory)
     host_id = world.machine.alias()
-    lane_host = world.github.get_variable(LANE_HOST_VARIABLE)
+    lane_host = read_lane_host(factory)
     is_lane_host = lane_host in world.machine.names()
     lane = state["lane"]
     plans = plans_or_refusal(factory)  # One read, so stalePlans and canStartCell agree.

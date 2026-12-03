@@ -12,12 +12,16 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import secrets
+import shutil
 import stat
 from collections.abc import Mapping, MutableMapping
 from pathlib import Path
 
 from botcore_factory.private_files import read_private_key_with_mtime
+from botcore_factory.real_run import run_process
+from botcore_factory.world import WorldError
 
 #: Marks a shell/agent process as running inside a factory cell.
 CELL_FLAG_ENV = "FACTORY_CELL"
@@ -31,13 +35,29 @@ READ_ONLY_TOKEN_FILE_ENV = "FACTORY_CELL_READ_ONLY_TOKEN_FILE"
 CELL_GATEWAY_TOKEN_FILE_ENV = "FACTORY_GATEWAY_CELL_TOKEN_FILE"
 #: Relative path of the gitignored cell marker file inside a cell worktree.
 CELL_MARKER_RELPATH = Path(".factory") / "cell.json"
-#: Inherited GitHub and gateway credential keys cleared before injecting cell credentials.
-_CLEARED_PARENT_CRED_ENV = (
+#: Inherited GitHub credential keys cleared before a cell gets its read-only token.
+_CLEARED_GITHUB_ENV = (
     "GH_TOKEN",
     "GITHUB_TOKEN",
     "GH_ENTERPRISE_TOKEN",
     "GITHUB_ENTERPRISE_TOKEN",
     "GH_HOST",
+)
+#: A cell's git configuration, laid over the account's: no credential helper but one that gives
+#: github.com the read-only token, and no SSH key. ``scripts/factory-cell-hook.mjs`` gives a
+#: cell's Bash the same.
+_CELL_GIT_CONFIG = (
+    ("credential.helper", ""),
+    (
+        "credential.https://github.com.helper",
+        '!f() { test "$1" = get && echo username=x-access-token && echo "password=$GH_TOKEN"; }; f',
+    ),
+    ("http.https://github.com/.extraheader", ""),
+    ("url.https://github.com/.insteadOf", "git@github.com:"),
+    ("url.https://github.com/.insteadOf", "ssh://git@github.com/"),
+)
+#: Inherited gateway credential keys cleared before injecting cell credentials.
+_CLEARED_GATEWAY_ENV = (
     "FACTORY_GATEWAY_TOKEN",
     "FACTORY_GATEWAY_TOKEN_FILE",
     "FACTORY_GATEWAY_ROUTE",
@@ -80,7 +100,9 @@ def _cell_gateway_token_file(env: Mapping[str, str]) -> str:
         return override or "~/.config/factory-gateway/cell.token"
 
 
-def _is_cell_process(env: Mapping[str, str]) -> bool:
+def is_cell_process(env: Mapping[str, str] | None = None) -> bool:
+    """Whether the environment itself says this process is a cell's."""
+    env = os.environ if env is None else env
     return env.get(CELL_FLAG_ENV) == "1" or bool((env.get(CELL_BRANCH_ENV) or "").strip())
 
 
@@ -113,7 +135,7 @@ def bind_cell_gateway_env(
     explicit = target.get(CELL_GATEWAY_TOKEN_FILE_ENV, "").strip()
     route = (target.get("FACTORY_GATEWAY_ROUTE") or "").strip().strip("/")
     cell_file = _cell_gateway_token_file(target)
-    if route in ("session", "owner") and not explicit and not cell and not _is_cell_process(target):
+    if route in ("session", "owner") and not explicit and not cell and not is_cell_process(target):
         if session_call:
             return
         path = Path(cell_file)
@@ -173,6 +195,73 @@ def load_cell_read_only_token(
     return token, path, mtime
 
 
+def _header_resets(env: Mapping[str, str], cwd: Path | None) -> list[tuple[str, str]]:
+    """The checkout's and account's own authorization headers, each reset by its own key: git
+    sends them whatever the credential helper says, and a more specific URL wins."""
+    if shutil.which("git", path=env.get("PATH")) is None:
+        return []
+    pattern = r"^http\.(.*\.)?extraheader$"
+    try:
+        found = run_process(
+            ["git", "config", "--name-only", "--get-regexp", pattern],
+            cwd=None if cwd is None else str(cwd),
+            env=env,
+        )
+    except WorldError as exc:
+        raise ValueError(str(exc)) from exc
+    if found.returncode not in (0, 1):  # 1 is "none set".
+        raise ValueError("git could not read its configuration")
+    return [(key, "") for key in dict.fromkeys(found.stdout.splitlines()) if key]
+
+
+def _refuse_netrc(env: Mapping[str, str]) -> None:
+    """git asks the account's netrc file before any helper, and no setting turns that off."""
+    home = env.get("HOME") or env.get("USERPROFILE")
+    for name in (".netrc", "_netrc"):
+        path = (Path(home) if home else Path.home()) / name
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if re.search(r"(?:^|\s)(?:machine\s+github\.com|default)(?:\s|$)", text, re.IGNORECASE):
+            raise ValueError(f"{path} signs git in to github.com, and a cell's git would use it")
+
+
+def _apply_read_only_github(
+    env: MutableMapping[str, str], token: str, cwd: Path | None = None
+) -> None:
+    """Make ``token`` the only GitHub credential ``gh`` and ``git`` find. ``gh`` prefers
+    ``GH_TOKEN`` to a stored sign-in; git is given its own configuration over the account's."""
+    _refuse_netrc(env)
+    config = [*_CELL_GIT_CONFIG, *_header_resets(env, cwd)]
+    for key in _CLEARED_GITHUB_ENV:
+        env.pop(key, None)
+    env["GH_TOKEN"] = token
+    env["GITHUB_TOKEN"] = token
+    for index, (key, value) in enumerate(config):
+        env[f"GIT_CONFIG_KEY_{index}"] = key
+        env[f"GIT_CONFIG_VALUE_{index}"] = value
+    env["GIT_CONFIG_COUNT"] = str(len(config))
+    env["GIT_SSH_COMMAND"] = "false"
+    env["GIT_ASKPASS"] = ""  # Set but empty, so git does not go on to SSH_ASKPASS.
+    env["GIT_TERMINAL_PROMPT"] = "0"
+
+
+def bind_cell_github_env(
+    env: MutableMapping[str, str] | None = None, cwd: Path | None = None
+) -> None:
+    """Put this process, and every ``gh`` and ``git`` it starts, on the read-only token (#4007).
+
+    ``factory-cell``'s own ``gh`` calls never pass through the cell hooks, so whatever credential
+    the T3 Code service passed down would serve them. Raises ``OSError`` or ``ValueError``, with
+    the environment unchanged, when there is no usable read-only token or git would use another
+    credential: the caller refuses. ``cwd`` is the checkout whose git configuration applies.
+    """
+    target: MutableMapping[str, str] = os.environ if env is None else env
+    token, _, _ = load_cell_read_only_token(env=target)
+    _apply_read_only_github(target, token, cwd)
+
+
 def build_cell_env(
     branch: str,
     *,
@@ -200,15 +289,14 @@ def build_cell_env(
         _validate_token_text(raw_gw, str(gw_path))
 
     result = dict(source)
-    for key in _CLEARED_PARENT_CRED_ENV:
+    for key in _CLEARED_GATEWAY_ENV:
         result.pop(key, None)
+    _apply_read_only_github(result, token)
     if resolved_path is not None:
         # Avoid leaving an inherited inline token beside an explicit token_file.
         result.pop(READ_ONLY_TOKEN_ENV, None)
     result[CELL_FLAG_ENV] = "1"
     result[CELL_BRANCH_ENV] = branch.strip()
-    result["GH_TOKEN"] = token
-    result["GITHUB_TOKEN"] = token
     if resolved_path is not None:
         result[READ_ONLY_TOKEN_FILE_ENV] = str(resolved_path)
     if gw_path is not None:

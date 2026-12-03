@@ -29,10 +29,11 @@ from botcore_factory.changes import ChangeSubmission
 from botcore_factory.claims import format_time
 from botcore_factory.events import answer, emit
 from botcore_factory.lane_base import MERGE_QUEUED, open_index
+from botcore_factory.lane_host import read_lane_host
 from botcore_factory.real_gateway import strip_closing_lines
 from botcore_factory.runtime import EXTERNAL, STOP, Factory, Refusal, call, fix_input
 from botcore_factory.trunk_commands import CONFLICT_LIST_LIMIT, format_conflict_list
-from botcore_factory.world import LANE_HOST_VARIABLE, GatewayUnavailable, Issue, WorldError
+from botcore_factory.world import GatewayUnavailable, Issue, WorldError
 
 FIRST_LINES = 20
 MAX_SESSION_ISSUES = 50
@@ -66,7 +67,7 @@ def _worktree(factory: Factory, worktree: str) -> tuple[str, str]:
 
 def _check_host(factory: Factory) -> None:
     world = factory.world
-    lane_host, me = world.github.get_variable(LANE_HOST_VARIABLE), world.machine.alias()
+    lane_host, me = read_lane_host(factory), world.machine.alias()
     if lane_host not in world.machine.names():
         where = f"the lane host is {lane_host}" if lane_host else "no lane host is set"
         raise Refusal(
