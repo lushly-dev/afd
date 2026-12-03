@@ -338,12 +338,12 @@ the decisions taken since.
 - The Botcore release that carries the commands, installed on each machine (the maintainer's):
   `lushly-botcore` 0.10.0 published 2026-11-26 (#2615); on that day one machine's settings named a
   checkout for the hourly collection. As of 2026-11-30, 0.15.0 is installed on Hero, random, the
-  MacBook Air, shadow-1 and shadow-3; Ghostwheel and shadow-2 are not yet verified.
+  MacBook Air, shadow-1 and shadow-3, and on 2026-12-02 on shadow-2. Ghostwheel has no
+  installed Botcore; the lane environments in its checkout run the checkout's own (0.17.0).
 
-- Naming the verdict in this repository's `botcore.toml` (the maintainer's): not started; follows
-  the release. Once that Botcore is installed on every machine, add `[gate_outcome]
-  verdict_workflows = ["ci-ok.yml"]`; an older Botcore refuses a key it does not know, so it
-  cannot go in before.
+- Naming the verdict in this repository's `botcore.toml`: `[gate_outcome] verdict_workflows =
+  ["ci-ok.yml"]` added on 2026-12-02, once no machine ran a Botcore before 0.10.0; those
+  versions reject the section.
 
 ## Phase 2. Findings to checks
 
