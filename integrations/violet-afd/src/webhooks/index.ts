@@ -23,9 +23,20 @@ export {
 	classifyBlockedAddress,
 	validateWebhookUrl,
 	type LookupFn,
+	type ResolvedAddress,
 	type UrlPolicyOptions,
 	type UrlPolicyResult,
 } from './url-policy.js';
+
+export {
+	createPinnedLookup,
+	describeWebhookError,
+	postPinnedWebhook,
+	type PinnedWebhookRequestOptions,
+	type PinnedWebhookResponse,
+	type PinnedWebhookTransport,
+	type PinnedWebhookTransportRequest,
+} from './pinned-request.js';
 
 export {
 	WebhookDispatcher,

@@ -20,6 +20,7 @@ const ApiKeysCheckOutputSchema = z.object({
 			scopes: z.array(z.string()),
 			node: z.string().nullable().optional(),
 			rateLimit: z.number().optional(),
+			expiresAt: z.string().optional(),
 			revokedAt: z.string().optional(),
 		}),
 	),

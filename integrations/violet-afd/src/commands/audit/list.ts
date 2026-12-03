@@ -18,6 +18,16 @@ import type { CommandContext, CommandDefinition } from '../registry.js';
 export const MAX_AUDIT_PAGE = 500;
 
 /**
+ * Credential lifecycle events are not node events; exclude them from node-filtered queries before
+ * pagination and day counting so even a node literally named `key:<id>` never mixes key events
+ * into node or subtree audit history (#3819).
+ */
+const KEY_AUDIT_EVENT_TYPES = new Set<AuditEventType>(['api_key_created', 'api_key_revoked']);
+const NON_KEY_AUDIT_EVENT_TYPES: AuditEventType[] = AuditEventTypeSchema.options.filter(
+	(type) => !KEY_AUDIT_EVENT_TYPES.has(type),
+);
+
+/**
  * Input schema for audit.list command
  */
 const InputSchema = z.object({
@@ -294,6 +304,39 @@ export const auditListCommand: CommandDefinition<typeof InputSchema, Output> = {
 			}
 		}
 
+		let eventTypes = input.eventTypes;
+		if (nodeIds) {
+			eventTypes = eventTypes
+				? eventTypes.filter((type) => !KEY_AUDIT_EVENT_TYPES.has(type))
+				: NON_KEY_AUDIT_EVENT_TYPES;
+			if (eventTypes.length === 0) {
+				const scope = input.nodeId
+					? ` on ${input.nodeId}${input.subtree ? ` and ${(nodeIds?.length ?? 1) - 1} descendant(s)` : ''}`
+					: '';
+				return success(
+					{
+						events: [],
+						days: [],
+						summary: {
+							total: 0,
+							byType: {},
+							...range,
+							nodes: nodeIds,
+						},
+						page: {
+							offset: input.offset,
+							limit: input.limit,
+							returned: 0,
+							nextOffset: null,
+						},
+					},
+					{
+						reasoning: `0 event(s)${scope} over 0 day(s); showing none`,
+					},
+				);
+			}
+		}
+
 		let events: AuditEvent[];
 		let total: number;
 		let dayCounts: AuditDayCount[];
@@ -302,7 +345,7 @@ export const auditListCommand: CommandDefinition<typeof InputSchema, Output> = {
 			const page = await db.queryAuditEvents({
 				nodeIds,
 				tokenId: input.tokenId,
-				eventTypes: input.eventTypes,
+				eventTypes,
 				actor: input.actor,
 				...range,
 				limit: input.limit,
@@ -316,10 +359,10 @@ export const auditListCommand: CommandDefinition<typeof InputSchema, Output> = {
 			// Query node-scoped non-webhook rows by nodeIds, and separately include webhook rows
 			// whose recorded nodeFilter lies in the requested in-branch node set.
 			const allowedSet = new Set(nodeIds ?? []);
-			const requestedTypes = input.eventTypes;
+			const requestedTypes = eventTypes;
 			const nonWebhookTypes = requestedTypes
 				? requestedTypes.filter((t) => !WEBHOOK_AUDIT_TYPE_SET.has(t))
-				: [...NON_WEBHOOK_AUDIT_TYPES];
+				: NON_WEBHOOK_AUDIT_TYPES.filter((t) => !KEY_AUDIT_EVENT_TYPES.has(t));
 			const webhookTypes = requestedTypes
 				? requestedTypes.filter((t) => WEBHOOK_AUDIT_TYPE_SET.has(t))
 				: [...WEBHOOK_AUDIT_TYPES];

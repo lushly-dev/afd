@@ -125,6 +125,8 @@ export const AuditEventTypeSchema = z.enum([
 	'webhook_updated',
 	'webhook_deleted',
 	'specimen_map_updated',
+	'api_key_created',
+	'api_key_revoked',
 ]);
 
 export type AuditEventType = z.infer<typeof AuditEventTypeSchema>;

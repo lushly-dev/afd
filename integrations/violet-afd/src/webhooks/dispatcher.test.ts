@@ -1,9 +1,15 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { createMemoryDatabase } from '@lushly-dev/violet-core/engine';
 import type { Webhook, WebhookEvent } from '@lushly-dev/violet-core/types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebhookDispatcher } from './dispatcher.js';
+import type { PinnedWebhookTransport, PinnedWebhookTransportRequest } from './pinned-request.js';
 
 const publicLookup = async () => [{ address: '93.184.216.34', family: 4 }];
+
+const okTransport = (status = 200): PinnedWebhookTransport =>
+	vi.fn(async () => ({ status, redirected: status >= 300 && status < 400 }));
 
 const event: WebhookEvent = {
 	id: 'evt_1',
@@ -52,16 +58,16 @@ describe('WebhookDispatcher', () => {
 	describe('SSRF protection', () => {
 		it('refuses to deliver when the host now resolves to a private address (DNS rebinding)', async () => {
 			await db.createWebhook(makeWebhook('wh_1'));
-			const fetchMock = vi.fn(async () => new Response('ok', { status: 200 }));
+			const transportMock = okTransport(200);
 			const dispatcher = new WebhookDispatcher({
 				db,
-				fetch: fetchMock,
+				transport: transportMock,
 				lookup: async () => [{ address: '169.254.169.254', family: 4 }],
 			});
 
 			const deliveryId = await deliverOnce(dispatcher, db);
 
-			expect(fetchMock).not.toHaveBeenCalled();
+			expect(transportMock).not.toHaveBeenCalled();
 			const delivery = await db.getDelivery(deliveryId);
 			expect(delivery?.status).toBeNull();
 			expect(delivery?.response).toMatch(/^Blocked:/);
@@ -73,80 +79,104 @@ describe('WebhookDispatcher', () => {
 			const lookup = vi.fn(async () =>
 				rebound ? [{ address: '10.0.0.7', family: 4 }] : [{ address: '93.184.216.34', family: 4 }],
 			);
-			const fetchMock = vi.fn(async () => new Response(null, { status: 500 }));
-			const dispatcher = new WebhookDispatcher({ db, fetch: fetchMock, lookup });
+			const transportMock = okTransport(500);
+			const dispatcher = new WebhookDispatcher({ db, transport: transportMock, lookup });
 
 			const deliveryId = await deliverOnce(dispatcher, db);
-			expect(fetchMock).toHaveBeenCalledTimes(1);
+			expect(transportMock).toHaveBeenCalledTimes(1);
 
 			rebound = true;
 			const retry = await dispatcher.retryDelivery(deliveryId);
 
 			expect(lookup).toHaveBeenCalledTimes(2);
-			expect(fetchMock).toHaveBeenCalledTimes(1);
+			expect(transportMock).toHaveBeenCalledTimes(1);
 			expect(retry.success).toBe(false);
 			expect(retry.response).toMatch(/^Blocked:/);
 		});
 
-		it('refuses to deliver to a webhook whose stored URL is a private literal', async () => {
-			await db.createWebhook(makeWebhook('wh_1', { url: 'https://192.168.1.5/hook' }));
-			const fetchMock = vi.fn(async () => new Response('ok', { status: 200 }));
-			const dispatcher = new WebhookDispatcher({ db, fetch: fetchMock, lookup: publicLookup });
+		it('passes validated pinned addresses and lookup to the transport on every public delivery', async () => {
+			await db.createWebhook(makeWebhook('wh_1'));
+			let seenRequest: PinnedWebhookTransportRequest | undefined;
+			const transportMock = vi.fn(async (req: PinnedWebhookTransportRequest) => {
+				seenRequest = req;
+				return { status: 200, redirected: false };
+			});
+			const dispatcher = new WebhookDispatcher({
+				db,
+				transport: transportMock,
+				lookup: publicLookup,
+			});
 
 			await deliverOnce(dispatcher, db);
 
-			expect(fetchMock).not.toHaveBeenCalled();
+			expect(transportMock).toHaveBeenCalledTimes(1);
+			expect(seenRequest?.addresses).toEqual([{ address: '93.184.216.34', family: 4 }]);
+			expect(typeof seenRequest?.lookup).toBe('function');
+		});
+
+		it('refuses to deliver to a webhook whose stored URL is a private literal', async () => {
+			await db.createWebhook(makeWebhook('wh_1', { url: 'https://192.168.1.5/hook' }));
+			const transportMock = okTransport(200);
+			const dispatcher = new WebhookDispatcher({
+				db,
+				transport: transportMock,
+				lookup: publicLookup,
+			});
+
+			await deliverOnce(dispatcher, db);
+
+			expect(transportMock).not.toHaveBeenCalled();
 		});
 
 		it('allows private destinations only with the explicit allowPrivate option', async () => {
 			await db.createWebhook(makeWebhook('wh_1', { url: 'https://192.168.1.5/hook' }));
-			const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
-			const dispatcher = new WebhookDispatcher({ db, fetch: fetchMock, allowPrivate: true });
+			const transportMock = okTransport(204);
+			const dispatcher = new WebhookDispatcher({
+				db,
+				transport: transportMock,
+				allowPrivate: true,
+			});
 
 			await deliverOnce(dispatcher, db);
 
-			expect(fetchMock).toHaveBeenCalledTimes(1);
+			expect(transportMock).toHaveBeenCalledTimes(1);
 		});
 
 		it('allows private destinations when VIOLET_WEBHOOK_ALLOW_PRIVATE=1', async () => {
 			vi.stubEnv('VIOLET_WEBHOOK_ALLOW_PRIVATE', '1');
 			await db.createWebhook(makeWebhook('wh_1', { url: 'https://192.168.1.5/hook' }));
-			const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
-			const dispatcher = new WebhookDispatcher({ db, fetch: fetchMock });
+			const transportMock = okTransport(204);
+			const dispatcher = new WebhookDispatcher({ db, transport: transportMock });
 
 			await deliverOnce(dispatcher, db);
 
-			expect(fetchMock).toHaveBeenCalledTimes(1);
+			expect(transportMock).toHaveBeenCalledTimes(1);
 		});
 
 		it('keeps delivering to explicit dev loopback hosts without DNS checks', async () => {
 			await db.createWebhook(makeWebhook('wh_1', { url: 'http://localhost:9999/hook' }));
 			const lookup = vi.fn(publicLookup);
-			const fetchMock = vi.fn(async () => new Response(null, { status: 200 }));
-			const dispatcher = new WebhookDispatcher({ db, fetch: fetchMock, lookup });
+			const transportMock = okTransport(200);
+			const dispatcher = new WebhookDispatcher({ db, transport: transportMock, lookup });
 
 			await deliverOnce(dispatcher, db);
 
-			expect(fetchMock).toHaveBeenCalledTimes(1);
+			expect(transportMock).toHaveBeenCalledTimes(1);
 			expect(lookup).not.toHaveBeenCalled();
 		});
 
 		it('does not follow redirects and records a 3xx as a failed delivery', async () => {
 			await db.createWebhook(makeWebhook('wh_1'));
-			const fetchMock = vi.fn(
-				async () =>
-					new Response(null, {
-						status: 302,
-						headers: { location: 'http://169.254.169.254/latest/meta-data/' },
-					}),
-			);
-			const dispatcher = new WebhookDispatcher({ db, fetch: fetchMock, lookup: publicLookup });
+			const transportMock = okTransport(302);
+			const dispatcher = new WebhookDispatcher({
+				db,
+				transport: transportMock,
+				lookup: publicLookup,
+			});
 
 			const deliveryId = await deliverOnce(dispatcher, db);
 
-			expect(fetchMock).toHaveBeenCalledTimes(1);
-			const init = (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1];
-			expect(init.redirect).toBe('manual');
+			expect(transportMock).toHaveBeenCalledTimes(1);
 
 			const delivery = await db.getDelivery(deliveryId);
 			expect(delivery?.status).toBe(302);
@@ -158,51 +188,68 @@ describe('WebhookDispatcher', () => {
 
 	describe('response handling', () => {
 		it('never persists the target response body', async () => {
-			await db.createWebhook(makeWebhook('wh_1'));
-			const fetchMock = vi.fn(
-				async () => new Response('INTERNAL-SECRET-BODY stack trace ...', { status: 500 }),
-			);
-			const dispatcher = new WebhookDispatcher({ db, fetch: fetchMock, lookup: publicLookup });
+			const server = createServer((_req, res) => {
+				res.writeHead(500);
+				res.end('INTERNAL-SECRET-BODY stack trace ...');
+			});
+			await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+			const port = (server.address() as AddressInfo).port;
 
-			const deliveryId = await deliverOnce(dispatcher, db);
+			try {
+				await db.createWebhook(makeWebhook('wh_1', { url: `http://127.0.0.1:${port}/hook` }));
+				const dispatcher = new WebhookDispatcher({ db });
 
-			const delivery = await db.getDelivery(deliveryId);
-			expect(delivery?.status).toBe(500);
-			expect(delivery?.response).toBe('HTTP 500');
-			expect(JSON.stringify(delivery)).not.toContain('INTERNAL-SECRET-BODY');
+				const deliveryId = await deliverOnce(dispatcher, db);
+
+				const delivery = await db.getDelivery(deliveryId);
+				expect(delivery?.status).toBe(500);
+				expect(delivery?.response).toBe('HTTP 500');
+				expect(JSON.stringify(delivery)).not.toContain('INTERNAL-SECRET-BODY');
+			} finally {
+				await new Promise<void>((resolve, reject) =>
+					server.close((err) => (err ? reject(err) : resolve())),
+				);
+			}
 		});
 
-		it('does not read the response body (it cancels it)', async () => {
-			await db.createWebhook(makeWebhook('wh_1'));
-			const text = vi.fn(async () => 'should not be read');
-			const cancel = vi.fn(async () => {});
-			const fetchMock = vi.fn(async () => ({
-				status: 200,
-				ok: true,
-				type: 'basic',
-				body: { cancel },
-				text,
-			})) as unknown as typeof fetch;
-			const dispatcher = new WebhookDispatcher({ db, fetch: fetchMock, lookup: publicLookup });
+		it('discards the response body without storing it on success', async () => {
+			const server = createServer((_req, res) => {
+				res.writeHead(200);
+				res.end('should not be stored');
+			});
+			await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+			const port = (server.address() as AddressInfo).port;
 
-			const deliveryId = await deliverOnce(dispatcher, db);
+			try {
+				await db.createWebhook(makeWebhook('wh_1', { url: `http://127.0.0.1:${port}/hook` }));
+				const dispatcher = new WebhookDispatcher({ db });
 
-			expect(text).not.toHaveBeenCalled();
-			expect(cancel).toHaveBeenCalled();
-			const delivery = await db.getDelivery(deliveryId);
-			expect(delivery?.status).toBe(200);
-			expect(delivery?.response).toBeUndefined();
-			expect(delivery?.deliveredAt).toBeDefined();
+				const deliveryId = await deliverOnce(dispatcher, db);
+
+				const delivery = await db.getDelivery(deliveryId);
+				expect(delivery?.status).toBe(200);
+				expect(delivery?.response).toBeUndefined();
+				expect(delivery?.deliveredAt).toBeDefined();
+				expect(JSON.stringify(delivery)).not.toContain('should not be stored');
+			} finally {
+				await new Promise<void>((resolve, reject) =>
+					server.close((err) => (err ? reject(err) : resolve())),
+				);
+			}
 		});
 
 		it('stores only a short generic error for network failures', async () => {
 			await db.createWebhook(makeWebhook('wh_1'));
-			const fetchMock = vi.fn(async () => {
+			const transportMock = vi.fn(async () => {
 				throw Object.assign(new TypeError('fetch failed to 10.1.2.3:5432 internal detail'), {
 					cause: { code: 'ECONNREFUSED' },
 				});
 			});
-			const dispatcher = new WebhookDispatcher({ db, fetch: fetchMock, lookup: publicLookup });
+			const dispatcher = new WebhookDispatcher({
+				db,
+				transport: transportMock,
+				lookup: publicLookup,
+			});
 
 			const deliveryId = await deliverOnce(dispatcher, db);
 
@@ -216,10 +263,14 @@ describe('WebhookDispatcher', () => {
 		it('clears the timeout timer when the request rejects', async () => {
 			vi.useFakeTimers();
 			await db.createWebhook(makeWebhook('wh_1'));
-			const fetchMock = vi.fn(async () => {
+			const transportMock = vi.fn(async () => {
 				throw new TypeError('fetch failed');
 			});
-			const dispatcher = new WebhookDispatcher({ db, fetch: fetchMock, lookup: publicLookup });
+			const dispatcher = new WebhookDispatcher({
+				db,
+				transport: transportMock,
+				lookup: publicLookup,
+			});
 
 			await deliverOnce(dispatcher, db);
 
@@ -229,8 +280,12 @@ describe('WebhookDispatcher', () => {
 		it('clears the timeout timer after a successful response', async () => {
 			vi.useFakeTimers();
 			await db.createWebhook(makeWebhook('wh_1'));
-			const fetchMock = vi.fn(async () => new Response(null, { status: 200 }));
-			const dispatcher = new WebhookDispatcher({ db, fetch: fetchMock, lookup: publicLookup });
+			const transportMock = okTransport(200);
+			const dispatcher = new WebhookDispatcher({
+				db,
+				transport: transportMock,
+				lookup: publicLookup,
+			});
 
 			await deliverOnce(dispatcher, db);
 
@@ -240,17 +295,17 @@ describe('WebhookDispatcher', () => {
 		it('aborts a hung request after the timeout and records a timeout error', async () => {
 			vi.useFakeTimers();
 			await db.createWebhook(makeWebhook('wh_1'));
-			const fetchMock = vi.fn(
-				(_url: string, init?: RequestInit) =>
-					new Promise<Response>((_resolve, reject) => {
-						init?.signal?.addEventListener('abort', () =>
+			const transportMock = vi.fn(
+				(req: PinnedWebhookTransportRequest) =>
+					new Promise<{ status: number; redirected: boolean }>((_resolve, reject) => {
+						req.signal?.addEventListener('abort', () =>
 							reject(Object.assign(new Error('aborted'), { name: 'AbortError' })),
 						);
 					}),
-			) as unknown as typeof fetch;
+			);
 			const dispatcher = new WebhookDispatcher({
 				db,
-				fetch: fetchMock,
+				transport: transportMock,
 				lookup: publicLookup,
 				requestTimeout: 1_000,
 			});
@@ -282,7 +337,7 @@ describe('WebhookDispatcher', () => {
 			}) as unknown as typeof setTimeout);
 			const dispatcher = new WebhookDispatcher({
 				db,
-				fetch: vi.fn(async () => new Response(null, { status: 200 })),
+				transport: okTransport(200),
 				lookup: publicLookup,
 			});
 
@@ -296,8 +351,12 @@ describe('WebhookDispatcher', () => {
 	describe('retry schedule', () => {
 		it('uses every delay (including 12h) and stops after 6 attempts, clearing nextRetryAt', async () => {
 			await db.createWebhook(makeWebhook('wh_1'));
-			const fetchMock = vi.fn(async () => new Response(null, { status: 500 }));
-			const dispatcher = new WebhookDispatcher({ db, fetch: fetchMock, lookup: publicLookup });
+			const transportMock = okTransport(500);
+			const dispatcher = new WebhookDispatcher({
+				db,
+				transport: transportMock,
+				lookup: publicLookup,
+			});
 
 			const deliveryId = await deliverOnce(dispatcher, db);
 
@@ -321,7 +380,7 @@ describe('WebhookDispatcher', () => {
 			await db.createWebhook(makeWebhook('wh_1'));
 			const dispatcher = new WebhookDispatcher({
 				db,
-				fetch: vi.fn(async () => {
+				transport: vi.fn(async () => {
 					throw new TypeError('fetch failed');
 				}),
 				lookup: publicLookup,
@@ -336,8 +395,12 @@ describe('WebhookDispatcher', () => {
 		it('clears a stale error string once a retry succeeds', async () => {
 			await db.createWebhook(makeWebhook('wh_1'));
 			let status = 500;
-			const fetchMock = vi.fn(async () => new Response(null, { status }));
-			const dispatcher = new WebhookDispatcher({ db, fetch: fetchMock, lookup: publicLookup });
+			const transportMock = vi.fn(async () => ({ status, redirected: false }));
+			const dispatcher = new WebhookDispatcher({
+				db,
+				transport: transportMock,
+				lookup: publicLookup,
+			});
 
 			const deliveryId = await deliverOnce(dispatcher, db);
 			expect((await db.getDelivery(deliveryId))?.response).toBe('HTTP 500');
@@ -368,17 +431,21 @@ describe('WebhookDispatcher', () => {
 
 			let inFlight = 0;
 			let maxInFlight = 0;
-			const fetchMock = vi.fn(async () => {
+			const transportMock = vi.fn(async () => {
 				inFlight++;
 				maxInFlight = Math.max(maxInFlight, inFlight);
 				await new Promise((resolve) => setTimeout(resolve, 5));
 				inFlight--;
-				return new Response(null, { status: 200 });
+				return { status: 200, redirected: false };
 			});
-			const dispatcher = new WebhookDispatcher({ db, fetch: fetchMock, lookup: publicLookup });
+			const dispatcher = new WebhookDispatcher({
+				db,
+				transport: transportMock,
+				lookup: publicLookup,
+			});
 
 			expect(await dispatcher.processRetries()).toBe(12);
-			expect(fetchMock).toHaveBeenCalledTimes(12);
+			expect(transportMock).toHaveBeenCalledTimes(12);
 			expect(maxInFlight).toBeLessThanOrEqual(5);
 			expect(maxInFlight).toBeGreaterThan(1);
 		});
@@ -399,11 +466,15 @@ describe('WebhookDispatcher', () => {
 			const gate = new Promise<void>((resolve) => {
 				release = resolve;
 			});
-			const fetchMock = vi.fn(async () => {
+			const transportMock = vi.fn(async () => {
 				await gate;
-				return new Response(null, { status: 200 });
+				return { status: 200, redirected: false };
 			});
-			const dispatcher = new WebhookDispatcher({ db, fetch: fetchMock, lookup: publicLookup });
+			const dispatcher = new WebhookDispatcher({
+				db,
+				transport: transportMock,
+				lookup: publicLookup,
+			});
 
 			const first = dispatcher.processRetries();
 			const second = dispatcher.processRetries();
@@ -411,7 +482,7 @@ describe('WebhookDispatcher', () => {
 			release();
 			const [a, b] = await Promise.all([first, second]);
 
-			expect(fetchMock).toHaveBeenCalledTimes(1);
+			expect(transportMock).toHaveBeenCalledTimes(1);
 			expect(a + b).toBe(1);
 		});
 

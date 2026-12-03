@@ -13,6 +13,7 @@ import {
 	KNOWN_API_KEY_SCOPES,
 	MIN_API_KEY_TOKEN_LENGTH,
 } from './scopes.js';
+import { isApiKeyExpired, parseExplicitUtcTimestamp } from './store.js';
 
 export {
 	API_KEY_ID_PATTERN,
@@ -52,6 +53,7 @@ export interface SeedKeySummary {
 	scopes: string[];
 	node?: string | null;
 	rateLimit?: number;
+	expiresAt?: string;
 	revokedAt?: string;
 }
 
@@ -104,10 +106,17 @@ export function selectApiKeySeeds(raw: string): SeedSelection {
 
 	const firstById = new Map<string, number>();
 	const firstByToken = new Map<string, number>();
+	let firstRootEntry: number | undefined;
+	const normalizedExpiresByEntry = new Map<number, string>();
 
 	for (const seed of seeds) {
+		const issueStart = issues.length;
 		const summary = checkSeed(seed, issues);
 		if (!summary) continue;
+
+		if (summary.expiresAt !== undefined) {
+			normalizedExpiresByEntry.set(seed.entry, summary.expiresAt);
+		}
 
 		const repeat = (seen: Map<string, number>, value: string, code: string, message: string) => {
 			const first = seen.get(value);
@@ -139,6 +148,41 @@ export function selectApiKeySeeds(raw: string): SeedSelection {
 				`Key id '${summary.id}' is also entry {first}. The API skips this entry and keeps the first.`,
 			);
 		}
+
+		// A deployment has at most one root ('*') key in VIOLET_API_KEYS_JSON (#3785).
+		// Reject any '*' seed carrying a `node` binding (upsertApiKeySeed does not bind nodes, so
+		// leaving `node` unchecked would silently turn it into an unbound root in Postgres).
+		const rawData = seed.data as Record<string, unknown>;
+		if (summary.scopes.includes('*') && rawData.node !== undefined && rawData.node !== null) {
+			issues.push({
+				severity: 'error',
+				code: 'INVALID_ROOT_NODE',
+				message:
+					"A root ('*') key cannot be bound to a node in VIOLET_API_KEYS_JSON; the API skips this entry. Remove 'node' for the deployment's one root key, or create bound keys with violet-key-create.",
+				entry: seed.entry,
+				keyId: summary.id,
+			});
+		}
+
+		// Count every valid '*' seed (regardless of revokedAt, which upsertApiKeySeed preserves on
+		// existing rows) toward the single-root limit so bootstrap seeds never declare two roots.
+		const hasEntryError = issues.slice(issueStart).some((issue) => issue.severity === 'error');
+		const isRootCandidate =
+			!hasEntryError && summary.scopes.includes('*') && !isApiKeyExpired(summary.expiresAt);
+		if (isRootCandidate) {
+			if (firstRootEntry === undefined) {
+				firstRootEntry = seed.entry;
+			} else {
+				issues.push({
+					severity: 'error',
+					code: 'MULTIPLE_ROOT_KEYS',
+					message: `Another root ('*') key is already in entry ${firstRootEntry}. A deployment has one root key, so the API skips this entry. Keep one '*' key in VIOLET_API_KEYS_JSON and create other keys with violet-key-create.`,
+					entry: seed.entry,
+					keyId: summary.id,
+				});
+			}
+		}
+
 		keys.push(summary);
 	}
 
@@ -155,11 +199,18 @@ export function selectApiKeySeeds(raw: string): SeedSelection {
 	);
 	const accepted = seeds
 		.filter((seed) => !rejected.has(seed.entry))
-		.map((seed) => ({
-			entry: seed.entry,
-			token: seed.token as string,
-			data: seed.data as Record<string, unknown>,
-		}));
+		.map((seed) => {
+			const data = { ...(seed.data as Record<string, unknown>) };
+			const canonicalExpiresAt = normalizedExpiresByEntry.get(seed.entry);
+			if (canonicalExpiresAt !== undefined) {
+				data.expiresAt = canonicalExpiresAt;
+			}
+			return {
+				entry: seed.entry,
+				token: seed.token as string,
+				data,
+			};
+		});
 
 	return { keys, issues, accepted };
 }
@@ -237,6 +288,7 @@ function checkSeed(seed: RawSeed, issues: SeedIssue[]): SeedKeySummary | null {
 	const scopes = checkScopes(data.scopes, add);
 	const node = checkNode(data.node, add);
 	const rateLimit = checkRateLimit(data.rateLimit, add);
+	const expiresAt = checkExpiresAt(data.expiresAt, add);
 
 	let revokedAt: string | undefined;
 	if (data.revokedAt !== undefined && data.revokedAt !== null) {
@@ -255,6 +307,7 @@ function checkSeed(seed: RawSeed, issues: SeedIssue[]): SeedKeySummary | null {
 		scopes,
 		...(node !== undefined ? { node } : {}),
 		rateLimit,
+		expiresAt,
 		revokedAt,
 	};
 }
@@ -371,4 +424,25 @@ function checkRateLimit(value: unknown, add: AddIssue): number | undefined {
 		'"data.rateLimit" must be a positive whole number; the API skips this entry.',
 	);
 	return undefined;
+}
+
+function checkExpiresAt(value: unknown, add: AddIssue): string | undefined {
+	if (value === undefined || value === null) return undefined;
+	const normalized = typeof value === 'string' ? parseExplicitUtcTimestamp(value) : null;
+	if (!normalized) {
+		add(
+			'error',
+			'INVALID_EXPIRES_AT',
+			'"data.expiresAt" must be an ISO-8601 timestamp with an explicit timezone (for example 2027-01-01T00:00:00Z); the API skips this entry.',
+		);
+		return undefined;
+	}
+	if (isApiKeyExpired(normalized)) {
+		add(
+			'warning',
+			'EXPIRED_KEY',
+			'"data.expiresAt" is in the past; requests using this key will be refused with 401.',
+		);
+	}
+	return normalized;
 }

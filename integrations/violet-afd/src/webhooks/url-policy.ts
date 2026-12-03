@@ -54,7 +54,9 @@ export interface UrlPolicyOptions {
 	lookup?: LookupFn;
 }
 
-export type UrlPolicyResult = { ok: true; url: URL } | { ok: false; reason: string };
+export type UrlPolicyResult =
+	| { ok: true; url: URL; addresses?: ResolvedAddress[] }
+	| { ok: false; reason: string };
 
 /** Whether the opt-in env var is set */
 export function isPrivateAllowedByEnv(): boolean {
@@ -266,8 +268,13 @@ export async function assertWebhookUrlSafe(
 	// Dev loopback hosts and the explicit private opt-in skip resolution checks.
 	if (isDevLoopbackHost(hostname) || shouldAllowPrivate(options)) return syntactic;
 
-	// Literal IPs were fully classified by validateWebhookUrl.
-	if (isIP(hostname.startsWith('[') ? hostname.slice(1, -1) : hostname) !== 0) return syntactic;
+	// Literal IPs were fully classified by validateWebhookUrl; pin them explicitly.
+	const bareHost =
+		hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname;
+	const literalFamily = isIP(bareHost);
+	if (literalFamily !== 0) {
+		return { ok: true, url, addresses: [{ address: bareHost, family: literalFamily }] };
+	}
 
 	let addresses: ResolvedAddress[];
 	try {
@@ -280,12 +287,14 @@ export async function assertWebhookUrlSafe(
 		return { ok: false, reason: 'DNS lookup returned no addresses' };
 	}
 
-	for (const { address } of addresses) {
-		const reason = classifyBlockedAddress(address);
+	const pinned: ResolvedAddress[] = [];
+	for (const entry of addresses) {
+		const reason = classifyBlockedAddress(entry.address);
 		if (reason) {
 			return { ok: false, reason: `Webhook URL host resolves to a non-public address: ${reason}` };
 		}
+		pinned.push({ address: entry.address, family: entry.family });
 	}
 
-	return syntactic;
+	return { ok: true, url, addresses: pinned };
 }

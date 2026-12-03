@@ -2,7 +2,7 @@
  * API-specific types for Violet API server
  */
 
-import type { LookupFn, SeedIssue } from '@lushly-dev/violet-afd';
+import type { LookupFn, PinnedWebhookTransport, SeedIssue } from '@lushly-dev/violet-afd';
 import type { KeyStore } from '@lushly-dev/violet-afd/worker';
 
 export interface ApiKeyStore {
@@ -66,8 +66,8 @@ export interface Bindings {
 	 */
 	USE_MEMORY_DATABASE?: boolean;
 
-	/** Injectable fetch for webhook delivery (tests only; never set by process env). */
-	WEBHOOK_FETCH?: typeof globalThis.fetch;
+	/** Injectable pinned webhook transport (tests only; never set by process env). */
+	WEBHOOK_TRANSPORT?: PinnedWebhookTransport;
 
 	/** Injectable DNS resolver for webhook SSRF checks (tests only; never set by process env). */
 	WEBHOOK_LOOKUP?: LookupFn;
@@ -106,6 +106,8 @@ export interface ApiKeyData {
 	/** Origins a page's key may be used from (recorded from #3716, enforced from phase B3). */
 	origins?: string[];
 	rateLimit?: number;
+	/** Optional ISO-8601 expiry timestamp; requests at or after this time are refused (#3785). */
+	expiresAt?: string;
 	lastUsedAt?: string;
 	revokedAt?: string;
 }

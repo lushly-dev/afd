@@ -15,8 +15,13 @@
 
 import type { DeliveryUpdate, Webhook, WebhookEvent } from '@lushly-dev/violet-core/types';
 import type { Database } from '../commands/registry.js';
+import {
+	type PinnedWebhookTransport,
+	describeWebhookError,
+	postPinnedWebhook,
+} from './pinned-request.js';
 import { createDeliveryHeaders } from './signer.js';
-import { type LookupFn, assertWebhookUrlSafe } from './url-policy.js';
+import { type LookupFn, assertWebhookUrlSafe, isPrivateAllowedByEnv } from './url-policy.js';
 
 /**
  * Retry schedule: delays between retry attempts (in milliseconds)
@@ -53,8 +58,8 @@ export interface DispatcherOptions {
 	/** Database instance for webhook/delivery storage */
 	db: Database;
 
-	/** Custom fetch implementation (for testing) */
-	fetch?: typeof globalThis.fetch;
+	/** Low-level pinned transport hook (for testing), invoked after DNS address pinning */
+	transport?: PinnedWebhookTransport;
 
 	/** Whether to process retries automatically */
 	autoRetry?: boolean;
@@ -118,7 +123,7 @@ export interface DeliveryResult {
  */
 export class WebhookDispatcher {
 	private db: Database;
-	private fetch: typeof globalThis.fetch;
+	private transport?: PinnedWebhookTransport;
 	private retryTimer?: ReturnType<typeof setInterval>;
 	private requestTimeout: number;
 	private concurrency: number;
@@ -129,7 +134,7 @@ export class WebhookDispatcher {
 
 	constructor(options: DispatcherOptions) {
 		this.db = options.db;
-		this.fetch = options.fetch ?? globalThis.fetch;
+		this.transport = options.transport;
 		this.requestTimeout = options.requestTimeout ?? REQUEST_TIMEOUT;
 		this.concurrency = Math.max(1, Math.floor(options.concurrency ?? DEFAULT_CONCURRENCY));
 		this.allowPrivate = options.allowPrivate;
@@ -272,44 +277,39 @@ export class WebhookDispatcher {
 				deliveryId,
 			);
 
-			const response = await this.fetch(webhook.url, {
-				method: 'POST',
+			const { status, redirected } = await postPinnedWebhook({
+				url: policy.url,
+				addresses: policy.addresses,
+				allowPrivate: this.allowPrivate ?? isPrivateAllowedByEnv(),
 				headers,
 				body: payload,
 				signal: controller.signal,
-				redirect: 'manual',
+				transport: this.transport,
 			});
-
-			// Discard the body without reading it
-			try {
-				await response.body?.cancel();
-			} catch {
-				// ignore
-			}
 
 			const duration = Date.now() - startTime;
 
-			if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
+			if (redirected) {
 				return {
 					success: false,
-					status: response.status || null,
-					response: `Redirect not followed${response.status ? ` (HTTP ${response.status})` : ''}`,
+					status: status || null,
+					response: `Redirect not followed${status ? ` (HTTP ${status})` : ''}`,
 					duration,
 				};
 			}
 
-			const success = response.status >= 200 && response.status < 300;
+			const success = status >= 200 && status < 300;
 			return {
 				success,
-				status: response.status,
-				response: success ? undefined : `HTTP ${response.status}`,
+				status,
+				response: success ? undefined : `HTTP ${status}`,
 				duration,
 			};
 		} catch (error) {
 			return {
 				success: false,
 				status: null,
-				response: describeFetchError(error),
+				response: describeWebhookError(error),
 				duration: Date.now() - startTime,
 			};
 		} finally {
@@ -445,21 +445,4 @@ async function mapWithConcurrency<T, R>(
 
 	await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
 	return results;
-}
-
-/**
- * Short, non-sensitive description of a failed request. Deliberately excludes the
- * raw error message, which can include resolved addresses and other internals.
- */
-function describeFetchError(error: unknown): string {
-	if (error instanceof Error) {
-		if (error.name === 'AbortError' || error.name === 'TimeoutError') {
-			return 'Request timed out';
-		}
-		const code = (error as { cause?: { code?: unknown } }).cause?.code;
-		if (typeof code === 'string' && /^[A-Z0-9_]{3,40}$/.test(code)) {
-			return `Network error (${code})`;
-		}
-	}
-	return 'Network error';
 }

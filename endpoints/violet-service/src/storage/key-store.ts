@@ -1,11 +1,13 @@
 /**
  * The key store of the hosted service: violet-afd's `KeyStore` over the `api_keys` table, so the
- * key commands write the same rows the auth middleware reads. Needs migration 0006 (node_id,
- * origins).
+ * key commands write the same rows the auth middleware reads. Needs migrations 0006 (node_id,
+ * origins) and 0007 (expires_at). Key creation and revocation commit atomically with their
+ * `audit_events` rows in one Postgres transaction (#3819).
  */
 
 import type { KeyStore, StoredApiKey } from '@lushly-dev/violet-afd/worker';
-import { getOrCreateClient } from './neon.js';
+import type { AuditEvent } from '@lushly-dev/violet-core/types';
+import { getActiveRootKeyIds, getOrCreateClient } from './neon.js';
 
 type Client = ReturnType<typeof getOrCreateClient>;
 
@@ -17,12 +19,13 @@ interface KeyRow {
 	origins: string[] | null;
 	rate_limit: number | null;
 	created_at: string | Date;
+	expires_at: string | Date | null;
 	last_used_at: string | Date | null;
 	revoked_at: string | Date | null;
 }
 
 const COLUMNS =
-	'key_id, name, scopes, node_id, origins, rate_limit, created_at, last_used_at, revoked_at';
+	'key_id, name, scopes, node_id, origins, rate_limit, created_at, expires_at, last_used_at, revoked_at';
 
 function iso(value: string | Date): string {
 	return (value instanceof Date ? value : new Date(value)).toISOString();
@@ -37,6 +40,7 @@ function fromRow(row: KeyRow): StoredApiKey {
 		origins: row.origins ?? [],
 		...(row.rate_limit !== null ? { rateLimit: row.rate_limit } : {}),
 		createdAt: iso(row.created_at),
+		...(row.expires_at !== null ? { expiresAt: iso(row.expires_at) } : {}),
 		...(row.last_used_at !== null ? { lastUsedAt: iso(row.last_used_at) } : {}),
 		...(row.revoked_at !== null ? { revokedAt: iso(row.revoked_at) } : {}),
 	};
@@ -47,8 +51,8 @@ class PostgresKeyStore implements KeyStore {
 
 	async insert(key: StoredApiKey, tokenHash: string): Promise<'created' | 'exists'> {
 		const rows = await this.client.query<{ key_id: string }>(
-			`INSERT INTO api_keys (key_id, token_hash, name, scopes, node_id, origins, rate_limit, created_at, updated_at)
-       VALUES ($1, $2, $3, $4::jsonb, $5, $6::jsonb, $7, $8, NOW())
+			`INSERT INTO api_keys (key_id, token_hash, name, scopes, node_id, origins, rate_limit, created_at, expires_at, updated_at)
+       VALUES ($1, $2, $3, $4::jsonb, $5, $6::jsonb, $7, $8, $9, NOW())
        ON CONFLICT (key_id) DO NOTHING
        RETURNING key_id`,
 			[
@@ -60,6 +64,7 @@ class PostgresKeyStore implements KeyStore {
 				JSON.stringify(key.origins),
 				key.rateLimit ?? null,
 				key.createdAt,
+				key.expiresAt ?? null,
 			],
 		);
 		return rows.length > 0 ? 'created' : 'exists';
@@ -120,6 +125,83 @@ class PostgresKeyStore implements KeyStore {
 		);
 		return rows[0] ? fromRow(rows[0]) : null;
 	}
+
+	async insertWithAudit(
+		key: StoredApiKey,
+		tokenHash: string,
+		auditEvent: AuditEvent,
+	): Promise<'created' | 'exists'> {
+		return this.client.transaction(async (tx) => {
+			const rows = await tx.query<{ key_id: string }>(
+				`INSERT INTO api_keys (key_id, token_hash, name, scopes, node_id, origins, rate_limit, created_at, expires_at, updated_at)
+         VALUES ($1, $2, $3, $4::jsonb, $5, $6::jsonb, $7, $8, $9, NOW())
+         ON CONFLICT (key_id) DO NOTHING
+         RETURNING key_id`,
+				[
+					key.id,
+					tokenHash,
+					key.name,
+					JSON.stringify(key.scopes),
+					key.node,
+					JSON.stringify(key.origins),
+					key.rateLimit ?? null,
+					key.createdAt,
+					key.expiresAt ?? null,
+				],
+			);
+			if (rows.length === 0) return 'exists';
+			await insertAuditRow(tx, auditEvent);
+			return 'created';
+		});
+	}
+
+	async revokeWithAudit(
+		id: string,
+		at: string,
+		buildAuditEvent: (revokedKey: StoredApiKey) => AuditEvent,
+	): Promise<{ key: StoredApiKey; revokedNow: boolean } | null> {
+		return this.client.transaction(async (tx) => {
+			const updated = await tx.query<KeyRow>(
+				`UPDATE api_keys SET revoked_at = $2::timestamptz, updated_at = NOW()
+         WHERE key_id = $1 AND revoked_at IS NULL
+         RETURNING ${COLUMNS}`,
+				[id, at],
+			);
+			if (updated[0]) {
+				const revokedKey = fromRow(updated[0]);
+				await insertAuditRow(tx, buildAuditEvent(revokedKey));
+				return { key: revokedKey, revokedNow: true };
+			}
+			const existing = await tx.query<KeyRow>(`SELECT ${COLUMNS} FROM api_keys WHERE key_id = $1`, [
+				id,
+			]);
+			return existing[0] ? { key: fromRow(existing[0]), revokedNow: false } : null;
+		});
+	}
+
+	async activeRootKeyIds(): Promise<string[]> {
+		return getActiveRootKeyIds(this.client);
+	}
+}
+
+async function insertAuditRow(tx: { query: Client['query'] }, event: AuditEvent): Promise<void> {
+	await tx.query(
+		`INSERT INTO audit_events (
+       id, timestamp, event_type, actor, target_node, target_token,
+       old_value, new_value, metadata
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+		[
+			event.id,
+			event.timestamp,
+			event.eventType,
+			event.actor,
+			event.targetNode,
+			event.targetToken,
+			event.oldValue,
+			event.newValue,
+			event.metadata,
+		],
+	);
 }
 
 /** The service's key store for the database at `connectionString`. */

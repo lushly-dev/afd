@@ -125,6 +125,56 @@ async function revokeAndRetry(probe: ReturnType<typeof createProbeApp>, rootToke
 	});
 	expect(again.status).toBe(409);
 	expect(again.body.error.code).toBe('ALREADY_EXISTS');
+
+	// Both creation and revocation are in audit.list under the root key's id, never with token or hash (#3819)
+	const auditResult = await probe.call(rootToken, 'audit.list', {
+		eventTypes: ['api_key_created', 'api_key_revoked'],
+	});
+	expect(auditResult.status).toBe(200);
+	expect(auditResult.body.data.summary.total).toBe(2);
+	const [revokedAudit, createdAudit] = auditResult.body.data.events as Array<{
+		eventType: string;
+		actor: string;
+		targetNode: string;
+		metadata: Record<string, unknown>;
+	}>;
+	expect(revokedAudit).toMatchObject({
+		eventType: 'api_key_revoked',
+		actor: 'root',
+		targetNode: 'key:client-a-build',
+		metadata: expect.objectContaining({
+			keyId: 'client-a-build',
+			name: 'Client A build',
+			node: 'client-a',
+			scopes: ['read'],
+		}),
+	});
+	expect(createdAudit).toMatchObject({
+		eventType: 'api_key_created',
+		actor: 'root',
+		targetNode: 'key:client-a-build',
+		metadata: expect.objectContaining({
+			keyId: 'client-a-build',
+			name: 'Client A build',
+			node: 'client-a',
+			scopes: ['read'],
+		}),
+	});
+	const auditJson = JSON.stringify(auditResult.body.data);
+	expect(auditJson).not.toContain(token);
+	expect(auditJson).not.toContain(await hashKeyToken(token));
+	expect(auditJson).not.toContain(rootToken);
+
+	// The REST audit route filters the same event types too
+	const restAuditRes = await probe.get(
+		rootToken,
+		'/api/v1/audit?type=api_key_created,api_key_revoked',
+	);
+	expect(restAuditRes.status).toBe(200);
+	const restAuditBody = await restAuditRes.json();
+	expect(restAuditBody.data.summary.total).toBe(2);
+	expect(JSON.stringify(restAuditBody.data)).not.toContain(token);
+	expect(JSON.stringify(restAuditBody.data)).not.toContain(await hashKeyToken(token));
 }
 
 describe('a revoked key is refused (in-memory key store)', () => {
@@ -227,6 +277,56 @@ describe('a revoked key is refused (in-memory key store)', () => {
 		const result = await probe.call(rootToken, 'violet-key-list', {});
 		expect(result.status).toBe(501);
 		expect(result.body.error.code).toBe('NOT_IMPLEMENTED');
+	});
+
+	it('refuses an expired key in KEY_STORE even when API_KEYS still holds it (#3785)', async () => {
+		const keys = createMemoryKeyStore();
+		const expiredToken = generateKeyToken();
+		const futureToken = generateKeyToken();
+		await keys.insert(
+			{
+				id: 'expired-mem',
+				name: 'Expired',
+				scopes: ['read'],
+				node: null,
+				origins: [],
+				createdAt: '2026-01-01T00:00:00.000Z',
+				expiresAt: '2026-01-02T00:00:00.000Z',
+			},
+			await hashKeyToken(expiredToken),
+		);
+		await keys.insert(
+			{
+				id: 'future-mem',
+				name: 'Future',
+				scopes: ['read'],
+				node: null,
+				origins: [],
+				createdAt: '2026-01-01T00:00:00.000Z',
+				expiresAt: '2099-01-01T00:00:00.000Z',
+			},
+			await hashKeyToken(futureToken),
+		);
+
+		const probe = createProbeApp({
+			ENVIRONMENT: 'production',
+			USE_MEMORY_DATABASE: true,
+			KEY_STORE: keys,
+			API_KEYS: {
+				async getByToken(candidate) {
+					return candidate === expiredToken
+						? {
+								id: 'expired-mem',
+								name: 'Expired',
+								createdAt: new Date().toISOString(),
+								scopes: ['read'],
+							}
+						: null;
+				},
+			},
+		});
+		expect((await probe.get(expiredToken, '/api/v1/nodes')).status).toBe(401);
+		expect((await probe.get(futureToken, '/api/v1/nodes')).status).toBe(200);
 	});
 
 	it('seeds API_KEY_BOOTSTRAP in createContext so DEV_API_KEY node.delete revokes bound seeds before any non-dev call', async () => {

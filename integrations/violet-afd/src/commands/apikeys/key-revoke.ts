@@ -1,8 +1,10 @@
+import type { AuditEvent } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
 import { failure, success } from '../../types/command-result.js';
-import { contextNow } from '../context-sources.js';
+import { contextId, contextNow } from '../context-sources.js';
 import type { CommandDefinition } from '../registry.js';
-import { keyStoreOf } from './key-shared.js';
+import { auditKeySummary, auditKeyTarget, keyStoreOf } from './key-shared.js';
+import type { StoredApiKey } from './store.js';
 
 const InputSchema = z.object({
 	id: z.string().min(1).describe('The id of the key to revoke'),
@@ -46,7 +48,44 @@ export const keyRevokeCommand: CommandDefinition<typeof InputSchema, Output> = {
 			});
 		}
 
-		const revoked = await store.keys.revoke(input.id, contextNow(context));
+		const now = contextNow(context);
+		const actor = context.scope?.key || context.actor || 'system';
+		const buildAuditEvent = (revokedKey: StoredApiKey): AuditEvent => {
+			const timestamp = revokedKey.revokedAt as string;
+			return {
+				id: contextId(context),
+				timestamp,
+				eventType: 'api_key_revoked',
+				actor,
+				targetNode: auditKeyTarget(revokedKey.id),
+				targetToken: null,
+				oldValue: JSON.stringify(auditKeySummary({ ...revokedKey, revokedAt: undefined })),
+				newValue: JSON.stringify(auditKeySummary(revokedKey)),
+				metadata: JSON.stringify({
+					keyId: revokedKey.id,
+					name: revokedKey.name,
+					scopes: [...revokedKey.scopes],
+					node: revokedKey.node,
+					revokedAt: timestamp,
+				}),
+			};
+		};
+
+		let revoked: { key: StoredApiKey; revokedNow: boolean } | null;
+		if (store.keys.revokeWithAudit) {
+			revoked = await store.keys.revokeWithAudit(input.id, now, buildAuditEvent);
+		} else {
+			revoked = await store.keys.revoke(input.id, now);
+			if (revoked?.revokedNow && revoked.key.revokedAt) {
+				try {
+					await context.db.addAuditEvent(buildAuditEvent(revoked.key));
+				} catch (error) {
+					await store.keys.rollbackRevoke?.(revoked.key.id);
+					throw error;
+				}
+			}
+		}
+
 		if (!revoked?.key.revokedAt) {
 			return failure({
 				code: 'NOT_FOUND',
@@ -58,6 +97,7 @@ export const keyRevokeCommand: CommandDefinition<typeof InputSchema, Output> = {
 
 		const { key, revokedNow } = revoked;
 		const revokedAt = key.revokedAt as string;
+
 		return success(
 			{ id: key.id, revokedAt, revokedNow },
 			{

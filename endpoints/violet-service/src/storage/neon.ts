@@ -1,3 +1,4 @@
+import { isApiKeyExpired } from '@lushly-dev/violet-afd/worker';
 import { type Database as VioletDatabase, createPostgresDatabase } from '@lushly-dev/violet-core';
 import { createNeonPostgresClient } from '@lushly-dev/violet-core/neon';
 import { hashApiKey, normalizeApiKeyData } from '../api-keys.js';
@@ -8,6 +9,7 @@ import type {
 	RateLimitStore,
 	RateLimitWindow,
 } from '../types.js';
+import { type MigrationStatus, getClientMigrationStatus } from './migrations.js';
 
 const databasePromises = new Map<string, Promise<VioletDatabase>>();
 const apiKeyStorePromises = new Map<string, Promise<ApiKeyStore>>();
@@ -22,9 +24,14 @@ interface ApiKeyRow {
 	node_id: string | null;
 	origins: string[] | null;
 	rate_limit: number | null;
-	created_at: string;
-	last_used_at: string | null;
-	revoked_at: string | null;
+	created_at: string | Date;
+	expires_at: string | Date | null;
+	last_used_at: string | Date | null;
+	revoked_at: string | Date | null;
+}
+
+function toIsoString(value: string | Date): string {
+	return (value instanceof Date ? value : new Date(value)).toISOString();
 }
 
 class NeonApiKeyStore implements ApiKeyStore {
@@ -37,14 +44,14 @@ class NeonApiKeyStore implements ApiKeyStore {
 	async getByToken(token: string): Promise<ApiKeyData | null> {
 		const tokenHash = hashApiKey(token);
 		const rows = await this.client.query<ApiKeyRow>(
-			`SELECT key_id, name, scopes, node_id, origins, rate_limit, created_at, last_used_at, revoked_at
+			`SELECT key_id, name, scopes, node_id, origins, rate_limit, created_at, expires_at, last_used_at, revoked_at
        FROM api_keys
        WHERE token_hash = $1`,
 			[tokenHash],
 		);
 
 		const row = rows[0];
-		if (!row || row.revoked_at) {
+		if (!row || row.revoked_at || isApiKeyExpired(row.expires_at)) {
 			return null;
 		}
 
@@ -59,13 +66,14 @@ class NeonApiKeyStore implements ApiKeyStore {
 		return normalizeApiKeyData({
 			id: row.key_id,
 			name: row.name,
-			createdAt: row.created_at,
+			createdAt: toIsoString(row.created_at),
 			scopes: row.scopes,
 			node: row.node_id,
 			origins: row.origins ?? [],
 			rateLimit: row.rate_limit ?? undefined,
+			expiresAt: row.expires_at ? toIsoString(row.expires_at) : undefined,
 			lastUsedAt,
-			revokedAt: row.revoked_at ?? undefined,
+			revokedAt: row.revoked_at ? toIsoString(row.revoked_at) : undefined,
 		});
 	}
 }
@@ -189,9 +197,10 @@ async function upsertApiKeySeed(
        last_used_at,
        revoked_at,
        node_id,
-       origins
+       origins,
+       expires_at
      )
-     VALUES ($1, $2, $3, $4::jsonb, $5, $6, NOW(), $7, $8, $9, $10::jsonb)
+     VALUES ($1, $2, $3, $4::jsonb, $5, $6, NOW(), $7, $8, $9, $10::jsonb, $11)
      ON CONFLICT (key_id)
      DO UPDATE SET
        token_hash = EXCLUDED.token_hash,
@@ -200,6 +209,7 @@ async function upsertApiKeySeed(
        rate_limit = EXCLUDED.rate_limit,
        node_id = EXCLUDED.node_id,
        origins = EXCLUDED.origins,
+       expires_at = EXCLUDED.expires_at,
        updated_at = NOW()`,
 		[
 			normalized.id,
@@ -212,6 +222,7 @@ async function upsertApiKeySeed(
 			normalized.revokedAt ?? null,
 			normalized.node ?? null,
 			JSON.stringify(normalized.origins ?? []),
+			normalized.expiresAt ?? null,
 		],
 	);
 }
@@ -329,6 +340,56 @@ export async function createNeonRateLimitStore(connectionString: string): Promis
 	const pending = Promise.resolve(new NeonRateLimitStore(client));
 	rateLimitStorePromises.set(connectionString, pending);
 	return pending;
+}
+
+/**
+ * Live read-only check of whether all migrations in `migrations/` are applied on
+ * `connectionString` (#3785). Always consults Neon so a warm process catches both database
+ * outages and restores to an older schema.
+ */
+export async function checkNeonMigrations(
+	connectionString: string,
+): Promise<{ status: MigrationStatus } | { unreachable: true }> {
+	try {
+		const client = getOrCreateClient(connectionString);
+		const status = await getClientMigrationStatus(client);
+		return { status };
+	} catch {
+		return { unreachable: true };
+	}
+}
+
+/**
+ * Sorted ids of currently active unbound root (`*`) keys in `api_keys` (not revoked and not
+ * expired). Used by health checks and `violet-key-create` to fail closed on multi-root ambiguity
+ * (#3785).
+ */
+export async function getActiveRootKeyIds(
+	client: ReturnType<typeof createNeonPostgresClient>,
+): Promise<string[]> {
+	const rows = await client.query<{ key_id: string }>(
+		`SELECT key_id
+     FROM api_keys
+     WHERE scopes @> '["*"]'::jsonb
+       AND node_id IS NULL
+       AND revoked_at IS NULL
+       AND (expires_at IS NULL OR expires_at > NOW())
+     ORDER BY key_id`,
+	);
+	return rows.map((row) => row.key_id);
+}
+
+/** Live read-only check of active unbound root keys on `connectionString` (#3785). */
+export async function checkNeonActiveRootKeys(
+	connectionString: string,
+): Promise<{ rootKeyIds: string[] } | { unreachable: true }> {
+	try {
+		const client = getOrCreateClient(connectionString);
+		const rootKeyIds = await getActiveRootKeyIds(client);
+		return { rootKeyIds };
+	} catch {
+		return { unreachable: true };
+	}
 }
 
 export async function resetNeonDatabases(): Promise<void> {

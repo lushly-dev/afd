@@ -111,6 +111,40 @@ describe('apikeys.create', () => {
 		expect(result.warnings?.[0]?.code).toBe('BROAD_SCOPE');
 	});
 
+	it('includes normalized UTC expiresAt in seed and insert SQL, and rejects invalid or timezone-less expiresAt', async () => {
+		const created = await apiKeysCreateCommand.handler(
+			{
+				id: 'exp-key',
+				name: 'Expiring Key',
+				scopes: ['tokens:read'],
+				token: TOKEN_A,
+				expiresAt: '2027-06-01T02:00:00+02:00',
+			},
+			context,
+		);
+		expect(created.success).toBe(true);
+		expect(created.data?.seed.data.expiresAt).toBe('2027-06-01T00:00:00.000Z');
+		expect(created.data?.sql.insert).toBe(
+			`INSERT INTO api_keys (key_id, token_hash, name, scopes, rate_limit, expires_at) VALUES ('exp-key', '${hashApiKeyToken(TOKEN_A)}', 'Expiring Key', '["tokens:read"]'::jsonb, NULL, '2027-06-01T00:00:00.000Z'::timestamptz);`,
+		);
+
+		const noTz = await apiKeysCreateCommand.handler(
+			{ id: 'exp-bad', name: 'Bad', scopes: ['tokens:read'], expiresAt: '2027-06-01T00:00:00' },
+			context,
+		);
+		expect(noTz.success).toBe(false);
+		expect(noTz.error?.code).toBe('VALIDATION_ERROR');
+		expect(noTz.error?.suggestion).toBeTruthy();
+
+		const malformed = await apiKeysCreateCommand.handler(
+			{ id: 'exp-bad2', name: 'Bad', scopes: ['tokens:read'], expiresAt: 'not-a-date' },
+			context,
+		);
+		expect(malformed.success).toBe(false);
+		expect(malformed.error?.code).toBe('VALIDATION_ERROR');
+		expect(malformed.error?.suggestion).toBeTruthy();
+	});
+
 	it('includes an optional bound node in the seed and insert SQL', async () => {
 		const result = await apiKeysCreateCommand.handler(
 			{
@@ -188,6 +222,99 @@ describe('apikeys.check', () => {
 	it('reports duplicate ids and tokens across entries', () => {
 		expect(codes([seed(TOKEN_A, {}), seed(TOKEN_B, {})])).toEqual(['DUPLICATE_ID']);
 		expect(codes([seed(TOKEN_A, {}), seed(TOKEN_A, { id: 'other' })])).toEqual(['DUPLICATE_TOKEN']);
+	});
+
+	it('refuses more than one active root (*) key in VIOLET_API_KEYS_JSON (#3785)', () => {
+		const TOKEN_C = 'c'.repeat(64);
+		const selection = selectApiKeySeeds(
+			JSON.stringify([
+				seed(TOKEN_A, { id: 'root-primary', scopes: ['*'] }),
+				seed(TOKEN_B, { id: 'root-extra', scopes: ['*'] }),
+				seed(TOKEN_C, { id: 'reader', scopes: ['tokens:read'] }),
+			]),
+		);
+
+		expect(selection.accepted.map((s) => s.data.id)).toEqual(['root-primary', 'reader']);
+		expect(selection.issues).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					severity: 'error',
+					code: 'MULTIPLE_ROOT_KEYS',
+					entry: 2,
+					keyId: 'root-extra',
+				}),
+			]),
+		);
+	});
+
+	it('refuses a bound (*) root seed so Postgres cannot turn it into an unbound second root (#3785)', () => {
+		const selection = selectApiKeySeeds(
+			JSON.stringify([
+				seed(TOKEN_A, { id: 'root-primary', scopes: ['*'] }),
+				seed(TOKEN_B, { id: 'root-bound', scopes: ['*'], node: 'client-a' }),
+			]),
+		);
+		expect(selection.accepted.map((s) => s.data.id)).toEqual(['root-primary']);
+		expect(selection.issues).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					severity: 'error',
+					code: 'INVALID_ROOT_NODE',
+					entry: 2,
+					keyId: 'root-bound',
+				}),
+			]),
+		);
+	});
+
+	it('does not let revokedAt on a second (*) seed bypass MULTIPLE_ROOT_KEYS (#3785)', () => {
+		const selection = selectApiKeySeeds(
+			JSON.stringify([
+				seed(TOKEN_A, { id: 'root-primary', scopes: ['*'] }),
+				seed(TOKEN_B, {
+					id: 'root-second',
+					scopes: ['*'],
+					revokedAt: '2026-10-26T00:00:00.000Z',
+				}),
+			]),
+		);
+		expect(selection.accepted.map((s) => s.data.id)).toEqual(['root-primary']);
+		expect(selection.issues).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					severity: 'error',
+					code: 'MULTIPLE_ROOT_KEYS',
+					entry: 2,
+					keyId: 'root-second',
+				}),
+			]),
+		);
+	});
+
+	it('allows a valid root key when an earlier root entry was invalid (#3785)', () => {
+		const selection = selectApiKeySeeds(
+			JSON.stringify([
+				seed(TOKEN_A, { id: undefined, scopes: ['*'] }),
+				seed(TOKEN_B, { id: 'root-valid', scopes: ['*'] }),
+			]),
+		);
+		expect(selection.accepted.map((s) => s.data.id)).toEqual(['root-valid']);
+		expect(selection.issues.map((i) => i.code)).not.toContain('MULTIPLE_ROOT_KEYS');
+	});
+
+	it('validates expiresAt with explicit timezone, normalizes accepted data to UTC, and warns when expired (#3785)', () => {
+		expect(codes([seed(TOKEN_A, { expiresAt: 'not-a-date' })])).toEqual(['INVALID_EXPIRES_AT']);
+		expect(codes([seed(TOKEN_A, { expiresAt: '2099-01-01T00:00:00' })])).toEqual([
+			'INVALID_EXPIRES_AT',
+		]);
+		expect(codes([seed(TOKEN_A, { expiresAt: '2020-01-01T00:00:00.000Z' })])).toEqual([
+			'EXPIRED_KEY',
+		]);
+		const selection = selectApiKeySeeds(
+			JSON.stringify([seed(TOKEN_A, { expiresAt: '2099-01-01T02:00:00+02:00' })]),
+		);
+		expect(selection.issues).toEqual([]);
+		expect(selection.accepted[0]?.data.expiresAt).toBe('2099-01-01T00:00:00.000Z');
 	});
 
 	it('warns that revokedAt does not revoke an existing key', () => {

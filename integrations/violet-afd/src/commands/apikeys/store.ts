@@ -4,6 +4,9 @@
  * Crypto only, so it runs in a worker.
  */
 
+import type { AuditEvent } from '@lushly-dev/violet-core/types';
+import { ROOT_SCOPE } from '../call-scope.js';
+
 /** A stored key as the key commands see it. Never holds the token or its hash. */
 export interface StoredApiKey {
 	id: string;
@@ -15,9 +18,63 @@ export interface StoredApiKey {
 	origins: string[];
 	rateLimit?: number;
 	createdAt: string;
+	/** Optional ISO-8601 expiry timestamp; requests at or after this time are refused (#3785). */
+	expiresAt?: string;
 	/** Set by the service when the key authenticates a request. */
 	lastUsedAt?: string;
 	revokedAt?: string;
+}
+
+/**
+ * ISO-8601 timestamp with an explicit timezone suffix (`Z`, `z`, `+HH:MM`, `-HH:MM`, `+HHMM`,
+ * or `-HHMM`). Rejecting timezone-less timestamps prevents Node and Postgres from interpreting the
+ * same string in different local timezones (#3785).
+ */
+const EXPLICIT_TZ_ISO_PATTERN =
+	/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:[Zz]|[+-](\d{2}):?(\d{2}))$/;
+
+/**
+ * Parse a timestamp that MUST declare an explicit timezone and a real calendar date, returning
+ * its canonical UTC ISO-8601 string (`...Z`), or `null` if invalid or missing a timezone.
+ */
+export function parseExplicitUtcTimestamp(value: string): string | null {
+	const trimmed = value.trim();
+	const match = EXPLICIT_TZ_ISO_PATTERN.exec(trimmed);
+	if (!match) return null;
+	const year = Number(match[1]);
+	const month = Number(match[2]);
+	const day = Number(match[3]);
+	const hour = Number(match[4]);
+	const minute = Number(match[5]);
+	const second = match[6] === undefined ? 0 : Number(match[6]);
+	if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+	if (hour > 23 || minute > 59 || second > 59) return null;
+	if (match[7] !== undefined && (Number(match[7]) > 23 || Number(match[8]) > 59)) return null;
+	const checkDate = new Date(Date.UTC(year, month - 1, day));
+	if (
+		checkDate.getUTCFullYear() !== year ||
+		checkDate.getUTCMonth() !== month - 1 ||
+		checkDate.getUTCDate() !== day
+	) {
+		return null;
+	}
+	const ms = Date.parse(trimmed);
+	if (Number.isNaN(ms)) return null;
+	return new Date(ms).toISOString();
+}
+
+/**
+ * True when an optional `expiresAt` timestamp has elapsed (at or before `nowMs`), or is
+ * unparseable (fail-closed). Keys without `expiresAt` do not expire.
+ */
+export function isApiKeyExpired(
+	expiresAt: string | Date | null | undefined,
+	nowMs: number = Date.now(),
+): boolean {
+	if (expiresAt === undefined || expiresAt === null) return false;
+	const ms = expiresAt instanceof Date ? expiresAt.getTime() : Date.parse(expiresAt);
+	if (Number.isNaN(ms)) return true;
+	return ms <= nowMs;
 }
 
 export interface KeyListQuery {
@@ -55,6 +112,34 @@ export interface KeyStore {
 	findByTokenHash(tokenHash: string): Promise<StoredApiKey | null>;
 	/** Record that the key authenticated a request at `at`, for a store that keeps it itself. */
 	touch?(id: string, at: string): Promise<void> | void;
+	/**
+	 * Atomically insert `key` and persist its creation `auditEvent` in one transaction.
+	 * Implemented by database-backed stores (e.g. PostgresKeyStore) so an audit write failure
+	 * rolls back the key creation (#3819).
+	 */
+	insertWithAudit?(
+		key: StoredApiKey,
+		tokenHash: string,
+		auditEvent: AuditEvent,
+	): Promise<'created' | 'exists'>;
+	/**
+	 * Atomically revoke `id` at `at` and persist its revocation audit event in one transaction.
+	 * Only persists the audit event when this call actually transitions `revokedAt` from unset.
+	 */
+	revokeWithAudit?(
+		id: string,
+		at: string,
+		buildAuditEvent: (revokedKey: StoredApiKey) => AuditEvent,
+	): Promise<{ key: StoredApiKey; revokedNow: boolean } | null>;
+	/** Compensating rollback for stores without `insertWithAudit` when an audit write fails. */
+	rollbackInsert?(id: string): Promise<void> | void;
+	/** Compensating rollback for stores without `revokeWithAudit` when an audit write fails. */
+	rollbackRevoke?(id: string): Promise<void> | void;
+	/**
+	 * Sorted ids of currently active unbound root (`*`) keys (not revoked and not expired).
+	 * Used to fail closed on ambiguous multi-root deployments (#3785).
+	 */
+	activeRootKeyIds?(): Promise<string[]>;
 }
 
 /**
@@ -169,6 +254,31 @@ export function createMemoryKeyStore(): KeyStore {
 		touch(id, at) {
 			const entry = byId.get(id);
 			if (entry) entry.key.lastUsedAt = at;
+		},
+
+		rollbackInsert(id) {
+			byId.delete(id);
+		},
+
+		rollbackRevoke(id) {
+			const entry = byId.get(id);
+			if (entry) {
+				delete entry.key.revokedAt;
+			}
+		},
+
+		async activeRootKeyIds() {
+			return [...byId.values()]
+				.map((entry) => entry.key)
+				.filter(
+					(key) =>
+						key.node === null &&
+						key.scopes.includes(ROOT_SCOPE) &&
+						!key.revokedAt &&
+						!isApiKeyExpired(key.expiresAt),
+				)
+				.map((key) => key.id)
+				.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 		},
 	};
 }

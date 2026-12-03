@@ -1160,7 +1160,7 @@ describe('Neon Runtime Path', () => {
 							id: previewKey,
 							name: 'Neon Preview Key',
 							createdAt: new Date().toISOString(),
-							scopes: ['*'],
+							scopes: ['read', 'write'],
 						},
 					},
 				],
@@ -1234,7 +1234,7 @@ describe('Neon Runtime Path', () => {
 							id: token,
 							name: 'Neon Production Key',
 							createdAt: new Date().toISOString(),
-							scopes: ['*'],
+							scopes: ['read', 'write'],
 						},
 					},
 				],
@@ -1265,7 +1265,7 @@ describe('Neon Runtime Path', () => {
 			const tokenB = `neon-seed-b-${stamp}`;
 			const key = (token: string, id: string) => ({
 				token,
-				data: { id, name: id, createdAt: new Date().toISOString(), scopes: ['*'] },
+				data: { id, name: id, createdAt: new Date().toISOString(), scopes: ['nodes:read'] },
 			});
 			const envWith = (seeds: ReturnType<typeof key>[]) => ({
 				ENVIRONMENT: 'preview',
@@ -1308,7 +1308,7 @@ describe('Neon Runtime Path', () => {
 							id: token,
 							name: 'Neon HTTP Key',
 							createdAt: new Date().toISOString(),
-							scopes: ['*'],
+							scopes: ['read', 'write'],
 						},
 					},
 				],

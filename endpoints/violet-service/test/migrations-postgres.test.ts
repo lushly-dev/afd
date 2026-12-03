@@ -2,13 +2,17 @@
  * Hosted SQL migration contract tests against a disposable Postgres database
  * (via VIOLET_TEST_NEON_DATABASE_URL / VIOLET_NEON_LOCAL_PROXY=1).
  */
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { generateKeyToken } from '@lushly-dev/violet-afd/worker';
 import { createPostgresDatabase } from '@lushly-dev/violet-core';
 import { createNeonPostgresClient } from '@lushly-dev/violet-core/neon';
 import { describe, expect, it } from 'vitest';
 import { hashApiKey } from '../src/api-keys.js';
 import { createApp } from '../src/app.js';
 import { resetDatabase } from '../src/middleware/context.js';
-import { runNeonMigrations } from '../src/storage/migrations.js';
+import { listMigrationFiles, runNeonMigrations } from '../src/storage/migrations.js';
 
 const baseTestNeonUrl = process.env.VIOLET_TEST_NEON_DATABASE_URL;
 
@@ -186,9 +190,9 @@ describe.skipIf(!baseTestNeonUrl)('Hosted SQL Migrations on disposable Postgres'
 					},
 				],
 				WEBHOOK_LOOKUP: async () => [{ address: '93.184.216.34', family: 4 }],
-				WEBHOOK_FETCH: async (input: RequestInfo | URL) => {
-					deliveredUrls.push(String(input));
-					return new Response(null, { status: 200 });
+				WEBHOOK_TRANSPORT: async (req: { url: URL }) => {
+					deliveredUrls.push(req.url.toString());
+					return { status: 200, redirected: false };
 				},
 			};
 
@@ -329,4 +333,321 @@ describe.skipIf(!baseTestNeonUrl)('Hosted SQL Migrations on disposable Postgres'
 		});
 		// A disposable database, migrations and two write paths: past the default under a full gate run
 	}, 20_000);
+
+	it('reports 503 PENDING_MIGRATIONS on /api/v1/health before 0006/0007 and enforces key expiry once migrated (#3785)', async () => {
+		await withDisposableDatabase(async (dbUrl) => {
+			const migrationsDir = path.resolve(
+				path.dirname(fileURLToPath(import.meta.url)),
+				'../migrations',
+			);
+			const allFiles = await listMigrationFiles();
+			const partial = allFiles.filter(
+				(f) => f !== '0006_api_key_node_and_origins.sql' && f !== '0007_api_key_expires_at.sql',
+			);
+			const setup = createNeonPostgresClient(dbUrl);
+			try {
+				await setup.query(`CREATE TABLE IF NOT EXISTS schema_migrations (
+          filename TEXT PRIMARY KEY,
+          applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )`);
+				for (const filename of partial) {
+					const sql = await readFile(path.join(migrationsDir, filename), 'utf8');
+					await setup.transaction(async (tx) => {
+						await tx.query(sql);
+						await tx.query('INSERT INTO schema_migrations (filename) VALUES ($1)', [filename]);
+					});
+				}
+			} finally {
+				await setup.close();
+			}
+
+			const app = createApp();
+			const env = {
+				ENVIRONMENT: 'production',
+				VERCEL_ENV: 'production',
+				VIOLET_NEON_DATABASE_URL: dbUrl,
+			};
+
+			try {
+				const before = await app.request('/api/v1/health', {}, env);
+				expect(before.status).toBe(503);
+				const beforeBody = await before.json();
+				expect(beforeBody.data.status).toBe('misconfigured');
+				expect(beforeBody.data.migrations.pending).toEqual([
+					'0006_api_key_node_and_origins.sql',
+					'0007_api_key_expires_at.sql',
+				]);
+
+				// Apply remaining migrations and re-check health without restarting
+				await runNeonMigrations(dbUrl);
+
+				const after = await app.request('/api/v1/health', {}, env);
+				expect(after.status).toBe(200);
+				const afterBody = await after.json();
+				expect(afterBody.data.status).toBe('healthy');
+				expect(afterBody.data.migrations.pending).toEqual([]);
+
+				// Verify key expiry enforcement in Postgres api_keys (0007)
+				const rootToken = generateKeyToken();
+				const authedEnv = {
+					...env,
+					API_KEY_BOOTSTRAP: [
+						{
+							token: rootToken,
+							data: {
+								id: 'root',
+								name: 'Root',
+								createdAt: new Date().toISOString(),
+								scopes: ['*'],
+							},
+						},
+					],
+				};
+				const createRes = await app.request(
+					'/api/v1/command',
+					{
+						method: 'POST',
+						headers: { 'X-API-Key': rootToken, 'Content-Type': 'application/json' },
+						body: JSON.stringify({
+							command: 'violet-key-create',
+							input: {
+								id: 'pg-expiring',
+								name: 'Expiring key',
+								scopes: ['read'],
+								expiresAt: '2099-01-01T00:00:00.000Z',
+							},
+						}),
+					},
+					authedEnv,
+				);
+				expect(createRes.status).toBe(200);
+				const created = await createRes.json();
+				const expiringToken = created.data.token as string;
+				expect(created.data.expiresAt).toBe('2099-01-01T00:00:00.000Z');
+
+				// Works before expiry
+				expect(
+					(
+						await app.request(
+							'/api/v1/nodes',
+							{ headers: { 'X-API-Key': expiringToken } },
+							authedEnv,
+						)
+					).status,
+				).toBe(200);
+
+				// Move expires_at into the past and verify next request is refused with 401
+				const sqlClient = createNeonPostgresClient(dbUrl);
+				try {
+					await sqlClient.query(
+						`UPDATE api_keys SET expires_at = '2020-01-01T00:00:00Z' WHERE key_id = $1`,
+						['pg-expiring'],
+					);
+				} finally {
+					await sqlClient.close();
+				}
+
+				expect(
+					(
+						await app.request(
+							'/api/v1/nodes',
+							{ headers: { 'X-API-Key': expiringToken } },
+							authedEnv,
+						)
+					).status,
+				).toBe(401);
+			} finally {
+				await resetDatabase();
+			}
+		});
+	});
+
+	it('fails closed on pre-existing duplicate active root keys in Postgres and recovers after revoking one (#3785)', async () => {
+		await withDisposableDatabase(async (dbUrl) => {
+			await runNeonMigrations(dbUrl);
+			const rootTokenA = generateKeyToken();
+			const rootTokenB = generateKeyToken();
+			const setup = createNeonPostgresClient(dbUrl);
+			try {
+				const now = new Date().toISOString();
+				await setup.query(
+					`INSERT INTO api_keys (key_id, token_hash, name, scopes, created_at, updated_at)
+           VALUES ($1, $2, 'Root A', '["*"]'::jsonb, $3, NOW()),
+                  ($4, $5, 'Root B', '["*"]'::jsonb, $3, NOW())`,
+					['root-a', hashApiKey(rootTokenA), now, 'root-b', hashApiKey(rootTokenB)],
+				);
+			} finally {
+				await setup.close();
+			}
+
+			const app = createApp();
+			const env = {
+				ENVIRONMENT: 'production',
+				VERCEL_ENV: 'production',
+				VIOLET_NEON_DATABASE_URL: dbUrl,
+			};
+
+			try {
+				const degradedHealth = await app.request('/api/v1/health', {}, env);
+				expect(degradedHealth.status).toBe(503);
+				const degradedBody = await degradedHealth.json();
+				expect(degradedBody.data.status).toBe('misconfigured');
+				expect(degradedBody.data.issues).toEqual(
+					expect.arrayContaining([
+						expect.objectContaining({
+							severity: 'error',
+							code: 'MULTIPLE_ROOT_KEYS',
+						}),
+					]),
+				);
+
+				// Key creation refuses while >1 active unbound root key exists in Postgres
+				const blockedCreate = await app.request(
+					'/api/v1/command',
+					{
+						method: 'POST',
+						headers: { 'X-API-Key': rootTokenA, 'Content-Type': 'application/json' },
+						body: JSON.stringify({
+							command: 'violet-key-create',
+							input: { id: 'child-blocked', name: 'Blocked', scopes: ['read'] },
+						}),
+					},
+					env,
+				);
+				expect(blockedCreate.status).toBe(409);
+				const blockedBody = await blockedCreate.json();
+				expect(blockedBody.error.code).toBe('CONFLICT');
+
+				// Revoking the extra root key still works so operators can recover
+				const revokeRes = await app.request(
+					'/api/v1/command',
+					{
+						method: 'POST',
+						headers: { 'X-API-Key': rootTokenA, 'Content-Type': 'application/json' },
+						body: JSON.stringify({
+							command: 'violet-key-revoke',
+							input: { id: 'root-b', reason: 'Remove duplicate root key' },
+						}),
+					},
+					env,
+				);
+				expect(revokeRes.status).toBe(200);
+
+				const recoveredHealth = await app.request('/api/v1/health', {}, env);
+				expect(recoveredHealth.status).toBe(200);
+				expect((await recoveredHealth.json()).data.status).toBe('healthy');
+
+				const unblockedCreate = await app.request(
+					'/api/v1/command',
+					{
+						method: 'POST',
+						headers: { 'X-API-Key': rootTokenA, 'Content-Type': 'application/json' },
+						body: JSON.stringify({
+							command: 'violet-key-create',
+							input: { id: 'child-ok', name: 'Allowed', scopes: ['read'] },
+						}),
+					},
+					env,
+				);
+				expect(unblockedCreate.status).toBe(200);
+			} finally {
+				await resetDatabase();
+			}
+		});
+	});
+
+	it('rolls back Postgres api_keys mutations when audit_events insertion fails (#3819)', async () => {
+		await withDisposableDatabase(async (dbUrl) => {
+			await runNeonMigrations(dbUrl);
+			const rootToken = generateKeyToken();
+			const app = createApp();
+			const env = {
+				ENVIRONMENT: 'production',
+				VERCEL_ENV: 'production',
+				VIOLET_NEON_DATABASE_URL: dbUrl,
+				API_KEY_BOOTSTRAP: [
+					{
+						token: rootToken,
+						data: {
+							id: 'root',
+							name: 'Root',
+							createdAt: new Date().toISOString(),
+							scopes: ['*'],
+						},
+					},
+				],
+			};
+
+			const admin = createNeonPostgresClient(dbUrl);
+			try {
+				// First create one key cleanly while audit writes succeed
+				const createdRes = await app.request(
+					'/api/v1/command',
+					{
+						method: 'POST',
+						headers: { 'X-API-Key': rootToken, 'Content-Type': 'application/json' },
+						body: JSON.stringify({
+							command: 'violet-key-create',
+							input: { id: 'existing-key', name: 'Existing', scopes: ['read'] },
+						}),
+					},
+					env,
+				);
+				expect(createdRes.status).toBe(200);
+
+				// Install a trigger that rejects all audit_events inserts
+				await admin.query(`
+					CREATE OR REPLACE FUNCTION fail_audit_insert() RETURNS trigger AS $$
+					BEGIN
+						RAISE EXCEPTION 'forced audit failure';
+					END;
+					$$ LANGUAGE plpgsql;
+					CREATE TRIGGER trg_fail_audit_insert
+						BEFORE INSERT ON audit_events
+						FOR EACH ROW EXECUTE FUNCTION fail_audit_insert();
+				`);
+
+				// 1. violet-key-create must fail and NOT commit the api_keys row
+				const failedCreate = await app.request(
+					'/api/v1/command',
+					{
+						method: 'POST',
+						headers: { 'X-API-Key': rootToken, 'Content-Type': 'application/json' },
+						body: JSON.stringify({
+							command: 'violet-key-create',
+							input: { id: 'rolled-back-key', name: 'Rolled back', scopes: ['read'] },
+						}),
+					},
+					env,
+				);
+				expect(failedCreate.status).toBe(500);
+				const afterCreateRows = await admin.query<{ key_id: string }>(
+					`SELECT key_id FROM api_keys WHERE key_id = 'rolled-back-key'`,
+				);
+				expect(afterCreateRows).toEqual([]);
+
+				// 2. violet-key-revoke must fail and NOT commit revoked_at
+				const failedRevoke = await app.request(
+					'/api/v1/command',
+					{
+						method: 'POST',
+						headers: { 'X-API-Key': rootToken, 'Content-Type': 'application/json' },
+						body: JSON.stringify({
+							command: 'violet-key-revoke',
+							input: { id: 'existing-key', reason: 'must roll back' },
+						}),
+					},
+					env,
+				);
+				expect(failedRevoke.status).toBe(500);
+				const afterRevokeRows = await admin.query<{ revoked_at: string | null }>(
+					`SELECT revoked_at FROM api_keys WHERE key_id = 'existing-key'`,
+				);
+				expect(afterRevokeRows).toEqual([{ revoked_at: null }]);
+			} finally {
+				await admin.close();
+				await resetDatabase();
+			}
+		});
+	});
 });

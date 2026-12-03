@@ -1,11 +1,17 @@
+import type { AuditEvent } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { ROOT_SCOPE } from '../call-scope.js';
-import { contextNow } from '../context-sources.js';
+import { contextId, contextNow } from '../context-sources.js';
 import type { CommandDefinition } from '../registry.js';
-import { StoredKeySchema, keyStoreOf } from './key-shared.js';
+import { StoredKeySchema, auditKeySummary, auditKeyTarget, keyStoreOf } from './key-shared.js';
 import { API_KEY_ID_PATTERN, BROAD_API_KEY_SCOPES, KNOWN_API_KEY_SCOPES } from './scopes.js';
-import { type StoredApiKey, generateKeyToken, hashKeyToken } from './store.js';
+import {
+	type StoredApiKey,
+	generateKeyToken,
+	hashKeyToken,
+	parseExplicitUtcTimestamp,
+} from './store.js';
 
 /** Most origins one key may list. */
 export const MAX_KEY_ORIGINS = 20;
@@ -50,6 +56,13 @@ const InputSchema = z.object({
 		.max(MAX_KEY_RATE_LIMIT)
 		.optional()
 		.describe('Requests per minute (the service defaults to 100)'),
+	expiresAt: z
+		.string()
+		.min(1)
+		.optional()
+		.describe(
+			'Optional ISO-8601 expiry timestamp in the future; requests after this time are refused',
+		),
 });
 
 const OutputSchema = StoredKeySchema.extend({
@@ -115,6 +128,19 @@ export const keyCreateCommand: CommandDefinition<typeof InputSchema, Output> = {
 		const store = keyStoreOf(context, 'violet-key-create');
 		if ('refusal' in store) return store.refusal;
 
+		if (store.keys.activeRootKeyIds) {
+			const activeRoots = await store.keys.activeRootKeyIds();
+			if (activeRoots.length > 1) {
+				return failure({
+					code: 'CONFLICT',
+					message: `Ambiguous root keys: ${activeRoots.length} active root ('${ROOT_SCOPE}') keys exist (${activeRoots.join(', ')}); key creation is refused until one active root key remains`,
+					suggestion:
+						'Use violet-key-list to inspect active root keys and violet-key-revoke to revoke all but one root key',
+					retryable: false,
+				});
+			}
+		}
+
 		const scopes = [...new Set(input.scopes)];
 		if (scopes.includes(ROOT_SCOPE)) {
 			return failure({
@@ -146,6 +172,33 @@ export const keyCreateCommand: CommandDefinition<typeof InputSchema, Output> = {
 			});
 		}
 
+		const now = contextNow(context);
+		let expiresAt: string | undefined;
+		if (input.expiresAt !== undefined) {
+			const canonical = parseExplicitUtcTimestamp(input.expiresAt);
+			if (!canonical) {
+				return failure({
+					code: ErrorCodes.VALIDATION_ERROR,
+					message: `Invalid expiresAt '${input.expiresAt}': must be an ISO-8601 timestamp with an explicit timezone`,
+					suggestion:
+						'Pass a valid ISO-8601 timestamp with a timezone in the future (such as 2027-01-01T00:00:00Z), or omit expiresAt for a key that does not expire',
+					retryable: false,
+				});
+			}
+			const parsedExpiry = Date.parse(canonical);
+			const nowMs = Date.parse(now);
+			if (parsedExpiry <= nowMs) {
+				return failure({
+					code: ErrorCodes.VALIDATION_ERROR,
+					message: 'expiresAt must be in the future',
+					suggestion:
+						'Pass an ISO-8601 timestamp later than the current time, or omit expiresAt for a key that does not expire',
+					retryable: false,
+				});
+			}
+			expiresAt = canonical;
+		}
+
 		const token = generateKeyToken();
 		const key: StoredApiKey = {
 			id: input.id,
@@ -153,11 +206,48 @@ export const keyCreateCommand: CommandDefinition<typeof InputSchema, Output> = {
 			scopes,
 			node,
 			origins: [...new Set(input.origins ?? [])],
-			createdAt: contextNow(context),
+			createdAt: now,
+			...(expiresAt !== undefined ? { expiresAt } : {}),
 			...(input.rateLimit !== undefined ? { rateLimit: input.rateLimit } : {}),
 		};
 
-		const outcome = await store.keys.insert(key, await hashKeyToken(token));
+		// Attribute lifecycle events to the authorized scope's key first; never store token or hash (#3819)
+		const auditEvent: AuditEvent = {
+			id: contextId(context),
+			timestamp: key.createdAt,
+			eventType: 'api_key_created',
+			actor: context.scope?.key || context.actor || 'system',
+			targetNode: auditKeyTarget(key.id),
+			targetToken: null,
+			oldValue: null,
+			newValue: JSON.stringify(auditKeySummary(key)),
+			metadata: JSON.stringify({
+				keyId: key.id,
+				name: key.name,
+				scopes: [...key.scopes],
+				node: key.node,
+				origins: [...key.origins],
+				...(key.rateLimit !== undefined ? { rateLimit: key.rateLimit } : {}),
+				...(key.expiresAt !== undefined ? { expiresAt: key.expiresAt } : {}),
+			}),
+		};
+
+		const tokenHash = await hashKeyToken(token);
+		let outcome: 'created' | 'exists';
+		if (store.keys.insertWithAudit) {
+			outcome = await store.keys.insertWithAudit(key, tokenHash, auditEvent);
+		} else {
+			outcome = await store.keys.insert(key, tokenHash);
+			if (outcome === 'created') {
+				try {
+					await context.db.addAuditEvent(auditEvent);
+				} catch (error) {
+					await store.keys.rollbackInsert?.(key.id);
+					throw error;
+				}
+			}
+		}
+
 		if (outcome === 'exists') {
 			return failure({
 				code: 'ALREADY_EXISTS',
