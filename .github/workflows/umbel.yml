@@ -514,9 +514,10 @@ jobs:
         run: cargo clippy --locked -p umbel --lib --no-default-features --features store-postgres -- -D warnings
       - name: Test
         run: cargo test --locked --no-fail-fast -p umbel-testkit-pg -p umbel-store-postgres
+      - name: Test (host backends, unit)
+        run: cargo test --locked --no-fail-fast -p umbel --features store-postgres --lib
       - name: Test (host backends)
-        run: |
-          cargo test --locked --no-fail-fast -p umbel --features store-postgres --test it -- doctor_backends:: certify:: archive::
+        run: "cargo test --locked --no-fail-fast -p umbel --features store-postgres --test it -- doctor_backends:: certify:: archive::"
       - name: Full 5,000-recall differential (scheduled/manual, release)
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         env:

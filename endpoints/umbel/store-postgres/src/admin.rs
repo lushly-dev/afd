@@ -193,6 +193,17 @@ impl PgSpaceAdmin {
         Err(StoreError::Retired { to: retired_target })
     }
 
+    /// Strictly read-only space-open check (safe for `workspace-doctor`): never rolls forward
+    /// retirements, never takes a rotation lease, and never resumes pending key destructions.
+    pub fn verify_open_readonly(&self) -> Result<(), StoreError> {
+        crate::meta::verify_space_open_readonly(
+            &self.ctx.pool,
+            &self.ctx.keyring,
+            &self.ctx.backend_id,
+            &self.ctx.schema,
+        )
+    }
+
     /// Execute steps 2–4 of section 6.3 retirement while holding `lease`:
     /// 2. Destroy all epoch keys for this schema in the keyring (and unreferenced period keys).
     /// 3. Delete all data rows from all non-`head` space tables and reset counters.

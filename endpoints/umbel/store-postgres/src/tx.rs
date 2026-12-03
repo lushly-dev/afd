@@ -109,6 +109,8 @@ pub enum AdvisoryNamespace {
     RotationLease,
     /// Exclusive schema migration lock (section 4.10).
     Migration,
+    /// Shared host-state per-key / rebuild / instance-registration serialisation (section 5.3).
+    StateOp,
 }
 
 impl AdvisoryNamespace {
@@ -117,6 +119,7 @@ impl AdvisoryNamespace {
             Self::IndexWriter => "umbel:index-writer:",
             Self::RotationLease => "umbel:rotation-lease:",
             Self::Migration => "umbel:migrate:",
+            Self::StateOp => "umbel:state-op:",
         }
     }
 }
@@ -214,6 +217,7 @@ pub async fn begin_write_tx<'a>(
     }
     let tx = client
         .build_transaction()
+        .isolation_level(IsolationLevel::ReadCommitted)
         .read_only(false)
         .start()
         .await

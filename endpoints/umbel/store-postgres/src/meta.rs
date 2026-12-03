@@ -7,16 +7,20 @@ use std::collections::BTreeSet;
 use umbel_store::StoreError;
 use zeroize::Zeroizing;
 
-use crate::connect::PgPool;
+use crate::connect::{PgAdminConnection, PgPool};
 use crate::error::{map_pg_error, map_pool_error};
-use crate::keyring::{EpochState, Keyring};
+use crate::keyring::{EpochState, Keyring, KeyringKind};
 use crate::keyservice::now_ms;
+use crate::migrate::{RlsKind, acquire_migration_lock, apply_rls_policies};
 use crate::rotation_rows::{count_rows_below_epoch, count_rows_on_epoch};
-use crate::schema::SchemaName;
+use crate::schema::{
+    CERTIFY_SCRATCH_TABLE, META_SCHEMA, SchemaName, quote_ident, validate_pg_name,
+};
 use crate::seal::{KEY_BYTES, LookupDomain, LookupKey, lookup_value};
 use crate::space::PgSpaceContext;
 use crate::tx::{
-    TxAccess, TxMode, begin_read_tx, begin_write_tx, check_readable_head, read_head_raw,
+    AdvisoryNamespace, TxAccess, TxMode, advisory_lock_key, begin_read_tx, begin_write_tx,
+    check_readable_head, read_head_raw,
 };
 
 /// Crate name recorded in `umbel_meta.certifications` and `certification.v1.json`.
@@ -506,5 +510,352 @@ pub fn inspect_space_epochs(
             retired: head.retired_move_id.is_some(),
             store_id: head.store_id,
         })
+    })
+}
+
+/// Strictly read-only space-open verification (used by `workspace-doctor`): reads `<schema>.head`
+/// in a read transaction, reports [`StoreError::Retired`] without rolling forward retirements,
+/// and verifies the current epoch key is loadable without taking `RotationLease` or resuming
+/// pending period destructions.
+pub(crate) fn verify_space_open_readonly(
+    pool: &PgPool,
+    keyring: &Keyring,
+    backend_id: &str,
+    schema: &SchemaName,
+) -> Result<(), StoreError> {
+    umbel_store::blocking::check()?;
+    let inner = pool.inner().clone();
+    let sc = schema.clone();
+    let head = pool.runtime().block_on(async move {
+        let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+        let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
+        let head = read_head_raw(&tx, &sc).await?;
+        tx.commit().await.map_err(|e| map_pg_error(&e))?;
+        Ok::<_, StoreError>(head)
+    })?;
+    if head.retired_move_id.is_some() {
+        return Err(StoreError::Retired {
+            to: head.retired_target,
+        });
+    }
+    let _ = keyring
+        .backend()
+        .load_epoch_key(backend_id, schema.as_str(), head.current_epoch)?;
+    Ok(())
+}
+
+/// Persisted record of an ephemeral `store-certify` scratch schema in `umbel_meta.certify_scratch`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CertifyScratchRecord {
+    /// Ephemeral scratch schema name (`us_<26 base32>`).
+    pub schema_name: SchemaName,
+    /// `true` when this scratch schema was created for `@state` certification (and may also have
+    /// `certify:<schema_name>:*` long-lived keyring entries).
+    pub is_state: bool,
+    /// Backend alias under which the scratch schema's epoch keys were stored in the keyring.
+    pub backend_id: String,
+    /// Keyed fingerprint binding this scratch schema to the keyring that created its keys.
+    pub keyring_fingerprint: String,
+    /// Unix epoch milliseconds when the scratch schema was recorded.
+    pub created_at: i64,
+}
+
+/// Compute a stable, secret-free keyring fingerprint from `kind`, the keyring's `naming` key,
+/// and (for PostgreSQL keyrings) the keyring's cluster/database identity (`system_identifier` +
+/// `current_database()`) so `umbel_meta.certify_scratch` distinguishes both independently
+/// initialized keyrings and logical copies of a PostgreSQL keyring on another cluster or database.
+///
+/// # Errors
+/// [`StoreError::Invalid`] if `kind == KeyringKind::Postgres` and `pg_identity` is `None`, or if
+/// `kind == KeyringKind::Files` and `pg_identity` is `Some`.
+pub fn certify_keyring_fingerprint(
+    kind: KeyringKind,
+    naming_key: &[u8; KEY_BYTES],
+    pg_identity: Option<&crate::keyring::PgKeyringIdentity>,
+) -> Result<String, StoreError> {
+    use hmac::{Hmac, KeyInit, Mac};
+    use sha2::Sha256;
+
+    let kind_str = match kind {
+        KeyringKind::Postgres => "postgres",
+        KeyringKind::Files => "files",
+    };
+    let mut mac = match Hmac::<Sha256>::new_from_slice(naming_key) {
+        Ok(mac) => mac,
+        Err(_) => unreachable!("HMAC-SHA256 accepts 32-byte keys"),
+    };
+    mac.update(b"umbel-certify-keyring-fingerprint/2\0");
+    mac.update(kind_str.as_bytes());
+    match (kind, pg_identity) {
+        (KeyringKind::Postgres, Some(id)) => {
+            mac.update(&(id.system_identifier.len() as u64).to_be_bytes());
+            mac.update(id.system_identifier.as_bytes());
+            mac.update(&(id.database_name.len() as u64).to_be_bytes());
+            mac.update(id.database_name.as_bytes());
+        }
+        (KeyringKind::Postgres, None) => {
+            return Err(StoreError::invalid(
+                "PostgreSQL certify keyring fingerprint requires PgKeyringIdentity",
+            ));
+        }
+        (KeyringKind::Files, None) => {}
+        (KeyringKind::Files, Some(_)) => {
+            return Err(StoreError::invalid(
+                "Files certify keyring fingerprint must not carry PgKeyringIdentity",
+            ));
+        }
+    }
+    let tag = mac.finalize().into_bytes();
+    Ok(format!("{kind_str}:{}", crate::seal::encode_hex(&tag)))
+}
+
+/// Acquire the exclusive session-level advisory lock on `admin` serializing `store-certify` runs
+/// against the same PostgreSQL database so concurrent runs never drop each other's active scratch
+/// schemas. Automatically released by PostgreSQL if the process crashes or is `SIGKILL`'d.
+///
+/// # Errors
+/// [`StoreError::Busy`] if another `store-certify` run already holds the lock on this database.
+pub fn try_acquire_certify_lock(admin: &PgAdminConnection) -> Result<(), StoreError> {
+    umbel_store::blocking::check()?;
+    let (k1, k2) = advisory_lock_key(AdvisoryNamespace::Migration, "umbel:store-certify");
+    let client_mutex = std::sync::Arc::clone(admin.client());
+    let acquired: bool = admin.runtime().block_on(async move {
+        let client = client_mutex.lock().await;
+        let got: bool = client
+            .query_one(
+                "SELECT pg_catalog.pg_try_advisory_lock($1, $2)",
+                &[&k1, &k2],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?
+            .get(0);
+        Ok(got)
+    })?;
+    if !acquired {
+        return Err(StoreError::Busy);
+    }
+    Ok(())
+}
+
+/// Idempotently ensure `umbel_meta.certify_scratch` exists with forced RLS and `SELECT`-only
+/// runtime grant (allowing `store-certify` to run seamlessly on v2 databases initialized by older
+/// builds before `certify_scratch` existed).
+///
+/// # Errors
+/// [`StoreError::Invalid`] if `runtime_role` is invalid or equals the admin role; database errors.
+pub fn ensure_certify_scratch_table(
+    admin: &PgAdminConnection,
+    runtime_role: &str,
+) -> Result<(), StoreError> {
+    umbel_store::blocking::check()?;
+    validate_pg_name("runtime_role", runtime_role)?;
+    if runtime_role == admin.user() {
+        return Err(StoreError::invalid(
+            "runtime_role must be distinct from the admin role (section 4.2)",
+        ));
+    }
+    let role_q = quote_ident(runtime_role);
+    let client_mutex = std::sync::Arc::clone(admin.client());
+    admin.runtime().block_on(async move {
+        let mut client = client_mutex.lock().await;
+        let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
+        acquire_migration_lock(&tx, META_SCHEMA).await?;
+        tx.batch_execute(&format!(
+            "CREATE TABLE IF NOT EXISTS {META_SCHEMA}.{CERTIFY_SCRATCH_TABLE} (\n\
+                 schema_name         text COLLATE \"C\" PRIMARY KEY,\n\
+                 is_state            boolean          NOT NULL,\n\
+                 backend_id          text COLLATE \"C\" NOT NULL DEFAULT '',\n\
+                 keyring_fingerprint text COLLATE \"C\" NOT NULL DEFAULT '',\n\
+                 created_at          bigint           NOT NULL\n\
+             );\n\
+             ALTER TABLE {META_SCHEMA}.{CERTIFY_SCRATCH_TABLE}\n\
+                 ADD COLUMN IF NOT EXISTS backend_id text COLLATE \"C\" NOT NULL DEFAULT '';\n\
+             ALTER TABLE {META_SCHEMA}.{CERTIFY_SCRATCH_TABLE}\n\
+                 ADD COLUMN IF NOT EXISTS keyring_fingerprint text COLLATE \"C\" NOT NULL DEFAULT '';"
+        ))
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+        apply_rls_policies(&tx, META_SCHEMA, CERTIFY_SCRATCH_TABLE, RlsKind::Meta).await?;
+        tx.batch_execute(&format!(
+            "REVOKE ALL ON TABLE {META_SCHEMA}.{CERTIFY_SCRATCH_TABLE} FROM PUBLIC, {role_q};\n\
+             GRANT SELECT ON TABLE {META_SCHEMA}.{CERTIFY_SCRATCH_TABLE} TO {role_q};"
+        ))
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+        tx.commit().await.map_err(|e| map_pg_error(&e))?;
+        Ok(())
+    })
+}
+
+/// Durably record an ephemeral `store-certify` scratch schema in `umbel_meta.certify_scratch`
+/// BEFORE creating the schema so a hard-stopped (`SIGKILL`) run can be cleaned up completely on
+/// the next `store-certify` invocation.
+///
+/// Refuses to record any schema already registered in `umbel_meta.spaces`.
+///
+/// # Errors
+/// [`StoreError::Invalid`] if `schema` is registered in `umbel_meta.spaces`; database errors.
+pub fn record_certify_scratch(
+    admin: &PgAdminConnection,
+    schema: &SchemaName,
+    is_state: bool,
+    backend_id: &str,
+    keyring_fingerprint: &str,
+) -> Result<(), StoreError> {
+    umbel_store::blocking::check()?;
+    if backend_id.is_empty() || keyring_fingerprint.is_empty() {
+        return Err(StoreError::invalid(
+            "backend_id and keyring_fingerprint must be non-empty when recording certify scratch",
+        ));
+    }
+    let schema_str = schema.as_str().to_owned();
+    let backend_owned = backend_id.to_owned();
+    let fp_owned = keyring_fingerprint.to_owned();
+    let now = now_ms();
+    let client_mutex = std::sync::Arc::clone(admin.client());
+    admin.runtime().block_on(async move {
+        let mut client = client_mutex.lock().await;
+        let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
+        let registered: bool = tx
+            .query_one(
+                "SELECT EXISTS ( \
+                     SELECT 1 FROM umbel_meta.spaces \
+                     WHERE schema_name OPERATOR(pg_catalog.=) $1 \
+                 )",
+                &[&schema_str],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?
+            .get(0);
+        if registered {
+            return Err(StoreError::invalid(format!(
+                "refusing to record registered production space schema `{schema_str}` as certify scratch"
+            )));
+        }
+        if let Some(existing) = tx
+            .query_opt(
+                &format!(
+                    "SELECT backend_id, keyring_fingerprint \
+                     FROM {META_SCHEMA}.{CERTIFY_SCRATCH_TABLE} \
+                     WHERE schema_name OPERATOR(pg_catalog.=) $1 FOR UPDATE"
+                ),
+                &[&schema_str],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?
+        {
+            let ex_backend: String = existing.get(0);
+            let ex_fp: String = existing.get(1);
+            if (!ex_backend.is_empty() && ex_backend != backend_owned)
+                || (!ex_fp.is_empty() && ex_fp != fp_owned)
+            {
+                return Err(StoreError::Conflict {
+                    current: Some(format!(
+                        "certify scratch `{schema_str}` is already recorded under a different backend or keyring"
+                    )),
+                });
+            }
+        }
+        tx.execute(
+            &format!(
+                "INSERT INTO {META_SCHEMA}.{CERTIFY_SCRATCH_TABLE} \
+                 (schema_name, is_state, backend_id, keyring_fingerprint, created_at) \
+                 VALUES ($1, $2, $3, $4, $5) \
+                 ON CONFLICT (schema_name) DO UPDATE \
+                 SET is_state = {META_SCHEMA}.{CERTIFY_SCRATCH_TABLE}.is_state OR EXCLUDED.is_state, \
+                     backend_id = EXCLUDED.backend_id, \
+                     keyring_fingerprint = EXCLUDED.keyring_fingerprint"
+            ),
+            &[&schema_str, &is_state, &backend_owned, &fp_owned, &now],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+        tx.commit().await.map_err(|e| map_pg_error(&e))?;
+        Ok(())
+    })
+}
+
+/// List all durably recorded `store-certify` scratch schemas in `umbel_meta.certify_scratch`,
+/// excluding none so callers can verify and sweep every abandoned run before creating fresh
+/// scratch schemas.
+///
+/// # Errors
+/// [`StoreError::Corrupt`] on invalid stored schema name; database errors.
+pub fn list_certify_scratch(
+    admin: &PgAdminConnection,
+) -> Result<Vec<CertifyScratchRecord>, StoreError> {
+    umbel_store::blocking::check()?;
+    let client_mutex = std::sync::Arc::clone(admin.client());
+    admin.runtime().block_on(async move {
+        let mut client = client_mutex.lock().await;
+        let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
+        let rows = tx
+            .query(
+                &format!(
+                    "SELECT cs.schema_name, cs.is_state, cs.backend_id, cs.keyring_fingerprint, \
+                            cs.created_at, (sp.schema_name IS NOT NULL) AS is_registered_space \
+                     FROM {META_SCHEMA}.{CERTIFY_SCRATCH_TABLE} cs \
+                     LEFT JOIN umbel_meta.spaces sp \
+                       ON sp.schema_name OPERATOR(pg_catalog.=) cs.schema_name \
+                     ORDER BY cs.created_at ASC, cs.schema_name ASC"
+                ),
+                &[],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?;
+        tx.commit().await.map_err(|e| map_pg_error(&e))?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let raw_name: String = row.get(0);
+            let is_registered: bool = row.get(5);
+            if is_registered {
+                return Err(StoreError::Corrupt(format!(
+                    "umbel_meta.certify_scratch references registered production space schema `{raw_name}`"
+                )));
+            }
+            let schema_name = SchemaName::parse(&raw_name).map_err(|_| {
+                StoreError::Corrupt(format!(
+                    "invalid schema name `{raw_name}` in umbel_meta.certify_scratch"
+                ))
+            })?;
+            out.push(CertifyScratchRecord {
+                schema_name,
+                is_state: row.get(1),
+                backend_id: row.get(2),
+                keyring_fingerprint: row.get(3),
+                created_at: row.get(4),
+            });
+        }
+        Ok(out)
+    })
+}
+
+/// Remove a scratch schema's tracking row from `umbel_meta.certify_scratch` ONLY after all
+/// cleanup for that schema (epoch keys, `umbel_meta` rows, schema drop, and certify keyring keys)
+/// has succeeded.
+///
+/// # Errors
+/// Database errors.
+pub fn delete_certify_scratch(
+    admin: &PgAdminConnection,
+    schema: &SchemaName,
+) -> Result<(), StoreError> {
+    umbel_store::blocking::check()?;
+    let schema_str = schema.as_str().to_owned();
+    let client_mutex = std::sync::Arc::clone(admin.client());
+    admin.runtime().block_on(async move {
+        let mut client = client_mutex.lock().await;
+        let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
+        tx.execute(
+            &format!(
+                "DELETE FROM {META_SCHEMA}.{CERTIFY_SCRATCH_TABLE} \
+                 WHERE schema_name OPERATOR(pg_catalog.=) $1"
+            ),
+            &[&schema_str],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+        tx.commit().await.map_err(|e| map_pg_error(&e))?;
+        Ok(())
     })
 }

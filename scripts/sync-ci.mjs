@@ -503,8 +503,15 @@ const SUITE_CONFIG = [
 			const backendsTest = findStep(wf, 'backends', (s) =>
 				s.run.startsWith('cargo test --locked --no-fail-fast -p umbel-testkit-pg')
 			);
+			const backendsHostUnitTest = findStep(wf, 'backends', (s) =>
+				s.run.startsWith(
+					'cargo test --locked --no-fail-fast -p umbel --features store-postgres --lib'
+				)
+			);
 			const backendsHostTest = findStep(wf, 'backends', (s) =>
-				s.run.startsWith('cargo test --locked --no-fail-fast -p umbel --features store-postgres')
+				s.run.startsWith(
+					'cargo test --locked --no-fail-fast -p umbel --features store-postgres --test it'
+				)
 			);
 			const confSteps = wf.jobs.conformance.steps
 				.filter(
@@ -583,6 +590,12 @@ const SUITE_CONFIG = [
 					gate: 'host',
 					platform: ['linux', 'darwin'],
 					tools: ['cargo', 'initdb', 'postgres', 'psql', 'softhsm2-util'],
+					cwd,
+				}),
+				local(backendsHostUnitTest, {
+					gate: 'host',
+					platform: ['linux', 'darwin'],
+					tools: ['cargo'],
 					cwd,
 				}),
 				local(backendsHostTest, {

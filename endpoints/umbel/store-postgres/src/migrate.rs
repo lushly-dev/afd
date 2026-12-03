@@ -15,9 +15,9 @@ use umbel_store::StoreError;
 use crate::connect::{PgAdminConnection, PgPool};
 use crate::error::{map_pg_error, map_pool_error};
 use crate::schema::{
-    META_SCHEMA, META_TABLES, SCHEMA_VERSION, SPACE_ACCESS_TABLES, SPACE_PRIVILEGED_TABLES,
-    SPACE_SHARED_TABLES, SchemaName, all_space_tables, meta_tables_ddl, quote_ident,
-    space_tables_ddl, validate_pg_name,
+    CERTIFY_SCRATCH_TABLE, META_SCHEMA, META_TABLES, SCHEMA_VERSION, SPACE_ACCESS_TABLES,
+    SPACE_PRIVILEGED_TABLES, SPACE_SHARED_TABLES, SchemaName, all_space_tables, meta_tables_ddl,
+    quote_ident, space_tables_ddl, validate_pg_name,
 };
 use crate::tx::{
     AdvisoryNamespace, TxAccess, TxMode, advisory_lock_key, begin_read_tx, begin_write_tx,
@@ -151,11 +151,15 @@ async fn migrate_meta_tx(
     for table in META_TABLES {
         apply_rls_policies(tx, META_SCHEMA, table, RlsKind::Meta).await?;
     }
+    apply_rls_policies(tx, META_SCHEMA, CERTIFY_SCRATCH_TABLE, RlsKind::Meta).await?;
 
-    // Least-privilege runtime grants: SELECT only on schema_version; CRUD on metadata registries.
+    // Least-privilege runtime grants: SELECT only on schema_version and admin-owned
+    // certify_scratch; CRUD on metadata registries.
     tx.batch_execute(&format!(
         "REVOKE ALL ON TABLE {META_SCHEMA}.schema_version FROM PUBLIC, {role_q};\n\
-         GRANT SELECT ON TABLE {META_SCHEMA}.schema_version TO {role_q};"
+         GRANT SELECT ON TABLE {META_SCHEMA}.schema_version TO {role_q};\n\
+         REVOKE ALL ON TABLE {META_SCHEMA}.{CERTIFY_SCRATCH_TABLE} FROM PUBLIC, {role_q};\n\
+         GRANT SELECT ON TABLE {META_SCHEMA}.{CERTIFY_SCRATCH_TABLE} TO {role_q};"
     ))
     .await
     .map_err(|e| map_pg_error(&e))?;
@@ -596,11 +600,36 @@ pub fn check_schema_version(pool: &PgPool) -> Result<u32, StoreError> {
 /// # Errors
 /// Database errors mapped through [`StoreError`].
 pub fn check_rls(pool: &PgPool, spaces: &[SchemaName]) -> Result<RlsCheckReport, StoreError> {
-    let inner = pool.inner().clone();
     let mut expected: Vec<(String, &'static str, RlsKind)> = META_TABLES
         .iter()
         .map(|t| (META_SCHEMA.to_owned(), *t, RlsKind::Meta))
         .collect();
+    // Verify `umbel_meta.certify_scratch` whenever present (always created by `migrate_meta` and
+    // `store-certify`, while remaining absent on un-upgraded v2 databases created by older builds).
+    let has_certify_scratch = {
+        let inner = pool.inner().clone();
+        pool.runtime().block_on(async move {
+            let client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+            let exists: bool = client
+                .query_one(
+                    "SELECT EXISTS ( \
+                         SELECT 1 FROM pg_catalog.pg_class c \
+                         JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace \
+                         WHERE n.nspname OPERATOR(pg_catalog.=) $1 \
+                           AND c.relname OPERATOR(pg_catalog.=) $2 \
+                           AND c.relkind OPERATOR(pg_catalog.=) 'r' \
+                     )",
+                    &[&META_SCHEMA, &CERTIFY_SCRATCH_TABLE],
+                )
+                .await
+                .map_err(|e| map_pg_error(&e))?
+                .get(0);
+            Ok::<_, StoreError>(exists)
+        })?
+    };
+    if has_certify_scratch {
+        expected.push((META_SCHEMA.to_owned(), CERTIFY_SCRATCH_TABLE, RlsKind::Meta));
+    }
     for space in spaces {
         let s = space.as_str().to_owned();
         for table in SPACE_ACCESS_TABLES {
@@ -613,6 +642,14 @@ pub fn check_rls(pool: &PgPool, spaces: &[SchemaName]) -> Result<RlsCheckReport,
             expected.push((s.clone(), table, RlsKind::PrivilegedOnly));
         }
     }
+    check_rls_entries(pool, expected)
+}
+
+pub(crate) fn check_rls_entries(
+    pool: &PgPool,
+    expected: Vec<(String, &'static str, RlsKind)>,
+) -> Result<RlsCheckReport, StoreError> {
+    let inner = pool.inner().clone();
     pool.runtime().block_on(async move {
         let client = inner.get().await.map_err(|e| map_pool_error(&e))?;
         let mut missing = Vec::new();
@@ -677,29 +714,14 @@ pub fn check_rls(pool: &PgPool, spaces: &[SchemaName]) -> Result<RlsCheckReport,
 /// the exact managed step 4b RLS policies (with zero restrictive or unmanaged policies) so
 /// `KeyAdmin` cannot silently undercount epoch references on an unmigrated schema or under a
 /// hidden-row SELECT policy.
-pub(crate) async fn verify_space_rotation_rls(
+pub(crate) async fn verify_tables_rls_in_tx(
     tx: &Transaction<'_>,
     schema: &SchemaName,
+    expected: impl IntoIterator<Item = (&'static str, RlsKind)>,
+    migrate_hint: &str,
 ) -> Result<(), StoreError> {
     let s = schema.as_str();
-    let expected = SPACE_ACCESS_TABLES
-        .iter()
-        .map(|&t| (t, RlsKind::RowAccess))
-        .chain(
-            SPACE_SHARED_TABLES
-                .iter()
-                .map(|&t| (t, RlsKind::AnyDeclaredMode)),
-        )
-        .chain(
-            SPACE_PRIVILEGED_TABLES
-                .iter()
-                .map(|&t| (t, RlsKind::PrivilegedOnly)),
-        );
     for (table, kind) in expected {
-        // Hold `ACCESS SHARE` on each table from BEFORE catalog policy inspection through the
-        // surrounding transaction's reference count and commit: `CREATE POLICY`, `DROP POLICY`,
-        // and `ALTER TABLE ... ROW LEVEL SECURITY` require `ACCESS EXCLUSIVE`, so RLS policies
-        // cannot change underneath the count.
         tx.execute(&format!("LOCK TABLE {s}.{table} IN ACCESS SHARE MODE"), &[])
             .await
             .map_err(|e| map_pg_error(&e))?;
@@ -716,7 +738,7 @@ pub(crate) async fn verify_space_rotation_rls(
             .await
             .map_err(|e| map_pg_error(&e))?
             .ok_or_else(|| {
-                StoreError::Corrupt(format!("missing space table `{s}.{table}` during rotation"))
+                StoreError::Corrupt(format!("missing table `{s}.{table}` during rotation"))
             })?;
         let rel_oid: u32 = tbl_row.get(0);
         let rls_on: bool = tbl_row.get(1);
@@ -748,12 +770,31 @@ pub(crate) async fn verify_space_rotation_rls(
             .collect();
         if !rls_on || !rls_forced || !policies_match_kind(&policies, kind) {
             return Err(StoreError::Corrupt(format!(
-                "table `{s}.{table}` does not match managed step 4b rotation RLS policies; \
-                 re-run migrate_space or remove unmanaged policies before rotating/destroying"
+                "table `{s}.{table}` does not match managed rotation RLS policies; \
+                 re-run {migrate_hint} or remove unmanaged policies before rotating/destroying"
             )));
         }
     }
     Ok(())
+}
+
+pub(crate) async fn verify_space_rotation_rls(
+    tx: &Transaction<'_>,
+    schema: &SchemaName,
+) -> Result<(), StoreError> {
+    let mut expected: Vec<(&'static str, RlsKind)> = Vec::with_capacity(
+        SPACE_ACCESS_TABLES.len() + SPACE_SHARED_TABLES.len() + SPACE_PRIVILEGED_TABLES.len(),
+    );
+    for &t in SPACE_ACCESS_TABLES {
+        expected.push((t, RlsKind::RowAccess));
+    }
+    for &t in SPACE_SHARED_TABLES {
+        expected.push((t, RlsKind::AnyDeclaredMode));
+    }
+    for &t in SPACE_PRIVILEGED_TABLES {
+        expected.push((t, RlsKind::PrivilegedOnly));
+    }
+    verify_tables_rls_in_tx(tx, schema, expected, "migrate_space").await
 }
 
 /// List any non-system, non-Umbel schemas present in the database (`backends.database`, sections
@@ -1057,6 +1098,25 @@ pub(crate) async fn acquire_migration_lock(
     .await
     .map_err(|e| map_pg_error(&e))?;
     Ok(())
+}
+
+pub(crate) async fn ensure_meta_schema_current(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    match read_meta_version_state(tx).await? {
+        MetaVersionState::MissingTable => Err(StoreError::SchemaMismatch {
+            found: 0,
+            supported: SCHEMA_VERSION,
+        }),
+        MetaVersionState::EmptyTable => Err(StoreError::Corrupt(
+            "umbel_meta.schema_version exists with no version row".to_owned(),
+        )),
+        MetaVersionState::Version(found) if found != SCHEMA_VERSION => {
+            Err(StoreError::SchemaMismatch {
+                found,
+                supported: SCHEMA_VERSION,
+            })
+        }
+        MetaVersionState::Version(_) => Ok(()),
+    }
 }
 
 async fn read_meta_version_state(tx: &Transaction<'_>) -> Result<MetaVersionState, StoreError> {

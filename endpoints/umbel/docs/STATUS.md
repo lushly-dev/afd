@@ -224,7 +224,7 @@ Phases 0 to 4 are done: their detail is archived, with phase 5's detail and merg
 
   - 8, operations: not started.
 
-  - 9, shared deployments: not started.
+  - 9, shared deployments: in progress ([#3317](https://github.com/lushly-dev/afd/issues/3317), split into 3 stacked PRs): PR 1 ([#3756](https://github.com/lushly-dev/afd/pull/3756)) adds PostgreSQL `@state` stores (`umbel-store-postgres::state`), `Full`-scope PostgreSQL certification (38 groups, 249 cases, 0 failures, 0 skips) with durable `umbel_meta.certify_scratch` crash recovery, and `sync-ci.mjs` local backend unit-test parity; PR 2 adds `deployment.instances = "shared"`, serving leases, per-connection authority fences, and `store-rebind --state`; PR 3 adds `store-move --state` and `store-move-abort --state`.
 
   - 10, store-held collections: done in [#3763](https://github.com/lushly-dev/afd/pull/3763) ([#3318](https://github.com/lushly-dev/afd/issues/3318); [session](sessions/2026-12-02-t3-umbel-store-held-step-10.md)): `source = "store"` acts; see the [specification's amendments](phases/6-backends/spec.md#amendments-from-step-10). Revision-based compare-and-set (`Expect::Rev`) closed [#3776](https://github.com/lushly-dev/afd/issues/3776) ([session](sessions/2026-12-02-t3-umbel-bug-sweep-store-certify.md)).
 

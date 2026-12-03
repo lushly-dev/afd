@@ -1080,3 +1080,69 @@ impl SearchIndex for PgIndex {
         self.with_consistent_reader(|lex| lex.chunks(doc, reader))
     }
 }
+
+/// Strictly read-only diagnostic [`SearchIndex`] for `workspace-doctor` that reads `index_meta.applied_rev`
+/// directly from PostgreSQL without creating local index caches, initializing an empty lexical index,
+/// or spawning purge maintenance.
+pub struct PgReadOnlyIndex {
+    ctx: PgSpaceContext,
+}
+
+impl PgReadOnlyIndex {
+    /// Wrap `ctx` for read-only inspection (`applied()` only).
+    #[must_use]
+    pub fn new(ctx: PgSpaceContext) -> Self {
+        Self { ctx }
+    }
+}
+
+impl SearchIndex for PgReadOnlyIndex {
+    fn writer(&self) -> Result<Box<dyn IndexWriterSession>, StoreError> {
+        Err(StoreError::invalid(
+            "read-only diagnostic host does not support index writes",
+        ))
+    }
+
+    fn applied(&self) -> Result<Rev, StoreError> {
+        umbel_store::blocking::check()?;
+        let pool = self.ctx.pool.inner().clone();
+        let schema = self.ctx.schema.clone();
+        self.ctx.pool.runtime().block_on(async move {
+            let mut client = pool
+                .get()
+                .await
+                .map_err(|e| crate::error::map_pool_error(&e))?;
+            let tx =
+                crate::tx::begin_read_tx(&mut client, &crate::tx::TxAccess::Admin, false).await?;
+            let row = tx
+                .query_one(
+                    &format!(
+                        "SELECT applied_rev FROM {}.index_meta WHERE id OPERATOR(pg_catalog.=) 1",
+                        schema.as_str()
+                    ),
+                    &[],
+                )
+                .await
+                .map_err(|e| crate::error::map_pg_error(&e))?;
+            let rev_i64: i64 = row.get(0);
+            tx.commit()
+                .await
+                .map_err(|e| crate::error::map_pg_error(&e))?;
+            u64::try_from(rev_i64).map_err(|_| {
+                StoreError::Corrupt(format!("negative index_meta.applied_rev: {rev_i64}"))
+            })
+        })
+    }
+
+    fn search(&self, _q: &IndexQuery, _reader: &ReaderFilter) -> Result<Vec<ChunkHit>, StoreError> {
+        Err(StoreError::invalid(
+            "read-only diagnostic host does not support lexical search",
+        ))
+    }
+
+    fn chunks(&self, _doc: &str, _reader: &ReaderFilter) -> Result<Vec<IndexChunk>, StoreError> {
+        Err(StoreError::invalid(
+            "read-only diagnostic host does not support index chunk reads",
+        ))
+    }
+}

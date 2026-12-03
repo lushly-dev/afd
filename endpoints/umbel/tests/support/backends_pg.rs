@@ -6,9 +6,20 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use serde_json::Value;
+use std::sync::Arc;
 use tempfile::TempDir;
-use umbel_store_postgres::{PgConnectConfig, PgEndpoint, PgPool, PgRoleCredentials};
+use umbel_store::conformance::{
+    CERTIFICATION_REPORT_VERSION, Certification, CertificationScope, CertifiedBackend,
+    CertifiedSuite, SUITE_VERSION,
+};
+use umbel_store::{BackendKind, STORE_TRAITS_VERSION};
+use umbel_store_postgres::{
+    ATTEST_KEY, CRATE_NAME, CRATE_VERSION, Keyring, KeyringKind, NAMING_KEY, PgConnectConfig,
+    PgEndpoint, PgPool, PgRoleCredentials, Pkcs11Config, Pkcs11KeyService, PostgresKeyring,
+    SCHEMA_VERSION, StoredCertification, certify_keyring_fingerprint, record_certification,
+};
 use umbel_testkit_pg::{PgCluster, SoftHsmToken};
+use zeroize::Zeroizing;
 
 pub const ENV_SOFTHSM_CHILD: &str = "UMBEL_HOST_PG_SOFTHSM_CHILD";
 pub const ENV_SOFTHSM_MODULE: &str = "UMBEL_HOST_PG_SOFTHSM_MODULE";
@@ -272,4 +283,102 @@ pub fn find_check<'a>(doctor_result: &'a Value, id: &str) -> &'a Value {
         .iter()
         .find(|c| c["id"].as_str() == Some(id))
         .unwrap_or_else(|| panic!("doctor check `{id}` not found in {doctor_result}"))
+}
+
+/// Write a real MAC-signed certification report at `scope` (`Space` or `Full`) for `content`
+/// using the live keyring's `attest` key (for fast multi-instance / `store-move` tests and for
+/// D235 `Space`-vs-`Full` scope-refusal verification).
+pub fn seed_signed_certification(
+    content: &PgCluster,
+    keyring: &PgCluster,
+    hsm: &SoftHsmEnv,
+    scope: CertificationScope,
+    now_ms: i64,
+) {
+    let content_pool = runtime_pool(content);
+    let kr_pool = runtime_pool(keyring);
+    let server = content_pool.probe_server_info().expect("probe server info");
+    let ks = Pkcs11KeyService::open(Pkcs11Config {
+        module_path: hsm.module_path.clone(),
+        token_label: hsm.token_label.clone(),
+        pin: Zeroizing::new(hsm.pin.clone()),
+        deletion_delay_days: 7,
+    })
+    .expect("open pkcs11 key service");
+    let kr = Keyring::new(Arc::new(PostgresKeyring::new(kr_pool, Arc::new(ks))));
+    let attest_key = kr
+        .load_long_lived_key(ATTEST_KEY)
+        .expect("load attest key from keyring");
+    let (groups, cases) = scope.expected_suite_counts();
+    let cert = Certification {
+        version: CERTIFICATION_REPORT_VERSION,
+        scope,
+        backend: CertifiedBackend {
+            kind: BackendKind::Postgres,
+            crate_name: CRATE_NAME.to_owned(),
+            crate_version: CRATE_VERSION.to_owned(),
+            schema: SCHEMA_VERSION,
+        },
+        server: Some(server.clone()),
+        role: "runtime",
+        suite: CertifiedSuite {
+            store_traits: STORE_TRAITS_VERSION,
+            suite_version: SUITE_VERSION,
+            groups,
+            cases,
+        },
+        outcome: "passed",
+        failures: Vec::new(),
+        skipped: Vec::new(),
+        at: umbel_store::memory::format_instant(now_ms),
+    };
+    let signed = cert.sign(&*attest_key);
+    let mac_hex = signed["mac"]
+        .as_str()
+        .expect("signed mac")
+        .strip_prefix("hmac-sha256:")
+        .expect("hmac-sha256 prefix");
+    let mac: Vec<u8> = (0..mac_hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&mac_hex[i..i + 2], 16).expect("hex byte"))
+        .collect();
+    let report_json = serde_json::to_vec(&signed).expect("serialize signed cert");
+    record_certification(
+        &content_pool,
+        &StoredCertification {
+            crate_name: CRATE_NAME.to_owned(),
+            crate_version: CRATE_VERSION.to_owned(),
+            schema_version: SCHEMA_VERSION,
+            server_product: server.product,
+            server_major: server.major,
+            suite_version: SUITE_VERSION,
+            system_identifier: server.system_identifier,
+            outcome: "passed".to_owned(),
+            report_json,
+            mac,
+            recorded_at: now_ms,
+        },
+    )
+    .expect("record seeded certification");
+}
+
+/// Compute the live PostgreSQL keyring's `certify_scratch.keyring_fingerprint`.
+pub fn pg_keyring_fingerprint(keyring: &PgCluster, hsm: &SoftHsmEnv) -> String {
+    let kr_pool = runtime_pool(keyring);
+    let ks = Pkcs11KeyService::open(Pkcs11Config {
+        module_path: hsm.module_path.clone(),
+        token_label: hsm.token_label.clone(),
+        pin: Zeroizing::new(hsm.pin.clone()),
+        deletion_delay_days: 7,
+    })
+    .expect("open pkcs11 key service");
+    let kr = Keyring::new(Arc::new(PostgresKeyring::new(kr_pool, Arc::new(ks))));
+    let naming_key = kr
+        .load_long_lived_key(NAMING_KEY)
+        .expect("load naming key from keyring");
+    let pg_identity = kr
+        .pg_naming_key_fingerprint()
+        .expect("query pg keyring identity");
+    certify_keyring_fingerprint(KeyringKind::Postgres, &naming_key, pg_identity.as_ref())
+        .expect("compute pg certify keyring fingerprint")
 }

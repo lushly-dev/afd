@@ -10,11 +10,11 @@
 //!   generation reload & zeroization, root-key rotation, period-key destruction)
 //! - `tamper`: section 4.6 (widened access, revived expiry/invalidation, changed owner, moved row,
 //!   swapped keys, wrong space/revision, swapped columns, bad padding, memory D82 v1/v2 AAD)
-//! - `conformance`: section 3.3 & 4.3–4.9 (full space-scope certification via `run_space` +
-//!   `assert_space_certified` across all 30 space conformance groups — 215 cases, 0 failures,
-//!   0 skips, including `concurrency`, `durability`, `instances`, `crash`, `rotation`,
-//!   `exactness`, `memory_exactness`, `memory_erase`, and the four record-lane groups — against
-//!   PostgreSQL + SoftHSM as the runtime role)
+//! - `conformance`: section 3.3 & 4.3–4.9 (full certification via `run_suite` +
+//!   `assert_certified` across all 38 conformance groups — 30 space + 8 state, 249 cases,
+//!   0 failures, 0 skips, including `concurrency`, `durability`, `instances`, `crash`, `rotation`,
+//!   `exactness`, `memory_exactness`, `memory_erase`, the four record-lane groups, and all eight
+//!   `state_*` groups — against PostgreSQL + SoftHSM as the runtime role)
 //! - `differential`: section 3.3 (seeded 2,000-document / 5,000-memory differential corpus with
 //!   non-ASCII, CJK, combining sequences, mixed-case ids, and >32-token FTS5 snippet texts;
 //!   5,000 knowledge queries on all four passes plus memory recalls across five readers — clean
@@ -49,6 +49,8 @@ mod memory_lookup;
 mod migrate;
 mod rls;
 mod rotation;
+mod state;
+mod state_hardening;
 mod tamper;
 
 pub(crate) mod support {

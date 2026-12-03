@@ -12,30 +12,36 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use umbel_store::conformance::{
     BeginEpoch, CarryKeys, Certification, CertificationScope, Damage, ENV_WRITER, Hooks, LaneOpen,
-    SUITE_VERSION, SealedRow, SealedUnder, SeededFault, Stores as ConformanceStores, run_child,
-    run_space,
+    SUITE_VERSION, SealedRow, SealedUnder, SeededFault, StateStores, Stores as ConformanceStores,
+    Suite, is_state_child, run_child, run_state_child, run_suite, suite_projection,
 };
 use umbel_store::lane::LaneLimits;
+use umbel_store::state::{Projection, StateError};
 use umbel_store::{
     BackendDescriptor, BackendKind, DocumentStore, ServerInfo, StoreError, canonical_json,
 };
 use umbel_store_postgres::{
-    ATTEST_KEY, CRATE_NAME, CRATE_VERSION, Keyring, PgAdminConnection, PgDocumentStore,
-    PgGraphStore, PgIndex, PgMemoryStore, PgPool, PgSpaceAdmin, PgSpaceContext, SCHEMA_VERSION,
-    SchemaName, ScratchFault, StoredCertification, carry_memory_keys_between_schemas,
-    check_schema_version, check_server_support, cleanup_scratch_space_meta, drop_space_schema,
-    enable_certify_crash_points, encode_hex, fill_random, load_certification, migrate_space,
-    query_row_epoch_for_certify, record_certification, seed_scratch_fault, today_utc,
+    ATTEST_KEY, CRATE_NAME, CRATE_VERSION, Keyring, KeyringKind, NAMING_KEY, PgAdminConnection,
+    PgDocumentStore, PgGraphStore, PgIndex, PgMemoryStore, PgPool, PgSpaceAdmin, PgSpaceContext,
+    PgStateContext, PgStateStores, SCHEMA_VERSION, STATE_SPACE_NAME, SchemaName, ScratchFault,
+    StoredCertification, carry_memory_keys_between_schemas, certify_keyring_fingerprint,
+    check_schema_version, check_server_support, cleanup_certify_long_lived_keys,
+    cleanup_scratch_space_meta, delete_certify_scratch, drop_space_schema,
+    enable_certify_crash_points, encode_hex, ensure_certify_scratch_table, fill_random,
+    has_certify_long_lived_keys, list_certify_scratch, load_certification, migrate_space,
+    migrate_state, query_row_epoch_for_certify, record_certification, record_certify_scratch,
+    seed_scratch_fault, space_schema_exists, today_utc, try_acquire_certify_lock,
     verify_attest_mac,
 };
 
 use super::postgres::{
-    check_separation_preserving_source, connect_backend_admin, connect_backend_runtime,
-    find_backend, map_keyring_unavailable, open_keyring,
+    admin_connect_config, check_separation_preserving_source, connect_backend_admin,
+    connect_backend_runtime, find_backend, map_keyring_unavailable, open_keyring,
 };
-use crate::workspace::Workspace;
+use crate::workspace::{KeyringConfig, Workspace};
 
 const CERTIFY_SPACE_FILE: &str = "certify-space.json";
+const CERTIFY_STATE_FILE: &str = "certify-state.json";
 
 /// Verified certification metadata returned on successful verification.
 #[derive(Debug, Clone)]
@@ -285,11 +291,15 @@ struct CertifySpaceDescriptor {
 struct ActiveCertifySession {
     workspace_root: PathBuf,
     backend_id: String,
+    keyring_fingerprint: String,
     runtime_pool: PgPool,
     keyring: Arc<Keyring>,
     rotate_hours: u64,
+    prod_state_schema: Option<SchemaName>,
     admin: Option<PgAdminConnection>,
-    created_schemas: Mutex<Vec<SchemaName>>,
+    keyring_admin: Option<PgAdminConnection>,
+    /// Ephemeral scratch schemas tracked as `(schema_name, is_state, origin_backend_ids)`.
+    created_schemas: Mutex<Vec<(SchemaName, bool, Vec<String>)>>,
 }
 
 static ACTIVE_SESSION: Mutex<Option<Arc<ActiveCertifySession>>> = Mutex::new(None);
@@ -299,14 +309,44 @@ struct SessionGuard {
 }
 
 impl ActiveCertifySession {
-    /// Clean up every ephemeral scratch schema, its `umbel_meta` rows, and every scratch epoch
-    /// key, returning an error if any step fails so `store-certify` never publishes a passing
+    /// Durably record `schema` in `umbel_meta.certify_scratch` and in the active session BEFORE
+    /// creating the schema so both unwinding drops and hard-stopped (`SIGKILL`) recoveries clean
+    /// up every scratch schema, its `umbel_meta` rows, its epoch keys, and its `certify:<ns>:*`
+    /// long-lived keyring keys.
+    fn register_scratch_schema(
+        &self,
+        admin: &PgAdminConnection,
+        schema: &SchemaName,
+        is_state: bool,
+    ) -> Result<(), StoreError> {
+        if self.prod_state_schema.as_ref() == Some(schema) {
+            return Err(StoreError::Invalid(
+                "scratch certification schema collided with production @state schema".to_owned(),
+            ));
+        }
+        record_certify_scratch(
+            admin,
+            schema,
+            is_state,
+            &self.backend_id,
+            &self.keyring_fingerprint,
+        )?;
+        if let Ok(mut list) = self.created_schemas.lock() {
+            list.push((schema.clone(), is_state, vec![self.backend_id.clone()]));
+        }
+        Ok(())
+    }
+
+    /// Clean up every ephemeral scratch schema, its `umbel_meta` rows, every scratch epoch key,
+    /// and (for `@state` scratch schemas) every `certify:<schema>:*` long-lived keyring key,
+    /// deleting its `umbel_meta.certify_scratch` row ONLY after every cleanup step for that schema
+    /// succeeds. Returns an error if any step fails so `store-certify` never publishes a passing
     /// certification while scratch state remains.
     fn cleanup_scratch(&self) -> Result<(), StoreError> {
         let Some(admin) = &self.admin else {
             return Ok(());
         };
-        let schemas: Vec<SchemaName> = {
+        let schemas: Vec<(SchemaName, bool, Vec<String>)> = {
             let mut guard = self
                 .created_schemas
                 .lock()
@@ -317,39 +357,27 @@ impl ActiveCertifySession {
         let mut errors = Vec::new();
         let mut keyring_unavailable = false;
         let mut store_unavailable = false;
-        for schema in schemas {
+        for (schema, is_state, origin_backend_ids) in schemas {
+            if self.prod_state_schema.as_ref() == Some(&schema) {
+                errors.push(format!(
+                    "refusing to drop production @state schema {}",
+                    schema.as_str()
+                ));
+                continue;
+            }
             let mut schema_failed = false;
-            match self
-                .keyring
-                .backend()
-                .list_epochs(&self.backend_id, schema.as_str())
-            {
-                Ok(entries) => {
-                    for entry in entries {
-                        if let Err(err) = self.keyring.destroy_epoch_key(
-                            &self.backend_id,
-                            schema.as_str(),
-                            entry.epoch,
-                        ) {
-                            if matches!(err, StoreError::Unavailable { .. }) {
-                                keyring_unavailable = true;
-                            }
-                            errors.push(format!(
-                                "destroy scratch epoch {} for {}: {err}",
-                                entry.epoch,
-                                schema.as_str()
-                            ));
-                            schema_failed = true;
-                        }
-                    }
-                }
-                Err(err) => {
+            for origin_backend_id in &origin_backend_ids {
+                if let Err(err) = self
+                    .keyring
+                    .cleanup_scratch_schema_epochs(origin_backend_id, schema.as_str())
+                {
                     if matches!(err, StoreError::Unavailable { .. }) {
                         keyring_unavailable = true;
                     }
                     errors.push(format!(
-                        "list scratch epochs for {}: {err}",
-                        schema.as_str()
+                        "cleanup scratch epochs for {} (backend {}): {err}",
+                        schema.as_str(),
+                        origin_backend_id
                     ));
                     schema_failed = true;
                 }
@@ -371,8 +399,43 @@ impl ActiveCertifySession {
                 errors.push(format!("drop scratch schema {}: {err}", schema.as_str()));
                 schema_failed = true;
             }
+            if is_state {
+                let cleanup_res = match self.keyring.kind() {
+                    KeyringKind::Postgres => match &self.keyring_admin {
+                        Some(kr_admin) => {
+                            cleanup_certify_long_lived_keys(kr_admin, schema.as_str())
+                        }
+                        None => Err(StoreError::invalid(
+                            "missing PostgreSQL keyring admin connection to clean up scratch certify long-lived keys",
+                        )),
+                    },
+                    KeyringKind::Files => self
+                        .keyring
+                        .cleanup_certify_long_lived_keys(schema.as_str()),
+                };
+                if let Err(err) = cleanup_res {
+                    if matches!(err, StoreError::Unavailable { .. }) {
+                        keyring_unavailable = true;
+                    }
+                    errors.push(format!(
+                        "cleanup certify long-lived keys for {}: {err}",
+                        schema.as_str()
+                    ));
+                    schema_failed = true;
+                }
+            }
+            if !schema_failed && let Err(err) = delete_certify_scratch(admin, &schema) {
+                if matches!(err, StoreError::Unavailable { .. }) {
+                    store_unavailable = true;
+                }
+                errors.push(format!(
+                    "delete umbel_meta.certify_scratch row for {}: {err}",
+                    schema.as_str()
+                ));
+                schema_failed = true;
+            }
             if schema_failed {
-                remaining.push(schema);
+                remaining.push((schema, is_state, origin_backend_ids));
             }
         }
         if !remaining.is_empty()
@@ -421,17 +484,27 @@ fn active_session() -> Result<Arc<ActiveCertifySession>, StoreError> {
         .ok_or_else(|| StoreError::Invalid("no active store-certify session".to_owned()))
 }
 
-fn read_space_descriptor(dir: &Path) -> Result<CertifySpaceDescriptor, StoreError> {
-    let raw = fs::read(dir.join(CERTIFY_SPACE_FILE))
-        .map_err(|e| StoreError::Io(format!("read {CERTIFY_SPACE_FILE}: {e}")))?;
-    serde_json::from_slice(&raw)
-        .map_err(|e| StoreError::Corrupt(format!("parse {CERTIFY_SPACE_FILE}: {e}")))
+fn read_descriptor_file(dir: &Path, file: &str) -> Result<CertifySpaceDescriptor, StoreError> {
+    let raw = fs::read(dir.join(file)).map_err(|e| StoreError::Io(format!("read {file}: {e}")))?;
+    serde_json::from_slice(&raw).map_err(|e| StoreError::Corrupt(format!("parse {file}: {e}")))
 }
 
-fn write_space_descriptor(dir: &Path, desc: &CertifySpaceDescriptor) -> Result<(), StoreError> {
-    let bytes = serde_json::to_vec(desc)
-        .map_err(|e| StoreError::Io(format!("serialize {CERTIFY_SPACE_FILE}: {e}")))?;
-    let path = dir.join(CERTIFY_SPACE_FILE);
+fn read_space_descriptor(dir: &Path) -> Result<CertifySpaceDescriptor, StoreError> {
+    read_descriptor_file(dir, CERTIFY_SPACE_FILE)
+}
+
+fn read_state_descriptor(dir: &Path) -> Result<CertifySpaceDescriptor, StoreError> {
+    read_descriptor_file(dir, CERTIFY_STATE_FILE)
+}
+
+fn write_descriptor_file(
+    dir: &Path,
+    file: &str,
+    desc: &CertifySpaceDescriptor,
+) -> Result<(), StoreError> {
+    let bytes =
+        serde_json::to_vec(desc).map_err(|e| StoreError::Io(format!("serialize {file}: {e}")))?;
+    let path = dir.join(file);
     let mut opts = OpenOptions::new();
     opts.create(true).write(true).truncate(true);
     #[cfg(unix)]
@@ -445,6 +518,48 @@ fn write_space_descriptor(dir: &Path, desc: &CertifySpaceDescriptor) -> Result<(
     file.write_all(&bytes)
         .map_err(|e| StoreError::Io(format!("write {}: {e}", path.display())))?;
     Ok(())
+}
+
+fn write_space_descriptor(dir: &Path, desc: &CertifySpaceDescriptor) -> Result<(), StoreError> {
+    write_descriptor_file(dir, CERTIFY_SPACE_FILE, desc)
+}
+
+fn write_state_descriptor(dir: &Path, desc: &CertifySpaceDescriptor) -> Result<(), StoreError> {
+    write_descriptor_file(dir, CERTIFY_STATE_FILE, desc)
+}
+
+fn state_context_from_descriptor(
+    desc: &CertifySpaceDescriptor,
+) -> Result<PgStateContext, StoreError> {
+    let session = active_session()?;
+    let schema = SchemaName::parse(&desc.schema_name)?;
+    PgStateContext::new(
+        session.runtime_pool.clone(),
+        Arc::clone(&session.keyring),
+        desc.backend_id.clone(),
+        schema.clone(),
+        session.rotate_hours,
+    )
+    .for_scratch_certify(schema.as_str())
+}
+
+fn build_state_stores_from_dir(
+    dir: &Path,
+    projection: Arc<dyn Projection>,
+) -> Result<StateStores, StateError> {
+    let desc = read_state_descriptor(dir).map_err(StateError::from)?;
+    let ctx = state_context_from_descriptor(&desc).map_err(StateError::from)?;
+    let pg = PgStateStores::new(ctx, projection);
+    Ok(StateStores {
+        nonces: pg.nonces,
+        limits: pg.limits,
+        person: pg.person,
+        events: pg.events,
+        cursors: pg.cursors,
+        tasks: pg.tasks,
+        usage: pg.usage,
+        keys: pg.keys,
+    })
 }
 
 fn context_from_descriptor(desc: &CertifySpaceDescriptor) -> Result<PgSpaceContext, StoreError> {
@@ -567,8 +682,8 @@ fn spawn_certify_child(dir: &Path) -> Command {
 }
 
 /// Entry point for `umbel [--workspace <dir>] store certify --child`: runs conformance suite v4's
-/// writer child protocol (`run_child`) against the scratch space named in `UMBEL_CONFORMANCE_WRITER`,
-/// emitting only the suite's line protocol on stdout.
+/// writer child protocol (`run_child` or `run_state_child`) against the scratch space or `@state`
+/// schema named in `UMBEL_CONFORMANCE_WRITER`, emitting only the suite's line protocol on stdout.
 #[cfg_attr(not(feature = "cli"), allow(dead_code))]
 pub(crate) fn run_certify_child(workspace_flag: Option<&Path>) -> Result<(), StoreError> {
     let dir_os = std::env::var_os(ENV_WRITER).ok_or_else(|| {
@@ -577,7 +692,12 @@ pub(crate) fn run_certify_child(workspace_flag: Option<&Path>) -> Result<(), Sto
         ))
     })?;
     let dir = PathBuf::from(dir_os);
-    let desc = read_space_descriptor(&dir)?;
+    let state_child = is_state_child();
+    let desc = if state_child {
+        read_state_descriptor(&dir)?
+    } else {
+        read_space_descriptor(&dir)?
+    };
     let ws_root = workspace_flag.unwrap_or(&desc.workspace);
     let workspace =
         Workspace::open(ws_root).map_err(|e| StoreError::Invalid(e.message().to_owned()))?;
@@ -596,10 +716,13 @@ pub(crate) fn run_certify_child(workspace_flag: Option<&Path>) -> Result<(), Sto
     let session = Arc::new(ActiveCertifySession {
         workspace_root: workspace.root().to_path_buf(),
         backend_id: backend.id.clone(),
+        keyring_fingerprint: String::new(),
         runtime_pool,
         keyring: opened_kr.keyring,
         rotate_hours: backend.rotate_hours,
+        prod_state_schema: None,
         admin: None,
+        keyring_admin: None,
         created_schemas: Mutex::new(Vec::new()),
     });
     {
@@ -609,6 +732,12 @@ pub(crate) fn run_certify_child(workspace_flag: Option<&Path>) -> Result<(), Sto
         *slot = Some(Arc::clone(&session));
     }
     let _guard = SessionGuard { session };
+
+    if state_child {
+        let stores = build_state_stores_from_dir(&dir, suite_projection())
+            .map_err(|e| StoreError::Io(e.to_string()))?;
+        return run_state_child(&stores).map_err(StoreError::Io);
+    }
 
     let stores = build_stores_from_dir(&dir)?;
     run_child(&stores).map_err(StoreError::Io)
@@ -621,10 +750,11 @@ pub(crate) struct CertifyOutcome {
     pub(crate) failure_summary: Option<String>,
 }
 
-/// Run conformance suite v4 (`run_space`, 30 space groups) under the **runtime role** against
-/// ephemeral scratch schemas on `backend_id`, sign the `certification.v1.json` report (`scope =
-/// "space"`) under the keyring's `attest` key, store it in `umbel_meta.certifications`, and clean
-/// up every scratch schema and scratch epoch key.
+/// Run conformance suite v4 (`run_suite`, all 38 groups: 30 space + 8 `state_*`) under the
+/// **runtime role** against ephemeral scratch schemas on `backend_id`, sign the
+/// `certification.v1.json` report (`scope = "full"`) under the keyring's `attest` key, store it
+/// in `umbel_meta.certifications`, and clean up every scratch schema, scratch epoch key, and
+/// scratch certify long-lived key.
 pub(crate) fn certify_backend(
     workspace: &Workspace,
     backend_id: &str,
@@ -659,18 +789,141 @@ pub(crate) fn certify_backend(
         .keyring
         .load_long_lived_key(ATTEST_KEY)
         .map_err(map_keyring_unavailable)?;
+    let naming_key = opened_kr
+        .keyring
+        .load_long_lived_key(NAMING_KEY)
+        .map_err(map_keyring_unavailable)?;
+    let prod_state_schema = SchemaName::for_space(&naming_key, STATE_SPACE_NAME);
+    let pg_identity = opened_kr
+        .keyring
+        .pg_naming_key_fingerprint()
+        .map_err(map_keyring_unavailable)?;
+    let keyring_fingerprint =
+        certify_keyring_fingerprint(opened_kr.keyring.kind(), &naming_key, pg_identity.as_ref())?;
+
+    let keyring_admin = match config.backends.keyring.as_ref() {
+        Some(KeyringConfig::Postgres { connection, .. }) => {
+            let kr_admin_cfg = admin_connect_config(
+                root,
+                connection,
+                15_000,
+                config.store.lock_timeout_ms,
+                "keyring",
+            )?;
+            Some(PgAdminConnection::connect(kr_admin_cfg).map_err(map_keyring_unavailable)?)
+        }
+        _ => None,
+    };
 
     let admin = connect_backend_admin(config, root, backend)?;
+    try_acquire_certify_lock(&admin)?;
+    ensure_certify_scratch_table(&admin, &backend.connection.user)?;
+    let abandoned_scratch = list_certify_scratch(&admin)?;
+    let mut recovered_schemas: Vec<(SchemaName, bool, Vec<String>)> =
+        Vec::with_capacity(abandoned_scratch.len());
+    for rec in abandoned_scratch {
+        if rec.schema_name == prod_state_schema {
+            return Err(StoreError::Corrupt(format!(
+                "umbel_meta.certify_scratch references production @state schema `{}`",
+                rec.schema_name.as_str()
+            )));
+        }
+        if !rec.backend_id.is_empty() && !rec.keyring_fingerprint.is_empty() {
+            if rec.keyring_fingerprint != keyring_fingerprint {
+                return Err(StoreError::Conflict {
+                    current: Some(format!(
+                        "abandoned certify scratch `{}` belongs to a different keyring (`{}` != `{keyring_fingerprint}`); \
+                         re-run `store-certify` with the originating keyring so its scratch keys can be wiped first",
+                        rec.schema_name.as_str(),
+                        rec.keyring_fingerprint
+                    )),
+                });
+            }
+            recovered_schemas.push((rec.schema_name, rec.is_state, vec![rec.backend_id]));
+        } else if rec.backend_id.is_empty() && rec.keyring_fingerprint.is_empty() {
+            // Legacy 3-column row upgraded by `ALTER TABLE ... DEFAULT ''`: establish ownership
+            // from live/pending epoch keys or `certify:<schema>:*` keys in this keyring, or allow
+            // cleanup if the schema is already absent; refuse if the schema still exists without
+            // matching keys in this keyring.
+            let mut aliases = opened_kr
+                .keyring
+                .scratch_schema_backend_ids(rec.schema_name.as_str())
+                .map_err(map_keyring_unavailable)?;
+            let has_ll = if rec.is_state {
+                match opened_kr.keyring.kind() {
+                    KeyringKind::Postgres => match &keyring_admin {
+                        Some(kr_admin) => {
+                            has_certify_long_lived_keys(kr_admin, rec.schema_name.as_str())
+                                .map_err(map_keyring_unavailable)?
+                        }
+                        None => false,
+                    },
+                    KeyringKind::Files => opened_kr
+                        .keyring
+                        .has_certify_long_lived_keys(rec.schema_name.as_str())
+                        .map_err(map_keyring_unavailable)?,
+                }
+            } else {
+                false
+            };
+            let schema_exists = space_schema_exists(&runtime_pool, &rec.schema_name)?;
+            if aliases.is_empty() && !has_ll && schema_exists {
+                return Err(StoreError::Conflict {
+                    current: Some(format!(
+                        "legacy abandoned certify scratch `{}` still exists without matching keys in this keyring; \
+                         re-run `store-certify` with the originating keyring so its scratch keys can be wiped first",
+                        rec.schema_name.as_str()
+                    )),
+                });
+            }
+            if aliases.is_empty() {
+                aliases.push(backend.id.clone());
+            } else if aliases.len() > 1 {
+                // If multiple aliases hold keys for this legacy schema, sweep the secondary
+                // aliases while `aliases[0]` still proves ownership on disk, then persist
+                // `(aliases[0], keyring_fingerprint)` before deleting the last alias's keys.
+                for secondary_alias in aliases.drain(1..) {
+                    opened_kr
+                        .keyring
+                        .cleanup_scratch_schema_epochs(&secondary_alias, rec.schema_name.as_str())
+                        .map_err(map_keyring_unavailable)?;
+                }
+            }
+            let persisted_alias = aliases[0].clone();
+            // Persist the verified keyring fingerprint and discovered alias BEFORE deleting the
+            // remaining epoch keys or dropping the schema so a crash mid-cleanup resumes cleanly
+            // on the originating keyring and rejects any other keyring even after the schema drop.
+            record_certify_scratch(
+                &admin,
+                &rec.schema_name,
+                rec.is_state,
+                &persisted_alias,
+                &keyring_fingerprint,
+            )?;
+            recovered_schemas.push((rec.schema_name, rec.is_state, vec![persisted_alias]));
+        } else {
+            return Err(StoreError::Corrupt(format!(
+                "umbel_meta.certify_scratch row `{}` has partial identity metadata (backend_id=`{}`, keyring_fingerprint=`{}`)",
+                rec.schema_name.as_str(),
+                rec.backend_id,
+                rec.keyring_fingerprint
+            )));
+        }
+    }
 
-    // 2. Register active session guarded by RAII cleanup.
+    // 2. Register active session guarded by RAII cleanup, and sweep any scratch schemas or
+    //    `certify:<ns>:*` keyring keys left behind by a previously hard-stopped (`SIGKILL`) run.
     let session = Arc::new(ActiveCertifySession {
         workspace_root: root.to_path_buf(),
         backend_id: backend.id.clone(),
+        keyring_fingerprint,
         runtime_pool: runtime_pool.clone(),
         keyring: Arc::clone(&opened_kr.keyring),
         rotate_hours: backend.rotate_hours.max(1),
+        prod_state_schema: Some(prod_state_schema),
         admin: Some(admin),
-        created_schemas: Mutex::new(Vec::new()),
+        keyring_admin,
+        created_schemas: Mutex::new(recovered_schemas),
     });
     {
         let mut slot = ACTIVE_SESSION
@@ -684,6 +937,7 @@ pub(crate) fn certify_backend(
     let _guard = SessionGuard {
         session: Arc::clone(&session),
     };
+    session.cleanup_scratch()?;
 
     let runtime_user = backend.connection.user.clone();
     let factory = |dir: &Path, space: &str| -> Result<ConformanceStores, StoreError> {
@@ -700,10 +954,9 @@ pub(crate) fn certify_backend(
             let mut naming = [0u8; 32];
             fill_random(&mut naming)?;
             let schema = SchemaName::for_space(&naming, &unique_space);
-            // Record the schema for cleanup BEFORE migrating so even partial creation gets cleaned.
-            if let Ok(mut list) = sess.created_schemas.lock() {
-                list.push(schema.clone());
-            }
+            // Durably record the schema for cleanup BEFORE migrating so even partial creation or
+            // a hard-stopped (`SIGKILL`) run gets cleaned up cleanly.
+            sess.register_scratch_schema(admin, &schema, false)?;
             migrate_space(admin, &schema, &runtime_user, &format!("st-{unique_space}"))?;
             let desc = CertifySpaceDescriptor {
                 workspace: sess.workspace_root.clone(),
@@ -718,10 +971,57 @@ pub(crate) fn certify_backend(
         build_stores_from_dir(dir)
     };
 
-    // 3. Run all 30 space groups under the runtime role, then clean up all scratch schemas and
-    //    scratch epoch keys BEFORE publishing the signed report so a cleanup failure can never
-    //    leave scratch state behind beside a passing certification.
-    let report = run_space(&factory, Some(spawn_certify_child));
+    let runtime_user_state = backend.connection.user.clone();
+    let state_factory =
+        |dir: &Path, projection: Arc<dyn Projection>| -> Result<StateStores, StateError> {
+            let meta_path = dir.join(CERTIFY_STATE_FILE);
+            if !meta_path.exists() {
+                let sess = active_session().map_err(StateError::from)?;
+                let admin = sess.admin.as_ref().ok_or_else(|| {
+                    StateError::from(StoreError::Invalid("missing admin connection".to_owned()))
+                })?;
+                let mut rand = [0u8; 8];
+                fill_random(&mut rand).map_err(StateError::from)?;
+                let unique_state = format!("state-{}", encode_hex(&rand));
+                let mut naming = [0u8; 32];
+                fill_random(&mut naming).map_err(StateError::from)?;
+                let schema = SchemaName::for_space(&naming, &unique_state);
+                sess.register_scratch_schema(admin, &schema, true)
+                    .map_err(StateError::from)?;
+                migrate_state(
+                    admin,
+                    &schema,
+                    &runtime_user_state,
+                    &format!("st-{unique_state}"),
+                )
+                .map_err(StateError::from)?;
+                let desc = CertifySpaceDescriptor {
+                    workspace: sess.workspace_root.clone(),
+                    backend_id: sess.backend_id.clone(),
+                    space_id: "@state".to_owned(),
+                    schema_name: schema.as_str().to_owned(),
+                };
+                write_state_descriptor(dir, &desc).map_err(StateError::from)?;
+                let ctx = state_context_from_descriptor(&desc).map_err(StateError::from)?;
+                ctx.key_admin()
+                    .initialize_epoch()
+                    .map_err(StateError::from)?;
+            }
+            build_state_stores_from_dir(dir, projection)
+        };
+
+    // 3. Run all 38 groups (30 space + 8 state_*) under the runtime role, then clean up all
+    //    scratch schemas, scratch epoch keys, and scratch certify long-lived keys BEFORE
+    //    publishing the signed report so a cleanup failure can never leave scratch state behind
+    //    beside a passing certification.
+    let report = run_suite(&Suite {
+        factory: &factory,
+        spawn_writer: Some(spawn_certify_child),
+        state: Some(&state_factory),
+    });
+    if report.failures().is_empty() && report.skipped().is_empty() {
+        verify_database_clock_on_scratch(&session, &runtime_user_state)?;
+    }
     session.cleanup_scratch()?;
     let descriptor = BackendDescriptor {
         kind: BackendKind::Postgres,
@@ -731,7 +1031,7 @@ pub(crate) fn certify_backend(
         server: Some(server.clone()),
         has_epochs: true,
     };
-    let cert = report.space_certification(&descriptor, now_ms);
+    let cert = report.certification(&descriptor, now_ms);
     let signed = cert.sign(&*attest_key);
     let mac_bytes = signed
         .as_object()
@@ -762,7 +1062,7 @@ pub(crate) fn certify_backend(
         None
     } else {
         Some(format!(
-            "backend `{backend_id}` failed space certification ({} failure(s), {} skipped)",
+            "backend `{backend_id}` failed full certification ({} failure(s), {} skipped)",
             cert.failures.len(),
             cert.skipped.len()
         ))
@@ -783,4 +1083,154 @@ pub(crate) fn certify_backend(
         data,
         failure_summary,
     })
+}
+
+/// Exercise `StateClockMode::Database` (`pg_catalog.clock_timestamp()`) directly on a fresh
+/// scratch `@state` schema under the runtime role before signing a `Full` certification report
+/// (verifying that PostgreSQL's database clock governs nonce and rate-limit windows rather than
+/// skewed caller timestamps).
+fn verify_database_clock_on_scratch(
+    session: &Arc<ActiveCertifySession>,
+    runtime_user: &str,
+) -> Result<(), StoreError> {
+    use umbel_store::state::{Admission, LimitStore, UsageStore};
+
+    let admin = session
+        .admin
+        .as_ref()
+        .ok_or_else(|| StoreError::Invalid("missing admin connection".to_owned()))?;
+    let mut rand = [0u8; 8];
+    fill_random(&mut rand)?;
+    let unique_state = format!("state-dbclk-{}", encode_hex(&rand));
+    let mut naming = [0u8; 32];
+    fill_random(&mut naming)?;
+    let schema = SchemaName::for_space(&naming, &unique_state);
+    session.register_scratch_schema(admin, &schema, true)?;
+    migrate_state(admin, &schema, runtime_user, &format!("st-{unique_state}"))?;
+    let ctx = PgStateContext::new(
+        session.runtime_pool.clone(),
+        Arc::clone(&session.keyring),
+        session.backend_id.clone(),
+        schema.clone(),
+        session.rotate_hours,
+    )
+    .for_scratch_certify_db_clock(schema.as_str())?;
+    ctx.key_admin().initialize_epoch()?;
+    let db_now = ctx.query_db_clock_ms()?;
+    let pg = PgStateStores::new(ctx, Arc::new(crate::events::HostProjection));
+
+    let expired = pg
+        .nonces
+        .consume_before(
+            "certify-db-clock-expired",
+            db_now.saturating_sub(1_000),
+            db_now.saturating_add(60_000),
+            0,
+        )
+        .map_err(|e| StoreError::Corrupt(format!("db-clock nonce expired check: {e}")))?;
+    let live = pg
+        .nonces
+        .consume_before(
+            "certify-db-clock-live",
+            db_now.saturating_add(60_000),
+            db_now.saturating_add(60_000),
+            db_now.saturating_add(120_000),
+        )
+        .map_err(|e| StoreError::Corrupt(format!("db-clock nonce live check: {e}")))?;
+    let replay = pg
+        .nonces
+        .consume_before(
+            "certify-db-clock-live",
+            db_now.saturating_add(60_000),
+            db_now.saturating_add(60_000),
+            db_now.saturating_add(120_000),
+        )
+        .map_err(|e| StoreError::Corrupt(format!("db-clock nonce replay check: {e}")))?;
+    if expired || !live || replay {
+        return Err(StoreError::Corrupt(format!(
+            "StateClockMode::Database nonce check failed on scratch @state (expired={expired}, live={live}, replay={replay})"
+        )));
+    }
+
+    let first_hit = pg
+        .limits
+        .hit("certify-db-clock", 1, 60_000, 0)
+        .map_err(|e| StoreError::Corrupt(format!("db-clock limit first hit: {e}")))?;
+    let second_hit = pg
+        .limits
+        .hit(
+            "certify-db-clock",
+            1,
+            60_000,
+            db_now.saturating_add(120_000),
+        )
+        .map_err(|e| StoreError::Corrupt(format!("db-clock limit second hit: {e}")))?;
+    if !matches!(first_hit, Admission::Allowed) || !matches!(second_hit, Admission::Refused { .. })
+    {
+        return Err(StoreError::Corrupt(format!(
+            "StateClockMode::Database limit check failed on scratch @state (first={first_hit:?}, second={second_hit:?})"
+        )));
+    }
+
+    let db_now_iso = umbel_store::memory::format_instant(db_now);
+    let make_usage = |id: &str| {
+        serde_json::json!({
+            "v": 1,
+            "id": id,
+            "at": db_now_iso,
+            "transport": "http",
+            "method": "tools/call",
+            "command": "workspace-status",
+            "space": null,
+            "task": null,
+            "principal": "human:certify",
+            "actor": "human:certify",
+            "agent": null,
+            "onBehalfOf": null,
+            "outcome": "ok",
+            "code": null,
+            "durationMs": 1,
+            "requestBytes": 16,
+            "responseBytes": 16
+        })
+    };
+    let skew_plus = db_now.saturating_add(600_000);
+    pg.usage
+        .append(
+            &[make_usage("certify-db-clock-u1")],
+            0,
+            db_now,
+            db_now.saturating_sub(60_000),
+        )
+        .map_err(|e| StoreError::Corrupt(format!("db-clock usage append 1: {e}")))?;
+    // Append a second record + 1 drop with a +10m skewed caller clock and 60s retention window:
+    // in `Database` mode, `clock_timestamp()` must keep the first record alive AND stamp the drop
+    // minute at `db_now` (not `skew_plus`).
+    pg.usage
+        .append(
+            &[make_usage("certify-db-clock-u2")],
+            1,
+            skew_plus,
+            skew_plus.saturating_sub(60_000),
+        )
+        .map_err(|e| StoreError::Corrupt(format!("db-clock usage append 2: {e}")))?;
+    let retained = pg
+        .usage
+        .snapshot_records()
+        .map_err(|e| StoreError::Corrupt(format!("db-clock usage snapshot: {e}")))?;
+    let drops_all = pg
+        .usage
+        .dropped(db_now.saturating_sub(120_000))
+        .map_err(|e| StoreError::Corrupt(format!("db-clock usage dropped check: {e}")))?;
+    let drops_future = pg
+        .usage
+        .dropped(db_now.saturating_add(120_000))
+        .map_err(|e| StoreError::Corrupt(format!("db-clock usage dropped future check: {e}")))?;
+    if retained.len() != 2 || drops_all != 1 || drops_future != 0 {
+        return Err(StoreError::Corrupt(format!(
+            "StateClockMode::Database usage check failed on scratch @state (retained={}, drops_all={drops_all}, drops_future={drops_future})",
+            retained.len()
+        )));
+    }
+    Ok(())
 }

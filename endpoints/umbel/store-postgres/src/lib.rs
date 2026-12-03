@@ -37,6 +37,7 @@ mod archive;
 pub mod archive_keys;
 mod archive_stream;
 pub mod connect;
+mod connect_tcp;
 pub mod documents;
 mod documents_codec;
 mod error;
@@ -58,6 +59,7 @@ pub mod seal;
 #[cfg(unix)]
 mod socket_guard;
 pub mod space;
+pub mod state;
 pub mod tx;
 
 pub use admin::PgSpaceAdmin;
@@ -87,15 +89,17 @@ pub use index::{
 };
 pub use index::{
     DEFAULT_DELETE_GRACE, INDEX_CHUNK_BYTES, InstanceCacheRoot, PgDirectory, PgIndex,
-    cleanup_unregistered_index_caches, cleanup_unregistered_index_caches_from_db,
+    PgReadOnlyIndex, cleanup_unregistered_index_caches, cleanup_unregistered_index_caches_from_db,
     remove_space_index_cache,
 };
 pub use keyring::{
-    ATTEST_KEY, DEFAULT_GENERATION_CHECK_INTERVAL, EpochEntryMeta, EpochState, ErasureHorizon,
-    FilesKeyring, KEYRING_SCHEMA, KEYRING_SCHEMA_VERSION, KEYRING_TABLES, Keyring, KeyringBackend,
-    KeyringCache, KeyringKind, KeyringSeparationReport, NAMING_KEY, PostgresKeyring, RootKeyInfo,
-    STATE_LOOKUP_KEY, STATE_LOOKUP_PREV_KEY, check_keyring_separation, host_key_name,
-    migrate_keyring,
+    ATTEST_KEY, DEFAULT_GENERATION_CHECK_INTERVAL, DEFAULT_STATE_LOOKUP_RETENTION_MS,
+    EpochEntryMeta, EpochState, ErasureHorizon, FilesKeyring, HOST_KEY_NAMES, KEYRING_SCHEMA,
+    KEYRING_SCHEMA_VERSION, KEYRING_TABLES, Keyring, KeyringBackend, KeyringCache, KeyringKind,
+    KeyringSeparationReport, MAX_EXTENDED_LONG_LIVED_BYTES, NAMING_KEY, PgKeyringIdentity,
+    PostgresKeyring, RootKeyInfo, STATE_LOOKUP_KEY, STATE_LOOKUP_PREV_KEY,
+    check_keyring_separation, cleanup_certify_long_lived_keys, has_certify_long_lived_keys,
+    host_key_name, migrate_keyring,
 };
 #[cfg(feature = "testkit")]
 pub use keyservice::TestKeyService;
@@ -112,10 +116,12 @@ pub use memory::PgMemoryStore;
 pub use memory::testkit_carry::carry_memory_keys_after_import;
 pub use memory::testkit_carry::carry_memory_keys_between_schemas;
 pub use meta::{
-    CRATE_NAME, CRATE_VERSION, ScratchFault, SpaceEpochDiagnostics, StoredCertification,
-    cleanup_scratch_space_meta, inspect_space_epochs, load_certification,
-    query_row_epoch_for_certify, record_certification, register_space, seed_scratch_fault,
-    space_schema_exists,
+    CRATE_NAME, CRATE_VERSION, CertifyScratchRecord, ScratchFault, SpaceEpochDiagnostics,
+    StoredCertification, certify_keyring_fingerprint, cleanup_scratch_space_meta,
+    delete_certify_scratch, ensure_certify_scratch_table, inspect_space_epochs,
+    list_certify_scratch, load_certification, query_row_epoch_for_certify, record_certification,
+    record_certify_scratch, register_space, seed_scratch_fault, space_schema_exists,
+    try_acquire_certify_lock,
 };
 pub use migrate::{
     MigrationReport, MigrationStatus, RlsCheckReport, check_database_schemas, check_rls,
@@ -148,6 +154,13 @@ pub use seal::{
 pub use space::{
     DEFAULT_ID_CACHE_CAPACITY, DEFAULT_ID_CACHE_TTL, PgSpaceContext, SortedIdCache,
     enable_certify_crash_points,
+};
+pub use state::person::StoredLoginRecord;
+pub use state::{
+    EventConsistencyReport, PgCursorStore, PgEventLog, PgKeyStore, PgLimitStore, PgNonceStore,
+    PgPersonStore, PgStateContext, PgStateKeyAdmin, PgStateStores, PgTaskStore, PgUsageStore,
+    STATE_ACCESS_TABLES, STATE_EPOCH_TABLES, STATE_SHARED_TABLES, StateClockMode, StateHeadRow,
+    all_state_tables, check_state_rls, migrate_state,
 };
 pub use tx::{
     AdvisoryNamespace, HeadRow, TxAccess, TxMode, advisory_lock_key, begin_read_tx,

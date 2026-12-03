@@ -20,7 +20,12 @@ pub const META_SCHEMA: &str = "umbel_meta";
 /// Reserved space name mapped to the shared deployment's host-state schema (section 5.3).
 pub const STATE_SPACE_NAME: &str = "@state";
 
-/// All tables inside `umbel_meta` (section 4.3).
+/// Admin-managed table inside `umbel_meta` durably recording ephemeral `store-certify` scratch
+/// schemas before creation so a hard-stopped (`SIGKILL`) certification run leaves no untracked
+/// scratch schemas or `certify:<ns>:*` keyring keys behind.
+pub const CERTIFY_SCRATCH_TABLE: &str = "certify_scratch";
+
+/// All core tables inside `umbel_meta` (section 4.3).
 pub const META_TABLES: &[&str] = &[
     "schema_version",
     "spaces",
@@ -276,6 +281,14 @@ CREATE TABLE IF NOT EXISTS umbel_meta.index_files (
     epoch       bigint           NOT NULL,
     deleted_at  bigint,
     PRIMARY KEY (schema_name, name_lookup)
+);
+
+CREATE TABLE IF NOT EXISTS umbel_meta.certify_scratch (
+    schema_name         text COLLATE "C" PRIMARY KEY,
+    is_state            boolean          NOT NULL,
+    backend_id          text COLLATE "C" NOT NULL DEFAULT '',
+    keyring_fingerprint text COLLATE "C" NOT NULL DEFAULT '',
+    created_at          bigint           NOT NULL
 );
 "#
 }

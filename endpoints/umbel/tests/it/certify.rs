@@ -11,8 +11,9 @@ use umbel::{Host, HostBuilder};
 use umbel_testkit_pg::PgCluster;
 
 use crate::backends_pg::{
-    PgTomlOptions, assert_no_secrets_leaked, collect_secrets, find_check, render_pg_toml,
-    run_umbel_json, run_with_isolated_softhsm, write_workspace,
+    PgTomlOptions, assert_no_secrets_leaked, collect_secrets, find_check, pg_keyring_fingerprint,
+    render_pg_toml, run_umbel_json, run_with_isolated_softhsm, seed_signed_certification,
+    write_workspace,
 };
 use crate::support::store::StoreProbe;
 use crate::support::{self, Scripted};
@@ -76,8 +77,8 @@ async fn call_as(
 /// - `store-init` idempotence and secret hygiene,
 /// - uncertified refusal (`STORE_BACKEND_UNCERTIFIED`: operator details vs non-operator redaction,
 ///   and uniform `SPACE_NOT_READABLE` for hosted non-readers), while embedded spaces stay usable,
-/// - `store-certify` spawning `umbel store certify --child` (30 space groups, 215 cases, 0 skips),
-///   scratch schema cleanup, and secret hygiene,
+/// - `store-certify` spawning `umbel store certify --child` (38 full groups: 30 space + 8 state,
+///   249 cases, 0 skips), scratch schema cleanup, and secret hygiene,
 /// - end-to-end reads/writes on certified PG space + embedded space in one workspace,
 /// - operator-only backend, certification, epoch, and honest erasure horizon fields in
 ///   `workspace-show` and `store-show` (hidden from non-operators),
@@ -314,6 +315,77 @@ fn store_init_certify_scope_tamper_and_exposure_end_to_end() {
                 );
             }
 
+            // 3c. Seed abandoned scratch schemas under a DIFFERENT backend alias (`old-alias`) +
+            // mismatched keyring fingerprint first (must refuse and preserve tracking rows), then
+            // update to the live keyring fingerprint (must sweep schemas, `old-alias` epoch key,
+            // `certify:<ns>:*` key, and tracking rows).
+            let abandoned_space = "us_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+            let abandoned_state = "us_bbbbbbbbbbbbbbbbbbbbbbbbbb";
+            let abandoned_legacy = "us_cccccccccccccccccccccccccc";
+            let interrupted_post_key = "us_dddddddddddddddddddddddddd";
+            let interrupted_post_drop = "us_eeeeeeeeeeeeeeeeeeeeeeeeee";
+            let admin_user = content.admin().user();
+            let real_fp = pg_keyring_fingerprint(&keyring, &hsm);
+            content
+                .run_sql_socket(
+                    content.superuser(),
+                    content.database(),
+                    &format!(
+                        "CREATE SCHEMA {abandoned_space} AUTHORIZATION \"{admin_user}\"; \
+                         CREATE SCHEMA {abandoned_state} AUTHORIZATION \"{admin_user}\"; \
+                         CREATE SCHEMA {abandoned_legacy} AUTHORIZATION \"{admin_user}\"; \
+                         CREATE SCHEMA {interrupted_post_key} AUTHORIZATION \"{admin_user}\"; \
+                         INSERT INTO umbel_meta.certify_scratch \
+                           (schema_name, is_state, backend_id, keyring_fingerprint, created_at) \
+                         VALUES ('{abandoned_space}', false, 'old-alias', 'postgres:wrong', 1), \
+                                ('{abandoned_state}', true, 'old-alias', 'postgres:wrong', 2), \
+                                ('{abandoned_legacy}', false, '', '', 3), \
+                                ('{interrupted_post_key}', false, 'old-alias', 'postgres:wrong', 4), \
+                                ('{interrupted_post_drop}', true, 'old-alias', 'postgres:wrong', 5);"
+                    ),
+                )
+                .expect("seed abandoned certify scratch schemas");
+            let (_, mismatch_json) =
+                run_umbel_json(ws_cli.path(), &["call", "store-certify", "backend=pg"]);
+            assert_eq!(
+                mismatch_json["success"],
+                json!(false),
+                "mismatched keyring must refuse (including post-drop absent-schema @state rows)"
+            );
+            content
+                .run_sql_socket(
+                    content.superuser(),
+                    content.database(),
+                    &format!(
+                        "UPDATE umbel_meta.certify_scratch SET keyring_fingerprint = '{real_fp}' \
+                         WHERE keyring_fingerprint = 'postgres:wrong';"
+                    ),
+                )
+                .expect("bind abandoned scratch rows to live keyring fingerprint");
+            keyring
+                .run_sql_socket(
+                    keyring.superuser(),
+                    keyring.database(),
+                    &format!(
+                        "INSERT INTO umbel_keyring.period_keys \
+                           (backend_id, period_id, key_handle, state, created_at) \
+                         VALUES ('old-alias', 1, 'umbel-p-old-alias-1', 'active', 1); \
+                         INSERT INTO umbel_keyring.epoch_keys \
+                           (backend_id, schema_name, epoch, period_id, state, wrapped_key, created_at) \
+                         VALUES ('old-alias', '{abandoned_space}', 1, 1, 'current', E'\\\\x00'::bytea, 1), \
+                                ('old-alias', '{abandoned_legacy}', 1, 1, 'current', E'\\\\x00'::bytea, 1); \
+                         INSERT INTO umbel_keyring.long_lived_keys \
+                           (name, version, root_key_handle, wrapped_key, created_at, updated_at) \
+                         SELECT 'certify:{abandoned_state}:host:approval', 1, root_key_handle, E'\\\\x00'::bytea, 1, 1 \
+                         FROM umbel_keyring.state WHERE id = 1; \
+                         INSERT INTO umbel_keyring.long_lived_keys \
+                           (name, version, root_key_handle, wrapped_key, created_at, updated_at) \
+                         SELECT 'certify:{interrupted_post_drop}:host:approval', 1, root_key_handle, E'\\\\x00'::bytea, 1, 1 \
+                         FROM umbel_keyring.state WHERE id = 1;"
+                    ),
+                )
+                .expect("seed abandoned certify keyring epoch & long-lived keys");
+
             // 4. `store-certify` via real `umbel` binary (spawns `umbel store certify --child`).
             let (cert_out, cert_json) =
                 run_umbel_json(ws_cli.path(), &["call", "store-certify", "backend=pg"]);
@@ -325,19 +397,33 @@ fn store_init_certify_scope_tamper_and_exposure_end_to_end() {
                 String::from_utf8_lossy(&cert_out.stderr)
             );
             assert_eq!(cert_json["data"]["backend"], json!("pg"));
-            assert_eq!(cert_json["data"]["scope"], json!("space"));
+            assert_eq!(cert_json["data"]["scope"], json!("full"));
             assert_eq!(cert_json["data"]["outcome"], json!("passed"));
             let (groups, cases) =
-                umbel_store::conformance::CertificationScope::Space.expected_suite_counts();
+                umbel_store::conformance::CertificationScope::Full.expected_suite_counts();
             assert_eq!(
                 (groups, cases),
-                (30, 215),
-                "the space suite's registry counts"
+                (38, 249),
+                "the full suite's registry counts"
             );
             assert_eq!(cert_json["data"]["suite"]["cases"], json!(cases));
             assert_eq!(cert_json["data"]["suite"]["groups"], json!(groups));
             assert_eq!(cert_json["data"]["failures"], json!([]));
             assert_eq!(cert_json["data"]["skipped"], json!([]));
+
+            // Ordinary CLI `store-certify` records a successful audit entry in `state/journal.jsonl`
+            // (Astra Improvement 1).
+            let journal_raw = std::fs::read_to_string(ws_cli.path().join("state/journal.jsonl"))
+                .expect("read state/journal.jsonl after store-certify");
+            assert!(
+                journal_raw.lines().any(|line| {
+                    serde_json::from_str::<Value>(line).is_ok_and(|entry| {
+                        entry["command"] == json!("store-certify")
+                            && entry["result"]["success"] == json!(true)
+                    })
+                }),
+                "store-certify must record a successful audit entry in state/journal.jsonl:\n{journal_raw}"
+            );
 
             // Scratch schemas AND scratch epoch keys must all be cleaned up: only `main`'s one
             // `us_*` schema and its epoch key should remain.
@@ -364,6 +450,30 @@ fn store_init_certify_scope_tamper_and_exposure_end_to_end() {
                 live_kr_epochs.trim(),
                 "1",
                 "store-certify must destroy all scratch epoch keys; remaining live count: {live_kr_epochs}"
+            );
+            let leftover_certify_ll = keyring
+                .run_sql_socket(
+                    keyring.superuser(),
+                    keyring.database(),
+                    "SELECT count(*) FROM umbel_keyring.long_lived_keys WHERE name LIKE 'certify:%'",
+                )
+                .expect("count leftover certify long-lived keys");
+            assert_eq!(
+                leftover_certify_ll.trim(),
+                "0",
+                "store-certify must delete all scratch certify:* long-lived keys; remaining: {leftover_certify_ll}"
+            );
+            let leftover_scratch_rows = content
+                .run_sql_socket(
+                    content.superuser(),
+                    content.database(),
+                    "SELECT count(*) FROM umbel_meta.certify_scratch",
+                )
+                .expect("count leftover certify_scratch rows");
+            assert_eq!(
+                leftover_scratch_rows.trim(),
+                "0",
+                "store-certify must clear umbel_meta.certify_scratch after cleanup; remaining: {leftover_scratch_rows}"
             );
 
             // 5. After certification: startup check passes, PG space serves reads/writes,
@@ -483,7 +593,7 @@ fn store_init_certify_scope_tamper_and_exposure_end_to_end() {
                 let show_data = &store_show.json()["data"];
                 assert_eq!(show_data["backend"], json!("postgres"));
                 assert_eq!(show_data["backendInstance"], json!("pg"));
-                assert_eq!(show_data["certification"]["scope"], json!("space"));
+                assert_eq!(show_data["certification"]["scope"], json!("full"));
                 assert!(show_data["server"]["major"].as_u64().unwrap_or(0) >= 16);
                 assert_eq!(show_data["epochs"]["current"], json!(1));
                 assert!(show_data.get("erasureHorizon").is_some());
@@ -722,8 +832,10 @@ allow = ["main"]
                 );
             }
 
-            // 6. D235 scope enforcement: the exact same valid Space-scope certification MUST BE
-            // REFUSED wherever Full scope is required (`deployment.state = "pg"`).
+            // 6. D235 scope enforcement (PR 1):
+            // 6a. The real `Full`-scope certification from `store-certify` (38 groups, 249 cases)
+            // NOW SATISFIES `deployment.state = "pg"` at startup and in `workspace-doctor`
+            // (`backends.certified`, `backends.rls`, `store.epochs`).
             {
                 let state_toml = render_pg_toml(&PgTomlOptions {
                     content: &content,
@@ -736,6 +848,44 @@ allow = ["main"]
                 });
                 let ws_state = write_workspace(&state_toml);
                 let host = HostBuilder::open(ws_state.path()).unwrap().seal().unwrap();
+                host.check_backends_at_start()
+                    .expect("Full-scope certification must satisfy deployment.state startup check");
+
+                let (_, doc_json) = run_umbel_json(ws_state.path(), &["call", "workspace-doctor"]);
+                assert_eq!(
+                    find_check(&doc_json, "backends.certified")["status"],
+                    json!("pass"),
+                    "Full certification must pass backends.certified for deployment.state: {doc_json}"
+                );
+                assert_eq!(
+                    find_check(&doc_json, "backends.rls")["status"],
+                    json!("pass"),
+                    "backends.rls must pass: {doc_json}"
+                );
+                assert_eq!(
+                    find_check(&doc_json, "store.epochs")["status"],
+                    json!("pass"),
+                    "store.epochs must pass: {doc_json}"
+                );
+
+                // 6b. Replace the certification row temporarily with a valid MAC-signed
+                // `Space`-scope report: it MUST STILL BE REFUSED wherever `Full` scope is
+                // required (`deployment.state = "pg"`).
+                content
+                    .run_sql_socket(
+                        content.superuser(),
+                        content.database(),
+                        "DELETE FROM umbel_meta.certifications",
+                    )
+                    .expect("clear full cert for space-scope check");
+                let now_ms = chrono::Utc::now().timestamp_millis();
+                seed_signed_certification(
+                    &content,
+                    &keyring,
+                    &hsm,
+                    umbel_store::conformance::CertificationScope::Space,
+                    now_ms,
+                );
 
                 let start_err = host
                     .check_backends_at_start()
@@ -753,8 +903,6 @@ allow = ["main"]
                     start_err.message()
                 );
 
-                // Shared embedder serving boundaries (`http_router`, `http_server`, and
-                // non-repair commands through the registry) MUST ALSO enforce Full scope.
                 let router_err = host
                     .http_router()
                     .expect_err("http_router must enforce Full scope for deployment.state");
@@ -791,6 +939,50 @@ allow = ["main"]
                 assert!(
                     msg.contains("space scope") || msg.contains("full-scope"),
                     "backends.certified should explain scope mismatch: {msg}"
+                );
+
+                // Forging a MAC-signed `Space` report's `report_json` from `"space"` -> `"full"`
+                // MUST be rejected with `STORE_CORRUPT` and explicit MAC failure (never accepted as
+                // Full scope for `deployment.state`).
+                content
+                    .run_sql_socket(
+                        content.superuser(),
+                        content.database(),
+                        "UPDATE umbel_meta.certifications \
+                         SET report_json = convert_to(replace(convert_from(report_json, 'UTF8'), '\"space\"', '\"full\"'), 'UTF8')",
+                    )
+                    .expect("forge Space->Full report_json");
+                let forged_host = host_with_probe(ws_state.path());
+                let forged_err = forged_host
+                    .check_backends_at_start()
+                    .expect_err("forged Space->Full report_json must fail MAC check");
+                assert_eq!(forged_err.code(), "STORE_CORRUPT", "{forged_err:?}");
+                let (_, forged_doc) =
+                    run_umbel_json(ws_state.path(), &["call", "workspace-doctor"]);
+                let forged_cert = find_check(&forged_doc, "backends.certified");
+                assert_eq!(forged_cert["status"], json!("fail"), "{forged_cert}");
+                assert!(
+                    forged_cert["message"]
+                        .as_str()
+                        .unwrap_or("")
+                        .contains("MAC verification failed"),
+                    "Space->Full forgery must fail MAC verification: {forged_cert}"
+                );
+
+                // Restore a valid Full certification row for step 7's tamper checks.
+                content
+                    .run_sql_socket(
+                        content.superuser(),
+                        content.database(),
+                        "DELETE FROM umbel_meta.certifications",
+                    )
+                    .expect("clear space cert");
+                seed_signed_certification(
+                    &content,
+                    &keyring,
+                    &hsm,
+                    umbel_store::conformance::CertificationScope::Full,
+                    now_ms + 1_000,
                 );
             }
 
@@ -857,7 +1049,7 @@ allow = ["main"]
                 );
             }
 
-            // Restore `mac`, then tamper `report_json` (`"space"` -> `"full"`) — MAC must still reject!
+            // Restore `mac`, then tamper `report_json` (`"full"` -> `"space"`) — MAC must still reject!
             content
                 .run_sql_socket(
                     content.superuser(),
@@ -865,7 +1057,7 @@ allow = ["main"]
                     &format!(
                         "UPDATE umbel_meta.certifications \
                          SET mac = decode('{orig_mac_hex}', 'hex'), \
-                             report_json = convert_to(replace(convert_from(report_json, 'UTF8'), '\"space\"', '\"full\"'), 'UTF8')"
+                             report_json = convert_to(replace(convert_from(report_json, 'UTF8'), '\"full\"', '\"space\"'), 'UTF8')"
                     ),
                 )
                 .expect("tamper report_json scope");
@@ -899,13 +1091,13 @@ allow = ["main"]
                 .expect("read original system_identifier")
                 .trim()
                 .to_owned();
-            // Restore clean `report_json` ("full" -> "space") and tamper ONLY `system_identifier`.
+            // Restore clean `report_json` ("space" -> "full") and tamper ONLY `system_identifier`.
             content
                 .run_sql_socket(
                     content.superuser(),
                     content.database(),
                     "UPDATE umbel_meta.certifications \
-                     SET report_json = convert_to(replace(convert_from(report_json, 'UTF8'), '\"full\"', '\"space\"'), 'UTF8'), \
+                     SET report_json = convert_to(replace(convert_from(report_json, 'UTF8'), '\"space\"', '\"full\"'), 'UTF8'), \
                          system_identifier = '0'",
                 )
                 .expect("tamper plain system_identifier column");
@@ -967,11 +1159,90 @@ fn store_certify_refuses_over_privileged_runtime_role_and_files_horizon_is_hones
     });
     let ws = write_workspace(&toml);
 
+    // Embedder `JournalPolicy::Required` on `store-init` MUST refuse with `JOURNAL_UNAVAILABLE`
+    // before touching the PostgreSQL backend when write-ahead journal storage is unavailable.
+    {
+        struct AlwaysFailAhead;
+        impl umbel::JournalStorage for AlwaysFailAhead {
+            fn append_ahead(&self, _line: &[u8]) -> std::io::Result<()> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::StorageFull,
+                    "disk full",
+                ))
+            }
+            fn read_ahead(&self) -> std::io::Result<Vec<u8>> {
+                Ok(Vec::new())
+            }
+            fn check_ahead(&self) -> std::io::Result<()> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::StorageFull,
+                    "disk full",
+                ))
+            }
+        }
+        let mut env = umbel::cli::Environment::from_process();
+        env.cwd = ws.path().to_path_buf();
+        env.workspace = None;
+        let mut out = Vec::new();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let code = rt.block_on(umbel::cli::run(
+            [
+                "umbel",
+                "--workspace",
+                &ws.path().display().to_string(),
+                "store",
+                "init",
+            ],
+            &env,
+            &mut out,
+            |builder| {
+                builder.with_journal_policies(
+                    umbel::JournalPolicies::new()
+                        .with("store-init", umbel::JournalPolicy::Required)
+                        .with_storage(AlwaysFailAhead),
+                )
+            },
+        ));
+        assert_eq!(code, 1, "required journal failure must refuse store-init");
+        let refused: Value = serde_json::from_slice(&out).expect("JSON refusal");
+        assert_eq!(refused["success"], json!(false), "{refused}");
+        assert_eq!(
+            refused["error"]["code"],
+            json!(umbel::JOURNAL_UNAVAILABLE),
+            "{refused}"
+        );
+        // Backend must remain completely uninitialized (`umbel_meta` schema does not exist).
+        let meta_exists = content
+            .run_sql_socket(
+                content.superuser(),
+                content.database(),
+                "SELECT EXISTS (SELECT 1 FROM information_schema.schemata WHERE schema_name = 'umbel_meta')",
+            )
+            .expect("check umbel_meta");
+        assert_eq!(
+            meta_exists.trim(),
+            "f",
+            "refused store-init must not initialize or mutate PostgreSQL backend"
+        );
+    }
+
     let (init_out, init_json) = run_umbel_json(ws.path(), &["call", "store-init"]);
     assert_no_secrets_leaked(&init_out, &secrets);
     assert!(
         init_out.status.success() && init_json["success"] == json!(true),
         "store-init with files keyring failed: {init_json}"
+    );
+    let journal_text = std::fs::read_to_string(ws.path().join("state/journal.jsonl"))
+        .expect("ordinary single-mode store-init must write state/journal.jsonl");
+    assert!(
+        afd::parse_journal(&journal_text)
+            .expect("valid journal.jsonl")
+            .iter()
+            .any(|entry| entry.command == "store-init" && entry.result.success),
+        "ordinary single-mode store-init must record a successful audit entry in state/journal.jsonl"
     );
 
     let runtime_user = content.runtime().user();
@@ -1103,6 +1374,23 @@ fn store_certify_refuses_over_privileged_runtime_role_and_files_horizon_is_hones
         "0",
         "store-certify must never publish a passing report when scratch cleanup fails"
     );
+
+    // Even when PG schema drop was blocked, files-keyring scratch `certify:*` long-lived keys must
+    // have been cleaned up from `state/keys/keyring/long_lived/`.
+    let ll_dir = ws.path().join("state/keys/keyring/long_lived");
+    if ll_dir.is_dir() {
+        let certify_hex_prefix = umbel_store_postgres::encode_hex(b"certify:");
+        let leftover: Vec<String> = std::fs::read_dir(&ll_dir)
+            .expect("read files keyring long_lived dir")
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(&certify_hex_prefix))
+            .collect();
+        assert!(
+            leftover.is_empty(),
+            "files keyring must clean up scratch certify:* long-lived keys; found: {leftover:?}"
+        );
+    }
 
     content
         .run_sql_socket(

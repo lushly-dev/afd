@@ -30,6 +30,7 @@ use crate::tx::{
     AdvisoryNamespace, TxAccess, TxMode, advisory_lock_key, begin_read_tx, begin_write_tx,
 };
 
+use super::pg_long_lived as ll;
 pub use crate::keyring::pg_migrate::{KEYRING_SCHEMA, KEYRING_TABLES, migrate_keyring};
 
 fn epoch_key_aad(backend_id: &str, schema_name: &str, epoch: u64, period_id: u64) -> Vec<u8> {
@@ -343,6 +344,18 @@ impl PostgresKeyring {
             self.mark_pending_destruction_done(&old_handle, outcome.destroyed_at_ms)?;
         }
         Ok((new_handle, old_handle))
+    }
+
+    /// Rotate `state_lookup` -> `state_lookup_prev` and generate a fresh `state_lookup` key under
+    /// the active root key (section 5.3).
+    ///
+    /// # Errors
+    /// [`StoreError`] on database or key-service failure.
+    pub fn rotate_state_lookup_key(
+        &self,
+        keyring_admin: &PgAdminConnection,
+    ) -> Result<super::pg_long_lived::RotatedKeyPair, StoreError> {
+        super::pg_long_lived::rotate_state_lookup_pg(&self.pool, keyring_admin, &self.key_service)
     }
 
     /// Verify `handle` is neither the active root key in `umbel_keyring.state` nor referenced by
@@ -1306,61 +1319,36 @@ impl KeyringBackend for PostgresKeyring {
         &self,
         name: &str,
     ) -> Result<Option<Zeroizing<[u8; KEY_BYTES]>>, StoreError> {
-        for attempt in 0..2 {
-            let pool = self.pool.inner().clone();
-            let ks = Arc::clone(&self.key_service);
-            let name_owned = name.to_owned();
-            let outcome: Result<Option<Zeroizing<[u8; KEY_BYTES]>>, KeyServiceError> =
-                self.pool.runtime().block_on(async move {
-                    let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
-                    let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
-                    // Shared advisory lock serializes cleanly against `rotate_root_key`'s exclusive
-                    // lock without blocking concurrent readers.
-                    let (k1, k2) =
-                        advisory_lock_key(AdvisoryNamespace::Migration, "umbel_keyring:root");
-                    tx.query_one(
-                        "SELECT pg_catalog.pg_advisory_xact_lock_shared($1, $2)",
-                        &[&k1, &k2],
-                    )
-                    .await
-                    .map_err(|e| map_pg_error(&e))?;
-                    let row = tx
-                        .query_opt(
-                            "SELECT version, root_key_handle, wrapped_key \
-                             FROM umbel_keyring.long_lived_keys \
-                             WHERE name OPERATOR(pg_catalog.=) $1",
-                            &[&name_owned],
-                        )
-                        .await
-                        .map_err(|e| map_pg_error(&e))?;
-                    let res = match row {
-                        None => Ok(None),
-                        Some(r) => {
-                            let version_i64: i64 = r.get(0);
-                            let version = u64::try_from(version_i64).map_err(|_| {
-                                StoreError::Corrupt("negative long-lived key version".to_owned())
-                            })?;
-                            let row_root_raw: String = r.get(1);
-                            let row_root =
-                                KeyHandle::parse(row_root_raw).map_err(|e| e.to_store_error())?;
-                            let wrapped: Vec<u8> = r.get(2);
-                            let aad = long_lived_aad(&name_owned, version);
-                            match ks.unwrap(&row_root, &wrapped, &aad) {
-                                Ok(secret) => Ok(Some(secret)),
-                                Err(ks_err) => Err(ks_err),
-                            }
-                        }
-                    };
-                    tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                    Ok(res)
-                })?;
-            match outcome {
-                Ok(v) => return Ok(v),
-                Err(KeyServiceError::KeyDestroyed(_)) if attempt == 0 => continue,
-                Err(ks_err) => return Err(ks_err.to_store_error()),
-            }
-        }
-        Err(StoreError::Unavailable { retryable: true })
+        ll::load_long_lived_pg(&self.pool, &self.key_service, name)
+    }
+
+    fn import_long_lived(&self, name: &str, key: &[u8; KEY_BYTES]) -> Result<(), StoreError> {
+        let _ = self.ensure_root_key()?;
+        ll::import_long_lived_pg(&self.pool, &self.key_service, name, key)
+    }
+
+    fn import_extended_long_lived(&self, base: &str, bytes: &[u8]) -> Result<(), StoreError> {
+        let _ = self.ensure_root_key()?;
+        ll::import_extended_long_lived_pg(&self.pool, &self.key_service, base, bytes)
+    }
+
+    fn get_or_create_extended_long_lived(
+        &self,
+        base: &str,
+    ) -> Result<Zeroizing<Vec<u8>>, StoreError> {
+        let _ = self.ensure_root_key()?;
+        ll::get_or_create_extended_long_lived_pg(&self.pool, &self.key_service, base)
+    }
+
+    fn load_extended_long_lived(
+        &self,
+        base: &str,
+    ) -> Result<Option<Zeroizing<Vec<u8>>>, StoreError> {
+        ll::load_extended_long_lived_pg(&self.pool, &self.key_service, base)
+    }
+
+    fn pg_naming_key_fingerprint(&self) -> Result<Option<super::PgKeyringIdentity>, StoreError> {
+        ll::pg_naming_key_fingerprint(&self.pool)
     }
 
     fn record_backup_verified(&self, verified_at_ms: i64) -> Result<(), StoreError> {

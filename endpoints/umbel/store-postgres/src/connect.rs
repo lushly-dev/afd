@@ -5,6 +5,7 @@
 use std::fmt;
 #[cfg(unix)]
 use std::future::Future;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::pin::Pin;
@@ -33,6 +34,7 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 use umbel_store::{ServerInfo, StoreError};
 use zeroize::Zeroizing;
 
+use crate::connect_tcp::connect_tcp_raw;
 use crate::error::{map_pg_error, map_pool_error};
 use crate::runtime::PgRuntime;
 use crate::schema::validate_pg_name;
@@ -424,56 +426,6 @@ struct SocketConnectImpl {
 }
 
 #[cfg(unix)]
-struct FailingSocketIo {
-    err: Option<std::io::Error>,
-}
-
-#[cfg(unix)]
-impl FailingSocketIo {
-    fn take_err(&mut self) -> std::io::Error {
-        self.err
-            .take()
-            .unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "socket failed"))
-    }
-}
-
-#[cfg(unix)]
-impl tokio::io::AsyncRead for FailingSocketIo {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        _cx: &mut std::task::Context<'_>,
-        _buf: &mut tokio::io::ReadBuf<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        std::task::Poll::Ready(Err(self.take_err()))
-    }
-}
-
-#[cfg(unix)]
-impl tokio::io::AsyncWrite for FailingSocketIo {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        _cx: &mut std::task::Context<'_>,
-        _buf: &[u8],
-    ) -> std::task::Poll<std::io::Result<usize>> {
-        std::task::Poll::Ready(Err(self.take_err()))
-    }
-
-    fn poll_flush(
-        mut self: Pin<&mut Self>,
-        _cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        std::task::Poll::Ready(Err(self.take_err()))
-    }
-
-    fn poll_shutdown(
-        mut self: Pin<&mut Self>,
-        _cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        std::task::Poll::Ready(Err(self.take_err()))
-    }
-}
-
-#[cfg(unix)]
 impl Connect for SocketConnectImpl {
     fn connect(
         &self,
@@ -493,25 +445,11 @@ impl Connect for SocketConnectImpl {
             if let Err(err) = check_socket_dir_permissions(&socket_dir) {
                 let io_err =
                     std::io::Error::new(std::io::ErrorKind::PermissionDenied, err.to_string());
-                let (client, connection) = pg_config
-                    .connect_raw(FailingSocketIo { err: Some(io_err) }, NoTls)
-                    .await?;
-                let handle = tokio::spawn(async move {
-                    let _ = connection.await;
-                });
-                return Ok((client, handle));
+                return crate::connect_tcp::fail_as_pg_error(&pg_config, io_err).await;
             }
             let stream = match UnixStream::connect(&socket_path).await {
                 Ok(s) => s,
-                Err(err) => {
-                    let (client, connection) = pg_config
-                        .connect_raw(FailingSocketIo { err: Some(err) }, NoTls)
-                        .await?;
-                    let handle = tokio::spawn(async move {
-                        let _ = connection.await;
-                    });
-                    return Ok((client, handle));
-                }
+                Err(err) => return crate::connect_tcp::fail_as_pg_error(&pg_config, err).await,
             };
             let guarded = SocketAuthGuard::new(stream, policy);
             let (client, connection) = pg_config.connect_raw(guarded, NoTls).await?;
@@ -526,21 +464,18 @@ impl Connect for SocketConnectImpl {
 }
 
 /// Establish one dedicated `tokio_postgres::Client` with a bounded full-handshake timeout (TCP +
-/// TLS + SCRAM, or Unix socket + [`SocketAuthGuard`]).
-async fn connect_raw_client(config: &PgConnectConfig) -> Result<Client, StoreError> {
+/// TLS + SCRAM, or Unix socket + [`SocketAuthGuard`]), returning `(client, tcp_peer_ip)`.
+async fn connect_raw_client(
+    config: &PgConnectConfig,
+) -> Result<(Client, Option<IpAddr>), StoreError> {
     let pg = config.build_tokio_config()?;
     let timeout = config.handshake_timeout();
     let connect_fut = async {
         match &config.endpoint {
-            PgEndpoint::Tcp { .. } => {
-                let tls = MakeRustlsConnect::new(build_rustls_config(config.ca_file.as_deref())?);
-                let (client, connection) = pg.connect(tls).await.map_err(|e| map_pg_error(&e))?;
-                tokio::spawn(async move {
-                    if let Err(error) = connection.await {
-                        tracing::debug!(%error, "postgresql TCP connection closed");
-                    }
-                });
-                Ok(client)
+            PgEndpoint::Tcp { host, port } => {
+                let rustls_cfg = build_rustls_config(config.ca_file.as_deref())?;
+                let (client, peer_ip) = connect_tcp_raw(host, *port, rustls_cfg, &pg).await?;
+                Ok((client, Some(peer_ip)))
             }
             PgEndpoint::Socket { dir, port } => {
                 #[cfg(unix)]
@@ -565,7 +500,7 @@ async fn connect_raw_client(config: &PgConnectConfig) -> Result<Client, StoreErr
                             tracing::debug!(%error, "postgresql socket connection closed");
                         }
                     });
-                    Ok(client)
+                    Ok((client, None))
                 }
                 #[cfg(not(unix))]
                 {
@@ -805,12 +740,13 @@ impl PgPool {
     /// [`StoreError::Invalid`], [`StoreError::Unavailable`].
     pub fn connect_dedicated(&self) -> Result<PgDedicatedConnection, StoreError> {
         let cfg = self.config.clone();
-        let client = self
+        let (client, peer_ip) = self
             .runtime
             .block_on(async move { connect_raw_client(&cfg).await })?;
         Ok(PgDedicatedConnection {
             client: Arc::new(tokio::sync::Mutex::new(client)),
             runtime: Arc::clone(&self.runtime),
+            peer_ip,
         })
     }
 
@@ -825,6 +761,45 @@ impl PgPool {
         self.runtime.block_on(async move {
             let client = pool.get().await.map_err(|e| map_pool_error(&e))?;
             probe_server_info_async(&client).await
+        })
+    }
+
+    /// Probe the connected server's cluster `system_identifier` and `current_database()` under the
+    /// runtime role (used to bind each assigned backend alias to its verified cluster and database
+    /// identity in shared-deployment peer compatibility checks; section 5.6).
+    ///
+    /// # Errors
+    /// [`StoreError::Unavailable`], [`StoreError::Busy`], [`StoreError::Invalid`].
+    pub fn probe_database_identity(&self) -> Result<(String, String), StoreError> {
+        let pool = self.pool.clone();
+        self.runtime.block_on(async move {
+            let client = pool.get().await.map_err(|e| map_pool_error(&e))?;
+            let row = client
+                .query_one(
+                    "SELECT system_identifier::text, pg_catalog.current_database()::text \
+                     FROM pg_catalog.pg_control_system()",
+                    &[],
+                )
+                .await
+                .map_err(|error| {
+                    if let Some(db) = error.as_db_error()
+                        && *db.code() == tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE
+                    {
+                        return StoreError::Invalid(
+                            "runtime role cannot call pg_catalog.pg_control_system(); restore GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO PUBLIC (or the runtime role)".to_owned(),
+                        );
+                    }
+                    map_pg_error(&error)
+                })?;
+            let sys_id: String = row.get(0);
+            let db_name: String = row.get(1);
+            if sys_id.trim().is_empty() || db_name.trim().is_empty() {
+                return Err(StoreError::Invalid(
+                    "PostgreSQL returned an empty system_identifier or current_database()"
+                        .to_owned(),
+                ));
+            }
+            Ok((sys_id, db_name))
         })
     }
 
@@ -851,8 +826,8 @@ impl PgPool {
     pub fn check_pooling(&self) -> Result<(), StoreError> {
         let cfg = self.config.clone();
         self.runtime.block_on(async move {
-            let dedicated = connect_raw_client(&cfg).await?;
-            let observer = connect_raw_client(&cfg).await?;
+            let (dedicated, _) = connect_raw_client(&cfg).await?;
+            let (observer, _) = connect_raw_client(&cfg).await?;
             check_pooling_roundtrip(&dedicated, &dedicated, &observer).await
         })
     }
@@ -862,6 +837,7 @@ impl PgPool {
 pub struct PgDedicatedConnection {
     client: Arc<tokio::sync::Mutex<Client>>,
     runtime: Arc<PgRuntime>,
+    peer_ip: Option<IpAddr>,
 }
 
 impl fmt::Debug for PgDedicatedConnection {
@@ -872,6 +848,12 @@ impl fmt::Debug for PgDedicatedConnection {
 }
 
 impl PgDedicatedConnection {
+    /// Actual peer IP observed on this dedicated connection's TCP socket (`None` for Unix sockets).
+    #[must_use]
+    pub fn peer_ip(&self) -> Option<IpAddr> {
+        self.peer_ip
+    }
+
     /// Run a closure with exclusive access to this dedicated connection's `tokio_postgres::Client`.
     ///
     /// # Errors
@@ -935,7 +917,7 @@ impl PgAdminConnection {
             ));
         }
         let cfg_clone = config.clone();
-        let client = runtime.block_on(async move { connect_raw_client(&cfg_clone).await })?;
+        let (client, _) = runtime.block_on(async move { connect_raw_client(&cfg_clone).await })?;
         Ok(Self {
             client: Arc::new(tokio::sync::Mutex::new(client)),
             config,

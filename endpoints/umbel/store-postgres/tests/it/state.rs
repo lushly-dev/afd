@@ -1,0 +1,1436 @@
+//! Focused PostgreSQL `@state` integration tests (phase 6 specification, sections 5.3, 5.4 and
+//! 5.6): forced RLS across all 14 `@state` tables (including `events` per-row access RLS),
+//! mirror tamper refusal (`Corrupt`), `@state` 4-step epoch rotation & `EpochInUse` destruction,
+//! `state_lookup` -> `state_lookup_prev` rotation fallback, PostgreSQL `clock_timestamp()`
+//! agreement across +/-10 minute skewed caller clocks, and `PgDeploymentRegistry` split-brain
+//! config/version guards.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{Map, json};
+use umbel_store::conformance::suite_projection;
+use umbel_store::state::{
+    Admission, CursorActor, CursorRecord, CursorStore, DecisionStatus, EventLog, JournalAppend,
+    KeyStore, LimitStore, LoginStart, NewDecision, NewLogin, NonceStore, PersonActorRef,
+    PersonChainEntry, PersonDecisionFor, PersonStore, Readable, ReadableRange, StateError,
+    TaskCreateOutcome, TaskLease, TaskLimits, TaskRecord, TaskStatus, TaskStore, UsageQuery,
+    UsageStore, task_lost_result,
+};
+use umbel_store::{ActorKind, ReaderFilter, StoreError};
+use umbel_store_postgres::{
+    DEFAULT_ROTATE_HOURS, DEFAULT_STATE_LOOKUP_RETENTION_MS, Keyring, KeyringBackend, LookupDomain,
+    PgStateContext, PgStateStores, PostgresKeyring, STATE_SPACE_NAME, SchemaName, StateClockMode,
+    TestKeyService, TxAccess, all_state_tables, begin_read_tx, check_state_rls, lookup_value,
+    migrate_keyring, migrate_meta, migrate_state,
+};
+use umbel_testkit_pg::PgCluster;
+
+use crate::support::open_runtime_and_admin;
+
+fn test_event_entry(payload: &str, space: Option<&str>, access: Option<&[&str]>) -> JournalAppend {
+    let payload = payload.to_owned();
+    let sp = space.map(ToOwned::to_owned);
+    let access_vec: Option<Vec<String>> =
+        access.map(|a| a.iter().map(|s| (*s).to_owned()).collect());
+    JournalAppend::new(
+        move |seq| {
+            let mut obj = json!({
+                "seq": seq,
+                "at": "2026-12-01T12:00:00.000Z",
+                "traceId": format!("tr-{seq}"),
+                "payload": payload,
+                "space": sp,
+            });
+            if let Some(acc) = access_vec {
+                obj["access"] = json!(acc);
+            }
+            obj.to_string()
+        },
+        space.map(ToOwned::to_owned),
+    )
+}
+
+fn sample_decision(id: &str, now_ms: i64, ttl_ms: i64) -> NewDecision {
+    NewDecision {
+        id: id.to_owned(),
+        for_: PersonDecisionFor {
+            actor: PersonActorRef {
+                kind: ActorKind::Agent,
+                id: Some("corp/bot".to_owned()),
+                on_behalf_of: Some("corp/ada".to_owned()),
+            },
+            client_id: Some("cli-1".to_owned()),
+            issuer: Some("issuer".to_owned()),
+            namespace: "corp".to_owned(),
+            subject: "ada".to_owned(),
+        },
+        command: "doc-delete".to_owned(),
+        input_digest: "sha256:state-test".to_owned(),
+        properties: Map::new(),
+        spaces: vec!["main".to_owned()],
+        chain: vec![PersonChainEntry {
+            kind: ActorKind::Service,
+            id: "corp/gw".to_owned(),
+        }],
+        trace_id: Some("tr-dec".to_owned()),
+        created_ms: now_ms,
+        expires_ms: now_ms + ttl_ms,
+        binding: Some("bind-1".to_owned()),
+    }
+}
+
+fn sample_login(id: &str, decision: &str, now_ms: i64, ttl_ms: i64) -> NewLogin {
+    NewLogin {
+        id: id.to_owned(),
+        decision: decision.to_owned(),
+        verifier: format!("pkce-verifier-{id}"),
+        nonce: format!("oidc-nonce-{id}"),
+        browser_hash: "browser-cookie-hash-1".to_owned(),
+        created_ms: now_ms,
+        expires_ms: now_ms + ttl_ms,
+    }
+}
+
+fn sample_task(id: &str, owner: &str, now_ms: i64, lease_ms: i64) -> TaskRecord {
+    TaskRecord {
+        id: id.to_owned(),
+        owner_digest: owner.to_owned(),
+        owner: json!({ "effectivePrincipal": owner }),
+        command: "sources-sync".to_owned(),
+        space: "main".to_owned(),
+        readers: vec!["reader:space".to_owned()],
+        mutation: true,
+        status: TaskStatus::Working,
+        status_message: None,
+        created_ms: now_ms,
+        updated_ms: now_ms,
+        ttl_ms: 3_600_000,
+        expires_ms: now_ms + 3_600_000,
+        poll_interval_ms: 1_000,
+        cancel_requested: false,
+        lease: Some(TaskLease {
+            process: "runner-a".to_owned(),
+            until_ms: now_ms + lease_ms,
+        }),
+        result: None,
+        error: None,
+    }
+}
+
+fn sample_usage(id: &str, task: &str, principal: &str, at: &str) -> serde_json::Value {
+    json!({
+        "id": id,
+        "at": at,
+        "method": "tools/call",
+        "command": "sources-sync",
+        "space": "main",
+        "task": task,
+        "principal": principal,
+        "actor": "agent:corp/bot",
+        "outcome": "ok",
+    })
+}
+
+fn setup_state_env(
+    clock_mode: StateClockMode,
+) -> (
+    PgCluster,
+    PgCluster,
+    umbel_store_postgres::PgAdminConnection,
+    umbel_store_postgres::PgAdminConnection,
+    Arc<PostgresKeyring>,
+    PgStateContext,
+    PgStateStores,
+) {
+    let content_cluster = PgCluster::start().expect("content cluster");
+    let keyring_cluster = PgCluster::start().expect("keyring cluster");
+    let (content_pool, content_admin) = open_runtime_and_admin(&content_cluster);
+    let (keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
+
+    migrate_meta(&content_admin, content_cluster.runtime().user()).expect("migrate_meta");
+    migrate_keyring(&keyring_admin, keyring_cluster.runtime().user()).expect("migrate_keyring");
+
+    let ks = Arc::new(TestKeyService::new());
+    let pg_kr = Arc::new(
+        PostgresKeyring::open_verified(&content_pool, keyring_pool, ks).expect("open keyring"),
+    );
+    pg_kr
+        .bootstrap_root_and_core_keys()
+        .expect("bootstrap core keyring keys");
+    let keyring = Arc::new(Keyring::new(Arc::clone(&pg_kr) as Arc<dyn KeyringBackend>));
+    let naming_key = keyring
+        .long_lived_key(umbel_store_postgres::NAMING_KEY)
+        .expect("naming key");
+    let schema = SchemaName::for_space(&naming_key, STATE_SPACE_NAME);
+    migrate_state(
+        &content_admin,
+        &schema,
+        content_cluster.runtime().user(),
+        "st-state-test",
+    )
+    .expect("migrate_state");
+
+    let ctx = PgStateContext::new(
+        content_pool,
+        keyring,
+        "main".to_owned(),
+        schema,
+        DEFAULT_ROTATE_HOURS,
+    )
+    .with_clock_mode(clock_mode);
+    ctx.key_admin()
+        .initialize_epoch()
+        .expect("init state epoch 1");
+    let stores = PgStateStores::new(ctx.clone(), suite_projection());
+    (
+        content_cluster,
+        keyring_cluster,
+        content_admin,
+        keyring_admin,
+        pg_kr,
+        ctx,
+        stores,
+    )
+}
+
+#[test]
+fn state_forced_rls_enforces_mode_and_per_row_event_access() {
+    let (_content_cluster, _keyring_cluster, _c_admin, _k_admin, _pg_kr, ctx, stores) =
+        setup_state_env(StateClockMode::Caller);
+
+    // Populate events (open v0, Alice-only, Bob-only) plus one row in other state tables.
+    stores
+        .events
+        .append(test_event_entry("open-0", Some("main"), None))
+        .expect("append open");
+    stores
+        .events
+        .append(test_event_entry(
+            "alice-1",
+            Some("main"),
+            Some(&["principal:human:alice"]),
+        ))
+        .expect("append alice");
+    stores
+        .events
+        .append(test_event_entry(
+            "bob-2",
+            Some("main"),
+            Some(&["principal:human:bob"]),
+        ))
+        .expect("append bob");
+    stores
+        .nonces
+        .consume("rls-nonce", 10_000, 1_000)
+        .expect("consume nonce");
+
+    // 1. `check_state_rls` confirms forced RLS + exact Umbel policies on all 14 @state tables.
+    let report = check_state_rls(ctx.pool(), ctx.schema()).expect("check_state_rls");
+    assert!(report.is_ok(), "unexpected RLS gaps: {:?}", report.missing);
+
+    // 2. Unset `umbel.mode` admits ZERO rows on EVERY ONE of the 14 @state tables.
+    let pool = ctx.pool().inner().clone();
+    let s = ctx.schema().as_str().to_owned();
+    let empty_counts: Vec<(&'static str, i64)> = ctx
+        .pool()
+        .runtime()
+        .block_on(async move {
+            let mut client = pool.get().await.map_err(|_| StoreError::Busy)?;
+            let tx = client
+                .transaction()
+                .await
+                .map_err(|e| StoreError::Io(e.to_string()))?;
+            let mut out = Vec::new();
+            for table in all_state_tables() {
+                let count: i64 = tx
+                    .query_one(&format!("SELECT pg_catalog.count(*) FROM {s}.{table}"), &[])
+                    .await
+                    .map_err(|e| StoreError::Io(e.to_string()))?
+                    .get(0);
+                out.push((table, count));
+            }
+            tx.commit()
+                .await
+                .map_err(|e| StoreError::Io(e.to_string()))?;
+            Ok(out)
+        })
+        .expect("unset mode query");
+    for (table, count) in empty_counts {
+        assert_eq!(
+            count, 0,
+            "unset umbel.mode must admit 0 rows from @state.{table}"
+        );
+    }
+
+    // 3. `umbel.mode = 'read'` with empty `umbel.reader` admits ZERO rows from `events` (I6).
+    let pool = ctx.pool().inner().clone();
+    let s = ctx.schema().as_str().to_owned();
+    let count_empty_reader: i64 = ctx
+        .pool()
+        .runtime()
+        .block_on(async move {
+            let mut client = pool.get().await.map_err(|_| StoreError::Busy)?;
+            let tx = begin_read_tx(&mut client, &TxAccess::Read(Vec::new()), true).await?;
+            let count: i64 = tx
+                .query_one(&format!("SELECT pg_catalog.count(*) FROM {s}.events"), &[])
+                .await
+                .map_err(|e| StoreError::Io(e.to_string()))?
+                .get(0);
+            tx.commit()
+                .await
+                .map_err(|e| StoreError::Io(e.to_string()))?;
+            Ok(count)
+        })
+        .expect("empty reader query");
+    assert_eq!(
+        count_empty_reader, 0,
+        "empty umbel.reader must admit 0 events"
+    );
+
+    // 4. `scan_readable` for Alice sees ONLY open-0 (seq 1) and alice-1 (seq 2), never bob-2.
+    let alice = ReaderFilter::tokens(["principal:human:alice"]).expect("alice filter");
+    let scan = stores
+        .events
+        .scan_readable(
+            "main",
+            ReadableRange {
+                start: 0,
+                mark: 3,
+                limit: 10,
+                head: 3,
+            },
+            &alice,
+        )
+        .expect("alice scan");
+    let seqs: Vec<u64> = scan.events.iter().map(|e| e.seq()).collect();
+    assert_eq!(seqs, vec![1, 2]);
+    assert_eq!(scan.head, 2);
+
+    // 5. `scan_readable` for `ReaderFilter::derivation()` sees ONLY open-0 (seq 1).
+    let deriv_scan = stores
+        .events
+        .scan_readable(
+            "main",
+            ReadableRange {
+                start: 0,
+                mark: 3,
+                limit: 10,
+                head: 3,
+            },
+            &ReaderFilter::derivation(),
+        )
+        .expect("derivation scan");
+    let deriv_seqs: Vec<u64> = deriv_scan.events.iter().map(|e| e.seq()).collect();
+    assert_eq!(deriv_seqs, vec![1]);
+}
+
+#[test]
+fn state_mirror_tamper_fails_closed_with_corrupt() {
+    let (content_cluster, _keyring_cluster, _c_admin, _k_admin, _pg_kr, ctx, stores) =
+        setup_state_env(StateClockMode::Caller);
+
+    stores
+        .events
+        .append(test_event_entry(
+            "secret-bob",
+            Some("main"),
+            Some(&["principal:human:bob"]),
+        ))
+        .expect("append bob");
+    stores
+        .nonces
+        .consume("tamper-nonce", 10_000, 1_000)
+        .expect("consume nonce");
+    stores
+        .person
+        .create(&sample_decision("dec-tamper", 1_000, 60_000), 1_000)
+        .expect("create decision");
+    stores
+        .tasks
+        .create(
+            &sample_task("task-tamper-00000000000000", "owner-a", 1_000, 30_000),
+            TaskLimits {
+                max_per_owner: 10,
+                max_total: 100,
+            },
+            &|| 1_000,
+        )
+        .expect("create task");
+
+    let s = ctx.schema().as_str();
+    let lk = ctx
+        .keyring()
+        .lookup_key(ctx.backend_id(), s, STATE_SPACE_NAME, 1)
+        .expect("epoch 1 lk");
+    let alice_tok_hex = umbel_store_postgres::encode_hex(&lookup_value(
+        &lk,
+        LookupDomain::AccessToken,
+        b"principal:human:alice",
+    ));
+
+    // 1. Widen `events.access` in DB to include Alice -> Alice's scan must fail closed with Corrupt.
+    content_cluster
+        .run_sql_tcp(
+            content_cluster.superuser(),
+            &format!(
+                "UPDATE {s}.events SET access = pg_catalog.array_append(access, E'\\\\x{alice_tok_hex}'::bytea) WHERE seq = 1"
+            ),
+        )
+        .expect("tamper events.access");
+    let alice = ReaderFilter::tokens(["principal:human:alice"]).expect("alice");
+    let err = stores
+        .events
+        .scan_readable(
+            "main",
+            ReadableRange {
+                start: 0,
+                mark: 1,
+                limit: 10,
+                head: 1,
+            },
+            &alice,
+        )
+        .expect_err("widened events.access must fail closed");
+    assert!(matches!(err, StateError::Corrupt { .. }), "got {err:?}");
+
+    // 2. Tamper `person_decisions.status` -> reading decision fails with Corrupt.
+    content_cluster
+        .run_sql_tcp(
+            content_cluster.superuser(),
+            &format!("UPDATE {s}.person_decisions SET status = 'approved'"),
+        )
+        .expect("tamper decision status");
+    let err = stores
+        .person
+        .decision("dec-tamper")
+        .expect_err("tampered decision status must fail closed");
+    assert!(matches!(err, StateError::Corrupt { .. }), "got {err:?}");
+
+    // 3. Tamper `tasks.lease_until_ms` -> reading task fails with Corrupt.
+    content_cluster
+        .run_sql_tcp(
+            content_cluster.superuser(),
+            &format!("UPDATE {s}.tasks SET lease_until_ms = 999999999"),
+        )
+        .expect("tamper task lease");
+    let err = stores
+        .tasks
+        .get("task-tamper-00000000000000", "owner-a", &|| 2_000, None)
+        .expect_err("tampered task lease must fail closed");
+    assert!(matches!(err, StateError::Corrupt { .. }), "got {err:?}");
+}
+
+#[test]
+fn state_epoch_rotation_rewraps_all_12_tables_and_refuses_in_use_destroy() {
+    let (_content_cluster, _keyring_cluster, _c_admin, _k_admin, _pg_kr, ctx, stores) =
+        setup_state_env(StateClockMode::Caller);
+
+    // Populate all 12 epoch-bearing @state tables on epoch 1.
+    stores
+        .events
+        .append(test_event_entry(
+            "ev-ep1",
+            Some("main"),
+            Some(&["principal:human:alice"]),
+        ))
+        .expect("append ev1");
+    let ckey = "a".repeat(64);
+    stores
+        .cursors
+        .write(
+            "main",
+            &ckey,
+            &CursorRecord {
+                version: 0,
+                actor: CursorActor {
+                    kind: "human".to_owned(),
+                    id: "alice".to_owned(),
+                },
+                consumer: "default".to_owned(),
+                cursor: "main:1".to_owned(),
+                updated_at: "2026-12-01T12:00:00.000Z".to_owned(),
+            },
+        )
+        .expect("write cursor");
+    assert!(
+        stores
+            .nonces
+            .consume("ep1-nonce", 100_000, 1_000)
+            .expect("nonce")
+    );
+    assert_eq!(
+        stores
+            .limits
+            .hit("ep1-limit", 2, 60_000, 1_000)
+            .expect("hit"),
+        Admission::Allowed
+    );
+    stores
+        .limits
+        .bytes_add("ep1-bytes", 512, 60_000, 1_000)
+        .expect("bytes_add");
+    stores
+        .person
+        .create(&sample_decision("dec-ep1", 1_000, 60_000), 1_000)
+        .expect("create dec");
+    assert_eq!(
+        stores
+            .person
+            .start_login(&sample_login("log-ep1", "dec-ep1", 1_001, 60_000), 1_001)
+            .expect("start login"),
+        LoginStart::Started
+    );
+    assert_eq!(
+        stores
+            .tasks
+            .create(
+                &sample_task("task-ep1-00000000000000000", "owner-ep1", 1_000, 30_000),
+                TaskLimits {
+                    max_per_owner: 10,
+                    max_total: 100,
+                },
+                &|| 1_000,
+            )
+            .expect("create task"),
+        TaskCreateOutcome::Created
+    );
+    stores
+        .usage
+        .append(
+            &[sample_usage(
+                "u-ep1",
+                "task-ep1-00000000000000000",
+                "human:alice",
+                "2026-12-01T12:00:00.000Z",
+            )],
+            0,
+            1_000,
+            0,
+        )
+        .expect("append usage");
+
+    // Switch to epoch 2.
+    let admin = ctx.key_admin();
+    assert_eq!(admin.begin_epoch_now().expect("begin epoch 2"), 2);
+
+    // Destroying epoch 1 while rows still live on epoch 1 must fail with EpochInUse.
+    let err = admin
+        .destroy_epoch(1)
+        .expect_err("epoch 1 in use must refuse destroy");
+    assert!(
+        matches!(err, StoreError::EpochInUse { epoch: 1, .. }),
+        "got {err:?}"
+    );
+
+    // Mid-rotation write lands on epoch 2 while epoch 1 rows remain readable.
+    stores
+        .events
+        .append(test_event_entry(
+            "ev-ep2",
+            Some("main"),
+            Some(&["principal:human:alice"]),
+        ))
+        .expect("append ev2");
+
+    // Rotate in small batches until complete.
+    let mut steps = 0;
+    loop {
+        steps += 1;
+        let res = admin.rotate_step(4).expect("rotate_step");
+        if res.completed {
+            assert_eq!(res.remaining_rows, 0);
+            break;
+        }
+        assert!(steps < 20, "rotation did not converge");
+    }
+
+    // Now epoch 1 has 0 rows and is retired -> destroy_epoch(1) succeeds!
+    admin.destroy_epoch(1).expect("destroy epoch 1");
+    let st = admin.status().expect("status");
+    assert_eq!(st.current, 2);
+    assert_eq!(st.live, vec![2]);
+
+    // Every pre-rotation record still reads back cleanly after epoch 1 destruction.
+    let alice = ReaderFilter::tokens(["principal:human:alice"]).expect("alice");
+    let scan = stores
+        .events
+        .scan_readable(
+            "main",
+            ReadableRange {
+                start: 0,
+                mark: 2,
+                limit: 10,
+                head: 2,
+            },
+            &alice,
+        )
+        .expect("post-rotation scan");
+    assert_eq!(scan.events.len(), 2);
+    assert!(
+        stores
+            .cursors
+            .read("main", &ckey, &[])
+            .expect("cursor")
+            .is_some()
+    );
+    assert!(
+        !stores
+            .nonces
+            .consume("ep1-nonce", 100_000, 2_000)
+            .expect("replayed nonce")
+    );
+    assert_eq!(
+        stores
+            .limits
+            .hit("ep1-limit", 2, 60_000, 2_000)
+            .expect("2nd hit"),
+        Admission::Allowed
+    );
+    assert!(matches!(
+        stores
+            .limits
+            .hit("ep1-limit", 2, 60_000, 2_001)
+            .expect("3rd hit"),
+        Admission::Refused { .. }
+    ));
+    assert_eq!(
+        stores
+            .person
+            .for_call("doc-delete", "sha256:state-test")
+            .expect("for_call")
+            .len(),
+        1
+    );
+    assert_eq!(
+        stores
+            .person
+            .pending_for("corp", "ada", 2_000)
+            .expect("pending_for")
+            .len(),
+        1
+    );
+    assert!(
+        stores
+            .person
+            .take_login("log-ep1", "browser-cookie-hash-1", 2_000)
+            .expect("take login")
+            .is_some()
+    );
+    assert!(
+        stores
+            .tasks
+            .get("task-ep1-00000000000000000", "owner-ep1", &|| 2_000, None)
+            .expect("get task")
+            .is_some()
+    );
+    assert_eq!(
+        stores
+            .usage
+            .list(&UsageQuery {
+                readable: Readable::Own(vec!["human:alice".to_owned()]),
+                principal: None,
+                since_ms: None,
+                until_ms: None,
+                before: None,
+                limit: 10,
+                keep_from_ms: 0,
+            })
+            .expect("usage list")
+            .rows
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn state_lookup_key_rotation_falls_back_to_prev_and_retires() {
+    let (_content_cluster, _keyring_cluster, _c_admin, keyring_admin, pg_kr, ctx, stores) =
+        setup_state_env(StateClockMode::Caller);
+
+    // Write live rows under `state_lookup` v1.
+    assert!(
+        stores
+            .nonces
+            .consume("pre-rot-nonce", 100_000, 1_000)
+            .expect("nonce v1")
+    );
+    assert_eq!(
+        stores
+            .limits
+            .hit("pre-rot-lim", 1, 60_000, 1_000)
+            .expect("hit v1"),
+        Admission::Allowed
+    );
+    stores
+        .person
+        .create(&sample_decision("dec-v1", 1_000, 60_000), 1_000)
+        .expect("dec v1");
+    assert_eq!(
+        stores
+            .person
+            .start_login(&sample_login("log-v1", "dec-v1", 1_001, 60_000), 1_001)
+            .expect("login v1"),
+        LoginStart::Started
+    );
+    assert_eq!(
+        stores
+            .tasks
+            .create(
+                &sample_task("task-v1-000000000000000000", "owner-v1", 1_000, 30_000),
+                TaskLimits {
+                    max_per_owner: 10,
+                    max_total: 100,
+                },
+                &|| 1_000,
+            )
+            .expect("task v1"),
+        TaskCreateOutcome::Created
+    );
+    // Also create 60-day (> 31d `state_lookup_prev` window) rows in `limit_hits`, `limit_bytes`,
+    // `person_decisions`, and `person_logins` so retirement MUST reindex all surviving
+    // `state_lookup`-keyed tables, not only `usage_events` and `tasks` (Astra B3).
+    const SIXTY_DAYS_I64: i64 = 60 * 24 * 3_600_000;
+    assert_eq!(
+        stores
+            .limits
+            .hit("pre-rot-lim-60d", 1, SIXTY_DAYS_I64, 1_000)
+            .expect("60d hit v1"),
+        Admission::Allowed
+    );
+    stores
+        .limits
+        .bytes_add("pre-rot-bytes-60d", 100, SIXTY_DAYS_I64, 1_000)
+        .expect("60d bytes v1");
+    stores
+        .person
+        .create(&sample_decision("dec-60d-v1", 1_000, SIXTY_DAYS_I64), 1_000)
+        .expect("60d dec v1");
+    assert_eq!(
+        stores
+            .person
+            .start_login(
+                &sample_login("log-60d-v1", "dec-60d-v1", 1_001, SIXTY_DAYS_I64),
+                1_001
+            )
+            .expect("60d login v1"),
+        LoginStart::Started
+    );
+
+    // Also create and complete a task with a 60-day retention TTL (`> 31d` `state_lookup_prev`
+    // retirement window) so retirement MUST reindex `tasks.id_lookup` as well as `usage_events`.
+    const SIXTY_DAYS_MS: u64 = 60 * 24 * 3_600_000;
+    let mut long_task = sample_task("task-60d-00000000000000000", "owner-v1", 1_000, 30_000);
+    long_task.ttl_ms = SIXTY_DAYS_MS;
+    long_task.expires_ms = 1_000 + i64::try_from(SIXTY_DAYS_MS).expect("60d fits i64");
+    assert_eq!(
+        stores
+            .tasks
+            .create(
+                &long_task,
+                TaskLimits {
+                    max_per_owner: 10,
+                    max_total: 100,
+                },
+                &|| 1_000,
+            )
+            .expect("60-day task v1"),
+        TaskCreateOutcome::Created
+    );
+    let completed_payload = json!({ "ok": true, "retained": "60d" });
+    stores
+        .tasks
+        .update(
+            "task-60d-00000000000000000",
+            "owner-v1",
+            &umbel_store::state::TaskUpdate::Completed {
+                result: completed_payload.clone(),
+                mutation_result: completed_payload,
+                updated_ms: 1_500,
+                ttl_ms: None,
+            },
+            &|| 1_500,
+        )
+        .expect("complete 60-day task v1");
+    stores
+        .usage
+        .append(
+            &[sample_usage(
+                "u-v1",
+                "task-v1-000000000000000000",
+                "human:alice",
+                "2026-12-01T12:00:00.000Z",
+            )],
+            0,
+            1_000,
+            0,
+        )
+        .expect("usage v1");
+
+    // Rotate `state_lookup`: v1 moves to `state_lookup_prev`, fresh v2 becomes `state_lookup`.
+    let (new_key, prev_key) = pg_kr
+        .rotate_state_lookup_key(&keyring_admin)
+        .expect("rotate state_lookup");
+    assert_ne!(&*new_key, &*prev_key);
+    ctx.keyring().force_refresh().expect("refresh keyring");
+
+    // Every pre-rotation row remains discoverable via `state_lookup_prev`.
+    assert!(
+        !stores
+            .nonces
+            .consume("pre-rot-nonce", 100_000, 2_000)
+            .expect("replay nonce under v2"),
+        "pre-rotation nonce must stay spent after state_lookup rotation"
+    );
+    assert!(
+        matches!(
+            stores
+                .limits
+                .hit("pre-rot-lim", 1, 60_000, 2_000)
+                .expect("hit under v2"),
+            Admission::Refused { .. }
+        ),
+        "pre-rotation rate-limit hit must still count after state_lookup rotation"
+    );
+    assert_eq!(
+        stores
+            .person
+            .decision("dec-v1")
+            .expect("read dec-v1")
+            .expect("found")
+            .status,
+        DecisionStatus::Pending
+    );
+    assert!(
+        stores
+            .person
+            .take_login("log-v1", "browser-cookie-hash-1", 2_000)
+            .expect("take log-v1")
+            .is_some()
+    );
+    assert!(
+        stores
+            .tasks
+            .get("task-v1-000000000000000000", "owner-v1", &|| 2_000, None)
+            .expect("get task-v1")
+            .is_some()
+    );
+    assert_eq!(
+        stores
+            .usage
+            .creation(
+                "task-v1-000000000000000000",
+                "human:alice",
+                "agent:corp/bot"
+            )
+            .expect("usage creation")
+            .and_then(|c| c.0),
+        Some("sources-sync".to_owned())
+    );
+
+    // A second rotation while `state_lookup_prev` is still active must fail closed (`Conflict`),
+    // and premature retirement within the retention window must also fail closed (`Conflict`).
+    let err = pg_kr
+        .rotate_state_lookup_key(&keyring_admin)
+        .expect_err("second rotation while state_lookup_prev exists must be refused");
+    assert!(matches!(err, StoreError::Conflict { .. }), "got {err:?}");
+    // Production retirement API goes through `PgStateKeyAdmin` (reindexing `usage_events` first),
+    // refuses any retention below DEFAULT_STATE_LOOKUP_RETENTION_MS (`Invalid`), and refuses
+    // premature retirement within retention (`Conflict`).
+    let key_admin = ctx.key_admin();
+    let err = key_admin
+        .retire_prev_state_lookup_key(&keyring_admin, 0)
+        .expect_err("production retire API must refuse retention below 31-day minimum");
+    assert!(matches!(err, StoreError::Invalid(_)), "got {err:?}");
+    let err = key_admin
+        .retire_prev_state_lookup_key(&keyring_admin, DEFAULT_STATE_LOOKUP_RETENTION_MS)
+        .expect_err("premature retirement within retention window must be refused");
+    assert!(matches!(err, StoreError::Conflict { .. }), "got {err:?}");
+
+    // Test-only unchecked retirement succeeds once retention has elapsed.
+    assert!(
+        key_admin
+            .retire_prev_state_lookup_key_unchecked(&keyring_admin, 0)
+            .expect("retire prev")
+    );
+    assert!(
+        !key_admin
+            .retire_prev_state_lookup_key_unchecked(&keyring_admin, 0)
+            .expect("retire prev idempotent")
+    );
+    ctx.keyring().force_refresh().expect("refresh after retire");
+
+    // After `state_lookup_prev` is retired, the 60-day completed task MUST remain readable by
+    // its owner (with intact result) AND duplicate-ID creation MUST still be rejected.
+    let after_retire = stores
+        .tasks
+        .get("task-60d-00000000000000000", "owner-v1", &|| 2_000, None)
+        .expect("get 60-day task after state_lookup_prev retirement")
+        .expect("60-day task must remain reachable after state_lookup_prev retirement");
+    assert_eq!(after_retire.status, TaskStatus::Completed);
+    assert_eq!(
+        after_retire.result,
+        Some(json!({ "ok": true, "retained": "60d" }))
+    );
+    let dup_err = stores
+        .tasks
+        .create(
+            &long_task,
+            TaskLimits {
+                max_per_owner: 10,
+                max_total: 100,
+            },
+            &|| 2_000,
+        )
+        .expect_err("duplicate 60-day task id must still be rejected after retirement");
+    assert!(
+        matches!(dup_err, umbel_store::state::StateError::Conflict(_)),
+        "got {dup_err:?}"
+    );
+
+    // Surviving 60-day `limit_hits`, `limit_bytes`, `person_decisions`, and `person_logins` MUST
+    // ALSO remain live and reachable after `state_lookup_prev` retirement (Astra B3).
+    assert!(
+        matches!(
+            stores
+                .limits
+                .hit("pre-rot-lim-60d", 1, SIXTY_DAYS_I64, 2_000)
+                .expect("60d hit after retire"),
+            Admission::Refused { .. }
+        ),
+        "60-day limit_hits counter must still count toward its window after retirement"
+    );
+    assert!(
+        matches!(
+            stores
+                .limits
+                .bytes_admit("pre-rot-bytes-60d", 100, SIXTY_DAYS_I64, 2_000)
+                .expect("60d bytes after retire"),
+            Admission::Refused { .. }
+        ),
+        "60-day limit_bytes counter must still count toward its window after retirement"
+    );
+    assert_eq!(
+        stores
+            .person
+            .decision("dec-60d-v1")
+            .expect("read 60d decision after retire")
+            .expect("60d decision must remain reachable after retirement")
+            .status,
+        DecisionStatus::Pending
+    );
+    assert!(
+        stores
+            .person
+            .take_login("log-60d-v1", "browser-cookie-hash-1", 2_000)
+            .expect("take 60d login after retire")
+            .is_some(),
+        "60-day person_login must remain reachable after retirement"
+    );
+}
+
+#[test]
+fn task_create_caller_clock_samples_after_acquiring_create_lock() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    let (_content_cluster, _keyring_cluster, _c_admin, _k_admin, _pg_kr, ctx, stores) =
+        setup_state_env(StateClockMode::Caller);
+
+    // Fill the single-slot owner capacity with a working task whose lease expires at t = 10_000.
+    let limits = TaskLimits {
+        max_per_owner: 1,
+        max_total: 1,
+    };
+    assert_eq!(
+        stores
+            .tasks
+            .create(
+                &sample_task("task-holder-00000000000000", "owner-lock", 1_000, 9_000),
+                limits,
+                &|| 1_000,
+            )
+            .expect("create holder task"),
+        TaskCreateOutcome::Created
+    );
+
+    // Hold the `tasks:create` advisory lock on an independent dedicated connection while a
+    // contender enters `create` with caller clock at t = 5_000 (lease still live).
+    let (k1, k2) = umbel_store_postgres::tx::advisory_lock_key(
+        umbel_store_postgres::tx::AdvisoryNamespace::StateOp,
+        &format!("{}:tasks:create", ctx.schema().as_str()),
+    );
+    let blocker = ctx.pool().connect_dedicated().expect("dedicated lock conn");
+    blocker
+        .with_client(move |c| async move {
+            let client = c.lock().await;
+            client
+                .query_one("SELECT pg_catalog.pg_advisory_lock($1, $2)", &[&k1, &k2])
+                .await
+                .map_err(|e| StoreError::Io(e.to_string()))?;
+            Ok(())
+        })
+        .expect("acquire tasks:create lock");
+
+    let clock_ms = Arc::new(AtomicI64::new(5_000));
+    let clock_for_thread = Arc::clone(&clock_ms);
+    let tasks_clone = stores.tasks.clone();
+    let contender = std::thread::spawn(move || {
+        tasks_clone.create(
+            &sample_task("task-contend-0000000000000", "owner-lock", 5_000, 30_000),
+            limits,
+            &|| clock_for_thread.load(Ordering::SeqCst),
+        )
+    });
+
+    // Wait until the contender is genuinely blocked on the PG advisory lock (deterministic
+    // `pg_locks` poll), advance the caller clock past lease expiry (t = 15_000), then release
+    // the lock.
+    let inner_poll = ctx.pool().inner().clone();
+    let k1_oid = u32::from_ne_bytes(k1.to_ne_bytes());
+    let k2_oid = u32::from_ne_bytes(k2.to_ne_bytes());
+    let waited = ctx
+        .pool()
+        .runtime()
+        .block_on(async move {
+            let client = inner_poll.get().await.expect("probe conn");
+            for _ in 0..200 {
+                let waiting: bool = client
+                    .query_one(
+                        "SELECT EXISTS (\
+                            SELECT 1 FROM pg_catalog.pg_locks \
+                            WHERE locktype = 'advisory' AND classid = $1 AND objid = $2 AND NOT granted\
+                        )",
+                        &[&k1_oid, &k2_oid],
+                    )
+                    .await
+                    .expect("query pg_locks")
+                    .get(0);
+                if waiting {
+                    return Ok(true);
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Ok(false)
+        })
+        .expect("poll pg_locks");
+    assert!(
+        waited,
+        "contender should be waiting on tasks:create advisory lock"
+    );
+    clock_ms.store(15_000, Ordering::SeqCst);
+
+    blocker
+        .with_client(move |c| async move {
+            let client = c.lock().await;
+            client
+                .query_one("SELECT pg_catalog.pg_advisory_unlock($1, $2)", &[&k1, &k2])
+                .await
+                .map_err(|e| StoreError::Io(e.to_string()))?;
+            Ok(())
+        })
+        .expect("release tasks:create lock");
+
+    let outcome = contender
+        .join()
+        .expect("contender thread")
+        .expect("create after lock wait");
+    assert_eq!(
+        outcome,
+        TaskCreateOutcome::Created,
+        "create must sample caller clock AFTER acquiring tasks:create lock so leases that expired during lock contention free capacity"
+    );
+}
+
+#[test]
+fn state_database_clock_mode_agrees_across_skewed_caller_clocks() {
+    let (_content_cluster, _keyring_cluster, _c_admin, _k_admin, _pg_kr, ctx, handle_a) =
+        setup_state_env(StateClockMode::Database);
+    let handle_b = PgStateStores::new(ctx.clone(), suite_projection());
+
+    let db_now = ctx.query_db_clock_ms().expect("db clock");
+    let skew_plus = db_now + 600_000; // +10 minutes
+    let skew_minus = db_now - 600_000; // -10 minutes
+
+    // 1. Nonces: `expires_ms` is an absolute deadline (e.g., JWT `exp + leeway`). A fast host
+    //    (+10m local clock) spending a token expiring at `db_now + 30s` MUST preserve `db_now + 30s`
+    //    (never collapsing `expires_ms - now_ms` to 0), AND a slow peer (-10m local clock) must
+    //    reject replay; an oversized deadline is still bounded by `db_now + MAX_KEEP_MS`.
+    let abs_exp = db_now + 30_000;
+    assert!(
+        handle_a
+            .nonces
+            .consume("skew-nonce", abs_exp, skew_plus)
+            .expect("A spend")
+    );
+    let snap = handle_a.nonces.snapshot_rows().expect("nonce snapshot");
+    let (_, _, stored_exp) = snap
+        .iter()
+        .find(|(k, _, _)| k == "skew-nonce")
+        .expect("skew-nonce row");
+    assert_eq!(
+        *stored_exp, abs_exp,
+        "fast host must preserve absolute nonce expiry in Database clock mode"
+    );
+    assert!(
+        !handle_b
+            .nonces
+            .consume("skew-nonce", abs_exp, skew_minus)
+            .expect("B replay"),
+        "skewed caller clocks must agree on spent nonce via PG clock_timestamp()"
+    );
+    assert!(
+        handle_a
+            .nonces
+            .consume("skew-nonce-far", i64::MAX, skew_plus)
+            .expect("A spend far")
+    );
+    let snap_far = handle_a.nonces.snapshot_rows().expect("nonce snapshot far");
+    let (_, _, far_exp) = snap_far
+        .iter()
+        .find(|(k, _, _)| k == "skew-nonce-far")
+        .expect("skew-nonce-far row");
+    assert!(
+        *far_exp <= db_now + umbel_store::state::MAX_KEEP_MS + 60_000,
+        "oversized nonce expiry must clamp to db_now + MAX_KEEP_MS: stored={far_exp}, db_now={db_now}"
+    );
+
+    // 2. Rate limits: A hits limit=1 window=30s with +10m clock; B with -10m clock is refused.
+    assert_eq!(
+        handle_a
+            .limits
+            .hit("skew-lim", 1, 30_000, skew_plus)
+            .expect("A hit"),
+        Admission::Allowed
+    );
+    assert!(
+        matches!(
+            handle_b
+                .limits
+                .hit("skew-lim", 1, 30_000, skew_minus)
+                .expect("B hit"),
+            Admission::Refused { .. }
+        ),
+        "skewed caller clocks must agree on sliding rate-limit window via PG clock_timestamp()"
+    );
+
+    // 3. Person decisions: A creates 60s decision anchored in the shared DB clock domain; B with
+    //    -10m clock sees it live and starts a login; a 1ms decision expires immediately for both.
+    let dec_now = ctx
+        .query_db_clock_ms()
+        .expect("db clock for person skew test");
+    handle_a
+        .person
+        .create(
+            &sample_decision("dec-skew-live", dec_now, 60_000),
+            skew_plus,
+        )
+        .expect("A create live dec");
+    assert_eq!(
+        handle_b
+            .person
+            .pending_for("corp", "ada", skew_minus)
+            .expect("B pending_for")
+            .len(),
+        1
+    );
+    handle_a
+        .person
+        .create(&sample_decision("dec-skew-short", dec_now, 1), skew_plus)
+        .expect("A create short dec");
+    std::thread::sleep(Duration::from_millis(20));
+    assert_eq!(
+        handle_b
+            .person
+            .start_login(
+                &sample_login("log-skew-short", "dec-skew-short", skew_minus, 60_000),
+                skew_minus,
+            )
+            .expect("B start login on expired"),
+        LoginStart::NoDecision,
+        "expired decision must be dead for a -10m skewed caller"
+    );
+
+    // 4. Tasks: A creates a task with a 1ms lease anchored in the shared DB clock domain; after
+    //    20ms, B with -10m clock settles it as TASK_LOST via PostgreSQL `clock_timestamp()` rather
+    //    than treating the lease as valid for 10 more minutes.
+    let task_now = ctx
+        .query_db_clock_ms()
+        .expect("db clock for task skew test");
+    assert_eq!(
+        handle_a
+            .tasks
+            .create(
+                &sample_task("task-skew-0000000000000000", "owner-skew", task_now, 1),
+                TaskLimits {
+                    max_per_owner: 10,
+                    max_total: 100,
+                },
+                &|| task_now,
+            )
+            .expect("A create task"),
+        TaskCreateOutcome::Created
+    );
+    std::thread::sleep(Duration::from_millis(20));
+    let settled = handle_b
+        .tasks
+        .get(
+            "task-skew-0000000000000000",
+            "owner-skew",
+            &|| skew_minus,
+            None,
+        )
+        .expect("B get task")
+        .expect("task present");
+    assert_eq!(settled.status, TaskStatus::Completed);
+    assert_eq!(settled.result, Some(task_lost_result(true)));
+
+    // 5. Usage: A appends a record at `db_now`, then a fast host (+10m clock) appends another
+    //    with a 60s retention window (`keep_from = skew_plus - 60_000`, which would falsely purge
+    //    `db_now` if caller time were used!). In Database mode, retention is computed against
+    //    PostgreSQL `clock_timestamp()` so the recent record is preserved.
+    let db_now_iso = umbel_store::memory::format_instant(db_now);
+    handle_a
+        .usage
+        .append(
+            &[sample_usage(
+                "u-db-clock-1",
+                "task-db-1",
+                "human:alice",
+                &db_now_iso,
+            )],
+            0,
+            db_now,
+            db_now - 60_000,
+        )
+        .expect("append recent usage");
+    handle_a
+        .usage
+        .append(
+            &[sample_usage(
+                "u-db-clock-2",
+                "task-db-2",
+                "human:alice",
+                &db_now_iso,
+            )],
+            1,
+            skew_plus,
+            skew_plus - 60_000,
+        )
+        .expect("append with fast caller clock");
+    let retained = handle_b.usage.snapshot_records().expect("snap retained");
+    assert_eq!(
+        retained.len(),
+        2,
+        "fast caller clock must not prematurely purge recent usage records in Database mode"
+    );
+
+    // 6. Keystore race-safe sharing across both handles.
+    let key_a = handle_a
+        .keys
+        .ensure_key("approval")
+        .expect("A approval key");
+    let key_b = handle_b
+        .keys
+        .ensure_key("approval")
+        .expect("B approval key");
+    assert_eq!(key_a, key_b);
+}
+
+#[test]
+fn pg_event_log_read_journal_reports_retained_bounds_at_tail() {
+    // Astra B4: `EventLog::read_journal(after, ...)` must report the log's retained `first_seq`
+    // and `last_seq` bounds even when `after` is at or past the tail and 0 entries are visited.
+    let (_c, _k, _ca, _ka, _kr, _ctx, stores) = setup_state_env(StateClockMode::Caller);
+
+    // Empty log reports no bounds.
+    let mut visited = 0usize;
+    let empty_scan = stores
+        .events
+        .read_journal(0, &mut |_| {
+            visited += 1;
+            Ok(())
+        })
+        .expect("read empty journal");
+    assert_eq!(visited, 0);
+    assert_eq!(empty_scan.entries, 0);
+    assert_eq!(empty_scan.first_seq, None);
+    assert_eq!(empty_scan.last_seq, 0);
+    assert_eq!(empty_scan.earliest_ms, None);
+
+    let timed_entry = |payload: &'static str| {
+        JournalAppend::new(
+            move |seq| {
+                json!({
+                    "seq": seq,
+                    "ms": 1_700_000_000_000_i64 + i64::try_from(seq).unwrap() * 1_000,
+                    "traceId": format!("tr-{seq}"),
+                    "payload": payload,
+                    "space": "main",
+                })
+                .to_string()
+            },
+            Some("main".to_owned()),
+        )
+    };
+    let s1 = stores.events.append(timed_entry("e1")).expect("append 1");
+    let s2 = stores.events.append(timed_entry("e2")).expect("append 2");
+    let s3 = stores.events.append(timed_entry("e3")).expect("append 3");
+    assert_eq!((s1, s2, s3), (1, 2, 3));
+
+    // Scanning at the tail (`after = s3`) visits 0 entries yet reports retained `first_seq = Some(1)`
+    // and `last_seq = 3`.
+    let mut tail_visited = 0usize;
+    let tail_scan = stores
+        .events
+        .read_journal(s3, &mut |_| {
+            tail_visited += 1;
+            Ok(())
+        })
+        .expect("read journal at tail");
+    assert_eq!(tail_visited, 0);
+    assert_eq!(tail_scan.entries, 0);
+    assert_eq!(tail_scan.first_seq, Some(s1));
+    assert_eq!(tail_scan.last_seq, s3);
+    assert_eq!(tail_scan.earliest_ms, None);
+
+    // Scanning partway (`after = s1`) visits 2 entries (`s2`, `s3`) while still reporting
+    // retained `first_seq = Some(1)` and `last_seq = 3` and `earliest_ms` of visited entries.
+    let mut partial_seqs = Vec::new();
+    let partial_scan = stores
+        .events
+        .read_journal(s1, &mut |entry| {
+            partial_seqs.push(entry.seq());
+            Ok(())
+        })
+        .expect("read journal after 1");
+    assert_eq!(partial_seqs, vec![s2, s3]);
+    assert_eq!(partial_scan.entries, 2);
+    assert_eq!(partial_scan.first_seq, Some(s1));
+    assert_eq!(partial_scan.last_seq, s3);
+    assert_eq!(partial_scan.earliest_ms, Some(1_700_000_002_000));
+}
+
+#[test]
+fn usage_append_verifies_sealed_record_on_duplicate_and_conflict_paths() {
+    let (content_cluster, _k, _content_admin, _ka, _kr, ctx, stores) =
+        setup_state_env(StateClockMode::Caller);
+    let schema = ctx.schema().as_str().to_owned();
+    let now_ms = 1_796_126_400_000_i64;
+
+    // 1. Duplicate fast-path (`id_lookup` hit on pre-scan): flipping a byte in `sealed_record`
+    //    while leaving `sealed_mirror` untouched MUST fail closed as `StateError::Corrupt`.
+    let u1 = sample_usage("u-dup-fast", "t-1", "human:ada", "2026-12-01T12:00:00.000Z");
+    stores
+        .usage
+        .append(std::slice::from_ref(&u1), 0, now_ms, 0)
+        .expect("append u1");
+    // Sanity check: unmodified duplicate succeeds idempotently.
+    stores
+        .usage
+        .append(std::slice::from_ref(&u1), 0, now_ms, 0)
+        .expect("idempotent duplicate append u1");
+
+    content_cluster
+        .run_sql_tcp(
+            content_cluster.superuser(),
+            &format!(
+                "UPDATE {schema}.usage_events \
+                 SET sealed_record = pg_catalog.set_byte( \
+                     sealed_record, 0, \
+                     (pg_catalog.get_byte(sealed_record, 0) # 255) \
+                 )"
+            ),
+        )
+        .expect("corrupt u1 sealed_record");
+
+    let err = stores
+        .usage
+        .append(std::slice::from_ref(&u1), 0, now_ms, 0)
+        .expect_err("duplicate fast-path must refuse tampered sealed_record");
+    assert!(
+        matches!(err, StateError::Corrupt { store: "usage", .. }),
+        "expected Corrupt on duplicate fast-path, got {err:?}"
+    );
+
+    // 2. `INSERT ... ON CONFLICT (id_lookup) DO NOTHING` (`inserted == 0`) path: install a
+    //    test-only BEFORE INSERT trigger that races a row with the same `id_lookup` directly into
+    //    `usage_events` (first with a tampered `sealed_record`, then with an authentic copy)
+    //    immediately before the outer INSERT executes, forcing `inserted == 0` after the pre-scan
+    //    saw 0 rows.
+    content_cluster
+        .run_sql_tcp(
+            content_cluster.superuser(),
+            &format!(
+                "CREATE FUNCTION {schema}.test_race_tampered_usage() RETURNS trigger AS $$ \
+                 BEGIN \
+                   IF pg_catalog.pg_trigger_depth() = 1 THEN \
+                     INSERT INTO {schema}.usage_events \
+                       (seq, id_lookup, owner_lookup, task_lookup, epoch, at_ms, \
+                        wrapped_key, sealed_mirror, sealed_record) \
+                     OVERRIDING SYSTEM VALUE \
+                     VALUES ( \
+                       NEW.seq, NEW.id_lookup, NEW.owner_lookup, NEW.task_lookup, \
+                       NEW.epoch, NEW.at_ms, NEW.wrapped_key, NEW.sealed_mirror, \
+                       pg_catalog.set_byte(NEW.sealed_record, 0, (pg_catalog.get_byte(NEW.sealed_record, 0) # 255)) \
+                     ); \
+                   END IF; \
+                   RETURN NEW; \
+                 END; $$ LANGUAGE plpgsql; \
+                 CREATE TRIGGER trg_test_race_tampered_usage \
+                 BEFORE INSERT ON {schema}.usage_events \
+                 FOR EACH ROW EXECUTE FUNCTION {schema}.test_race_tampered_usage();"
+            ),
+        )
+        .expect("install tampered race trigger");
+
+    let u2 = sample_usage(
+        "u-conflict-tamper",
+        "t-2",
+        "human:ada",
+        "2026-12-01T12:00:01.000Z",
+    );
+    let err = stores
+        .usage
+        .append(std::slice::from_ref(&u2), 0, now_ms, 0)
+        .expect_err("ON CONFLICT DO NOTHING path must refuse tampered sealed_record");
+    assert!(
+        matches!(err, StateError::Corrupt { store: "usage", .. }),
+        "expected Corrupt on ON CONFLICT path, got {err:?}"
+    );
+
+    // 3. Same `ON CONFLICT DO NOTHING` (`inserted == 0`) path when the racing row is authentic:
+    //    verification passes and `append` succeeds idempotently.
+    content_cluster
+        .run_sql_tcp(
+            content_cluster.superuser(),
+            &format!(
+                "CREATE OR REPLACE FUNCTION {schema}.test_race_tampered_usage() RETURNS trigger AS $$ \
+                 BEGIN \
+                   IF pg_catalog.pg_trigger_depth() = 1 THEN \
+                     INSERT INTO {schema}.usage_events \
+                       (seq, id_lookup, owner_lookup, task_lookup, epoch, at_ms, \
+                        wrapped_key, sealed_mirror, sealed_record) \
+                     OVERRIDING SYSTEM VALUE \
+                     VALUES ( \
+                       NEW.seq, NEW.id_lookup, NEW.owner_lookup, NEW.task_lookup, \
+                       NEW.epoch, NEW.at_ms, NEW.wrapped_key, NEW.sealed_mirror, NEW.sealed_record \
+                     ); \
+                   END IF; \
+                   RETURN NEW; \
+                 END; $$ LANGUAGE plpgsql;"
+            ),
+        )
+        .expect("switch trigger to authentic race row");
+
+    let u3 = sample_usage(
+        "u-conflict-valid",
+        "t-3",
+        "human:ada",
+        "2026-12-01T12:00:02.000Z",
+    );
+    stores
+        .usage
+        .append(std::slice::from_ref(&u3), 0, now_ms, 0)
+        .expect("ON CONFLICT DO NOTHING path must accept authentic racing row");
+}
