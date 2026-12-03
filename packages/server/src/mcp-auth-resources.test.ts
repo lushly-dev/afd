@@ -673,6 +673,32 @@ describe('authorization enforcement and error handling on resources', () => {
 		expect(readSpy).not.toHaveBeenCalled();
 	});
 
+	it('qualifies the missing scopes resources/list names when a scope qualifier is set (#3623)', async () => {
+		const qualifier = `${RESOURCE}/`;
+		const url = await listenHandler(
+			{
+				auth: authOptions({
+					requiredScopes: ['api:access'],
+					scopeQualifier: qualifier,
+					verifier: new JwtVerifier({
+						rules: { resource: RESOURCE, scopeQualifier: qualifier },
+						issuers: [{ issuer: as.issuer, algorithms: ['RS256'], keys: jwksKeySource(as.jwks()) }],
+					}),
+				}),
+				resources: { list: () => [] },
+			},
+			(handler) => async (req, res) => {
+				handler.admit(req, makeCredentials(['docs:read']));
+				await handler(req, res);
+			}
+		);
+		const listed = await postModern(url, 'resources/list');
+		expect(listed.body.error?.data).toMatchObject({
+			code: 'INSUFFICIENT_SCOPE',
+			scopes: [`${qualifier}api:access`],
+		});
+	});
+
 	it('keeps modern stdio unaffected by HTTP token admission while marking auth-configured provider responses private', async () => {
 		const seen: Array<ResourceCaller | undefined> = [];
 		const service = createResourceService(

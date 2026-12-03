@@ -7,7 +7,7 @@
 
 import type { CommandError } from '@lushly-dev/afd-core';
 import { commandAction, commandGroup, type GroupByFn } from './command-routing.js';
-import type { ProtectedResource } from './mcp-auth-resource.js';
+import { type ProtectedResource, qualifyScopes } from './mcp-auth-resource.js';
 import type { Credentials } from './mcp-auth-rules.js';
 import {
 	checkedDecision,
@@ -85,7 +85,11 @@ export function createScopeAuthority(options: ScopeAuthorityOptions): ScopeAutho
 		message: 'The access token lacks a scope this call needs',
 		suggestion: resource.forbiddenBody(missing).suggestion,
 		recovery: { kind: 'external' },
-		details: { scopes: [...missing] },
+		// Qualified as published (M6), so a client requests exactly what it names.
+		details: {
+			scopes:
+				resource.scopeQualifier === undefined ? [...missing] : qualifyScopes(resource, missing),
+		},
 		retryable: false,
 	});
 

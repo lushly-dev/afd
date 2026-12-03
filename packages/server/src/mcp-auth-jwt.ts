@@ -14,11 +14,14 @@ import { compactVerify, errors, importJWK } from 'jose';
 import { assertHttpsUrl } from './mcp-auth-resource.js';
 import {
 	type AuthRuleCode,
+	type ClaimProfile,
+	type ClaimProfileOptions,
 	type Credentials,
 	checkClaims,
 	checkIntrospection,
 	checkJwsHeader,
 	checkKeyFit,
+	createClaimProfile,
 	createTokenRules,
 	type RuleResult,
 	SIGNING_ALGORITHMS,
@@ -209,6 +212,13 @@ export interface JwtIssuer {
 	keys: KeySource;
 	/** Logged with a refused token's rule code. Default: `issuer`. */
 	alias?: string;
+	/**
+	 * The claim rules of its tokens (`spec/authorization.md`, M3.3): the header `typ` admitted,
+	 * the audience, and the token id, client id and scope claims, for an issuer that does not use
+	 * RFC 9068's. A {@link ClaimProfile} from `createClaimProfile`, or its options. Default: RFC
+	 * 9068's rules.
+	 */
+	profile?: ClaimProfile | ClaimProfileOptions;
 }
 
 /** What {@link JwtVerifier} takes. */
@@ -287,6 +297,7 @@ async function verificationKey(alg: SigningAlgorithm, jwk: Readonly<Record<strin
 
 interface Issuer extends JwtIssuer {
 	alias: string;
+	profile: ClaimProfile;
 }
 
 /**
@@ -309,9 +320,9 @@ export class JwtVerifier implements TokenVerifier {
 
 	/**
 	 * @throws Error for invalid rules, no issuer, an issuer that is not an absolute `https` URL,
-	 *   one with no algorithm or an algorithm AFD cannot verify, two issuers with the same `iss`
-	 *   string, alias or key source object, or an introspection verifier whose rules name another
-	 *   resource or binding requirement
+	 *   one with no algorithm or an algorithm AFD cannot verify, an invalid claim profile, two
+	 *   issuers with the same `iss` string, alias or key source object, or an introspection
+	 *   verifier whose rules name another resource, binding requirement or scope qualifier
 	 */
 	constructor(options: JwtVerifierOptions) {
 		this.rules = createTokenRules(options.rules);
@@ -344,7 +355,10 @@ export class JwtVerifier implements TokenVerifier {
 					`[AFD] issuer ${JSON.stringify(alias)} shares its key source with another issuer; give each issuer its own`
 				);
 			}
-			issuers.push(Object.freeze({ ...entry, alias, algorithms: Object.freeze(algorithms) }));
+			const profile = createClaimProfile(entry.profile);
+			issuers.push(
+				Object.freeze({ ...entry, alias, algorithms: Object.freeze(algorithms), profile })
+			);
 		}
 		if (issuers.length === 0) throw new Error('[AFD] a JWT verifier needs at least one issuer');
 		const introspection = options.introspection;
@@ -352,10 +366,11 @@ export class JwtVerifier implements TokenVerifier {
 		if (
 			inner &&
 			(inner.resource !== this.rules.resource ||
-				inner.requireBoundTokens !== this.rules.requireBoundTokens)
+				inner.requireBoundTokens !== this.rules.requireBoundTokens ||
+				inner.scopeQualifier !== this.rules.scopeQualifier)
 		) {
 			throw new Error(
-				'[AFD] the introspection verifier accepts another audience or binding requirement than the JWT verifier'
+				'[AFD] the introspection verifier accepts another audience, binding requirement or scope qualifier than the JWT verifier'
 			);
 		}
 		this.#issuers = Object.freeze(issuers);
@@ -389,7 +404,7 @@ export class JwtVerifier implements TokenVerifier {
 		// 2. Header.
 		const header = decodeJoseObject(headerPart);
 		if (!header) return refused('typ');
-		const headerRefusal = outcome(checkJwsHeader(header, issuer.algorithms));
+		const headerRefusal = outcome(checkJwsHeader(header, issuer.algorithms, issuer.profile));
 		if (headerRefusal) return headerRefusal;
 		const alg = header.alg as SigningAlgorithm;
 		// 3. Key.
@@ -413,7 +428,14 @@ export class JwtVerifier implements TokenVerifier {
 		}
 		// 5 to 10. Claims.
 		const now = Math.floor(this.#clock.now() / 1000);
-		const claims = checkClaims(payload, issuer.issuer, this.rules, now, request.certificate);
+		const claims = checkClaims(
+			payload,
+			issuer.issuer,
+			this.rules,
+			now,
+			request.certificate,
+			issuer.profile
+		);
 		return claims.ok ? { ok: true, credentials: claims.value } : refused(claims.rule);
 	}
 }

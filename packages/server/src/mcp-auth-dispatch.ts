@@ -5,7 +5,7 @@
  */
 
 import { jsonRpcError } from './json-rpc.js';
-import type { ProtectedResource } from './mcp-auth-resource.js';
+import { type ProtectedResource, qualifyScopes } from './mcp-auth-resource.js';
 import type { ScopeChallenge } from './mcp-auth-scopes.js';
 import type { ScopeView } from './scope-view.js';
 
@@ -89,7 +89,7 @@ export function forbidden(
 ): PreDispatch {
 	return response(403, resource.forbiddenBody(missing, style.scopeSource), {
 		'WWW-Authenticate': style.challenge
-			? style.challenge.headerValue(missing)
+			? style.challenge.headerValue(qualifyScopes(resource, missing))
 			: resource.forbiddenChallenge(missing),
 	});
 }

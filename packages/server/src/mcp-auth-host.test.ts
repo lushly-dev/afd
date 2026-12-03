@@ -364,33 +364,39 @@ interface ChallengeCase {
 	body: unknown;
 }
 
-/** Skipped by name until TypeScript step A3 (#3623) implements `scopeQualifier`. */
-const PENDING_A3_HOST_CHALLENGES = ['403, two missing scopes, with scopeQualifier'] as const;
+/** The scope qualifier of `spec/authorization.json`'s qualified cases. */
+const QUALIFIER = 'https://todo.example.com/mcp/';
 
-const allForbiddenChallengeCases = (
+const challengeCases = (
 	JSON.parse(
 		readFileSync(new URL('../../../spec/authorization.json', import.meta.url), 'utf8')
 	) as { challenges: ChallengeCase[] }
 ).challenges.filter((entry) => entry.status === 403);
 
-const challengeCases = allForbiddenChallengeCases.filter(
-	(entry) => !(PENDING_A3_HOST_CHALLENGES as readonly string[]).includes(entry.description)
-);
+/** The `auth` option for a case's `scopeQualifier`: the verifier strips what the metadata publishes. */
+function qualifiedAuth(scopeQualifier: string | undefined): Record<string, unknown> {
+	if (scopeQualifier === undefined) return {};
+	return {
+		scopeQualifier,
+		verifier: new JwtVerifier({
+			rules: { resource: RESOURCE, scopeQualifier },
+			issuers: [{ issuer: as.issuer, algorithms: ['RS256'], keys: jwksKeySource(as.jwks()) }],
+		}),
+	};
+}
 
 describe('P3-E9: M6, the decision before dispatch of a host’s own layer', () => {
-	it('tracks the pending A3 scopeQualifier 403 challenge case by name', () => {
-		expect(
-			allForbiddenChallengeCases
-				.filter((entry) => entry.scopeQualifier !== undefined)
-				.map((entry) => entry.description)
-		).toEqual([...PENDING_A3_HOST_CHALLENGES]);
+	it('loads every 403 challenge case, the qualified one included', () => {
+		expect(challengeCases.map((entry) => entry.scopeQualifier !== undefined)).toContain(true);
 	});
 
 	it.each(challengeCases)(
 		'gives spec/authorization.json’s 403 when $missing are missing',
 		async (entry) => {
 			expect(entry.resource).toBe(RESOURCE);
-			const { base } = await gateway(() => credentials({ scopes: [] }));
+			const { base } = await gateway(() => credentials({ scopes: [] }), {
+				auth: qualifiedAuth(entry.scopeQualifier),
+			});
 			const sent = await post(`${base}/rpc`, rpc('todo-purge'));
 			expect(sent.status).toBe(403);
 			expect(sent.headers.get('www-authenticate')).toBe(entry.header);
@@ -458,6 +464,18 @@ describe('P3-E9: M6, the decision before dispatch of a host’s own layer', () =
 			suggestion:
 				'Obtain a new assertion from the gateway that also grants todo:write todo:admin, then retry.',
 		});
+	});
+
+	it('qualifies the missing scopes in the host’s own scheme too (#3623)', async () => {
+		const { base } = await gateway(() => credentials({ scopes: [] }), {
+			auth: qualifiedAuth(QUALIFIER),
+			check: { challenge: new ScopeChallenge('Gateway', { realm: 'todo' }) },
+		});
+		const sent = await post(`${base}/rpc`, rpc('todo-purge'));
+		expect(sent.status).toBe(403);
+		expect(sent.headers.get('www-authenticate')).toBe(
+			`Gateway realm="todo", error="insufficient_scope", scope="${QUALIFIER}todo:write ${QUALIFIER}todo:admin"`
+		);
 	});
 
 	it('proceeds for a method other than POST, and for a request it admitted nothing for', async () => {
@@ -601,5 +619,140 @@ describe('#2779: M6, a request’s scope view is decided once, when first asked'
 		expect(sent.text).toContain('inbox');
 		// `known` falls back to `visible`, so each command is asked twice, by one view alone.
 		expect(asked.filter((name) => name === 'todo-list')).toHaveLength(2);
+	});
+});
+
+describe('#3623: M3.3 and M5 to M7, a claim profile and a scope qualifier on the wire', () => {
+	const GUID = '66666666-7777-8888-9999-aaaaaaaaaaaa';
+	const qualified = (extra: Record<string, unknown> = {}) => ({
+		scopeQualifier: QUALIFIER,
+		scopesSupported: ['todo:read'],
+		verifier: new JwtVerifier({
+			rules: { resource: RESOURCE, scopeQualifier: QUALIFIER },
+			issuers: [
+				{
+					issuer: as.issuer,
+					algorithms: ['RS256'],
+					keys: jwksKeySource(as.jwks()),
+					profile: {
+						tokenTypes: ['JWT'],
+						audience: GUID,
+						tokenIdClaim: 'uti',
+						clientIdClaim: 'azp',
+						scopeClaims: ['scp', 'roles'],
+					},
+				},
+			],
+		}),
+		...extra,
+	});
+
+	it('publishes qualified scopes and verifies an Entra-shaped token with qualified scopes as bare', async () => {
+		const base = await bearerServer(qualified());
+		const metadata = await fetch(`${base}/.well-known/oauth-protected-resource/mcp`);
+		expect(((await metadata.json()) as { scopes_supported?: unknown }).scopes_supported).toEqual([
+			`${QUALIFIER}todo:read`,
+		]);
+		const anonymous = await post(`${base}/rpc`, rpc('todo-list'));
+		expect(anonymous.status).toBe(401);
+		expect(anonymous.headers.get('www-authenticate')).toBe(
+			`Bearer resource_metadata="${METADATA}", scope="${QUALIFIER}todo:read"`
+		);
+		const token = await as.issue({
+			header: { typ: 'JWT' },
+			claims: {
+				aud: GUID,
+				jti: undefined,
+				client_id: undefined,
+				scope: undefined,
+				uti: 'u-1',
+				azp: 'entra-client',
+				scp: `${QUALIFIER}todo:read`,
+			},
+		});
+		const auth = { Authorization: `Bearer ${token}` };
+		seen.length = 0;
+		const listed = await post(`${base}/rpc`, rpc('todo-list'), auth);
+		expect(JSON.parse(listed.text).result).toMatchObject({ success: true });
+		expect(seen[0]?.credentials).toMatchObject({
+			clientId: 'entra-client',
+			scopes: ['todo:read'],
+			resource: RESOURCE,
+		});
+		const purged = await post(`${base}/rpc`, rpc('todo-purge'), auth);
+		expect(purged.status).toBe(403);
+		expect(purged.headers.get('www-authenticate')).toBe(
+			`Bearer error="insufficient_scope", scope="${QUALIFIER}todo:write ${QUALIFIER}todo:admin", resource_metadata="${METADATA}"`
+		);
+		expect(JSON.parse(purged.text)).toEqual({
+			error: 'INSUFFICIENT_SCOPE',
+			suggestion: `Obtain a token for ${RESOURCE} that also grants ${QUALIFIER}todo:write ${QUALIFIER}todo:admin, then retry.`,
+		});
+	});
+
+	it('qualifies INSUFFICIENT_SCOPE’s details and suggestion after routing, and tools/list’s hint', async () => {
+		const { base } = await gateway(() => credentials({ scopes: ['todo:read'] }), {
+			check: false,
+			auth: qualified(),
+		});
+		const purged = JSON.parse((await post(`${base}/rpc`, rpc('todo-purge'))).text);
+		expect(purged.result).toMatchObject({
+			success: false,
+			error: {
+				code: 'INSUFFICIENT_SCOPE',
+				suggestion: `Obtain a token for ${RESOURCE} that also grants ${QUALIFIER}todo:write ${QUALIFIER}todo:admin, then retry.`,
+				details: { scopes: [`${QUALIFIER}todo:write`, `${QUALIFIER}todo:admin`] },
+			},
+		});
+		const listing = await gateway(() => credentials({ scopes: [] }), {
+			check: false,
+			auth: qualified({ requiredScopes: ['todo:read'] }),
+		});
+		const hint = {
+			code: 'INSUFFICIENT_SCOPE',
+			scopes: [`${QUALIFIER}todo:read`],
+			suggestion: `Obtain a token for ${RESOURCE} that also grants ${QUALIFIER}todo:read, then retry.`,
+		};
+		const legacy = JSON.parse((await post(`${listing.base}/message`, rpc('tools/list'))).text);
+		expect(legacy.error.data).toMatchObject(hint);
+		const modern = JSON.parse(
+			(
+				await post(
+					`${listing.base}/mcp`,
+					rpc('tools/list', {
+						_meta: {
+							'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+							'io.modelcontextprotocol/clientInfo': { name: 'host-test', version: '1' },
+							'io.modelcontextprotocol/clientCapabilities': {},
+						},
+					}),
+					{ 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tools/list' }
+				)
+			).text
+		);
+		expect(modern.error.data).toMatchObject(hint);
+	});
+
+	it('refuses an auth.scopeQualifier it is given that M3.3 does not allow, naming it', () => {
+		for (const scopeQualifier of [null, '', 'has space/', 42]) {
+			expect(
+				() => createMcpHandler(handlerOptions(qualified({ scopeQualifier }))),
+				String(scopeQualifier)
+			).toThrow(/scopeQualifier .* must be 1 to 255 OAuth scope token characters/);
+		}
+	});
+
+	it('takes the verifier’s qualifier by default and refuses one that disagrees with it', async () => {
+		const base = await bearerServer({ ...qualified(), scopeQualifier: undefined });
+		const metadata = await fetch(`${base}/.well-known/oauth-protected-resource/mcp`);
+		expect(((await metadata.json()) as { scopes_supported?: unknown }).scopes_supported).toEqual([
+			`${QUALIFIER}todo:read`,
+		]);
+		expect(() => createMcpHandler(handlerOptions({ scopeQualifier: QUALIFIER }))).toThrow(
+			/scope qualifier/
+		);
+		expect(() =>
+			createMcpHandler(handlerOptions(qualified({ scopeQualifier: 'https://other.example/' })))
+		).toThrow(/scope qualifier/);
 	});
 });

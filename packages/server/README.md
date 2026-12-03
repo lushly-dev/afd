@@ -502,6 +502,24 @@ const handler = createMcpHandler({
   an issuer `authorizationServers` does not name. `jwksKeySource` keeps the last
   good keys while loads fail, for at most `maxStaleMs` (default one hour), then
   answers `unavailable`.
+- **An issuer that does not follow RFC 9068** takes a claim `profile` (M3.3):
+  `createClaimProfile({ tokenTypes: ['JWT'], audience, tokenIdClaim: 'uti',
+  clientIdClaim: 'azp', scopeClaims: ['scp', 'roles'] })` for a Microsoft Entra
+  ID access token, say. A profile's `audience` is compared byte for byte instead
+  of the `resource`, which stays the credentials' `resource`; a profile that
+  admits `JWT` also refuses a token with no scope claim or with `nonce`,
+  `at_hash` or `c_hash`, the marks of an ID token. That rule alone is not a full
+  barrier against ID tokens, so configure an API audience distinct from every
+  interactive login client ID, and keep the API registration separate from
+  interactive sign-in clients. An invalid setting throws, naming it.
+  Introspection takes no profile.
+- **`scopeQualifier`** (M3.2), on the verifier's `rules` and on `auth` (default:
+  the verifier's; the two must agree), is stripped from each granted scope and
+  prefixed to every scope the server publishes: `scopes_supported` and the
+  `scope=` of the 401 and 403 challenges; the 403's and `INSUFFICIENT_SCOPE`'s
+  suggestions name the missing scopes qualified, and so does
+  `INSUFFICIENT_SCOPE`'s `details.scopes`. A command's `scopes`,
+  `requiredScopes` and a resolver stay bare.
 - **Whatever the verifier, the layer checks** `rules.clockSkewS` (when present,
   a whole number from 0 to 300 seconds, or construction throws), the
   credentials' shape, their certificate binding against this request's TLS

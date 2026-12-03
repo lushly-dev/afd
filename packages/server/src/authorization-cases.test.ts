@@ -1,6 +1,6 @@
 /**
  * @fileoverview The shared MCP authorization cases (`spec/authorization.json`) that verification
- * covers (`spec/authorization.md`, M2, M3, M3.1, M3.2, M4, M5 and M7): `bearer`, `challenges`,
+ * covers (`spec/authorization.md`, M2, M3, M3.1, M3.2, M3.3, M4, M5 and M7): `bearer`, `challenges`,
  * `metadataUrls`, `metadataDocuments`, `audience`, `scopeClaims`, `jwtHeaders`, `keys` and
  * `claims`. `principal-binding.test.ts` loads `principalBindings`; scopes (M6) load
  * `staticScopes` and `batches`.
@@ -13,6 +13,7 @@ import { inputDigest } from './human-relay.js';
 import { extractBearer } from './mcp-auth-bearer.js';
 import { audienceAccepts, createProtectedResource } from './mcp-auth-resource.js';
 import {
+	type ClaimProfileOptions,
 	checkClaims,
 	checkJwsHeader,
 	checkKeyFit,
@@ -96,61 +97,6 @@ const cases = JSON.parse(
 	readFileSync(new URL('../../../spec/authorization.json', import.meta.url), 'utf8')
 ) as Cases;
 
-/**
- * Claim-profile and scope-qualifier cases added by step A1 (#3623) and skipped by name until
- * step A3 implements them in TypeScript. The section-count test below verifies every listed
- * description is present in `spec/authorization.json`.
- */
-const PENDING_A3 = {
-	challenges: [
-		'401, no token, with scopeQualifier',
-		'403, two missing scopes, with scopeQualifier',
-	],
-	metadataDocuments: ['qualified scopes_supported'],
-	scopeClaims: [
-		'with qualifier, qualified scopes are read as bare',
-		'with qualifier, bare scopes are read as bare',
-		'with qualifier, qualified and bare duplicate counts once at first place',
-		'with qualifier, a token equal to the qualifier alone is dropped',
-		'with qualifier and prefix todo, qualified scope outside the prefix is not counted',
-		'with qualifier and prefix todo, limit is counted after stripping the qualifier',
-	],
-	jwtHeaders: [
-		'typ JWT admitted by a JWT profile',
-		'typ jwt in lower case admitted by a JWT profile',
-		'typ at+jwt refused by a JWT-only profile',
-		'typ application/at+jwt admitted by a profile listing at+jwt and JWT',
-		'typ JWT admitted by a profile listing at+jwt and JWT',
-		'no typ refused under a JWT profile',
-	],
-	claims: [
-		'profile audience: GUID accepted byte-equal, credentials.resource stays the resource',
-		'profile audience: GUID in another case refused',
-		'profile audience: array of one matching string accepted',
-		'profile audience: array of two strings refused',
-		'profile tokenIdClaim uti and clientIdClaim azp read',
-		'profile clientIdClaim appid read',
-		'profile tokenIdClaim uti: missing jti accepted',
-		'profile tokenIdClaim uti: missing uti refused with claims even when jti is present',
-		'profile scopeClaims scp and roles joined in order with repeats counted once',
-		'profile scopeClaims roles: non-array is scope-malformed',
-		'profile scopeClaims roles: bad scope token element is scope-malformed',
-		'JWT profile: no scope claim present is refused with claims',
-		'JWT profile: roles with nonce is refused with claims',
-		'JWT profile: roles with at_hash is refused with claims',
-		'JWT profile: roles with c_hash is refused with claims',
-		'JWT profile: empty scp passes with no scopes',
-		'Entra-shaped profile with scopeQualifier strips and deduplicates across scp and roles',
-	],
-} as const;
-
-function activeCases<T extends { description: string }>(
-	items: T[],
-	pending: readonly string[]
-): T[] {
-	return items.filter((entry) => !pending.includes(entry.description));
-}
-
 /** A rule outcome in the cases' shape: the value, or `{ refused }`. */
 function outcome<T>(result: { ok: true; value: T } | { ok: false; rule: string }) {
 	return result.ok ? result.value : { refused: result.rule };
@@ -182,11 +128,12 @@ describe('P3-E9: M2, the bearer parser runs in linear time', () => {
 });
 
 describe('P3-E9: spec/authorization.json: challenges (M5)', () => {
-	it.each(activeCases(cases.challenges, PENDING_A3.challenges))('$description', (entry) => {
+	it.each(cases.challenges)('$description', (entry) => {
 		const metadata = createProtectedResource({
 			resource: entry.resource,
 			authorizationServers: ['https://auth.example.com'],
 			scopesSupported: entry.scopesSupported ?? [],
+			...(entry.scopeQualifier !== undefined ? { scopeQualifier: entry.scopeQualifier } : {}),
 		});
 		expect(metadata.metadataUrls[0]).toBe(entry.resourceMetadata);
 		if (entry.status === 401) {
@@ -212,12 +159,9 @@ describe('P3-E9: spec/authorization.json: metadataUrls (M7)', () => {
 });
 
 describe('P3-E9: spec/authorization.json: metadataDocuments (M7)', () => {
-	it.each(activeCases(cases.metadataDocuments, PENDING_A3.metadataDocuments))(
-		'$description',
-		({ options, expected }) => {
-			expect(createProtectedResource(options).document()).toEqual(expected);
-		}
-	);
+	it.each(cases.metadataDocuments)('$description', ({ options, expected }) => {
+		expect(createProtectedResource(options).document()).toEqual(expected);
+	});
 });
 
 describe('P3-E9: spec/authorization.json: audience (M3.1)', () => {
@@ -227,8 +171,13 @@ describe('P3-E9: spec/authorization.json: audience (M3.1)', () => {
 });
 
 describe('P3-E9: spec/authorization.json: scopeClaims (M3.2)', () => {
-	it.each(activeCases(cases.scopeClaims, PENDING_A3.scopeClaims))('$description', (entry) => {
-		const parsed = parseScopeClaim(entry.scope, entry.prefix ?? undefined, entry.limit);
+	it.each(cases.scopeClaims)('$description', (entry) => {
+		const parsed = parseScopeClaim(
+			entry.scope,
+			entry.prefix ?? undefined,
+			entry.limit,
+			entry.qualifier
+		);
 		expect(outcome(parsed)).toEqual(
 			entry.refused === undefined ? entry.scopes : { refused: entry.refused }
 		);
@@ -236,13 +185,10 @@ describe('P3-E9: spec/authorization.json: scopeClaims (M3.2)', () => {
 });
 
 describe('P3-E9: spec/authorization.json: jwtHeaders (M3 rule 2)', () => {
-	it.each(activeCases(cases.jwtHeaders, PENDING_A3.jwtHeaders))(
-		'$description',
-		({ header, algorithms, expected }) => {
-			const result = checkJwsHeader(header, algorithms);
-			expect(result.ok ? 'accepted' : { refused: result.rule }).toEqual(expected);
-		}
-	);
+	it.each(cases.jwtHeaders)('$description', ({ header, algorithms, profile, expected }) => {
+		const result = checkJwsHeader(header, algorithms, profile as ClaimProfileOptions | undefined);
+		expect(result.ok ? 'accepted' : { refused: result.rule }).toEqual(expected);
+	});
 });
 
 describe('P3-E9: spec/authorization.json: keys (M3 rule 3)', () => {
@@ -252,9 +198,9 @@ describe('P3-E9: spec/authorization.json: keys (M3 rule 3)', () => {
 	});
 });
 
-/** The top-level `config`, with a case's over it, as token rules. */
+/** The top-level `config`, with a case's over it, as token rules (its `profile` aside). */
 function rulesOf(config: Record<string, unknown>) {
-	const { scopePrefix, ...rest } = config;
+	const { scopePrefix, profile: _profile, ...rest } = config;
 	return createTokenRules({
 		...(rest as unknown as TokenRulesOptions),
 		...(typeof scopePrefix === 'string' ? { scopePrefix } : {}),
@@ -262,14 +208,15 @@ function rulesOf(config: Record<string, unknown>) {
 }
 
 describe('P3-E9: spec/authorization.json: claims (M3 rules 5 to 10, M4)', () => {
-	it.each(activeCases(cases.claims, PENDING_A3.claims))('$description', (entry) => {
+	it.each(cases.claims)('$description', (entry) => {
 		const config = { ...cases.config, ...entry.config };
 		const result = checkClaims(
 			entry.claims,
 			config.issuer as string,
 			rulesOf(config),
 			cases.now,
-			entry.certificate ?? undefined
+			entry.certificate ?? undefined,
+			config.profile as ClaimProfileOptions | undefined
 		);
 		if ('refused' in entry.expected) {
 			expect(result).toEqual({ ok: false, rule: entry.expected.refused });
@@ -297,33 +244,15 @@ describe('P3-E9: spec/authorization.json: claims (M3 rules 5 to 10, M4)', () => 
 				cases.inputDigests,
 			].map((section) => section.length)
 		).toEqual([19, 7, 4, 4, 20, 28, 30, 17, 61, 5]);
-		const derived: Record<keyof typeof PENDING_A3, string[]> = {
-			challenges: cases.challenges
-				.filter((entry) => entry.scopeQualifier !== undefined)
-				.map((entry) => entry.description),
-			metadataDocuments: cases.metadataDocuments
-				.filter((entry) => entry.options.scopeQualifier !== undefined)
-				.map((entry) => entry.description),
-			scopeClaims: cases.scopeClaims
-				.filter((entry) => entry.qualifier !== undefined)
-				.map((entry) => entry.description),
-			jwtHeaders: cases.jwtHeaders
-				.filter((entry) => entry.profile !== undefined)
-				.map((entry) => entry.description),
-			claims: cases.claims
-				.filter(
-					(entry) =>
-						entry.config !== undefined &&
-						('profile' in entry.config || 'scopeQualifier' in entry.config)
-				)
-				.map((entry) => entry.description),
-		};
-		for (const [section, pending] of Object.entries(PENDING_A3) as [
-			keyof typeof PENDING_A3,
-			readonly string[],
-		][]) {
-			expect(derived[section], `pending A3 skip list in ${section}`).toEqual([...pending]);
-		}
+		// Every case runs: none is skipped by name, claim profiles and the qualifier included.
+		expect(cases.jwtHeaders.filter((entry) => entry.profile !== undefined)).toHaveLength(6);
+		expect(
+			cases.claims.filter(
+				(entry) =>
+					entry.config !== undefined &&
+					('profile' in entry.config || 'scopeQualifier' in entry.config)
+			)
+		).toHaveLength(17);
 	});
 });
 

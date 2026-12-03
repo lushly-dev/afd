@@ -352,7 +352,7 @@ export function createResourceService(
 					throw new ProtocolError(ProtocolErrorCode.InvalidRequest, error.message, {
 						code: error.code,
 						suggestion: error.suggestion,
-						scopes: decision.forbidden,
+						scopes: error.details?.scopes ?? decision.forbidden,
 					});
 				}
 				return view;
