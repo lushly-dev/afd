@@ -25,6 +25,18 @@ function makeWebhook(id: string, overrides: Partial<Webhook> = {}): Webhook {
 	};
 }
 
+/** One delivery to the first stored webhook, through the dispatcher's own delivery path */
+async function deliverOnce(
+	dispatcher: WebhookDispatcher,
+	db: ReturnType<typeof createMemoryDatabase>,
+): Promise<string> {
+	const [webhook] = await db.listWebhooks();
+	if (!webhook) throw new Error('store a webhook first');
+	const { deliveryId } = await dispatcher.sendTestPing(webhook.id);
+	if (!deliveryId) throw new Error('no delivery was recorded');
+	return deliveryId;
+}
+
 describe('WebhookDispatcher', () => {
 	let db: ReturnType<typeof createMemoryDatabase>;
 
@@ -47,7 +59,7 @@ describe('WebhookDispatcher', () => {
 				lookup: async () => [{ address: '169.254.169.254', family: 4 }],
 			});
 
-			const [deliveryId] = await dispatcher.dispatch(event);
+			const deliveryId = await deliverOnce(dispatcher, db);
 
 			expect(fetchMock).not.toHaveBeenCalled();
 			const delivery = await db.getDelivery(deliveryId);
@@ -64,7 +76,7 @@ describe('WebhookDispatcher', () => {
 			const fetchMock = vi.fn(async () => new Response(null, { status: 500 }));
 			const dispatcher = new WebhookDispatcher({ db, fetch: fetchMock, lookup });
 
-			const [deliveryId] = await dispatcher.dispatch(event);
+			const deliveryId = await deliverOnce(dispatcher, db);
 			expect(fetchMock).toHaveBeenCalledTimes(1);
 
 			rebound = true;
@@ -81,7 +93,7 @@ describe('WebhookDispatcher', () => {
 			const fetchMock = vi.fn(async () => new Response('ok', { status: 200 }));
 			const dispatcher = new WebhookDispatcher({ db, fetch: fetchMock, lookup: publicLookup });
 
-			await dispatcher.dispatch(event);
+			await deliverOnce(dispatcher, db);
 
 			expect(fetchMock).not.toHaveBeenCalled();
 		});
@@ -91,7 +103,7 @@ describe('WebhookDispatcher', () => {
 			const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
 			const dispatcher = new WebhookDispatcher({ db, fetch: fetchMock, allowPrivate: true });
 
-			await dispatcher.dispatch(event);
+			await deliverOnce(dispatcher, db);
 
 			expect(fetchMock).toHaveBeenCalledTimes(1);
 		});
@@ -102,7 +114,7 @@ describe('WebhookDispatcher', () => {
 			const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
 			const dispatcher = new WebhookDispatcher({ db, fetch: fetchMock });
 
-			await dispatcher.dispatch(event);
+			await deliverOnce(dispatcher, db);
 
 			expect(fetchMock).toHaveBeenCalledTimes(1);
 		});
@@ -113,7 +125,7 @@ describe('WebhookDispatcher', () => {
 			const fetchMock = vi.fn(async () => new Response(null, { status: 200 }));
 			const dispatcher = new WebhookDispatcher({ db, fetch: fetchMock, lookup });
 
-			await dispatcher.dispatch(event);
+			await deliverOnce(dispatcher, db);
 
 			expect(fetchMock).toHaveBeenCalledTimes(1);
 			expect(lookup).not.toHaveBeenCalled();
@@ -130,7 +142,7 @@ describe('WebhookDispatcher', () => {
 			);
 			const dispatcher = new WebhookDispatcher({ db, fetch: fetchMock, lookup: publicLookup });
 
-			const [deliveryId] = await dispatcher.dispatch(event);
+			const deliveryId = await deliverOnce(dispatcher, db);
 
 			expect(fetchMock).toHaveBeenCalledTimes(1);
 			const init = (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1];
@@ -152,7 +164,7 @@ describe('WebhookDispatcher', () => {
 			);
 			const dispatcher = new WebhookDispatcher({ db, fetch: fetchMock, lookup: publicLookup });
 
-			const [deliveryId] = await dispatcher.dispatch(event);
+			const deliveryId = await deliverOnce(dispatcher, db);
 
 			const delivery = await db.getDelivery(deliveryId);
 			expect(delivery?.status).toBe(500);
@@ -173,7 +185,7 @@ describe('WebhookDispatcher', () => {
 			})) as unknown as typeof fetch;
 			const dispatcher = new WebhookDispatcher({ db, fetch: fetchMock, lookup: publicLookup });
 
-			const [deliveryId] = await dispatcher.dispatch(event);
+			const deliveryId = await deliverOnce(dispatcher, db);
 
 			expect(text).not.toHaveBeenCalled();
 			expect(cancel).toHaveBeenCalled();
@@ -192,7 +204,7 @@ describe('WebhookDispatcher', () => {
 			});
 			const dispatcher = new WebhookDispatcher({ db, fetch: fetchMock, lookup: publicLookup });
 
-			const [deliveryId] = await dispatcher.dispatch(event);
+			const deliveryId = await deliverOnce(dispatcher, db);
 
 			const delivery = await db.getDelivery(deliveryId);
 			expect(delivery?.status).toBeNull();
@@ -209,7 +221,7 @@ describe('WebhookDispatcher', () => {
 			});
 			const dispatcher = new WebhookDispatcher({ db, fetch: fetchMock, lookup: publicLookup });
 
-			await dispatcher.dispatch(event);
+			await deliverOnce(dispatcher, db);
 
 			expect(vi.getTimerCount()).toBe(0);
 		});
@@ -220,7 +232,7 @@ describe('WebhookDispatcher', () => {
 			const fetchMock = vi.fn(async () => new Response(null, { status: 200 }));
 			const dispatcher = new WebhookDispatcher({ db, fetch: fetchMock, lookup: publicLookup });
 
-			await dispatcher.dispatch(event);
+			await deliverOnce(dispatcher, db);
 
 			expect(vi.getTimerCount()).toBe(0);
 		});
@@ -243,9 +255,9 @@ describe('WebhookDispatcher', () => {
 				requestTimeout: 1_000,
 			});
 
-			const pending = dispatcher.dispatch(event);
+			const pending = deliverOnce(dispatcher, db);
 			await vi.advanceTimersByTimeAsync(1_000);
-			const [deliveryId] = await pending;
+			const deliveryId = await pending;
 
 			const delivery = await db.getDelivery(deliveryId);
 			expect(delivery?.response).toBe('Request timed out');
@@ -274,34 +286,10 @@ describe('WebhookDispatcher', () => {
 				lookup: publicLookup,
 			});
 
-			await dispatcher.dispatch(event);
+			await deliverOnce(dispatcher, db);
 			spy.mockRestore();
 
 			expect(unref).toHaveBeenCalled();
-		});
-	});
-
-	describe('fan-out concurrency', () => {
-		it('limits in-flight deliveries to the configured cap (default 5)', async () => {
-			for (let i = 0; i < 12; i++) await db.createWebhook(makeWebhook(`wh_${i}`));
-
-			let inFlight = 0;
-			let maxInFlight = 0;
-			const fetchMock = vi.fn(async () => {
-				inFlight++;
-				maxInFlight = Math.max(maxInFlight, inFlight);
-				await new Promise((resolve) => setTimeout(resolve, 5));
-				inFlight--;
-				return new Response(null, { status: 200 });
-			});
-			const dispatcher = new WebhookDispatcher({ db, fetch: fetchMock, lookup: publicLookup });
-
-			const ids = await dispatcher.dispatch(event);
-
-			expect(ids).toHaveLength(12);
-			expect(fetchMock).toHaveBeenCalledTimes(12);
-			expect(maxInFlight).toBeLessThanOrEqual(5);
-			expect(maxInFlight).toBeGreaterThan(1);
 		});
 	});
 
@@ -311,7 +299,7 @@ describe('WebhookDispatcher', () => {
 			const fetchMock = vi.fn(async () => new Response(null, { status: 500 }));
 			const dispatcher = new WebhookDispatcher({ db, fetch: fetchMock, lookup: publicLookup });
 
-			const [deliveryId] = await dispatcher.dispatch(event);
+			const deliveryId = await deliverOnce(dispatcher, db);
 
 			const expectedDelays = [60_000, 300_000, 1_800_000, 7_200_000, 43_200_000];
 			for (let attempt = 1; attempt <= 5; attempt++) {
@@ -339,7 +327,7 @@ describe('WebhookDispatcher', () => {
 				lookup: publicLookup,
 			});
 
-			const [deliveryId] = await dispatcher.dispatch(event);
+			const deliveryId = await deliverOnce(dispatcher, db);
 			for (let i = 0; i < 5; i++) await dispatcher.retryDelivery(deliveryId);
 
 			expect(await db.listDeliveries({ status: 'failed' })).toHaveLength(1);
@@ -351,7 +339,7 @@ describe('WebhookDispatcher', () => {
 			const fetchMock = vi.fn(async () => new Response(null, { status }));
 			const dispatcher = new WebhookDispatcher({ db, fetch: fetchMock, lookup: publicLookup });
 
-			const [deliveryId] = await dispatcher.dispatch(event);
+			const deliveryId = await deliverOnce(dispatcher, db);
 			expect((await db.getDelivery(deliveryId))?.response).toBe('HTTP 500');
 
 			status = 200;
@@ -361,6 +349,38 @@ describe('WebhookDispatcher', () => {
 			expect(delivery?.response).toBeUndefined();
 			expect(delivery?.nextRetryAt).toBeUndefined();
 			expect(delivery?.deliveredAt).toBeDefined();
+		});
+
+		it('limits in-flight deliveries in a sweep to the configured cap (default 5)', async () => {
+			for (let i = 0; i < 12; i++) {
+				await db.createWebhook(makeWebhook(`wh_${i}`));
+				await db.createDelivery({
+					id: `del_${i}`,
+					webhookId: `wh_${i}`,
+					eventType: 'token.added',
+					payload: JSON.stringify(event),
+					status: 500,
+					attempts: 1,
+					nextRetryAt: '2020-01-01T00:00:00.000Z',
+					createdAt: '2020-01-01T00:00:00.000Z',
+				});
+			}
+
+			let inFlight = 0;
+			let maxInFlight = 0;
+			const fetchMock = vi.fn(async () => {
+				inFlight++;
+				maxInFlight = Math.max(maxInFlight, inFlight);
+				await new Promise((resolve) => setTimeout(resolve, 5));
+				inFlight--;
+				return new Response(null, { status: 200 });
+			});
+			const dispatcher = new WebhookDispatcher({ db, fetch: fetchMock, lookup: publicLookup });
+
+			expect(await dispatcher.processRetries()).toBe(12);
+			expect(fetchMock).toHaveBeenCalledTimes(12);
+			expect(maxInFlight).toBeLessThanOrEqual(5);
+			expect(maxInFlight).toBeGreaterThan(1);
 		});
 
 		it('processRetries does not double-deliver when sweeps overlap', async () => {
@@ -424,84 +444,5 @@ describe('WebhookDispatcher', () => {
 			dispatcher.stop();
 			expect(vi.getTimerCount()).toBe(0);
 		});
-	});
-
-	it('matches nodeFilter by actual parent descent and fails closed without nodeId', async () => {
-		const localDb = createMemoryDatabase();
-		const now = new Date().toISOString();
-		await localDb.createNode({
-			id: 'base',
-			name: 'Base',
-			type: 'shared',
-			parentId: null,
-			createdAt: now,
-			updatedAt: now,
-		});
-		await localDb.createNode({
-			id: 'client-a',
-			name: 'Client A',
-			type: 'custom',
-			parentId: 'base',
-			createdAt: now,
-			updatedAt: now,
-		});
-		await localDb.createNode({
-			id: 'client-a-sibling',
-			name: 'Prefix Sibling',
-			type: 'custom',
-			parentId: 'base',
-			createdAt: now,
-			updatedAt: now,
-		});
-		await localDb.createNode({
-			id: 'aurora-child',
-			name: 'Unrelated Child ID',
-			type: 'product',
-			parentId: 'client-a',
-			createdAt: now,
-			updatedAt: now,
-		});
-		await localDb.createWebhook(
-			makeWebhook('wh_scoped', {
-				url: 'https://client-a.example/active',
-				events: ['token.added', 'test.ping'],
-				nodeFilter: 'client-a',
-			}),
-		);
-
-		const delivered: string[] = [];
-		const dispatcher = new WebhookDispatcher({
-			db: localDb,
-			lookup: publicLookup,
-			fetch: async (_url, init) => {
-				delivered.push(String(init?.body ?? ''));
-				return new Response('ok', { status: 200 });
-			},
-		});
-
-		await dispatcher.dispatch({
-			id: 'evt-prefix-trap',
-			type: 'token.added',
-			timestamp: now,
-			data: { nodeId: 'client-a-sibling', tokenId: 'color.primary', value: '#111111' },
-		});
-		expect(delivered).toHaveLength(0);
-
-		await dispatcher.dispatch({
-			id: 'evt-no-node',
-			type: 'test.ping',
-			timestamp: now,
-			data: { webhookId: 'wh_scoped', message: 'ping' },
-		});
-		expect(delivered).toHaveLength(0);
-
-		await dispatcher.dispatch({
-			id: 'evt-real-descendant',
-			type: 'token.added',
-			timestamp: now,
-			data: { nodeId: 'aurora-child', tokenId: 'color.primary', value: '#222222' },
-		});
-		expect(delivered).toHaveLength(1);
-		expect(delivered[0]).toContain('aurora-child');
 	});
 });

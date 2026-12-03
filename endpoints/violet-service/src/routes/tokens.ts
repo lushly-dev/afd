@@ -13,7 +13,6 @@ import { requireScope } from '../middleware/auth.js';
 import { commandContext, getDb, getRequestId } from '../middleware/context.js';
 import { respond, validationErrorHook } from '../respond.js';
 import type { Bindings, Variables } from '../types.js';
-import { safeDispatchChangeWebhooks } from '../webhooks.js';
 
 export const tokens = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
@@ -198,27 +197,6 @@ tokens.post(
 			context,
 		);
 
-		if (result.success) {
-			const data = result.data as
-				| { nodeId?: string; tokenId?: string; fromNode?: string; fromTokenId?: string }
-				| undefined;
-			await safeDispatchChangeWebhooks({
-				db,
-				eventType: 'token.added',
-				nodeId: input.nodeId,
-				data: {
-					nodeId: data?.nodeId ?? input.nodeId,
-					tokenId: data?.tokenId ?? input.asTokenId ?? input.token,
-					value: {
-						copy: true,
-						fromNode: data?.fromNode ?? input.fromNodeId,
-						fromTokenId: data?.fromTokenId ?? input.token,
-					},
-				},
-				env: c.env,
-			});
-		}
-
 		return respond(c, result, requestId, 201);
 	},
 );
@@ -257,25 +235,6 @@ tokens.post(
 			},
 			context,
 		);
-
-		if (result.success) {
-			const data = result.data as { toAncestor?: string } | undefined;
-			await safeDispatchChangeWebhooks({
-				db,
-				eventType: 'token.updated',
-				nodeId: input.nodeId,
-				data: {
-					nodeId: input.nodeId,
-					tokenId: input.token,
-					oldValue: undefined,
-					newValue: {
-						reset: true,
-						toAncestor: data?.toAncestor ?? input.ancestorId,
-					},
-				},
-				env: c.env,
-			});
-		}
 
 		return respond(c, result, requestId);
 	},

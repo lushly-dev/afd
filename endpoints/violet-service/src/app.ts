@@ -16,6 +16,7 @@ import { initializeApiCore } from './core.js';
 import { authMiddleware } from './middleware/auth.js';
 import { createContext } from './middleware/context.js';
 import { rateLimitMiddleware } from './middleware/rate-limit.js';
+import { webhookDelivery } from './middleware/webhook-delivery.js';
 import {
 	INTERNAL_ERROR_MESSAGE,
 	codeForHttpStatus,
@@ -112,6 +113,15 @@ export function createApp() {
 		await authMiddleware(c, async () => {
 			await rateLimitMiddleware(c, next);
 		});
+	});
+
+	// Every write a request applies, by REST route or command, delivers its webhook events here
+	app.use('/api/v1/*', async (c, next) => {
+		if (isPublicApiPath(c.req.path)) {
+			await next();
+			return;
+		}
+		await webhookDelivery(c, next);
 	});
 
 	// Node management
