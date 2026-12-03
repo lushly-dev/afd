@@ -1,5 +1,5 @@
 import { createMemoryDatabase } from '@lushly-dev/violet-core/engine';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setCommand as constraintsSetCommand } from '../constraints/set.js';
 import { nodeCreateCommand } from '../node/create.js';
 import type { CommandContext } from '../registry.js';
@@ -20,6 +20,10 @@ describe('rule check history: analyze.snapshot and analyze.trends (#117)', () =>
 	};
 	const override = (nodeId: string, tokenId: string, value: string) =>
 		tokenOverrideCommand.handler({ nodeId, tokenId, value }, context);
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
 
 	beforeEach(async () => {
 		context = { db: createMemoryDatabase(), actor: 'ci' };
@@ -169,6 +173,29 @@ describe('rule check history: analyze.snapshot and analyze.trends (#117)', () =>
 		});
 		expect(result.reasoning).toContain('3 day(s) of recorded checks, 2 → 1 open');
 	});
+
+	it.each([
+		['2026-10-04T20:00:00.000Z', 4],
+		// At midnight the new day is listed, so the snapshot has a day to land on
+		['2026-10-04T00:00:00.000Z', 4],
+	])(
+		'reads back a snapshot taken in the same millisecond as an open-ended trends call at %s (#3925)',
+		async (taken, listed) => {
+			// With no `until`, the range ends now; a snapshot stamped this very millisecond is in it.
+			vi.spyOn(Date, 'now').mockReturnValue(Date.parse(taken));
+			await recordCheckSnapshot(context, undefined, taken);
+			const result = await analyzeTrendsCommand.handler(
+				{ since: '2026-10-01', includeViolations: false },
+				context,
+			);
+			expect(result.data?.summary.history?.days, JSON.stringify(result.data?.summary)).toBe(1);
+			expect(result.data?.days).toHaveLength(listed);
+			expect(result.data?.days.at(-1)).toMatchObject({
+				date: '2026-10-04',
+				recorded: expect.objectContaining({ takenAt: taken }),
+			});
+		},
+	);
 
 	it('cuts snapshots of a wider scope to the subtree, and skips other subtrees', async () => {
 		await override('azure', 'color.text.primary', '#C8C6C4');

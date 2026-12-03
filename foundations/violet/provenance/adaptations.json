@@ -3024,9 +3024,9 @@
       "path": "integrations/violet-afd/src/commands/analyze/snapshot.test.ts",
       "upstream_path": "packages/core/src/commands/analyze/snapshot.test.ts",
       "upstream_sha256": "f42368d5fb15f2057d5ee2ec6245c69a26b4bea9f9f61e523fb35cd1e62da2a8",
-      "current_import_sha256": "71da84a1cbfb80aa383a928ace37a2c5ae9aeab0158df1b5b019bb5f40550bf5",
+      "current_import_sha256": "4d6c9e12e6dfc3d66f0b962ca5e247ec41c4e34fa8de5d390e84f693c19b9fb4",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; #3925: a snapshot taken in the same millisecond as an open-ended trends call is read back",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -3063,9 +3063,9 @@
       "path": "integrations/violet-afd/src/commands/analyze/trends.ts",
       "upstream_path": "packages/core/src/commands/analyze/trends.ts",
       "upstream_sha256": "0b251f2df00141d72681fdc872fb045b604c08d8a684812ba6a42a33314a2dfd",
-      "current_import_sha256": "fe0de8d04c8b189159a6b1d0ffdc61b4bdc4ba74ec999e3ca25398d279f79d17",
+      "current_import_sha256": "d1fd9fa18a1dffe113b76b7f08c758afc6a31740cbef00b4e84c80488770759f",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699); #3631 (Hosted Violet B2): enforce node-bound key subtree scope, omitted-node defaulting, and cross-branch output redaction",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699); #3631 (Hosted Violet B2): enforce node-bound key subtree scope, omitted-node defaulting, and cross-branch output redaction; #3925: an open-ended range reads checks and changes up to one past now, so one made this millisecond is in it",
       "candidate": {
         "path": "packages/afd/src/commands/analyze/trends.ts",
         "sha256": "a6b76d1abec853a4f6e26fc29cd8a67fea66a1cd270d96269c2259f787e08dd7",
