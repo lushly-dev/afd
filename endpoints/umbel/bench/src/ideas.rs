@@ -7,7 +7,8 @@
 //! - Side A of every pair is captured with `ideas-capture`, 64 a call, `said` = `unknown`, one
 //!   fixed `type` ([`TYPE`]). A statement the pack would refuse ([`unfit`]) is counted and its pair
 //!   is not scored. A side A whose text the store already holds comes back as a sighting of that
-//!   idea; its pair is counted and not scored.
+//!   idea, the one captured at the text's first sighting, and that idea is its pair's partner
+//!   (the owner's decision on #3697, comment 7371835224).
 //! - Side B is matched with `ideas-match` at k = 10, the pack's `max_candidates`.
 //! - A candidate the host marks `identical` is B's own text held as an idea. When it is the
 //!   partner, the pair is counted (`identicalPair`) and not scored, since words say nothing there.

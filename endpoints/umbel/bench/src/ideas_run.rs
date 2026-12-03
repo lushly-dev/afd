@@ -20,7 +20,8 @@ use crate::run::{Side, Stamp};
 use crate::score::Recall;
 
 /// The `format` of an `ideas-match` report.
-pub const REPORT_FORMAT: &str = "umbel-bench/report/ideas-match/1";
+/// Version 2 scores a pair whose side A was a sighting (version 1 counted it and did not score it).
+pub const REPORT_FORMAT: &str = "umbel-bench/report/ideas-match/2";
 /// The command this run measures.
 pub const COMMAND: &str = "ideas-match";
 /// The lane this run asks for: words alone, since `umbel-first-party` serves no meaning lane.
@@ -36,8 +37,6 @@ pub enum Excluded {
     NotOneLine,
     /// A side holds no word.
     NoWord,
-    /// Side A's text was already held, so its capture was a sighting of another pair's idea.
-    Sighting,
     /// Side B is identical to its partner.
     IdenticalPair,
 }
@@ -69,6 +68,9 @@ pub struct PairRow {
     pub band: Option<String>,
     /// Side B's text is held as another idea.
     pub other_identical: bool,
+    /// Side A's text was already held, so its capture was a sighting and the partner is the idea
+    /// captured at that text's first sighting.
+    pub sighting: bool,
 }
 
 /// What the host did over a run.
@@ -137,6 +139,7 @@ pub fn run_side(
             rank: None,
             band: None,
             other_identical: false,
+            sighting: false,
         })
         .collect();
 
@@ -162,7 +165,12 @@ pub fn run_side(
                     haystack += 1;
                     partner.insert(*index, id);
                 }
-                Some(Captured::Sighting(_)) => rows[*index].excluded = Some(Excluded::Sighting),
+                // The id is the idea captured at the text's first sighting, earlier in this call
+                // or in an earlier one: that idea is the pair's partner.
+                Some(Captured::Sighting(id)) => {
+                    rows[*index].sighting = true;
+                    partner.insert(*index, id);
+                }
                 None => return Err(unexpected("ideas-capture", "an id and outcome for each")),
             }
         }
@@ -288,12 +296,14 @@ pub fn report(tally: &IdeasTally<'_>) -> Value {
     let mut distinct = KindTally::default();
     let mut excluded: BTreeMap<Excluded, usize> = BTreeMap::new();
     let mut other_identical = 0;
+    let mut sightings = 0;
     for row in &tally.outcome.rows {
         if let Some(reason) = row.excluded {
             *excluded.entry(reason).or_default() += 1;
             continue;
         }
         other_identical += usize::from(row.other_identical);
+        sightings += usize::from(row.sighting);
         if row.kind == Kind::Paraphrase.as_str() {
             paraphrase.add(row);
         } else {
@@ -318,8 +328,10 @@ pub fn report(tally: &IdeasTally<'_>) -> Value {
                       and an identical candidate that is not the partner is set aside",
             "k": MATCH_K,
             "outputBudgetBytes": MATCH_BUDGET_BYTES,
-            "excluded": "a side over the pack's limit, a side A whose text was already held (a \
-                         sighting), and a side B identical to its partner are counted, not scored",
+            "sighting": "a side A whose text was already held is a sighting: side B is matched, \
+                         and the partner is the idea captured at that text's first sighting",
+            "excluded": "a side over the pack's limit, and a side B identical to its partner, are \
+                         counted, not scored",
         },
         "haystack": { "ideas": tally.outcome.haystack },
         "pairs": {
@@ -331,6 +343,7 @@ pub fn report(tally: &IdeasTally<'_>) -> Value {
             },
             "excluded": excluded,
             "sideBHeldAsAnotherIdea": other_identical,
+            "sightingsScored": sightings,
         },
         "paraphrase": {
             "recall": paraphrase.recall.rates(),

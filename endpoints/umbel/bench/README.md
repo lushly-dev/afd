@@ -9,7 +9,7 @@ A retrieval benchmark for Umbel on public data ([#3697](https://github.com/lushl
 - **Check a downloaded dataset against its pin.** `umbel-bench dataset-verify`.
 - **Reproduce a committed split.** `umbel-bench split-check` cuts the split again from the pinned file and compares it with the committed one.
 
-`run` measures `memory-recall` on LongMemEval and `ideas-match`, by words, on PAWS-Wiki and TaPaCo; `fused` and `ideas-ask` come in later slices. The plan, its six slices and the owner's decisions are in the issue's [approach](https://github.com/lushly-dev/afd/issues/3697#issuecomment-7330148552), [decisions](https://github.com/lushly-dev/afd/issues/3697#issuecomment-7339054384) and [the abstention-pair decision](https://github.com/lushly-dev/afd/issues/3697#issuecomment-7356586666).
+`run` measures `memory-recall` on LongMemEval and `ideas-match`, by words, on PAWS-Wiki and TaPaCo; `fused` and `ideas-ask` come in later slices. The plan, its six slices and the owner's decisions are in the issue's [approach](https://github.com/lushly-dev/afd/issues/3697#issuecomment-7330148552), [decisions](https://github.com/lushly-dev/afd/issues/3697#issuecomment-7339054384), [the abstention-pair decision](https://github.com/lushly-dev/afd/issues/3697#issuecomment-7356586666) and [the decisions on slice 3's open rows](https://github.com/lushly-dev/afd/issues/3697#issuecomment-7371835224).
 
 ## Rules it holds
 
@@ -85,7 +85,8 @@ The report also counts what the host did to the text: `flagged`, `redactions` by
 | Pairs | PAWS-Wiki: each pair's `sentence1` is side A and `sentence2` side B; label 1 is a paraphrase and label 0 a distinct pair. TaPaCo: each set's sentence with the smallest sentence id is side A and the next is side B, a paraphrase |
 | Instance | One fresh workspace for the side, so the haystack is every side A of the side's pairs; the report gives its size (`haystack.ideas`) |
 | Capture | Side A with `ideas-capture`, 64 a call, `said` = `unknown`, the one `type` `position`, under one idempotency key a call |
-| Not scored | Counted instead: a pair with a side over the pack's 600 characters (or holding a control character), a side A the store already held (a sighting: PAWS reuses source sentences, about 3,000 of each file's 8,000 pairs), and a side B identical to its partner |
+| Sightings | A side A the store already held comes back as a sighting (PAWS-Wiki reuses source sentences, about 3,000 of each file's 8,000 pairs). Its pair is scored: side B is matched, and the partner is the idea captured at that sentence's first sighting ([the owner's decision](https://github.com/lushly-dev/afd/issues/3697#issuecomment-7371835224)). The report counts them (`sightingsScored`) |
+| Not scored | Counted instead: a pair with a side over the pack's 600 characters (or holding a control character), and a side B identical to its partner |
 | Match | Side B with `ideas-match` at k = 10, 16 statements a call, asking for the command's maximum output budget (128,000 bytes); a call whose answer would not fit is sent again in halves, so no candidate is cut |
 | Rank | The partner's rank among the `nearest` candidates. An `identical` candidate that is not the partner is set aside: it is side B's own text held as another pair's side A, which PAWS-Wiki does in about two thirds of its pairs |
 | Score | A paraphrase pair is a hit at k when its partner is among the first k: recall at 1, 5 and 10, as counts over n with rates. A distinct pair is counted where its partner appears, at 1, 5 and 10, and in which band (`likely-same`, `related`, `distant`), so false nearness is read on the bands served. Each kind reports its partners' bands and how many were not found |
@@ -109,7 +110,7 @@ cargo run --release -p umbel-bench -- run --dataset paws-wiki --umbel target/rel
 cargo run --release -p umbel-bench -- run --dataset tapaco-en --umbel target/release/umbel-first-party --max-pairs 300
 ```
 
-`--max-questions` (dev only; `--max-pairs` is the same flag) runs the first few dev questions, or pairs, for a quick look; with pairs the haystack shrinks too. A dev run of the 95 scored questions took about seven minutes on one machine, and 300 TaPaCo pairs about ten seconds.
+`--max-questions` (dev only; `--max-pairs` is the same flag) runs the first few dev questions, or pairs, for a quick look; with pairs the haystack shrinks too. On one machine, LongMemEval's dev side took about seven minutes and its held-out side 25, and each PAWS-Wiki side about 35. A whole TaPaCo side does not run as mapped: after about 23,700 side A statements are captured, an `ideas-capture` of 64 passes the host's 25-second compiled-call deadline and the run stops with `UMBEL_REFUSED` (`OUTCOME_UNKNOWN`), so TaPaCo is run on dev with `--max-pairs` for now (Umbel's [STATUS](../docs/STATUS.md#retrieval-benchmark)).
 
 Each prints one JSON object, `{"success": true, "data": ...}` or `{"success": false, "error": {"code", "message", "suggestion"}}`. It exits 1 on a refusal and 2 on a usage error (`USAGE_INVALID`); `--help` and `--version` print text.
 

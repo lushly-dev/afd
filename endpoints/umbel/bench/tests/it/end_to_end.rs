@@ -213,9 +213,10 @@ fn invented_pair(id: &str, a: &str, b: &str, kind: Kind) -> Pair {
 }
 
 /// Invented pairs through a real binary: one workspace, every side A captured, every scorable
-/// side B matched. They hold a paraphrase, a distinct pair, a side A already held (a sighting), a
-/// pair whose sides are identical, a side over the pack's limit, a side B held as another pair's
-/// side A, and enough long pairs that a first match does not fit its output budget.
+/// side B matched. They hold a paraphrase, a distinct pair, a side A already held (a sighting,
+/// scored against the idea of its first sighting), a pair whose sides are identical, a side over
+/// the pack's limit, a side B held as another pair's side A, and enough long pairs that a first
+/// match does not fit its output budget.
 #[test]
 #[ignore = "needs a built umbel-first-party; see the module's comment"]
 fn pairs_run_through_a_real_binary() {
@@ -282,7 +283,16 @@ fn pairs_run_through_a_real_binary() {
     assert_eq!(row("p1").rank, Some(1), "the rewording finds its partner");
     assert!(row("p2").rank.is_some(), "the distinct partner appears");
     assert!(row("p2").band.is_some());
-    assert_eq!(row("p3").excluded, Some(Excluded::Sighting));
+    assert!(
+        row("p3").sighting,
+        "p3's side A is p1's, in other case and spacing"
+    );
+    assert_eq!(row("p3").excluded, None);
+    assert!(
+        row("p3").rank.is_some(),
+        "p3 is scored against p1's idea: {:?}",
+        row("p3")
+    );
     assert_eq!(row("p4").excluded, Some(Excluded::IdenticalPair));
     assert_eq!(row("p5").excluded, Some(Excluded::OverLimit));
     assert!(row("p6").other_identical, "p6's side B is p2's side A");

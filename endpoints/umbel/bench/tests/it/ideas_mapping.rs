@@ -173,6 +173,7 @@ fn row(
         rank,
         band: band.map(str::to_owned),
         other_identical: false,
+        sighting: false,
     }
 }
 
@@ -204,7 +205,20 @@ fn outcome() -> SideOutcome {
             row("dev-3", "paraphrase", None, None, None),
             row("dev-4", "distinct", None, Some(1), Some("likely-same")),
             row("dev-5", "distinct", None, None, None),
-            row("dev-6", "paraphrase", Some(Excluded::Sighting), None, None),
+            PairRow {
+                sighting: true,
+                ..row("dev-6", "paraphrase", None, Some(3), Some("related"))
+            },
+            PairRow {
+                sighting: true,
+                ..row(
+                    "dev-9",
+                    "paraphrase",
+                    Some(Excluded::IdenticalPair),
+                    None,
+                    None,
+                )
+            },
             row(
                 "dev-7",
                 "distinct",
@@ -235,25 +249,34 @@ fn the_report_scores_paraphrases_and_counts_where_distinct_partners_appear() {
     assert_eq!(report["haystack"]["ideas"], 6);
     assert_eq!(
         report["pairs"]["scored"],
-        json!({ "paraphrase": 3, "distinct": 2 })
+        json!({ "paraphrase": 4, "distinct": 2 })
     );
     assert_eq!(
         report["pairs"]["excluded"],
-        json!({ "overLimit": 1, "sighting": 1, "identicalPair": 1 })
+        json!({ "overLimit": 1, "identicalPair": 2 })
     );
+    assert_eq!(
+        report["pairs"]["sightingsScored"], 1,
+        "a sighting counted as an identical pair is not scored"
+    );
+    assert_eq!(report["format"], "umbel-bench/report/ideas-match/2");
     let recall = &report["paraphrase"]["recall"];
-    assert_eq!(recall["at1"], json!({ "hits": 1, "n": 3, "rate": 0.3333 }));
-    assert_eq!(recall["at5"]["hits"], 1);
-    assert_eq!(recall["at10"]["hits"], 2);
+    assert_eq!(recall["at1"], json!({ "hits": 1, "n": 4, "rate": 0.25 }));
+    assert_eq!(recall["at5"]["hits"], 2);
+    assert_eq!(recall["at10"]["hits"], 3);
     assert_eq!(
         report["paraphrase"]["bands"],
-        json!({ "likely-same": 1, "related": 1 })
+        json!({ "likely-same": 1, "related": 2 })
     );
     assert_eq!(report["paraphrase"]["notFound"], 1);
     assert_eq!(report["distinct"]["appears"]["at1"]["hits"], 1);
     assert_eq!(report["distinct"]["bands"], json!({ "likely-same": 1 }));
     assert_eq!(report["distinct"]["notFound"], 1);
-    assert_eq!(report["perPair"].as_array().unwrap().len(), 8);
+    let per_pair = report["perPair"].as_array().unwrap();
+    assert_eq!(per_pair.len(), 9);
+    assert_eq!(per_pair[5]["id"], "dev-6");
+    assert_eq!(per_pair[5]["sighting"], true);
+    assert_eq!(per_pair[0]["sighting"], false);
     assert!(
         !report.to_string().contains("statement\":\""),
         "no dataset text"
@@ -276,5 +299,5 @@ fn held_out_lists_pairs_only_when_failures_are_shown() {
         })
     };
     assert_eq!(held_out(false).get("perPair"), None::<&Value>);
-    assert_eq!(held_out(true)["perPair"].as_array().unwrap().len(), 8);
+    assert_eq!(held_out(true)["perPair"].as_array().unwrap().len(), 9);
 }
