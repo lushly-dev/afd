@@ -133,7 +133,7 @@ jobs:
       - name: Install WebKitGTK, its WebDriver and a display
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libxdo-dev librsvg2-dev patchelf xdg-utils file xvfb dbus-x11
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libxdo-dev librsvg2-dev patchelf xdg-utils file xvfb dbus-x11 gnome-keyring libsecret-tools
           # WebKitWebDriver: `webkitgtk-webdriver` from Ubuntu 24.04 on, `webkit2gtk-driver` before it.
           sudo apt-get install -y --no-install-recommends webkitgtk-webdriver || sudo apt-get install -y --no-install-recommends webkit2gtk-driver
           command -v WebKitWebDriver
@@ -171,6 +171,25 @@ jobs:
       - name: Rust tests, with P6-D4's pin on Tauri's ACL exemptions
         working-directory: endpoints/loam/packages/desktop/src-tauri
         run: cargo test --locked
+      # #3576: the copilot key through a real Secret Service. A session bus with a gnome-keyring unlocked on a throwaway
+      # password; the Rust round-trip, which would skip with no Secret Service, fails instead under
+      # LOAM_REQUIRE_SECRET_SERVICE, and the CLI's live suite writes with `secret-tool` as `loam copilot key set` does and
+      # reads a key at a real terminal in raw mode.
+      - name: Copilot keys through a real Secret Service and terminal (#3576)
+        working-directory: endpoints/loam/packages/desktop/src-tauri
+        env:
+          LOAM_REQUIRE_SECRET_SERVICE: '1'
+        run: |
+          # A runtime and data folder of its own, so the daemon serves this session's bus rather than joining one
+          # already running, and the keyring it makes is gone before the desktop suite's session below.
+          keyring_home=$(mktemp -d)
+          mkdir -m 700 "$keyring_home/run"
+          trap 'rm -rf "$keyring_home"' EXIT
+          XDG_RUNTIME_DIR="$keyring_home/run" XDG_DATA_HOME="$keyring_home/data" dbus-run-session -- bash -euo pipefail -c '
+            printf "loam-ci" | gnome-keyring-daemon --replace --daemonize --unlock --components=secrets > /dev/null
+            cargo test --locked --lib keychain::
+            pnpm -F @lushly-dev/loam-cli test:live
+          '
       # P6-D8's contract, differential and journal cases (phase 6 specification, 10.5): the adapter against the real
       # Rust store through `store_harness`, which the suite builds; no WebDriver.
       - name: The store file against the Rust store (P6-D8)
@@ -542,6 +561,10 @@ jobs:
       - name: Rust tests, with P6-D4's pin on Tauri's ACL exemptions
         working-directory: endpoints/loam/packages/desktop/src-tauri
         run: cargo test --locked
+      # #3576: `loam copilot key set` through `security -i` into the login keychain, read back, and a key read at a real
+      # terminal in raw mode. The Rust tests above read a `security -i` entry through the ordered search list.
+      - name: Copilot keys through the login keychain and a terminal (#3576)
+        run: pnpm -F @lushly-dev/loam-cli test:live
       # P6-D8's contract, differential and journal cases (phase 6 specification, 10.5): the adapter against the real
       # Rust store through `store_harness`, which the suite builds; no WebDriver.
       - name: The store file against the Rust store (P6-D8)

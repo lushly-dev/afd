@@ -836,6 +836,16 @@ impl Models {
     }
 }
 
+/// The main webview started a page load (Tauri's `on_page_load` `Started`): every stream of the page it leaves is
+/// silent before this returns, and the future it returns cancels them all (phase 5's 4.2). `lib.rs` spawns that
+/// future, so no late event of a stream reaches the next page and no request of it stays open.
+pub fn page_load_started(
+    models: Arc<Models>,
+) -> impl std::future::Future<Output = ()> + Send + 'static {
+    models.leave_page();
+    async move { models.cancel_all().await }
+}
+
 /// Valid UTF-8 from the front of `bytes`, leaving an incomplete character at its end for the next chunk.
 fn take_text(bytes: &mut Vec<u8>) -> String {
     let valid = match std::str::from_utf8(bytes) {
