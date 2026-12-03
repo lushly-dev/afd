@@ -2,6 +2,7 @@
  * E2 (phase 1 specification, section 14): hello loads as a sandboxed view, on the MCP Apps profile, in
  * real frames on a real second origin. What a hostile view can reach is tested here from inside its frame.
  */
+import { createSocket } from 'node:dgram';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -636,6 +637,83 @@ describe('P2-E13: E2: what a hostile view can reach', () => {
 		expect(offer).toBe('offer');
 		expect(opened.violations).toEqual([]);
 		await opened.context.close();
+	});
+
+	it("ignores CSP's webrtc 'block', so the view's policies leave it out (#711)", async () => {
+		// D185: `webrtc 'block'` goes in both sandbox policies where a browser honours it. On 2026-12-02 Chromium 159 and
+		// Firefox 159 did not: ICE ran as before, and Chromium logged the directive as unrecognized, an error in every
+		// view. So both policies leave it out, and this trips when this engine starts to honour it. ICE counts as run when
+		// the page sees a real candidate or a STUN request reaches this test's own listener, a new one for each run so a
+		// late request from the first cannot count in the second: Apple's WebKit shows a page no host candidate without a
+		// capture grant, so the listener is expected to be its only sign of gathering.
+		const context = await newEngineContext(browser);
+		const gathers = async (policy: string): Promise<string> => {
+			const stun = createSocket('udp4');
+			let requests = 0;
+			stun.on('message', () => {
+				requests += 1;
+			});
+			const page = await context.newPage();
+			try {
+				await new Promise<void>((bound, failed) => {
+					stun.once('error', failed);
+					stun.bind(0, '127.0.0.1', () => bound());
+				});
+				await page.route('https://webrtc-probe.test/', (route) =>
+					route.fulfill({
+						contentType: 'text/html',
+						body: `<!doctype html><meta http-equiv="Content-Security-Policy" content="${policy}"><title>Probe</title>`,
+					})
+				);
+				await page.goto('https://webrtc-probe.test/');
+				const candidates = await page.evaluate(async (port) => {
+					try {
+						const connection = new RTCPeerConnection({
+							iceServers: [{ urls: `stun:127.0.0.1:${port}` }],
+						});
+						let candidates = 0;
+						// Firefox ends with an empty candidate string before the `null` one; neither is a candidate.
+						connection.addEventListener('icecandidate', (event) => {
+							if (event.candidate?.candidate) candidates += 1;
+						});
+						// Listening before the offer, so gathering that ends at once is not missed.
+						const gathered = new Promise<void>((done) => {
+							const timer = setTimeout(done, 5000);
+							connection.addEventListener('icegatheringstatechange', () => {
+								if (connection.iceGatheringState === 'complete') {
+									clearTimeout(timer);
+									done();
+								}
+							});
+						});
+						connection.createDataChannel('x');
+						await connection.setLocalDescription(await connection.createOffer());
+						await gathered;
+						connection.close();
+						return candidates;
+					} catch (cause) {
+						return `threw ${(cause as Error).name}`;
+					}
+				}, stun.address().port);
+				if (typeof candidates === 'string') return candidates;
+				return candidates > 0 || requests > 0 ? 'gathered' : 'none';
+			} finally {
+				await page.close();
+				stun.close();
+			}
+		};
+		try {
+			const open = await gathers("default-src 'none'");
+			const blocked = await gathers("default-src 'none'; webrtc 'block'");
+			// Without the directive ICE gathers, so an engine that honours it shows as a difference, not as two blanks.
+			expect(open).toBe('gathered');
+			expect(
+				blocked,
+				`${ENGINE} now honours webrtc 'block': add it as D185 says (both sandbox policies, the macOS barrier test's copies; amend section 12, 9.7, D185 and D62's note)`
+			).toBe(open);
+		} finally {
+			await context.close();
+		}
 	});
 
 	it("cannot set a base, since a srcdoc document holds the proxy's policy too", async () => {
