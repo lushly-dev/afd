@@ -19,6 +19,7 @@ import { createHash } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { JournalRecord } from '@lushly-dev/afd-core';
 import {
+	type CallsV1,
 	DISCOVERY_LIMITS,
 	type MembershipV1,
 	type ProjectV1,
@@ -84,6 +85,16 @@ export interface RelayOptions {
 	workspaceApp(instance: string): Promise<WorkspaceAppV1 | null>;
 	/** The server's `project` table. */
 	projects(): Promise<readonly ProjectV1[]>;
+	/**
+	 * Reads a deployed calling app's served grants, `[[calls]]`, and experiment-gate state from its
+	 * on-disk `app-manifest.json` so the relay can verify `expose.apps`-only mounted calls against
+	 * server records (#3836).
+	 */
+	caller?: (
+		instance: string
+	) => Promise<{ grants: ReadonlySet<string>; calls: CallsV1; gated?: boolean } | undefined>;
+	/** Whether a mounted callee instance's `requires_experiment` gate is closed by an unenableable stage (#3836). */
+	calleeGated?: (instance: string) => Promise<boolean>;
 	/** Appends to the server's journal (8.4). */
 	journal(record: JournalRecord): Promise<unknown>;
 	/** The upstream `fetch`, for a test. */
@@ -208,6 +219,8 @@ interface Outcome {
 	instance: string;
 	command: string;
 	scope?: ScopeV1;
+	/** Client-cited calling app instance whose server-side grant admitted an `expose.apps`-only call (#3836). */
+	claimedCaller?: string;
 	status: number;
 	code?: RelayCode | string;
 	/** A `tools/call`, journaled when forwarded. */
@@ -235,6 +248,25 @@ export function createRelay(options: RelayOptions): Relay {
 	const enabled = async (instance: string): Promise<boolean> => {
 		const record = await options.workspaceApp(instance);
 		return record !== null && record.listed !== null && record.overrides.enabled !== false;
+	};
+	const calleeLevels = new Map<string, Promise<readonly ('workspace' | 'project')[]>>();
+	const scopeLevelsOf = (target: RelayInstance): Promise<readonly ('workspace' | 'project')[]> => {
+		if (target.entry.projects !== undefined) return Promise.resolve(['project'] as const);
+		const key = target.entry.instance;
+		const existing = calleeLevels.get(key);
+		if (existing) return existing;
+		const next: Promise<readonly ('workspace' | 'project')[]> = target
+			.manifest()
+			.then(
+				(manifest) =>
+					(manifest.app?.scope_levels ?? ['workspace']) as readonly ('workspace' | 'project')[]
+			)
+			.catch(() => {
+				if (calleeLevels.get(key) === next) calleeLevels.delete(key);
+				return [] as const;
+			});
+		calleeLevels.set(key, next);
+		return next;
 	};
 	const catalogs = createCatalogs({
 		instances: options.instances.map((instance) => ({
@@ -307,6 +339,7 @@ export function createRelay(options: RelayOptions): Relay {
 					instance: outcome.instance,
 					command: outcome.command,
 					...(outcome.scope ? { scope: outcome.scope } : {}),
+					...(outcome.claimedCaller ? { claimedCaller: outcome.claimedCaller } : {}),
 				},
 				actor,
 				contextDigest: { hash: `sha256:${hash}`, interface: 'relay' },
@@ -556,12 +589,33 @@ export function createRelay(options: RelayOptions): Relay {
 			if (instance?.entry.transport !== 'http' || !(await enabled(name)))
 				return refuse(refusal('INSTANCE_UNKNOWN', 'No such instance'));
 			// The records each decision reads, read for it: after the body arrives, and again after a rediscovery, so a
-			// project closed while a request was still arriving is closed to it (the trust review, Astra).
-			const contextNow = async (): Promise<DecideContext> => {
-				const [membership, projects] = await Promise.all([
-					options.membership(person),
-					options.projects(),
-				]);
+			// project closed or caller disabled while a request was still arriving is closed to it (the trust review, Astra).
+			const contextNow = async (callerName?: string): Promise<DecideContext> => {
+				const [membership, projects, calleeScopeLevels, calleeGated, callerRecord] =
+					await Promise.all([
+						options.membership(person),
+						options.projects(),
+						scopeLevelsOf(instance),
+						options.calleeGated
+							? options.calleeGated(name).catch(() => true)
+							: Promise.resolve(false),
+						callerName !== undefined && options.caller !== undefined
+							? Promise.all([
+									enabled(callerName),
+									options.caller(callerName).catch(() => undefined),
+								]).then(([callerEnabled, manifest]) =>
+									manifest
+										? {
+												instance: callerName,
+												enabled: callerEnabled,
+												...(manifest.gated ? { gated: true } : {}),
+												grants: manifest.grants,
+												calls: manifest.calls,
+											}
+										: undefined
+								)
+							: Promise.resolve(undefined),
+					]);
 				return {
 					workspace,
 					entry: instance.entry,
@@ -569,6 +623,9 @@ export function createRelay(options: RelayOptions): Relay {
 					membership,
 					projects,
 					catalog: catalogs.get(name),
+					calleeScopeLevels,
+					...(calleeGated ? { calleeGated: true } : {}),
+					...(callerRecord ? { caller: callerRecord } : {}),
 				};
 			};
 			if (method === 'DELETE') {
@@ -648,16 +705,18 @@ export function createRelay(options: RelayOptions): Relay {
 			if (message.scope) outcome.scope = message.scope;
 			// Steps 9 to 11; a command the catalog does not hold is discovered again once (8.2).
 			if (!(await enabled(name))) return refuse(refusal('INSTANCE_UNKNOWN', 'No such instance'));
-			let decision = decideMessage(message, await contextNow());
+			let decision = decideMessage(message, await contextNow(message.caller));
 			if ('missing' in decision && decision.missing) {
 				await catalogs.rediscover(name);
-				decision = decideMessage(message, await contextNow());
+				decision = decideMessage(message, await contextNow(message.caller));
 			}
 			if (isRefusal(decision)) return refuse(decision);
 			if (decision.kind === 'command') {
 				outcome.command = decision.command.tool;
 				if (decision.scope) outcome.scope = decision.scope;
 				else delete outcome.scope;
+				if (decision.claimedCaller) outcome.claimedCaller = decision.claimedCaller;
+				else delete outcome.claimedCaller;
 			}
 			// Step 16: the page's session id must be its own binding at this instance; an `initialize` starts a new one.
 			let binding: Binding | undefined;

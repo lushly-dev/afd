@@ -2547,6 +2547,130 @@ describe('late mounted transport past discovery deadline (#3583)', () => {
 	});
 });
 
+describe('#3836: mounted app calls carry dev.loam/caller only on hosted relayed HTTP mounts', () => {
+	const runCase = async (
+		hostKind: 'hosted' | 'static' | 'desktop',
+		mountTransportKind: 'http' | 'stdio' = 'http'
+	) => {
+		const transport = fakeTransport({
+			'a-read': { mutation: false },
+			'a-appsonly': { mutation: false },
+		});
+		const callerManifest = {
+			manifest_version: 3,
+			protocol: 1,
+			plugin: {
+				id: 'caller',
+				title: 'Caller',
+				version: '0.1.0',
+				description: 'Calls a mounted command.',
+				kind: 'native',
+				domains: ['caller'],
+			},
+			native: { entry: 'dist/native.js' },
+			grants: [{ name: 'calls', reason: 'Calls mounted commands.' }],
+			calls: [{ app: 'umbel', commands: ['work-a-read', 'work-a-appsonly'] }],
+			app: { scope_levels: ['workspace'] },
+			commands: [
+				{
+					name: 'caller-noop',
+					title: 'Noop',
+					description: 'Does nothing.',
+					effects: ['inspect'],
+					input_schema: { type: 'object', properties: {}, additionalProperties: false },
+				},
+			],
+			ui: { surfaces: { main: { element: 'caller-main' } } },
+		};
+		const projection = {
+			deployment_version: 4,
+			generation: 'sha256-0',
+			host: { kind: hostKind },
+			workspace: { id: 'personal', name: 'Personal' },
+			sandbox_origin: null,
+			apps: [
+				{
+					instance: 'work',
+					app: 'umbel',
+					package: 'apps/work/',
+					prefix: 'work',
+					audience: 'person',
+					transport: mountTransportKind,
+					route: 'mounts/work/mcp',
+					commands: {
+						'work-a-read': { expose: { palette: true, agent: true, apps: true } },
+						'work-a-appsonly': { expose: { palette: false, agent: false, apps: true } },
+					},
+				},
+				{
+					instance: 'caller',
+					app: 'caller',
+					package: 'apps/caller/',
+				},
+			],
+		} as unknown as ProjectionV3;
+		const ports: KernelPorts = {
+			...createFixturePorts({
+				'apps/work/': { manifest: umbelManifest({ transport: mountTransportKind }) },
+				'apps/caller/': { manifest: callerManifest as unknown as ManifestV1 },
+			}),
+			mountTransport: async () => transport,
+		};
+		const parts = await createKernelParts({
+			store: new MemoryAdapter(),
+			storeKind: 'memory',
+			journal: new MemoryJournalSink(),
+			auth: new MockAuthAdapter(),
+			environment: createFixedEnvironment(),
+			host: 'test',
+			deployment: projection,
+			ports,
+		});
+		const kernel = parts.kernel;
+		await kernel.startInstances();
+		transport.metas.length = 0;
+
+		const port = kernel.appPort('caller');
+		const appsOnly = await port.call('work-a-appsonly', {});
+		expect(appsOnly.success, JSON.stringify(appsOnly.error)).toBe(true);
+		const appsOnlyMeta = transport.metas.at(-1)?.meta;
+
+		const alsoPalette = await port.call('work-a-read', {});
+		expect(alsoPalette.success, JSON.stringify(alsoPalette.error)).toBe(true);
+		const paletteMeta = transport.metas.at(-1)?.meta;
+
+		await kernel.dispose();
+		return { appsOnlyMeta, paletteMeta };
+	};
+
+	it('sends dev.loam/caller only for expose.apps-only commands on hosted HTTP mounts', async () => {
+		const { appsOnlyMeta, paletteMeta } = await runCase('hosted', 'http');
+		expect(appsOnlyMeta).toEqual({
+			'dev.loam/scope': { workspace: 'personal' },
+			'dev.loam/caller': 'caller',
+		});
+		expect(paletteMeta).toEqual({
+			'dev.loam/scope': { workspace: 'personal' },
+		});
+	});
+
+	it('never sends dev.loam/caller to static HTTP or desktop HTTP/stdio mounts', async () => {
+		for (const [hostKind, transportKind] of [
+			['static', 'http'],
+			['desktop', 'http'],
+			['desktop', 'stdio'],
+		] as const) {
+			const { appsOnlyMeta, paletteMeta } = await runCase(hostKind, transportKind);
+			expect(appsOnlyMeta, `${hostKind}/${transportKind}`).toEqual({
+				'dev.loam/scope': { workspace: 'personal' },
+			});
+			expect(paletteMeta, `${hostKind}/${transportKind}`).toEqual({
+				'dev.loam/scope': { workspace: 'personal' },
+			});
+		}
+	});
+});
+
 describe('rediscovery on change of person (#3834) and person-aware refresh (#3861)', () => {
 	const PROVIDER_ID = {
 		mode: 'provider' as const,

@@ -19,6 +19,7 @@ export {
 	pinMountedInput,
 	unlistedProject,
 } from './apps/mounted.js';
+export { appCallGranted, type CalleeV1, type CallsV1 } from './call-grant.js';
 export {
 	type AccessActorV1,
 	type AccessDecisionV2,
