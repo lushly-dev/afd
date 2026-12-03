@@ -27,6 +27,7 @@ mod store_common;
 #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 mod store_doctor;
 mod store_init;
+mod store_keyring_verify;
 #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 mod store_memory;
 mod store_move;
@@ -38,6 +39,7 @@ mod store_records_eval;
 mod store_rekey;
 #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 mod store_restore;
+mod store_root_rotate;
 #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 mod store_show;
 #[cfg(feature = "auth")]
@@ -72,6 +74,7 @@ pub(crate) use store_doctor::{
     checks as store_doctor_checks, memory_checks as store_memory_checks,
 };
 pub(crate) use store_init::store_init;
+pub(crate) use store_keyring_verify::store_keyring_verify;
 #[cfg(feature = "cli")]
 pub(crate) use store_move::store_move_abort_expected;
 pub(crate) use store_move::{store_move, store_move_abort};
@@ -91,6 +94,7 @@ pub(crate) use store_rekey::store_rekey;
 pub(crate) use store_restore::refuse_if_embedded_move_json;
 #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 pub(crate) use store_restore::store_restore;
+pub(crate) use store_root_rotate::store_root_rotate;
 #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 pub(crate) use store_show::store_show;
 #[cfg(feature = "auth")]

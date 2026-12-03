@@ -604,6 +604,14 @@ impl HostBuilder {
             Arc::clone(&workspace),
             Arc::clone(&stores),
         ));
+        builtins.push(commands::store_root_rotate(
+            Arc::clone(&workspace),
+            Arc::clone(&stores),
+        ));
+        builtins.push(commands::store_keyring_verify(
+            Arc::clone(&workspace),
+            Arc::clone(&stores),
+        ));
         builtins.push(commands::store_rebind(Arc::clone(&workspace)));
         builtins.push(commands::store_move(
             Arc::clone(&workspace),

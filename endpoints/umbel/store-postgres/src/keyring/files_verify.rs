@@ -527,6 +527,7 @@ pub(crate) fn verify_files_keyring_copy_inner(
             verified_pending_periods: HashSet::new(),
             verified_creating_periods: HashSet::new(),
             verified_move_reservation: None,
+            verified_state_binding: None,
         })
     }
 }

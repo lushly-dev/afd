@@ -12,6 +12,7 @@ mod pg_long_lived;
 mod pg_migrate;
 mod pg_move_keys;
 mod pg_state_authority;
+mod pg_state_lookup;
 pub mod postgres;
 mod postgres_admin;
 mod postgres_ops;
@@ -33,8 +34,8 @@ use zeroize::Zeroizing;
 pub use cache::{DEFAULT_GENERATION_CHECK_INTERVAL, KeyringCache};
 pub use files::{FilesHostRotateError, FilesKeyring};
 pub use pg_long_lived::{
-    DEFAULT_STATE_LOOKUP_RETENTION_MS, PgKeyringIdentity, cleanup_certify_long_lived_keys,
-    has_certify_long_lived_keys,
+    DEFAULT_STATE_LOOKUP_RETENTION_MS, PgKeyringIdentity, StateLookupRetireError,
+    cleanup_certify_long_lived_keys, has_certify_long_lived_keys,
 };
 pub(crate) use pg_long_lived::{check_prev_state_lookup_retirable_pg, retire_prev_state_lookup_pg};
 #[cfg(any(test, feature = "testkit"))]
@@ -58,7 +59,8 @@ pub(crate) use types::MAX_EXTENDED_CHUNKS;
 pub use types::{
     ATTEST_KEY, EpochEntryMeta, EpochState, ErasureHorizon, HOST_KEY_NAMES, KeyringKind,
     KeyringSeparationReport, MAX_EXTENDED_LONG_LIVED_BYTES, NAMING_KEY, PeriodAllocation,
-    RootKeyInfo, STATE_LOOKUP_KEY, STATE_LOOKUP_PREV_KEY, check_keyring_separation, host_key_name,
+    RootKeyInfo, STATE_LOOKUP_KEY, STATE_LOOKUP_PREV_KEY, StateBindingSnapshot,
+    check_keyring_separation, host_key_name,
 };
 pub(crate) use types::{
     decode_extended_len_header, encode_extended_len_header, is_extended_chunk_name,
@@ -198,6 +200,8 @@ pub struct VerifiedBackupSnapshot {
     pub verified_creating_periods: HashSet<(String, u64, String)>,
     /// Redacted move reservation verification status (`"<state>:<move_id>:<revision>"`, never holding `attempt_token`).
     pub expected_move_reservation: Option<String>,
+    /// Verified `umbel_keyring.state_binding` row (`Some` when bound), rechecked under lock.
+    pub verified_state_binding: Option<StateBindingSnapshot>,
 }
 
 /// Storage backend behind [`Keyring`] (`PostgresKeyring` or `FilesKeyring`).

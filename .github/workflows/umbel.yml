@@ -517,7 +517,7 @@ jobs:
       - name: Test (host backends, unit)
         run: cargo test --locked --no-fail-fast -p umbel --features store-postgres --lib
       - name: Test (host backends)
-        run: "cargo test --locked --no-fail-fast -p umbel --features store-postgres --test it -- doctor_backends:: certify:: archive:: moves::"
+        run: "cargo test --locked --no-fail-fast -p umbel --features store-postgres --test it -- doctor_backends:: certify:: archive:: moves:: keyring_ops:: keyring_ops_hardening:: keyring_ops_scheduler:: keyring_ops_root_verify::"
       - name: Full 5,000-recall differential (scheduled/manual, release)
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         env:

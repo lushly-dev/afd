@@ -625,7 +625,7 @@ fn check_keyring(
                     format!(
                         "keyring root key is {age_days} days old (threshold: {ROOT_KEY_MAX_AGE_DAYS} days)"
                     ),
-                    "Rotate the keyring root key (`store-root-rotate`) with keyring admin credentials.",
+                    "Run `umbel call store-root-rotate` with keyring admin credentials.",
                 )
             } else {
                 Check::pass(
@@ -637,14 +637,14 @@ fn check_keyring(
                 Check::warn(
                     "keyring.backup",
                     "interrupted files host-key rotation detected (pendingHostRotation); backup verification is blocked until rotation finishes",
-                    "Complete host-key rotation with `umbel call store-rekey hostKeys=true`, then take and verify a fresh keyring backup (`store-keyring-verify`).",
+                    "Complete host-key rotation with `umbel call store-rekey hostKeys=true`, then take and verify a fresh keyring backup with `umbel call store-keyring-verify from=<path>`.",
                 )
             } else {
                 match info.last_verified_at_ms {
                     Some(verified_ms) if verified_ms < info.created_at_ms => Check::warn(
                         "keyring.backup",
                         "keyring backup verification predates the current root key",
-                        "Back up the keyring after the root rotation and verify it (`store-keyring-verify`).",
+                        "Back up the keyring after the root rotation and verify it with `umbel call store-keyring-verify from=<path>`.",
                     ),
                     Some(verified_ms) => {
                         let age_ms = (now_ms - verified_ms).max(0);
@@ -660,7 +660,7 @@ fn check_keyring(
                     None => Check::warn(
                         "keyring.backup",
                         "no keyring backup copy has been verified yet",
-                        "Back up the keyring separately from the content database and verify it (`store-keyring-verify`).",
+                        "Back up the keyring separately from the content database and verify it with `umbel call store-keyring-verify from=<path>`.",
                     ),
                 }
             };

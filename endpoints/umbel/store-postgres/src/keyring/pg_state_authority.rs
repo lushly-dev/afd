@@ -23,7 +23,7 @@ use super::pg_move_keys::{
 };
 
 const CLEANUP_FENCE_LOCK: &str = "umbel_keyring:cleanup-fence";
-const AUTHORITY_REBIND_LOCK: &str = "umbel_keyring:authority-rebind";
+pub(super) const AUTHORITY_REBIND_LOCK: &str = "umbel_keyring:authority-rebind";
 
 fn normalize_tcp_host(host: &str) -> String {
     host.trim()
@@ -1090,6 +1090,13 @@ pub(crate) fn bind_state_database_admin_pg(
                 &nonce,
                 &now,
             ],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+        tx.execute(
+            "UPDATE umbel_keyring.state SET last_verified_at = NULL, updated_at = $1 \
+             WHERE id OPERATOR(pg_catalog.=) 1",
+            &[&now],
         )
         .await
         .map_err(|e| map_pg_error(&e))?;

@@ -101,6 +101,7 @@ pub(crate) const UNPROJECTED_MUTATIONS: &[&str] = &[
     "store-move-abort",
     "store-rebind",
     "store-rekey",
+    "store-root-rotate",
 ];
 
 /// Resolves a call's space (`Workspace::resolve_space`).
@@ -188,6 +189,8 @@ fn is_cli_operator_only_store_command(name: &str) -> bool {
             | "store-move-abort"
             | "store-rebind"
             | "store-rekey"
+            | "store-root-rotate"
+            | "store-keyring-verify"
     )
 }
 
@@ -224,13 +227,17 @@ pub(crate) fn space_check(
               context: CommandContext,
               next: MiddlewareNext|
               -> BoxFuture<'static, CommandResult<Value>> {
-            let cli_operator_only = name == "store-rekey"
+            let always_cli_operator_only = matches!(
+                name.as_str(),
+                "store-rekey" | "store-root-rotate" | "store-keyring-verify"
+            );
+            let cli_operator_only = always_cli_operator_only
                 || (crate::backends::has_backend_config(workspace.config())
                     && is_cli_operator_only_store_command(&name));
             if cli_operator_only && !crate::access::is_operator(&context) {
                 let cmd_name = name.clone();
-                let message = if cmd_name == "store-rekey" {
-                    "store-rekey is CLI-only and operator-only".to_owned()
+                let message = if always_cli_operator_only {
+                    format!("{cmd_name} is CLI-only and operator-only")
                 } else {
                     format!(
                         "{cmd_name} is CLI-only and operator-only when PostgreSQL backends are configured"
@@ -437,6 +444,8 @@ pub(crate) fn backend_certification_check(
                     | "store-move-abort"
                     | "store-rebind"
                     | "store-rekey"
+                    | "store-root-rotate"
+                    | "store-keyring-verify"
                     | "event-rebuild"
             );
             let check_state = has_state_backend && !is_repair_or_inspect;
@@ -456,6 +465,8 @@ pub(crate) fn backend_certification_check(
                     | "store-move-abort"
                     | "store-rebind"
                     | "store-rekey"
+                    | "store-root-rotate"
+                    | "store-keyring-verify"
             );
 
             let touched_spaces: Vec<String> = if skip_space_store_checks {

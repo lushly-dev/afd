@@ -9,7 +9,6 @@ use zeroize::Zeroizing;
 
 use crate::connect::PgAdminConnection;
 use crate::error::{map_pg_error, map_pool_error};
-use crate::keyring::KeyringBackend;
 use crate::keyring::pg_migrate::PERIOD_KEY_PREFIX;
 use crate::keyring::postgres::{PostgresKeyring, long_lived_aad, random_label};
 use crate::keyring::postgres_ops::{
@@ -39,6 +38,12 @@ pub struct RootRotateReport {
     pub generation: u64,
     /// Timestamp in Unix epoch milliseconds recorded on `umbel_keyring.state.root_created_at`.
     pub rotated_at_ms: i64,
+    /// True iff `state_lookup` was atomically rotated (`state_lookup` -> `state_lookup_prev` plus
+    /// a fresh `state_lookup`) under `new_handle` inside the root-rotation transaction.
+    pub state_lookup_rotated: bool,
+    /// True iff `state_lookup_prev` was already present inside the root-rotation transaction so
+    /// `state_lookup` rotation was deferred until the prior generation retires.
+    pub state_lookup_prev_pending: bool,
 }
 
 /// Error returned by [`PostgresKeyring::rotate_host_keys_with_partial`], preserving affected key
@@ -291,6 +296,23 @@ impl PostgresKeyring {
         &self,
         keyring_admin: &PgAdminConnection,
     ) -> Result<RootRotateReport, RootRotatePartialError> {
+        self.rotate_root_key_with_options(keyring_admin, false)
+    }
+
+    /// Rotate the keyring root key under `keyring_admin`, optionally atomically rotating
+    /// `@state`'s `state_lookup` -> `state_lookup_prev` inside the same root-rewrap transaction
+    /// (when `rotate_state_lookup` is `true` and no `state_lookup_prev` is currently pending).
+    ///
+    /// Preflight replays ONLY root-key pending destructions and `'root_alloc'` intents (never
+    /// touching unscoped `period_keys`, which remain on the scoped, authority-fenced path).
+    ///
+    /// # Errors
+    /// [`RootRotatePartialError`] (with `committed: Some(...)` if the new root is already live).
+    pub fn rotate_root_key_with_options(
+        &self,
+        keyring_admin: &PgAdminConnection,
+        rotate_state_lookup: bool,
+    ) -> Result<RootRotateReport, RootRotatePartialError> {
         let pre_err = |error| RootRotatePartialError {
             committed: None,
             commit_unknown: false,
@@ -300,9 +322,9 @@ impl PostgresKeyring {
         };
         self.verify_admin_matches_pool(keyring_admin)
             .map_err(pre_err)?;
-        // Fail closed if any previously retired root or pending destruction cannot be resumed,
-        // so a subsequent rotation never silently leaves an older root key active in the HSM.
-        self.resume_pending_destructions().map_err(pre_err)?;
+        // Fail closed if any previously retired root or `'root_alloc'` intent cannot be resumed,
+        // without touching unscoped `period_keys` (which require scoped `@state` authority).
+        self.resume_root_pending_destructions().map_err(pre_err)?;
         let ks = Arc::clone(self.key_service());
         let new_label = random_label("umbel-root").map_err(pre_err)?;
         let _ = KeyHandle::parse(&new_label).map_err(|e| pre_err(e.to_store_error()))?;
@@ -419,15 +441,15 @@ impl PostgresKeyring {
         let commit_fault_slot = Arc::clone(self.commit_fault_slot());
 
         // Track whether `commit()` was reached and stash `(xid8, old_handle, rewrapped_count,
-        // generation)` so a lost `COMMIT` acknowledgement is reconciled definitively via
-        // `pg_xact_status(xid8)` (never mistaking an in-flight commit for an abort).
-        type RootCommitMeta = (String, KeyHandle, usize, u64);
+        // generation, state_lookup_rotated, state_lookup_prev_pending)` so a lost `COMMIT` ack is
+        // reconciled definitively via `pg_xact_status(xid8)`.
+        type RootCommitMeta = (String, KeyHandle, usize, u64, bool, bool);
         let commit_attempted = Arc::new(AtomicBool::new(false));
         let commit_flag = Arc::clone(&commit_attempted);
         let commit_meta: Arc<std::sync::Mutex<Option<RootCommitMeta>>> =
             Arc::new(std::sync::Mutex::new(None));
         let commit_meta_tx = Arc::clone(&commit_meta);
-        let tx_outcome: Result<(KeyHandle, usize, u64), StoreError> =
+        let tx_outcome: Result<(KeyHandle, usize, u64, bool, bool), StoreError> =
             keyring_admin.runtime().block_on(async move {
                 let mut client = client_mutex.lock().await;
                 let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
@@ -454,57 +476,16 @@ impl PostgresKeyring {
                 let old_raw: String = state_row.get(0);
                 let old_handle = KeyHandle::parse(old_raw).map_err(|e| e.to_store_error())?;
 
-                let rows = tx
-                    .query(
-                        "SELECT name, version, root_key_handle, wrapped_key \
-                         FROM umbel_keyring.long_lived_keys ORDER BY name FOR UPDATE",
-                        &[],
+                let (rewrapped_count, state_lookup_rotated, state_lookup_prev_pending) =
+                    crate::keyring::pg_long_lived::rewrap_long_lived_for_root_rotate_tx(
+                        &tx,
+                        ks_for_tx.as_ref(),
+                        &old_handle,
+                        &new_handle_for_tx,
+                        now,
+                        rotate_state_lookup,
                     )
-                    .await
-                    .map_err(|e| map_pg_error(&e))?;
-
-                let rewrapped_count = rows.len();
-                // Verify every long-lived row agrees with the locked active root handle BEFORE
-                // unwrapping or modifying any row, so a mixed-root keyring fails closed without
-                // leaving another root key active.
-                let mut entries = Vec::with_capacity(rows.len());
-                for row in rows {
-                    let name: String = row.get(0);
-                    let version_i64: i64 = row.get(1);
-                    let version = u64::try_from(version_i64).map_err(|_| {
-                        StoreError::Corrupt(format!("negative version on long_lived_keys.{name}"))
-                    })?;
-                    let row_root_raw: String = row.get(2);
-                    let row_root =
-                        KeyHandle::parse(row_root_raw).map_err(|e| e.to_store_error())?;
-                    if row_root != old_handle {
-                        return Err(StoreError::Corrupt(format!(
-                            "long_lived_keys.{name} is wrapped under `{row_root}`, \
-                             which disagrees with active state root `{old_handle}`"
-                        )));
-                    }
-                    let wrapped: Vec<u8> = row.get(3);
-                    entries.push((name, version, wrapped));
-                }
-
-                for (name, version, wrapped) in entries {
-                    let aad = long_lived_aad(&name, version);
-                    let secret = ks_for_tx
-                        .unwrap(&old_handle, &wrapped, &aad)
-                        .map_err(|e| e.to_store_error())?;
-                    let rewrapped = ks_for_tx
-                        .wrap(&new_handle_for_tx, &secret, &aad)
-                        .map_err(|e| e.to_store_error())?;
-
-                    tx.execute(
-                        "UPDATE umbel_keyring.long_lived_keys \
-                         SET root_key_handle = $1, wrapped_key = $2, updated_at = $3 \
-                         WHERE name OPERATOR(pg_catalog.=) $4",
-                        &[&new_handle_for_tx.as_str(), &rewrapped, &now, &name],
-                    )
-                    .await
-                    .map_err(|e| map_pg_error(&e))?;
-                }
+                    .await?;
 
                 // Clear `last_verified_at` in the same transaction: every backup verified before
                 // this rotation was wrapped under the destroyed old root and can no longer open.
@@ -555,14 +536,26 @@ impl PostgresKeyring {
                 };
                 *commit_meta_tx
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                    Some((xid_text, old_handle.clone(), rewrapped_count, generation));
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((
+                    xid_text,
+                    old_handle.clone(),
+                    rewrapped_count,
+                    generation,
+                    state_lookup_rotated,
+                    state_lookup_prev_pending,
+                ));
                 commit_flag.store(true, Ordering::Release);
                 #[cfg(feature = "testkit")]
                 crate::tx::commit_maybe_fault(tx, fault).await?;
                 #[cfg(not(feature = "testkit"))]
                 tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                Ok((old_handle, rewrapped_count, generation))
+                Ok((
+                    old_handle,
+                    rewrapped_count,
+                    generation,
+                    state_lookup_rotated,
+                    state_lookup_prev_pending,
+                ))
             });
 
         let rollback_cleanup = |err: StoreError| -> RootRotatePartialError {
@@ -594,7 +587,13 @@ impl PostgresKeyring {
             }
         };
 
-        let (old_handle, rewrapped_count, generation) = match tx_outcome {
+        let (
+            old_handle,
+            rewrapped_count,
+            generation,
+            state_lookup_rotated,
+            state_lookup_prev_pending,
+        ) = match tx_outcome {
             Ok(res) => {
                 unlock_alloc_intent();
                 res
@@ -603,7 +602,14 @@ impl PostgresKeyring {
                 if !commit_attempted.load(Ordering::Acquire) {
                     return Err(rollback_cleanup(err));
                 }
-                let Some((xid_text, old_handle, rewrapped_count, generation)) = commit_meta
+                let Some((
+                    xid_text,
+                    old_handle,
+                    rewrapped_count,
+                    generation,
+                    state_lookup_rotated,
+                    state_lookup_prev_pending,
+                )) = commit_meta
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .take()
@@ -637,6 +643,8 @@ impl PostgresKeyring {
                                 rewrapped_count,
                                 generation,
                                 rotated_at_ms: now,
+                                state_lookup_rotated,
+                                state_lookup_prev_pending,
                             })),
                             commit_unknown: false,
                             attempted_new_handle: None,
@@ -675,6 +683,8 @@ impl PostgresKeyring {
                     rewrapped_count,
                     generation,
                     rotated_at_ms: now,
+                    state_lookup_rotated,
+                    state_lookup_prev_pending,
                 })),
                 commit_unknown: false,
                 attempted_new_handle: None,
@@ -694,6 +704,8 @@ impl PostgresKeyring {
                         rewrapped_count,
                         generation,
                         rotated_at_ms: now,
+                        state_lookup_rotated,
+                        state_lookup_prev_pending,
                     })),
                     commit_unknown: false,
                     attempted_new_handle: None,
@@ -714,6 +726,8 @@ impl PostgresKeyring {
                     rewrapped_count,
                     generation,
                     rotated_at_ms: now,
+                    state_lookup_rotated,
+                    state_lookup_prev_pending,
                 })),
                 commit_unknown: false,
                 attempted_new_handle: None,
@@ -728,6 +742,8 @@ impl PostgresKeyring {
             rewrapped_count,
             generation,
             rotated_at_ms: now,
+            state_lookup_rotated,
+            state_lookup_prev_pending,
         })
     }
 
@@ -1423,78 +1439,7 @@ impl PostgresKeyring {
         if scope.is_some() {
             return Ok(finished);
         }
-        // Read ALL rows in `pending_key_destructions` (not only `destroyed_at IS NULL`) and verify
-        // any stamped row against `key_service.state(&handle) == KeyState::Destroyed`, so a
-        // runtime-role premature `UPDATE (destroyed_at)` cannot hide an undestroyed retired root.
-        let pending_roots: Vec<(KeyHandle, String, Option<i64>)> = {
-            let pool = self.pool().inner().clone();
-            self.pool()
-                .runtime()
-                .block_on(async move {
-                    let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
-                    let tx = begin_read_tx(&mut client, &TxAccess::Rotation, false).await?;
-                    let rows = tx
-                        .query(
-                            "SELECT key_handle, kind, destroyed_at \
-                             FROM umbel_keyring.pending_key_destructions",
-                            &[],
-                        )
-                        .await
-                        .map_err(|e| map_pg_error(&e))?;
-                    tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                    let mut out = Vec::with_capacity(rows.len());
-                    for r in rows {
-                        let h_raw: String = r.get(0);
-                        let kind: String = r.get(1);
-                        let destroyed_at: Option<i64> = r.get(2);
-                        out.push((
-                            KeyHandle::parse(h_raw).map_err(|e| e.to_store_error())?,
-                            kind,
-                            destroyed_at,
-                        ));
-                    }
-                    Ok(out)
-                })
-                .map_err(known_err)?
-        };
-        for (handle, kind, destroyed_at) in pending_roots {
-            if !handle
-                .as_str()
-                .starts_with(crate::keyring::pg_migrate::ROOT_KEY_PREFIX)
-            {
-                return Err(known_err(StoreError::Corrupt(format!(
-                    "refusing to destroy non-root handle `{handle}` from pending_key_destructions"
-                ))));
-            }
-            if destroyed_at.is_some_and(|ts| ts >= 0) {
-                let hsm_state = self
-                    .key_service()
-                    .state(&handle)
-                    .map_err(|e| known_err(e.to_store_error()))?;
-                if hsm_state == KeyState::Destroyed {
-                    continue;
-                }
-            }
-            if kind == "root_alloc" {
-                if self
-                    .destroy_root_alloc_if_unheld(&handle)
-                    .map_err(known_err)?
-                {
-                    finished += 1;
-                }
-                continue;
-            }
-            self.ensure_not_active_root(&handle).map_err(known_err)?;
-            let outcome = self
-                .key_service()
-                .destroy(&handle)
-                .map_err(|e| known_err(e.to_store_error()))?;
-            if outcome.state == KeyState::Destroyed {
-                self.mark_pending_destruction_done(&handle, outcome.destroyed_at_ms)
-                    .map_err(known_err)?;
-                finished += 1;
-            }
-        }
+        finished += self.resume_root_pending_destructions().map_err(known_err)?;
         Ok(finished)
     }
 }

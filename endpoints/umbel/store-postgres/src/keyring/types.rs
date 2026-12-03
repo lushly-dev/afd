@@ -534,3 +534,23 @@ pub enum PeriodAllocation {
     /// under the backend's period lock (`store-rekey --now`).
     FreshNext,
 }
+
+/// Snapshot of the single `umbel_keyring.state_binding` row (schema v2) carried across keyring
+/// backup verification and conditional `last_verified_at` commits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateBindingSnapshot {
+    /// Bound `@state` PostgreSQL cluster `system_identifier`.
+    pub state_system_identifier: String,
+    /// Bound `@state` database name.
+    pub state_database: String,
+    /// Canonical `@state` endpoint identity.
+    pub state_endpoint: String,
+    /// Bound `@state` timeline ID (`>= 1`).
+    pub state_timeline_id: i32,
+    /// Monotonic writer fence sequence (`>= 1`).
+    pub fence_seq: i64,
+    /// Opaque writer fence nonce (never printed in logs/errors).
+    pub fence_nonce: String,
+    /// Binding timestamp in Unix epoch milliseconds.
+    pub bound_at: i64,
+}

@@ -150,6 +150,12 @@ async fn migrate_keyring_tx(
     runtime_role: &str,
 ) -> Result<MigrationReport, StoreError> {
     acquire_migration_lock(tx, KEYRING_SCHEMA).await?;
+    // Acquire the exclusive keyring root advisory lock immediately after the schema migration
+    // lock and before touching any keyring table so concurrent DDL/RLS updates on
+    // `move_reservations` and `long_lived_keys` cannot invert table locks against `@state`
+    // rebind or other `"umbel_keyring:root"` writers (`KEYRING_SCHEMA -> AUTHORITY_REBIND_LOCK ->
+    // umbel_keyring:root -> keyring tables`).
+    acquire_migration_lock(tx, "umbel_keyring:root").await?;
     let existing = read_keyring_version_state(tx).await?;
     match existing {
         VersionState::EmptyTable => {
@@ -809,10 +815,31 @@ BEGIN
 END;
 $fn$;
 
+CREATE OR REPLACE FUNCTION umbel_keyring.lock_state_binding_shared()
+RETURNS void
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+    IF pg_catalog.current_setting('umbel.mode', true) IS DISTINCT FROM 'admin' THEN
+        RAISE EXCEPTION 'umbel.mode must be admin' USING ERRCODE = '42501';
+    END IF;
+    -- Acquire a table-level SHARE lock on `umbel_keyring.state_binding` so
+    -- `record_backup_verified_if_current` serializes at the database boundary against BOTH
+    -- first-binding `INSERT`s and fence-advance `UPDATE`s by direct runtime-role connections
+    -- that do not follow the advisory-lock protocol (D238), without blocking `SELECT` readers.
+    LOCK TABLE umbel_keyring.state_binding IN SHARE MODE;
+END;
+$fn$;
+
 REVOKE ALL ON FUNCTION umbel_keyring.move_status() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION umbel_keyring.move_status() TO {role_q};
 REVOKE ALL ON FUNCTION umbel_keyring.move_verification_status() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION umbel_keyring.move_verification_status() TO {role_q};
+REVOKE ALL ON FUNCTION umbel_keyring.lock_state_binding_shared() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION umbel_keyring.lock_state_binding_shared() TO {role_q};
 REVOKE ALL ON FUNCTION umbel_keyring.move_check_open(text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION umbel_keyring.move_check_open(text, text) TO {role_q};
 REVOKE ALL ON FUNCTION umbel_keyring.move_check_sealed(text, text, boolean) FROM PUBLIC;

@@ -349,17 +349,280 @@ fn pr2_review_pg_verify_context_and_conditional_record_guards_root_alloc_creatin
         .record_backup_verified_if_current(1_760_000_000_900, &report2.snapshot())
         .expect("fresh copy with completed root_alloc stamps cleanly");
 
-    // 5. Populated v2 `state_binding` row verifies cleanly on restored pool.
+    // 5. Same-tx self-verification check: pointing `verify_pg_keyring_pool` at the LIVE pool OR
+    //    omitting `live_system_identifier` MUST fail closed with `Invalid`.
+    let self_err = verify_pg_keyring_pool(&live_pool, ks.as_ref(), &naming, &expected, &ctx2)
+        .expect_err("verifying live pool against itself must fail closed");
+    assert!(
+        matches!(self_err, StoreError::Invalid(_)),
+        "got {self_err:?}"
+    );
+    let missing_id_err = verify_pg_keyring_pool(
+        &copy_pool,
+        ks.as_ref(),
+        &naming,
+        &expected,
+        &umbel_store_postgres::LivePgVerifyContext::default(),
+    )
+    .expect_err("verify_pg_keyring_pool must refuse missing live_system_identifier");
+    assert!(
+        matches!(missing_id_err, StoreError::Invalid(_)),
+        "got {missing_id_err:?}"
+    );
+
+    // 6. Unresolved allocations (`creating` period or `root_alloc` intent with `destroyed_at = -1`)
+    //    MUST be refused by `verify_pg_keyring_pool` even when copied into the backup matching live!
+    let creating_live = ks.create("umbel-p-inflight-101").expect("creating 101");
+    run_superuser_sql(
+        &live_cluster,
+        &format!(
+            "INSERT INTO umbel_keyring.period_keys (backend_id, period_id, key_handle, state, created_at) \
+             VALUES ('main', 101, '{}', 'creating', 100);",
+            creating_live.as_str()
+        ),
+    );
+    copy_tables_from_live();
+    let ctx_creating = live_kr.live_verify_context().expect("ctx creating");
+    let err_copy_creating =
+        verify_pg_keyring_pool(&copy_pool, ks.as_ref(), &naming, &expected, &ctx_creating)
+            .expect_err("copy containing unresolved `creating` period must fail with Conflict");
+    assert!(matches!(err_copy_creating, StoreError::Conflict { .. }));
+
+    let alloc_live = ks.create("umbel-root-inflight-101").expect("alloc 101");
+    run_superuser_sql(
+        &live_cluster,
+        &format!(
+            "DELETE FROM umbel_keyring.period_keys WHERE period_id = 101;\n\
+             INSERT INTO umbel_keyring.pending_key_destructions (key_handle, kind, created_at, destroyed_at) \
+             VALUES ('{}', 'root_alloc', 100, -1);",
+            alloc_live.as_str()
+        ),
+    );
+    copy_tables_from_live();
+    let ctx_alloc = live_kr.live_verify_context().expect("ctx alloc");
+    let err_copy_alloc =
+        verify_pg_keyring_pool(&copy_pool, ks.as_ref(), &naming, &expected, &ctx_alloc)
+            .expect_err("copy containing unresolved `root_alloc` intent must fail with Conflict");
+    assert!(matches!(err_copy_alloc, StoreError::Conflict { .. }));
+    // Clean up unresolved intent before state_binding checks.
+    run_superuser_sql(
+        &live_cluster,
+        &format!(
+            "DELETE FROM umbel_keyring.pending_key_destructions WHERE key_handle = '{}';",
+            alloc_live.as_str()
+        ),
+    );
+
+    // 7. `umbel_keyring.state_binding` verification:
+    //    (a) Extra binding row in copy when live is unbound -> Corrupt.
+    copy_tables_from_live();
     run_superuser_sql(
         &copy_cluster,
         "INSERT INTO umbel_keyring.state_binding \
              (id, state_system_identifier, state_database, state_endpoint, state_timeline_id, fence_seq, fence_nonce, bound_at) \
              VALUES (1, '7400000000000000001', 'umbel_state', '127.0.0.1:5432', 1, 2, 'nonce-ok', 1760000000900);",
     );
-    verify_pg_keyring_pool(&copy_pool, ks.as_ref(), &naming, &expected, &ctx2)
-        .expect("restored pool with valid state_binding row verifies cleanly");
+    let ctx_unbound = live_kr.live_verify_context().expect("ctx unbound");
+    assert!(matches!(
+        verify_pg_keyring_pool(&copy_pool, ks.as_ref(), &naming, &expected, &ctx_unbound),
+        Err(StoreError::Corrupt(_))
+    ));
 
-    // 6. Schema v3 `move_reservations` state + revision verification:
+    //    (b) Live bound, copy missing binding row -> Corrupt.
+    run_superuser_sql(
+        &live_cluster,
+        "INSERT INTO umbel_keyring.state_binding \
+             (id, state_system_identifier, state_database, state_endpoint, state_timeline_id, fence_seq, fence_nonce, bound_at) \
+             VALUES (1, '7400000000000000001', 'umbel_state', '127.0.0.1:5432', 1, 2, 'nonce-ok', 1760000000900);",
+    );
+    run_superuser_sql(&copy_cluster, "DELETE FROM umbel_keyring.state_binding;");
+    let ctx_bound = live_kr.live_verify_context().expect("ctx bound");
+    assert!(matches!(
+        verify_pg_keyring_pool(&copy_pool, ks.as_ref(), &naming, &expected, &ctx_bound),
+        Err(StoreError::Corrupt(_))
+    ));
+
+    //    (c) Live bound (fence_seq=2), copy has stale fence_seq=1 -> Corrupt.
+    run_superuser_sql(
+        &copy_cluster,
+        "INSERT INTO umbel_keyring.state_binding \
+             (id, state_system_identifier, state_database, state_endpoint, state_timeline_id, fence_seq, fence_nonce, bound_at) \
+             VALUES (1, '7400000000000000001', 'umbel_state', '127.0.0.1:5432', 1, 1, 'nonce-old', 1760000000800);",
+    );
+    assert!(matches!(
+        verify_pg_keyring_pool(&copy_pool, ks.as_ref(), &naming, &expected, &ctx_bound),
+        Err(StoreError::Corrupt(_))
+    ));
+
+    //    (d) Matching state_binding verifies AND stamps; advancing live fence_seq after snapshot
+    //        blocks `record_backup_verified_if_current` with Conflict!
+    run_superuser_sql(
+        &copy_cluster,
+        "UPDATE umbel_keyring.state_binding SET fence_seq = 2, fence_nonce = 'nonce-ok', bound_at = 1760000000900 WHERE id = 1;",
+    );
+    let report_bound =
+        verify_pg_keyring_pool(&copy_pool, ks.as_ref(), &naming, &expected, &ctx_bound)
+            .expect("matching state_binding verifies cleanly");
+    live_kr
+        .record_backup_verified_if_current(1_760_000_001_000, &report_bound.snapshot())
+        .expect("matching state_binding stamps cleanly");
+    run_superuser_sql(
+        &live_cluster,
+        "UPDATE umbel_keyring.state_binding SET fence_seq = 3, fence_nonce = 'nonce-newer' WHERE id = 1;",
+    );
+    let err_rebound = live_kr
+        .record_backup_verified_if_current(1_760_000_001_100, &report_bound.snapshot())
+        .expect_err("stale state_binding snapshot must be rejected after fence_seq advances");
+    assert!(matches!(err_rebound, StoreError::Conflict { .. }));
+
+    //    (e) D238 two-connection race regression: a direct runtime-role connection skipping ALL
+    //        advisory locks must still serialize at the database boundary against
+    //        `record_backup_verified_if_current` for BOTH (1) a first `INSERT` into an empty
+    //        `state_binding` table and (2) an `UPDATE` advancing `fence_seq`/`fence_nonce`.
+    let run_runtime_state_binding_race = |writer_sql: &'static str,
+                                          snap: umbel_store_postgres::VerifiedBackupSnapshot,
+                                          stamp_ms: i64| {
+        let verifier_pool = live_pool.clone();
+        let verifier_ks = ks.clone();
+        let verifier_clock = clock.clone();
+        let writer_pool = live_pool.inner().clone();
+        let poll_pool = live_pool.inner().clone();
+        let (verifier_res, waiter_observed) = live_pool
+            .runtime()
+            .block_on(async move {
+                let mut writer_client = writer_pool.get().await.expect("runtime writer client");
+                let writer_tx = begin_write_tx(&mut writer_client, TxMode::Admin)
+                    .await
+                    .expect("begin runtime state_binding writer tx");
+                // Deliberately acquire ZERO advisory locks — only direct runtime SQL on
+                // `umbel_keyring.state_binding`.
+                writer_tx
+                    .execute(writer_sql, &[])
+                    .await
+                    .expect("execute direct runtime state_binding mutation");
+
+                let handle = std::thread::spawn(move || {
+                    let kr =
+                        PostgresKeyring::new(verifier_pool, verifier_ks).with_clock(verifier_clock);
+                    kr.record_backup_verified_if_current(stamp_ms, &snap)
+                });
+
+                // Wait until PostgreSQL reports the verifier blocked on `ShareLock` on
+                // `umbel_keyring.state_binding`.
+                let mut saw_waiter = false;
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                while std::time::Instant::now() < deadline {
+                    let poll_client = poll_pool.get().await.expect("poll client");
+                    let waiting: bool = poll_client
+                        .query_one(
+                            "SELECT EXISTS ( \
+                                 SELECT 1 FROM pg_catalog.pg_locks \
+                                 WHERE locktype OPERATOR(pg_catalog.=) 'relation' \
+                                   AND relation OPERATOR(pg_catalog.=) 'umbel_keyring.state_binding'::pg_catalog.regclass \
+                                   AND mode OPERATOR(pg_catalog.=) 'ShareLock' \
+                                   AND NOT granted \
+                             )",
+                            &[],
+                        )
+                        .await
+                        .expect("query pg_locks for state_binding ShareLock waiter")
+                        .get(0);
+                    if waiting {
+                        saw_waiter = true;
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+
+                writer_tx.commit().await.expect("commit direct runtime state_binding write");
+                let res = handle.join().expect("join verifier thread");
+                Ok::<_, StoreError>((res, saw_waiter))
+            })
+            .expect("state_binding race harness");
+        assert!(
+            waiter_observed,
+            "verifier thread must block on ShareLock on umbel_keyring.state_binding before runtime writer commits"
+        );
+        match verifier_res {
+            Err(StoreError::Conflict { current }) => {
+                let msg = current.unwrap_or_default();
+                assert!(
+                    msg.contains("state_binding"),
+                    "waiting verifier must reject via fresh-snapshot state_binding check, got: {msg}"
+                );
+            }
+            other => panic!(
+                "waiting verifier must fail with Conflict after concurrent runtime state_binding write, got: {other:?}"
+            ),
+        }
+    };
+
+    // Race 1: direct runtime-role first `INSERT` while live was verified unbound.
+    run_superuser_sql(&live_cluster, "DELETE FROM umbel_keyring.state_binding;");
+    run_superuser_sql(&copy_cluster, "DELETE FROM umbel_keyring.state_binding;");
+    run_superuser_sql(
+        &live_cluster,
+        "UPDATE umbel_keyring.state SET last_verified_at = NULL WHERE id = 1;",
+    );
+    let ctx_unbound_race = live_kr.live_verify_context().expect("ctx unbound race");
+    let snap_unbound_race = verify_pg_keyring_pool(
+        &copy_pool,
+        ks.as_ref(),
+        &naming,
+        &expected,
+        &ctx_unbound_race,
+    )
+    .expect("unbound copy verifies before insert race")
+    .snapshot();
+    run_runtime_state_binding_race(
+        "INSERT INTO umbel_keyring.state_binding \
+             (id, state_system_identifier, state_database, state_endpoint, state_timeline_id, fence_seq, fence_nonce, bound_at) \
+             VALUES (1, '7400000000000000001', 'umbel_state', '127.0.0.1:5432', 1, 1, 'nonce-first', 1760000001120)",
+        snap_unbound_race,
+        1_760_000_001_125,
+    );
+    assert_eq!(
+        live_kr
+            .root_key_info()
+            .expect("root info after first-insert race")
+            .last_verified_at_ms,
+        None,
+        "first-insert race must not stamp last_verified_at"
+    );
+
+    // Race 2: direct runtime-role fence `UPDATE` while live was verified at fence_seq=1.
+    run_superuser_sql(
+        &copy_cluster,
+        "INSERT INTO umbel_keyring.state_binding \
+             (id, state_system_identifier, state_database, state_endpoint, state_timeline_id, fence_seq, fence_nonce, bound_at) \
+             VALUES (1, '7400000000000000001', 'umbel_state', '127.0.0.1:5432', 1, 1, 'nonce-first', 1760000001120);",
+    );
+    let ctx_bound_race = live_kr.live_verify_context().expect("ctx bound race");
+    let snap_bound_race =
+        verify_pg_keyring_pool(&copy_pool, ks.as_ref(), &naming, &expected, &ctx_bound_race)
+            .expect("bound copy verifies before update race")
+            .snapshot();
+    run_runtime_state_binding_race(
+        "UPDATE umbel_keyring.state_binding \
+             SET fence_seq = 2, fence_nonce = 'nonce-second', bound_at = 1760000001130 \
+             WHERE id = 1",
+        snap_bound_race,
+        1_760_000_001_135,
+    );
+    assert_eq!(
+        live_kr
+            .root_key_info()
+            .expect("root info after fence-update race")
+            .last_verified_at_ms,
+        None,
+        "fence-update race must not stamp last_verified_at"
+    );
+
+    // Clear test `state_binding` rows on both live and copy before section 8 (`move_reservations`).
+    run_superuser_sql(&live_cluster, "DELETE FROM umbel_keyring.state_binding;");
+    run_superuser_sql(&copy_cluster, "DELETE FROM umbel_keyring.state_binding;");
+
+    // 8. Schema v3 `move_reservations` state + revision verification:
     //    (a) Open-to-open attempt-token rotation clears `last_verified_at`, advances `revision`,
     //        and rejects both the pre-rotation snapshot and the pre-rotation restored copy pool.
     //    (b) A concurrent `record_backup_verified_if_current` ALREADY waiting on `"umbel_keyring:root"`
@@ -398,7 +661,7 @@ fn pr2_review_pg_verify_context_and_conditional_record_guards_root_alloc_creatin
         .record_backup_verified_if_current(1_760_000_001_100, &rep_open_v1.snapshot())
         .expect("stamp while open v1");
 
-    // 6a. Rotate open attempt token (`tok-v1` -> `tok-v2`): same `open:mv-verify` state, new revision.
+    // 8a. Rotate open attempt token (`tok-v1` -> `tok-v2`): same `open:mv-verify` state, new revision.
     run_superuser_sql(
         &live_cluster,
         "SET LOCAL umbel.mode = 'admin'; \
@@ -426,7 +689,7 @@ fn pr2_review_pg_verify_context_and_conditional_record_guards_root_alloc_creatin
             .expect_err("pre-rotation open copy pool must fail verification after token rotation");
     assert!(matches!(err_rotated_pool, StoreError::Corrupt(_)));
 
-    // 6b. Refresh copy to `tok-v2` and verify concurrent `move_seal` vs waiting verifier.
+    // 8b. Refresh copy to `tok-v2` and verify concurrent `move_seal` vs waiting verifier.
     copy_tables_from_live();
     let rev2 = live_kr.root_key_info().expect("root info rev2").generation;
     run_superuser_sql(
@@ -545,7 +808,7 @@ fn pr2_review_pg_verify_context_and_conditional_record_guards_root_alloc_creatin
             .expect_err("open copy pool must fail verification against sealed live keyring");
     assert!(matches!(err_stale_pool, StoreError::Corrupt(_)));
 
-    // 7. Release live move reservation and downgrade copy to legacy v2 schema (no move_reservations
+    // 9. Release live move reservation and downgrade copy to legacy v2 schema (no move_reservations
     //    table/functions): v2 restored pool MUST still verify cleanly against live v3 when idle.
     run_superuser_sql(
         &live_cluster,

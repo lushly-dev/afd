@@ -11,9 +11,6 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-#[cfg(not(unix))]
-use std::fs::File;
-use std::io::Read;
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
@@ -23,6 +20,7 @@ use zeroize::Zeroizing;
 
 use crate::connect::PgPool;
 use crate::error::{map_pg_error, map_pool_error};
+use crate::file_guard::read_regular_file_capped;
 use crate::keyring::dump_sql::{
     DumpEpochRow, DumpLongLivedRow, DumpPendingDestructionRow, parse_pg_keyring_dump,
 };
@@ -34,11 +32,12 @@ use crate::keyring::pg_migrate::{
 };
 use crate::keyring::postgres::{epoch_key_aad, long_lived_aad};
 use crate::keyring::{
-    ATTEST_KEY, EpochState, KeyringKind, NAMING_KEY, STATE_LOOKUP_KEY, VerifiedBackupSnapshot,
+    ATTEST_KEY, EpochState, KeyringKind, NAMING_KEY, STATE_LOOKUP_KEY, StateBindingSnapshot,
+    VerifiedBackupSnapshot,
 };
 use crate::keyservice::{KeyHandle, KeyService, KeyServiceError, KeyState};
 use crate::seal::KEY_BYTES;
-use crate::tx::{TxAccess, begin_read_tx};
+use crate::tx::{AdvisoryNamespace, TxAccess, advisory_lock_key, begin_read_tx};
 
 /// Maximum size of a `pg_dump` SQL file accepted by `store-keyring-verify` (64 MiB).
 const MAX_DUMP_BYTES: u64 = 64 * 1024 * 1024;
@@ -68,6 +67,11 @@ pub struct LivePgVerifyContext {
     /// (`"<state>:<move_id>:<revision>"`, never holding `attempt_token`), `None` when absent or on
     /// v2 keyrings.
     pub live_move_reservation: Option<String>,
+    /// Live `umbel_keyring.state_binding` row (`Some` when bound on a shared deployment).
+    pub live_state_binding: Option<StateBindingSnapshot>,
+    /// Live keyring cluster `pg_control_system().system_identifier`, verified on the exact same
+    /// connection/transaction as restored-pool verification to refuse self-verification.
+    pub live_system_identifier: Option<String>,
 }
 
 /// Summary returned by keyring backup verification (never carries key bytes or credentials).
@@ -110,6 +114,8 @@ pub struct KeyringVerifyReport {
     /// Redacted move reservation verification status verified in the copy
     /// (`"<state>:<move_id>:<revision>"`, never holding `attempt_token`).
     pub verified_move_reservation: Option<String>,
+    /// Verified `umbel_keyring.state_binding` row (`Some` when bound on a shared deployment).
+    pub verified_state_binding: Option<StateBindingSnapshot>,
 }
 
 impl KeyringVerifyReport {
@@ -127,6 +133,7 @@ impl KeyringVerifyReport {
             verified_pending_periods: self.verified_pending_periods.clone(),
             verified_creating_periods: self.verified_creating_periods.clone(),
             expected_move_reservation: self.verified_move_reservation.clone(),
+            verified_state_binding: self.verified_state_binding.clone(),
         }
     }
 }
@@ -221,6 +228,19 @@ pub fn verify_pg_keyring_pool(
     live_ctx: &LivePgVerifyContext,
 ) -> Result<KeyringVerifyReport, StoreError> {
     umbel_store::blocking::check()?;
+    let live_sys_id = live_ctx
+        .live_system_identifier
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            StoreError::Invalid(
+                "verify_pg_keyring_pool requires a non-empty live_ctx.live_system_identifier \
+                 (obtain LivePgVerifyContext via PostgresKeyring::live_verify_context)"
+                    .to_owned(),
+            )
+        })?
+        .to_owned();
     let pool = copy_pool.inner().clone();
     let (
         schema_version,
@@ -231,9 +251,45 @@ pub fn verify_pg_keyring_pool(
         epochs,
         pending_destructions,
         move_reservation,
+        copy_state_binding,
     ) = copy_pool.runtime().block_on(async move {
         let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
         let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
+        let copy_id_row = tx
+            .query_one(
+                "SELECT system_identifier::text FROM pg_catalog.pg_control_system()",
+                &[],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?;
+        let copy_id: String =
+            try_col::<String>(&copy_id_row, 0, "pg_control_system.system_identifier")?
+                .trim()
+                .to_owned();
+        if copy_id.is_empty() {
+            return Err(StoreError::Corrupt(
+                "restored keyring cluster reported an empty system_identifier".to_owned(),
+            ));
+        }
+        if copy_id == live_sys_id {
+            return Err(StoreError::Invalid(
+                "refusing to verify the live keyring cluster against itself; \
+                 point `from` at a pg_dump file or a separately restored keyring cluster"
+                    .to_owned(),
+            ));
+        }
+        // Acquire the shared `"umbel_keyring:root"` advisory lock BEFORE reading
+        // `umbel_keyring.schema_version` (and before `move_verification_status()`, which also
+        // takes the same shared root lock) so a concurrent `migrate_keyring_tx` on the restored
+        // database (`KEYRING_SCHEMA -> umbel_keyring:root -> keyring tables`) cannot deadlock on
+        // `schema_version`.
+        let (rk1, rk2) = advisory_lock_key(AdvisoryNamespace::Migration, "umbel_keyring:root");
+        tx.execute(
+            "SELECT pg_catalog.pg_advisory_xact_lock_shared($1, $2)",
+            &[&rk1, &rk2],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
         let version = match read_keyring_version_state(&tx).await? {
             VersionState::MissingTable => {
                 return Err(StoreError::SchemaMismatch {
@@ -453,33 +509,43 @@ pub fn verify_pg_keyring_pool(
                 "keyring copy umbel_keyring.state_binding must contain at most one row".to_owned(),
             ));
         }
-        if let Some(row) = sb_rows.first() {
+        let copy_state_binding = if let Some(row) = sb_rows.first() {
             if try_col::<i16>(row, 0, "state_binding.id")? != 1 {
                 return Err(StoreError::Corrupt(
                     "keyring copy umbel_keyring.state_binding.id must equal 1".to_owned(),
                 ));
             }
-            let _ = (
-                try_col::<String>(row, 1, "state_binding.state_system_identifier")?,
-                try_col::<String>(row, 2, "state_binding.state_database")?,
-                try_col::<String>(row, 3, "state_binding.state_endpoint")?,
-            );
-            if try_col::<i32>(row, 4, "state_binding.state_timeline_id")? < 1 {
+            let state_system_identifier =
+                try_col::<String>(row, 1, "state_binding.state_system_identifier")?;
+            let state_database = try_col::<String>(row, 2, "state_binding.state_database")?;
+            let state_endpoint = try_col::<String>(row, 3, "state_binding.state_endpoint")?;
+            let state_timeline_id = try_col::<i32>(row, 4, "state_binding.state_timeline_id")?;
+            if state_timeline_id < 1 {
                 return Err(StoreError::Corrupt(
                     "keyring copy umbel_keyring.state_binding.state_timeline_id must be >= 1"
                         .to_owned(),
                 ));
             }
-            if try_col::<i64>(row, 5, "state_binding.fence_seq")? < 1 {
+            let fence_seq = try_col::<i64>(row, 5, "state_binding.fence_seq")?;
+            if fence_seq < 1 {
                 return Err(StoreError::Corrupt(
                     "keyring copy umbel_keyring.state_binding.fence_seq must be >= 1".to_owned(),
                 ));
             }
-            let _ = (
-                try_col::<String>(row, 6, "state_binding.fence_nonce")?,
-                try_col::<i64>(row, 7, "state_binding.bound_at")?,
-            );
-        }
+            let fence_nonce = try_col::<String>(row, 6, "state_binding.fence_nonce")?;
+            let bound_at = try_col::<i64>(row, 7, "state_binding.bound_at")?;
+            Some(StateBindingSnapshot {
+                state_system_identifier,
+                state_database,
+                state_endpoint,
+                state_timeline_id,
+                fence_seq,
+                fence_nonce,
+                bound_at,
+            })
+        } else {
+            None
+        };
         tx.commit().await.map_err(|e| map_pg_error(&e))?;
         Ok((
             version,
@@ -490,6 +556,7 @@ pub fn verify_pg_keyring_pool(
             epochs,
             pending_destructions,
             move_reservation,
+            copy_state_binding,
         ))
     })?;
 
@@ -503,6 +570,7 @@ pub fn verify_pg_keyring_pool(
         &epochs,
         &pending_destructions,
         move_reservation.as_deref(),
+        copy_state_binding,
         key_service,
         live_naming_key,
         expected_live_epochs,
@@ -527,7 +595,7 @@ pub fn verify_pg_keyring_dump(
     live_ctx: &LivePgVerifyContext,
 ) -> Result<KeyringVerifyReport, StoreError> {
     umbel_store::blocking::check()?;
-    let bytes = read_regular_file_capped(dump_path, MAX_DUMP_BYTES)?;
+    let bytes = read_regular_file_capped(dump_path, MAX_DUMP_BYTES, "keyring dump")?;
     let text = String::from_utf8(bytes).map_err(|e| {
         StoreError::Corrupt(format!(
             "keyring dump `{}` is not valid UTF-8 SQL: {e}",
@@ -588,6 +656,7 @@ pub fn verify_pg_keyring_dump(
         &parsed.epochs,
         &parsed.pending_destructions,
         parsed.move_reservation.as_deref(),
+        parsed.state_binding,
         key_service,
         live_naming_key,
         expected_live_epochs,
@@ -606,6 +675,7 @@ fn verify_pg_keyring_rows(
     epochs: &[DumpEpochRow],
     pending_destructions: &[DumpPendingDestructionRow],
     backup_move_reservation: Option<&str>,
+    copy_state_binding: Option<StateBindingSnapshot>,
     key_service: &dyn KeyService,
     live_naming_key: &[u8; KEY_BYTES],
     expected_live_epochs: &[(String, String, u64)],
@@ -615,6 +685,20 @@ fn verify_pg_keyring_rows(
         return Err(StoreError::Corrupt(
             "keyring copy move_reservations state does not match live keyring".to_owned(),
         ));
+    }
+    if copy_state_binding != live_ctx.live_state_binding {
+        let msg = match (&live_ctx.live_state_binding, &copy_state_binding) {
+            (Some(_), None) => {
+                "keyring copy is missing the live deployment's umbel_keyring.state_binding row"
+            }
+            (None, Some(_)) => {
+                "keyring copy contains an unexpected umbel_keyring.state_binding row absent from live keyring"
+            }
+            _ => {
+                "keyring copy umbel_keyring.state_binding does not match the live deployment's @state authority binding or fence"
+            }
+        };
+        return Err(StoreError::Corrupt(msg.to_owned()));
     }
     if !root_handle_raw.starts_with(ROOT_KEY_PREFIX) {
         return Err(StoreError::Corrupt(format!(
@@ -695,7 +779,7 @@ fn verify_pg_keyring_rows(
     //   copy cannot hide an unfinished destruction.
     // - Every unfinished live `destroying` period MUST be covered by the copy.
     let mut verified_pending_periods = HashSet::new();
-    let mut verified_creating_periods = HashSet::new();
+    let verified_creating_periods = HashSet::new();
     for ((backend_id, period_id), (p_handle_raw, p_state)) in periods {
         if !p_handle_raw.starts_with(PERIOD_KEY_PREFIX) {
             return Err(StoreError::Corrupt(format!(
@@ -706,26 +790,17 @@ fn verify_pg_keyring_rows(
         match p_state.as_str() {
             "active" => {}
             "creating" => {
-                if live_ctx
-                    .live_creating_periods
-                    .get(&(backend_id.clone(), *period_id))
-                    .map(String::as_str)
-                    != Some(p_handle_raw.as_str())
-                {
-                    return Err(StoreError::Corrupt(
-                        "keyring copy creating period_keys row does not match any live creating period reservation"
+                // Refuse to verify/stamp any copy containing an unresolved `creating` period
+                // reservation: if that allocation subsequently commits on the live cluster,
+                // recovery on an independently restored copy would treat the live handle as an
+                // orphan and destroy it on the shared key service.
+                return Err(StoreError::Conflict {
+                    current: Some(
+                        "keyring copy contains an unresolved `creating` period allocation; \
+                         wait for the allocation to settle and take a fresh keyring backup"
                             .to_owned(),
-                    ));
-                }
-                match key_service.state(&p_handle) {
-                    Ok(_) | Err(KeyServiceError::KeyDestroyed(_)) => {}
-                    Err(e) => return Err(map_backup_ks_err(e, "period_keys.key_handle")),
-                }
-                verified_creating_periods.insert((
-                    backend_id.clone(),
-                    *period_id,
-                    p_handle_raw.clone(),
-                ));
+                    ),
+                });
             }
             "destroying" => {
                 if live_ctx
@@ -907,18 +982,30 @@ fn verify_pg_keyring_rows(
                 "pending_key_destructions references active root key".to_owned(),
             ));
         }
-        let is_inflight_alloc = pd.kind == "root_alloc" && pd.destroyed_at == Some(-1);
-        if pd.destroyed_at.is_none() || is_inflight_alloc {
+        let is_inflight_alloc = pd.kind == "root_alloc" && pd.destroyed_at.is_none_or(|ts| ts < 0);
+        if is_inflight_alloc {
+            // Refuse to verify/stamp any copy containing an unresolved `root_alloc` intent: if
+            // that root rotation subsequently commits on the live cluster, recovery on an
+            // independently restored copy would treat the live root handle as an orphan and
+            // destroy it on the shared key service.
+            return Err(StoreError::Conflict {
+                current: Some(
+                    "keyring copy contains an unresolved `root_alloc` allocation intent; \
+                     wait for root rotation to settle and take a fresh keyring backup"
+                        .to_owned(),
+                ),
+            });
+        }
+        if pd.destroyed_at.is_none() {
             match key_service.state(&handle) {
                 Ok(_) => {}
-                Err(KeyServiceError::KeyDestroyed(_)) if pd.kind == "root_alloc" => {}
                 Err(e) => {
                     return Err(map_backup_ks_err(e, "pending_key_destructions.key_handle"));
                 }
             }
             if !live_ctx.live_retired_roots.contains(handle.as_str()) {
                 return Err(StoreError::Corrupt(
-                    "unfinished pending_key_destructions row does not match any retired/allocating root key recorded on the live keyring"
+                    "unfinished pending_key_destructions row does not match any retired root key recorded on the live keyring"
                         .to_owned(),
                 ));
             }
@@ -980,59 +1067,8 @@ fn verify_pg_keyring_rows(
         verified_pending_periods,
         verified_creating_periods,
         verified_move_reservation: backup_move_reservation.map(str::to_owned),
+        verified_state_binding: copy_state_binding,
     })
-}
-
-fn read_regular_file_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, StoreError> {
-    #[cfg(unix)]
-    let file = {
-        use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
-        let f = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc_o_nofollow_nonblock())
-            .open(path)
-            .map_err(|e| StoreError::Invalid(format!("cannot open `{}`: {e}", path.display())))?;
-        let meta = f
-            .metadata()
-            .map_err(|e| StoreError::Io(format!("stat `{}`: {e}", path.display())))?;
-        if !meta.file_type().is_file() || meta.file_type().is_fifo() {
-            return Err(StoreError::Invalid(format!(
-                "`{}` must be a regular file",
-                path.display()
-            )));
-        }
-        f
-    };
-    #[cfg(not(unix))]
-    let file = {
-        let meta = fs::symlink_metadata(path)
-            .map_err(|e| StoreError::Invalid(format!("cannot stat `{}`: {e}", path.display())))?;
-        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-            return Err(StoreError::Invalid(format!(
-                "`{}` must be a regular file",
-                path.display()
-            )));
-        }
-        File::open(path)
-            .map_err(|e| StoreError::Invalid(format!("cannot open `{}`: {e}", path.display())))?
-    };
-
-    let mut out = Vec::new();
-    file.take(max_bytes + 1)
-        .read_to_end(&mut out)
-        .map_err(|e| StoreError::Io(format!("read `{}`: {e}", path.display())))?;
-    if out.len() as u64 > max_bytes {
-        return Err(StoreError::TooLarge(format!(
-            "keyring dump `{}` exceeds the {max_bytes}-byte verification limit",
-            path.display()
-        )));
-    }
-    Ok(out)
-}
-
-#[cfg(unix)]
-fn libc_o_nofollow_nonblock() -> i32 {
-    (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32
 }
 
 #[cfg(test)]
