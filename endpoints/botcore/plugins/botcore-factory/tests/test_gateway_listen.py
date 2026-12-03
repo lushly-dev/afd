@@ -373,7 +373,12 @@ def test_the_tracked_plist_has_no_owner_url():
 
 
 #: How each validation line may begin: the release's Python, run as a plain command.
-_PLAIN_STARTS = ("$PY -I -m ", "URL=$($PY -I -m ", "$ROOT/app/venv/bin/python -I -m ")
+_PLAIN_STARTS = (
+    "$PY -I -m ",
+    "URL=$($PY -I -m ",
+    "$ROOT/app/venv/bin/python -I -m ",
+    "$OPT/app/venv/bin/python -I -m ",
+)
 
 
 def _unguarded(text: str, needle: str) -> None:

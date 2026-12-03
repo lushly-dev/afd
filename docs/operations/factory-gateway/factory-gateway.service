@@ -1,0 +1,56 @@
+# The factory gateway as a systemd service on Linux. install-linux.sh renders the unit systemd
+# loads from this file and the host's /etc/factory-gateway/listen: ExecStart's --address and
+# --port values are placeholders, and the host's values never enter the repository.
+[Unit]
+Description=Factory gateway: the software factory's GitHub writes as one GitHub App
+Documentation=https://github.com/lushly-dev/afd/blob/main/docs/operations/factory-gateway.md
+# It binds the tailnet address, which exists once Tailscale is up. Started before that, it exits
+# and systemd starts it again after RestartSec, without end.
+Wants=network-online.target tailscaled.service
+After=network-online.target tailscaled.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=factorygw
+Group=factorygw
+UMask=0077
+Environment=HOME=/var/lib/factory-gateway
+Environment=PATH=/usr/bin:/bin:/usr/sbin:/sbin
+ExecStart=/opt/factory-gateway/app/venv/bin/factory-gateway-admin serve \
+  --data /var/lib/factory-gateway \
+  --config /etc/factory-gateway/gateway.json \
+  --address LISTEN_ADDRESS --port LISTEN_PORT \
+  --app-key /etc/factory-gateway/app.pem
+Restart=always
+RestartSec=30
+TimeoutStopSec=30
+# The log is the journal: journalctl -u factory-gateway.
+
+# Hardening that costs the gateway nothing: it writes only its data directory, runs git and
+# reaches GitHub and its callers over IP.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/factory-gateway
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target
