@@ -195,10 +195,15 @@ const SUITE_CONFIG = [
 			for (const pred of [
 				(s) => s.run.includes('theme:check'),
 				(s) => s.run.includes('lint:tokens'),
-				(s) => s.run.includes('test:browser'),
 			]) {
 				steps.push(local(find('loam', pred), { gate: 'run' }));
 			}
+			// CI splits the Chromium suite between the `loam` job (shard 1 and conformance) and the `chromium` job
+			// (shard 2, #3996); a local run takes it whole, as `test:browser`, so the step is its own, with no origin.
+			requireStepRun(wf, 'loam', 'test:browser:shard --shard=1/2');
+			requireStepRun(wf, 'loam', 'test:conformance');
+			requireStepRun(wf, 'chromium', 'test:browser:shard --shard=2/2');
+			steps.push({ gate: 'run', run: 'pnpm -F @lushly-dev/loam-web test:browser' });
 			steps.push(
 				local(
 					find('walk', (s) => s.run.includes('test:walk')),
