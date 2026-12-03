@@ -10,7 +10,11 @@
 //! and `last-error.json` in the state directory, which the next success removes. A memory problem
 //! never blocks a person's session.
 //!
-//! `umbel-hook print-settings <profile>` prints a harness's settings fragment and writes nothing;
+//! `--workspace <dir>` after an event names the workspace, and takes precedence over
+//! `UMBEL_WORKSPACE`.
+//!
+//! `umbel-hook print-settings <profile> [--workspace <dir>] [--merge <file>]` prints a harness's
+//! settings fragment, or the named settings file with it merged in, and writes nothing;
 //! `umbel-hook status` prints the last unresolved failure.
 //!
 //! `umbel-hook import <harness> <dir>` and `umbel-hook export <harness> <dir>` (section 10.5) move
@@ -48,7 +52,8 @@ pub const MAX_STDIN_BYTES: usize = 16 * 1024 * 1024;
 pub struct Environment {
     /// The Umbel binary to run (`UMBEL_BIN`, default [`DEFAULT_BIN`]).
     pub bin: OsString,
-    /// Passed as `--workspace` when set (`UMBEL_WORKSPACE`).
+    /// Passed as `--workspace` when set (`UMBEL_WORKSPACE`, or an event's own `--workspace`, which
+    /// takes precedence).
     pub workspace: Option<OsString>,
     /// The state directory, `$XDG_STATE_HOME/umbel-hook`, else `~/.local/state/umbel-hook`.
     /// `None` when neither variable is set: the hook then keeps no state and records no failure.
@@ -99,13 +104,14 @@ impl Profile {
     }
 }
 
-const USAGE: &str = "usage: umbel-hook <claude-code|generic> <event> [--sweep] | umbel-hook print-settings claude-code | umbel-hook status | umbel-hook import <harness> <dir> [--project p] [--class c] | umbel-hook export <harness> <dir> [--project p]";
+const USAGE: &str = "usage: umbel-hook <claude-code|generic> <event> [--workspace <dir>] [--sweep] | umbel-hook print-settings claude-code [--workspace <dir>] [--merge <settings.json>] | umbel-hook status | umbel-hook import <harness> <dir> [--project p] [--class c] | umbel-hook export <harness> <dir> [--project p]";
 
 /// Run `umbel-hook` with `args` (without the program name) and return its exit code.
 ///
 /// A hook event always returns 0, whatever fails; `print-settings` and `status` return 2 for a
-/// usage error; `import` and `export` return 1 when they fail and 2 for a usage error. Library
-/// callers, such as the exit test, pass the same arguments the binary gets.
+/// usage error, and `print-settings --merge` 1 for a file it cannot merge; `import` and `export`
+/// return 1 when they fail and 2 for a usage error. Library callers, such as the exit test, pass
+/// the same arguments the binary gets.
 pub fn run(
     args: &[OsString],
     environment: &Environment,
@@ -120,9 +126,24 @@ pub fn run(
     match words.first().map(String::as_str) {
         Some("print-settings") => {
             return match words.get(1).map(String::as_str) {
-                Some("claude-code") if words.len() == 2 => {
-                    let _ = writeln!(stdout, "{}", settings::claude_code());
-                    0
+                Some("claude-code") => {
+                    match settings::Options::parse(&args[2..]).and_then(|o| settings::print(&o)) {
+                        Ok(text) => {
+                            let _ = writeln!(stdout, "{text}");
+                            0
+                        }
+                        Err(refusal) => {
+                            let _ = writeln!(
+                                stderr,
+                                "umbel-hook: {}: {}. {}",
+                                refusal.code, refusal.message, refusal.suggestion
+                            );
+                            if refusal.exit == 2 {
+                                let _ = writeln!(stderr, "{USAGE}");
+                            }
+                            refusal.exit
+                        }
+                    }
                 }
                 Some("generic") => {
                     let _ = writeln!(
@@ -178,23 +199,23 @@ pub fn run(
             "invalid-arguments",
             "the first argument is claude-code, generic, print-settings, status, import or export",
         )),
-        Some(profile) => {
-            let flags = &words[2.min(words.len())..];
-            let sweep = flags.iter().any(|flag| flag == "--sweep");
-            if flags.iter().any(|flag| flag != "--sweep") {
-                Err(Failure::new(
-                    "invalid-arguments",
-                    "the only option is --sweep, on session-end",
-                ))
-            } else {
+        Some(profile) => match EventFlags::parse(&args[2.min(args.len())..]) {
+            Err(failure) => Err(failure),
+            Ok(flags) => {
+                let mut environment = environment.clone();
+                if flags.workspace.is_some() {
+                    environment.workspace = flags.workspace;
+                }
                 read_stdin(stdin).and_then(|input| match profile {
                     Profile::ClaudeCode => {
-                        claude_code::run(&event, sweep, &input, environment, stdout)
+                        claude_code::run(&event, flags.sweep, &input, &environment, stdout)
                     }
-                    Profile::Generic => generic::run(&event, sweep, &input, environment, stdout),
+                    Profile::Generic => {
+                        generic::run(&event, flags.sweep, &input, &environment, stdout)
+                    }
                 })
             }
-        }
+        },
     };
     let profile_name = profile.map_or("unknown", Profile::name);
     match outcome {
@@ -216,6 +237,39 @@ pub fn run(
     }
     let _ = stdout.flush();
     0
+}
+
+/// The options after a hook event: `--sweep`, and `--workspace <dir>`, which takes precedence
+/// over `UMBEL_WORKSPACE`.
+#[derive(Debug, Default)]
+struct EventFlags {
+    sweep: bool,
+    workspace: Option<OsString>,
+}
+
+impl EventFlags {
+    fn parse(args: &[OsString]) -> Result<Self, Failure> {
+        let mut flags = Self::default();
+        let mut iter = args.iter();
+        while let Some(arg) = iter.next() {
+            match arg.to_str() {
+                Some("--sweep") => flags.sweep = true,
+                Some("--workspace") if flags.workspace.is_none() => {
+                    let dir = iter.next().filter(|dir| !dir.is_empty()).ok_or_else(|| {
+                        Failure::new("invalid-arguments", "--workspace takes a directory")
+                    })?;
+                    flags.workspace = Some(dir.clone());
+                }
+                _ => {
+                    return Err(Failure::new(
+                        "invalid-arguments",
+                        "the options are --workspace <dir> and --sweep, on session-end",
+                    ));
+                }
+            }
+        }
+        Ok(flags)
+    }
 }
 
 /// The harness's stdin, as bytes, at most [`MAX_STDIN_BYTES`].
