@@ -525,9 +525,7 @@ pub(crate) fn commit_move_file_transition(
     }
 
     match (current.as_ref(), next.state) {
-        // -----------------------------------------------------------------
         // 1. From `None` (absent move.json)
-        // -----------------------------------------------------------------
         (None, MoveFileState::Copying) => {
             if mode != MoveWriteMode::MoveProtocol {
                 return Err(StoreError::invalid(
@@ -565,9 +563,7 @@ pub(crate) fn commit_move_file_transition(
             )));
         }
 
-        // -----------------------------------------------------------------
         // 2. From `Copying`
-        // -----------------------------------------------------------------
         (Some(cur), MoveFileState::Copying) if cur.state == MoveFileState::Copying => {
             if mode != MoveWriteMode::MoveProtocol {
                 return Err(StoreError::invalid(
@@ -622,9 +618,7 @@ pub(crate) fn commit_move_file_transition(
             let _ = authenticate_retirement_move_file(space, next, verifier)?;
         }
 
-        // -----------------------------------------------------------------
         // 3. From `Verified`
-        // -----------------------------------------------------------------
         (Some(cur), MoveFileState::Switched) if cur.state == MoveFileState::Verified => {
             if mode != MoveWriteMode::MoveProtocol {
                 return Err(StoreError::invalid(
@@ -656,9 +650,7 @@ pub(crate) fn commit_move_file_transition(
             let _ = authenticate_target_move_file(space, next, verifier)?;
         }
 
-        // -----------------------------------------------------------------
         // 4. From `Switched`
-        // -----------------------------------------------------------------
         (Some(cur), MoveFileState::Switched) if cur.state == MoveFileState::Switched => {
             // Only legal in-place `Switched -> Switched` update is recording the source's
             // completion (`moveRecord.state`: `Switched -> Retired`).
@@ -702,9 +694,7 @@ pub(crate) fn commit_move_file_transition(
             let _ = authenticate_retirement_move_file(space, next, verifier)?;
         }
 
-        // -----------------------------------------------------------------
         // 5. From `Retiring`
-        // -----------------------------------------------------------------
         (Some(cur), MoveFileState::Retired) if cur.state == MoveFileState::Retiring => {
             let _ = authenticate_retirement_move_file(space, cur, verifier)?;
             if next.move_id != cur.move_id
@@ -732,9 +722,7 @@ pub(crate) fn commit_move_file_transition(
             let _ = authenticate_retirement_move_file(space, next, verifier)?;
         }
 
-        // -----------------------------------------------------------------
         // 6. From `Retired`
-        // -----------------------------------------------------------------
         (Some(cur), MoveFileState::Copying) if cur.state == MoveFileState::Retired => {
             if mode != MoveWriteMode::MoveProtocol {
                 return Err(StoreError::invalid(
@@ -757,9 +745,7 @@ pub(crate) fn commit_move_file_transition(
             });
         }
 
-        // -----------------------------------------------------------------
         // 7. Every other `(from_state, to_state)` pair is FORBIDDEN.
-        // -----------------------------------------------------------------
         (Some(cur), _) => {
             return Err(StoreError::invalid(format!(
                 "illegal move.json state transition: {:?} -> {:?}",
@@ -990,24 +976,47 @@ fn observe_inner(ctx: &GateContext<'_>, no_db_probes: bool) -> Result<MoveState,
             let expected_sid = mf.store_id.as_deref().ok_or_else(|| {
                 StoreError::Corrupt("move.json target state missing storeId".to_owned())
             })?;
-            // Whenever `store.sqlite3` exists with a `meta` table, its `meta.store_id` MUST equal
-            // `move.json.storeId` (D240).
-            if let Some(snap) = store_snap.as_ref()
-                && snap.store_id.as_deref() != Some(expected_sid)
-            {
-                return Err(StoreError::Corrupt(format!(
-                    "store.sqlite3 meta.store_id disagrees with move.json storeId `{expected_sid}`"
-                )));
-            }
-            // Whenever `memoryStoreId` is stamped in `move.json` and `memory.sqlite3` is inspected,
-            // its `meta.store_id` MUST match `memoryStoreId`.
-            if let Some(expected_msid) = mf.memory_store_id.as_deref()
-                && let Some(msnap) = mem_snap.as_ref()
-                && msnap.store_id.as_deref() != Some(expected_msid)
-            {
-                return Err(StoreError::Corrupt(format!(
-                    "memory.sqlite3 meta.store_id disagrees with move.json memoryStoreId `{expected_msid}`"
-                )));
+            // Verify `store.sqlite3` and `memory.sqlite3` `meta.store_id` against `move.json`
+            // (D240); if an open connection points at an unlinked pre-move inode while the on-disk
+            // DB matches `move.json` (or is still absent during `copying`), return `Retired`
+            // (switched) or `Busy` (pre-switch) instead of false `Corrupt`.
+            let checks = [
+                (
+                    DATABASE_FILE,
+                    "storeId",
+                    Some(expected_sid),
+                    store_snap.as_ref(),
+                    ctx.store_conn.is_some(),
+                ),
+                (
+                    MEMORY_FILE,
+                    "memoryStoreId",
+                    mf.memory_store_id.as_deref(),
+                    mem_snap.as_ref(),
+                    ctx.mem_conn.is_some(),
+                ),
+            ];
+            for (db_file, field, expected, snap, has_open_conn) in checks {
+                if let (Some(exp), Some(s)) = (expected, snap)
+                    && s.store_id.as_deref() != Some(exp)
+                {
+                    if has_open_conn {
+                        let _turn = crate::limit::enter(ctx.limit, ctx.timeout)?;
+                        let disk = read_db_meta_unlocked(ctx.space_dir, db_file, read_store_id)?;
+                        if disk.as_ref().and_then(|o| o.as_deref()) == Some(exp)
+                            || (disk.is_none() && mf.state == MoveFileState::Copying)
+                        {
+                            return Err(if mf.state == MoveFileState::Switched {
+                                StoreError::Retired { to: None }
+                            } else {
+                                StoreError::Busy
+                            });
+                        }
+                    }
+                    return Err(StoreError::Corrupt(format!(
+                        "{db_file} meta.store_id disagrees with move.json {field} `{exp}`"
+                    )));
+                }
             }
             let effective_mem_id = mem_db_id.or_else(|| mf.memory_store_id.clone());
             if import_in_progress {

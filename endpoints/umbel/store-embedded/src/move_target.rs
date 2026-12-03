@@ -189,6 +189,15 @@ fn inspect_embedded_move_state_inner(
         Ok((sid, frz, is_empty))
     })? {
         has_store_db = true;
+        if let Some(ref mf) = move_file
+            && !mf.state.is_retiring_or_retired()
+            && let Some(ref expected_sid) = mf.store_id
+            && sid.as_deref() != Some(expected_sid.as_str())
+        {
+            return Err(StoreError::Corrupt(format!(
+                "store.sqlite3 meta.store_id `{sid:?}` disagrees with move.json storeId `{expected_sid}`"
+            )));
+        }
         if store_id.is_none() {
             store_id = sid;
         }
@@ -241,6 +250,15 @@ fn inspect_embedded_move_state_inner(
         }
         Ok((sid, frz, empty_mem))
     })? {
+        if let Some(ref mf) = move_file
+            && !mf.state.is_retiring_or_retired()
+            && let Some(ref expected_mem_sid) = mf.memory_store_id
+            && sid.as_deref() != Some(expected_mem_sid.as_str())
+        {
+            return Err(StoreError::Corrupt(format!(
+                "memory.sqlite3 meta.store_id `{sid:?}` disagrees with move.json memoryStoreId `{expected_mem_sid}`"
+            )));
+        }
         if store_id.is_none() {
             store_id = sid;
         }
