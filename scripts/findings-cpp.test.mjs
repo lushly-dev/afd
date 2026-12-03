@@ -1,13 +1,11 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
 	chmodSync,
-	closeSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
-	openSync,
 	readFileSync,
 	realpathSync,
 	rmSync,
@@ -782,7 +780,7 @@ add_test(NAME my_tests COMMAND $<TARGET_FILE:my_tests>)
 		mkdirSync(projectDir, { recursive: true });
 		const logDir = join(wt, 'logs');
 		mkdirSync(logDir, { recursive: true });
-		let lockedFd = null;
+		let holder = null;
 		let chmodLocked = false;
 		const settled = [];
 		const warnings = [];
@@ -820,9 +818,26 @@ add_test(NAME my_tests COMMAND $<TARGET_FILE:my_tests>)
 							);
 							const overlayPath = join(projectDir, '.afd-proof-overlay-1');
 							if (process.platform === 'win32') {
-								const lockFile = join(overlayPath, 'locked.tmp');
-								writeFileSync(lockFile, 'held');
-								lockedFd = openSync(lockFile, 'r');
+								// An open file handle does not stop the removal on Windows (Node opens files
+								// with share-delete, #3894); a process whose working directory is the folder does.
+								// Wait for the child to report in: 'spawn' fires before it holds the folder.
+								const child = spawn(
+									process.execPath,
+									['-e', "process.stdout.write('ready'); setInterval(() => {}, 1e9)"],
+									{ cwd: overlayPath, stdio: ['ignore', 'pipe', 'ignore'] }
+								);
+								holder = {
+									child,
+									gone: new Promise((resolve) => {
+										child.once('exit', resolve);
+										child.once('error', resolve);
+									}),
+								};
+								await new Promise((resolve, reject) => {
+									child.stdout.once('data', resolve);
+									child.once('error', reject);
+									child.once('exit', () => reject(new Error('the folder holder exited early')));
+								});
 							} else if (process.getuid?.() !== 0) {
 								chmodSync(projectDir, 0o555);
 								chmodLocked = true;
@@ -841,14 +856,20 @@ add_test(NAME my_tests COMMAND $<TARGET_FILE:my_tests>)
 			);
 			assert.equal(settled.length, 1);
 			assert.equal(settled[0].result, 'failed-as-expected');
-			if (lockedFd !== null || chmodLocked) {
+			if (holder !== null || chmodLocked) {
 				assert.ok(
 					warnings.some((msg) => msg.includes('.afd-proof-overlay-1')),
 					warnings.join('\n')
 				);
 			}
 		} finally {
-			if (lockedFd !== null) closeSync(lockedFd);
+			if (holder !== null) {
+				const { child, gone } = holder;
+				if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+					child.kill();
+					await gone;
+				}
+			}
 			if (chmodLocked) chmodSync(projectDir, 0o755);
 		}
 	});
