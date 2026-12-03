@@ -44,6 +44,10 @@ mod versions;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 
+#[cfg(feature = "store-postgres")]
+pub use backends::{
+    OrphanedKeyHandle, RotationSchedulerConfig, RotationSchedulerHandle, SchedulerStats,
+};
 pub use host::{Host, HostBuilder, HostError, RESERVED_VERBS, SPACE_NOT_FOUND};
 pub use journal_policy::{
     AHEAD_VERSION, DEFAULT_BUFFER, DISPATCH_ID_MISSING, JOURNAL_UNAVAILABLE, JournalHealth,

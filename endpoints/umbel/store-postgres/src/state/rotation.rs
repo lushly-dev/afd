@@ -2,13 +2,16 @@
 //! ([`PgDeploymentRegistry`]) (phase 6 specification, sections 4.7, 5.3, 5.4 and 5.6).
 
 use std::collections::HashMap;
+use std::fmt;
+use std::sync::Arc;
 
 use umbel_store::StoreError;
 use umbel_store::admin::{KeyEpochStatus, RotateStepResult};
 
+use crate::clock::{PgClock, system_clock};
 use crate::connect::{PgAdminConnection, PgDedicatedConnection};
 use crate::error::map_pg_error;
-use crate::keyring::{EpochState, PeriodAllocation};
+use crate::keyring::{EpochAllocError, EpochState, PeriodAllocation};
 use crate::keyservice::now_ms;
 use crate::rotation::{MAX_ROTATE_BATCH, RotationLease};
 use crate::seal::{EpochKey, LookupKey};
@@ -78,16 +81,35 @@ fn parse_major_minor(raw: &str) -> Option<(u64, u64)> {
 
 /// Epoch initialization, crash-safe 4-step rotation, reference-checked destruction, and emptiness
 /// checks for the `@state` schema.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PgStateKeyAdmin {
-    ctx: PgStateContext,
+    pub(super) ctx: PgStateContext,
+    pub(super) clock: Arc<dyn PgClock>,
+}
+
+impl fmt::Debug for PgStateKeyAdmin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PgStateKeyAdmin")
+            .field("ctx", &self.ctx)
+            .finish_non_exhaustive()
+    }
 }
 
 impl PgStateKeyAdmin {
-    /// Construct a [`PgStateKeyAdmin`] for `ctx`.
+    /// Construct a [`PgStateKeyAdmin`] for `ctx` using the system clock.
     #[must_use]
     pub fn new(ctx: PgStateContext) -> Self {
-        Self { ctx }
+        Self {
+            ctx,
+            clock: system_clock(),
+        }
+    }
+
+    /// Override the clock used for scheduled rotation and recovery-window calculations.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn PgClock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// Provision epoch `1` for a newly created, empty `@state` schema — or verify the existing
@@ -165,10 +187,11 @@ impl PgStateKeyAdmin {
             .unwrap_or(head.current_epoch);
         let interval_ms =
             i64::try_from(self.ctx.rotate_hours().saturating_mul(3_600_000)).unwrap_or(i64::MAX);
+        let now = self.clock.now_ms();
         let rotation_overdue = entries
             .iter()
             .find(|e| e.epoch == head.current_epoch)
-            .is_some_and(|cur| now_ms().saturating_sub(cur.created_at) >= interval_ms);
+            .is_some_and(|cur| now.saturating_sub(cur.created_at) >= interval_ms);
         let mut live = head.live_epochs.clone();
         live.sort_unstable();
         live.dedup();
@@ -435,13 +458,16 @@ impl PgStateKeyAdmin {
         )
     }
 
-    fn scheduled_period_id(&self, ts_ms: i64) -> u64 {
+    pub(super) fn scheduled_period_id(&self, ts_ms: i64) -> u64 {
         let interval_ms = self.ctx.rotate_hours().saturating_mul(3_600_000).max(1);
         let non_neg = u64::try_from(ts_ms).unwrap_or(0);
         non_neg / interval_ms
     }
 
-    fn read_head_on(&self, conn: &PgDedicatedConnection) -> Result<StateHeadRow, StoreError> {
+    pub(super) fn read_head_on(
+        &self,
+        conn: &PgDedicatedConnection,
+    ) -> Result<StateHeadRow, StoreError> {
         let schema = self.ctx.schema().clone();
         conn.with_client(move |client_mutex| async move {
             let mut client = client_mutex.lock().await;
@@ -501,7 +527,7 @@ impl PgStateKeyAdmin {
         }
 
         let interval_ms = self.ctx.rotate_hours().saturating_mul(3_600_000).max(1);
-        let scheduled = self.scheduled_period_id(now_ms());
+        let scheduled = self.scheduled_period_id(self.clock.now_ms());
         let window_start_ms =
             i64::try_from(scheduled.saturating_mul(interval_ms)).unwrap_or(i64::MAX);
         let alloc = PeriodAllocation::ActiveOrNext {
@@ -561,39 +587,66 @@ impl PgStateKeyAdmin {
         Ok(current)
     }
 
-    fn begin_epoch_locked(
+    pub(super) fn begin_epoch_locked(
         &self,
         lease: &RotationLease,
         allocation: PeriodAllocation,
     ) -> Result<u64, StoreError> {
+        self.begin_epoch_locked_detailed(lease, allocation)
+            .map_err(|e| e.error)
+    }
+
+    pub(super) fn begin_epoch_locked_detailed(
+        &self,
+        lease: &RotationLease,
+        allocation: PeriodAllocation,
+    ) -> Result<u64, EpochAllocError> {
+        let wrap = |error: StoreError| EpochAllocError {
+            commit_unknown: false,
+            allocated: false,
+            intent_recorded: false,
+            metadata_recovered: false,
+            cleanup_failed: false,
+            orphaned_handle: None,
+            cleanup_error: None,
+            error,
+        };
         let auth = if self.ctx.key_namespace().is_none() {
-            Some(super::authority::advance_and_verify_authority_fence_on(
-                &self.ctx,
-                lease.conn(),
-            )?)
+            Some(
+                super::authority::advance_and_verify_authority_fence_on(&self.ctx, lease.conn())
+                    .map_err(wrap)?,
+            )
         } else {
             None
         };
-        let _ = self.ctx.keyring().force_refresh()?;
-        let _ = self.ctx.keyring().backend().resume_pending_destructions()?;
+        let _ = self.ctx.keyring().force_refresh().map_err(wrap)?;
+        let _ = self
+            .ctx
+            .keyring()
+            .backend()
+            .resume_pending_destructions()
+            .map_err(wrap)?;
 
-        let head = self.read_head_on(lease.conn())?;
+        let head = self.read_head_on(lease.conn()).map_err(wrap)?;
         let next = head
             .current_epoch
             .checked_add(1)
-            .ok_or_else(|| StoreError::Corrupt("state epoch overflow".to_owned()))?;
+            .ok_or_else(|| wrap(StoreError::Corrupt("state epoch overflow".to_owned())))?;
         match auth.as_ref() {
             Some(proof) => {
-                let _ = self.ctx.keyring().ensure_epoch_key_in_allocation_bound(
-                    self.ctx.backend_id(),
-                    self.ctx.schema().as_str(),
-                    next,
-                    allocation,
-                    proof,
-                )?;
+                let _ = self
+                    .ctx
+                    .keyring()
+                    .ensure_epoch_key_in_allocation_bound_detailed(
+                        self.ctx.backend_id(),
+                        self.ctx.schema().as_str(),
+                        next,
+                        allocation,
+                        proof,
+                    )?;
             }
             None => {
-                let _ = self.ctx.keyring().ensure_epoch_key_in_allocation(
+                let _ = self.ctx.keyring().ensure_epoch_key_in_allocation_detailed(
                     self.ctx.backend_id(),
                     self.ctx.schema().as_str(),
                     next,
@@ -601,61 +654,71 @@ impl PgStateKeyAdmin {
                 )?;
             }
         }
-        self.record_meta_epoch_on(lease.conn(), next, "created", false)?;
+        self.record_meta_epoch_on(lease.conn(), next, "created", false)
+            .map_err(wrap)?;
 
         let schema = self.ctx.schema().clone();
-        let next_i64 =
-            i64::try_from(next).map_err(|_| StoreError::Corrupt("epoch exceeds i64".to_owned()))?;
-        lease.conn().with_client(move |client_mutex| async move {
-            let mut client = client_mutex.lock().await;
-            let tx = begin_write_tx(&mut client, TxMode::Rotation).await?;
-            let head = lock_state_head(&tx, &schema).await?;
-            let mut live: Vec<i64> = head
-                .live_epochs
-                .iter()
-                .map(|&e| i64::try_from(e).unwrap_or(i64::MAX))
-                .collect();
-            if !live.contains(&next_i64) {
-                live.push(next_i64);
-            }
-            live.sort_unstable();
-            live.dedup();
-            let s = schema.as_str();
-            let now = now_ms();
-            tx.execute(
-                &format!(
-                    "UPDATE {s}.head SET current_epoch = $1, live_epochs = $2, updated_at = $3 \
+        let clock_bg = Arc::clone(&self.clock);
+        let next_i64 = i64::try_from(next)
+            .map_err(|_| wrap(StoreError::Corrupt("epoch exceeds i64".to_owned())))?;
+        lease
+            .conn()
+            .with_client(move |client_mutex| async move {
+                let mut client = client_mutex.lock().await;
+                let tx = begin_write_tx(&mut client, TxMode::Rotation).await?;
+                let head = lock_state_head(&tx, &schema).await?;
+                let mut live: Vec<i64> = head
+                    .live_epochs
+                    .iter()
+                    .map(|&e| i64::try_from(e).unwrap_or(i64::MAX))
+                    .collect();
+                if !live.contains(&next_i64) {
+                    live.push(next_i64);
+                }
+                live.sort_unstable();
+                live.dedup();
+                let s = schema.as_str();
+                let now = clock_bg.now_ms();
+                tx.execute(
+                    &format!(
+                        "UPDATE {s}.head SET current_epoch = $1, live_epochs = $2, updated_at = $3 \
                      WHERE id OPERATOR(pg_catalog.=) 1"
-                ),
-                &[&next_i64, &live, &now],
-            )
-            .await
-            .map_err(|e| map_pg_error(&e))?;
-            tx.execute(
-                "INSERT INTO umbel_meta.epochs (schema_name, epoch, state, created_at, switched_at) \
+                    ),
+                    &[&next_i64, &live, &now],
+                )
+                .await
+                .map_err(|e| map_pg_error(&e))?;
+                tx.execute(
+                    "INSERT INTO umbel_meta.epochs (schema_name, epoch, state, created_at, switched_at) \
                  VALUES ($1, $2, 'current', $3, $3) \
                  ON CONFLICT (schema_name, epoch) DO UPDATE \
                  SET state = 'current', switched_at = COALESCE(umbel_meta.epochs.switched_at, $3)",
-                &[&s, &next_i64, &now],
-            )
-            .await
-            .map_err(|e| map_pg_error(&e))?;
-            tx.commit().await.map_err(|e| map_pg_error(&e))?;
-            Ok(())
-        })?;
+                    &[&s, &next_i64, &now],
+                )
+                .await
+                .map_err(|e| map_pg_error(&e))?;
+                tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                Ok(())
+            })
+            .map_err(wrap)?;
 
         match auth.as_ref() {
-            Some(proof) => self.ctx.keyring().mark_epoch_current_bound(
-                self.ctx.backend_id(),
-                self.ctx.schema().as_str(),
-                next,
-                proof,
-            )?,
-            None => self.ctx.keyring().backend().mark_epoch_current(
-                self.ctx.backend_id(),
-                self.ctx.schema().as_str(),
-                next,
-            )?,
+            Some(proof) => self
+                .ctx
+                .keyring()
+                .mark_epoch_current_bound(
+                    self.ctx.backend_id(),
+                    self.ctx.schema().as_str(),
+                    next,
+                    proof,
+                )
+                .map_err(wrap)?,
+            None => self
+                .ctx
+                .keyring()
+                .backend()
+                .mark_epoch_current(self.ctx.backend_id(), self.ctx.schema().as_str(), next)
+                .map_err(wrap)?,
         }
         Ok(next)
     }
@@ -668,12 +731,13 @@ impl PgStateKeyAdmin {
         set_switched: bool,
     ) -> Result<(), StoreError> {
         let schema = self.ctx.schema().clone();
+        let clock_bg = Arc::clone(&self.clock);
         let ep_i64 = i64::try_from(epoch).map_err(|_| StoreError::invalid("epoch exceeds i64"))?;
         conn.with_client(move |client_mutex| async move {
             let mut client = client_mutex.lock().await;
             let tx = begin_write_tx(&mut client, TxMode::Rotation).await?;
             let s = schema.as_str();
-            let now = now_ms();
+            let now = clock_bg.now_ms();
             let switched: Option<i64> = if set_switched { Some(now) } else { None };
             tx.execute(
                 "INSERT INTO umbel_meta.epochs (schema_name, epoch, state, created_at, switched_at) \
@@ -688,7 +752,7 @@ impl PgStateKeyAdmin {
         })
     }
 
-    fn rotate_step_locked(
+    pub(super) fn rotate_step_locked(
         &self,
         lease: &RotationLease,
         batch_limit: u32,
@@ -725,6 +789,7 @@ impl PgStateKeyAdmin {
         }
 
         let ctx_bg = self.ctx.clone();
+        let clock_bg = Arc::clone(&self.clock);
         let (rewrapped, remaining, retired) =
             lease.conn().with_client(move |client_mutex| async move {
                 let mut client = client_mutex.lock().await;
@@ -750,7 +815,7 @@ impl PgStateKeyAdmin {
                         let s = ctx_bg.schema().as_str();
                         let target_i64 = i64::try_from(target)
                             .map_err(|_| StoreError::Corrupt("epoch exceeds i64".to_owned()))?;
-                        let now = now_ms();
+                        let now = clock_bg.now_ms();
                         tx.execute(
                             &format!(
                                 "UPDATE {s}.head SET live_epochs = ARRAY[$1]::bigint[], updated_at = $2 \
@@ -807,7 +872,11 @@ impl PgStateKeyAdmin {
         })
     }
 
-    fn destroy_epoch_locked(&self, lease: &RotationLease, epoch: u64) -> Result<(), StoreError> {
+    pub(super) fn destroy_epoch_locked(
+        &self,
+        lease: &RotationLease,
+        epoch: u64,
+    ) -> Result<(), StoreError> {
         let auth = if self.ctx.key_namespace().is_none() {
             Some(super::authority::advance_and_verify_authority_fence_on(
                 &self.ctx,
@@ -848,6 +917,7 @@ impl PgStateKeyAdmin {
         let entry = keyring_entries.into_iter().find(|e| e.epoch == epoch);
 
         let ctx_bg = self.ctx.clone();
+        let clock_bg = Arc::clone(&self.clock);
         let peer_ip = lease.conn().peer_ip();
         let destroy_auth = lease.conn().with_client(move |client_mutex| async move {
             let mut client = client_mutex.lock().await;
@@ -893,7 +963,7 @@ impl PgStateKeyAdmin {
                 None
             };
             let s = schema.as_str();
-            let now = now_ms();
+            let now = clock_bg.now_ms();
             tx.execute(
                 "INSERT INTO umbel_meta.epochs (schema_name, epoch, state, created_at, destroyed_at) \
                  VALUES ($1, $2, 'destroyed', $3, $3) \

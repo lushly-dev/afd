@@ -633,23 +633,36 @@ fn check_keyring(
                     format!("keyring root key age is {age_days} day(s)"),
                 )
             };
-            let backup_check = match info.last_verified_at_ms {
-                Some(verified_ms) => {
-                    let age_ms = (now_ms - verified_ms).max(0);
-                    let age_days = age_ms / MS_PER_DAY;
-                    let msg = if age_days >= 1 {
-                        format!("keyring backup copy verified {age_days} day(s) ago")
-                    } else {
-                        let age_hours = age_ms / MS_PER_HOUR;
-                        format!("keyring backup copy verified {age_hours} hour(s) ago")
-                    };
-                    Check::pass("keyring.backup", msg)
-                }
-                None => Check::warn(
+            let backup_check = if info.pending_host_rotation {
+                Check::warn(
                     "keyring.backup",
-                    "no keyring backup copy has been verified yet",
-                    "Back up the keyring separately from the content database and verify it (`store-keyring-verify`).",
-                ),
+                    "interrupted files host-key rotation detected (pendingHostRotation); backup verification is blocked until rotation finishes",
+                    "Complete host-key rotation (`store-rekey --host-keys`), then take and verify a fresh keyring backup (`store-keyring-verify`).",
+                )
+            } else {
+                match info.last_verified_at_ms {
+                    Some(verified_ms) if verified_ms < info.created_at_ms => Check::warn(
+                        "keyring.backup",
+                        "keyring backup verification predates the current root key",
+                        "Back up the keyring after the root rotation and verify it (`store-keyring-verify`).",
+                    ),
+                    Some(verified_ms) => {
+                        let age_ms = (now_ms - verified_ms).max(0);
+                        let age_days = age_ms / MS_PER_DAY;
+                        let msg = if age_days >= 1 {
+                            format!("keyring backup copy verified {age_days} day(s) ago")
+                        } else {
+                            let age_hours = age_ms / MS_PER_HOUR;
+                            format!("keyring backup copy verified {age_hours} hour(s) ago")
+                        };
+                        Check::pass("keyring.backup", msg)
+                    }
+                    None => Check::warn(
+                        "keyring.backup",
+                        "no keyring backup copy has been verified yet",
+                        "Back up the keyring separately from the content database and verify it (`store-keyring-verify`).",
+                    ),
+                }
             };
             (age_check, backup_check)
         }

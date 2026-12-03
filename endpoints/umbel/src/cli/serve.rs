@@ -76,20 +76,46 @@ async fn bind_metrics(bind: Option<SocketAddr>) -> Result<Option<TcpListener>, H
     Ok(Some(listener))
 }
 
-/// The metrics listener's server until `until`. It ends only with an error: after a clean stop
-/// (or without a listener) it never ends, so it never cuts short the grace the transport gives
-/// requests in flight after a signal.
-async fn exposition(
-    host: &Host,
-    listener: Option<TcpListener>,
-    until: impl std::future::Future<Output = ()> + Send + 'static,
+#[cfg(feature = "store-postgres")]
+async fn finish_scheduler_by(
+    handle: Option<crate::RotationSchedulerHandle>,
+    deadline: tokio::time::Instant,
 ) -> Result<(), HostError> {
-    if let Some(listener) = listener {
-        crate::metrics::serve(listener, host.metrics(), until)
-            .await
-            .map_err(|error| start_failed("The metrics listener", error))?;
+    let Some(handle) = handle else {
+        return Ok(());
+    };
+    match Box::pin(tokio::time::timeout_at(deadline, handle.stop_and_wait())).await {
+        Ok(Ok(_stats)) => Ok(()),
+        Ok(Err(join_err)) => {
+            tracing::warn!(
+                target: "umbel::serve",
+                error = %join_err,
+                "rotation scheduler task ended abnormally during shutdown"
+            );
+            Err(HostError::new(
+                codes::SERVER_START_FAILED,
+                format!("Rotation scheduler task ended abnormally during shutdown: {join_err}"),
+                "Inspect server logs and run `umbel call workspace-doctor`; any interrupted rotation resumes automatically on the next start."
+                    .to_owned(),
+            ))
+        }
+        Err(_) => {
+            tracing::warn!(
+                target: "umbel::serve",
+                "rotation scheduler did not finish within the {}s shutdown grace period",
+                GRACE.as_secs()
+            );
+            Err(HostError::new(
+                codes::SERVER_START_FAILED,
+                format!(
+                    "Rotation scheduler did not stop cleanly within the {}s shutdown grace period.",
+                    GRACE.as_secs()
+                ),
+                "Inspect PostgreSQL lock and keyring health with `umbel call workspace-doctor`; any interrupted rotation resumes automatically on the next start."
+                    .to_owned(),
+            ))
+        }
     }
-    std::future::pending().await
 }
 
 async fn serve_stdio(
@@ -98,12 +124,53 @@ async fn serve_stdio(
     signals: Signals,
 ) -> Result<(), HostError> {
     let metrics = bind_metrics(metrics).await?;
-    let mut exposition = Box::pin(exposition(host, metrics, std::future::pending()));
-    let mut stdio = Box::pin(host.serve_stdio_after_preflight(signals.wait()));
-    tokio::select! {
-        result = &mut stdio => result,
-        result = &mut exposition => result,
-    }
+    // Acquire the shared-deployment serving lease BEFORE spawning the rotation scheduler so an
+    // incompatible peer fails admission before any tick can run, and keep the lease owner alive
+    // until both stdio and the scheduler finish draining.
+    #[cfg(feature = "store-postgres")]
+    let shared_lease = host.acquire_shared_lease().await?;
+    #[cfg(feature = "store-postgres")]
+    let (_serve_lease, revoked_rx) = match shared_lease {
+        Some((lease, rx)) => (Some(lease), Some(rx)),
+        None => (None, None),
+    };
+    #[cfg(not(feature = "store-postgres"))]
+    let revoked_rx: Option<tokio::sync::watch::Receiver<Option<String>>> = None;
+
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let until = |mut stopped: tokio::sync::watch::Receiver<bool>| async move {
+        let _ = stopped.wait_for(|stop| *stop).await;
+    };
+    #[cfg(feature = "store-postgres")]
+    let scheduler = host.start_rotation_scheduler_prechecked(
+        Some(stopped.clone()),
+        crate::RotationSchedulerConfig::default(),
+    );
+    let metrics_srv = metrics.map(|listener| {
+        let registry = host.metrics();
+        let stop_rx = until(stopped.clone());
+        async move {
+            crate::metrics::serve(listener, registry, stop_rx)
+                .await
+                .map_err(|error| start_failed("The metrics listener", error))
+        }
+    });
+    let stdio = host.serve_stdio_after_preflight(until(stopped.clone()));
+    #[cfg(feature = "store-postgres")]
+    let sched_drain = move |deadline| Box::pin(finish_scheduler_by(scheduler, deadline));
+    #[cfg(not(feature = "store-postgres"))]
+    let sched_drain = |_deadline| Box::pin(async { Ok(()) });
+    Box::pin(drive_http_listeners(
+        stdio,
+        None::<std::future::Pending<Result<(), HostError>>>,
+        metrics_srv,
+        sched_drain,
+        signals.wait(),
+        stop,
+        revoked_rx,
+        GRACE,
+    ))
+    .await
 }
 
 async fn serve_http(
@@ -150,6 +217,19 @@ async fn serve_http(
         _ => None,
     };
     let metrics = bind_metrics(metrics).await?;
+    // Acquire the shared-deployment serving lease BEFORE announcing ready or starting the
+    // rotation scheduler so an incompatible peer fails admission before any tick can run, and
+    // hold the lease owner across full listener + scheduler drain.
+    #[cfg(feature = "store-postgres")]
+    let shared_lease = host.acquire_shared_lease().await?;
+    #[cfg(feature = "store-postgres")]
+    let (_serve_lease, revoked_rx) = match shared_lease {
+        Some((lease, rx)) => (Some(lease), Some(rx)),
+        None => (None, None),
+    };
+    #[cfg(not(feature = "store-postgres"))]
+    let revoked_rx: Option<tokio::sync::watch::Receiver<Option<String>>> = None;
+
     // Signal handlers are installed above, before this line: a client that waits for it can
     // stop the server straight away.
     let scheme = if server.is_tls() { "https" } else { "http" };
@@ -188,6 +268,11 @@ async fn serve_http(
     let until = |mut stopped: tokio::sync::watch::Receiver<bool>| async move {
         let _ = stopped.wait_for(|stop| *stop).await;
     };
+    #[cfg(feature = "store-postgres")]
+    let scheduler = host.start_rotation_scheduler_prechecked(
+        Some(stopped.clone()),
+        crate::RotationSchedulerConfig::default(),
+    );
     let serving = server.serve(listener, until(stopped.clone()));
     let page =
         person.map(|(server, listener, _, _)| server.serve(listener, until(stopped.clone())));
@@ -200,6 +285,10 @@ async fn serve_http(
                 .map_err(|error| start_failed("The metrics listener", error))
         }
     });
+    #[cfg(feature = "store-postgres")]
+    let sched_drain = move |deadline| Box::pin(finish_scheduler_by(scheduler, deadline));
+    #[cfg(not(feature = "store-postgres"))]
+    let sched_drain = |_deadline| Box::pin(async { Ok(()) });
     Box::pin(drive_http_listeners(
         async move {
             serving
@@ -211,33 +300,40 @@ async fn serve_http(
                 .map_err(|error| start_failed("The person page's server", error))
         }),
         metrics_srv,
+        sched_drain,
         signals.wait(),
         stop,
+        revoked_rx,
         GRACE,
     ))
     .await
 }
 
-/// Coordinate the main HTTP server, optional person-page server, optional metrics listener, and
-/// shutdown signal:
+/// Coordinate the main server (HTTP or stdio), optional person-page server, optional metrics
+/// listener, background rotation scheduler, and shutdown signal:
 /// - When any listener exits (with error or cleanly) or the signal fires, broadcast `stop = true`.
-/// - Drain all remaining active listeners up to `grace` so an idle sibling listener can never cut
-///   short the main HTTP server's in-flight drain, usage flush, and shared-deployment lease
-///   deregistration.
-/// - Always preserve any captured listener error (e.g., shared deployment lease loss), even if
-///   another listener hits `grace` during shutdown.
-async fn drive_http_listeners<S, P, M, Sig>(
+/// - Drain all remaining active listeners and the background rotation scheduler concurrently under
+///   ONE shared `grace` deadline so an idle sibling listener can never cut short the main server's
+///   in-flight drain, usage flush, scheduler lease release, and shared-deployment deregistration.
+/// - Always preserve any captured listener, lease-revocation, primary-drain-timeout, or scheduler
+///   error so a lease loss or stalled primary drain never turns into exit code 0.
+#[allow(clippy::too_many_arguments)]
+async fn drive_http_listeners<S, P, M, SchedFn, SchedFut, Sig>(
     serving: S,
     page: Option<P>,
     metrics: Option<M>,
+    scheduler_drain: SchedFn,
     signal: Sig,
     stop: tokio::sync::watch::Sender<bool>,
+    revoked_rx: Option<tokio::sync::watch::Receiver<Option<String>>>,
     grace: Duration,
 ) -> Result<(), HostError>
 where
     S: std::future::Future<Output = Result<(), HostError>>,
     P: std::future::Future<Output = Result<(), HostError>>,
     M: std::future::Future<Output = Result<(), HostError>>,
+    SchedFn: FnOnce(tokio::time::Instant) -> SchedFut,
+    SchedFut: std::future::Future<Output = Result<(), HostError>>,
     Sig: std::future::Future<Output = ()>,
 {
     let mut serving = Box::pin(serving);
@@ -252,6 +348,8 @@ where
     } else {
         None
     };
+    let mut rev_watch = revoked_rx.clone();
+    let mut revoked_reason: Option<String> = None;
 
     tokio::select! {
         result = &mut serving => {
@@ -273,56 +371,92 @@ where
         } => {
             metrics_done = Some(result);
         }
+        reason = async {
+            match rev_watch.as_mut() {
+                Some(rx) => {
+                    let _ = rx.wait_for(|r| r.is_some()).await;
+                    match rx.borrow().clone() {
+                        Some(reason) => reason,
+                        None => std::future::pending().await,
+                    }
+                }
+                None => std::future::pending().await,
+            }
+        } => {
+            revoked_reason = Some(reason);
+        }
         () = signal => {}
     }
     let _ = stop.send(true);
+    let deadline = tokio::time::Instant::now() + grace;
 
     let serving_slot = std::sync::Mutex::new(serving_done);
     let page_slot = std::sync::Mutex::new(page_done);
     let metrics_slot = std::sync::Mutex::new(metrics_done);
 
-    let drain = async {
-        let s_fut = async {
-            if serving_slot
+    let s_fut = async {
+        if serving_slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_none()
+        {
+            let r = match tokio::time::timeout_at(deadline, serving).await {
+                Ok(r) => r,
+                Err(_) => {
+                    if let Some(reason) = revoked_reason
+                        .clone()
+                        .or_else(|| revoked_rx.as_ref().and_then(|rx| rx.borrow().clone()))
+                    {
+                        Err(HostError::new(
+                            codes::SERVER_START_FAILED,
+                            format!("Shared deployment lease failed: {reason}"),
+                            "Check PostgreSQL connectivity and peer deployment configuration, then restart."
+                                .to_owned(),
+                        ))
+                    } else {
+                        Err(HostError::new(
+                            codes::SERVER_START_FAILED,
+                            format!(
+                                "Primary server did not finish draining within the {}s shutdown grace period.",
+                                grace.as_secs()
+                            ),
+                            "Inspect server logs and run `umbel call workspace-doctor`.".to_owned(),
+                        ))
+                    }
+                }
+            };
+            *serving_slot
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_none()
-            {
-                let r = serving.await;
-                *serving_slot
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(r);
-            }
-        };
-        let p_fut = async {
-            if page_slot
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_none()
-                && let Some(fut) = page
-            {
-                let r = fut.await;
-                *page_slot
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(r);
-            }
-        };
-        let m_fut = async {
-            if metrics_slot
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_none()
-                && let Some(fut) = metrics
-            {
-                let r = fut.await;
-                *metrics_slot
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(r);
-            }
-        };
-        tokio::join!(s_fut, p_fut, m_fut);
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(r);
+        }
     };
-    let _ = tokio::time::timeout(grace, drain).await;
+    let p_fut = async {
+        if page_slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_none()
+            && let Some(fut) = page
+            && let Ok(r) = tokio::time::timeout_at(deadline, fut).await
+        {
+            *page_slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(r);
+        }
+    };
+    let m_fut = async {
+        if metrics_slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_none()
+            && let Some(fut) = metrics
+            && let Ok(r) = tokio::time::timeout_at(deadline, fut).await
+        {
+            *metrics_slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(r);
+        }
+    };
+    let (_, _, _, sched_res) = tokio::join!(s_fut, p_fut, m_fut, scheduler_drain(deadline));
 
     let s_res = serving_slot
         .into_inner()
@@ -336,7 +470,19 @@ where
         .into_inner()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .unwrap_or(Ok(()));
-    s_res.and(p_res).and(m_res)
+    let final_res = s_res.and(p_res).and(m_res).and(sched_res);
+    if final_res.is_ok()
+        && let Some(reason) =
+            revoked_reason.or_else(|| revoked_rx.as_ref().and_then(|rx| rx.borrow().clone()))
+    {
+        return Err(HostError::new(
+            codes::SERVER_START_FAILED,
+            format!("Shared deployment lease failed: {reason}"),
+            "Check PostgreSQL connectivity and peer deployment configuration, then restart."
+                .to_owned(),
+        ));
+    }
+    final_res
 }
 
 fn start_failed(what: &str, error: impl Display) -> HostError {
@@ -446,8 +592,10 @@ mod tests {
                 Ok(())
             }),
             None::<std::future::Pending<Result<(), HostError>>>,
+            |_| async { Ok(()) },
             async { tokio::time::sleep(Duration::from_millis(10)).await },
             stop,
+            None,
             Duration::from_secs(10),
         )
         .await;
@@ -473,8 +621,10 @@ mod tests {
                 std::future::pending::<Result<(), HostError>>().await
             }),
             None::<std::future::Pending<Result<(), HostError>>>,
+            |_| async { Ok(()) },
             std::future::pending::<()>(),
             stop,
+            None,
             Duration::from_millis(30),
         )
         .await;
@@ -483,5 +633,162 @@ mod tests {
             err.message().contains("shared lease lost"),
             "unexpected error: {err:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn drive_http_listeners_reports_error_and_lease_reason_when_primary_drain_times_out() {
+        // 1. Lease revocation ALONE (with no OS signal) must start the outer grace timer and
+        //    report the lease failure even if the primary transport stalls while draining.
+        let (stop, _stopped) = tokio::sync::watch::channel(false);
+        let (rev_tx, rev_rx) = tokio::sync::watch::channel::<Option<String>>(None);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            let _ = rev_tx.send(Some("heartbeat rejected by peer".to_owned()));
+        });
+        let res = tokio::time::timeout(
+            Duration::from_secs(2),
+            drive_http_listeners(
+                std::future::pending::<Result<(), HostError>>(),
+                None::<std::future::Pending<Result<(), HostError>>>,
+                None::<std::future::Pending<Result<(), HostError>>>,
+                |_| async { Ok(()) },
+                std::future::pending::<()>(),
+                stop,
+                Some(rev_rx),
+                Duration::from_millis(25),
+            ),
+        )
+        .await
+        .expect("revocation alone must trigger grace timer without hanging");
+        let err = res.expect_err("stalled drain after lease revocation must NOT exit 0");
+        assert!(
+            err.message().contains("Shared deployment lease failed")
+                && err.message().contains("heartbeat rejected by peer"),
+            "unexpected error: {err:?}"
+        );
+
+        // 2. If primary exits cleanly (e.g. stdio EOF) and revocation arrives during drain,
+        //    the coordinator must still report the lease failure rather than returning Ok(()).
+        let (stop_eof, _stopped_eof) = tokio::sync::watch::channel(false);
+        let (rev_tx_eof, rev_rx_eof) = tokio::sync::watch::channel::<Option<String>>(None);
+        let res_eof = drive_http_listeners(
+            async { Ok(()) },
+            None::<std::future::Pending<Result<(), HostError>>>,
+            None::<std::future::Pending<Result<(), HostError>>>,
+            move |_| async move {
+                let _ = rev_tx_eof.send(Some("revoked during drain".to_owned()));
+                Ok(())
+            },
+            std::future::pending::<()>(),
+            stop_eof,
+            Some(rev_rx_eof),
+            Duration::from_secs(2),
+        )
+        .await;
+        let err_eof =
+            res_eof.expect_err("lease revocation observed during clean EOF drain must return Err");
+        assert!(
+            err_eof.message().contains("Shared deployment lease failed")
+                && err_eof.message().contains("revoked during drain"),
+            "unexpected error: {err_eof:?}"
+        );
+
+        // 3. Even without a lease revocation, an unfinished primary drain must not silently exit 0.
+        let (stop2, _stopped2) = tokio::sync::watch::channel(false);
+        let res2 = drive_http_listeners(
+            std::future::pending::<Result<(), HostError>>(),
+            None::<std::future::Pending<Result<(), HostError>>>,
+            None::<std::future::Pending<Result<(), HostError>>>,
+            |_| async { Ok(()) },
+            async { tokio::time::sleep(Duration::from_millis(5)).await },
+            stop2,
+            None,
+            Duration::from_millis(25),
+        )
+        .await;
+        let err2 = res2.expect_err("unfinished primary drain past grace must return error");
+        assert!(
+            err2.message().contains("did not finish draining"),
+            "unexpected error: {err2:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn drive_http_listeners_drains_primary_person_metrics_and_scheduler_concurrently() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use tokio::sync::Barrier;
+
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let mut s1 = stopped.clone();
+        let mut s2 = stopped.clone();
+        let mut s3 = stopped.clone();
+
+        let primary_done = Arc::new(AtomicBool::new(false));
+        let person_done = Arc::new(AtomicBool::new(false));
+        let metrics_done = Arc::new(AtomicBool::new(false));
+        let sched_done = Arc::new(AtomicBool::new(false));
+
+        // All four shutdown arms must be polled concurrently to pass the 4-way barrier before ANY
+        // of them can complete; sequential draining would deadlock until the deadline expired.
+        let barrier = Arc::new(Barrier::new(4));
+        let b1 = Arc::clone(&barrier);
+        let b2 = Arc::clone(&barrier);
+        let b3 = Arc::clone(&barrier);
+        let b4 = Arc::clone(&barrier);
+
+        let p1 = Arc::clone(&primary_done);
+        let p2 = Arc::clone(&person_done);
+        let p3 = Arc::clone(&metrics_done);
+        let p4 = Arc::clone(&sched_done);
+
+        let res = tokio::time::timeout(
+            Duration::from_secs(5),
+            drive_http_listeners(
+                async move {
+                    let _ = s1.wait_for(|v| *v).await;
+                    b1.wait().await;
+                    p1.store(true, Ordering::SeqCst);
+                    Ok(())
+                },
+                Some(async move {
+                    let _ = s2.wait_for(|v| *v).await;
+                    b2.wait().await;
+                    p2.store(true, Ordering::SeqCst);
+                    Ok(())
+                }),
+                Some(async move {
+                    let _ = s3.wait_for(|v| *v).await;
+                    b3.wait().await;
+                    p3.store(true, Ordering::SeqCst);
+                    Ok(())
+                }),
+                move |_deadline| async move {
+                    b4.wait().await;
+                    p4.store(true, Ordering::SeqCst);
+                    Ok(())
+                },
+                async { tokio::time::sleep(Duration::from_millis(10)).await },
+                stop,
+                None,
+                Duration::from_secs(5),
+            ),
+        )
+        .await
+        .expect("all four shutdown arms must be polled concurrently without deadlocking");
+        assert!(res.is_ok(), "concurrent drain should succeed: {res:?}");
+        assert!(
+            primary_done.load(Ordering::SeqCst),
+            "primary HTTP must drain"
+        );
+        assert!(
+            person_done.load(Ordering::SeqCst),
+            "person-page listener must drain"
+        );
+        assert!(
+            metrics_done.load(Ordering::SeqCst),
+            "metrics listener must drain"
+        );
+        assert!(sched_done.load(Ordering::SeqCst), "scheduler must drain");
     }
 }

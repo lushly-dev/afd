@@ -18,6 +18,7 @@ pub mod person;
 mod person_rows;
 pub mod rotation;
 mod rotation_lookups;
+mod rotation_maintenance;
 mod rotation_reconcile;
 mod rotation_rows;
 pub mod schema;
@@ -383,6 +384,15 @@ impl PgStateContext {
     #[must_use]
     pub const fn clock_mode(&self) -> StateClockMode {
         self.clock_mode
+    }
+
+    /// Return a copy of this context backed by a different [`Keyring`] (for example, a keyring
+    /// configured with a deterministic test [`crate::PgClock`]).
+    #[must_use]
+    pub fn with_keyring(&self, keyring: Arc<Keyring>) -> Self {
+        let mut cloned = self.clone();
+        cloned.keyring = keyring;
+        cloned
     }
 
     /// Open a [`PgStateKeyAdmin`] for `@state` epoch initialization, rotation, and destruction.

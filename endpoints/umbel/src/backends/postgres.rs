@@ -1,7 +1,7 @@
 //! PostgreSQL backend runtime hub, keyring/PKCS#11 wiring, `store-init`, and `serve` startup
 //! checks (phase 6 specification, sections 4.2, 4.7, 4.10, 4.11 and 7.1; D138, D149, D235).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -14,12 +14,13 @@ use umbel_store::conformance::CertificationScope;
 use umbel_store_postgres::{
     ATTEST_KEY, FilesKeyring, InstanceCacheRoot, KeyService, KeyServiceDescriptor, Keyring,
     KeyringBackend, KeyringSeparationReport, MigrationStatus, NAMING_KEY, PgAdminConnection,
-    PgConnectConfig, PgDocumentStore, PgEndpoint, PgGraphStore, PgIndex, PgKeyAdmin, PgMemoryStore,
-    PgPool, PgReadOnlyIndex, PgRoleCredentials, PgSpaceAdmin, PgSpaceContext, PgStateContext,
-    PgStateKeyAdmin, Pkcs11Config, Pkcs11KeyService, PostgresKeyring, SCHEMA_VERSION,
-    STATE_LOOKUP_KEY, STATE_SPACE_NAME, SchemaName, SpaceEpochDiagnostics, check_schema_version,
-    check_server_support, encode_hex, fill_random, inspect_space_epochs, migrate_keyring,
-    migrate_meta, migrate_space, migrate_state, register_space, today_utc,
+    PgClock, PgConnectConfig, PgDocumentStore, PgEndpoint, PgGraphStore, PgIndex, PgKeyAdmin,
+    PgMemoryStore, PgPool, PgReadOnlyIndex, PgRoleCredentials, PgSpaceAdmin, PgSpaceContext,
+    PgStateContext, PgStateKeyAdmin, Pkcs11Config, Pkcs11KeyService, PostgresKeyring,
+    SCHEMA_VERSION, STATE_LOOKUP_KEY, STATE_SPACE_NAME, SchemaName, SpaceEpochDiagnostics,
+    check_schema_version, check_server_support, encode_hex, fill_random, inspect_space_epochs,
+    migrate_keyring, migrate_meta, migrate_space, migrate_state, register_space, system_clock,
+    today_utc,
 };
 
 use super::cert::{CertFailure, VerifiedCertification, verify_backend_certification};
@@ -234,12 +235,22 @@ pub(crate) struct OpenedKeyring {
     pub(crate) key_service: Option<Arc<dyn KeyService>>,
 }
 
-/// Open the configured workspace keyring without mutating schema (`bootstrap = true` ensures the
+/// Open the configured workspace keyring using the system clock (`bootstrap = true` ensures the
 /// root key and core long-lived entries exist, used by `store-init` and verified opens).
 pub(crate) fn open_keyring(
     config: &Config,
     root: &Path,
     bootstrap: bool,
+) -> Result<OpenedKeyring, StoreError> {
+    open_keyring_with_clock(config, root, bootstrap, system_clock())
+}
+
+/// Open the configured workspace keyring using a caller-supplied [`PgClock`].
+pub(crate) fn open_keyring_with_clock(
+    config: &Config,
+    root: &Path,
+    bootstrap: bool,
+    clock: Arc<dyn PgClock>,
 ) -> Result<OpenedKeyring, StoreError> {
     let kr_cfg = config.backends.keyring.as_ref().ok_or_else(|| {
         StoreError::Invalid("keyring configuration is required for PostgreSQL backends".to_owned())
@@ -250,7 +261,7 @@ pub(crate) fn open_keyring(
             if !bootstrap && !dir.join("state.json").exists() {
                 return Err(StoreError::NotProvisioned);
             }
-            let files = Arc::new(FilesKeyring::open(dir)?);
+            let files = Arc::new(FilesKeyring::open_with_clock(dir, clock)?);
             if bootstrap {
                 let _ = files.get_or_create_long_lived(NAMING_KEY)?;
                 let _ = files.get_or_create_long_lived(ATTEST_KEY)?;
@@ -277,7 +288,8 @@ pub(crate) fn open_keyring(
                 "keyring",
             )?;
             let kr_pool = PgPool::connect_runtime(pool_cfg)?;
-            let pg_kr = Arc::new(PostgresKeyring::new(kr_pool.clone(), Arc::clone(&ks)));
+            let pg_kr =
+                Arc::new(PostgresKeyring::new(kr_pool.clone(), Arc::clone(&ks)).with_clock(clock));
             pg_kr.check_schema_version()?;
             if bootstrap {
                 pg_kr.bootstrap_root_and_core_keys()?;
@@ -430,6 +442,7 @@ pub(crate) struct PgBackendHub {
     keyring: Mutex<Option<OpenedKeyring>>,
     contexts: Mutex<BTreeMap<String, PgSpaceContext>>,
     cache_dirs: Mutex<BTreeMap<String, InstanceCacheRoot>>,
+    suspended_allocation_backends: Mutex<BTreeSet<String>>,
 }
 
 impl PgBackendHub {
@@ -441,7 +454,25 @@ impl PgBackendHub {
             keyring: Mutex::new(None),
             contexts: Mutex::new(BTreeMap::new()),
             cache_dirs: Mutex::new(BTreeMap::new()),
+            suspended_allocation_backends: Mutex::new(BTreeSet::new()),
         }
+    }
+
+    /// Host-scoped allocation suspension state shared across all scheduler handles on this `Host`.
+    pub(crate) fn is_allocation_suspended(&self, backend_id: &str) -> bool {
+        self.suspended_allocation_backends
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(backend_id)
+    }
+
+    /// Suspend fresh epoch allocation for `backend_id` on this `Host` until restart, returning
+    /// `true` if newly suspended.
+    pub(crate) fn suspend_allocation(&self, backend_id: &str) -> bool {
+        self.suspended_allocation_backends
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(backend_id.to_owned())
     }
 
     fn cache_root_for(&self, backend_id: &str) -> Result<PathBuf, StoreError> {

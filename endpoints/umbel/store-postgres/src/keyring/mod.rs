@@ -617,9 +617,33 @@ pub trait KeyringBackend: Send + Sync {
         schema_name: &str,
         epoch: u64,
         allocation: PeriodAllocation,
-        _authority: &StateAuthorityProof,
+        authority: &StateAuthorityProof,
     ) -> Result<(EpochKey, u64), StoreError> {
-        self.ensure_epoch_key_in_allocation(backend_id, schema_name, epoch, allocation)
+        self.ensure_epoch_key_in_allocation_bound_detailed(
+            backend_id,
+            schema_name,
+            epoch,
+            allocation,
+            authority,
+        )
+        .map(|o| (o.key, o.period_id))
+        .map_err(|e| e.error)
+    }
+
+    /// Detailed variant of [`Self::ensure_epoch_key_in_allocation_bound`] preserving rollback
+    /// cleanup / orphaned-handle metadata on allocation failure.
+    ///
+    /// # Errors
+    /// [`EpochAllocError`] on authority conflict, database, or HSM failure.
+    fn ensure_epoch_key_in_allocation_bound_detailed(
+        &self,
+        backend_id: &str,
+        schema_name: &str,
+        epoch: u64,
+        allocation: PeriodAllocation,
+        _authority: &StateAuthorityProof,
+    ) -> Result<EpochAllocOutcome, EpochAllocError> {
+        self.ensure_epoch_key_in_allocation_detailed(backend_id, schema_name, epoch, allocation)
     }
 
     /// Mark an epoch `'current'` while verifying `authority` against `state_binding`.
@@ -1245,18 +1269,54 @@ impl Keyring {
         allocation: PeriodAllocation,
         authority: &StateAuthorityProof,
     ) -> Result<(EpochKey, u64), StoreError> {
-        let gen_before = self.cache.maybe_refresh(self.backend.as_ref())?;
-        let (key, period_id) = self.backend.ensure_epoch_key_in_allocation_bound(
+        self.ensure_epoch_key_in_allocation_bound_detailed(
+            backend_id,
+            schema_name,
+            epoch,
+            allocation,
+            authority,
+        )
+        .map(|o| (o.key, o.period_id))
+        .map_err(|e| e.error)
+    }
+
+    pub(crate) fn ensure_epoch_key_in_allocation_bound_detailed(
+        &self,
+        backend_id: &str,
+        schema_name: &str,
+        epoch: u64,
+        allocation: PeriodAllocation,
+        authority: &StateAuthorityProof,
+    ) -> Result<EpochAllocOutcome, EpochAllocError> {
+        let gen_before = self
+            .cache
+            .maybe_refresh(self.backend.as_ref())
+            .map_err(|error| EpochAllocError {
+                commit_unknown: false,
+                allocated: false,
+                intent_recorded: false,
+                metadata_recovered: false,
+                cleanup_failed: false,
+                orphaned_handle: None,
+                cleanup_error: None,
+                error,
+            })?;
+        let outcome = self.backend.ensure_epoch_key_in_allocation_bound_detailed(
             backend_id,
             schema_name,
             epoch,
             allocation,
             authority,
         )?;
-        self.cache
-            .insert_epoch(backend_id, schema_name, epoch, key.clone(), gen_before);
+        self.cache.insert_epoch(
+            backend_id,
+            schema_name,
+            epoch,
+            outcome.key.clone(),
+            gen_before,
+        );
         self.notify_reaper();
-        Ok((key, period_id))
+        Ok(outcome)
     }
 
     pub(crate) fn mark_epoch_current_bound(
