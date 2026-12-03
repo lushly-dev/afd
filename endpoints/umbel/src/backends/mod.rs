@@ -14,7 +14,14 @@ pub(crate) mod config_digest;
 pub(crate) mod doctor;
 #[cfg(feature = "store-postgres")]
 pub(crate) mod postgres;
+#[cfg(feature = "store-postgres")]
+pub(crate) mod scheduler;
 pub(crate) mod state;
+
+#[cfg(feature = "store-postgres")]
+pub use scheduler::{
+    OrphanedKeyHandle, RotationSchedulerConfig, RotationSchedulerHandle, SchedulerStats,
+};
 
 use std::collections::HashMap;
 use std::path::Path;

@@ -738,77 +738,85 @@ impl SharedStateHub {
         }
         let s = Arc::clone(self);
         let rt_handle = tokio::runtime::Handle::current();
-        let (lease, rx) = crate::store::store_blocking(move || {
-            let _op = s
-                .registry_op
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            {
+        let reg_worker = umbel_store_postgres::enter_pg_worker();
+        let (lease, rx, reg_worker) = crate::store::store_blocking(move || {
+            let res = (|| {
+                let _op = s
+                    .registry_op
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                {
+                    let mut guard = s
+                        .lease_state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if guard.active_owners > 0 {
+                        let tx = guard.revoked_tx.as_ref().ok_or_else(|| {
+                            StoreError::invalid(
+                                "shared deployment lease is missing its revocation channel",
+                            )
+                        })?;
+                        if let Some(reason) = tx.borrow().as_ref() {
+                            return Err(StoreError::invalid(reason.clone()));
+                        }
+                        let rx = tx.subscribe();
+                        guard.active_owners = guard.active_owners.saturating_add(1);
+                        let gen_id = guard.generation;
+                        let lease = SharedInstanceLease {
+                            shared: Arc::clone(&s),
+                            generation: gen_id,
+                            released: false,
+                        };
+                        return Ok((lease, rx));
+                    }
+                }
+                // No active owner in this process: register fresh and deregister ONLY if this
+                // unowned registration exceeded the monotonic safety budget.
+                let reg_started = tokio::time::Instant::now();
+                s.register_instance()?;
+                if reg_started.elapsed() >= INSTANCE_LEASE_SAFETY_BUDGET {
+                    let _ = s.registry().deregister_instance(&s.instance_id);
+                    return Err(StoreError::Unavailable { retryable: true });
+                }
+                let (tx, rx) = tokio::sync::watch::channel::<Option<String>>(None);
                 let mut guard = s
                     .lease_state
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if guard.active_owners > 0 {
-                    let tx = guard.revoked_tx.as_ref().ok_or_else(|| {
-                        StoreError::invalid(
-                            "shared deployment lease is missing its revocation channel",
-                        )
-                    })?;
-                    if let Some(reason) = tx.borrow().as_ref() {
-                        return Err(StoreError::invalid(reason.clone()));
-                    }
-                    let rx = tx.subscribe();
-                    guard.active_owners = guard.active_owners.saturating_add(1);
-                    let gen_id = guard.generation;
-                    let lease = SharedInstanceLease {
-                        shared: Arc::clone(&s),
-                        generation: gen_id,
-                        released: false,
-                    };
-                    return Ok((lease, rx));
-                }
-            }
-            // No active owner in this process: register fresh and deregister ONLY if this
-            // unowned registration exceeded the monotonic safety budget.
-            let reg_started = tokio::time::Instant::now();
-            s.register_instance()?;
-            if reg_started.elapsed() >= INSTANCE_LEASE_SAFETY_BUDGET {
-                let _ = s.registry().deregister_instance(&s.instance_id);
-                return Err(StoreError::Unavailable { retryable: true });
-            }
-            let (tx, rx) = tokio::sync::watch::channel::<Option<String>>(None);
-            let mut guard = s
-                .lease_state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let gen_id = guard.generation.saturating_add(1);
-            // Spawn and install the heartbeat task WHILE STILL HOLDING `registry_op` and
-            // `lease_state`, BEFORE another listener can join this generation. `build_heartbeat_future`
-            // constructs `HeartbeatExitWatch` BEFORE creating the async block so even if the
-            // acquiring runtime drops the task before its first poll, `Drop` immediately notifies
-            // any joining listener on another runtime.
-            let shared_hb = Arc::clone(&s);
-            let pool_on_revoke = s.ctx.pool().clone();
-            let clean_shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let task = rt_handle.spawn(build_heartbeat_future(
-                Arc::new(move |g| shared_hb.heartbeat_for_generation(g)),
-                Arc::new(move || pool_on_revoke.close()),
-                Arc::clone(&clean_shutdown),
-                gen_id,
-                reg_started,
-                tx.clone(),
-            ));
-            guard.active_owners = 1;
-            guard.generation = gen_id;
-            guard.revoked_tx = Some(tx);
-            guard.clean_shutdown = Some(clean_shutdown);
-            guard.task = Some(task);
-            let lease = SharedInstanceLease {
-                shared: Arc::clone(&s),
-                generation: gen_id,
-                released: false,
-            };
-            Ok((lease, rx))
+                let gen_id = guard.generation.saturating_add(1);
+                // Spawn and install the heartbeat task WHILE STILL HOLDING `registry_op` and
+                // `lease_state`, BEFORE another listener can join this generation. `build_heartbeat_future`
+                // constructs `HeartbeatExitWatch` BEFORE creating the async block so even if the
+                // acquiring runtime drops the task before its first poll, `Drop` immediately notifies
+                // any joining listener on another runtime.
+                let shared_hb = Arc::clone(&s);
+                let pool_on_revoke = s.ctx.pool().clone();
+                let clean_shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let task = rt_handle.spawn(build_heartbeat_future(
+                    Arc::new(move |g| shared_hb.heartbeat_for_generation(g)),
+                    Arc::new(move || pool_on_revoke.close()),
+                    Arc::clone(&clean_shutdown),
+                    gen_id,
+                    reg_started,
+                    tx.clone(),
+                ));
+                guard.active_owners = 1;
+                guard.generation = gen_id;
+                guard.revoked_tx = Some(tx);
+                guard.clean_shutdown = Some(clean_shutdown);
+                guard.task = Some(task);
+                let lease = SharedInstanceLease {
+                    shared: Arc::clone(&s),
+                    generation: gen_id,
+                    released: false,
+                };
+                Ok((lease, rx))
+            })();
+            drop(s);
+            // Carry `reg_worker` in the final tuple element so if the caller cancels before
+            // receiving the result, Rust drops `lease` (field 0) and completes deregistration
+            // BEFORE `reg_worker` (field 2) decrements `in_flight`.
+            res.map(|(lease, rx)| (lease, rx, reg_worker))
         })
         .await
         .map_err(|err| StoreError::Io(format!("shared instance registration task: {err}")))??;
@@ -816,18 +824,26 @@ impl SharedStateHub {
         let hub_post = Arc::clone(self);
         // Run mutating epoch reconciliation (`verify_current_epoch`, which resumes any pending
         // key destruction) and deferred startup maintenance ONLY AFTER peer-compatible serving
-        // lease admission has succeeded, moving the owned `startup_maintenance_lock` guard INTO
-        // the blocking worker so cancelling this future cannot release the mutex while recovery
-        // is still running (Astra B1).
-        let lease = run_post_admission_locked(&self.startup_maintenance_lock, move || {
-            let lease_guard = lease;
-            ctx_post.key_admin().verify_current_epoch()?;
-            if let Some(maint) = hub_post.take_post_admission_maintenance() {
-                maint();
-            }
-            Ok(lease_guard)
-        })
-        .await?;
+        // lease admission has succeeded, moving the owned `startup_maintenance_lock` guard and
+        // `PgWorkerGuard` INTO the blocking worker and returning `(lease_guard, post_worker)` so
+        // cancelling this future drops `lease_guard` before releasing `post_worker`.
+        let post_worker = umbel_store_postgres::enter_pg_worker();
+        drop(reg_worker);
+        let (lease, post_worker) =
+            run_post_admission_locked(&self.startup_maintenance_lock, move || {
+                let lease_guard = lease;
+                let res = (|| {
+                    ctx_post.key_admin().verify_current_epoch()?;
+                    if let Some(maint) = hub_post.take_post_admission_maintenance() {
+                        maint();
+                    }
+                    Ok(lease_guard)
+                })();
+                drop((ctx_post, hub_post));
+                res.map(|lease_guard| (lease_guard, post_worker))
+            })
+            .await?;
+        drop(post_worker);
         Ok((lease, rx))
     }
 

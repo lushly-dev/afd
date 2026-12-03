@@ -104,6 +104,26 @@ fn wait_on_tracker(tracker: &(Mutex<ShutdownTracker>, Condvar), timeout: Duratio
     !state.unjoined
 }
 
+/// Process-wide RAII guard tracking an active background PostgreSQL/PKCS#11 worker (such as the
+/// rotation scheduler's blocking tick) so [`wait_for_pg_runtimes_exit`] waits for it — or signals
+/// the binary to abort — before running `finalize_pkcs11_modules()` and C/C++ `atexit` teardown.
+pub struct PgWorkerGuard {
+    _guard: InFlightGuard,
+}
+
+/// Register the current thread/scope as an active background PostgreSQL/HSM worker for process
+/// teardown tracking.
+#[must_use]
+pub fn enter_pg_worker() -> PgWorkerGuard {
+    let (lock, _) = shutdown_tracker();
+    let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    state.in_flight = state.in_flight.saturating_add(1);
+    drop(state);
+    PgWorkerGuard {
+        _guard: InFlightGuard,
+    }
+}
+
 /// Wait up to `timeout` for every detached [`PgRuntime`] teardown in this process to finish
 /// joining its `umbel-pg` worker threads.
 ///
@@ -559,6 +579,20 @@ mod tests {
         assert!(
             !wait_on_tracker(&tracker, Duration::from_millis(50)),
             "unjoined fallback must never report confirmed teardown even when in_flight == 0"
+        );
+    }
+
+    #[test]
+    fn enter_pg_worker_blocks_wait_for_pg_runtimes_exit_until_dropped() {
+        let guard = enter_pg_worker();
+        assert!(
+            !wait_for_pg_runtimes_exit(Duration::from_millis(30)),
+            "wait_for_pg_runtimes_exit must not confirm teardown while a PgWorkerGuard is live"
+        );
+        drop(guard);
+        assert!(
+            wait_for_pg_runtimes_exit(Duration::from_secs(2)),
+            "wait_for_pg_runtimes_exit must confirm teardown once PgWorkerGuard drops"
         );
     }
 }

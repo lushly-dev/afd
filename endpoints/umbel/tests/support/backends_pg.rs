@@ -233,11 +233,11 @@ pub fn assert_no_secrets_leaked(output: &Output, secrets: &[&str]) {
         assert!(!secret.is_empty(), "test secret must be non-empty");
         assert!(
             !stdout.contains(secret),
-            "secret leaked into stdout! stdout:\n{stdout}"
+            "secret leaked into stdout (output redacted)"
         );
         assert!(
             !stderr.contains(secret),
-            "secret leaked into stderr! stderr:\n{stderr}"
+            "secret leaked into stderr (output redacted)"
         );
     }
 }

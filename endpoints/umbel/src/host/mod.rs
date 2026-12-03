@@ -6,6 +6,7 @@
 //! hybrid tool set fixed while serving (H2).
 
 mod approvals;
+mod backends;
 mod digest;
 mod error;
 mod helpers;
@@ -1178,28 +1179,6 @@ impl Host {
     /// The workspace.
     pub fn workspace(&self) -> &Workspace {
         &self.workspace
-    }
-
-    /// Verify all configured PostgreSQL backends at `serve` startup (reachability, server
-    /// major/EOL, pooling proxy, schema version, runtime-role keyring separation, and
-    /// certification with `Space` scope for space backends and `Full` scope for
-    /// `deployment.state`; phase 6 sections 4.2, 4.7, 4.10, 4.11 and D235).
-    ///
-    /// # Errors
-    /// [`HostError`] refusing to start if any configured PostgreSQL backend fails verification.
-    pub fn check_backends_at_start(&self) -> Result<(), HostError> {
-        let workspace = Arc::clone(&self.workspace);
-        let stores = Arc::clone(&self.stores);
-        #[cfg(feature = "store-postgres")]
-        let shared = self.shared_state.clone();
-        crate::store::run_off_runtime(move || {
-            crate::backends::check_at_start(
-                &workspace,
-                &stores,
-                #[cfg(feature = "store-postgres")]
-                shared.as_ref(),
-            )
-        })
     }
 
     /// Acquire a ref-counted serving lease (fresh serve-time registration + monotonic-deadline

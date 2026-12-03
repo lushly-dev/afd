@@ -148,7 +148,7 @@ pub use rotation_ops::{
     MaintenanceCycleError, MaintenanceOutcome, RekeySpaceError, RekeySpaceOutcome,
 };
 pub use rotation_rows::EPOCH_BEARING_TABLES;
-pub use runtime::{PgRuntime, wait_for_pg_runtimes_exit};
+pub use runtime::{PgRuntime, PgWorkerGuard, enter_pg_worker, wait_for_pg_runtimes_exit};
 pub use schema::{
     META_SCHEMA, META_TABLES, SCHEMA_VERSION, SPACE_ACCESS_TABLES, SPACE_PRIVILEGED_TABLES,
     SPACE_SHARED_TABLES, STATE_SPACE_NAME, SchemaName, all_space_tables,

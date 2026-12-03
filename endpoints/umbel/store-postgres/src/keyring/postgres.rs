@@ -491,17 +491,15 @@ impl KeyringBackend for PostgresKeyring {
             .map_err(|e| e.error)
     }
 
-    fn ensure_epoch_key_in_allocation_bound(
+    fn ensure_epoch_key_in_allocation_bound_detailed(
         &self,
         backend_id: &str,
         schema_name: &str,
         epoch: u64,
         allocation: PeriodAllocation,
         authority: &super::StateAuthorityProof,
-    ) -> Result<(EpochKey, u64), StoreError> {
+    ) -> Result<EpochAllocOutcome, EpochAllocError> {
         self.ensure_epoch_key_impl(backend_id, schema_name, epoch, allocation, Some(authority))
-            .map(|o| (o.key, o.period_id))
-            .map_err(|e| e.error)
     }
 
     fn ensure_epoch_key_in_allocation_detailed(
