@@ -907,8 +907,10 @@ for (its repairs, and moves of `main`). Shared paths stay whole-workspace.
 It needs four things first: Lushly on the plugin, which is the Software Factory's Phase 4, not
 yet started and held by the owner's decision of 2026-12-02 until the new queue runner has a
 week of baseline; the gateway's G1, with every factory ref written through it (#3608, done, and
-#3851); the gateway on the trunk host; and an operating-system user for check runs on the trunk
-host, set up here without waiting for the gateway's G4. The cut-over of a repository:
+#3851); the gateway on the trunk host, whose install on Linux merged in #3898 and is the
+owner's to run there (#3892), and whose move from the always-on Mac is the owner's too; and an
+operating-system user for check runs on the trunk host, set up here without waiting for the
+gateway's G4. The cut-over of a repository:
 
 1. Stop the fleet and let GitHub's queue drain. A fleet pull request still open is closed and its
    branch handed over again after the cut-over.
