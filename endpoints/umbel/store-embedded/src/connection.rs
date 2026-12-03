@@ -41,6 +41,15 @@ pub(crate) struct Pool {
     path: PathBuf,
     timeout: Duration,
     idle: Mutex<Vec<Connection>>,
+    /// Store identifier pinned when this pool opened so retained handles cannot write into a
+    /// Space slug this pool serves (used for move-record authentication, `#265`).
+    space: String,
+    /// Open-time `move.json` `moveId` (`None` when `move.json` was absent at open, D240).
+    bound_move_id: Option<String>,
+    /// Open-time `store.sqlite3` `meta.store_id` (section 6.3).
+    bound_store_id: Option<String>,
+    /// Optional cryptographic move-record verifier (`#265`, `#266`).
+    move_record_verifier: Option<crate::MoveRecordVerifier>,
     /// The host's cap on threads at work on its stores at once, when it sets one.
     limit: Option<crate::ConnectionLimit>,
 }
@@ -48,20 +57,85 @@ pub(crate) struct Pool {
 impl Pool {
     /// Open (creating when new) the database at `path` for `space`: WAL, the schema, the version
     /// check. Several processes may do this at once.
+    ///
+    /// Canonical lock order: acquires `move.lock` shared (unless `lock_already_held`), then
+    /// `ConnectionLimit`, then crosses `move_gate::check_unlocked` before creating directories or
+    /// opening SQLite, then initializes and re-checks the gate on the opened connection.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn open(
         space_dir: PathBuf,
         path: PathBuf,
         space: &str,
         options: StoreOptions,
         limit: Option<crate::ConnectionLimit>,
+        verifier: Option<crate::MoveRecordVerifier>,
+        purpose: crate::move_gate::GatePurpose<'_>,
+        lock_already_held: bool,
     ) -> Result<Self, StoreError> {
         umbel_store::blocking::check()?;
-        crate::move_state::check_not_retired_dir(&space_dir)?;
+        if !lock_already_held {
+            let _ = crate::move_gate::recover_and_check_open(
+                &space_dir,
+                space,
+                options,
+                limit.as_ref(),
+                verifier.as_ref(),
+                purpose,
+            )?;
+        }
         let timeout = Duration::from_millis(options.lock_timeout_ms);
+        let _move_lock = if lock_already_held {
+            None
+        } else {
+            Some(crate::move_state::lock_space_shared(&space_dir, timeout)?)
+        };
         let turn = crate::limit::enter(limit.as_ref(), timeout)?;
+        let pre_ctx = crate::move_gate::GateContext::new(
+            &space_dir,
+            space,
+            timeout,
+            limit.as_ref(),
+            verifier.as_ref(),
+        );
+        let pre_state = crate::move_gate::check_unlocked(&pre_ctx, purpose)?;
+        // Never allow an administrative open between Step A (`move.json` `copying`) and Step B
+        // (`store.sqlite3` init with `mv:` store_id) to create an ordinary random `store_id` DB
+        // that would strand the target (`R7 #1`).
+        if matches!(
+            pre_state,
+            crate::move_gate::MoveState::TargetPreSwitch { .. }
+        ) && crate::move_state::read_db_meta_unlocked(
+            &space_dir,
+            crate::DATABASE_FILE,
+            crate::move_state::read_store_id,
+        )?
+        .flatten()
+        .is_none()
+        {
+            return Err(StoreError::Busy);
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| StoreError::Io(format!("{}: {e}", parent.display())))?;
+        }
         let mut conn = connect(&path, timeout).map_err(StoreError::from)?;
         initialise(&mut conn, &space_dir, &path, space, timeout).map_err(StoreError::from)?;
+        let post_ctx = crate::move_gate::GateContext::new(
+            &space_dir,
+            space,
+            timeout,
+            limit.as_ref(),
+            verifier.as_ref(),
+        )
+        .with_store_conn(&conn);
+        let post_state = crate::move_gate::check_unlocked(&post_ctx, purpose)?;
+        let bound_move_id = match post_state.space_binding() {
+            crate::move_state::SpaceBinding::Bound { move_id, .. } => move_id,
+            _ => None,
+        };
+        let bound_store_id = crate::move_state::read_store_id(&conn).map_err(StoreError::from)?;
         drop(turn);
+        drop(_move_lock);
         // On Windows, SQLite opens database files without FILE_SHARE_DELETE, so an idle pooled
         // connection would block retirement or rollback from unlinking the file.
         #[cfg(not(windows))]
@@ -76,8 +150,40 @@ impl Pool {
             path,
             timeout,
             idle,
+            space: space.to_owned(),
+            bound_move_id,
+            bound_store_id,
+            move_record_verifier: verifier,
             limit,
         })
+    }
+
+    /// Attach a move-record verifier used by ordinary reads, writes, and public imports (`#265`).
+    pub(crate) fn set_move_record_verifier(&mut self, verifier: crate::MoveRecordVerifier) {
+        self.move_record_verifier = Some(verifier);
+    }
+
+    /// Return the configured move-record verifier, if any.
+    pub(crate) fn move_record_verifier(&self) -> Option<&crate::MoveRecordVerifier> {
+        self.move_record_verifier.as_ref()
+    }
+
+    /// Return the configured connection limit, if any.
+    pub(crate) fn limit(&self) -> Option<&crate::ConnectionLimit> {
+        self.limit.as_ref()
+    }
+
+    fn doc_binding(&self) -> crate::move_state::SpaceBinding {
+        crate::move_state::SpaceBinding::Bound {
+            move_id: self.bound_move_id.clone(),
+            store_db_id: self.bound_store_id.clone(),
+            memory_db_id: None,
+        }
+    }
+
+    /// The `move.json` `move_id` captured when this pool opened (`None` if absent).
+    pub(crate) fn bound_move_id(&self) -> Option<&str> {
+        self.bound_move_id.as_deref()
     }
 
     /// Drop any cached idle connections (used before unlinking database files on retirement).
@@ -87,35 +193,158 @@ impl Pool {
         }
     }
 
-    /// Run `work` on a pooled connection after checking blocking context, retirement, and active
-    /// import fences under the shared space lock so an active import cannot commit between the
-    /// marker check and `work(conn)`.
+    /// If `store.sqlite3` has been unlinked (for example after retirement deleted `store/`),
+    /// cross `move_gate` before `with_raw` tries to open the missing file so `Retired` / `Corrupt`
+    /// / `Unavailable` / `Busy` is returned instead of an `Io` error.
+    fn check_gate_if_db_missing(
+        &self,
+        purpose: crate::move_gate::GatePurpose<'_>,
+    ) -> Result<(), StoreError> {
+        if !crate::admin::is_file_checked(&self.path)? {
+            let ctx = crate::move_gate::GateContext::new(
+                &self.space_dir,
+                &self.space,
+                self.timeout,
+                self.limit.as_ref(),
+                self.move_record_verifier.as_ref(),
+            );
+            crate::move_gate::check_unlocked(&ctx, purpose)?;
+            return Err(StoreError::Busy);
+        }
+        Ok(())
+    }
+
+    /// Run `work` on a pooled connection after crossing `move_gate` (`Reader`) under the shared
+    /// space lock so neither active imports nor unswitched/tampered move targets are visible.
     pub(crate) fn with<T>(
         &self,
         work: impl FnOnce(&mut Connection) -> Result<T, Fail>,
     ) -> Result<T, StoreError> {
         umbel_store::blocking::check()?;
         let _move_lock = crate::move_state::lock_space_shared(&self.space_dir, self.timeout)?;
-        crate::move_state::check_not_retired_dir(&self.space_dir)?;
+        let binding = self.doc_binding();
+        let purpose = crate::move_gate::GatePurpose::Reader {
+            binding: Some(&binding),
+            doc_only: true,
+        };
+        self.check_gate_if_db_missing(purpose)?;
         self.with_raw(|conn| {
-            crate::move_state::check_not_retired(conn, &self.space_dir)?;
+            let ctx = crate::move_gate::GateContext::new(
+                &self.space_dir,
+                &self.space,
+                self.timeout,
+                self.limit.as_ref(),
+                self.move_record_verifier.as_ref(),
+            )
+            .with_store_conn(conn);
+            crate::move_gate::check_unlocked(&ctx, purpose)?;
             work(conn)
         })
     }
 
+    /// Like [`Self::with`], assuming the caller already holds `move.lock` shared (used by
+    /// `EmbeddedBackend::open_space_in_inner` so one shared lock keeps the incarnation stable
+    /// across constructing documents, index, and memory handles).
+    pub(crate) fn with_locked<T>(
+        &self,
+        work: impl FnOnce(&mut Connection) -> Result<T, Fail>,
+    ) -> Result<T, StoreError> {
+        umbel_store::blocking::check()?;
+        let binding = self.doc_binding();
+        let purpose = crate::move_gate::GatePurpose::Reader {
+            binding: Some(&binding),
+            doc_only: true,
+        };
+        self.check_gate_if_db_missing(purpose)?;
+        self.with_raw(|conn| {
+            let ctx = crate::move_gate::GateContext::new(
+                &self.space_dir,
+                &self.space,
+                self.timeout,
+                self.limit.as_ref(),
+                self.move_record_verifier.as_ref(),
+            )
+            .with_store_conn(conn);
+            crate::move_gate::check_unlocked(&ctx, purpose)?;
+            work(conn)
+        })
+    }
+
+    /// Authenticate any bound `meta.move_record` (structural checks + MAC) for pre-switch
+    /// administrative opens through `move_gate` (`AdminOpen`), assuming the caller already holds
+    /// `move.lock` shared.
+    pub(crate) fn check_admin_move_record_authenticated_locked(&self) -> Result<(), StoreError> {
+        umbel_store::blocking::check()?;
+        self.check_gate_if_db_missing(crate::move_gate::GatePurpose::AdminOpen)?;
+        self.with_raw(|conn| {
+            let ctx = crate::move_gate::GateContext::new(
+                &self.space_dir,
+                &self.space,
+                self.timeout,
+                self.limit.as_ref(),
+                self.move_record_verifier.as_ref(),
+            )
+            .with_store_conn(conn);
+            crate::move_gate::check_unlocked(&ctx, crate::move_gate::GatePurpose::AdminOpen)?;
+            Ok(())
+        })
+    }
+
+    /// Like [`Self::with`], crossing `move_gate` (`AdminRead`) so administrative verification
+    /// (`EmbeddedSpaceAdmin::check`) can inspect an authenticated unswitched move target.
+    pub(crate) fn with_admin<T>(
+        &self,
+        work: impl FnOnce(&mut Connection) -> Result<T, Fail>,
+    ) -> Result<T, StoreError> {
+        umbel_store::blocking::check()?;
+        let _move_lock = crate::move_state::lock_space_shared(&self.space_dir, self.timeout)?;
+        self.check_gate_if_db_missing(crate::move_gate::GatePurpose::AdminRead)?;
+        self.with_raw(|conn| {
+            let ctx = crate::move_gate::GateContext::new(
+                &self.space_dir,
+                &self.space,
+                self.timeout,
+                self.limit.as_ref(),
+                self.move_record_verifier.as_ref(),
+            )
+            .with_store_conn(conn);
+            crate::move_gate::check_unlocked(&ctx, crate::move_gate::GatePurpose::AdminRead)?;
+            work(conn)
+        })
+    }
+
+    /// The `store_id` captured when this pool opened.
+    pub(crate) fn bound_store_id(&self) -> Option<&str> {
+        self.bound_store_id.as_deref()
+    }
+
     /// Run a write closure inside a `BEGIN IMMEDIATE` transaction, holding the shared space move
-    /// lock across the writable check and SQLite connection lifetime so retirement cannot delete
-    /// `store.sqlite3` and let a delayed writer recreate it.
+    /// lock across `move_gate` (`Writer`) and the SQLite connection lifetime so retirement cannot
+    /// delete `store.sqlite3` and let a delayed writer recreate it.
     pub(crate) fn write_tx<T>(
         &self,
         work: impl FnOnce(rusqlite::Transaction<'_>) -> Result<T, Fail>,
     ) -> Result<T, StoreError> {
         umbel_store::blocking::check()?;
         let _move_lock = crate::move_state::lock_space_shared(&self.space_dir, self.timeout)?;
-        crate::move_state::check_writable_dir(&self.space_dir)?;
+        let binding = self.doc_binding();
+        let purpose = crate::move_gate::GatePurpose::Writer {
+            binding: Some(&binding),
+            allow_import_in_progress: false,
+            doc_only: true,
+        };
+        self.check_gate_if_db_missing(purpose)?;
         self.with_raw(|conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            crate::move_state::check_writable(&tx, &self.space_dir)?;
+            let ctx = crate::move_gate::GateContext::new(
+                &self.space_dir,
+                &self.space,
+                self.timeout,
+                self.limit.as_ref(),
+                self.move_record_verifier.as_ref(),
+            )
+            .with_store_conn(&tx);
+            crate::move_gate::check_unlocked(&ctx, purpose)?;
             work(tx)
         })
     }
@@ -185,7 +414,7 @@ pub(crate) fn truncate_wal(conn: &Connection, wait: bool, timeout: Duration) -> 
 /// replaced or deleted row's bytes are overwritten, as the memory store's and the key file's
 /// are, so a redacted proposal leaves no copy in a freed page), a bounded busy timeout and, on
 /// macOS, full fsync, because `synchronous=FULL` alone does not flush the drive's cache there.
-fn connect(path: &Path, timeout: Duration) -> Result<Connection, Fail> {
+pub(crate) fn connect(path: &Path, timeout: Duration) -> Result<Connection, Fail> {
     let conn = Connection::open(path)?;
     conn.busy_timeout(timeout)?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
@@ -203,12 +432,43 @@ fn connect(path: &Path, timeout: Duration) -> Result<Connection, Fail> {
 /// processes opening a fresh store, or one at an earlier version, at once do not both write it.
 /// A store at an earlier version is copied beside itself under that lock before it is migrated
 /// (D214); when the copy fails, nothing is migrated and the open fails.
-fn initialise(
+pub(crate) fn initialise(
     conn: &mut Connection,
     space_dir: &Path,
     path: &Path,
     space: &str,
     timeout: Duration,
+) -> Result<(), Fail> {
+    initialise_inner(conn, space_dir, path, space, timeout, false, None)
+}
+
+pub(crate) fn initialise_for_move_target(
+    conn: &mut Connection,
+    space_dir: &Path,
+    path: &Path,
+    space: &str,
+    initial_store_id: &str,
+    timeout: Duration,
+) -> Result<(), Fail> {
+    initialise_inner(
+        conn,
+        space_dir,
+        path,
+        space,
+        timeout,
+        true,
+        Some(initial_store_id),
+    )
+}
+
+fn initialise_inner(
+    conn: &mut Connection,
+    space_dir: &Path,
+    path: &Path,
+    space: &str,
+    timeout: Duration,
+    allow_moved_file: bool,
+    initial_store_id: Option<&str>,
 ) -> Result<(), Fail> {
     let deadline = Instant::now() + timeout;
     loop {
@@ -251,6 +511,14 @@ fn initialise(
                 "INSERT INTO meta (key, value) VALUES ('space', ?1)",
                 [space],
             )?;
+            // Write `meta.store_id` INSIDE the schema-creation transaction so a move target
+            // (`mv:<moveId>:<rand>`) never exists on disk with an ordinary random `store_id`
+            // across a crash window (R7 #1).
+            let store_id = match initial_store_id {
+                Some(forced) => forced.to_owned(),
+                None => crate::move_state::random_hex_128()?,
+            };
+            crate::move_state::write_store_id(&tx, &store_id)?;
         }
         if version < 2 {
             // Schema version 2 (records host specification, section 5.1): the record lane's
@@ -302,6 +570,9 @@ fn initialise(
             tx.execute_batch(CHANGE_PRINCIPAL_BACKFILL)?;
         }
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        if initial_store_id.is_some() {
+            crate::memory::points::crash("init-move-target-before-commit");
+        }
         tx.commit()?;
     }
     let stored: Option<String> = conn
@@ -321,9 +592,20 @@ fn initialise(
             return Err(StoreError::Corrupt("the store has no space recorded".to_owned()).into());
         }
     }
-    crate::move_state::check_not_retired(conn, space_dir)?;
-    crate::move_state::ensure_store_id(conn)?;
-    crate::move_state::sync_freeze_marker(conn, space_dir)?;
+    if let Some(expected) = initial_store_id {
+        let actual = crate::move_state::read_store_id(conn)?;
+        if actual.as_deref() != Some(expected) {
+            return Err(StoreError::Corrupt(format!(
+                "move target store.sqlite3 meta.store_id disagrees with `{expected}`"
+            ))
+            .into());
+        }
+    } else {
+        crate::move_state::ensure_store_id(conn)?;
+    }
+    if !allow_moved_file {
+        crate::move_state::sync_freeze_marker(conn, space_dir)?;
+    }
     Ok(())
 }
 

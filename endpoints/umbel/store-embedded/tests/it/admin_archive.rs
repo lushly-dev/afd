@@ -428,12 +428,12 @@ fn retire_invalidates_open_handles_removes_files_and_resume_completes_partial_re
         );
     }
 
-    // Data files are gone; moved.json stays.
+    // Data files are gone; move.json stays (D240).
     let space_dir = backend.space_dir("main");
     assert!(!space_dir.join("store/store.sqlite3").exists());
     assert!(!space_dir.join("store/memory.sqlite3").exists());
     assert!(!space_dir.join("store/memory.keys").exists());
-    assert!(space_dir.join("moved.json").is_file());
+    assert!(space_dir.join("move.json").is_file());
 
     // Reopening returns Retired.
     assert_eq!(
@@ -459,31 +459,32 @@ fn retire_invalidates_open_handles_removes_files_and_resume_completes_partial_re
         }
     );
 
-    // Simulate a crash after step 1 (completed: false with data still on disk) in another space.
+    // Simulate a crash after step 1 (state = "retiring" with data still on disk) in another space.
     let partial = backend.open_space("beta").unwrap();
     let mut bdoc = samples::document("notes/doc-b", &["space"], "beta body", "tr-b");
     bdoc.space = "beta".into();
     bdoc.envelope.space = "beta".into();
     partial.documents.put_document(bdoc, Expect::Any).unwrap();
     let beta_dir = backend.space_dir("beta");
-    let mark = RetiredMark {
-        move_id: "mv-partial".into(),
-        target_backend: "pg-beta".into(),
-        retired_at: "2026-11-29T13:05:00.000Z".into(),
-        completed: false,
-    };
-    // Retire records its decision in `store.sqlite3` first, then `moved.json`.
     drop(partial);
-    rusqlite::Connection::open(beta_dir.join("store/store.sqlite3"))
+    let beta_sid: String = rusqlite::Connection::open(beta_dir.join("store/store.sqlite3"))
         .unwrap()
-        .execute(
-            "INSERT INTO meta (key, value) VALUES ('move_retired', ?1)",
-            [serde_json::to_string(&mark).unwrap()],
-        )
+        .query_row("SELECT value FROM meta WHERE key = 'store_id'", [], |r| {
+            r.get(0)
+        })
         .unwrap();
+    // D240: Step 1 publishes authoritative `move.json` with `state = "retiring"` bound to storeId.
+    let retiring_json = serde_json::json!({
+        "version": 1,
+        "state": "retiring",
+        "moveId": "mv-partial",
+        "storeId": beta_sid,
+        "targetBackend": "pg-beta",
+        "retiredAt": "2026-11-29T13:05:00.000Z"
+    });
     std::fs::write(
-        beta_dir.join("moved.json"),
-        serde_json::to_string_pretty(&mark).unwrap(),
+        beta_dir.join("move.json"),
+        serde_json::to_string_pretty(&retiring_json).unwrap(),
     )
     .unwrap();
     // open_space rolls the unfinished retire forward and returns Retired.
@@ -494,10 +495,10 @@ fn retire_invalidates_open_handles_removes_files_and_resume_completes_partial_re
         })
     );
     assert!(!beta_dir.join("store/store.sqlite3").exists());
-    let final_mark: RetiredMark =
-        serde_json::from_str(&std::fs::read_to_string(beta_dir.join("moved.json")).unwrap())
+    let final_move: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(beta_dir.join("move.json")).unwrap())
             .unwrap();
-    assert!(final_mark.completed);
+    assert_eq!(final_move["state"], "retired");
 }
 
 #[test]

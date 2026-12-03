@@ -34,6 +34,11 @@ pub(crate) struct MemoryPool {
     opened: AtomicBool,
     /// The store id, read at the open.
     store_id: Mutex<Option<String>>,
+    /// Space incarnation binding (`store.sqlite3` and `memory.sqlite3` ids separately) pinned
+    /// when this handle was constructed so even a lazy `MemoryPool` cannot write into a
+    /// move-bound replacement target after a move switches this path, while an ordinary
+    /// memory-only space can still lazily create `store.sqlite3` later in the same process.
+    bound_space: Mutex<crate::move_state::SpaceBinding>,
     keys: KeyFile,
     /// `store.exclude_memory_from_machine_backup`.
     exclude: bool,
@@ -41,13 +46,59 @@ pub(crate) struct MemoryPool {
     marked: AtomicBool,
     /// The host's cap on threads at work on its stores at once, when it sets one.
     limit: Option<crate::ConnectionLimit>,
+    /// Optional cryptographic move-record verifier (`#265`, `#266`).
+    move_record_verifier: Option<crate::MoveRecordVerifier>,
 }
 
 impl MemoryPool {
-    /// A pool for the database at `path`, serving `space`. Touches no file.
-    pub(crate) fn new(space_dir: PathBuf, path: PathBuf, space: &str, timeout: Duration) -> Self {
-        let keys = path.with_file_name(keys::KEYS_FILE);
-        Self {
+    /// A pool for the database at `path`, serving `space`. Crosses `move_gate` (`purpose`)
+    /// without creating files (holding `move.lock -> ConnectionLimit -> SQLite` when not already
+    /// locked) and pins the space incarnation binding directly from the observed [`MoveState`].
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        space_dir: PathBuf,
+        path: PathBuf,
+        space: &str,
+        timeout: Duration,
+        limit: Option<crate::ConnectionLimit>,
+        verifier: Option<crate::MoveRecordVerifier>,
+        purpose: crate::move_gate::GatePurpose<'_>,
+        lock_already_held: bool,
+    ) -> Result<Self, StoreError> {
+        let keys_path = path.with_file_name(keys::KEYS_FILE);
+        // When opened directly (outside `EmbeddedBackend::open_space_in_inner`), roll forward any
+        // `aborted` or `retiring` `move.json` BEFORE constructing a handle (R7 #6), while keeping
+        // unprovisioned active directories side-effect-free (no `move.lock` created if `move.json`
+        // is absent).
+        if !lock_already_held {
+            crate::move_gate::recover_aborted_or_retiring_if_present(
+                &space_dir,
+                space,
+                crate::StoreOptions {
+                    lock_timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+                },
+                limit.as_ref(),
+                verifier.as_ref(),
+                purpose,
+            )?;
+        }
+        let mut ctx = crate::move_gate::GateContext::new(
+            &space_dir,
+            space,
+            timeout,
+            limit.as_ref(),
+            verifier.as_ref(),
+        );
+        if !lock_already_held {
+            ctx = ctx.side_effect_free(true);
+        }
+        let state = crate::move_gate::check_unlocked(&ctx, purpose)?;
+        let bound_space = state.space_binding();
+        let mut keys = KeyFile::new(keys_path, timeout);
+        if let Some(ref l) = limit {
+            keys.set_limit(l.clone());
+        }
+        Ok(Self {
             space_dir,
             path,
             space: space.to_owned(),
@@ -55,18 +106,101 @@ impl MemoryPool {
             idle: Mutex::new(Vec::new()),
             opened: AtomicBool::new(false),
             store_id: Mutex::new(None),
-            keys: KeyFile::new(keys, timeout),
+            bound_space: Mutex::new(bound_space),
+            keys,
             exclude: true,
             marked: AtomicBool::new(false),
-            limit: None,
-        }
+            limit,
+            move_record_verifier: verifier,
+        })
     }
 
-    pub(crate) fn space_dir(&self) -> &Path {
-        &self.space_dir
+    /// Cross `move_gate` (`Reader`, side-effect-free) for key-file diagnostics.
+    pub(crate) fn check_reader_gate(&self) -> Result<(), StoreError> {
+        let binding = self
+            .bound_space
+            .lock()
+            .map_err(|_| StoreError::Io("memory pool binding lock poisoned".to_owned()))?
+            .clone();
+        let ctx = crate::move_gate::GateContext::new(
+            &self.space_dir,
+            &self.space,
+            self.timeout,
+            self.limit.as_ref(),
+            self.move_record_verifier.as_ref(),
+        )
+        .side_effect_free(true);
+        crate::move_gate::check_unlocked(
+            &ctx,
+            crate::move_gate::GatePurpose::Reader {
+                binding: Some(&binding),
+                doc_only: false,
+            },
+        )?;
+        Ok(())
     }
 
-    pub(crate) fn reset_cached(&self) {
+    /// Cross `move_gate` (`Writer`, side-effect-free) before mutating memory or key files.
+    pub(crate) fn check_writable_side_effect_free(&self) -> Result<(), StoreError> {
+        let binding = self
+            .bound_space
+            .lock()
+            .map_err(|_| StoreError::Io("memory pool binding lock poisoned".to_owned()))?
+            .clone();
+        let ctx = crate::move_gate::GateContext::new(
+            &self.space_dir,
+            &self.space,
+            self.timeout,
+            self.limit.as_ref(),
+            self.move_record_verifier.as_ref(),
+        )
+        .side_effect_free(true);
+        crate::move_gate::check_unlocked(
+            &ctx,
+            crate::move_gate::GatePurpose::Writer {
+                binding: Some(&binding),
+                allow_import_in_progress: false,
+                doc_only: false,
+            },
+        )?;
+        Ok(())
+    }
+
+    /// Check whether this space is frozen (failing with `Retired`/`Corrupt`/`Unavailable` if
+    /// retired or tampered), side-effect-free via `move_gate`.
+    pub(crate) fn is_frozen_side_effect_free(&self) -> Result<bool, StoreError> {
+        let binding = self
+            .bound_space
+            .lock()
+            .map_err(|_| StoreError::Io("memory pool binding lock poisoned".to_owned()))?
+            .clone();
+        let ctx = crate::move_gate::GateContext::new(
+            &self.space_dir,
+            &self.space,
+            self.timeout,
+            self.limit.as_ref(),
+            self.move_record_verifier.as_ref(),
+        )
+        .side_effect_free(true);
+        let state = crate::move_gate::check_unlocked(
+            &ctx,
+            crate::move_gate::GatePurpose::Reader {
+                binding: Some(&binding),
+                doc_only: false,
+            },
+        )?;
+        Ok(state.is_frozen())
+    }
+
+    pub(crate) fn set_move_record_verifier(&mut self, verifier: crate::MoveRecordVerifier) {
+        self.move_record_verifier = Some(verifier);
+    }
+
+    /// Drop cached connections/keys and refresh the handle's space incarnation binding.
+    ///
+    /// Caller MUST already hold `move.lock` exclusively so the unlocked binding read cannot race
+    /// another transition and never self-conflicts on a second `move.lock` descriptor.
+    pub(crate) fn reset_cached_locked(&self) -> Result<(), StoreError> {
         self.opened.store(false, Ordering::Release);
         if let Ok(mut idle) = self.idle.lock() {
             idle.clear();
@@ -75,6 +209,21 @@ impl MemoryPool {
         if let Ok(mut sid) = self.store_id.lock() {
             *sid = None;
         }
+        let refreshed =
+            crate::move_state::read_space_binding_unlocked(&self.space_dir, false, true);
+        let result = match &refreshed {
+            crate::move_state::SpaceBinding::Bound { .. } => Ok(()),
+            crate::move_state::SpaceBinding::Busy => Err(StoreError::Busy),
+            crate::move_state::SpaceBinding::ReadFailed(msg) => Err(StoreError::Io(format!(
+                "failed to refresh space incarnation identity: {msg}"
+            ))),
+        };
+        let mut binding = self
+            .bound_space
+            .lock()
+            .map_err(|_| StoreError::Io("memory pool binding lock poisoned".to_owned()))?;
+        *binding = refreshed;
+        result
     }
 
     pub(crate) fn set_exclude(&mut self, exclude: bool) {
@@ -115,10 +264,29 @@ impl MemoryPool {
     ) -> Result<T, StoreError> {
         umbel_store::blocking::check()?;
         // Preserve the side-effect-free absent-store path: when `memory.sqlite3` does not exist
-        // yet, there is no memory database to read or rebuild, so neither `move.lock` nor
-        // `store.sqlite3` WAL sidecars (`-wal`/`-shm`) are created.
+        // yet, cross `move_gate` (`Reader`, `side_effect_free = true`) without creating
+        // `move.lock` or any database file.
         if !self.path.is_file() {
-            crate::move_state::check_not_retired_dir(&self.space_dir)?;
+            let binding = self
+                .bound_space
+                .lock()
+                .map_err(|_| StoreError::Io("memory pool binding lock poisoned".to_owned()))?
+                .clone();
+            let ctx = crate::move_gate::GateContext::new(
+                &self.space_dir,
+                &self.space,
+                self.timeout,
+                self.limit.as_ref(),
+                self.move_record_verifier.as_ref(),
+            )
+            .side_effect_free(true);
+            crate::move_gate::check_unlocked(
+                &ctx,
+                crate::move_gate::GatePurpose::Reader {
+                    binding: Some(&binding),
+                    doc_only: false,
+                },
+            )?;
             return Err(if self.keys.exists() {
                 StoreError::KeysMismatch
             } else {
@@ -126,38 +294,158 @@ impl MemoryPool {
             });
         }
         let _move_lock = crate::move_state::lock_space_shared(&self.space_dir, self.timeout)?;
-        crate::move_state::check_not_retired_dir(&self.space_dir)?;
-        let store_db = self
-            .space_dir
-            .join(crate::STORE_DIR)
-            .join(crate::DATABASE_FILE);
-        if crate::archive::checks::read_import_mark_readonly(&store_db, self.timeout)?.is_some() {
-            return Err(StoreError::Busy);
-        }
         let _turn = crate::limit::enter(self.limit.as_ref(), self.timeout)?;
+        let binding = self
+            .bound_space
+            .lock()
+            .map_err(|_| StoreError::Io("memory pool binding lock poisoned".to_owned()))?
+            .clone();
+        let pre_ctx = crate::move_gate::GateContext::new(
+            &self.space_dir,
+            &self.space,
+            self.timeout,
+            self.limit.as_ref(),
+            self.move_record_verifier.as_ref(),
+        );
+        crate::move_gate::check_unlocked(
+            &pre_ctx,
+            crate::move_gate::GatePurpose::Reader {
+                binding: Some(&binding),
+                doc_only: false,
+            },
+        )?;
         let conn = self.existing()?;
         self.run(conn, |conn| {
-            crate::move_state::check_not_retired(conn, &self.space_dir)?;
+            let ctx = crate::move_gate::GateContext::new(
+                &self.space_dir,
+                &self.space,
+                self.timeout,
+                self.limit.as_ref(),
+                self.move_record_verifier.as_ref(),
+            )
+            .with_mem_conn(conn);
+            crate::move_gate::check_unlocked(
+                &ctx,
+                crate::move_gate::GatePurpose::Reader {
+                    binding: Some(&binding),
+                    doc_only: false,
+                },
+            )?;
+            work(conn)
+        })
+    }
+
+    /// Administrative read path used by `EmbeddedSpaceAdmin::check()` during Phase B and
+    /// pre-switch move verification: crosses `move_gate` (`AdminRead`).
+    pub(crate) fn read_admin<T>(
+        &self,
+        work: impl FnOnce(&mut Connection) -> Result<T, Fail>,
+    ) -> Result<T, StoreError> {
+        umbel_store::blocking::check()?;
+        if !self.path.is_file() {
+            let ctx = crate::move_gate::GateContext::new(
+                &self.space_dir,
+                &self.space,
+                self.timeout,
+                self.limit.as_ref(),
+                self.move_record_verifier.as_ref(),
+            )
+            .side_effect_free(true);
+            crate::move_gate::check_unlocked(&ctx, crate::move_gate::GatePurpose::AdminRead)?;
+            return Err(if self.keys.exists() {
+                StoreError::KeysMismatch
+            } else {
+                StoreError::NotProvisioned
+            });
+        }
+        let _move_lock = crate::move_state::lock_space_shared(&self.space_dir, self.timeout)?;
+        let _turn = crate::limit::enter(self.limit.as_ref(), self.timeout)?;
+        let pre_ctx = crate::move_gate::GateContext::new(
+            &self.space_dir,
+            &self.space,
+            self.timeout,
+            self.limit.as_ref(),
+            self.move_record_verifier.as_ref(),
+        );
+        crate::move_gate::check_unlocked(&pre_ctx, crate::move_gate::GatePurpose::AdminRead)?;
+        let conn = self.existing()?;
+        self.run(conn, |conn| {
+            let ctx = crate::move_gate::GateContext::new(
+                &self.space_dir,
+                &self.space,
+                self.timeout,
+                self.limit.as_ref(),
+                self.move_record_verifier.as_ref(),
+            )
+            .with_mem_conn(conn);
+            crate::move_gate::check_unlocked(&ctx, crate::move_gate::GatePurpose::AdminRead)?;
             work(conn)
         })
     }
 
     /// Provision the database and its key file if they are not yet, then run `work` on a
-    /// connection to it. Holds the space's shared move lock across provisioning, key writes, and
-    /// SQLite transactions so a concurrent `freeze()` or `retire()` cannot interleave.
+    /// connection to it. Holds the space's shared move lock across `move_gate` (`Writer`),
+    /// provisioning, key writes, and SQLite transactions.
     pub(crate) fn write<T>(
         &self,
         work: impl FnOnce(&mut Connection) -> Result<T, Fail>,
     ) -> Result<T, StoreError> {
         umbel_store::blocking::check()?;
         let _move_lock = crate::move_state::lock_space_shared(&self.space_dir, self.timeout)?;
-        crate::move_state::check_writable_space(&self.space_dir)?;
         let _turn = crate::limit::enter(self.limit.as_ref(), self.timeout)?;
+        let binding = self
+            .bound_space
+            .lock()
+            .map_err(|_| StoreError::Io("memory pool binding lock poisoned".to_owned()))?
+            .clone();
+        let pre_ctx = crate::move_gate::GateContext::new(
+            &self.space_dir,
+            &self.space,
+            self.timeout,
+            self.limit.as_ref(),
+            self.move_record_verifier.as_ref(),
+        );
+        crate::move_gate::check_unlocked(
+            &pre_ctx,
+            crate::move_gate::GatePurpose::Writer {
+                binding: Some(&binding),
+                allow_import_in_progress: false,
+                doc_only: false,
+            },
+        )?;
         self.provision()?;
         let conn = self.existing()?;
+        let expected_sid = self.store_id.lock().ok().and_then(|sid| sid.clone());
+        let post_binding = if let Some(ref sid) = expected_sid
+            && let Ok(mut b) = self.bound_space.lock()
+        {
+            if let crate::move_state::SpaceBinding::Bound { memory_db_id, .. } = &mut *b
+                && memory_db_id.is_none()
+            {
+                *memory_db_id = Some(sid.clone());
+            }
+            b.clone()
+        } else {
+            binding
+        };
         self.mark_once();
         self.run(conn, |conn| {
-            crate::move_state::check_writable(conn, &self.space_dir)?;
+            let ctx = crate::move_gate::GateContext::new(
+                &self.space_dir,
+                &self.space,
+                self.timeout,
+                self.limit.as_ref(),
+                self.move_record_verifier.as_ref(),
+            )
+            .with_mem_conn(conn);
+            crate::move_gate::check_unlocked(
+                &ctx,
+                crate::move_gate::GatePurpose::Writer {
+                    binding: Some(&post_binding),
+                    allow_import_in_progress: false,
+                    doc_only: false,
+                },
+            )?;
             work(conn)
         })
     }
@@ -343,6 +631,81 @@ impl MemoryPool {
     /// a [`Self::fresh_connection`]'s; none when no limit is set.
     pub(crate) fn turn(&self) -> Result<Option<crate::limit::Turn>, StoreError> {
         crate::limit::enter(self.limit.as_ref(), self.timeout)
+    }
+
+    /// Provision `memory.sqlite3` and `memory.keys` directly for a move target bound to
+    /// `store_id` (used when auxiliary erase requests/dry runs/outbox rows must be imported into
+    /// an embedded target that has no archived memory records yet). Caller MUST hold `move.lock`
+    /// and have verified the target is in `copying` state for `store_id`.
+    pub(crate) fn provision_for_move_target(
+        space_dir: &Path,
+        space: &str,
+        store_id: &str,
+        timeout: Duration,
+    ) -> Result<(), StoreError> {
+        let store_dir = space_dir.join(crate::STORE_DIR);
+        crate::files::ensure_dir_private(&store_dir)
+            .map_err(|e| StoreError::Io(format!("{}: {e}", store_dir.display())))?;
+        let mem_path = store_dir.join(crate::MEMORY_FILE);
+        let keys_path = store_dir.join(keys::KEYS_FILE);
+        if !mem_path.exists() {
+            create_private(&mem_path)
+                .map_err(|e| StoreError::Io(format!("{}: {e}", mem_path.display())))?;
+        }
+        let _ = exclusion::apply(&mem_path, true);
+        let mut conn = connect(&mem_path, timeout)?;
+        initialise(&mut conn, timeout)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+        let has_meta: bool = tx
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta')",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+        if !has_meta {
+            tx.execute_batch(MEMORY_SCHEMA)
+                .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+            tx.execute_batch(DERIVED_SCHEMA)
+                .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+            tx.execute(CREATE_FTS, [])
+                .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+            tx.execute(FTS_SECURE_DELETE, [])
+                .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+        }
+        let provisioned: bool = tx
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM meta WHERE key = 'store_id')",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+        if !provisioned {
+            if !keys_path.exists() {
+                keys::create(&keys_path, store_id, true).map_err(StoreError::from)?;
+            }
+            tx.execute(
+                "INSERT INTO meta (key, value) VALUES ('space', ?1)",
+                [space],
+            )
+            .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+            tx.execute(
+                "INSERT INTO meta (key, value) VALUES ('store_traits_version', ?1)",
+                [umbel_store::STORE_TRAITS_VERSION.to_string()],
+            )
+            .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+            tx.pragma_update(None, "user_version", MEMORY_SCHEMA_VERSION)
+                .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+            tx.execute(
+                "INSERT INTO meta (key, value) VALUES ('store_id', ?1)",
+                [store_id],
+            )
+            .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+        }
+        tx.commit().map_err(|e| StoreError::from(Fail::Sql(e)))?;
+        Ok(())
     }
 
     /// A connection made as every pooled one is, for reading its settings back.

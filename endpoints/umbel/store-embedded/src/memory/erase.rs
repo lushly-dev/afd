@@ -158,97 +158,130 @@ impl Removed {
     }
 }
 
-/// Every `records` row.
-pub(super) fn all_records(tx: &Connection) -> Result<Vec<RecordRow>, Fail> {
-    let sql = format!("SELECT {} FROM records r", super::rows::RECORD_COLS);
-    let mut stmt = tx.prepare(&sql)?;
-    let mut found = stmt.query([])?;
-    let mut out = Vec::new();
-    while let Some(row) = found.next()? {
-        out.push(RecordRow::from_row(row, 0)?);
-    }
-    Ok(out)
-}
+const RECORD_SCAN_BATCH: i64 = 64;
 
-/// Index `rows` into a fresh `records_fts` and `record_derived`: each that opens under its key gets
-/// `indexed = 1`; one with an absent key or a blob that does not open gets `indexed = 0` and is
-/// counted, never deleted. Returns `(reindexed, unreadable)`.
-fn index_rows(
+/// Visit every `records` row in ascending `rowid` batches of 64 so neither `admin.check()` nor
+/// FTS rebuilds buffer all sealed memory payloads in RAM at once (`#279`). Starts with no lower
+/// bound on the first page so nonpositive SQLite rowids (`rowid <= 0`) are never skipped (`#294`).
+/// Each batch's query statement finishes before `visit` runs, so `visit` may safely mutate/delete
+/// rows in the batch.
+pub(super) fn for_each_record_batch(
     tx: &Connection,
-    space: &str,
-    keys: &Keys,
-    rows: &[RecordRow],
-) -> Result<(u64, u64), Fail> {
-    let (mut reindexed, mut unreadable) = (0, 0);
-    for rec in rows {
-        let opened = match keys.entry(&rec.id) {
-            Some(KeyEntry::Live(key)) => rec.body(space, key).map(Some),
-            _ => Ok(None),
-        };
-        match opened {
-            Ok(Some(body)) => {
-                tx.execute(
-                    "INSERT INTO records_fts (rowid, subject, tags, text) VALUES (?1, ?2, ?3, ?4)",
-                    params![rec.rowid, body.subject, body.tags.join(" "), body.text],
-                )?;
-                tx.execute(
-                    "INSERT INTO record_derived (id, content_hash, tags) VALUES (?1, ?2, ?3)",
-                    params![
-                        rec.id,
-                        body.content_hash.as_str(),
-                        serde_json::json!(body.tags).to_string()
-                    ],
-                )?;
-                tx.execute(
-                    "UPDATE records SET indexed = 1 WHERE rowid = ?1",
-                    [rec.rowid],
-                )?;
-                reindexed += 1;
+    mut visit: impl FnMut(&RecordRow) -> Result<(), Fail>,
+) -> Result<(), Fail> {
+    let first_sql = format!(
+        "SELECT {} FROM records r ORDER BY r.rowid ASC LIMIT ?1",
+        super::rows::RECORD_COLS
+    );
+    let next_sql = format!(
+        "SELECT {} FROM records r WHERE r.rowid > ?1 ORDER BY r.rowid ASC LIMIT ?2",
+        super::rows::RECORD_COLS
+    );
+    let mut after_rowid: Option<i64> = None;
+    loop {
+        let mut batch = Vec::with_capacity(RECORD_SCAN_BATCH as usize);
+        {
+            match after_rowid {
+                None => {
+                    let mut stmt = tx.prepare_cached(&first_sql)?;
+                    let mut found = stmt.query(params![RECORD_SCAN_BATCH])?;
+                    while let Some(row) = found.next()? {
+                        batch.push(RecordRow::from_row(row, 0)?);
+                    }
+                }
+                Some(cursor) => {
+                    let mut stmt = tx.prepare_cached(&next_sql)?;
+                    let mut found = stmt.query(params![cursor, RECORD_SCAN_BATCH])?;
+                    while let Some(row) = found.next()? {
+                        batch.push(RecordRow::from_row(row, 0)?);
+                    }
+                }
             }
-            Ok(None)
-            | Err(Fail::Store(StoreError::SealInvalid { .. } | StoreError::KeyAbsent { .. })) => {
-                tx.execute(
-                    "UPDATE records SET indexed = 0 WHERE rowid = ?1",
-                    [rec.rowid],
-                )?;
-                unreadable += 1;
-            }
-            Err(other) => return Err(other),
+        }
+        if batch.is_empty() {
+            return Ok(());
+        }
+        after_rowid = Some(batch[batch.len() - 1].rowid);
+        for rec in &batch {
+            visit(rec)?;
+        }
+        if (batch.len() as i64) < RECORD_SCAN_BATCH {
+            return Ok(());
         }
     }
-    Ok((reindexed, unreadable))
+}
+
+/// Index one row into a fresh `records_fts` and `record_derived`: a row that opens under its key
+/// gets `indexed = 1` (`Ok(true)`); one with an absent key or a blob that does not open gets
+/// `indexed = 0` (`Ok(false)`) and is counted, never deleted.
+fn index_one_row(tx: &Connection, space: &str, keys: &Keys, rec: &RecordRow) -> Result<bool, Fail> {
+    let opened = match keys.entry(&rec.id) {
+        Some(KeyEntry::Live(key)) => rec.body(space, key).map(Some),
+        _ => Ok(None),
+    };
+    match opened {
+        Ok(Some(body)) => {
+            tx.execute(
+                "INSERT INTO records_fts (rowid, subject, tags, text) VALUES (?1, ?2, ?3, ?4)",
+                params![rec.rowid, body.subject, body.tags.join(" "), body.text],
+            )?;
+            tx.execute(
+                "INSERT INTO record_derived (id, content_hash, tags) VALUES (?1, ?2, ?3)",
+                params![
+                    rec.id,
+                    body.content_hash.as_str(),
+                    serde_json::json!(body.tags).to_string()
+                ],
+            )?;
+            tx.execute(
+                "UPDATE records SET indexed = 1 WHERE rowid = ?1",
+                [rec.rowid],
+            )?;
+            Ok(true)
+        }
+        Ok(None)
+        | Err(Fail::Store(StoreError::SealInvalid { .. } | StoreError::KeyAbsent { .. })) => {
+            tx.execute(
+                "UPDATE records SET indexed = 0 WHERE rowid = ?1",
+                [rec.rowid],
+            )?;
+            Ok(false)
+        }
+        Err(other) => Err(other),
+    }
 }
 
 /// The rebuild on open of a restored copy (section 5.4), in one transaction: rows with a
 /// destroyed marker go, with a tombstone, an `Erased` change and the erased prefix for a forget
 /// and a `Purged` change for a purge, so a forget survives a restore; then `records_fts` (with
 /// `secure-delete` set again) and `record_derived` are created and every remaining row that opens
-/// is indexed. Writes nothing to the key file and removes no orphan key. Another process that
-/// rebuilt first leaves nothing to do. Every tombstone, the rows it removed included, goes to the
-/// erasure log in the same transaction, since the copy's documents may predate a sweep.
+/// is indexed in 64-row batches (`#279`). Writes nothing to the key file and removes no orphan
+/// key. Another process that rebuilt first leaves nothing to do. Every tombstone, the rows it
+/// removed included, goes to the erasure log in the same transaction, since the copy's documents
+/// may predate a sweep.
 pub(crate) fn rebuild(conn: &mut Connection, space: &str, kc: &mut Connection) -> Result<(), Fail> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if super::pool::has_index(&tx)? {
         return Ok(());
     }
     let keys = keys::all(kc)?;
-    let mut kept = Vec::new();
     let mut latest: Millis = 0;
-    for rec in all_records(&tx)? {
-        match keys.destroyed(&rec.id) {
-            Some((kind, at)) => {
-                drop_marked(&tx, &rec, kind, at, true, false)?;
-                latest = latest.max(at);
-            }
-            None => kept.push(rec),
+    for_each_record_batch(&tx, |rec| {
+        if let Some((kind, at)) = keys.destroyed(&rec.id) {
+            drop_marked(&tx, rec, kind, at, true, false)?;
+            latest = latest.max(at);
         }
-    }
+        Ok(())
+    })?;
     outbox::write_tombstones(&tx, latest)?;
     tx.execute_batch(DERIVED_SCHEMA)?;
     tx.execute("DELETE FROM record_derived", [])?;
     tx.execute(CREATE_FTS, [])?;
     tx.execute(FTS_SECURE_DELETE, [])?;
-    index_rows(&tx, space, &keys, &kept)?;
+    for_each_record_batch(&tx, |rec| {
+        let _ = index_one_row(&tx, space, &keys, rec)?;
+        Ok(())
+    })?;
     points::crash("rebuild");
     tx.commit()?;
     Ok(())
@@ -348,7 +381,7 @@ impl SqliteMemoryStore {
     /// compact the index and truncate the WAL, and settle the markers only when both succeeded.
     /// A `Busy` anywhere is left for the next writer.
     pub(super) fn roll_forward(&self) -> Result<(), StoreError> {
-        if crate::move_state::is_frozen_dir(self.pool.space_dir())? {
+        if self.pool.is_frozen_side_effect_free()? {
             return Ok(());
         }
         let timeout = self.pool.timeout();
@@ -468,7 +501,7 @@ impl SqliteMemoryStore {
 
     pub(super) fn do_forget(&self, req: Forget) -> Result<ForgetReceipt, StoreError> {
         umbel_store::blocking::check()?;
-        crate::move_state::check_writable_dir(self.pool.space_dir())?;
+        self.pool.check_writable_side_effect_free()?;
         req.check()?;
         self.pool.read(|_| Ok(()))?;
         self.roll_forward()?;
@@ -499,7 +532,7 @@ impl SqliteMemoryStore {
 
     pub(super) fn do_sweep(&self, req: Sweep) -> Result<SweepReceipt, StoreError> {
         umbel_store::blocking::check()?;
-        crate::move_state::check_writable_dir(self.pool.space_dir())?;
+        self.pool.check_writable_side_effect_free()?;
         check_limit("sweep", req.limit, MAX_SWEEP_LIMIT)?;
         self.pool.read(|_| Ok(()))?;
         self.roll_forward()?;
@@ -517,7 +550,7 @@ impl SqliteMemoryStore {
     /// what clears the token prefixes FTS5's `secure-delete` leaves.
     pub(super) fn do_reindex(&self, remove_orphans: bool) -> Result<ReindexReceipt, StoreError> {
         umbel_store::blocking::check()?;
-        crate::move_state::check_writable_dir(self.pool.space_dir())?;
+        self.pool.check_writable_side_effect_free()?;
         self.pool.read(|_| Ok(()))?;
         self.roll_forward()?;
         let timeout = self.pool.timeout();
@@ -525,25 +558,31 @@ impl SqliteMemoryStore {
             self.pool.keys(|kc| {
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 let keys = keys::all(kc)?;
-                let mut kept = Vec::new();
                 let mut removed = Removed::default();
-                for rec in all_records(&tx)? {
-                    match keys.destroyed(&rec.id) {
-                        Some((kind, at)) => {
-                            let forgotten = drop_marked(&tx, &rec, kind, at, true, true)?;
-                            removed.note(forgotten, &rec.id, at);
-                        }
-                        None => kept.push(rec),
+                for_each_record_batch(&tx, |rec| {
+                    if let Some((kind, at)) = keys.destroyed(&rec.id) {
+                        let forgotten = drop_marked(&tx, rec, kind, at, true, true)?;
+                        removed.note(forgotten, &rec.id, at);
                     }
-                }
+                    Ok(())
+                })?;
                 removed.write(&tx)?;
                 tx.execute("DROP TABLE records_fts", [])?;
                 tx.execute(CREATE_FTS, [])?;
                 tx.execute(FTS_SECURE_DELETE, [])?;
                 tx.execute_batch(DERIVED_SCHEMA)?;
                 tx.execute("DELETE FROM record_derived", [])?;
-                let (reindexed, unreadable) = index_rows(&tx, &self.space, &keys, &kept)?;
-                let rows: HashSet<String> = kept.iter().map(|r| r.id.clone()).collect();
+                let (mut reindexed, mut unreadable) = (0u64, 0u64);
+                let mut rows = HashSet::new();
+                for_each_record_batch(&tx, |rec| {
+                    rows.insert(rec.id.clone());
+                    if index_one_row(&tx, &self.space, &keys, rec)? {
+                        reindexed += 1;
+                    } else {
+                        unreadable += 1;
+                    }
+                    Ok(())
+                })?;
                 let orphans = keys::orphans(&keys, &rows).len() as u64;
                 tx.commit()?;
                 let mut orphans_removed = 0;

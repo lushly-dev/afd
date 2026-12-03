@@ -155,17 +155,14 @@ impl SqliteMemoryStore {
         limit: u32,
     ) -> Result<Vec<ErasureNotice>, StoreError> {
         umbel_store::blocking::check()?;
-        crate::move_state::check_not_retired_space(self.pool.space_dir())?;
-        // With no memory database, nothing was ever erased; the read opens the store, and its key
-        // file's identity.
-        if !self.pool.path().exists() {
-            return Ok(Vec::new());
-        }
+        // `self.pool.read` acquires the `ConnectionLimit` turn FIRST, then enforces `moved.json`,
+        // `store.sqlite3` / `memory.sqlite3` retirement, and `meta.move_record` MAC guards before
+        // answering `NotProvisioned` -> empty when `memory.sqlite3` does not exist.
         match self.pool.read(|_| Ok(())) {
             Err(StoreError::NotProvisioned) => return Ok(Vec::new()),
             other => other?,
         }
-        let frozen = crate::move_state::is_frozen_dir(self.pool.space_dir())?;
+        let frozen = self.pool.is_frozen_side_effect_free()?;
         if frozen {
             return self.do_erasures_after_readonly(instance, limit);
         }

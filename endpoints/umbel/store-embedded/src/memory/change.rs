@@ -33,7 +33,7 @@ impl SqliteMemoryStore {
         reader: &ReaderFilter,
     ) -> Result<MemoryVersionMeta, StoreError> {
         umbel_store::blocking::check()?;
-        crate::move_state::check_writable_dir(self.pool.space_dir())?;
+        self.pool.check_writable_side_effect_free()?;
         refuse_derivation(reader)?;
         req.check()?;
         self.pool.read(|_| Ok(()))?;
@@ -111,7 +111,7 @@ impl SqliteMemoryStore {
         reader: &ReaderFilter,
     ) -> Result<MemoryVersionMeta, StoreError> {
         umbel_store::blocking::check()?;
-        crate::move_state::check_writable_dir(self.pool.space_dir())?;
+        self.pool.check_writable_side_effect_free()?;
         refuse_derivation(reader)?;
         self.pool.read(|_| Ok(()))?;
         self.roll_forward()?;

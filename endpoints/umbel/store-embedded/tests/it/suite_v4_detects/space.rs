@@ -249,9 +249,9 @@ fn each_admin_fault_is_caught() {
 
 #[test]
 fn an_open_that_answers_retired_without_finishing_is_caught_by_admin() {
-    // A space whose `moved.json` is there answers `Retired` at once, its roll-forward skipped.
+    // A space whose `move.json` is there answers `Retired` at once, its roll-forward skipped.
     let report = run_opened("admin", support::spawn_writer, |dir, space| {
-        if dir.join("moved.json").is_file() {
+        if dir.join("move.json").is_file() {
             return Err(StoreError::Retired { to: None });
         }
         support::open(dir, space)

@@ -734,6 +734,81 @@ pub fn check_archived_memory_envelope(envelope: &Envelope, id: &str) -> Result<(
     Ok(())
 }
 
+/// Standalone record-kind declaration carried across a space move so declared kinds with zero
+/// records preserve their declaration and stale flag across backend switches.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveRecordKind {
+    /// Plugin / namespace owning the kind.
+    pub ns: String,
+    /// Record kind name.
+    pub kind: String,
+    /// SHA-256 hash of canonical `decl_json`.
+    pub decl_hash: String,
+    /// Canonical JSON representation of [`crate::lane::RecordDecl`].
+    pub decl_json: String,
+    /// Whether the kind is marked stale.
+    pub stale: bool,
+}
+
+/// Per-instance erasure-outbox acknowledgement position carried across a space move so caught-up
+/// instances do not re-sweep previously acknowledged erasures and lagging instances receive only
+/// pending notices with their original sequence numbers and timestamps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveErasureAck {
+    /// Instance identifier recorded in `erasure_swept` / `memory_erasure_outbox`.
+    pub instance: String,
+    /// Last erasure-outbox sequence acknowledged by `instance`.
+    pub seq: i64,
+}
+
+/// Auxiliary live-space state outside `space-archive.v1` items that must survive a backend move
+/// (`store-move`): standalone empty `record_kinds` declarations, unexpired two-person
+/// memory-erasure requests / dry runs, and erasure-outbox notices + per-instance acknowledgements.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MoveAuxState {
+    /// Declared record kinds (sorted by `(ns, kind)`).
+    pub record_kinds: Vec<MoveRecordKind>,
+    /// Unexpired two-person memory erasure requests (sorted by `id`).
+    pub erase_requests: Vec<crate::memory::EraseRequest>,
+    /// Unexpired memory erasure dry runs (sorted by `(eraser, target, plan)`).
+    pub erase_dry_runs: Vec<crate::memory::EraseDryRun>,
+    /// Erasure outbox notices preserving original `seq`, `ids` batches, and `at` timestamps
+    /// (sorted by `seq`).
+    pub erasure_notices: Vec<crate::outbox::ErasureNotice>,
+    /// Per-instance erasure outbox acknowledgement cursors (sorted by `instance`).
+    pub erasure_acks: Vec<MoveErasureAck>,
+}
+
+impl MoveAuxState {
+    /// Sort all collections into canonical deterministic byte order.
+    pub fn normalize(&mut self) {
+        self.record_kinds
+            .sort_by(|a, b| a.ns.cmp(&b.ns).then_with(|| a.kind.cmp(&b.kind)));
+        self.erase_requests.sort_by(|a, b| a.id.cmp(&b.id));
+        self.erase_dry_runs.sort_by(|a, b| {
+            a.eraser
+                .cmp(&b.eraser)
+                .then_with(|| a.target.cmp(&b.target))
+                .then_with(|| a.plan.cmp(&b.plan))
+        });
+        self.erasure_notices.sort_by_key(|n| n.seq);
+        self.erasure_acks
+            .sort_by(|a, b| a.instance.cmp(&b.instance));
+    }
+
+    /// Whether there is no auxiliary state to transfer.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.record_kinds.is_empty()
+            && self.erase_requests.is_empty()
+            && self.erase_dry_runs.is_empty()
+            && self.erasure_notices.is_empty()
+            && self.erasure_acks.is_empty()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

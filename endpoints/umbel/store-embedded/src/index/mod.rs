@@ -91,6 +91,7 @@ fn meta_lock(dir: &Path) -> Arc<dyn MetaLock> {
 /// process never retains mapped segment files that would block another process from retiring the
 /// space.
 struct IndexSlot {
+    #[cfg_attr(not(windows), allow(dead_code))]
     space_dir: PathBuf,
     dir: PathBuf,
     lock_timeout: Duration,
@@ -102,13 +103,8 @@ struct IndexSlot {
 
 impl IndexSlot {
     fn open_lexical(&self) -> Result<LexicalIndex, StoreError> {
-        crate::move_state::check_not_retired_dir(&self.space_dir)?;
-        let directory = MmapDirectory::open(&self.dir).map_err(|e| {
-            if let Err(retired) = crate::move_state::check_not_retired_dir(&self.space_dir) {
-                return retired;
-            }
-            StoreError::Io(format!("{}: {e}", self.dir.display()))
-        })?;
+        let directory = MmapDirectory::open(&self.dir)
+            .map_err(|e| StoreError::Io(format!("{}: {e}", self.dir.display())))?;
         let meta = meta_lock(&self.dir);
         #[cfg(windows)]
         {
@@ -165,6 +161,25 @@ impl IndexSlot {
         }
     }
 
+    fn with_open_locked<T>(
+        &self,
+        work: impl FnOnce(&LexicalIndex) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        #[cfg(windows)]
+        {
+            let lexical = self.open_lexical()?;
+            let result = work(&lexical);
+            self.prefix_terms_visited
+                .fetch_add(lexical.prefix_terms_visited(), Ordering::AcqRel);
+            drop(lexical);
+            result
+        }
+        #[cfg(not(windows))]
+        {
+            self.with_open(work)
+        }
+    }
+
     fn close(&self) {
         #[cfg(not(windows))]
         if let Ok(mut guard) = self.lexical.write() {
@@ -180,11 +195,24 @@ impl crate::move_state::CloseHandle for IndexSlot {
 }
 
 /// One space's embedded lexical index.
+///
+/// Read operations check `moved.json` and the space's SQLite retirement marks read-only so a
+/// source retired during a move stops serving as soon as `meta.move_retired` commits, even before
+/// `moved.json` is written.
 pub struct TantivyIndex {
     space_dir: PathBuf,
+    space: String,
     dir: PathBuf,
     slot: Arc<IndexSlot>,
     lock_timeout: Duration,
+    /// Space incarnation binding pinned when this handle was opened so retained writers and
+    /// readers cannot touch a replacement store after a move switches or retires this path.
+    binding: crate::move_state::SpaceBinding,
+    /// Shared host connection cap (`store.max_connections`, D204) entered around read-only SQLite
+    /// mark probes on `store.sqlite3`.
+    limit: Option<crate::limit::ConnectionLimit>,
+    /// Optional cryptographic move-record verifier enforced on ordinary reads/writes (`#265`).
+    move_record_verifier: Option<crate::MoveRecordVerifier>,
 }
 
 struct WriterState {
@@ -210,6 +238,9 @@ impl crate::move_state::CloseHandle for WriterSlot {
     fn close_handles(&self) {
         self.close();
     }
+    fn is_active(&self) -> bool {
+        self.state.lock().map(|g| g.is_some()).unwrap_or(true)
+    }
 }
 
 /// A writer session that checks the space's freeze and retire marks before each change, registers
@@ -218,8 +249,45 @@ impl crate::move_state::CloseHandle for WriterSlot {
 /// rather than destroying keys while the writer still pins index files.
 struct CheckedWriterSession {
     space_dir: PathBuf,
+    space: String,
     slot: Arc<WriterSlot>,
     lock_timeout: Duration,
+    move_guard: Option<(String, String)>,
+    binding: crate::move_state::SpaceBinding,
+    limit: Option<crate::limit::ConnectionLimit>,
+    move_record_verifier: Option<crate::MoveRecordVerifier>,
+}
+
+impl CheckedWriterSession {
+    fn check_writer_allowed(&self) -> Result<(), StoreError> {
+        let ctx = crate::move_gate::GateContext::new(
+            &self.space_dir,
+            &self.space,
+            self.lock_timeout,
+            self.limit.as_ref(),
+            self.move_record_verifier.as_ref(),
+        );
+        if let Some((ref move_id, ref store_id)) = self.move_guard {
+            let allowed = [crate::move_gate::MoveRecordState::Copying];
+            crate::move_gate::check_unlocked(
+                &ctx,
+                crate::move_gate::GatePurpose::MoveTarget {
+                    expected_move_id: move_id,
+                    expected_store_id: store_id,
+                    allowed_states: &allowed,
+                    for_write: true,
+                },
+            )?;
+        } else {
+            crate::move_gate::check_unlocked(
+                &ctx,
+                crate::move_gate::GatePurpose::IndexWriter {
+                    binding: &self.binding,
+                },
+            )?;
+        }
+        Ok(())
+    }
 }
 
 impl CheckedWriterSession {
@@ -233,7 +301,7 @@ impl CheckedWriterSession {
             .lock()
             .map_err(|_| StoreError::Io("index writer handle lock poisoned".to_owned()))?;
         let Some(state) = guard.as_mut() else {
-            crate::move_state::check_not_retired_dir(&self.space_dir)?;
+            self.check_writer_allowed()?;
             return Err(StoreError::invalid("index writer session is closed"));
         };
         work(state.session.as_mut())
@@ -243,7 +311,34 @@ impl CheckedWriterSession {
 impl IndexWriterSession for CheckedWriterSession {
     fn applied(&self) -> Result<Rev, StoreError> {
         umbel_store::blocking::check()?;
-        crate::move_state::check_not_retired_dir(&self.space_dir)?;
+        let _move_lock = crate::move_state::lock_space_shared(&self.space_dir, self.lock_timeout)?;
+        let ctx = crate::move_gate::GateContext::new(
+            &self.space_dir,
+            &self.space,
+            self.lock_timeout,
+            self.limit.as_ref(),
+            self.move_record_verifier.as_ref(),
+        );
+        if let Some((ref move_id, ref store_id)) = self.move_guard {
+            let allowed = [crate::move_gate::MoveRecordState::Copying];
+            crate::move_gate::check_unlocked(
+                &ctx,
+                crate::move_gate::GatePurpose::MoveTarget {
+                    expected_move_id: move_id,
+                    expected_store_id: store_id,
+                    allowed_states: &allowed,
+                    for_write: false,
+                },
+            )?;
+        } else {
+            crate::move_gate::check_unlocked(
+                &ctx,
+                crate::move_gate::GatePurpose::Reader {
+                    binding: Some(&self.binding),
+                    doc_only: true,
+                },
+            )?;
+        }
         self.with_session(|inner| inner.applied())
     }
 
@@ -253,20 +348,22 @@ impl IndexWriterSession for CheckedWriterSession {
         chunks: Vec<IndexChunk>,
     ) -> Result<(), StoreError> {
         umbel_store::blocking::check()?;
-        crate::move_state::check_writable_space(&self.space_dir)?;
+        let _move_lock = crate::move_state::lock_space_shared(&self.space_dir, self.lock_timeout)?;
+        self.check_writer_allowed()?;
         self.with_session(|inner| inner.replace(doc, chunks))
     }
 
     fn clear(&mut self) -> Result<(), StoreError> {
         umbel_store::blocking::check()?;
-        crate::move_state::check_writable_space(&self.space_dir)?;
+        let _move_lock = crate::move_state::lock_space_shared(&self.space_dir, self.lock_timeout)?;
+        self.check_writer_allowed()?;
         self.with_session(|inner| inner.clear())
     }
 
     fn commit(&mut self, applied: Rev) -> Result<(), StoreError> {
         umbel_store::blocking::check()?;
         let _move_lock = crate::move_state::lock_space_shared(&self.space_dir, self.lock_timeout)?;
-        crate::move_state::check_writable_space(&self.space_dir)?;
+        self.check_writer_allowed()?;
         self.with_session(|inner| inner.commit(applied))
     }
 
@@ -279,20 +376,116 @@ impl TantivyIndex {
     /// Open (creating when new) the index of `space` under `space_dir` (`state/spaces/<space>`).
     /// Several processes may do this at once: creation happens under tantivy's writer lock.
     ///
+    /// Crosses `move_gate` (`GatePurpose::Open`) under `move.lock -> ConnectionLimit -> SQLite`
+    /// BEFORE creating `index/v2/` or removing retired index schema directories.
+    ///
     /// # Errors
     /// `Busy` when the lock wait ran past the timeout, `VersionUnsupported` when the index is a
     /// newer schema, `Corrupt` when it is not the index this build writes, `Retired` when moved,
-    /// `Io` otherwise.
+    /// `Unavailable` when a move target lacks a verifier, `Io` otherwise.
     pub fn open(space_dir: &Path, space: &str, options: StoreOptions) -> Result<Self, StoreError> {
+        Self::open_internal(
+            space_dir,
+            space,
+            options,
+            None,
+            None,
+            crate::move_gate::GatePurpose::Open,
+            false,
+        )
+    }
+
+    /// Explicit administrative open that authenticates pre-switch move targets (`copying`,
+    /// `verified`, `aborted`) through `move_gate` (`GatePurpose::AdminOpen`).
+    ///
+    /// # Errors
+    /// As [`Self::open`].
+    pub fn open_for_move_admin(
+        space_dir: &Path,
+        space: &str,
+        options: StoreOptions,
+        limit: Option<crate::limit::ConnectionLimit>,
+        verifier: Option<crate::MoveRecordVerifier>,
+    ) -> Result<Self, StoreError> {
+        Self::open_internal(
+            space_dir,
+            space,
+            options,
+            limit,
+            verifier,
+            crate::move_gate::GatePurpose::AdminOpen,
+            false,
+        )
+    }
+
+    /// Open while the caller already holds `move.lock` shared and any `ConnectionLimit` turn.
+    pub(crate) fn open_locked(
+        space_dir: &Path,
+        space: &str,
+        options: StoreOptions,
+        limit: Option<crate::limit::ConnectionLimit>,
+        verifier: Option<crate::MoveRecordVerifier>,
+        purpose: crate::move_gate::GatePurpose<'_>,
+    ) -> Result<Self, StoreError> {
+        Self::open_internal(space_dir, space, options, limit, verifier, purpose, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open_internal(
+        space_dir: &Path,
+        space: &str,
+        options: StoreOptions,
+        limit: Option<crate::limit::ConnectionLimit>,
+        verifier: Option<crate::MoveRecordVerifier>,
+        purpose: crate::move_gate::GatePurpose<'_>,
+        lock_already_held: bool,
+    ) -> Result<Self, StoreError> {
         umbel_store::blocking::check()?;
         if !umbel_store::is_slug(space) {
             return Err(StoreError::invalid(
                 "a space id must match ^[a-z][a-z0-9-]{0,62}$",
             ));
         }
+        if !lock_already_held {
+            let _ = crate::move_gate::recover_and_check_open(
+                space_dir,
+                space,
+                options,
+                limit.as_ref(),
+                verifier.as_ref(),
+                purpose,
+            )?;
+        }
         let lock_timeout = Duration::from_millis(options.lock_timeout_ms);
-        let _move_lock = crate::move_state::lock_space_shared(space_dir, lock_timeout)?;
-        crate::move_state::check_not_retired_space(space_dir)?;
+        let _move_lock = if lock_already_held {
+            None
+        } else {
+            Some(crate::move_state::lock_space_shared(
+                space_dir,
+                lock_timeout,
+            )?)
+        };
+        let _turn = crate::limit::enter(limit.as_ref(), lock_timeout)?;
+        let gate_ctx = crate::move_gate::GateContext::new(
+            space_dir,
+            space,
+            lock_timeout,
+            limit.as_ref(),
+            verifier.as_ref(),
+        );
+        let state = crate::move_gate::check_unlocked(&gate_ctx, purpose)?;
+        if matches!(state, crate::move_gate::MoveState::TargetPreSwitch { .. })
+            && crate::move_state::read_db_meta_unlocked(
+                space_dir,
+                crate::DATABASE_FILE,
+                crate::move_state::read_store_id,
+            )?
+            .flatten()
+            .is_none()
+        {
+            return Err(StoreError::Busy);
+        }
+        let binding = state.space_binding();
         let dir = space_dir.join(INDEX_DIR).join(INDEX_SCHEMA_DIR);
         std::fs::create_dir_all(&dir)
             .map_err(|e| StoreError::Io(format!("{}: {e}", dir.display())))?;
@@ -331,15 +524,104 @@ impl TantivyIndex {
         drop(opened);
         Ok(Self {
             space_dir: space_dir.to_path_buf(),
+            space: space.to_owned(),
             dir,
             slot,
             lock_timeout,
+            binding,
+            limit,
+            move_record_verifier: verifier,
         })
     }
 
     /// Release open reader and directory handles before retirement removes `index/`.
     pub(crate) fn close(&self) {
         self.slot.close();
+    }
+
+    /// Account read-only SQLite mark probes on `store.sqlite3` against the host's shared
+    /// [`crate::limit::ConnectionLimit`] (`store.max_connections`, D204).
+    #[must_use]
+    pub fn with_connection_limit(mut self, limit: crate::limit::ConnectionLimit) -> Self {
+        self.limit = Some(limit);
+        self
+    }
+
+    /// Attach a cryptographic move-record verifier enforced on ordinary lexical reads and writes
+    /// (`#265`, `#266`).
+    #[must_use]
+    pub fn with_move_record_verifier(mut self, verifier: crate::MoveRecordVerifier) -> Self {
+        self.move_record_verifier = Some(verifier);
+        self
+    }
+
+    fn check_readable(&self) -> Result<(), StoreError> {
+        let ctx = crate::move_gate::GateContext::new(
+            &self.space_dir,
+            &self.space,
+            self.lock_timeout,
+            self.limit.as_ref(),
+            self.move_record_verifier.as_ref(),
+        );
+        crate::move_gate::check_unlocked(
+            &ctx,
+            crate::move_gate::GatePurpose::Reader {
+                binding: Some(&self.binding),
+                doc_only: true,
+            },
+        )?;
+        Ok(())
+    }
+
+    fn check_admin_read(&self) -> Result<(), StoreError> {
+        let ctx = crate::move_gate::GateContext::new(
+            &self.space_dir,
+            &self.space,
+            self.lock_timeout,
+            self.limit.as_ref(),
+            self.move_record_verifier.as_ref(),
+        );
+        crate::move_gate::check_unlocked(&ctx, crate::move_gate::GatePurpose::AdminRead)?;
+        Ok(())
+    }
+
+    /// Return the path of `space_dir`'s active lexical index directory (`index/v2/`).
+    #[must_use]
+    pub fn lexical_dir(space_dir: &Path) -> PathBuf {
+        space_dir.join(INDEX_DIR).join(INDEX_SCHEMA_DIR)
+    }
+
+    /// Return `true` if `space_dir`'s lexical index has no committed chunks and `applied == 0`,
+    /// without acquiring `move.lock` or creating any index directory when none exists yet.
+    pub(crate) fn is_empty_unlocked(
+        space_dir: &Path,
+        options: StoreOptions,
+    ) -> Result<bool, StoreError> {
+        let dir = Self::lexical_dir(space_dir);
+        let meta_path = dir.join("meta.json");
+        match std::fs::metadata(&meta_path) {
+            Ok(meta) if meta.is_file() => {}
+            Ok(_) => return Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            Err(e) => return Err(StoreError::Io(format!("{}: {e}", meta_path.display()))),
+        }
+        let lock_timeout = Duration::from_millis(options.lock_timeout_ms);
+        let directory = MmapDirectory::open(&dir)
+            .map_err(|e| StoreError::Io(format!("{}: {e}", dir.display())))?;
+        let meta = meta_lock(&dir);
+        #[cfg(windows)]
+        let inner = LexicalIndex::open(
+            directory::GuardedDirectory::new(directory, &dir),
+            lock_timeout,
+            meta,
+        )?;
+        #[cfg(not(windows))]
+        let inner = LexicalIndex::open(directory, lock_timeout, meta)?;
+        if inner.applied()? > 0 {
+            return Ok(false);
+        }
+        let docs = inner.indexed_docs(&ReaderFilter::derivation())?;
+        Ok(docs.is_empty())
     }
 
     /// The index directory (`index/v2/`).
@@ -351,10 +633,11 @@ impl TantivyIndex {
     /// The index's revision, schema, segments, chunk count and size, for `store-show`.
     ///
     /// # Errors
-    /// `Retired`, `Io` or `Corrupt` if the index cannot be read.
+    /// `Retired`, `Busy`, `Io` or `Corrupt` if the index cannot be read.
     pub fn info(&self) -> Result<IndexInfo, StoreError> {
         umbel_store::blocking::check()?;
-        crate::move_state::check_not_retired_dir(&self.space_dir)?;
+        let _move_lock = crate::move_state::lock_space_shared(&self.space_dir, self.lock_timeout)?;
+        self.check_readable()?;
         let bytes = std::fs::read_dir(&self.dir)
             .map_err(|e| StoreError::Io(e.to_string()))?
             .filter_map(Result::ok)
@@ -362,17 +645,19 @@ impl TantivyIndex {
             .filter(std::fs::Metadata::is_file)
             .map(|m| m.len())
             .sum();
-        self.slot.with_open(|inner| inner.info(bytes))
+        self.slot.with_open_locked(|inner| inner.info(bytes))
     }
 
     /// The number of chunks `reader` can read (all of them for a derivation read).
     ///
     /// # Errors
-    /// `Retired`, `Io` or `Corrupt` if the index cannot be read.
+    /// `Retired`, `Busy`, `Io` or `Corrupt` if the index cannot be read.
     pub fn count_readable(&self, reader: &ReaderFilter) -> Result<u64, StoreError> {
         umbel_store::blocking::check()?;
-        crate::move_state::check_not_retired_dir(&self.space_dir)?;
-        self.slot.with_open(|inner| inner.count_readable(reader))
+        let _move_lock = crate::move_state::lock_space_shared(&self.space_dir, self.lock_timeout)?;
+        self.check_readable()?;
+        self.slot
+            .with_open_locked(|inner| inner.count_readable(reader))
     }
 
     /// Total term entries inspected by prefix expansion since open or reset (#3298).
@@ -410,22 +695,219 @@ impl TantivyIndex {
     /// Validate the checksum of every file of every live segment (`store-check`).
     ///
     /// # Errors
-    /// `Retired`, `Io` or `Corrupt` if the index's metadata cannot be read.
+    /// `Retired`, `Busy`, `Io` or `Corrupt` if the index's metadata cannot be read.
     pub fn check(&self) -> Result<IndexCheck, StoreError> {
         umbel_store::blocking::check()?;
-        crate::move_state::check_not_retired_dir(&self.space_dir)?;
-        self.slot.with_open(LexicalIndex::check)
+        let _move_lock = crate::move_state::lock_space_shared(&self.space_dir, self.lock_timeout)?;
+        self.check_readable()?;
+        self.slot.with_open_locked(LexicalIndex::check)
+    }
+
+    /// Administrative / move-verification checksum check that permits inspecting an unswitched
+    /// `copying`/`verified` move target before switch.
+    pub(crate) fn check_for_admin(&self) -> Result<IndexCheck, StoreError> {
+        umbel_store::blocking::check()?;
+        let _move_lock = crate::move_state::lock_space_shared(&self.space_dir, self.lock_timeout)?;
+        self.check_admin_read()?;
+        self.slot.with_open_locked(LexicalIndex::check)
+    }
+
+    /// Administrative read of the index's applied revision, called ONLY from
+    /// [`crate::EmbeddedSpaceAdmin::check_inner`] after ordinary or move-target authentication.
+    pub(crate) fn applied_for_admin(&self) -> Result<Rev, StoreError> {
+        umbel_store::blocking::check()?;
+        let _move_lock = crate::move_state::lock_space_shared(&self.space_dir, self.lock_timeout)?;
+        self.check_admin_read()?;
+        self.slot.with_open_locked(LexicalIndex::applied)
+    }
+
+    fn verify_move_read_unlocked(
+        &self,
+        expected_move_id: &str,
+        expected_store_id: &str,
+        allowed_states: &[&str],
+    ) -> Result<(), StoreError> {
+        let allowed = crate::move_gate::MoveRecordState::parse_slice(allowed_states)?;
+        let ctx = crate::move_gate::GateContext::new(
+            &self.space_dir,
+            &self.space,
+            self.lock_timeout,
+            self.limit.as_ref(),
+            self.move_record_verifier.as_ref(),
+        );
+        let state = crate::move_gate::check_unlocked(
+            &ctx,
+            crate::move_gate::GatePurpose::MoveTarget {
+                expected_move_id,
+                expected_store_id,
+                allowed_states: &allowed,
+                for_write: false,
+            },
+        )?;
+        // R8 #7: verify this handle's open-time incarnation binding so a stale TantivyIndex from
+        // an earlier incarnation cannot read a replacement target even with valid target IDs.
+        if let crate::move_state::SpaceBinding::Bound {
+            move_id,
+            store_db_id,
+            memory_db_id,
+        } = state.space_binding()
+        {
+            crate::move_gate::verify_handle_binding(
+                &ctx,
+                &self.binding,
+                move_id.as_deref(),
+                store_db_id.as_deref(),
+                memory_db_id.as_deref(),
+                true,
+            )?;
+        } else {
+            return Err(StoreError::Busy);
+        }
+        Ok(())
+    }
+
+    /// Move-verification read of the index's applied revision, authenticated against
+    /// `(expected_move_id, expected_store_id, allowed_states)` via `move_record_verifier` (`#276`).
+    ///
+    /// # Errors
+    /// `Unavailable`, `Retired`, `Busy`, `Io` or `Corrupt`.
+    pub fn applied_for_move(
+        &self,
+        expected_move_id: &str,
+        expected_store_id: &str,
+        allowed_states: &[&str],
+    ) -> Result<Rev, StoreError> {
+        umbel_store::blocking::check()?;
+        let _move_lock = crate::move_state::lock_space_shared(&self.space_dir, self.lock_timeout)?;
+        self.verify_move_read_unlocked(expected_move_id, expected_store_id, allowed_states)?;
+        self.slot.with_open_locked(LexicalIndex::applied)
+    }
+
+    /// Move-verification enumeration of indexed document ids, authenticated against
+    /// `(expected_move_id, expected_store_id, allowed_states)` via `move_record_verifier` (`#276`).
+    ///
+    /// # Errors
+    /// `Unavailable`, `Retired`, `Busy`, `Io` or `Corrupt`.
+    pub fn indexed_docs_for_move(
+        &self,
+        reader: &ReaderFilter,
+        expected_move_id: &str,
+        expected_store_id: &str,
+        allowed_states: &[&str],
+    ) -> Result<Vec<String>, StoreError> {
+        umbel_store::blocking::check()?;
+        let _move_lock = crate::move_state::lock_space_shared(&self.space_dir, self.lock_timeout)?;
+        self.verify_move_read_unlocked(expected_move_id, expected_store_id, allowed_states)?;
+        self.slot
+            .with_open_locked(|inner| inner.indexed_docs(reader))
+    }
+
+    /// Move-verification chunk read for `doc`, authenticated against
+    /// `(expected_move_id, expected_store_id, allowed_states)` via `move_record_verifier` (`#276`).
+    ///
+    /// # Errors
+    /// `Unavailable`, `Retired`, `Busy`, `Io` or `Corrupt`.
+    pub fn chunks_for_move(
+        &self,
+        doc: &str,
+        reader: &ReaderFilter,
+        expected_move_id: &str,
+        expected_store_id: &str,
+        allowed_states: &[&str],
+    ) -> Result<Vec<IndexChunk>, StoreError> {
+        umbel_store::blocking::check()?;
+        let _move_lock = crate::move_state::lock_space_shared(&self.space_dir, self.lock_timeout)?;
+        self.verify_move_read_unlocked(expected_move_id, expected_store_id, allowed_states)?;
+        self.slot
+            .with_open_locked(|inner| inner.chunks(doc, reader))
     }
 
     /// The files a copy of the index must hold: `meta.json` and the live segments' files. A copy
     /// is consistent only while the caller holds the writer.
     ///
     /// # Errors
-    /// `Retired`, `Io` or `Corrupt` if the index's metadata cannot be read.
+    /// `Retired`, `Busy`, `Io` or `Corrupt` if the index's metadata cannot be read.
     pub fn live_files(&self) -> Result<Vec<PathBuf>, StoreError> {
         umbel_store::blocking::check()?;
-        crate::move_state::check_not_retired_dir(&self.space_dir)?;
-        self.slot.with_open(LexicalIndex::live_files)
+        let _move_lock = crate::move_state::lock_space_shared(&self.space_dir, self.lock_timeout)?;
+        self.check_readable()?;
+        self.slot.with_open_locked(LexicalIndex::live_files)
+    }
+
+    /// Open a writer session bound to a `store-move` copying target (`expected_move_id`,
+    /// `expected_store_id`, `state == "copying"`), authenticating the move record while holding
+    /// `move.lock` shared right before committing segments (`#277`).
+    ///
+    /// # Errors
+    /// [`StoreError::Busy`] if the target left `copying` or lock wait timed out;
+    /// [`StoreError::Unavailable`] if no verifier is attached; [`StoreError::Retired`],
+    /// [`StoreError::Frozen`], [`StoreError::Corrupt`], or [`StoreError::Io`].
+    pub fn begin_write_for_move(
+        &self,
+        expected_move_id: &str,
+        expected_store_id: &str,
+    ) -> Result<Box<dyn IndexWriterSession>, StoreError> {
+        umbel_store::blocking::check()?;
+        let _move_lock = crate::move_state::lock_space_shared(&self.space_dir, self.lock_timeout)?;
+        let allowed = [crate::move_gate::MoveRecordState::Copying];
+        let ctx = crate::move_gate::GateContext::new(
+            &self.space_dir,
+            &self.space,
+            self.lock_timeout,
+            self.limit.as_ref(),
+            self.move_record_verifier.as_ref(),
+        );
+        let state = crate::move_gate::check_unlocked(
+            &ctx,
+            crate::move_gate::GatePurpose::MoveTarget {
+                expected_move_id,
+                expected_store_id,
+                allowed_states: &allowed,
+                for_write: true,
+            },
+        )?;
+        // R8 #7: validate this handle's captured open-time binding before opening a writer and
+        // propagate `self.binding` into `CheckedWriterSession` rather than synthesizing a binding
+        // from caller arguments.
+        if let crate::move_state::SpaceBinding::Bound {
+            move_id,
+            store_db_id,
+            memory_db_id,
+        } = state.space_binding()
+        {
+            crate::move_gate::verify_handle_binding(
+                &ctx,
+                &self.binding,
+                move_id.as_deref(),
+                store_db_id.as_deref(),
+                memory_db_id.as_deref(),
+                true,
+            )?;
+        } else {
+            return Err(StoreError::Busy);
+        }
+        let handle_lock =
+            crate::move_state::lock_handle_shared(&self.space_dir, self.lock_timeout)?;
+        let session = self.slot.with_open_locked(LexicalIndex::writer)?;
+        let slot = Arc::new(WriterSlot {
+            state: Mutex::new(Some(WriterState {
+                session,
+                _handle_lock: handle_lock,
+            })),
+        });
+        let weak: Weak<dyn crate::move_state::CloseHandle> =
+            Arc::downgrade(&slot) as Weak<dyn crate::move_state::CloseHandle>;
+        crate::move_state::register_space_writer_handle(&self.space_dir, weak);
+        Ok(Box::new(CheckedWriterSession {
+            space_dir: self.space_dir.clone(),
+            space: self.space.clone(),
+            slot,
+            lock_timeout: self.lock_timeout,
+            move_guard: Some((expected_move_id.to_owned(), expected_store_id.to_owned())),
+            binding: self.binding.clone(),
+            limit: self.limit.clone(),
+            move_record_verifier: self.move_record_verifier.clone(),
+        }))
     }
 }
 
@@ -435,22 +917,24 @@ impl SearchIndex for TantivyIndex {
         // Lock order: `move.lock` (shared) before `handle.lock` (shared), matching retirement's
         // `move.lock` (exclusive) before `handle.lock` (exclusive).
         let _move_lock = crate::move_state::lock_space_shared(&self.space_dir, self.lock_timeout)?;
-        crate::move_state::check_writable_space(&self.space_dir)?;
+        {
+            let ctx = crate::move_gate::GateContext::new(
+                &self.space_dir,
+                &self.space,
+                self.lock_timeout,
+                self.limit.as_ref(),
+                self.move_record_verifier.as_ref(),
+            );
+            crate::move_gate::check_unlocked(
+                &ctx,
+                crate::move_gate::GatePurpose::IndexWriter {
+                    binding: &self.binding,
+                },
+            )?;
+        }
         let handle_lock =
             crate::move_state::lock_handle_shared(&self.space_dir, self.lock_timeout)?;
-        // Open directly while holding `_move_lock` (do not re-enter `lock_space_shared` on
-        // Windows).
-        let session = {
-            #[cfg(windows)]
-            {
-                let lexical = self.slot.open_lexical()?;
-                lexical.writer()?
-            }
-            #[cfg(not(windows))]
-            {
-                self.slot.with_open(LexicalIndex::writer)?
-            }
-        };
+        let session = self.slot.with_open_locked(LexicalIndex::writer)?;
         let slot = Arc::new(WriterSlot {
             state: Mutex::new(Some(WriterState {
                 session,
@@ -459,29 +943,46 @@ impl SearchIndex for TantivyIndex {
         });
         let weak: Weak<dyn crate::move_state::CloseHandle> =
             Arc::downgrade(&slot) as Weak<dyn crate::move_state::CloseHandle>;
-        crate::move_state::register_space_handle(&self.space_dir, weak, true);
+        crate::move_state::register_space_writer_handle(&self.space_dir, weak);
         Ok(Box::new(CheckedWriterSession {
             space_dir: self.space_dir.clone(),
+            space: self.space.clone(),
             slot,
             lock_timeout: self.lock_timeout,
+            move_guard: None,
+            binding: self.binding.clone(),
+            limit: self.limit.clone(),
+            move_record_verifier: self.move_record_verifier.clone(),
         }))
     }
 
     fn applied(&self) -> Result<Rev, StoreError> {
         umbel_store::blocking::check()?;
-        crate::move_state::check_not_retired_dir(&self.space_dir)?;
-        self.slot.with_open(LexicalIndex::applied)
+        let _move_lock = crate::move_state::lock_space_shared(&self.space_dir, self.lock_timeout)?;
+        self.check_readable()?;
+        self.slot.with_open_locked(LexicalIndex::applied)
     }
 
     fn search(&self, q: &IndexQuery, reader: &ReaderFilter) -> Result<Vec<ChunkHit>, StoreError> {
         umbel_store::blocking::check()?;
-        crate::move_state::check_not_retired_dir(&self.space_dir)?;
-        self.slot.with_open(|inner| inner.search(q, reader))
+        let _move_lock = crate::move_state::lock_space_shared(&self.space_dir, self.lock_timeout)?;
+        self.check_readable()?;
+        self.slot.with_open_locked(|inner| inner.search(q, reader))
     }
 
     fn chunks(&self, doc: &str, reader: &ReaderFilter) -> Result<Vec<IndexChunk>, StoreError> {
         umbel_store::blocking::check()?;
-        crate::move_state::check_not_retired_dir(&self.space_dir)?;
-        self.slot.with_open(|inner| inner.chunks(doc, reader))
+        let _move_lock = crate::move_state::lock_space_shared(&self.space_dir, self.lock_timeout)?;
+        self.check_readable()?;
+        self.slot
+            .with_open_locked(|inner| inner.chunks(doc, reader))
+    }
+
+    fn indexed_docs(&self, reader: &ReaderFilter) -> Result<Vec<String>, StoreError> {
+        umbel_store::blocking::check()?;
+        let _move_lock = crate::move_state::lock_space_shared(&self.space_dir, self.lock_timeout)?;
+        self.check_readable()?;
+        self.slot
+            .with_open_locked(|inner| inner.indexed_docs(reader))
     }
 }

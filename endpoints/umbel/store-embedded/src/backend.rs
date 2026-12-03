@@ -3,13 +3,13 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
-use rusqlite::{Connection, OpenFlags};
 use umbel_store::{Backend, BackendDescriptor, BackendKind, SpaceHandle, StoreError};
 
-use crate::admin::{EmbeddedSpaceAdmin, is_space_empty, retire_dir_resume};
-use crate::archive::cleanup_interrupted_import;
-use crate::move_state::{check_not_retired_dir, read_meta_retired, read_moved_file};
+use crate::admin::{EmbeddedSpaceAdmin, is_space_empty};
+use crate::move_gate::{GateContext, GatePurpose, check_unlocked, recover_and_check_open};
+use crate::move_state::lock_space_shared;
 use crate::{
     ConnectionLimit, DATABASE_FILE, MEMORY_FILE, SCHEMA_VERSION, STORE_DIR, SqliteMemoryStore,
     SqliteStore, StoreOptions, TantivyIndex,
@@ -29,6 +29,10 @@ pub struct EmbeddedSpace {
     pub admin: Arc<EmbeddedSpaceAdmin>,
 }
 
+/// Callback invoked by embedded public snapshots to authenticate a `meta.move_record` JSON
+/// payload (MAC and space/store binding) before admitting reads (`#252`).
+pub type MoveRecordVerifier = Arc<dyn Fn(&str, &str, &str) -> Result<(), StoreError> + Send + Sync>;
+
 /// Embedded reference backend rooted at a workspace's `state/spaces` directory.
 #[derive(Clone)]
 pub struct EmbeddedBackend {
@@ -36,6 +40,7 @@ pub struct EmbeddedBackend {
     options: StoreOptions,
     limit: Option<ConnectionLimit>,
     exclude_memory_from_machine_backup: bool,
+    move_record_verifier: Option<MoveRecordVerifier>,
 }
 
 impl EmbeddedBackend {
@@ -48,7 +53,16 @@ impl EmbeddedBackend {
             options,
             limit: None,
             exclude_memory_from_machine_backup: true,
+            move_record_verifier: None,
         }
+    }
+
+    /// Attach a cryptographic move-record verifier used by public snapshots to authenticate
+    /// `meta.move_record` before exporting or digesting a move-bound space (`#252`).
+    #[must_use]
+    pub fn with_move_record_verifier(mut self, verifier: MoveRecordVerifier) -> Self {
+        self.move_record_verifier = Some(verifier);
+        self
     }
 
     /// Share `limit` (`store.max_connections`) across every SQLite store opened by this backend.
@@ -90,8 +104,14 @@ impl EmbeddedBackend {
             ));
         }
         let dir = self.space_dir(space);
-        self.finish_pending_retire(&dir)?;
-        cleanup_interrupted_import(&dir, self.options)?;
+        let _ = recover_and_check_open(
+            &dir,
+            space,
+            self.options,
+            self.limit.as_ref(),
+            self.move_record_verifier.as_ref(),
+            GatePurpose::AdminOpen,
+        )?;
         Ok(())
     }
 
@@ -109,11 +129,37 @@ impl EmbeddedBackend {
 
     /// [`Self::open_space_concrete`] with the space's files in `dir` rather than under
     /// [`Self::spaces_dir`]: what the conformance suite's factory opens, one directory a space.
-    /// An unfinished retire is rolled forward first, as on every open.
+    /// An unfinished retire is rolled forward first, and any bound move record is authenticated
+    /// before returning (D144).
     ///
     /// # Errors
     /// As [`Self::open_space_concrete`].
     pub fn open_space_in(&self, dir: &Path, space: &str) -> Result<EmbeddedSpace, StoreError> {
+        self.open_space_in_inner(dir, space, true)
+    }
+
+    /// Pre-switch administrative open used by move copy/verification/cleanup when inspecting or
+    /// operating on an unswitched (`copying`/`verified`) move target before switch: rolls any
+    /// unfinished retirement forward, cleans interrupted imports, and attaches the configured
+    /// `move_record_verifier` to every handle without enforcing ordinary switched-readability at
+    /// open time.
+    ///
+    /// # Errors
+    /// As [`Self::open_space_concrete`].
+    pub fn open_space_for_move_admin(
+        &self,
+        dir: &Path,
+        space: &str,
+    ) -> Result<EmbeddedSpace, StoreError> {
+        self.open_space_in_inner(dir, space, false)
+    }
+
+    fn open_space_in_inner(
+        &self,
+        dir: &Path,
+        space: &str,
+        authenticate_open: bool,
+    ) -> Result<EmbeddedSpace, StoreError> {
         umbel_store::blocking::check()?;
         if !umbel_store::is_slug(space) {
             return Err(StoreError::invalid(
@@ -121,27 +167,71 @@ impl EmbeddedBackend {
             ));
         }
         let dir = dir.to_path_buf();
-        self.finish_pending_retire(&dir)?;
-        cleanup_interrupted_import(&dir, self.options)?;
-        let sqlite = Arc::new(match &self.limit {
-            Some(limit) => SqliteStore::open_with_limit(&dir, space, self.options, limit.clone())?,
-            None => SqliteStore::open(&dir, space, self.options)?,
-        });
-        let tantivy = Arc::new(TantivyIndex::open(&dir, space, self.options)?);
-        let mut memory = SqliteMemoryStore::open(&dir, space, self.options)?
-            .with_machine_backup_exclusion(self.exclude_memory_from_machine_backup);
-        if let Some(limit) = &self.limit {
-            memory = memory.with_connection_limit(limit.clone());
+        let purpose = if authenticate_open {
+            GatePurpose::Open
+        } else {
+            GatePurpose::AdminOpen
+        };
+        let _ = recover_and_check_open(
+            &dir,
+            space,
+            self.options,
+            self.limit.as_ref(),
+            self.move_record_verifier.as_ref(),
+            purpose,
+        )?;
+        // Hold `move.lock` shared and `ConnectionLimit` across opening and binding ALL three
+        // stores (documents, index, memory) so a concurrent retire + re-prepare cannot produce a
+        // mixed-incarnation `EmbeddedSpace` and zero SQLite work runs outside D204's cap.
+        let timeout = Duration::from_millis(self.options.lock_timeout_ms);
+        let _move_lock = lock_space_shared(&dir, timeout)?;
+        let _turn = crate::limit::enter(self.limit.as_ref(), timeout)?;
+        let sqlite_inner = SqliteStore::open_locked(
+            &dir,
+            space,
+            self.options,
+            self.limit.clone(),
+            self.move_record_verifier.clone(),
+            purpose,
+        )?;
+        if authenticate_open {
+            sqlite_inner.check_open_readable_locked()?;
+        } else {
+            sqlite_inner.check_open_admin_authenticated_locked()?;
         }
+        let sqlite = Arc::new(sqlite_inner);
+        let tantivy = Arc::new(TantivyIndex::open_locked(
+            &dir,
+            space,
+            self.options,
+            self.limit.clone(),
+            self.move_record_verifier.clone(),
+            purpose,
+        )?);
+        let memory = SqliteMemoryStore::open_locked(
+            &dir,
+            space,
+            self.options,
+            self.limit.clone(),
+            self.move_record_verifier.clone(),
+            purpose,
+        )?
+        .with_machine_backup_exclusion(self.exclude_memory_from_machine_backup);
+        drop(_turn);
+        drop(_move_lock);
         let sqlite_memory = Arc::new(memory);
-        let admin = Arc::new(EmbeddedSpaceAdmin::new(
+        let mut admin_inner = EmbeddedSpaceAdmin::new(
             dir,
             space.to_owned(),
             self.options,
             Arc::clone(&sqlite),
             Arc::clone(&tantivy),
             Arc::clone(&sqlite_memory),
-        ));
+        );
+        if let Some(verifier) = &self.move_record_verifier {
+            admin_inner = admin_inner.with_move_record_verifier(Arc::clone(verifier));
+        }
+        let admin = Arc::new(admin_inner);
         let handle = SpaceHandle {
             documents: sqlite.clone(),
             graph: sqlite.clone(),
@@ -156,34 +246,6 @@ impl EmbeddedBackend {
             sqlite_memory,
             admin,
         })
-    }
-
-    /// If `space_dir` carries a retire mark (in `moved.json` or `store.sqlite3` `meta`), roll any
-    /// unfinished retire forward and return `Err(StoreError::Retired { to })`.
-    fn finish_pending_retire(&self, space_dir: &Path) -> Result<(), StoreError> {
-        if let Some(mark) = read_moved_file(space_dir)? {
-            if !mark.completed {
-                retire_dir_resume(space_dir, self.options)?;
-            }
-            return Err(StoreError::Retired {
-                to: Some(mark.target_backend),
-            });
-        }
-        let db = space_dir.join(STORE_DIR).join(DATABASE_FILE);
-        if db.is_file()
-            && let Ok(conn) = Connection::open_with_flags(
-                &db,
-                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-            )
-            && let Ok(Some(mark)) = read_meta_retired(&conn)
-        {
-            drop(conn);
-            retire_dir_resume(space_dir, self.options)?;
-            return Err(StoreError::Retired {
-                to: Some(mark.target_backend),
-            });
-        }
-        Ok(())
     }
 }
 
@@ -212,16 +274,47 @@ impl Backend for EmbeddedBackend {
             ));
         }
         let dir = self.space_dir(space);
-        if check_not_retired_dir(&dir).is_err() {
-            return Err(StoreError::Conflict {
-                current: Some("retired".to_owned()),
-            });
+        match recover_and_check_open(
+            &dir,
+            space,
+            self.options,
+            self.limit.as_ref(),
+            self.move_record_verifier.as_ref(),
+            GatePurpose::Open,
+        ) {
+            Ok(_) => {}
+            Err(StoreError::Retired { .. }) => {
+                return Err(StoreError::Conflict {
+                    current: Some("retired".to_owned()),
+                });
+            }
+            Err(other) => return Err(other),
         }
-        cleanup_interrupted_import(&dir, self.options)?;
-        if !is_space_empty(&dir)? {
-            return Err(StoreError::Conflict {
-                current: Some("non-empty".to_owned()),
-            });
+        let timeout = Duration::from_millis(self.options.lock_timeout_ms);
+        {
+            let _move_lock = lock_space_shared(&dir, timeout)?;
+            let _turn = crate::limit::enter(self.limit.as_ref(), timeout)?;
+            let gate_ctx = GateContext::new(
+                &dir,
+                space,
+                timeout,
+                self.limit.as_ref(),
+                self.move_record_verifier.as_ref(),
+            );
+            match check_unlocked(&gate_ctx, GatePurpose::Open) {
+                Ok(_) => {}
+                Err(StoreError::Retired { .. }) => {
+                    return Err(StoreError::Conflict {
+                        current: Some("retired".to_owned()),
+                    });
+                }
+                Err(other) => return Err(other),
+            }
+            if !is_space_empty(&dir)? {
+                return Err(StoreError::Conflict {
+                    current: Some("non-empty".to_owned()),
+                });
+            }
         }
         self.open_space(space)
     }
@@ -250,7 +343,8 @@ impl Backend for EmbeddedBackend {
             let has_state = path.join(STORE_DIR).join(DATABASE_FILE).is_file()
                 || path.join(STORE_DIR).join(MEMORY_FILE).is_file()
                 || path.join("index").is_dir()
-                || crate::move_state::moved_path(&path).is_file();
+                || crate::move_state::move_path(&path).is_file()
+                || crate::move_state::legacy_moved_path(&path).is_file();
             if has_state {
                 spaces.push(name);
             }

@@ -20,14 +20,16 @@ use super::checks::{
     check_key_file, cleanup_interrupted_import_locked, clear_import_mark, clear_memory,
     clear_store, remove_keys_files, remove_memory_files,
 };
+use super::import_memory::{insert_memory_change_item, insert_memory_item};
 use super::lane::{check_own, check_standing, import_own, import_standing};
 use super::wrapped;
 use super::{enum_to_text, is_memory_empty, is_store_tx_empty};
 use crate::error::{Fail, to_i64};
 use crate::memory::keys::{self, KeyFile, KeyfileExport};
 use crate::memory::schema::{MEMORY_SCHEMA, MEMORY_SCHEMA_VERSION};
+use crate::move_gate::{GateContext, GatePurpose, check_unlocked};
 use crate::move_state::{
-    ImportInProgress, check_writable, check_writable_dir, lock_space_exclusive, random_hex_128,
+    ImportInProgress, SpaceBinding, lock_space_exclusive, random_hex_128,
     write_meta_import_in_progress,
 };
 use crate::time::parse_rfc3339_ms;
@@ -81,6 +83,7 @@ pub(crate) fn import_items_with_keys(
         None,
         false,
         false,
+        None,
     )?;
     Ok(())
 }
@@ -102,40 +105,122 @@ pub(crate) fn import_archive_verified(
     expected_content_digest: Option<&ContentHash>,
     compute_archive_digest: bool,
     compute_content_digest: bool,
+    expected_move: Option<(&str, &str)>,
 ) -> Result<EmbeddedImportReport, StoreError> {
+    if let Some(mem_sid) = expected_memory_store_id
+        && mem_sid.is_empty()
+    {
+        return Err(StoreError::invalid(
+            "expected_memory_store_id must not be empty",
+        ));
+    }
+    if let Some(bundle) = provided_keys
+        && bundle.store_id.is_empty()
+    {
+        return Err(StoreError::invalid(
+            "provided memory keyfile bundle store_id must not be empty",
+        ));
+    }
     let want_archive_digest = compute_archive_digest || expected_archive_digest.is_some();
     let want_content_digest = compute_content_digest || expected_content_digest.is_some();
     umbel_store::blocking::check()?;
     let timeout = Duration::from_millis(options.lock_timeout_ms);
-    // Held for the whole import: no freeze, thaw, retire or memory write can come between the
-    // emptiness checks and the writes, or between the two databases' commits.
     let _move_lock = lock_space_exclusive(space_dir, timeout)?;
-    check_writable_dir(space_dir)?;
-    cleanup_interrupted_import_locked(space_dir, options, Some(sqlite), Some(memory))?;
-
+    // Canonical lock order: hold `ConnectionLimit` turn across the entire import, cleanup,
+    // verification snapshot, and mark clear so zero SQLite work runs outside D204's cap.
+    let _turn = crate::limit::enter(sqlite.pool().limit(), timeout)?;
+    let bound_sid = sqlite.pool().bound_store_id();
+    let doc_binding = SpaceBinding::Bound {
+        move_id: sqlite.pool().bound_move_id().map(str::to_owned),
+        store_db_id: bound_sid.map(str::to_owned),
+        memory_db_id: None,
+    };
+    // Cross `move_gate` BEFORE `cleanup_interrupted_import_locked` so a stale handle from a
+    // previous incarnation or move target fails closed with `Busy`/`Retired`/`Corrupt` and can
+    // never delete a replacement target's staged memory files or rebind handles.
+    {
+        let pre_ctx = GateContext::new(
+            space_dir,
+            space,
+            timeout,
+            sqlite.pool().limit(),
+            sqlite.pool().move_record_verifier(),
+        );
+        if let Some((exp_move_id, exp_store_id)) = expected_move {
+            check_unlocked(
+                &pre_ctx,
+                GatePurpose::MoveImport {
+                    expected_move_id: exp_move_id,
+                    expected_store_id: exp_store_id,
+                    bound_store_id: bound_sid,
+                    allow_import_in_progress: true,
+                },
+            )?;
+        } else {
+            check_unlocked(
+                &pre_ctx,
+                GatePurpose::Writer {
+                    binding: Some(&doc_binding),
+                    allow_import_in_progress: true,
+                    doc_only: true,
+                },
+            )?;
+        }
+    }
+    cleanup_interrupted_import_locked(
+        space_dir,
+        space,
+        options,
+        Some(sqlite),
+        Some(memory),
+        sqlite.pool().move_record_verifier(),
+    )?;
     let store_dir = space_dir.join(STORE_DIR);
     let mem_path = store_dir.join(MEMORY_FILE);
     let keys_path = store_dir.join(KEYS_FILE);
-
-    // Refuse non-empty memory before touching store.sqlite3 so nothing partial can be written.
-    if mem_path.is_file() && !is_memory_empty(&mem_path, options)? {
+    if crate::admin::is_file_checked(&mem_path)? && !is_memory_empty(&mem_path, options)? {
         return Err(StoreError::Conflict {
             current: Some("target memory store is not empty".to_owned()),
         });
     }
-    if provided_keys.is_some() && keys_path.is_file() {
+    if provided_keys.is_some() && crate::admin::is_file_checked(&keys_path)? {
         return Err(StoreError::Conflict {
             current: Some("target space already has a memory.keys file".to_owned()),
         });
     }
-
     let space_dir_owned = space_dir.to_path_buf();
     let created_keys = provided_keys.is_some();
     let exclude_machine_backup = memory.exclude_machine_backup();
-
     let memory_stage = sqlite.pool().with_raw(|store_conn| {
         let tx = store_conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        check_writable(&tx, &space_dir_owned)?;
+        let tx_ctx = GateContext::new(
+            &space_dir_owned,
+            space,
+            timeout,
+            sqlite.pool().limit(),
+            sqlite.pool().move_record_verifier(),
+        )
+        .with_store_conn(&tx);
+        if let Some((exp_move_id, exp_store_id)) = expected_move {
+            check_unlocked(
+                &tx_ctx,
+                GatePurpose::MoveImport {
+                    expected_move_id: exp_move_id,
+                    expected_store_id: exp_store_id,
+                    bound_store_id: bound_sid,
+                    allow_import_in_progress: false,
+                },
+            )?;
+        } else {
+            check_unlocked(
+                &tx_ctx,
+                GatePurpose::Writer {
+                    binding: Some(&doc_binding),
+                    allow_import_in_progress: false,
+                    doc_only: true,
+                },
+            )?;
+        }
         if !is_store_tx_empty(&tx)? {
             return Err(StoreError::Conflict {
                 current: Some("target space is not empty".to_owned()),
@@ -538,6 +623,8 @@ pub(crate) fn import_archive_verified(
         if let Err(error) = finish {
             return Err(rollback_embedded_import(
                 error,
+                space_dir,
+                space,
                 &store_dir,
                 &mem_path,
                 timeout,
@@ -550,7 +637,47 @@ pub(crate) fn import_archive_verified(
                 pre_erasure_seq,
             ));
         }
-        memory.reset_cached();
+        if let Err(err) = memory.reset_cached_locked() {
+            return Err(rollback_embedded_import(
+                err,
+                space_dir,
+                space,
+                &store_dir,
+                &mem_path,
+                timeout,
+                sqlite,
+                memory,
+                created_keys,
+                true,
+                memory_existed,
+                memory_initialized,
+                pre_erasure_seq,
+            ));
+        }
+        // R8 #4 (Opus B1): stamp `move.json.memoryStoreId` directly after `finish_memory_import`
+        // and BEFORE `open_pinned_for_verify` so verification always sees the committed memory ID.
+        if let Err(err) = crate::move_gate::sync_copying_memory_store_id(
+            space_dir,
+            space,
+            sqlite.pool().move_record_verifier(),
+            timeout,
+        ) {
+            return Err(rollback_embedded_import(
+                err,
+                space_dir,
+                space,
+                &store_dir,
+                &mem_path,
+                timeout,
+                sqlite,
+                memory,
+                created_keys,
+                true,
+                memory_existed,
+                memory_initialized,
+                pre_erasure_seq,
+            ));
+        }
     } else if want_archive_digest || want_content_digest {
         rollback_state = Some((false, false, false, 0));
     }
@@ -560,8 +687,13 @@ pub(crate) fn import_archive_verified(
     // and roll back cleanly to empty if verification fails.
     let report = if want_archive_digest || want_content_digest {
         let verified = (|| -> Result<EmbeddedImportReport, StoreError> {
-            let snap =
-                super::EmbeddedSpaceSnapshot::open_pinned_for_verify(space_dir, space, options)?;
+            let snap = super::EmbeddedSpaceSnapshot::open_pinned_for_verify(
+                space_dir,
+                space,
+                options,
+                sqlite.pool().limit().cloned(),
+                sqlite.pool().move_record_verifier().cloned(),
+            )?;
             use umbel_store::SpaceSnapshot as _;
             let heads = snap.heads();
             let archive_digest = if want_archive_digest {
@@ -602,6 +734,13 @@ pub(crate) fn import_archive_verified(
         })();
         match verified {
             Ok(report) => {
+                crate::move_gate::sync_copying_memory_store_id(
+                    space_dir,
+                    space,
+                    sqlite.pool().move_record_verifier(),
+                    timeout,
+                )?;
+                crate::memory::points::crash("import-after-stamp-before-clear-mark");
                 clear_import_mark(sqlite)?;
                 report
             }
@@ -610,6 +749,8 @@ pub(crate) fn import_archive_verified(
                     rollback_state.unwrap_or((false, false, false, 0));
                 return Err(rollback_embedded_import(
                     error,
+                    space_dir,
+                    space,
                     &store_dir,
                     &mem_path,
                     timeout,
@@ -624,8 +765,21 @@ pub(crate) fn import_archive_verified(
             }
         }
     } else {
+        crate::move_gate::sync_copying_memory_store_id(
+            space_dir,
+            space,
+            sqlite.pool().move_record_verifier(),
+            timeout,
+        )?;
+        crate::memory::points::crash("import-after-stamp-before-clear-mark");
         clear_import_mark(sqlite)?;
-        let snap = super::EmbeddedSpaceSnapshot::open_pinned_for_verify(space_dir, space, options)?;
+        let snap = super::EmbeddedSpaceSnapshot::open_pinned_for_verify(
+            space_dir,
+            space,
+            options,
+            sqlite.pool().limit().cloned(),
+            sqlite.pool().move_record_verifier().cloned(),
+        )?;
         use umbel_store::SpaceSnapshot as _;
         EmbeddedImportReport {
             heads: snap.heads(),
@@ -639,6 +793,8 @@ pub(crate) fn import_archive_verified(
 #[allow(clippy::too_many_arguments)]
 fn rollback_embedded_import(
     error: StoreError,
+    space_dir: &Path,
+    space: &str,
     store_dir: &Path,
     mem_path: &Path,
     timeout: Duration,
@@ -657,18 +813,30 @@ fn rollback_embedded_import(
     };
     let cleared = if !touched_memory {
         Ok(())
-    } else if memory_existed {
-        if mem_path.is_file() {
-            clear_memory(mem_path, memory_initialized, pre_erasure_seq, timeout)
-        } else {
-            Ok(())
-        }
     } else {
-        remove_memory_files(mem_path)
+        let mem_res = if memory_existed {
+            if mem_path.is_file() {
+                clear_memory(mem_path, memory_initialized, pre_erasure_seq, timeout)
+            } else {
+                Ok(())
+            }
+        } else {
+            remove_memory_files(mem_path)
+        };
+        mem_res.and_then(|()| {
+            crate::move_gate::sync_copying_memory_store_id(
+                space_dir,
+                space,
+                sqlite.pool().move_record_verifier(),
+                timeout,
+            )
+        })
     };
-    if touched_memory {
-        memory.reset_cached();
-    }
+    let reset_err = if touched_memory {
+        memory.reset_cached_locked().err()
+    } else {
+        None
+    };
     let store_cleared = if keys_cleaned.is_ok() && cleared.is_ok() {
         clear_store(sqlite)
     } else {
@@ -677,6 +845,7 @@ fn rollback_embedded_import(
     let rollback: Vec<String> = [
         keys_cleaned.err().map(|e| format!("memory.keys: {e}")),
         cleared.err().map(|e| format!("memory.sqlite3: {e}")),
+        reset_err.map(|e| format!("memory handle reset: {e}")),
         store_cleared.err().map(|e| format!("store.sqlite3: {e}")),
     ]
     .into_iter()
@@ -1213,245 +1382,6 @@ fn insert_record_item(
         kinds_with_missing_standing.insert((ns, record_kind));
     }
     Ok((hash.as_str().to_owned(), access.tokens().to_vec()))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn insert_memory_item(
-    conn: &Connection,
-    id: &str,
-    version: u32,
-    state: MemoryArchiveState,
-    metadata: &Value,
-    sealed: &std::collections::BTreeMap<String, String>,
-    aad: u32,
-    inserted_records: &mut HashSet<String>,
-) -> Result<(), Fail> {
-    match state {
-        MemoryArchiveState::Live => {
-            let obj = metadata
-                .as_object()
-                .ok_or_else(|| StoreError::invalid("memory metadata must be an object"))?;
-            let req_str = |k: &str| -> Result<String, StoreError> {
-                obj.get(k)
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-                    .ok_or_else(|| StoreError::invalid(format!("memory metadata missing `{k}`")))
-            };
-            let opt_str = |k: &str| -> Option<String> {
-                obj.get(k).and_then(Value::as_str).map(str::to_owned)
-            };
-            let req_i64 = |k: &str| -> Result<i64, StoreError> {
-                obj.get(k)
-                    .and_then(Value::as_i64)
-                    .ok_or_else(|| StoreError::invalid(format!("memory metadata missing `{k}`")))
-            };
-            let opt_i64 = |k: &str| -> Option<i64> { obj.get(k).and_then(Value::as_i64) };
-
-            let class = req_str("class")?;
-            let owner = req_str("owner")?;
-            let sensitivity = req_str("sensitivity")?;
-            let authority = req_str("authority")?;
-            let expires = req_i64("expires")?;
-            let created_rev = req_i64("createdRev")?;
-            let stored_bytes = req_i64("storedBytes")?;
-            let valid_from = req_i64("validFrom")?;
-            let recorded_at = req_i64("recordedAt")?;
-            let access_arr: Vec<String> = serde_json::from_value(
-                obj.get("access")
-                    .cloned()
-                    .ok_or_else(|| StoreError::invalid("memory metadata missing `access`"))?,
-            )
-            .map_err(|e| StoreError::invalid(format!("memory access: {e}")))?;
-            let access_set = AccessSet::new(access_arr)?;
-            let body_b64 = sealed
-                .get("body")
-                .ok_or_else(|| StoreError::invalid("live memory missing sealed.body"))?;
-            let body_blob = base64url_decode(body_b64)?;
-            let version_blob = sealed
-                .get("version")
-                .map(|b64| base64url_decode(b64))
-                .transpose()?;
-            let envelope = obj
-                .get("envelope")
-                .ok_or_else(|| StoreError::invalid("memory metadata missing `envelope`"))?;
-            umbel_store::archive::archived_memory_envelope(envelope, id)?;
-            let envelope_json = serde_json::to_string(envelope)
-                .map_err(|e| StoreError::invalid(format!("envelope json: {e}")))?;
-
-            let is_first_version = !inserted_records.contains(id);
-            if is_first_version {
-                let agent_json = obj
-                    .get("agent")
-                    .filter(|v| !v.is_null())
-                    .map(serde_json::to_string)
-                    .transpose()
-                    .map_err(|e| StoreError::invalid(format!("agent json: {e}")))?;
-                let flags_json =
-                    serde_json::to_string(obj.get("flags").unwrap_or(&Value::Array(Vec::new())))
-                        .map_err(|e| StoreError::invalid(format!("flags json: {e}")))?;
-                let flagged =
-                    i64::from(obj.get("flagged").and_then(Value::as_bool).unwrap_or(false));
-                let access_json = serde_json::to_string(access_set.tokens())
-                    .map_err(|e| StoreError::invalid(format!("access json: {e}")))?;
-                let supersedes_json = serde_json::to_string(
-                    obj.get("supersedes").unwrap_or(&Value::Array(Vec::new())),
-                )
-                .map_err(|e| StoreError::invalid(format!("supersedes json: {e}")))?;
-
-                conn.execute(
-                    "INSERT INTO records (id, class, owner, project, agent_id, agent, session,
-                         capture_key, flags, flagged, expires, created_rev, stored_bytes,
-                         indexed, sensitivity, access, supersedes, sealed)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 0, ?14, ?15, ?16, ?17)",
-                    params![
-                        id,
-                        class,
-                        owner,
-                        opt_str("project"),
-                        opt_str("agentId"),
-                        agent_json,
-                        opt_str("session"),
-                        opt_str("captureKey"),
-                        flags_json,
-                        flagged,
-                        expires,
-                        created_rev,
-                        stored_bytes,
-                        sensitivity,
-                        access_json,
-                        supersedes_json,
-                        body_blob,
-                    ],
-                )?;
-
-                for token in access_set.tokens() {
-                    conn.execute(
-                        "INSERT INTO record_access (id, token) VALUES (?1, ?2)",
-                        params![id, token],
-                    )?;
-                }
-                if let Some(obs_list) = obj.get("observations").and_then(Value::as_array) {
-                    for obs in obs_list {
-                        let obs_session = obs
-                            .get("session")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned);
-                        let obs_at = obs.get("at").and_then(Value::as_i64).unwrap_or(0);
-                        conn.execute(
-                            "INSERT INTO observations (id, session, at) VALUES (?1, ?2, ?3)",
-                            params![id, obs_session, obs_at],
-                        )?;
-                    }
-                }
-                inserted_records.insert(id.to_owned());
-            }
-
-            let has_nonempty_version = version_blob.as_ref().is_some_and(|b| !b.is_empty());
-            conn.execute(
-                "INSERT INTO versions (id, record_version, valid_from, valid_until, recorded_at,
-                     recorded_until, authority, inv_at, inv_by, inv_reason, superseded_by,
-                     envelope, sealed)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-                params![
-                    id,
-                    version,
-                    valid_from,
-                    opt_i64("validUntil"),
-                    recorded_at,
-                    opt_i64("recordedUntil"),
-                    authority,
-                    opt_i64("invAt"),
-                    opt_str("invBy"),
-                    opt_str("invReason"),
-                    opt_str("supersededBy"),
-                    envelope_json,
-                    version_blob,
-                ],
-            )?;
-            wrapped::record_memory_item(
-                conn,
-                id,
-                version,
-                aad,
-                sealed,
-                has_nonempty_version,
-                is_first_version,
-            )?;
-        }
-        MemoryArchiveState::Tombstone | MemoryArchiveState::Destroyed => {
-            let obj = metadata.as_object();
-            let erased_at = obj
-                .and_then(|o| o.get("erasedAt"))
-                .and_then(Value::as_i64)
-                .unwrap_or(0);
-            let trace_id = obj
-                .and_then(|o| o.get("traceId"))
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            let kind = obj
-                .and_then(|o| o.get("tombstoneKind"))
-                .and_then(Value::as_str)
-                .unwrap_or("forget");
-            conn.execute(
-                "INSERT OR IGNORE INTO tombstones (id, erased_at, trace_id, kind)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![id, erased_at, trace_id, kind],
-            )?;
-        }
-    }
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-fn insert_memory_change_item(
-    conn: &Connection,
-    rev: Rev,
-    change: &str,
-    id: &str,
-    record_version: u32,
-    trace_id: Option<&str>,
-    at_ms: i64,
-    access: &[String],
-    owner: &str,
-    agent: Option<&str>,
-    bytes: u64,
-    principal: Option<&str>,
-) -> Result<(), Fail> {
-    let rev_i = to_i64(rev)?;
-    conn.execute(
-        "INSERT INTO changes (rev, kind, id, record_version, trace_id, at, owner, agent, bytes)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        params![
-            rev_i,
-            change,
-            id,
-            record_version,
-            trace_id,
-            at_ms,
-            owner,
-            agent,
-            to_i64(bytes)?
-        ],
-    )?;
-    if let Some(actor) = principal.filter(|a| !a.is_empty()) {
-        conn.execute(
-            "INSERT INTO change_actor (rev, actor) VALUES (?1, ?2)",
-            params![rev_i, actor],
-        )?;
-    }
-    let fallback = ["space".to_owned()];
-    let access_tokens = if access.is_empty() {
-        &fallback[..]
-    } else {
-        access
-    };
-    for token in access_tokens {
-        conn.execute(
-            "INSERT INTO change_access (rev, token) VALUES (?1, ?2)",
-            params![rev_i, token],
-        )?;
-    }
-    Ok(())
 }
 
 /// An archive timestamp as epoch milliseconds.

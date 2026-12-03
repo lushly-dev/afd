@@ -517,6 +517,18 @@ pub trait SearchIndex: Send + Sync {
     /// # Errors
     /// `Io`, `Corrupt`.
     fn chunks(&self, doc: &str, reader: &ReaderFilter) -> Result<Vec<IndexChunk>>;
+
+    /// Distinct document ids that currently have at least one committed readable chunk in the
+    /// index, independent of the document table (used during space moves so lagging indexes keep
+    /// chunks for documents deleted after `applied()`).
+    ///
+    /// # Errors
+    /// `Invalid`, `Io`, `Corrupt`.
+    fn indexed_docs(&self, _reader: &ReaderFilter) -> Result<Vec<DocId>> {
+        Err(crate::StoreError::invalid(
+            "indexed_docs is not implemented for this search index",
+        ))
+    }
 }
 
 /// An exclusive index writer.

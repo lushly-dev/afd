@@ -249,30 +249,95 @@ pub(crate) fn read_import_mark_readonly(
     read_meta_import_in_progress(&conn).map_err(StoreError::from)
 }
 
-/// If `store.sqlite3` carries `meta.import_in_progress` (a previous multi-DB import crashed
-/// after committing `store.sqlite3`), acquire `move.lock` exclusively and empty the space so
-/// no partial restore survives. Returns `true` when recovery ran.
+/// If `store.sqlite3` carries a crashed `meta.import_in_progress`, acquire `move.lock`
+/// exclusively -> `ConnectionLimit` -> SQLite, authenticate via `move_gate`, and empty the space
+/// so no partial restore survives. Returns `true` when recovery ran.
 pub(crate) fn cleanup_interrupted_import(
     space_dir: &Path,
+    space: &str,
     options: StoreOptions,
+    limit: Option<&crate::ConnectionLimit>,
+    verifier: Option<&crate::MoveRecordVerifier>,
 ) -> Result<bool, StoreError> {
-    let store_db = space_dir.join(STORE_DIR).join(DATABASE_FILE);
     let timeout = Duration::from_millis(options.lock_timeout_ms);
-    if read_import_mark_readonly(&store_db, timeout)?.is_none() {
+    let store_db = space_dir.join(STORE_DIR).join(DATABASE_FILE);
+    if !crate::admin::is_file_checked(&store_db)? {
+        return Ok(false);
+    }
+    // Check under existing `move.lock` shared + `ConnectionLimit` without creating `move.lock`
+    // when no import is in progress.
+    let has_import_mark = {
+        let _existing_lock = crate::move_state::lock_existing_move_lock_shared(space_dir, timeout)?;
+        let _turn = crate::limit::enter(limit, timeout)?;
+        crate::move_state::read_db_meta_unlocked(
+            space_dir,
+            DATABASE_FILE,
+            crate::move_state::read_meta_import_in_progress,
+        )?
+        .flatten()
+        .is_some()
+    };
+    if !has_import_mark {
         return Ok(false);
     }
     let _move_lock = lock_space_exclusive(space_dir, timeout)?;
-    cleanup_interrupted_import_locked(space_dir, options, None, None)
+    let _turn = crate::limit::enter(limit, timeout)?;
+    let mut resolved_space = space.to_owned();
+    // Re-check under the exclusive lock and refuse wiping a retired or unauthenticated
+    // move-bound target.
+    if crate::admin::is_file_checked(&store_db)? {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(&store_db, flags)
+            .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+        conn.busy_timeout(timeout)
+            .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+        let has_meta: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta')",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+        if has_meta {
+            if resolved_space.is_empty() {
+                resolved_space = rusqlite::OptionalExtension::optional(conn.query_row(
+                    "SELECT value FROM meta WHERE key = 'space'",
+                    [],
+                    |r| r.get(0),
+                ))
+                .map_err(|e| StoreError::from(Fail::Sql(e)))?
+                .unwrap_or_default();
+            }
+            let ctx = crate::move_gate::GateContext::new(
+                space_dir,
+                &resolved_space,
+                timeout,
+                limit,
+                verifier,
+            )
+            .with_store_conn(&conn);
+            let observed = crate::move_gate::observe_unlocked(&ctx)?;
+            if let crate::move_gate::MoveState::Retired { mark, .. } = observed {
+                return Err(StoreError::Retired {
+                    to: Some(mark.target_backend),
+                });
+            }
+        }
+    }
+    cleanup_interrupted_import_locked(space_dir, &resolved_space, options, None, None, verifier)
 }
 
 /// Caller already holds `move.lock` exclusively. Checks `meta.import_in_progress` and, if set,
-/// removes or clears `memory.keys`, `memory.sqlite3`, and `store.sqlite3`, deleting the marker
-/// last so recovery itself is crash-safe.
-pub(super) fn cleanup_interrupted_import_locked(
+/// removes or clears `memory.keys`, `memory.sqlite3`, any stamped `move.json.memoryStoreId` (when
+/// `memory.sqlite3` was newly created by the crashed import, R7 #9), and `store.sqlite3`, deleting
+/// `meta.import_in_progress` last so recovery itself is crash-safe.
+pub(crate) fn cleanup_interrupted_import_locked(
     space_dir: &Path,
+    space: &str,
     options: StoreOptions,
     sqlite: Option<&SqliteStore>,
     memory: Option<&SqliteMemoryStore>,
+    verifier: Option<&crate::MoveRecordVerifier>,
 ) -> Result<bool, StoreError> {
     let store_dir = space_dir.join(STORE_DIR);
     let store_db = store_dir.join(DATABASE_FILE);
@@ -281,7 +346,7 @@ pub(super) fn cleanup_interrupted_import_locked(
         return Ok(false);
     };
     if let Some(mem) = memory {
-        mem.reset_cached();
+        mem.reset_cached_locked()?;
     }
     if mark.created_keys {
         remove_keys_files(&store_dir, timeout)?;
@@ -300,6 +365,11 @@ pub(super) fn cleanup_interrupted_import_locked(
         } else {
             remove_memory_files(&mem_path)?;
         }
+        // R7 #9 + R8 #4: reconcile `move.json.memoryStoreId` with the surviving `memory.sqlite3`
+        // (`None` if removed OR reset to a schema-less placeholder; pre-existing ID if preserved)
+        // BEFORE deleting `meta.import_in_progress`, so digest-verified retries never trip on a
+        // stale stamp.
+        crate::move_gate::sync_copying_memory_store_id(space_dir, space, verifier, timeout)?;
     }
     match sqlite {
         Some(store) => clear_store(store)?,
@@ -315,7 +385,7 @@ pub(super) fn cleanup_interrupted_import_locked(
         }
     }
     if let Some(mem) = memory {
-        mem.reset_cached();
+        mem.reset_cached_locked()?;
     }
     Ok(true)
 }

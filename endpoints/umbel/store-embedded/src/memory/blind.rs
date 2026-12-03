@@ -151,7 +151,7 @@ impl SqliteMemoryStore {
         on_plan_commit: impl FnOnce(),
     ) -> Result<EraseOutcome, StoreError> {
         umbel_store::blocking::check()?;
-        crate::move_state::check_writable_dir(self.pool.space_dir())?;
+        self.pool.check_writable_side_effect_free()?;
         req.check()?;
         self.pool.read(|_| Ok(()))?;
         self.roll_forward()?;
@@ -240,7 +240,7 @@ impl SqliteMemoryStore {
         now: Millis,
     ) -> Result<(), StoreError> {
         umbel_store::blocking::check()?;
-        crate::move_state::check_writable_dir(self.pool.space_dir())?;
+        self.pool.check_writable_side_effect_free()?;
         req.check()?;
         self.pool.read(|_| Ok(()))?;
         self.pool.write(|conn| {
@@ -273,7 +273,7 @@ impl SqliteMemoryStore {
         now: Millis,
     ) -> Result<Option<EraseRequest>, StoreError> {
         umbel_store::blocking::check()?;
-        let frozen = crate::move_state::is_frozen_dir(self.pool.space_dir())?;
+        let frozen = self.pool.is_frozen_side_effect_free()?;
         if !is_erase_request_id(id) {
             return Ok(None);
         }
@@ -331,7 +331,7 @@ impl SqliteMemoryStore {
 
     pub(super) fn do_erase_request_void(&self, id: &str) -> Result<bool, StoreError> {
         umbel_store::blocking::check()?;
-        crate::move_state::check_writable_dir(self.pool.space_dir())?;
+        self.pool.check_writable_side_effect_free()?;
         if !is_erase_request_id(id) {
             return Ok(false);
         }
@@ -349,7 +349,7 @@ impl SqliteMemoryStore {
 
     pub(super) fn do_erase_dry_run_record(&self, run: EraseDryRun) -> Result<(), StoreError> {
         umbel_store::blocking::check()?;
-        crate::move_state::check_writable_dir(self.pool.space_dir())?;
+        self.pool.check_writable_side_effect_free()?;
         run.check()?;
         self.pool.read(|_| Ok(()))?;
         self.pool.write(|conn| {
@@ -376,8 +376,8 @@ impl SqliteMemoryStore {
     ) -> Result<bool, StoreError> {
         umbel_store::blocking::check()?;
         if take {
-            crate::move_state::check_writable_dir(self.pool.space_dir())?;
-        } else if crate::move_state::is_frozen_dir(self.pool.space_dir())? {
+            self.pool.check_writable_side_effect_free()?;
+        } else if self.pool.is_frozen_side_effect_free()? {
             return self.pool.read(|conn| {
                 if !has_dry_runs(conn)? {
                     return Ok(false);
