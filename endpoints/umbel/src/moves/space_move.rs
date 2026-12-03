@@ -227,6 +227,7 @@ pub(crate) fn run_store_move(
             .map_err(|e| command_error(&e))?;
         stores.evict_space(space.as_str());
         crash_point("move-after-freeze");
+        pause_point("move-after-freeze");
 
         // 2. Read frozen source identity, heads, and content digest. On any error after durable
         //    freeze, thaw guarded by `move_id` while we still hold `MoveLock`.

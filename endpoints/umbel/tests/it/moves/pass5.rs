@@ -179,8 +179,8 @@ fn pg_record_omits_space_rev0_index_survives_and_retained_embedded_handles_block
     )
     .expect("prepare embedded target reusing empty sqlite");
 
-    // Retained DocumentStore holds a connection to the pre-Step-0 DB whose `meta.store_id`
-    // disagrees with the new `move.json.storeId` (`Corrupt` in `observe_inner`).
+    // Retained DocumentStore holds a pooled fd to the pre-Step-0 unlinked DB while on-disk
+    // `store.sqlite3` matches the healthy `copying` `move.json`, so `move_gate` refuses with `Busy`.
     let mut rogue_doc = samples::document("notes/rogue", &["space"], "must be blocked", "rogue-1");
     rogue_doc.space = "target".to_owned();
     rogue_doc.envelope.space = "target".to_owned();
@@ -190,8 +190,8 @@ fn pg_record_omits_space_rev0_index_survives_and_retained_embedded_handles_block
         .put_document(rogue_doc, Expect::Absent)
         .expect_err("retained embedded DocumentStore must fail on copying target");
     assert!(
-        matches!(doc_err, StoreError::Corrupt(_)),
-        "expected Corrupt (stale store_id mismatch against copying move.json) for retained DocumentStore, got {doc_err:?}"
+        matches!(doc_err, StoreError::Busy),
+        "expected Busy for retained DocumentStore on healthy copying target, got {doc_err:?}"
     );
     // Retained TantivyIndex observes the current path, authenticates `copying`, and refuses with `Busy`.
     let idx_err = retained

@@ -202,6 +202,12 @@ fn reconcile_embedded_without_backends(
         )
         .map_err(store_err_to_move_err)?;
         if let Some(mark) = st.retired {
+            if st.move_record_json.is_some() {
+                return Err(MoveError::TargetUnavailable {
+                    backend: crate::workspace::EMBEDDED_BACKEND.to_owned(),
+                    reason: "embedded space carries a signed retirement moveRecord that cannot be verified without backend keyring configuration".to_owned(),
+                });
+            }
             if !mark.completed {
                 if !allow_transition {
                     return Err(MoveError::Store(StoreError::Busy));

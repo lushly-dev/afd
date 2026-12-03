@@ -1,16 +1,24 @@
 //! Space moves (`store-move <space> --to <backend>`, `store-move-abort`, configuration switch,
 //! keys-first source retirement, `spaces.moves` doctor check, `max_freeze_minutes` auto-abort,
 //! MAC tamper detection, and child-kill crash recovery; phase 6 step 7, #3319).
-#![allow(dead_code)] // Shared helpers wired across move test modules in Parts 5-7.
 
+mod auth_and_recovery;
 mod crash;
 mod edges;
 mod lifecycle;
+mod pass10;
+mod pass11;
+mod pass12;
+mod pass13;
 mod pass2;
 mod pass2b;
 mod pass3;
 mod pass4;
 mod pass5;
+mod pass6;
+mod pass7;
+mod pass8;
+mod pass9;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;

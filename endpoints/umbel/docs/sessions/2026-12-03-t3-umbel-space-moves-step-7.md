@@ -1,0 +1,18 @@
+# Phase 6 step 7: space moves (`store-move` and `store-move-abort`)
+
+- Date: 2026-12-03
+- Area: phase 6, backends
+- Issue: [#3319](https://github.com/lushly-dev/afd/issues/3319)
+- Stacked PRs: [#3971](https://github.com/lushly-dev/afd/pull/3971) (PR 1, embedded moves), [#3981](https://github.com/lushly-dev/afd/pull/3981) (PR 2, PG move core), [#3984](https://github.com/lushly-dev/afd/pull/3984) (PR 3, PG move stream), [#3991](https://github.com/lushly-dev/afd/pull/3991) (PR 4, host reconcile & doctor), [#3998](https://github.com/lushly-dev/afd/pull/3998) (PR 5, host move CLI), [#4001](https://github.com/lushly-dev/afd/pull/4001) (PR 6, move tests part 1), and `t3/umbel-step7-p7-move-tests-docs` (PR 7, move tests part 2 & docs)
+- Decisions: [D144, D204, D214, D238, D240](../decisions.md)
+
+Implemented crash-safe cross-backend space moves (`embedded↔postgres`, `postgres↔postgres`) and operator lifecycle commands (`store-move`, `store-move-abort`, `store-move --state`) across seven reviewable stacked PRs:
+
+- **Embedded move engine & D240 `move.json` (`store-embedded/src/{move_gate,move_state,move_target,move_retire,admin,connection}.rs`, PR 1 & PR 7):**
+  - Consolidated embedded move-target and retirement state into one atomic `state/spaces/<space>/move.json` (`copying`, `verified`, `switched`, `aborted`, `retiring`, `retired`) behind a single `move_gate` enforcing HMAC authentication (`MoveRecordVerifier`), canonical lock order (`move.lock -> handle.lock -> ConnectionLimit -> SQLite`, D204), post-rename durability barriers (`sync_dir` / `FlushFileBuffers`), `SpaceBinding` incarnation fencing (including Unix-unlinked retained handles), side-effect-free absent-memory reads, `erasure_log` sequence isolation from `erasure_swept` cursors, and fail-closed rejection of legacy `moved.json` / `meta.move_record` / `meta.move_retired` markers or `meta.store_id` mismatches.
+- **PostgreSQL move state & streaming channel (`store-postgres/src/{moves,move_target,move_stream,archive_keys}.rs`, PR 2 & PR 3):**
+  - Added `umbel_meta.moves` with HMAC-SHA256 authenticated `store-move.v1` records, atomic CAS transitions (`copying -> verified -> switched -> retired`, pre-switch `aborted` tombstones, deadline-checked switch CAS under `RotationLease`), four-step keys-first source/abort retirement, and bounded streaming archive/aux/key export & import with memory key rewrapping and zero-rehash snapshot key reads.
+- **Host reconciliation, recovery, doctor & CLI (`src/moves/{record,ops,reconcile,recovery,doctor,channel,runner,mod}.rs`, `src/commands/{store_move,workspace_backup}.rs`, PR 4 & PR 5):**
+  - Wired open-time reconciliation (`SPACE_MOVING`, `SPACE_MOVED`, `SPACE_BACKEND_UNSYNCED`, `STORE_CORRUPT`, `STORE_BUSY`), `CleanMoveCache`, D240 thaw-only-after-`retired` abort recovery, `workspace-backup` shared `move.lock` coordination, `spaces.moves` doctor checks (with `ConnectionLimit` sharing and busy propagation), and operator-only CLI commands (`umbel store move`, `umbel store move-abort`, `umbel store move --state`).
+- **Integration & regression suite (`tests/it/moves/{mod,lifecycle,crash,edges,auth_and_recovery,pass2,pass2b,pass3..pass13}.rs`, PR 5–PR 7):**
+  - Verified all 56 `moves::` integration tests against live PostgreSQL + SoftHSM covering every crash point (`move-after-freeze`, `move-after-prepare`, `move-after-copy`, `move-after-verify`, `move-after-switched`, `retire-mark`, `retire-keys`, `retire-delete`, `abort-after-pg-tombstone`), deterministic pause races, deadline expiry during lock waits, OAuth hosted parity with sealed `v1.` cursors, multi-hop moves, `handle.lock` contention, quiescent probes, and tamper/MAC failure modes.

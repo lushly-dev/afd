@@ -600,7 +600,9 @@ pub fn import_embedded_move_aux_for_move(
                         rusqlite::params![&ack.instance, ack.seq],
                     )
                     .map_err(|e| StoreError::from(Fail::Sql(e)))?;
-                max_seq = max_seq.max(ack.seq);
+                if ack.seq < i64::MAX {
+                    max_seq = max_seq.max(ack.seq);
+                }
             }
             if has_table(&mem_tx, "sqlite_sequence")? {
                 let updated = mem_tx
