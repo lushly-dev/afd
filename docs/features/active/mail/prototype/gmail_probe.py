@@ -8,18 +8,29 @@ rate it reaches, one history sync and what a too-old history id returns, whether
 block can be had without the whole message, and, run again a week after signing in, whether
 a client in testing status lets its refresh token expire.
 
-Read-only. It asks for the gmail.readonly scope alone, and its HTTP layer refuses any request
-to the Gmail API that is not a GET. The label change, the trash and the sent copy that
-section 5.5 also asks about change the mailbox; they are not here.
+By default (`signin` and `probe`), it is strictly read-only: it asks for the gmail.readonly
+scope alone, and its HTTP layer refuses any request to the Gmail API that is not a GET.
+
+With explicit opt-in (`signin --scopes modify,send` and `write-probe`), it also probes the
+three mutating behaviors section 5.5 leaves for owner approval: label-change scope via
+messages.modify, whether messages.batchModify can move a message to TRASH (and restore it),
+and whether messages.send places a copy in SENT without an append (sending only to the
+authenticated account's own address). Every mutation is bounded by an explicit HTTP allowlist
+scoped to the single target message id and never deletes mail permanently.
 
 Standard library only. Python 3.10 or later.
 
-    # Once: opens the system browser, receives the answer on a loopback port, keeps the
-    # refresh token in --token-file. This starts the refresh token's clock.
+    # Read-only sign-in and probe (default):
     python3 gmail_probe.py signin --client-file ~/.config/loam-mail/gmail-client.json
-    # Then, and again seven days or more after signing in:
     python3 gmail_probe.py probe --client-file ~/.config/loam-mail/gmail-client.json \\
         --out gmail-probe.results.json
+
+    # Opt-in write probe (separate write token file by default):
+    python3 gmail_probe.py signin --scopes modify,send \\
+        --client-file ~/.config/loam-mail/gmail-client.json
+    python3 gmail_probe.py write-probe --client-file ~/.config/loam-mail/gmail-client.json \\
+        --message-id <id> --label <label> --probe-trash --send-to-self \\
+        --out gmail-write-probe.results.json
 
 The client secret and tokens are read from files, never arguments, and never written to the
 output. The output holds counts, timings, status codes and error reasons: no address, subject,
@@ -32,11 +43,13 @@ from __future__ import annotations
 
 import argparse
 import base64
+import email.utils
 import hashlib
 import http.client
 import http.server
 import json
 import os
+import re
 import secrets
 import socketserver
 import sys
@@ -50,8 +63,11 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
-TOOL_VERSION = 1
+TOOL_VERSION = 2
 SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
+SCOPE_MODIFY = "https://www.googleapis.com/auth/gmail.modify"
+SCOPE_SEND = "https://www.googleapis.com/auth/gmail.send"
+NAMED_SCOPES = {"readonly": SCOPE, "modify": SCOPE_MODIFY, "send": SCOPE_SEND}
 API_HOST = "gmail.googleapis.com"
 API = f"https://{API_HOST}/gmail/v1/users/me"
 TOKEN_URI = "https://oauth2.googleapis.com/token"
@@ -60,15 +76,23 @@ MAX_PAGE = 500  # Gmail's largest messages.list page
 DEFAULT_DIR = os.path.join(os.path.expanduser("~"), ".config", "loam-mail")
 DEFAULT_CLIENT = os.path.join(DEFAULT_DIR, "gmail-client.json")
 DEFAULT_TOKEN = os.path.join(DEFAULT_DIR, "gmail-probe-token.json")
+DEFAULT_WRITE_TOKEN = os.path.join(DEFAULT_DIR, "gmail-probe-write-token.json")
 # Google's published cost of each method in quota units (Gmail API usage limits). Gmail does
 # not report what a call cost, so the output multiplies these by the calls it counted.
 UNITS = {"profile": 1, "labels.list": 1, "messages.list": 5, "messages.get.raw": 5,
-         "messages.get.metadata": 5, "history.list": 2}
+         "messages.get.metadata": 5, "messages.get.minimal": 5, "history.list": 2,
+         "messages.modify": 5, "messages.batchModify": 50, "messages.trash": 20,
+         "messages.untrash": 5, "messages.send": 100}
 SYSTEM_LABELS = {"INBOX", "SENT", "TRASH", "SPAM", "DRAFT", "STARRED", "IMPORTANT", "UNREAD",
                  "CHAT", "CATEGORY_PERSONAL", "CATEGORY_SOCIAL", "CATEGORY_PROMOTIONS",
                  "CATEGORY_UPDATES", "CATEGORY_FORUMS"}
+PROTECTED_LABELS = {"INBOX", "TRASH", "SPAM", "SENT", "DRAFT", "CHAT"}
+TRASH_REFUSED_LABELS = {"TRASH", "SPAM", "SENT", "DRAFT"}
+MESSAGE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 RETRY_STATUSES = {429, 500, 502, 503, 504}
 RATE_REASONS = {"rateLimitExceeded", "userRateLimitExceeded"}
+SCOPE_REFUSAL_REASONS = {"insufficientPermissions", "ACCESS_TOKEN_SCOPE_INSUFFICIENT"}
+QUOTA_403_REASONS = RATE_REASONS | {"dailyLimitExceeded", "quotaExceeded"}
 SIZE_BUCKETS = (64 * 1024, 1024 * 1024, 4 * 1024 * 1024, 16 * 1024 * 1024)
 
 
@@ -174,23 +198,40 @@ def urllib_transport(method: str, url: str, headers: dict, body: bytes | None, t
 
 
 class Http:
-    """Sends requests through a transport, refusing any that could change the mailbox.
+    """Sends requests through a transport, refusing any that could change the mailbox unless
+    explicitly allowlisted for write-probe.
 
-    A GET to the Gmail API and a POST to Google's token endpoint are allowed; anything else,
-    and any request to the Gmail API's host that is not a GET, raises WriteRefused before it
-    is sent."""
+    By default, a GET to the Gmail API and a POST to Google's token endpoint are allowed;
+    anything else, and any request to the Gmail API's host that is not a GET, raises
+    WriteRefused before it is sent. When allowed_writes is given, only those exact (method,
+    path) pairs are also permitted, and batchModify is checked to name only the single
+    allowlisted target message id."""
 
-    def __init__(self, transport, token_uri: str) -> None:
+    def __init__(self, transport, token_uri: str,
+                 allowed_writes: frozenset[tuple[str, str]] = frozenset(),
+                 allowed_batch_id: str | None = None) -> None:
         self.transport = transport
         self.token_uri = token_uri
+        self.allowed_writes = allowed_writes
+        self.allowed_batch_id = allowed_batch_id
         self.sent: list[tuple[str, str]] = []  # (method, path without query), for the tests
 
     def request(self, method: str, url: str, headers: dict | None = None, body: bytes | None = None):
         path = url.split("?", 1)[0]
         host = urllib.parse.urlparse(url).hostname or ""
         if host == API_HOST:
-            if method != "GET" or not path.startswith(API + "/"):
+            is_read = method == "GET" and path.startswith(API + "/")
+            is_allowed_write = (method, path) in self.allowed_writes
+            if not is_read and not is_allowed_write:
                 raise WriteRefused(f"{method} to the Gmail API is not a read the probe makes")
+            if is_allowed_write and path == f"{API}/messages/batchModify":
+                try:
+                    payload = json.loads((body or b"").decode("utf-8"))
+                except (UnicodeDecodeError, ValueError):
+                    raise WriteRefused("batchModify body could not be parsed") from None
+                if (not isinstance(payload, dict) or not self.allowed_batch_id
+                        or payload.get("ids") != [self.allowed_batch_id]):
+                    raise WriteRefused("batchModify may name only the single target message id")
         elif not (method == "POST" and path == self.token_uri == TOKEN_URI):
             raise WriteRefused(f"{method} to an address the probe does not use")
         self.sent.append((method, path))
@@ -229,12 +270,25 @@ def pkce_pair() -> tuple[str, str]:
     return verifier, challenge
 
 
-def auth_url(client: dict, redirect_uri: str, state: str, challenge: str) -> str:
+def parse_scopes(spec: str) -> list[str]:
+    """Parses a comma-separated list of named scopes from NAMED_SCOPES into sorted URLs."""
+    names = [part.strip() for part in spec.split(",") if part.strip()]
+    if not names:
+        raise ProbeError(2, f"--scopes must name one or more of: {', '.join(NAMED_SCOPES)}")
+    unknown = [name for name in names if name not in NAMED_SCOPES]
+    if unknown:
+        raise ProbeError(2, f"unknown scope(s) {', '.join(unknown)}; choose from: {', '.join(NAMED_SCOPES)}")
+    return sorted({NAMED_SCOPES[name] for name in names})
+
+
+def auth_url(client: dict, redirect_uri: str, state: str, challenge: str,
+             scopes: list[str] | None = None) -> str:
+    asked = sorted(scopes) if scopes is not None else [SCOPE]
     query = urllib.parse.urlencode({
         "client_id": client["client_id"],
         "redirect_uri": redirect_uri,
         "response_type": "code",
-        "scope": SCOPE,
+        "scope": " ".join(asked),
         "state": state,
         "code_challenge": challenge,
         "code_challenge_method": "S256",
@@ -324,12 +378,14 @@ def token_request(http: Http, client: dict, fields: dict) -> dict:
     raise ProbeError(5, f"the token endpoint did not answer: {json.dumps(shape)}")
 
 
-def signin(http: Http, client: dict, token_path: str, open_browser, now) -> dict:
+def signin(http: Http, client: dict, token_path: str, open_browser, now,
+           scopes: list[str] | None = None) -> dict:
+    asked = sorted(scopes) if scopes is not None else [SCOPE]
     verifier, challenge = pkce_pair()
     state = secrets.token_urlsafe(24)
 
     def go(redirect_uri: str) -> None:
-        url = auth_url(client, redirect_uri, state, challenge)
+        url = auth_url(client, redirect_uri, state, challenge, asked)
         print("Opening the browser to sign in. If it does not open, visit:\n" + url, file=sys.stderr)
         open_browser(url)
 
@@ -339,8 +395,10 @@ def signin(http: Http, client: dict, token_path: str, open_browser, now) -> dict
     if not answer.get("refresh_token"):
         raise ProbeError(4, "Google issued no refresh token")
     granted = sorted(answer.get("scope", "").split())
-    if granted != [SCOPE]:
-        raise ProbeError(4, f"Google granted other scopes than read access alone: {granted}")
+    if granted != asked:
+        if asked == [SCOPE]:
+            raise ProbeError(4, f"Google granted other scopes than read access alone: {granted}")
+        raise ProbeError(4, f"Google granted {granted}, which does not match asked scopes {asked}")
     write_private(token_path, {"refresh_token": answer["refresh_token"], "issued_at": now().isoformat(),
                                "scope": granted})
     return {"issued_at": now().isoformat(), "scope": granted}
@@ -350,7 +408,7 @@ def signin(http: Http, client: dict, token_path: str, open_browser, now) -> dict
 
 
 class Gmail:
-    """Read-only Gmail calls, counted, timed and retried on rate limits."""
+    """Gmail API calls, counted, timed and retried on rate limits."""
 
     def __init__(self, http: Http, access_token: str, sleep=time.sleep, clock=time.monotonic) -> None:
         self.http, self.access_token, self.sleep, self.clock = http, access_token, sleep, clock
@@ -383,6 +441,47 @@ class Gmail:
             shape = error_shape(status, body)
             limited = status in RETRY_STATUSES or (status == 403 and shape.get("reason") in RATE_REASONS)
             if not limited or attempt == 5:
+                return status, shape
+            with self.lock:
+                self.retries[f"{status}:{shape.get('reason', '')}"] += 1
+            self.sleep(delay)
+            delay *= 2
+        return status, shape  # not reached
+
+    def post(self, kind: str, path: str, payload: dict | None = None, *,
+             retry: bool = True) -> tuple[int, dict]:
+        """(200|204, parsed JSON or {}) or (status, error shape). Non-idempotent calls pass retry=False."""
+        url = f"{API}/{path}"
+        headers = {"Authorization": f"Bearer {self.access_token}", "Accept": "application/json"}
+        raw_body: bytes | None = None
+        if payload is not None:
+            headers["Content-Type"] = "application/json; charset=utf-8"
+            raw_body = json.dumps(payload).encode("utf-8")
+        delay = 1.0
+        max_attempts = 6 if retry else 1
+        for attempt in range(max_attempts):
+            start = self.clock()
+            status, body = self.http.request("POST", url, headers, raw_body)
+            with self.lock:
+                spent = self.clock() - start
+                self.calls[kind] += 1
+                self.seconds += spent
+                self.seconds_by_kind[kind] += spent
+            if status == 204:
+                return status, {}
+            if status == 200:
+                if not body or not body.strip():
+                    return status, {}
+                try:
+                    parsed = json.loads(body)
+                except ValueError:
+                    raise ProbeError(5, f"an answer from {kind} could not be read") from None
+                if not isinstance(parsed, dict):
+                    raise ProbeError(5, f"an answer from {kind} was not a JSON object")
+                return status, parsed
+            shape = error_shape(status, body)
+            limited = status in RETRY_STATUSES or (status == 403 and shape.get("reason") in RATE_REASONS)
+            if not retry or not limited or attempt == max_attempts - 1:
                 return status, shape
             with self.lock:
                 self.retries[f"{status}:{shape.get('reason', '')}"] += 1
@@ -636,10 +735,463 @@ def read_account(gmail: Gmail, args, out: dict) -> None:
                                 "raw_get_units": total * UNITS["messages.get.raw"]},
     }
     out["not_run"] = {
-        "label_change_scope": "needs gmail.modify and the owner's approval",
-        "batch_modify_to_trash": "changes the mailbox; needs gmail.modify and the owner's approval",
-        "sent_copy_without_append": "sends a message; needs gmail.send and the owner's approval",
+        "label_change_scope": "run 'write-probe --message-id <id> --label <label>' with gmail.modify",
+        "batch_modify_to_trash": "run 'write-probe --message-id <id> --probe-trash' with gmail.modify",
+        "sent_copy_without_append": "run 'write-probe --send-to-self' with gmail.send",
     }
+
+
+# ----------------------------------------------------------------- write probe
+
+
+def allowed_writes_for(args) -> tuple[frozenset[tuple[str, str]], str | None]:
+    """Exact (method, path) write endpoints write-probe may send for these arguments."""
+    allowed: set[tuple[str, str]] = set()
+    batch_id: str | None = None
+    mid = getattr(args, "message_id", None)
+    if mid:
+        if getattr(args, "label", None):
+            allowed.add(("POST", f"{API}/messages/{mid}/modify"))
+        if getattr(args, "probe_trash", False):
+            allowed.add(("POST", f"{API}/messages/batchModify"))
+            allowed.add(("POST", f"{API}/messages/{mid}/modify"))
+            allowed.add(("POST", f"{API}/messages/{mid}/trash"))
+            allowed.add(("POST", f"{API}/messages/{mid}/untrash"))
+            batch_id = mid
+    if getattr(args, "send_to_self", False):
+        allowed.add(("POST", f"{API}/messages/send"))
+    return frozenset(allowed), batch_id
+
+
+def call_summary(status: int, body: dict) -> dict:
+    if status in (200, 204):
+        return {"http": status, "ok": True}
+    return {"ok": False, **body}
+
+
+def is_scope_refusal(status: int, shape: dict) -> bool:
+    """True only for an OAuth scope/permission denial, never for a 403 rate or quota limit."""
+    if status != 403:
+        return False
+    reason = shape.get("reason")
+    if reason in SCOPE_REFUSAL_REASONS:
+        return True
+    if reason in QUOTA_403_REASONS:
+        return False
+    return shape.get("status") == "PERMISSION_DENIED" and not reason
+
+
+def get_minimal_labels(gmail: Gmail, message_id: str) -> tuple[int, set[str] | dict]:
+    status, body = gmail.get("messages.get.minimal", f"messages/{message_id}", {"format": "minimal"})
+    if status != 200:
+        return status, body
+    return status, set(body.get("labelIds") or [])
+
+
+def resolve_label(gmail: Gmail, label_arg: str) -> tuple[int, tuple[str, str] | dict]:
+    """Resolves a label id or name to (label_id, 'system'|'user') without recording the name."""
+    status, body = gmail.get("labels.list", "labels")
+    if status != 200:
+        return status, body
+    matches = [lbl for lbl in body.get("labels", [])
+               if isinstance(lbl, dict) and (lbl.get("id") == label_arg or lbl.get("name") == label_arg)]
+    if not matches:
+        raise ProbeError(2, "no label matched --label")
+    if len(matches) > 1:
+        raise ProbeError(2, "more than one label matched --label; pass its id instead")
+    matched = matches[0]
+    label_id = matched.get("id")
+    if not label_id:
+        raise ProbeError(5, "the matched label had no id")
+    if label_id in PROTECTED_LABELS:
+        raise ProbeError(2, f"--label cannot be a protected system label ({label_id})")
+    kind = "system" if matched.get("type") == "system" else "user"
+    return 200, (label_id, kind)
+
+
+def restore_exact_labels(gmail: Gmail, message_id: str, current: set[str], target: set[str]) -> tuple[int, dict]:
+    """Restores exact non-TRASH label membership via messages.modify."""
+    payload: dict = {}
+    missing = sorted(target - current)
+    extra = sorted(current - target)
+    if missing:
+        payload["addLabelIds"] = missing
+    if extra:
+        payload["removeLabelIds"] = extra
+    if not payload:
+        return 200, {}
+    return gmail.post("messages.modify", f"messages/{message_id}/modify", payload)
+
+
+def probe_label_change(gmail: Gmail, message_id: str, label_id: str, label_kind: str,
+                       initial: set[str], out: dict) -> bool:
+    """Toggles one label via messages.modify and restores it, verifying ended_as_started."""
+    step: dict = {"attempted": True, "label_kind": label_kind}
+    out["label_change"] = step
+    had_label = label_id in initial
+    step["initial_had_label"] = had_label
+    forward = {"removeLabelIds": [label_id]} if had_label else {"addLabelIds": [label_id]}
+    restore = {"addLabelIds": [label_id]} if had_label else {"removeLabelIds": [label_id]}
+
+    needs_restore = True
+    try:
+        status, resp = gmail.post("messages.modify", f"messages/{message_id}/modify", forward)
+        step["modify"] = call_summary(status, resp)
+        if is_scope_refusal(status, resp):
+            needs_restore = False
+            step["scope_refused"] = True
+            step["ended_as_started"] = True
+            return True
+        if status in (400, 404):
+            needs_restore = False
+            step["ended_as_started"] = True
+            out["complete"] = False
+            out["errors"].append({"step": "label_change.modify", **resp})
+            return False
+        if status not in (200, 204):
+            out["complete"] = False
+            out["errors"].append({"step": "label_change.modify", **resp})
+            return False
+        g_status, after = get_minimal_labels(gmail, message_id)
+        if g_status == 200:
+            step["toggled_observed"] = (label_id in after) != had_label
+        else:
+            step["after_get"] = call_summary(g_status, after)
+            step["toggled_observed"] = None
+            out["complete"] = False
+            out["errors"].append({"step": "label_change.after_get", **after})
+    finally:
+        if needs_restore:
+            try:
+                r_status, r_resp = gmail.post("messages.modify", f"messages/{message_id}/modify", restore)
+                step["restore"] = call_summary(r_status, r_resp)
+                f_status, final = get_minimal_labels(gmail, message_id)
+                if f_status == 200 and final != initial:
+                    e_status, e_resp = restore_exact_labels(gmail, message_id, final, initial)
+                    step["restore_exact"] = call_summary(e_status, e_resp)
+                    f_status, final = get_minimal_labels(gmail, message_id)
+                if f_status == 200:
+                    step["ended_as_started"] = final == initial
+                else:
+                    step["final_get"] = call_summary(f_status, final)
+                    step["ended_as_started"] = False
+                if r_status not in (200, 204) or not step["ended_as_started"]:
+                    out["complete"] = False
+                    out["errors"].append({"step": "label_change.restore",
+                                          "ended_as_started": step["ended_as_started"]})
+            except ProbeError as restore_err:
+                step["ended_as_started"] = False
+                step["restore_error"] = str(restore_err)[:200]
+                out["complete"] = False
+                out["errors"].append({"step": "label_change.restore", "ended_as_started": False,
+                                      "detail": str(restore_err)[:200]})
+    return bool(step.get("ended_as_started"))
+
+
+def record_trash_delta(step: dict, initial: set[str], after: set[str]) -> None:
+    step["trash_observed"] = "TRASH" in after
+    step["system_labels_added"] = sorted((after - initial) & SYSTEM_LABELS)
+    step["system_labels_removed"] = sorted((initial - after) & SYSTEM_LABELS)
+    step["user_labels_preserved"] = (initial - SYSTEM_LABELS) == (after - SYSTEM_LABELS)
+
+
+def restore_from_trash(gmail: Gmail, message_id: str, initial: set[str], after: set[str] | None,
+                       use_batch_modify: bool, step: dict, out: dict) -> None:
+    """Restores a message from TRASH (and any stripped labels), always recording ended_as_started."""
+    try:
+        if use_batch_modify:
+            stripped = sorted(initial - after) if after is not None else sorted(initial)
+            restore_payload: dict = {"ids": [message_id], "removeLabelIds": ["TRASH"]}
+            if stripped:
+                restore_payload["addLabelIds"] = stripped
+            r_status, r_resp = gmail.post("messages.batchModify", "messages/batchModify", restore_payload)
+            step["batch_modify_remove_trash"] = call_summary(r_status, r_resp)
+            restore_method = "batchModify"
+            if r_status not in (200, 204):
+                u_status, u_resp = gmail.post("messages.untrash", f"messages/{message_id}/untrash")
+                step["fallback_untrash"] = call_summary(u_status, u_resp)
+                restore_method = "untrash"
+            f_status, final = get_minimal_labels(gmail, message_id)
+            if r_status in (200, 204) and f_status == 200 and "TRASH" in final:
+                u_status, u_resp = gmail.post("messages.untrash", f"messages/{message_id}/untrash")
+                step["fallback_untrash"] = call_summary(u_status, u_resp)
+                restore_method = "batchModify->untrash"
+                f_status, final = get_minimal_labels(gmail, message_id)
+            if f_status == 200 and final != initial and "TRASH" not in final:
+                m_status, m_resp = restore_exact_labels(gmail, message_id, final, initial)
+                step["restore_labels_modify"] = call_summary(m_status, m_resp)
+                restore_method += "+modify"
+                f_status, final = get_minimal_labels(gmail, message_id)
+        else:
+            u_status, u_resp = gmail.post("messages.untrash", f"messages/{message_id}/untrash")
+            step["fallback_untrash"] = call_summary(u_status, u_resp)
+            restore_method = "untrash"
+            f_status, final = get_minimal_labels(gmail, message_id)
+            if f_status == 200:
+                step["untrash_restored_labels_automatically"] = final == initial
+                if final != initial and "TRASH" not in final:
+                    m_status, m_resp = restore_exact_labels(gmail, message_id, final, initial)
+                    step["restore_labels_modify"] = call_summary(m_status, m_resp)
+                    restore_method += "+modify"
+                    f_status, final = get_minimal_labels(gmail, message_id)
+        step["restore_method"] = restore_method
+        if f_status != 200:
+            step["final_get"] = call_summary(f_status, final)
+            step["ended_as_started"] = False
+        else:
+            step["ended_as_started"] = final == initial
+        if not step["ended_as_started"]:
+            out["complete"] = False
+            out["errors"].append({"step": "batch_modify_trash.restore", "ended_as_started": False})
+    except ProbeError as restore_err:
+        step["ended_as_started"] = False
+        step["restore_error"] = str(restore_err)[:200]
+        out["complete"] = False
+        out["errors"].append({"step": "batch_modify_trash.restore", "ended_as_started": False,
+                              "detail": str(restore_err)[:200]})
+
+
+def probe_batch_trash(gmail: Gmail, message_id: str, initial: set[str], out: dict) -> None:
+    """Probes batchModify with TRASH (and messages.trash if batchModify returns 400), then restores."""
+    step: dict = {
+        "attempted": True,
+        "initial_system_labels": sorted(initial & SYSTEM_LABELS),
+        "initial_user_label_count": len(initial - SYSTEM_LABELS),
+    }
+    out["batch_modify_trash"] = step
+
+    needs_restore = True
+    use_batch_modify = True
+    after: set[str] | None = None
+    try:
+        status, resp = gmail.post("messages.batchModify", "messages/batchModify",
+                                  {"ids": [message_id], "addLabelIds": ["TRASH"]})
+        step["batch_modify_add_trash"] = call_summary(status, resp)
+
+        if status in (200, 204):
+            g_status, after_val = get_minimal_labels(gmail, message_id)
+            if g_status == 200:
+                after = after_val
+                record_trash_delta(step, initial, after)
+            else:
+                step["after_get"] = call_summary(g_status, after_val)
+                step["trash_observed"] = None
+                out["complete"] = False
+                out["errors"].append({"step": "batch_modify_trash.after_get", **after_val})
+            return
+
+        if status == 400:
+            needs_restore = False
+            use_batch_modify = False
+            needs_restore = True
+            t_status, t_resp = gmail.post("messages.trash", f"messages/{message_id}/trash")
+            step["fallback_trash_endpoint"] = call_summary(t_status, t_resp)
+            if t_status in (200, 204):
+                g_status, after_val = get_minimal_labels(gmail, message_id)
+                if g_status == 200:
+                    after = after_val
+                    record_trash_delta(step, initial, after)
+                else:
+                    step["after_get"] = call_summary(g_status, after_val)
+                    step["trash_observed"] = None
+                    out["complete"] = False
+                    out["errors"].append({"step": "batch_modify_trash.after_get", **after_val})
+            elif is_scope_refusal(t_status, t_resp):
+                needs_restore = False
+                step["scope_refused"] = True
+                step["ended_as_started"] = True
+            elif t_status in (400, 404):
+                needs_restore = False
+                step["ended_as_started"] = True
+                out["complete"] = False
+                out["errors"].append({"step": "batch_modify_trash.fallback_trash", **t_resp})
+            else:
+                out["complete"] = False
+                out["errors"].append({"step": "batch_modify_trash.fallback_trash", **t_resp})
+            return
+
+        if is_scope_refusal(status, resp):
+            needs_restore = False
+            step["scope_refused"] = True
+            step["ended_as_started"] = True
+            return
+
+        if status == 404:
+            needs_restore = False
+            step["ended_as_started"] = True
+        out["complete"] = False
+        out["errors"].append({"step": "batch_modify_trash.batch_modify", **resp})
+    finally:
+        if needs_restore:
+            restore_from_trash(gmail, message_id, initial, after, use_batch_modify, step, out)
+
+
+def probe_send_to_self(gmail: Gmail, now, out: dict) -> None:
+    """Sends one probe message to the authenticated account's own address and checks SENT."""
+    step: dict = {"attempted": True}
+    out["send"] = step
+
+    p_status, profile = gmail.get("profile", "profile")
+    if p_status != 200:
+        step["profile"] = call_summary(p_status, profile)
+        if is_scope_refusal(p_status, profile):
+            step["scope_refused"] = True
+            return
+        out["complete"] = False
+        out["errors"].append({"step": "send.profile", **profile})
+        return
+    address = str(profile.get("emailAddress") or "").strip()
+    if not address or "@" not in address or "\r" in address or "\n" in address:
+        raise ProbeError(5, "profile did not return a usable emailAddress")
+
+    stamp = now()
+    msg_id_header = f"<b0-probe-{secrets.token_hex(8)}@loam-mail.local>"
+    raw_msg = (
+        f"From: {address}\r\n"
+        f"To: {address}\r\n"
+        f"Subject: [loam-mail B0 probe] send check {stamp.isoformat()}\r\n"
+        f"Date: {email.utils.format_datetime(stamp)}\r\n"
+        f"Message-ID: {msg_id_header}\r\n"
+        f"MIME-Version: 1.0\r\n"
+        f"Content-Type: text/plain; charset=utf-8\r\n"
+        f"\r\n"
+        f"Automated Loam Mail step B0 send probe. Safe to delete.\r\n"
+    ).encode()
+    encoded = base64.urlsafe_b64encode(raw_msg).rstrip(b"=").decode("ascii")
+
+    # Never retry messages.send so a transient error cannot send duplicate mail.
+    s_status, resp = gmail.post("messages.send", "messages/send", {"raw": encoded}, retry=False)
+    step["send"] = call_summary(s_status, resp)
+    if s_status != 200:
+        if is_scope_refusal(s_status, resp):
+            step["scope_refused"] = True
+            return
+        out["complete"] = False
+        out["errors"].append({"step": "send.messages_send", **resp})
+        return
+
+    sent_id = resp.get("id")
+    resp_labels = resp.get("labelIds") or []
+    step["returned_id"] = bool(sent_id)
+    step["returned_thread_id"] = bool(resp.get("threadId"))
+    step["system_labels_in_response"] = sorted(lbl for lbl in resp_labels if lbl in SYSTEM_LABELS)
+    step["sent_in_response"] = "SENT" in resp_labels
+
+    if not isinstance(sent_id, str) or not MESSAGE_ID_RE.match(sent_id):
+        out["complete"] = False
+        out["errors"].append({"step": "send.verify", "detail": "send response did not return a valid id"})
+        return
+
+    g_status, g_labels = get_minimal_labels(gmail, sent_id)
+    if g_status == 200:
+        step["verify_get"] = {"http": 200, "ok": True}
+        step["system_labels_after_get"] = sorted(g_labels & SYSTEM_LABELS)
+        step["in_sent_after_get"] = "SENT" in g_labels
+    else:
+        step["verify_get"] = call_summary(g_status, g_labels)
+        step["in_sent_after_get"] = None
+        if not is_scope_refusal(g_status, g_labels):
+            out["complete"] = False
+            out["errors"].append({"step": "send.verify_get", **g_labels})
+
+    l_status, l_body = gmail.get("messages.list", "messages", {"labelIds": "SENT", "maxResults": 10})
+    if l_status == 200:
+        step["verify_sent_list"] = {"http": 200, "ok": True}
+        listed_ids = {m.get("id") for m in l_body.get("messages", []) if isinstance(m, dict)}
+        step["listed_in_sent"] = sent_id in listed_ids
+    else:
+        step["verify_sent_list"] = call_summary(l_status, l_body)
+        step["listed_in_sent"] = None
+        if not is_scope_refusal(l_status, l_body):
+            out["complete"] = False
+            out["errors"].append({"step": "send.verify_sent_list", **l_body})
+
+    if step["in_sent_after_get"] is not None and step["listed_in_sent"] is not None:
+        step["sent_copy_without_append"] = bool(step["in_sent_after_get"] and step["listed_in_sent"])
+    else:
+        step["sent_copy_without_append"] = None
+
+
+def run_write_probe(http: Http, client: dict, token: dict, args, now,
+                    sleep=time.sleep, clock=time.monotonic) -> dict:
+    out: dict = {
+        "tool_version": TOOL_VERSION,
+        "mode": "write_probe",
+        "observed_at": now().isoformat(),
+        "scopes_stored": sorted(token.get("scope") or []),
+        "complete": True,
+        "errors": [],
+    }
+    access, record = refresh(http, client, token, now)
+    out["refresh_token"] = record
+    if access is None:
+        out["complete"] = False
+        return out
+    gmail = Gmail(http, access, sleep=sleep, clock=clock)
+    try:
+        # Validate all target preconditions read-only before sending any mutation.
+        resolved_label: tuple[str, str] | None = None
+        initial_labels: set[str] | None = None
+        read_preflight_ok = True
+        if args.label:
+            l_status, resolved = resolve_label(gmail, args.label)
+            if l_status != 200:
+                out["label_change"] = {"attempted": True, "labels_list": call_summary(l_status, resolved)}
+                if is_scope_refusal(l_status, resolved):
+                    out["label_change"]["scope_refused"] = True
+                else:
+                    out["complete"] = False
+                    out["errors"].append({"step": "label_change.labels", **resolved})
+                read_preflight_ok = False
+            else:
+                resolved_label = resolved
+        if args.message_id and read_preflight_ok:
+            m_status, initial = get_minimal_labels(gmail, args.message_id)
+            if m_status != 200:
+                target_key = "label_change" if args.label else "batch_modify_trash"
+                out[target_key] = {"attempted": True, "initial_get": call_summary(m_status, initial)}
+                if is_scope_refusal(m_status, initial):
+                    out[target_key]["scope_refused"] = True
+                else:
+                    out["complete"] = False
+                    out["errors"].append({"step": f"{target_key}.initial_get", **initial})
+                read_preflight_ok = False
+            else:
+                initial_labels = initial
+                if args.probe_trash and (initial_labels & TRASH_REFUSED_LABELS):
+                    raise ProbeError(2, "target message is already in TRASH, SPAM, SENT, or DRAFT; "
+                                        "pick a regular test message")
+        if not read_preflight_ok:
+            if args.label and "label_change" not in out:
+                out["label_change"] = {"attempted": False, "skipped": "preflight failed"}
+            if args.probe_trash and "batch_modify_trash" not in out:
+                out["batch_modify_trash"] = {"attempted": False, "skipped": "preflight failed"}
+
+        label_ok = True
+        if args.label and read_preflight_ok and resolved_label is not None and initial_labels is not None:
+            label_ok = probe_label_change(gmail, args.message_id, resolved_label[0], resolved_label[1],
+                                          initial_labels, out)
+        if args.probe_trash and read_preflight_ok and initial_labels is not None:
+            if not label_ok:
+                out["batch_modify_trash"] = {"attempted": False, "skipped": "prior label_change did not restore"}
+            else:
+                probe_batch_trash(gmail, args.message_id, initial_labels, out)
+        if args.send_to_self:
+            probe_send_to_self(gmail, now, out)
+    except ProbeError as error:
+        if error.code == 2:
+            raise
+        out["complete"] = False
+        out["errors"].append({"step": "stopped", "exit": error.code, "detail": str(error)[:200]})
+        out["stopped"] = error.code
+    out["quota"] = {
+        "units_are": "Google's published cost per method multiplied by the calls counted; not reported by Gmail",
+        "calls": dict(gmail.calls),
+        "units": gmail.units(),
+        "seconds_in_calls": round(gmail.seconds, 2),
+        "retries": dict(gmail.retries),
+    }
+    return out
 
 
 # ----------------------------------------------------------------- command line
@@ -648,12 +1200,16 @@ def read_account(gmail: Gmail, args, out: dict) -> None:
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("signin", "probe"):
+    for name in ("signin", "probe", "write-probe"):
         one = sub.add_parser(name)
         one.add_argument("--client-file", default=DEFAULT_CLIENT)
-        one.add_argument("--token-file", default=DEFAULT_TOKEN)
-    sub.choices["signin"].add_argument("--replace", action="store_true",
-                                       help="sign in again over an existing token; restarts its clock")
+        default_token = None if name == "signin" else (DEFAULT_WRITE_TOKEN if name == "write-probe" else DEFAULT_TOKEN)
+        one.add_argument("--token-file", default=default_token)
+    signin_cmd = sub.choices["signin"]
+    signin_cmd.add_argument("--replace", action="store_true",
+                            help="sign in again over an existing token; restarts its clock")
+    signin_cmd.add_argument("--scopes", default="readonly",
+                            help="comma-separated scopes from: readonly, modify, send (default: readonly)")
     probe = sub.choices["probe"]
     probe.add_argument("--out", required=True)
     probe.add_argument("--limit", type=int, default=5000, help="message ids to list, newest first")
@@ -662,12 +1218,38 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     probe.add_argument("--large-sample", type=int, default=20,
                        help="messages over 1 MiB, found by search, fetched the same way")
     probe.add_argument("--workers", type=int, default=1, help="requests in flight at once while fetching")
+    wprobe = sub.choices["write-probe"]
+    wprobe.add_argument("--out", required=True)
+    wprobe.add_argument("--message-id", default=None, help="single test message id to modify/trash and restore")
+    wprobe.add_argument("--label", default=None, help="label id or name to toggle and restore on --message-id")
+    wprobe.add_argument("--probe-trash", action="store_true",
+                        help="probe batchModify to TRASH (and fallback trash/untrash) on --message-id")
+    wprobe.add_argument("--send-to-self", action="store_true",
+                        help="send one probe message to the account's own address and check SENT")
     args = parser.parse_args(argv)
-    if args.command == "probe":
+    if args.command == "signin":
+        try:
+            args.scope_urls = parse_scopes(args.scopes)
+        except ProbeError as error:
+            parser.error(str(error))
+        if args.token_file is None:
+            args.token_file = DEFAULT_TOKEN if args.scope_urls == [SCOPE] else DEFAULT_WRITE_TOKEN
+    elif args.command == "probe":
         if not 1 <= args.page_size <= MAX_PAGE:
             parser.error(f"--page-size must be 1 to {MAX_PAGE}")
         if args.limit < 1 or args.sample < 0 or args.large_sample < 0 or args.workers < 1:
             parser.error("--limit and --workers must be at least 1, the samples at least 0")
+    elif args.command == "write-probe":
+        if args.label is not None and not args.label.strip():
+            parser.error("--label must not be empty")
+        if (args.label or args.probe_trash) and not args.message_id:
+            parser.error("--label and --probe-trash require --message-id")
+        if args.message_id and not (args.label or args.probe_trash):
+            parser.error("--message-id requires --label or --probe-trash")
+        if not (args.label or args.probe_trash or args.send_to_self):
+            parser.error("write-probe requires at least one of --label, --probe-trash, or --send-to-self")
+        if args.message_id and not MESSAGE_ID_RE.match(args.message_id):
+            parser.error("--message-id must be 1 to 128 ASCII letters, digits, '-' or '_'")
     return args
 
 
@@ -679,16 +1261,22 @@ def main(argv: list[str] | None = None, transport=urllib_transport, open_browser
     args = parse_args(sys.argv[1:] if argv is None else argv)
     try:
         client = read_client(args.client_file)
-        http = Http(transport, client["token_uri"])
         if args.command == "signin":
+            http = Http(transport, client["token_uri"])
             if os.path.exists(args.token_file) and not args.replace:
                 raise ProbeError(2, f"{args.token_file} exists; signing in again restarts the refresh "
                                     "token's clock, so pass --replace to mean it")
             private_folder(args.token_file)  # before the browser, so a sign-in is never wasted
-            result = signin(http, client, args.token_file, open_browser, now_utc)
+            result = signin(http, client, args.token_file, open_browser, now_utc, scopes=args.scope_urls)
             print(json.dumps(result, indent=2))
             return 0
-        result = run(http, client, read_token(args.token_file), args, now_utc)
+        if args.command == "write-probe":
+            allowed, batch_id = allowed_writes_for(args)
+            http = Http(transport, client["token_uri"], allowed_writes=allowed, allowed_batch_id=batch_id)
+            result = run_write_probe(http, client, read_token(args.token_file), args, now_utc)
+        else:
+            http = Http(transport, client["token_uri"])
+            result = run(http, client, read_token(args.token_file), args, now_utc)
         with open(args.out, "w", encoding="utf-8") as handle:
             json.dump(result, handle, indent=2)
             handle.write("\n")
