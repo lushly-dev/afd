@@ -56,7 +56,7 @@ advertises the core version and the profiles it has with `_meta["dev.afd/contrac
 <!-- generated:spec-registry:profiles:start -->
 | Profile | Version | Applies to | Pages | Error codes |
 | --- | --- | --- | --- | --- |
-| `authorization` | 1.0 | A server that verifies bearer tokens on HTTP | [`authorization.md`](./authorization.md) | `INSUFFICIENT_SCOPE` |
+| `authorization` | 1.1 | A server that verifies bearer tokens on HTTP | [`authorization.md`](./authorization.md) | `INSUFFICIENT_SCOPE` |
 | `tasks` | 1.1 | A server that serves the MCP Tasks extension | [`tasks.md`](./tasks.md) | `TASK_TOKEN_EXPIRED` |
 | `output-budgets` | 1.0 | A command that declares a budget, or a call that asks for one | [`output-budgets.md`](./output-budgets.md) | `OUTPUT_BUDGET_EXCEEDED` |
 | `approvals` | 1.0 | A server that runs an approval step for commands with an approval policy | [`approvals.md`](./approvals.md) | `APPROVAL_REQUIRED`, `APPROVAL_UNAVAILABLE` |

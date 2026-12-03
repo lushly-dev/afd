@@ -379,9 +379,22 @@ class ScopeView:
             message="The access token lacks a scope this call needs",
             suggestion=self._resource.forbidden_body(missing)["suggestion"],
             recovery=Recovery(kind="external"),
-            details={"scopes": list(missing)},
+            # Qualified as published (M6), so a client requests exactly what it names.
+            details={
+                "scopes": list(missing)
+                if self._resource.scope_qualifier is None
+                else self._resource.published_scopes(missing)
+            },
             retryable=False,
         )
+
+
+def insufficient_scope_scopes(error: CommandError, missing: Sequence[str]) -> list[str]:
+    """The scopes an ``INSUFFICIENT_SCOPE`` error names on the wire (M6): its
+    ``details.scopes``, qualified as the server publishes them, else ``missing``."""
+    details = error.details
+    scopes = details.get("scopes") if isinstance(details, Mapping) else None
+    return list(scopes) if isinstance(scopes, list) else list(missing)
 
 
 class ScopeAuthority:
@@ -511,6 +524,7 @@ __all__ = [
     "GroupedSelection",
     "ScopeAuthority",
     "ScopeView",
+    "insufficient_scope_scopes",
     "known_only",
     "listed_commands",
     "scope_view_of",

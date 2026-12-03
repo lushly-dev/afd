@@ -39,7 +39,7 @@ export interface ServerContract {
 export const TS_SUPPORTED_PROFILES: Readonly<Record<string, string>> = /*#__PURE__*/ Object.freeze({
 	'app-calls': '1.0',
 	approvals: '1.0',
-	authorization: '1.0',
+	authorization: '1.1',
 	confirmations: '1.0',
 	contexts: '1.0',
 	http: '1.0',

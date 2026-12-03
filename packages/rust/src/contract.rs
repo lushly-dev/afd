@@ -14,7 +14,7 @@ pub const CONTRACT_META_KEY: &str = "dev.afd/contract";
 pub const RUST_SUPPORTED_PROFILES: &[(&str, &str)] = &[
     ("app-calls", "1.0"),
     ("approvals", "1.0"),
-    ("authorization", "1.0"),
+    ("authorization", "1.1"),
     ("confirmations", "1.0"),
     ("contexts", "1.0"),
     ("http", "1.0"),

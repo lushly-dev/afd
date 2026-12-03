@@ -40,7 +40,12 @@ from afd.server.auth_dispatch import (
     forbidden_response,
 )
 from afd.server.auth_jwt import TokenRequest, TokenVerifier
-from afd.server.auth_resource import ProtectedResource, create_protected_resource, is_scope_token
+from afd.server.auth_resource import (
+    ProtectedResource,
+    check_scope_qualifier,
+    create_protected_resource,
+    is_scope_token,
+)
 from afd.server.auth_rules import (
     MAX_CLOCK_SKEW_S,
     AuthRuleCode,
@@ -88,6 +93,12 @@ class McpAuthOptions:
     required_scopes: Sequence[str] = ()
     resolver: ScopeResolver | None = None
     filter_tools_by_scope: bool = False
+    scope_qualifier: str | None = None
+    """Prefixed to every scope the server publishes (M5 to M7): ``scopes_supported``, the 401's
+    and 403's ``scope``, the 403's and ``INSUFFICIENT_SCOPE``'s suggestion and ``details.scopes``.
+    Scope decisions inside the server (``required_scopes``, a command's ``scopes``, the
+    ``resolver``) stay bare. Default: the verifier's ``rules.scope_qualifier``; the two must
+    agree."""
 
 
 def credentials_actor(credentials: Credentials) -> Actor:
@@ -1077,6 +1088,18 @@ def create_auth_layer(
             "certificate-bound tokens are required"
         )
 
+    # A qualifier given is checked (M3.3); only one left out takes the verifier's.
+    scope_qualifier = (
+        check_scope_qualifier(options.scope_qualifier)
+        if options.scope_qualifier is not None
+        else (rules.scope_qualifier if rules is not None else None)
+    )
+    if rules is not None and rules.scope_qualifier != scope_qualifier:
+        raise ValueError(
+            f"[AFD] the verifier strips the scope qualifier {json.dumps(rules.scope_qualifier)} "
+            f"but auth.scope_qualifier is {json.dumps(scope_qualifier)}"
+        )
+
     if (
         isinstance(options.max_form_body_bytes, bool)
         or not isinstance(options.max_form_body_bytes, int)
@@ -1090,6 +1113,7 @@ def create_auth_layer(
         scopes_supported=options.scopes_supported,
         resource_name=options.resource_name,
         require_bound_tokens=require_bound_tokens,
+        scope_qualifier=scope_qualifier,
     )
 
     servers = set(protected.authorization_servers)

@@ -7,7 +7,9 @@ relied on. Also holds the request-scoped verification brand for :class:`Credenti
 
 from __future__ import annotations
 
+import json
 import math
+import re
 import time
 import types
 import unicodedata
@@ -16,7 +18,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Generic, Literal, TypeGuard, TypeVar
 
-from afd.server.auth_resource import assert_https_url, audience_accepts, is_scope_token
+from afd.server.auth_resource import (
+    assert_https_url,
+    audience_accepts,
+    check_scope_qualifier,
+    is_scope_token,
+)
 
 AuthRuleCode = Literal[
     "no-token",
@@ -111,7 +118,8 @@ DEFAULT_SCOPE_LIMIT = 64
 """The default scope limit."""
 
 MAX_CLAIM_CHARS = 255
-"""The most Unicode code points a ``jti``, ``sub``, ``client_id`` or ``acr`` may hold."""
+"""The most Unicode code points a ``jti``, ``sub``, ``client_id`` or ``acr`` may hold, and the
+most characters of a claim profile's ``audience`` or a scope qualifier."""
 
 _MAX_SAFE_INT = 2**53 - 1
 _ABSENT = object()
@@ -296,6 +304,12 @@ class TokenRules:
     scope_prefix: str | None = None
     scope_limit: int = DEFAULT_SCOPE_LIMIT
     require_bound_tokens: bool = False
+    scope_qualifier: str | None = None
+    """Stripped from the start of each scope token before repeats are removed and the limit
+    counted (M3.2); the protected resource publishes scopes with the same qualifier."""
+
+    def __post_init__(self) -> None:
+        check_scope_qualifier(self.scope_qualifier)
 
 
 def _whole_number(what: str, value: Any, minimum: int, maximum: int = _MAX_SAFE_INT) -> int:
@@ -312,19 +326,25 @@ def create_token_rules(
     scope_prefix: str | None = None,
     scope_limit: int = DEFAULT_SCOPE_LIMIT,
     require_bound_tokens: bool = False,
+    scope_qualifier: str | None = None,
 ) -> TokenRules:
     """Create and validate claim rules for tokens whose audience is ``resource``.
+
+    ``scope_qualifier`` is stripped from the start of each scope token (M3.2): a token equal to
+    it alone is dropped, and bare tokens are read as they are. Default: none.
 
     Raises:
         ValueError: When ``resource`` is not an absolute ``https`` URL without userinfo, query
             or fragment, ``clock_skew_s`` is outside ``0..300``, ``max_token_lifetime_s`` or
-            ``scope_limit`` is under 1, or ``scope_prefix`` is not a scope token.
+            ``scope_limit`` is under 1, ``scope_prefix`` is not a scope token, or
+            ``scope_qualifier`` is not 1 to 255 scope token characters.
     """
     assert_https_url("resource", resource)
     if scope_prefix is not None and not is_scope_token(scope_prefix):
         raise ValueError(f"[AFD] scope prefix {scope_prefix!r} is not an OAuth scope token")
     if not isinstance(require_bound_tokens, bool):
         raise ValueError("[AFD] require_bound_tokens must be a bool")
+    qualifier = check_scope_qualifier(scope_qualifier)
     return TokenRules(
         resource=resource,
         clock_skew_s=_whole_number("clock_skew_s", clock_skew_s, 0, MAX_CLOCK_SKEW_S),
@@ -332,7 +352,110 @@ def create_token_rules(
         scope_prefix=scope_prefix,
         scope_limit=_whole_number("scope_limit", scope_limit, 1),
         require_bound_tokens=require_bound_tokens,
+        scope_qualifier=qualifier,
     )
+
+
+TokenType = Literal["at+jwt", "JWT"]
+"""A JWS header ``typ`` family a :class:`ClaimProfile` admits (M3 rule 2)."""
+TokenIdClaim = Literal["jti", "uti"]
+"""The claim holding an access token's id (M3 rule 7)."""
+ClientIdClaim = Literal["client_id", "azp", "appid"]
+"""The claim holding the OAuth client's id (M3 rule 7, M4 ``client_id``)."""
+ScopeClaim = Literal["scope", "scp", "roles"]
+"""A claim holding granted scopes (M3 rule 9, M3.2): ``scope`` and ``scp`` strings, ``roles`` an
+array."""
+
+_TOKEN_TYPES: tuple[TokenType, ...] = ("at+jwt", "JWT")
+_TOKEN_ID_CLAIMS: tuple[TokenIdClaim, ...] = ("jti", "uti")
+_CLIENT_ID_CLAIMS: tuple[ClientIdClaim, ...] = ("client_id", "azp", "appid")
+_SCOPE_CLAIMS: tuple[ScopeClaim, ...] = ("scope", "scp", "roles")
+_PROFILE_AUDIENCE = re.compile(r"\A[\x21-\x7E]{1,255}\Z", re.ASCII)
+
+
+def _listed(allowed: Sequence[str]) -> str:
+    return ", ".join(json.dumps(name) for name in allowed)
+
+
+def _shown(value: Any) -> str:
+    return json.dumps(value) if isinstance(value, (str, int, float, bool)) else repr(value)
+
+
+def _profile_set(setting: str, value: Any, allowed: Sequence[str]) -> tuple[Any, ...]:
+    """A non-empty set of ``allowed`` values, in the order given, or an error naming ``setting``."""
+    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence) or len(value) == 0:
+        raise ValueError(f"[AFD] claim profile {setting} must be a non-empty sequence")
+    kept: list[Any] = []
+    for entry in value:
+        if entry not in allowed:
+            raise ValueError(
+                f"[AFD] claim profile {setting} lists {_shown(entry)}; "
+                f"expected one of {_listed(allowed)}"
+            )
+        if entry in kept:
+            raise ValueError(f"[AFD] claim profile {setting} lists {_shown(entry)} more than once")
+        kept.append(entry)
+    return tuple(kept)
+
+
+def _profile_claim(setting: str, value: Any, allowed: Sequence[str]) -> None:
+    """Refuse ``value`` unless it is one of ``allowed``, naming ``setting``."""
+    if not isinstance(value, str) or value not in allowed:
+        raise ValueError(
+            f"[AFD] claim profile {setting} is {_shown(value)}; expected one of {_listed(allowed)}"
+        )
+
+
+@dataclass(frozen=True)
+class ClaimProfile:
+    """The claim rules of one JWT issuer (``spec/authorization.md``, M3.3), checked and frozen:
+    what replaces RFC 9068's ``typ``, audience, token id, client id and scope claim rules for its
+    tokens. Every setting left out is RFC 9068's rule, so ``ClaimProfile()`` verifies exactly as
+    an issuer without a profile. Introspection takes none.
+
+    ``audience`` is the one ``aud`` accepted, compared byte for byte (no URL comparison), instead
+    of the resource by M3.1; ``credentials.resource`` stays the resource. ``scope_claims`` are
+    read and joined in their order.
+
+    Raises:
+        ValueError: Naming the setting, for an empty set, a value not listed, a repeat, or an
+            ``audience`` that is not 1 to 255 characters in ``%x21-7E``.
+    """
+
+    token_types: Sequence[TokenType] = ("at+jwt",)
+    audience: str | None = None
+    token_id_claim: TokenIdClaim = "jti"
+    client_id_claim: ClientIdClaim = "client_id"
+    scope_claims: Sequence[ScopeClaim] = ("scope",)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "token_types", _profile_set("token_types", self.token_types, _TOKEN_TYPES)
+        )
+        if self.audience is not None and (
+            not isinstance(self.audience, str) or _PROFILE_AUDIENCE.match(self.audience) is None
+        ):
+            raise ValueError(
+                f"[AFD] claim profile audience {_shown(self.audience)} must be 1 to "
+                f"{MAX_CLAIM_CHARS} visible ASCII characters"
+            )
+        _profile_claim("token_id_claim", self.token_id_claim, _TOKEN_ID_CLAIMS)
+        _profile_claim("client_id_claim", self.client_id_claim, _CLIENT_ID_CLAIMS)
+        object.__setattr__(
+            self, "scope_claims", _profile_set("scope_claims", self.scope_claims, _SCOPE_CLAIMS)
+        )
+
+
+DEFAULT_CLAIM_PROFILE = ClaimProfile()
+"""RFC 9068's rules: the profile of an issuer configured without one."""
+
+
+def _claim_profile(profile: Any) -> ClaimProfile:
+    if profile is None:
+        return DEFAULT_CLAIM_PROFILE
+    if not isinstance(profile, ClaimProfile):
+        raise ValueError("[AFD] profile must be a ClaimProfile")
+    return profile
 
 
 @dataclass(frozen=True)
@@ -360,30 +483,53 @@ class RuleRefusal:
 RuleResult = RuleOk[T] | RuleRefusal
 
 
-def parse_scope_claim(
-    scope: Any = _ABSENT,
-    prefix: str | None = None,
-    limit: int = DEFAULT_SCOPE_LIMIT,
-) -> RuleResult[list[str]]:
-    """Parse a ``scope`` claim (``spec/authorization.md``, M3.2).
+class _Scopes:
+    """Scopes read so far, in order, each kept once at its first place."""
 
-    Pass no ``scope`` argument (or omit the key) when the claim is absent; passing ``None``
-    represents JSON ``null``, which is refused with ``scope-malformed``.
-    """
-    if scope is _ABSENT:
-        return RuleOk([])
-    if not isinstance(scope, str):
-        return RuleRefusal("scope-malformed")
-    if scope == "":
-        return RuleOk([])
-    scopes: list[str] = []
-    seen: set[str] = set()
-    for token in scope.split(" "):
+    def __init__(self) -> None:
+        self.held: list[str] = []
+        self._seen: set[str] = set()
+
+    def add(self, token: str, qualifier: str | None) -> None:
+        """Add one scope token (M3.2): ``qualifier`` stripped from its start when it has one, a
+        token equal to ``qualifier`` alone dropped, and a repeat kept once at its first place."""
+        bare = (
+            token[len(qualifier) :]
+            if qualifier is not None and token.startswith(qualifier)
+            else token
+        )
+        if bare != "" and bare not in self._seen:
+            self._seen.add(bare)
+            self.held.append(bare)
+
+
+def _read_scope_claim(
+    claim: ScopeClaim, value: Any, qualifier: str | None, scopes: _Scopes
+) -> bool:
+    """Read one scope claim into ``scopes`` (M3.2; ``_ABSENT`` when absent): ``scope`` and ``scp``
+    are scope tokens separated by single spaces, ``roles`` a list of scope tokens. Whether the
+    claim was well formed."""
+    if value is _ABSENT:
+        return True
+    tokens: Sequence[Any]
+    if claim == "roles":
+        if not isinstance(value, list):
+            return False
+        tokens = value
+    else:
+        if not isinstance(value, str):
+            return False
+        tokens = [] if value == "" else value.split(" ")
+    for token in tokens:
         if not is_scope_token(token):
-            return RuleRefusal("scope-malformed")
-        if token not in seen:
-            seen.add(token)
-            scopes.append(token)
+            return False
+        scopes.add(token, qualifier)
+    return True
+
+
+def _within_limit(scopes: list[str], prefix: str | None, limit: int) -> RuleResult[list[str]]:
+    """``scopes`` unless more than ``limit`` of them (those under ``<prefix>:``, when given) are
+    held."""
     if prefix is None:
         counted = len(scopes)
     else:
@@ -394,17 +540,53 @@ def parse_scope_claim(
     return RuleOk(scopes)
 
 
-_TYP = frozenset({"at+jwt", "application/at+jwt"})
+def parse_scope_claim(
+    scope: Any = _ABSENT,
+    prefix: str | None = None,
+    limit: int = DEFAULT_SCOPE_LIMIT,
+    qualifier: str | None = None,
+) -> RuleResult[list[str]]:
+    """Parse a ``scope`` claim (``spec/authorization.md``, M3.2): scope tokens separated by
+    single spaces, each kept once at its first place. With a ``qualifier``, a token starting with
+    it is read as the rest and a token equal to it alone is dropped. Only scopes starting with
+    ``<prefix>:`` count against ``limit`` when a prefix is given, after the qualifier is stripped
+    and repeats removed.
+
+    Pass no ``scope`` argument (or omit the key) when the claim is absent; passing ``None``
+    represents JSON ``null``, which is refused with ``scope-malformed``.
+    """
+    scopes = _Scopes()
+    if not _read_scope_claim("scope", scope, qualifier, scopes):
+        return RuleRefusal("scope-malformed")
+    return _within_limit(scopes.held, prefix, limit)
+
+
+_TYP: dict[TokenType, frozenset[str]] = {
+    "at+jwt": frozenset({"at+jwt", "application/at+jwt"}),
+    "JWT": frozenset({"jwt"}),
+}
+_ASCII_UPPER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 _KEY_REFERENCES = ("jku", "x5u", "x5c", "jwk")
 
 
-def check_jws_header(header: Any, algorithms: Sequence[str]) -> RuleResult[None]:
-    """Rule 2 on a decoded JWS header, against the issuer's algorithm list: ``typ``, then
-    ``alg``, ``kid``, ``crit`` and key references. ``none`` and ``HS*`` are always refused."""
+def check_jws_header(
+    header: Any, algorithms: Sequence[str], profile: ClaimProfile | None = None
+) -> RuleResult[None]:
+    """Rule 2 on a decoded JWS header, against the issuer's algorithm list and claim profile
+    (default RFC 9068's): ``typ`` admitted by the profile's ``token_types`` (ignoring ASCII case),
+    then ``alg``, ``kid``, ``crit`` and key references. ``none`` and ``HS*`` are always refused.
+
+    Raises:
+        ValueError: When ``profile`` is not a :class:`ClaimProfile`.
+    """
+    token_types = _claim_profile(profile).token_types
     if not isinstance(header, Mapping):
         return RuleRefusal("typ")
     typ = header.get("typ")
-    if not isinstance(typ, str) or typ.lower() not in _TYP:
+    if not isinstance(typ, str):
+        return RuleRefusal("typ")
+    folded = typ.translate(_ASCII_UPPER)
+    if not any(folded in _TYP[token_type] for token_type in token_types):
         return RuleRefusal("typ")
     alg = header.get("alg")
     if not isinstance(alg, str) or alg == "none" or alg.startswith("HS") or alg not in algorithms:
@@ -474,34 +656,62 @@ def _is_time(value: Any) -> TypeGuard[int | float]:
     return isinstance(value, float) and math.isfinite(value)
 
 
+def _profile_audience_accepts(aud: Any, audience: str) -> bool:
+    """Whether ``aud`` is ``audience``, or a list of exactly that one string, byte for byte
+    (M3.3)."""
+    if isinstance(aud, str):
+        return aud == audience
+    return isinstance(aud, list) and len(aud) == 1 and aud[0] == audience
+
+
+_ID_TOKEN_CLAIMS = ("nonce", "at_hash", "c_hash")
+"""Claims an OpenID Connect ID token may carry and an access token never does (M3 rule 7)."""
+
+
 def check_claims(
     claims: Mapping[str, Any],
     issuer: str,
     rules: TokenRules,
     now: int | float,
     certificate: str | None = None,
+    profile: ClaimProfile | None = None,
 ) -> RuleResult[Credentials]:
     """Rules 5 to 10 on a token's claims after its signature (or on an introspection response),
-    at ``now`` (seconds since the epoch), for ``issuer`` under ``rules``.
+    at ``now`` (seconds since the epoch), for ``issuer`` under ``rules`` and the issuer's claim
+    ``profile`` (default RFC 9068's).
 
     ``certificate`` is the SHA-256 thumbprint (unpadded base64url) of the request's TLS client
     certificate, or ``None``.
+
+    A profile's ``audience`` replaces M3.1's comparison with the resource by a byte-equal one,
+    while ``credentials.resource`` stays ``rules.resource``. Its ``token_id_claim`` and
+    ``client_id_claim`` are required in place of ``jti`` and ``client_id``, and its
+    ``scope_claims`` read in order. When its ``token_types`` admit ``JWT``, rule 7 also needs one
+    of the scope claims present and refuses ``nonce``, ``at_hash`` and ``c_hash``.
+
+    Raises:
+        ValueError: When ``profile`` is not a :class:`ClaimProfile`.
     """
+    claim_profile = _claim_profile(profile)
     # 5. Issuer.
     if claims.get("iss") != issuer:
         return RuleRefusal("issuer")
     # 6. Audience: never optional.
-    if not audience_accepts(claims.get("aud"), rules.resource):
+    audience = claim_profile.audience
+    if audience is None:
+        if not audience_accepts(claims.get("aud"), rules.resource):
+            return RuleRefusal("audience")
+    elif not _profile_audience_accepts(claims.get("aud"), audience):
         return RuleRefusal("audience")
     # 7. Required claims.
     exp = claims.get("exp")
     iat = claims.get("iat")
-    jti = claims.get("jti")
+    token_id = claims.get(claim_profile.token_id_claim)
     sub = claims.get("sub")
-    client_id = claims.get("client_id")
+    client_id = claims.get(claim_profile.client_id_claim)
     if not _is_time(exp) or not _is_time(iat):
         return RuleRefusal("claims")
-    if not _claim_text(jti) or not _claim_text(sub) or not _claim_text(client_id):
+    if not _claim_text(token_id) or not _claim_text(sub) or not _claim_text(client_id):
         return RuleRefusal("claims")
     nbf_present = "nbf" in claims
     nbf_val: int | float | None = None
@@ -524,6 +734,13 @@ def check_claims(
         if not _claim_text(raw_acr):
             return RuleRefusal("claims")
         acr_val = raw_acr
+    if "JWT" in claim_profile.token_types:
+        # A token typed `JWT` may be an OpenID Connect ID token: an access token names its scopes
+        # and carries none of an ID token's login claims.
+        if not any(claim in claims for claim in claim_profile.scope_claims):
+            return RuleRefusal("claims")
+        if any(claim in claims for claim in _ID_TOKEN_CLAIMS):
+            return RuleRefusal("claims")
 
     # 8. Time.
     skew = rules.clock_skew_s
@@ -534,9 +751,12 @@ def check_claims(
     if exp < iat or exp - iat > rules.max_token_lifetime_s:
         return RuleRefusal("lifetime")
 
-    # 9. Scopes.
-    scope_val = claims.get("scope", _ABSENT)
-    scopes_result = parse_scope_claim(scope_val, rules.scope_prefix, rules.scope_limit)
+    # 9. Scopes, from each scope claim in the profile's order.
+    held = _Scopes()
+    for claim in claim_profile.scope_claims:
+        if not _read_scope_claim(claim, claims.get(claim, _ABSENT), rules.scope_qualifier, held):
+            return RuleRefusal("scope-malformed")
+    scopes_result = _within_limit(held.held, rules.scope_prefix, rules.scope_limit)
     if not scopes_result.ok:
         return scopes_result
 
@@ -599,7 +819,10 @@ def check_introspection(
 __all__ = [
     "AUTH_RULE_CODES",
     "AuthRuleCode",
+    "ClaimProfile",
+    "ClientIdClaim",
     "Credentials",
+    "DEFAULT_CLAIM_PROFILE",
     "DEFAULT_CLOCK_SKEW_S",
     "DEFAULT_MAX_TOKEN_LIFETIME_S",
     "DEFAULT_SCOPE_LIMIT",
@@ -609,8 +832,11 @@ __all__ = [
     "RuleRefusal",
     "RuleResult",
     "SIGNING_ALGORITHMS",
+    "ScopeClaim",
     "SigningAlgorithm",
+    "TokenIdClaim",
     "TokenRules",
+    "TokenType",
     "check_claims",
     "check_introspection",
     "check_jws_header",
