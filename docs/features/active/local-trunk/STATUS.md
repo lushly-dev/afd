@@ -51,12 +51,14 @@ made on 2026-12-02 or later also gets a line here:
 
 ## What waits for the trunk host
 
-These are not filed. Each needs the machine, or a measurement T0 takes on it. The jobs under
+The machine was installed on 2026-12-02
+([T0](#t0-the-new-machine-as-lushlys-queue-runner)). Each of these still needs work on it, or a
+measurement T0 takes on it, and none is filed. Moving the gateway beside the lane has its own
+line under [T1: what it needs first](#t1-what-it-needs-first). The jobs under
 [T1: the jobs](#t1-the-jobs) need neither that machine nor Lushly's lane: they are built in
 `botcore-factory` and tested against throwaway repositories.
 
-- Setting up the host: the bare repositories, the operating-system user for check runs, and
-  moving the gateway beside the lane.
+- Setting up the host: the bare repositories and the operating-system user for check runs.
 
 - The dials and the split of the machine between the two tiers, which depend on how long the
   full suite takes there.
@@ -66,9 +68,22 @@ These are not filed. Each needs the machine, or a measurement T0 takes on it. Th
 
 ## T0: the new machine as Lushly's queue runner
 
-- Lushly's own plan, tracked in Lushly. This proposal adds the measurements in its
-  [Capacity](local-trunk.proposal.md#capacity) section and a week's baseline of Lushly's queue
-  once the runner is in place.
+Lushly's own plan, tracked in Lushly. This proposal adds the measurements in its
+[Capacity](local-trunk.proposal.md#capacity) section and a week's baseline of Lushly's queue
+once the runner is in place. A figure measured in Lushly stays in Lushly: its line here says
+only whether it was taken.
+
+- **The machine.** Installed on 2026-12-02. AFD's repository variable `FACTORY_LANE_HOST` was
+  set to its host record at 19:04 that day, which makes it AFD's lane host.
+
+- **Lushly's queue runner on it.** Lushly's work. Under way on 2026-12-02, and not finished
+  that day.
+
+- **The three capacity measurements.** Not taken. Filed in Lushly's tracker on 2026-12-02,
+  under its queue-final-speed epic, to be taken once the runner there is in use.
+
+- **The week of baseline.** Not started as of 2026-12-02. It starts when Lushly's queue runs
+  its finals on the new machine, and this line then gets that date.
 
 ## T1: what it needs first
 
@@ -85,9 +100,13 @@ names. None of them blocks building the jobs below; all of them block a cut-over
   Read in the code on 2026-12-02: `publish_host_record` and `delete_host_record` in the
   plugin's `real_world.py` still push to `origin`.
 
-- **The gateway on the trunk host.** Waits for the machine.
+- **The gateway on the trunk host.** Its install on Linux merged in
+  [#3898](https://github.com/lushly-dev/afd/pull/3898) on 2026-12-02.
+  [#3892](https://github.com/lushly-dev/afd/issues/3892) stays open for the owner's install as
+  root on the trunk host; the cut-over from the always-on Mac, also the owner's, is tracked in
+  the Factory Gateway's [STATUS](../factory-gateway/STATUS.md).
 
-- **An operating-system user for check runs on the trunk host.** Waits for the machine.
+- **An operating-system user for check runs on the trunk host.** Not started, and not filed.
 
 ## T1: the jobs
 
