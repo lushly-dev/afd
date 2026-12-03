@@ -7,6 +7,7 @@ import {
 import type { ResolvedToken } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
+import { isThemeOnlyScope } from '../call-scope.js';
 import {
 	collectRefs,
 	isVisibleSource,
@@ -30,7 +31,8 @@ const InputSchema = z.object({
  */
 const OutputSchema = z.object({
 	nodeId: z.string(),
-	ancestryChain: z.array(z.string()),
+	/** Left out for a page's key (`theme:read` alone): it names the node's ancestors. */
+	ancestryChain: z.array(z.string()).optional(),
 	tokens: z.array(
 		z.object({
 			id: z.string(),
@@ -46,7 +48,8 @@ const OutputSchema = z.object({
 				})
 				.optional(),
 			reason: z.string().optional(),
-			metadata: z.any(),
+			/** Left out for a page's key: it can name an owner or a replacement. */
+			metadata: z.any().optional(),
 			resolvedAt: z.string(),
 			inheritanceChain: z.array(z.string()).optional(),
 			operationHistory: z.array(z.any()).optional(),
@@ -118,8 +121,10 @@ export const tokensResolveCommand: CommandDefinition<typeof InputSchema, Output>
 				return failure({
 					code: ErrorCodes.CIRCULAR_REFERENCE,
 					message: sanitizeResolutionError(error, bound),
-					suggestion:
-						'Remove the copy or include that creates the loop (see token.lineage / node.get) and resolve again',
+					// A page's key runs neither command, so it is pointed at whoever owns the theme
+					suggestion: isThemeOnlyScope(context.scope)
+						? `Tell whoever maintains the theme that node '${input.nodeId}' does not resolve; a copy or include there makes a loop`
+						: 'Remove the copy or include that creates the loop (see token.lineage / node.get) and resolve again',
 				});
 			}
 			throw error;
@@ -175,6 +180,26 @@ export const tokensResolveCommand: CommandDefinition<typeof InputSchema, Output>
 					...(operationHistory !== undefined ? { operationHistory } : {}),
 				};
 			});
+		}
+
+		// A page's key (theme:read alone) is read by every visitor of the page: it gets each token's
+		// id and value at this node, and no ancestor, owner, reason, metadata or source name. A value
+		// whose reference does not resolve here is left out: it is no theme value, and it names the
+		// token it points at, which a copy can have brought from another branch.
+		if (isThemeOnlyScope(context.scope)) {
+			const values = filteredTokens
+				.filter((t) => !t.referenceError)
+				.map((t) => ({
+					id: t.id,
+					value: t.value,
+					resolvedValue: t.resolvedValue,
+					...(t.finalValue !== undefined ? { finalValue: t.finalValue } : {}),
+					resolvedAt: input.nodeId,
+				}));
+			return success(
+				{ nodeId: input.nodeId, tokens: values as Output['tokens'], total: values.length },
+				{ reasoning: `Resolved ${values.length} tokens for '${input.nodeId}'` },
+			);
 		}
 
 		// Broken references don't fail resolve (it is how you find them); they are

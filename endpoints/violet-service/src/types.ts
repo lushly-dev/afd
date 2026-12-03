@@ -57,6 +57,12 @@ export interface Bindings {
 	/** Exact browser origins allowed by CORS, separated by commas or whitespace */
 	VIOLET_CORS_ORIGINS?: string;
 
+	/**
+	 * Requests a minute one visitor's address may make with a page's key (`theme:read`), under the
+	 * key's own ceiling. A positive integer; default 60 (rate-limit.ts).
+	 */
+	VIOLET_PAGE_KEY_CLIENT_RATE_LIMIT?: string;
+
 	/** Public base URL of this deployment, listed in the OpenAPI servers when set */
 	VIOLET_API_URL?: string;
 
@@ -103,7 +109,7 @@ export interface ApiKeyData {
 	scopes: string[];
 	/** The node the key is bound to; null or absent for an unbound key (recorded from #3716). */
 	node?: string | null;
-	/** Origins a page's key may be used from (recorded from #3716, enforced from phase B3). */
+	/** Origins a page's key may be used from (recorded from #3716, enforced from phase B3, page-key.ts). */
 	origins?: string[];
 	rateLimit?: number;
 	/** Optional ISO-8601 expiry timestamp; requests at or after this time are refused (#3785). */

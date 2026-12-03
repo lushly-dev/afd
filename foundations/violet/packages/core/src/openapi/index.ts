@@ -268,6 +268,8 @@ function baseSpec(options: OpenApiSpecOptions) {
 				get: {
 					tags: ['tokens'],
 					summary: 'Get resolved tokens for a node',
+					description:
+						"Runs `tokens.resolve`. Needs the `theme:read` scope, which `tokens:read`, `read` and `*` cover. A page's key (`theme:read` alone, bound to a node, with origins) reads the tree here and nowhere else (it can also list the command catalogue at `/api/v1/commands`, and every other route and command refuses it): it gets each token's id and value with `resolvedAt` set to the node asked for, less any whose reference does not resolve, and must send an `Origin` the key lists, or the request is refused with 403 ORIGIN_NOT_ALLOWED. The origin check keeps other sites' pages from using the key; it is not authentication.",
 					parameters: [
 						{
 							name: 'id',
@@ -289,6 +291,10 @@ function baseSpec(options: OpenApiSpecOptions) {
 						},
 						'304': {
 							description: 'Not Modified (resolved tokens match If-None-Match ETag)',
+						},
+						'403': {
+							description:
+								'INSUFFICIENT_SCOPE: the key lacks theme:read; ORIGIN_NOT_ALLOWED: a key that lists origins, used without one of them as Origin',
 						},
 						'404': { description: 'Node not found' },
 					},
@@ -1042,7 +1048,7 @@ function baseSpec(options: OpenApiSpecOptions) {
 								code: {
 									type: 'string',
 									description:
-										'Command error codes (e.g. NODE_NOT_FOUND, VALIDATION_ERROR) or HTTP-level codes: BAD_REQUEST, UNAUTHORIZED, INSUFFICIENT_SCOPE (403, with error.details.scopes), COMMAND_NOT_ALLOWED, NOT_FOUND, PAYLOAD_TOO_LARGE, RATE_LIMITED, SERVICE_UNAVAILABLE, INTERNAL_ERROR (5xx only)',
+										'Command error codes (e.g. NODE_NOT_FOUND, VALIDATION_ERROR) or HTTP-level codes: BAD_REQUEST, UNAUTHORIZED, INSUFFICIENT_SCOPE (403, with error.details.scopes), ORIGIN_NOT_ALLOWED (403, a page key used from an origin it does not list), COMMAND_NOT_ALLOWED, NOT_FOUND, PAYLOAD_TOO_LARGE, RATE_LIMITED, SERVICE_UNAVAILABLE, INTERNAL_ERROR (5xx only)',
 								},
 								message: { type: 'string' },
 								suggestion: { type: 'string' },

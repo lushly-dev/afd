@@ -1,7 +1,7 @@
 import type { AuditEvent } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
-import { ErrorCodes, failure, success } from '../../types/command-result.js';
-import { ROOT_SCOPE } from '../call-scope.js';
+import { type CommandResult, ErrorCodes, failure, success } from '../../types/command-result.js';
+import { ROOT_SCOPE, THEME_READ_SCOPE } from '../call-scope.js';
 import { contextId, contextNow } from '../context-sources.js';
 import type { CommandDefinition } from '../registry.js';
 import { StoredKeySchema, auditKeySummary, auditKeyTarget, keyStoreOf } from './key-shared.js';
@@ -21,7 +21,10 @@ export const MAX_KEY_RATE_LIMIT = 2_147_483_647;
 
 const OriginSchema = z
 	.string()
-	.refine(isOrigin, 'An origin is a scheme, host and optional port, such as https://example.com');
+	.refine(
+		isOrigin,
+		'An origin is https://, a host and an optional port, written as a browser sends it (lowercase, no default port, no path or trailing slash), such as https://app.example; plain http only for localhost; no wildcards',
+	);
 
 const InputSchema = z.object({
 	id: z
@@ -48,14 +51,18 @@ const InputSchema = z.object({
 		.array(OriginSchema)
 		.max(MAX_KEY_ORIGINS)
 		.optional()
-		.describe("For a page's key: the origins it may be used from"),
+		.describe(
+			"For a page's key (scopes ['theme:read'] and a node) only: the origins it may be used from, as a browser sends them, such as https://app.example",
+		),
 	rateLimit: z
 		.number()
 		.int()
 		.positive()
 		.max(MAX_KEY_RATE_LIMIT)
 		.optional()
-		.describe('Requests per minute (the service defaults to 100)'),
+		.describe(
+			"Requests per minute (the service defaults to 100); for a page's key, the ceiling over all its visitors together (default 6000), each of whom also has a per-address budget the operator sets",
+		),
 	expiresAt: z
 		.string()
 		.min(1)
@@ -72,10 +79,26 @@ const OutputSchema = StoredKeySchema.extend({
 
 type Output = z.infer<typeof OutputSchema>;
 
-function isOrigin(value: string): boolean {
+/** Hosts a page's key may be used from over plain http: the machine's own. */
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/** A DNS name or IPv4 address in the form a URL parser leaves it, or a bracketed IPv6 address. */
+const ORIGIN_HOST =
+	/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*|\[[0-9a-f:.]+\])$/;
+
+/**
+ * An origin exactly as a browser sends it in the `Origin` header, which the service compares as a
+ * string: the URL parser's own serialization (lowercase scheme and host, punycode, no default port,
+ * no path), https, or http on a loopback host. A wildcard, `null` or anything else is refused.
+ */
+export function isOrigin(value: string): boolean {
+	if (value.includes('*')) return false;
 	try {
 		const url = new URL(value);
-		return (url.protocol === 'https:' || url.protocol === 'http:') && url.origin === value;
+		if (url.origin !== value || !ORIGIN_HOST.test(url.hostname)) return false;
+		return (
+			url.protocol === 'https:' || (url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname))
+		);
 	} catch {
 		return false;
 	}
@@ -84,11 +107,10 @@ function isOrigin(value: string): boolean {
 /** What a new key's holder should know: what is recorded but not enforced, and how far it reaches. */
 function creationWarnings(key: StoredApiKey): { code: string; message: string }[] {
 	const warnings: { code: string; message: string }[] = [];
-	if (key.origins.length > 0) {
+	if (key.scopes.includes(THEME_READ_SCOPE)) {
 		warnings.push({
-			code: 'BINDING_NOT_ENFORCED',
-			message:
-				'The origins are recorded but not yet enforced: until page-key origin checks ship, the key may be called from any origin',
+			code: 'PAGE_KEY',
+			message: `Every visitor of the page can read this token. It reads the resolved values of node '${key.node}' and the nodes under it, from ${key.origins.join(', ')} only; a request that does not name one of them as its Origin is refused. The origin check stops other sites' pages from using the key in their visitors' browsers; it is not authentication, since anything outside a browser can send any Origin`,
 		});
 	}
 	if (key.node === null) {
@@ -107,6 +129,49 @@ function creationWarnings(key: StoredApiKey): { code: string; message: string }[
 		});
 	}
 	return warnings;
+}
+
+/**
+ * The rules of a page's key (phase B3): `theme:read` alone, bound to a node, with at least one origin;
+ * and origins on no other key, since the origin list is what makes a key safe to put in a page and
+ * says nothing useful about a key kept out of one. Checked before the node is looked up.
+ */
+function pageKeyRefusal(
+	scopes: readonly string[],
+	node: string | null,
+	origins: readonly string[],
+): CommandResult<never> | null {
+	const refuse = (message: string, suggestion: string) =>
+		failure<never>({ code: ErrorCodes.VALIDATION_ERROR, message, suggestion, retryable: false });
+	if (!scopes.includes(THEME_READ_SCOPE)) {
+		return origins.length > 0
+			? refuse(
+					`Only a page's key, with the '${THEME_READ_SCOPE}' scope, lists origins`,
+					`Leave out origins for a key kept in a secret store; for a page, make a key with scopes ['${THEME_READ_SCOPE}'], a node and its origins`,
+				)
+			: null;
+	}
+	if (scopes.length > 1) {
+		return refuse(
+			`A page's key carries '${THEME_READ_SCOPE}' alone, because every visitor of the page can read it; this one also asks for ${scopes
+				.filter((scope) => scope !== THEME_READ_SCOPE)
+				.join(', ')}`,
+			`Make the page's key with scopes ['${THEME_READ_SCOPE}'], and a separate key, kept out of the page, for anything else`,
+		);
+	}
+	if (node === null) {
+		return refuse(
+			`A page's key is bound to a node: unbound, it would read the resolved values of the whole tree`,
+			"Set node to the page's node, the one whose themes the page switches between",
+		);
+	}
+	if (origins.length === 0) {
+		return refuse(
+			`A page's key lists the origins it may be used from, and the service refuses it from any other`,
+			'Set origins to the page origins that load the theme, such as ["https://app.example"]',
+		);
+	}
+	return null;
 }
 
 /**
@@ -160,6 +225,9 @@ export const keyCreateCommand: CommandDefinition<typeof InputSchema, Output> = {
 				retryable: false,
 			});
 		}
+
+		const pageKey = pageKeyRefusal(scopes, input.node ?? null, input.origins ?? []);
+		if (pageKey) return pageKey;
 
 		const node = input.node ?? null;
 		const target = node === null ? null : await context.db.getNode(node);
@@ -275,7 +343,7 @@ export const keyCreateCommand: CommandDefinition<typeof InputSchema, Output> = {
 		return success(
 			{ ...key, token },
 			{
-				reasoning: `Made key '${key.id}'${node ? ` bound to node '${node}'` : ', unbound'} with ${scopes.join(', ')}. The token is shown this once and is not stored; put it in the consumer's secret store now.`,
+				reasoning: `Made key '${key.id}'${node ? ` bound to node '${node}'` : ', unbound'} with ${scopes.join(', ')}. The token is shown this once and is not stored; ${scopes.includes(THEME_READ_SCOPE) ? 'put it in the page that loads the theme, where every visitor can read it' : "put it in the consumer's secret store now"}.`,
 				warnings: creationWarnings(key),
 			},
 		);
@@ -289,6 +357,16 @@ export const keyCreateCommand: CommandDefinition<typeof InputSchema, Output> = {
 				name: 'Client A build',
 				node: 'client-a',
 				scopes: ['tokens:read', 'export:read'],
+			},
+		},
+		{
+			description: "A page's key: reads the resolved themes of client A's branch from its site",
+			input: {
+				id: 'client-a-site',
+				name: 'Client A site',
+				node: 'client-a',
+				scopes: ['theme:read'],
+				origins: ['https://client-a.example'],
 			},
 		},
 	],

@@ -502,6 +502,69 @@ describe('VioletRuntime caching and document application', () => {
 			expect(hits).toHaveBeenCalledOnce();
 		});
 
+		function limitedResponse() {
+			return {
+				ok: false,
+				status: 429,
+				statusText: 'Too Many Requests',
+				headers: new Headers({ 'Retry-After': '30' }),
+				json: () =>
+					Promise.resolve({
+						success: false,
+						error: { code: 'RATE_LIMITED', message: 'Rate limit exceeded' },
+					}),
+			};
+		}
+
+		it("falls back to the cached copy when a page's key is limited (429), and asks again next time", async () => {
+			const runtime = make();
+			mockFetch
+				.mockResolvedValueOnce(etagResponse([tok('color.primary', '#107C10')], '"v1"'))
+				.mockResolvedValueOnce(limitedResponse())
+				.mockResolvedValueOnce(etagResponse([tok('color.primary', '#222')], '"v2"'));
+
+			await runtime.load();
+			const hits: RuntimeEventData[] = [];
+			const errors = vi.fn();
+			runtime.on('cache:hit', (event) => hits.push(event));
+			runtime.on('load:error', errors);
+
+			const limited = await runtime.load();
+			expect(limited).toEqual([tok('color.primary', '#107C10')]);
+			expect(cssVar('--color-primary')).toBe('#107C10');
+			expect(errors).not.toHaveBeenCalled();
+			expect(hits.map((event) => event.data)).toEqual([
+				{ tokens: [tok('color.primary', '#107C10')], limited: true },
+			]);
+
+			// The cached copy keeps its ETag, so the next load revalidates as before
+			await runtime.load();
+			expect(mockFetch.mock.calls[2][1].headers['If-None-Match']).toBe('"v1"');
+			expect(runtime.getValue('color.primary')).toBe('#222');
+		});
+
+		it('keeps the cached copy on a limited preload() and switches to it', async () => {
+			const runtime = make();
+			mockFetch
+				.mockResolvedValueOnce(etagResponse([tok('color.primary', '#111')], '"dark-v1"'))
+				.mockResolvedValueOnce(limitedResponse())
+				.mockResolvedValueOnce(limitedResponse());
+
+			await runtime.preload('dark');
+			await expect(runtime.preload('dark')).resolves.toBeUndefined();
+			await runtime.switchNode('dark');
+			expect(runtime.getValue('color.primary')).toBe('#111');
+		});
+
+		it('still fails a limited request when nothing is cached', async () => {
+			const runtime = make();
+			const errors = vi.fn();
+			runtime.on('load:error', errors);
+			mockFetch.mockResolvedValueOnce(limitedResponse());
+			await expect(runtime.load()).rejects.toThrow('429');
+			expect(errors).toHaveBeenCalledOnce();
+		});
+
 		it('evicts the cached entry when a 304 response carries Cache-Control: no-store', async () => {
 			const runtime = make();
 			mockFetch

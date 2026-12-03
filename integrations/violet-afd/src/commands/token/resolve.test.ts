@@ -196,6 +196,25 @@ describe('tokens.resolve command', () => {
 			expect(result.error?.message).toContain('xbox');
 		});
 
+		it("points a page's key at the theme's maintainer, not at commands it cannot run", async () => {
+			await tokenAddCommand.handler(
+				{ nodeId: 'xbox', tokenId: 'color.x', value: '#111111' },
+				context,
+			);
+			await storeCopy('xbox', 'xbox', 'color.x', 'color.y');
+
+			const page = { key: 'site', node: 'xbox', scopes: ['theme:read'] };
+			const result = await tokensResolveCommand.handler(
+				{ nodeId: 'xbox' },
+				{ ...context, scope: page },
+			);
+
+			expect(result.success).toBe(false);
+			expect(result.error?.code).toBe('CIRCULAR_REFERENCE');
+			expect(result.error?.suggestion).toContain('maintains the theme');
+			expect(result.error?.suggestion).not.toMatch(/token\.lineage|node\.get/);
+		});
+
 		it('returns a structured failure for mutual copies (A <- B, B <- A)', async () => {
 			await tokenAddCommand.handler(
 				{ nodeId: 'xbox', tokenId: 'color.x', value: '#111111' },

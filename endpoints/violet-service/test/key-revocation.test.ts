@@ -75,7 +75,6 @@ async function revokeAndRetry(probe: ReturnType<typeof createProbeApp>, rootToke
 		name: 'Client A build',
 		node: 'client-a',
 		scopes: ['read'],
-		origins: ['https://client-a.example'],
 	});
 	expect(created.status).toBe(200);
 	expect(created.body.data).toMatchObject({ id: 'client-a-build', node: 'client-a' });
@@ -92,14 +91,14 @@ async function revokeAndRetry(probe: ReturnType<typeof createProbeApp>, rootToke
 	expect(listed.body.error.code).toBe('INSUFFICIENT_SCOPE');
 	expect(listed.body.error.suggestion).toContain('root key');
 
-	// The root key sees it, with its node and origins, and no token or hash
+	// The root key sees it, with its node (origins are a page's key's, which page-keys.test.ts covers), and no token or hash
 	const all = await probe.call(rootToken, 'violet-key-list', { node: 'base' });
 	expect(all.status).toBe(200);
 	expect(all.body.data.keys).toEqual([
 		expect.objectContaining({
 			id: 'client-a-build',
 			node: 'client-a',
-			origins: ['https://client-a.example'],
+			origins: [],
 			lastUsedAt: expect.any(String),
 		}),
 	]);
@@ -420,7 +419,7 @@ describe.skipIf(!baseTestNeonUrl)('a revoked key is refused (api_keys on Postgre
 					revoked_at: unknown;
 				}>('SELECT key_id, node_id, origins, token_hash, revoked_at FROM api_keys ORDER BY key_id');
 				expect(rows.map((row) => [row.key_id, row.node_id, row.origins])).toEqual([
-					['client-a-build', 'client-a', ['https://client-a.example']],
+					['client-a-build', 'client-a', []],
 					['root', null, []],
 				]);
 				expect(rows[0]?.revoked_at).not.toBeNull();

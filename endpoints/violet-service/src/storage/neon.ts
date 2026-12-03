@@ -34,6 +34,9 @@ function toIsoString(value: string | Date): string {
 	return (value instanceof Date ? value : new Date(value)).toISOString();
 }
 
+/** How finely a key's `last_used_at` is kept: the store writes it at most this often. */
+const LAST_USED_RESOLUTION_MS = 60_000;
+
 class NeonApiKeyStore implements ApiKeyStore {
 	private readonly client: ReturnType<typeof createNeonPostgresClient>;
 
@@ -55,13 +58,20 @@ class NeonApiKeyStore implements ApiKeyStore {
 			return null;
 		}
 
-		const lastUsedAt = new Date().toISOString();
-		await this.client.query(
-			`UPDATE api_keys
+		// Recorded at most once a minute: a page's key is sent by every visitor, and by anyone who
+		// copies it, before the origin check and the rate limit, so a write per request is unbounded
+		const now = Date.now();
+		const previous = row.last_used_at ? new Date(row.last_used_at).getTime() : Number.NaN;
+		let lastUsedAt = Number.isNaN(previous) ? undefined : new Date(previous).toISOString();
+		if (Number.isNaN(previous) || now - previous >= LAST_USED_RESOLUTION_MS) {
+			lastUsedAt = new Date(now).toISOString();
+			await this.client.query(
+				`UPDATE api_keys
        SET last_used_at = $2, updated_at = NOW()
        WHERE key_id = $1`,
-			[row.key_id, lastUsedAt],
-		);
+				[row.key_id, lastUsedAt],
+			);
+		}
 
 		return normalizeApiKeyData({
 			id: row.key_id,

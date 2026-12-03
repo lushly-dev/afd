@@ -4,7 +4,7 @@
  * Edge-native REST API using Hono.js that wraps Violet core commands.
  */
 
-import { Hono } from 'hono';
+import { type Context, Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { HTTPException } from 'hono/http-exception';
 import { prettyJSON } from 'hono/pretty-json';
@@ -15,6 +15,7 @@ import { resolveCorsOrigins } from './config.js';
 import { initializeApiCore } from './core.js';
 import { authMiddleware } from './middleware/auth.js';
 import { createContext } from './middleware/context.js';
+import { pagePreflightOrigin } from './middleware/page-key.js';
 import { rateLimitMiddleware } from './middleware/rate-limit.js';
 import { webhookDelivery } from './middleware/webhook-delivery.js';
 import {
@@ -32,6 +33,8 @@ import { nodes } from './routes/nodes.js';
 import { openapi } from './routes/openapi.js';
 import { tokens } from './routes/tokens.js';
 import type { Bindings, Variables } from './types.js';
+
+type ApiContext = Context<{ Bindings: Bindings; Variables: Variables }>;
 
 function isPublicApiPath(path: string) {
 	return (
@@ -59,14 +62,20 @@ export function createApp() {
 	// CORS for browser access. Origins come from VIOLET_CORS_ORIGINS (exact
 	// matches only); unapproved origins get no Access-Control-Allow-Origin.
 	// Credentials stay off: auth is the X-API-Key header, not cookies.
+	// A page's key (phase B3) is the exception, on its one route: the preflight of a GET of a
+	// node's tokens is answered alike for any origin, since it carries no key to check, and the
+	// request itself is answered for an origin only when its key lists it (middleware/page-key.ts).
+	const listedOrigin = (origin: string, c: Context): boolean =>
+		Boolean(origin) && resolveCorsOrigins(c.env as Bindings | undefined).origins.includes(origin);
 	app.use(
 		'*',
 		cors({
-			origin: (origin, c) => {
-				const { origins } = resolveCorsOrigins(c.env as Bindings | undefined);
-				return origin && origins.includes(origin) ? origin : null;
-			},
-			allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+			origin: (origin, c) =>
+				listedOrigin(origin, c) ? origin : pagePreflightOrigin(c as ApiContext, origin),
+			allowMethods: (origin, c) =>
+				!listedOrigin(origin, c) && pagePreflightOrigin(c as ApiContext, origin)
+					? ['GET']
+					: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
 			allowHeaders: ['Content-Type', 'X-API-Key', 'If-None-Match'],
 			exposeHeaders: [
 				'ETag',
@@ -110,7 +119,8 @@ export function createApp() {
 			return;
 		}
 
-		await authMiddleware(c, async () => {
+		// The auth middleware answers a key used from an origin it does not list (page-key.ts)
+		return authMiddleware(c, async () => {
 			await rateLimitMiddleware(c, next);
 		});
 	});

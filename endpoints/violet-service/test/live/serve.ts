@@ -89,6 +89,7 @@ process.env.VIOLET_API_KEYS_JSON = JSON.stringify(
 			name: `Live gate ${name}`,
 			createdAt: new Date().toISOString(),
 			scopes: key.scopes,
+			...('node' in key ? { node: key.node, origins: key.origins } : {}),
 		},
 	})),
 );
