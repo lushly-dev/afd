@@ -153,6 +153,7 @@ const CANARIES: &[(&str, &str)] = &[
     ("state_person_binding", "CNRY-STPBND-ccddeeff00112233-mensa"),
     ("state_task_owner", "cnry-sttown-ddeeff0011223344-norma"),
     ("state_task_result", "CNRY-STTRES-eeff001122334455-octans"),
+    ("state_task_unstarted", "CNRY-STTUNS-0011223344556677-pyxis"),
     (
         "state_usage_principal",
         "human:cnry-stusg-ff00112233445566-pavo",
@@ -881,6 +882,7 @@ fn canary_absent_from_pgdata_wal_and_pg_dump() {
                     }),
                     result: None,
                     error: None,
+                    input: umbel_store::state::TaskInput::default(),
                 },
                 TaskLimits {
                     max_per_owner: 10,
@@ -897,6 +899,8 @@ fn canary_absent_from_pgdata_wal_and_pg_dump() {
                 &TaskUpdate::Completed {
                     result: json!({ "content": [], "isError": false, "summary": canary("state_task_result") }),
                     mutation_result: json!({ "content": [], "isError": false }),
+                    unstarted_result: json!({ "content": [], "isError": false, "summary": canary("state_task_unstarted") }),
+                    approval_refusal: false,
                     updated_ms: 11_000,
                     ttl_ms: None,
                 },

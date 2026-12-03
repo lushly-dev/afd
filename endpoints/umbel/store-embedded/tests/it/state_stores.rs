@@ -327,7 +327,7 @@ fn v0_sqlite_databases_with_unrelated_user_tables_refuse_empty_export() {
     );
 
     // 3. Astra #6: `SqliteTasks::export_all` MUST refuse a v1/v2 DB with unrelated user tables,
-    //    AND MUST preserve readable `tasks3` rows even if an older host stamped `user_version = 2`!
+    //    AND MUST preserve readable `tasks4` rows even if an older host stamped `user_version = 2`!
     let v2_stray = dir.path().join("tasks_v2_stray.sqlite3");
     {
         let conn = rusqlite::Connection::open(&v2_stray).unwrap();
@@ -372,6 +372,7 @@ fn v0_sqlite_databases_with_unrelated_user_tables_refuse_empty_export() {
                     }),
                     result: None,
                     error: None,
+                    input: umbel_store::state::TaskInput::default(),
                 },
                 TaskLimits {
                     max_per_owner: 10,
@@ -380,13 +381,13 @@ fn v0_sqlite_databases_with_unrelated_user_tables_refuse_empty_export() {
                 &|| 1_000,
             )
             .unwrap();
-        // Simulate an older host rewinding `user_version` to 2 while `tasks3` stays intact.
+        // Simulate an older host rewinding `user_version` to 2 while `tasks4` stays intact.
         let conn = rusqlite::Connection::open(&mixed_v2).unwrap();
         conn.execute_batch("PRAGMA user_version = 2;").unwrap();
     }
     let exported_mixed = SqliteTasks::new(&mixed_v2, 1_000)
         .export_all()
-        .expect("mixed-version v2 DB with intact tasks3 must export rows");
+        .expect("mixed-version v2 DB with intact tasks4 must export rows");
     assert_eq!(exported_mixed.len(), 1);
     assert_eq!(exported_mixed[0].id, "t-mixed-1");
 

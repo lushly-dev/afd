@@ -5,6 +5,12 @@
 //! `sealed_body` / `sealed_mirror`, while `id_lookup`, epoch-keyed `owner_lookup` and
 //! `status_lookup`, timestamps and `lease_until_ms` are plain columns verified against
 //! `sealed_mirror` on every read.
+//!
+//! A `tasks` 1.0 store: it leaves [`TaskStore::keeps_input`] at its default `false`, so a host on
+//! it never asks a person in a task. It keeps no [`TaskRecord::input`] (every record it returns
+//! holds [`TaskInput::default`]), refuses a new task that carries any, and refuses the changes
+//! only asking sends ([`TaskUpdate::InputRequested`], [`TaskUpdate::InputAnswered`],
+//! [`TaskUpdate::Working`], [`TaskUpdate::HandlerStarted`]).
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -12,8 +18,8 @@ use tokio_postgres::Transaction;
 use umbel_store::StoreError;
 use umbel_store::state::{
     DEFAULT_TASK_RETENTION_MS, StateError, StateResult, TaskAccessCheck, TaskClock,
-    TaskCreateOutcome, TaskLease, TaskLimits, TaskRecord, TaskRenewal, TaskStatus, TaskStore,
-    TaskUpdate, task_lost_result,
+    TaskCreateOutcome, TaskInput, TaskLease, TaskLimits, TaskRecord, TaskRenewal, TaskStatus,
+    TaskStore, TaskUpdate, task_lost_result,
 };
 
 use crate::error::map_pg_error;
@@ -124,6 +130,7 @@ impl TryFrom<TaskBody> for TaskRecord {
             }),
             result: b.result,
             error: b.error,
+            input: TaskInput::default(),
         })
     }
 }
@@ -968,6 +975,11 @@ impl TaskStore for PgTaskStore {
         if record.status != TaskStatus::Working {
             return Err(StateError::invalid("a new task is working"));
         }
+        if record.input != TaskInput::default() {
+            return Err(StateError::invalid(
+                "this store keeps no task input (tasks 1.0): a host on it never asks in a task",
+            ));
+        }
         let mut rec = record.clone();
         let s = self.ctx.schema().as_str().to_owned();
         let ctx_bg = self.ctx.clone();
@@ -1312,25 +1324,46 @@ impl TaskStore for PgTaskStore {
                 };
 
                 let mut changed_row = true;
+                let mut applied = true;
                 match change_owned {
                     TaskUpdate::Progress { message: None, .. } => {
+                        changed_row = false;
+                    }
+                    // A message that names a command is kept only when it names this task's.
+                    TaskUpdate::Progress {
+                        names: Some(named), ..
+                    } if named != row.command => {
                         changed_row = false;
                     }
                     TaskUpdate::Progress {
                         message: Some(message),
                         updated_ms,
+                        ..
                     } => {
                         row.status_message = Some(message);
                         row.updated_ms = if db_mode { now_ms } else { updated_ms };
                     }
+                    // Only a host that asks sends these, and none asks on a 1.0 store: refused,
+                    // the row left as it is.
+                    TaskUpdate::InputRequested { .. }
+                    | TaskUpdate::InputAnswered { .. }
+                    | TaskUpdate::Working { .. }
+                    | TaskUpdate::HandlerStarted { .. } => {
+                        changed_row = false;
+                        applied = false;
+                    }
                     TaskUpdate::CancelRequested => {
                         row.cancel_requested = true;
                     }
+                    // No record here says its handler had not started (a host that never asks
+                    // tracks no barrier), so `unstarted_result` is never the one kept, and no
+                    // approval refusal is set apart: AFD marks one only when the host asks.
                     TaskUpdate::Completed {
                         result,
                         mutation_result,
                         updated_ms,
                         ttl_ms,
+                        ..
                     } => {
                         let kept = if row.mutation {
                             mutation_result
@@ -1354,7 +1387,7 @@ impl TaskStore for PgTaskStore {
                 }
                 purge_tx(&tx, &ctx_bg, now_ms).await?;
                 tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                Ok(true)
+                Ok(applied)
             },
         );
 

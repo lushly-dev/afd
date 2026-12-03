@@ -56,6 +56,7 @@ fn record(id: &str, owner: &str, mutation: bool, created_ms: i64) -> TaskRecord 
         }),
         result: None,
         error: None,
+        input: crate::state::TaskInput::default(),
     }
 }
 
@@ -67,6 +68,8 @@ fn completed(at: i64) -> TaskUpdate {
     TaskUpdate::Completed {
         result: json!({ "content": [], "isError": false, "kept": "result" }),
         mutation_result: json!({ "content": [], "isError": false, "kept": "mutation" }),
+        unstarted_result: json!({ "content": [], "isError": false, "kept": "unstarted" }),
+        approval_refusal: false,
         updated_ms: at,
         ttl_ms: None,
     }
@@ -316,6 +319,7 @@ fn finished(env: &StateEnv<'_>) -> CaseResult {
         },
         TaskUpdate::Progress {
             message: Some("later".to_owned()),
+            names: None,
             updated_ms: T0 + 12,
         },
     ] {

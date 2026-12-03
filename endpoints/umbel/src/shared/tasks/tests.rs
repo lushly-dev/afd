@@ -1,7 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::*;
 use crate::principal::{Authentication, Transport};
-use afd::{Actor, ActorKind, CommandContext, CommandDefinition, Credentials, ManualClock};
+use afd::{
+    Actor, ActorKind, CommandContext, CommandDefinition, CommandError, Credentials, ManualClock,
+};
 
 const NOW: i64 = 1_793_016_000_000;
 const TTL: u64 = 3_600_000;
@@ -253,12 +255,14 @@ async fn a_task_is_found_only_by_its_owner_and_only_its_owners_fields_are_kept()
             .cancel_requested
     );
     assert!(store.get(&new_id(), &owner(&ada)).await.unwrap().is_none());
-    // The record is task-record.v1, and holds nothing of the token, the input or the label.
-    let v1 = store.record_v1(&id).unwrap();
+    // The record is task-record.v2, and holds nothing of the token, the input or the label: a
+    // task that is not gated keeps no input (D231).
+    let v1 = store.record_v2(&id).unwrap();
     let schema: Value =
-        serde_json::from_str(include_str!("../../../schemas/task-record.v1.json")).unwrap();
+        serde_json::from_str(include_str!("../../../schemas/task-record.v2.json")).unwrap();
     let validator = jsonschema::validator_for(&schema).unwrap();
     assert!(validator.is_valid(&v1), "{v1}");
+    assert_eq!(v1["inputSnapshot"], Value::Null);
     assert_eq!(
         v1["owner"],
         json!({
@@ -289,7 +293,7 @@ async fn a_space_is_the_input_s_well_formed_space_else_the_default() {
         (json!({ "space": 7 }), "main"),
     ] {
         let id = create(&store, &ada, input, TTL, true).await.unwrap();
-        assert_eq!(store.record_v1(&id).unwrap()["space"], json!(space));
+        assert_eq!(store.record_v2(&id).unwrap()["space"], json!(space));
     }
 }
 
@@ -389,7 +393,7 @@ async fn a_dead_process_s_tasks_hold_no_slot_once_their_lease_ran_out() {
 }
 
 /// The schema version of `tasks.sqlite3`, as the embedded store writes it.
-const TASKS_SCHEMA_VERSION: i64 = 3;
+const TASKS_SCHEMA_VERSION: i64 = 4;
 
 /// Run `work` on a connection of its own to `store`'s file, which the store opens (creating its
 /// schema) first.
@@ -470,7 +474,7 @@ async fn a_caller_who_may_no_longer_read_a_task_s_space_finds_nothing() {
     .unwrap();
     sql(
         &store,
-        "UPDATE tasks3 SET result = ?1 WHERE id = ?2",
+        "UPDATE tasks4 SET result = ?1 WHERE id = ?2",
         vec![Value::Object(raw).to_string(), older.clone()],
     );
     let narrowed = scoped("ada", "app", &["umbel:read:main", "umbel:write:main"]);
@@ -557,7 +561,7 @@ async fn a_task_in_a_space_its_caller_cannot_read_is_refused_before_it_exists() 
     assert_eq!(error.code, TASK_SPACES_UNSUPPORTED);
     assert_eq!(error.retryable, Some(false));
     let rows: i64 = with_db(&store, |connection| {
-        connection.query_row("SELECT COUNT(*) FROM tasks3", [], |row| row.get(0))
+        connection.query_row("SELECT COUNT(*) FROM tasks4", [], |row| row.get(0))
     });
     assert_eq!(rows, 0);
     // A space it reads is a task as before; a store given no configuration checks none.
@@ -661,7 +665,7 @@ async fn a_version_1_store_s_tasks_are_dropped_when_it_is_opened() {
 #[tokio::test]
 async fn a_migrated_store_a_late_version_1_open_marked_again_is_restored_with_its_tasks() {
     // A version 1 host that read version 0 before this host migrated can still set version 1
-    // after it, over `tasks3` and both views. The next open finds both views, restores version 3
+    // after it, over `tasks4` and the views. The next open finds the views, restores version 4
     // and keeps the tasks.
     let fixture = Fixture::new();
     let full = scoped("ada", "app", &["umbel:read", "umbel:write"]);
@@ -698,7 +702,7 @@ async fn a_task_hidden_from_its_caller_is_never_decoded_for_them() {
     );
     sql(
         &store,
-        "UPDATE tasks3 SET status = 'completed', result = ?1 WHERE id = ?2",
+        "UPDATE tasks4 SET status = 'completed', result = ?1 WHERE id = ?2",
         vec![deep, id.clone()],
     );
     assert!(
@@ -736,8 +740,8 @@ async fn a_task_hidden_from_its_caller_is_never_settled_by_their_read() {
                 .is_none()
         );
     }
-    assert!(store.record_v1(&gone).is_some());
-    assert_eq!(store.record_v1(&lost).unwrap()["status"], json!("working"));
+    assert!(store.record_v2(&gone).is_some());
+    assert_eq!(store.record_v2(&lost).unwrap()["status"], json!("working"));
     // Its owner with the space settles both.
     assert!(
         store
@@ -746,7 +750,7 @@ async fn a_task_hidden_from_its_caller_is_never_settled_by_their_read() {
             .unwrap()
             .is_none()
     );
-    assert!(store.record_v1(&gone).is_none());
+    assert!(store.record_v2(&gone).is_none());
     let found = store
         .get_for(&lost, &owner(&full), &full)
         .await
@@ -814,7 +818,7 @@ async fn the_store_holds_at_most_its_total() {
 
 #[tokio::test]
 async fn a_row_s_old_content_deadline_is_read_by_nothing() {
-    // Since D228 (#2506) the old `content_until_ms` deadline is unused; `tasks3` omits the column
+    // Since D228 (#2506) the old `content_until_ms` deadline is unused; `tasks4` omits the column
     // altogether (while the empty `tasks2` view still exposes it for version 2 queries), and a
     // finished row lasts to its TTL past the starting token's `exp`.
     let fixture = Fixture::new();
@@ -835,12 +839,12 @@ async fn a_row_s_old_content_deadline_is_read_by_nothing() {
         .unwrap();
     let has_content_until: i64 = with_db(&store, |connection| {
         connection.query_row(
-            "SELECT COUNT(*) FROM pragma_table_info('tasks3') WHERE name = 'content_until_ms'",
+            "SELECT COUNT(*) FROM pragma_table_info('tasks4') WHERE name = 'content_until_ms'",
             [],
             |row| row.get(0),
         )
     });
-    assert_eq!(has_content_until, 0, "tasks3 omits content_until_ms");
+    assert_eq!(has_content_until, 0, "tasks4 omits content_until_ms");
     fixture.clock.advance(120_000);
     // Neither a purge nor a read takes the starting token's exp.
     assert_eq!(store.expire(fixture.clock_now()).await.unwrap(), 0);
@@ -927,8 +931,8 @@ async fn a_finished_task_outlives_its_starting_token_for_a_later_token_until_its
         assert!(store.get(id, &owner(&later)).await.unwrap().is_none());
     }
     assert_eq!(store.expire(fixture.clock_now()).await.unwrap(), 0);
-    assert!(store.record_v1(&expired).is_none());
-    assert!(store.record_v1(&done).is_none());
+    assert!(store.record_v2(&expired).is_none());
+    assert!(store.record_v2(&done).is_none());
 }
 
 #[tokio::test]
@@ -962,7 +966,7 @@ async fn a_command_s_own_failure_named_like_the_notice_lasts_its_ttl_as_any_resu
     assert!(store.get(&id, &owner(&ada)).await.unwrap().is_some());
     fixture.clock.advance(1);
     assert!(store.get(&id, &owner(&ada)).await.unwrap().is_none());
-    assert!(store.record_v1(&id).is_none());
+    assert!(store.record_v2(&id).is_none());
 }
 
 impl Fixture {
@@ -1031,7 +1035,7 @@ async fn only_the_runner_s_heartbeat_renews_a_lease_and_another_process_loses_it
         again.result.unwrap()["structuredContent"]["error"]["code"],
         json!(TASK_LOST)
     );
-    assert_eq!(running.record_v1(&id).unwrap()["lease"], Value::Null);
+    assert_eq!(running.record_v2(&id).unwrap()["lease"], Value::Null);
 }
 
 #[tokio::test]
@@ -1405,7 +1409,7 @@ async fn a_purged_result_is_gone_from_the_database_and_its_log() {
 async fn a_record_the_schema_refuses_is_never_written() {
     let fixture = Fixture::new();
     let store = fixture.store();
-    // A client id with a control character: `task-record.v1` refuses it.
+    // A client id with a control character: `task-record.v2` refuses it.
     let bad = context("ada", "app\u{7}", NOW / 1000 + 300);
     let error = create(&store, &bad, json!({}), TTL, true)
         .await
@@ -1501,7 +1505,7 @@ async fn progress_keeps_phase_names_only_and_content_never_reaches_a_record() {
         )
         .await
         .unwrap();
-    let v1 = store.record_v1(&failed).unwrap();
+    let v1 = store.record_v2(&failed).unwrap();
     assert_eq!(
         v1["error"],
         json!({ "code": -32603, "message": "Internal error" })
@@ -1853,7 +1857,7 @@ async fn a_caller_who_lost_a_claim_group_finds_working_and_finished_tasks_unknow
     );
     sql(
         &store,
-        "UPDATE tasks3 SET status = 'completed', result = ?1 WHERE id = ?2",
+        "UPDATE tasks4 SET status = 'completed', result = ?1 WHERE id = ?2",
         vec![deep, deep_id.clone()],
     );
     assert!(
@@ -1883,7 +1887,7 @@ async fn a_caller_who_lost_a_claim_group_finds_working_and_finished_tasks_unknow
             .is_none()
     );
     assert_eq!(
-        store.record_v1(&lost_lease_id).unwrap()["status"],
+        store.record_v2(&lost_lease_id).unwrap()["status"],
         json!("working"),
         "hidden caller does not settle dead lease"
     );
@@ -1905,7 +1909,7 @@ async fn a_caller_who_lost_a_claim_group_finds_working_and_finished_tasks_unknow
             .unwrap();
         sql(
             &store,
-            "UPDATE tasks3 SET readers = ?1, lease_until_ms = 0 WHERE id = ?2",
+            "UPDATE tasks4 SET readers = ?1, lease_until_ms = 0 WHERE id = ?2",
             vec![bad_readers.to_owned(), bad_id.clone()],
         );
         for caller in [&with_eng, &lost_eng] {
@@ -1919,7 +1923,7 @@ async fn a_caller_who_lost_a_claim_group_finds_working_and_finished_tasks_unknow
             );
         }
         let status: String = with_db(&store, |connection| {
-            connection.query_row("SELECT status FROM tasks3 WHERE id = ?1", [&bad_id], |r| {
+            connection.query_row("SELECT status FROM tasks4 WHERE id = ?1", [&bad_id], |r| {
                 r.get(0)
             })
         });
@@ -1943,7 +1947,7 @@ async fn a_task_s_reader_digests_are_keyed_per_row_and_name_no_principal_or_grou
         .unwrap();
     let raw = |id: &str| -> String {
         with_db(&store, |connection| {
-            connection.query_row("SELECT readers FROM tasks3 WHERE id = ?1", [id], |row| {
+            connection.query_row("SELECT readers FROM tasks4 WHERE id = ?1", [id], |row| {
                 row.get(0)
             })
         })
@@ -2024,8 +2028,8 @@ async fn a_version_2_store_s_tasks_are_dropped_when_it_is_opened() {
     .unwrap();
     assert_eq!(found_before.as_deref(), Some("old-v2-task"));
 
-    // Open v3 WITHOUT creating any task first: the live pre-change row is unknown and absent from
-    // `tasks3`.
+    // Open the current version WITHOUT creating any task first: the live pre-change row is
+    // unknown and absent from `tasks4`.
     let store = fixture.store_with(Some(spaces_with_groups()));
     assert_eq!(store.0.owner_key(&ada_owner), ada_owner_key);
     assert!(
@@ -2035,15 +2039,15 @@ async fn a_version_2_store_s_tasks_are_dropped_when_it_is_opened() {
             .unwrap()
             .is_none()
     );
-    assert!(store.record_v1("old-v2-task").is_none());
-    let tasks3_old: i64 = with_db(&store, |connection| {
+    assert!(store.record_v2("old-v2-task").is_none());
+    let moved_old: i64 = with_db(&store, |connection| {
         connection.query_row(
-            "SELECT COUNT(*) FROM tasks3 WHERE id = 'old-v2-task'",
+            "SELECT COUNT(*) FROM tasks4 WHERE id = 'old-v2-task'",
             [],
             |row| row.get(0),
         )
     });
-    assert_eq!(tasks3_old, 0);
+    assert_eq!(moved_old, 0);
 
     let kept = create(&store, &with_eng, json!({ "space": "alpha" }), TTL, true)
         .await
@@ -2152,6 +2156,790 @@ async fn a_migrated_store_a_late_version_2_open_marked_again_is_restored_with_it
         connection.query_row("PRAGMA user_version", [], |row| row.get(0))
     });
     assert_eq!(version, TASKS_SCHEMA_VERSION);
+}
+
+// ── Asking a person in a task (AFD `tasks` 1.1, D231) ──────────────────────────────────────────
+
+/// As [`create`], for a task whose host asks: its handler not started, `snapshot` its input when
+/// it is gated, as AFD's runtime sets them.
+async fn create_asking(
+    store: &SqliteTasks,
+    context: &CommandContext,
+    input: Value,
+    gated: bool,
+) -> String {
+    let id = new_id();
+    let mut record = TaskRecord::new(id.clone(), owner(context), "job-run", NOW, TTL, 1_000);
+    record.handler_started = Some(false);
+    if gated {
+        record.input_snapshot = Some(input.clone());
+    }
+    let command = command(true);
+    store
+        .create_for(record, TaskCall::new(&command, &input, context))
+        .await
+        .unwrap();
+    id
+}
+
+fn confirm_question(key: &str, expires_at: i64) -> TaskChange {
+    let mut private = Map::new();
+    private.insert("gate".into(), json!("confirm"));
+    private.insert("hold".into(), json!("private-state-canary"));
+    TaskChange::InputRequested {
+        key: key.into(),
+        request: afd::server::TaskInputRequest::form(
+            "Run the job on input-canary?",
+            json!({
+                "type": "object",
+                "properties": { "confirm": { "type": "boolean" } },
+                "required": ["confirm"],
+            }),
+        ),
+        private_state: Some(private),
+        expires_at,
+        status_message: "Waiting for confirmation of 'job-run'".into(),
+        at: NOW + 10,
+    }
+}
+
+fn confirm_answer(key: &str, confirm: bool, at: i64) -> TaskChange {
+    let mut content = Map::new();
+    content.insert("confirm".into(), json!(confirm));
+    TaskChange::InputAnswered {
+        key: key.into(),
+        response: afd::server::TaskInputResponse::new("accept", Some(content)),
+        at,
+    }
+}
+
+const KEY: &str = "confirm-Xq3c7Jd9Lm2Pz8Rt5Vw1YQ";
+
+#[tokio::test]
+async fn the_store_keeps_what_asking_needs_for_every_process_and_applies_it_atomically() {
+    let fixture = Fixture::new();
+    // Two stores on one file stand for two processes behind one URL.
+    let (one, two) = (fixture.store(), fixture.store());
+    assert!(one.keeps_input() && two.keeps_input());
+    let ada = context("ada", "app", NOW / 1000 + 3_600);
+    let input = json!({ "space": "main", "target": "input-canary" });
+    let id = create_asking(&one, &ada, input.clone(), true).await;
+    let seen = two.get(&id, &owner(&ada)).await.unwrap().unwrap();
+    assert_eq!(seen.handler_started, Some(false));
+    assert_eq!(seen.input_snapshot, Some(input.clone()));
+    // The record a gated task keeps is a valid task-record.v2.
+    let schema: Value =
+        serde_json::from_str(include_str!("../../../schemas/task-record.v2.json")).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+
+    // Asked through one store, the question reaches the other whole, its private state included.
+    assert_eq!(
+        one.apply_update(&id, &owner(&ada), confirm_question(KEY, NOW + 600_000))
+            .await
+            .unwrap(),
+        Some(true)
+    );
+    let asked = two.get(&id, &owner(&ada)).await.unwrap().unwrap();
+    assert_eq!(asked.status, TaskState::InputRequired);
+    assert_eq!(
+        asked.status_message.as_deref(),
+        Some("Waiting for confirmation of 'job-run'")
+    );
+    let pending = asked.pending_input.clone().unwrap();
+    assert_eq!(pending.key, KEY);
+    assert_eq!(pending.expires_at, NOW + 600_000);
+    assert_eq!(pending.request.mode(), Some("form"));
+    assert_eq!(
+        pending.private_state.as_ref().unwrap()["hold"],
+        json!("private-state-canary")
+    );
+    let v2 = two.record_v2(&id).unwrap();
+    assert!(validator.is_valid(&v2), "{v2}");
+
+    // Answered on the other: one answer counts, a second and a wrong key change nothing.
+    let wrong = confirm_answer("confirm-AAAAAAAAAAAAAAAAAAAAAA", true, NOW + 20);
+    assert_eq!(
+        two.apply_update(&id, &owner(&ada), wrong).await.unwrap(),
+        Some(false)
+    );
+    let ada_owner = owner(&ada);
+    let (first, second) = tokio::join!(
+        two.apply_update(&id, &ada_owner, confirm_answer(KEY, true, NOW + 20)),
+        one.apply_update(&id, &ada_owner, confirm_answer(KEY, false, NOW + 21)),
+    );
+    let (first, second) = (first.unwrap().unwrap(), second.unwrap().unwrap());
+    assert!(first ^ second, "exactly one answer counts");
+    let answered = one.get(&id, &owner(&ada)).await.unwrap().unwrap();
+    let kept = answered.answered_input.clone().unwrap();
+    assert_eq!(kept.key, KEY);
+    assert_eq!(
+        kept.response.content.as_ref().unwrap()["confirm"],
+        json!(first)
+    );
+    assert!(answered.pending_input.unwrap().answered);
+    let v2 = one.record_v2(&id).unwrap();
+    assert!(validator.is_valid(&v2), "{v2}");
+
+    // The runner resumes and passes the barrier once; a cancel after it is a running task's.
+    for change in [
+        TaskChange::Working { at: NOW + 30 },
+        TaskChange::HandlerStarted { at: NOW + 31 },
+    ] {
+        assert_eq!(
+            one.apply_update(&id, &owner(&ada), change).await.unwrap(),
+            Some(true)
+        );
+    }
+    assert_eq!(
+        two.apply_update(
+            &id,
+            &owner(&ada),
+            TaskChange::HandlerStarted { at: NOW + 32 }
+        )
+        .await
+        .unwrap(),
+        Some(false)
+    );
+    // Another owner changes nothing and is told nothing.
+    let bo = context("bo", "app", NOW / 1000 + 3_600);
+    assert_eq!(
+        two.apply_update(&id, &owner(&bo), TaskChange::CancelRequested)
+            .await
+            .unwrap(),
+        Some(false)
+    );
+    assert!(two.get(&id, &owner(&bo)).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_cancel_before_the_barrier_keeps_the_handler_from_ever_starting() {
+    let fixture = Fixture::new();
+    let (one, two) = (fixture.store(), fixture.store());
+    let ada = context("ada", "app", NOW / 1000 + 3_600);
+    let id = create_asking(&one, &ada, json!({}), true).await;
+    one.apply_update(&id, &owner(&ada), confirm_question(KEY, NOW + 600_000))
+        .await
+        .unwrap();
+    // A cancel through the other store withdraws the question.
+    assert_eq!(
+        two.apply_update(&id, &owner(&ada), TaskChange::CancelRequested)
+            .await
+            .unwrap(),
+        Some(true)
+    );
+    let cancelled = one.get(&id, &owner(&ada)).await.unwrap().unwrap();
+    assert_eq!(cancelled.status, TaskState::Working);
+    assert!(cancelled.cancel_requested && cancelled.pending_input.is_none());
+    for refused in [
+        confirm_answer(KEY, true, NOW + 20),
+        TaskChange::Working { at: NOW + 20 },
+        TaskChange::HandlerStarted { at: NOW + 20 },
+    ] {
+        assert_eq!(
+            one.apply_update(&id, &owner(&ada), refused).await.unwrap(),
+            Some(false)
+        );
+    }
+    // The runner's completion ends it as cancelled.
+    one.apply_update(
+        &id,
+        &owner(&ada),
+        TaskChange::Completed {
+            result: completed(json!({ "ran": true })),
+            at: NOW + 40,
+            ttl_ms: None,
+        },
+    )
+    .await
+    .unwrap();
+    let ended = two.get(&id, &owner(&ada)).await.unwrap().unwrap();
+    assert_eq!((ended.status, ended.result), (TaskState::Cancelled, None));
+}
+
+#[tokio::test]
+async fn only_a_gated_task_keeps_its_input_and_keeps_it_until_the_task_goes() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    let ada = context("ada", "app", NOW / 1000 + 3_600);
+    let path = fixture.dir.path().join("shared").join("tasks.sqlite3");
+    let input = |name: &str| json!({ "target": format!("{name}-input-canary") });
+    // A task that is not gated keeps no input, whether or not its host asks.
+    let plain = create_asking(&store, &ada, input("plain"), false).await;
+    let old = create(&store, &ada, input("old"), TTL, true).await.unwrap();
+    for id in [&plain, &old] {
+        assert_eq!(
+            store
+                .get(id, &owner(&ada))
+                .await
+                .unwrap()
+                .unwrap()
+                .input_snapshot,
+            None
+        );
+    }
+    // A gated task keeps its input once it completes, a stored approval refusal as any other.
+    let done = create_asking(&store, &ada, input("done"), true).await;
+    let refused = create_asking(&store, &ada, input("refused"), true).await;
+    let finished = |result| TaskChange::Completed {
+        result,
+        at: NOW + 50,
+        ttl_ms: Some(120_000),
+    };
+    store
+        .update(
+            &done,
+            &owner(&ada),
+            finished(completed(json!({ "ran": 1 }))),
+        )
+        .await
+        .unwrap();
+    let refusal = failed(
+        CommandError::new("APPROVAL_REQUIRED", "Approve deleting refused-input-canary")
+            .with_suggestion("Ask an approver about refused-input-canary."),
+    );
+    store
+        .update(
+            &refused,
+            &owner(&ada),
+            TaskChange::CompletedApprovalRefusal {
+                result: refusal,
+                at: NOW + 50,
+                ttl_ms: Some(120_000),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .get(&done, &owner(&ada))
+            .await
+            .unwrap()
+            .unwrap()
+            .input_snapshot,
+        Some(input("done"))
+    );
+    let kept = store.get(&refused, &owner(&ada)).await.unwrap().unwrap();
+    assert!(kept.approval_refusal);
+    assert_eq!(kept.input_snapshot, Some(input("refused")));
+    // The refusal is kept in the host's words: its code, never the message the input built.
+    let result = Value::Object(kept.result.unwrap());
+    assert_eq!(
+        result["structuredContent"]["error"]["code"],
+        json!("APPROVAL_REQUIRED")
+    );
+    assert!(!result["structuredContent"].to_string().contains("canary"));
+    // Its TTL ends at NOW + 120 000: then neither file holds the input.
+    fixture.clock.advance(120_000);
+    assert!(store.expire(fixture.clock_now()).await.unwrap() >= 2);
+    for file in [path.clone(), path.with_extension("sqlite3-wal")] {
+        let bytes = std::fs::read(&file).unwrap_or_default();
+        let text = String::from_utf8_lossy(&bytes);
+        for name in ["plain", "old", "done", "refused"] {
+            assert!(!text.contains(&format!("{name}-input-canary")), "{name}");
+        }
+    }
+}
+
+#[test]
+fn a_waiting_message_names_a_gate_and_a_command_and_nothing_else() {
+    for (kept, wording, command) in [
+        (
+            "Waiting for confirmation of 'records-delete'",
+            ASKING,
+            "records-delete",
+        ),
+        ("Waiting for approval of 'job-run'", ASKING, "job-run"),
+        (
+            "Waiting for decision on 'memory-erase'",
+            DECIDING,
+            "memory-erase",
+        ),
+    ] {
+        assert_eq!(waiting_for(kept, wording), Some(command), "{kept}");
+        assert_eq!(
+            kept_message(kept, wording),
+            (Some(kept.to_owned()), Some(command.to_owned()))
+        );
+    }
+    for refused in [
+        "Waiting for confirmation of 'Delete secret.md'",
+        "Waiting for confirmation of 'records'",
+        "Waiting for confirmation of 'records-delete' and more",
+        "Waiting for approval of ''",
+        "waiting for approval of 'job-run'",
+    ] {
+        assert_eq!(waiting_for(refused, ASKING), None, "{refused}");
+        assert_eq!(kept_message(refused, ASKING), (None, None));
+    }
+    // Each change carries only AFD's wording for it: asking on a question, a relay's wait on
+    // progress.
+    assert_eq!(
+        waiting_for("Waiting for decision on 'job-run'", ASKING),
+        None
+    );
+    assert_eq!(
+        waiting_for("Waiting for confirmation of 'job-run'", DECIDING),
+        None
+    );
+    assert_eq!(
+        kept_message("indexing", DECIDING),
+        (Some("indexing".to_owned()), None)
+    );
+}
+
+#[tokio::test]
+async fn a_waiting_message_is_kept_only_for_its_own_change_and_its_own_command() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    let ada = context("ada", "app", NOW / 1000 + 3_600);
+    let ada_owner = owner(&ada);
+    let message = |store: SqliteTasks, id: String| {
+        let ada_owner = ada_owner.clone();
+        async move {
+            store
+                .get(&id, &ada_owner)
+                .await
+                .unwrap()
+                .unwrap()
+                .status_message
+        }
+    };
+    let asking_with = |status: &str| {
+        let TaskChange::InputRequested {
+            key,
+            request,
+            private_state,
+            expires_at,
+            at,
+            ..
+        } = confirm_question(KEY, NOW + 600_000)
+        else {
+            unreachable!()
+        };
+        TaskChange::InputRequested {
+            key,
+            request,
+            private_state,
+            expires_at,
+            status_message: status.into(),
+            at,
+        }
+    };
+    // A question's message naming another command, or in a relay's wording, or a phase name, is
+    // not kept: the task asks with no message.
+    for status in [
+        "Waiting for confirmation of 'other-run'",
+        "Waiting for approval of 'other-run'",
+        "Waiting for decision on 'job-run'",
+        "indexing",
+    ] {
+        let id = create_asking(&store, &ada, json!({}), true).await;
+        assert_eq!(
+            store
+                .apply_update(&id, &owner(&ada), asking_with(status))
+                .await
+                .unwrap(),
+            Some(true)
+        );
+        let asked = store.get(&id, &owner(&ada)).await.unwrap().unwrap();
+        assert_eq!(asked.status, TaskState::InputRequired);
+        assert_eq!(asked.status_message, None, "{status}");
+    }
+    // The task's own command in AFD's wording for asking is kept.
+    let id = create_asking(&store, &ada, json!({}), true).await;
+    store
+        .apply_update(
+            &id,
+            &owner(&ada),
+            asking_with("Waiting for approval of 'job-run'"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        message(store.clone(), id).await.as_deref(),
+        Some("Waiting for approval of 'job-run'")
+    );
+    // Progress keeps a relay's wait for its own command only, never the wording for asking.
+    let progress = |text: &str| TaskChange::Progress {
+        message: text.into(),
+        at: NOW + 1,
+    };
+    let id = create_asking(&store, &ada, json!({}), true).await;
+    for refused in [
+        "Waiting for decision on 'other-run'",
+        "Waiting for confirmation of 'job-run'",
+    ] {
+        store
+            .update(&id, &owner(&ada), progress(refused))
+            .await
+            .unwrap();
+        assert_eq!(message(store.clone(), id.clone()).await, None, "{refused}");
+    }
+    store
+        .update(
+            &id,
+            &owner(&ada),
+            progress("Waiting for decision on 'job-run'"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        message(store.clone(), id).await.as_deref(),
+        Some("Waiting for decision on 'job-run'")
+    );
+}
+
+/// A backend written before [`umbel_store::state::TaskStore::keeps_input`]: the embedded store's
+/// every method, its answer to that one left at the trait's default.
+struct OneZero(EmbeddedTasks);
+
+impl Backend for OneZero {
+    fn create(
+        &self,
+        record: &StoredTask,
+        limits: TaskLimits,
+        clock: umbel_store::state::TaskClock<'_>,
+    ) -> umbel_store::state::StateResult<TaskCreateOutcome> {
+        self.0.create(record, limits, clock)
+    }
+
+    fn space_of(
+        &self,
+        id: &str,
+        owner_digest: &str,
+    ) -> umbel_store::state::StateResult<Option<String>> {
+        self.0.space_of(id, owner_digest)
+    }
+
+    fn get(
+        &self,
+        id: &str,
+        owner_digest: &str,
+        clock: umbel_store::state::TaskClock<'_>,
+        access_allowed: Option<umbel_store::state::TaskAccessCheck<'_>>,
+    ) -> umbel_store::state::StateResult<Option<StoredTask>> {
+        self.0.get(id, owner_digest, clock, access_allowed)
+    }
+
+    fn update(
+        &self,
+        id: &str,
+        owner_digest: &str,
+        change: &TaskUpdate,
+        clock: umbel_store::state::TaskClock<'_>,
+    ) -> umbel_store::state::StateResult<bool> {
+        self.0.update(id, owner_digest, change, clock)
+    }
+
+    fn heartbeat(
+        &self,
+        id: &str,
+        owner_digest: &str,
+        process: &str,
+        now_ms: i64,
+        renewal: TaskRenewal,
+    ) -> umbel_store::state::StateResult<bool> {
+        self.0.heartbeat(id, owner_digest, process, now_ms, renewal)
+    }
+
+    fn purge_expired(&self, now_ms: i64) -> umbel_store::state::StateResult<u64> {
+        self.0.purge_expired(now_ms)
+    }
+}
+
+/// The `tasks` entry of `_meta["dev.afd/contract"]` that `server` advertises on
+/// `server/discover`, over its Streamable HTTP service.
+async fn advertised_tasks(server: &afd::server::McpServer) -> Value {
+    use http_body_util::BodyExt as _;
+    use tower::ServiceExt as _;
+    const EXTENSION: &str = afd::server::TASKS_EXTENSION_ID;
+    let payload = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "server/discover",
+        "params": { "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {
+                "extensions": { EXTENSION: {} },
+                "elicitation": { "form": {} },
+            },
+        } },
+    });
+    let request = http::Request::post("/mcp")
+        .header("host", "localhost")
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2026-07-28")
+        .header("mcp-method", "server/discover")
+        .body(http_body_util::Full::new(bytes::Bytes::from(
+            payload.to_string(),
+        )))
+        .unwrap();
+    let response = server
+        .try_streamable_http_service(afd::server::HttpOptions::default())
+        .unwrap()
+        .oneshot(request)
+        .await
+        .unwrap();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    body["result"]["_meta"]["dev.afd/contract"]["profiles"]["tasks"].clone()
+}
+
+#[tokio::test]
+async fn a_backend_that_leaves_keeps_input_at_its_default_makes_umbel_a_tasks_1_0_server() {
+    let fixture = Fixture::new();
+    let path = fixture.dir.path().join("shared").join("tasks.sqlite3");
+    let one_zero = || {
+        SqliteTasks::from_store(
+            Arc::new(OneZero(EmbeddedTasks::new(&path, 1_000))),
+            vec![7; 32],
+            Arc::new(fixture.clock.clone()),
+            "main".into(),
+            None,
+            None,
+        )
+        .unwrap()
+    };
+    // The adapter forwards the backend's answer, not its own.
+    assert!(!one_zero().keeps_input());
+    assert!(fixture.store().keeps_input());
+    let server = |store: SqliteTasks, gated: bool| {
+        let registry = afd::CommandRegistry::new();
+        let mut job = CommandDefinition::new("job-run", "Run a job.", vec![], Nothing)
+            .with_task(afd::TaskSupport::Optional);
+        job.expose.mcp = true;
+        if gated {
+            job = job.with_confirm_prompt("Run the job?");
+        }
+        registry.register(job).unwrap();
+        afd::server::McpServer::new(Arc::new(registry), "umbel", "0")
+            .with_task_store(store)
+            .with_task_options(options().with_callers_identified_by_hook())
+            .with_context_hook(|_request, context| async move { Ok(context) })
+    };
+    // A gated command is refused for tasks on the 1.0 backend, and served on the embedded one.
+    let refused = server(one_zero(), true).validate().unwrap_err();
+    assert!(refused.to_string().contains("keeps_input"), "{refused}");
+    server(fixture.store(), true).validate().unwrap();
+    // An ungated one is served on both, at `tasks` 1.0 and 1.1.
+    assert_eq!(
+        advertised_tasks(&server(one_zero(), false)).await,
+        json!({ "version": "1.0" })
+    );
+    assert_eq!(
+        advertised_tasks(&server(fixture.store(), false)).await,
+        json!({ "version": "1.1" })
+    );
+}
+
+/// A gate's refusal as AFD's runner builds it (`input_gate.rs`, `input_runner.rs`), with the
+/// input-derived parts a task must not keep.
+fn gate_refusal(code: &str, reason: Option<&str>) -> Map<String, Value> {
+    let mut details = std::collections::HashMap::from([
+        ("commands".to_owned(), json!(["job-run"])),
+        ("summary".to_owned(), json!("Delete summary-input-canary")),
+    ]);
+    if let Some(reason) = reason {
+        details.insert("reason".to_owned(), json!(reason));
+    }
+    failed(
+        CommandError::new(code, "'job-run' was not confirmed: message-input-canary")
+            .with_suggestion("Start again with suggestion-input-canary.")
+            .with_retryable(false)
+            .with_recovery(afd::Recovery::external())
+            .with_details(details),
+    )
+}
+
+#[tokio::test]
+async fn a_gate_s_refusal_says_the_command_did_not_run_and_keeps_its_fixed_reason() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    let ada = context("ada", "app", NOW / 1000 + 3_600);
+    let finish = |result| TaskChange::Completed {
+        result,
+        at: NOW + 50,
+        ttl_ms: None,
+    };
+    for (code, reason, kept_reason, says, recovery) in [
+        (
+            "CONFIRMATION_REQUIRED",
+            Some("unanswered"),
+            json!("unanswered"),
+            "no one confirmed it in time",
+            "external",
+        ),
+        (
+            "APPROVAL_REQUIRED",
+            Some("unanswered"),
+            json!("unanswered"),
+            "no one approved it in time",
+            "external",
+        ),
+        (
+            "CONFIRMATION_DECLINED",
+            None,
+            Value::Null,
+            "the person did not confirm it",
+            "stop",
+        ),
+        (
+            "APPROVAL_REQUIRED",
+            Some("declined"),
+            json!("declined"),
+            "the person did not approve it",
+            "stop",
+        ),
+        (
+            "APPROVAL_REQUIRED",
+            None,
+            Value::Null,
+            "it needs an approval first",
+            "external",
+        ),
+        (
+            "APPROVAL_REQUIRED",
+            Some("reason-input-canary"),
+            Value::Null,
+            "it needs an approval first",
+            "external",
+        ),
+    ] {
+        // The command changes state, and its handler never started.
+        let id = create_asking(&store, &ada, json!({}), true).await;
+        store
+            .update(&id, &owner(&ada), finish(gate_refusal(code, reason)))
+            .await
+            .unwrap();
+        let record = store.get(&id, &owner(&ada)).await.unwrap().unwrap();
+        let result = Value::Object(record.result.unwrap());
+        let error = &result["structuredContent"]["error"];
+        assert_eq!(error["code"], json!(code), "{result}");
+        assert_eq!(error["details"]["reason"], kept_reason, "{result}");
+        assert_eq!(error["details"]["commands"], Value::Null, "{result}");
+        assert_eq!(error["details"]["summary"], Value::Null, "{result}");
+        assert_eq!(error["retryable"], json!(false), "{result}");
+        assert_eq!(error["recovery"]["kind"], json!(recovery), "{result}");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.starts_with("The command did not run"), "{message}");
+        assert!(message.contains(says), "{message}");
+        assert!(
+            !error["suggestion"]
+                .as_str()
+                .unwrap()
+                .contains("may have made"),
+            "{result}"
+        );
+        assert!(!result.to_string().contains("input-canary"), "{result}");
+    }
+    // Once the handler started, a failure is kept as a running command's: it may have made its
+    // change, and no reason is kept.
+    let id = create_asking(&store, &ada, json!({}), true).await;
+    store
+        .update(
+            &id,
+            &owner(&ada),
+            TaskChange::HandlerStarted { at: NOW + 40 },
+        )
+        .await
+        .unwrap();
+    store
+        .update(
+            &id,
+            &owner(&ada),
+            finish(gate_refusal("CONFIRMATION_REQUIRED", Some("unanswered"))),
+        )
+        .await
+        .unwrap();
+    let record = store.get(&id, &owner(&ada)).await.unwrap().unwrap();
+    let error = Value::Object(record.result.unwrap())["structuredContent"]["error"].clone();
+    assert_eq!(error["details"], Value::Null, "{error}");
+    assert!(
+        error["suggestion"]
+            .as_str()
+            .unwrap()
+            .contains("may have made part of its change"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn a_run_budget_spent_before_the_handler_started_says_nothing_ran_and_may_be_retried() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    let ada = context("ada", "app", NOW / 1000 + 3_600);
+    // AFD's `run_timeout(Stage::NotStarted, true)`, for a command that changes state.
+    let timeout = failed(
+        CommandError::new(
+            "TIMEOUT",
+            "The task did not start: its execution run budget elapsed",
+        )
+        .with_suggestion("Nothing ran. Start the task again.")
+        .with_retryable(true)
+        .with_recovery(afd::Recovery::retry(None).unwrap()),
+    );
+    let id = create_asking(&store, &ada, json!({}), true).await;
+    store
+        .update(
+            &id,
+            &owner(&ada),
+            TaskChange::Completed {
+                result: timeout,
+                at: NOW + 50,
+                ttl_ms: None,
+            },
+        )
+        .await
+        .unwrap();
+    let record = store.get(&id, &owner(&ada)).await.unwrap().unwrap();
+    let result = Value::Object(record.result.unwrap());
+    let error = &result["structuredContent"]["error"];
+    assert_eq!(error["code"], json!("TIMEOUT"), "{result}");
+    assert_eq!(error["retryable"], json!(true), "{result}");
+    assert_eq!(error["recovery"]["kind"], json!("retry"), "{result}");
+    assert_eq!(
+        error["suggestion"],
+        json!("Nothing ran. Start the task again."),
+        "{result}"
+    );
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("The command did not run"),
+        "{result}"
+    );
+}
+
+#[tokio::test]
+async fn an_approval_the_server_cannot_ask_for_keeps_its_fixed_reason() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    let ada = context("ada", "app", NOW / 1000 + 3_600);
+    for reason in ["input-changed", "no-approval-step", "admission-mismatch"] {
+        let id = create_asking(&store, &ada, json!({}), true).await;
+        store
+            .update(
+                &id,
+                &owner(&ada),
+                TaskChange::Completed {
+                    result: gate_refusal("APPROVAL_UNAVAILABLE", Some(reason)),
+                    at: NOW + 50,
+                    ttl_ms: None,
+                },
+            )
+            .await
+            .unwrap();
+        let record = store.get(&id, &owner(&ada)).await.unwrap().unwrap();
+        let result = Value::Object(record.result.unwrap());
+        let error = &result["structuredContent"]["error"];
+        assert_eq!(error["code"], json!("APPROVAL_UNAVAILABLE"), "{result}");
+        assert_eq!(error["details"], json!({ "reason": reason }), "{result}");
+        assert_eq!(error["retryable"], json!(false), "{result}");
+        assert_eq!(error["recovery"]["kind"], json!("external"), "{result}");
+        assert!(!result.to_string().contains("input-canary"), "{result}");
+    }
 }
 
 /// Astra B3: `attach_shared_approval_options` MUST bind AFD's approval middleware to the

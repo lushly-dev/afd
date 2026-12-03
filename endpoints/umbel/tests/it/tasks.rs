@@ -24,6 +24,8 @@ use umbel::{Host, HostBuilder};
 use umbel_sdk::{Cx, Outcome, Plugin};
 use umbel_testkit_idp::{TestIdp, TokenBuilder};
 
+mod input;
+
 const EXTENSION: &str = "io.modelcontextprotocol/tasks";
 /// The one answer for a task that is not the caller's, has gone, or never was.
 const UNKNOWN: &str =
@@ -383,14 +385,25 @@ struct Process {
 /// A host on `dir` trusting `ca_pem` for its issuers' fetches, on `clock` for every call, token
 /// times and the task store, with the jobs and the tasker plugin.
 fn host_on(dir: &std::path::Path, ca_pem: &str, clock: &ManualClock, gate: &Arc<Gate>) -> Host {
-    jobs(
+    host_with(dir, ca_pem, clock, gate, |builder| builder)
+}
+
+/// [`host_on`], with the commands `more` registers besides.
+fn host_with(
+    dir: &std::path::Path,
+    ca_pem: &str,
+    clock: &ManualClock,
+    gate: &Arc<Gate>,
+    more: fn(HostBuilder) -> HostBuilder,
+) -> Host {
+    more(jobs(
         HostBuilder::open(dir)
             .unwrap()
             .with_auth_root_certificate(ca_pem.as_bytes().to_vec())
             .with_auth_clock(clock.clone())
             .with_clock(clock.clone()),
         gate,
-    )
+    ))
     .register(support::oauth::whoami())
     .register(support::oauth::touch())
     .with_compiled(umbel::plugins::sdk(Tasker))
@@ -407,6 +420,24 @@ async fn process(
     gate: &Arc<Gate>,
 ) -> Process {
     serve(host_on(dir, kit.ca().certificate_pem(), clock, gate)).await
+}
+
+/// [`process`], on [`host_with`].
+async fn process_with(
+    dir: &std::path::Path,
+    kit: &TestIdp,
+    clock: &ManualClock,
+    gate: &Arc<Gate>,
+    more: fn(HostBuilder) -> HostBuilder,
+) -> Process {
+    serve(host_with(
+        dir,
+        kit.ca().certificate_pem(),
+        clock,
+        gate,
+        more,
+    ))
+    .await
 }
 
 async fn serve(host: Host) -> Process {
@@ -449,6 +480,11 @@ impl World {
     }
 
     async fn start_on(extra: &str, version: &str) -> Self {
+        Self::start_more(extra, version, |builder| builder).await
+    }
+
+    /// [`Self::start_on`], each process with the commands `more` registers besides.
+    async fn start_more(extra: &str, version: &str, more: fn(HostBuilder) -> HostBuilder) -> Self {
         let kit = TestIdp::start().await.unwrap();
         let rest = format!("{SPACES}\n{TASKER_PLUGINS}{extra}");
         let setup = support::oauth::Setup {
@@ -466,8 +502,8 @@ impl World {
         let dir = support::workspace(&config);
         let clock = clock_now();
         let gate = Arc::new(Gate::default());
-        let a = process(dir.path(), &kit, &clock, &gate).await;
-        let b = process(dir.path(), &kit, &clock, &gate).await;
+        let a = process_with(dir.path(), &kit, &clock, &gate, more).await;
+        let b = process_with(dir.path(), &kit, &clock, &gate, more).await;
         Self {
             kit,
             dir,
@@ -521,15 +557,28 @@ fn bearer(token: &str) -> Vec<(String, String)> {
 async fn rpc(
     client: &Client,
     method: &str,
-    mut params: Value,
+    params: Value,
     tasks: bool,
     auth: &[(String, String)],
 ) -> Reply {
+    let capabilities = if tasks {
+        json!({ "extensions": { EXTENSION: {} } })
+    } else {
+        json!({})
+    };
+    rpc_as(client, method, params, capabilities, auth).await
+}
+
+/// [`rpc`], declaring the client's `capabilities` as they are.
+async fn rpc_as(
+    client: &Client,
+    method: &str,
+    mut params: Value,
+    capabilities: Value,
+    auth: &[(String, String)],
+) -> Reply {
     let mut meta = support::mcp::modern_meta();
-    if tasks {
-        meta["io.modelcontextprotocol/clientCapabilities"] =
-            json!({ "extensions": { EXTENSION: {} } });
-    }
+    meta["io.modelcontextprotocol/clientCapabilities"] = capabilities;
     params["_meta"] = meta;
     let name = params["name"]
         .as_str()
@@ -639,7 +688,7 @@ fn stored(dir: &std::path::Path, id: &str) -> (String, Option<i64>) {
     .unwrap();
     connection
         .query_row(
-            "SELECT status, lease_until_ms FROM tasks3 WHERE id = ?1",
+            "SELECT status, lease_until_ms FROM tasks4 WHERE id = ?1",
             [id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -904,7 +953,7 @@ async fn a_task_is_unknown_to_its_owner_once_a_claim_group_is_lost() {
     let readers_of = |task_id: &str| -> std::collections::HashSet<String> {
         let raw: String = connection
             .query_row(
-                "SELECT readers FROM tasks3 WHERE id = ?1",
+                "SELECT readers FROM tasks4 WHERE id = ?1",
                 [task_id],
                 |row| row.get(0),
             )
@@ -933,7 +982,7 @@ async fn a_task_is_unknown_to_its_owner_once_a_claim_group_is_lost() {
     // Malformed `readers` metadata answers as unknown (-32602), never an internal error (-32603).
     connection
         .execute(
-            "UPDATE tasks3 SET readers = 'not-json' WHERE id = ?1",
+            "UPDATE tasks4 SET readers = 'not-json' WHERE id = ?1",
             [&id],
         )
         .unwrap();
@@ -1025,7 +1074,7 @@ async fn a_task_of_a_command_that_declares_no_space_records_the_default() {
     )
     .unwrap();
     let space: String = connection
-        .query_row("SELECT space FROM tasks3 WHERE id = ?1", [&id], |row| {
+        .query_row("SELECT space FROM tasks4 WHERE id = ?1", [&id], |row| {
             row.get(0)
         })
         .unwrap();
@@ -1538,7 +1587,7 @@ async fn a_task_another_process_finds_lost_stops_where_it_runs_and_gets_no_more_
         connection.busy_timeout(Duration::from_secs(5)).unwrap();
         connection
             .execute(
-                "UPDATE tasks3 SET lease_process = 'p-elsewhere', lease_until_ms = 0 WHERE id = ?1",
+                "UPDATE tasks4 SET lease_process = 'p-elsewhere', lease_until_ms = 0 WHERE id = ?1",
                 [&id],
             )
             .unwrap();

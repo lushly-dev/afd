@@ -1,21 +1,29 @@
 //! Embedded [`TaskStore`] over SQLite (`state/shared/tasks.sqlite3`; phase 5 specification,
 //! sections 10.2 and 12.2; phase 6, section 3.1).
 //!
-//! One table, `tasks3` (schema `user_version` 3): the id, the owner digest every lookup compares
-//! and the owner as `task-record.v1` names it, the command, the space AFD validated before the
+//! One table, `tasks4` (schema `user_version` 4): the id, the owner digest every lookup compares
+//! and the owner as `task-record.v2` names it, the command, the space AFD validated before the
 //! task was made (#3011), the creator's keyed reader-filter digests (`readers`, epic #2497), the
-//! status, a phase name, the times, the lease and the result or error. Version 1's `tasks` may
-//! name another space and version 2's `tasks2` carries no reader digests, so opening an older
-//! store drops them, failing closed, and keeps both names as empty views that take no write or
-//! index (`tasks2` keeping version 2's columns, `content_until_ms` included, which version 2's
-//! queries still select): an older process cannot make its table again, and one still holding a
-//! connection finds no task. `content_until_ms`, read by nothing since D228 (#2506), is omitted
-//! from `tasks3`.
+//! status, a phase name, the times, the lease, the result or error, and what asking a person in a
+//! task keeps (AFD's `tasks` profile 1.1, D231): whether the handler started, a gated task's
+//! validated input, the question, its answer and whether the result is an approval refusal.
+//! Version 1's `tasks` may name another space and version 2's `tasks2` carries no reader digests,
+//! so opening an older store drops them, failing closed; version 3's `tasks3` rows are whole
+//! version 1 records, so they are copied into `tasks4` as tasks that keep no input. All three
+//! names stay as empty views that take no write or index (`tasks2` keeping version 2's columns,
+//! `content_until_ms` included, which version 2's queries still select, and `tasks3` version 3's):
+//! an older process cannot make its table again, and one still holding a connection finds no
+//! task. `content_until_ms`, read by nothing since D228 (#2506), is omitted.
+//!
+//! Every change is read and written in one `BEGIN IMMEDIATE` transaction, which holds the write
+//! lock before the row is read, so the change [`TaskRecord::apply`] decides is decided on the row
+//! as every process last committed it: two answers to one question record one, and the handler
+//! barrier and a cancel are ordered.
 //!
 //! The file is WAL, `synchronous = FULL` (a task exists on disk before AFD answers), mode 0600 in
 //! a 0700 directory, with `secure_delete` on; after a commit that purged rows the write-ahead log
-//! is checkpointed and truncated, so a purged result is left in neither file. It is opened on
-//! first use.
+//! is checkpointed and truncated, so a purged result or input is left in neither file. It is
+//! opened on first use.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -26,21 +34,34 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use serde_json::Value;
 use umbel_store::state::{
     DEFAULT_TASK_RETENTION_MS, StateError, StateResult, TaskAccessCheck, TaskClock,
-    TaskCreateOutcome, TaskLease, TaskLimits, TaskRecord, TaskRenewal, TaskStatus, TaskStore,
-    TaskUpdate, task_lost_result,
+    TaskCreateOutcome, TaskInput, TaskLease, TaskLimits, TaskRecord, TaskRenewal, TaskStatus,
+    TaskStore, TaskUpdate, task_lost_result,
 };
 
 use super::{check_blocking, map_sql_state, open_patiently, state_failed};
 use crate::files::{ensure_dir_private, ensure_file_private};
 
 const STORE: &str = "tasks";
-/// The schema version this store writes (`PRAGMA user_version`). Version 3 is the first whose
-/// rows record keyed digests of the creator's reader filter (`readers`) in `tasks3` (epic #2497).
-const SCHEMA_VERSION: i64 = 3;
+/// The schema version this store writes (`PRAGMA user_version`). Version 3 was the first whose
+/// rows record keyed digests of the creator's reader filter (`readers`, epic #2497); version 4,
+/// in `tasks4`, keeps what asking a person in a task needs (D231).
+const SCHEMA_VERSION: i64 = 4;
+
+/// Version 3's columns, which `tasks4` begins with and the `tasks3` view keeps.
+const V3_COLUMNS: &str = "id, owner_key, owner_json, command, space, readers, mutation, status, \
+     status_message, created_ms, updated_ms, ttl_ms, expires_ms, poll_ms, cancel_requested, \
+     lease_process, lease_until_ms, result, error";
 
 const COLUMNS: &str = "id, owner_key, owner_json, command, space, readers, mutation, status, \
      status_message, created_ms, updated_ms, ttl_ms, expires_ms, poll_ms, cancel_requested, \
-     lease_process, lease_until_ms, result, error";
+     lease_process, lease_until_ms, result, error, handler_started, input_snapshot, question, \
+     answer, approval_refusal";
+
+/// The statuses of an unfinished task, which holds a lease.
+const UNFINISHED: &str = "('working', 'input_required')";
+
+/// The statuses of a finished task, which a full store may evict.
+const FINISHED: &str = "('completed', 'failed', 'cancelled')";
 
 /// The SQLite task store, opened on first use.
 pub struct SqliteTasks {
@@ -77,6 +98,30 @@ fn object(column: usize, name: &str, text: Option<String>) -> rusqlite::Result<O
             )),
         },
     }
+}
+
+/// A JSON column holding any value (`input_snapshot`).
+fn any_json(column: usize, name: &str, text: Option<String>) -> rusqlite::Result<Option<Value>> {
+    text.map(|text| {
+        serde_json::from_str::<Value>(&text).map_err(|_| {
+            rusqlite::Error::InvalidColumnType(column, name.into(), rusqlite::types::Type::Text)
+        })
+    })
+    .transpose()
+}
+
+/// A JSON column decoded as `T` (`question`, `answer`).
+fn typed<T: serde::de::DeserializeOwned>(
+    column: usize,
+    name: &str,
+    text: Option<String>,
+) -> rusqlite::Result<Option<T>> {
+    text.map(|text| {
+        serde_json::from_str::<T>(&text).map_err(|_| {
+            rusqlite::Error::InvalidColumnType(column, name.into(), rusqlite::types::Type::Text)
+        })
+    })
+    .transpose()
 }
 
 /// A JSON array of keyed reader-filter digests (`readers`).
@@ -120,6 +165,13 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskRecord> {
         lease,
         result: object(17, "result", row.get(17)?)?,
         error: object(18, "error", row.get(18)?)?,
+        input: TaskInput {
+            handler_started: row.get::<_, Option<i64>>(19)?.map(|started| started != 0),
+            snapshot: any_json(20, "input_snapshot", row.get(20)?)?,
+            question: typed(21, "question", row.get(21)?)?,
+            answer: typed(22, "answer", row.get(22)?)?,
+            approval_refusal: row.get::<_, i64>(23)? != 0,
+        },
     })
 }
 
@@ -143,7 +195,7 @@ fn truncate_log(connection: &Connection) -> bool {
 /// Purge every row that has gone at `now_ms`; returns how many.
 fn purge(transaction: &Transaction<'_>, now_ms: i64) -> StateResult<u64> {
     let removed = transaction
-        .execute("DELETE FROM tasks3 WHERE expires_ms <= ?1", params![now_ms])
+        .execute("DELETE FROM tasks4 WHERE expires_ms <= ?1", params![now_ms])
         .map_err(|error| sql(&error))?;
     Ok(removed as u64)
 }
@@ -151,7 +203,7 @@ fn purge(transaction: &Transaction<'_>, now_ms: i64) -> StateResult<u64> {
 fn read(connection: &Connection, id: &str, owner_key: &str) -> StateResult<Option<TaskRecord>> {
     connection
         .query_row(
-            &format!("SELECT {COLUMNS} FROM tasks3 WHERE id = ?1 AND owner_key = ?2"),
+            &format!("SELECT {COLUMNS} FROM tasks4 WHERE id = ?1 AND owner_key = ?2"),
             params![id, owner_key],
             read_row,
         )
@@ -159,9 +211,10 @@ fn read(connection: &Connection, id: &str, owner_key: &str) -> StateResult<Optio
         .map_err(|error| sql(&error))
 }
 
-/// End the working task `id`, whose lease ran out by `now_ms`, as `TASK_LOST`, once: its
-/// retention tightens to post-completion retention, never wider than its initial `ttl_ms`. A
-/// task finished or renewed meanwhile is left as it is.
+/// End the unfinished task `id`, whose lease ran out by `now_ms`, as `TASK_LOST`, once: its
+/// retention tightens to post-completion retention, never wider than its initial `ttl_ms`, and
+/// its question and answer go. A task finished or renewed meanwhile is left as
+/// it is.
 fn finish_lost(
     connection: &Connection,
     id: &str,
@@ -178,9 +231,14 @@ fn finish_lost(
     let new_expires_ms = created_ms.saturating_add(new_ttl_ms);
     connection
         .execute(
-            "UPDATE tasks3 SET status = 'completed', result = ?1, lease_process = NULL,
-                 lease_until_ms = NULL, updated_ms = ?2, ttl_ms = ?3, expires_ms = ?4
-             WHERE id = ?5 AND status = 'working' AND lease_until_ms <= ?2",
+            &format!(
+                "UPDATE tasks4 SET status = 'completed', result = ?1, lease_process = NULL,
+                     lease_until_ms = NULL, updated_ms = ?2, ttl_ms = ?3, expires_ms = ?4,
+                     status_message = CASE WHEN status = 'input_required' OR question IS NOT NULL
+                         THEN NULL ELSE status_message END,
+                     question = NULL, answer = NULL, approval_refusal = 0
+                 WHERE id = ?5 AND status IN {UNFINISHED} AND lease_until_ms <= ?2"
+            ),
             params![
                 task_lost_result(mutation).to_string(),
                 now_ms,
@@ -193,14 +251,14 @@ fn finish_lost(
     Ok(())
 }
 
-/// Finish every working task whose lease ran out by `now_ms` as `TASK_LOST` ([`finish_lost`]).
+/// Finish every unfinished task whose lease ran out by `now_ms` as `TASK_LOST` ([`finish_lost`]).
 fn finish_dead_leases(transaction: &Transaction<'_>, now_ms: i64) -> StateResult<()> {
     let dead = {
         let mut statement = transaction
-            .prepare(
-                "SELECT id, created_ms, ttl_ms, mutation FROM tasks3
-                 WHERE status = 'working' AND lease_until_ms <= ?1",
-            )
+            .prepare(&format!(
+                "SELECT id, created_ms, ttl_ms, mutation FROM tasks4
+                 WHERE status IN {UNFINISHED} AND lease_until_ms <= ?1"
+            ))
             .map_err(|error| sql(&error))?;
         statement
             .query_map(params![now_ms], |row| {
@@ -222,14 +280,17 @@ fn finish_dead_leases(transaction: &Transaction<'_>, now_ms: i64) -> StateResult
 
 /// Make room for one more task of `owner_key` at `now_ms`, as AFD's own store does: over the
 /// owner's limit, drop the owner's oldest finished task; over the total, the oldest finished task
-/// of the owner holding the most finished tasks. At either limit, a working task whose lease ran
-/// out is finished as `TASK_LOST` first, so only live working tasks in the way refuse it.
+/// of the owner holding the most finished tasks. At either limit, an unfinished task whose lease
+/// ran out is finished as `TASK_LOST` first, so only live unfinished tasks in the way refuse it.
+///
+/// Returns the refusal, if any, and how many rows it dropped: a dropped row's bytes, a gated
+/// task's input among them, must leave the write-ahead log as a purged row's do.
 fn make_room(
     transaction: &Transaction<'_>,
     owner_key: &str,
     limits: TaskLimits,
     now_ms: i64,
-) -> StateResult<Option<TaskCreateOutcome>> {
+) -> StateResult<(Option<TaskCreateOutcome>, u64)> {
     let per_owner = to_i64(limits.max_per_owner);
     let total_limit = to_i64(limits.max_total);
     let count = |sql_text: &str, args: &[&dyn rusqlite::ToSql]| -> StateResult<i64> {
@@ -237,33 +298,39 @@ fn make_room(
             .query_row(sql_text, args, |row| row.get(0))
             .map_err(|error| sql(&error))
     };
+    let dropped = std::cell::Cell::new(0_u64);
     let drop_oldest = |owner: &str| -> StateResult<bool> {
         let removed = transaction
             .execute(
-                "DELETE FROM tasks3 WHERE id IN (SELECT id FROM tasks3
-                     WHERE owner_key = ?1 AND status <> 'working'
-                     ORDER BY updated_ms, id LIMIT 1)",
+                &format!(
+                    "DELETE FROM tasks4 WHERE id IN (SELECT id FROM tasks4
+                         WHERE owner_key = ?1 AND status IN {FINISHED}
+                         ORDER BY updated_ms, id LIMIT 1)"
+                ),
                 params![owner],
             )
             .map_err(|error| sql(&error))?;
+        dropped.set(dropped.get() + removed as u64);
         Ok(removed == 1)
     };
     let owned = count(
-        "SELECT COUNT(*) FROM tasks3 WHERE owner_key = ?1",
+        "SELECT COUNT(*) FROM tasks4 WHERE owner_key = ?1",
         &[&owner_key],
     )?;
-    if owned >= per_owner || count("SELECT COUNT(*) FROM tasks3", &[])? >= total_limit {
+    if owned >= per_owner || count("SELECT COUNT(*) FROM tasks4", &[])? >= total_limit {
         finish_dead_leases(transaction, now_ms)?;
     }
     if owned >= per_owner && !drop_oldest(owner_key)? {
-        return Ok(Some(TaskCreateOutcome::OwnerLimitReached));
+        return Ok((Some(TaskCreateOutcome::OwnerLimitReached), dropped.get()));
     }
-    let total = count("SELECT COUNT(*) FROM tasks3", &[])?;
+    let total = count("SELECT COUNT(*) FROM tasks4", &[])?;
     if total >= total_limit {
         let largest: Option<String> = transaction
             .query_row(
-                "SELECT owner_key FROM tasks3 WHERE status <> 'working'
-                 GROUP BY owner_key ORDER BY COUNT(*) DESC, owner_key LIMIT 1",
+                &format!(
+                    "SELECT owner_key FROM tasks4 WHERE status IN {FINISHED}
+                     GROUP BY owner_key ORDER BY COUNT(*) DESC, owner_key LIMIT 1"
+                ),
                 [],
                 |row| row.get(0),
             )
@@ -274,10 +341,10 @@ fn make_room(
             None => false,
         };
         if !made {
-            return Ok(Some(TaskCreateOutcome::TotalLimitReached));
+            return Ok((Some(TaskCreateOutcome::TotalLimitReached), dropped.get()));
         }
     }
-    Ok(None)
+    Ok((None, dropped.get()))
 }
 
 impl SqliteTasks {
@@ -315,7 +382,7 @@ impl SqliteTasks {
         self.with(|connection| {
             connection
                 .query_row(
-                    &format!("SELECT {COLUMNS} FROM tasks3 WHERE id = ?1"),
+                    &format!("SELECT {COLUMNS} FROM tasks4 WHERE id = ?1"),
                     params![id],
                     read_row,
                 )
@@ -364,7 +431,7 @@ impl SqliteTasks {
                 "PRAGMA synchronous = FULL;
                  PRAGMA secure_delete = ON;
                  BEGIN IMMEDIATE;
-                 CREATE TABLE IF NOT EXISTS tasks3 (
+                 CREATE TABLE IF NOT EXISTS tasks4 (
                      id TEXT PRIMARY KEY NOT NULL,
                      owner_key TEXT NOT NULL,
                      owner_json TEXT NOT NULL,
@@ -383,25 +450,30 @@ impl SqliteTasks {
                      lease_process TEXT,
                      lease_until_ms INTEGER,
                      result TEXT,
-                     error TEXT
+                     error TEXT,
+                     handler_started INTEGER,
+                     input_snapshot TEXT,
+                     question TEXT,
+                     answer TEXT,
+                     approval_refusal INTEGER NOT NULL DEFAULT 0
                  ) WITHOUT ROWID;
-                 CREATE INDEX IF NOT EXISTS tasks3_owner ON tasks3 (owner_key);
-                 CREATE INDEX IF NOT EXISTS tasks3_expires ON tasks3 (expires_ms);",
+                 CREATE INDEX IF NOT EXISTS tasks4_owner ON tasks4 (owner_key);
+                 CREATE INDEX IF NOT EXISTS tasks4_expires ON tasks4 (expires_ms);",
             )
             .map_err(|e| sql(&e))?;
-        // In the same transaction, so two processes opening an older store drop its rows once.
+        // In the same transaction, so two processes opening an older store move its rows once.
         let migrated = (|| -> Result<bool, String> {
             let version: i64 = connection
                 .query_row("PRAGMA user_version", [], |row| row.get(0))
                 .map_err(|error| error.to_string())?;
-            if version != 0 && version != 1 && version != 2 && version != SCHEMA_VERSION {
+            if !(0..=SCHEMA_VERSION).contains(&version) {
                 return Err(format!(
                     "the store has schema version {version}; this host reads {SCHEMA_VERSION}"
                 ));
             }
-            // What `tasks` and `tasks2` are decides, not the version alone: an older host that
-            // read an earlier version can set version 1 or 2 after this host migrated, leaving
-            // both views under the older version.
+            // What `tasks`, `tasks2` and `tasks3` are decides, not the version alone: an older
+            // host that read an earlier version can set its version after this host migrated,
+            // leaving the views under the older version.
             let kind_of = |name: &str| -> Result<Option<String>, String> {
                 let kind: Option<String> = connection
                     .query_row(
@@ -423,14 +495,16 @@ impl SqliteTasks {
             };
             let tasks_kind = kind_of("tasks")?;
             let tasks2_kind = kind_of("tasks2")?;
+            let tasks3_kind = kind_of("tasks3")?;
             if version == SCHEMA_VERSION
                 && tasks_kind.as_deref() == Some("view")
                 && tasks2_kind.as_deref() == Some("view")
+                && tasks3_kind.as_deref() == Some("view")
             {
                 return Ok(false);
             }
             // Version 1's rows recorded an unvalidated space, and version 2's carry no reader
-            // digests: none of them is trusted with a reader. `tasks3` is kept.
+            // digests: none of them is trusted with a reader.
             let dropped_v1 = tasks_kind.as_deref() == Some("table");
             if dropped_v1 {
                 connection
@@ -443,25 +517,39 @@ impl SqliteTasks {
                     .execute_batch("DROP TABLE tasks2")
                     .map_err(|error| error.to_string())?;
             }
-            // Both older names stay as views that read nothing and take no write or index: an
+            // Version 3's rows are whole: each is copied as a task that keeps no input (asking
+            // came with version 4), and its table goes.
+            let moved_v3 = tasks3_kind.as_deref() == Some("table");
+            if moved_v3 {
+                connection
+                    .execute_batch(&format!(
+                        "INSERT OR IGNORE INTO tasks4 ({V3_COLUMNS})
+                         SELECT {V3_COLUMNS} FROM tasks3;
+                         DROP TABLE tasks3;"
+                    ))
+                    .map_err(|error| error.to_string())?;
+            }
+            // The older names stay as views that read nothing and take no write or index: an
             // older process's own open fails on them (a view takes no index), and one that still
-            // holds a connection reads no task and records none. `tasks2` keeps version 2's
-            // columns (`content_until_ms` included, which version 2's queries still select).
+            // holds a connection reads no task and records none. `tasks3` keeps version 3's
+            // columns, and `tasks2` version 2's (`content_until_ms` included, which version 2's
+            // queries still select).
             connection
-                .execute_batch(
-                    "CREATE VIEW IF NOT EXISTS tasks2 AS
+                .execute_batch(&format!(
+                    "CREATE VIEW IF NOT EXISTS tasks3 AS SELECT {V3_COLUMNS} FROM tasks4 WHERE 0;
+                     CREATE VIEW IF NOT EXISTS tasks2 AS
                      SELECT id, owner_key, owner_json, command, space, mutation, status,
                          status_message, created_ms, updated_ms, ttl_ms, expires_ms,
                          expires_ms AS content_until_ms, poll_ms, cancel_requested,
                          lease_process, lease_until_ms, result, error
                      FROM tasks3 WHERE 0;
-                     CREATE VIEW IF NOT EXISTS tasks AS SELECT * FROM tasks2 WHERE 0;",
-                )
+                     CREATE VIEW IF NOT EXISTS tasks AS SELECT * FROM tasks2 WHERE 0;"
+                ))
                 .map_err(|error| error.to_string())?;
             connection
                 .execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))
                 .map_err(|error| error.to_string())?;
-            Ok(dropped_v1 || dropped_v2)
+            Ok(dropped_v1 || dropped_v2 || moved_v3)
         })();
         let dropped = match migrated {
             Ok(dropped) => dropped,
@@ -498,7 +586,7 @@ fn settle(
         return Ok(None);
     }
     let until = row.lease.as_ref().map_or(i64::MIN, |lease| lease.until_ms);
-    if row.status != TaskStatus::Working || until > now {
+    if row.status.is_terminal() || until > now {
         return Ok(Some(row));
     }
     // The lease ran out: its runner's heartbeat stopped, its process dead or the runner hung.
@@ -533,40 +621,39 @@ impl SqliteTasks {
 
     pub(crate) fn export_from_conn(connection: &Connection) -> StateResult<Vec<TaskRecord>> {
         let version = super::read_user_version(STORE, connection)?;
+        let names = |columns: &'static str| -> Vec<&'static str> {
+            columns.split(',').map(str::trim).collect()
+        };
+        // `tasks4` is present (including the mixed-version case where an older host stamped a
+        // lower `user_version` after this host migrated): its older names may only be the views
+        // `open` leaves, and every column is exported, what asking a person keeps included.
+        if (0..=SCHEMA_VERSION).contains(&version)
+            && super::table_exists(STORE, connection, "tasks4")?
+        {
+            super::ensure_exact_schema(
+                STORE,
+                connection,
+                &[("tasks4", names(COLUMNS).as_slice())],
+                &["tasks3", "tasks2", "tasks"],
+            )?;
+            return Self::export_rows(
+                connection,
+                &format!("SELECT {COLUMNS} FROM tasks4 ORDER BY id ASC"),
+            );
+        }
         let has_tasks3 = super::table_exists(STORE, connection, "tasks3")?;
         match (version, has_tasks3) {
-            (0 | 1 | 2 | SCHEMA_VERSION, true) => {
-                // `tasks3` is present (including the documented mixed-version case where an older
-                // host stamped `user_version` 1 or 2 after migration to v3): refuse any unexpected
-                // tables/objects (including unmigrated legacy `tasks`/`tasks2` tables) before
-                // exporting `tasks3` so cleanup never deletes unverified data.
+            (0..=3, true) => {
+                // `tasks3` is present and not yet moved into `tasks4` (including the documented
+                // mixed-version case where an older host stamped `user_version` 1 or 2 after
+                // migration to v3): refuse any unexpected tables/objects (including unmigrated
+                // legacy `tasks`/`tasks2` tables) before exporting `tasks3` so cleanup never
+                // deletes unverified data. Its rows are tasks that keep no input, as `open`
+                // would move them.
                 super::ensure_exact_schema(
                     STORE,
                     connection,
-                    &[(
-                        "tasks3",
-                        &[
-                            "id",
-                            "owner_key",
-                            "owner_json",
-                            "command",
-                            "space",
-                            "readers",
-                            "mutation",
-                            "status",
-                            "status_message",
-                            "created_ms",
-                            "updated_ms",
-                            "ttl_ms",
-                            "expires_ms",
-                            "poll_ms",
-                            "cancel_requested",
-                            "lease_process",
-                            "lease_until_ms",
-                            "result",
-                            "error",
-                        ],
-                    )],
+                    &[("tasks3", names(V3_COLUMNS).as_slice())],
                     &["tasks2", "tasks"],
                 )?;
             }
@@ -638,11 +725,11 @@ impl SqliteTasks {
                 }
                 return Ok(Vec::new());
             }
-            (SCHEMA_VERSION, false) => {
+            (3 | SCHEMA_VERSION, _) => {
                 return Err(StateError::Corrupt {
                     store: STORE,
                     message: format!(
-                        "inconsistent tasks schema (version {version}, tasks3={has_tasks3})"
+                        "inconsistent tasks schema (version {version}, tasks3={has_tasks3},                          no tasks4)"
                     ),
                 });
             }
@@ -655,14 +742,15 @@ impl SqliteTasks {
                 ));
             }
         }
-        let mut stmt = connection
-            .prepare(
-                "SELECT id, owner_key, owner_json, command, space, readers, mutation, status,
-                        status_message, created_ms, updated_ms, ttl_ms, expires_ms, poll_ms,
-                        cancel_requested, lease_process, lease_until_ms, result, error
-                 FROM tasks3 ORDER BY id ASC",
-            )
-            .map_err(|e| sql(&e))?;
+        Self::export_rows(
+            connection,
+            &format!("SELECT {V3_COLUMNS}, NULL, NULL, NULL, NULL, 0 FROM tasks3 ORDER BY id ASC"),
+        )
+    }
+
+    /// Every row `query` selects, in [`COLUMNS`]' order.
+    fn export_rows(connection: &Connection, query: &str) -> StateResult<Vec<TaskRecord>> {
+        let mut stmt = connection.prepare(query).map_err(|e| sql(&e))?;
         stmt.query_map([], read_row)
             .map_err(|e| sql(&e))?
             .collect::<Result<Vec<_>, _>>()
@@ -671,6 +759,11 @@ impl SqliteTasks {
 }
 
 impl TaskStore for SqliteTasks {
+    /// This store keeps a gated task's input with every duty [`TaskStore`] names.
+    fn keeps_input(&self) -> bool {
+        true
+    }
+
     fn create(
         &self,
         record: &TaskRecord,
@@ -684,10 +777,25 @@ impl TaskStore for SqliteTasks {
         if record.status != TaskStatus::Working {
             return Err(StateError::invalid("a new task is working"));
         }
+        if record.input.question.is_some()
+            || record.input.answer.is_some()
+            || record.input.approval_refusal
+        {
+            return Err(StateError::invalid(
+                "a new task has asked nothing and holds no refusal",
+            ));
+        }
         let owner_json = serde_json::to_string(&record.owner)
             .map_err(|error| StateError::invalid(format!("the task's owner: {error}")))?;
         let readers_json = serde_json::to_string(&record.readers)
             .map_err(|error| StateError::invalid(format!("the task's readers: {error}")))?;
+        let snapshot_json = record
+            .input
+            .snapshot
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|error| StateError::invalid(format!("the task's input: {error}")))?;
         self.with(|connection| {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -702,17 +810,22 @@ impl TaskStore for SqliteTasks {
             }
             // The store's own clock, read once the transaction holds the lock: a lease that ran
             // out while this create waited for it frees its slot.
-            if let Some(refused) = make_room(&transaction, &record.owner_digest, limits, clock())? {
+            let (refused, dropped) =
+                make_room(&transaction, &record.owner_digest, limits, clock())?;
+            if let Some(refused) = refused {
+                // A refusal commits nothing: the transaction rolls back with its purge and any
+                // row dropped for the other limit.
                 return Ok(refused);
             }
             let inserted = transaction
                 .execute(
-                    "INSERT INTO tasks3 (id, owner_key, owner_json, command, space, readers,
+                    "INSERT INTO tasks4 (id, owner_key, owner_json, command, space, readers,
                          mutation, status, status_message, created_ms, updated_ms, ttl_ms,
                          expires_ms, poll_ms, cancel_requested, lease_process, lease_until_ms,
-                         result, error)
+                         result, error, handler_started, input_snapshot, question, answer,
+                         approval_refusal)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'working', NULL, ?8, ?8, ?9, ?10, ?11,
-                         0, ?12, ?13, NULL, NULL)
+                         0, ?12, ?13, NULL, NULL, ?14, ?15, NULL, NULL, 0)
                      ON CONFLICT (id) DO NOTHING",
                     params![
                         record.id,
@@ -728,6 +841,8 @@ impl TaskStore for SqliteTasks {
                         to_i64(record.poll_interval_ms),
                         lease.process,
                         lease.until_ms,
+                        record.input.handler_started.map(i64::from),
+                        snapshot_json,
                     ],
                 )
                 .map_err(|error| sql(&error))?;
@@ -738,7 +853,8 @@ impl TaskStore for SqliteTasks {
                 ));
             }
             transaction.commit().map_err(|error| sql(&error))?;
-            self.settle_log(connection, purged);
+            // Rows dropped to make room leave the log as purged rows do.
+            self.settle_log(connection, purged + dropped);
             Ok(TaskCreateOutcome::Created)
         })
     }
@@ -795,93 +911,22 @@ impl TaskStore for SqliteTasks {
                 .map_err(|error| sql(&error))?;
             // Sample `clock` once the SQLite write lock (`BEGIN IMMEDIATE`) is held so tasks that
             // expire while waiting for another writer are purged consistently with PostgreSQL.
+            // The change is decided on the row as every process last committed it and on this
+            // reading: an answer AFD stamped before a lock wait is refused if the wait carried
+            // it past its question's deadline.
             let now_ms = clock();
             let Some(row) = read(&transaction, id, owner_digest)? else {
                 return Ok(false);
             };
-            // A finished task is unchanged (AFD's `TaskRecord::apply`).
-            if row.status != TaskStatus::Working {
-                return Ok(false);
-            }
-            let row_ttl_ms = to_i64(row.ttl_ms);
-            let finish = |status: &str,
-                          result: Option<&Value>,
-                          error: Option<&Value>,
-                          at: i64,
-                          ttl_ms: Option<u64>|
-             -> StateResult<()> {
-                let new_ttl_ms = ttl_ms.map_or(row_ttl_ms, |ms| {
-                    to_i64(ms.clamp(1, i64::MAX as u64)).min(row_ttl_ms)
-                });
-                let new_expires_ms = row.created_ms.saturating_add(new_ttl_ms);
-                transaction
-                    .execute(
-                        "UPDATE tasks3 SET status = ?1, result = ?2, error = ?3, updated_ms = ?4,
-                             ttl_ms = ?5, expires_ms = ?6,
-                             lease_process = NULL, lease_until_ms = NULL
-                         WHERE id = ?7 AND status = 'working'",
-                        params![
-                            status,
-                            result.map(Value::to_string),
-                            error.map(Value::to_string),
-                            at,
-                            new_ttl_ms,
-                            new_expires_ms,
-                            id,
-                        ],
-                    )
-                    .map(drop)
-                    .map_err(|error| sql(&error))
-            };
-            match change {
-                TaskUpdate::Progress { message: None, .. } => {}
-                TaskUpdate::Progress {
-                    message: Some(message),
-                    updated_ms,
-                } => {
-                    transaction
-                        .execute(
-                            "UPDATE tasks3 SET status_message = ?1, updated_ms = ?2
-                             WHERE id = ?3 AND status = 'working'",
-                            params![message, updated_ms, id],
-                        )
-                        .map_err(|error| sql(&error))?;
-                }
-                TaskUpdate::CancelRequested => {
-                    transaction
-                        .execute(
-                            "UPDATE tasks3 SET cancel_requested = 1
-                             WHERE id = ?1 AND status = 'working'",
-                            params![id],
-                        )
-                        .map_err(|error| sql(&error))?;
-                }
-                TaskUpdate::Completed {
-                    result,
-                    mutation_result,
-                    updated_ms,
-                    ttl_ms,
-                } => {
-                    let kept = if row.mutation {
-                        mutation_result
-                    } else {
-                        result
-                    };
-                    finish("completed", Some(kept), None, *updated_ms, *ttl_ms)?;
-                }
-                TaskUpdate::Failed {
-                    error,
-                    updated_ms,
-                    ttl_ms,
-                } => finish("failed", None, Some(error), *updated_ms, *ttl_ms)?,
-                TaskUpdate::Cancelled { updated_ms, ttl_ms } => {
-                    finish("cancelled", None, None, *updated_ms, *ttl_ms)?;
-                }
+            let mut changed = row.clone();
+            let applied = changed.apply(change, now_ms);
+            if applied && changed != row {
+                write_row(&transaction, &changed)?;
             }
             let purged = purge(&transaction, now_ms)?;
             transaction.commit().map_err(|error| sql(&error))?;
             self.settle_log(connection, purged);
-            Ok(true)
+            Ok(applied)
         })
     }
 
@@ -896,10 +941,12 @@ impl TaskStore for SqliteTasks {
         self.with(|connection| {
             connection
                 .execute(
-                    "UPDATE tasks3 SET lease_until_ms = ?1
-                     WHERE id = ?2 AND owner_key = ?3 AND status = 'working'
-                         AND lease_process = ?4 AND lease_until_ms > ?5
-                         AND lease_until_ms - ?5 < ?6",
+                    &format!(
+                        "UPDATE tasks4 SET lease_until_ms = ?1
+                         WHERE id = ?2 AND owner_key = ?3 AND status IN {UNFINISHED}
+                             AND lease_process = ?4 AND lease_until_ms > ?5
+                             AND lease_until_ms - ?5 < ?6"
+                    ),
                     params![
                         now_ms.saturating_add(renewal.lease_ms),
                         id,
@@ -927,11 +974,61 @@ impl TaskStore for SqliteTasks {
     }
 }
 
+/// Write every field a change may make of `row`, the task it was read as.
+fn write_row(transaction: &Transaction<'_>, row: &TaskRecord) -> StateResult<()> {
+    let json = |value: Option<&Value>| value.map(Value::to_string);
+    let question = row
+        .input
+        .question
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|error| StateError::invalid(format!("the task's question: {error}")))?;
+    let answer = row
+        .input
+        .answer
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|error| StateError::invalid(format!("the task's answer: {error}")))?;
+    let (lease_process, lease_until_ms) = row.lease.as_ref().map_or((None, None), |lease| {
+        (Some(&lease.process), Some(lease.until_ms))
+    });
+    transaction
+        .execute(
+            "UPDATE tasks4 SET status = ?1, status_message = ?2, updated_ms = ?3, ttl_ms = ?4,
+                 expires_ms = ?5, cancel_requested = ?6, lease_process = ?7,
+                 lease_until_ms = ?8, result = ?9, error = ?10, handler_started = ?11,
+                 input_snapshot = ?12, question = ?13, answer = ?14, approval_refusal = ?15
+             WHERE id = ?16",
+            params![
+                row.status.as_str(),
+                row.status_message,
+                row.updated_ms,
+                to_i64(row.ttl_ms),
+                row.expires_ms,
+                i64::from(row.cancel_requested),
+                lease_process,
+                lease_until_ms,
+                json(row.result.as_ref()),
+                json(row.error.as_ref()),
+                row.input.handler_started.map(i64::from),
+                json(row.input.snapshot.as_ref()),
+                question,
+                answer,
+                i64::from(row.input.approval_refusal),
+                row.id,
+            ],
+        )
+        .map(drop)
+        .map_err(|error| sql(&error))
+}
+
 /// Whether any owner's task holds `id`.
 fn read_any(connection: &Connection, id: &str) -> StateResult<bool> {
     connection
         .query_row(
-            "SELECT 1 FROM tasks3 WHERE id = ?1",
+            "SELECT 1 FROM tasks4 WHERE id = ?1",
             params![id],
             |_| Ok(()),
         )
@@ -944,7 +1041,7 @@ fn read_any(connection: &Connection, id: &str) -> StateResult<bool> {
 fn space_of_row(connection: &Connection, id: &str, owner_key: &str) -> StateResult<Option<String>> {
     connection
         .query_row(
-            "SELECT space FROM tasks3 WHERE id = ?1 AND owner_key = ?2",
+            "SELECT space FROM tasks4 WHERE id = ?1 AND owner_key = ?2",
             params![id, owner_key],
             |row| row.get(0),
         )
@@ -964,7 +1061,7 @@ fn access_of_row(
 ) -> StateResult<Option<(String, Option<Vec<String>>)>> {
     connection
         .query_row(
-            "SELECT space, readers FROM tasks3 WHERE id = ?1 AND owner_key = ?2",
+            "SELECT space, readers FROM tasks4 WHERE id = ?1 AND owner_key = ?2",
             params![id, owner_key],
             |row| {
                 let space: String = row.get(0)?;
