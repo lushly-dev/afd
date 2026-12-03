@@ -256,12 +256,14 @@ impl Person {
         }
         match &self.proof {
             Proof::Terminal => Some(umbel_store::Assurance::terminal()),
-            Proof::Verified(decided) => Some(umbel_store::Assurance::verified(
-                &decided.namespace,
-                &decided.auth_time,
-                &decided.acr,
-            )),
-            Proof::Asking => None,
+            Proof::Verified(decided) if decided.level == "verified" => {
+                Some(umbel_store::Assurance::verified(
+                    &decided.namespace,
+                    &decided.auth_time,
+                    &decided.acr,
+                ))
+            }
+            Proof::Verified(_) | Proof::Asking => None,
         }
     }
 }
@@ -307,6 +309,7 @@ pub(crate) fn person_of(caller: &Caller<'_>, checking: bool) -> Result<Person, O
         }),
         ("mcp", Some(decided))
             if decided.surface == "mcp"
+                && decided.level == "verified"
                 && !decided.person.is_empty()
                 && caller.actor.on_behalf_of.as_deref() == Some(decided.person.as_str()) =>
         {
@@ -1101,6 +1104,7 @@ mod person_tests {
             namespace: "corp".into(),
             auth_time: "2026-11-09T00:00:00.000Z".into(),
             acr: "phr".into(),
+            level: "verified".into(),
             ..PersonDecision::default()
         }
     }
@@ -1175,6 +1179,16 @@ mod person_tests {
             .is_none()
         );
         assert!(person("agent", "mcp", Some(decided("", "mcp")), None, false).is_none());
+        // A decision whose level is not `verified` (such as `declared`, `local`, or unset) is
+        // refused so a proposal never records a weaker or declared login as `verified` (#3953).
+        for level in ["declared", "local", ""] {
+            let mut other = decided("corp/ada", "mcp");
+            other.level = level.into();
+            assert!(
+                person("agent", "mcp", Some(other), None, false).is_none(),
+                "level={level:?} must be refused"
+            );
+        }
         // A human over MCP acts for no one: no decision is theirs to carry.
         assert!(
             person(
@@ -1313,6 +1327,20 @@ mod person_tests {
             ))
         );
         assert_eq!(verified.assurance(&body(2)), None);
+        // Defense in depth: even a non-verified level inside `Proof::Verified` yields no assurance.
+        for level in ["declared", "local", ""] {
+            let mut other = decided("corp/ada", "mcp");
+            other.level = level.into();
+            let non_verified = super::Person {
+                proof: Proof::Verified(other),
+                ..terminal.clone()
+            };
+            assert_eq!(
+                non_verified.assurance(&body(3)),
+                None,
+                "level={level:?} must never produce verified assurance"
+            );
+        }
         // Who wrote a rejection's reason, in version 3 alone: the client over MCP.
         assert_eq!(verified.reason_source(&body(3)).as_deref(), Some("client"));
         assert_eq!(terminal.reason_source(&body(3)).as_deref(), Some("person"));
