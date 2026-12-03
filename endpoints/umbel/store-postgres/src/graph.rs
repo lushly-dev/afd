@@ -23,7 +23,7 @@ use crate::space::{
     EpochKeyMap, MAX_EPOCH_RETRIES, PgSpaceContext, all_epoch_lookups, many_epoch_lookups,
     parse_epoch_i64, parse_rev_i64, rev_to_i64,
 };
-use crate::tx::{TxAccess, TxMode, begin_read_tx, begin_space_write_tx, check_readable_head};
+use crate::tx::{TxAccess, TxMode, begin_read_tx};
 
 /// Column list for selecting lightweight `graph_nodes` origin-discovery columns (5 columns).
 pub(crate) const GRAPH_NODE_ORIGIN_SELECT: &str =
@@ -633,13 +633,15 @@ impl GraphStore for PgGraphStore {
             let pool_c = pool.clone();
             let schema_c = schema.clone();
             let space_c = space_id.clone();
+            let ctx_c = self.ctx.clone();
             let batch_c = batch.clone();
             let keys_c = keys.clone();
 
             let outcome: Result<(), Vec<u64>> = self.ctx.pool.runtime().block_on(async move {
                 let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                let (tx, head) =
-                    begin_space_write_tx(&mut client, &schema_c, TxMode::Derivation).await?;
+                let (tx, head) = ctx_c
+                    .begin_space_write_tx(&mut client, TxMode::Derivation)
+                    .await?;
                 let mut missing = Vec::new();
                 if !keys_c.contains_key(&head.current_epoch) {
                     missing.push(head.current_epoch);
@@ -794,9 +796,12 @@ impl GraphStore for PgGraphStore {
 
         let pool = self.ctx.pool.inner().clone();
         let schema = self.ctx.schema.clone();
+        let ctx_c = self.ctx.clone();
         self.ctx.pool.runtime().block_on(async move {
             let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
-            let (tx, head) = begin_space_write_tx(&mut client, &schema, TxMode::Derivation).await?;
+            let (tx, head) = ctx_c
+                .begin_space_write_tx(&mut client, TxMode::Derivation)
+                .await?;
             check_graph_applied(&tx, &schema, head.doc_rev, applied).await?;
             let s = schema.as_str();
             tx.execute(&format!("DELETE FROM {s}.graph_nodes"), &[])
@@ -820,10 +825,11 @@ impl GraphStore for PgGraphStore {
         umbel_store::blocking::check()?;
         let pool = self.ctx.pool.inner().clone();
         let schema = self.ctx.schema.clone();
+        let ctx_c = self.ctx.clone();
         self.ctx.pool.runtime().block_on(async move {
             let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
             let tx = begin_read_tx(&mut client, &TxAccess::Read(Vec::new()), true).await?;
-            let _ = check_readable_head(&tx, &schema).await?;
+            let _head = ctx_c.check_readable_head_auth(&tx).await?;
             let s = schema.as_str();
             let rev_i64: i64 = tx
                 .query_one(

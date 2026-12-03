@@ -246,10 +246,333 @@ pub async fn begin_space_write_tx<'a>(
     schema: &SchemaName,
     mode: TxMode,
 ) -> Result<(Transaction<'a>, HeadRow), StoreError> {
+    begin_space_write_tx_bound(client, schema, mode, None).await
+}
+
+/// Like [`begin_space_write_tx`], and when `bound_store_id` is `Some(expected)` also verifies
+/// inside the `head FOR UPDATE` transaction that `head.store_id == expected`, preventing a
+/// retained store handle from mutating a replaced or round-tripped space incarnation.
+pub(crate) async fn begin_space_write_tx_bound<'a>(
+    client: &'a mut Client,
+    schema: &SchemaName,
+    mode: TxMode,
+    bound_store_id: Option<&str>,
+) -> Result<(Transaction<'a>, HeadRow), StoreError> {
     let tx = begin_write_tx(client, mode).await?;
     let head = lock_head(&tx, schema).await?;
     ensure_writable(&head)?;
+    ensure_not_unswitched_move_target(&tx, &head).await?;
+    if let Some(expected) = bound_store_id
+        && head.store_id != expected
+    {
+        return Err(StoreError::Busy);
+    }
     Ok((tx, head))
+}
+
+/// Reject ordinary writes against a PostgreSQL space whose `head.store_id` names a move target
+/// (`mv:<move_id>:<nonce>`) whose `umbel_meta.moves` row has not reached `'switched'` or
+/// `'retired'`, or whose JSON payload disagrees with the plain `state` column (`#248`, `#252`).
+pub(crate) async fn ensure_not_unswitched_move_target<C: GenericClient>(
+    client: &C,
+    head: &HeadRow,
+) -> Result<(), StoreError> {
+    if !head.store_id.starts_with("mv:") {
+        return Ok(());
+    }
+    let Some(move_id) = crate::moves::parse_move_bound_store_id(&head.store_id) else {
+        return Err(StoreError::Corrupt(format!(
+            "malformed move-bound head.store_id `{}`",
+            head.store_id
+        )));
+    };
+    let row = client
+        .query_opt(
+            "SELECT state, record_json FROM umbel_meta.moves WHERE move_id OPERATOR(pg_catalog.=) $1",
+            &[&move_id],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+    let Some(row) = row else {
+        return Err(StoreError::Corrupt(format!(
+            "move-bound store `{}` is missing its umbel_meta.moves row `{move_id}`",
+            head.store_id
+        )));
+    };
+    let state: String = row.get(0);
+    let record_json: Vec<u8> = row.get(1);
+    let val: serde_json::Value = serde_json::from_slice(&record_json)
+        .map_err(|e| StoreError::Corrupt(format!("move record JSON is malformed: {e}")))?;
+    if val.get("state").and_then(serde_json::Value::as_str) != Some(state.as_str()) {
+        return Err(StoreError::Corrupt(
+            "umbel_meta.moves.state disagrees with record_json.state".to_owned(),
+        ));
+    }
+    if let Some(to_sid) = val
+        .get("to")
+        .and_then(|t| t.get("storeId"))
+        .and_then(serde_json::Value::as_str)
+        && to_sid != head.store_id
+    {
+        return Err(StoreError::Corrupt(
+            "umbel_meta.moves record_json.to.storeId disagrees with head.store_id".to_owned(),
+        ));
+    }
+    match state.as_str() {
+        "switched" | "retired" => Ok(()),
+        "copying" | "verified" | "aborted" => Err(StoreError::Busy),
+        other => Err(StoreError::Corrupt(format!(
+            "unknown move state `{other}` in umbel_meta.moves"
+        ))),
+    }
+}
+
+/// Authenticate a move-bound PostgreSQL space (`head.store_id` starting with `"mv:"`) against its
+/// `umbel_meta.moves` row: verifies HMAC-SHA256 MAC under `attest_key`, checks `move_id`, `state`,
+/// `space_lookup`, `mac`, `to.storeId`, and `to.backend` agreement (returning `StoreError::Corrupt`
+/// on any disagreement per section 2.3), and admits reads/snapshots/writes ONLY when the
+/// authenticated state is `'switched'` or `'retired'` (`#248`, `#252`, `#253`, `#264`).
+pub(crate) async fn ensure_mv_store_authenticated<C: GenericClient>(
+    client: &C,
+    head: &HeadRow,
+    space: &str,
+    backend_id: &str,
+    attest_key: &[u8; 32],
+    expected_space_lookup: &[u8],
+) -> Result<(), StoreError> {
+    ensure_mv_store_authenticated_states(
+        client,
+        head,
+        space,
+        backend_id,
+        attest_key,
+        expected_space_lookup,
+        &["switched", "retired"],
+    )
+    .await
+}
+
+/// Like [`ensure_mv_store_authenticated`], allowing caller-specified authenticated move states
+/// (used by explicit move-bound writer/verifier handles during `copying` and `verified`, `#264`).
+pub(crate) async fn ensure_mv_store_authenticated_states<C: GenericClient>(
+    client: &C,
+    head: &HeadRow,
+    space: &str,
+    backend_id: &str,
+    attest_key: &[u8; 32],
+    expected_space_lookup: &[u8],
+    allowed_states: &[&str],
+) -> Result<(), StoreError> {
+    ensure_mv_store_authenticated_states_locked(
+        client,
+        head,
+        space,
+        backend_id,
+        attest_key,
+        expected_space_lookup,
+        allowed_states,
+        false,
+    )
+    .await
+}
+
+/// Authenticated identity fields extracted from a verified `umbel_meta.moves` row.
+#[derive(Debug, Clone)]
+pub(crate) struct AuthenticatedMoveRow {
+    pub(crate) state: String,
+    pub(crate) to_backend: String,
+    pub(crate) to_store_id: String,
+}
+
+/// Authenticate one `umbel_meta.moves` row under `attest_key`: verifies that `record_json` omits
+/// plaintext `space`, recomputes HMAC-SHA256 over canonical JSON (with `space` re-injected),
+/// checks `mac`, `move_id`, `state`, `space_lookup`, and any expected `to.backend` / `to.storeId`,
+/// and rejects unknown move states with [`StoreError::Corrupt`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn authenticate_stored_move_row(
+    expected_move_id: &str,
+    row_move_id: &str,
+    row_space_lookup: &[u8],
+    row_state: &str,
+    record_json: &[u8],
+    row_mac: &[u8],
+    space: &str,
+    expected_backend: Option<&str>,
+    expected_store_id: Option<&str>,
+    attest_key: &[u8; 32],
+    expected_space_lookup: &[u8],
+) -> Result<AuthenticatedMoveRow, StoreError> {
+    let mut val: serde_json::Value = serde_json::from_slice(record_json)
+        .map_err(|e| StoreError::Corrupt(format!("move record JSON is malformed: {e}")))?;
+    let obj = val
+        .as_object_mut()
+        .ok_or_else(|| StoreError::Corrupt("move record must be a JSON object".to_owned()))?;
+    if obj.contains_key("space") {
+        return Err(StoreError::Corrupt(
+            "umbel_meta.moves.record_json must not store plaintext space id".to_owned(),
+        ));
+    }
+    obj.insert(
+        "space".to_owned(),
+        serde_json::Value::String(space.to_owned()),
+    );
+    let mac_str = obj
+        .get("mac")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| StoreError::Corrupt("move record missing mac field".to_owned()))?;
+    let hex = mac_str.strip_prefix("hmac-sha256:").ok_or_else(|| {
+        StoreError::Corrupt("move record mac missing hmac-sha256 prefix".to_owned())
+    })?;
+    if hex.len() != 64 {
+        return Err(StoreError::Corrupt(
+            "move record mac must be 64 hex chars".to_owned(),
+        ));
+    }
+    let mut raw_mac = [0u8; 32];
+    for (idx, chunk) in hex.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+        let s = std::str::from_utf8(chunk)
+            .map_err(|_| StoreError::Corrupt("move record mac invalid utf8".to_owned()))?;
+        raw_mac[idx] = u8::from_str_radix(s, 16)
+            .map_err(|_| StoreError::Corrupt("move record mac invalid hex".to_owned()))?;
+    }
+    if row_mac != raw_mac.as_slice() {
+        return Err(StoreError::Corrupt(
+            "umbel_meta.moves.mac column disagrees with record_json mac".to_owned(),
+        ));
+    }
+    let mut unsigned = obj.clone();
+    unsigned.remove("mac");
+    let canonical = umbel_store::canonical_json(&serde_json::Value::Object(unsigned));
+    crate::seal::verify_attest_mac(attest_key, canonical.as_bytes(), &raw_mac).map_err(|_| {
+        StoreError::Corrupt(
+            "move record MAC verification failed under the keyring attest key".to_owned(),
+        )
+    })?;
+
+    if row_move_id != expected_move_id
+        || obj.get("id").and_then(serde_json::Value::as_str) != Some(expected_move_id)
+    {
+        return Err(StoreError::Corrupt(
+            "umbel_meta.moves.move_id disagrees with record_json.id".to_owned(),
+        ));
+    }
+    if obj.get("state").and_then(serde_json::Value::as_str) != Some(row_state) {
+        return Err(StoreError::Corrupt(
+            "umbel_meta.moves.state disagrees with signed record_json.state".to_owned(),
+        ));
+    }
+    if row_space_lookup != expected_space_lookup {
+        return Err(StoreError::Corrupt(
+            "umbel_meta.moves.space_lookup disagrees with space".to_owned(),
+        ));
+    }
+    let to_obj = obj
+        .get("to")
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(|| StoreError::Corrupt("move record missing `to` object".to_owned()))?;
+    let to_store_id = to_obj
+        .get("storeId")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| StoreError::Corrupt("move record missing `to.storeId`".to_owned()))?
+        .to_owned();
+    let to_backend = to_obj
+        .get("backend")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| StoreError::Corrupt("move record missing `to.backend`".to_owned()))?
+        .to_owned();
+    if let Some(exp_sid) = expected_store_id
+        && to_store_id != exp_sid
+    {
+        return Err(StoreError::Corrupt(
+            "move record to.storeId disagrees with live head.store_id".to_owned(),
+        ));
+    }
+    if let Some(exp_backend) = expected_backend
+        && to_backend != exp_backend
+    {
+        return Err(StoreError::Corrupt(
+            "move record to.backend disagrees with backend id".to_owned(),
+        ));
+    }
+    if !matches!(
+        row_state,
+        "copying" | "verified" | "switched" | "retired" | "aborted"
+    ) {
+        return Err(StoreError::Corrupt(format!(
+            "unknown move state `{row_state}` in umbel_meta.moves"
+        )));
+    }
+    Ok(AuthenticatedMoveRow {
+        state: row_state.to_owned(),
+        to_backend,
+        to_store_id,
+    })
+}
+
+/// Like [`ensure_mv_store_authenticated_states`], optionally taking `FOR UPDATE` on the
+/// `umbel_meta.moves` row so copy-write transactions lock and authenticate the row atomically
+/// AFTER locking `<schema>.head` (`#273`, `#277`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn ensure_mv_store_authenticated_states_locked<C: GenericClient>(
+    client: &C,
+    head: &HeadRow,
+    space: &str,
+    backend_id: &str,
+    attest_key: &[u8; 32],
+    expected_space_lookup: &[u8],
+    allowed_states: &[&str],
+    lock_for_update: bool,
+) -> Result<(), StoreError> {
+    if !head.store_id.starts_with("mv:") {
+        return Ok(());
+    }
+    let Some(move_id) = crate::moves::parse_move_bound_store_id(&head.store_id) else {
+        return Err(StoreError::Corrupt(format!(
+            "malformed move-bound head.store_id `{}`",
+            head.store_id
+        )));
+    };
+    let sql = if lock_for_update {
+        "SELECT move_id, space_lookup, state, record_json, mac \
+         FROM umbel_meta.moves WHERE move_id OPERATOR(pg_catalog.=) $1 FOR UPDATE"
+    } else {
+        "SELECT move_id, space_lookup, state, record_json, mac \
+         FROM umbel_meta.moves WHERE move_id OPERATOR(pg_catalog.=) $1"
+    };
+    let row = client
+        .query_opt(sql, &[&move_id])
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+    let Some(row) = row else {
+        return Err(StoreError::Corrupt(format!(
+            "move-bound store `{}` is missing its umbel_meta.moves row `{move_id}`",
+            head.store_id
+        )));
+    };
+    let row_move_id: String = row.get(0);
+    let row_space_lookup: Vec<u8> = row.get(1);
+    let row_state: String = row.get(2);
+    let record_json: Vec<u8> = row.get(3);
+    let row_mac: Vec<u8> = row.get(4);
+
+    let auth = authenticate_stored_move_row(
+        move_id,
+        &row_move_id,
+        &row_space_lookup,
+        &row_state,
+        &record_json,
+        &row_mac,
+        space,
+        Some(backend_id),
+        Some(head.store_id.as_str()),
+        attest_key,
+        expected_space_lookup,
+    )?;
+    if allowed_states.contains(&auth.state.as_str()) {
+        Ok(())
+    } else {
+        Err(StoreError::Busy)
+    }
 }
 
 const HEAD_SELECT_COLS: &str = "doc_rev, memory_rev, current_epoch, live_epochs, \
@@ -265,6 +588,25 @@ const HEAD_SELECT_COLS: &str = "doc_rev, memory_rev, current_epoch, live_epochs,
 pub async fn lock_head(tx: &Transaction<'_>, schema: &SchemaName) -> Result<HeadRow, StoreError> {
     let sql = format!(
         "SELECT {HEAD_SELECT_COLS} FROM {s}.head WHERE id OPERATOR(pg_catalog.=) 1 FOR UPDATE",
+        s = schema.as_str()
+    );
+    let row = tx
+        .query_opt(&sql, &[])
+        .await
+        .map_err(|e| map_pg_error(&e))?
+        .ok_or_else(|| StoreError::Corrupt(format!("missing {s}.head row", s = schema.as_str())))?;
+    parse_head_row(&row)
+}
+
+/// Lock the space's singleton `<schema>.head` row in shared mode (`SELECT ... FOR SHARE`) so
+/// guarded move-target segment uploads preserve the global `<schema>.head` -> `umbel_meta.moves`
+/// lock order while never colliding with other shared readers (`#270`, `#273`).
+pub(crate) async fn lock_head_share(
+    tx: &Transaction<'_>,
+    schema: &SchemaName,
+) -> Result<HeadRow, StoreError> {
+    let sql = format!(
+        "SELECT {HEAD_SELECT_COLS} FROM {s}.head WHERE id OPERATOR(pg_catalog.=) 1 FOR SHARE",
         s = schema.as_str()
     );
     let row = tx
@@ -541,6 +883,93 @@ fn parse_pg_xact_status(status: Option<&str>) -> PgXactOutcome {
         Some("aborted") => PgXactOutcome::Aborted,
         _ => PgXactOutcome::Unknown,
     }
+}
+
+/// Return `true` when the space holds zero rows across every content, lane, index-segment, and
+/// memory/erasure table and zero applied graph/index/lane revisions.
+///
+/// Allows an empty `PgIndex::open` manifest (`index_atomic` with `index_meta.applied_rev == 0` and
+/// zero `index_files`) so archive import on a freshly opened space stays compatible, while
+/// rejecting any populated erasure cursor (`memory_erasure_outbox`), erase request, marker, key,
+/// partition, lane, or document/graph row.
+pub(crate) async fn is_space_tx_empty(
+    tx: &Transaction<'_>,
+    schema: &SchemaName,
+    head: &HeadRow,
+) -> Result<bool, StoreError> {
+    if head.doc_rev > 0 || head.memory_rev > 0 {
+        return Ok(false);
+    }
+    let s = schema.as_str();
+    for table in [
+        "documents",
+        "doc_standing",
+        "records",
+        "record_kinds",
+        "record_lane",
+        "record_terms",
+        "record_keys",
+        "record_vectors",
+        "record_evidence",
+        "record_charges",
+        "record_decisions",
+        "changes",
+        "graph_nodes",
+        "graph_edges",
+        "index_files",
+        "index_chunks",
+        "memory_records",
+        "memory_versions",
+        "memory_keys",
+        "memory_partitions",
+        "memory_terms",
+        "memory_changes",
+        "memory_markers",
+        "memory_erase_requests",
+        "memory_erasure_outbox",
+    ] {
+        let has_any: bool = tx
+            .query_one(&format!("SELECT EXISTS (SELECT 1 FROM {s}.{table})"), &[])
+            .await
+            .map_err(|e| map_pg_error(&e))?
+            .get(0);
+        if has_any {
+            return Ok(false);
+        }
+    }
+    let graph_rev: i64 = tx
+        .query_one(
+            &format!("SELECT rev FROM {s}.graph_applied WHERE id OPERATOR(pg_catalog.=) 1"),
+            &[],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?
+        .get(0);
+    if graph_rev != 0 {
+        return Ok(false);
+    }
+    let index_applied_rev: i64 = tx
+        .query_one(
+            &format!("SELECT applied_rev FROM {s}.index_meta WHERE id OPERATOR(pg_catalog.=) 1"),
+            &[],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?
+        .get(0);
+    if index_applied_rev != 0 {
+        return Ok(false);
+    }
+    let next_lane: i64 = tx
+        .query_one(
+            &format!(
+                "SELECT next_lane FROM {s}.record_lane_meta WHERE id OPERATOR(pg_catalog.=) 1"
+            ),
+            &[],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?
+        .get(0);
+    Ok(next_lane == 0)
 }
 
 #[cfg(test)]

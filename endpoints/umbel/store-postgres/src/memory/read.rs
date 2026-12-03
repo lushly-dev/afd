@@ -14,7 +14,7 @@ use umbel_store::{AccessSet, Authority, MemoryClass, ReaderFilter, Rev, StoreErr
 use crate::error::{map_pg_error, map_pool_error};
 use crate::seal::{LookupDomain, lookup_value, partition_lookup_value};
 use crate::space::{EpochKeyMap, MAX_EPOCH_RETRIES, rev_to_i64, sorted_epochs};
-use crate::tx::{TxAccess, begin_read_tx, check_readable_head};
+use crate::tx::{TxAccess, begin_read_tx};
 
 use super::codec::{
     CHANGE_SELECT, KEY_SELECT, OpenedKeyRow, PARTITION_SELECT, RECORD_COL_COUNT,
@@ -1151,12 +1151,13 @@ impl PgMemoryStore {
             let preloaded_c = preloaded.clone();
             let owner_c = owner.to_owned();
             let agent_c = agent.map(str::to_owned);
+            let ctx_c = self.ctx.clone();
 
             let outcome: Result<MemoryUsage, Vec<u64>> =
                 self.ctx.pool.runtime().block_on(async move {
                     let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
                     let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
-                    let head = check_readable_head(&tx, &schema_c).await?;
+                    let head = ctx_c.check_readable_head_auth(&tx).await?;
                     require_provisioned(&head)?;
                     let missing: Vec<u64> = head
                         .live_epochs

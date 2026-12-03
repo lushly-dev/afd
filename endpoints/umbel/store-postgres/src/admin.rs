@@ -32,45 +32,14 @@ use crate::index::codec::{
 use crate::index::directory::{META_FILE, PinnedSnapshot};
 use crate::index::{PgIndex, remove_space_index_cache};
 use crate::keyservice::now_ms;
+use crate::moves::RETIRE_DATA_TABLES;
 use crate::rotation::RotationLease;
 use crate::schema::{SCHEMA_VERSION, SchemaName};
 use crate::space::{
     EpochKeyMap, MAX_EPOCH_RETRIES, PgSpaceContext, crash_point, parse_rev_i64, parse_rfc3339_ms,
     sorted_epochs,
 };
-use crate::tx::{
-    TxAccess, TxMode, begin_read_tx, begin_write_tx, check_readable_head, lock_head, read_head_raw,
-};
-
-/// Non-`head` per-space data tables deleted during retirement step 3, in FK-safe order.
-const RETIRE_DATA_TABLES: &[&str] = &[
-    "documents",
-    "doc_standing",
-    "record_terms",
-    "record_keys",
-    "record_vectors",
-    "record_evidence",
-    "record_charges",
-    "record_decisions",
-    "record_lane",
-    "record_kinds",
-    "records",
-    "changes",
-    "graph_nodes",
-    "graph_edges",
-    "index_chunks",
-    "index_files",
-    "index_atomic",
-    "memory_terms",
-    "memory_versions",
-    "memory_records",
-    "memory_keys",
-    "memory_partitions",
-    "memory_changes",
-    "memory_markers",
-    "memory_erase_requests",
-    "memory_erasure_outbox",
-];
+use crate::tx::{TxAccess, TxMode, begin_read_tx, begin_write_tx, lock_head, read_head_raw};
 
 /// PostgreSQL [`StoreAdmin`] handle for one space (phase 6 specification, section 3.1).
 #[derive(Debug, Clone)]
@@ -141,15 +110,7 @@ impl PgSpaceAdmin {
     /// or database/keyring errors.
     pub fn open_and_roll_forward(&self) -> Result<(), StoreError> {
         umbel_store::blocking::check()?;
-        let pool = self.ctx.pool.inner().clone();
-        let schema = self.ctx.schema.clone();
-        let head = self.ctx.pool.runtime().block_on(async move {
-            let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
-            let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
-            let head = read_head_raw(&tx, &schema).await?;
-            tx.commit().await.map_err(|e| map_pg_error(&e))?;
-            Ok(head)
-        })?;
+        let head = crate::moves::open_head_auth_and_pin(&self.ctx)?;
         let mut retired_target = head.retired_target;
         let mut needs_roll_forward = head.retired_move_id.is_some() && !head.retired_complete;
         if head.retired_move_id.is_none() {
@@ -208,7 +169,7 @@ impl PgSpaceAdmin {
     /// 2. Destroy all epoch keys for this schema in the keyring (and unreferenced period keys).
     /// 3. Delete all data rows from all non-`head` space tables and reset counters.
     /// 4. Mark `retired_complete = true` in `<schema>.head` and `umbel_meta.spaces`.
-    fn finish_retire_locked(&self, lease: &RotationLease) -> Result<(), StoreError> {
+    pub(crate) fn finish_retire_locked(&self, lease: &RotationLease) -> Result<(), StoreError> {
         // Step 2: destroy every epoch key for this schema immediately (no recovery window).
         let (backend, bid, s) = (
             self.ctx.keyring.backend(),
@@ -225,6 +186,7 @@ impl PgSpaceAdmin {
             .resume_pending_destructions_detailed(Some((bid, s)))
             .map_err(|e| e.error)?;
         let _ = backend.purge_pending_creates(bid, s)?;
+        crash_point("retire-keys");
 
         // Step 3: delete all data rows, reset counters, and mark umbel_meta.epochs destroyed.
         let schema = self.ctx.schema.clone();
@@ -296,6 +258,7 @@ impl PgSpaceAdmin {
         // failure surfaces for retry via `retire_resume` / `open_and_roll_forward`.
         self.ctx.id_cache.mark_retired();
         self.remove_local_index_cache()?;
+        crash_point("retire-delete");
 
         // Step 4: record completion durably on `<schema>.head` and `umbel_meta.spaces`.
         let schema = self.ctx.schema.clone();
@@ -527,12 +490,13 @@ impl StoreAdmin for PgSpaceAdmin {
             let reader_c = reader.clone();
             let keys_c = keys.clone();
             let preloaded_c = preloaded.clone();
+            let ctx_c = self.ctx.clone();
 
             let outcome: Result<ShowSnapshot, Vec<u64>> =
                 self.ctx.pool.runtime().block_on(async move {
                     let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
                     let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
-                    let head = check_readable_head(&tx, &schema_c).await?;
+                    let head = ctx_c.check_readable_head_auth(&tx).await?;
                     let missing: Vec<u64> = head
                         .live_epochs
                         .iter()
@@ -781,12 +745,13 @@ impl StoreAdmin for PgSpaceAdmin {
             let space_c = space_id.clone();
             let keys_c = keys.clone();
             let preloaded_c = preloaded.clone();
+            let ctx_c = self.ctx.clone();
 
             let outcome: Result<(CheckReport, Vec<String>), Vec<u64>> =
                 self.ctx.pool.runtime().block_on(async move {
                     let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
                     let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
-                    let head = check_readable_head(&tx, &schema_c).await?;
+                    let head = ctx_c.check_readable_head_auth(&tx).await?;
                     let missing: Vec<u64> = head
                         .live_epochs
                         .iter()
@@ -1259,18 +1224,12 @@ impl StoreAdmin for PgSpaceAdmin {
         let frozen_at_ms = validate_freeze_mark(&mark)?;
         let pool = self.ctx.pool.inner().clone();
         let schema = self.ctx.schema.clone();
+        let ctx_c = self.ctx.clone();
         self.ctx.pool.runtime().block_on(async move {
             let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
-            let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
-            let head = lock_head(&tx, &schema).await?;
-            if head.retired_move_id.is_some() {
-                return Err(StoreError::Retired {
-                    to: head.retired_target,
-                });
-            }
-            if head.frozen_move_id.is_some() {
-                return Err(StoreError::Frozen);
-            }
+            let (tx, _head) = ctx_c
+                .begin_space_write_tx(&mut client, TxMode::Admin)
+                .await?;
             let s = schema.as_str();
             let now = now_ms();
             tx.execute(
@@ -1300,6 +1259,7 @@ impl StoreAdmin for PgSpaceAdmin {
         umbel_store::blocking::check()?;
         let pool = self.ctx.pool.inner().clone();
         let schema = self.ctx.schema.clone();
+        let bound_store_id = self.ctx.bound_store_id().map(str::to_owned);
         self.ctx.pool.runtime().block_on(async move {
             let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
             let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
@@ -1308,6 +1268,11 @@ impl StoreAdmin for PgSpaceAdmin {
                 return Err(StoreError::Retired {
                     to: head.retired_target,
                 });
+            }
+            if let Some(expected) = bound_store_id.as_deref()
+                && head.store_id != expected
+            {
+                return Err(StoreError::Busy);
             }
             let s = schema.as_str();
             let now = now_ms();
@@ -1357,6 +1322,7 @@ impl StoreAdmin for PgSpaceAdmin {
         // Step 1: durably write the retired mark (completed = false) before destroying any key or
         // deleting any row. From commit, every handle in every process answers `Retired`.
         let schema = self.ctx.schema.clone();
+        let bound_store_id = self.ctx.bound_store_id().map(str::to_owned);
         let move_id = mark.move_id.clone();
         let target_backend = mark.target_backend.clone();
         let mark_result: Result<(), StoreError> =
@@ -1364,7 +1330,17 @@ impl StoreAdmin for PgSpaceAdmin {
                 let mut client = client_mutex.lock().await;
                 let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
                 let head = lock_head(&tx, &schema).await?;
-                if head.retired_complete {
+                if let Some(expected) = bound_store_id.as_deref()
+                    && head.store_id != expected
+                {
+                    return Err(StoreError::Busy);
+                }
+                if head.retired_complete
+                    || head
+                        .retired_move_id
+                        .as_deref()
+                        .is_some_and(|id| id != move_id)
+                {
                     return Err(StoreError::Retired {
                         to: head.retired_target,
                     });
@@ -1418,27 +1394,31 @@ impl StoreAdmin for PgSpaceAdmin {
         umbel_store::blocking::check()?;
         let lease = RotationLease::acquire(&self.ctx.pool, &self.ctx.schema)?;
         let schema = self.ctx.schema.clone();
-        let pending = lease.conn().with_client(move |client_mutex| async move {
+        let state = lease.conn().with_client(move |client_mutex| async move {
             let mut client = client_mutex.lock().await;
             let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
             let head = read_head_raw(&tx, &schema).await?;
             tx.commit().await.map_err(|e| map_pg_error(&e))?;
-            Ok(head.retired_move_id.is_some() && !head.retired_complete)
+            Ok((head.retired_move_id.is_some(), head.retired_complete))
         });
-        let needs_finish = match pending {
+        let (is_retired, retired_complete) = match state {
             Ok(v) => v,
             Err(err) => {
                 lease.release();
                 return Err(err);
             }
         };
-        if !needs_finish {
+        if !is_retired {
             lease.release();
             return Ok(false);
         }
-        let res = self.finish_retire_locked(&lease);
+        let res = if retired_complete {
+            crate::moves::cleanup_retired_orphan_epochs_locked(&self.ctx, &lease)
+        } else {
+            self.finish_retire_locked(&lease).map(|()| true)
+        };
         lease.release();
-        res.map(|()| true)
+        res
     }
 
     fn keys(&self) -> Result<Box<dyn KeyAdmin>, StoreError> {
@@ -1447,51 +1427,64 @@ impl StoreAdmin for PgSpaceAdmin {
     }
 }
 
-fn validate_freeze_mark(mark: &FreezeMark) -> Result<i64, StoreError> {
-    if mark.move_id.is_empty() || mark.target_backend.is_empty() || mark.frozen_at.is_empty() {
-        return Err(StoreError::invalid(
-            "freeze mark requires non-empty moveId, targetBackend and frozenAt",
-        ));
+fn validate_move_mark(
+    kind: &str,
+    move_id: &str,
+    target_backend: &str,
+    ts: &str,
+    ts_field: &str,
+) -> Result<i64, StoreError> {
+    if move_id.is_empty() || target_backend.is_empty() || ts.is_empty() {
+        return Err(StoreError::invalid(format!(
+            "{kind} mark requires non-empty moveId, targetBackend and {ts_field}"
+        )));
     }
-    parse_rfc3339_ms(&mark.frozen_at).ok_or_else(|| {
-        StoreError::invalid(format!("invalid freeze timestamp `{}`", mark.frozen_at))
-    })
+    parse_rfc3339_ms(ts)
+        .ok_or_else(|| StoreError::invalid(format!("invalid {kind} timestamp `{ts}`")))
 }
 
-fn validate_retired_mark(mark: &RetiredMark) -> Result<i64, StoreError> {
-    if mark.move_id.is_empty() || mark.target_backend.is_empty() || mark.retired_at.is_empty() {
-        return Err(StoreError::invalid(
-            "retired mark requires non-empty moveId, targetBackend and retiredAt",
-        ));
+fn validate_freeze_mark(mark: &FreezeMark) -> Result<i64, StoreError> {
+    validate_move_mark(
+        "freeze",
+        &mark.move_id,
+        &mark.target_backend,
+        &mark.frozen_at,
+        "frozenAt",
+    )
+}
+
+pub(crate) fn validate_retired_mark(mark: &RetiredMark) -> Result<i64, StoreError> {
+    validate_move_mark(
+        "retired",
+        &mark.move_id,
+        &mark.target_backend,
+        &mark.retired_at,
+        "retiredAt",
+    )
+}
+
+fn make_finding(
+    id: &str,
+    severity: CheckSeverity,
+    message: impl Into<String>,
+    suggestion: Option<&str>,
+) -> CheckFinding {
+    CheckFinding {
+        id: id.to_owned(),
+        severity,
+        message: message.into(),
+        suggestion: suggestion.map(str::to_owned),
     }
-    parse_rfc3339_ms(&mark.retired_at).ok_or_else(|| {
-        StoreError::invalid(format!("invalid retired timestamp `{}`", mark.retired_at))
-    })
 }
 
 fn finding_pass(id: &str, message: impl Into<String>) -> CheckFinding {
-    CheckFinding {
-        id: id.to_owned(),
-        severity: CheckSeverity::Pass,
-        message: message.into(),
-        suggestion: None,
-    }
+    make_finding(id, CheckSeverity::Pass, message, None)
 }
 
 fn finding_warn(id: &str, message: impl Into<String>, suggestion: &str) -> CheckFinding {
-    CheckFinding {
-        id: id.to_owned(),
-        severity: CheckSeverity::Warn,
-        message: message.into(),
-        suggestion: Some(suggestion.to_owned()),
-    }
+    make_finding(id, CheckSeverity::Warn, message, Some(suggestion))
 }
 
 fn finding_fail(id: &str, message: impl Into<String>, suggestion: &str) -> CheckFinding {
-    CheckFinding {
-        id: id.to_owned(),
-        severity: CheckSeverity::Fail,
-        message: message.into(),
-        suggestion: Some(suggestion.to_owned()),
-    }
+    make_finding(id, CheckSeverity::Fail, message, Some(suggestion))
 }

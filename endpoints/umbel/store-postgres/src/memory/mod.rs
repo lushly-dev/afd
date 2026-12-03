@@ -32,7 +32,7 @@ use umbel_store::{KeyAdmin, ReaderFilter, Rev, StoreError};
 
 use crate::error::{map_pg_error, map_pool_error};
 use crate::space::{PgSpaceContext, parse_rev_i64};
-use crate::tx::{HeadRow, TxAccess, begin_read_tx, check_readable_head};
+use crate::tx::{HeadRow, TxAccess, begin_read_tx};
 
 /// PostgreSQL-backed [`MemoryStore`] for one Umbel space (phase 6 specification, section 4.9).
 #[derive(Clone, Debug)]
@@ -71,10 +71,11 @@ impl PgMemoryStore {
         umbel_store::blocking::check()?;
         let pool = self.ctx.pool.inner().clone();
         let schema = self.ctx.schema.clone();
+        let ctx_c = self.ctx.clone();
         let (destroyed, orphans, absent) = self.ctx.pool.runtime().block_on(async move {
             let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
             let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
-            let head = check_readable_head(&tx, &schema).await?;
+            let head = ctx_c.check_readable_head_auth(&tx).await?;
             require_provisioned(&head)?;
             let s = schema.as_str();
             let destroyed_i64: i64 = tx

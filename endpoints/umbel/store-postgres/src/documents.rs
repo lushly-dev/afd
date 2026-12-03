@@ -37,7 +37,7 @@ use crate::space::{
     ListScope, MAX_EPOCH_RETRIES, PgSpaceContext, SortedIdKey, all_epoch_lookups,
     many_epoch_lookups, parse_epoch_i64, parse_rev_i64, reader_digest, rev_to_i64, sorted_epochs,
 };
-use crate::tx::{TxAccess, TxMode, begin_space_write_tx, next_doc_rev};
+use crate::tx::{TxAccess, TxMode, next_doc_rev};
 
 /// PostgreSQL [`DocumentStore`] for one space (phase 6 specification, sections 4.3–4.7).
 #[derive(Debug, Clone)]
@@ -104,12 +104,14 @@ impl PgDocumentStore {
             let doc_c = doc.clone();
             let expect_c = expect.clone();
             let keys_c = keys.clone();
+            let ctx_c = self.ctx.clone();
 
             let outcome: Result<DocMeta, Vec<u64>> =
                 self.ctx.pool.runtime().block_on(async move {
                     let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                    let (tx, head) =
-                        begin_space_write_tx(&mut client, &schema_c, TxMode::Derivation).await?;
+                    let (tx, head) = ctx_c
+                        .begin_space_write_tx(&mut client, TxMode::Derivation)
+                        .await?;
 
                     let mut missing = Vec::new();
                     if !keys_c.contains_key(&head.current_epoch) {
@@ -388,11 +390,13 @@ impl DocumentStore for PgDocumentStore {
             let doc_id = doc.to_owned();
             let hash_c = hash.clone();
             let keys_c = keys.clone();
+            let ctx_c = self.ctx.clone();
 
             let outcome: Result<bool, Vec<u64>> = self.ctx.pool.runtime().block_on(async move {
                 let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                let (tx, head) =
-                    begin_space_write_tx(&mut client, &schema_c, TxMode::Derivation).await?;
+                let (tx, head) = ctx_c
+                    .begin_space_write_tx(&mut client, TxMode::Derivation)
+                    .await?;
                 let mut missing = Vec::new();
                 if !keys_c.contains_key(&head.current_epoch) {
                     missing.push(head.current_epoch);
@@ -555,11 +559,13 @@ impl DocumentStore for PgDocumentStore {
             let expect_c = expect.clone();
             let env_c = envelope.clone();
             let keys_c = keys.clone();
+            let ctx_c = self.ctx.clone();
 
             let outcome: Result<Rev, Vec<u64>> = self.ctx.pool.runtime().block_on(async move {
                 let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                let (tx, head) =
-                    begin_space_write_tx(&mut client, &schema_c, TxMode::Derivation).await?;
+                let (tx, head) = ctx_c
+                    .begin_space_write_tx(&mut client, TxMode::Derivation)
+                    .await?;
                 let mut missing = Vec::new();
                 if !keys_c.contains_key(&head.current_epoch) {
                     missing.push(head.current_epoch);

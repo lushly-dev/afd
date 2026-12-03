@@ -14,7 +14,7 @@ use umbel_store::outbox::{ErasureNotice, MAX_NOTICE_IDS};
 use crate::error::{map_pg_error, map_pool_error};
 use crate::seal::{LookupDomain, lookup_value};
 use crate::space::{EpochKeyMap, MAX_EPOCH_RETRIES, crash_point, sorted_epochs};
-use crate::tx::{TxAccess, TxMode, begin_read_tx, begin_space_write_tx, check_readable_head};
+use crate::tx::{TxAccess, TxMode, begin_read_tx};
 
 use super::codec::{
     DRY_RUN_REQUEST_PREFIX, ERASE_REQ_SELECT, MARKER_ERASE_TARGET, MARKER_SELECT,
@@ -57,12 +57,13 @@ impl PgMemoryStore {
             let preloaded_c = preloaded.clone();
             let owners_c = owners.to_vec();
             let ids_c = ids.map(|s| s.to_vec());
+            let ctx_c = self.ctx.clone();
 
             let outcome: Result<Vec<EraseTarget>, Vec<u64>> =
                 self.ctx.pool.runtime().block_on(async move {
                     let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
                     let tx = begin_read_tx(&mut client, &TxAccess::Erase, true).await?;
-                    let head = check_readable_head(&tx, &schema_c).await?;
+                    let head = ctx_c.check_readable_head_auth(&tx).await?;
                     require_provisioned(&head)?;
                     let missing: Vec<u64> = head
                         .live_epochs
@@ -126,11 +127,13 @@ impl PgMemoryStore {
             let preloaded_c = preloaded.clone();
             let req_c = req.clone();
 
+            let ctx_c = self.ctx.clone();
             let outcome: Result<(EraseOutcome, bool), Vec<u64>> =
                 self.ctx.pool.runtime().block_on(async move {
                     let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                    let (tx, head) =
-                        begin_space_write_tx(&mut client, &schema_c, TxMode::Erase).await?;
+                    let (tx, head) = ctx_c
+                        .begin_space_write_tx(&mut client, TxMode::Erase)
+                        .await?;
                     require_provisioned(&head)?;
                     let missing: Vec<u64> = head
                         .live_epochs
@@ -295,10 +298,12 @@ impl PgMemoryStore {
             let preloaded_c = preloaded.clone();
             let req_c = req.clone();
 
+            let ctx_c = self.ctx.clone();
             let outcome: Result<(), Vec<u64>> = self.ctx.pool.runtime().block_on(async move {
                 let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                let (tx, head) =
-                    begin_space_write_tx(&mut client, &schema_c, TxMode::Admin).await?;
+                let (tx, head) = ctx_c
+                    .begin_space_write_tx(&mut client, TxMode::Admin)
+                    .await?;
                 require_provisioned(&head)?;
                 let missing: Vec<u64> = head
                     .live_epochs
@@ -401,13 +406,14 @@ impl PgMemoryStore {
             let preloaded_c = preloaded.clone();
             let id_c = id.to_owned();
 
+            let ctx_c = self.ctx.clone();
             let outcome: Result<Option<EraseRequest>, Vec<u64>> =
                 self.ctx.pool.runtime().block_on(async move {
                     let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
                     let s = schema_c.as_str();
                     if frozen {
                         let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
-                        let head = check_readable_head(&tx, &schema_c).await?;
+                        let head = ctx_c.check_readable_head_auth(&tx).await?;
                         require_provisioned(&head)?;
                         let missing: Vec<u64> = head
                             .live_epochs
@@ -438,8 +444,9 @@ impl PgMemoryStore {
                         };
                     }
 
-                    let (tx, head) =
-                        begin_space_write_tx(&mut client, &schema_c, TxMode::Admin).await?;
+                    let (tx, head) = ctx_c
+                        .begin_space_write_tx(&mut client, TxMode::Admin)
+                        .await?;
                     require_provisioned(&head)?;
                     let missing: Vec<u64> = head
                         .live_epochs
@@ -500,9 +507,12 @@ impl PgMemoryStore {
         let schema = self.ctx.schema.clone();
         let id_c = id.to_owned();
 
+        let ctx_c = self.ctx.clone();
         self.ctx.pool.runtime().block_on(async move {
             let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
-            let (tx, head) = begin_space_write_tx(&mut client, &schema, TxMode::Erase).await?;
+            let (tx, head) = ctx_c
+                .begin_space_write_tx(&mut client, TxMode::Erase)
+                .await?;
             require_provisioned(&head)?;
             let s = schema.as_str();
             let gone = tx
@@ -544,10 +554,12 @@ impl PgMemoryStore {
             let preloaded_c = preloaded.clone();
             let run_c = run.clone();
 
+            let ctx_c = self.ctx.clone();
             let outcome: Result<(), Vec<u64>> = self.ctx.pool.runtime().block_on(async move {
                 let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                let (tx, head) =
-                    begin_space_write_tx(&mut client, &schema_c, TxMode::Admin).await?;
+                let (tx, head) = ctx_c
+                    .begin_space_write_tx(&mut client, TxMode::Admin)
+                    .await?;
                 require_provisioned(&head)?;
                 let missing: Vec<u64> = head
                     .live_epochs
@@ -688,13 +700,14 @@ impl PgMemoryStore {
             let target_c = target.to_owned();
             let plan_c = plan.to_owned();
 
+            let ctx_c = self.ctx.clone();
             let outcome: Result<bool, Vec<u64>> = self.ctx.pool.runtime().block_on(async move {
                 let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
                 let s = schema_c.as_str();
                 let p_hash = plan_hash_bytes(&plan_c);
                 if frozen {
                     let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
-                    let head = check_readable_head(&tx, &schema_c).await?;
+                    let head = ctx_c.check_readable_head_auth(&tx).await?;
                     require_provisioned(&head)?;
                     let missing: Vec<u64> = head
                         .live_epochs
@@ -735,7 +748,7 @@ impl PgMemoryStore {
                 }
 
                 let mode = if take { TxMode::Erase } else { TxMode::Admin };
-                let (tx, head) = begin_space_write_tx(&mut client, &schema_c, mode).await?;
+                let (tx, head) = ctx_c.begin_space_write_tx(&mut client, mode).await?;
                 require_provisioned(&head)?;
                 let missing: Vec<u64> = head
                     .live_epochs
@@ -826,12 +839,13 @@ impl PgMemoryStore {
             let preloaded_c = preloaded.clone();
             let inst_c = instance.to_owned();
             let lim_i64 = i64::from(limit);
+            let ctx_c = self.ctx.clone();
 
             let outcome: Result<Vec<ErasureNotice>, Vec<u64>> =
                 self.ctx.pool.runtime().block_on(async move {
                     let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
                     let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
-                    let head = check_readable_head(&tx, &schema_c).await?;
+                    let head = ctx_c.check_readable_head_auth(&tx).await?;
                     if head.memory_rev == 0 {
                         tx.commit().await.map_err(|e| map_pg_error(&e))?;
                         return Ok(Ok(Vec::new()));
@@ -928,10 +942,11 @@ impl PgMemoryStore {
             let preloaded_c = preloaded.clone();
             let inst_c = instance.to_owned();
 
+            let ctx_c = self.ctx.clone();
             let outcome: Result<(), Vec<u64>> = self.ctx.pool.runtime().block_on(async move {
                 let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
                 let (tx, head) =
-                    begin_space_write_tx(&mut client, &schema_c, TxMode::Admin).await?;
+                    ctx_c.begin_space_write_tx(&mut client, TxMode::Admin).await?;
                 let missing: Vec<u64> = head
                     .live_epochs
                     .iter()
@@ -1043,10 +1058,12 @@ impl PgMemoryStore {
             let keys_c = keys.clone();
             let preloaded_c = preloaded.clone();
 
+            let ctx_c = self.ctx.clone();
             let outcome: Result<(), Vec<u64>> = self.ctx.pool.runtime().block_on(async move {
                 let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                let (tx, head) =
-                    begin_space_write_tx(&mut client, &schema_c, TxMode::Erase).await?;
+                let (tx, head) = ctx_c
+                    .begin_space_write_tx(&mut client, TxMode::Erase)
+                    .await?;
                 require_provisioned(&head)?;
                 let missing: Vec<u64> = head
                     .live_epochs

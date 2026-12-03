@@ -31,7 +31,7 @@ use crate::lane::{
 use crate::schema::SchemaName;
 use crate::seal::{EpochKey, LookupDomain, LookupKey};
 use crate::space::{EpochKeyMap, MAX_EPOCH_RETRIES, PgSpaceContext, all_epoch_lookups, rev_to_i64};
-use crate::tx::{HeadRow, TxMode, begin_space_write_tx, next_doc_rev};
+use crate::tx::{HeadRow, TxMode, next_doc_rev};
 
 /// Step 7.1: ensure `record_kinds` holds a ready declaration row matching `decl`.
 async fn claim_kind(
@@ -362,10 +362,11 @@ pub(crate) fn put_declared_record_impl(
         let target_c = target.clone();
         let keys_c = keys.clone();
 
+        let ctx_c = ctx.clone();
         let outcome: Result<DeclaredPut, Vec<u64>> = ctx.pool.runtime().block_on(async move {
             let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
             let (tx, head) =
-                begin_space_write_tx(&mut client, &schema_c, TxMode::Derivation).await?;
+                ctx_c.begin_space_write_tx(&mut client, TxMode::Derivation).await?;
             let mut missing = Vec::new();
             if !keys_c.contains_key(&head.current_epoch) {
                 missing.push(head.current_epoch);
@@ -942,10 +943,12 @@ pub(crate) fn put_record_vector_impl(
         let blob_c = blob.clone();
         let keys_c = keys.clone();
 
+        let ctx_c = ctx.clone();
         let outcome: Result<bool, Vec<u64>> = ctx.pool.runtime().block_on(async move {
             let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-            let (tx, head) =
-                begin_space_write_tx(&mut client, &schema_c, TxMode::Derivation).await?;
+            let (tx, head) = ctx_c
+                .begin_space_write_tx(&mut client, TxMode::Derivation)
+                .await?;
             let mut missing = Vec::new();
             if !keys_c.contains_key(&head.current_epoch) {
                 missing.push(head.current_epoch);

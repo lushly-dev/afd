@@ -19,7 +19,7 @@ pub(crate) fn map_pg_error(error: &tokio_postgres::Error) -> StoreError {
     }
     if let Some(db) = error.as_db_error() {
         let code = db.code();
-        if *code == SqlState::LOCK_NOT_AVAILABLE {
+        if *code == SqlState::LOCK_NOT_AVAILABLE || *code == SqlState::T_R_DEADLOCK_DETECTED {
             return StoreError::Busy;
         }
         if *code == SqlState::QUERY_CANCELED

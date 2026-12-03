@@ -37,7 +37,7 @@ use crate::space::{
     EpochKeyMap, MAX_EPOCH_RETRIES, PgSpaceContext, all_epoch_lookups, many_epoch_lookups,
     parse_rev_i64, rev_to_i64,
 };
-use crate::tx::{HeadRow, TxAccess, TxMode, begin_space_write_tx, next_doc_rev};
+use crate::tx::{HeadRow, TxAccess, TxMode, next_doc_rev};
 
 /// Persist updated `documents.sealed_meta` and ensure the modified `documents` row is written on
 /// `current_epoch` (phase 6 §4.7 write-after-switch rule). Updates `opened.id_lookup` and
@@ -565,10 +565,12 @@ pub(crate) fn decide_record_impl(
         let reader_c = reader_owned.clone();
         let keys_c = keys.clone();
 
+        let ctx_c = ctx.clone();
         let outcome: Result<Decided, Vec<u64>> = ctx.pool.runtime().block_on(async move {
             let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-            let (tx, head) =
-                begin_space_write_tx(&mut client, &schema_c, TxMode::Derivation).await?;
+            let (tx, head) = ctx_c
+                .begin_space_write_tx(&mut client, TxMode::Derivation)
+                .await?;
             let mut missing = Vec::new();
             if !keys_c.contains_key(&head.current_epoch) {
                 missing.push(head.current_epoch);
@@ -807,10 +809,12 @@ pub(crate) fn mark_document_own_impl(
         let reader_c = reader_owned.clone();
         let keys_c = keys.clone();
 
+        let ctx_c = ctx.clone();
         let outcome: Result<Marked, Vec<u64>> = ctx.pool.runtime().block_on(async move {
             let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-            let (tx, head) =
-                begin_space_write_tx(&mut client, &schema_c, TxMode::Derivation).await?;
+            let (tx, head) = ctx_c
+                .begin_space_write_tx(&mut client, TxMode::Derivation)
+                .await?;
             let mut missing = Vec::new();
             if !keys_c.contains_key(&head.current_epoch) {
                 missing.push(head.current_epoch);
@@ -988,10 +992,12 @@ pub(crate) fn unmark_document_own_impl(
         let reader_c = reader_owned.clone();
         let keys_c = keys.clone();
 
+        let ctx_c = ctx.clone();
         let outcome: Result<Rev, Vec<u64>> = ctx.pool.runtime().block_on(async move {
             let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-            let (tx, head) =
-                begin_space_write_tx(&mut client, &schema_c, TxMode::Derivation).await?;
+            let (tx, head) = ctx_c
+                .begin_space_write_tx(&mut client, TxMode::Derivation)
+                .await?;
             let mut missing = Vec::new();
             if !keys_c.contains_key(&head.current_epoch) {
                 missing.push(head.current_epoch);

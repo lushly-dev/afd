@@ -34,8 +34,8 @@ use crate::rotation_rows::{
 use crate::schema::SchemaName;
 use crate::seal::{EpochKey, LookupKey, derive_space_lookup_key};
 use crate::tx::{
-    HeadRow, TxAccess, TxMode, begin_read_tx, begin_write_tx, check_readable_head, lock_head,
-    read_head_raw,
+    HeadRow, TxAccess, TxMode, begin_read_tx, begin_write_tx, check_readable_head,
+    ensure_not_unswitched_move_target, lock_head, read_head_raw,
 };
 
 /// Maximum rows rewrapped per [`KeyAdmin::rotate_step`] transaction (section 4.7 step 3).
@@ -46,8 +46,8 @@ pub const DEFAULT_ROTATE_HOURS: u64 = 24;
 pub use crate::rotation_ops::RotationLease;
 pub(crate) use crate::rotation_ops::SharedExportLease;
 use crate::rotation_ops::{
-    BeginEpochOutcome, BeginEpochPartialError, DestroyEpochPartialError, ReconcilePartialError,
-    RotateStepPartialError, ensure_space_rotatable, tag_keyring_unavailable,
+    BeginEpochOutcome, BeginEpochPartialError, ReconcilePartialError, RotateStepPartialError,
+    ensure_space_rotatable, tag_keyring_unavailable,
 };
 
 /// PostgreSQL implementation of [`KeyAdmin`] for one space (section 4.7).
@@ -60,6 +60,7 @@ pub struct PgKeyAdmin {
     pub(crate) schema: SchemaName,
     pub(crate) rotate_hours: u64,
     pub(crate) clock: Arc<dyn PgClock>,
+    pub(crate) bound_store_id: Option<Arc<std::sync::OnceLock<String>>>,
     #[cfg(feature = "testkit")]
     pub(crate) commit_fault: crate::tx::CommitFaultSlot,
 }
@@ -93,6 +94,30 @@ impl PgKeyAdmin {
             schema,
             rotate_hours: rotate_hours.max(1),
             clock: system_clock(),
+            bound_store_id: None,
+            #[cfg(feature = "testkit")]
+            commit_fault: crate::tx::new_commit_fault_slot(),
+        }
+    }
+
+    pub(crate) fn new_with_shared_binding(
+        content_pool: PgPool,
+        keyring: Arc<Keyring>,
+        backend_id: impl Into<String>,
+        space_id: impl Into<String>,
+        schema: SchemaName,
+        rotate_hours: u64,
+        bound_store_id: Arc<std::sync::OnceLock<String>>,
+    ) -> Self {
+        Self {
+            content_pool,
+            keyring,
+            backend_id: backend_id.into(),
+            space_id: space_id.into(),
+            schema,
+            rotate_hours: rotate_hours.max(1),
+            clock: system_clock(),
+            bound_store_id: Some(bound_store_id),
             #[cfg(feature = "testkit")]
             commit_fault: crate::tx::new_commit_fault_slot(),
         }
@@ -119,6 +144,21 @@ impl PgKeyAdmin {
 
     pub(crate) fn now_ms(&self) -> i64 {
         self.clock.now_ms()
+    }
+
+    pub(crate) fn bound_store_id_owned(&self) -> Option<String> {
+        self.bound_store_id
+            .as_ref()
+            .and_then(|cell| cell.get().cloned())
+    }
+
+    pub(crate) fn verify_bound_store_id(&self, head: &HeadRow) -> Result<(), StoreError> {
+        if let Some(expected) = self.bound_store_id.as_ref().and_then(|cell| cell.get())
+            && head.store_id != *expected
+        {
+            return Err(StoreError::Busy);
+        }
+        Ok(())
     }
 
     /// Provision epoch `1` for a newly created, empty space — or verify the existing current epoch
@@ -153,17 +193,18 @@ impl PgKeyAdmin {
     }
 
     fn verify_current_epoch_locked(&self, lease: &RotationLease) -> Result<u64, StoreError> {
-        let _ = self
-            .keyring
-            .backend()
-            .resume_pending_destructions_detailed(Some((&self.backend_id, self.schema.as_str())))
-            .map_err(|e| tag_keyring_unavailable(e.error))?;
         let head = self.read_head_on(lease.conn())?;
         if head.retired_move_id.is_some() {
             return Err(StoreError::Retired {
                 to: head.retired_target,
             });
         }
+        self.verify_bound_store_id(&head)?;
+        let _ = self
+            .keyring
+            .backend()
+            .resume_pending_destructions_detailed(Some((&self.backend_id, self.schema.as_str())))
+            .map_err(|e| tag_keyring_unavailable(e.error))?;
         let current = head.current_epoch;
         // Reconcile committed metadata and safely replay any interrupted `destroyed` intents.
         let _ = self.reconcile_keyring_epochs_from_meta(lease.conn(), current)?;
@@ -179,6 +220,7 @@ impl PgKeyAdmin {
 
     fn initialize_epoch_locked(&self, lease: &RotationLease) -> Result<u64, StoreError> {
         let head = self.read_head_on(lease.conn())?;
+        self.verify_bound_store_id(&head)?;
         let current = head.current_epoch;
         let schema = self.schema.clone();
         let already_provisioned: bool =
@@ -190,7 +232,8 @@ impl PgKeyAdmin {
                 let has_meta: bool = tx
                     .query_one(
                         "SELECT EXISTS (SELECT 1 FROM umbel_meta.epochs \
-                     WHERE schema_name OPERATOR(pg_catalog.=) $1)",
+                     WHERE schema_name OPERATOR(pg_catalog.=) $1 \
+                       AND state OPERATOR(pg_catalog.<>) 'created')",
                         &[&s],
                     )
                     .await
@@ -303,6 +346,17 @@ impl PgKeyAdmin {
                 error,
             })
         };
+        // Verify retired/bound/move state BEFORE touching the keyring or replaying destructions.
+        let head = self
+            .read_head_checked_move_on(lease.conn())
+            .map_err(pre_err)?;
+        if head.retired_move_id.is_some() {
+            return Err(pre_err(StoreError::Retired {
+                to: head.retired_target,
+            }));
+        }
+        self.verify_bound_store_id(&head).map_err(pre_err)?;
+
         // Refresh keyring generation and resume any pending destruction scoped to this space.
         let _ = self.keyring.force_refresh().map_err(pre_err)?;
         let _ = self
@@ -310,13 +364,6 @@ impl PgKeyAdmin {
             .backend()
             .resume_pending_destructions_detailed(Some((&self.backend_id, self.schema.as_str())))
             .map_err(|e| pre_err(e.error))?;
-
-        let head = self.read_head_on(lease.conn()).map_err(pre_err)?;
-        if head.retired_move_id.is_some() {
-            return Err(pre_err(StoreError::Retired {
-                to: head.retired_target,
-            }));
-        }
 
         // Reconcile committed metadata and safely replay any pending `destroyed` intents under
         // this lease BEFORE checking frozen rotatability.
@@ -513,6 +560,7 @@ impl PgKeyAdmin {
 
         // Step 2: Switch head.current_epoch = next and add next to head.live_epochs under head lock.
         let schema = self.schema.clone();
+        let bound_sid = self.bound_store_id_owned();
         let next_i64 = i64::try_from(next).map_err(|_| {
             pre_err_after_alloc(StoreError::Corrupt("epoch exceeds i64".to_owned()))
         })?;
@@ -531,6 +579,12 @@ impl PgKeyAdmin {
             if head.current_epoch != expected_cur {
                 return Err(StoreError::Busy);
             }
+            if let Some(expected) = bound_sid.as_deref()
+                && head.store_id != expected
+            {
+                return Err(StoreError::Busy);
+            }
+            ensure_not_unswitched_move_target(&tx, &head).await?;
             let mut live: Vec<i64> = head
                 .live_epochs
                 .iter()
@@ -666,6 +720,25 @@ impl PgKeyAdmin {
         }
     }
 
+    /// Read `<schema>.head` under `Rotation` access and reject unswitched move targets BEFORE any
+    /// keyring or `umbel_meta.epochs` mutation takes place.
+    pub(crate) fn read_head_checked_move_on(
+        &self,
+        conn: &PgDedicatedConnection,
+    ) -> Result<HeadRow, StoreError> {
+        let schema = self.schema.clone();
+        conn.with_client(move |client_mutex| async move {
+            let mut client = client_mutex.lock().await;
+            let tx = begin_read_tx(&mut client, &TxAccess::Rotation, false).await?;
+            let head = read_head_raw(&tx, &schema).await?;
+            if head.retired_move_id.is_none() {
+                ensure_not_unswitched_move_target(&tx, &head).await?;
+            }
+            tx.commit().await.map_err(|e| map_pg_error(&e))?;
+            Ok(head)
+        })
+    }
+
     /// Read the space's `<schema>.head` row without rejecting retired spaces so rotation entry
     /// points can replay committed `destroyed` intents before enforcing frozen/retired rules.
     pub(crate) fn read_head_on(&self, conn: &PgDedicatedConnection) -> Result<HeadRow, StoreError> {
@@ -694,14 +767,21 @@ impl PgKeyAdmin {
             let tx = begin_write_tx(&mut client, TxMode::Rotation).await?;
             let s = schema.as_str();
             let switched: Option<i64> = if set_switched { Some(now) } else { None };
-            tx.execute(
+            let sql = if set_switched {
                 "INSERT INTO umbel_meta.epochs (schema_name, epoch, state, created_at, switched_at) \
                  VALUES ($1, $2, $3, $4, $5) \
-                 ON CONFLICT (schema_name, epoch) DO NOTHING",
-                &[&s, &ep_i64, &state, &now, &switched],
-            )
-            .await
-            .map_err(|e| map_pg_error(&e))?;
+                 ON CONFLICT (schema_name, epoch) DO UPDATE \
+                 SET state = EXCLUDED.state, \
+                     switched_at = COALESCE(umbel_meta.epochs.switched_at, EXCLUDED.switched_at) \
+                 WHERE umbel_meta.epochs.state OPERATOR(pg_catalog.=) 'created'"
+            } else {
+                "INSERT INTO umbel_meta.epochs (schema_name, epoch, state, created_at, switched_at) \
+                 VALUES ($1, $2, $3, $4, $5) \
+                 ON CONFLICT (schema_name, epoch) DO NOTHING"
+            };
+            tx.execute(sql, &[&s, &ep_i64, &state, &now, &switched])
+                .await
+                .map_err(|e| map_pg_error(&e))?;
             tx.commit().await.map_err(|e| map_pg_error(&e))?;
             Ok(())
         })
@@ -763,6 +843,7 @@ impl KeyAdmin for PgKeyAdmin {
             tx.commit().await.map_err(|e| map_pg_error(&e))?;
             Ok(head)
         })?;
+        self.verify_bound_store_id(&head)?;
         self.status_from_head(&head)
     }
 
@@ -1065,6 +1146,17 @@ impl PgKeyAdmin {
             commit_unknown: false,
             error,
         };
+        // Verify retired/bound/move state BEFORE touching the keyring or replaying destructions.
+        let head = self
+            .read_head_checked_move_on(lease.conn())
+            .map_err(pre_err)?;
+        if head.retired_move_id.is_some() {
+            return Err(pre_err(StoreError::Retired {
+                to: head.retired_target,
+            }));
+        }
+        self.verify_bound_store_id(&head).map_err(pre_err)?;
+
         // Section 4.7: check keyring generation before every rotation step.
         let _ = self.keyring.force_refresh().map_err(pre_err)?;
         let _ = self
@@ -1072,13 +1164,6 @@ impl PgKeyAdmin {
             .backend()
             .resume_pending_destructions_detailed(Some((&self.backend_id, self.schema.as_str())))
             .map_err(|e| pre_err(e.error))?;
-
-        let head = self.read_head_on(lease.conn()).map_err(pre_err)?;
-        if head.retired_move_id.is_some() {
-            return Err(pre_err(StoreError::Retired {
-                to: head.retired_target,
-            }));
-        }
 
         // Reconcile any previously committed current/retired/destroyed epoch metadata into the
         // keyring BEFORE checking frozen rotatability or completion.
@@ -1124,6 +1209,7 @@ impl PgKeyAdmin {
 
         let schema = self.schema.clone();
         let space_id = self.space_id.clone();
+        let bound_sid = self.bound_store_id_owned();
         let current_epoch = head.current_epoch;
         let clock = Arc::clone(&self.clock);
 
@@ -1139,6 +1225,12 @@ impl PgKeyAdmin {
             verify_space_rotation_rls(&tx, &schema).await?;
             let locked_head = lock_head(&tx, &schema).await?;
             ensure_space_rotatable(&locked_head)?;
+            if let Some(expected) = bound_sid.as_deref()
+                && locked_head.store_id != expected
+            {
+                return Err(StoreError::Busy);
+            }
+            ensure_not_unswitched_move_target(&tx, &locked_head).await?;
             if locked_head.current_epoch != current_epoch {
                 return Err(StoreError::Busy);
             }
@@ -1313,184 +1405,5 @@ impl PgKeyAdmin {
         }
 
         Ok((committed_step, committed_live_epochs))
-    }
-
-    pub(crate) fn destroy_epoch_locked(
-        &self,
-        lease: &RotationLease,
-        epoch: u64,
-    ) -> Result<(), StoreError> {
-        self.destroy_epoch_locked_detailed(lease, epoch)
-            .map_err(|e| e.error)
-    }
-
-    pub(crate) fn destroy_epoch_locked_detailed(
-        &self,
-        lease: &RotationLease,
-        epoch: u64,
-    ) -> Result<(), DestroyEpochPartialError> {
-        let known_err = |error| DestroyEpochPartialError {
-            destroy_attempted: false,
-            commit_unknown: false,
-            error,
-        };
-        let _ = self.keyring.force_refresh().map_err(known_err)?;
-        let finished_target_marker = self
-            .keyring
-            .backend()
-            .finish_pending_epoch_destruction(&self.backend_id, self.schema.as_str(), epoch)
-            .map_err(|error| DestroyEpochPartialError {
-                destroy_attempted: true,
-                commit_unknown: false,
-                error,
-            })?;
-        let _ = self
-            .keyring
-            .backend()
-            .resume_pending_destructions_detailed(Some((&self.backend_id, self.schema.as_str())))
-            .map_err(|e| DestroyEpochPartialError {
-                destroy_attempted: e.failed_epoch.as_ref().is_some_and(|(b, s, ep)| {
-                    b == &self.backend_id && s == self.schema.as_str() && *ep == epoch
-                }),
-                commit_unknown: e.commit_unknown,
-                error: e.error,
-            })?;
-        let head = self.read_head_on(lease.conn()).map_err(known_err)?;
-        if head.retired_move_id.is_some() {
-            return Err(known_err(StoreError::Retired {
-                to: head.retired_target,
-            }));
-        }
-        let replayed = self
-            .reconcile_keyring_epochs_from_meta_detailed(lease.conn(), head.current_epoch)
-            .map_err(|err| DestroyEpochPartialError {
-                destroy_attempted: err.uncertain_epoch == Some(epoch),
-                commit_unknown: err.commit_unknown,
-                error: err.error,
-            })?;
-        if finished_target_marker || replayed.contains(&epoch) {
-            let _ = self.keyring.force_refresh().map_err(known_err)?;
-            return Ok(());
-        }
-
-        // Check whether the keyring still holds this epoch; if absent, EpochMissing.
-        let entries = self
-            .keyring
-            .backend()
-            .list_epochs(&self.backend_id, self.schema.as_str())
-            .map_err(known_err)?;
-        if !entries.iter().any(|e| e.epoch == epoch) {
-            return Err(known_err(StoreError::EpochMissing { epoch }));
-        }
-
-        // Section 4.7: in one locked transaction, verify rotation RLS visibility and count every
-        // row on `epoch` across all 17 tables; any count > 0 refuses with `EpochInUse`.
-        let schema = self.schema.clone();
-        let now = self.now_ms();
-        let destroy_xid: Arc<std::sync::Mutex<Option<String>>> =
-            Arc::new(std::sync::Mutex::new(None));
-        let destroy_xid_tx = Arc::clone(&destroy_xid);
-        let content_res = lease.conn().with_client(move |client_mutex| async move {
-            let mut client = client_mutex.lock().await;
-            let tx = begin_write_tx(&mut client, TxMode::Rotation).await?;
-            verify_space_rotation_rls(&tx, &schema).await?;
-            let head = lock_head(&tx, &schema).await?;
-            ensure_space_rotatable(&head)?;
-            let rows = count_rows_on_epoch(&tx, &schema, epoch).await?;
-            if rows > 0 {
-                return Err(StoreError::EpochInUse { epoch, rows });
-            }
-            if epoch == head.current_epoch {
-                return Err(StoreError::EpochInUse { epoch, rows: 1 });
-            }
-
-            let s = schema.as_str();
-            let ep_i64 =
-                i64::try_from(epoch).map_err(|_| StoreError::invalid("epoch exceeds i64"))?;
-            let kept_live: Vec<i64> = head
-                .live_epochs
-                .iter()
-                .copied()
-                .filter(|&e| e != epoch)
-                .map(|e| i64::try_from(e).unwrap_or(i64::MAX))
-                .collect();
-            tx.execute(
-                &format!(
-                    "UPDATE {s}.head SET live_epochs = $1 WHERE id OPERATOR(pg_catalog.=) 1"
-                ),
-                &[&kept_live],
-            )
-            .await
-            .map_err(|e| map_pg_error(&e))?;
-
-            tx.execute(
-                "INSERT INTO umbel_meta.epochs \
-                 (schema_name, epoch, state, created_at, destroyed_at) \
-                 VALUES ($1, $2, 'destroyed', $3, $3) \
-                 ON CONFLICT (schema_name, epoch) DO UPDATE \
-                 SET state = 'destroyed', destroyed_at = COALESCE(umbel_meta.epochs.destroyed_at, $3)",
-                &[&s, &ep_i64, &now],
-            )
-            .await
-            .map_err(|e| map_pg_error(&e))?;
-
-            let xid_text = crate::tx::current_xact_id_text(&tx).await?;
-            *destroy_xid_tx
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(xid_text);
-            tx.commit().await.map_err(|e| map_pg_error(&e))?;
-            Ok(())
-        });
-        if let Err(error) = content_res {
-            let xid = destroy_xid
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take();
-            match xid {
-                Some(ref x) => {
-                    match crate::tx::query_xact_outcome(&self.content_pool, &TxAccess::Rotation, x)
-                    {
-                        crate::tx::PgXactOutcome::Committed => {}
-                        crate::tx::PgXactOutcome::Aborted => return Err(known_err(error)),
-                        crate::tx::PgXactOutcome::Unknown => {
-                            return Err(DestroyEpochPartialError {
-                                destroy_attempted: true,
-                                commit_unknown: true,
-                                error,
-                            });
-                        }
-                    }
-                }
-                None => return Err(known_err(error)),
-            }
-        }
-
-        // Delete the keyring entry, bump generation, destroy the period key if unreferenced,
-        // and immediately evict & zeroize from this instance's cache.
-        self.keyring
-            .destroy_epoch_key_detailed(&self.backend_id, self.schema.as_str(), epoch)
-            .map(|_| ())
-            .map_err(|e| DestroyEpochPartialError {
-                destroy_attempted: true,
-                commit_unknown: e.commit_unknown,
-                error: e.error,
-            })
-    }
-
-    /// Count rows across all epoch-bearing tables with `epoch < current_epoch` under RLS check.
-    pub(crate) fn count_rows_below_epoch_on(
-        &self,
-        conn: &PgDedicatedConnection,
-        current_epoch: u64,
-    ) -> Result<u64, StoreError> {
-        let schema = self.schema.clone();
-        conn.with_client(move |client_mutex| async move {
-            let mut client = client_mutex.lock().await;
-            let tx = begin_read_tx(&mut client, &TxAccess::Rotation, false).await?;
-            verify_space_rotation_rls(&tx, &schema).await?;
-            let remaining = count_rows_below_epoch(&tx, &schema, current_epoch).await?;
-            tx.commit().await.map_err(|e| map_pg_error(&e))?;
-            Ok(remaining)
-        })
     }
 }

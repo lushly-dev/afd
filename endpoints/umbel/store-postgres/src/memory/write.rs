@@ -17,7 +17,7 @@ use crate::seal::{
     derive_partition_lookup_key, lookup_value, partition_id_lookup, partition_lookup_value,
 };
 use crate::space::{EpochKeyMap, MAX_EPOCH_RETRIES, parse_rev_i64, rev_to_i64, sorted_epochs};
-use crate::tx::{TxMode, begin_space_write_tx};
+use crate::tx::TxMode;
 
 use super::PgMemoryStore;
 use super::codec::{
@@ -70,11 +70,13 @@ impl PgMemoryStore {
             let owner_c = owner.clone();
             let hashes_c = hashes.clone();
 
+            let ctx_c = self.ctx.clone();
             let outcome: Result<MemoryReceipt, Vec<u64>> =
                 self.ctx.pool.runtime().block_on(async move {
                     let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                    let (tx, head) =
-                        begin_space_write_tx(&mut client, &schema_c, TxMode::Admin).await?;
+                    let (tx, head) = ctx_c
+                        .begin_space_write_tx(&mut client, TxMode::Admin)
+                        .await?;
                     let missing: Vec<u64> = head
                         .live_epochs
                         .iter()

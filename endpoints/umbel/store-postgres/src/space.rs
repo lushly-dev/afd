@@ -437,6 +437,20 @@ pub struct PgSpaceContext {
     pub(crate) index_cache_roots: Arc<Mutex<Vec<PathBuf>>>,
     /// Weak retire callbacks for every live `PgIndex` opened against this context.
     pub(crate) index_retire_hooks: Arc<Mutex<Vec<std::sync::Weak<IndexRetireHook>>>>,
+    /// Optional `(move_id, expected_store_id)` writer guard enforced atomically inside PostgreSQL
+    /// write transactions during Phase B of `store-move`, preventing a delayed copier from writing
+    /// into an aborted or replacement target store.
+    pub(crate) move_writer_guard: Option<(String, String)>,
+    /// Optional `(move_id, expected_store_id)` reader guard used by pre-switch verification to read
+    /// a `copying` or `verified` move target while still verifying its HMAC-SHA256 move row (`#264`).
+    pub(crate) move_reader_guard: Option<(String, String)>,
+    /// Set once this context observes an `mv:` `store_id` so subsequent write transactions preload
+    /// `(ATTEST_KEY, space_lookup)` BEFORE acquiring `head FOR UPDATE` (`#260`).
+    pub(crate) seen_mv_store: Arc<std::sync::atomic::AtomicBool>,
+    /// Optional pinned `store_id` bound when this context was opened for ordinary service (section
+    /// 6.3). Once set, reads and writes fail with [`StoreError::Busy`] if the schema is later
+    /// re-provisioned with a different `store_id`.
+    pub(crate) bound_store_id: Arc<std::sync::OnceLock<String>>,
 }
 
 impl std::fmt::Debug for PgSpaceContext {
@@ -474,7 +488,72 @@ impl PgSpaceContext {
             index_cache_gate: Arc::new(std::sync::RwLock::new(false)),
             index_cache_roots: Arc::new(Mutex::new(Vec::new())),
             index_retire_hooks: Arc::new(Mutex::new(Vec::new())),
+            move_writer_guard: None,
+            move_reader_guard: None,
+            seen_mv_store: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            bound_store_id: Arc::new(std::sync::OnceLock::new()),
         }
+    }
+
+    /// Pin this context to `store_id` so subsequent ordinary reads and writes reject a replaced or
+    /// re-provisioned space incarnation (section 6.3).
+    pub fn bind_store_id(&self, store_id: &str) {
+        let _ = self.bound_store_id.set(store_id.to_owned());
+    }
+
+    /// Return the pinned `store_id` if this context was bound.
+    #[must_use]
+    pub fn bound_store_id(&self) -> Option<&str> {
+        self.bound_store_id.get().map(String::as_str)
+    }
+
+    /// Return a clone with its own isolated `bound_store_id` cell (pre-populated from `self` if
+    /// already bound) so a handle like `PgIndex` can pin its opened `store_id` without mutating
+    /// the caller's context.
+    pub(crate) fn clone_with_isolated_binding(&self) -> Self {
+        let bound = Arc::new(std::sync::OnceLock::new());
+        if let Some(existing) = self.bound_store_id.get() {
+            let _ = bound.set(existing.clone());
+        }
+        Self {
+            bound_store_id: bound,
+            ..self.clone()
+        }
+    }
+
+    /// Check that `head.store_id` still matches this context's pinned `bound_store_id`, if set.
+    ///
+    /// # Errors
+    /// [`StoreError::Busy`] if the schema's `store_id` changed since this handle was bound.
+    pub(crate) fn verify_bound_store_id(&self, head: &HeadRow) -> Result<(), StoreError> {
+        if let Some(expected) = self.bound_store_id.get()
+            && head.store_id != *expected
+        {
+            return Err(StoreError::Busy);
+        }
+        Ok(())
+    }
+
+    /// Bind this context to an active move target (`move_id`, `expected_store_id`) so PostgreSQL
+    /// index uploads and generation commits fail with [`StoreError::Busy`] if the target store is
+    /// aborted, retired, or re-prepared for another move before commit.
+    #[must_use]
+    pub fn with_move_writer_guard(mut self, move_id: String, expected_store_id: String) -> Self {
+        self.move_writer_guard = Some((move_id, expected_store_id));
+        self.seen_mv_store
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self
+    }
+
+    /// Bind this context as an explicit move-target verifier for `(move_id, expected_store_id)`,
+    /// permitting authenticated reads while `umbel_meta.moves.state` is `'copying'` or `'verified'`
+    /// (`#264`).
+    #[must_use]
+    pub fn with_move_reader_guard(mut self, move_id: String, expected_store_id: String) -> Self {
+        self.move_reader_guard = Some((move_id, expected_store_id));
+        self.seen_mv_store
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self
     }
 
     /// Configure the local plaintext index cache root (`state/cache/index`) so
@@ -567,17 +646,44 @@ impl PgSpaceContext {
         &self.id_cache
     }
 
-    /// Construct the space's [`PgKeyAdmin`].
+    /// Construct the space's [`PgKeyAdmin`], inheriting this context's pinned `store_id` (or
+    /// move-guard expected `store_id`) so retained handles cannot rotate a replacement incarnation.
     #[must_use]
     pub fn key_admin(&self) -> PgKeyAdmin {
-        PgKeyAdmin::new(
+        let binding = if let Some((_, sid)) = self
+            .move_writer_guard
+            .as_ref()
+            .or(self.move_reader_guard.as_ref())
+        {
+            let cell = Arc::new(std::sync::OnceLock::new());
+            let _ = cell.set(sid.clone());
+            cell
+        } else {
+            Arc::clone(&self.bound_store_id)
+        };
+        PgKeyAdmin::new_with_shared_binding(
             self.pool.clone(),
             Arc::clone(&self.keyring),
             self.backend_id.clone(),
             self.space_id.clone(),
             self.schema.clone(),
             self.rotate_hours,
+            binding,
         )
+    }
+
+    /// Authenticate `<schema>.head` (including HMAC verification when `store_id` is `mv:`) and
+    /// pin its `store_id` onto this shared context so every handle sharing it rejects any later
+    /// re-provisioned incarnation with [`StoreError::Busy`].
+    ///
+    /// # Errors
+    /// [`StoreError::Retired`], [`StoreError::Busy`], [`StoreError::Corrupt`], or DB/keyring errors.
+    pub fn pin_authenticated_store_id(&self) -> Result<String, StoreError> {
+        let head = self.read_head_hint()?;
+        if self.move_writer_guard.is_none() && self.move_reader_guard.is_none() {
+            self.bind_store_id(&head.store_id);
+        }
+        Ok(head.store_id)
     }
 
     /// Space identifier.
@@ -611,17 +717,51 @@ impl PgSpaceContext {
     }
 
     /// Read `<schema>.head` in a short read transaction, failing with [`StoreError::Retired`] if
-    /// retired.
-    pub(crate) fn read_head_hint(&self) -> Result<HeadRow, StoreError> {
-        let pool = self.pool.inner().clone();
-        let schema = self.schema.clone();
-        self.pool.runtime().block_on(async move {
-            let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
-            let tx = begin_read_tx(&mut client, &TxAccess::Read(Vec::new()), false).await?;
-            let head = check_readable_head(&tx, &schema).await?;
-            tx.commit().await.map_err(|e| map_pg_error(&e))?;
-            Ok(head)
-        })
+    /// retired, [`StoreError::Busy`] if a bound handle observes a replaced `store_id` or an
+    /// unswitched move target, or [`StoreError::Corrupt`] if an `mv:` move record fails HMAC
+    /// authentication (`#264`).
+    pub fn read_head_hint(&self) -> Result<HeadRow, StoreError> {
+        let mut move_auth = if self.needs_move_auth_preload() {
+            Some(self.load_move_auth_keys()?)
+        } else {
+            None
+        };
+        for _ in 0..2 {
+            let pool = self.pool.inner().clone();
+            let ctx_c = self.clone();
+            let auth_c = move_auth.clone();
+            let outcome: Option<HeadRow> = self.pool.runtime().block_on(async move {
+                let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
+                let tx = begin_read_tx(&mut client, &TxAccess::Read(Vec::new()), false).await?;
+                let head = check_readable_head(&tx, &ctx_c.schema).await?;
+                if head.store_id.starts_with("mv:") && auth_c.is_none() {
+                    return Ok(None);
+                }
+                ctx_c
+                    .verify_head_move_access(&tx, &head, auth_c.as_ref())
+                    .await?;
+                tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                Ok(Some(head))
+            })?;
+            if let Some(head) = outcome {
+                return Ok(head);
+            }
+            self.seen_mv_store
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            move_auth = Some(self.load_move_auth_keys()?);
+        }
+        Err(StoreError::Busy)
+    }
+
+    pub(crate) fn needs_move_auth_preload(&self) -> bool {
+        self.seen_mv_store
+            .load(std::sync::atomic::Ordering::Relaxed)
+            || self.move_writer_guard.is_some()
+            || self.move_reader_guard.is_some()
+            || self
+                .bound_store_id
+                .get()
+                .is_some_and(|sid| sid.starts_with("mv:"))
     }
 
     /// Preload epoch keys and derived lookup keys for every epoch in `epochs` (outside any DB
@@ -679,26 +819,44 @@ impl PgSpaceContext {
             + 'static,
         T: Send + 'static,
     {
+        enum ReadRetry {
+            MissingEpochs(Vec<u64>),
+            NeedMoveAuth,
+        }
+
         let res: Result<T, StoreError> = (|| {
             let hint = self.read_head_hint()?;
             let mut keys = self.preload_epochs(&hint.live_epochs)?;
             let mut preloaded = sorted_epochs(&hint.live_epochs);
+            let mut move_auth = if hint.store_id.starts_with("mv:") {
+                Some(self.load_move_auth_keys()?)
+            } else {
+                None
+            };
 
             let pool = self.pool.inner().clone();
             let schema = self.schema.clone();
 
-            for _ in 0..MAX_EPOCH_RETRIES {
+            for _ in 0..=MAX_EPOCH_RETRIES {
                 let tx_access = build_tx_access(reader, &preloaded, &keys)?;
                 let pool_c = pool.clone();
                 let schema_c = schema.clone();
+                let ctx_c = self.clone();
                 let keys_c = keys.clone();
                 let preloaded_c = preloaded.clone();
+                let move_auth_c = move_auth.clone();
 
-                let (outcome, f_back): (Result<T, Vec<u64>>, F) =
+                let (outcome, f_back): (Result<T, ReadRetry>, F) =
                     self.pool.runtime().block_on(async move {
                         let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
                         let tx = begin_read_tx(&mut client, &tx_access, true).await?;
                         let head = check_readable_head(&tx, &schema_c).await?;
+                        if head.store_id.starts_with("mv:") && move_auth_c.is_none() {
+                            return Ok((Err(ReadRetry::NeedMoveAuth), f));
+                        }
+                        ctx_c
+                            .verify_head_move_access(&tx, &head, move_auth_c.as_ref())
+                            .await?;
                         let missing: Vec<u64> = head
                             .live_epochs
                             .iter()
@@ -706,7 +864,7 @@ impl PgSpaceContext {
                             .filter(|ep| !preloaded_c.contains(ep))
                             .collect();
                         if !missing.is_empty() {
-                            return Ok((Err(missing), f));
+                            return Ok((Err(ReadRetry::MissingEpochs(missing)), f));
                         }
                         let result = f(&tx, &head, &tx_access, &keys_c).await?;
                         tx.commit().await.map_err(|e| map_pg_error(&e))?;
@@ -716,7 +874,12 @@ impl PgSpaceContext {
 
                 match outcome {
                     Ok(value) => return Ok(value),
-                    Err(missing) => {
+                    Err(ReadRetry::NeedMoveAuth) => {
+                        self.seen_mv_store
+                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                        move_auth = Some(self.load_move_auth_keys()?);
+                    }
+                    Err(ReadRetry::MissingEpochs(missing)) => {
                         self.ensure_epochs_loaded(&mut keys, &missing)?;
                         preloaded.extend(missing);
                         preloaded.sort_unstable();

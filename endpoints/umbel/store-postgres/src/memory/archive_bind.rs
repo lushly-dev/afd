@@ -23,7 +23,7 @@ use crate::seal::{
     open_memory_part, open_mirror, partition_id_lookup, seal_mirror, wrap_data_key,
 };
 use crate::space::{MAX_EPOCH_RETRIES, PgSpaceContext, sorted_epochs};
-use crate::tx::{TxMode, begin_space_write_tx, read_head_raw};
+use crate::tx::{TxMode, read_head_raw};
 
 use super::archive_import::{verify_archived_record_mirror, verify_archived_version_mirror};
 use super::codec::{
@@ -65,9 +65,11 @@ pub(crate) fn count_pending_memory_records(ctx: &PgSpaceContext) -> Result<u64, 
     umbel_store::blocking::check()?;
     let pool = ctx.pool.inner().clone();
     let schema = ctx.schema.clone();
+    let ctx_c = ctx.clone();
     ctx.pool.runtime().block_on(async move {
         let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
         let tx = crate::tx::begin_read_tx(&mut client, &crate::tx::TxAccess::Admin, false).await?;
+        let _head = ctx_c.check_readable_head_auth(&tx).await?;
         let s = schema.as_str();
         let rows = tx
             .query(
@@ -129,10 +131,11 @@ pub(crate) fn bind_pending_memory_keys_in_space(
         let expected_arch_c = expected_arch_dig.clone();
         let expected_cont_c = expected_cont_dig.clone();
 
+        let ctx_c = ctx.clone();
         let outcome: Result<BindMemoryKeysReport, Vec<u64>> =
             ctx.pool.runtime().block_on(async move {
                 let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                let (tx, head) = begin_space_write_tx(&mut client, &schema_c, TxMode::Admin).await?;
+                let (tx, head) = ctx_c.begin_space_write_tx(&mut client, TxMode::Admin).await?;
                 let missing: Vec<u64> = head
                     .live_epochs
                     .iter()

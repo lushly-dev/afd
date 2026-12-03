@@ -51,8 +51,11 @@ pub mod memory;
 pub mod meta;
 pub mod migrate;
 pub mod mirrors;
+mod move_prepare;
+pub mod moves;
 mod records;
 pub mod rotation;
+mod rotation_destroy;
 mod rotation_ops;
 mod rotation_rows;
 pub mod runtime;
@@ -61,6 +64,7 @@ pub mod seal;
 #[cfg(unix)]
 mod socket_guard;
 pub mod space;
+mod space_moves;
 pub mod state;
 pub mod tx;
 
@@ -143,6 +147,24 @@ pub use mirrors::{
     MemoryPartitionMirror, MemoryRecordMirror, MemoryRecordRowColumns, MemoryVersionMirror,
     MemoryVersionRowColumns, RecordMirror, RecordRowColumns, composite_row_pk,
 };
+#[cfg(feature = "testkit")]
+pub use move_prepare::test_rollback_created_epoch_if_abandoned;
+#[cfg(any(test, feature = "testkit"))]
+pub use moves::{transition_move_record_cas, upsert_move_record};
+/// Advisory lock key `(classid, objid)` used by [`RotationLease`] and move-record CAS transactions
+/// for `schema` (exposed to testkit so tests can match the exact waiter in `pg_locks`, `#257`).
+#[cfg(any(test, feature = "testkit"))]
+pub fn rotation_lease_lock_key(schema: &SchemaName) -> (i32, i32) {
+    tx::advisory_lock_key(tx::AdvisoryNamespace::RotationLease, schema.as_str())
+}
+pub use moves::{
+    MoveCasAction, MoveCasClock, MoveRowAuth, PgSpaceMoveMarks, StoredMoveRecord,
+    apply_pg_graph_applied_for_move, insert_aborted_move_tombstone, inspect_pg_head_fast,
+    inspect_pg_space_move_marks, list_space_move_records, load_move_record,
+    make_move_bound_store_id, parse_move_bound_store_id, pg_server_time_ms, prepare_pg_move_target,
+    retire_pg_space_checked, space_lookup_bytes, thaw_pg_space_checked,
+    transition_move_record_cas_checked, verify_pg_copying_target,
+};
 pub use rotation::{DEFAULT_ROTATE_HOURS, MAX_ROTATE_BATCH, PgKeyAdmin, RotationLease};
 pub use rotation_ops::{
     MaintenanceCycleError, MaintenanceOutcome, RekeySpaceError, RekeySpaceOutcome,
@@ -176,10 +198,9 @@ pub use state::{
     StartupKeyLoadFence, StateClockMode, StateHeadRow, all_state_tables, check_state_rls,
     migrate_state, verify_migrated_keys_in_keyring_map, versions_compatible,
 };
-#[cfg(feature = "testkit")]
-pub use tx::CommitFault;
 pub use tx::{
-    AdvisoryNamespace, HeadRow, TxAccess, TxMode, advisory_lock_key, begin_read_tx,
-    begin_space_write_tx, begin_write_tx, check_readable_head, format_bytea_array, lock_head,
-    next_doc_rev, next_memory_rev,
+    AdvisoryNamespace, HeadRow, TxAccess, TxMode, advisory_lock_key, begin_read_tx, begin_write_tx,
+    check_readable_head, format_bytea_array, lock_head, next_doc_rev, next_memory_rev,
 };
+#[cfg(feature = "testkit")]
+pub use tx::{CommitFault, begin_space_write_tx};
