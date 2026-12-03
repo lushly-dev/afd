@@ -491,11 +491,13 @@ pub(crate) fn invalid_surface(message: impl std::fmt::Display) -> HostError {
     )
 }
 
-/// The protected-resource metadata of section 3.3: `resource` is `http.public_url`;
-/// `authorization_servers` lists, in configuration order, every issuer whose access tokens are
-/// accepted (not a login-only issuer); `scopes_supported` is `<prefix>:read` alone, the rest
-/// arriving by step-up; `tls_client_certificate_bound_access_tokens` is
-/// `auth.require_bound_tokens`. Nothing else is published, `resource_name` included.
+/// The protected-resource metadata of section 3.3 (and the auth profiles specification, section
+/// 3.3): `resource` is `http.public_url`; `authorization_servers` lists, in configuration order,
+/// every issuer whose access tokens are accepted (not a login-only issuer); `scopes_supported` is
+/// `<prefix>:read` alone (prefixed with `auth.scope_qualifier` when set, as are every 401/403
+/// challenge and `INSUFFICIENT_SCOPE`), the rest arriving by step-up;
+/// `tls_client_certificate_bound_access_tokens` is `auth.require_bound_tokens`. Nothing else is
+/// published, `resource_name` included.
 #[cfg(feature = "auth")]
 pub(crate) fn protected_resource(workspace: &Workspace) -> Result<ProtectedResource, HostError> {
     let config = workspace.config();
@@ -515,11 +517,17 @@ pub(crate) fn protected_resource(workspace: &Workspace) -> Result<ProtectedResou
         .filter(|issuer| issuer.access_tokens)
         .map(|issuer| issuer.issuer.as_str())
         .collect();
-    ProtectedResource::new(resource, servers)
+    let metadata = ProtectedResource::new(resource, servers)
         .map_err(|message| invalid("auth.issuers", message.to_string()))?
         .with_scopes_supported([format!("{}:read", config.auth.scope_prefix)])
-        .map_err(|message| invalid("auth.scope_prefix", message.to_string()))
-        .map(|metadata| metadata.with_bound_tokens_required(config.auth.require_bound_tokens))
+        .map_err(|message| invalid("auth.scope_prefix", message.to_string()))?
+        .with_bound_tokens_required(config.auth.require_bound_tokens);
+    match &config.auth.scope_qualifier {
+        Some(qualifier) => metadata
+            .with_scope_qualifier(qualifier.clone())
+            .map_err(|message| invalid("auth.scope_qualifier", message.to_string())),
+        None => Ok(metadata),
+    }
 }
 
 /// A verifier that verifies nothing: every token is refused as `unavailable`.
@@ -595,10 +603,21 @@ fn oauth_router(
     routed.push(config.http.path.clone());
     // The requests in flight, each with the caller its token was mapped to, for the resolver.
     let book = crate::auth::caller::CallerBook::default();
+    let mismatch_key = verifier.rules().map_or("http.public_url", |rules| {
+        if rules.resource() != metadata.resource() {
+            "http.public_url"
+        } else if rules.require_bound_tokens() != metadata.bound_tokens_required() {
+            "auth.require_bound_tokens"
+        } else if rules.scope_qualifier() != metadata.scope_qualifier() {
+            "auth.scope_qualifier"
+        } else {
+            "http.public_url"
+        }
+    });
     let authorization = Authorization::new(metadata.clone(), verifier)
         .map_err(|message| {
             HostError::from(WorkspaceError::config_invalid(
-                "http.public_url",
+                mismatch_key,
                 format!("disagrees with the token verifier: {message}"),
             ))
         })?

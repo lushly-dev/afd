@@ -461,7 +461,6 @@ pub struct AuthConfig {
     pub gateway: Option<GatewayConfig>,
     /// `auth.scope_qualifier` (the auth profiles specification, 2.2 and 3.1; configuration
     /// version 9): the prefix a provider names scopes by, or the `entra` preset's default.
-    /// Step U1 parses it; nothing publishes or strips it before step U2.
     pub scope_qualifier: Option<String>,
     /// The dotted `[auth]` keys a preset filled (`auth.scope_qualifier`), for the doctor (7.4).
     pub preset_filled: Vec<String>,

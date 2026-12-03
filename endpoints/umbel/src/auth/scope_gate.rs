@@ -25,7 +25,9 @@ use crate::workspace::{AuthMode, Config};
 /// `INSUFFICIENT_SCOPE` naming `missing` (section 10.5: `details.scopes`), as AFD words it, its
 /// suggestion naming what this workspace's callers obtain to gain a scope: a token for
 /// `http.public_url`, or in mode `gateway` a new assertion from the gateway (AFD's
-/// `ProtectedResource::with_scope_source`, as the served server holds it there).
+/// `ProtectedResource::with_scope_source`, as the served server holds it there). In mode `oauth`,
+/// `auth.scope_qualifier` prefixes each scope in both `details.scopes` and the suggestion (the
+/// auth profiles specification, sections 2.2 and 3.3).
 pub(crate) fn insufficient_scope(config: &Config, missing: &[String]) -> CommandError {
     let source = if config.auth.mode == AuthMode::Gateway {
         super::GATEWAY_SCOPE_SOURCE.to_owned()
@@ -35,12 +37,24 @@ pub(crate) fn insufficient_scope(config: &Config, missing: &[String]) -> Command
             config.http.public_url.as_deref().unwrap_or("this server")
         )
     };
-    let suggestion = if missing.is_empty() {
+    let scopes: Vec<String> = match config
+        .auth
+        .scope_qualifier
+        .as_deref()
+        .filter(|_| config.auth.mode == AuthMode::Oauth)
+    {
+        Some(qualifier) => missing
+            .iter()
+            .map(|scope| format!("{qualifier}{scope}"))
+            .collect(),
+        None => missing.to_vec(),
+    };
+    let suggestion = if scopes.is_empty() {
         format!("Obtain {source} that grants the scopes this call needs, then retry.")
     } else {
         format!(
             "Obtain {source} that also grants {}, then retry.",
-            missing.join(" ")
+            scopes.join(" ")
         )
     };
     CommandError::new(
@@ -48,7 +62,7 @@ pub(crate) fn insufficient_scope(config: &Config, missing: &[String]) -> Command
         "The access token lacks a scope this call needs",
     )
     .with_suggestion(suggestion)
-    .with_details(HashMap::from([("scopes".to_owned(), json!(missing))]))
+    .with_details(HashMap::from([("scopes".to_owned(), json!(scopes))]))
     .with_retryable(false)
 }
 
@@ -175,5 +189,67 @@ mod tests {
             "{suggestion}"
         );
         assert!(suggestion.contains("umbel:write:main"), "{suggestion}");
+    }
+
+    #[test]
+    fn insufficient_scope_qualifies_scopes_in_oauth_mode_only() {
+        let missing = [
+            "umbel:write:main".to_owned(),
+            "umbel:approve:main".to_owned(),
+        ];
+        let oauth = config(
+            "config_version = 9\n[principal]\nlocal_id = \"work/ada\"\n[http]\npublic_url = \"https://h.test/mcp\"\nallowed_hosts = [\"h.test\"]\n[auth]\nmode = \"oauth\"\nscope_qualifier = \"https://h.test/mcp/\"\n[auth.namespaces.work]\n[auth.issuers.as]\nissuer = \"https://as.example.com\"\nnamespace = \"work\"\n",
+        );
+        let error = insufficient_scope(&oauth, &missing);
+        assert_eq!(
+            error.details.as_ref().unwrap()["scopes"],
+            json!([
+                "https://h.test/mcp/umbel:write:main",
+                "https://h.test/mcp/umbel:approve:main"
+            ])
+        );
+        let suggestion = error.suggestion.as_deref().unwrap();
+        assert!(
+            suggestion.contains(
+                "https://h.test/mcp/umbel:write:main https://h.test/mcp/umbel:approve:main"
+            ),
+            "{suggestion}"
+        );
+
+        let gateway = config(
+            "config_version = 9\n[principal]\nlocal_id = \"corp/ada\"\n[http]\npublic_url = \"https://h.test/mcp\"\nallowed_hosts = [\"h.test\"]\n[auth]\nmode = \"gateway\"\nscope_qualifier = \"https://h.test/mcp/\"\n[auth.namespaces.corp]\n[auth.gateway]\nalias = \"edge\"\nnamespace = \"corp\"\nissuer = \"https://g.example.com\"\nkeys = \"k.json\"\nmax_scopes = [\"umbel:read\"]\n",
+        );
+        let gw_error = insufficient_scope(&gateway, &missing);
+        assert_eq!(
+            gw_error.details.as_ref().unwrap()["scopes"],
+            json!(["umbel:write:main", "umbel:approve:main"])
+        );
+        assert!(
+            !gw_error
+                .suggestion
+                .as_deref()
+                .unwrap()
+                .contains("https://h.test/mcp/umbel:"),
+            "{:?}",
+            gw_error.suggestion
+        );
+
+        let none = config(
+            "config_version = 9\n[auth]\nmode = \"none\"\nscope_qualifier = \"https://h.test/mcp/\"\n",
+        );
+        let none_error = insufficient_scope(&none, &missing);
+        assert_eq!(
+            none_error.details.as_ref().unwrap()["scopes"],
+            json!(["umbel:write:main", "umbel:approve:main"])
+        );
+        assert!(
+            !none_error
+                .suggestion
+                .as_deref()
+                .unwrap()
+                .contains("https://h.test/mcp/umbel:"),
+            "{:?}",
+            none_error.suggestion
+        );
     }
 }
