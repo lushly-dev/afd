@@ -14,6 +14,8 @@ export {
 	createMemoryKeyStore,
 	generateKeyToken,
 	hashKeyToken,
+	isApiKeyExpired,
+	parseExplicitUtcTimestamp,
 } from './commands/apikeys/store.js';
 export * from './commands/call-scope.js';
 export * from './commands/node-scope.js';

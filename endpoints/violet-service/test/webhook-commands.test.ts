@@ -6,6 +6,7 @@
  * is made up for the test run.
  */
 
+import type { PinnedWebhookTransportRequest } from '@lushly-dev/violet-afd';
 import { generateKeyToken, registry } from '@lushly-dev/violet-afd/worker';
 import type { AuditEvent, Webhook } from '@lushly-dev/violet-core/types';
 import type { Database } from '@lushly-dev/violet-core/worker';
@@ -68,21 +69,20 @@ interface Delivered {
 const app = createApp();
 let delivered: Delivered[] = [];
 
-const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-	const headers = (init?.headers ?? {}) as Record<string, string>;
+const transportMock = vi.fn(async (req: PinnedWebhookTransportRequest) => {
 	delivered.push({
-		url: String(input),
-		event: headers['X-Violet-Event'] ?? '',
-		body: JSON.parse(String(init?.body ?? '{}')),
+		url: req.url.toString(),
+		event: req.headers['X-Violet-Event'] ?? '',
+		body: JSON.parse(req.body),
 	});
-	return new Response(null, { status: 200 });
+	return { status: 200, redirected: false };
 });
 
 const ENV: Bindings = {
 	ENVIRONMENT: 'production',
 	USE_MEMORY_DATABASE: true,
 	API_KEYS: KEYS,
-	WEBHOOK_FETCH: fetchMock,
+	WEBHOOK_TRANSPORT: transportMock,
 	WEBHOOK_LOOKUP: async () => [{ address: '93.184.216.34', family: 4 }],
 };
 
@@ -181,7 +181,7 @@ beforeEach(async () => {
 	await resetDatabase();
 	db = await appDb();
 	delivered = [];
-	fetchMock.mockClear();
+	transportMock.mockClear();
 });
 
 afterEach(async () => {

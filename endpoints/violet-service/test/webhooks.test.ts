@@ -7,8 +7,12 @@
  */
 
 import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
-import { SIGNATURE_HEADER, verify } from '@lushly-dev/violet-afd';
+import net, { type AddressInfo } from 'node:net';
+import {
+	type PinnedWebhookTransportRequest,
+	SIGNATURE_HEADER,
+	verify,
+} from '@lushly-dev/violet-afd';
 import type { Webhook } from '@lushly-dev/violet-core/types';
 import type { Database } from '@lushly-dev/violet-core/worker';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -149,13 +153,14 @@ describe('Phase C1b: service webhook delivery on writes', () => {
 		);
 
 		const delivered: Array<{ url: string; headers: Record<string, string>; body: string }> = [];
-		const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+		const mockTransport = vi.fn(async (req: PinnedWebhookTransportRequest) => {
+			expect(req.addresses).toEqual([{ address: '93.184.216.34', family: 4 }]);
 			delivered.push({
-				url: String(input),
-				headers: (init?.headers ?? {}) as Record<string, string>,
-				body: String(init?.body ?? ''),
+				url: req.url.toString(),
+				headers: req.headers,
+				body: req.body,
 			});
-			return new Response(null, { status: 200 });
+			return { status: 200, redirected: false };
 		});
 
 		// 1. Change on `division-alpha`: hits descendant `aurora-web`, misses siblings `division-beta`/`borealis-web` and ancestor `foundation`
@@ -163,7 +168,7 @@ describe('Phase C1b: service webhook delivery on writes', () => {
 			'PUT',
 			'/api/v1/nodes/division-alpha/tokens/color.brand',
 			{ value: '#222222' },
-			{ WEBHOOK_FETCH: mockFetch },
+			{ WEBHOOK_TRANSPORT: mockTransport },
 		);
 		expect(overrideRes.status).toBe(200);
 
@@ -212,7 +217,7 @@ describe('Phase C1b: service webhook delivery on writes', () => {
 			'PUT',
 			'/api/v1/nodes/foundation/tokens/color.brand',
 			{ value: '#333333' },
-			{ WEBHOOK_FETCH: mockFetch },
+			{ WEBHOOK_TRANSPORT: mockTransport },
 		);
 		expect(rootOverride.status).toBe(200);
 		expect(delivered.map((d) => d.url).sort()).toEqual([
@@ -260,16 +265,16 @@ describe('Phase C1b: service webhook delivery on writes', () => {
 		);
 
 		const delivered: Array<{ url: string; body: string }> = [];
-		const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-			delivered.push({ url: String(input), body: String(init?.body ?? '') });
-			return new Response(null, { status: 200 });
+		const mockTransport = vi.fn(async (req: PinnedWebhookTransportRequest) => {
+			delivered.push({ url: req.url.toString(), body: req.body });
+			return { status: 200, redirected: false };
 		});
 
 		const res = await call(
 			'PUT',
 			'/api/v1/nodes/foundation/tokens/color.brand',
 			{ value: '#333333' },
-			{ WEBHOOK_FETCH: mockFetch },
+			{ WEBHOOK_TRANSPORT: mockTransport },
 		);
 		expect(res.status).toBe(200);
 
@@ -333,16 +338,16 @@ describe('Phase C1b: service webhook delivery on writes', () => {
 		);
 
 		const urls: string[] = [];
-		const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
-			urls.push(String(input));
-			return new Response(null, { status: 204 });
+		const mockTransport = vi.fn(async (req: PinnedWebhookTransportRequest) => {
+			urls.push(req.url.toString());
+			return { status: 204, redirected: false };
 		});
 
 		const res = await call(
 			'PUT',
 			'/api/v1/nodes/palette/tokens/color.accent',
 			{ value: '#0077ff' },
-			{ WEBHOOK_FETCH: mockFetch },
+			{ WEBHOOK_TRANSPORT: mockTransport },
 		);
 		expect(res.status).toBe(200);
 		expect(urls.sort()).toEqual([
@@ -379,13 +384,13 @@ describe('Phase C1b: service webhook delivery on writes', () => {
 		);
 
 		const urls: string[] = [];
-		const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
-			urls.push(String(input));
-			return new Response(null, { status: 200 });
+		const mockTransport = vi.fn(async (req: PinnedWebhookTransportRequest) => {
+			urls.push(req.url.toString());
+			return { status: 200, redirected: false };
 		});
 
 		const delRes = await call('DELETE', '/api/v1/nodes/branch-a?force=true', undefined, {
-			WEBHOOK_FETCH: mockFetch,
+			WEBHOOK_TRANSPORT: mockTransport,
 		});
 		expect(delRes.status).toBe(200);
 		expect(urls).toEqual(['https://leaf.example.com/hook']);
@@ -438,10 +443,9 @@ describe('Phase C1b: service webhook delivery on writes', () => {
 		);
 
 		const events: string[] = [];
-		const mockFetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-			const headers = (init?.headers ?? {}) as Record<string, string>;
-			events.push(headers['X-Violet-Event'] ?? '');
-			return new Response(null, { status: 200 });
+		const mockTransport = vi.fn(async (req: PinnedWebhookTransportRequest) => {
+			events.push(req.headers['X-Violet-Event'] ?? '');
+			return { status: 200, redirected: false };
 		});
 
 		// No-op update should NOT dispatch
@@ -451,7 +455,7 @@ describe('Phase C1b: service webhook delivery on writes', () => {
 					'PATCH',
 					'/api/v1/nodes/base',
 					{ status: 'active' },
-					{ WEBHOOK_FETCH: mockFetch },
+					{ WEBHOOK_TRANSPORT: mockTransport },
 				)
 			).status,
 		).toBe(200);
@@ -464,7 +468,7 @@ describe('Phase C1b: service webhook delivery on writes', () => {
 					'PATCH',
 					'/api/v1/nodes/base',
 					{ status: 'deprecated' },
-					{ WEBHOOK_FETCH: mockFetch },
+					{ WEBHOOK_TRANSPORT: mockTransport },
 				)
 			).status,
 		).toBe(200);
@@ -476,7 +480,7 @@ describe('Phase C1b: service webhook delivery on writes', () => {
 					'POST',
 					'/api/v1/tokens/reset',
 					{ nodeId: 'child', token: 'color.bg' },
-					{ WEBHOOK_FETCH: mockFetch },
+					{ WEBHOOK_TRANSPORT: mockTransport },
 				)
 			).status,
 		).toBe(200);
@@ -485,7 +489,7 @@ describe('Phase C1b: service webhook delivery on writes', () => {
 		expect(
 			(
 				await call('DELETE', '/api/v1/nodes/child/tokens/color.bg', undefined, {
-					WEBHOOK_FETCH: mockFetch,
+					WEBHOOK_TRANSPORT: mockTransport,
 				})
 			).status,
 		).toBe(200);
@@ -520,12 +524,12 @@ describe('Phase C1b: service webhook delivery on writes', () => {
 			}),
 		);
 
-		const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-			expect(init?.redirect).toBe('manual');
-			if (new URL(String(input)).hostname === 'fail.example.com') {
-				return new Response('sensitive internal body', { status: 500 });
+		const mockTransport = vi.fn(async (req: PinnedWebhookTransportRequest) => {
+			expect(req.addresses).toEqual([{ address: '93.184.216.34', family: 4 }]);
+			if (req.url.hostname === 'fail.example.com') {
+				return { status: 500, redirected: false };
 			}
-			return new Response(null, { status: 302, headers: { Location: 'http://169.254.169.254/' } });
+			return { status: 302, redirected: true };
 		});
 
 		const lookup = async (host: string) =>
@@ -537,13 +541,13 @@ describe('Phase C1b: service webhook delivery on writes', () => {
 			'POST',
 			'/api/v1/nodes/base/tokens',
 			{ token: 'color.primary', value: '#123456' },
-			{ WEBHOOK_FETCH: mockFetch, WEBHOOK_LOOKUP: lookup },
+			{ WEBHOOK_TRANSPORT: mockTransport, WEBHOOK_LOOKUP: lookup },
 		);
 		// Write still succeeds despite all three deliveries failing
 		expect(res.status).toBe(201);
 
-		// SSRF target was never passed to fetch
-		expect(mockFetch).toHaveBeenCalledTimes(2);
+		// SSRF target was never passed to transport
+		expect(mockTransport).toHaveBeenCalledTimes(2);
 
 		const failDel = (await db.listDeliveries({ webhookId: 'wh_500' }))[0];
 		expect(failDel).toMatchObject({ status: 500, attempts: 1, response: 'HTTP 500' });
@@ -584,7 +588,7 @@ describe('Phase C1b: service webhook delivery on writes', () => {
 			}),
 		);
 
-		const mockFetch = vi.fn(async () => new Response(null, { status: 200 }));
+		const mockTransport = vi.fn(async () => ({ status: 200, redirected: false }));
 		const prodEnv: Bindings = {
 			ENVIRONMENT: 'production',
 			USE_MEMORY_DATABASE: true,
@@ -599,7 +603,7 @@ describe('Phase C1b: service webhook delivery on writes', () => {
 					};
 				},
 			},
-			WEBHOOK_FETCH: mockFetch,
+			WEBHOOK_TRANSPORT: mockTransport,
 			WEBHOOK_LOOKUP: publicLookup,
 		};
 
@@ -616,7 +620,7 @@ describe('Phase C1b: service webhook delivery on writes', () => {
 			prodEnv,
 		);
 		expect(res.status).toBe(201);
-		expect(mockFetch).not.toHaveBeenCalled();
+		expect(mockTransport).not.toHaveBeenCalled();
 
 		for (const id of ['wh_loopback_http', 'wh_loopback_https', 'wh_loopback_v6']) {
 			const delivery = (await db.listDeliveries({ webhookId: id }))[0];
@@ -638,10 +642,10 @@ describe('Phase C1b: service webhook delivery on writes', () => {
 			);
 		}
 
-		const mockFetch = vi.fn(
-			(_input: RequestInfo | URL, init?: RequestInit) =>
-				new Promise<Response>((_resolve, reject) => {
-					init?.signal?.addEventListener('abort', () => {
+		const mockTransport = vi.fn(
+			(req: PinnedWebhookTransportRequest) =>
+				new Promise<{ status: number; redirected: boolean }>((_resolve, reject) => {
+					req.signal?.addEventListener('abort', () => {
 						const err = new Error('aborted');
 						err.name = 'AbortError';
 						reject(err);
@@ -655,7 +659,7 @@ describe('Phase C1b: service webhook delivery on writes', () => {
 			'/api/v1/nodes/base/tokens',
 			{ token: 'color.deadline', value: '#112233' },
 			{
-				WEBHOOK_FETCH: mockFetch,
+				WEBHOOK_TRANSPORT: mockTransport,
 				WEBHOOK_TIMEOUT_MS: 5_000,
 				WEBHOOK_DISPATCH_DEADLINE_MS: 60,
 			},
@@ -674,7 +678,7 @@ describe('Phase C1b: service webhook delivery on writes', () => {
 		).toBe(true);
 	});
 
-	it('delivers a real signed HTTP POST to a local loopback receiver over real fetch', async () => {
+	it('delivers a real signed HTTP POST to a local loopback receiver over the pinned HTTP transport', async () => {
 		const received: Array<{
 			event: string | undefined;
 			delivery: string | undefined;
@@ -718,7 +722,7 @@ describe('Phase C1b: service webhook delivery on writes', () => {
 				}),
 			);
 
-			// Real global fetch (no WEBHOOK_FETCH override)
+			// Real pinned HTTP transport (no WEBHOOK_TRANSPORT override)
 			const res = await app.request(
 				'/api/v1/nodes/base/tokens',
 				{
@@ -752,6 +756,108 @@ describe('Phase C1b: service webhook delivery on writes', () => {
 		}
 	});
 
+	it('pins validated DNS addresses on outbound delivery so TOCTOU rebinding cannot reach an internal host (#3798)', async () => {
+		expect((await call('POST', '/api/v1/nodes', { name: 'base', type: 'root' })).status).toBe(201);
+
+		let internalConnections = 0;
+		const internalServer = net.createServer((socket) => {
+			internalConnections++;
+			socket.destroy();
+		});
+		await new Promise<void>((resolve) => internalServer.listen(0, '127.0.0.1', () => resolve()));
+		const port = (internalServer.address() as AddressInfo).port;
+
+		const dialedIps: string[] = [];
+		const originalConnect = net.Socket.prototype.connect;
+		vi.spyOn(net.Socket.prototype, 'connect').mockImplementation(function (
+			this: net.Socket,
+			...args: unknown[]
+		) {
+			this.on('lookup', (_err, address) => {
+				if (typeof address === 'string') {
+					dialedIps.push(address);
+				}
+				if (address === '198.51.100.42') {
+					this.destroy(
+						Object.assign(new Error('connect ECONNREFUSED 198.51.100.42'), {
+							code: 'ECONNREFUSED',
+						}),
+					);
+				}
+			});
+			return (originalConnect as (...a: unknown[]) => net.Socket).apply(this, args);
+		});
+
+		const fetchSpy = vi.spyOn(globalThis, 'fetch');
+		let lookupCalls = 0;
+		const rebindingLookup = vi.fn(async () => {
+			lookupCalls++;
+			return lookupCalls === 1
+				? [{ address: '198.51.100.42', family: 4 }]
+				: [{ address: '127.0.0.1', family: 4 }];
+		});
+
+		await db.createWebhook(
+			makeWebhook({
+				id: 'wh_rebind',
+				url: `https://rebind.example.test:${port}/hook`,
+				events: ['token.added'],
+			}),
+		);
+
+		try {
+			const res = await app.request(
+				'/api/v1/nodes/base/tokens',
+				{
+					method: 'POST',
+					headers: {
+						'Content-Type': 'application/json',
+						'X-API-Key': 'prod-key',
+					},
+					body: JSON.stringify({ token: 'color.pinned', value: '#335577' }),
+				},
+				{
+					ENVIRONMENT: 'production',
+					USE_MEMORY_DATABASE: true,
+					API_KEYS: {
+						async getByToken(token: string) {
+							return token === 'prod-key'
+								? {
+										id: 'prod-key',
+										name: 'Prod Key',
+										createdAt: new Date().toISOString(),
+										scopes: ['*'],
+									}
+								: null;
+						},
+					},
+					WEBHOOK_LOOKUP: rebindingLookup,
+					WEBHOOK_TIMEOUT_MS: 2_000,
+				},
+			);
+			expect(res.status).toBe(201);
+
+			expect(rebindingLookup).toHaveBeenCalledTimes(1);
+			expect(fetchSpy).not.toHaveBeenCalled();
+			expect(dialedIps).toEqual(['198.51.100.42']);
+			expect(internalConnections).toBe(0);
+
+			const deliveries = await db.listDeliveries({ webhookId: 'wh_rebind' });
+			expect(deliveries).toHaveLength(1);
+			expect(deliveries[0]).toMatchObject({
+				status: null,
+				attempts: 1,
+				response: 'Network error (ECONNREFUSED)',
+			});
+			expect(deliveries[0]?.response).not.toContain('198.51.100.42');
+		} finally {
+			vi.restoreAllMocks();
+			await new Promise<void>((resolve, reject) =>
+				internalServer.close((err) => (err ? reject(err) : resolve())),
+			);
+		}
+	});
+
 	it('redacts sibling branch payload when a cross-branch copy triggers a branch-filtered webhook', async () => {
 		const { createMemoryKeyStore, generateKeyToken, hashKeyToken } = await import(
 			'@lushly-dev/violet-afd/worker'
@@ -772,12 +878,12 @@ describe('Phase C1b: service webhook delivery on writes', () => {
 			USE_MEMORY_DATABASE: true,
 			KEY_STORE: keys,
 			WEBHOOK_LOOKUP: async () => [{ address: '93.184.216.34', family: 4 }],
-			WEBHOOK_FETCH: async (input: string | URL | Request, init?: RequestInit) => {
+			WEBHOOK_TRANSPORT: async (req: PinnedWebhookTransportRequest) => {
 				delivered.push({
-					url: String(input),
-					body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>,
+					url: req.url.toString(),
+					body: JSON.parse(req.body) as Record<string, unknown>,
 				});
-				return new Response(null, { status: 200 });
+				return { status: 200, redirected: false };
 			},
 		};
 		const req = async (method: string, path: string, body?: unknown) =>
@@ -876,12 +982,12 @@ describe('Phase C1b: service webhook delivery on writes', () => {
 			USE_MEMORY_DATABASE: true,
 			KEY_STORE: keys,
 			WEBHOOK_LOOKUP: async () => [{ address: '93.184.216.34', family: 4 }],
-			WEBHOOK_FETCH: async (input: string | URL | Request, init?: RequestInit) => {
+			WEBHOOK_TRANSPORT: async (req: PinnedWebhookTransportRequest) => {
 				delivered.push({
-					url: String(input),
-					body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>,
+					url: req.url.toString(),
+					body: JSON.parse(req.body) as Record<string, unknown>,
 				});
-				return new Response(null, { status: 200 });
+				return { status: 200, redirected: false };
 			},
 		};
 		const req = async (method: string, path: string, body?: unknown) =>

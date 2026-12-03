@@ -122,4 +122,23 @@ describe('OpenAPI spec matches the Hono app', () => {
 			}
 		}
 	});
+
+	it('documents HealthResponse migrations, apiKeySeeds, and structured issue fields', () => {
+		const health = spec.components.schemas.HealthResponse as {
+			properties?: {
+				data?: {
+					properties?: Record<string, unknown>;
+				};
+			};
+		};
+		const dataProps = health.properties?.data?.properties;
+		expect(dataProps?.migrations).toBeDefined();
+		expect(dataProps?.apiKeySeeds).toBeDefined();
+		const issues = dataProps?.issues as {
+			items?: { properties?: Record<string, unknown> };
+		};
+		expect(issues?.items?.properties?.code).toBeDefined();
+		expect(issues?.items?.properties?.entry).toBeDefined();
+		expect(issues?.items?.properties?.keyId).toBeDefined();
+	});
 });

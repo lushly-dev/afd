@@ -1,4 +1,4 @@
-import { type SeedIssue, selectApiKeySeeds } from '@lushly-dev/violet-afd';
+import { type SeedIssue, isApiKeyExpired, selectApiKeySeeds } from '@lushly-dev/violet-afd';
 import { hashApiKey, normalizeApiKeyData } from './api-keys.js';
 import type { ApiKeyData, ApiKeySeed, ApiKeyStore, Bindings } from './types.js';
 
@@ -13,7 +13,7 @@ class InMemoryApiKeyStore implements ApiKeyStore {
 		const tokenHash = hashApiKey(token);
 		const value = this.values.get(tokenHash);
 
-		if (!value || value.revokedAt) {
+		if (!value || value.revokedAt || isApiKeyExpired(value.expiresAt)) {
 			return null;
 		}
 

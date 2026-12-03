@@ -873,6 +873,20 @@ function baseSpec(options: OpenApiSpecOptions) {
 								environment: { type: 'string' },
 								storage: { type: 'string', enum: ['neon', 'memory', 'unavailable'] },
 								corsOrigins: { type: 'number' },
+								apiKeySeeds: {
+									type: 'object',
+									properties: {
+										accepted: { type: 'number' },
+										skipped: { type: 'number' },
+									},
+								},
+								migrations: {
+									type: 'object',
+									properties: {
+										applied: { type: 'number' },
+										pending: { type: 'array', items: { type: 'string' } },
+									},
+								},
 								issues: {
 									type: 'array',
 									items: {
@@ -880,6 +894,9 @@ function baseSpec(options: OpenApiSpecOptions) {
 										properties: {
 											severity: { type: 'string', enum: ['error', 'warning'] },
 											variable: { type: 'string' },
+											code: { type: 'string' },
+											entry: { type: 'number' },
+											keyId: { type: 'string' },
 											message: { type: 'string' },
 										},
 									},

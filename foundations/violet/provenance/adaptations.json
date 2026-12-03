@@ -707,9 +707,9 @@
       "path": "endpoints/violet-service/README.md",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "652c0a5fa56ebcdaa07a00616ad8d93951d9c878c4059b57a426fc1d3dc881ca",
+      "current_import_sha256": "aacce1c95bba61c8b2b6bd17bf453ce09f18f028d765b2156207672946f85c07",
       "classification": "afd-authored",
-      "reason": "AFD-authored package documentation for endpoints/violet-service (@lushly-dev/violet-api), local/Postgres test setup, and smoke cleanup (#3630); the live gate (#3714); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; Hosted Violet phase A3 (#3715): command route POST /api/v1/command and GET /api/v1/commands under API-key scopes from command-policy.ts, violet --service sending commands to it with VIOLET_API_KEY or --api-key-file, writes recorded under the key's id, import.json recording an audit event per token, a suggestion on every command failure, the dev key without the root scope and INSUFFICIENT_SCOPE on scope refusals (#3785); #3816: webhook events for writes made by command, from one hook the REST routes share (a journal of committed audit records delivered after the route answers); WebhookDispatcher.dispatch and its id-prefix filter removed",
+      "reason": "AFD-authored package documentation for endpoints/violet-service (@lushly-dev/violet-api), local/Postgres test setup, and smoke cleanup (#3630); the live gate (#3714); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; Hosted Violet phase A3 (#3715): command route POST /api/v1/command and GET /api/v1/commands under API-key scopes from command-policy.ts, violet --service sending commands to it with VIOLET_API_KEY or --api-key-file, writes recorded under the key's id, import.json recording an audit event per token, a suggestion on every command failure, the dev key without the root scope and INSUFFICIENT_SCOPE on scope refusals (#3785); #3816: webhook events for writes made by command, from one hook the REST routes share (a journal of committed audit records delivered after the route answers); WebhookDispatcher.dispatch and its id-prefix filter removed; document 0007 key expiry, live health migration and root-key checks, and key audit events (#3785, #3819)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -798,9 +798,9 @@
       "path": "endpoints/violet-service/src/env.ts",
       "upstream_path": "packages/api/src/env.ts",
       "upstream_sha256": "787b7afaace240448339f1860b9a1f57432d51a8f71ba8d283b491c6a838aad5",
-      "current_import_sha256": "ed1ede27545820ec51c96fef1d4674ecb235887436c4ce5ca5dc08e113b08c03",
+      "current_import_sha256": "e18e7cc81796c9628e9e0b48490289eeccd1136c3173b0d0b2dba50625ca6bd7",
       "classification": "adapted",
-      "reason": "Import SeedIssue and selectApiKeySeeds from @lushly-dev/violet-afd after Phase 3 split; add isPreviewEnvironment with VERCEL_ENV production veto (#3630)",
+      "reason": "Import SeedIssue and selectApiKeySeeds from @lushly-dev/violet-afd after Phase 3 split; add isPreviewEnvironment with VERCEL_ENV production veto (#3630); enforce single root seed and canonical UTC expiresAt in memory seed store (#3785)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -824,9 +824,9 @@
       "path": "endpoints/violet-service/src/middleware/auth.ts",
       "upstream_path": "packages/api/src/middleware/auth.ts",
       "upstream_sha256": "a84d58103646a1fdb2074e83d38ec658057a1b6840d9b205ae1a10ec6bb65f08",
-      "current_import_sha256": "160b796d668cecb3a34da2b330c1f1748df7bd0ce2896a2033a8c8101dfe380e",
+      "current_import_sha256": "f57239138508a00040bfeb57aba441affbf888ea3da2dd3a1f9da1af676dc7f5",
       "classification": "adapted",
-      "reason": "Restrict ALLOW_DEV_API_KEY built-in dev fallback to explicit preview environments via isPreviewEnvironment (#3630); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; Hosted Violet phase A3 (#3715): command route POST /api/v1/command and GET /api/v1/commands under API-key scopes from command-policy.ts, violet --service sending commands to it with VIOLET_API_KEY or --api-key-file, writes recorded under the key's id, import.json recording an audit event per token, a suggestion on every command failure, the dev key without the root scope and INSUFFICIENT_SCOPE on scope refusals (#3785); Hosted Violet phase B2 (#3631): enforce node-bound API keys and resource scopes across commands, cascade-revoke bound keys on node.delete, redact cross-branch lineage/metadata/audit/webhook disclosures, and preserve memory-mode seeded key revocation parity",
+      "reason": "Restrict ALLOW_DEV_API_KEY built-in dev fallback to explicit preview environments via isPreviewEnvironment (#3630); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; Hosted Violet phase A3 (#3715): command route POST /api/v1/command and GET /api/v1/commands under API-key scopes from command-policy.ts, violet --service sending commands to it with VIOLET_API_KEY or --api-key-file, writes recorded under the key's id, import.json recording an audit event per token, a suggestion on every command failure, the dev key without the root scope and INSUFFICIENT_SCOPE on scope refusals (#3785); Hosted Violet phase B2 (#3631): enforce node-bound API keys and resource scopes across commands, cascade-revoke bound keys on node.delete, redact cross-branch lineage/metadata/audit/webhook disclosures, and preserve memory-mode seeded key revocation parity; reject expired API keys in auth middleware (#3785)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -837,9 +837,9 @@
       "path": "endpoints/violet-service/src/middleware/context.ts",
       "upstream_path": "packages/api/src/middleware/context.ts",
       "upstream_sha256": "841e95ecd631c8cff9934b9fff6e177a5888ef87e1165d72bd3a5e89fd2d0ddb",
-      "current_import_sha256": "7902c87820eaa0fa3b173a3ccecc7c3e9f6d1e2711f38e1fa7a68ff1b789239e",
+      "current_import_sha256": "33141bcfbe7f2884197420e60958e80f3cf54042106951ab334c6b9f0cf7f996",
       "classification": "adapted",
-      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; Hosted Violet phase A3 (#3715): command route POST /api/v1/command and GET /api/v1/commands under API-key scopes from command-policy.ts, violet --service sending commands to it with VIOLET_API_KEY or --api-key-file, writes recorded under the key's id, import.json recording an audit event per token, a suggestion on every command failure, the dev key without the root scope and INSUFFICIENT_SCOPE on scope refusals (#3785); Hosted Violet phase B2 (#3631): enforce node-bound API keys and resource scopes across commands, cascade-revoke bound keys on node.delete, redact cross-branch lineage/metadata/audit/webhook disclosures, and preserve memory-mode seeded key revocation parity; #3816: webhook events for writes made by command, from one hook the REST routes share (a journal of committed audit records delivered after the route answers); WebhookDispatcher.dispatch and its id-prefix filter removed",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; Hosted Violet phase A3 (#3715): command route POST /api/v1/command and GET /api/v1/commands under API-key scopes from command-policy.ts, violet --service sending commands to it with VIOLET_API_KEY or --api-key-file, writes recorded under the key's id, import.json recording an audit event per token, a suggestion on every command failure, the dev key without the root scope and INSUFFICIENT_SCOPE on scope refusals (#3785); Hosted Violet phase B2 (#3631): enforce node-bound API keys and resource scopes across commands, cascade-revoke bound keys on node.delete, redact cross-branch lineage/metadata/audit/webhook disclosures, and preserve memory-mode seeded key revocation parity; #3816: webhook events for writes made by command, from one hook the REST routes share (a journal of committed audit records delivered after the route answers); WebhookDispatcher.dispatch and its id-prefix filter removed; preserve expiresAt when seeding memory KeyStore from API_KEY_BOOTSTRAP (#3785)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -941,9 +941,9 @@
       "path": "endpoints/violet-service/src/routes/health.ts",
       "upstream_path": "packages/api/src/routes/health.ts",
       "upstream_sha256": "1ccd3b566e22f7986cb9c723fea4ee97e79e40635e229cba719976228e2d07a6",
-      "current_import_sha256": "7dedf83b22b373e3cfadac8ec1f87d8a65cf808fc53fdc1f4dcff20533bb4605",
+      "current_import_sha256": "f967b6c5cc0d15a8a8f563dd64e64255ca984e59c477450c5910900dd3592019",
       "classification": "adapted",
-      "reason": "Import registry from @lushly-dev/violet-afd/worker after Phase 3 split (#3630)",
+      "reason": "Import registry from @lushly-dev/violet-afd/worker after Phase 3 split (#3630); check live Neon migrations and active root key count on /api/v1/health (#3785)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -1032,9 +1032,9 @@
       "path": "endpoints/violet-service/src/storage/migrations.ts",
       "upstream_path": "packages/api/src/storage/migrations.ts",
       "upstream_sha256": "2affaa094eb2d5840c8a1c83ec7ba1474a63b2839ac93db33e14d34a24449b57",
-      "current_import_sha256": "851dd2ce881d77b4ca0f4c1e449b4c6755914c2f2b1191f325ba4127134e648d",
+      "current_import_sha256": "78c1a41d0e3e62cf8975b5f106afa9b6b6ef19652a94d4d7813b97320e6d7ed2",
       "classification": "adapted",
-      "reason": "Import createNeonPostgresClient from @lushly-dev/violet-core/neon after Phase 3 split (#3630)",
+      "reason": "Import createNeonPostgresClient from @lushly-dev/violet-core/neon after Phase 3 split (#3630); expose read-only migration status helper for live health probes (#3785)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -1045,9 +1045,9 @@
       "path": "endpoints/violet-service/src/storage/neon.ts",
       "upstream_path": "packages/api/src/storage/neon.ts",
       "upstream_sha256": "c8333258860b61ad3b3e187cf49d1d254fc142671e43f4d2d1c261ae39ab852a",
-      "current_import_sha256": "977284ec734785a966e8f6d8f9ed0195a280c238571d3199b62ed2a849a9eae4",
+      "current_import_sha256": "94360f5a1bc9df283f28a7f0be83e0017b72624a963cb52a953504a4b44deb95",
       "classification": "adapted",
-      "reason": "Import createNeonPostgresClient from @lushly-dev/violet-core/neon after Phase 3 split and Biome 2 import formatting (#3630); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; #3631 (Hosted Violet B2): persist node_id and origins in Neon api_keys seed upsert",
+      "reason": "Import createNeonPostgresClient from @lushly-dev/violet-core/neon after Phase 3 split and Biome 2 import formatting (#3630); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; #3631 (Hosted Violet B2): persist node_id and origins in Neon api_keys seed upsert; enforce expires_at in Neon key auth and add live migration and active-root-key health probes (#3785)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -1058,9 +1058,9 @@
       "path": "endpoints/violet-service/src/types.ts",
       "upstream_path": "packages/api/src/types.ts",
       "upstream_sha256": "10a4035eddef46105da721e5072f8787387ca0a5710434dfe5b1ab580c81e07f",
-      "current_import_sha256": "b021ead51fa6e0cd36b49ef5c2e7a7a21c1daf5715bb8545d82444418e2e7b51",
+      "current_import_sha256": "14df6a36cdd90a289af57dde368b5e93d41a0b28274053235498b926bfbbe16a",
       "classification": "adapted",
-      "reason": "Import SeedIssue from @lushly-dev/violet-afd after Phase 3 split (#3630); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; #3718: add test/runtime webhook delivery bindings (WEBHOOK_FETCH, WEBHOOK_LOOKUP, WEBHOOK_ALLOW_PRIVATE, WEBHOOK_TIMEOUT_MS)",
+      "reason": "Import SeedIssue from @lushly-dev/violet-afd after Phase 3 split (#3630); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; #3718: add test/runtime webhook delivery bindings (WEBHOOK_FETCH, WEBHOOK_LOOKUP, WEBHOOK_ALLOW_PRIVATE, WEBHOOK_TIMEOUT_MS); add expiresAt to ApiKeyData and replace WEBHOOK_FETCH with pinned WEBHOOK_TRANSPORT (#3785, #3798)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -1097,9 +1097,9 @@
       "path": "endpoints/violet-service/src/webhooks.ts",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "3b1596f859096df56d38032384dba35a1b0f138616d88ca1d9ad0c7df178ece7",
+      "current_import_sha256": "ae4bf28a5bb20ef2bbe162553537e29a8991f9d05377117b1faa03c23289b8db",
       "classification": "afd-authored",
-      "reason": "#3718: tree-descent affected-node webhook dispatcher with HMAC signing, SSRF checks, and webhook_deliveries persistence; Hosted Violet phase B2 (#3631): enforce node-bound API keys and resource scopes across commands, cascade-revoke bound keys on node.delete, redact cross-branch lineage/metadata/audit/webhook disclosures, and preserve memory-mode seeded key revocation parity; #3816: webhook events for writes made by command, from one hook the REST routes share (a journal of committed audit records delivered after the route answers); WebhookDispatcher.dispatch and its id-prefix filter removed; each change scoped by B2's subtree-and-ancestors view per webhook",
+      "reason": "#3718: tree-descent affected-node webhook dispatcher with HMAC signing, SSRF checks, and webhook_deliveries persistence; Hosted Violet phase B2 (#3631): enforce node-bound API keys and resource scopes across commands, cascade-revoke bound keys on node.delete, redact cross-branch lineage/metadata/audit/webhook disclosures, and preserve memory-mode seeded key revocation parity; #3816: webhook events for writes made by command, from one hook the REST routes share (a journal of committed audit records delivered after the route answers); WebhookDispatcher.dispatch and its id-prefix filter removed; each change scoped by B2's subtree-and-ancestors view per webhook; deliver service webhooks through DNS-pinned postPinnedWebhook transport (#3798); map api_key_created and api_key_revoked audit events to undefined in changeFromAuditEvent (#3819)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -1110,9 +1110,9 @@
       "path": "endpoints/violet-service/test/api-key-seeds.test.ts",
       "upstream_path": "packages/api/test/api-key-seeds.test.ts",
       "upstream_sha256": "c6c93fa035de2f5b94df07bc70dc0147a835822d000271d602171abba4cbeeca",
-      "current_import_sha256": "4734ab9f95a42eea37abab68be9c2a352b94beabb6247f9299dc19324d75df1b",
+      "current_import_sha256": "7d2f5823a737773445ea73518778de4c2bde5872d5d8b3af93ce049dcce411af",
       "classification": "adapted",
-      "reason": "Mock @lushly-dev/violet-core/neon instead of @lushly-dev/violet-core after Phase 3 split (#3630); #3631 (Hosted Violet B2): persist node_id and origins in Neon api_keys seed upsert",
+      "reason": "Mock @lushly-dev/violet-core/neon instead of @lushly-dev/violet-core after Phase 3 split (#3630); #3631 (Hosted Violet B2): persist node_id and origins in Neon api_keys seed upsert; cover INVALID_ROOT_NODE, MULTIPLE_ROOT_KEYS, live health migration/outage probes, and expiresAt normalization (#3785)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -1123,9 +1123,9 @@
       "path": "endpoints/violet-service/test/api.test.ts",
       "upstream_path": "packages/api/test/api.test.ts",
       "upstream_sha256": "2ae2a480feb42fd594af908b932f728be7c781f06046fda59e16eee7e1f83068",
-      "current_import_sha256": "da176530bbc82a93b1cc579c8d34f7e1d1b409a3e62f7e8e5c25d710e945b1f9",
+      "current_import_sha256": "697851b9bfcc031e29a2b5630b3dcc44920e483f35c9673fd1b410252102f1f2",
       "classification": "adapted",
-      "reason": "Target dedicated VIOLET_TEST_NEON_DATABASE_URL with disposable per-run Postgres DB, fail closed on VIOLET_TEST_POSTGRES=required, test ALLOW_DEV_API_KEY production/unset/VERCEL_ENV veto, assert healthy live HTTP server without echoing raw error text (CodeQL #343) (#3630); Hosted Violet phase A3 (#3715): command route POST /api/v1/command and GET /api/v1/commands under API-key scopes from command-policy.ts, violet --service sending commands to it with VIOLET_API_KEY or --api-key-file, writes recorded under the key's id, import.json recording an audit event per token, a suggestion on every command failure, the dev key without the root scope and INSUFFICIENT_SCOPE on scope refusals (#3785)",
+      "reason": "Target dedicated VIOLET_TEST_NEON_DATABASE_URL with disposable per-run Postgres DB, fail closed on VIOLET_TEST_POSTGRES=required, test ALLOW_DEV_API_KEY production/unset/VERCEL_ENV veto, assert healthy live HTTP server without echoing raw error text (CodeQL #343) (#3630); Hosted Violet phase A3 (#3715): command route POST /api/v1/command and GET /api/v1/commands under API-key scopes from command-policy.ts, violet --service sending commands to it with VIOLET_API_KEY or --api-key-file, writes recorded under the key's id, import.json recording an audit event per token, a suggestion on every command failure, the dev key without the root scope and INSUFFICIENT_SCOPE on scope refusals (#3785); use least-privilege non-root scopes in shared-DB Neon Runtime Path tests (#3785)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -1188,9 +1188,9 @@
       "path": "endpoints/violet-service/test/migrations-postgres.test.ts",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "1b4a54754c5a005e47a028ab62e48603db6444bdf7a5739e2fa08da682bf6ed9",
+      "current_import_sha256": "76ee13b8212e0f22c0ba5f8db22f30709b4f0e9a45f5ff2f4e87003bd582ff88",
       "classification": "afd-authored",
-      "reason": "Disposable-Postgres tests covering 0005 constraints.disabled_reason and 0002 legacy api_keys hash fallback and duplicate-id transaction rollback (#3630); #3718, #3719: disposable Postgres test covering descendant/sibling webhook delivery, webhook_deliveries persistence, and ETag/304; #3816: webhook events for writes made by command, from one hook the REST routes share (a journal of committed audit records delivered after the route answers); WebhookDispatcher.dispatch and its id-prefix filter removed",
+      "reason": "Disposable-Postgres tests covering 0005 constraints.disabled_reason and 0002 legacy api_keys hash fallback and duplicate-id transaction rollback (#3630); #3718, #3719: disposable Postgres test covering descendant/sibling webhook delivery, webhook_deliveries persistence, and ETag/304; #3816: webhook events for writes made by command, from one hook the REST routes share (a journal of committed audit records delivered after the route answers); WebhookDispatcher.dispatch and its id-prefix filter removed; cover 0007 expiry, live multi-root 503/409 recovery, atomic audit rollback, and WEBHOOK_TRANSPORT on disposable Postgres (#3785, #3798, #3819)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -1214,9 +1214,9 @@
       "path": "endpoints/violet-service/test/openapi-routes.test.ts",
       "upstream_path": "packages/api/test/openapi-routes.test.ts",
       "upstream_sha256": "b6e149b38e1e05615d33f62fd45705b4590240e645c08f4e822aecae35a95731",
-      "current_import_sha256": "b6e149b38e1e05615d33f62fd45705b4590240e645c08f4e822aecae35a95731",
-      "classification": "unchanged",
-      "reason": "Upstream bytes",
+      "current_import_sha256": "7ea2c9201d8d3de06d4abed447b3ccc89693273bce374f8f2ed590b2c763b642",
+      "classification": "adapted",
+      "reason": "assert HealthResponse schema documents migrations, apiKeySeeds, and structured issue fields (#3785)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -1240,9 +1240,9 @@
       "path": "endpoints/violet-service/test/webhooks.test.ts",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "7dfafa2ad3f0f86e658627a3ef2dc6aa348e20e05685fd5701cc4c1d2c89b7a0",
+      "current_import_sha256": "fc923d2a5188c02a2c7ea35c512029e5b60097e8f65b5b492afdea1dac317696",
       "classification": "afd-authored",
-      "reason": "#3718: unit and live loopback HTTP tests for tree-descent webhook delivery, includes/copy reach, delivery records, signatures, and SSRF handling; Hosted Violet phase B2 (#3631): enforce node-bound API keys and resource scopes across commands, cascade-revoke bound keys on node.delete, redact cross-branch lineage/metadata/audit/webhook disclosures, and preserve memory-mode seeded key revocation parity",
+      "reason": "#3718: unit and live loopback HTTP tests for tree-descent webhook delivery, includes/copy reach, delivery records, signatures, and SSRF handling; Hosted Violet phase B2 (#3631): enforce node-bound API keys and resource scopes across commands, cascade-revoke bound keys on node.delete, redact cross-branch lineage/metadata/audit/webhook disclosures, and preserve memory-mode seeded key revocation parity; verify DNS-pinned outbound delivery against TOCTOU rebinding and migrate mocks to WEBHOOK_TRANSPORT (#3798)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -2034,9 +2034,9 @@
       "path": "foundations/violet/packages/core/src/openapi/index.ts",
       "upstream_path": "packages/core/src/openapi/index.ts",
       "upstream_sha256": "565f8b95331a1c9d78948339a282e06d5d401abd9880fad45d0fd1a42739aa04",
-      "current_import_sha256": "6042535a78a74730a048601b21f11cfd40eee70582b303763b51424772a448ba",
+      "current_import_sha256": "04d76c9334744df474eefff7a03e7b96d76840ccc1a2f3674cb5d9103364d419",
       "classification": "adapted",
-      "reason": "specimen.get lists the new component specimens (#498); Specimens take their component model from the components’ token interface (#1786): the specimen route says unmapped roles draw from the interface ids, with the map, interface and unmapped sources; #3719: document If-None-Match header and 304 Not Modified response on GET /api/v1/nodes/{id}/tokens; Hosted Violet phase A3 (#3715): command route POST /api/v1/command and GET /api/v1/commands under API-key scopes from command-policy.ts, violet --service sending commands to it with VIOLET_API_KEY or --api-key-file, writes recorded under the key's id, import.json recording an audit event per token, a suggestion on every command failure, the dev key without the root scope and INSUFFICIENT_SCOPE on scope refusals (#3785)",
+      "reason": "specimen.get lists the new component specimens (#498); Specimens take their component model from the components’ token interface (#1786): the specimen route says unmapped roles draw from the interface ids, with the map, interface and unmapped sources; #3719: document If-None-Match header and 304 Not Modified response on GET /api/v1/nodes/{id}/tokens; Hosted Violet phase A3 (#3715): command route POST /api/v1/command and GET /api/v1/commands under API-key scopes from command-policy.ts, violet --service sending commands to it with VIOLET_API_KEY or --api-key-file, writes recorded under the key's id, import.json recording an audit event per token, a suggestion on every command failure, the dev key without the root scope and INSUFFICIENT_SCOPE on scope refusals (#3785); Document HealthResponse migrations, apiKeySeeds, and structured issue fields (#3785)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -2138,9 +2138,9 @@
       "path": "foundations/violet/packages/core/src/types/operation.ts",
       "upstream_path": "packages/core/src/types/operation.ts",
       "upstream_sha256": "48e459543e289eaa726874d0774f73ac15ca825189c4d12ed69db0675fb26a61",
-      "current_import_sha256": "d3bba585fc7d48bdb20d0bbef3885e3068b47aba29dfd759b72b7bb7d59e3c66",
+      "current_import_sha256": "d39fee43110043b67f260347ea5dc1f79f4d9d7d430fc23de68e6dc4836aa0bb",
       "classification": "adapted",
-      "reason": "Export NewOperationRecord for Database.appendOperation (#1958)",
+      "reason": "Export NewOperationRecord for Database.appendOperation (#1958); add api_key_created and api_key_revoked to AuditEventTypeSchema (#3819)",
       "candidate": {
         "path": "packages/core/src/types/operation.ts",
         "sha256": "42aa752f2525f783ae34b5a85eb176b1cb3080aa4e413e7361681edb76478a7b",
@@ -3076,9 +3076,9 @@
       "path": "integrations/violet-afd/src/commands/apikeys/apikeys.test.ts",
       "upstream_path": "packages/core/src/commands/apikeys/apikeys.test.ts",
       "upstream_sha256": "911126391cd58903bb910fb19e383cc7ac5bd560ecd1e167228db902533a28ca",
-      "current_import_sha256": "8dc9b38c592a53bbcec17c3f9e40afe2888f6664cbdd28d9222d9cf9c7b96380",
+      "current_import_sha256": "d65b4ed926ab4efae69c3fdf107f63862357dea5c6605306f291864235f1ff02",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; #3631 (Hosted Violet B2): support optional bound node in apikeys.create seed/SQL and validate data.node in apikeys.check",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; #3631 (Hosted Violet B2): support optional bound node in apikeys.create seed/SQL and validate data.node in apikeys.check; cover root-key seed validation, INVALID_ROOT_NODE, MULTIPLE_ROOT_KEYS, and expiresAt timezone/UTC handling (#3785)",
       "candidate": {
         "path": "packages/afd/src/commands/apikeys/apikeys.test.ts",
         "sha256": "911126391cd58903bb910fb19e383cc7ac5bd560ecd1e167228db902533a28ca",
@@ -3089,9 +3089,9 @@
       "path": "integrations/violet-afd/src/commands/apikeys/check.ts",
       "upstream_path": "packages/core/src/commands/apikeys/check.ts",
       "upstream_sha256": "464c76bfbe458fb38f016380028241f6ed45756fc7c3b6221caee36ee5741e76",
-      "current_import_sha256": "2ac7c8e9713b04e2b8231ee5974a39c7bd24ff00d6c6e45b32f561e18aacf21e",
+      "current_import_sha256": "32c379e0a05764090f275ddb1396beb1183b4883340fc59b5f17419cd012bc1b",
       "classification": "adapted",
-      "reason": "Upstream bytes at a new path; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; #3631 (Hosted Violet B2): support optional bound node in apikeys.create seed/SQL and validate data.node in apikeys.check",
+      "reason": "Upstream bytes at a new path; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; #3631 (Hosted Violet B2): support optional bound node in apikeys.create seed/SQL and validate data.node in apikeys.check; surface root-key and expiresAt seed issues in apikeys.check (#3785)",
       "candidate": {
         "path": "packages/afd/src/commands/apikeys/check.ts",
         "sha256": "464c76bfbe458fb38f016380028241f6ed45756fc7c3b6221caee36ee5741e76",
@@ -3102,9 +3102,9 @@
       "path": "integrations/violet-afd/src/commands/apikeys/create.ts",
       "upstream_path": "packages/core/src/commands/apikeys/create.ts",
       "upstream_sha256": "cd05ab65fc29730cf592afd9f42beffa029ba0cf365f263511218a424f9e67a4",
-      "current_import_sha256": "9815996f2757ad7da14b3c946da50a502d78258509db59d7d6592594ce29317a",
+      "current_import_sha256": "20f8c7b520683698fc0ec87abe8f01d61018bf6f6025b8acb8092ac7178d8f0d",
       "classification": "adapted",
-      "reason": "Upstream bytes at a new path; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; #3631 (Hosted Violet B2): support optional bound node in apikeys.create seed/SQL and validate data.node in apikeys.check",
+      "reason": "Upstream bytes at a new path; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; #3631 (Hosted Violet B2): support optional bound node in apikeys.create seed/SQL and validate data.node in apikeys.check; support optional explicit-timezone expiresAt in apikeys.create and SQL output (#3785)",
       "candidate": {
         "path": "packages/afd/src/commands/apikeys/create.ts",
         "sha256": "cd05ab65fc29730cf592afd9f42beffa029ba0cf365f263511218a424f9e67a4",
@@ -3125,12 +3125,51 @@
       }
     },
     {
+      "path": "integrations/violet-afd/src/commands/apikeys/key-audit-atomic.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "9e7045ab8b941f3489242b94c087e0e87551daac2852deb628d735bd74e8af72",
+      "classification": "afd-authored",
+      "reason": "Regression test for atomic rollback of key create/revoke when audit writes fail (#3819)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "integrations/violet-afd/src/commands/apikeys/key-audit-isolation.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "bb86f0bde5ab42f65c36e4213f22968c96ec74621c89779b848417fc25f79070",
+      "classification": "afd-authored",
+      "reason": "Regression test for isolating key lifecycle audit events from node-filtered queries (#3819)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "integrations/violet-afd/src/commands/apikeys/key-audit.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "786ff50a3589af3ed0c307be7369fe34aeda4d801da24ed5ba5ae203c21ebd75",
+      "classification": "afd-authored",
+      "reason": "Verify key creation and revocation audit events, actor attribution, node-filter isolation, and atomic rollback (#3819)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
       "path": "integrations/violet-afd/src/commands/apikeys/keys.ts",
       "upstream_path": "packages/core/src/commands/apikeys/keys.ts",
       "upstream_sha256": "cc24e2aff4f9559bed66070fb3f5e9b213580d4eef01e8a50ec6bd2e96bb9172",
-      "current_import_sha256": "ef3b1bf4edb91bbd62a1bbe6afad4bf4628f94ca046a251ab35ddad524c613b7",
+      "current_import_sha256": "e1a3e2cf8b210be2c305d9b62e8272741d4486d9068529a01ab3e88cc1911e73",
       "classification": "adapted",
-      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; #3631 (Hosted Violet B2): support optional bound node in apikeys.create seed/SQL and validate data.node in apikeys.check",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; #3631 (Hosted Violet B2): support optional bound node in apikeys.create seed/SQL and validate data.node in apikeys.check; enforce single unbound * root seed (INVALID_ROOT_NODE, MULTIPLE_ROOT_KEYS) and explicit-timezone canonical UTC expiresAt (#3785)",
       "candidate": {
         "path": "packages/afd/src/commands/apikeys/keys.ts",
         "sha256": "bc5a37293d16f6f9862e4ed2d5ff5206191afa5f320ab49dd7a65728e30d0e6f",
@@ -3167,9 +3206,9 @@
       "path": "integrations/violet-afd/src/commands/audit/list.ts",
       "upstream_path": "packages/core/src/commands/audit/list.ts",
       "upstream_sha256": "60915fa46d50fbc49a4dd89ce2ccec147fb587bc8f6825c095142765ffed7de1",
-      "current_import_sha256": "4d118a38b455d95e448ab753f03ec0a2cce00cc83cf025be75dbde8000df0f21",
+      "current_import_sha256": "f5dad4628babfc241e24b98db8cf71c2efc7e1ce590b0ceecb5cec08c0175265",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699); #3631 (Hosted Violet B2): enforce node-bound key subtree scope, omitted-node defaulting, and cross-branch output redaction",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699); #3631 (Hosted Violet B2): enforce node-bound key subtree scope, omitted-node defaulting, and cross-branch output redaction; support api_key_created/api_key_revoked filters and exclude key lifecycle events from node-scoped audit queries (#3819)",
       "candidate": {
         "path": "packages/afd/src/commands/audit/list.ts",
         "sha256": "60915fa46d50fbc49a4dd89ce2ccec147fb587bc8f6825c095142765ffed7de1",
@@ -4623,9 +4662,9 @@
       "path": "integrations/violet-afd/src/commands/webhooks/test.test.ts",
       "upstream_path": "packages/core/src/commands/webhooks/test.test.ts",
       "upstream_sha256": "b54b8fea4dea8bc24fe408dd0c1aabf4b6336a830635645d6f4a482d193e3bcf",
-      "current_import_sha256": "673e284469ff29cf2ebc6461d766111aab14ebccf2dfd81ba1b9416c4f1a99c6",
+      "current_import_sha256": "faad06f5dea176c97bd2583aa4ab74cceee18746492bdafa2a9494d0c9069fd5",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding)",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); adapt webhook test command expectations for DNS-pinned delivery (#3798)",
       "candidate": {
         "path": "packages/afd/src/commands/webhooks/test.test.ts",
         "sha256": "b54b8fea4dea8bc24fe408dd0c1aabf4b6336a830635645d6f4a482d193e3bcf",
@@ -4922,9 +4961,9 @@
       "path": "integrations/violet-afd/src/webhooks/dispatcher.test.ts",
       "upstream_path": "packages/core/src/webhooks/dispatcher.test.ts",
       "upstream_sha256": "e5060648d811e3210e71571c9262e1271063a6809281cd1740ae9d32e9cab6cd",
-      "current_import_sha256": "9afaec5490a787fbe7d532719d6e50f65ae1df034d885beb3a2f5a4e90bc5ceb",
+      "current_import_sha256": "3f92e1417cfe718d042fa4cd0ec0e981685b84a2edbb79dd4970561151ef304c",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Hosted Violet phase B2 (#3631): enforce node-bound API keys and resource scopes across commands, cascade-revoke bound keys on node.delete, redact cross-branch lineage/metadata/audit/webhook disclosures, and preserve memory-mode seeded key revocation parity; #3816: webhook events for writes made by command, from one hook the REST routes share (a journal of committed audit records delivered after the route answers); WebhookDispatcher.dispatch and its id-prefix filter removed",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Hosted Violet phase B2 (#3631): enforce node-bound API keys and resource scopes across commands, cascade-revoke bound keys on node.delete, redact cross-branch lineage/metadata/audit/webhook disclosures, and preserve memory-mode seeded key revocation parity; #3816: webhook events for writes made by command, from one hook the REST routes share (a journal of committed audit records delivered after the route answers); WebhookDispatcher.dispatch and its id-prefix filter removed; verify DNS-pinned delivery, TOCTOU rebinding protection, response body handling, and transport hook (#3798)",
       "candidate": {
         "path": "packages/afd/src/webhooks/dispatcher.test.ts",
         "sha256": "e5060648d811e3210e71571c9262e1271063a6809281cd1740ae9d32e9cab6cd",
@@ -4935,9 +4974,9 @@
       "path": "integrations/violet-afd/src/webhooks/dispatcher.ts",
       "upstream_path": "packages/core/src/webhooks/dispatcher.ts",
       "upstream_sha256": "af5a492a4ec680310f5f28a9c577136972747464d8479ef306c9ad02fd213009",
-      "current_import_sha256": "4c64a8dace480226e764b7653ba18b3da294c20f139557749954a8e15f8a53af",
+      "current_import_sha256": "e315f4064a68dfafdcfa6b3cef6496044e46eb78899085684cfb9892c9d3c453",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); Hosted Violet phase B2 (#3631): enforce node-bound API keys and resource scopes across commands, cascade-revoke bound keys on node.delete, redact cross-branch lineage/metadata/audit/webhook disclosures, and preserve memory-mode seeded key revocation parity; #3816: webhook events for writes made by command, from one hook the REST routes share (a journal of committed audit records delivered after the route answers); WebhookDispatcher.dispatch and its id-prefix filter removed",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); Hosted Violet phase B2 (#3631): enforce node-bound API keys and resource scopes across commands, cascade-revoke bound keys on node.delete, redact cross-branch lineage/metadata/audit/webhook disclosures, and preserve memory-mode seeded key revocation parity; #3816: webhook events for writes made by command, from one hook the REST routes share (a journal of committed audit records delivered after the route answers); WebhookDispatcher.dispatch and its id-prefix filter removed; route WebhookDispatcher through postPinnedWebhook and replace fetch option with pinned transport (#3798)",
       "candidate": {
         "path": "packages/afd/src/webhooks/dispatcher.ts",
         "sha256": "af5a492a4ec680310f5f28a9c577136972747464d8479ef306c9ad02fd213009",
@@ -4948,13 +4987,52 @@
       "path": "integrations/violet-afd/src/webhooks/index.ts",
       "upstream_path": "packages/core/src/webhooks/index.ts",
       "upstream_sha256": "45872864b16e71e2ca1cc9b8730bb1a9f36e97386f35711a7280bcf5c3567526",
-      "current_import_sha256": "45872864b16e71e2ca1cc9b8730bb1a9f36e97386f35711a7280bcf5c3567526",
-      "classification": "moved-unchanged",
-      "reason": "Upstream bytes at a new path",
+      "current_import_sha256": "19d6cba9d0dad92035de9d845ecace97fc7c36dddf6bf1be81eb1d4f64a43b6f",
+      "classification": "adapted",
+      "reason": "export postPinnedWebhook, createPinnedLookup, and PinnedWebhookTransport types (#3798)",
       "candidate": {
         "path": "packages/afd/src/webhooks/index.ts",
         "sha256": "45872864b16e71e2ca1cc9b8730bb1a9f36e97386f35711a7280bcf5c3567526",
         "relation": "identical"
+      }
+    },
+    {
+      "path": "integrations/violet-afd/src/webhooks/pinned-request-upgrade.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "3eef845680c434a962f7b8e1d8abe2f03d61f3d62c2ad363440bdf7c175710a3",
+      "classification": "afd-authored",
+      "reason": "Regression test for HTTP 101 Switching Protocols upgrade handling in postPinnedWebhook (#3798)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "integrations/violet-afd/src/webhooks/pinned-request.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "0935846f8d3eda582ce089d689d3d1e7022b015dc22e7929256f5fe2f4384456",
+      "classification": "afd-authored",
+      "reason": "Verify DNS-pinned socket lookup, TLS SNI, upgrade handling, and TOCTOU rebinding rejection (#3798)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "integrations/violet-afd/src/webhooks/pinned-request.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "27c696efe38f7d5512b4e85af29071b1d22eac99521eb31923cc38b174a809b0",
+      "classification": "afd-authored",
+      "reason": "Implement DNS-pinned node:http/https outbound webhook transport closing TOCTOU DNS rebinding (#3798)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
       }
     },
     {
@@ -5000,9 +5078,9 @@
       "path": "integrations/violet-afd/src/webhooks/url-policy.ts",
       "upstream_path": "packages/core/src/webhooks/url-policy.ts",
       "upstream_sha256": "718daea91318bb3d15045d1a034d1ee5ccdc592ac8f91688d745bdff00584206",
-      "current_import_sha256": "718daea91318bb3d15045d1a034d1ee5ccdc592ac8f91688d745bdff00584206",
-      "classification": "moved-unchanged",
-      "reason": "Upstream bytes at a new path",
+      "current_import_sha256": "1b6641b078c9be39304e51f3f5c6703017e19572909845459e41b33409b6b34a",
+      "classification": "adapted",
+      "reason": "return validated resolved addresses from assertWebhookUrlSafe for socket pinning (#3798)",
       "candidate": {
         "path": "packages/afd/src/webhooks/url-policy.ts",
         "sha256": "718daea91318bb3d15045d1a034d1ee5ccdc592ac8f91688d745bdff00584206",
@@ -5013,9 +5091,9 @@
       "path": "integrations/violet-afd/src/worker.ts",
       "upstream_path": "packages/core/src/worker.ts",
       "upstream_sha256": "debe421926624c3aa55d796064cc97e83f7d3ad567a10d40f117bed66acc3f70",
-      "current_import_sha256": "ef4d9d7efb0f8e79b20dd6725aa54dab9f4c747d86d68c1150faf0ea9f4981ac",
+      "current_import_sha256": "5c3869e9c83453a2dbe39987b9d01eacd56bf00317746877c026e9d0c844af73",
       "classification": "adapted",
-      "reason": "Keeps the pre-split worker contract over the native worker entry point; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; #3631 (Hosted Violet B2): export node-scope helpers from commands and worker entrypoints",
+      "reason": "Keeps the pre-split worker contract over the native worker entry point; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; #3631 (Hosted Violet B2): export node-scope helpers from commands and worker entrypoints; export parseExplicitUtcTimestamp and isApiKeyExpired from violet-afd/worker (#3785)",
       "candidate": {
         "path": "packages/afd/src/worker.ts",
         "sha256": "94fe0f4b001eff941ae88af088dbf665ec253a4a66d0e3168bd59924729a9481",
@@ -5088,12 +5166,25 @@
       }
     },
     {
+      "path": "endpoints/violet-service/migrations/0007_api_key_expires_at.sql",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "6fedc466aa0a16af4041356e9268d1a90422ff0dc096aed3e0e41eedcdc15a1e",
+      "classification": "afd-authored",
+      "reason": "Add optional expires_at column to api_keys table (#3785)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
       "path": "endpoints/violet-service/src/storage/key-store.ts",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "885a61a9e03a40f75088276613147e6f5f2cedef9eaacb0a8a36485675377bb1",
+      "current_import_sha256": "7240cfafc5fb1bc3476a408594596f5339461c3c32cf88453ee282b05f8befd9",
       "classification": "afd-authored",
-      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; #3631 (Hosted Violet B2): add revokeByNodes / revokeKeysForNodes for cascade key revocation on node.delete",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; #3631 (Hosted Violet B2): add revokeByNodes / revokeKeysForNodes for cascade key revocation on node.delete; persist expires_at, query active root keys, and commit key create/revoke atomically with audit_events (#3785, #3819)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -5104,9 +5195,9 @@
       "path": "endpoints/violet-service/test/key-revocation.test.ts",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "967551fa2af5fef04cd98e25e00ed9cfe79c7d618a563bd1734372fd6e58c2ff",
+      "current_import_sha256": "ba44470dd70450dc5c915360e0110ceb56d4302fd721d9c69130384185f07cf4",
       "classification": "afd-authored",
-      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; Hosted Violet phase A3 (#3715): command route POST /api/v1/command and GET /api/v1/commands under API-key scopes from command-policy.ts, violet --service sending commands to it with VIOLET_API_KEY or --api-key-file, writes recorded under the key's id, import.json recording an audit event per token, a suggestion on every command failure, the dev key without the root scope and INSUFFICIENT_SCOPE on scope refusals (#3785); Hosted Violet phase B2 (#3631): enforce node-bound API keys and resource scopes across commands, cascade-revoke bound keys on node.delete, redact cross-branch lineage/metadata/audit/webhook disclosures, and preserve memory-mode seeded key revocation parity",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; Hosted Violet phase A3 (#3715): command route POST /api/v1/command and GET /api/v1/commands under API-key scopes from command-policy.ts, violet --service sending commands to it with VIOLET_API_KEY or --api-key-file, writes recorded under the key's id, import.json recording an audit event per token, a suggestion on every command failure, the dev key without the root scope and INSUFFICIENT_SCOPE on scope refusals (#3785); Hosted Violet phase B2 (#3631): enforce node-bound API keys and resource scopes across commands, cascade-revoke bound keys on node.delete, redact cross-branch lineage/metadata/audit/webhook disclosures, and preserve memory-mode seeded key revocation parity; verify api_key_created and api_key_revoked audit rows on service key lifecycle commands (#3819)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -5143,9 +5234,48 @@
       "path": "integrations/violet-afd/src/commands/apikeys/key-create.ts",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "7f518b14040b2e412188c8259b4e9b5c006ad8ba3fb0dd7c90955c72d2e4c6e9",
+      "current_import_sha256": "30a3eeace4b99271bd090cd83bea52f62c7745816880c5d2097cf9ef39de256c",
       "classification": "afd-authored",
-      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; #3631 (Hosted Violet B2): narrow BINDING_NOT_ENFORCED warning to origins only now that node binding is enforced",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; #3631 (Hosted Violet B2): narrow BINDING_NOT_ENFORCED warning to origins only now that node binding is enforced; support expiresAt, fail closed on multiple active roots, and atomically record api_key_created audit events (#3785, #3819)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "integrations/violet-afd/src/commands/apikeys/key-expires-calendar.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "dc905b52d797a9b40d7ba1153674e7296666546fced2e102fc9f55ffff42396b",
+      "classification": "afd-authored",
+      "reason": "Regression test rejecting impossible calendar dates in parseExplicitUtcTimestamp (#3785)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "integrations/violet-afd/src/commands/apikeys/key-expires-timezone.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "88c98c8b96ad3f6ccbcde19ba0ab4c8e9e9537e8e3db08daf61aff3d64ccd943",
+      "classification": "afd-authored",
+      "reason": "Regression test for explicit-timezone expiresAt validation and canonical UTC normalization (#3785)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "integrations/violet-afd/src/commands/apikeys/key-expiry.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "ab4244002f732efd9e172c1087a02c36b96bba1580c88d09220983536d6ce28f",
+      "classification": "afd-authored",
+      "reason": "Verify key expiry parsing, enforcement, and multi-root conflict recovery (#3785)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -5169,9 +5299,9 @@
       "path": "integrations/violet-afd/src/commands/apikeys/key-revoke.ts",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "cdcbdea4e6c677a9801d6474b4de1ca1f83d7488134ccc170f55a1b8b2bc2f60",
+      "current_import_sha256": "95a8bb6d5961415bfb840fa8396d79ff59b3615fbbdda04df33c22cb4b17d09f",
       "classification": "afd-authored",
-      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; atomically record api_key_revoked audit events with caller key attribution (#3819)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -5182,9 +5312,9 @@
       "path": "integrations/violet-afd/src/commands/apikeys/key-shared.ts",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "4a62e43464673f2dfc224eda1f1766315dfb3472d41ba58e702278b26a8500fc",
+      "current_import_sha256": "573c7cb84775d54d05d0cf73ce9e4441bf9f73fd5015ea58c0ecd84c61153b45",
       "classification": "afd-authored",
-      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; document expiresAt and multi-root conflict behavior on hosted key commands (#3785)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -5221,9 +5351,9 @@
       "path": "integrations/violet-afd/src/commands/apikeys/store.ts",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "304442889395f19f4e244b314b225bc1164d9bd2f0c4af1fe8e68c55d7f3a470",
+      "current_import_sha256": "4389ff75d4cf0645bf256ba63ea07f0e5d3ccfbc8a4be30cb713b28ca731f7a3",
       "classification": "afd-authored",
-      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; #3631 (Hosted Violet B2): add revokeByNodes / revokeKeysForNodes for cascade key revocation on node.delete",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; #3631 (Hosted Violet B2): add revokeByNodes / revokeKeysForNodes for cascade key revocation on node.delete; add expiresAt, parseExplicitUtcTimestamp, activeRootKeyIds, and atomic insertWithAudit/revokeWithAudit hooks on KeyStore (#3785, #3819)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -5507,9 +5637,9 @@
       "path": "endpoints/violet-service/test/webhook-commands.test.ts",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "270fcfc6e81d23291cae3e3bd356fc4031b8bbeec0c66e4c6daca21e7ccbaf71",
+      "current_import_sha256": "1cef315e781abd70989c9eaf67be336cb54d27f7b22f58e0d175d63587176d1c",
       "classification": "afd-authored",
-      "reason": "#3816: webhook events for writes made by command, from one hook the REST routes share (a journal of committed audit records delivered after the route answers); WebhookDispatcher.dispatch and its id-prefix filter removed",
+      "reason": "#3816: webhook events for writes made by command, from one hook the REST routes share (a journal of committed audit records delivered after the route answers); WebhookDispatcher.dispatch and its id-prefix filter removed; migrate #3885 webhook command tests from WEBHOOK_FETCH to DNS-pinned WEBHOOK_TRANSPORT (#3798)",
       "candidate": {
         "path": null,
         "sha256": null,

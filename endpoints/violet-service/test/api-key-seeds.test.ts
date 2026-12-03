@@ -16,6 +16,7 @@ interface FakeRow {
 	origins: string[];
 	rate_limit: number | null;
 	created_at: string;
+	expires_at: string | null;
 	last_used_at: string | null;
 	revoked_at: string | null;
 }
@@ -27,6 +28,8 @@ function pgError(code: string, constraint?: string): Error {
 
 const fakeDb = vi.hoisted(() => ({
 	rows: new Map<string, FakeRow>(),
+	/** Applied migration filenames; undefined defaults to all files in migrations/. */
+	appliedMigrations: undefined as string[] | undefined,
 	/** When set, every query fails like a dropped connection. */
 	offline: false,
 	inserts: 0,
@@ -35,19 +38,31 @@ const fakeDb = vi.hoisted(() => ({
 /** The api_keys upsert, with its NOT NULL and unique token_hash constraints. */
 function fakeInsert(params: unknown[]): never[] {
 	fakeDb.inserts++;
-	const [keyId, tokenHash, name, scopes, rateLimit, createdAt, , , nodeId = null, origins = '[]'] =
-		params as [
-			string | null,
-			string,
-			string | null,
-			string,
-			number | null,
-			string | null,
-			string | null,
-			string | null,
-			string | null,
-			string,
-		];
+	const [
+		keyId,
+		tokenHash,
+		name,
+		scopes,
+		rateLimit,
+		createdAt,
+		,
+		,
+		nodeId = null,
+		origins = '[]',
+		expiresAt = null,
+	] = params as [
+		string | null,
+		string,
+		string | null,
+		string,
+		number | null,
+		string | null,
+		string | null,
+		string | null,
+		string | null,
+		string,
+		string | null,
+	];
 	if (keyId == null || name == null || createdAt == null) throw pgError('23502');
 	const owner = [...fakeDb.rows.values()].find((row) => row.token_hash === tokenHash);
 	if (owner && owner.key_id !== keyId) throw pgError('23505', 'api_keys_token_hash_key');
@@ -62,6 +77,7 @@ function fakeInsert(params: unknown[]): never[] {
 		origins: JSON.parse(origins),
 		rate_limit: rateLimit,
 		created_at: existing?.created_at ?? createdAt,
+		expires_at: expiresAt ?? null,
 		last_used_at: existing?.last_used_at ?? null,
 		revoked_at: existing?.revoked_at ?? null,
 	});
@@ -70,6 +86,7 @@ function fakeInsert(params: unknown[]): never[] {
 
 vi.mock('@lushly-dev/violet-core/neon', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('@lushly-dev/violet-core/neon')>();
+	const { listMigrationFiles } = await import('../src/storage/migrations.js');
 	return {
 		...actual,
 		createNeonPostgresClient: () => ({
@@ -77,7 +94,27 @@ vi.mock('@lushly-dev/violet-core/neon', async (importOriginal) => {
 				if (fakeDb.offline) {
 					throw Object.assign(new Error('connection refused'), { code: 'ECONNREFUSED' });
 				}
+				if (sql.includes("to_regclass('public.schema_migrations')")) {
+					return [{ name: 'schema_migrations' }];
+				}
+				if (sql.includes('FROM schema_migrations')) {
+					const files = fakeDb.appliedMigrations ?? (await listMigrationFiles());
+					return files.map((filename) => ({ filename }));
+				}
 				if (sql.includes('INSERT INTO api_keys')) return fakeInsert(params);
+				if (sql.includes('scopes @>')) {
+					const now = Date.now();
+					return [...fakeDb.rows.values()]
+						.filter(
+							(row) =>
+								row.scopes.includes('*') &&
+								row.node_id == null &&
+								!row.revoked_at &&
+								(!row.expires_at || Date.parse(row.expires_at) > now),
+						)
+						.sort((a, b) => a.key_id.localeCompare(b.key_id))
+						.map((row) => ({ key_id: row.key_id }));
+				}
 				if (sql.includes('FROM api_keys')) {
 					return [...fakeDb.rows.values()].filter((row) => row.token_hash === params[0]);
 				}
@@ -132,6 +169,7 @@ afterEach(async () => {
 	process.env = { ...saved };
 	vi.restoreAllMocks();
 	fakeDb.rows.clear();
+	fakeDb.appliedMigrations = undefined;
 	fakeDb.offline = false;
 	fakeDb.inserts = 0;
 	await resetNeonDatabases();
@@ -373,5 +411,251 @@ describe('pnpm api:smoke with a degraded key seed', () => {
 		expect(report.checks.map((check) => check.name)).toEqual(['health']);
 		expect(report.checks[0].detail).toMatch(/^status=degraded: Entry 2: "data.id" is required/);
 		expect(report.checks[0].detail).not.toContain(TOKEN_B);
+	});
+});
+
+describe('Hosted Violet B1 follow-ups (#3785)', () => {
+	it('refuses a second active root (*) key in VIOLET_API_KEYS_JSON and reports MULTIPLE_ROOT_KEYS on health', async () => {
+		const env = envFor(
+			JSON.stringify([
+				seed(TOKEN_A, { id: 'root-one', scopes: ['*'] }),
+				seed(TOKEN_B, { id: 'root-two', scopes: ['*'] }),
+			]),
+		);
+
+		expect((await catalog(env, TOKEN_A)).status).toBe(200);
+		expect((await catalog(env, TOKEN_B)).status).toBe(401);
+
+		const report = await health(env);
+		expect(report.status).toBe(200);
+		expect(report.data.status).toBe('degraded');
+		expect(report.data.apiKeySeeds).toEqual({ accepted: 1, skipped: 1 });
+		expect(report.data.issues).toEqual([
+			expect.objectContaining({
+				severity: 'warning',
+				code: 'MULTIPLE_ROOT_KEYS',
+				entry: 2,
+				keyId: 'root-two',
+			}),
+		]);
+		expect(report.text).not.toContain(TOKEN_A);
+		expect(report.text).not.toContain(TOKEN_B);
+	});
+
+	it('reports 503 PENDING_MIGRATIONS on /api/v1/health when migrations are pending, then 200 once applied', async () => {
+		fakeDb.appliedMigrations = ['0001_core_schema.sql', '0002_api_auth_and_rate_limits.sql'];
+		const env: Bindings = {
+			ENVIRONMENT: 'production',
+			VERCEL_ENV: 'production',
+			VIOLET_NEON_DATABASE_URL: NEON_URL,
+		};
+
+		const before = await health(env);
+		expect(before.status).toBe(503);
+		expect(before.data.status).toBe('misconfigured');
+		expect(before.data.migrations.pending).toContain('0006_api_key_node_and_origins.sql');
+		expect(before.data.migrations.pending).toContain('0007_api_key_expires_at.sql');
+		expect(before.data.issues).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					severity: 'error',
+					variable: 'DATABASE_MIGRATIONS',
+					code: 'PENDING_MIGRATIONS',
+				}),
+			]),
+		);
+
+		// Once migrate applies all remaining files, health flips to 200 without restarting.
+		fakeDb.appliedMigrations = undefined;
+		const after = await health(env);
+		expect(after.status).toBe(200);
+		expect(after.data.status).toBe('healthy');
+		expect(after.data.migrations.pending).toEqual([]);
+	});
+
+	it('reports 503 DATABASE_UNREACHABLE on /api/v1/health when Neon is unreachable without leaking credentials', async () => {
+		fakeDb.offline = true;
+		const env: Bindings = {
+			ENVIRONMENT: 'production',
+			VERCEL_ENV: 'production',
+			VIOLET_NEON_DATABASE_URL: 'postgres://user:super-secret-pw@db.test/violet',
+		};
+
+		const report = await health(env);
+		expect(report.status).toBe(503);
+		expect(report.data.status).toBe('misconfigured');
+		expect(report.data.issues).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					severity: 'error',
+					variable: 'VIOLET_NEON_DATABASE_URL',
+					code: 'DATABASE_UNREACHABLE',
+				}),
+			]),
+		);
+		expect(report.text).not.toContain('super-secret-pw');
+	});
+
+	it('refuses an expired key in memory and Neon key stores', async () => {
+		const expiredEnv = envFor(
+			JSON.stringify([
+				seed(TOKEN_A, { id: 'live-key', expiresAt: '2099-01-01T00:00:00.000Z' }),
+				seed(TOKEN_B, { id: 'expired-key', expiresAt: '2020-01-01T00:00:00.000Z' }),
+			]),
+		);
+
+		expect((await catalog(expiredEnv, TOKEN_A)).status).toBe(200);
+		expect((await catalog(expiredEnv, TOKEN_B)).status).toBe(401);
+
+		const store = await createNeonApiKeyStore(NEON_URL, [
+			{ entry: 1, ...seed(TOKEN_A, { id: 'neon-live', expiresAt: '2099-01-01T00:00:00.000Z' }) },
+			{ entry: 2, ...seed(TOKEN_B, { id: 'neon-expired', expiresAt: '2020-01-01T00:00:00.000Z' }) },
+		]);
+		expect(await store.getByToken(TOKEN_A)).toMatchObject({
+			id: 'neon-live',
+			expiresAt: '2099-01-01T00:00:00.000Z',
+		});
+		expect(await store.getByToken(TOKEN_B)).toBeNull();
+	});
+
+	it('rejects a node-bound root (*) seed with INVALID_ROOT_NODE on health', async () => {
+		const env = envFor(
+			JSON.stringify([
+				seed(TOKEN_A, { id: 'bound-root', scopes: ['*'], node: 'client-a' }),
+				seed(TOKEN_B, { id: 'ok-reader', scopes: ['tokens:read'] }),
+			]),
+		);
+
+		expect((await catalog(env, TOKEN_A)).status).toBe(401);
+		expect((await catalog(env, TOKEN_B)).status).toBe(200);
+
+		const report = await health(env);
+		expect(report.status).toBe(200);
+		expect(report.data.status).toBe('degraded');
+		expect(report.data.issues).toEqual([
+			expect.objectContaining({
+				severity: 'warning',
+				code: 'INVALID_ROOT_NODE',
+				entry: 1,
+				keyId: 'bound-root',
+			}),
+		]);
+	});
+
+	it('re-checks Neon migrations live on a warm process so schema regressions and outages flip health to 503', async () => {
+		const env: Bindings = {
+			ENVIRONMENT: 'production',
+			VERCEL_ENV: 'production',
+			VIOLET_NEON_DATABASE_URL: NEON_URL,
+		};
+
+		// Warm up with a healthy response first
+		const healthy = await health(env);
+		expect(healthy.status).toBe(200);
+		expect(healthy.data.status).toBe('healthy');
+
+		// Restore/rollback to an older schema without restarting the process
+		fakeDb.appliedMigrations = ['0001_core_schema.sql'];
+		const regressed = await health(env);
+		expect(regressed.status).toBe(503);
+		expect(regressed.data.status).toBe('misconfigured');
+		expect(regressed.data.issues).toEqual(
+			expect.arrayContaining([expect.objectContaining({ code: 'PENDING_MIGRATIONS' })]),
+		);
+
+		// Restore migrations, then drop database connectivity
+		fakeDb.appliedMigrations = undefined;
+		expect((await health(env)).status).toBe(200);
+
+		fakeDb.offline = true;
+		const outage = await health(env);
+		expect(outage.status).toBe(503);
+		expect(outage.data.status).toBe('misconfigured');
+		expect(outage.data.issues).toEqual(
+			expect.arrayContaining([expect.objectContaining({ code: 'DATABASE_UNREACHABLE' })]),
+		);
+	});
+
+	it('reports 503 MULTIPLE_ROOT_KEYS on /api/v1/health when Postgres already has two active root keys', async () => {
+		fakeDb.rows.set('root-a', {
+			key_id: 'root-a',
+			token_hash: 'hash-a',
+			name: 'Root A',
+			scopes: ['*'],
+			node_id: null,
+			origins: [],
+			rate_limit: null,
+			created_at: '2026-10-26T00:00:00.000Z',
+			expires_at: null,
+			last_used_at: null,
+			revoked_at: null,
+		});
+		fakeDb.rows.set('root-b', {
+			key_id: 'root-b',
+			token_hash: 'hash-b',
+			name: 'Root B',
+			scopes: ['*'],
+			node_id: null,
+			origins: [],
+			rate_limit: null,
+			created_at: '2026-10-26T00:00:00.000Z',
+			expires_at: null,
+			last_used_at: null,
+			revoked_at: null,
+		});
+
+		const env: Bindings = {
+			ENVIRONMENT: 'production',
+			VERCEL_ENV: 'production',
+			VIOLET_NEON_DATABASE_URL: NEON_URL,
+		};
+
+		const failed = await health(env);
+		expect(failed.status).toBe(503);
+		expect(failed.data.status).toBe('misconfigured');
+		expect(failed.data.issues).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					severity: 'error',
+					code: 'MULTIPLE_ROOT_KEYS',
+				}),
+			]),
+		);
+
+		// Revoking one root key clears the misconfiguration on the next health probe
+		const rootB = fakeDb.rows.get('root-b');
+		if (rootB) {
+			rootB.revoked_at = '2026-10-27T00:00:00.000Z';
+		}
+		const recovered = await health(env);
+		expect(recovered.status).toBe(200);
+		expect(recovered.data.status).toBe('healthy');
+	});
+
+	it('rejects timezone-less expiresAt seeds and normalizes offset timestamps to canonical UTC', async () => {
+		const env = envFor(
+			JSON.stringify([
+				seed(TOKEN_A, { id: 'offset-key', expiresAt: '2099-01-01T02:00:00+02:00' }),
+				seed(TOKEN_B, { id: 'no-tz-key', expiresAt: '2099-01-01T00:00:00' }),
+			]),
+		);
+
+		expect((await catalog(env, TOKEN_A)).status).toBe(200);
+		expect((await catalog(env, TOKEN_B)).status).toBe(401);
+
+		const report = await health(env);
+		expect(report.data.status).toBe('degraded');
+		expect(report.data.issues).toEqual([
+			expect.objectContaining({
+				code: 'INVALID_EXPIRES_AT',
+				entry: 2,
+				keyId: 'no-tz-key',
+			}),
+		]);
+
+		const seeds = resolveApiKeySeeds(
+			JSON.stringify([seed(TOKEN_A, { id: 'offset-key', expiresAt: '2099-01-01T02:00:00+02:00' })]),
+		);
+		expect(seeds.seeds[0]?.data.expiresAt).toBe('2099-01-01T00:00:00.000Z');
 	});
 });

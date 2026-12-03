@@ -4,7 +4,12 @@
  * Validates API keys for protected routes.
  */
 
-import { type KeyStore, type StoredApiKey, scopesAllow } from '@lushly-dev/violet-afd/worker';
+import {
+	type KeyStore,
+	type StoredApiKey,
+	isApiKeyExpired,
+	scopesAllow,
+} from '@lushly-dev/violet-afd/worker';
 import type { Context, Next } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { DEV_API_KEY, hashApiKey, isTruthyEnvValue } from '../api-keys.js';
@@ -71,7 +76,7 @@ export async function authMiddleware(
 	if (keyStore) {
 		const keyData = await keyStore.getByToken(apiKey);
 
-		if (!keyData || keyData.revokedAt) {
+		if (!keyData || keyData.revokedAt || isApiKeyExpired(keyData.expiresAt)) {
 			throw new HTTPException(401, {
 				message: 'Invalid API key',
 			});
@@ -102,8 +107,12 @@ async function getApiKeyStore(env?: Bindings): Promise<ApiKeyStore | undefined> 
 	return {
 		async getByToken(token) {
 			const key = await commandKeys.findByTokenHash(hashApiKey(token));
-			// A token the key store knows is decided there: a revoked key never falls through
-			if (key) return key.revokedAt ? null : await authenticated(commandKeys, key);
+			// A token the key store knows is decided there: a revoked or expired key never falls through
+			if (key) {
+				return key.revokedAt || isApiKeyExpired(key.expiresAt)
+					? null
+					: await authenticated(commandKeys, key);
+			}
 			return seeded ? seeded.getByToken(token) : null;
 		},
 	};
@@ -121,6 +130,7 @@ async function authenticated(store: KeyStore, key: StoredApiKey): Promise<ApiKey
 		node: key.node,
 		origins: key.origins,
 		...(key.rateLimit !== undefined ? { rateLimit: key.rateLimit } : {}),
+		...(key.expiresAt !== undefined ? { expiresAt: key.expiresAt } : {}),
 		lastUsedAt,
 	};
 }

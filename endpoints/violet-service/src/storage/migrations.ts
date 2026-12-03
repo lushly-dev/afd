@@ -49,6 +49,29 @@ export function compareMigrations(files: string[], appliedInDb: string[]): Migra
 }
 
 /**
+ * Read-only check of the target schema using an existing client. Creates
+ * nothing, so it is safe to call from health checks and deploy gates.
+ */
+export async function getClientMigrationStatus(
+	client: ReturnType<typeof createNeonPostgresClient>,
+): Promise<MigrationStatus> {
+	const files = await listMigrationFiles();
+	const [table] = await client.query<{ name: string | null }>(
+		"SELECT to_regclass('public.schema_migrations')::text AS name",
+	);
+
+	if (!table?.name) {
+		return compareMigrations(files, []);
+	}
+
+	const rows = await client.query<MigrationRow>('SELECT filename FROM schema_migrations');
+	return compareMigrations(
+		files,
+		rows.map((row) => row.filename),
+	);
+}
+
+/**
  * Read-only check of the target schema. Creates nothing, so it is safe to run
  * against production before promoting a deployment.
  */
@@ -56,20 +79,7 @@ export async function getNeonMigrationStatus(connectionString: string): Promise<
 	const client = createNeonPostgresClient(connectionString);
 
 	try {
-		const files = await listMigrationFiles();
-		const [table] = await client.query<{ name: string | null }>(
-			"SELECT to_regclass('public.schema_migrations')::text AS name",
-		);
-
-		if (!table?.name) {
-			return compareMigrations(files, []);
-		}
-
-		const rows = await client.query<MigrationRow>('SELECT filename FROM schema_migrations');
-		return compareMigrations(
-			files,
-			rows.map((row) => row.filename),
-		);
+		return await getClientMigrationStatus(client);
 	} finally {
 		await client.close();
 	}

@@ -20,6 +20,8 @@ import {
 	DEV_LOOPBACK_HOSTS,
 	SIGNATURE_HEADER,
 	assertWebhookUrlSafe,
+	describeWebhookError,
+	postPinnedWebhook,
 	sign,
 } from '@lushly-dev/violet-afd';
 import type {
@@ -315,7 +317,7 @@ export function changeFromAuditEvent(event: AuditEvent): TreeChange | undefined 
 				type !== 'add',
 			);
 		}
-		// Not a change to the token tree: rules, webhooks and specimen role maps have no event type.
+		// Not a change to the token tree: rules, webhooks, specimen role maps and API keys have no webhook event type.
 		// No command records `operation_added` (token.add records `token_created`).
 		case 'operation_added':
 		case 'constraint_set':
@@ -324,6 +326,8 @@ export function changeFromAuditEvent(event: AuditEvent): TreeChange | undefined 
 		case 'webhook_updated':
 		case 'webhook_deleted':
 		case 'specimen_map_updated':
+		case 'api_key_created':
+		case 'api_key_revoked':
 			return undefined;
 		default: {
 			const unmapped: never = event.eventType;
@@ -781,7 +785,6 @@ async function sendWebhook(
 			? env.WEBHOOK_TIMEOUT_MS
 			: DEFAULT_TIMEOUT_MS;
 	const timeoutMs = Math.max(1, Math.min(configuredTimeout, remainingMs));
-	const fetchImpl = env?.WEBHOOK_FETCH ?? globalThis.fetch;
 
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -823,39 +826,35 @@ async function sendWebhook(
 			'X-Violet-Delivery': deliveryId,
 		};
 
-		const response = await fetchImpl(webhook.url, {
-			method: 'POST',
+		const { status, redirected } = await postPinnedWebhook({
+			url: policy.url,
+			addresses: policy.addresses,
+			allowPrivate: allowsPrivateTargets(env),
 			headers,
 			body: payload,
 			signal: controller.signal,
-			redirect: 'manual',
+			transport: env?.WEBHOOK_TRANSPORT,
 		});
 
-		try {
-			await response.body?.cancel();
-		} catch {
-			// Discard target response body without reading or storing it
-		}
-
-		if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
+		if (redirected) {
 			return {
 				success: false,
-				status: response.status || null,
-				response: `Redirect not followed${response.status ? ` (HTTP ${response.status})` : ''}`,
+				status: status || null,
+				response: `Redirect not followed${status ? ` (HTTP ${status})` : ''}`,
 			};
 		}
 
-		const success = response.status >= 200 && response.status < 300;
+		const success = status >= 200 && status < 300;
 		return {
 			success,
-			status: response.status,
-			response: success ? undefined : `HTTP ${response.status}`,
+			status,
+			response: success ? undefined : `HTTP ${status}`,
 		};
 	} catch (error) {
 		return {
 			success: false,
 			status: null,
-			response: describeFetchError(error),
+			response: describeWebhookError(error),
 		};
 	} finally {
 		clearTimeout(timer);
@@ -879,17 +878,4 @@ async function mapWithConcurrency<T, R>(
 
 	await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
 	return results;
-}
-
-function describeFetchError(error: unknown): string {
-	if (error instanceof Error) {
-		if (error.name === 'AbortError' || error.name === 'TimeoutError') {
-			return 'Request timed out';
-		}
-		const code = (error as { cause?: { code?: unknown } }).cause?.code;
-		if (typeof code === 'string' && /^[A-Z0-9_]{3,40}$/.test(code)) {
-			return `Network error (${code})`;
-		}
-	}
-	return 'Network error';
 }

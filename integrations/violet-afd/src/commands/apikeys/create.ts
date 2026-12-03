@@ -9,6 +9,7 @@ import {
 	generateApiKeyToken,
 	hashApiKeyToken,
 } from './keys.js';
+import { parseExplicitUtcTimestamp } from './store.js';
 
 const ApiKeysCreateInputSchema = z.object({
 	id: z
@@ -37,6 +38,11 @@ const ApiKeysCreateInputSchema = z.object({
 		.positive()
 		.optional()
 		.describe('Requests per minute (the API defaults to 100)'),
+	expiresAt: z
+		.string()
+		.min(1)
+		.optional()
+		.describe('Optional ISO-8601 expiry timestamp; requests after this time are refused'),
 	token: z
 		.string()
 		.min(MIN_API_KEY_TOKEN_LENGTH)
@@ -55,6 +61,7 @@ const ApiKeyDataSchema = z.object({
 	scopes: z.array(z.string()),
 	node: z.string().nullable().optional(),
 	rateLimit: z.number().optional(),
+	expiresAt: z.string().optional(),
 });
 
 const ApiKeysCreateOutputSchema = z.object({
@@ -108,6 +115,20 @@ export const apiKeysCreateCommand: CommandDefinition<
 			});
 		}
 
+		let expiresAt: string | undefined;
+		if (input.expiresAt !== undefined) {
+			const parsed = parseExplicitUtcTimestamp(input.expiresAt);
+			if (!parsed) {
+				return failure({
+					code: ErrorCodes.VALIDATION_ERROR,
+					message: `Invalid expiresAt '${input.expiresAt}': must be an ISO-8601 timestamp with an explicit timezone`,
+					suggestion:
+						'Pass a valid ISO-8601 timestamp with a timezone (such as 2027-01-01T00:00:00Z), or omit expiresAt for a key that does not expire',
+				});
+			}
+			expiresAt = parsed;
+		}
+
 		const token = input.token ?? generateApiKeyToken();
 		const tokenHash = hashApiKeyToken(token);
 		const data = {
@@ -117,12 +138,27 @@ export const apiKeysCreateCommand: CommandDefinition<
 			scopes,
 			...(input.node !== undefined ? { node: input.node } : {}),
 			...(input.rateLimit !== undefined ? { rateLimit: input.rateLimit } : {}),
+			...(expiresAt !== undefined ? { expiresAt } : {}),
 		};
 
-		const insert =
-			input.node !== undefined
-				? `INSERT INTO api_keys (key_id, token_hash, name, scopes, node_id, rate_limit) VALUES (${sqlString(input.id)}, ${sqlString(tokenHash)}, ${sqlString(input.name)}, ${sqlString(JSON.stringify(scopes))}::jsonb, ${sqlString(input.node)}, ${input.rateLimit ?? 'NULL'});`
-				: `INSERT INTO api_keys (key_id, token_hash, name, scopes, rate_limit) VALUES (${sqlString(input.id)}, ${sqlString(tokenHash)}, ${sqlString(input.name)}, ${sqlString(JSON.stringify(scopes))}::jsonb, ${input.rateLimit ?? 'NULL'});`;
+		const columns = ['key_id', 'token_hash', 'name', 'scopes'];
+		const values = [
+			sqlString(input.id),
+			sqlString(tokenHash),
+			sqlString(input.name),
+			`${sqlString(JSON.stringify(scopes))}::jsonb`,
+		];
+		if (input.node !== undefined) {
+			columns.push('node_id');
+			values.push(sqlString(input.node));
+		}
+		columns.push('rate_limit');
+		values.push(String(input.rateLimit ?? 'NULL'));
+		if (expiresAt !== undefined) {
+			columns.push('expires_at');
+			values.push(`${sqlString(expiresAt)}::timestamptz`);
+		}
+		const insert = `INSERT INTO api_keys (${columns.join(', ')}) VALUES (${values.join(', ')});`;
 		const revoke = `UPDATE api_keys SET revoked_at = NOW(), updated_at = NOW() WHERE key_id = ${sqlString(input.id)};`;
 
 		const broad = scopes.filter((scope) =>

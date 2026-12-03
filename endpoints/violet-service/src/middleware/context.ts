@@ -181,6 +181,7 @@ export async function ensureMemoryKeyStore(env?: Bindings): Promise<KeyStore | u
 							origins: [...(seed.data.origins ?? [])],
 							createdAt: seed.data.createdAt,
 							...(seed.data.rateLimit !== undefined ? { rateLimit: seed.data.rateLimit } : {}),
+							...(seed.data.expiresAt !== undefined ? { expiresAt: seed.data.expiresAt } : {}),
 							...(seed.data.revokedAt !== undefined ? { revokedAt: seed.data.revokedAt } : {}),
 						},
 						hashApiKey(seed.token),

@@ -1,5 +1,7 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { createMemoryDatabase } from '@lushly-dev/violet-core/engine';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import type { CommandContext } from '../registry.js';
 import { webhooksRegisterCommand } from './register.js';
 import { webhooksTestCommand } from './test.js';
@@ -64,60 +66,90 @@ describe('webhooks.test command', () => {
 	});
 
 	describe('targeting', () => {
-		afterEach(() => {
-			vi.unstubAllGlobals();
-		});
+		async function startServer(status: number) {
+			const hits: string[] = [];
+			const server = createServer((req, res) => {
+				hits.push(req.url ?? '');
+				res.writeHead(status);
+				res.end(status === 200 ? 'ok' : 'boom');
+			});
+			await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+			const port = (server.address() as AddressInfo).port;
+			return {
+				port,
+				hits,
+				close: () =>
+					new Promise<void>((resolve, reject) =>
+						server.close((err) => (err ? reject(err) : resolve())),
+					),
+			};
+		}
 
 		it('only pings the targeted webhook, not other test.ping subscribers', async () => {
-			const other = await webhooksRegisterCommand.handler(
-				{ url: 'http://localhost:9998/other', events: ['test.ping'] },
-				context,
-			);
-			const otherId = other.data!.webhook.id;
+			const targetServer = await startServer(200);
+			const otherServer = await startServer(200);
 
-			const fetchMock = vi.fn(async () => new Response('ok', { status: 200 }));
-			vi.stubGlobal('fetch', fetchMock);
+			try {
+				const target = await webhooksRegisterCommand.handler(
+					{ url: `http://localhost:${targetServer.port}/webhook`, events: ['test.ping'] },
+					context,
+				);
+				const targetId = target.data!.webhook.id;
+				const other = await webhooksRegisterCommand.handler(
+					{ url: `http://localhost:${otherServer.port}/other`, events: ['test.ping'] },
+					context,
+				);
+				const otherId = other.data!.webhook.id;
 
-			const result = await webhooksTestCommand.handler({ id: webhookId }, context);
+				const result = await webhooksTestCommand.handler({ id: targetId }, context);
 
-			expect(result.success).toBe(true);
-			expect(result.data?.webhookId).toBe(webhookId);
-			expect(result.data?.status).toBe(200);
-			expect(result.data?.success).toBe(true);
+				expect(result.success).toBe(true);
+				expect(result.data?.webhookId).toBe(targetId);
+				expect(result.data?.status).toBe(200);
+				expect(result.data?.success).toBe(true);
 
-			const calledUrls = fetchMock.mock.calls.map((c) => String((c as unknown[])[0]));
-			expect(calledUrls).toEqual(['http://localhost:9999/webhook']);
+				expect(targetServer.hits).toEqual(['/webhook']);
+				expect(otherServer.hits).toEqual([]);
 
-			// The reported delivery belongs to the target; the other webhook has none
-			const delivery = await db.getDelivery(result.data!.deliveryId);
-			expect(delivery?.webhookId).toBe(webhookId);
-			const otherDeliveries = await db.listDeliveries({ webhookId: otherId });
-			expect(otherDeliveries).toHaveLength(0);
+				// The reported delivery belongs to the target; the other webhook has none
+				const delivery = await db.getDelivery(result.data!.deliveryId);
+				expect(delivery?.webhookId).toBe(targetId);
+				const otherDeliveries = await db.listDeliveries({ webhookId: otherId });
+				expect(otherDeliveries).toHaveLength(0);
+			} finally {
+				await targetServer.close();
+				await otherServer.close();
+			}
 		});
 
 		it("reports the targeted webhook's own result, not another webhook's delivery", async () => {
-			// Target is registered AFTER the beforeEach webhook, so a broadcast would
-			// report the first webhook's (500) delivery instead of the target's (200).
-			const target = await webhooksRegisterCommand.handler(
-				{ url: 'http://localhost:9998/target', events: ['test.ping'] },
-				context,
-			);
-			const targetId = target.data!.webhook.id;
+			const failingServer = await startServer(500);
+			const targetServer = await startServer(200);
 
-			vi.stubGlobal(
-				'fetch',
-				vi.fn(async (url: string) =>
-					String(url).includes('9999')
-						? new Response('boom', { status: 500 })
-						: new Response('ok', { status: 200 }),
-				),
-			);
+			try {
+				await webhooksRegisterCommand.handler(
+					{ url: `http://localhost:${failingServer.port}/failing`, events: ['test.ping'] },
+					context,
+				);
+				// Target is registered AFTER the failing webhook, so a broadcast would
+				// report the first webhook's (500) delivery instead of the target's (200).
+				const target = await webhooksRegisterCommand.handler(
+					{ url: `http://localhost:${targetServer.port}/target`, events: ['test.ping'] },
+					context,
+				);
+				const targetId = target.data!.webhook.id;
 
-			const result = await webhooksTestCommand.handler({ id: targetId }, context);
+				const result = await webhooksTestCommand.handler({ id: targetId }, context);
 
-			expect(result.data?.webhookId).toBe(targetId);
-			expect(result.data?.status).toBe(200);
-			expect(result.data?.success).toBe(true);
+				expect(result.data?.webhookId).toBe(targetId);
+				expect(result.data?.status).toBe(200);
+				expect(result.data?.success).toBe(true);
+				expect(targetServer.hits).toEqual(['/target']);
+				expect(failingServer.hits).toEqual([]);
+			} finally {
+				await failingServer.close();
+				await targetServer.close();
+			}
 		});
 	});
 });
