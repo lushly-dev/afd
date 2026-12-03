@@ -20,6 +20,10 @@ _SCHEME = re.compile(r"\A[A-Za-z][A-Za-z0-9+.-]*\Z", re.ASCII)
 _DIGITS = re.compile(r"\A[0-9]*\Z", re.ASCII)
 
 
+MAX_SCOPE_QUALIFIER_CHARS = 255
+"""The longest scope qualifier, in characters (``spec/authorization.md``, M3.2)."""
+
+
 def is_scope_token(scope: Any) -> bool:
     """Whether ``scope`` is one OAuth scope token (RFC 6749 3.3)."""
     return isinstance(scope, str) and _SCOPE_TOKEN.match(scope) is not None
@@ -125,15 +129,43 @@ def assert_https_url(what: str, url: Any) -> str:
     return url
 
 
-def _joined_tokens(scopes: Sequence[str]) -> str:
-    """The scope tokens of ``scopes``, joined by single spaces; anything else is left out."""
-    return " ".join(scope for scope in scopes if is_scope_token(scope))
+def check_scope_qualifier(qualifier: Any) -> str | None:
+    """``qualifier`` unless it is not a scope qualifier (``spec/authorization.md``, M3.2 and
+    M3.3): 1 to 255 characters, each ``%x21 / %x23-5B / %x5D-7E``. ``None`` stays ``None``.
+
+    Raises:
+        ValueError: Naming ``scope_qualifier`` otherwise.
+    """
+    if qualifier is None:
+        return None
+    if not is_scope_token(qualifier) or len(qualifier) > MAX_SCOPE_QUALIFIER_CHARS:
+        shown = (
+            json.dumps(qualifier)
+            if isinstance(qualifier, (str, int, float, bool))
+            else repr(qualifier)
+        )
+        raise ValueError(
+            f"[AFD] scope_qualifier {shown} must be 1 to {MAX_SCOPE_QUALIFIER_CHARS} "
+            "OAuth scope token characters"
+        )
+    return str(qualifier)
+
+
+def qualify_scopes(qualifier: str | None, scopes: Sequence[str]) -> list[str]:
+    """The scope tokens of ``scopes`` as a server publishes them (``spec/authorization.md``,
+    M5 to M7): each prefixed with ``qualifier`` when one is configured. Anything that is not a
+    scope token is left out."""
+    prefix = qualifier or ""
+    return [f"{prefix}{scope}" for scope in scopes if is_scope_token(scope)]
 
 
 @dataclass(frozen=True)
 class ProtectedResource:
     """RFC 9728 protected-resource metadata, the URLs it is served at and the challenges
-    that point to it (``spec/authorization.md``, M5 and M7)."""
+    that point to it (``spec/authorization.md``, M5 and M7).
+
+    ``scopes_supported`` holds the configured scopes bare; the document, the challenges and the
+    suggestions prefix each with ``scope_qualifier`` when one is configured (M3.2)."""
 
     resource: str
     authorization_servers: tuple[str, ...]
@@ -142,6 +174,15 @@ class ProtectedResource:
     scopes_supported: tuple[str, ...]
     resource_name: str | None
     require_bound_tokens: bool
+    scope_qualifier: str | None = None
+
+    def __post_init__(self) -> None:
+        check_scope_qualifier(self.scope_qualifier)
+
+    def published_scopes(self, scopes: Sequence[str]) -> list[str]:
+        """``scopes`` as this resource publishes them: each scope token prefixed with
+        ``scope_qualifier`` when one is configured, anything else left out (M5 to M7)."""
+        return qualify_scopes(self.scope_qualifier, scopes)
 
     def document(self) -> dict[str, Any]:
         """The metadata document. Nothing else is published."""
@@ -150,7 +191,7 @@ class ProtectedResource:
             "authorization_servers": list(self.authorization_servers),
         }
         if self.scopes_supported:
-            doc["scopes_supported"] = list(self.scopes_supported)
+            doc["scopes_supported"] = self.published_scopes(self.scopes_supported)
         doc["bearer_methods_supported"] = ["header"]
         if self.resource_name is not None:
             doc["resource_name"] = self.resource_name
@@ -161,7 +202,7 @@ class ProtectedResource:
         """The 401's ``WWW-Authenticate`` value; ``error="invalid_token"`` when a token was sent."""
         challenge = f'Bearer resource_metadata="{self.metadata_urls[0]}"'
         if self.scopes_supported:
-            challenge += f', scope="{" ".join(self.scopes_supported)}"'
+            challenge += f', scope="{" ".join(self.published_scopes(self.scopes_supported))}"'
         if token_sent:
             challenge += ', error="invalid_token"'
         return challenge
@@ -178,7 +219,7 @@ class ProtectedResource:
 
     def forbidden_challenge(self, missing: Sequence[str]) -> str:
         """The 403's ``WWW-Authenticate`` value for the ``missing`` scopes, in order."""
-        joined = _joined_tokens(missing)
+        joined = " ".join(self.published_scopes(missing))
         if joined:
             return (
                 f'Bearer error="insufficient_scope", scope="{joined}", '
@@ -190,7 +231,7 @@ class ProtectedResource:
         self, missing: Sequence[str], scope_source: str | None = None
     ) -> dict[str, str]:
         """The 403's JSON body for the ``missing`` scopes."""
-        joined = _joined_tokens(missing)
+        joined = " ".join(self.published_scopes(missing))
         source = scope_source if scope_source is not None else f"a token for {self.resource}"
         if joined:
             suggestion = f"Obtain {source} that also grants {joined}, then retry."
@@ -209,6 +250,7 @@ def create_protected_resource(
     scopes_supported: Sequence[str] = (),
     resource_name: str | None = None,
     require_bound_tokens: bool = False,
+    scope_qualifier: str | None = None,
 ) -> ProtectedResource:
     """Build and validate RFC 9728 protected-resource metadata for ``resource``.
 
@@ -216,7 +258,8 @@ def create_protected_resource(
         ValueError: When ``resource`` or an authorization server is not an absolute ``https``
             URL without user information, query or fragment; no authorization server is named
             or one is named twice; a published scope is not a scope token or is repeated; or
-            ``resource_name`` is not a string when provided.
+            ``resource_name`` is not a string when provided; or ``scope_qualifier`` is not 1
+            to 255 scope token characters.
     """
     assert_https_url("resource", resource)
     if isinstance(authorization_servers, (str, bytes)) or not isinstance(
@@ -248,6 +291,7 @@ def create_protected_resource(
         raise ValueError("[AFD] resource_name must be a string")
     if not isinstance(require_bound_tokens, bool):
         raise ValueError("[AFD] require_bound_tokens must be a bool")
+    qualifier = check_scope_qualifier(scope_qualifier)
 
     parts = _split_url(resource)
     assert parts is not None
@@ -267,14 +311,18 @@ def create_protected_resource(
         scopes_supported=tuple(scopes),
         resource_name=resource_name,
         require_bound_tokens=require_bound_tokens,
+        scope_qualifier=qualifier,
     )
 
 
 __all__ = [
+    "MAX_SCOPE_QUALIFIER_CHARS",
     "PROTECTED_RESOURCE_WELL_KNOWN",
     "ProtectedResource",
     "assert_https_url",
     "audience_accepts",
+    "check_scope_qualifier",
     "create_protected_resource",
     "is_scope_token",
+    "qualify_scopes",
 ]

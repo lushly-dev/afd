@@ -293,7 +293,7 @@ describe('contract-advertisement ignored vectors (#1927)', () => {
 			const stdioContract = await queryStdioContract(options, era);
 			const httpProfiles = httpContract.profiles as Record<string, unknown>;
 			const stdioProfiles = stdioContract.profiles as Record<string, unknown>;
-			expect(httpProfiles.authorization).toEqual({ version: '1.0' });
+			expect(httpProfiles.authorization).toEqual({ version: TS_SUPPORTED_PROFILES.authorization });
 			expect(httpProfiles.http).toEqual({ version: '1.0' });
 			expect(stdioProfiles.authorization).toBeUndefined();
 			expect(stdioProfiles.http).toBeUndefined();

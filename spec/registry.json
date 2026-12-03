@@ -136,7 +136,7 @@
 		{
 			"id": "authorization",
 			"title": "Authorization",
-			"version": "1.0",
+			"version": "1.1",
 			"optIn": "A server that verifies bearer tokens on HTTP",
 			"pages": ["spec/authorization.md"],
 			"vectors": ["spec/authorization.json", "spec/authorization-client.json"],
@@ -147,7 +147,8 @@
 				"mcp.auth.verification",
 				"mcp.auth.scopes",
 				"mcp.auth.combined",
-				"mcp.auth.cli-client"
+				"mcp.auth.cli-client",
+				"mcp.auth.claim-profiles"
 			]
 		},
 		{
@@ -466,8 +467,7 @@
 			"hts.handoff",
 			"hts.telemetry-types",
 			"hts.telemetry-middleware",
-			"hts.similarity",
-			"mcp.auth.claim-profiles"
+			"hts.similarity"
 		]
 	}
 }

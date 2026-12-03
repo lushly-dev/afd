@@ -24,8 +24,10 @@ from typing import Any, Literal, Protocol, runtime_checkable
 from afd.core.clock import Clock, system_clock
 from afd.server.auth_resource import assert_https_url
 from afd.server.auth_rules import (
+    DEFAULT_CLAIM_PROFILE,
     SIGNING_ALGORITHMS,
     AuthRuleCode,
+    ClaimProfile,
     Credentials,
     SigningAlgorithm,
     TokenRules,
@@ -479,12 +481,18 @@ def _verify_jws_signature(
 
 @dataclass(frozen=True)
 class JwtIssuer:
-    """One issuer whose JWT access tokens a :class:`JwtVerifier` accepts."""
+    """One issuer whose JWT access tokens a :class:`JwtVerifier` accepts.
+
+    ``profile`` is the claim rules of its tokens (``spec/authorization.md``, M3.3): the header
+    ``typ`` admitted, the audience, and the token id, client id and scope claims, for an issuer
+    that does not use RFC 9068's. Default: RFC 9068's rules.
+    """
 
     issuer: str
     algorithms: Sequence[SigningAlgorithm]
     keys: KeySource
     alias: str | None = None
+    profile: ClaimProfile | None = None
 
 
 @dataclass(frozen=True)
@@ -493,6 +501,7 @@ class _CheckedIssuer:
     alias: str
     algorithms: tuple[SigningAlgorithm, ...]
     keys: KeySource
+    profile: ClaimProfile
 
 
 class JwtVerifier:
@@ -537,6 +546,8 @@ class JwtVerifier:
                 raise ValueError(f"[AFD] issuer {json.dumps(alias)} lists no signing algorithm")
             if not callable(getattr(entry.keys, "key", None)):
                 raise ValueError(f"[AFD] issuer {json.dumps(alias)} has no key source")
+            if entry.profile is not None and not isinstance(entry.profile, ClaimProfile):
+                raise ValueError(f"[AFD] issuer {json.dumps(alias)} profile must be a ClaimProfile")
             if entry.issuer in seen_issuers or alias in seen_aliases:
                 raise ValueError(f"[AFD] issuer {json.dumps(alias)} is configured twice")
             if any(existing is entry.keys for existing in seen_key_sources):
@@ -553,6 +564,7 @@ class JwtVerifier:
                     alias=alias,
                     algorithms=tuple(algs),
                     keys=entry.keys,
+                    profile=entry.profile if entry.profile is not None else DEFAULT_CLAIM_PROFILE,
                 )
             )
         if not checked:
@@ -562,10 +574,11 @@ class JwtVerifier:
         if isinstance(inner_rules, TokenRules) and (
             inner_rules.resource != rules.resource
             or inner_rules.require_bound_tokens != rules.require_bound_tokens
+            or inner_rules.scope_qualifier != rules.scope_qualifier
         ):
             raise ValueError(
-                "[AFD] the introspection verifier accepts another audience or binding "
-                "requirement than the JWT verifier"
+                "[AFD] the introspection verifier accepts another audience, binding "
+                "requirement or scope qualifier than the JWT verifier"
             )
 
         self._issuers = tuple(checked)
@@ -601,7 +614,7 @@ class JwtVerifier:
         header = decode_jose_object(header_part)
         if header is None:
             return refused("typ")
-        header_check = check_jws_header(header, issuer.algorithms)
+        header_check = check_jws_header(header, issuer.algorithms, issuer.profile)
         if not header_check.ok:
             return refused(header_check.rule)
         alg: SigningAlgorithm = header["alg"]
@@ -634,7 +647,9 @@ class JwtVerifier:
 
         # 5 to 10. Claims.
         now = math.floor(self._clock.now() / 1000)
-        claims_check = check_claims(payload, issuer.issuer, self.rules, now, request.certificate)
+        claims_check = check_claims(
+            payload, issuer.issuer, self.rules, now, request.certificate, issuer.profile
+        )
         if not claims_check.ok:
             return refused(claims_check.rule)
         return TokenVerified(credentials=claims_check.value)

@@ -509,20 +509,9 @@ class MCPServer:
         return admitted_view_for(self._auth_layer)
 
     def _insufficient_scope_rpc_error(self, view: ScopeView, missing: Sequence[str]) -> Exception:
-        from mcp import MCPError
-        from mcp_types import INVALID_REQUEST
+        from afd.server.tasks_wire import _insufficient_scope_rpc_error
 
-        err = view.insufficient_scope(missing)
-        return MCPError(
-            code=INVALID_REQUEST,
-            message=err.message,
-            data={
-                "code": err.code,
-                "suggestion": err.suggestion,
-                "scopes": list(missing),
-                "retryable": False,
-            },
-        )
+        return _insufficient_scope_rpc_error(view, missing)
 
     def _is_auth_admitted(self) -> bool:
         """Whether the current MCP request may proceed under M1's fail-closed rule."""

@@ -76,7 +76,7 @@ def forbidden_response(
 ) -> PreDispatch:
     """The 403 naming ``missing`` (M5; a host's own layer, M6)."""
     header = (
-        challenge.header_value(missing)
+        challenge.header_value(resource.published_scopes(missing))
         if challenge is not None
         else resource.forbidden_challenge(missing)
     )

@@ -14,7 +14,7 @@ from typing import Any, Literal
 from afd.core.errors import CommandError, ErrorCodes, Recovery
 from afd.core.result import failure
 from afd.core.similarity import truncate_name
-from afd.server.auth_view import ScopeView
+from afd.server.auth_view import ScopeView, insufficient_scope_scopes
 from afd.server.session_context import is_modern_protocol
 from afd.server.tasks import (
     TASKS_EXTENSION_ID,
@@ -172,7 +172,7 @@ def _insufficient_scope_rpc_error(view: ScopeView, forbidden: Sequence[str]) -> 
         data={
             "code": err.code,
             "suggestion": err.suggestion,
-            "scopes": list(forbidden),
+            "scopes": insufficient_scope_scopes(err, forbidden),
             "retryable": False,
         },
     )

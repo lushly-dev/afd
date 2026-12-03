@@ -559,13 +559,12 @@
 			]
 		},
 		"mcp.auth.claim-profiles": {
-			"status": "planned",
-			"note": "([#3623](https://github.com/lushly-dev/afd/issues/3623), step A4; cases skipped by name in `test_authorization_cases.py`)",
+			"status": "yes",
+			"note": "([#3623](https://github.com/lushly-dev/afd/issues/3623), step A4; `ClaimProfile`, `JwtIssuer(profile=...)`, the `profile` argument of `check_jws_header` and `check_claims`, `scope_qualifier` on `create_token_rules`, `create_protected_resource` and `McpAuthOptions`)",
 			"views": {
-				"auth-profiles": "([#3623](https://github.com/lushly-dev/afd/issues/3623), step A4)"
+				"auth-profiles": "([#3623](https://github.com/lushly-dev/afd/issues/3623), step A4; `ClaimProfile`, `JwtIssuer(profile=...)`, the `profile` argument of `check_jws_header` and `check_claims`, `scope_qualifier` on `create_token_rules`, `create_protected_resource` and `McpAuthOptions`)"
 			},
-			"issue": "#3623",
-			"evidence": ["python/tests/test_authorization_cases.py"]
+			"evidence": ["python/tests/test_authorization_cases.py", "python/tests/test_auth_profiles.py"]
 		},
 		"mcp.auth.combined": {
 			"status": "yes",

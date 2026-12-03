@@ -893,7 +893,10 @@ async fn contract_advertises_authorization_on_http_only() {
     .await;
     assert_eq!(http_answer.status, 200, "{}", http_answer.text);
     let http_profiles = &http_answer.body["result"]["_meta"]["dev.afd/contract"]["profiles"];
-    assert_eq!(http_profiles["authorization"], json!({ "version": "1.0" }));
+    assert_eq!(
+        http_profiles["authorization"],
+        json!({ "version": afd::contract::supported_profile_version("authorization").unwrap() })
+    );
     assert_eq!(http_profiles["http"], json!({ "version": "1.0" }));
 
     // On stdio (trusted transport), the same auth-configured server omits both `authorization` and `http`.

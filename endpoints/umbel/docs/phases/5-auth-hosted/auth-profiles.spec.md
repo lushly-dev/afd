@@ -34,7 +34,7 @@ Code paths are relative to `endpoints/umbel/` unless they start with `packages/`
 
   - A3, AFD TypeScript: merged in [#3972](https://github.com/lushly-dev/afd/pull/3972) ([#3623](https://github.com/lushly-dev/afd/issues/3623)): `createClaimProfile`, `ClaimProfile`, `ClaimProfileOptions`, `DEFAULT_CLAIM_PROFILE`, `TokenType`, `TokenIdClaim`, `ClientIdClaim`, `ScopeClaim`, `JwtIssuer.profile`, the `profile` argument of `checkJwsHeader` and `checkClaims`, the `qualifier` argument of `parseScopeClaim`, `scopeQualifier` on `TokenRulesOptions`, `ProtectedResourceOptions` and `McpAuthOptions`, all 217 `spec/authorization.json` cases enabled.
 
-  - A4, AFD Python, added by step S0: not started ([#3623](https://github.com/lushly-dev/afd/issues/3623)).
+  - A4, AFD Python, added by step S0: merged in [#4020](https://github.com/lushly-dev/afd/pull/4020) ([#3623](https://github.com/lushly-dev/afd/issues/3623)): `ClaimProfile`, `DEFAULT_CLAIM_PROFILE`, `TokenType`, `TokenIdClaim`, `ClientIdClaim`, `ScopeClaim`, `JwtIssuer(profile=...)`, the `profile` argument of `check_jws_header` and `check_claims`, the `qualifier` argument of `parse_scope_claim`, `scope_qualifier` on `create_token_rules`, `create_protected_resource` and `McpAuthOptions`, all 217 `spec/authorization.json` cases enabled. With A2 to A4 landed, `spec/registry.json` moves `mcp.auth.claim-profiles` into the `authorization` profile, now 1.1, and out of `outsideContract`.
 
   - U1, shapes: merged in [#3796](https://github.com/lushly-dev/afd/pull/3796) ([#3624](https://github.com/lushly-dev/afd/issues/3624)); see the [amendments from step U1](#amendments-from-step-u1).
 

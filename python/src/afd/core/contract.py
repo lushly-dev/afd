@@ -31,7 +31,7 @@ PYTHON_SUPPORTED_PROFILES: Mapping[str, str] = MappingProxyType(
     {
         "app-calls": "1.0",
         "approvals": "1.0",
-        "authorization": "1.0",
+        "authorization": "1.1",
         "confirmations": "1.0",
         "http": "1.0",
         "idempotency": "1.0",
