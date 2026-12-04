@@ -164,6 +164,49 @@ loam-host health --server /config/loam.server.toml
 loam-host doctor --server /config/loam.server.toml --deployment /config/loam.deployment.toml
 ```
 
+### Backups and restore
+
+While `loam-host start` runs, it backs up `loam.sqlite` and `auth.sqlite` once a day and keeps the
+newest seven sets in `backups/` in the data directory. Nothing needs configuring; these are the
+defaults in `loam.server.toml`:
+
+```toml
+[backups]
+enabled = true
+interval_hours = 24   # 1 to 168
+keep = 7              # 1 to 365
+# directory = "/mnt/backups/loam"
+```
+
+Each set is a directory named by its time in UTC, such as `2026-12-03T04-00-00.000Z`, and holds both
+databases, each checked after it was copied. A set is as private as the data directory: it holds
+every account and session.
+
+- **A lost disk takes `backups/` with it.** Set `directory` to another volume, owned by the server's
+  account with mode `0700`, or copy the sets away with your own tool. Copy only the directories
+  named by a time: one named `.partial-…` is still being written or being removed.
+- **Give each server its own directory,** not a link to one. Two servers sharing one would remove each other's sets.
+- **Allow the space:** `keep` copies of both databases, and one more while a set is made. A backup
+  does not start unless the volume has free the size of both databases with their `-wal` files, a
+  tenth more and 64 MiB, so it leaves room for the live databases.
+- **Watch for failures:** the server keeps serving when a backup fails, writes `backup-failed` with
+  the reason to its log and tries again within the hour. `loam-host doctor` warns with
+  `HOST_BACKUP_STALE` when the newest set is over two intervals old.
+- **Back up the rest yourself:** the configuration files, the secrets and `journal.jsonl` are not in
+  a set.
+
+To restore a set:
+
+1. Stop the server.
+2. Move `loam.sqlite`, `auth.sqlite` and any `-wal` and `-shm` files beside them out of the data
+   directory. An old `-wal` file beside a restored database can damage it.
+3. Copy both files of one set into the data directory, owned by the server's account with mode
+   `0600`. Always restore the two together: the workspace names people by their accounts.
+4. Run `loam-host doctor`, then start the server.
+
+A restored `auth.sqlite` is as it was when the set was made, so a session, member or agent removed
+since then is back: remove it again.
+
 ### OCI image and Kubernetes secret permissions
 
 Build the two-stage OCI image from the repository root:

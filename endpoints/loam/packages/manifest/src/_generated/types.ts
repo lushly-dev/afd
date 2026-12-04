@@ -3296,6 +3296,12 @@ export interface ServerConfigV1 {
 		ai_catalog?: boolean;
 		agent_guide?: boolean;
 	};
+	backups?: {
+		enabled?: boolean;
+		directory?: string;
+		interval_hours?: number;
+		keep?: number;
+	};
 }
 
 export interface PluginManifestV1 {

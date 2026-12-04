@@ -23,7 +23,9 @@ export type HostErrorCode =
 	| 'HOST_ENV_OVERRIDE'
 	| 'HOST_NOT_BOOTSTRAPPED'
 	| 'HOST_ALREADY_BOOTSTRAPPED'
-	| 'HOST_UNHEALTHY';
+	| 'HOST_UNHEALTHY'
+	| 'HOST_BACKUP_FAILED'
+	| 'HOST_BACKUP_STALE';
 
 /** A refusal or warning, keyed as `loam deployment check` keys its findings. */
 export interface HostFinding {

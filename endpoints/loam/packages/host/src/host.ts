@@ -27,6 +27,7 @@ import {
 	splitListen,
 } from '@lushly-dev/loam-manifest/server';
 import { Hono } from 'hono';
+import { type BackupSchedule, startBackups } from './backup.js';
 import { unlessClosing } from './body.js';
 import { checkHost, copilotProvidersOf } from './check.js';
 import { ensureDataDirectory, writeSite } from './data.js';
@@ -472,6 +473,18 @@ async function stopAll(started: readonly Server[], drainMs = 0): Promise<void> {
 	);
 }
 
+/** Waits for `work`, which never rejects, until `deadlineMs` and for `MODULE_CLOSE_MS` at most. */
+async function settledBy(work: Promise<void> | undefined, deadlineMs?: number): Promise<void> {
+	if (!work) return;
+	const budgetMs = Math.min(MODULE_CLOSE_MS, (deadlineMs ?? Number.POSITIVE_INFINITY) - Date.now());
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const expired = new Promise<void>((done) => {
+		timer = setTimeout(done, Math.max(0, budgetMs));
+	});
+	await Promise.race([work, expired]);
+	clearTimeout(timer);
+}
+
 /**
  * Closes each module, each given `MODULE_CLOSE_MS` before the host goes on without it, so one that never settles cannot
  * hold the kernel, the store or the lock open: the failures, a timeout included, for `close()` to report after the rest.
@@ -832,6 +845,7 @@ async function construct(
 	}
 
 	const servers: Server[] = [];
+	let backups: BackupSchedule | undefined;
 	const attached = new WeakSet<Server>();
 	let closed = false;
 	let reloadQueue: Promise<TlsReloadResult> = Promise.resolve({ ok: true });
@@ -919,6 +933,13 @@ async function construct(
 				await stopAll(servers.splice(0));
 				throw cause;
 			}
+			// `start` alone: the development profile's data is thrown away, and a `local` deployment has no databases (4.1).
+			if (internals.start && read.backups.enabled && !closed)
+				backups ??= startBackups({
+					server,
+					backups: read.backups,
+					...(logWriter ? { log: logWriter } : {}),
+				});
 		},
 		reloadTls(): Promise<TlsReloadResult> {
 			// Serialize concurrent SIGHUP reloads so an older read can never overwrite a newer certificate.
@@ -931,7 +952,10 @@ async function construct(
 			closed = true;
 			// Share one absolute shutdown deadline across listener drain, module cleanup, relay cleanup, and command drain.
 			const deadlineMs = drainMs > 0 ? Date.now() + drainMs : undefined;
+			const backupEnded = backups?.close();
 			await stopAll(servers.splice(0), drainMs);
+			// Before the lock goes, so no later server meets this one's copy in progress. A volume that hangs holds up neither the lock nor this call.
+			await settledBy(backupEnded, deadlineMs);
 			await releaseAll(registered, mcp, provider, lock, deadlineMs);
 		},
 	};

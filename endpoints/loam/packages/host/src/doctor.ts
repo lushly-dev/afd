@@ -11,13 +11,17 @@ import { lstat, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { MountAccess } from '@lushly-dev/loam-deployment';
-import type { ServerConfigV1 } from '@lushly-dev/loam-manifest/server';
+import { readServerConfig, type ServerConfigV1 } from '@lushly-dev/loam-manifest/server';
+import {
+	BACKUP_FILES,
+	backupIsStale,
+	backupsDirectory,
+	listBackups,
+	newestBackup,
+} from './backup.js';
 import { checkHost } from './check.js';
 import type { HostFinding } from './errors.js';
 import { type LockInfo, readLockInfo } from './lock.js';
-
-/** What a deployer copies to keep a hosted workspace (section 4's Backups). */
-export const BACKUP_FILES = ['loam.sqlite', 'auth.sqlite'] as const;
 
 const DEFAULT_PROBE_TIMEOUT_MS = 5_000;
 
@@ -63,13 +67,33 @@ export interface DoctorReport {
 	files: DataFile[] | null;
 	/** Which files to back up, and whether each exists yet. */
 	backup: Array<{ path: string; exists: boolean }>;
+	/** The server's own backups (4.1): where they go, how many complete sets there are, and when the newest was made. */
+	backups: DoctorBackups;
+}
+
+export interface DoctorBackups {
+	readonly enabled: boolean;
+	readonly directory: string;
+	readonly sets: number;
+	readonly newest: string | null;
+}
+
+/** `read`'s answer, or `gone` when what it reads no longer exists: a server that runs removes files as `doctor` walks. */
+async function unlessGone<T>(read: Promise<T>, gone: T): Promise<T> {
+	try {
+		return await read;
+	} catch (cause) {
+		if ((cause as NodeJS.ErrnoException).code === 'ENOENT') return gone;
+		throw cause;
+	}
 }
 
 async function bytesBelow(path: string): Promise<number> {
-	const info = await lstat(path);
-	if (!info.isDirectory()) return info.isFile() ? info.size : 0;
+	const info = await unlessGone(lstat(path), undefined);
+	if (!info?.isDirectory()) return info?.isFile() ? info.size : 0;
 	let total = 0;
-	for (const entry of await readdir(path)) total += await bytesBelow(join(path, entry));
+	for (const entry of await unlessGone(readdir(path), []))
+		total += await bytesBelow(join(path, entry));
 	return total;
 }
 
@@ -83,7 +107,8 @@ async function listData(data: string): Promise<DataFile[] | null> {
 	const files: DataFile[] = [];
 	for (const name of entries) {
 		const path = join(data, name);
-		const info = await lstat(path);
+		const info = await unlessGone(lstat(path), undefined);
+		if (!info) continue;
 		files.push({ path: info.isDirectory() ? `${name}/` : name, bytes: await bytesBelow(path) });
 	}
 	return files;
@@ -311,6 +336,47 @@ async function probeMount(
 	}
 }
 
+/** Reads the backups' directory and warns when the newest set is too old, once the server has data to back up. */
+async function inspectBackups(
+	server: ServerConfigV1,
+	hasData: boolean,
+	warnings: HostFinding[]
+): Promise<DoctorBackups> {
+	const directory = backupsDirectory(server);
+	const read = readServerConfig(server);
+	const enabled = read.ok && read.backups.enabled;
+	let sets: Awaited<ReturnType<typeof listBackups>> = [];
+	let readable = true;
+	try {
+		sets = await listBackups(directory);
+	} catch {
+		readable = false;
+	}
+	const now = Date.now();
+	const newest = newestBackup(sets, now);
+	if (read.ok && enabled && hasData && backupIsStale(newest, read.backups, now)) {
+		warnings.push({
+			code: 'HOST_BACKUP_STALE',
+			key: 'backups',
+			message: !readable
+				? 'The backups directory cannot be read.'
+				: newest
+					? `The newest backup is from ${new Date(newest.time).toISOString()}, over two intervals ago.`
+					: sets.length > 0
+						? "Every backup is dated after this machine's clock."
+						: 'There is no backup yet.',
+			suggestion:
+				"Run the server, which backs up soon after it starts, and read its log for `backup-failed`: a full disk or the directory's permissions are the usual cause.",
+		});
+	}
+	return {
+		enabled,
+		directory,
+		sets: sets.length,
+		newest: newest ? new Date(newest.time).toISOString() : null,
+	};
+}
+
 export async function doctorReport(options: {
 	server: ServerConfigV1;
 	deployment: string;
@@ -374,6 +440,8 @@ export async function doctorReport(options: {
 		}
 	}
 	const files = await listData(options.server.data);
+	const hasData = BACKUP_FILES.every((path) => files?.some((file) => file.path === path));
+	const backups = await inspectBackups(options.server, hasData, warnings);
 	return {
 		refusals,
 		warnings,
@@ -386,5 +454,6 @@ export async function doctorReport(options: {
 			path,
 			exists: files?.some((file) => file.path === path) ?? false,
 		})),
+		backups,
 	};
 }

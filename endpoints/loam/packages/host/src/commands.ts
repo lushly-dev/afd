@@ -5,7 +5,7 @@
 
 import { type CommandResult, defineCommand, failure, success } from '@lushly-dev/afd-server/define';
 import { z } from 'zod';
-import { runBootstrap } from './bootstrap.js';
+import type { BootstrapReport } from './bootstrap.js';
 import { checkHost } from './check.js';
 import { loadServerConfig } from './config.js';
 import { type DevProfile, runDev } from './dev.js';
@@ -233,7 +233,9 @@ export const hostBootstrapCommand = defineCommand({
 	expose: EXPOSE,
 	async handler(input) {
 		try {
-			let report: Awaited<ReturnType<typeof runBootstrap>>;
+			// Here alone: `bootstrap.ts` loads `loam-identity` and Better Auth, which `dev` of a `local` deployment never needs.
+			const { runBootstrap } = await import('./bootstrap.js');
+			let report: BootstrapReport;
 			if ('server' in input && input.server !== undefined) {
 				const loaded = await loadServerConfig(input.server);
 				if (!loaded.ok) return refused(loaded.refusals, { warnings: loaded.warnings });

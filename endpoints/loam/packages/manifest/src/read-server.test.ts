@@ -30,6 +30,7 @@ describe('P6-E1: the server configuration, version 1 (3.2)', () => {
 		expect(read.limits.request_body_bytes).toBe(1_048_576);
 		expect(read.discovery).toEqual(SERVER_DISCOVERY_V1);
 		expect(read.discovery).toEqual({ server_card: true, ai_catalog: false, agent_guide: false });
+		expect(read.backups).toEqual({ enabled: true, interval_hours: 24, keep: 7 });
 	});
 
 	it('P6-E1: reads the full example of 3.2', () => {
@@ -53,12 +54,14 @@ describe('P6-E1: the server configuration, version 1 (3.2)', () => {
 			},
 			limits: { relay_timeout_ms: 30_000 },
 			discovery: { ai_catalog: true },
+			backups: { directory: '/mnt/backups', keep: 30 },
 		});
 		expect(read.ok).toBe(true);
 		if (!read.ok) return;
 		expect(read.limits.relay_timeout_ms).toBe(30_000);
 		expect(read.limits.relay_session_idle_ms).toBe(900_000);
 		expect(read.discovery.ai_catalog).toBe(true);
+		expect(read.backups).toEqual({ enabled: true, interval_hours: 24, keep: 30 });
 	});
 
 	it.each([
@@ -82,6 +85,12 @@ describe('P6-E1: the server configuration, version 1 (3.2)', () => {
 			{ ...BASE, limits: { request_body_bytes: 0 } },
 			'HOST_CONFIG_INVALID limits.request_body_bytes',
 		],
+		[
+			'a backup interval past a week',
+			{ ...BASE, backups: { interval_hours: 169 } },
+			'HOST_CONFIG_INVALID backups.interval_hours',
+		],
+		['no backup kept', { ...BASE, backups: { keep: 0 } }, 'HOST_CONFIG_INVALID backups.keep'],
 		[
 			'a non-canonical origin',
 			{ ...BASE, origin: 'https://Loam.example.com' },

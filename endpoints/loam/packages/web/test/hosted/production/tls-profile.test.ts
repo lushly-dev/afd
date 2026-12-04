@@ -291,6 +291,22 @@ describe('P6-H9: the production profile on TLS files (section 9)', () => {
 		});
 		expect(doc.raw).not.toContain(BEARER);
 		expect(doc.raw).not.toContain(SECRET);
+		// The server backs itself up soon after it starts, with nothing configured, and `doctor` says so (4.1, #3827).
+		await expect
+			.poll(
+				async () => {
+					const { output } = await runLoamHost([
+						'doctor',
+						'--server',
+						serverToml,
+						'--deployment',
+						deploymentPath,
+					]);
+					return (output.data as { backups: { sets: number } }).backups.sets;
+				},
+				{ timeout: 20_000 }
+			)
+			.toBe(1);
 
 		// 7. Renew the certificate on disk and send `SIGHUP`: live server switches to `leafB` without restart.
 		if (process.platform !== 'win32') {
