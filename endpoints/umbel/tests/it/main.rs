@@ -56,6 +56,7 @@ mod default_tools;
 mod deployment;
 mod doctor;
 mod doctor_auth;
+mod doctor_auth_provider;
 #[cfg(all(feature = "store-postgres", feature = "cli"))]
 mod doctor_backends;
 mod doctor_config_checks;

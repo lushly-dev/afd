@@ -95,6 +95,13 @@ pub struct PresetDefaults {
     pub person_rules: PresetRules,
     /// Whether the preset is provisional (7.3): not yet confirmed against a real deployment.
     pub provisional: bool,
+    /// What `auth.provider` warns while the preset is provisional (7.3).
+    pub provisional_warning: &'static str,
+    /// The provider's name, for the doctor's checklist.
+    pub provider: &'static str,
+    /// The provider-side settings Umbel cannot see, which `auth.provider` notes as a checklist
+    /// (7.4).
+    pub checklist: &'static [&'static str],
 }
 
 /// The rules a preset gives a person login that sets none (7.2).
@@ -161,6 +168,18 @@ static BETTER_AUTH: PresetDefaults = PresetDefaults {
         uv_amr: &["mfa"],
     },
     provisional: true,
+    provisional_warning: "preset better-auth is provisional: passkey acr and amr claims are not yet confirmed against a released Better Auth 1.8+ deployment",
+    provider: "Better Auth",
+    checklist: &[
+        "version 1.8 or later, whose `authenticationContext` reports `acr` and `amr`",
+        "the `jwt()` plugin on and `disableJwtPlugin` unset, so access tokens are JWTs",
+        "a `resources` entry for `http.public_url` whose `allowedScopes` are the Umbel scopes, without `openid`, so `aud` has one value",
+        "`authenticationContext.acrValuesSupported` listing `phr`, and `resolve` returning `phr` with `amr` `[\"mfa\"]` only for a passkey sign-in whose user verification was checked",
+        "the passkey plugin with `authenticatorSelection.userVerification = \"required\"`",
+        "`advertisedMetadata.claims_supported` listing `acr`, `amr` and `auth_time`",
+        "`pairwiseSecret` unset, so `sub` is public",
+        "the person-page client registered as a confidential client with the page's redirect URI",
+    ],
 };
 
 /// `entra` (7.2): version 2 access tokens typed `JWT` with a GUID audience, `uti`, `azp`, `scp`
@@ -197,6 +216,18 @@ static ENTRA: PresetDefaults = PresetDefaults {
         },
     ]),
     provisional: true,
+    provisional_warning: "preset entra is provisional: section 9 of the auth profiles specification lists what is not yet confirmed against a real tenant",
+    provider: "Microsoft Entra ID",
+    checklist: &[
+        "the API app registration: `requestedAccessTokenVersion = 2`; Application ID URI equal to `http.public_url`, with no trailing slash and a verified domain; one exposed scope per Umbel scope; the optional claim `idtyp`",
+        "the person-login app: a separate registration (3.2); optional claims `auth_time` and `amr`",
+        "a Conditional Access authentication context (`c1` by default) whose policy requires the built-in Phishing-resistant MFA strength, with sign-in frequency \"every time\"",
+        "passkeys (FIDO2) enabled with user verification required",
+        "the API app has no redirect URIs, so no ID token is issued to it (2.1, rule 7)",
+        "MCP clients pre-registered or pre-authorised (Entra offers neither dynamic registration nor client metadata documents)",
+        "set `[auth] max_token_lifetime_s = 5400` explicitly in `umbel.toml` when Entra's 60 to 90 minute tokens are used (D203: the `entra` preset no longer raises the host-wide limit on its own)",
+        "no continuous access evaluation (`xms_cc`) on the API app, whose long-lived tokens exceed `max_token_lifetime_s`",
+    ],
 };
 
 #[cfg(test)]
@@ -235,5 +266,16 @@ mod tests {
         let names: Vec<&str> = rules.iter().map(|rule| rule.name).collect();
         assert_eq!(names, ["entra-passkey", "entra-hello"]);
         assert!(better.provisional && entra.provisional);
+        assert!(
+            better
+                .provisional_warning
+                .starts_with("preset better-auth is provisional: ")
+        );
+        assert!(
+            entra
+                .provisional_warning
+                .starts_with("preset entra is provisional: ")
+        );
+        assert_eq!((better.checklist.len(), entra.checklist.len()), (8, 8));
     }
 }

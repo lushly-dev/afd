@@ -40,9 +40,9 @@ Code paths are relative to `endpoints/umbel/` unless they start with `packages/`
 
   - U2, tokens: merged in [#3904](https://github.com/lushly-dev/afd/pull/3904) ([#3624](https://github.com/lushly-dev/afd/issues/3624)); see the [amendments from step U2](#amendments-from-step-u2).
 
-  - U3, the person page: implemented on `lush/umbel-auth-profiles-u3` ([#3624](https://github.com/lushly-dev/afd/issues/3624)); see the [amendments from step U3](#amendments-from-step-u3).
+  - U3, the person page: merged in [#4068](https://github.com/lushly-dev/afd/pull/4068) ([#3624](https://github.com/lushly-dev/afd/issues/3624)); see the [amendments from step U3](#amendments-from-step-u3).
 
-  - U4, doctor and presets: not started ([#3624](https://github.com/lushly-dev/afd/issues/3624)).
+  - U4, doctor and presets: implemented on `lush/umbel-auth-profiles-u4` ([#3624](https://github.com/lushly-dev/afd/issues/3624)): `auth.person` warns once per declared rule (6.2); the new `auth.provider` check after `auth.issuers` (7.4), so the hosted profile holds 15 checks; each preset's provisional warning and checklist as data in `src/auth/presets.rs`; the README's hosted section; `tests/it/doctor_auth_provider.rs`. See the [amendments from step U4](#amendments-from-step-u4).
 
   - E, the tenant tests: not started; operator work that needs a tenant.
 
@@ -403,7 +403,7 @@ A new check, after `auth.issuers`. Per issuer with a preset, it notes the values
 settings Umbel cannot see, as a checklist. It warns for a provisional preset (7.3), for 4's `scope` case, and for any
 issuer whose audience is not `http.public_url`: "issuer `<alias>`'s tokens are for audience `<audience>`, not the
 resource; the binding to this resource holds only while that API registration serves this resource alone". Otherwise
-it passes. Without a preset it passes with no notes.
+it passes. Without a preset it passes with no notes (*amended by step U4: the `scope` and audience warnings hold for any issuer; see the [amendments from step U4](#amendments-from-step-u4)*).
 
 **Better Auth checklist:**
 - version 1.8 or later, whose `authenticationContext` reports `acr` and `amr`;
@@ -632,6 +632,24 @@ Step U3 ([#3624](https://github.com/lushly-dev/afd/issues/3624)) implemented sec
 | 6.3 | `person-decision.v2.json` records `level: "declared"` and `evidence` | `state/shared/person.sqlite3` migrates schema `user_version` 3 to 4 (adding nullable `level` and `evidence` columns on `decisions` and `logins`, defaulting migrated hosted rows with `NULL` level to `"verified"`), and `Ledger::admit` checks that the mark's `level` and `evidence` match the stored decision | Preserves existing version 3 person stores across upgrade and prevents a mark from claiming another level or evidence than the stored decision |
 | 6.3, S0's correction | Event keeps a version 4 `declared` confirmation (`schemas/event.v4.json`, `schemas/event-view.v1.json`) and `schemas/memory-record.v2.json` admits version 4 | `src/provenance.rs` bumps an event's envelope to version 4 only on event version 4+ for a valid `declared` confirmation when `erasure` is absent (dropping `local` and leaving `event.v3` at envelope version 3); `schemas/memory-record.v2.json`, `schemas/event.v4.json` and `schemas/event-view.v1.json` each constrain version 4 envelopes to `confirmation.assurance.level = "declared"` (refusing `local`) | Keeps every non-`declared` record and event byte-identical at envelope version 3 while enforcing H3 (`local` never in memory or events) in the schemas |
 | 6.3 | `umbel_sdk::PersonDecision` gains `evidence: Option<Evidence>` | `evidence: Option<Box<Evidence>>` | Keeps `PersonDecision` compact (176 bytes instead of 240 bytes) so existing plugin enums holding `PersonDecision` (`plugins/knowledge`) stay below `clippy::large_enum_variant` without touching `plugins/` |
+
+## Amendments from step U4
+
+Step U4 ([#3624](https://github.com/lushly-dev/afd/issues/3624)) implemented sections 6.2 and 7.4 on 2026-12-04. Each
+row wins over the text it names.
+
+| Section | Said | Now | Why |
+| --- | --- | --- | --- |
+| 6.2 | The warning names `<acr_claim>` `<values>` | The rule's `acr_values` are joined by ", " inside the one pair of backticks (`` `phr, phrh` ``). The warning is given whether or not the provider's metadata can be read, after that namespace's other findings, and never adds a failure | The text gives one placeholder for a list; the rule is the deployer's configuration, not the provider's |
+| 6.2 | The single-factor sentence is added "when no value of the rule's `amr_all` or `amr_any` is `mfa` or one of RFC 8176's six methods" | It is left out only when every login the rule matches shows such a method: one is in `amr_all`, or `amr_any` is non-empty and **each** of its values is one. RFC 8176's six are `auth::UV_AMR_METHODS` (`pin`, `fpt`, `face`, `iris`, `retina`, `vbm`), the user-verification methods `uv_amr` may name (D115) | The strictest reading: one of `amr_any` suffices to match, so `amr_any = ["pin", "pwd"]` lets a password alone through, which the literal text would not warn for |
+| 6.2 | "The check's suggestion names the standard rule as the strict choice" | `auth.person`'s suggestion gains that sentence only when some person login has a declared rule; otherwise it is today's, byte for byte | A deployment without declared rules sees no change |
+| 7.4 | "It warns for a provisional preset" | Once per preset, at the first issuer naming it, however many issuers name it | The warning is about the preset, not the issuer |
+| 7.4 | Warns for 4's `scope` case and an audience that is not `http.public_url`; "without a preset it passes with no notes" | Both warnings hold for any issuer, with a preset or without: 4's case for every issuer whose access tokens are accepted and that reads `scope` while `auth.scope_qualifier` is set (an introspected issuer reads `scope` too, RFC 7662), and the audience case for every issuer whose `audience` is set and not byte-equal to `http.public_url` (only an issuer of JWT access tokens can set it, 3.2). The suggestion's remedy of reading `scp` is for an issuer with `verify = "jwt"`; an introspected issuer cannot set `scope_claims`. Without a preset and without either case, it passes with "No issuer names a preset" and no notes | Section 4 warns whenever the qualifier is set, which a file may do without a preset; 2.1 rule 6 compares byte for byte |
+| 7.4 | "It notes the values the preset filled" | One note per issuer with a preset: each key in `preset_filled` (U1's record, on `IssuerConfig`, each `PersonLogin` and `AuthConfig`) as `<dotted key> = <value>` in `umbel.toml`'s spelling, the issuer's keys then those of each person login at it; a declared rule is spelt as an inline table. "filled none of this issuer's or its person logins' keys" when the file sets every one of them, which says nothing of `auth.scope_qualifier`. `auth.scope_qualifier` has its own note, naming the presets and issuers that filled it and that it applies to every issuer (7.2) | U1 already records which keys a preset filled, so no new record is needed; a person login takes its issuer's preset (7.1) |
+| 7.4 | The provider-side settings "as a checklist" | One note per issuer with a preset, "confirm at <provider> what Umbel cannot see:", then 7.4's items verbatim, numbered `(1)` to `(8)` and joined by "; ", since a check's message is one string. The items, the provider's name and 7.3's warnings are data on `PresetDefaults` (`provisional_warning`, `provider`, `checklist`) | Presets are data (U1); an item may hold ";" itself, so numbering keeps items apart |
+| 7.4, 7.2, D203 | The Entra checklist names `max_token_lifetime_s` | Beside the checklist item, when an issuer whose access tokens are accepted has `entra`, a note gives `auth.max_token_lifetime_s`'s value and, below 5400, that the preset does not raise it (D203): Entra's tokens live 60 to 90 minutes, a token is refused only when its `exp - iat` exceeds the limit, so one living longer than the value is refused, and 5400 admits the full range | The deployer sees the value in force, not only the advice |
+| 7.4 | "Otherwise it passes" | Its pass message, with presets and no warning, is "Each preset is confirmed against a real deployment, and each issuer reads its tokens for this resource (<aliases>)", with the notes. While both presets are provisional, no issuer naming one passes | 7.3 |
+| Phase 5, 6.1 | The hosted profile's checks | `auth.provider` follows `auth.issuers` in `crate::doctor::AUTH_CHECKS`, now 15 checks; phase 5's 6.1 table and the first hosted install guide gain its row | 7.4 |
 
 ## Follow-ups
 

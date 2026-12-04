@@ -705,6 +705,35 @@ at a terminal and refuse `--yes`.
 15 2 * * * cd "$HOME/umbel-ws" && umbel-first-party call knowledge-auto-approve '{}' --yes >> state/curator-cron.log 2>&1
 ```
 
+## Run it hosted
+
+A hosted Umbel (`auth.mode = "oauth"`, configuration version 5 or later) checks every caller's
+access token from the sign-in providers you list under `[auth.issuers.<alias>]`, and proves a
+person on its person page through each namespace's `person` login. The
+[first hosted install guide](docs/first-hosted-install.md) takes one machine from nothing to a
+hosted workspace that passes `umbel workspace doctor`; its live sign-in and team steps wait for
+step G2.
+
+Which provider you use is yours to choose. By default an issuer's JWT access tokens must follow
+RFC 9068, and a person login must report one of the `acr` classes you configure with a
+user-verification `amr` method (`phr` or `phrh` where that method is `mfa`, a passkey); from configuration
+version 9 an issuer's settings describe its tokens and logins instead, and its `preset` fills them
+for a known provider, with any key the file sets winning:
+
+- `preset = "better-auth"`, the suggested one: Better Auth 1.8 or later, with today's strict
+  token and login rules (`EdDSA`, `at+jwt`, and a passkey login proven by `acr` `phr` with `amr`
+  `mfa`).
+- `preset = "entra"`: Microsoft Entra ID, single tenant, version 2 tokens. It loosens the rules
+  explicitly: tokens typed `JWT` for the API app's `audience` (required), scopes from `scp` and
+  `roles`, scopes published qualified by `http.public_url`, and logins proven by declared rules
+  (`acrs` `c1` with a passkey's or Windows Hello's `amr`), which are recorded as level `declared`.
+
+Both presets are provisional until confirmed against a real deployment. `umbel workspace doctor`'s
+`auth.provider` check prints each value a preset filled and the provider-side settings Umbel cannot
+see, as a checklist, and `auth.person` warns for each declared rule. The
+[auth profiles specification](docs/phases/5-auth-hosted/auth-profiles.spec.md) holds every
+setting, both presets in full and what each loosening gives up.
+
 ## Access is not a security boundary yet
 
 Phase 2 gives every document, chunk, node and edge an access set and turns the caller's principal
