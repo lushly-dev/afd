@@ -9,7 +9,8 @@
 //! memory within `reload_interval` even without incoming requests.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::RwLock;
+use std::sync::mpsc::{self, SyncSender};
+use std::sync::{Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use umbel_store::StoreError;
@@ -27,6 +28,9 @@ struct CacheState {
     /// or clear (even when `backend.generation()` did not change), preventing an in-flight miss
     /// read from returning or re-caching a stale entry after positive verification expired.
     reconcile_epoch: u64,
+    /// Monotonic counter incremented ONLY when a full `list_all_live_epoch_keys()` reconciliation
+    /// finishes (distinguishing full epoch-set verification from `clear_long_lived()`).
+    epochs_reconcile_epoch: u64,
     last_checked: Option<Instant>,
     /// Monotonic instant when cached entries (`epochs`, `long_lived`, `absent_long_lived`) were
     /// last reconciled against the durable keyring tables. Never extended by an unchanged
@@ -38,13 +42,78 @@ struct CacheState {
     /// Names confirmed absent in `backend` at `generation` (e.g. `state_lookup_prev` in steady
     /// state), avoiding a keyring round trip on every state operation until `generation` changes.
     absent_long_lived: HashSet<String>,
+    /// Dedicated `(generation, (state_lookup, state_lookup_prev))` pair published ONLY after a
+    /// bracketed `gen_before == gen_after` load succeeds, so no concurrent rotation can ever
+    /// assemble a cross-generation pair.
+    state_lookup_pair: Option<(u64, Box<StateLookupPair>)>,
     caching_enabled: bool,
 }
+
+/// Cached `(state_lookup, optional state_lookup_prev)` pair verified at one keyring generation.
+pub type StateLookupPair = (
+    Zeroizing<[u8; KEY_BYTES]>,
+    Option<Zeroizing<[u8; KEY_BYTES]>>,
+);
 
 /// In-memory cache holding boxed, zeroizing unwrapped [`EpochKey`]s and long-lived keys.
 pub struct KeyringCache {
     reload_interval: Duration,
     state: RwLock<CacheState>,
+    refresh_flight: Mutex<RefreshFlight>,
+}
+
+#[derive(Default)]
+struct RefreshFlight {
+    running: bool,
+    next_waiters: Vec<SyncSender<RefreshTurn>>,
+}
+
+enum RefreshTurn {
+    Done(Result<u64, StoreError>),
+    Lead(Vec<SyncSender<RefreshTurn>>),
+}
+
+struct RefreshFlightGuard<'a> {
+    flight: &'a Mutex<RefreshFlight>,
+    followers: Vec<SyncSender<RefreshTurn>>,
+    finished: bool,
+}
+
+fn handoff_or_finish_refresh(flight_lock: &Mutex<RefreshFlight>) {
+    loop {
+        let next = {
+            let mut guard = flight_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let next = std::mem::take(&mut guard.next_waiters);
+            if next.is_empty() {
+                guard.running = false;
+                return;
+            }
+            next
+        };
+        for i in 0..next.len() {
+            if next[i]
+                .send(RefreshTurn::Lead(next[i + 1..].to_vec()))
+                .is_ok()
+            {
+                return;
+            }
+        }
+        // Every queued waiter already dropped its receiver; re-check in case new waiters arrived.
+    }
+}
+
+impl Drop for RefreshFlightGuard<'_> {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        for tx in self.followers.drain(..) {
+            let _ = tx.send(RefreshTurn::Done(Err(StoreError::Busy)));
+        }
+        handoff_or_finish_refresh(self.flight);
+    }
 }
 
 impl KeyringCache {
@@ -63,13 +132,16 @@ impl KeyringCache {
             state: RwLock::new(CacheState {
                 generation: 0,
                 reconcile_epoch: 0,
+                epochs_reconcile_epoch: 0,
                 last_checked: None,
                 verified_at: None,
                 epochs: HashMap::new(),
                 long_lived: HashMap::new(),
                 absent_long_lived: HashSet::new(),
+                state_lookup_pair: None,
                 caching_enabled,
             }),
+            refresh_flight: Mutex::new(RefreshFlight::default()),
         }
     }
 
@@ -90,6 +162,7 @@ impl KeyringCache {
         guard.epochs.clear();
         guard.long_lived.clear();
         guard.absent_long_lived.clear();
+        guard.state_lookup_pair = None;
         guard.last_checked = None;
         guard.verified_at = None;
     }
@@ -102,7 +175,10 @@ impl KeyringCache {
             .state
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.epochs.is_empty() && guard.long_lived.is_empty() {
+        if guard.epochs.is_empty()
+            && guard.long_lived.is_empty()
+            && guard.state_lookup_pair.is_none()
+        {
             return None;
         }
         let Some(last) = guard.last_checked else {
@@ -141,25 +217,76 @@ impl KeyringCache {
     /// cached epoch key no longer present in the keyring and clear cached long-lived keys so
     /// rotated or deleted root/state keys reload and verify against the durable backend.
     ///
+    /// Uses 2-phase linearizable single-flight coalescing: callers arriving after an in-flight
+    /// generation query started wait for the next round (whose query starts strictly after they
+    /// arrived), and each leader executes at most one round before handing off so no caller ever
+    /// starves or observes a stale generation.
+    ///
     /// # Errors
     /// [`StoreError`] from `backend`.
     pub fn force_refresh(&self, backend: &dyn KeyringBackend) -> Result<u64, StoreError> {
-        let db_gen = backend.generation()?;
-        let (cached_gen, needs_reconcile, caching_enabled) = {
-            let guard = self
-                .state
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let verified_expired = guard
-                .verified_at
-                .is_none_or(|verified| verified.elapsed() >= self.reload_interval);
-            (
-                guard.generation,
-                guard.last_checked.is_none() || verified_expired,
-                guard.caching_enabled,
-            )
-        };
+        // Enforce the synchronous-store guard BEFORE joining any in-flight refresh so an
+        // unguarded async caller never stalls a Tokio worker or receives another caller's result.
+        umbel_store::blocking::check()?;
+        // Deadline-bearing callers (e.g. `#4133` move-authority fences) MUST NOT block behind an
+        // ordinary un-deadlined single-flight refresh; enforce their deadline immediately and run
+        // the deadline-aware backend lookup directly.
+        if let Some(deadline) = super::pg_state_authority::current_keyring_deadline() {
+            if Instant::now() >= deadline {
+                return Err(StoreError::Busy);
+            }
+            return self.force_refresh_once(backend);
+        }
+        let caching_enabled = self
+            .state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .caching_enabled;
         if !caching_enabled {
+            return self.force_refresh_once(backend);
+        }
+
+        let initial_followers = {
+            let mut flight = self
+                .refresh_flight
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !flight.running {
+                flight.running = true;
+                Some(Vec::new())
+            } else {
+                let (tx, rx) = mpsc::sync_channel(1);
+                flight.next_waiters.push(tx);
+                drop(flight);
+                match rx.recv() {
+                    Ok(RefreshTurn::Done(res)) => return res,
+                    Ok(RefreshTurn::Lead(followers)) => Some(followers),
+                    Err(_) => return Err(StoreError::Busy),
+                }
+            }
+        };
+
+        let mut guard = RefreshFlightGuard {
+            flight: &self.refresh_flight,
+            followers: initial_followers.unwrap_or_default(),
+            finished: false,
+        };
+        let res = self.force_refresh_once(backend);
+        for tx in guard.followers.drain(..) {
+            let _ = tx.send(RefreshTurn::Done(res.clone()));
+        }
+        guard.finished = true;
+        handoff_or_finish_refresh(&self.refresh_flight);
+        res
+    }
+
+    fn confirm_generation_rollback(
+        &self,
+        backend: &dyn KeyringBackend,
+        observed_higher: u64,
+    ) -> Result<u64, StoreError> {
+        let confirmed = backend.generation()?;
+        if confirmed < observed_higher {
             let mut guard = self
                 .state
                 .write()
@@ -168,38 +295,140 @@ impl KeyringCache {
             guard.epochs.clear();
             guard.long_lived.clear();
             guard.absent_long_lived.clear();
-            guard.generation = db_gen;
+            guard.state_lookup_pair = None;
             guard.last_checked = None;
             guard.verified_at = None;
-            return Ok(db_gen);
+            return Err(StoreError::Corrupt(format!(
+                "keyring generation regressed from {observed_higher} to {confirmed}"
+            )));
         }
-        if db_gen == cached_gen && cached_gen != 0 && !needs_reconcile {
-            let mut guard = self
-                .state
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if guard.generation == db_gen {
-                guard.last_checked = Some(Instant::now());
-            }
-            return Ok(db_gen);
-        }
+        Ok(confirmed)
+    }
 
-        let live_set = backend.list_all_live_epoch_keys()?;
-        let now = Instant::now();
-        let mut guard = self
-            .state
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.reconcile_epoch = guard.reconcile_epoch.wrapping_add(1);
-        guard.epochs.retain(|key, _| live_set.contains(key));
-        // Clear long-lived positive and negative caches so any rotated/created/retired/deleted
-        // long-lived key reloads and verifies cleanly on next access.
-        guard.long_lived.clear();
-        guard.absent_long_lived.clear();
-        guard.generation = db_gen;
-        guard.last_checked = Some(now);
-        guard.verified_at = Some(now);
-        Ok(db_gen)
+    fn force_refresh_once(&self, backend: &dyn KeyringBackend) -> Result<u64, StoreError> {
+        for _ in 0..3 {
+            let db_gen = backend.generation()?;
+            let (
+                cached_gen,
+                reconcile_before,
+                epochs_reconcile_before,
+                needs_reconcile,
+                caching_enabled,
+            ) = {
+                let guard = self
+                    .state
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let verified_expired = guard
+                    .verified_at
+                    .is_none_or(|verified| verified.elapsed() >= self.reload_interval);
+                (
+                    guard.generation,
+                    guard.reconcile_epoch,
+                    guard.epochs_reconcile_epoch,
+                    guard.last_checked.is_none() || verified_expired,
+                    guard.caching_enabled,
+                )
+            };
+            if db_gen < cached_gen {
+                let _ = self.confirm_generation_rollback(backend, cached_gen)?;
+                continue;
+            }
+            if !caching_enabled {
+                let mut guard = self
+                    .state
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.reconcile_epoch = guard.reconcile_epoch.wrapping_add(1);
+                guard.epochs.clear();
+                guard.long_lived.clear();
+                guard.absent_long_lived.clear();
+                guard.state_lookup_pair = None;
+                guard.generation = guard.generation.max(db_gen);
+                guard.last_checked = None;
+                guard.verified_at = None;
+                return Ok(guard.generation);
+            }
+            if db_gen == cached_gen && cached_gen != 0 && !needs_reconcile {
+                let higher = {
+                    let mut guard = self
+                        .state
+                        .write()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if !guard.caching_enabled {
+                        return Ok(db_gen);
+                    }
+                    if db_gen < guard.generation {
+                        Some(guard.generation)
+                    } else if guard.generation == db_gen
+                        && guard.reconcile_epoch == reconcile_before
+                    {
+                        guard.last_checked = Some(Instant::now());
+                        return Ok(guard.generation);
+                    } else if guard.generation == db_gen
+                        && guard.epochs_reconcile_epoch != epochs_reconcile_before
+                        && guard.last_checked.is_some()
+                        && guard
+                            .verified_at
+                            .is_some_and(|v| v.elapsed() < self.reload_interval)
+                    {
+                        return Ok(guard.generation);
+                    } else {
+                        None
+                    }
+                };
+                if let Some(higher_gen) = higher {
+                    let confirmed = self.confirm_generation_rollback(backend, higher_gen)?;
+                    return Ok(confirmed);
+                }
+                continue;
+            }
+
+            let live_set = backend.list_all_live_epoch_keys()?;
+            let now = Instant::now();
+            let higher = {
+                let mut guard = self
+                    .state
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !guard.caching_enabled {
+                    return Ok(db_gen);
+                }
+                if db_gen < guard.generation {
+                    Some(guard.generation)
+                } else if db_gen == guard.generation && guard.reconcile_epoch != reconcile_before {
+                    // Only accept a concurrent same-generation reconciliation if a newer full
+                    // live-set reconciliation completed with current verification (never accept a
+                    // `clear_long_lived()` bump that left expired epochs unverified).
+                    let current = guard.last_checked.is_some()
+                        && guard
+                            .verified_at
+                            .is_some_and(|v| v.elapsed() < self.reload_interval);
+                    if current && guard.epochs_reconcile_epoch != epochs_reconcile_before {
+                        return Ok(guard.generation);
+                    }
+                    None
+                } else {
+                    guard.reconcile_epoch = guard.reconcile_epoch.wrapping_add(1);
+                    guard.epochs_reconcile_epoch = guard.epochs_reconcile_epoch.wrapping_add(1);
+                    guard.epochs.retain(|key, _| live_set.contains(key));
+                    // Clear long-lived positive and negative caches so any rotated/created/retired/
+                    // deleted long-lived key reloads and verifies cleanly on next access.
+                    guard.long_lived.clear();
+                    guard.absent_long_lived.clear();
+                    guard.state_lookup_pair = None;
+                    guard.generation = db_gen;
+                    guard.last_checked = Some(now);
+                    guard.verified_at = Some(now);
+                    return Ok(db_gen);
+                }
+            };
+            if let Some(higher_gen) = higher {
+                let confirmed = self.confirm_generation_rollback(backend, higher_gen)?;
+                return Ok(confirmed);
+            }
+        }
+        Err(StoreError::Busy)
     }
 
     /// Clear cached long-lived positive and negative entries without dropping epoch keys.
@@ -211,6 +440,7 @@ impl KeyringCache {
         guard.reconcile_epoch = guard.reconcile_epoch.wrapping_add(1);
         guard.long_lived.clear();
         guard.absent_long_lived.clear();
+        guard.state_lookup_pair = None;
     }
 
     /// Drop and zeroize cached keys if no generation check has completed within
@@ -227,12 +457,14 @@ impl KeyringCache {
         if stale
             && (!guard.epochs.is_empty()
                 || !guard.long_lived.is_empty()
-                || !guard.absent_long_lived.is_empty())
+                || !guard.absent_long_lived.is_empty()
+                || guard.state_lookup_pair.is_some())
         {
             guard.reconcile_epoch = guard.reconcile_epoch.wrapping_add(1);
             guard.epochs.clear();
             guard.long_lived.clear();
             guard.absent_long_lived.clear();
+            guard.state_lookup_pair = None;
             guard.last_checked = None;
             guard.verified_at = None;
         }
@@ -503,6 +735,69 @@ impl KeyringCache {
         Err(StoreError::Busy)
     }
 
+    /// Return the dedicated `(state_lookup, state_lookup_prev)` pair if it was previously
+    /// published after a bracketed `gen_before == gen_after == expected_gen` verification.
+    #[must_use]
+    pub fn load_state_lookup_pair_cached(&self, expected_gen: u64) -> Option<StateLookupPair> {
+        let guard = self
+            .state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !guard.caching_enabled
+            || expected_gen == 0
+            || guard.generation != expected_gen
+            || guard.last_checked.is_none()
+            || guard.verified_at.is_none()
+        {
+            return None;
+        }
+        let (pair_gen, pair) = guard.state_lookup_pair.as_ref()?;
+        if *pair_gen != expected_gen {
+            return None;
+        }
+        Some((**pair).clone())
+    }
+
+    /// Current local reconciliation/invalidation counter (used to reject delayed publications
+    /// that span a same-generation cache invalidation).
+    #[must_use]
+    pub fn reconcile_epoch(&self) -> u64 {
+        self.state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .reconcile_epoch
+    }
+
+    /// Publish a verified `(state_lookup, state_lookup_prev)` pair for `verified_gen`, ONLY if
+    /// the cache is still at `(verified_gen, expected_reconcile_epoch)` with valid verification
+    /// timestamps. Returns `false` if a concurrent invalidation or reconciliation occurred so the
+    /// caller retries instead of returning stale material.
+    pub fn store_state_lookup_pair(
+        &self,
+        verified_gen: u64,
+        expected_reconcile_epoch: u64,
+        cur: &Zeroizing<[u8; KEY_BYTES]>,
+        prev: Option<&Zeroizing<[u8; KEY_BYTES]>>,
+    ) -> bool {
+        let mut guard = self
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !guard.caching_enabled {
+            return true;
+        }
+        if verified_gen != 0
+            && guard.generation == verified_gen
+            && guard.reconcile_epoch == expected_reconcile_epoch
+            && guard.last_checked.is_some()
+            && guard.verified_at.is_some()
+        {
+            guard.state_lookup_pair = Some((verified_gen, Box::new((cur.clone(), prev.cloned()))));
+            return true;
+        }
+        false
+    }
+
     /// Whether `name` is currently negative-cached as absent.
     #[must_use]
     pub fn has_cached_absent_long_lived(&self, name: &str) -> bool {
@@ -534,436 +829,103 @@ impl KeyringCache {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.generation
     }
+
+    #[cfg(test)]
+    fn refresh_waiter_count(&self) -> usize {
+        self.refresh_flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .next_waiters
+            .len()
+    }
+
+    #[cfg(test)]
+    fn is_refresh_running(&self) -> bool {
+        self.refresh_flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .running
+    }
+}
+
+impl super::Keyring {
+    /// Load long-lived key `name` directly from the durable backend without consulting the
+    /// 30-second in-memory cache so out-of-band deletion or replacement takes effect immediately
+    /// even when the keyring generation counter did not advance.
+    ///
+    /// # Errors
+    /// [`StoreError::NotFound`] if the key is absent, or [`StoreError`] from the backend.
+    pub fn load_long_lived_key_live(
+        &self,
+        name: &str,
+    ) -> Result<Zeroizing<[u8; KEY_BYTES]>, StoreError> {
+        self.backend
+            .load_long_lived(name)?
+            .ok_or(StoreError::NotFound)
+    }
+
+    /// Load `(state_lookup, state_lookup_prev)` from a single consistent keyring generation after
+    /// forcing a generation check against the backend (used under serialization locks for
+    /// single-use operations like `NonceStore::consume`).
+    ///
+    /// # Errors
+    /// [`StoreError::Busy`] if the keyring generation kept advancing across retries, or
+    /// [`StoreError`] from the backend.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn load_state_lookup_pair_fresh(
+        &self,
+    ) -> Result<
+        (
+            Zeroizing<[u8; KEY_BYTES]>,
+            Option<Zeroizing<[u8; KEY_BYTES]>>,
+        ),
+        StoreError,
+    > {
+        for _ in 0..3 {
+            let gen_before = self.cache.force_refresh(self.backend.as_ref())?;
+            if let Some((cur, prev)) = self.cache.load_state_lookup_pair_cached(gen_before) {
+                self.notify_reaper();
+                return Ok((cur, prev));
+            }
+            let reconcile_before = self.cache.reconcile_epoch();
+            let cur = match self
+                .cache
+                .load_long_lived(self.backend.as_ref(), super::STATE_LOOKUP_KEY)
+            {
+                Ok(k) => k,
+                Err(StoreError::NotFound) => {
+                    return Err(StoreError::Corrupt(
+                        "missing `state_lookup` key in keyring; the keyring database may be incomplete or rolled back"
+                            .to_owned(),
+                    ));
+                }
+                Err(err) => return Err(err),
+            };
+            let prev = match self
+                .cache
+                .load_long_lived(self.backend.as_ref(), super::STATE_LOOKUP_PREV_KEY)
+            {
+                Ok(k) => Some(k),
+                Err(StoreError::NotFound) => None,
+                Err(err) => return Err(err),
+            };
+            let gen_after = self.cache.force_refresh(self.backend.as_ref())?;
+            if gen_before == gen_after
+                && self.cache.store_state_lookup_pair(
+                    gen_after,
+                    reconcile_before,
+                    &cur,
+                    prev.as_ref(),
+                )
+            {
+                self.notify_reaper();
+                return Ok((cur, prev));
+            }
+        }
+        Err(StoreError::Busy)
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::{HashMap, HashSet};
-    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-    use std::sync::{Arc, Barrier, Mutex};
-    use std::time::Duration;
-
-    use umbel_store::StoreError;
-    use zeroize::Zeroizing;
-
-    use super::KeyringCache;
-    use crate::keyring::{
-        EpochEntryMeta, KeyringBackend, KeyringKind, PeriodAllocation, RootKeyInfo,
-        STATE_LOOKUP_PREV_KEY,
-    };
-    use crate::seal::{EpochKey, KEY_BYTES};
-
-    struct BarrierKeyringBackend {
-        generation: AtomicU64,
-        keys: Mutex<HashMap<String, [u8; KEY_BYTES]>>,
-        /// Optional `(pause_before_release, resume_after_reconcile)` barriers fired on the first
-        /// `max_pauses` calls to `get_or_create_long_lived` / `load_long_lived` AFTER reading from
-        /// `keys`.
-        pause: Option<(Arc<Barrier>, Arc<Barrier>)>,
-        pause_count: AtomicUsize,
-        max_pauses: usize,
-    }
-
-    impl BarrierKeyringBackend {
-        fn new(
-            generation: u64,
-            initial: impl IntoIterator<Item = (&'static str, [u8; KEY_BYTES])>,
-            pause: Option<(Arc<Barrier>, Arc<Barrier>)>,
-            max_pauses: usize,
-        ) -> Self {
-            let mut map = HashMap::new();
-            for (k, v) in initial {
-                map.insert(k.to_owned(), v);
-            }
-            Self {
-                generation: AtomicU64::new(generation),
-                keys: Mutex::new(map),
-                pause,
-                pause_count: AtomicUsize::new(0),
-                max_pauses,
-            }
-        }
-
-        fn maybe_pause(&self) {
-            if let Some((enter, resume)) = &self.pause {
-                let prev = self.pause_count.fetch_add(1, Ordering::AcqRel);
-                if prev < self.max_pauses {
-                    enter.wait();
-                    resume.wait();
-                }
-            }
-        }
-
-        fn set_key(&self, name: &str, value: [u8; KEY_BYTES]) {
-            self.keys
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(name.to_owned(), value);
-        }
-
-        fn remove_key(&self, name: &str) {
-            self.keys
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(name);
-        }
-
-        fn bump_generation(&self) -> u64 {
-            self.generation.fetch_add(1, Ordering::AcqRel) + 1
-        }
-    }
-
-    impl KeyringBackend for BarrierKeyringBackend {
-        fn kind(&self) -> KeyringKind {
-            KeyringKind::Files
-        }
-
-        fn key_service_delay_days(&self) -> Option<u64> {
-            None
-        }
-
-        fn generation(&self) -> Result<u64, StoreError> {
-            Ok(self.generation.load(Ordering::Acquire))
-        }
-
-        fn root_key_info(&self) -> Result<RootKeyInfo, StoreError> {
-            Err(StoreError::invalid("unused in cache unit test"))
-        }
-
-        fn ensure_epoch_key(
-            &self,
-            _: &str,
-            _: &str,
-            _: u64,
-            _: u64,
-        ) -> Result<EpochKey, StoreError> {
-            Err(StoreError::invalid("unused in cache unit test"))
-        }
-
-        fn ensure_epoch_key_in_allocation_detailed(
-            &self,
-            _: &str,
-            _: &str,
-            _: u64,
-            _: crate::keyring::PeriodAllocation,
-        ) -> Result<crate::keyring::EpochAllocOutcome, crate::keyring::EpochAllocError> {
-            Err(crate::keyring::EpochAllocError {
-                commit_unknown: false,
-                allocated: false,
-                intent_recorded: false,
-                metadata_recovered: false,
-                cleanup_failed: false,
-                orphaned_handle: None,
-                cleanup_error: None,
-                error: StoreError::invalid("unused in cache unit test"),
-            })
-        }
-
-        fn load_epoch_key(&self, _: &str, _: &str, epoch: u64) -> Result<EpochKey, StoreError> {
-            Err(StoreError::EpochMissing { epoch })
-        }
-
-        fn mark_epoch_current(&self, _: &str, _: &str, _: u64) -> Result<(), StoreError> {
-            Ok(())
-        }
-
-        fn mark_epoch_retired(&self, _: &str, _: &str, _: u64) -> Result<(), StoreError> {
-            Ok(())
-        }
-
-        fn destroy_epoch_key(&self, _: &str, _: &str, _: u64) -> Result<u64, StoreError> {
-            Ok(self.bump_generation())
-        }
-
-        fn resume_pending_destructions(&self) -> Result<usize, StoreError> {
-            Ok(0)
-        }
-
-        fn list_epochs(&self, _: &str, _: &str) -> Result<Vec<EpochEntryMeta>, StoreError> {
-            Ok(Vec::new())
-        }
-
-        fn list_all_live_epoch_keys(&self) -> Result<HashSet<(String, String, u64)>, StoreError> {
-            Ok(HashSet::new())
-        }
-
-        fn max_period_id(&self, _: &str) -> Result<u64, StoreError> {
-            Ok(0)
-        }
-
-        fn ensure_epoch_key_in_allocation(
-            &self,
-            _: &str,
-            _: &str,
-            _: u64,
-            _: PeriodAllocation,
-        ) -> Result<(EpochKey, u64), StoreError> {
-            Err(StoreError::invalid("unused in cache unit test"))
-        }
-
-        fn get_or_create_long_lived(
-            &self,
-            name: &str,
-        ) -> Result<Zeroizing<[u8; KEY_BYTES]>, StoreError> {
-            let value = {
-                let mut map = self
-                    .keys
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                *map.entry(name.to_owned()).or_insert([0x11; KEY_BYTES])
-            };
-            self.maybe_pause();
-            Ok(Zeroizing::new(value))
-        }
-
-        fn load_long_lived(
-            &self,
-            name: &str,
-        ) -> Result<Option<Zeroizing<[u8; KEY_BYTES]>>, StoreError> {
-            let value = {
-                let map = self
-                    .keys
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                map.get(name).copied()
-            };
-            self.maybe_pause();
-            Ok(value.map(Zeroizing::new))
-        }
-
-        fn import_long_lived(&self, _: &str, _: &[u8; KEY_BYTES]) -> Result<(), StoreError> {
-            Ok(())
-        }
-
-        fn import_extended_long_lived(
-            &self,
-            _: &str,
-            _: &[u8],
-            _: Option<(&str, &str, Option<&crate::keyring::StateAuthorityProof>)>,
-        ) -> Result<(), StoreError> {
-            Ok(())
-        }
-
-        fn get_or_create_extended_long_lived(
-            &self,
-            _: &str,
-        ) -> Result<Zeroizing<Vec<u8>>, StoreError> {
-            Err(StoreError::invalid("unused in cache unit test"))
-        }
-
-        fn load_extended_long_lived(
-            &self,
-            _: &str,
-        ) -> Result<Option<Zeroizing<Vec<u8>>>, StoreError> {
-            Ok(None)
-        }
-
-        fn find_long_lived_with_prefix(&self, _: &str) -> Result<Option<String>, StoreError> {
-            Ok(None)
-        }
-
-        fn reserve_host_key_move(
-            &self,
-            _: &str,
-            _: &str,
-            _: Option<&str>,
-            _: Option<&crate::keyring::StateAuthorityProof>,
-        ) -> Result<bool, StoreError> {
-            Ok(false)
-        }
-
-        fn active_host_key_move(&self) -> Result<Option<String>, StoreError> {
-            Ok(None)
-        }
-
-        fn release_host_key_move(
-            &self,
-            _: &str,
-            _: bool,
-            _: &str,
-            _: Option<&str>,
-            _: Option<&crate::keyring::StateAuthorityProof>,
-        ) -> Result<bool, StoreError> {
-            Ok(true)
-        }
-
-        fn record_backup_verified(&self, _: i64) -> Result<(), StoreError> {
-            Ok(())
-        }
-
-        fn copy_epoch_keys(&self, _: &str, _: &str, _: &str, _: &[u64]) -> Result<(), StoreError> {
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn get_or_load_long_lived_retries_on_reconciliation_and_returns_updated_key() {
-        let old_key = [0xAA; KEY_BYTES];
-        let new_key = [0xBB; KEY_BYTES];
-        let enter = Arc::new(Barrier::new(2));
-        let resume = Arc::new(Barrier::new(2));
-        let backend = Arc::new(BarrierKeyringBackend::new(
-            1,
-            [("host:approval", old_key)],
-            Some((Arc::clone(&enter), Arc::clone(&resume))),
-            1,
-        ));
-        let cache = Arc::new(KeyringCache::new(Duration::from_secs(30)));
-        cache.force_refresh(backend.as_ref()).expect("seed cache");
-
-        let b_reader = Arc::clone(&backend);
-        let c_reader = Arc::clone(&cache);
-        let reader = std::thread::spawn(move || {
-            c_reader.get_or_load_long_lived(b_reader.as_ref(), "host:approval")
-        });
-
-        // Wait until reader has already read `old_key` from the backend, then replace the key
-        // (with UNCHANGED generation) and reconcile the cache before releasing the reader.
-        enter.wait();
-        backend.set_key("host:approval", new_key);
-        cache.clear_long_lived();
-        resume.wait();
-
-        let returned = reader.join().expect("reader thread").expect("retry result");
-        assert_eq!(
-            *returned, new_key,
-            "get_or_load_long_lived must retry and return the updated key instead of the superseded one"
-        );
-        // Subsequent cached hit must also serve `new_key`.
-        let cached = cache
-            .get_or_load_long_lived(backend.as_ref(), "host:approval")
-            .expect("cached hit");
-        assert_eq!(*cached, new_key);
-    }
-
-    #[test]
-    fn load_long_lived_retries_absent_result_when_state_lookup_prev_appears_mid_flight() {
-        let prev_key = [0xCC; KEY_BYTES];
-        let enter = Arc::new(Barrier::new(2));
-        let resume = Arc::new(Barrier::new(2));
-        let backend = Arc::new(BarrierKeyringBackend::new(
-            1,
-            [],
-            Some((Arc::clone(&enter), Arc::clone(&resume))),
-            1,
-        ));
-        let cache = Arc::new(KeyringCache::new(Duration::from_secs(30)));
-        cache.force_refresh(backend.as_ref()).expect("seed cache");
-
-        let b_reader = Arc::clone(&backend);
-        let c_reader = Arc::clone(&cache);
-        let reader = std::thread::spawn(move || {
-            c_reader.load_long_lived(b_reader.as_ref(), STATE_LOOKUP_PREV_KEY)
-        });
-
-        // Reader observed `None` for `state_lookup_prev`. Before it finishes, a concurrent
-        // rotation creates `state_lookup_prev`, bumps `generation`, and refreshes the cache.
-        enter.wait();
-        backend.set_key(STATE_LOOKUP_PREV_KEY, prev_key);
-        backend.bump_generation();
-        cache
-            .force_refresh(backend.as_ref())
-            .expect("reconcile after rotation");
-        resume.wait();
-
-        let returned = reader
-            .join()
-            .expect("reader thread")
-            .expect("must retry and observe newly created state_lookup_prev");
-        assert_eq!(*returned, prev_key);
-        assert!(
-            !cache.has_cached_absent_long_lived(STATE_LOOKUP_PREV_KEY),
-            "must not negative-cache state_lookup_prev after concurrent creation"
-        );
-    }
-
-    #[test]
-    fn load_long_lived_retries_positive_result_when_key_deleted_mid_flight() {
-        let old_key = [0xDD; KEY_BYTES];
-        let enter = Arc::new(Barrier::new(2));
-        let resume = Arc::new(Barrier::new(2));
-        let backend = Arc::new(BarrierKeyringBackend::new(
-            1,
-            [("state_lookup", old_key)],
-            Some((Arc::clone(&enter), Arc::clone(&resume))),
-            1,
-        ));
-        let cache = Arc::new(KeyringCache::new(Duration::from_secs(30)));
-        cache.force_refresh(backend.as_ref()).expect("seed cache");
-
-        let b_reader = Arc::clone(&backend);
-        let c_reader = Arc::clone(&cache);
-        let reader =
-            std::thread::spawn(move || c_reader.load_long_lived(b_reader.as_ref(), "state_lookup"));
-
-        enter.wait();
-        backend.remove_key("state_lookup");
-        cache.clear_long_lived();
-        resume.wait();
-
-        let err = reader
-            .join()
-            .expect("reader thread")
-            .expect_err("must retry and report NotFound after mid-flight deletion");
-        assert!(matches!(err, StoreError::NotFound), "got {err:?}");
-    }
-
-    #[test]
-    fn long_lived_cache_misses_return_busy_when_retries_exhausted() {
-        // Positive path (`get_or_load_long_lived`): reconcile on all 3 attempts -> Busy.
-        let enter = Arc::new(Barrier::new(2));
-        let resume = Arc::new(Barrier::new(2));
-        let backend = Arc::new(BarrierKeyringBackend::new(
-            1,
-            [("host:cursor", [0xEE; KEY_BYTES])],
-            Some((Arc::clone(&enter), Arc::clone(&resume))),
-            3,
-        ));
-        let cache = Arc::new(KeyringCache::new(Duration::from_secs(30)));
-        cache.force_refresh(backend.as_ref()).expect("seed cache");
-
-        let b_reader = Arc::clone(&backend);
-        let c_reader = Arc::clone(&cache);
-        let reader = std::thread::spawn(move || {
-            c_reader.get_or_load_long_lived(b_reader.as_ref(), "host:cursor")
-        });
-        for _ in 0..3 {
-            enter.wait();
-            cache.clear_long_lived();
-            resume.wait();
-        }
-        let err = reader
-            .join()
-            .expect("reader thread")
-            .expect_err("exhausted retries must return Busy");
-        assert!(matches!(err, StoreError::Busy), "got {err:?}");
-
-        // Absent path (`load_long_lived` returning `None`): reconcile on all 3 attempts -> Busy.
-        let enter = Arc::new(Barrier::new(2));
-        let resume = Arc::new(Barrier::new(2));
-        let backend = Arc::new(BarrierKeyringBackend::new(
-            1,
-            [],
-            Some((Arc::clone(&enter), Arc::clone(&resume))),
-            3,
-        ));
-        let cache = Arc::new(KeyringCache::new(Duration::from_secs(30)));
-        cache.force_refresh(backend.as_ref()).expect("seed cache");
-
-        let b_reader = Arc::clone(&backend);
-        let c_reader = Arc::clone(&cache);
-        let reader = std::thread::spawn(move || {
-            c_reader.load_long_lived(b_reader.as_ref(), STATE_LOOKUP_PREV_KEY)
-        });
-        for _ in 0..3 {
-            enter.wait();
-            cache.clear_long_lived();
-            resume.wait();
-        }
-        let err = reader
-            .join()
-            .expect("reader thread")
-            .expect_err("exhausted retries on absent load must return Busy");
-        assert!(matches!(err, StoreError::Busy), "got {err:?}");
-    }
-}
+#[path = "cache_tests.rs"]
+mod tests;

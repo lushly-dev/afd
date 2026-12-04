@@ -1381,55 +1381,6 @@ impl Keyring {
         Ok(removed)
     }
 
-    /// Load `(state_lookup, state_lookup_prev)` from a single consistent keyring generation after
-    /// forcing a generation check against the backend (used under serialization locks for
-    /// rotation-safe single-use operations like `NonceStore::consume`).
-    ///
-    /// # Errors
-    /// [`StoreError::Busy`] if the keyring generation kept advancing across retries, or
-    /// [`StoreError`] from the backend.
-    #[allow(clippy::type_complexity)]
-    pub(crate) fn load_state_lookup_pair_fresh(
-        &self,
-    ) -> Result<
-        (
-            Zeroizing<[u8; KEY_BYTES]>,
-            Option<Zeroizing<[u8; KEY_BYTES]>>,
-        ),
-        StoreError,
-    > {
-        for _ in 0..3 {
-            let gen_before = self.cache.force_refresh(self.backend.as_ref())?;
-            let cur = match self
-                .cache
-                .load_long_lived(self.backend.as_ref(), STATE_LOOKUP_KEY)
-            {
-                Ok(k) => k,
-                Err(StoreError::NotFound) => {
-                    return Err(StoreError::Corrupt(
-                        "missing `state_lookup` key in keyring; the keyring database may be incomplete or rolled back"
-                            .to_owned(),
-                    ));
-                }
-                Err(err) => return Err(err),
-            };
-            let prev = match self
-                .cache
-                .load_long_lived(self.backend.as_ref(), STATE_LOOKUP_PREV_KEY)
-            {
-                Ok(k) => Some(k),
-                Err(StoreError::NotFound) => None,
-                Err(err) => return Err(err),
-            };
-            let gen_after = self.cache.force_refresh(self.backend.as_ref())?;
-            if gen_before == gen_after {
-                self.notify_reaper();
-                return Ok((cur, prev));
-            }
-        }
-        Err(StoreError::Busy)
-    }
-
     /// Inspect whether long-lived key `name` is currently negative-cached as absent.
     #[must_use]
     pub fn has_cached_absent_long_lived(&self, name: &str) -> bool {

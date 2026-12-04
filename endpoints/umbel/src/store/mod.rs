@@ -228,71 +228,50 @@ impl Stores {
         Ok(id)
     }
 
-    /// Check that `space`'s configured backend is certified (`Space` scope) and passes MAC and
-    /// keyring-separation checks. Always `Ok(())` for embedded spaces.
-    pub(crate) fn check_space_backend_certified(
+    /// Run command backend preflight in strict contract order: declared-backend keyring
+    /// separation FIRST (in declaration order), then `deployment.state` certification (`Full`),
+    /// then touched space backends (`Space`).
+    pub(crate) fn check_command_preflight(
         &self,
-        space: &str,
+        check_declared_separation: bool,
+        check_state: bool,
+        pg_spaces: &[String],
     ) -> Result<(), crate::backends::CertError> {
-        let Ok(id) = crate::workspace::SpaceId::parse(space) else {
-            return Ok(());
-        };
-        let backend_id = self.workspace.config().backends.backend_of(&id);
-        if backend_id == crate::workspace::EMBEDDED_BACKEND {
-            return Ok(());
-        }
         #[cfg(feature = "store-postgres")]
         {
-            self.pg.check_space_certified(&id)
+            self.pg
+                .check_command_preflight(check_declared_separation, check_state, pg_spaces)
         }
         #[cfg(not(feature = "store-postgres"))]
         {
-            Err(crate::backends::CertError::FeatureDisabled {
-                backend: backend_id.to_owned(),
-            })
-        }
-    }
-
-    /// Check that `deployment.state` (if configured) is certified at `Full` scope and passes MAC
-    /// and keyring-separation checks (D235). Always `Ok(())` when `deployment.state` is absent.
-    pub(crate) fn check_state_backend_certified(&self) -> Result<(), crate::backends::CertError> {
-        let Some(backend_id) = self.workspace.config().backends.state.as_deref() else {
-            return Ok(());
-        };
-        #[cfg(feature = "store-postgres")]
-        {
-            self.pg.check_state_certified(backend_id)
-        }
-        #[cfg(not(feature = "store-postgres"))]
-        {
-            Err(crate::backends::CertError::FeatureDisabled {
-                backend: backend_id.to_owned(),
-            })
-        }
-    }
-
-    /// Check runtime-role keyring separation for every declared PostgreSQL content backend
-    /// (including unassigned backends). Always `Ok(())` when no PostgreSQL keyring is configured.
-    pub(crate) fn check_declared_backends_separated(
-        &self,
-    ) -> Result<(), crate::backends::CertError> {
-        let config = self.workspace.config();
-        if config.backends.backends.is_empty()
-            || !matches!(
-                config.backends.keyring,
-                Some(crate::workspace::KeyringConfig::Postgres { .. })
-            )
-        {
-            return Ok(());
-        }
-        #[cfg(feature = "store-postgres")]
-        {
-            self.pg.check_declared_backends_separated()
-        }
-        #[cfg(not(feature = "store-postgres"))]
-        {
-            let backend = config.backends.backends[0].id.clone();
-            Err(crate::backends::CertError::FeatureDisabled { backend })
+            let config = self.workspace.config();
+            if check_declared_separation
+                && !config.backends.backends.is_empty()
+                && matches!(
+                    config.backends.keyring,
+                    Some(crate::workspace::KeyringConfig::Postgres { .. })
+                )
+            {
+                return Err(crate::backends::CertError::FeatureDisabled {
+                    backend: config.backends.backends[0].id.clone(),
+                });
+            }
+            if check_state && let Some(backend_id) = config.backends.state.as_deref() {
+                return Err(crate::backends::CertError::FeatureDisabled {
+                    backend: backend_id.to_owned(),
+                });
+            }
+            for space in pg_spaces {
+                if let Ok(id) = crate::workspace::SpaceId::parse(space) {
+                    let backend_id = config.backends.backend_of(&id);
+                    if backend_id != crate::workspace::EMBEDDED_BACKEND {
+                        return Err(crate::backends::CertError::FeatureDisabled {
+                            backend: backend_id.to_owned(),
+                        });
+                    }
+                }
+            }
+            Ok(())
         }
     }
 

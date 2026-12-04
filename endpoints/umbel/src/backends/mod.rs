@@ -19,6 +19,8 @@ pub(crate) mod keyring_ops;
 #[cfg(feature = "store-postgres")]
 pub(crate) mod postgres;
 #[cfg(feature = "store-postgres")]
+pub(crate) mod preflight;
+#[cfg(feature = "store-postgres")]
 pub(crate) mod scheduler;
 pub(crate) mod state;
 
@@ -188,7 +190,7 @@ pub(crate) fn erasure_horizon_value(
 /// Certification or integrity failure when verifying a PostgreSQL backend before serving a space
 /// or starting `serve`.
 #[cfg_attr(not(feature = "store-postgres"), allow(dead_code))]
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) enum CertError {
     /// Missing, failed, mismatched, or under-scoped (`Space` where `Full` is required) report.
     Uncertified { backend: String, reason: String },

@@ -1331,3 +1331,59 @@ fn files_retiring_a_current_entry_stamps_a_fresh_retired_at() {
         "an entry already retired keeps its first stamp"
     );
 }
+
+/// Revoking `SELECT` on `umbel_keyring.state` forces the 1-RTT `simple_query` `generation()`
+/// path through its error + `ROLLBACK` branch; restoring the grant MUST allow the next
+/// `generation()` call on the same pool to succeed cleanly without a leaked aborted transaction.
+#[test]
+fn pg_generation_simple_query_error_rolls_back_cleanly() {
+    let content_cluster = PgCluster::start().expect("content cluster");
+    let keyring_cluster = PgCluster::start().expect("keyring cluster");
+    let (content_pool, content_admin) = open_runtime_and_admin(&content_cluster);
+    let (keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
+
+    umbel_store_postgres::migrate_meta(&content_admin, content_cluster.runtime().user())
+        .expect("migrate_meta");
+    migrate_keyring(&keyring_admin, keyring_cluster.runtime().user()).expect("migrate_keyring");
+
+    let ks = Arc::new(TestKeyService::new());
+    let pg_kr = PostgresKeyring::open_verified(&content_pool, keyring_pool, ks)
+        .expect("open verified pg keyring");
+    let gen0 = pg_kr.generation().expect("initial generation");
+    assert!(gen0 >= 1);
+
+    let rt_user = keyring_cluster.runtime().user();
+    keyring_cluster
+        .run_sql_socket(
+            keyring_cluster.superuser(),
+            keyring_cluster.database(),
+            &format!("REVOKE SELECT ON umbel_keyring.state FROM \"{rt_user}\";"),
+        )
+        .expect("revoke select");
+
+    let err = pg_kr
+        .generation()
+        .expect_err("generation() must fail when SELECT is revoked");
+    assert!(
+        !matches!(err, StoreError::Busy),
+        "revoked SELECT must fail with permission/store error, got {err:?}"
+    );
+
+    keyring_cluster
+        .run_sql_socket(
+            keyring_cluster.superuser(),
+            keyring_cluster.database(),
+            &format!("GRANT SELECT ON umbel_keyring.state TO \"{rt_user}\";"),
+        )
+        .expect("restore select grant");
+
+    // Reusing the exact same pool after the error must succeed cleanly (no aborted tx leaked).
+    for _ in 0..8 {
+        assert_eq!(
+            pg_kr
+                .generation()
+                .expect("generation() after restoring grant"),
+            gen0
+        );
+    }
+}

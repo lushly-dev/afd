@@ -1205,7 +1205,7 @@ pub async fn check_pooling_roundtrip(
 
 async fn probe_server_info_async(client: &Client) -> Result<ServerInfo, StoreError> {
     let row = client
-        .query_one(
+        .query_typed_one(
             "SELECT pg_catalog.version(), \
                     pg_catalog.current_setting('server_version_num'), \
                     pg_catalog.current_setting('server_version')",
@@ -1235,7 +1235,7 @@ async fn probe_server_info_async(client: &Client) -> Result<ServerInfo, StoreErr
         .to_owned();
 
     let sys_id_row = client
-        .query_one(
+        .query_typed_one(
             "SELECT system_identifier::text FROM pg_catalog.pg_control_system()",
             &[],
         )

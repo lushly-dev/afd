@@ -605,26 +605,68 @@ impl KeyringBackend for PostgresKeyring {
         let deadline = super::pg_state_authority::current_keyring_deadline();
         let configured_ms = self.pool.config().lock_timeout_ms();
         self.pool.runtime().block_on(async move {
-            let mut client = if let Some(dl) = deadline {
-                super::pg_state_authority::checkout_pool_before(&pool, dl).await?
-            } else {
-                pool.inner().get().await.map_err(|e| map_pool_error(&e))?
-            };
-            let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
             if let Some(dl) = deadline {
+                let mut client =
+                    super::pg_state_authority::checkout_pool_before(&pool, dl).await?;
+                let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
                 super::pg_state_authority::apply_deadline_lock_timeout_tx(&tx, configured_ms, dl)
                     .await?;
+                let row = tx
+                    .query_typed_opt(
+                        "SELECT generation FROM umbel_keyring.state WHERE id OPERATOR(pg_catalog.=) 1",
+                        &[],
+                    )
+                    .await
+                    .map_err(|e| map_pg_error(&e))?
+                    .ok_or_else(|| {
+                        StoreError::Corrupt("missing umbel_keyring.state row".to_owned())
+                    })?;
+                tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                let g: i64 = row.get(0);
+                return u64::try_from(g)
+                    .map_err(|_| StoreError::Corrupt("negative keyring generation".to_owned()));
             }
-            let row = tx
-                .query_opt(
-                    "SELECT generation FROM umbel_keyring.state WHERE id OPERATOR(pg_catalog.=) 1",
-                    &[],
+            let client = pool.inner().get().await.map_err(|e| map_pool_error(&e))?;
+            // Execute the read-only generation lookup in one round trip (matching `begin_read_tx`'s
+            // transaction-local `search_path`, read-only guard, and `umbel.mode = 'admin'`).
+            let msgs = match client
+                .simple_query(
+                    "BEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED READ ONLY; \
+                     SET LOCAL search_path = pg_catalog, pg_temp; \
+                     SET LOCAL default_transaction_read_only = on; \
+                     SET LOCAL umbel.mode = 'admin'; \
+                     SET LOCAL umbel.reader = ''; \
+                     SELECT generation FROM umbel_keyring.state WHERE id OPERATOR(pg_catalog.=) 1; \
+                     COMMIT;",
                 )
                 .await
-                .map_err(|e| map_pg_error(&e))?
+            {
+                Ok(msgs) => msgs,
+                Err(e) => {
+                    if client.batch_execute("ROLLBACK").await.is_err() {
+                        // Discard the pooled connection if `ROLLBACK` failed so an open,
+                        // transaction-dirty client can never be checked out again.
+                        let _ = deadpool::managed::Object::take(client);
+                    }
+                    return Err(map_pg_error(&e));
+                }
+            };
+            let mut gen_str: Option<String> = None;
+            for msg in msgs {
+                if let tokio_postgres::SimpleQueryMessage::Row(row) = msg {
+                    if gen_str.is_some() {
+                        return Err(StoreError::Corrupt(
+                            "unexpected multiple rows in umbel_keyring.state".to_owned(),
+                        ));
+                    }
+                    gen_str = row.get(0).map(ToOwned::to_owned);
+                }
+            }
+            let raw = gen_str
                 .ok_or_else(|| StoreError::Corrupt("missing umbel_keyring.state row".to_owned()))?;
-            tx.commit().await.map_err(|e| map_pg_error(&e))?;
-            let g: i64 = row.get(0);
+            let g: i64 = raw.parse().map_err(|_| {
+                StoreError::Corrupt(format!("non-integer keyring generation `{raw}`"))
+            })?;
             u64::try_from(g)
                 .map_err(|_| StoreError::Corrupt("negative keyring generation".to_owned()))
         })

@@ -1121,7 +1121,7 @@ pub(crate) async fn ensure_meta_schema_current(tx: &Transaction<'_>) -> Result<(
 
 async fn read_meta_version_state(tx: &Transaction<'_>) -> Result<MetaVersionState, StoreError> {
     let exists: bool = tx
-        .query_one(
+        .query_typed_one(
             "SELECT EXISTS ( \
                  SELECT 1 FROM pg_catalog.pg_class c \
                  JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace \
@@ -1138,7 +1138,7 @@ async fn read_meta_version_state(tx: &Transaction<'_>) -> Result<MetaVersionStat
         return Ok(MetaVersionState::MissingTable);
     }
     let row = tx
-        .query_opt(
+        .query_typed_opt(
             "SELECT version FROM umbel_meta.schema_version WHERE id OPERATOR(pg_catalog.=) 1",
             &[],
         )
