@@ -73,8 +73,18 @@ Code paths are relative to `endpoints/umbel/`.
     and the stub model's eval gate both ways. `tests/records_scale.rs` (ignored by default, run in release) times
     10 000 and 100 000 records (words alone and with 256-dim vectors, plus concurrent writer wait during chunked
     rebuild) and inspects `EXPLAIN QUERY PLAN` for all 23 lane statements, uncovering and fixing an O(N^2) sort
-    in `reindex_vectors` (100 005-vector backfill cut from 1 336 s to 9.04 s). The external `store-records-eval`
-    run over the owner's private phase 0 labelled pairs remains outside this repository with the owner's corpus.
+    in `reindex_vectors` (100 005-vector backfill cut from 1 336 s to 9.04 s).
+  - **B6's external step, `store-records-eval` over phase 0's labelled pairs, was run on 2026-12-04**
+    ([#3698](https://github.com/lushly-dev/afd/issues/3698)) on the owner's machine, in a throwaway workspace, with
+    `umbel-first-party` at `09f7db85` built with `umbel/embed-static` and `umbel/embed-onnx`, `weight` 0.5 and `k`
+    5, over 3 226 records. Across documents (150 probes, n = 35), words alone found the duplicate within five for 30
+    and at `k` for 30, where phase 0 measured 31; fused at `k`, `potion-8m@6c54ac0b0f4f89ea` 33,
+    `potion-32m@2cbf3b35066c15ce` 33, `bge-small@aedfcbe85d3c7d8a` 32, `bge-base@4da8f718b0c55a83` 33 and
+    `granite-small@6c63ad36a0d3a1aa` 32, with no leak and no report passing, since n is under 50. With phase 0's
+    second stratum added (210 probes, n = 90), words 85 at `k` and fused 88, 88, 87, 88 and 87: the three at 88 pass
+    by exactly the margin. Every count, the models and why they were chosen are in the
+    [Ideas status](../../../../../docs/features/complete/ideas/STATUS.md#phase-0s-labelled-pairs-through-the-hosts-lane).
+    No lane is served on the owner's instance, and the pack's bands are unchanged pending the owner (its Q6).
   - **Revised 2026-11-11 after an independent review** by one reviewer, whose verdict was "approve after the
     blockers": four blockers and nine improvements, about sixty citations sampled and found correct. All thirteen
     are taken, two of them in a different way from the one proposed.
@@ -521,8 +531,7 @@ Code paths are relative to `endpoints/umbel/`.
   ignored release benchmark at 10 000 and 100 000 records (words alone and with 256-dim vectors, concurrent writer
   wait during chunked rebuild, and 23-statement SQLite `EXPLAIN QUERY PLAN`); and the O(N^2) `reindex_vectors`
   query-plan fix with catch-up sweeps.
-- **Not done:** external `store-records-eval` run over the owner's private phase 0 labelled pairs (lives outside this
-  repository) and Linux CI release timings for `tests/records_scale.rs` (`umbel.yml` skips `#[ignore]` tests; macOS
+- **Not done:** Linux CI release timings for `tests/records_scale.rs` (`umbel.yml` skips `#[ignore]` tests; macOS
   `--release` timings are recorded below). **Section 16 gives one part
   of section [12.4](#124-workspace-show-and-plugin-show) to no step**: what `workspace-show` says of a space (its
   person, `verifiedAdmits`, own collections and meaning) and the declared kinds `plugin-show` lists. B1 did the
@@ -2306,6 +2315,12 @@ with labels made by models and weights chosen on the same labels. **None of that
 under 50, and the static model, `potion-base-8M`, found one more probe than words alone, where the rule asks for
 three. Whether a static model is worth its lane is exactly what an instance's own 50 probes are for.
 
+The same pairs were scored through the host's own lane on 2026-12-04
+([#3698](https://github.com/lushly-dev/afd/issues/3698)), at the configuration's defaults (`weight` 0.5, `k` 5): across
+documents, words found 30 of 35 within `k` and every model fused found 32 or 33, so `potion-base-8M` found three more,
+not one; still under `n >= 50`, so nothing is served. The counts are in the
+[Ideas status](../../../../../docs/features/complete/ideas/STATUS.md#phase-0s-labelled-pairs-through-the-hosts-lane).
+
 ## 11. Traits and the SDK
 
 ### 11.1 `umbel-store`
@@ -2957,7 +2972,7 @@ and a date of writing for a source (row 17).
 | --- | --- | --- | --- |
 | 2026-11-11 | This specification | The PostgreSQL backend implements `DocumentStore`'s eleven new methods and passes the `lane`, `standing` and `matching` groups, with terms and key values found by lookup value and text sealed, as phase 6 plans for memory. Phase 6's specification predates them and is not edited here | The phase 6 owning agent, as an amendment to its specification before its step that certifies PostgreSQL |
 | 2026-11-11 | This specification | Store traits version 3 and workspace configuration version 6 are named by this document and by phase 6's. The second to land renumbers | Whichever of step B1 and phase 6's step 1 merges second. Step B1 (2026-11-11) takes both numbers in its pull request; `main` at `e5de4194` holds neither from phase 6, so once that pull request merges it is phase 6 that renumbers |
-| 2026-11-11 | This specification | The lane's tokenizer is not phase 0's. Phase 0's labelled pairs are scored again through `store-records-eval` | External to this repository (runs against the owner's private phase 0 corpus; repo work for step B6 completed in [#2003](https://github.com/lushly-dev/afd/issues/2003)) |
+| 2026-11-11 | This specification | The lane's tokenizer is not phase 0's. Phase 0's labelled pairs are scored again through `store-records-eval` | Done 2026-12-04 on the owner's machine ([#3698](https://github.com/lushly-dev/afd/issues/3698); repo work for step B6 completed in [#2003](https://github.com/lushly-dev/afd/issues/2003)): counts in the [Ideas status](../../../../../docs/features/complete/ideas/STATUS.md#phase-0s-labelled-pairs-through-the-hosts-lane) |
 | 2026-11-11 | This specification | The trajectory refresh's unchecked rows: the three provider crates' builds, sizes and licences, `model2vec-rs` against the Python library's vectors, the two Unicode crates on `wasm32-wasip2` | **Closed in steps B1 and B5** ([A11](#amendments-from-step-b1), [A60](#amendments-from-step-b5)): builds, features, TLS stack and licences checked; Python `potion-base-8M` parity remains for an environment with model weights |
 | 2026-11-11 | This specification | A plugin must pass the label through unchanged and affirm only what its preview showed (6.1, 6.5). Nothing in the host enforces either | The plugin's specification (the plan's step A3) and its review |
 | 2026-11-11 | This specification | The plugin's rule for "whole units, word for word" has no replay command. One that re-runs each record's evidence against the stored document and reports disagreements would make D162's "can be replayed" a check | The plugin's specification (step A3) |

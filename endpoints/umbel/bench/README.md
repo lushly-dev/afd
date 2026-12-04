@@ -123,6 +123,22 @@ Each prints one JSON object, `{"success": true, "data": ...}` or `{"success": fa
 
 `split-cut` cuts the dataset's current split, the highest version in `SPLITS` (`src/split.rs`). To cut a new version, add its `SplitSpec` to `SPLITS` with an empty file at its path, run `split-cut --out <that path>`, and record the new file's SHA-256 in the split tests. The committed split is never recut in place.
 
+## Probes for `store-records-eval`
+
+`probes-write` turns labelled pairs into a probes file for the host's `store-records-eval` (`schemas/record-probes.v1.json`, the [records host specification](../docs/plugins/ideas/host-records.spec.md#10-the-gate-for-a-meaning-lane-d167), section 10). It is shared by a deployer's run over their own labelled pairs ([#3698](https://github.com/lushly-dev/afd/issues/3698)) and the `fused` slice of this benchmark ([#4038](https://github.com/lushly-dev/afd/issues/4038)), which can call `umbel_bench::probes::probes_file` in process.
+
+```sh
+cargo run --release -p umbel-bench -- probes-write --pairs <pairs.jsonl> --records <records.json> --space main --stratum cross-source --out <probes.json>
+```
+
+| Input | What it holds |
+| --- | --- |
+| `--pairs` | Labelled pairs in the format of phase 0 of the Ideas plan ([`match.py`](../../../docs/features/complete/ideas/prototype/match.py)): one JSON object a line, `pair` as `<probe id>:<candidate id>`, `a` the probe's statement, `label` `same`, `related`, `distinct` or `null` (skipped), and `stratum` |
+| `--records` | One JSON object from each statement's own id to the record the store holds for it: for Ideas, the idea's first wording, `<idea id>.1` |
+| `--plugin`, `--kind` | Default `ideas` and `wording` |
+
+A probe is one probe statement. Its `duplicates` are the records of its candidates labelled `same`, and `self` is its own record when the store holds one, which the eval excludes. A `same` candidate the map does not name, or that maps to the probe's own record, could never be found, so it is dropped and counted. Every path must lie outside a git checkout (`PRIVATE_INSIDE_CHECKOUT`), the file is written readable by its owner only, and the command prints counts only: pairs, probes, probes with a duplicate, probes with `self`, and what was dropped.
+
 ## Tests
 
 ```sh
