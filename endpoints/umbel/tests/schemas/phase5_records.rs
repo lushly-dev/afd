@@ -453,6 +453,14 @@ fn proposal_versions_keep_their_own_schemas() {
     for (name, record) in examples("proposal.v3") {
         assert!(!v2.is_valid(&record), "{name}");
     }
+    // Version 4 (#3953): neither version reads the other's records.
+    let v4 = validator("proposal.v4");
+    for (name, record) in examples("proposal.v3") {
+        assert!(!v4.is_valid(&record), "{name}");
+    }
+    for (name, record) in examples("proposal.v4") {
+        assert!(!v3.is_valid(&record), "{name}");
+    }
 }
 
 #[test]
@@ -488,6 +496,63 @@ fn a_version_3_decision_records_how_its_person_was_proven() {
             ),
         ],
     );
+}
+
+// ── Proposal record, version 4 (the auth profiles specification, 6.3; #3953) ──────────────────
+
+#[test]
+fn a_version_4_decision_over_mcp_records_a_declared_login_with_its_evidence() {
+    let v4 = validator("proposal.v4");
+    let declared = example("proposal.v4", "declared");
+    let relayed = example("proposal.v4", "relayed");
+    let applied = example("proposal.v4", "applied");
+    let policy = example("proposal.v4", "policy");
+    let assurance = declared["decision"]["assurance"].clone();
+    assert_eq!(assurance["level"], "declared");
+    assert_eq!(relayed["decision"]["assurance"]["level"], "verified");
+    let local = json!({ "level": "local", "method": "local-page" });
+    assert_refuses(
+        &v4,
+        "proposal.v4 decisions",
+        &[
+            // A declared decision carries its evidence, well formed, and never names the
+            // standard rule.
+            without(&declared, "/decision/assurance/evidence"),
+            without(&declared, "/decision/assurance/acr"),
+            with(
+                &declared,
+                "/decision/assurance/evidence/rule",
+                json!("standard"),
+            ),
+            with(&declared, "/decision/assurance/evidence/amr", json!([])),
+            with(&declared, "/decision/assurance/method", json!("local-page")),
+            // A verified decision records no evidence.
+            with(
+                &relayed,
+                "/decision/assurance/evidence",
+                assurance["evidence"].clone(),
+            ),
+            // Over MCP, a person on the person page: never the local page or a terminal.
+            with(&declared, "/decision/assurance", local.clone()),
+            with(
+                &declared,
+                "/decision/assurance",
+                json!({ "level": "terminal", "method": "cli-terminal" }),
+            ),
+            // A terminal decision still records the CLI's check, and a policy none.
+            with(&applied, "/decision/assurance", assurance.clone()),
+            with(&applied, "/decision/assurance", local),
+            with(&policy, "/decision/assurance", assurance.clone()),
+            // The envelope stays version 3.
+            with(
+                &declared,
+                "/provenance",
+                example("proposal.v2", "applied")["provenance"].clone(),
+            ),
+        ],
+    );
+    // Version 3 cannot hold a declared decision.
+    assert!(!validator("proposal.v3").is_valid(&with(&declared, "/version", json!(3))));
 }
 
 // ── Cursor version 1, locator version 2 (section 9.3) ──────────────────────────────────────────

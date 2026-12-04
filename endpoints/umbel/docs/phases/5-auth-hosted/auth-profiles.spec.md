@@ -42,9 +42,13 @@ Code paths are relative to `endpoints/umbel/` unless they start with `packages/`
 
   - U3, the person page: merged in [#4068](https://github.com/lushly-dev/afd/pull/4068) ([#3624](https://github.com/lushly-dev/afd/issues/3624)); see the [amendments from step U3](#amendments-from-step-u3).
 
-  - U4, doctor and presets: implemented on `lush/umbel-auth-profiles-u4` ([#3624](https://github.com/lushly-dev/afd/issues/3624)): `auth.person` warns once per declared rule (6.2); the new `auth.provider` check after `auth.issuers` (7.4), so the hosted profile holds 15 checks; each preset's provisional warning and checklist as data in `src/auth/presets.rs`; the README's hosted section; `tests/it/doctor_auth_provider.rs`. See the [amendments from step U4](#amendments-from-step-u4).
+  - U4, doctor and presets: merged in [#4117](https://github.com/lushly-dev/afd/pull/4117) ([#3624](https://github.com/lushly-dev/afd/issues/3624)): `auth.person` warns once per declared rule (6.2); the new `auth.provider` check after `auth.issuers` (7.4), so the hosted profile holds 15 checks; each preset's provisional warning and checklist as data in `src/auth/presets.rs`; the README's hosted section; `tests/it/doctor_auth_provider.rs`. See the [amendments from step U4](#amendments-from-step-u4).
 
   - E, the tenant tests: not started; operator work that needs a tenant.
+
+  - [#3953](https://github.com/lushly-dev/afd/issues/3953), Knowledge proposals decided under a declared rule: the host
+    step, proposal version 4 (section 12), in [#4171](https://github.com/lushly-dev/afd/pull/4171); the knowledge plugin's step,
+    which writes version 4 and records `declared`, not started.
 
 ## What this specification serves
 
@@ -501,6 +505,23 @@ configuration version 7 and phase 6 moves version 7, these keys move with it.
 
 A version 8 is needed only if version 7 has shipped in a release, or a deployment reads it, before step U1 merges.
 
+**Proposal version 4 ([#3953](https://github.com/lushly-dev/afd/issues/3953), added 2026-12-04).** A Knowledge
+proposal's decision records how its person was proven (phase 5, 7.3), and version 3 nests envelope version 3's
+assurance, which has no `declared`. Version 4 (`schemas/proposal.v4.json`) is version 3 with a decision over MCP that
+records `verified` or `declared`, the latter as envelope version 4's `declaredAssurance`, its evidence included; a
+terminal decision still records `terminal` and a policy decision none, and the proposal's envelope stays version 3. It
+is a new version, not an addition to version 3, for the reason envelope version 4 holds `declared` only in version 4:
+a reader that knows only version 3 refuses such a record instead of misreading it, and nested shapes version with
+their parent (D36). From the knowledge plugin's step, new proposals are version 4; a version 1 to 3 record stays in
+its own version, so a version 3 proposal is never decided under a declared rule. Its approvers decide it at a terminal
+or under the standard rule, or it is withdrawn and proposed again. The host step adds the schema and lists version 4
+in `PROPOSAL_VERSIONS`, which `workspace-show` reports. Until the plugin's step, that names version 4 as a registered
+schema surface, not a version anything reads: an exception to phase 5's rule that the lists name what is read,
+harmless because no version 4 record can exist before the same step adds its reader. `PROPOSAL_VERSION`, which stamps
+what is written, stays 3 until the plugin's step (phase 5's amendment on `workspace-show`'s `versions`). Until that
+step lands, the plugin writes version 3, reads versions 1 to 3, and refuses a `declared` decision over MCP; nothing
+writes version 4.
+
 ## 13. For the owner
 
 **Decided by you, 2026-11-12 (D182):** the deployer defines the sign-in layer; defaults stay strict; loosening is
@@ -665,3 +686,4 @@ row wins over the text it names.
 | 2026-12-02 | Step U1's review | Archive import restored a decision's or `own` mark's assurance without checking it (PostgreSQL parsed it, the embedded store only checked it was there), so a `declared` one without its evidence would be restored and counted | Done ([#3818](https://github.com/lushly-dev/afd/issues/3818)), before U3: `umbel_store::archive::archived_assurance` applies `check_decider`'s assurance rule in each store's `check_standing` and `check_own`, and PostgreSQL's legacy v1 reindex |
 | 2026-12-02 | The review of [#3818](https://github.com/lushly-dev/afd/issues/3818) | Memory archive import restored a memory version's envelope, its confirmation included, without checking it, so a `declared` confirmation without its evidence would be restored once U3 lets a `declared` login confirm memory (D237) | Done ([#3855](https://github.com/lushly-dev/afd/issues/3855)), before U3: `umbel_store::archive::check_archived_memory_envelope` holds an archived envelope to what the memory store writes (a version from 1 to 4; a confirmation from version 2, an assurance from version 3, never `local`; version 4 only for a `declared` confirmation with its evidence). Both stores check the archive's envelope, and PostgreSQL also the sealed mirror's copy it keeps at aad 2. The archive conformance case refuses a version 4 `declared` confirmation without its evidence on both stores; an embedded test restores one with it. PostgreSQL's tests (restoring a valid `declared` confirmation and refusing a forged aad-2 sealed mirror across `archive_import.rs`, `archive.rs` and `archive_bind.rs`) landed in step U3 (`store-postgres/tests/it/archive_memory_confirmation.rs`) |
 | 2026-12-03 | Step U3's review | `plugins/knowledge` (`proposal/apply.rs`) recorded every MCP person-page decision as `Assurance::verified(...)` without checking `level`, and `schemas/proposal.v3.json` references `provenance-envelope.v3.json#/$defs/assurance` | Done ahead of U3 in [#3955](https://github.com/lushly-dev/afd/pull/3955): `person_of` and `Person::assurance` require `decided.level == "verified"` so a `declared` login can never be recorded as `verified`; supporting `Assurance::declared(...)` in `plugins/knowledge` and `proposal.v3.json` is tracked in [#3953](https://github.com/lushly-dev/afd/issues/3953) |
+| 2026-12-04 | [#3953](https://github.com/lushly-dev/afd/issues/3953)'s host step | The 2026-12-03 row's schema half: a proposal admits `declared` in version 4, not version 3 ([section 12](#12-versions-d188)) | Host step: [#4171](https://github.com/lushly-dev/afd/pull/4171). The knowledge plugin's step (write version 4, record `Assurance::declared` with its evidence) is open under [#3953](https://github.com/lushly-dev/afd/issues/3953) |

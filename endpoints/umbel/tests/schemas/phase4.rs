@@ -30,8 +30,9 @@ fn assert_each_key_required(validator: &jsonschema::Validator, label: &str, base
 
 #[test]
 fn the_version_constants_name_schema_files() {
-    // Phase 5 adds proposal version 3 beside them (`schemas/phase5_records.rs`).
-    assert_eq!(umbel::PROPOSAL_VERSIONS, [1, 2, 3]);
+    // Phase 5 adds proposal version 3 beside them, and the auth profiles version 4, which
+    // nothing writes yet (`schemas/phase5_records.rs`).
+    assert_eq!(umbel::PROPOSAL_VERSIONS, [1, 2, 3, 4]);
     assert_eq!(umbel::PROPOSAL_VERSION, 3);
     assert_eq!(umbel::CURATOR_VERSION, 1);
     let exists = |stem: String| {
