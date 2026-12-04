@@ -727,7 +727,12 @@ impl Call<'_> {
                         (command, tool)
                     })
                     .collect();
-                command_result(&meta_tools::detail(&commands, &args, self.known.as_ref()))
+                command_result(&meta_tools::detail(
+                    &commands,
+                    &args,
+                    self.known.as_ref(),
+                    authz::scope_qualifier(self.server),
+                ))
             }
             Err(error) => refused(*error),
         }

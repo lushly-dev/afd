@@ -1244,7 +1244,7 @@
 				},
 				{
 					"capability": "mcp.auth.claim-profiles",
-					"label": "Issuer claim profiles and scope qualifier ([M3.2](#m32-the-scope-claim), [M3.3](#m33-the-claim-profile), M5 to M7)",
+					"label": "Issuer claim profiles and scope qualifier ([M3.2](#m32-the-scope-claim), [M3.3](#m33-the-claim-profile), M5 to M7, [tool metadata](#tool-metadata))",
 					"view": "auth-profiles"
 				},
 				{

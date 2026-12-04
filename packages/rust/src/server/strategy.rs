@@ -180,8 +180,12 @@ pub fn command_action(command: &CommandDefinition) -> String {
 /// `requires`, `mutation`, `idempotency`, `destructive`, `undoable`,
 /// `approval`, `examples`, `outputSchema`, `contexts`, `scopes`, `confirmationMode`, `task` and the output
 /// budget declaration (`dev.afd/outputBudget`: `{ defaultBytes, maxBytes }`), each only when set,
-/// then the command's extra tool `_meta` entries.
-pub(crate) fn command_tool_meta(command: &CommandDefinition) -> Map<String, Value> {
+/// then the command's extra tool `_meta` entries. With `scope_qualifier` (the server's), each of
+/// `scopes` is prefixed with it (`spec/authorization.md`, M6, "Tool metadata").
+pub(crate) fn command_tool_meta(
+    command: &CommandDefinition,
+    scope_qualifier: Option<&str>,
+) -> Map<String, Value> {
     let mut meta = Map::new();
     if let Some(category) = &command.category {
         meta.insert("category".into(), json!(category));
@@ -214,7 +218,7 @@ pub(crate) fn command_tool_meta(command: &CommandDefinition) -> Map<String, Valu
         meta.insert("contexts".into(), json!(contexts));
     }
     if let Some(scopes) = command.scopes.as_ref().filter(|list| !list.is_empty()) {
-        meta.insert("scopes".into(), json!(scopes));
+        meta.insert("scopes".into(), qualified_scopes(scopes, scope_qualifier));
     }
     if let Some(mode) = command.confirmation_mode {
         meta.insert("confirmationMode".into(), json!(mode));
@@ -235,6 +239,19 @@ pub(crate) fn command_tool_meta(command: &CommandDefinition) -> Map<String, Valu
     meta
 }
 
+/// A command's declared `scopes` as tool metadata names them (`spec/authorization.md`, M6, "Tool
+/// metadata"): each prefixed with `scope_qualifier` when one is configured, in order. The
+/// declaration itself, and every scope decision, stays bare.
+pub(crate) fn qualified_scopes(scopes: &[String], scope_qualifier: Option<&str>) -> Value {
+    let prefix = scope_qualifier.unwrap_or("");
+    Value::Array(
+        scopes
+            .iter()
+            .map(|scope| Value::String(format!("{prefix}{scope}")))
+            .collect(),
+    )
+}
+
 /// A tool's `inputSchema` as an object schema (`{ type: "object", ... }`).
 pub(crate) fn object_schema(tool: Option<&Value>) -> Value {
     let mut schema = tool
@@ -253,7 +270,7 @@ pub(crate) struct Listed {
     pub(crate) accepts_confirm: bool,
 }
 
-fn grouped_tool(group: &str, members: &[&Listed]) -> Value {
+fn grouped_tool(group: &str, members: &[&Listed], scope_qualifier: Option<&str>) -> Value {
     let mut actions: Vec<String> = Vec::new();
     for member in members {
         let action = command_action(&member.command);
@@ -269,7 +286,7 @@ fn grouped_tool(group: &str, members: &[&Listed]) -> Value {
             entry.insert("command".into(), json!(member.command.name));
             entry.insert("description".into(), json!(member.command.description));
             entry.insert("inputSchema".into(), object_schema(member.tool.as_ref()));
-            entry.extend(command_tool_meta(&member.command));
+            entry.extend(command_tool_meta(&member.command, scope_qualifier));
             Value::Object(entry)
         })
         .collect();
@@ -324,8 +341,13 @@ fn grouped_tool(group: &str, members: &[&Listed]) -> Value {
     })
 }
 
-/// The grouped tools of `listed`, in order of each group's first command.
-pub(crate) fn grouped_tools(listed: &[Listed], group_by: Option<&GroupBy>) -> Vec<Value> {
+/// The grouped tools of `listed`, in order of each group's first command, each action's scopes
+/// prefixed with `scope_qualifier` when one is configured.
+pub(crate) fn grouped_tools(
+    listed: &[Listed],
+    group_by: Option<&GroupBy>,
+    scope_qualifier: Option<&str>,
+) -> Vec<Value> {
     let mut groups: Vec<(String, Vec<&Listed>)> = Vec::new();
     for member in listed {
         let group = command_group(&member.command, group_by);
@@ -336,7 +358,7 @@ pub(crate) fn grouped_tools(listed: &[Listed], group_by: Option<&GroupBy>) -> Ve
     }
     groups
         .iter()
-        .map(|(group, members)| grouped_tool(group, members))
+        .map(|(group, members)| grouped_tool(group, members, scope_qualifier))
         .collect()
 }
 

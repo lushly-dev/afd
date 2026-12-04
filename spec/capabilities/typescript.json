@@ -549,7 +549,7 @@
 			"status": "yes",
 			"note": "([#3623](https://github.com/lushly-dev/afd/issues/3623), step A3; `createClaimProfile`, `JwtIssuer.profile`, the `profile` argument of `checkJwsHeader` and `checkClaims`, `scopeQualifier` on `TokenRulesOptions`, `ProtectedResourceOptions` and `McpAuthOptions`)",
 			"views": {
-				"auth-profiles": "([#3623](https://github.com/lushly-dev/afd/issues/3623), step A3; `createClaimProfile`, `JwtIssuer.profile`, the `profile` argument of `checkJwsHeader` and `checkClaims`, `scopeQualifier` on `TokenRulesOptions`, `ProtectedResourceOptions` and `McpAuthOptions`)"
+				"auth-profiles": "([#3623](https://github.com/lushly-dev/afd/issues/3623), step A3; `createClaimProfile`, `JwtIssuer.profile`, the `profile` argument of `checkJwsHeader` and `checkClaims`, `scopeQualifier` on `TokenRulesOptions`, `ProtectedResourceOptions` and `McpAuthOptions`; [#3995](https://github.com/lushly-dev/afd/issues/3995): `tools/list` `_meta.scopes` and `afd-detail` name scopes qualified)"
 			},
 			"evidence": [
 				"packages/server/src/authorization-cases.test.ts",

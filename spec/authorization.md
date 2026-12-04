@@ -430,8 +430,8 @@ call that carries credentials. `Missing` fails the call with `INSUFFICIENT_SCOPE
 ([error codes](./error-codes.md#authorization)), `retryable: false`,
 `details.scopes` holding the missing scopes (each prefixed with `scopeQualifier` when configured,
 so a client requests exactly what it names), and a suggestion to obtain a token that grants them
-(qualified the same way). Scope decisions inside the server (static `scopes`, `requiredScopes` and
-`ScopeResolver`) stay bare. A batch or pipeline fails as a whole before its first step, as a
+(qualified the same way), as tool metadata names them ([Tool metadata](#tool-metadata)). Scope
+decisions inside the server (static `scopes`, `requiredScopes` and `ScopeResolver`) stay bare. A batch or pipeline fails as a whole before its first step, as a
 confirmation does. `Defer` proceeds. So a missing scope never reaches a handler, whichever lane
 carried the call, and no person is asked to confirm a call that cannot run.
 
@@ -465,6 +465,20 @@ connection). The `tools/list` result then carries `cacheScope: "private"`, in ev
 hybrid included; without filtering it stays `"public"` ([tool strategies](./tool-strategies.md#cache-hints-and-listchanged)).
 The context hook does not run on `tools/list`, so filtering reads the credentials the HTTP layer
 verified.
+
+### Tool metadata
+
+A command's `scopes` are shown to clients in tool metadata: `tools/list` `_meta.scopes` (and each
+grouped action's in `_meta.actions`), the `scopes` of its `afd-detail` entry, and those of its
+`afd-help` entry where an implementation reports them, as Python does
+([command metadata](./command-metadata.md#surfaces)). These are published scopes: with
+`scopeQualifier` configured, each is prefixed with it, in the declared order, as the 403 and
+`INSUFFICIENT_SCOPE` name them, so a client that builds its token request from `_meta.scopes`
+asks for exactly what the server publishes elsewhere (decided by the owner on 2026-12-03,
+[#3995](https://github.com/lushly-dev/afd/issues/3995)). With none configured they are the
+declaration as written. The declaration itself, and every scope decision on it (static `scopes`,
+`requiredScopes` and `ScopeResolver`), stays bare, as [M3.2](#m32-the-scope-claim) reads a
+qualified grant bare. [`authorization.json`](./authorization.json)'s `toolMetadata` cases pin it.
 
 ### Hidden commands
 
@@ -778,7 +792,7 @@ Two registration modes are supported; Dynamic Client Registration (RFC 7591) is 
 | `authorizationServers` | The metadata's `authorization_servers` | Required, at least one |
 | Verifier | A `TokenVerifier` (Rust: AFD's `JwtVerifier`, or the host's) with its issuers, their algorithm lists, optional [claim profiles](#m33-the-claim-profile) and key source, the clock skew, the maximum lifetime, the scope prefix, optional `scopeQualifier` and limit, and whether bound tokens are required | Required |
 | `scopesSupported` | The metadata's `scopes_supported`, and the 401's `scope` | `[]` |
-| `scopeQualifier` | Optional qualifier prefixed to every published scope ([M5](#m5-401-and-403), [M6](#after-routing-insufficient_scope), [M7](#m7-protected-resource-metadata)) and stripped on verification ([M3.2](#m32-the-scope-claim)). When the verifier says its rules, a server given no qualifier publishes the verifier's, and the server's must then equal the verifier's (one set and the other not is a mismatch). An introspection verifier that says its rules must agree with the JWT verifier on the qualifier, the resource and bound tokens. Either mismatch fails configuration. Whether bound tokens are required defaults to the verifier's in the same way | The verifier's, else none |
+| `scopeQualifier` | Optional qualifier prefixed to every published scope ([M5](#m5-401-and-403), [M6](#after-routing-insufficient_scope), [tool metadata](#tool-metadata), [M7](#m7-protected-resource-metadata)) and stripped on verification ([M3.2](#m32-the-scope-claim)). When the verifier says its rules, a server given no qualifier publishes the verifier's, and the server's must then equal the verifier's (one set and the other not is a mismatch). An introspection verifier that says its rules must agree with the JWT verifier on the qualifier, the resource and bound tokens. Either mismatch fails configuration. Whether bound tokens are required defaults to the verifier's in the same way | The verifier's, else none |
 | `requiredScopes` | Scopes every request needs | `[]` |
 | `resolver` | A `ScopeResolver` | None: the static rule |
 | `filterToolsByScope` | List filtering ([M6](#listing)) | `false` |
@@ -795,7 +809,7 @@ scheme and `ProtectedResource::with_scope_source` for its suggestion).
 [`authorization.json`](./authorization.json) pins the language-neutral parts: the `Authorization`
 header and query rules, the challenges and bodies, the metadata URLs and document, the audience
 comparison, the scope claim, the JWT header and key rules on decoded JSON, the claim rules after the
-signature, the static scope decisions, the batch aggregation of decisions, the principal binding
+signature, the static scope decisions, the scopes tool metadata names, the batch aggregation of decisions, the principal binding
 and the relay input digest. It is written from this page, with each expected value computed by Node
 from the rules as stated; no reference implementation exists yet, so no generator is committed.
 Signatures, key fetching and introspection need keys and servers, so each language's own suite
@@ -828,6 +842,8 @@ The file's sections and what a loader checks:
   SHA-256 thumbprint (`null` for none).
 - **`staticScopes`:** `requiredScopes`, the command's `scopes` and the token's scopes give the
   decision.
+- **`toolMetadata`:** a command's declared `scopes` and the optional `scopeQualifier` give the
+  `scopes` tool metadata names ([Tool metadata](#tool-metadata)), compared in order.
 - **`batches`:** the steps' decisions give one 403 with `scope`, or `proceed`.
 - **`principalBindings`:** the actor and credentials give `binding`, and the credentials alone give
   relay evidence's `credentialsBinding`, both compared as strings.
@@ -953,9 +969,9 @@ via `ResourceCaller` on Streamable HTTP (both eras), SSE and host-admitted reque
 `-32602` (`Resource not found`) identically for unreadable and absent URIs and emitting
 `cacheScope: "private"` on modern-era `resources/list` and provider-backed `resources/read` while
 keeping static `SkillCatalog` reads `"public"` ([#2266](https://github.com/lushly-dev/afd/issues/2266)).
-`python/tests/test_authorization_cases.py` loads all twelve verification, scope and `inputDigests`
-sections of `spec/authorization.json` (with `test_principal_binding.py` loading `principalBindings`
-for all 13/13 sections); `test_human_relay.py` covers host-verified confirmation, `HumanRelay` and
+`python/tests/test_authorization_cases.py` loads all thirteen verification, scope, tool metadata
+and `inputDigests` sections of `spec/authorization.json` (with `test_principal_binding.py` loading
+`principalBindings` for all 14/14 sections); `test_human_relay.py` covers host-verified confirmation, `HumanRelay` and
 private relay evidence; `test_auth_verifier.py` covers every M3 rule with signed tokens;
 `test_mcp_auth.py` covers the HTTP bearer layer, header stripping, journal redaction, fail-closed
 M1, confirmation binding and MCP Tasks; `test_mcp_auth_scopes.py` covers M6 scopes, two-phase
@@ -1002,7 +1018,7 @@ server with a zero-leak secret canary. Rust and C++ have no CLI.
 | [A host's own layer](#before-dispatch-the-403) running the decision before dispatch (M6) | Yes (step 0c; `handler.admit`, `handler.preDispatchCheck`, `ScopeChallenge`; `mcp-auth-host.test.ts`) | Yes ([#2155](https://github.com/lushly-dev/afd/issues/2155); `server.admit`, `server.pre_dispatch_check`, `PreDispatchCheck`, `ScopeChallenge`; `test_mcp_auth_scopes.py`) | Yes (`McpServer::pre_dispatch_check`, `PreDispatchCheck`, `ScopeChallenge`; `tests/server_auth_pre_dispatch.rs`) | N/A |
 | [Hidden commands](#hidden-commands) (M6): unknown on every route before validation, `resolve` never asked about them, decided once per request, `requires` filtered, `tasks/*` | Yes (step 0c + #1971; `ScopeResolver.known`, including `tasks/*`; `mcp-auth-scopes.test.ts`, `tasks.test.ts`) | Yes ([#2155](https://github.com/lushly-dev/afd/issues/2155); `ScopeResolver.known`, `tasks/*` included; `test_mcp_auth_scopes.py`) | Yes (`ScopeResolver::known`; `tests/server_auth_hidden.rs`) | N/A |
 | Protected-resource metadata (M7) | Yes (step 0a; `createProtectedResource`) | Yes ([#2154](https://github.com/lushly-dev/afd/issues/2154); `create_protected_resource`, `ProtectedResource`) | Yes (step 0b; `ProtectedResource`) | N/A |
-| Issuer claim profiles and scope qualifier ([M3.2](#m32-the-scope-claim), [M3.3](#m33-the-claim-profile), M5 to M7) | Yes ([#3623](https://github.com/lushly-dev/afd/issues/3623), step A3; `createClaimProfile`, `JwtIssuer.profile`, the `profile` argument of `checkJwsHeader` and `checkClaims`, `scopeQualifier` on `TokenRulesOptions`, `ProtectedResourceOptions` and `McpAuthOptions`) | Yes ([#3623](https://github.com/lushly-dev/afd/issues/3623), step A4; `ClaimProfile`, `JwtIssuer(profile=...)`, the `profile` argument of `check_jws_header` and `check_claims`, `scope_qualifier` on `create_token_rules`, `create_protected_resource` and `McpAuthOptions`) | Yes ([#3623](https://github.com/lushly-dev/afd/issues/3623), step A2; `ClaimProfile`, `JwtIssuer::with_profile`, `check_jws_header_for`, `check_claims_for`, `TokenRules::with_scope_qualifier`, `ProtectedResource::with_scope_qualifier`) | N/A: no HTTP server |
+| Issuer claim profiles and scope qualifier ([M3.2](#m32-the-scope-claim), [M3.3](#m33-the-claim-profile), M5 to M7, [tool metadata](#tool-metadata)) | Yes ([#3623](https://github.com/lushly-dev/afd/issues/3623), step A3; `createClaimProfile`, `JwtIssuer.profile`, the `profile` argument of `checkJwsHeader` and `checkClaims`, `scopeQualifier` on `TokenRulesOptions`, `ProtectedResourceOptions` and `McpAuthOptions`; [#3995](https://github.com/lushly-dev/afd/issues/3995): `tools/list` `_meta.scopes` and `afd-detail` name scopes qualified) | Yes ([#3623](https://github.com/lushly-dev/afd/issues/3623), step A4; `ClaimProfile`, `JwtIssuer(profile=...)`, the `profile` argument of `check_jws_header` and `check_claims`, `scope_qualifier` on `create_token_rules`, `create_protected_resource` and `McpAuthOptions`; [#3995](https://github.com/lushly-dev/afd/issues/3995): `tools/list` `_meta.scopes`, `afd-detail` and `afd-help` name scopes qualified) | Yes ([#3623](https://github.com/lushly-dev/afd/issues/3623), step A2; `ClaimProfile`, `JwtIssuer::with_profile`, `check_jws_header_for`, `check_claims_for`, `TokenRules::with_scope_qualifier`, `ProtectedResource::with_scope_qualifier`; [#3995](https://github.com/lushly-dev/afd/issues/3995): `tools/list` `_meta.scopes` and `afd-detail` name scopes qualified) | N/A: no HTTP server |
 | The principal binding in confirmation state ([#532](https://github.com/lushly-dev/afd/issues/532), M8) | Yes (step 0c; `principalBinding`, with `createContext`'s `actor` and `credentials`; loads `principalBindings`) | Yes (step 0c, [#800](https://github.com/lushly-dev/afd/issues/800), [#2154](https://github.com/lushly-dev/afd/issues/2154); `afd.server.principal_binding`, with AFD's verified credentials or the SDK token; loads `principalBindings`) | Yes (step 0c; `afd::principal_binding` in the gate's associated data; step 0d: the approval-relay state, `RelayCall::principal_binding` and relay evidence too) | Partial: `afd::mcp_stdio` binds `requestState` to command, input and actor; stdio carries no HTTP credentials |
 | `tasks/*` and task owners ([M6, other methods](#other-methods); M8; [tasks](./tasks.md)) | Yes ([#1971](https://github.com/lushly-dev/afd/issues/1971)): `tasks/get`, `tasks/update` and `tasks/cancel` fail closed, bind verified credentials as owner, enforce M6 command scopes and hidden commands, preserve verified credentials inside running tasks, and stop at `credentials.expiresAt` (`TASK_TOKEN_EXPIRED`); `tasks.test.ts` | Yes ([#1972](https://github.com/lushly-dev/afd/issues/1972), [#2154](https://github.com/lushly-dev/afd/issues/2154), [#2155](https://github.com/lushly-dev/afd/issues/2155)): `tasks/*` fail closed, require `required_scopes`, bind AFD verified credentials as owner, stop at `credentials.expires_at`, preserve cloned verified credentials and `ScopeView`, enforce command scopes and hidden commands on `tasks/get` and `tasks/update` (not `tasks/cancel`) | Yes (Umbel phase 5 step 0e): `tasks/get`, `tasks/update` and `tasks/cancel` fail closed, need required scopes and run the context hook; owner is principal binding, checked by `TaskStore` and server; owner must still hold command `scopes` (`visible`/`known`); stops at `credentials.expiresAt` | N/A: not planned for C++ |
 | CLI OAuth 2.1 client ([M9](#m9-the-oauth-client-cli)): PKCE S256 loopback flow, RFC 9728/8414 discovery, CIMD and pre-registration, separate owner-only token store with expiry refresh, and URL/header redaction ([#912](https://github.com/lushly-dev/afd/issues/912)) | Yes ([#912](https://github.com/lushly-dev/afd/issues/912)): `afd auth` (`login`, `status`, `refresh`, `logout`), RFC 9728/8414 discovery, CIMD and pre-registration, PKCE S256 loopback flow, separate `tokens.json` with refresh rotation and URL/header redaction; loads `spec/authorization-client.json` | Yes ([#2491](https://github.com/lushly-dev/afd/issues/2491)): `afd auth` (`login`, `status`, `refresh`, `logout`), RFC 9728/8414 discovery, CIMD and pre-registration, PKCE S256 loopback flow, separate `tokens.json` with refresh rotation and URL/header redaction; loads `spec/authorization-client.json` | N/A: no Rust CLI | N/A: no C++ CLI |

@@ -8,8 +8,14 @@ use afd::server::auth::{
     request_decision, static_decision, ClaimProfile, ClientIdClaim, ProtectedResource,
     RequestDecision, RuleCode, ScopeClaim, ScopeDecision, TokenIdClaim, TokenRules, TokenType,
 };
-use afd::{credentials_binding, principal_binding, Actor, Credentials};
+use afd::server::auth::{AuthRefusal, Authorization, TokenVerifier};
+use afd::server::{McpServer, ToolStrategy};
+use afd::{
+    credentials_binding, principal_binding, success, Actor, CommandContext, CommandDefinition,
+    CommandHandler, CommandRegistry, CommandResult, Credentials,
+};
 use serde_json::{json, Map, Value};
+use std::sync::Arc;
 
 fn cases() -> Value {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/authorization.json");
@@ -38,7 +44,7 @@ fn rule(expected: &Value) -> Option<RuleCode> {
         .map(|name| RuleCode::from_name(name).unwrap_or_else(|| panic!("unknown rule {name}")))
 }
 
-const SECTIONS: [&str; 13] = [
+const SECTIONS: [&str; 14] = [
     "bearer",
     "challenges",
     "metadataUrls",
@@ -49,6 +55,7 @@ const SECTIONS: [&str; 13] = [
     "keys",
     "claims",
     "staticScopes",
+    "toolMetadata",
     "batches",
     "principalBindings",
     "inputDigests",
@@ -109,7 +116,7 @@ fn every_section_is_loaded() {
         .iter()
         .map(|name| section(&cases, name).len())
         .sum();
-    assert_eq!(total, 217);
+    assert_eq!(total, 220);
     let listed: Vec<&str> = cases
         .as_object()
         .unwrap()
@@ -379,6 +386,68 @@ fn claims() {
                 case["description"]
             ),
         }
+    }
+}
+
+/// A handler `toolMetadata`'s command never runs.
+struct Noop;
+
+#[async_trait::async_trait]
+impl CommandHandler for Noop {
+    async fn execute(&self, _input: Value, _context: CommandContext) -> CommandResult<Value> {
+        success(json!({}))
+    }
+}
+
+/// A verifier that refuses every token: `toolMetadata` reads only the server's tool list.
+struct RefuseAll;
+
+#[async_trait::async_trait]
+impl TokenVerifier for RefuseAll {
+    async fn verify(
+        &self,
+        _token: &str,
+        _request: &http::request::Parts,
+    ) -> Result<Credentials, AuthRefusal> {
+        Err(AuthRefusal::new(RuleCode::Inactive))
+    }
+}
+
+#[test]
+fn tool_metadata() {
+    for case in section(&cases(), "toolMetadata") {
+        let scopes = strings(&case["scopes"]);
+        let registry = Arc::new(CommandRegistry::new());
+        let mut command = CommandDefinition::new("todo-purge", "Purge todos", vec![], Noop)
+            .with_scopes(scopes.iter().cloned());
+        command.expose.mcp = true;
+        registry.register(command).unwrap();
+        let mut metadata =
+            ProtectedResource::new("https://todo.example.com/mcp", ["https://auth.example.com"])
+                .unwrap();
+        if let Some(qualifier) = case["scopeQualifier"].as_str() {
+            metadata = metadata.with_scope_qualifier(qualifier).unwrap();
+        }
+        let server = McpServer::new(Arc::clone(&registry), "todo", "1.0.0")
+            .with_tool_strategy(ToolStrategy::Individual)
+            .with_authorization(Authorization::new(metadata, RefuseAll).unwrap());
+        let tool = server
+            .tools()
+            .into_iter()
+            .find(|tool| tool["name"] == "todo-purge")
+            .unwrap();
+        assert_eq!(
+            tool["_meta"]["scopes"], case["expected"],
+            "{}",
+            case["description"]
+        );
+        // The declaration stays bare.
+        assert_eq!(
+            registry.get("todo-purge").unwrap().scopes,
+            Some(scopes),
+            "{}",
+            case["description"]
+        );
     }
 }
 

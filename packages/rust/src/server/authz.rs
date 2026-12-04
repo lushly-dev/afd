@@ -32,6 +32,23 @@ pub(crate) fn is_configured(_server: &McpServer) -> bool {
     false
 }
 
+/// The configured scope qualifier, which tool metadata prefixes to each command's scopes
+/// (`spec/authorization.md`, M6, "Tool metadata"): `tools/list` `_meta.scopes` and `afd-detail`.
+#[cfg(feature = "server-auth")]
+pub(crate) fn scope_qualifier(server: &McpServer) -> Option<&str> {
+    server
+        .inner
+        .auth
+        .as_ref()
+        .and_then(|auth| auth.metadata.scope_qualifier())
+}
+
+/// No qualifier without the `server-auth` feature.
+#[cfg(not(feature = "server-auth"))]
+pub(crate) fn scope_qualifier(_server: &McpServer) -> Option<&str> {
+    None
+}
+
 /// The verified credentials of a tool call's request, or the `UNAUTHORIZED` refusal of an HTTP
 /// request the bearer layer did not verify (M1: fail closed, before anything runs).
 #[cfg(feature = "server-auth")]

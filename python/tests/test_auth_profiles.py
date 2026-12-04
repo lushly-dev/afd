@@ -557,6 +557,85 @@ async def test_every_scope_the_server_publishes_is_qualified() -> None:
         }
 
 
+@pytest.mark.parametrize("strategy", ["individual", "grouped", "hybrid"])
+@pytest.mark.asyncio
+async def test_tool_metadata_names_scopes_qualified(strategy: str) -> None:
+    """M6 "Tool metadata": tools/list ``_meta.scopes`` (and a grouped tool's actions),
+    afd-detail and afd-help name each scope qualified, as the 403 asks for it; the decision
+    still reads the declaration bare."""
+    server = create_server(
+        "qualified-meta",
+        clock=fixed_clock(NOW * 1000),
+        auth=_auth(QUALIFIER),
+        tool_strategy=strategy,
+        bootstrap=True,
+        **({"first_class_tools": ["todo-purge"]} if strategy == "hybrid" else {}),
+    )
+
+    @server.command(
+        name="todo-purge",
+        description="Purge todos",
+        scopes=["todo:admin", "todo:read"],
+        expose=ExposeOptions(mcp=True),
+    )
+    async def todo_purge(_input: Any, _ctx: CommandContext):
+        return success({"purged": True})
+
+    qualified = [f"{QUALIFIER}todo:admin", f"{QUALIFIER}todo:read"]
+    tools = {tool["name"]: tool for tool in server.get_tool_definitions()}
+    if strategy in ("individual", "hybrid"):
+        assert tools["todo-purge"]["_meta"]["scopes"] == qualified
+    else:
+        actions = {entry["command"]: entry for entry in tools["todo"]["_meta"]["actions"]}
+        assert actions["todo-purge"]["scopes"] == qualified
+
+    detail = await server.call_tool("afd-detail", {"command": ["todo-purge", "afd-help"]})
+    entries = {entry["name"]: entry for entry in detail.data}
+    assert entries["todo-purge"]["scopes"] == qualified
+    assert "scopes" not in entries["afd-help"]
+    for fmt in ("brief", "full"):
+        help_res = await server.call_tool("afd-help", {"format": fmt})
+        by_name = {command.name: command for command in help_res.data.commands}
+        assert by_name["todo-purge"].scopes == qualified
+        assert by_name["afd-help"].scopes is None
+
+    # The declaration and the decision stay bare: a qualified grant of both runs the call.
+    assert [*server.registry.get("todo-purge").scopes] == ["todo:admin", "todo:read"]
+    async with _client(server) as client:
+        call = _rpc("tools/call", {"name": "todo-purge", "arguments": {}, "_meta": MODERN_META})
+        token = _token(" ".join(qualified))
+        res = await client.post(
+            "/mcp", json=call, headers=_headers("tools/call", "todo-purge", token)
+        )
+        assert res.status_code == 200, res.text
+        assert json.loads(res.json()["result"]["content"][0]["text"])["success"] is True
+        listed = await client.post(
+            "/mcp",
+            json=_rpc("tools/list", {"_meta": MODERN_META}),
+            headers=_headers("tools/list", "", token),
+        )
+        assert listed.status_code == 200, listed.text
+        wire = {tool["name"]: tool for tool in listed.json()["result"]["tools"]}
+        if strategy in ("individual", "hybrid"):
+            assert wire["todo-purge"]["_meta"]["scopes"] == qualified
+
+
+def test_tool_metadata_stays_bare_without_a_qualifier() -> None:
+    server = create_server("bare-meta", auth=_auth(None), tool_strategy="individual")
+
+    @server.command(
+        name="todo-purge",
+        description="Purge todos",
+        scopes=["todo:admin"],
+        expose=ExposeOptions(mcp=True),
+    )
+    async def todo_purge(_input: Any, _ctx: CommandContext):
+        return success({"purged": True})
+
+    tools = {tool["name"]: tool for tool in server.get_tool_definitions()}
+    assert tools["todo-purge"]["_meta"]["scopes"] == ["todo:admin"]
+
+
 @pytest.mark.asyncio
 async def test_an_insufficient_scope_result_names_its_scopes_qualified() -> None:
     server = create_server(
