@@ -17,8 +17,10 @@ from botcore_factory.labels import (
     IN_PROGRESS,
     PLANNED,
     Candidate,
+    Trust,
     dispatch_order,
     held_reasons,
+    is_accepted_deferral,
     is_untriaged,
     issue_violations,
 )
@@ -35,6 +37,9 @@ class Backlog:
     with_open_pr: frozenset[int]
     claims: dict[int, Claim | None]
     now: datetime
+    #: The trusted authors; None when the adapter names no list (no author rule). Required,
+    #: so a caller cannot leave the rule out by forgetting it.
+    trust: Trust | None
     #: The open PRs that would close each issue.
     open_prs: dict[int, tuple[PullRequest, ...]] = field(default_factory=dict)
     #: The branch the lane merges into.
@@ -45,7 +50,24 @@ class Backlog:
         return frozenset(self.claims)
 
     def candidate(self, issue: Issue) -> Candidate:
-        return Candidate(issue.number, issue.labels, issue.assigned, issue.created_at)
+        return Candidate(
+            issue.number,
+            issue.labels,
+            issue.assigned,
+            issue.created_at,
+            issue.author,
+            issue.acceptance,
+        )
+
+    def violations(self, issue: Issue) -> list[str]:
+        return issue_violations(
+            issue.labels,
+            issue.assigned,
+            self.definitions,
+            author=issue.author,
+            trust=self.trust,
+            acceptance=issue.acceptance,
+        )
 
     def open_issues(self) -> list[Issue]:
         return [issue for issue in self.issues if issue.state == "OPEN"]
@@ -81,6 +103,7 @@ def read_backlog(factory: Factory, numbers: Sequence[int] | None = None) -> Back
             recovery=fix_input("numbers"),
         )
     definitions = factory.definitions()
+    trust = factory.trust()
     github = factory.world.github
     issues = [github.get_issue(n) for n in numbers] if numbers else github.list_issues()
     pulls = github.open_pull_requests()
@@ -109,6 +132,7 @@ def read_backlog(factory: Factory, numbers: Sequence[int] | None = None) -> Back
         with_open_pr,
         claims,
         now,
+        trust,
         {n: tuple(found) for n, found in open_prs.items()},
         factory.config.base_branch,
     )
@@ -120,6 +144,7 @@ def dispatchable(backlog: Backlog) -> list[int]:
         backlog.definitions,
         backlog.with_open_pr,
         backlog.claimed,
+        trust=backlog.trust,
     )
     return [issue.number for issue in ready]
 
@@ -143,13 +168,16 @@ def check(backlog: Backlog) -> dict[str, Any]:
         backlog.definitions,
         backlog.with_open_pr,
         backlog.claimed,
+        trust=backlog.trust,
     )
-    return {
+    report: dict[str, Any] = {
         "untriaged": [issue.number for issue in issues if is_untriaged(issue.labels)],
+        # Deferred, then accepted by the owner: triage classifies them again.
+        "accepted": [issue.number for issue in issues if is_accepted_deferral(issue.labels)],
         "violations": [
             {"number": issue.number, "rule": rule}
             for issue in issues
-            for rule in issue_violations(issue.labels, issue.assigned, backlog.definitions)
+            for rule in backlog.violations(issue)
         ],
         "dispatchable": dispatchable(backlog),
         # Related issues (same area and files) are not computed yet; the foreman names a
@@ -158,6 +186,10 @@ def check(backlog: Backlog) -> dict[str, Any]:
         "staleClaims": stale_claims(backlog),
         "held": held,
     }
+    if backlog.trust is not None and backlog.trust.problem:
+        # Every author reads as outside; say why rather than leave the holds unexplained.
+        report["trustedAuthors"] = {"problem": backlog.trust.problem}
+    return report
 
 
 def not_dispatchable_reasons(
@@ -182,21 +214,25 @@ def not_dispatchable_reasons(
             statuses = [label for label in issue.labels if label.startswith("status:")]
             return [f"#{issue.number} is not planned ({', '.join(statuses) or 'no status label'})"]
         candidate = backlog.candidate(issue)
-        return held_reasons(candidate, backlog.definitions, with_open_pr, backlog.claimed)
+        return held_reasons(
+            candidate, backlog.definitions, with_open_pr, backlog.claimed, trust=backlog.trust
+        )
     if PLANNED not in issue.labels and IN_PROGRESS not in issue.labels:
         statuses = [label for label in issue.labels if label.startswith("status:")]
         return [f"#{issue.number} is not planned ({', '.join(statuses) or 'no status label'})"]
     # Validate original status-label conflicts (e.g., both status:planned and status:in-progress)
     # before substituting our own status:in-progress with status:planned for remaining hold checks.
     orig_status_problems = [
-        p
-        for p in issue_violations(issue.labels, issue.assigned, backlog.definitions)
-        if "status label" in p or "left beside" in p
+        p for p in backlog.violations(issue) if "status label" in p or "left beside" in p
     ]
     labels = tuple(PLANNED if label == IN_PROGRESS else label for label in issue.labels)
-    candidate = Candidate(issue.number, labels, issue.assigned, issue.created_at)
+    candidate = Candidate(
+        issue.number, labels, issue.assigned, issue.created_at, issue.author, issue.acceptance
+    )
     claimed = backlog.claimed - {issue.number}
-    reasons = held_reasons(candidate, backlog.definitions, with_open_pr, claimed)
+    reasons = held_reasons(
+        candidate, backlog.definitions, with_open_pr, claimed, trust=backlog.trust
+    )
     if orig_status_problems:
         reasons.append(f"breaks a rule: {'; '.join(orig_status_problems)}")
     return reasons

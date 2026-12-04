@@ -11,6 +11,7 @@ from typing import Any
 
 from botcore_factory.claims import Claim
 from botcore_factory.github_rerun import GitHubRerunMixin, _latest_check_run
+from botcore_factory.labels import ACCEPTED, acceptance_from, author_identity
 from botcore_factory.real_gateway import (
     GatewayBridge,
     GatewayClient,
@@ -28,7 +29,7 @@ from botcore_factory.world import (
 )
 
 READ_LIMIT = 2000  # Issues or PRs per read; a read that reaches it may be cut short.
-ISSUE_FIELDS = "number,title,state,labels,assignees,createdAt"
+ISSUE_FIELDS = "number,title,state,labels,assignees,createdAt,author"
 _GITHUB_ORIGIN = re.compile(
     r"^(?:https?://(?:[^/@\s]+@)?github\.com/|ssh://(?:[^/@\s]+@)?github\.com/"
     r"|(?:[^/@\s:]+@)?github\.com:)"
@@ -45,6 +46,7 @@ def _issue(raw: dict[str, Any]) -> Issue:
         assignees=tuple(person["login"] for person in raw.get("assignees") or []),
         created_at=raw.get("createdAt", ""),
         state=raw.get("state", "OPEN"),
+        author=author_identity(raw.get("author")),
     )
 
 
@@ -142,6 +144,15 @@ class GhGitHub(GitHubRerunMixin):
             assignees=tuple(str(person) for person in data.get("assignees") or ()),
             created_at=str(data.get("createdAt") or ""),
             state=str(data.get("state", "open")).upper(),
+            # The gateway reports {login, type, association}, a login spelt as REST spells it.
+            author=author_identity(data.get("author")),
+            # With the label on, a gateway that does not date it gives an acceptance that does
+            # not count: the issue is held rather than trusted on an undated label.
+            acceptance=(
+                acceptance_from(data.get("accepted"))
+                if ACCEPTED in (data.get("labels") or ())
+                else None
+            ),
         )
 
     def comments(self, number: int) -> list[Comment]:

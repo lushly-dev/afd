@@ -5,13 +5,14 @@
  *
  * Usage:
  *   node scripts/issue-labels.mjs check [<n>...] [--json]
- *   node scripts/issue-labels.mjs check --labels <a,b,...> [--assigned]
+ *   node scripts/issue-labels.mjs check --labels <a,b,...> [--assigned] [--author <login>]
  *   node scripts/issue-labels.mjs dispatch [--json]
  *   node scripts/issue-labels.mjs labels [--create-missing]
  *
  * `check` reads every open issue (or the numbered ones) and reports each rule an
  * issue breaks, plus the untriaged issues (no status label, or only
- * `status:triage`). With `--labels` it checks a proposed label set without calling
+ * `status:triage`) and the deferred ones the owner has since accepted, which triage classifies
+ * again. With `--labels` it checks a proposed label set without calling
  * GitHub, so a triage write can be verified before it is made.
  *
  * `dispatch` lists the issues a factory cell may take, in dispatch order:
@@ -20,6 +21,13 @@
  * owner's lane), claimed issues, issues breaking a rule, and issues an open PR
  * would close. The factory plugin's `issue-check` shares these rules and messages
  * (endpoints/botcore/plugins/botcore-factory/src/botcore_factory/labels.py); change both.
+ *
+ * An issue's author is part of the rules: one filed by an account outside
+ * `scripts/policy/trusted-authors.json` may not be planned or in progress until the owner adds
+ * `intake:accepted` (#4149). The author is read as a kind and a login, so a user and an App
+ * of the same name differ, and an author that cannot be read, like a list that cannot be
+ * read, leaves the issue outside. `check --labels` takes the author as `--author <login>`,
+ * spelt as `gh` (`app/<slug>`) or GitHub's REST API (`<slug>[bot]`) reports it.
  *
  * `labels` compares the repository's labels with the file: missing, extra, and
  * changed colors or descriptions. `--create-missing` creates the missing ones
@@ -44,6 +52,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
 export const DEFINITIONS_PATH = fileURLToPath(new URL('../.github/labels.json', import.meta.url));
+export const TRUSTED_AUTHORS_PATH = fileURLToPath(
+	new URL('./policy/trusted-authors.json', import.meta.url)
+);
 const ISSUE_LIMIT = 2000;
 const EXIT_FAIL = 1;
 const EXIT_ERROR = 2;
@@ -58,6 +69,7 @@ const P1 = 'priority:1';
 const EXPERT = 'execution:expert-escalation';
 const NEEDS_OWNER = ['needs:decision', 'needs:operator'];
 const NOT_PLANNABLE = ['needs:decision', 'needs:operator', 'blocked'];
+export const ACCEPTED = 'intake:accepted';
 
 /** Every label a rule names; the test keeps each one defined and current in the file. */
 export const RULE_LABELS = [
@@ -68,7 +80,126 @@ export const RULE_LABELS = [
 	'risk:medium',
 	EXPERT,
 	...NOT_PLANNABLE,
+	ACCEPTED,
 ];
+
+// GitHub logins and App slugs: letters, digits and hyphens, never a leading hyphen. A user's
+// login cannot hold `/` or `[`, so `app/<slug>` and `<slug>[bot]` can only name an App.
+const LOGIN = /^[A-Za-z0-9][A-Za-z0-9-]{0,99}$/;
+const KINDS = ['user', 'app'];
+const TRUSTED_KEYS = ['schemaVersion', 'issues'];
+// Keys the list shares with ci-ok's author rule (scripts/check-pr-author.mjs, #4150), which
+// judges pullRequests; this reader only checks that each of its entries is a flat object
+// (strings, numbers, booleans or null, so an account id can be added there).
+const SHARED_KEYS = ['$comment', 'pullRequests'];
+const ENTRY_KEYS = ['kind', 'login'];
+
+/**
+ * An author as `{ kind, login }`, from a login string or an author object, or null when it
+ * cannot be read. `gh --json author` spells an App `app/<slug>` with `is_bot: true`; GitHub's
+ * REST API (the factory gateway's) spells it `<slug>[bot]`, with `type: "Bot"` on a user object.
+ * A flag that disagrees with the spelling, or is not a boolean or a known type, reads as null.
+ */
+export function authorIdentity(raw) {
+	if (typeof raw === 'string') return loginIdentity(raw);
+	if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+	const identity = loginIdentity(raw.login);
+	if (identity === null) return null;
+	const app = identity.kind === 'app';
+	if ('is_bot' in raw && raw.is_bot !== app) return null;
+	if ('type' in raw && raw.type !== (app ? 'Bot' : 'User')) return null;
+	return identity;
+}
+
+function loginIdentity(login) {
+	if (typeof login !== 'string') return null;
+	const [kind, name] = login.startsWith('app/')
+		? ['app', login.slice(4)]
+		: login.endsWith('[bot]')
+			? ['app', login.slice(0, -5)]
+			: ['user', login];
+	return LOGIN.test(name) ? { kind, login: name } : null;
+}
+
+const identityKey = ({ kind, login }) => `${kind}:${login.toLowerCase()}`;
+
+// The list may hold no backslash, so no string in it can hide a quote and every key in it is a
+// literal `"name":`. Counting those finds a key given twice, which JSON.parse would silently
+// resolve to its last value.
+const KEY = /"([^"]*)"\s*:/g;
+
+/**
+ * Parse and validate the trusted-author list: `{ schemaVersion: 1, issues: [{ kind, login }] }`,
+ * beside which only a `$comment` string and ci-ok's `pullRequests` list of flat objects may
+ * stand. Throws on anything else.
+ */
+export function parseTrustedAuthors(text) {
+	if (text.includes('\\')) throw new Error('the list holds a backslash');
+	const data = JSON.parse(text);
+	if (typeof data !== 'object' || data === null || Array.isArray(data)) {
+		throw new Error('the list must be an object');
+	}
+	const extra = Object.keys(data).filter(
+		(key) => !TRUSTED_KEYS.includes(key) && !SHARED_KEYS.includes(key)
+	);
+	if (extra.length > 0) throw new Error(`unknown key ${extra[0]}`);
+	if ('$comment' in data && typeof data.$comment !== 'string') {
+		throw new Error('$comment must be a string');
+	}
+	const shared = 'pullRequests' in data ? data.pullRequests : [];
+	const flat = (entry) =>
+		typeof entry === 'object' &&
+		entry !== null &&
+		!Array.isArray(entry) &&
+		Object.values(entry).every((value) => value === null || typeof value !== 'object');
+	if (!Array.isArray(shared) || !shared.every(flat)) {
+		throw new Error('pullRequests must be a list of flat objects');
+	}
+	if (data.schemaVersion !== 1) throw new Error('schemaVersion must be 1');
+	if (!Array.isArray(data.issues)) throw new Error('issues must be a list');
+	const keys = new Set();
+	for (const entry of data.issues) {
+		if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+			throw new Error('an issues entry is not an object');
+		}
+		const unknown = Object.keys(entry).filter((key) => !ENTRY_KEYS.includes(key));
+		if (unknown.length > 0) throw new Error(`unknown key ${unknown[0]} in an issues entry`);
+		if (!KINDS.includes(entry.kind)) throw new Error('an issues entry has no kind user or app');
+		if (typeof entry.login !== 'string' || !LOGIN.test(entry.login)) {
+			throw new Error('an issues entry has no valid login');
+		}
+		const key = identityKey(entry);
+		if (keys.has(key)) throw new Error(`${entry.kind} ${entry.login} is listed twice`);
+		keys.add(key);
+	}
+	const named = [...text.matchAll(KEY)].length;
+	const expected =
+		Object.keys(data).length +
+		ENTRY_KEYS.length * data.issues.length +
+		shared.reduce((sum, entry) => sum + Object.keys(entry).length, 0);
+	if (named !== expected) {
+		throw new Error('a key is given twice');
+	}
+	return { keys, problem: null };
+}
+
+/**
+ * The trusted authors of issues, as `{ keys, problem }`. Never throws: a list that is missing,
+ * unreadable or misshapen trusts no one, and `problem` says why.
+ */
+export function loadTrustedAuthors(path = TRUSTED_AUTHORS_PATH) {
+	try {
+		return parseTrustedAuthors(readFileSync(path, 'utf8'));
+	} catch (cause) {
+		const reason = cause instanceof Error ? cause.message : String(cause);
+		return { keys: new Set(), problem: `cannot use the trusted-author list: ${reason}` };
+	}
+}
+
+/** True only for an author that was read and is on the list. */
+export function isTrustedAuthor(trust, author) {
+	return author !== null && author !== undefined && trust.keys.has(identityKey(author));
+}
 
 /** Parse and validate the definitions file text. */
 export function parseDefinitions(text) {
@@ -90,12 +221,15 @@ export function loadDefinitions(path = DEFINITIONS_PATH) {
 	return parseDefinitions(readFileSync(path, 'utf8'));
 }
 
-function facts(issue, definitions) {
+function facts(issue, definitions, trust) {
 	const names = new Set(issue.labels);
 	const defined = new Map(definitions.map((entry) => [entry.name, entry]));
 	return {
 		has: (name) => names.has(name),
 		assigned: issue.assigned,
+		author: issue.author ?? null,
+		acceptance: issue.acceptance ?? null,
+		trusted: isTrustedAuthor(trust, issue.author),
 		statuses: STATUSES.filter((name) => names.has(name)),
 		executions: [...names].filter((name) => name.startsWith('execution:')),
 		unknown: [...names].filter((name) => !defined.has(name)),
@@ -120,6 +254,33 @@ function executionRule(f) {
 	return null;
 }
 
+/**
+ * Why an issue is outside work the owner has not accepted, or null. `acceptance`
+ * (`{ at, editedAt }`) comes only from the factory gateway's one-issue read, which `gh` does not
+ * give this script: without it the label alone counts; with it, an edit to the title or body
+ * after the label, or a label that cannot be dated, voids the acceptance. The plugin's
+ * `cell-register` and `lane-enqueue` read through the gateway, so they judge that part.
+ */
+function outsideReason(f) {
+	if (f.trusted) return null;
+	const who = f.author
+		? `outside account ${f.author.kind} ${f.author.login}`
+		: 'an author that cannot be read';
+	if (!f.has(ACCEPTED)) return `from ${who} without ${ACCEPTED}, which only the owner adds`;
+	const a = f.acceptance;
+	if (a !== null && !(typeof a.at === 'string' && a.at && !(a.editedAt && a.editedAt >= a.at))) {
+		return `from ${who}, edited after ${ACCEPTED} or with an acceptance that cannot be dated: the owner adds it again after reading the edit`;
+	}
+	return null;
+}
+
+function authorRule(f) {
+	const status = [PLANNED, IN_PROGRESS].find(f.has);
+	if (status === undefined) return null;
+	const reason = outsideReason(f);
+	return reason === null ? null : `${status} ${reason}`;
+}
+
 const RULES = [
 	(f) => f.unknown.map((name) => `${name} is not defined in .github/labels.json`),
 	(f) => f.legacy.map((name) => `legacy label ${name}: re-evaluate and replace it`),
@@ -131,21 +292,34 @@ const RULES = [
 	(f) => f.has(EXPERT) && !f.assigned && `${EXPERT} unassigned`,
 	(f) => NEEDS_OWNER.filter((name) => f.has(name) && !f.assigned).map((n) => `${n} unassigned`),
 	(f) => f.has(PLANNED) && NOT_PLANNABLE.filter(f.has).map((name) => `${PLANNED} with ${name}`),
+	authorRule,
 ];
 
 /**
- * The rules one issue breaks.
- * @param {{ labels: string[], assigned: boolean }} issue
+ * The rules one issue breaks. `trust` is `loadTrustedAuthors()`'s answer and is required: an
+ * issue whose `author` (an `authorIdentity`) is missing or not on it is outside. Only
+ * `check --labels` without `--author` passes `judgeAuthor: false`, for a label set proposed
+ * before the issue exists; `check` and `dispatch` judge the author GitHub reports.
+ * @param {{ labels: string[], assigned: boolean, author?: { kind: string, login: string } | null }} issue
+ * @param {{ keys: Set<string> }} trust
  */
-export function issueViolations(issue, definitions) {
-	const f = facts(issue, definitions);
-	return RULES.flatMap((rule) => rule(f) || []);
+export function issueViolations(issue, definitions, trust, { judgeAuthor = true } = {}) {
+	if (!(trust?.keys instanceof Set))
+		throw new TypeError('issueViolations needs the trusted authors');
+	const f = facts(issue, definitions, trust);
+	const rules = judgeAuthor ? RULES : RULES.filter((rule) => rule !== authorRule);
+	return rules.flatMap((rule) => rule(f) || []);
 }
 
 /** True when triage still has to classify the issue. */
 export function isUntriaged(labels) {
 	const statuses = STATUSES.filter((name) => labels.includes(name));
 	return statuses.length === 0 || (statuses.length === 1 && statuses[0] === TRIAGE);
+}
+
+/** True for a deferred issue the owner has since accepted: triage classifies it again. */
+export function isAcceptedDeferral(labels) {
+	return labels.includes(DEFERRED) && labels.includes(ACCEPTED);
 }
 
 function priorityRank(labels) {
@@ -158,8 +332,9 @@ function priorityRank(labels) {
  * The issues a cell may take, in dispatch order, and why each other planned issue is held back.
  * @param {{ number: number, labels: string[], assigned: boolean, createdAt: string }[]} issues
  * @param {Set<number>} withOpenPr issue numbers an open PR would close
+ * @param {{ keys: Set<string> }} trust the trusted authors, as `issueViolations` takes them
  */
-export function dispatchOrder(issues, definitions, withOpenPr = new Set()) {
+export function dispatchOrder(issues, definitions, withOpenPr, trust) {
 	const dispatchable = [];
 	const held = [];
 	for (const issue of issues) {
@@ -169,7 +344,7 @@ export function dispatchOrder(issues, definitions, withOpenPr = new Set()) {
 		else if (issue.assigned) reasons.push("assigned: the owner's lane");
 		if (issue.labels.includes(IN_PROGRESS)) reasons.push('claimed');
 		if (withOpenPr.has(issue.number)) reasons.push('an open PR would close it');
-		const problems = issueViolations(issue, definitions);
+		const problems = issueViolations(issue, definitions, trust);
 		if (problems.length > 0) reasons.push(`breaks a rule: ${problems.join('; ')}`);
 		if (reasons.length > 0) held.push({ number: issue.number, reasons });
 		else dispatchable.push(issue);
@@ -211,7 +386,7 @@ function defaultGh(args) {
 	});
 }
 
-const FIELDS = 'number,title,state,labels,assignees,createdAt';
+const FIELDS = 'number,title,state,labels,assignees,createdAt,author';
 
 function toIssue(raw) {
 	return {
@@ -221,6 +396,7 @@ function toIssue(raw) {
 		labels: (raw.labels ?? []).map((label) => label.name),
 		assigned: (raw.assignees ?? []).length > 0,
 		createdAt: raw.createdAt ?? '',
+		author: authorIdentity(raw.author),
 	};
 }
 
@@ -256,23 +432,34 @@ function readOpenPrIssues(ctx) {
 	return new Set(rows.flatMap((pr) => (pr.closingIssuesReferences ?? []).map((ref) => ref.number)));
 }
 
+/** Why every author reads as outside, for JSON output, as the plugin's issue-check gives it. */
+function trustedAuthors(ctx) {
+	return ctx.trust.problem ? { trustedAuthors: { problem: ctx.trust.problem } } : {};
+}
+
 function report(ctx, issues, json) {
 	const results = issues.map((issue) => ({
 		number: issue.number,
 		title: issue.title,
 		untriaged: issue.state === 'OPEN' && isUntriaged(issue.labels),
-		problems: issue.state === 'OPEN' ? issueViolations(issue, ctx.definitions) : [],
+		accepted: issue.state === 'OPEN' && isAcceptedDeferral(issue.labels),
+		problems: issue.state === 'OPEN' ? issueViolations(issue, ctx.definitions, ctx.trust) : [],
 	}));
 	const failing = results.filter((result) => result.problems.length > 0);
 	const untriaged = results.filter((result) => result.untriaged).map((result) => result.number);
+	const accepted = results.filter((result) => result.accepted).map((result) => result.number);
 	if (json) {
-		ctx.log(JSON.stringify({ checked: results.length, untriaged, violations: failing }, null, 2));
+		const out = { checked: results.length, untriaged, accepted, violations: failing };
+		ctx.log(JSON.stringify({ ...out, ...trustedAuthors(ctx) }, null, 2));
 	} else {
 		for (const result of failing) {
 			ctx.log(`#${result.number} ${result.title}`);
 			for (const problem of result.problems) ctx.log(`  - ${problem}`);
 		}
 		if (untriaged.length > 0) ctx.log(`Untriaged: ${untriaged.map((n) => `#${n}`).join(', ')}`);
+		if (accepted.length > 0) {
+			ctx.log(`Deferred, then accepted, to classify: ${accepted.map((n) => `#${n}`).join(', ')}`);
+		}
 		ctx.log(
 			`Checked ${results.length} issue(s): ${failing.length} with violations, ${untriaged.length} untriaged.`
 		);
@@ -286,9 +473,14 @@ function runCheck(ctx, values, positionals) {
 			.split(',')
 			.map((name) => name.trim())
 			.filter(Boolean);
+		// With --author the author is judged as check judges it; an unreadable one is outside.
+		const judgeAuthor = values.author !== undefined;
+		const author = judgeAuthor ? authorIdentity(values.author) : null;
 		const problems = issueViolations(
-			{ labels: proposed, assigned: Boolean(values.assigned) },
-			ctx.definitions
+			{ labels: proposed, assigned: Boolean(values.assigned), author },
+			ctx.definitions,
+			ctx.trust,
+			{ judgeAuthor }
 		);
 		// A label set about to be written must leave the issue triaged.
 		if (isUntriaged(proposed)) problems.push('no status label other than status:triage');
@@ -307,10 +499,15 @@ function runCheck(ctx, values, positionals) {
 
 function runDispatch(ctx, values) {
 	const issues = readIssues(ctx);
-	const { dispatchable, held } = dispatchOrder(issues, ctx.definitions, readOpenPrIssues(ctx));
+	const { dispatchable, held } = dispatchOrder(
+		issues,
+		ctx.definitions,
+		readOpenPrIssues(ctx),
+		ctx.trust
+	);
 	if (values.json) {
 		const rows = dispatchable.map(({ number, title, labels }) => ({ number, title, labels }));
-		ctx.log(JSON.stringify({ dispatchable: rows, held }, null, 2));
+		ctx.log(JSON.stringify({ dispatchable: rows, held, ...trustedAuthors(ctx) }, null, 2));
 		return 0;
 	}
 	for (const issue of dispatchable) {
@@ -350,6 +547,7 @@ const OPTIONS = {
 	json: { type: 'boolean' },
 	labels: { type: 'string' },
 	assigned: { type: 'boolean' },
+	author: { type: 'string' },
 	'create-missing': { type: 'boolean' },
 };
 
@@ -371,10 +569,18 @@ export function run(argv, deps = {}) {
 		});
 		const [command, ...rest] = positionals;
 		ctx.definitions = deps.definitions ?? loadDefinitions();
+		ctx.trust = deps.trust ?? loadTrustedAuthors();
+		const judged =
+			command !== 'labels' && !(values.labels !== undefined && values.author === undefined);
+		if (ctx.trust.problem && judged) {
+			ctx.error(`issue-labels: ${ctx.trust.problem}; every author reads as outside`);
+		}
 		if (command === 'check') return runCheck(ctx, values, rest);
 		if (command === 'dispatch' && rest.length === 0) return runDispatch(ctx, values);
 		if (command === 'labels' && rest.length === 0) return runLabels(ctx, values);
-		ctx.error('Usage: issue-labels.mjs check [<n>...] [--json] [--labels <a,b> [--assigned]]');
+		ctx.error(
+			'Usage: issue-labels.mjs check [<n>...] [--json] [--labels <a,b> [--assigned] [--author <login>]]'
+		);
 		ctx.error('       issue-labels.mjs dispatch [--json]');
 		ctx.error('       issue-labels.mjs labels [--create-missing]');
 		return EXIT_ERROR;

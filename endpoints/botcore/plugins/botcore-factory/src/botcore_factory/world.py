@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
 
+from botcore_factory.labels import Acceptance, Identity
+
 #: The repository variable naming the lane host, so every machine reads the same answer.
 LANE_HOST_VARIABLE = "FACTORY_LANE_HOST"
 
@@ -78,6 +80,11 @@ class Issue:
     assignees: tuple[str, ...] = ()
     created_at: str = ""
     state: str = "OPEN"
+    #: Who filed it (``labels.author_identity``); None when it could not be read.
+    author: Identity | None = None
+    #: When ``intake:accepted`` was added and the issue last edited; only the gateway's
+    #: one-issue read gives it (``labels.Acceptance``), and only when the label is on.
+    acceptance: Acceptance | None = None
 
     @property
     def assigned(self) -> bool:

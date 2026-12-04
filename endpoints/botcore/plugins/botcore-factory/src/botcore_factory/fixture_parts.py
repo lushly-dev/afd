@@ -15,6 +15,7 @@ from botcore_factory.claims import parse_time
 from botcore_factory.fixture_lock import FixtureValidationLock as FixtureValidationLock
 from botcore_factory.gateway.reviews import lane_name, lane_refusal
 from botcore_factory.job import final_attempts, flaky
+from botcore_factory.labels import ACCEPTED, acceptance_from, author_identity
 from botcore_factory.world import (
     LANE_HOST_VARIABLE,
     TAIL_LINES,
@@ -37,7 +38,9 @@ if TYPE_CHECKING:
 DEFAULT_NOW = "2030-01-01T00:00:00Z"
 
 
-def _issue(data: dict[str, Any]) -> Issue:
+def _issue(data: dict[str, Any], *, one: bool = False) -> Issue:
+    """An issue as a list read gives it, or, with ``one``, as the gateway's one-issue read does,
+    which dates ``intake:accepted`` from the fixture's ``accepted: {at, editedAt}``."""
     return Issue(
         number=data["number"],
         title=data.get("title", f"Issue {data['number']}"),
@@ -45,6 +48,12 @@ def _issue(data: dict[str, Any]) -> Issue:
         assignees=tuple(data.get("assignees", [])),
         created_at=data.get("createdAt", ""),
         state=data.get("state", "OPEN"),
+        author=author_identity(data.get("author")),
+        acceptance=(
+            acceptance_from(data.get("accepted"))
+            if one and ACCEPTED in data.get("labels", [])
+            else None
+        ),
     )
 
 
@@ -63,7 +72,7 @@ class FixtureGitHub:
         ]
 
     def get_issue(self, number: int) -> Issue:
-        return _issue(self.store.issue_data(number))
+        return _issue(self.store.issue_data(number), one=True)
 
     def comments(self, number: int) -> list[Comment]:
         return [

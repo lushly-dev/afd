@@ -1,0 +1,30 @@
+{
+	"now": "2030-01-03T00:00:00Z",
+	"issues": [
+		{
+			"number": 301,
+			"labels": ["status:planned", "execution:bounded", "area:core"],
+			"assignees": [],
+			"openPrs": [],
+			"createdAt": "2030-01-01T09:00:00Z",
+			"author": { "login": "example-owner", "is_bot": false }
+		},
+		{
+			"number": 302,
+			"labels": ["status:planned", "execution:bounded", "area:core"],
+			"assignees": [],
+			"openPrs": [],
+			"createdAt": "2030-01-01T10:00:00Z",
+			"author": { "login": "example-stranger", "is_bot": false }
+		},
+		{
+			"number": 303,
+			"labels": ["status:planned", "execution:bounded", "intake:accepted"],
+			"assignees": [],
+			"openPrs": [],
+			"createdAt": "2030-01-01T11:00:00Z",
+			"author": { "login": "example-stranger", "is_bot": false },
+			"accepted": { "at": "2030-01-02T09:00:00Z", "editedAt": null }
+		}
+	]
+}

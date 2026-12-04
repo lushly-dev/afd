@@ -174,7 +174,7 @@ def test_issues_carry_their_comments_and_a_bot_s_login_as_rest_spells_it(github)
     assert issues[2]["comments"] == [
         {"id": 11, "author": BOT, "at": "2030-02-03T08:10:00Z", "body": comment["body"]}
     ]
-    assert issues[1]["author"] == {"login": "owner", "association": "OWNER"}
+    assert issues[1]["author"] == {"login": "owner", "type": "User", "association": "OWNER"}
     second_page = json.loads(mock.requests[2].content)
     assert second_page["variables"]["cursor"] == "c1"
 
@@ -1715,3 +1715,51 @@ def test_redact_hides_a_whole_github_token_in_a_remote_url(token):
 
     text = f"fatal: https://x-access-token:{token}@github.com/o/r.git denied."
     assert _redact(text) == "fatal: https://x-access-token:[redacted]@github.com/o/r.git denied."
+
+
+def test_one_issue_read_keeps_the_author_s_actor_type_so_a_mannequin_is_no_user(github):
+    """#4149: GraphQL reports an actor that is neither a user nor a bot (a mannequin) by a bare
+    login; without its type the plugin would trust it as the listed user of that login."""
+    from botcore_factory.labels import Identity, author_identity
+
+    app, mock, _ = github
+    mock.graphql += [
+        {"data": {"repository": {"issue": _issue(5, author="owner", typename="Mannequin")}}},
+        {"data": {"repository": {"issue": _issue(6, author="owner")}}},
+    ]
+    mannequin = app.issue(REPO, 5)["author"]
+    assert mannequin == {"login": "owner", "type": "Mannequin", "association": "OWNER"}
+    assert author_identity(mannequin) is None
+    assert author_identity(app.issue(REPO, 6)["author"]) == Identity("user", "owner")
+
+
+def test_one_issue_read_dates_intake_accepted_and_the_last_edit(github):
+    """#4149: the plugin voids an acceptance older than the title's or body's last edit."""
+    app, mock, _ = github
+    events = {
+        "nodes": [
+            {
+                "__typename": "LabeledEvent",
+                "createdAt": "2030-01-02T00:00:00Z",
+                "label": {"name": "intake:accepted"},
+            },
+            {
+                "__typename": "LabeledEvent",
+                "createdAt": "2030-01-05T00:00:00Z",
+                "label": {"name": "area:core"},
+            },
+            {"__typename": "RenamedTitleEvent", "createdAt": "2030-01-04T00:00:00Z"},
+            None,
+        ]
+    }
+    edited = {"lastEditedAt": "2030-01-03T00:00:00Z", "intakeEvents": events}
+    mock.graphql += [
+        {"data": {"repository": {"issue": _issue(5) | edited}}},
+        {"data": {"repository": {"issue": _issue(6)}}},
+    ]
+    one = app.issue(REPO, 5)
+    assert (one["acceptedAt"], one["editedAt"]) == ("2030-01-02T00:00:00Z", "2030-01-04T00:00:00Z")
+    query = json.loads(mock.requests[-1].content)["query"]
+    assert "lastEditedAt" in query and "LABELED_EVENT" in query and "RENAMED_TITLE_EVENT" in query
+    undated = app.issue(REPO, 6)
+    assert (undated["acceptedAt"], undated["editedAt"]) == (None, None)

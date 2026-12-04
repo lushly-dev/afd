@@ -636,6 +636,11 @@ def ingest_inbox(factory: Factory, state: dict[str, Any], at: str, actions: list
             _drop_inbox_ref(factory, req_id)
             continue
         cell = next((c for c in state["cells"] if c.get("branch") == branch), None)
+        judged = req_issues if is_session and req_issues is not None else None
+        if judged is None:
+            judged = list((cell or {}).get("issues", []))
+        if not _admits_its_issues(factory, branch, judged, req_id, state, actions):
+            continue
         if is_session:
             req_title = req.get("title") if isinstance(req.get("title"), str) else None
             req_body_file = req.get("bodyFile") if isinstance(req.get("bodyFile"), str) else None
@@ -695,6 +700,33 @@ def ingest_inbox(factory: Factory, state: dict[str, Any], at: str, actions: list
         actions.append(f"ingested handoff {branch} from {machine}")
         ingested += 1
     return ingested
+
+
+def _admits_its_issues(
+    factory: Factory,
+    branch: str,
+    issues: list[int],
+    req_id: str,
+    state: dict[str, Any],
+    actions: list[str],
+) -> bool:
+    """Judge a request's issues by the author rule again, on the lane host, with its own list:
+    the sending machine's check ran on that machine's tree (#4149). A failed read leaves the
+    request for the next tick; outside work the owner has not accepted drops it."""
+    if factory.trust() is None or not issues:
+        return True
+    try:
+        rows = [factory.world.github.get_issue(number) for number in issues]
+    except WorldError:
+        return False
+    try:
+        queue._check_outside_work(factory, branch, {"issues": issues}, rows)
+    except Refusal as refused:
+        _record_ingested_id(state, req_id)
+        _drop_inbox_ref(factory, req_id)
+        actions.append(f"dropped handoff {req_id}: {refused.message}")
+        return False
+    return True
 
 
 def _read_snapshot_or_none(factory: Factory) -> dict[str, Any] | None:
@@ -983,6 +1015,7 @@ def lane_handoff(
     queue._check_gate(factory, worktree, branch, head, cell, gate_state)
     stages = queue._prequeue(factory, worktree)
     issue_rows = [world.github.get_issue(number) for number in cell.get("issues", [])]
+    queue._check_outside_work(factory, branch, cell, issue_rows)
     profile = queue._profile_from_issues(issue_rows)
     report, base = queue._read_test_changes(factory, worktree, branch, head)
     hold_reasons: list[str] = []
