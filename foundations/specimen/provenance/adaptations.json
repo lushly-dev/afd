@@ -8062,11 +8062,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "7baa5e51f235b93d55f793603fb170b0d243a0917fde532473a98a36266cebeb",
+      "current_import_sha256": "4c25fd60a84776ce321c3353bd4bd920c4f0535b1dbc90ab5e73e6e4b2e10ece",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Expose the interactive bench as serveSpecimens() and specimen serve (#921)"
+      "import_reason": "Expose the interactive bench as serveSpecimens() and specimen serve (#921); serve.test.ts: accept the index page in place of 403 for a /@fs/ path on another Windows drive; serve.test.ts: accept the index page in place of 403 when Vite cannot reach the project through /@fs/ on Windows"
     },
     {
       "path": "foundations/specimen/src/serve.ts",
