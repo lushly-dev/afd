@@ -254,10 +254,13 @@
 			]
 		},
 		"single.journal-range-last": {
-			"status": "planned",
-			"note": "([#1597](https://github.com/lushly-dev/afd/issues/1597))",
-			"issue": "#1597",
-			"evidence": ["packages/cpp/include/afd/journal.hpp"]
+			"status": "yes",
+			"note": "([#1597](https://github.com/lushly-dev/afd/issues/1597)): `{.last = n}` on `MemoryJournalSink` and `FileJournalSink`; `read` fails for a negative one (`journal_range_error`)",
+			"evidence": [
+				"packages/cpp/include/afd/journal.hpp",
+				"packages/cpp/src/journal.cpp",
+				"packages/cpp/tests/journal_test.cpp"
+			]
 		},
 		"single.journal-append-order": {
 			"status": "yes",

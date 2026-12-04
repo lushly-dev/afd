@@ -87,6 +87,41 @@ TEST_CASE("FileJournalSink creates the file and its directory, and continues it"
     CHECK(range->at(0).command == "todo-list");
 }
 
+TEST_CASE("FileJournalSink reads the last entries of a range") {
+    TempDir dir;
+    afd::FileJournalSink sink(dir.path() / "session.jsonl");
+    for (int i = 0; i < 4; ++i) {
+        REQUIRE(sink.append(file_record("todo-create")).has_value());
+    }
+    const auto seqs = [&](afd::JournalRange range) {
+        auto entries = sink.read(range);
+        REQUIRE_MESSAGE(entries.has_value(), entries.error());
+        std::vector<std::int64_t> out;
+        for (const auto& entry : *entries) {
+            out.push_back(entry.seq);
+        }
+        return out;
+    };
+    CHECK(seqs({.last = 2}) == std::vector<std::int64_t>{3, 4});
+    CHECK(seqs({.to = 2, .last = 2}) == std::vector<std::int64_t>{1, 2});
+    CHECK(seqs({.last = 0}).empty());
+    const auto negative = sink.read({.last = -1});
+    REQUIRE_FALSE(negative.has_value());
+    CHECK(negative.error().find("JournalRange.last") != std::string::npos);
+}
+
+TEST_CASE("FileJournalSink refuses a negative last before reading the file") {
+    TempDir dir;
+    fs::create_directories(dir.path());
+    const fs::path corrupt = dir.path() / "corrupt.jsonl";
+    write_text(corrupt, "not json\n");
+    afd::FileJournalSink sink(corrupt);
+    // The range is refused, not the file: the error names `last`, not the bad line.
+    const auto negative = sink.read({.last = -1});
+    REQUIRE_FALSE(negative.has_value());
+    CHECK(negative.error().find("JournalRange.last") != std::string::npos);
+}
+
 TEST_CASE("FileJournalSink drops a torn last line and completes an unterminated entry") {
     TempDir dir;
     fs::create_directories(dir.path());

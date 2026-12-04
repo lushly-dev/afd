@@ -17,10 +17,10 @@
 #endif
 
 #include "detail/approval_admission.hpp"
-#include "detail/approval_tag.hpp"
 #include "detail/dispatch_id.hpp"
 #include "detail/exceptions.hpp"
 #include "detail/json_io.hpp"
+#include "detail/middleware_tag.hpp"
 #include "detail/random_unit.hpp"
 
 namespace afd {
@@ -397,30 +397,34 @@ CommandMiddleware create_telemetry_middleware(TelemetryOptions options) {
 
 CommandMiddleware compose_middleware(std::vector<CommandMiddleware> middlewares) {
     std::optional<detail::ApprovalMiddlewareTag> approval_tag;
+    std::optional<detail::JournalMiddlewareTag> journal_tag;
     for (const auto& mw : middlewares) {
-        if (detail::is_approval_middleware(mw)) {
+        if (!approval_tag && detail::is_approval_middleware(mw)) {
             approval_tag.emplace();
-            break;
+        }
+        if (!journal_tag && detail::is_journal_middleware(mw)) {
+            journal_tag.emplace();
         }
     }
     auto chain = std::make_shared<const std::vector<CommandMiddleware>>(std::move(middlewares));
-    return
-        [chain = std::move(chain), approval_tag](std::string_view name, const Json& input,
-                                                 CommandContext& context, const Next& outer_next) {
-            (void)approval_tag;
-            std::function<CommandResult(std::size_t)> dispatch;
-            dispatch = [&](std::size_t index) -> CommandResult {
-                if (index >= chain->size() || !(*chain)[index]) {
-                    return outer_next();
-                }
-                const Next next = [&, index] { return dispatch(index + 1); };
-                // A part the registry reaches through this composition is still the registry's
-                // (journal_replay.cpp, `live_secret`).
-                const detail::InheritRegistryNext inherit(context, outer_next, next);
-                return (*chain)[index](name, input, context, next);
-            };
-            return dispatch(0);
+    return [chain = std::move(chain), approval_tag,
+            journal_tag](std::string_view name, const Json& input, CommandContext& context,
+                         const Next& outer_next) {
+        (void)approval_tag;
+        (void)journal_tag;
+        std::function<CommandResult(std::size_t)> dispatch;
+        dispatch = [&](std::size_t index) -> CommandResult {
+            if (index >= chain->size() || !(*chain)[index]) {
+                return outer_next();
+            }
+            const Next next = [&, index] { return dispatch(index + 1); };
+            // A part the registry reaches through this composition is still the registry's
+            // (journal_replay.cpp, `live_secret`).
+            const detail::InheritRegistryNext inherit(context, outer_next, next);
+            return (*chain)[index](name, input, context, next);
         };
+        return dispatch(0);
+    };
 }
 
 std::vector<CommandMiddleware> default_middleware(DefaultMiddlewareOptions options) {

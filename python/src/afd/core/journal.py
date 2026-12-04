@@ -248,10 +248,17 @@ class JournalRange:
     Attributes:
         from_seq: First ``seq`` to include. Default: the start of the journal.
         to_seq: Last ``seq`` to include. Default: the end of the journal.
+        last: At most this many entries: the last ones between ``from_seq`` and
+            ``to_seq``, still in ``seq`` order. A whole number, 0 or more;
+            ``JournalRange(last=1)`` reads the journal's last entry, so a caller
+            that wants its last ``seq`` need not read the rest. Default: every
+            entry in the range. ``read`` raises :class:`ValueError` for one that
+            is not an ``int`` (a ``bool`` included), 0 or more.
     """
 
     from_seq: int | None = None
     to_seq: int | None = None
+    last: int | None = None
 
 
 class JournalSink(Protocol):
@@ -274,10 +281,30 @@ class JournalSink(Protocol):
 def select_journal_range(
     entries: Iterable[JournalEntry], range: JournalRange | None = None
 ) -> list[JournalEntry]:
-    """Entries of ``entries`` (in ``seq`` order) that fall in ``range``."""
+    """Entries of ``entries`` (in ``seq`` order) that fall in ``range``.
+
+    Raises:
+        ValueError: when ``range.last`` is not an ``int``, 0 or more.
+    """
+    last = _journal_range_last(range)
     start = range.from_seq if range and range.from_seq is not None else -math.inf
     end = range.to_seq if range and range.to_seq is not None else math.inf
-    return [entry for entry in entries if start <= entry.seq <= end]
+    selected = [entry for entry in entries if start <= entry.seq <= end]
+    if last is None:
+        return selected
+    # Clamped: a ``last`` past the range's length is the whole range, and
+    # ``selected[-0:]`` would be the whole range too, so slice from a start.
+    return selected[max(0, len(selected) - last) :]
+
+
+def _journal_range_last(range: JournalRange | None) -> int | None:
+    """``range.last``, checked: ``None`` for none."""
+    last = range.last if range else None
+    if last is None:
+        return None
+    if isinstance(last, bool) or not isinstance(last, int) or last < 0:
+        raise ValueError(f"JournalRange.last must be a whole number, 0 or more; got {last!r}")
+    return last
 
 
 class MemoryJournalSink:
@@ -724,6 +751,7 @@ class FileJournalSink:
             return entry
 
     async def read(self, range: JournalRange | None = None) -> list[JournalEntry]:
+        _journal_range_last(range)  # refuse a bad ``last`` before reading the file
         # Wait for pending appends so a read sees every entry appended before it.
         async with self._lock:
             return select_journal_range(self._read_file()[0], range)

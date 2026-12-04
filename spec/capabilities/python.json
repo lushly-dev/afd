@@ -244,10 +244,9 @@
 			]
 		},
 		"single.journal-range-last": {
-			"status": "planned",
-			"note": "([#1597](https://github.com/lushly-dev/afd/issues/1597))",
-			"issue": "#1597",
-			"evidence": ["python/src/afd/core/journal.py"]
+			"status": "yes",
+			"note": "([#1597](https://github.com/lushly-dev/afd/issues/1597)): `JournalRange(last=n)` on `MemoryJournalSink` and `FileJournalSink`; `ValueError` for one that is not an `int`, 0 or more",
+			"evidence": ["python/src/afd/core/journal.py", "python/tests/test_journal.py"]
 		},
 		"single.journal-append-order": {
 			"status": "yes",

@@ -163,6 +163,11 @@ TEST_CASE("contract-advertisement server and ignored vectors over stdio (#1927)"
             if (has_feature("idempotency")) {
                 reg_opts.idempotency = afd::IdempotencyOptions{};
             }
+            if (has_feature("journal")) {
+                // Exercise compose_middleware propagation too.
+                reg_opts.middleware.push_back(afd::compose_middleware(
+                    {afd::create_journal_middleware(std::make_shared<afd::MemoryJournalSink>())}));
+            }
             auto reg = afd::CommandRegistry::create(std::move(reg_opts));
             REQUIRE(reg.has_value());
             REQUIRE(!(*reg)->register_command(afd::CommandDefinition{
@@ -369,6 +374,7 @@ TEST_CASE("contract advertisement: throwing middleware copy ctor never terminate
     mw.should_throw = true;
     (*reg)->use(afd::CommandMiddleware(std::move(mw)));
     CHECK_FALSE((*reg)->has_approval_middleware());
+    CHECK_FALSE((*reg)->has_journal_middleware());
 
     auto server = afd::mcp::StdioServer::create(**reg, {.name = "throw-mw", .version = "1.0.0"});
     REQUIRE(server.has_value());
@@ -383,6 +389,65 @@ TEST_CASE("contract advertisement: throwing middleware copy ctor never terminate
     const auto& profiles =
         resp.at("result").at("_meta").at(std::string(afd::contract_meta_key)).at("profiles");
     CHECK_FALSE(profiles.contains("approvals"));
+    CHECK_FALSE(profiles.contains("journal"));
 }
 #endif
+
+// Each middleware kind has its own tag: an approval middleware is never taken for a journal one,
+// or the reverse, alone or inside compose_middleware.
+TEST_CASE("contract advertisement: approval and journal middleware are told apart") {
+    const auto profiles_of = [](afd::CommandRegistry& registry) {
+        auto server =
+            afd::mcp::StdioServer::create(registry, {.name = "kinds", .version = "1.0.0"});
+        REQUIRE(server.has_value());
+        const auto resp = afd_test::send_rpc(
+            **server, {{"jsonrpc", "2.0"},
+                       {"id", 1},
+                       {"method", "initialize"},
+                       {"params",
+                        {{"protocolVersion", "2025-11-25"},
+                         {"capabilities", afd::Json::object()},
+                         {"clientInfo", {{"name", "test"}, {"version", "0"}}}}}});
+        return resp.at("result").at("_meta").at(std::string(afd::contract_meta_key)).at("profiles");
+    };
+    const auto approval = [] {
+        auto mw = afd::create_approval_middleware(
+            afd::ApprovalMiddlewareOptions{.secrets = {std::string(32, 'a')}});
+        REQUIRE(mw.has_value());
+        return std::move(*mw);
+    };
+    const auto journal = [] {
+        return afd::create_journal_middleware(std::make_shared<afd::MemoryJournalSink>());
+    };
+
+    for (const bool composed : {false, true}) {
+        CAPTURE(composed);
+        auto approvals_only = afd::CommandRegistry::create();
+        REQUIRE(approvals_only.has_value());
+        (*approvals_only)->use(composed ? afd::compose_middleware({approval()}) : approval());
+        CHECK((*approvals_only)->has_approval_middleware());
+        CHECK_FALSE((*approvals_only)->has_journal_middleware());
+        const auto approval_profiles = profiles_of(**approvals_only);
+        CHECK(approval_profiles.contains("approvals"));
+        CHECK_FALSE(approval_profiles.contains("journal"));
+
+        auto journal_only = afd::CommandRegistry::create();
+        REQUIRE(journal_only.has_value());
+        (*journal_only)->use(composed ? afd::compose_middleware({journal()}) : journal());
+        CHECK((*journal_only)->has_journal_middleware());
+        CHECK_FALSE((*journal_only)->has_approval_middleware());
+        const auto journal_profiles = profiles_of(**journal_only);
+        // Advertised once C++ lists the profile (`single.journal-secret` is partial until #3233).
+        CHECK(journal_profiles.contains("journal") ==
+              afd::supported_profile_version("journal").has_value());
+        CHECK_FALSE(journal_profiles.contains("approvals"));
+    }
+
+    // One composition holding both: each is found, not only the first.
+    auto both = afd::CommandRegistry::create();
+    REQUIRE(both.has_value());
+    (*both)->use(afd::compose_middleware({approval(), journal()}));
+    CHECK((*both)->has_approval_middleware());
+    CHECK((*both)->has_journal_middleware());
+}
 #endif

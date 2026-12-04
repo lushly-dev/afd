@@ -108,6 +108,9 @@ Expected<JournalEntry> FileJournalSink::append(JournalRecord record) {
 }
 
 Expected<std::vector<JournalEntry>> FileJournalSink::read(JournalRange range) {
+    if (auto error = journal_range_error(range)) {
+        return unexpected(std::move(*error));
+    }
     const std::lock_guard lock(mutex_);
     auto contents = load();
     if (!contents) {
