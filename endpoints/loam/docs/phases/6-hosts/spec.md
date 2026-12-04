@@ -456,6 +456,12 @@ relay_session_idle_ms = 900000
 server_card = true
 ai_catalog = false
 agent_guide = false
+
+[backups]                              # 4.1; defaults shown
+enabled = true
+# directory = "/mnt/backups/loam"      # `backups/` in the data directory when absent
+interval_hours = 24                    # 1 to 168
+keep = 7                               # 1 to 365
 ```
 
 | Refusal | Code |
@@ -596,6 +602,7 @@ Each prints a `CommandResult` as JSON and exits with the AFD CLI's codes, as `lo
 | `journal.jsonl` | The server kernel's journal, and every relayed call's record ([8.4](#84-what-the-relay-records)) | `FileJournalSink` |
 | `auth.sqlite` | The provider's database, with `loamServerPlugin`'s tables | Better Auth |
 | `mail.jsonl` | The development profile's sent mail | The sink |
+| `backups/` | The server's own backups, unless `[backups] directory` names another place ([4.1](#41-the-servers-own-backups-3827-amended-2026-12-03)) | `start` |
 | `public/site/` | The written site, and nothing else under `public/` | `writeDeployment` |
 | `tls/` | The development profile's certificate and key | `dev` |
 | `secrets/` | The development profile's generated auth secret | `dev` |
@@ -609,7 +616,21 @@ Each prints a `CommandResult` as JSON and exits with the AFD CLI's codes, as `lo
 - **The journal** is AFD's `FileJournalSink`. It appends after `next()` (`journal.ts:259`, `:290`) and does not `fsync`, so after a crash the store can hold a write the journal lost, never the reverse while it stays one process: P6-H8's invariant is **"every project the journal holds is in the store; the store holds at most the in-flight count beyond it"**.
 - <a id="the-lock"></a>**The lock is the operating system's.** `start`, `dev` and `bootstrap` open `<data>/lock.sqlite` with `PRAGMA locking_mode = EXCLUSIVE`, the rollback journal (`journal_mode = DELETE`, never WAL, whose shared memory would not hold an exclusive lock across processes) and a busy timeout of 0, make one write, and keep the connection open for the process's life. A second process opens the file without error; **`SQLITE_BUSY` arrives on its first statement**, which is `HOST_DATA_LOCKED`. The lock ends with the process, however it ends, so a container's restart (where the server is pid 1) or a `SIGKILL` never leaves a stale lock. `.lock` is written beside it for `doctor` and people, and nothing reads it as a rule. **The data directory must be on a local filesystem, not NFS**, where SQLite's locks are unreliable; the guide says so.
 - **Postgres is reserved.** D32's single tenant and one process fit SQLite. A second writer, or a deployment past SQLite's measured limits, is a follow-up with its own adapter and the same contract.
-- **Backups** are the deployer's: `doctor` names the files, and the distribution guide says to copy `loam.sqlite` and `auth.sqlite` with SQLite's online backup or with the server stopped. Nothing in phase 6 automates it.
+- **Backups:** `doctor` names the files, `loam.sqlite` and `auth.sqlite`, and from 2026-12-03 the server makes its own ([4.1](#41-the-servers-own-backups-3827-amended-2026-12-03)). ~~Backups are the deployer's. Nothing in phase 6 automates it.~~
+
+### 4.1 The server's own backups (#3827, amended 2026-12-03)
+
+While `start` serves, the server backs up `loam.sqlite` and `auth.sqlite` ([#3827](https://github.com/lushly-dev/afd/issues/3827)), as the desktop's store does at each start (D182). `dev` does not: its data is thrown away.
+
+- **The schedule:** a backup as soon as it serves when the newest is `interval_hours` old or there is none, then one every interval. A server restarted within an interval makes no extra one. A set dated after the clock does not count, here or in `doctor`'s warning: it says nothing of how old the data is.
+- **A set** is a directory named by its start in UTC (`2026-12-03T04-00-00.000Z`), holding both databases or not existing. It is written as `.partial-<name>`, each copy passes `integrity_check` and is synced, and the directory is renamed last. Directories are 0700 and files 0600; on Windows a directory the server creates, and each set before it holds anything, gets the data directory's ACL.
+- **The copy** is `VACUUM INTO` from a read-only connection in a process of its own, with none of the server's environment and SQLite's temporary files in the set: one read transaction, which in WAL mode holds up no writer. It never takes or opens `lock.sqlite`, as `doctor` never does. Stopping the server ends it, and so does an hour: a database that takes longer to copy is not backed up, and the reason says so. The check opens the copy for writing, because `integrity_check` on a read-only connection does not check a table's `CHECK`.
+- **The two databases are copied one after the other,** `loam.sqlite` first, so each is one moment and `auth.sqlite`'s is the later: a person the store names, unless removed between the two copies, is in the set's accounts.
+- **Space:** a backup starts only when its volume has free the size of both databases with their WAL files, a tenth more and 64 MiB. The databases may be on that volume, and their writes would fail first.
+- **Retention:** after a set is made, the newest `keep` stay, the one just made always among them. A failed backup removes no earlier set, and no directory whose name is not a set's is ever removed but a `.partial-` one. An old set is renamed to `.partial-<name>` before it is removed, so no set ever holds half. One that cannot be removed is a `backup-cleanup-failed` event, and the new set stands. Two servers must not share a directory: each would count and remove the other's sets.
+- **A failure** is one `backup-failed` event in the log, with `HOST_BACKUP_FAILED`, SQLite's or the system's reason and a suggestion; the server keeps serving and tries again within the hour. `doctor` reports the directory, the number of sets and the newest one's time, writing nothing, and warns with `HOST_BACKUP_STALE` when the newest is over two intervals old, or there is none though both databases exist.
+- **The directory,** the default included, must be a directory and not a link to one (`HOST_CONFIG_INVALID`), owned by the server's account and private to it (`HOST_SECRET_PERMISSIONS`), and outside the written site, `--dist` and every app package (`DEPLOYMENT_PATH_INVALID`). The check reads this when the directory exists, and each backup reads its kind, owner and mode again before it writes. The default protects against a damaged database or a mistaken change, not a lost disk: the guide says to name another volume or copy the sets away.
+- **Not backed up:** `journal.jsonl`, the secrets and the configuration files. Restoring is by hand, with the server stopped ([the guide](../../guides/deploy.md#backups-and-restore)).
 
 ## 5. The development profile (milestone M1)
 
@@ -1239,6 +1260,7 @@ Each code has a suggestion and a unit or exit test. Host codes are in `@lushly-d
 | `HOST_DEPLOYMENT_KIND`, `HOST_IDENTITY_LOCAL` | 3.3 | Will not start | A version 4 file with `kind = "hosted"`; `provider` identity, or a static host or the desktop for a personal shell |
 | `HOST_DATA_LOCKED` | Section 4, 3.7 | Will not start; a bootstrap is refused | Another process holds the directory |
 | `HOST_NOT_BOOTSTRAPPED`, `HOST_ALREADY_BOOTSTRAPPED` | 3.1, 3.7 | `start` will not start; the bootstrap is refused | `loam-host bootstrap`; nothing, it is done |
+| `HOST_BACKUP_FAILED`, `HOST_BACKUP_STALE` | 4.1 | The log's `backup-failed`; `doctor`'s warning. The server keeps serving | Free the disk or fix the backups directory; it tries again within the hour |
 | `HOST_ORIGIN_SHARED` | 3.4 | A `check` warning | One deployment per origin |
 | `HOST_MODULE_RESERVED` | 3.1 | Will not start | Another module name |
 | `HOST_MISDIRECTED` | 3.2 | `421`, nothing run | Use the configured origin |
@@ -1729,7 +1751,7 @@ Section 14's browser bundle rows on `6da6dc4a`, each within the ceiling `budget.
 | 2026-11-09 | Phase 6 specification | Where the copilot runs relative to a person's data before the collaboration service: on the server it sees the server's records, not the person's documents (section 7); in a browser worker, its trust-record writes are `HUMAN_REQUIRED` in a hosted `provider` deployment (A6), so it changes projects only over MCP as a connected agent | Filed as [#913](https://github.com/lushly-dev/afd/issues/913) on 2026-11-09; noted in STATUS.md for phase 5 |
 | 2026-11-09 | Phase 6 specification | A browser MCP client on another origin cannot use `<base>mcp`, which serves no CORS (3.6). Decide whether a deployer may list client origins | Filed as [#3825](https://github.com/lushly-dev/afd/issues/3825) on 2026-12-02 |
 | 2026-11-09 | Phase 6 specification | Postgres, and a second server process, when a measurement or consumer asks (section 4) | Filed as [#3826](https://github.com/lushly-dev/afd/issues/3826) on 2026-12-02 |
-| 2026-11-09 | Phase 6 specification | Automated backups of `loam.sqlite` and `auth.sqlite` | Filed as [#3827](https://github.com/lushly-dev/afd/issues/3827) on 2026-12-02 |
+| 2026-11-09 | Phase 6 specification | Automated backups of `loam.sqlite` and `auth.sqlite` | Closed 2026-12-03 ([#3827](https://github.com/lushly-dev/afd/issues/3827)): `start` backs up both on a schedule ([4.1](#41-the-servers-own-backups-3827-amended-2026-12-03)) |
 | 2026-11-10 | Phase 6 step 2 | The development profile binds the shell and the sandbox on `127.0.0.1` only. `[::1]` is not checked for `HOST_PORT_TAKEN`, and a browser may resolve `localhost` to it: decide whether `dev` also binds, or refuses, `[::1]:<port>` | Filed as [#3828](https://github.com/lushly-dev/afd/issues/3828) on 2026-12-02 |
 | 2026-11-09 | Phase 6 step 1 | Build 3.2's Windows ACL check for secret files, the TLS key and the data directory, before any Windows host or the desktop lane depends on secrets; until then `HOST_SECRET_PERMISSIONS` refuses everything on Windows | Built 2026-11-13 (`loam-host`'s `acl.ts`): one PowerShell `Get-Acl` call a check reads every path's ACL by SID; an allow entry, inherited or explicit, granting read, write, append, `GENERIC_READ`, `GENERIC_WRITE`, `GENERIC_ALL`, change-permissions or take-ownership (any access, as POSIX's `0o077` refuses) to any SID but the owner, SYSTEM (S-1-5-18) and Administrators (S-1-5-32-544) is refused; deny entries never are; a failed read refuses |
 | 2026-11-09 | Phase 6 specification | Joining a hosted workspace from the desktop, with a passkey story for a webview (10.1) | Filed as [#3829](https://github.com/lushly-dev/afd/issues/3829) on 2026-12-02 |
@@ -1738,7 +1760,7 @@ Section 14's browser bundle rows on `6da6dc4a`, each within the ceiling `budget.
 | 2026-11-21 | Phase 6 step 4 | `startDevHost`'s `resources` and `accessTokenTtlSeconds` (5.2) need `createLoamAuthOptions` to take a second resource and a test-only access token lifetime; P3-H1 and P3-H4 need them | Done in phase 3's step 10 ([#2744](https://github.com/lushly-dev/afd/pull/2744)) |
 | 2026-11-21 | Phase 6 step 4 | Section 14's `tools/list` row: set its ceiling from the `Hosted development profile` job's logged samples, plus 25%, with the coordinator's approval | Filed as [#3830](https://github.com/lushly-dev/afd/issues/3830) on 2026-12-02 |
 | 2026-11-21 | Phase 6 step 4 | E8's listed-slug `project-create` over MCP on the hosted server, with a team instance's `projects` in the deployment: possible from this step, not yet a case | Done in phase 3's step 10 ([#2744](https://github.com/lushly-dev/afd/pull/2744), P3-H5(b)) |
-| 2026-11-22 | Phase 6 step 4 | The `loam-host` bin's `cli.ts` statically loads `loam-identity` and Better Auth through `bootstrap.ts` and `commands.ts`, so `loam-host dev` of a `local` deployment pays for them; P6-H1 measures the profile's child, which does not. Load `bootstrap` lazily in the bin | Filed as [#3831](https://github.com/lushly-dev/afd/issues/3831) on 2026-12-02 |
+| 2026-11-22 | Phase 6 step 4 | The `loam-host` bin's `cli.ts` statically loads `loam-identity` and Better Auth through `bootstrap.ts` and `commands.ts`, so `loam-host dev` of a `local` deployment pays for them; P6-H1 measures the profile's child, which does not. Load `bootstrap` lazily in the bin | Closed 2026-12-03 ([#3831](https://github.com/lushly-dev/afd/issues/3831)): `host-bootstrap` imports it when run. Loading the bin's modules took about 0.6 s, down from 2.5 s, on a shared Linux machine (1,464 modules to 252); P6-H1 holds that the bin's `dev` of a `local` deployment loads no sign-in provider and logs its cold start |
 | 2026-11-22 | Phase 6 step 5 | `agent-member-settle` writes each row by itself, so a store failure part-way leaves some agents suspended and others not; write the suspensions in one batch (the trust review, Astra) | Closed 2026-12-02 ([#3832](https://github.com/lushly-dev/afd/issues/3832)): `agent-member-settle` writes all suspensions in one atomic `store.batch` call (`agent-members.ts`) |
 | 2026-11-22 | Phase 6 step 5 | A boot whose deployment lists no app gives the kernel no host kind, so a `provider` shell decides routing by the port alone: give `readBoot` the projection's `host`, so the kernel refuses a port the projection does not back (the trust review) | Closed 2026-12-03 ([#3833](https://github.com/lushly-dev/afd/issues/3833)): `readBoot` reads whether the projection's `host` is `hosted`, and the kernel routes only then (14.3) |
 | 2026-11-22 | Phase 6 step 5 | The remover of a Better Auth removal is held in the provider's memory between its `before` hook and `afterRemoveMember`: right for one process; with a second server process (section 4's Postgres row) it needs the request's own context | Filed as [#3826](https://github.com/lushly-dev/afd/issues/3826) on 2026-12-02 |

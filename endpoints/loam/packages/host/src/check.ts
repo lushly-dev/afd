@@ -14,10 +14,12 @@ import {
 } from '@lushly-dev/loam-deployment';
 import { readServerConfig, type ServerConfigV1 } from '@lushly-dev/loam-manifest/server';
 import { copilotEndpointAllowed } from '@lushly-dev/loam-manifest/validate';
+import { backupsDirectory, backupsDirectoryFinding } from './backup.js';
+import { PUBLIC_DIRECTORY } from './data.js';
 import type { HostFinding } from './errors.js';
 import { metaPolicy } from './headers.js';
 import { validateSmtpUrl } from './mail.js';
-import { type ResolvedSecrets, resolveSecrets } from './secrets.js';
+import { accessFindings, type ResolvedSecrets, resolveSecrets } from './secrets.js';
 
 type Deployment = NonNullable<DeploymentAnalysis['deployment']>;
 
@@ -370,6 +372,44 @@ async function servedSecretFindings(
 	return findings;
 }
 
+/**
+ * Where backups go (4.1), the default included: a directory itself, private like the data directory, and outside
+ * everything that is served or rewritten.
+ */
+async function backupsFindings(
+	server: ServerConfigV1,
+	analysis: DeploymentAnalysis | undefined,
+	dist: string | undefined
+): Promise<HostFinding[]> {
+	const directory = backupsDirectory(server);
+	let access = await backupsDirectoryFinding(directory);
+	if (!access && process.platform === 'win32' && existsSync(directory))
+		[access] = accessFindings([{ path: directory, key: 'backups.directory', kind: 'directory' }]);
+	const real = await realish(directory);
+	const served = await Promise.all(
+		[
+			join(server.data, PUBLIC_DIRECTORY),
+			...(dist !== undefined ? [dist] : []),
+			...(analysis?.instances ?? []).map((instance) => instance.directory),
+		].map(realish)
+	);
+	return [
+		...(access ? [access] : []),
+		...(served.some((root) => isWithin(real, root))
+			? [
+					{
+						code: 'DEPLOYMENT_PATH_INVALID',
+						key: 'backups.directory',
+						message:
+							'`backups.directory` is inside the written site, `--dist` or an app package, which are served.',
+						suggestion:
+							'Use a directory of its own, such as one on another volume, or remove the key to use `backups/` in the data directory.',
+					},
+				]
+			: []),
+	];
+}
+
 function distFindings(dist: string): HostFinding[] {
 	const index = join(dist, 'index.html');
 	if (!existsSync(index)) {
@@ -434,6 +474,8 @@ export async function checkHost(options: CheckHostOptions): Promise<HostCheck> {
 	}
 	if (options.dist !== undefined) refusals.push(...distFindings(options.dist));
 	refusals.push(...(await servedSecretFindings(server, analysis, options.dist)));
+	if (read.backups.enabled)
+		refusals.push(...(await backupsFindings(server, analysis, options.dist)));
 	return {
 		refusals,
 		warnings,

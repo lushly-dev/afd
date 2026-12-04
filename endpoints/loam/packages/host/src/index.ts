@@ -3,6 +3,7 @@
  * only: nothing in `web`, `chrome` or `kernel` imports it.
  */
 
+export { BACKUP_FILES } from './backup.js';
 export {
 	BETTER_AUTH_OVERRIDES,
 	type CheckHostOptions,
@@ -41,8 +42,8 @@ export {
 	serverCardName,
 } from './discovery.js';
 export {
-	BACKUP_FILES,
 	type DataFile,
+	type DoctorBackups,
 	type DoctorBinding,
 	type DoctorMount,
 	type DoctorReport,

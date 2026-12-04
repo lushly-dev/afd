@@ -4,8 +4,9 @@
  * by SID, never by account name. POSIX reads the mode bits instead (`secrets.ts`).
  */
 
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { HostError, type HostFinding } from './errors.js';
 
 /** NT AUTHORITY\SYSTEM. */
@@ -229,21 +230,47 @@ foreach ($p in $paths) {
 export function restrictAcls(paths: readonly string[]): void {
 	if (paths.length === 0) return;
 	try {
-		execFileSync(powershell(), ['-NoProfile', '-NonInteractive', '-Command', RESTRICT_SCRIPT], {
-			env: { ...process.env, LOAM_ACL_PATHS: JSON.stringify(paths) },
+		execFileSync(powershell(), RESTRICT_ARGUMENTS, {
+			...restrictOptions(paths),
 			stdio: ['ignore', 'ignore', 'pipe'],
-			timeout: 60_000,
-			windowsHide: true,
 		});
 	} catch (cause) {
-		const first = String((cause as Error).message ?? cause).split(/\r?\n/)[0];
-		throw new HostError(
-			paths.map((path) => ({
-				code: 'HOST_SECRET_PERMISSIONS',
-				key: path,
-				message: `\`${path}\` could not be made private to this account on Windows (${first}).`,
-				suggestion: `Check that Windows PowerShell runs and that this account can change permissions on \`${path}\`. The owner must be this account, SYSTEM or Administrators. Then rerun the command.`,
-			}))
-		);
+		throw restrictError(paths, cause);
 	}
+}
+
+/** `restrictAcls` while the server serves: the event loop goes on, and `signal` ends the call. */
+export async function restrictAclsAsync(
+	paths: readonly string[],
+	signal?: AbortSignal
+): Promise<void> {
+	if (paths.length === 0) return;
+	try {
+		await promisify(execFile)(powershell(), RESTRICT_ARGUMENTS, {
+			...restrictOptions(paths),
+			...(signal ? { signal } : {}),
+		});
+	} catch (cause) {
+		throw restrictError(paths, cause);
+	}
+}
+
+const RESTRICT_ARGUMENTS = ['-NoProfile', '-NonInteractive', '-Command', RESTRICT_SCRIPT];
+
+const restrictOptions = (paths: readonly string[]) => ({
+	env: { ...process.env, LOAM_ACL_PATHS: JSON.stringify(paths) },
+	timeout: 60_000,
+	windowsHide: true,
+});
+
+function restrictError(paths: readonly string[], cause: unknown): HostError {
+	const first = String((cause as Error).message ?? cause).split(/\r?\n/)[0];
+	return new HostError(
+		paths.map((path) => ({
+			code: 'HOST_SECRET_PERMISSIONS',
+			key: path,
+			message: `\`${path}\` could not be made private to this account on Windows (${first}).`,
+			suggestion: `Check that Windows PowerShell runs and that this account can change permissions on \`${path}\`. The owner must be this account, SYSTEM or Administrators. Then rerun the command.`,
+		}))
+	);
 }

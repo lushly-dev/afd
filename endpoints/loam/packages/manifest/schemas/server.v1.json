@@ -197,6 +197,30 @@
 				}
 			},
 			"additionalProperties": false
+		},
+		"backups": {
+			"description": "The server's own backups of loam.sqlite and auth.sqlite while it runs (phase 6 specification, 4.1).",
+			"type": "object",
+			"properties": {
+				"enabled": {
+					"type": "boolean"
+				},
+				"directory": {
+					"type": "string",
+					"minLength": 1
+				},
+				"interval_hours": {
+					"type": "integer",
+					"minimum": 1,
+					"maximum": 168
+				},
+				"keep": {
+					"type": "integer",
+					"minimum": 1,
+					"maximum": 365
+				}
+			},
+			"additionalProperties": false
 		}
 	},
 	"required": ["server_version", "origin", "listen", "data"],

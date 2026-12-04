@@ -23,6 +23,14 @@ export function withAbsolutePaths(server: ServerConfigV1, base: string): ServerC
 	return {
 		...server,
 		data: at(server.data),
+		...(server.backups
+			? {
+					backups: {
+						...server.backups,
+						...(server.backups.directory ? { directory: at(server.backups.directory) } : {}),
+					},
+				}
+			: {}),
 		...(server.tls
 			? { tls: { cert_file: at(server.tls.cert_file), key_file: at(server.tls.key_file) } }
 			: {}),

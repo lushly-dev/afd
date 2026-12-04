@@ -31,6 +31,21 @@ import {
 } from './budget';
 import { BIN, hosted, loamHost, writtenPolicy } from './support';
 
+/**
+ * A module `--import`ed into the bin, which writes every module the process loads to `LOADED_MODULES`, a line each, as
+ * it loads them.
+ */
+const RECORD_LOADS = `data:text/javascript,${encodeURIComponent(`
+import { appendFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
+registerHooks({
+	load(url, context, next) {
+		appendFileSync(process.env.LOADED_MODULES, url + '\\n');
+		return next(url, context);
+	},
+});
+`)}`;
+
 const HTML = 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8';
 
 let host: DevHost;
@@ -188,7 +203,7 @@ describe('P6-H1: one command, one process', () => {
 		expect((await hosted(host, '/', { accept: HTML })).status).toBe(404);
 	});
 
-	it('P6-H1: the bin, `loam-host dev --deployment <file>`, from an empty directory prints its origin and serves the shell', async () => {
+	it('P6-H1: the bin, `loam-host dev --deployment <file>`, from an empty directory prints its origin and serves the shell, without loading the sign-in provider (#3831)', async () => {
 		const root = await mkdtemp(join(tmpdir(), 'loam-p6-h1-'));
 		try {
 			const deployment = join(root, 'loam.deployment.toml');
@@ -196,9 +211,13 @@ describe('P6-H1: one command, one process', () => {
 				deployment,
 				hostedDeploymentFile([], deploymentEntry('hello', await packApp('hello')))
 			);
-			const child = spawn(process.execPath, [BIN, 'dev', '--deployment', deployment], {
-				stdio: ['ignore', 'pipe', 'pipe'],
-			});
+			const loaded = join(root, 'loaded.txt');
+			const started = performance.now();
+			const child = spawn(
+				process.execPath,
+				['--import', RECORD_LOADS, BIN, 'dev', '--deployment', deployment],
+				{ stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, LOADED_MODULES: loaded } }
+			);
 			try {
 				let text = '';
 				child.stdout.on('data', (chunk: Buffer) => {
@@ -228,7 +247,18 @@ describe('P6-H1: one command, one process', () => {
 					'/',
 					{ accept: HTML }
 				);
+				const coldMs = performance.now() - started;
 				expect(answer.status, String(port)).toBe(200);
+				// Recorded only: section 14's row measures the profile's child, which never loads the bin.
+				console.log(`P6-H1 measurement: the bin's cold start ${Math.round(coldMs)} ms`);
+				// A `local` deployment has no sign-in provider, so nothing it starts loads one (#3831).
+				const modules = readFileSync(loaded, 'utf8').trim().split('\n');
+				expect(modules.some((url) => url.endsWith('/host/dist/dev.js'))).toBe(true);
+				expect(
+					modules.filter((url) =>
+						/better-auth|\/packages\/identity\/|\/host\/dist\/(bootstrap|provider)\.js$/.test(url)
+					)
+				).toEqual([]);
 			} finally {
 				const exited = once(child, 'exit');
 				child.kill('SIGTERM');

@@ -30,6 +30,9 @@ export type ServerLimitsV1 = Required<NonNullable<ServerConfigV1['limits']>>;
 /** `[discovery]` with every default filled in (3.2, Q2). */
 export type ServerDiscoveryV1 = Required<NonNullable<ServerConfigV1['discovery']>>;
 
+/** `[backups]` with every default filled in (4.1); `directory` has none here, since its default is in the data directory. */
+export type ServerBackupsV1 = Required<Omit<NonNullable<ServerConfigV1['backups']>, 'directory'>>;
+
 export const SERVER_LIMITS_V1: Readonly<ServerLimitsV1> = Object.freeze({
 	request_body_bytes: 1_048_576,
 	relay_response_bytes: 4_194_304,
@@ -50,12 +53,19 @@ export const SERVER_DISCOVERY_V1: Readonly<ServerDiscoveryV1> = Object.freeze({
 	agent_guide: false,
 });
 
+export const SERVER_BACKUPS_V1: Readonly<ServerBackupsV1> = Object.freeze({
+	enabled: true,
+	interval_hours: 24,
+	keep: 7,
+});
+
 export type ServerConfigRead =
 	| {
 			ok: true;
 			server: ServerConfigV1;
 			limits: ServerLimitsV1;
 			discovery: ServerDiscoveryV1;
+			backups: ServerBackupsV1;
 			warnings: ServerConfigRefusal[];
 	  }
 	| { ok: false; refusals: ServerConfigRefusal[]; warnings: ServerConfigRefusal[] };
@@ -75,6 +85,7 @@ export const SERVER_ADMITTED_KEYS_V1: Readonly<Record<string, readonly string[]>
 		'copilot',
 		'limits',
 		'discovery',
+		'backups',
 	],
 	'/tls': ['cert_file', 'key_file'],
 	'/sandbox': ['origin', 'listen'],
@@ -84,6 +95,7 @@ export const SERVER_ADMITTED_KEYS_V1: Readonly<Record<string, readonly string[]>
 	'/copilot/*': ['key_file', 'key_env', 'endpoint'],
 	'/limits': Object.keys(SERVER_LIMITS_V1),
 	'/discovery': Object.keys(SERVER_DISCOVERY_V1),
+	'/backups': [...Object.keys(SERVER_BACKUPS_V1), 'directory'],
 };
 
 function admittedFor(table: string): readonly string[] {
@@ -360,6 +372,11 @@ export function readServerConfig(json: unknown): ServerConfigRead {
 		server,
 		limits: { ...SERVER_LIMITS_V1, ...server.limits },
 		discovery: { ...SERVER_DISCOVERY_V1, ...server.discovery },
+		backups: {
+			enabled: server.backups?.enabled ?? SERVER_BACKUPS_V1.enabled,
+			interval_hours: server.backups?.interval_hours ?? SERVER_BACKUPS_V1.interval_hours,
+			keep: server.backups?.keep ?? SERVER_BACKUPS_V1.keep,
+		},
 		warnings: [],
 	};
 }
