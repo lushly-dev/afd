@@ -391,6 +391,36 @@
 			"entry": "hello"
 		},
 		{
+			"name": "a byte order mark after a start marker, before the content, in frontmatter",
+			"skills": [
+				{
+					"path": "hello",
+					"files": [
+						{
+							"path": "SKILL.md",
+							"text": "---\n--- \n\uFEFFnote: x\nname: hello\ndescription: Greets.\n---\n"
+						}
+					]
+				}
+			],
+			"entry": "hello"
+		},
+		{
+			"name": "a byte order mark after a YAML directive in frontmatter",
+			"skills": [
+				{
+					"path": "hello",
+					"files": [
+						{
+							"path": "SKILL.md",
+							"text": "---\n%YAML 1.2\n\uFEFF--- \nname: hello\ndescription: Greets.\n---\n"
+						}
+					]
+				}
+			],
+			"entry": "hello"
+		},
+		{
 			"name": "the same name under two prefixes",
 			"skills": [
 				{

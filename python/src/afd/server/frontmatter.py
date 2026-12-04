@@ -19,6 +19,9 @@ from typing import Any
 MAX_FRONTMATTER_DEPTH = 64
 """Nesting deeper than this is refused: frontmatter is metadata."""
 
+_BOM = "\N{ZERO WIDTH NO-BREAK SPACE}"
+"""The byte order mark, U+FEFF."""
+
 # YAML 1.2 Core Schema plain-scalar patterns (YAML 1.2.2, §10.3.2).
 _NULL_VALUES = frozenset({"", "null", "Null", "NULL", "~"})
 _TRUE_VALUES = frozenset({"true", "True", "TRUE"})
@@ -75,26 +78,36 @@ def _strip_outer_byte_order_marks(yaml_text: str) -> str:
 
     YAML 1.2 (section 5.2) allows one at the start of the stream and before a document or a comment
     outside it: before the first content (or a ``---`` or ``%`` directive line), or after a ``...``
-    line. One mark per line at most is dropped, here alone: the scanner drops none. Each other line
-    is kept as it is.
+    line. One mark per line at most is dropped, here alone: the scanner drops none. A mark that
+    starts a line inside the document before its first content (after a ``---`` line or a
+    directive) is refused, as YAML 1.2 forbids it there (#4082). One after the first content is
+    kept as text.
+
+    Raises:
+        FrontmatterError: When a mark starts a line between a ``---`` line or directive and the
+            document's first content.
     """
     if "\ufeff" not in yaml_text:
         return yaml_text
-    started = ended = directive_seen = False
+    started = ended = directive_seen = content_seen = False
     out: list[str] = []
     # Lines end where the scanner's do: at LF, CRLF or a bare CR.
     for raw in re.split(r"(?<=\n)|(?<=\r)(?!\n)", yaml_text):
         if raw.startswith("\ufeff") and ((not started and not directive_seen) or ended):
             raw = raw[1:]
+        elif raw.startswith(_BOM) and not content_seen:
+            raise FrontmatterError("a byte order mark is not allowed inside a YAML document")
         line = raw.rstrip("\r\n")
         if not started and not ended and line.startswith("%"):
             directive_seen = True
         elif _is_marker(line, "---"):
             started = True
+            # A flow mapping may follow the marker on its line (`--- {a: b}`).
+            content_seen = content_seen or not _is_blank_or_comment(line[3:])
         elif _is_marker(line, "..."):
             ended = True
         elif not _is_blank_or_comment(line):
-            started = True
+            started = content_seen = True
         out.append(raw)
     return "".join(out)
 

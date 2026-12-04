@@ -123,6 +123,32 @@ describe('parseFrontmatter', () => {
 		);
 	});
 
+	const bom = String.fromCharCode(0xfeff);
+
+	it.each([
+		`--- \n${bom}a: b`,
+		`--- \n# c\n${bom}a: b`,
+		`--- \n\n${bom}# c\na: b`,
+		`%YAML 1.2\n${bom}--- \na: b`,
+		`%YAML 1.2\n${bom}# c\n--- \na: b`,
+		`--- \r\n${bom}a: b`,
+		// A bare CR ends no line for the `yaml` library, so `content` is part of the comment.
+		`--- \n# note\rcontent\n${bom}a: b`,
+	])('refuses a byte order mark inside the document before its content (#4082): %j', (yaml) => {
+		expect(() => parseFrontmatter(`---\n${yaml}\n---\n`)).toThrow(
+			'a byte order mark is not allowed inside a YAML document'
+		);
+	});
+
+	it('keeps a byte order mark outside the document or after its first content', () => {
+		expect(parseFrontmatter(`---\n# c\n${bom}a: b\n---\n`)).toEqual({ a: 'b' });
+		expect(parseFrontmatter(`---\na: b\n...\n${bom}# c\n---\n`)).toEqual({ a: 'b' });
+		expect(parseFrontmatter(`---\na: b\nc: |\n  ${bom}d\n---\n`)).toEqual({
+			a: 'b',
+			c: `${bom}d\n`,
+		});
+	});
+
 	it('needs both fences', () => {
 		expect(() => parseFrontmatter('name: a\n')).toThrow('begin');
 		expect(() => parseFrontmatter('# title\n---\nname: a\n---\n')).toThrow('begin');
