@@ -428,13 +428,19 @@ export async function createLateParts(
 	const provider = deps.identity?.mode === 'provider';
 	/**
 	 * The deployment's host kind (phase 6 specification, 3.3), decided apart from its apps: a deployment the kernel was
-	 * given names it at once, a version 4 file by its `host` and an older one `static`; with a boot, the projection
-	 * stage B's loader reads names it. Unknown until then, and for good when the loader fails or the boot lists no app.
+	 * given names it at once, a version 4 file by its `host` and an older one `static`. A boot decides it from
+	 * `readBoot`'s `hosted`: `hosted` when its projection's host names it, otherwise `static` (the desktop is not told
+	 * apart, as only `hosted` refuses), so a boot that lists no app, or whose loader fails, keeps what it read (#3975).
+	 * Stage B's loader corrects it from the projection it reads. Unknown only to a kernel given neither, which fails closed.
 	 */
 	let hostKind: 'static' | 'hosted' | 'desktop' | undefined = deps.deployment
 		? ((deps.deployment as { host?: { kind: 'static' | 'hosted' | 'desktop' } }).host?.kind ??
 			'static')
-		: undefined;
+		: deps.boot
+			? deps.boot.hosted
+				? 'hosted'
+				: 'static'
+			: undefined;
 	/**
 	 * Section 13's hosted `provider` deployment refusal: true only in a browser without step 16's server routing
 	 * (P4-E17 tests without `serverCall`, or replay of pre-step-16 hosted journals). False on the server itself

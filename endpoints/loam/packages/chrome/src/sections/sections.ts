@@ -12,6 +12,10 @@ import type { LoamShell } from '../elements/shell.js';
 import { LoamProjectsSection, projectsSectionDefinition } from './projects-section.js';
 
 const NAME = projectsSectionDefinition.name;
+/** `focus-fallback.ts`'s properties of `loam-main`, written here so this chunk shares no module with first paint (2.4). */
+const FOCUS_SECTION_FROM = 'loamFocusFrom';
+/** Each main's count of marks set, so an answer tells its own mark from a newer one holding the same element. */
+const generations = new WeakMap<HTMLElement, number>();
 const PARTS = ['sidebar', 'inspector', 'panel'] as const;
 const toggleTitle = (part: string): string => `Projects has no ${part}`;
 
@@ -70,11 +74,16 @@ function markToggles(shell: LoamShell, on: boolean): void {
 	}
 }
 
+/** As `deepActiveElement`, written here so this chunk shares no module with first paint (2.4). */
+function deepActive(doc: Document): Element | null {
+	let active = doc.activeElement;
+	while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+	return active;
+}
+
 /** Whether focus has nowhere a person put it: the page, main, or main's own landing. */
 function focusLost(shell: LoamShell, main: HTMLElement, section: Element): boolean {
-	// As `deepActiveElement`, written here so this chunk shares no module with first paint (2.4).
-	let active = shell.ownerDocument.activeElement;
-	while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+	const active = deepActive(shell.ownerDocument);
 	return (
 		active === null ||
 		active === shell.ownerDocument.body ||
@@ -93,7 +102,46 @@ const queues = new WeakMap<LoamShell, Promise<void>>();
 export function syncSection(shell: LoamShell): Promise<void> {
 	const next = (queues.get(shell) ?? Promise.resolve()).then(() => sync(shell)).catch(reportError);
 	queues.set(shell, next);
+	const main = shell.shadowRoot?.querySelector<HTMLElement>('loam-main');
+	if (main && !generations.has(main)) {
+		generations.set(main, 0);
+		// Each mark set from now on is answered at once, a mark set before this chunk loaded as well.
+		let from: unknown;
+		const set = (value: unknown) => {
+			from = value;
+			const generation = (generations.get(main) ?? 0) + 1;
+			generations.set(main, generation);
+			if (value !== undefined) void focusAsked(shell, main, generation);
+		};
+		const before = (main as unknown as Record<string, unknown>)[FOCUS_SECTION_FROM];
+		Object.defineProperty(main, FOCUS_SECTION_FROM, { configurable: true, get: () => from, set });
+		set(before);
+	}
 	return next;
+}
+
+/**
+ * `focusMainHeading`'s mark, answered once every sync asked so far has run, so a section mid-render is never
+ * focused before it shows its view: the state read again, a section in main focused when focus is still where the
+ * mark says or lost, and a section still to come left to its sync, which takes the mark (#3918). A mark set
+ * meanwhile, or taken by a sync, ends this answer.
+ */
+async function focusAsked(shell: LoamShell, main: HTMLElement, generation: number): Promise<void> {
+	await queues.get(shell);
+	const marks = main as unknown as Record<string, unknown>;
+	if (generations.get(main) !== generation) return;
+	const from = marks[FOCUS_SECTION_FROM];
+	const state = await shell.readState().catch(() => undefined);
+	if (generations.get(main) !== generation) return;
+	if (state?.section !== 'projects' || state.active !== null) {
+		marks[FOCUS_SECTION_FROM] = undefined;
+		return;
+	}
+	const section = main.querySelector<LoamProjectsSection>(NAME);
+	if (!section) return;
+	marks[FOCUS_SECTION_FROM] = undefined;
+	if (from === deepActive(shell.ownerDocument) || focusLost(shell, main, section))
+		section.focusHeading();
 }
 
 async function sync(shell: LoamShell): Promise<void> {
@@ -103,6 +151,8 @@ async function sync(shell: LoamShell): Promise<void> {
 	const state = await shell.readState();
 	const held = main.querySelector<LoamProjectsSection>(NAME);
 	if (state.section !== 'projects' || state.active !== null) {
+		// The person moved on before the section came: nothing waits for its heading.
+		(main as unknown as Record<string, unknown>)[FOCUS_SECTION_FROM] = undefined;
 		if (!held) return;
 		const hadFocus = held.matches(':focus-within');
 		held.remove();
@@ -138,7 +188,14 @@ async function sync(shell: LoamShell): Promise<void> {
 		state.scope.project !== undefined && state.project !== null && state.path === '';
 	const view = inProject ? 'home' : 'list';
 	const moved = entering || view !== section.view || state.scope.project !== section.project?.id;
-	const lost = focusLost(shell, main, section);
+	// A person's choice that left an app asked for the section's heading before the section came (#3918): it is
+	// theirs while focus is still where it waited, the switcher's button included, which a compact dialog's close
+	// returns it to. Focus the person moved since keeps its place, so a mark left behind moves nothing.
+	const marks = main as unknown as Record<string, unknown>;
+	const from = marks[FOCUS_SECTION_FROM];
+	marks[FOCUS_SECTION_FROM] = undefined;
+	const asked = from !== undefined && from === deepActive(shell.ownerDocument);
+	const lost = asked || focusLost(shell, main, section);
 	await section.show(
 		view,
 		inProject ? (state.project as ProjectV1) : null,

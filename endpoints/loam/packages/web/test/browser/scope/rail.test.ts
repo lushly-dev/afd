@@ -351,14 +351,137 @@ describe('P2-E3: two projects, and an app at each level', () => {
 		await expect.poll(async () => (await stateOf(page)).section).toBe('projects');
 		expect((await stateOf(page)).active).toBeNull();
 		await expect.poll(() => new URL(page.url()).pathname).toBe('/personal/~/projects');
-		// Focus can pass main's landing heading on its way, as the section arrives after the switcher's focus under
-		// load (#3797): wait for the section's own heading, in its shadow root, not main's landing.
+		// The section can arrive after the switcher closes under load (#3797): wait for its own heading, in its
+		// shadow root, not main's landing, which focus no longer passes on the way (#3918).
 		await expect
 			.poll(() => focused(page))
 			.toMatchObject({ tag: 'h1', hosts: expect.arrayContaining(['loam-projects-section']) });
 		expect(await focused(page)).toMatchObject({ tag: 'h1', label: 'Projects' });
 		expect((await focused(page)).hosts).toContain('loam-projects-section');
 		expect(await switcher.getAttribute('aria-expanded')).toBe('false');
+		await opened.context.close();
+	});
+
+	it('moves focus once, to the projects section’s heading, when All projects leaves an app and the section renders late (#3918)', async () => {
+		const opened = await withProjects();
+		const { page } = opened;
+		await openApp(page, 'hello');
+		// Every focus target from here on, and the kernel's reads after `section-open` held, as a loaded machine
+		// runs them (#3797), so the section reaches main well after the switcher has closed.
+		await page.evaluate(() => {
+			const record = window as unknown as { focusTargets: Array<{ tag: string; hosts: string[] }> };
+			record.focusTargets = [];
+			document.addEventListener(
+				'focusin',
+				() => {
+					let element: Element | null = document.activeElement;
+					const hosts: string[] = [];
+					while (element?.shadowRoot?.activeElement) {
+						hosts.push(element.tagName.toLowerCase());
+						element = element.shadowRoot.activeElement;
+					}
+					record.focusTargets.push({ tag: element?.tagName.toLowerCase() ?? '', hosts });
+				},
+				{ capture: true }
+			);
+			const shell = document.querySelector('loam-shell') as unknown as {
+				kernel: { call(name: string, ...rest: unknown[]): Promise<unknown> };
+			};
+			const kernel = shell.kernel;
+			const call = kernel.call.bind(kernel);
+			// The first state read after `section-open`, the URL's, which loads and starts the section's sync, held
+			// longest, so the switcher's read answers first and the section comes after it.
+			let reads = -1;
+			kernel.call = async (name, ...rest) => {
+				if (reads >= 0 && (name === 'scope-get' || name === 'section-get'))
+					await new Promise((resolve) => setTimeout(resolve, reads++ < 2 ? 1200 : 400));
+				const answer = await call(name, ...rest);
+				if (name === 'section-open') reads = 0;
+				return answer;
+			};
+		});
+		await page.locator('loam-rail loam-project-switcher button').click();
+		await page
+			.locator('loam-rail loam-project-list violet-option', { hasText: 'All projects' })
+			.click();
+		await expect
+			.poll(() => focused(page))
+			.toMatchObject({ tag: 'h1', hosts: expect.arrayContaining(['loam-projects-section']) });
+		const targets = await page.evaluate(
+			() =>
+				(window as unknown as { focusTargets: Array<{ tag: string; hosts: string[] }> })
+					.focusTargets
+		);
+		// Main's landing heading is in main's own shadow root; the section's is in the section's.
+		expect(
+			targets.filter(({ tag, hosts }) => tag === 'h1' && hosts.at(-1) === 'loam-main')
+		).toEqual([]);
+		expect(targets.filter(({ tag }) => tag === 'h1')).toHaveLength(1);
+		await opened.context.close();
+	});
+
+	it('leaves nothing behind when an app opens before the late section came, so a later section-open keeps focus where it is (#3918)', async () => {
+		const opened = await withProjects();
+		const { page } = opened;
+		await openApp(page, 'hello');
+		await page.evaluate(() => {
+			const shell = document.querySelector('loam-shell') as unknown as {
+				kernel: { call(name: string, ...rest: unknown[]): Promise<unknown> };
+			};
+			// As the case above: the URL's read held longest, so the switcher marks main before the section comes.
+			const flags = window as unknown as { reads: number };
+			flags.reads = -1;
+			const kernel = shell.kernel;
+			const call = kernel.call.bind(kernel);
+			kernel.call = async (name, ...rest) => {
+				if (flags.reads >= 0 && (name === 'scope-get' || name === 'section-get'))
+					await new Promise((resolve) => setTimeout(resolve, flags.reads++ < 2 ? 1200 : 400));
+				const answer = await call(name, ...rest);
+				if (name === 'section-open' && flags.reads === -1) flags.reads = 0;
+				return answer;
+			};
+		});
+		const mark = () =>
+			page.evaluate(
+				() =>
+					(
+						document
+							.querySelector('loam-shell')
+							?.shadowRoot?.querySelector('loam-main') as unknown as
+							| Record<string, unknown>
+							| undefined
+					)?.loamFocusFrom !== undefined
+			);
+		await page.locator('loam-rail loam-project-switcher button').click();
+		await page
+			.locator('loam-rail loam-project-list violet-option', { hasText: 'All projects' })
+			.click();
+		// The choice asked for the section's heading; before the section comes, the person opens an app.
+		await expect.poll(mark).toBe(true);
+		await kernelCall(page, 'app-open', { instance: 'tally' });
+		await page.evaluate(() => {
+			(window as unknown as { reads: number }).reads = -2;
+		});
+		await expect.poll(async () => (await stateOf(page)).active).toBe('tally');
+		await surfacesIdle(page);
+		// Later, with focus on the rail's switcher, where the person put it, the section opens by another path.
+		await page.locator('loam-rail loam-project-switcher button').focus();
+		const before = await focused(page);
+		expect(before.tag).toBe('button');
+		await kernelCall(page, 'section-open', { section: 'projects' });
+		await expect
+			.poll(() =>
+				page.evaluate(
+					() =>
+						document
+							.querySelector('loam-shell')
+							?.shadowRoot?.querySelector('loam-main loam-projects-section') !== null
+				)
+			)
+			.toBe(true);
+		await settle(page);
+		expect(await focused(page)).toEqual(before);
+		expect(await mark()).toBe(false);
 		await opened.context.close();
 	});
 

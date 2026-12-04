@@ -579,7 +579,7 @@ describe('the trust review of step 10', () => {
 		['static', 10],
 		['hosted', 50],
 	] as const)(
-		'reads no stored row before a %s provider boot knows its host, and reads again once it does (R3)',
+		"reads the stored row as a %s provider boot's `hosted` says from the start, and again once stage B loads (R3, #3975)",
 		async (kind, after) => {
 			class Watched extends MemoryAdapter {
 				reads = 0;
@@ -631,6 +631,7 @@ describe('the trust review of step 10', () => {
 						},
 					],
 					identity: PROVIDER,
+					hosted: kind === 'hosted',
 				} as never,
 				appsLoader: () => {
 					asked = true;
@@ -639,12 +640,12 @@ describe('the trust review of step 10', () => {
 			});
 			kernels.push(parts.kernel);
 			const started = parts.kernel.startApps();
-			// The late load has read the limits while the host is unknown: the defaults, and no row read.
-			// Stage B asks its loader only once the late load, which reads the limits, has ended.
+			// The late load has read the limits with the host the boot named: a hosted one reads no row and keeps
+			// the defaults, a static one its row. Stage B asks its loader only once the late load has ended.
 			await expect.poll(() => asked).toBe(true);
 			expect(parts.kernel.lateFailure).toBeUndefined();
-			expect(store.reads).toBe(0);
-			expect(parts.limits.values().callsPerSecond).toBe(50);
+			expect(store.reads).toBe(kind === 'hosted' ? 0 : 1);
+			expect(parts.limits.values().callsPerSecond).toBe(after);
 			answer({
 				deployment: {
 					...scopedDeployment(),
@@ -655,7 +656,8 @@ describe('the trust review of step 10', () => {
 				ports: ports(),
 			});
 			await started;
-			expect(store.reads).toBe(kind === 'hosted' ? 0 : 1);
+			// Stage B's loader reads them again with the host its projection names.
+			expect(store.reads).toBe(kind === 'hosted' ? 0 : 2);
 			expect(parts.limits.values().callsPerSecond).toBe(after);
 		}
 	);
