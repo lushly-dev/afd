@@ -84,7 +84,8 @@ Code paths are relative to `endpoints/umbel/`.
     second stratum added (210 probes, n = 90), words 85 at `k` and fused 88, 88, 87, 88 and 87: the three at 88 pass
     by exactly the margin. Every count, the models and why they were chosen are in the
     [Ideas status](../../../../../docs/features/complete/ideas/STATUS.md#phase-0s-labelled-pairs-through-the-hosts-lane).
-    No lane is served on the owner's instance, and the pack's bands are unchanged pending the owner (its Q6).
+    No lane is served on the owner's instance. On these counts the owner confirmed the pack's bands unchanged on
+    2026-12-04 (the Ideas status's Q6).
   - **Revised 2026-11-11 after an independent review** by one reviewer, whose verdict was "approve after the
     blockers": four blockers and nine improvements, about sixty citations sampled and found correct. All thirteen
     are taken, two of them in a different way from the one proposed.
