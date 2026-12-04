@@ -12,6 +12,7 @@
 #include <system_error>
 #include <vector>
 
+#include "problem.hpp"
 #include <doctest.h>
 
 namespace {
@@ -56,7 +57,7 @@ void write_text(const fs::path& path, const std::string& text) {
 
 std::vector<std::int64_t> file_seqs(afd::FileJournalSink& sink) {
     auto entries = sink.read();
-    REQUIRE_MESSAGE(entries.has_value(), entries.error());
+    REQUIRE_MESSAGE(entries.has_value(), afd_test::problem(entries));
     std::vector<std::int64_t> out;
     for (const auto& entry : *entries) {
         out.push_back(entry.seq);
@@ -200,7 +201,7 @@ TEST_CASE("FileJournalSink clamps recorded hostile random samples and rejects in
 
     // Every recorded sample must survive FileJournalSink::read() without breaking the journal.
     const auto entries = sink->read();
-    REQUIRE_MESSAGE(entries.has_value(), entries.error());
+    REQUIRE_MESSAGE(entries.has_value(), afd_test::problem(entries));
     REQUIRE(entries->size() == 1);
     REQUIRE(entries->at(0).tape.has_value());
     REQUIRE(entries->at(0).tape->random.size() == 5);

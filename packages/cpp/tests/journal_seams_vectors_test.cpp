@@ -414,7 +414,7 @@ struct SummaryHarness {
                  }
                  return std::nullopt;
              }});
-        REQUIRE_MESSAGE(approval.has_value(), (approval ? "" : approval.error()));
+        REQUIRE_MESSAGE(approval.has_value(), afd_test::problem(approval));
         registry = std::make_shared<afd::CommandRegistry>(
             afd::CommandRegistryOptions{.middleware = {*approval}});
         const auto handler = [seen](const Json& input, afd::CommandContext& context) {

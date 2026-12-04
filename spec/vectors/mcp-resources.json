@@ -56,7 +56,7 @@
 				"files": [
 					{
 						"path": "SKILL.md",
-						"text": "---\nname: lint-rules\ndescription: Team lint rules. Use before committing.\nupdated: 2026-11-01\nseverity:\terror\nscope: {?\tpaths: [src,\ttests -]}\nnote: fix\tevery error\nwhen: {?ci: always}\nchecks: [? format, lint]\nsteps: run the linter\n  - then fix\nowners:\n  \tlint-team\nexample:\n  \t|2\n   keep this line indented\n---\n\nRun the linter, then fix every error.\n"
+						"text": "---\n%YAML 1.2\n--- \nname: lint-rules\ndescription: Team lint rules. Use before committing.\nupdated: 2026-11-01\nseverity:\terror\nscope: {?\tpaths: [src,\ttests -]}\nnote: fix\tevery error\nwhen: {?ci: always}\nchecks: [? format, lint]\nsteps: run the linter\n  - then fix\nowners:\n  \tlint-team\nexample:\n  \t|2\n   keep this line indented\n---\n\nRun the linter, then fix every error.\n"
 					}
 				]
 			}
@@ -107,8 +107,8 @@
 					"resources": [
 						{
 							"uri": "skill://acme/lint-rules/SKILL.md",
-							"digest": "sha256:5ce073e47a1b44900b59b6cacfbbfa581dd2069da2d80a584d4181252ba9ac92",
-							"size": 351
+							"digest": "sha256:b214419d51af699fa3511f6db00dc304b918101683cd320d0c9b293a7f73b6f5",
+							"size": 366
 						}
 					]
 				}
@@ -149,9 +149,9 @@
 					"name": "lint-rules",
 					"description": "Team lint rules. Use before committing.",
 					"mimeType": "text/markdown",
-					"size": 351,
+					"size": 366,
 					"_meta": {
-						"dev.afd/digest": "sha256:5ce073e47a1b44900b59b6cacfbbfa581dd2069da2d80a584d4181252ba9ac92"
+						"dev.afd/digest": "sha256:b214419d51af699fa3511f6db00dc304b918101683cd320d0c9b293a7f73b6f5"
 					}
 				}
 			]
@@ -183,7 +183,7 @@
 					{
 						"uri": "skill://acme/lint-rules/SKILL.md",
 						"mimeType": "text/markdown",
-						"text": "---\nname: lint-rules\ndescription: Team lint rules. Use before committing.\nupdated: 2026-11-01\nseverity:\terror\nscope: {?\tpaths: [src,\ttests -]}\nnote: fix\tevery error\nwhen: {?ci: always}\nchecks: [? format, lint]\nsteps: run the linter\n  - then fix\nowners:\n  \tlint-team\nexample:\n  \t|2\n   keep this line indented\n---\n\nRun the linter, then fix every error.\n"
+						"text": "---\n%YAML 1.2\n--- \nname: lint-rules\ndescription: Team lint rules. Use before committing.\nupdated: 2026-11-01\nseverity:\terror\nscope: {?\tpaths: [src,\ttests -]}\nnote: fix\tevery error\nwhen: {?ci: always}\nchecks: [? format, lint]\nsteps: run the linter\n  - then fix\nowners:\n  \tlint-team\nexample:\n  \t|2\n   keep this line indented\n---\n\nRun the linter, then fix every error.\n"
 					}
 				]
 			}
@@ -336,6 +336,21 @@
 						{
 							"path": "SKILL.md",
 							"text": "---\nname: hello\ndescription: Greets.\nnotes: 'Greets\npeople'\n---\n"
+						}
+					]
+				}
+			],
+			"entry": "hello"
+		},
+		{
+			"name": "a YAML directive with no start marker after it in frontmatter",
+			"skills": [
+				{
+					"path": "hello",
+					"files": [
+						{
+							"path": "SKILL.md",
+							"text": "---\n%YAML 1.2\nname: hello\ndescription: Greets.\n---\n"
 						}
 					]
 				}

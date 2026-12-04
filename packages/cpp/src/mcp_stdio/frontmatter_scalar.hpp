@@ -76,6 +76,16 @@ enum class BlockChomp { clip, strip, keep };
 /// A block scalar's text from its lines without their indentation, folded for `>`.
 [[nodiscard]] std::string join_block_scalar(const std::vector<std::string_view>& content_lines,
                                             bool folded, BlockChomp chomp);
+/// The directives read before a document's `--- ` line.
+struct Directives {
+    bool yaml = false;                    // a `%YAML` was read
+    std::vector<std::string> tag_handles; // the handles `%TAG` lines named
+};
+/// An error if `line`, which starts with `%`, is not a YAML 1.2 directive (section 6.8): `%YAML`
+/// with one version, `%TAG` with a handle and a prefix, or another name with any parameters, then
+/// at most a comment. A second `%YAML`, or a second `%TAG` for one handle, is refused too.
+[[nodiscard]] std::optional<std::string> directive_error(std::string_view line,
+                                                         Directives& directives);
 /// A plain scalar resolved with the YAML 1.2 Core Schema (section 10.3.2), refusing non-finite
 /// numbers.
 [[nodiscard]] Expected<Json> resolve_plain_scalar(std::string_view raw);

@@ -3,6 +3,7 @@
 #include <utility>
 
 #include "mcp_stdio/frontmatter.hpp"
+#include "problem.hpp"
 #include <doctest.h>
 
 // Named, not anonymous: unity builds combine test translation units.
@@ -39,7 +40,7 @@ TEST_CASE("YAML 1.2 Core scalar resolution keeps dates and YAML 1.1 booleans as 
                             "# Body\n";
 
     const auto parsed = parse_skill_frontmatter(doc);
-    REQUIRE_MESSAGE(parsed.has_value(), parsed.error());
+    REQUIRE_MESSAGE(parsed.has_value(), afd_test::problem(parsed));
     CHECK((*parsed)["date"] == "2026-11-01");
     CHECK((*parsed)["yes_str"] == "yes");
     CHECK((*parsed)["no_str"] == "no");
@@ -85,7 +86,7 @@ TEST_CASE("block mappings, sequences, flow collections, block scalars and CRLF f
                             "Body\r\n";
 
     const auto parsed = parse_skill_frontmatter(doc);
-    REQUIRE_MESSAGE(parsed.has_value(), parsed.error());
+    REQUIRE_MESSAGE(parsed.has_value(), afd_test::problem(parsed));
     CHECK((*parsed)["description"] == "First line second line.");
     CHECK((*parsed)["literal"] == "a\nb\n");
     CHECK((*parsed)["tags"] == Json::array({"alpha", "beta"}));
@@ -151,22 +152,22 @@ TEST_CASE("frontmatter refuses S2 violations: fences, tags, anchors, aliases, du
     CHECK_FALSE(parse_skill_frontmatter("---\na: hello # comment\n  world\n---\n").has_value());
 
     const auto ok_comment = parse_skill_frontmatter("---\na: b # ok: note\n---\n");
-    REQUIRE_MESSAGE(ok_comment.has_value(), ok_comment.error());
+    REQUIRE_MESSAGE(ok_comment.has_value(), afd_test::problem(ok_comment));
     CHECK((*ok_comment)["a"] == "b");
 
     const auto ok_blk_comment = parse_skill_frontmatter("---\na: | # ok\n  hi\n---\n");
-    REQUIRE_MESSAGE(ok_blk_comment.has_value(), ok_blk_comment.error());
+    REQUIRE_MESSAGE(ok_blk_comment.has_value(), afd_test::problem(ok_blk_comment));
     CHECK((*ok_blk_comment)["a"] == "hi\n");
 
     const auto ok_flow_pair =
         parse_skill_frontmatter("---\nmetadata: [role: editor, level: 2]\n---\n");
-    REQUIRE_MESSAGE(ok_flow_pair.has_value(), ok_flow_pair.error());
+    REQUIRE_MESSAGE(ok_flow_pair.has_value(), afd_test::problem(ok_flow_pair));
     CHECK((*ok_flow_pair)["metadata"] ==
           Json::array({Json{{"role", "editor"}}, Json{{"level", 2}}}));
 
     const auto ok_explicit =
         parse_skill_frontmatter("---\nname: demo\n? description\n: hello\n---\n");
-    REQUIRE_MESSAGE(ok_explicit.has_value(), ok_explicit.error());
+    REQUIRE_MESSAGE(ok_explicit.has_value(), afd_test::problem(ok_explicit));
     CHECK((*ok_explicit)["description"] == "hello");
 }
 
@@ -217,7 +218,7 @@ TEST_CASE("frontmatter accepts a tab that separates") {
     };
     for (const auto& [yaml, expected] : accepted) {
         const auto parsed = read(yaml);
-        REQUIRE_MESSAGE(parsed.has_value(), yaml, ": ", parsed.error());
+        REQUIRE_MESSAGE(parsed.has_value(), yaml, ": ", afd_test::problem(parsed));
         CHECK_MESSAGE(*parsed == expected, yaml);
     }
 }
@@ -320,12 +321,18 @@ TEST_CASE("frontmatter reads the YAML 1.2 forms of #3644") {
         {"# c\n\xEF\xBB\xBF"
          "a: b",
          Json{{"a", "b"}}},
+        // Directives may come before a `--- ` line, with comments among them.
+        {"%YAML 1.2\n--- \na: b", Json{{"a", "b"}}},
+        {"# c\n%YAML 1.2 # v\n\n%TAG !e! tag:e.com,2000:\n--- {a: b}", Json{{"a", "b"}}},
+        {"%FOO bar\n%YAML 1.1\n---\t# c\na: b", Json{{"a", "b"}}},
+        {"\xEF\xBB\xBF%YAML 1.2\n--- \na: b", Json{{"a", "b"}}},
+        {"a: |\n  %x", Json{{"a", "%x\n"}}},
         // A tab may precede a flow mapping that is the whole document.
         {"\t{a: b}", Json{{"a", "b"}}},
     };
     for (const auto& [yaml, expected] : accepted) {
         const auto parsed = read(yaml);
-        REQUIRE_MESSAGE(parsed.has_value(), yaml, ": ", parsed.error());
+        REQUIRE_MESSAGE(parsed.has_value(), yaml, ": ", afd_test::problem(parsed));
         CHECK_MESSAGE(*parsed == expected, yaml);
     }
     const std::string refused[] = {
@@ -368,6 +375,16 @@ TEST_CASE("frontmatter reads the YAML 1.2 forms of #3644") {
         "a: b\n--- ",
         "a: b\n...\n--- # c",
         "...",
+        // A directive needs a `--- ` line after it, comes before the document and is not
+        // repeated.
+        "%YAML 1.2",
+        "%YAML 1.2\na: b",
+        "%YAML 1.2\n...",
+        "%YAML 1.2\n%YAML 1.2\n--- \na: b",
+        "--- \n%YAML 1.2",
+        "a: b\n%x: y",
+        "a: b\n...\n%YAML 1.2",
+        " %YAML 1.2\n--- \na: b",
         // A lone `?` starts no flow scalar, and `|` and `>` start no plain one.
         "a: [?]",
         "a: [? ]",
@@ -408,12 +425,57 @@ TEST_CASE("frontmatter reads the YAML 1.2 forms of #3644") {
     const auto repeated = read("--- \na: 1\na: 2");
     REQUIRE_FALSE(repeated.has_value());
     CHECK(repeated.error() == "duplicate key 'a' in skill frontmatter (line 4)");
+    const auto after_directive = read("%YAML 1.2\n--- \na: 1\na: 2");
+    REQUIRE_FALSE(after_directive.has_value());
+    CHECK(after_directive.error() == "duplicate key 'a' in skill frontmatter (line 5)");
     // A flow sequence's explicit pair is a level of nesting, as its implicit one is.
     const auto nested = [&](std::size_t levels) {
         return read("a: " + std::string(levels, '[') + "? x" + std::string(levels, ']'));
     };
     CHECK(nested(62U).has_value());
     CHECK_FALSE(nested(63U).has_value());
+}
+
+TEST_CASE("frontmatter leaves a % within the document to the parser") {
+    // A flow mapping's scalar may continue on a line that starts with `%`.
+    for (const std::string yaml : {"{a: \"x\n%y\"}", "--- {a: 'x\n%y'}", "{a: x\n%y}"}) {
+        const auto parsed = parse_skill_frontmatter("---\n" + yaml + "\n---\n");
+        REQUIRE_MESSAGE(parsed.has_value(), yaml, ": ", afd_test::problem(parsed));
+        const Json expected{{"a", "x %y"}};
+        CHECK_MESSAGE(*parsed == expected, yaml);
+    }
+}
+
+TEST_CASE("frontmatter reads a directive only in YAML 1.2's form") {
+    const auto read = [](const std::string& yaml) {
+        return parse_skill_frontmatter("---\n" + yaml + "\n--- \na: b\n---\n");
+    };
+    const auto named = read("%TAG !e-1! tag:e.com,2000:\n%TAG !e_! !x%2F\n%YAMLX 1 2");
+    REQUIRE_MESSAGE(named.has_value(), afd_test::problem(named));
+    const Json expected{{"a", "b"}};
+    CHECK(*named == expected);
+    for (const std::string yaml :
+         {"%", "%YAML", "%YAML abc", "%YAML 1.2 extra", "%TAG !e!", "%TAG e tag:e.com,2000:"}) {
+        CHECK_MESSAGE(!read(yaml).has_value(), yaml);
+    }
+}
+
+TEST_CASE("frontmatter refuses a %TAG prefix that is not URI characters") {
+    for (const std::string prefix : {"{x", "x%zz", "x\xC3\xA9"}) {
+        CHECK_MESSAGE(
+            !parse_skill_frontmatter("---\n%TAG !e! " + prefix + "\n--- \na: b\n---\n").has_value(),
+            prefix);
+    }
+}
+
+TEST_CASE("frontmatter refuses a second %TAG for one handle") {
+    CHECK_FALSE(
+        parse_skill_frontmatter("---\n%TAG ! !foo\n%TAG ! !bar\n--- \na: b\n---\n").has_value());
+}
+
+TEST_CASE("frontmatter refuses a byte order mark between a directive and its start marker") {
+    CHECK_FALSE(
+        parse_skill_frontmatter("---\n%YAML 1.2\n\xEF\xBB\xBF--- \na: b\n---\n").has_value());
 }
 
 TEST_CASE("frontmatter names the SKILL.md line of a repeated key") {

@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "detail/hmac.hpp"
+#include "problem.hpp"
 #include <doctest.h>
 
 namespace {
@@ -75,7 +76,7 @@ struct Gate {
             };
         }
         auto middleware = afd::create_approval_middleware(std::move(options));
-        REQUIRE_MESSAGE(middleware.has_value(), (middleware ? "" : middleware.error()));
+        REQUIRE_MESSAGE(middleware.has_value(), afd_test::problem(middleware));
         outer.push_back(*middleware);
         registry = std::make_unique<afd::CommandRegistry>(
             afd::CommandRegistryOptions{.middleware = std::move(outer)});

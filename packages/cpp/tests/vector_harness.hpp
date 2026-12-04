@@ -27,6 +27,7 @@
 #include "afd/mcp_stdio.hpp"
 #endif
 
+#include "problem.hpp"
 #include <doctest.h>
 
 namespace afd_test {
@@ -39,7 +40,7 @@ inline constexpr const char* vector_language = "cpp";
 /// unguarded.
 template <typename Parsed>
 std::string parse_problem(const Parsed& parsed) {
-    return parsed.has_value() ? std::string() : parsed.error().message;
+    return problem(parsed);
 }
 
 /// One file under spec/vectors/ (AFD_VECTORS_DIR), parsed; the test fails if it cannot be.

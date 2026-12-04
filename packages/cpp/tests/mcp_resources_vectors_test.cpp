@@ -90,7 +90,7 @@ SkillCatalog catalog_from_json(const Json& skills_json, bool directory_read = fa
 TEST_CASE("R1 opt-in: default server declares neither resources nor skills nor prompts") {
     afd::CommandRegistry registry;
     auto server = StdioServer::create(registry);
-    REQUIRE_MESSAGE(server.has_value(), server.error());
+    REQUIRE_MESSAGE(server.has_value(), afd_test::problem(server));
 
     const Json disc = send_rpc(**server, "server/discover", Json::object(), true, 1);
     const Json& disc_caps = disc["result"]["capabilities"];
@@ -127,7 +127,7 @@ TEST_CASE("spec/vectors/mcp-resources.json catalog conformance over stdio in bot
         StdioServerOptions opts;
         opts.skills = catalog_from_json(catalog_spec.at("skills"));
         auto server = StdioServer::create(registry, std::move(opts));
-        REQUIRE_MESSAGE(server.has_value(), server.error());
+        REQUIRE_MESSAGE(server.has_value(), afd_test::problem(server));
 
         if (!modern) {
             init_legacy(**server);
@@ -256,9 +256,9 @@ TEST_CASE(
         opts.skills = catalog_from_json(fail_case.at("skills"));
         auto server = StdioServer::create(registry, std::move(opts));
         REQUIRE_MESSAGE(!server.has_value(), "expected catalog failure '" << name << "' to fail");
-        CHECK_MESSAGE(server.error().find(entry) != std::string::npos,
+        CHECK_MESSAGE(afd_test::problem(server).find(entry) != std::string::npos,
                       "case '" << name << "' expected error containing '" << entry
-                               << "', got: " << server.error());
+                               << "', got: " << afd_test::problem(server));
     }
 }
 
@@ -381,7 +381,7 @@ TEST_CASE("R2-R6 provider resources, ui:// apps, dynamic validation, contexts TT
     };
 
     auto server = StdioServer::create(registry, std::move(opts));
-    REQUIRE_MESSAGE(server.has_value(), server.error());
+    REQUIRE_MESSAGE(server.has_value(), afd_test::problem(server));
 
     // R3: contexts lower tools/list ttlMs to 0, but NEVER lower resources/list or skills/list!
     const Json tl = send_rpc(**server, "tools/list", Json::object(), true, 1);
@@ -453,7 +453,7 @@ TEST_CASE("S6 directory reads and S5 MIME table") {
         .directory_read = true,
     };
     auto server = StdioServer::create(registry, std::move(opts));
-    REQUIRE_MESSAGE(server.has_value(), server.error());
+    REQUIRE_MESSAGE(server.has_value(), afd_test::problem(server));
 
     // Capability advertises directoryRead: true on both eras.
     const Json disc = send_rpc(**server, "server/discover", Json::object(), true, 1);
@@ -606,7 +606,7 @@ TEST_CASE("skill_from_directory loads disk skills and enforces limits") {
     const auto u8 = base.generic_u8string();
     const std::string dir_str(reinterpret_cast<const char*>(u8.data()), u8.size());
     auto loaded = afd::mcp::skill_from_directory("disk-skill", dir_str);
-    REQUIRE_MESSAGE(loaded.has_value(), loaded.error());
+    REQUIRE_MESSAGE(loaded.has_value(), afd_test::problem(loaded));
     CHECK(loaded->path == "disk-skill");
     CHECK(loaded->files.size() == 2U);
 
@@ -627,7 +627,7 @@ TEST_CASE("skill_from_directory loads disk skills and enforces limits") {
     StdioServerOptions opts;
     opts.skills = SkillCatalog{.skills = {std::move(*loaded)}};
     auto server = StdioServer::create(registry, std::move(opts));
-    REQUIRE_MESSAGE(server.has_value(), server.error());
+    REQUIRE_MESSAGE(server.has_value(), afd_test::problem(server));
     const Json sl = send_rpc(**server, "skills/list", Json::object(), true, 1);
     REQUIRE(sl["result"]["skills"].size() == 1U);
     CHECK(sl["result"]["skills"][0]["uri"] == "skill://disk-skill/SKILL.md");
@@ -689,7 +689,7 @@ TEST_CASE("tool_meta and advertised_input_schema work across strategies, afd-det
         opts.tool_strategy = ToolStrategy::individual;
         opts.confirmations = ConfirmationMode::enforce;
         auto server = StdioServer::create(registry, std::move(opts));
-        REQUIRE_MESSAGE(server.has_value(), server.error());
+        REQUIRE_MESSAGE(server.has_value(), afd_test::problem(server));
 
         const Json tl = send_rpc(**server, "tools/list", Json::object(), true, 1);
         Json found;
@@ -725,7 +725,7 @@ TEST_CASE("tool_meta and advertised_input_schema work across strategies, afd-det
         StdioServerOptions opts;
         opts.tool_strategy = ToolStrategy::grouped;
         auto server = StdioServer::create(registry, std::move(opts));
-        REQUIRE_MESSAGE(server.has_value(), server.error());
+        REQUIRE_MESSAGE(server.has_value(), afd_test::problem(server));
 
         const Json tl = send_rpc(**server, "tools/list", Json::object(), true, 1);
         Json grp;
@@ -751,7 +751,7 @@ TEST_CASE("tool_meta and advertised_input_schema work across strategies, afd-det
         opts.tool_strategy = ToolStrategy::hybrid;
         opts.first_class_tools = std::vector<std::string>{"wrap-delete"};
         auto server = StdioServer::create(registry, std::move(opts));
-        REQUIRE_MESSAGE(server.has_value(), server.error());
+        REQUIRE_MESSAGE(server.has_value(), afd_test::problem(server));
 
         const Json tl = send_rpc(**server, "tools/list", Json::object(), true, 1);
         Json fc;
@@ -789,7 +789,7 @@ TEST_CASE("tool_meta and advertised_input_schema work across strategies, afd-det
         opts.tool_strategy = ToolStrategy::individual;
         opts.confirmations = ConfirmationMode::enforce;
         auto server = StdioServer::create(r2, std::move(opts));
-        REQUIRE_MESSAGE(server.has_value(), server.error());
+        REQUIRE_MESSAGE(server.has_value(), afd_test::problem(server));
         const Json tl = send_rpc(**server, "tools/list", Json::object(), true, 1);
         bool saw = false;
         for (const auto& t : tl["result"]["tools"]) {

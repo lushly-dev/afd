@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "problem.hpp"
 #include <doctest.h>
 
 namespace {
@@ -38,7 +39,7 @@ std::vector<std::string> lines_of(const std::string& text) {
 
 afd::Json json_of(const std::string& line) {
     auto parsed = afd::parse_bounded(line);
-    REQUIRE_MESSAGE(parsed.has_value(), parsed.error().message);
+    REQUIRE_MESSAGE(parsed.has_value(), afd_test::problem(parsed));
     return *parsed;
 }
 
@@ -77,7 +78,7 @@ std::vector<afd::ContextField> fixture_context_fields() {
 std::shared_ptr<afd::CommandRegistry> todo_registry(afd::CommandRegistryOptions options) {
     options.context_fields = fixture_context_fields();
     auto created = afd::CommandRegistry::create(std::move(options));
-    REQUIRE_MESSAGE(created.has_value(), created.error());
+    REQUIRE_MESSAGE(created.has_value(), afd_test::problem(created));
     std::shared_ptr<afd::CommandRegistry> registry = *created;
     auto todos = std::make_shared<std::map<std::string, afd::Json>>();
     auto order = std::make_shared<std::vector<std::string>>();
@@ -164,7 +165,7 @@ std::shared_ptr<afd::CommandRegistry> todo_registry(afd::CommandRegistryOptions 
 
 std::vector<afd::JournalEntry> parse_fixture() {
     auto entries = afd::parse_journal(fixture_text());
-    REQUIRE_MESSAGE(entries.has_value(), entries.error());
+    REQUIRE_MESSAGE(entries.has_value(), afd_test::problem(entries));
     return *entries;
 }
 

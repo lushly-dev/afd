@@ -1372,6 +1372,8 @@ Expected<Json> parse_skill_frontmatter(std::string_view content) {
     bool document_started = false; // at a `--- ` line or the first content
     bool content_seen = false;     // after the document's first content
     bool document_ended = false;   // after a `...` line
+    bool directive_seen = false;   // a `%` directive line before the document
+    frontmatter_scalar::Directives directives;
     while (pos <= content.size()) {
         const std::size_t nl = content.find('\n', pos);
         const bool has_nl = (nl != std::string_view::npos);
@@ -1390,12 +1392,25 @@ Expected<Json> parse_skill_frontmatter(std::string_view content) {
         // A byte order mark may start the YAML, or a line before or after its document.
         // One between a `--- ` line and the first content is inside the document, so refused.
         if (line.starts_with("\xEF\xBB\xBF")) {
-            if (!document_started || document_ended) {
+            if ((!document_started && !directive_seen) || document_ended) {
                 line.remove_prefix(3U);
             } else if (!content_seen) {
                 return unexpected(
                     std::string("a byte order mark is not allowed inside a YAML document"));
             }
+        }
+        // A `%` at a line's start before the document is a directive (`%YAML 1.2`, `%TAG ...`),
+        // which needs a `--- ` line after it. Within the document the parser reads the line.
+        if (!document_started && !document_ended && line.starts_with('%')) {
+            if (auto error = frontmatter_scalar::directive_error(line, directives)) {
+                return unexpected(std::move(*error));
+            }
+            directive_seen = true;
+            line = std::string_view(); // kept as a blank line, so line numbers hold
+        } else if (directive_seen && !document_started && !is_blank_or_comment(line) &&
+                   !(line.starts_with("---") && (line.size() == 3U || is_space_or_tab(line[3U])))) {
+            return unexpected(
+                std::string("a YAML directive must be followed by a '--- ' start marker"));
         }
         // Only a line's start can hold a document marker, wherever the line is.
         if (line.starts_with("---") && (line.size() == 3U || is_space_or_tab(line[3U]))) {
@@ -1428,6 +1443,10 @@ Expected<Json> parse_skill_frontmatter(std::string_view content) {
 
     if (!found_closing) {
         return unexpected(std::string("SKILL.md frontmatter is missing a closing '---' fence"));
+    }
+    if (directive_seen && !document_started) {
+        return unexpected(
+            std::string("a YAML directive must be followed by a '--- ' start marker"));
     }
 
     FrontmatterParser parser(std::move(lines));

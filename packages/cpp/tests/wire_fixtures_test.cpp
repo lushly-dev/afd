@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "json_schema_validator.hpp"
+#include "problem.hpp"
 #include <doctest.h>
 
 namespace {
@@ -39,14 +40,14 @@ afd::Json load(const std::string& name) {
     std::ifstream in(wire_dir() / name, std::ios::binary);
     const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
     auto parsed = afd::parse_bounded(text);
-    REQUIRE_MESSAGE(parsed.has_value(), name << ": " << parsed.error().message);
+    REQUIRE_MESSAGE(parsed.has_value(), name << ": " << afd_test::problem(parsed));
     return *parsed;
 }
 
 template <class T>
 T parse_as(const std::string& name, const afd::Json& original) {
     auto parsed = T::from_json(original);
-    REQUIRE_MESSAGE(parsed.has_value(), name << ": " << parsed.error());
+    REQUIRE_MESSAGE(parsed.has_value(), name << ": " << afd_test::problem(parsed));
     return *parsed;
 }
 
@@ -55,7 +56,7 @@ std::vector<afd::StreamChunk> parse_chunks(const std::string& name, const afd::J
     std::vector<afd::StreamChunk> chunks;
     for (const auto& item : original) {
         auto chunk = afd::stream_chunk_from_json(item);
-        REQUIRE_MESSAGE(chunk.has_value(), name << ": " << chunk.error());
+        REQUIRE_MESSAGE(chunk.has_value(), name << ": " << afd_test::problem(chunk));
         chunks.push_back(*chunk);
     }
     return chunks;

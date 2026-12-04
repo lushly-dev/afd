@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "problem.hpp"
 #include <doctest.h>
 
 namespace {
@@ -166,7 +167,7 @@ TEST_CASE("JournalEntry::from_json names the field it rejects") {
 TEST_CASE("parse_journal skips blank lines, accepts CRLF and names the bad line") {
     const std::string line = afd::wire::serialize(valid_entry());
     auto two = afd::parse_journal(line + "\r\n\n  \n" + line);
-    REQUIRE_MESSAGE(two.has_value(), two.error());
+    REQUIRE_MESSAGE(two.has_value(), afd_test::problem(two));
     CHECK(two->size() == 2);
     CHECK(afd::parse_journal("")->empty());
 

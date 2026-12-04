@@ -52,7 +52,7 @@ afd::CommandMiddleware gate(const afd::Json& vectors, const afd::Json& config,
         };
     }
     auto middleware = afd::create_approval_middleware(std::move(options));
-    REQUIRE_MESSAGE(middleware.has_value(), (middleware ? "" : middleware.error()));
+    REQUIRE_MESSAGE(middleware.has_value(), afd_test::problem(middleware));
     return *middleware;
 }
 
