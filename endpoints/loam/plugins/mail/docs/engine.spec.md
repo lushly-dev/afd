@@ -88,7 +88,7 @@ record what he added when he answered [section 16](#16-for-the-owner).
 | M15 | The engine is one program, `loam-mail`, from one crate, `loam_mail`. One process at a time owns the store | One writer keeps SQLite and the search index simple and makes "is it syncing" a question with one answer |
 | M16 | The engine has its own command line, in the same program. It adds no command line to the `afd` crate | The proposal left this open. A person must be able to sync, read and send with nothing else installed, and a terminal is where a person confirms a send until Loam can ([3.5](#35-commands-only-a-person-may-run)). `@lushly-dev/afd-cli` still reaches the engine over MCP like any client |
 | M17 | Agents reach the engine over MCP on a loopback HTTP port, each with its own token. Stdio is offered only when no server is running | Mail must sync with no client attached, so the server is long-lived, and a stdio child would be a second process on the store |
-| M18 | Commands only a person may run are exposed to `cli` alone, except four, which are also listed over MCP: `mail-draft-send`, `mail-replyset-send`, `mail-unsubscribe` and `mail-operation-approve` (released one step at a time from F2a). Each is held by its approval policy (`ApprovalPolicy::Required`) for every caller, and only the person at the terminal or an approver's evidence ([plugin.spec.md](plugin.spec.md#5-the-four-released-commands)) releases it. A caller that is not an approver gets `APPROVAL_REQUIRED` with no token. The approval's summary holds no content | Amended in step F2a (`plugin.spec.md` §5.4): the route by which a shell's approval reaches a mounted server now exists (AFD's approver carrier and Loam's 7.2) once Loam's desktop transport speaks MCP 2026-07-28. `rules.rs` enforces that only those four held commands may be exposed to `mcp` (never `agent` or `palette`, always `Required`) ([3.5](#35-commands-only-a-person-may-run)) |
+| M18 | Commands only a person may run are exposed to `cli` alone, except five, which are also listed over MCP: `mail-draft-send`, `mail-replyset-send`, `mail-unsubscribe` and `mail-operation-approve` (released one step at a time from F2a), and `mail-sender-screen-batch` (step F7f; the app's amendment, E3). Each is held by its approval policy (`ApprovalPolicy::Required`) for every caller, and only the person at the terminal or an approver's evidence ([plugin.spec.md](plugin.spec.md#5-the-released-commands)) releases it. A caller that is not an approver gets `APPROVAL_REQUIRED` with no token. The approval's summary holds no content | Amended in step F2a (`plugin.spec.md` §5.4): the route by which a shell's approval reaches a mounted server now exists (AFD's approver carrier and Loam's 7.2) once Loam's desktop transport speaks MCP 2026-07-28. `rules.rs` enforces that only those five held commands may be exposed to `mcp` (never `agent` or `palette`, always `Required`) ([3.5](#35-commands-only-a-person-may-run)) |
 | M19 | The log is a file per message, named by the hash of its bytes. SQLite holds what is derived, and the index holds the text | M3: one copy of the source, and everything else can be rebuilt from it by a command |
 | M20 | On IMAP, a message of 1 MiB or less is fetched whole. A larger one is fetched as its headers and text, and its attachments when someone opens them | In the census 99.8% of iCloud messages and 99.2% of Gmail's are 1 MiB or less, so nearly all mail is held whole, and a few large attachments do not slow a first sync. For Gmail's API see [5.5](#55-gmail) |
 | M21 | The engine does not encrypt its files itself in this version. They are readable only by the person's user account, and credentials are in the operating system's keychain | A key the engine could use unattended would sit beside the files it protects. Disk encryption covers a lost machine. A process running as the person can read the files either way. This is a choice the owner should see ([section 16](#16-for-the-owner)) |
@@ -344,16 +344,17 @@ Sending, unsubscribing, adding or removing an account, creating or revoking a to
 on a sender, changing the policy and approving what an agent proposed (M28) need a person. In
 this version (M18):
 
-- They are exposed to `cli` only (`mcp`, `agent` and `palette` are set false), except the four
+- They are exposed to `cli` only (`mcp`, `agent` and `palette` are set false), except the five
   released commands of [M18](#m18) (`mail-operation-approve` from step F2a; `mail-draft-send`,
-  `mail-unsubscribe` and `mail-replyset-send` in F2b and F3), which are exposed to `cli` and
-  `mcp` alone (`agent` and `palette` stay false) and always hold (`ApprovalPolicy::Required`). An
-  agent that names an unexposed command over MCP gets `COMMAND_NOT_FOUND`. For a released command,
-  a pre-approval middleware checks target state and revision/digest before any hold; a non-approver
-  calling over MCP receives `APPROVAL_REQUIRED` with `retryable: false`, a content-free summary,
-  the engine's suggestion, and no `details.approvalToken`. At the command line, if the person
-  omits a required `revision` or `digest`, the command line reads the preview first and fills it
-  in before running the command so the hold binds to what was shown.
+  `mail-unsubscribe` and `mail-replyset-send` in F2b and F3; `mail-sender-screen-batch` in F7f),
+  which are exposed to `cli` and `mcp` alone (`agent` and `palette` stay false) and always hold
+  (`ApprovalPolicy::Required`). An agent that names an unexposed command over MCP gets
+  `COMMAND_NOT_FOUND`. For a released command, a pre-approval middleware checks target state and
+  revision/digest before any hold; a non-approver calling over MCP receives `APPROVAL_REQUIRED` with
+  `retryable: false`, a content-free summary, the engine's suggestion, and no
+  `details.approvalToken`. At the command line, if the person omits a required `revision` or
+  `digest`, the command line reads the preview first and fills it in before running the command so
+  the hold binds to what was shown.
 - Each carries an approval policy, except `mail-sender-screen`, which is local and undoable and
   needs no prompt ([7.3](#73-the-persons-decisions)). The command line runs a command once and
   receives `APPROVAL_REQUIRED`. It then reads what will happen with the command's own preview
@@ -1263,9 +1264,9 @@ then the queue is ordered by date alone.
 
 A decision on a sender is in, out or undecided, and is the person's alone.
 
-- `mail-sender-screen` records one. It is a person's command, run at the terminal and, later,
-  in the app. It needs no approval prompt of its own beyond being unavailable over MCP: it is
-  local and undoable.
+- `mail-sender-screen` records one. It is a person's command, run at the terminal; in the app,
+  the person decides with `mail-sender-screen-batch` (step F7f). It needs no approval prompt of
+  its own beyond being unavailable over MCP: it is local and undoable.
 - An agent cannot decide. It can call `mail-sender-suggest`, which stores a suggestion with its
   proposer. A suggestion changes no class. The person accepts it with `mail-sender-accept`, a
   person's command, or drops it with `mail-sender-dismiss` (M28). A caller may have 20
@@ -1319,6 +1320,36 @@ A decision on a sender is in, out or undecided, and is the person's alone.
   copilot included, and Loam's entry keeps both dismissals from the copilot (the app's amendment,
   M49, Q3 (b); the plugin's specification, 8.3). The journal records the dismissal under the
   approver's token id, and the suggestion keeps its proposer.
+- **`mail-sender-screen-batch`** (step F7f; the app's amendment, E3, its Q1 (c)) records the
+  person's decisions on 1 to 19 known senders at once, each by its sender's id and `in`, `out` or
+  `undecided`, all of them or none, in one transaction. It is beside `mail-sender-screen`, which is
+  unchanged. It is held for approval every time (`ApprovalPolicy::Required`), listed over MCP and
+  released only by the person at the terminal or an approver's evidence, as the plugin's other
+  released commands are (its 5.1); Loam does not give it to the copilot (the app's amendment, 5.2).
+  Its preview, **`mail-sender-screen-batch-show`**, a read, gives each decision in the order asked
+  with the sender's id, the decision, the one now (`current`), how many held messages would change
+  class (`changes`), how many times the person has written to it (`written`, as `mail-sender-show`
+  counts it), and its address and name in a labelled part; and the `digest` of all of that. The
+  batch names the digest, which is checked before the hold and again under the same hold of the
+  store as the change, so a sender changed in between, by a decision or by its mail, is
+  `PREVIEW_CHANGED` and nothing is decided. It returns each decision with the one before
+  (`previous`), which a batch of them undoes, and how many held messages changed class, and their
+  total (`changed`). Every refusal comes before the hold: `VALIDATION_ERROR` for a missing
+  `decisions` or `digest`, a `decisions` that is not a list, or a decision that is not an object,
+  whose `sender` is not an integer or whose `decision` is not a word of at most 9 characters;
+  `INVALID_INPUT` for an empty list, a decision without `sender` or `decision`, a sender named
+  twice, more than 19, `mine` (an address is the person's at the terminal alone) or another word;
+  then `SCREENING_NOT_READY`, retryable, in the words above, checked before any sender is read,
+  since a rebuild empties the derived senders and a known sender would otherwise look unknown; then,
+  sender by sender in the order asked, `SENDER_NOT_FOUND`, or `INVALID_INPUT` for in or out on an
+  address that is the person's; then `PREVIEW_CHANGED`; and `PREVIEW_TOO_LARGE`. The bound, 19, is as many
+  decisions as Loam's confirmation shows whole (200 JSON values and 64 KiB, D175): the preview is 3
+  values and 10 for each decision, and 19 at the longest address and name a message gives a sender
+  (320 characters each) are within 64 KiB (`tests/f7f_bound_fits_the_shell.rs`). The approval's
+  summary counts the senders by decision and the held messages that change class, and holds no
+  address or name. At the terminal the command line reads the preview, fills in `digest`, and shows
+  each sender with its decision, what changes and its address and name, made safe as for
+  `mail-sender-accept`, before the summary and the question.
 - **`mail-sender-show`** gives the decision, how many of the sender's messages are in each class
   (null while screening waits), and its open suggestions; with a suggestion's id in place of a
   sender's, it is the preview. `mail-sender-list` gives each sender's decision, and filters to
@@ -2410,6 +2441,8 @@ says otherwise.
 | `mail-rebuild` | B | Local | cli | Under `serve` it runs in the server and reports through `mail-status` (step B5) |
 | `mail-sender-list`, `mail-sender-show` | C | Read | cli, mcp | Step C1 ([7.1](#71-senders)): the list paged by cursor, most recent first, with a domain and a written-to filter; one sender with its mailboxes and lists. Step C2 ([7.3](#73-the-persons-decisions)): each sender's decision; the list's `waiting` and `suggested` filters; the show's classes and suggestions, and the preview of a suggestion by its id |
 | `mail-sender-screen` | C | Local, undoable; a person | cli | No approval prompt ([7.3](#73-the-persons-decisions)). Step C2: in, out, mine or undecided, by a sender's id or a typed address |
+| `mail-sender-screen-batch` | F7f | Local, undoable; a person (released) | cli, mcp | The app's amendment, E3 ([7.3](#73-the-persons-decisions)): `{ decisions, digest }`, 1 to 19 decisions on known senders, each in, out or undecided, all or none; `ApprovalPolicy::Required`, pre-hold and under-hold digest check; returns each `previous` and `changed`. The command line reads the preview, fills in `digest` and asks |
+| `mail-sender-screen-batch-show` | F7f | Read | cli, mcp | The batch's preview ([7.3](#73-the-persons-decisions)): each decision with `current`, `changes`, `written` and the sender's address and name labelled as content, and `digest`; optional `digest` (`PREVIEW_CHANGED`); refuses as the batch does before its hold; 3 + 10·n JSON values, so 19 fit Loam's ceiling |
 | `mail-sender-suggest` | C | Local | cli, mcp | Changes no class. Step C2: in or out, at most 20 waiting for each caller |
 | `mail-sender-accept` | C | Local, undoable; a person | cli | Accepts an agent's suggestion (M28) |
 | `mail-sender-dismiss` | C, F7d | Local | cli, mcp | The person's or the proposer's. Step F7d (the app's amendment, E4): an approver's too, for any open suggestion ([7.3](#73-the-persons-decisions)) |
@@ -2515,7 +2548,7 @@ Beside the crate's own codes:
 | `STORE_NEWER` | The store's schema is newer than the program |
 | `STORE_FAILED` | The data directory, the log or the database refused; the message is the engine's own |
 | `INDEX_STALE` | The search index is older than the tables, or gone; `mail-rebuild` makes it again |
-| `ACCOUNT_NOT_FOUND`, `MAILBOX_NOT_FOUND`, `MESSAGE_NOT_FOUND`, `THREAD_NOT_FOUND`, `SENDER_NOT_FOUND`, `STORY_NOT_FOUND`, `OPERATION_NOT_FOUND` | A named thing does not exist. `SENDER_NOT_FOUND` also when a suggestion's address has become one of the person's own |
+| `ACCOUNT_NOT_FOUND`, `MAILBOX_NOT_FOUND`, `MESSAGE_NOT_FOUND`, `THREAD_NOT_FOUND`, `SENDER_NOT_FOUND`, `STORY_NOT_FOUND`, `OPERATION_NOT_FOUND` | A named thing does not exist. `SENDER_NOT_FOUND` also when a suggestion's address has become one of the person's own, and for a batch's sender with no sender row (step F7f) |
 | `SIGN_IN_REQUIRED` | The provider refused the stored credential |
 | `PROVIDER_UNAVAILABLE` | The provider could not be reached; retryable |
 | `PROVIDER_REFUSED` | The provider permanently refused a send (5xx); not retryable (step D3) |
@@ -2529,7 +2562,7 @@ Beside the crate's own codes:
 | `PERSON_REQUIRED` | A person's command with no terminal |
 | `POLICY_LIMIT` | More proposals, suggestions waiting, active records or active proposed stories than the policy allows this caller (10 000 active records per proposer in step E1; 200 active proposed stories per proposer in step E2) |
 | `PROPOSAL_NOT_OPEN` | The proposal or suggestion named was already approved, dismissed or expired, or there is none with that id |
-| `SCREENING_NOT_READY` | Classes or stories are read while messages wait to be derived again or a rebuild is under way ([7.1](#71-senders)); retryable |
+| `SCREENING_NOT_READY` | Classes or stories are read, or a sender batch is previewed or decided, while messages wait to be derived again or a rebuild is under way ([7.1](#71-senders)); retryable |
 | `SELECTION_MISMATCH` | The count stated is not the selection's count, or the selection has expired |
 | `SELECTION_SPANS_ACCOUNTS` | A non-human change, resume or undo spans more than one account (step F4, M36; not retryable) |
 | `RECIPIENT_NOT_ALLOWED` | A recipient the rule does not allow |
@@ -2539,8 +2572,8 @@ Beside the crate's own codes:
 | `RECORD_NOT_FOUND` | No record has the id named (step E1) |
 | `DRAFT_NOT_FOUND` | No draft has the id named; a discarded draft goes after 30 days (step D3) |
 | `DRAFT_CHANGED` | A change names a revision the draft is no longer at (step D3) |
-| `PREVIEW_CHANGED` | A released command or its preview (`mail-draft-send`, `mail-replyset-send`, `mail-unsubscribe`, `mail-operation-approve`, and their `-show` previews) names a revision or digest that is no longer current since its preview was read (steps D3, E3, F2a, F2b, F3) |
-| `PREVIEW_TOO_LARGE` | A draft, unsubscribe, reply set or proposal preview would exceed `MOST_BUDGET` or the 3.5 MiB MCP reply cap (steps E3, F2a, F2b, F3) |
+| `PREVIEW_CHANGED` | A released command or its preview (`mail-draft-send`, `mail-replyset-send`, `mail-unsubscribe`, `mail-operation-approve`, `mail-sender-screen-batch`, and their `-show` previews) names a revision or digest that is no longer current since its preview was read (steps D3, E3, F2a, F2b, F3, F7f) |
+| `PREVIEW_TOO_LARGE` | A draft, unsubscribe, reply set, proposal or sender batch preview would exceed `MOST_BUDGET` or the 3.5 MiB MCP reply cap, or, for a sender batch, Loam's 64 KiB (steps E3, F2a, F2b, F3, F7f) |
 | `REPLYSET_NOT_FOUND` | No reply set has the id named (step E3) |
 | `REPLYSET_CHANGED` | `mail-replyset-update` names a revision the reply set is no longer at (step E3) |
 | `REPLYSET_INCOMPLETE` | `mail-replyset-send` attempted while one or more replies have no text (step E3) |
@@ -2625,7 +2658,7 @@ acceptance run on the owner's accounts, recorded in the status file as counts.
 
 | Phase | Exit | Tests that must pass |
 | --- | --- | --- |
-| B | The owner's iCloud and Gmail accounts synced; mail read and searched from the command line and by an agent over MCP; the large mailbox reaches "synced" with its unreturned messages counted; the limits of [4.4](#44-limits-to-meet) met | Sync resumes after a stop at every batch boundary; a read never sends a command that can change a mailbox; unreturned messages follow [5.4](#54-messages-listed-and-not-returned); a header-only mailbox reaches "synced"; a rebuild reproduces every derived table; a request with no token, a wrong `Host` or a browser `Origin` is refused on both routes, `tools/list` included, and each token is refused on the other's route; of person-only commands, only the four of M18 are listed over MCP (from F2a onward) and none runs without evidence from the terminal or an approver; no content outside a labelled part in any result, failure or journal entry of a refusal; a new token is not in the journal; the fuzz targets run clean for the time the workflow gives them |
+| B | The owner's iCloud and Gmail accounts synced; mail read and searched from the command line and by an agent over MCP; the large mailbox reaches "synced" with its unreturned messages counted; the limits of [4.4](#44-limits-to-meet) met | Sync resumes after a stop at every batch boundary; a read never sends a command that can change a mailbox; unreturned messages follow [5.4](#54-messages-listed-and-not-returned); a header-only mailbox reaches "synced"; a rebuild reproduces every derived table; a request with no token, a wrong `Host` or a browser `Origin` is refused on both routes, `tools/list` included, and each token is refused on the other's route; of person-only commands, only the four of M18 are listed over MCP (from F2a onward; five from step F7f, which adds `mail-sender-screen-batch`) and none runs without evidence from the terminal or an approver; no content outside a labelled part in any result, failure or journal entry of a refusal; a new token is not in the journal; the fuzz targets run clean for the time the workflow gives them |
 | C | Stream stories and the screening queue on the owner's mail with no model; the burst rule tried on the period the owner names | Each class's rule; a decision reclassifies old mail; an agent's suggestion changes no class until a person accepts it, and accepting needs an approval; a burst is one story, a bulk message in it is in no stream story, and a known sender's message is never in it |
 | D | An agent archives and labels under the policy and cannot send; an agent proposes emptying a large mailbox and nothing changes until the owner approves; a person sends at the terminal; the owner moves a large selection to trash, with its unreturned messages reported, and undoes part of it | Every remote command's inverse restores the prior state on both doubles; a move without `MOVE` resumes correctly from a stop after each of its steps; a change touches the frozen set and nothing that matched later; a wrong `expectedCount` changes nothing; a call over the policy changes nothing and becomes a proposal, which runs only after a person's approval and then touches exactly its frozen set; a sixth waiting proposal is refused; an approval's preview gives the query, the counts by mailbox and by class, and a line for known senders' mail when the set holds any; every destructive command has an approval policy; a send to a recipient outside the rule is refused; a dropped connection during a send yields `SEND_OUTCOME_UNKNOWN` and no retry |
 | E | A reply set sent from a reviewed batch, each reply traceable to its inputs | A record with a passage not in the visible text is refused; a reply's recipient cannot be set by the caller |

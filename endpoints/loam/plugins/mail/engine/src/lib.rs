@@ -9,7 +9,8 @@
 //! (classes, the person's decisions and agents' suggestions), stream stories,
 //! bursts, selections and the person's policy, the changes at the provider
 //! with their operations, undo and proposals, drafts and snoozed threads,
-//! unsubscribe, proposed records,
+//! unsubscribe, proposed records, the person's decisions on senders in a
+//! batch,
 //! the tokens and the journal,
 //! and the server: `serve` over HTTP, `mcp` over stdio, and the command
 //! line's forwarding to a running server. The other commands arrive with the
@@ -23,6 +24,7 @@ compile_error!(
 pub mod changes;
 pub mod cli;
 mod cli_gmail;
+mod cli_screen_batch;
 pub mod commands;
 pub mod derive;
 pub mod derive_metadata;
@@ -47,6 +49,7 @@ pub mod read;
 pub mod records;
 pub mod replysets;
 pub mod rules;
+pub mod screen_batch;
 pub mod screening;
 pub mod secrets;
 pub mod selections;
@@ -151,6 +154,8 @@ fn register_all(
     registry.register(screening::accept(Arc::clone(engine)))?;
     registry.register(screening::dismiss(Arc::clone(engine)))?;
     registry.register(screening::message_list(Arc::clone(engine)))?;
+    registry.register(screen_batch::show(Arc::clone(engine)))?;
+    registry.register(screen_batch::batch(Arc::clone(engine)))?;
     registry.register(stories::story_list(Arc::clone(engine)))?;
     registry.register(stories::story_open(Arc::clone(engine)))?;
     registry.register(stories::story_changes(Arc::clone(engine)))?;
@@ -289,6 +294,11 @@ fn pre_approval_check(engine: Arc<engine::Engine>) -> afd::CommandMiddleware {
             }
             if name == operations::APPROVE
                 && let Some(error) = operations::pre_approval_check(&engine, &input, now)
+            {
+                return afd::failure(error);
+            }
+            if name == screen_batch::BATCH
+                && let Some(error) = screen_batch::pre_approval_check(&engine, &input)
             {
                 return afd::failure(error);
             }

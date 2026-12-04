@@ -236,17 +236,24 @@ async fn a_persons_command_is_neither_listed_nor_callable_over_mcp() {
         "mail-sender-accept",
         "mail-policy-set",
     ] {
-        assert!(!listed.contains(person), "{person} is listed: {listed}");
+        // Quoted, so `mail-sender-screen-batch` (released) is not taken for
+        // `mail-sender-screen` (the person's).
+        assert!(
+            !listed.contains(&format!("\"{person}\"")),
+            "{person} is listed: {listed}"
+        );
     }
-    // All four released commands (`mail-operation-approve` from F2a,
-    // `mail-draft-send` and `mail-unsubscribe` from F2b, and
-    // `mail-replyset-send` from F3) are listed over MCP (M18 amended), held for
-    // approval for every caller; non-approvers get no token.
+    // All five released commands (`mail-operation-approve` from F2a,
+    // `mail-draft-send` and `mail-unsubscribe` from F2b, `mail-replyset-send`
+    // from F3 and `mail-sender-screen-batch` from F7f) are listed over MCP
+    // (M18 amended), held for approval for every caller; non-approvers get no
+    // token.
     for released in [
         "\"mail-operation-approve\"",
         "\"mail-draft-send\"",
         "\"mail-unsubscribe\"",
         "\"mail-replyset-send\"",
+        "\"mail-sender-screen-batch\"",
     ] {
         assert!(
             listed.contains(released),
@@ -292,7 +299,7 @@ async fn a_persons_command_is_neither_listed_nor_callable_over_mcp() {
         let text = body.to_string();
         assert!(text.contains("COMMAND_NOT_FOUND"), "{person}: {text}");
     }
-    // All four released commands are listed over MCP, but never run without
+    // All five released commands are listed over MCP, but never run without
     // evidence from the terminal or an approver (and refuse missing/closed
     // targets before any hold).
     for (cmd, input, expected_code) in [
@@ -315,6 +322,14 @@ async fn a_persons_command_is_neither_listed_nor_callable_over_mcp() {
             "mail-replyset-send",
             json!({ "replyset": 1, "revision": 1 }),
             "REPLYSET_NOT_FOUND",
+        ),
+        (
+            "mail-sender-screen-batch",
+            json!({
+                "decisions": [{ "sender": 1, "decision": "out" }],
+                "digest": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            }),
+            "SENDER_NOT_FOUND",
         ),
     ] {
         let call = mcp_body(

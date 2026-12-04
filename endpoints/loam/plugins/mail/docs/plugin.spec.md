@@ -58,7 +58,7 @@ Terms follow the engine's specification and phase 5's.
 | Term | Meaning |
 | --- | --- |
 | Approver | An MCP caller the engine names to the `afd` crate's `with_approver` hook: one holding an approver token (section 4) |
-| Released command | One of the four person's commands listed over MCP and held for every caller (section 5) |
+| Released command | One of the five person's commands listed over MCP and held for every caller (section 5) |
 | Preview | The read whose result a person sees before a released command runs (section 6) |
 | Revision | An integer the engine raises on every change to a draft or a reply set |
 | Digest | The unpadded base64url SHA-256 of a value's canonical JSON, as `afd::input_digest` computes it (43 characters) |
@@ -74,7 +74,7 @@ They continue the engine's M15 to M29. The owner approved M30 to M40 on 2026-11-
 | | Decision | Why |
 | --- | --- | --- |
 | M30 | A token has a role, `agent` or `approver`, chosen by the person when it is made at the terminal. An approver token is an agent's token that the engine also names to the crate as an approver | Phase 5's 7.2 asks for "an approver token, made only at its terminal". A role on the existing tokens reuses their storage, listing and revocation |
-| M31 | Four person's commands are listed over MCP and held by their approval policies for every caller: `mail-draft-send`, `mail-replyset-send`, `mail-unsubscribe`, `mail-operation-approve`. The others stay at the terminal. This amends M18 | Phase 5's 7.2, item 2. Only evidence from the terminal or from an approver releases them |
+| M31 | Five person's commands are listed over MCP and held by their approval policies for every caller: `mail-draft-send`, `mail-replyset-send`, `mail-unsubscribe`, `mail-operation-approve` and, since step F7f, `mail-sender-screen-batch` (the app's amendment, E3, its Q1 (c)). The others stay at the terminal. This amends M18 | Phase 5's 7.2, item 2, amended by the app's amendment's N2 for the fifth. Only evidence from the terminal or from an approver releases them |
 | M32 | Each released command has a preview read that takes the same revision or digest, shows its whole target with no page or window when called as a preview, and changes only when its target changes. A target whose preview would not fit a call is refused when it is built | Loam shows the preview and re-reads it while the instance is held; AFD's display rules say truncating is not showing |
 | M33 | A draft and a reply set carry a revision; an unsubscribe target and a proposal carry a digest. Each released command names it in its input, and so does its preview. It is checked by the preview Loam shows, before the call is held, and again before anything is sent; a mismatch is `PREVIEW_CHANGED` | Phase 5's 7.2, item 4, and the reviews' B1 and N1: what Loam shows is exactly what the token binds |
 | M34 | A held command runs only on evidence from the terminal or from an approver, which the engine treats as the person's | Phase 5's 7.2, item 5. The engine cannot tell a person's approval from an approver that did not ask one (section 17, F8) |
@@ -93,7 +93,7 @@ item, and 7.3's unit:
 | Phase 5 asks | Answered in |
 | --- | --- |
 | An approver token, made only at its terminal | [Section 4](#4-the-approver-token) |
-| Exactly four person-only commands listed over MCP, held for every caller; the others not listed | [Section 5](#5-the-four-released-commands) |
+| Exactly four person-only commands listed over MCP, held for every caller; the others not listed (five since step F7f, the fifth added to phase 5's list by the app's amendment's N2) | [Section 5](#5-the-released-commands) |
 | A preview read for each released command, its target in labelled parts | [Section 6](#6-previews) |
 | Each released command's input names a revision or the preview's digest, checked by the engine | [Section 7](#7-revisions-and-digests) |
 | A call carrying an approver's evidence counts as the person's against the agent limits; "a person's own bulk change through Loam is therefore not counted as an agent's" | [Section 8](#8-a-held-command-acts-as-the-persons). **Partly met (accepted for step F, [Q4](#q4-a-persons-own-changes-through-loam) (a)):** held calls only; a person's own change through Loam that is not held shares Loam's agent budget |
@@ -203,10 +203,16 @@ run as separate walks.
   and `"approver"`. It stays a person's command, exposed to `cli` alone and held for approval, as
   step B5 built it.
 - **The summary says what the token can do, and what it cannot stop,** in the engine's words:
-  "Make an approver token named "<name>". Whoever holds it can send mail, unsubscribe and approve
-  agents' proposals from this computer, with no limit, while `loam-mail serve` runs and until you
-  revoke it. The engine cannot check that you were asked: give it only to Loam, which asks you
-  before each one." An agent's token keeps its summary.
+  "Make an approver token named "<name>". Whoever holds it can send mail, unsubscribe, approve
+  agents' proposals and decide on senders from this computer, with no limit, while
+  `loam-mail serve` runs and until you revoke it. The engine cannot check that you were asked:
+  give it only to Loam, which asks you before each one." An agent's token keeps its summary. Step
+  F7f added "decide on senders", for `mail-sender-screen-batch`.
+- **A token gains each command released after it was made.** The engine checks a token's role, not
+  what its summary said when it was made, so an approver token made before step F7f can release
+  `mail-sender-screen-batch` too, with no new question to the person. Each such release is local
+  and can be undone, and revoking the token (section 4.3) is the remedy for a token the person
+  would not have made for it.
 - **Its form.** An approver token is `lmail_approver_` and 64 hex digits from the operating
   system's random source; its id is `tok_` and 16 hex digits, as an agent's. The prefix says
   what a token found in a file is.
@@ -261,7 +267,7 @@ run as separate walks.
   (phase 5's T15). If either may have been read by another program, the person revokes the token
   and makes a new one.
 
-## 5. The four released commands
+## 5. The released commands
 
 ### 5.1 Exposure
 
@@ -271,19 +277,28 @@ run as separate walks.
 | `mail-replyset-send` | `cli`, `mcp` | Every call | `mail-replyset-preview` (D175; `mail-replyset-show` at the terminal) |
 | `mail-unsubscribe` | `cli`, `mcp` | Every call | `mail-unsubscribe-show` (new) |
 | `mail-operation-approve` | `cli`, `mcp` | Every call | `mail-operation-show` |
+| `mail-sender-screen-batch` | `cli`, `mcp` | Every call | `mail-sender-screen-batch-show` (new) |
 
 `agent` and `palette`, the crate's in-process surfaces, stay false. Each keeps its class: the first
 three remote and destructive, `mail-operation-approve` remote and undoable, as M29 and the engine's
-section 11 have them.
+section 11 have them, and `mail-sender-screen-batch` local and undoable.
+
+**The fifth, since step F7f** ([#4058](https://github.com/lushly-dev/afd/issues/4058); the app's
+amendment, E3, its Q1 (c)): `mail-sender-screen-batch` records the person's decisions on 1 to 19
+known senders, each in, out or undecided, and its preview names a `digest`, as an unsubscribe's
+and a proposal's do (M33). The bound is as many decisions as Loam's confirmation shows whole
+(section 6's two ceilings). `mail-sender-screen` stays the terminal's, unchanged, and so does
+`mail-sender-accept`.
 
 **Not listed, unchanged:** `mail-token-create`, `mail-token-revoke`, `mail-token-list`,
 `mail-policy-set`, `mail-account-add`, `mail-account-remove`, `mail-sender-screen` and
 `mail-sender-accept`. Their results or effects are credentials, the person's rules, or the person's
-own decisions on senders, as phase 5's 7.2 says. `mail-rebuild` stays a terminal command too.
+own decisions on senders one at a time, as phase 5's 7.2 says. `mail-rebuild` stays a terminal
+command too.
 
 **The registry rule** of `rules.rs` changes from "a command with an approval policy is exposed to
 `cli` only" to: **a command with any approval policy (`Required` or `Conditional`) that is exposed
-to `mcp`, `agent` or `palette` is one of the four, is exposed to `mcp` alone of those three, and
+to `mcp`, `agent` or `palette` is one of the five, is exposed to `mcp` alone of those three, and
 has `ApprovalPolicy::Required`**, which no input can turn off. It is checked when the registry is
 built, as now.
 
@@ -466,6 +481,7 @@ does not cover them (section 7).
 | `mail-replyset-preview` (D175) | `["replyset", "revision"]` | `replyset`: `id`, `revision`, `state`, `from`, a labelled part with the shared text and `alreadySent`, and each reply the send would send with `differs`, `replyToDiffers`, `author`, `authorName` and a labelled part with `to`, `toName`, `subject` and `text`, as "Two ceilings" above gives it; fails as the send would before its hold. The send's preview in Loam |
 | `mail-unsubscribe-show` (new) | `["message", "digest"]` | `unsubscribe`: `message`, `account`, `method` (`one-click` for an HTTPS post the message declares with `List-Unsubscribe-Post`, or `mail`), the target URL or address in a labelled part, the list's id in a labelled part, and `digest` |
 | `mail-operation-show` | `["operation", "digest"]` | `operation`, `command`, `asked`, `query` (labelled), the proposal (its proposer, generation and times), and `preview` as step D1's third part built it, gaining `digest`; no `items`, `nextCursor` or `refused` |
+| `mail-sender-screen-batch-show` (step F7f) | `["decisions", "digest"]` | `decisions`, in the order asked, each with `sender` (id), `decision`, `current`, `changes` (held messages whose class would change), `written` (as `mail-sender-show` counts it) and a labelled part with the sender's `address` and `name` as written in its mail; and `digest`. At most 19 decisions, as many as Loam's confirmation shows whole (the app's amendment, E3); fails as the batch would before its hold |
 
 - **The revision or digest is optional on a preview**, so a caller that has none yet reads the
   current target and learns it. Given, it must be current. A released command requires it.
@@ -477,8 +493,9 @@ does not cover them (section 7).
   `author` and its name as `authorName`, so a revoked token and a later one given its name are told
   apart.
 - **Display.** Loam measures each held call's input by AFD's display rules before it shows a
-  confirmation. Every released command's input is ids, an integer and a 43-character digest, so
-  it always passes.
+  confirmation. Every released command's input is ids, an integer and a 43-character digest, or,
+  for `mail-sender-screen-batch`, at most 19 pairs of a sender's id and a word of at most 9
+  characters and a digest, so it always passes.
 
 ## 7. Revisions and digests
 
@@ -488,6 +505,7 @@ does not cover them (section 7).
 | `mail-replyset-send` | `{ replyset, revision }` | The set's revision | The set's current `revision` |
 | `mail-unsubscribe` | `{ message, digest }` | The digest of the target shown | The digest of `{ message, account, method, target }` as `mail-unsubscribe-show` derives it now |
 | `mail-operation-approve` | `{ operation, digest }` | The digest of the proposal | The digest of `{ operation, proposal, proposer, command, asked, query, items }` now, where `items` is the digest of the frozen set's places in order |
+| `mail-sender-screen-batch` (step F7f) | `{ decisions, digest }` | The digest of the batch shown | The digest of `{ decisions }` as `mail-sender-screen-batch-show` derives it now: every decision shown, in order, with its `current`, `changes`, `written` and labelled part. Checked before the hold and again under the same hold of the store as the change, which records all of the decisions or none |
 
 - **Drafts,** as step D3 is building them: a draft carries an integer `revision`, from 1, raised by
   every `mail-draft-update`, returned by `mail-draft-show`, and `mail-draft-send` takes
@@ -542,8 +560,8 @@ does not cover them (section 7).
   `PREVIEW_CHANGED`.
 - **The code.** **`PREVIEW_CHANGED`**, added to the engine's 12.3, `retryable: false`: "The draft
   changed since its preview was read. Nothing was sent. Read it again with `mail-draft-show` and
-  ask the person again." The suggestion names the command's preview. One code for the four keeps
-  one rule for Loam and for agents.
+  ask the person again." The suggestion names the command's preview. One code for every released
+  command keeps one rule for Loam and for agents.
 - **At the terminal.** `revision` and `digest` are required inputs. When the person leaves one
   out, the command line reads the preview first, fills it in from what it will show, and then runs
   the command, so that the token is bound to the input that includes it.
@@ -1092,7 +1110,7 @@ wrote.
 | F5 | To add a stranger's address to a send | Content steering the copilot to edit a draft | Under Q2 (a), a `new` address is allowed on an approver-released send and marked `"basis": "new"` in `mail-draft-show`'s preview; a `thread` address a stranger forged into the thread is shown, labelled, in the preview the person approves | F-T8 |
 | F6 | To carry one sender's text into another's reply | A reply set | Each unit holds one reply's inputs; a submit needs the reply's current unit and its claim, which the parent never sees; an edit or a submit spends it; the preview marks replies that differ | F-T9, F-T10 |
 | F7 | To change the guarded account through content from the other | The copilot under taint from one account | Per-account agent limits and no agent or script change across accounts (M36, Q1 (c)); separate instances (option (a)) stay open for a hard wall | F-T11 |
-| F8 | To act as the person with Loam's bearer | A program running as the person reads the token file or Loam's `mounts.json` | **Not stopped.** The approver token carries the person's authority for the four commands, with no person asked: it can draft a reply and send it (to `new` addresses too, under Q2 (a)), propose a change as an agent and approve it itself, lifting every limit, and unsubscribe. It lasts until revoked, unlike `cli.token`. The same boundary as `cli.token` today (the engine's 3.5) and phase 5's T15. Mitigations: files private to the person, `--out` refused where they cannot be made so, `mail-status`'s count of approvers, and revoking (section 4.3) | Documented; F-T1 for the file |
+| F8 | To act as the person with Loam's bearer | A program running as the person reads the token file or Loam's `mounts.json` | **Not stopped.** The approver token carries the person's authority for the released commands, with no person asked: it can draft a reply and send it (to `new` addresses too, under Q2 (a)), propose a change as an agent and approve it itself, lifting every limit, and unsubscribe; since step F7f, it can also screen up to 19 senders in or out at a time, or take decisions back (`mail-sender-screen-batch`). It lasts until revoked, unlike `cli.token`. The same boundary as `cli.token` today (the engine's 3.5) and phase 5's T15. Mitigations: files private to the person, `--out` refused where they cannot be made so, `mail-status`'s count of approvers, and revoking (section 4.3) | Documented; F-T1 for the file |
 
 ## 18. Implementation plan
 

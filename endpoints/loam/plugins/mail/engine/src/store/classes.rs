@@ -73,9 +73,21 @@ fn shown_expression(message: &str) -> String {
 /// A message's class, from its row, its sender's, its template's and the
 /// person's decision. Reads `envelope` joined as in [`classify`].
 fn class_expression() -> String {
+    let undecided = undecided_class_expression();
     format!(
         "CASE WHEN decided.decision = 'out' THEN 'blocked'
-              WHEN decided.decision = 'in' OR coalesce(sender.written, 0) > 0 THEN 'known'
+              WHEN decided.decision = 'in' THEN 'known'
+              ELSE {undecided} END"
+    )
+}
+
+/// A message's class with no decision on its sender: rules 2 to 4 without
+/// the person's decision. Reads `envelope`, `sender` and `template` joined as
+/// in [`classify`], so a preview counts what taking a decision back would
+/// change with the rules that class the mail.
+pub(super) fn undecided_class_expression() -> String {
+    format!(
+        "CASE WHEN coalesce(sender.written, 0) > 0 THEN 'known'
               WHEN {BULK} OR coalesce(template.messages, 0) >= {RECURRING} THEN 'bulk'
               ELSE 'unknown' END"
     )
@@ -227,6 +239,10 @@ pub(super) fn every_query() -> Vec<(&'static str, String)> {
         ("class list", super::read::class_list_sql()),
         ("waiting senders", super::senders::senders_sql()),
         ("would change", super::decisions::WOULD_CHANGE.to_string()),
+        (
+            "would change, undecided",
+            super::decisions::would_change_undecided_sql(),
+        ),
         ("blocked since", super::decisions::blocked_sql()),
     ]
 }

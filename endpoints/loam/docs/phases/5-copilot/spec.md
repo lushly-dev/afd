@@ -658,10 +658,11 @@ Its stronger form, the engine's own page with a passkey, is Q1's option (b).
   - `mail-draft-send`;
   - `mail-replyset-send`;
   - `mail-unsubscribe`;
-  - `mail-operation-approve`, which approves an agent's proposal, M28.
+  - `mail-operation-approve`, which approves an agent's proposal, M28;
+  - `mail-sender-screen-batch`, the person's decisions on a batch of known senders, each in, out or undecided, shown first with `mail-sender-screen-batch-show` (Mail's app amendment, E3 and N2, its Q1 (c); added by its step F7f, [#4058](https://github.com/lushly-dev/afd/issues/4058)).
 
-  Not listed: `mail-token-create`, `mail-token-revoke`, `mail-policy-set`, `mail-account-add`, `mail-account-remove` and the person's decisions on senders. Those stay at its terminal: their results or effects are credentials or the rules themselves.
-- **A preview read for each released command,** returning its target in labelled parts: the draft with its sending account and recipients, the set with each reply, the unsubscribe target, the operation.
+  Not listed: `mail-token-create`, `mail-token-revoke`, `mail-policy-set`, `mail-account-add`, `mail-account-remove`, and the person's decisions on senders one at a time (`mail-sender-screen`, which also says an address is the person's, and `mail-sender-accept`). Those stay at its terminal: their results or effects are credentials or the rules themselves.
+- **A preview read for each released command,** returning its target in labelled parts: the draft with its sending account and recipients, the set with each reply, the unsubscribe target, the operation, each sender's decision in a batch.
 - **Each released command's input names what it previews:** a revision or the preview's digest, which the engine checks. A change made by another caller then fails the send even outside Loam.
 - **A call carrying an approver's evidence counts as the person's** against its agent limits (its 9.4). A person's own bulk change through Loam is therefore not counted as an agent's.
 
@@ -2440,7 +2441,7 @@ Its improvements were taken too:
 | R-B6 | A draft could change between the preview check and the send | The instance is held from the confirm to the outcome, and the engine must check a revision named in the send (7.2); T4 |
 | R-B7 | A send could be approved with no preview | `approvals = "shell"` requires a preview per released command; `deployment check` refuses without one, and the kernel never releases one (7.2) |
 | R-B8 | "Run it" ran model-chosen input as a human gesture | A kernel-held suggestion record opens the palette's prompt, which shows input and taint; human and owner commands are never asked or suggested, by the order in 6.1; T18 |
-| R-B9 | Every person-only mail command, token creation included, would be listed over MCP | Exactly four commands are released; tokens, policy, accounts and sender decisions stay at the terminal; T15 says the bearer carries a person's authority for those four (7.2) |
+| R-B9 | Every person-only mail command, token creation included, would be listed over MCP | Exactly five commands are released, the fifth, `mail-sender-screen-batch`, by Mail's step F7f; tokens, policy, accounts and sender decisions one at a time stay at the terminal; T15 says the bearer carries a person's authority for those five (7.2) |
 | W-B1 | The person's own mail had no route in milestone A | `calls` grants to mounted instances come in milestone A (7.5), the person's own send takes 7.2's path, and the engine counts approver-evidenced calls as the person's; job 9 |
 | W-B2 | Isolation held only if the model chose a reply set | Stated as the limit it is: units isolate, other drafts are seen in the send's preview, and the app offers reply sets (7.3); Q3 still asks how far taint should go |
 | W-B3 | No way to store the model key | `loam copilot key set`, `COPILOT_KEY_MISSING` (4.2) |

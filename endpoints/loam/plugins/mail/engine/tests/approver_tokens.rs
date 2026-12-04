@@ -295,7 +295,8 @@ fn ft1_approver_tokens_are_made_only_at_the_terminal() {
         assert!(
             err_text.contains(
                 "Make an approver token named \"Loam\". Whoever holds it can send mail, \
-                 unsubscribe and approve agents' proposals from this computer, with no limit, \
+                 unsubscribe, approve agents' proposals and decide on senders from this \
+                 computer, with no limit, \
                  while `loam-mail serve` runs and until you revoke it. The engine cannot check \
                  that you were asked: give it only to Loam, which asks you before each one."
             ),
