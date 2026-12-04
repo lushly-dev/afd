@@ -228,4 +228,4 @@ pub use tx::{
     check_readable_head, format_bytea_array, lock_head, next_doc_rev, next_memory_rev,
 };
 #[cfg(feature = "testkit")]
-pub use tx::{CommitFault, begin_space_write_tx};
+pub use tx::{CommitFault, begin_read_tx_with_tx_clock_ms, begin_space_write_tx};

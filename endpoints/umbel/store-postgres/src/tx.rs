@@ -163,19 +163,20 @@ pub fn format_bytea_array(tokens: &[Vec<u8>]) -> String {
     out
 }
 
-/// Open a read-only transaction with transaction-local `search_path = pg_catalog, pg_temp`,
-/// `default_transaction_read_only = on`, `umbel.mode` and `umbel.reader` (sections 4.2 and 4.5).
-///
-/// Set `repeatable_read = true` for multi-statement reads so every statement sees one snapshot
-/// (section 4.4).
-///
-/// # Errors
-/// [`StoreError::Unavailable`], [`StoreError::Busy`], [`StoreError::Invalid`], [`StoreError::Io`].
-pub async fn begin_read_tx<'a>(
+fn read_tx_set_config_cols(mode_expr: &str, reader_expr: &str) -> String {
+    format!(
+        "pg_catalog.set_config('search_path', 'pg_catalog, pg_temp', true), \
+         pg_catalog.set_config('default_transaction_read_only', 'on', true), \
+         pg_catalog.set_config('umbel.mode', {mode_expr}, true), \
+         pg_catalog.set_config('umbel.reader', {reader_expr}, true)"
+    )
+}
+
+async fn start_read_tx<'a>(
     client: &'a mut Client,
     access: &TxAccess,
     repeatable_read: bool,
-) -> Result<Transaction<'a>, StoreError> {
+) -> Result<(Transaction<'a>, &'static str, String), StoreError> {
     let builder = client
         .build_transaction()
         .read_only(true)
@@ -190,16 +191,103 @@ pub async fn begin_read_tx<'a>(
         TxAccess::Read(tokens) => format_bytea_array(tokens),
         _ => String::new(),
     };
+    Ok((tx, mode, reader))
+}
+
+/// Open a read-only transaction with transaction-local `search_path = pg_catalog, pg_temp`,
+/// `default_transaction_read_only = on`, `umbel.mode` and `umbel.reader` (sections 4.2 and 4.5).
+///
+/// Set `repeatable_read = true` for multi-statement reads so every statement sees one snapshot
+/// (section 4.4).
+///
+/// # Errors
+/// [`StoreError::Unavailable`], [`StoreError::Busy`], [`StoreError::Invalid`], [`StoreError::Io`].
+pub async fn begin_read_tx<'a>(
+    client: &'a mut Client,
+    access: &TxAccess,
+    repeatable_read: bool,
+) -> Result<Transaction<'a>, StoreError> {
+    let (tx, mode, reader) = start_read_tx(client, access, repeatable_read).await?;
+    let cols = read_tx_set_config_cols("$1", "$2");
     tx.query_typed_one(
-        "SELECT pg_catalog.set_config('search_path', 'pg_catalog, pg_temp', true), \
-                pg_catalog.set_config('default_transaction_read_only', 'on', true), \
-                pg_catalog.set_config('umbel.mode', $1, true), \
-                pg_catalog.set_config('umbel.reader', $2, true)",
+        &format!("SELECT {cols}"),
         &[(&mode, Type::TEXT), (&reader, Type::TEXT)],
     )
     .await
     .map_err(|e| map_pg_error(&e))?;
     Ok(tx)
+}
+
+/// Like [`begin_read_tx`], and captures a `(clock_before_ms, clock_after_ms)` bracket around the
+/// `REPEATABLE READ` snapshot instant in a single simple-query round trip: PostgreSQL sets
+/// `statement_timestamp()` at the start of `exec_simple_query` (`<= T_snap`), establishes the
+/// transaction snapshot before executing the `SELECT` plan, and evaluates `clock_timestamp()`
+/// during execution (`>= T_snap`), avoiding the extended-query `Parse`-vs-`Execute` gap.
+///
+/// # Errors
+/// [`StoreError::Unavailable`] / [`StoreError::Busy`] / [`StoreError::Io`] on database error.
+pub async fn begin_read_tx_with_tx_clock_ms<'a>(
+    client: &'a mut Client,
+    access: &TxAccess,
+    repeatable_read: bool,
+) -> Result<(Transaction<'a>, i64, i64), StoreError> {
+    begin_read_tx_with_tx_clock_ms_inner(
+        client,
+        access,
+        repeatable_read,
+        #[cfg(feature = "testkit")]
+        None,
+    )
+    .await
+}
+
+#[cfg(feature = "testkit")]
+pub(crate) async fn begin_read_tx_with_tx_clock_ms_hooked<'a>(
+    client: &'a mut Client,
+    access: &TxAccess,
+    repeatable_read: bool,
+    after_begin_hook: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+) -> Result<(Transaction<'a>, i64, i64), StoreError> {
+    begin_read_tx_with_tx_clock_ms_inner(client, access, repeatable_read, after_begin_hook).await
+}
+
+async fn begin_read_tx_with_tx_clock_ms_inner<'a>(
+    client: &'a mut Client,
+    access: &TxAccess,
+    repeatable_read: bool,
+    #[cfg(feature = "testkit")] after_begin_hook: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+) -> Result<(Transaction<'a>, i64, i64), StoreError> {
+    let (tx, mode, reader) = start_read_tx(client, access, repeatable_read).await?;
+    #[cfg(feature = "testkit")]
+    if let Some(hook) = after_begin_hook {
+        let _ = tokio::task::spawn_blocking(move || hook()).await;
+    }
+    let cols = read_tx_set_config_cols(
+        &format!("'{mode}'"),
+        &format!("'{}'", reader.replace('\'', "''")),
+    );
+    let sql = format!(
+        "SELECT {cols}, \
+                pg_catalog.floor(pg_catalog.date_part('epoch', pg_catalog.statement_timestamp()) * 1000)::bigint, \
+                pg_catalog.floor(pg_catalog.date_part('epoch', pg_catalog.clock_timestamp()) * 1000)::bigint"
+    );
+    let msgs = tx.simple_query(&sql).await.map_err(|e| map_pg_error(&e))?;
+    let row = msgs
+        .iter()
+        .find_map(|msg| match msg {
+            tokio_postgres::SimpleQueryMessage::Row(r) => Some(r),
+            _ => None,
+        })
+        .ok_or_else(|| StoreError::Corrupt("missing clock row from read tx setup".to_owned()))?;
+    let parse_ms = |idx: usize, label: &str| -> Result<i64, StoreError> {
+        row.get(idx)
+            .ok_or_else(|| StoreError::Corrupt(format!("null {label} in read tx setup")))?
+            .parse::<i64>()
+            .map_err(|_| StoreError::Corrupt(format!("invalid {label} in read tx setup")))
+    };
+    let clock_before_ms = parse_ms(4, "statement_timestamp")?;
+    let clock_after_ms = parse_ms(5, "clock_timestamp")?;
+    Ok((tx, clock_before_ms, clock_after_ms))
 }
 
 /// Open a read-write transaction with transaction-local `search_path = pg_catalog, pg_temp` and

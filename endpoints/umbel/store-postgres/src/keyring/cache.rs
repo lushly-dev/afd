@@ -735,10 +735,14 @@ impl KeyringCache {
         Err(StoreError::Busy)
     }
 
-    /// Return the dedicated `(state_lookup, state_lookup_prev)` pair if it was previously
-    /// published after a bracketed `gen_before == gen_after == expected_gen` verification.
+    /// Return the dedicated `(state_lookup, state_lookup_prev)` pair and its atomic reconciliation
+    /// stamp if it was previously published after a bracketed `gen_before == gen_after == expected_gen`
+    /// verification.
     #[must_use]
-    pub fn load_state_lookup_pair_cached(&self, expected_gen: u64) -> Option<StateLookupPair> {
+    pub fn load_state_lookup_pair_cached(
+        &self,
+        expected_gen: u64,
+    ) -> Option<((u64, u64), StateLookupPair)> {
         let guard = self
             .state
             .read()
@@ -755,7 +759,7 @@ impl KeyringCache {
         if *pair_gen != expected_gen {
             return None;
         }
-        Some((**pair).clone())
+        Some(((guard.generation, guard.reconcile_epoch), (**pair).clone()))
     }
 
     /// Current local reconciliation/invalidation counter (used to reject delayed publications
@@ -770,21 +774,22 @@ impl KeyringCache {
 
     /// Publish a verified `(state_lookup, state_lookup_prev)` pair for `verified_gen`, ONLY if
     /// the cache is still at `(verified_gen, expected_reconcile_epoch)` with valid verification
-    /// timestamps. Returns `false` if a concurrent invalidation or reconciliation occurred so the
-    /// caller retries instead of returning stale material.
+    /// timestamps. Returns `Some(stamp)` captured atomically under the write lock (`(0, 0)` when
+    /// caching is disabled), or `None` if a concurrent invalidation or reconciliation occurred so
+    /// the caller retries instead of returning stale material.
     pub fn store_state_lookup_pair(
         &self,
         verified_gen: u64,
         expected_reconcile_epoch: u64,
         cur: &Zeroizing<[u8; KEY_BYTES]>,
         prev: Option<&Zeroizing<[u8; KEY_BYTES]>>,
-    ) -> bool {
+    ) -> Option<(u64, u64)> {
         let mut guard = self
             .state
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !guard.caching_enabled {
-            return true;
+            return Some((0, 0));
         }
         if verified_gen != 0
             && guard.generation == verified_gen
@@ -793,9 +798,9 @@ impl KeyringCache {
             && guard.verified_at.is_some()
         {
             guard.state_lookup_pair = Some((verified_gen, Box::new((cur.clone(), prev.cloned()))));
-            return true;
+            return Some((guard.generation, guard.reconcile_epoch));
         }
-        false
+        None
     }
 
     /// Whether `name` is currently negative-cached as absent.
@@ -830,6 +835,24 @@ impl KeyringCache {
         guard.generation
     }
 
+    /// Return `(generation, reconcile_epoch)` when caching is enabled and positively verified,
+    /// or `(0, 0)` otherwise (used to bind downstream window caches to live keyring state).
+    #[must_use]
+    pub fn cache_stamp(&self) -> (u64, u64) {
+        let guard = self
+            .state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !guard.caching_enabled
+            || guard.generation == 0
+            || guard.last_checked.is_none()
+            || guard.verified_at.is_none()
+        {
+            return (0, 0);
+        }
+        (guard.generation, guard.reconcile_epoch)
+    }
+
     #[cfg(test)]
     fn refresh_waiter_count(&self) -> usize {
         self.refresh_flight
@@ -849,6 +872,12 @@ impl KeyringCache {
 }
 
 impl super::Keyring {
+    /// Current `(generation, reconcile_epoch)` reconciliation stamp for binding downstream caches.
+    #[must_use]
+    pub(crate) fn cache_stamp(&self) -> (u64, u64) {
+        self.cache.cache_stamp()
+    }
+
     /// Load long-lived key `name` directly from the durable backend without consulting the
     /// 30-second in-memory cache so out-of-band deletion or replacement takes effect immediately
     /// even when the keyring generation counter did not advance.
@@ -865,17 +894,20 @@ impl super::Keyring {
     }
 
     /// Load `(state_lookup, state_lookup_prev)` from a single consistent keyring generation after
-    /// forcing a generation check against the backend (used under serialization locks for
-    /// single-use operations like `NonceStore::consume`).
+    /// forcing a generation check against the backend, also returning the verified keyring
+    /// generation and cache reconciliation stamp `(generation, reconcile_epoch)` so downstream
+    /// window caches invalidate automatically on any keyring reconciliation or epoch-key eviction.
     ///
     /// # Errors
     /// [`StoreError::Busy`] if the keyring generation kept advancing across retries, or
     /// [`StoreError`] from the backend.
     #[allow(clippy::type_complexity)]
-    pub(crate) fn load_state_lookup_pair_fresh(
+    pub(crate) fn load_state_lookup_pair_fresh_with_stamp(
         &self,
     ) -> Result<
         (
+            u64,
+            (u64, u64),
             Zeroizing<[u8; KEY_BYTES]>,
             Option<Zeroizing<[u8; KEY_BYTES]>>,
         ),
@@ -883,9 +915,10 @@ impl super::Keyring {
     > {
         for _ in 0..3 {
             let gen_before = self.cache.force_refresh(self.backend.as_ref())?;
-            if let Some((cur, prev)) = self.cache.load_state_lookup_pair_cached(gen_before) {
+            if let Some((stamp, (cur, prev))) = self.cache.load_state_lookup_pair_cached(gen_before)
+            {
                 self.notify_reaper();
-                return Ok((cur, prev));
+                return Ok((gen_before, stamp, cur, prev));
             }
             let reconcile_before = self.cache.reconcile_epoch();
             let cur = match self
@@ -911,7 +944,7 @@ impl super::Keyring {
             };
             let gen_after = self.cache.force_refresh(self.backend.as_ref())?;
             if gen_before == gen_after
-                && self.cache.store_state_lookup_pair(
+                && let Some(stamp) = self.cache.store_state_lookup_pair(
                     gen_after,
                     reconcile_before,
                     &cur,
@@ -919,7 +952,7 @@ impl super::Keyring {
                 )
             {
                 self.notify_reaper();
-                return Ok((cur, prev));
+                return Ok((gen_after, stamp, cur, prev));
             }
         }
         Err(StoreError::Busy)
