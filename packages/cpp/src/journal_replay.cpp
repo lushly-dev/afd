@@ -16,6 +16,7 @@
 #include "detail/idempotency.hpp"
 #include "detail/iso8601.hpp"
 #include "detail/journal_state.hpp"
+#include "detail/middleware_tag.hpp"
 #include "detail/random_unit.hpp"
 
 namespace afd {
@@ -697,9 +698,14 @@ CommandMiddleware create_journal_middleware(std::shared_ptr<JournalSink> sink,
     if (!options.filter) {
         options.filter = default_filter;
     }
-    return [sink = std::move(sink), options = std::move(options)](
-               std::string_view name, const Json& input, CommandContext& context,
-               const Next& next) -> CommandResult {
+    // Lets the registry tell a journal is configured (`has_journal_middleware`), which the MCP
+    // server checks before advertising `journal` (once `cpp_supported_profiles` lists it, #3233;
+    // `spec/tool-strategies.md#contract-advertisement`).
+    const detail::JournalMiddlewareTag journal_tag{};
+    return [sink = std::move(sink), options = std::move(options),
+            journal_tag](std::string_view name, const Json& input, CommandContext& context,
+                         const Next& next) -> CommandResult {
+        (void)journal_tag;
         if (const detail::CallState* call_state = detail::read_call_state(context);
             call_state && call_state->journal && call_state->journal->replaying) {
             // The first journal middleware rewinds and spends the marker; inner ones pass through.

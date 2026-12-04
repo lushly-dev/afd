@@ -13,7 +13,6 @@
 
 #include "detail/approval_admission.hpp"
 #include "detail/approval_relay.hpp"
-#include "detail/approval_tag.hpp"
 #include "detail/approver_call.hpp"
 #include "detail/call_state.hpp"
 #include "detail/canonical_json.hpp"
@@ -22,6 +21,7 @@
 #include "detail/exceptions.hpp"
 #include "detail/hmac.hpp"
 #include "detail/json_io.hpp"
+#include "detail/middleware_tag.hpp"
 #include "detail/sha256.hpp"
 
 #if AFD_HAS_EXCEPTIONS

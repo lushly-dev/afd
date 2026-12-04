@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <initializer_list>
 #include <utility>
 
@@ -307,7 +309,22 @@ std::vector<JournalEntry> select_journal_range(const std::vector<JournalEntry>& 
             out.push_back(entry);
         }
     }
+    if (range.last) {
+        // Clamped: a `last` past the range's length is the whole range; a negative one is none.
+        const auto keep = static_cast<std::uint64_t>((std::max)(*range.last, std::int64_t{0}));
+        if (keep < out.size()) {
+            out.erase(out.begin(), out.end() - static_cast<std::ptrdiff_t>(keep));
+        }
+    }
     return out;
+}
+
+std::optional<std::string> journal_range_error(const JournalRange& range) {
+    if (range.last && *range.last < 0) {
+        return "JournalRange.last must be a whole number, 0 or more; got " +
+               std::to_string(*range.last);
+    }
+    return std::nullopt;
 }
 
 MemoryJournalSink::MemoryJournalSink(std::vector<JournalEntry> initial)
@@ -326,6 +343,9 @@ Expected<JournalEntry> MemoryJournalSink::append(JournalRecord record) {
 }
 
 Expected<std::vector<JournalEntry>> MemoryJournalSink::read(JournalRange range) {
+    if (auto error = journal_range_error(range)) {
+        return unexpected(std::move(*error));
+    }
     const std::lock_guard lock(mutex_);
     return select_journal_range(entries_, range);
 }

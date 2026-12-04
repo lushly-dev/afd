@@ -183,6 +183,29 @@ class TestMemorySink:
         ]
 
     @pytest.mark.asyncio
+    async def test_reads_the_last_entries_of_a_range_in_seq_order(self):
+        """#663 / #1597: ``last`` keeps the last entries of the inclusive range."""
+        sink = MemoryJournalSink([JournalEntry.from_record(seq, _record()) for seq in (2, 3, 5, 8)])
+
+        async def seqs(**range_args: int) -> list[int]:
+            return [entry.seq for entry in await sink.read(JournalRange(**range_args))]
+
+        assert await seqs(last=1) == [8]
+        assert await seqs(last=2) == [5, 8]
+        assert await seqs(last=2, to_seq=4) == [2, 3]
+        assert await seqs(last=9, from_seq=3) == [3, 5, 8]
+        # One more than the range holds is the whole range, not a start counted from the end.
+        assert await seqs(last=5) == [2, 3, 5, 8]
+        assert await seqs(last=4, from_seq=3) == [3, 5, 8]
+        assert await seqs(last=4) == [2, 3, 5, 8]
+        assert await seqs(last=0) == []
+        assert await seqs(last=1, from_seq=9) == []
+        for bad in (-1, 1.5, float("nan"), True):
+            with pytest.raises(ValueError, match="JournalRange.last"):
+                await sink.read(JournalRange(last=bad))  # type: ignore[arg-type]
+        assert await MemoryJournalSink().read(JournalRange(last=1)) == []
+
+    @pytest.mark.asyncio
     async def test_continues_from_initial_entries(self):
         sink = MemoryJournalSink([JournalEntry.from_record(7, _record())])
         assert (await sink.append(_record())).seq == 8
@@ -199,6 +222,25 @@ class TestFileSink:
         assert (await reopened.append(_record())).seq == 3
         assert [entry.seq for entry in parse_journal(path.read_text())] == [1, 2, 3]
         assert [entry.seq for entry in await reopened.read(JournalRange(from_seq=3))] == [3]
+
+    @pytest.mark.asyncio
+    async def test_reads_the_last_entries_of_a_range(self, tmp_path: Path):
+        sink = FileJournalSink(tmp_path / "journal.jsonl")
+        for _ in range(4):
+            await sink.append(_record())
+        assert [entry.seq for entry in await sink.read(JournalRange(last=2))] == [3, 4]
+        assert [e.seq for e in await sink.read(JournalRange(last=2, to_seq=2))] == [1, 2]
+        assert await sink.read(JournalRange(last=0)) == []
+        with pytest.raises(ValueError, match="JournalRange.last"):
+            await sink.read(JournalRange(last=-1))
+
+    @pytest.mark.asyncio
+    async def test_refuses_a_bad_last_before_reading_the_file(self, tmp_path: Path):
+        path = tmp_path / "journal.jsonl"
+        path.write_text("not json\n" + serialize_journal([JournalEntry.from_record(1, _record())]))
+        sink = FileJournalSink(path)
+        with pytest.raises(ValueError, match="JournalRange.last"):
+            await sink.read(JournalRange(last=-1))
 
     @pytest.mark.asyncio
     async def test_drops_a_torn_last_line(self, tmp_path: Path):

@@ -133,6 +133,9 @@ def build_instance_contract(server: Any, request_context: Any) -> dict[str, Any]
             _add("authorization")
     if server._idempotency is not None:
         _add("idempotency")
+    # A journal middleware (or a composition holding one) carries ``__afd_journal__``.
+    if any(getattr(mw, "__afd_journal__", False) is True for mw in server._middleware):
+        _add("journal")
     if server._resource_service is not None:
         _add("resources-and-skills")
     # `tasks` 1.1 when the server asks a person in a task; without asking it follows 1.0 exactly.

@@ -491,6 +491,9 @@ struct StdioServer::State {
         if (registry.has_idempotency()) {
             add("idempotency");
         }
+        if (registry.has_journal_middleware()) {
+            add("journal");
+        }
         if (resource_service.has_resources() || resource_service.has_skills()) {
             add("resources-and-skills");
         }

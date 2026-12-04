@@ -62,7 +62,7 @@ Detached from [#2677](https://github.com/lushly-dev/afd/issues/2677) as standalo
 
 - Which names the journal context digest's `keys` holds for explicit `null` declared fields, timeout, and approval ([#3169](https://github.com/lushly-dev/afd/issues/3169)).
 - Python: a secret call a bare thread hands back to its parent's loop via `run_coroutine_threadsafe` loses the parent's ancestry ([#3171](https://github.com/lushly-dev/afd/issues/3171)).
-- C++: run a declared-secret dispatch off tape in `CommandRegistry::execute` ([#3233](https://github.com/lushly-dev/afd/issues/3233), blocked on [#1597](https://github.com/lushly-dev/afd/issues/1597)).
+- C++: run a declared-secret dispatch off tape in `CommandRegistry::execute` ([#3233](https://github.com/lushly-dev/afd/issues/3233)).
 
 ## Cost
 
