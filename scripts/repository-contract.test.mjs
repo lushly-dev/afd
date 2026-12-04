@@ -321,6 +321,16 @@ test('every non-reusable workflow job declares timeout-minutes, ci.yml disables 
 		if (!/\.ya?ml$/.test(entry)) continue;
 		const wf = parseWorkflow(read(`.github/workflows/${entry}`));
 		if (wf.triggers.schedule && wf.name) scheduledNames.push(wf.name);
+		// GitHub reads each `workflow_run` entry as a filter pattern; an unescaped pattern character
+		// such as the `+` in `C++` fails the whole file at startup on every completed run in the
+		// repository (#2716 in scheduled-failure-issue.yml, then deploy-pages.yml).
+		for (const pattern of wf.triggers.workflow_run?.workflows ?? []) {
+			assert.doesNotMatch(
+				pattern.replace(/\\./g, ''),
+				/[*?+[\]!]/,
+				`${entry}: escape the pattern characters in "${pattern}" with a backslash`
+			);
+		}
 		for (const job of Object.values(wf.jobs)) {
 			if (job.uses) continue;
 			assert.ok(
@@ -343,15 +353,6 @@ test('every non-reusable workflow job declares timeout-minutes, ci.yml disables 
 	// scheduled-failure-issue.yml watches every scheduled workflow in both directions.
 	const watcher = parseWorkflow(read('.github/workflows/scheduled-failure-issue.yml'));
 	const watched = watcher.triggers.workflow_run?.workflows ?? [];
-	// GitHub reads each entry as a filter pattern; an unescaped pattern character such as the `+`
-	// in `C++` fails the whole file at startup on every watched run's completion.
-	for (const pattern of watched) {
-		assert.doesNotMatch(
-			pattern.replace(/\\./g, ''),
-			/[*?+[\]!]/,
-			`scheduled-failure-issue.yml: escape the pattern characters in "${pattern}" with a backslash`
-		);
-	}
 	const names = watched.map((pattern) => pattern.replace(/\\(.)/g, '$1'));
 	assert.deepEqual([...names].sort(), [...scheduledNames].sort());
 	// Scheduled runs are on main; other branches' completions would only start skipped runs.
