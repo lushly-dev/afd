@@ -553,7 +553,220 @@ async fn an_export_past_the_calls_bytes_continues_after_where_it_stopped() {
     assert_eq!(sidecar(&fx)["documents"].as_object().unwrap().len(), 70);
 }
 
+/// `store_config` with the handbook's `max_file_bytes` at `bytes`: what an export charges each
+/// file it reads, whatever the file's size, so small files reach the call's 64 MiB.
+fn store_config_capped(bytes: u64) -> String {
+    store_config().replacen(
+        "source = \"store\"",
+        &format!("source = \"store\"\nmax_file_bytes = {bytes}"),
+        1,
+    )
+}
+
+/// The most `max_file_bytes` may be: the 64 MiB of a call hold four such files, or the sidecar
+/// (32 MiB) and two.
+const CAP_16_MIB: u64 = 16 * 1024 * 1024;
+
+/// `sources-export` of the handbook, from the start or `after` a stop.
+async fn export(fx: &Fx, after: Option<&str>) -> Value {
+    let mut input = json!({ "collection": "handbook" });
+    if let Some(after) = after {
+        input["after"] = json!(after);
+    }
+    ok(&fx.cli("sources-export", input).await)
+}
+
+/// Delete the documents of these handbook files, as a sync of the collection read from its files
+/// does, then hold it in the store again. Their files are left deleted.
+async fn delete_documents(fx: &Fx, config: &str, paths: &[&str]) {
+    for path in paths {
+        let file = fx.path(&format!("spaces/main/handbook/{path}"));
+        if file.exists() {
+            std::fs::remove_file(file).unwrap();
+        }
+    }
+    fx.write(
+        "umbel.toml",
+        config.replacen("source = \"store\"\n", "", 1).as_bytes(),
+    );
+    fx.sync(json!({ "collection": "handbook" })).await;
+    fx.write("umbel.toml", config.as_bytes());
+}
+
+#[tokio::test]
+async fn an_export_crosses_a_page_of_documents_and_resumes_at_its_boundary() {
+    // An export lists 500 documents a page. At this cap the sidecar and 500 files fit in a call's
+    // 64 MiB and one more does not, so the first call stops before the second page's first
+    // document, where the document to resume after is on the page before.
+    let fx = Fx::with(&store_config_capped(32 * 1024 * 1024 / 500));
+    let path = |n: usize| format!("doc-{n:03}.md");
+    for n in 0..503 {
+        fx.handbook(&path(n), &format!("# Doc {n}\n"));
+    }
+    ok(&fx
+        .cli("sources-import", json!({ "collection": "handbook" }))
+        .await);
+    assert_eq!(fx.documents("main"), 503);
+
+    let first = export(&fx, None).await;
+    assert_eq!(first["exported"], 500, "{first}");
+    assert_eq!(first["remaining"], true, "{first}");
+    assert_eq!(first["stoppedAfter"], "handbook/doc-499", "{first}");
+    let rest = export(&fx, Some("handbook/doc-499")).await;
+    assert_eq!(rest["exported"], 3, "{rest}");
+    assert_eq!(rest["remaining"], false, "{rest}");
+    assert_eq!(rest["stoppedAfter"], Value::Null, "{rest}");
+
+    // Without the sidecar's charge every file fits, so one call goes across the boundary and
+    // writes the second page's documents, whose files are gone.
+    for n in 500..503 {
+        fx.remove(&format!("spaces/main/handbook/{}", path(n)));
+    }
+    fx.remove("spaces/main/handbook/.umbel-export.json");
+    let whole = export(&fx, None).await;
+    assert_eq!(whole["exported"], 503, "{whole}");
+    assert_eq!(whole["remaining"], false, "{whole}");
+    for n in 500..503 {
+        assert_eq!(
+            std::fs::read_to_string(fx.path(&format!("spaces/main/handbook/{}", path(n)))).unwrap(),
+            format!("# Doc {n}\n")
+        );
+    }
+    assert_eq!(sidecar(&fx)["documents"].as_object().unwrap().len(), 503);
+}
+
+#[tokio::test]
+async fn an_export_reports_documents_deleted_across_a_stop_when_it_finishes() {
+    let config = store_config_capped(CAP_16_MIB);
+    let fx = Fx::with(&config.replacen("source = \"store\"\n", "", 1));
+    let write = |names: &[&str]| {
+        for name in names {
+            fx.handbook(&format!("{name}.md"), &format!("# {name}\n"));
+        }
+    };
+    write(&["a", "b", "c", "d", "e", "f"]);
+    // Synced from its files first, so that a sync can delete its documents later.
+    fx.sync(json!({ "collection": "handbook" })).await;
+    fx.write("umbel.toml", config.as_bytes());
+    let imported = ok(&fx
+        .cli("sources-import", json!({ "collection": "handbook" }))
+        .await);
+    assert_eq!(imported["unchanged"], 6, "{imported}");
+
+    // Deleted before the export starts, its file still there: the call that stops does not say so.
+    delete_documents(&fx, &config, &["a.md"]).await;
+    write(&["a"]);
+    let first = export(&fx, None).await;
+    assert_eq!(first["exported"], 2, "{first}");
+    assert_eq!(first["stoppedAfter"], "handbook/c", "{first}");
+    assert_eq!(first["gone"], json!([]), "{first}");
+
+    // Deleted before the resume: b and c, which the first call exported, and d, which it did not
+    // reach. c's file is deleted too.
+    delete_documents(&fx, &config, &["a.md", "b.md", "c.md", "d.md"]).await;
+    assert_eq!(fx.ids("main"), ["handbook/e", "handbook/f"]);
+    write(&["a", "b", "d"]);
+    let last = export(&fx, Some("handbook/c")).await;
+    assert_eq!(last["exported"], 2, "{last}");
+    assert_eq!(last["remaining"], false, "{last}");
+    assert_eq!(last["gone"], json!(["a.md", "b.md", "d.md"]), "{last}");
+    // A file left in the folder keeps its entry; c has neither file nor document, and loses it.
+    let recorded = sidecar(&fx);
+    let paths: Vec<&String> = recorded["documents"].as_object().unwrap().keys().collect();
+    assert_eq!(paths, ["a.md", "b.md", "d.md", "e.md", "f.md"]);
+}
+
+#[tokio::test]
+async fn an_export_charges_each_read_at_the_most_the_host_may_count() {
+    let fx = Fx::with(&store_config_capped(CAP_16_MIB));
+    for name in ["a", "b", "c", "d", "e"] {
+        fx.handbook(&format!("{name}.md"), &format!("# {name}\n"));
+    }
+    ok(&fx
+        .cli("sources-import", json!({ "collection": "handbook" }))
+        .await);
+
+    // A few hundred bytes in all, but the sidecar counts 32 MiB and each file 16 MiB: two files
+    // fill the 64 MiB exactly, and the third might not fit.
+    let with_sidecar = export(&fx, None).await;
+    assert_eq!(with_sidecar["exported"], 2, "{with_sidecar}");
+    assert_eq!(with_sidecar["stoppedAfter"], "handbook/b", "{with_sidecar}");
+
+    // One that does not read is charged too: the host read its bytes all the same.
+    fx.handbook(".umbel-export.json", "not a sidecar");
+    let unreadable = export(&fx, None).await;
+    assert_eq!(unreadable["exported"], 2, "{unreadable}");
+    assert_eq!(unreadable["stoppedAfter"], "handbook/b", "{unreadable}");
+
+    // No sidecar, no charge for it: four files fit.
+    fx.remove("spaces/main/handbook/.umbel-export.json");
+    let without = export(&fx, None).await;
+    assert_eq!(without["exported"], 4, "{without}");
+    assert_eq!(without["stoppedAfter"], "handbook/d", "{without}");
+    // A call that stops saves what it exported.
+    assert_eq!(sidecar(&fx)["documents"].as_object().unwrap().len(), 4);
+
+    // A document with no file reads nothing, so it is free: c, d and e are written after the two
+    // files that fill the call.
+    for name in ["c", "d", "e"] {
+        fx.remove(&format!("spaces/main/handbook/{name}.md"));
+    }
+    let unread = export(&fx, None).await;
+    assert_eq!(unread["exported"], 5, "{unread}");
+    assert_eq!(unread["remaining"], false, "{unread}");
+}
+
+#[tokio::test]
+async fn an_import_resumed_after_a_stop_reads_only_what_is_left() {
+    let fx = Fx::with(&store_config());
+    // In path order, which is not the order of a walk that sorts `sub` before `sub-a.md`.
+    let paths = ["a.md", "sub-a.md", "sub.md", "sub/b.md", "z.md"];
+    for path in paths {
+        fx.handbook(path, &format!("# {path}\n"));
+    }
+    let recorded = |count: usize| {
+        let recorded = sidecar(&fx);
+        let found: Vec<&String> = recorded["documents"].as_object().unwrap().keys().collect();
+        assert_eq!(found, paths[..count]);
+    };
+    let import = async |after: Option<&str>| {
+        let mut input = json!({ "collection": "handbook", "limit": 2 });
+        if let Some(after) = after {
+            input["after"] = json!(after);
+        }
+        ok(&fx.cli("sources-import", input).await)
+    };
+
+    let first = import(None).await;
+    assert_eq!(first["added"], 2, "{first}");
+    assert_eq!(first["remaining"], true, "{first}");
+    assert_eq!(first["stoppedAfter"], "sub-a.md", "{first}");
+    recorded(2);
+
+    // An edit behind the stop waits for an import from the start.
+    fx.handbook("a.md", "# a.md\n\nedited\n");
+    let second = import(Some("sub-a.md")).await;
+    assert_eq!(second["added"], 2, "{second}");
+    assert_eq!(second["updated"], 0, "{second}");
+    assert_eq!(second["unchanged"], 0, "{second}");
+    assert_eq!(second["remaining"], true, "{second}");
+    assert_eq!(second["stoppedAfter"], "sub/b.md", "{second}");
+    // What the first call recorded is kept.
+    recorded(4);
+
+    let last = import(Some("sub/b.md")).await;
+    assert_eq!(last["added"], 1, "{last}");
+    assert_eq!(last["unchanged"], 0, "{last}");
+    assert_eq!(last["remaining"], false, "{last}");
+    assert_eq!(last["stoppedAfter"], Value::Null, "{last}");
+    recorded(5);
+
+    let again = import(None).await;
+    assert_eq!(again["updated"], 1, "{again}");
+}
+
 mod race {
+    use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
@@ -566,8 +779,8 @@ mod race {
         PackServices, Plugin, RandomServices, ReaderServices, RecordServices, RecordWriteServices,
     };
     use umbel_store::{
-        AccessSet, ContentHash, DocMeta, Document, DocumentWrite, Envelope, Expect, Origin, Page,
-        Rev, Sensitivity, Status, Tier, Verification,
+        AccessSet, ContentHash, DocMeta, Document, DocumentWrite, Envelope, Expect, ListQuery,
+        Origin, Page, Rev, Sensitivity, Status, Tier, Verification,
     };
 
     const FILE_V1: &str = "# A\n\nfirst\n";
@@ -599,18 +812,7 @@ mod race {
     impl RandomServices for RacingImportServices {}
     impl ContentServices for RacingImportServices {
         fn content_collections(&self, _space: &str) -> Result<Vec<CollectionInfo>, HostError> {
-            Ok(vec![CollectionInfo {
-                id: "handbook".to_owned(),
-                kind: "markdown".to_owned(),
-                include: vec!["**/*.md".to_owned()],
-                exclude: Vec::new(),
-                access: vec!["space".to_owned()],
-                sensitivity: "internal".to_owned(),
-                default_type: "document".to_owned(),
-                strict: false,
-                max_file_bytes: 16 * 1024 * 1024,
-                source: "store".to_owned(),
-            }])
+            Ok(vec![handbook(16 * 1024 * 1024)])
         }
 
         fn content_list(
@@ -723,6 +925,37 @@ mod race {
     impl MemoryServices for RacingImportServices {}
     impl MemoryWriteServices for RacingImportServices {}
 
+    /// The store-held collection both services declare.
+    fn handbook(max_file_bytes: u64) -> CollectionInfo {
+        CollectionInfo {
+            id: "handbook".to_owned(),
+            kind: "markdown".to_owned(),
+            include: vec!["**/*.md".to_owned()],
+            exclude: Vec::new(),
+            access: vec!["space".to_owned()],
+            sensitivity: "internal".to_owned(),
+            default_type: "document".to_owned(),
+            strict: false,
+            max_file_bytes,
+            source: "store".to_owned(),
+        }
+    }
+
+    /// A person at the command line.
+    fn operator(command: &str) -> CallContext {
+        CallContext {
+            command: command.to_owned(),
+            trace_id: "trace-store-held".to_owned(),
+            space: Some("main".to_owned()),
+            spaces: vec!["main".to_owned()],
+            actor_kind: "human".to_owned(),
+            actor_id: Some("ada".to_owned()),
+            interface: "cli".to_owned(),
+            person: true,
+            ..CallContext::default()
+        }
+    }
+
     fn initial_doc(rev: Rev) -> Document {
         let bytes = FILE_V1.as_bytes().to_vec();
         let hash = ContentHash::of(&bytes);
@@ -800,18 +1033,7 @@ mod race {
             competing_access: vec!["group:sec".to_owned()],
             injected: Mutex::new(false),
         };
-        let call = CallContext {
-            command: "sources-import".to_owned(),
-            trace_id: "trace-import".to_owned(),
-            space: Some("main".to_owned()),
-            spaces: vec!["main".to_owned()],
-            actor_kind: "human".to_owned(),
-            actor_id: Some("ada".to_owned()),
-            interface: "cli".to_owned(),
-            person: true,
-            ..CallContext::default()
-        };
-        let mut cx = Cx::new(call, services);
+        let mut cx = Cx::new(operator("sources-import"), services);
         let outcome = umbel_plugin_sources_filesystem::plugin().handle(
             "sources-import",
             json!({ "collection": "handbook", "force": ["a.md"] }),
@@ -842,5 +1064,243 @@ mod race {
             "competing access-only tightening must be preserved"
         );
         assert_eq!(final_doc.write.bytes, FILE_V1.as_bytes());
+    }
+
+    /// A store and a folder in memory, for what the real ones cannot show: a document deleted while
+    /// an export runs, and a `max_file_bytes` past the 16 MiB a workspace may declare.
+    #[derive(Clone)]
+    struct ExportServices {
+        docs: Arc<Mutex<BTreeMap<String, Document>>>,
+        files: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
+        max_file_bytes: u64,
+        /// Documents a page of `doc_list` holds, whatever the plugin asks for.
+        page: usize,
+        /// Deleted from the store when a later page is listed.
+        deleted_between_pages: Vec<&'static str>,
+    }
+
+    impl ExportServices {
+        /// The documents `handbook/<name>` at `<name>.md`, each with a sidecar entry that agrees,
+        /// and a file for those in `files`.
+        fn new(names: &[&str], files: &[&str]) -> Self {
+            let mut docs = BTreeMap::new();
+            let mut folder = BTreeMap::new();
+            let mut recorded = serde_json::Map::new();
+            for name in names {
+                let mut doc = initial_doc(5);
+                doc.write.id = format!("handbook/{name}");
+                doc.write.path = format!("{name}.md");
+                recorded.insert(
+                    doc.write.path.clone(),
+                    json!({
+                        "id": doc.write.id,
+                        "rev": doc.rev,
+                        "contentHash": doc.write.content_hash.to_string(),
+                    }),
+                );
+                if files.contains(name) {
+                    folder.insert(doc.write.path.clone(), doc.write.bytes.clone());
+                }
+                docs.insert(doc.write.id.clone(), doc);
+            }
+            let sidecar = json!({
+                "version": 1, "space": "main", "collection": "handbook", "documents": recorded,
+            });
+            folder.insert(
+                ".umbel-export.json".to_owned(),
+                sidecar.to_string().into_bytes(),
+            );
+            Self {
+                docs: Arc::new(Mutex::new(docs)),
+                files: Arc::new(Mutex::new(folder)),
+                max_file_bytes: 1024 * 1024,
+                page: 100,
+                deleted_between_pages: Vec::new(),
+            }
+        }
+
+        fn export(&self, after: Option<&str>) -> Value {
+            let mut input = json!({ "collection": "handbook" });
+            if let Some(after) = after {
+                input["after"] = json!(after);
+            }
+            let mut cx = Cx::new(operator("sources-export"), self.clone());
+            let outcome =
+                umbel_plugin_sources_filesystem::plugin().handle("sources-export", input, &mut cx);
+            let value = outcome.as_value();
+            assert_eq!(value["success"], true, "{value}");
+            value["data"].clone()
+        }
+
+        /// Drops `path`'s entry from the sidecar.
+        fn forget(&self, path: &str) {
+            let mut files = self.files.lock().unwrap();
+            let bytes = files.get_mut(".umbel-export.json").unwrap();
+            let mut sidecar: Value = serde_json::from_slice(bytes).unwrap();
+            let documents = sidecar["documents"].as_object_mut().unwrap();
+            assert!(documents.remove(path).is_some());
+            *bytes = sidecar.to_string().into_bytes();
+        }
+
+        /// The paths the sidecar records.
+        fn recorded(&self) -> Vec<String> {
+            let files = self.files.lock().unwrap();
+            let sidecar: Value = serde_json::from_slice(&files[".umbel-export.json"]).unwrap();
+            let documents = sidecar["documents"].as_object().unwrap();
+            documents.keys().cloned().collect()
+        }
+    }
+
+    impl ConfigServices for ExportServices {}
+    impl LogServices for ExportServices {}
+    impl PackServices for ExportServices {}
+    impl EventServices for ExportServices {}
+    impl ClockServices for ExportServices {}
+    impl RandomServices for ExportServices {}
+    impl ContentServices for ExportServices {
+        fn content_collections(&self, _space: &str) -> Result<Vec<CollectionInfo>, HostError> {
+            Ok(vec![handbook(self.max_file_bytes)])
+        }
+
+        fn content_list(
+            &self,
+            _space: &str,
+            _collection: &str,
+            _after: Option<&str>,
+            _limit: u32,
+        ) -> Result<Page<ContentEntry>, HostError> {
+            let files = self.files.lock().unwrap();
+            let items = files.iter().map(|(path, bytes)| ContentEntry {
+                path: path.clone(),
+                size: bytes.len() as u64,
+                mtime_ms: 1_767_225_600_000,
+            });
+            Ok(Page {
+                items: items.collect(),
+                next: None,
+            })
+        }
+
+        fn content_read(
+            &self,
+            _space: &str,
+            _collection: &str,
+            path: &str,
+        ) -> Result<Vec<u8>, HostError> {
+            let files = self.files.lock().unwrap();
+            let file = files.get(path).cloned();
+            file.ok_or_else(|| HostError::NotFound(path.to_owned()))
+        }
+    }
+    impl ContentWriteServices for ExportServices {
+        fn content_replace(
+            &self,
+            _space: &str,
+            _collection: &str,
+            path: &str,
+            bytes: &[u8],
+            _expect: Expect,
+        ) -> Result<ContentHash, HostError> {
+            let mut files = self.files.lock().unwrap();
+            files.insert(path.to_owned(), bytes.to_vec());
+            Ok(ContentHash::of(bytes))
+        }
+    }
+    impl DocumentServices for ExportServices {
+        fn doc_get(&self, _space: &str, id: &str) -> Result<Option<Document>, HostError> {
+            Ok(self.docs.lock().unwrap().get(id).cloned())
+        }
+
+        fn doc_list(&self, _space: &str, query: &ListQuery) -> Result<Page<DocMeta>, HostError> {
+            let mut docs = self.docs.lock().unwrap();
+            if query.after.is_some() {
+                for id in &self.deleted_between_pages {
+                    docs.remove(*id);
+                }
+            }
+            let mut items: Vec<DocMeta> = docs
+                .values()
+                .filter(|doc| {
+                    query
+                        .after
+                        .as_ref()
+                        .is_none_or(|after| doc.write.id > *after)
+                })
+                .map(|doc| doc.write.meta(doc.rev))
+                .collect();
+            let more = items.len() > self.page;
+            items.truncate(self.page);
+            let next = items.last().filter(|_| more).map(|item| item.id.clone());
+            Ok(Page { items, next })
+        }
+    }
+    impl DocumentWriteServices for ExportServices {}
+    impl RecordServices for ExportServices {}
+    impl RecordWriteServices for ExportServices {}
+    impl IndexServices for ExportServices {}
+    impl IndexWriteServices for ExportServices {}
+    impl GraphServices for ExportServices {}
+    impl GraphWriteServices for ExportServices {}
+    impl DeriveServices for ExportServices {}
+    impl MaintenanceServices for ExportServices {}
+    impl ReaderServices for ExportServices {}
+    impl MemoryServices for ExportServices {}
+    impl MemoryWriteServices for ExportServices {}
+
+    #[test]
+    fn an_export_reports_documents_deleted_between_its_pages() {
+        // The first page is a and b: a has no file, so this call writes it, and b's is equal. c
+        // and d are deleted before their page is listed; c has a file and d has none.
+        let services = ExportServices {
+            page: 2,
+            deleted_between_pages: vec!["handbook/a", "handbook/b", "handbook/c", "handbook/d"],
+            ..ExportServices::new(&["a", "b", "c", "d", "e"], &["b", "c", "e"])
+        };
+        // No earlier export recorded a: only this call's own entry says where it was.
+        services.forget("a.md");
+        let data = services.export(None);
+        assert_eq!(data["exported"], 3, "{data}");
+        assert_eq!(data["remaining"], false, "{data}");
+        // a was not in the folder when the call listed it, but the call wrote it.
+        assert_eq!(data["gone"], json!(["a.md", "b.md", "c.md"]), "{data}");
+        assert_eq!(services.recorded(), ["a.md", "b.md", "c.md", "e.md"]);
+    }
+
+    #[test]
+    fn an_export_never_stops_before_its_first_file() {
+        // The sidecar's 32 MiB and one file's 40 MiB are past the call's 64 MiB already: each call
+        // still takes one file, or the export would never move on. The first call stops inside a
+        // page with another after it, whose rest the next call must still read.
+        let services = ExportServices {
+            max_file_bytes: 40 * 1024 * 1024,
+            page: 2,
+            ..ExportServices::new(&["a", "b", "c"], &["a", "b", "c"])
+        };
+        let mut after: Option<String> = None;
+        for stopped in [json!("handbook/a"), json!("handbook/b"), Value::Null] {
+            let data = services.export(after.as_deref());
+            assert_eq!(data["exported"], 1, "{data}");
+            assert_eq!(data["stoppedAfter"], stopped, "{data}");
+            assert_eq!(data["remaining"], !stopped.is_null(), "{data}");
+            after = data["stoppedAfter"].as_str().map(str::to_owned);
+        }
+    }
+
+    #[test]
+    fn a_refused_file_counts_as_the_calls_first() {
+        // a was edited since its export, so it is refused, and its read still fills the call.
+        let services = ExportServices {
+            max_file_bytes: 40 * 1024 * 1024,
+            ..ExportServices::new(&["a", "b"], &["a", "b"])
+        };
+        services
+            .files
+            .lock()
+            .unwrap()
+            .insert("a.md".to_owned(), b"# Edited\n".to_vec());
+        let data = services.export(None);
+        assert_eq!(data["exported"], 0, "{data}");
+        assert_eq!(data["refused"], json!(["a.md"]), "{data}");
+        assert_eq!(data["stoppedAfter"], "handbook/a", "{data}");
     }
 }
