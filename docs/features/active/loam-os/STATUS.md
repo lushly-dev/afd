@@ -44,6 +44,13 @@ not, so an agent never has to scan the code to learn what is current. It follows
     step 3 starts; a step that times out is not re-run automatically, the branch is ejected; a
     cell's own runs get a smaller machine size on the lane host. The M1 plan's
     [Decided by the owner](m1.plan.md#decided-by-the-owner) quotes them.
+  - **2026-12-02:** the Linux lane host's sizes, small while Loam OS is in development, since the
+    host also carries the AFD lane and other sessions: `lane` 8 processors, 16 GB and 200 GB of
+    disk; `cell` 4, 8 GB and 100 GB; `capacity.machines = 2`.
+  - **2026-12-03:** pin the Linux lane host's first image on check run 2, which passed every step
+    but tooling tests a network outage failed. The exception is for this pin only; the runbook's
+    rule, an image is used only after `pnpm verify --all` on `main` passes in it, is unchanged
+    ([2026-12-02: the Linux lane host](#2026-12-02-the-linux-lane-host)).
 - **Built:** see [Steps](#steps); what has been measured is in
   [M0 measurements](#m0-measurements) (the Windows machine) and
   [M0 measurements on the lane host](#m0-measurements-on-the-lane-host).
@@ -63,7 +70,7 @@ not, so an agent never has to scan the code to learn what is current. It follows
 | M0: Umbel's seams for the host, a server identity option and plugin configuration checks, and decisions D206 to D208 ([#2616](https://github.com/lushly-dev/afd/issues/2616)) | Merged in [#2629](https://github.com/lushly-dev/afd/pull/2629) | Umbel [decisions](../../../../endpoints/umbel/docs/decisions.md) D206 to D208 |
 | M0: the host unit with `host-status`, configuration checks and a fake runtime ([#2617](https://github.com/lushly-dev/afd/issues/2617)) | Merged in [#2669](https://github.com/lushly-dev/afd/pull/2669) | [`endpoints/loam-os/`](../../../../endpoints/loam-os/README.md); `host-status` answered against Docker 29.9.3 (linux/amd64) on the Windows machine, 2026-11-26; the service files in the [image runbook](../../../operations/loam-os-image.md#install-the-host-as-a-service) are not yet run on any machine (superseded 2026-11-26: the launchd agent ran on the lane host, [M0 measurements on the lane host](#m0-measurements-on-the-lane-host)) |
 | M0: the session image and its runbook ([#2618](https://github.com/lushly-dev/afd/issues/2618)) | Merged in [#2664](https://github.com/lushly-dev/afd/pull/2664). Built and checked on the Windows machine (amd64) 2026-11-26: `pnpm verify --all` on `main` at `4a5118f69` passes in it, 167 of 167 steps. Not yet built or checked on the lane host (arm64) (superseded 2026-11-26: built, pinned and checked there, [M0 measurements on the lane host](#m0-measurements-on-the-lane-host)) | [`endpoints/loam-os/image/`](../../../../endpoints/loam-os/image/), [runbook](../../../operations/loam-os-image.md), [M0 measurements](#m0-measurements) |
-| M0: exit on the lane host ([#2596](https://github.com/lushly-dev/afd/issues/2596)): Colima on the lane host, the image built and pinned there, `host-status` and the service, `pnpm verify --all` in it, and what M0 settles | Run 2026-11-26 in [#2810](https://github.com/lushly-dev/afd/pull/2810), against the proposal's M0 exit and the "settles" it lists. `host-status` answers on the lane host and names the image by digest: holds. The open M0 items and Umbel's outcomes settled in writing: holds. `pnpm verify --all` on `main` passes in a container from the image: does not hold yet. Run 3, on `660ecec09`, passed 170 of 171 steps in 10600 s; the check failed on one test that fails every check on this host, from the disk's sync latency ([#2799](https://github.com/lushly-dev/afd/issues/2799)). The criterion holds when a full run passes. Re-run 2026-11-27 in [#2878](https://github.com/lushly-dev/afd/pull/2878) (the lane host's runs 4 to 6, 2 h 23 min to 2 h 26 min each): `host-status` still answers over MCP on `127.0.0.1:7420` and names the image by digest, and the check passed every time with #2799 fixed. Each run failed one step, and each failure was re-run alone. Run 4 failed the mail engine's CLI test, which passed every re-run, 30 times alone and 60 in its test binary ([#2855](https://github.com/lushly-dev/afd/issues/2855)). Runs 5 and 6 failed `loam-web`'s `P4-E9` keybindings test, which failed 4 of 20 alone with the container otherwise idle ([#2872](https://github.com/lushly-dev/afd/issues/2872)). Still does not hold: M0 waits for a full pass, and #2872 is the failure that recurs (superseded 2026-11-27 by run 7). Run 7, 2026-11-27, in [#2903](https://github.com/lushly-dev/afd/pull/2903): **holds; M0 has exited** ([run 7](#2026-11-27-run-7-the-exit-run-on-the-lane-host)) | [M0 measurements on the lane host](#m0-measurements-on-the-lane-host), [What is not verified](#what-is-not-verified), [runbook](../../../operations/loam-os-image.md#container-runtime-on-the-lane-host) |
+| M0: exit on the lane host ([#2596](https://github.com/lushly-dev/afd/issues/2596)): Colima on the lane host, the image built and pinned there, `host-status` and the service, `pnpm verify --all` in it, and what M0 settles | Run 2026-11-26 in [#2810](https://github.com/lushly-dev/afd/pull/2810), against the proposal's M0 exit and the "settles" it lists. `host-status` answers on the lane host and names the image by digest: holds. The open M0 items and Umbel's outcomes settled in writing: holds. `pnpm verify --all` on `main` passes in a container from the image: does not hold yet. Run 3, on `660ecec09`, passed 170 of 171 steps in 10600 s; the check failed on one test that fails every check on this host, from the disk's sync latency ([#2799](https://github.com/lushly-dev/afd/issues/2799)). The criterion holds when a full run passes. Re-run 2026-11-27 in [#2878](https://github.com/lushly-dev/afd/pull/2878) (the lane host's runs 4 to 6, 2 h 23 min to 2 h 26 min each): `host-status` still answers over MCP on `127.0.0.1:7420` and names the image by digest, and the check passed every time with #2799 fixed. Each run failed one step, and each failure was re-run alone. Run 4 failed the mail engine's CLI test, which passed every re-run, 30 times alone and 60 in its test binary ([#2855](https://github.com/lushly-dev/afd/issues/2855)). Runs 5 and 6 failed `loam-web`'s `P4-E9` keybindings test, which failed 4 of 20 alone with the container otherwise idle ([#2872](https://github.com/lushly-dev/afd/issues/2872)). Still does not hold: M0 waits for a full pass, and #2872 is the failure that recurs (superseded 2026-11-27 by run 7). Run 7, 2026-11-27, in [#2903](https://github.com/lushly-dev/afd/pull/2903): **holds; M0 has exited** ([run 7](#2026-11-27-run-7-the-exit-run-on-the-lane-host)) | [M0 measurements on the lane host](#m0-measurements-on-the-lane-host), [What is not verified](#what-is-not-verified), [runbook](../../../operations/loam-os-image.md#container-runtime-on-the-macos-lane-host) |
 | M1: validation in a machine | Planned in [the M1 plan](m1.plan.md) ([#2932](https://github.com/lushly-dev/afd/pull/2932)): 13 steps, [#2913](https://github.com/lushly-dev/afd/issues/2913) to [#2925](https://github.com/lushly-dev/afd/issues/2925) | Proposal, [M1](loam-os.proposal.md#m1-mvp-validation-in-a-machine); [m1.plan.md](m1.plan.md) |
 | M1 step 1: Umbel's required journal ([#2913](https://github.com/lushly-dev/afd/issues/2913)) | Merged in [#2947](https://github.com/lushly-dev/afd/pull/2947): built and tested in Umbel's own tests (the scenarios' harness is step 2) | Umbel [D224](../../../../endpoints/umbel/docs/decisions.md), [`journal_policy.rs`](../../../../endpoints/umbel/src/journal_policy.rs) |
 | M1 step 2: records and the harness ([#2914](https://github.com/lushly-dev/afd/issues/2914)) | Merged in [#2974](https://github.com/lushly-dev/afd/pull/2974) (`f03a28cb3`). Built: the records of machines and runs (one JSON file each under `state/loamos/records/`, written by rename), the `Runtime` trait with `CliRuntime`'s container, volume, step, usage and disk calls (stand-in scripts only, not yet run on a runtime), the `Source` seam, the fakes moved to the test tree, `host-status` reporting `journal.mode: required` and the live counts, the host's own calls through `registry.execute`, and the scenario harness. The harness's table on 2026-11-27: the `host-status` steps of 01, 09, 14 and 17 pass in order, and the last steps of 08 and 18 alone, against fixtures with no active machine, so they show only that a destroyed machine is not counted (09 shows the count); 18 stops at `run-get` (step 4), 10 at `host-status`'s `restartedAt` (step 7), and every other `m1` file at `machine-create` (step 3). Checked on 2026-11-27: `cargo fmt`, `cargo clippy -D warnings` and `cargo test` in `endpoints/loam-os` on the Windows machine, and clippy and the tests on Linux in a container from `loam-os-session:m0e` | [`endpoints/loam-os/`](../../../../endpoints/loam-os/README.md#records), [`tests/it/scenarios.rs`](../../../../endpoints/loam-os/tests/it/scenarios.rs) |
@@ -184,7 +191,7 @@ Measured on the lane host, the always-on Mac: a Mac mini with an Apple M4 (10 co
 virtiofs), installed that day at the owner's word; its engine is Docker 29.5.2 for linux/arm64 with
 the containerd image store. Its virtual machine has 6 processors, 16 GB and a 200 GB disk, kept on
 the external Dev volume
-([runbook](../../../operations/loam-os-image.md#container-runtime-on-the-lane-host)). The factory's
+([runbook](../../../operations/loam-os-image.md#container-runtime-on-the-macos-lane-host)). The factory's
 and Lushly's lanes ran throughout: sampled every five minutes during run 1, the host's load average
 was between 14 and 189, and macOS reported 35 to 62 % of memory free. All durations are upper
 bounds.
@@ -217,7 +224,7 @@ kept free):
   up, `host-status` over MCP answered with the runtime reachable, a call without the bearer token
   got HTTP 401, and `loam-os call host-status` still answered beside it. The workspace stays on
   the internal disk: a job launchd starts cannot read the external Dev volume until macOS has its
-  consent for that binary ([runbook](../../../operations/loam-os-image.md#container-runtime-on-the-lane-host)). The
+  consent for that binary ([runbook](../../../operations/loam-os-image.md#container-runtime-on-the-macos-lane-host)). The
   Docker client still reaches Colima's socket there.
 
 **`pnpm verify --all` in it**, as on the Windows machine: as `agent` in a container
@@ -375,7 +382,7 @@ Nothing it keeps is on the internal disk except Colima's 322 MB download cache. 
 (`dev.lushly.colima`) runs `colima start` under launchd. Its first run waited about nine minutes,
 most likely for macOS's consent to read the external volume, given at the screen, and then found
 the virtual machine already up; with the virtual machine stopped, a kick of the agent started it
-within 25 s. Logging in again has not been tried ([runbook](../../../operations/loam-os-image.md#container-runtime-on-the-lane-host)) (checked
+within 25 s. Logging in again has not been tried ([runbook](../../../operations/loam-os-image.md#container-runtime-on-the-macos-lane-host)) (checked
 2026-11-27: still not tried, since the lane host has not restarted or been logged in to since; see
 below).
 
@@ -714,6 +721,162 @@ The two that failed held three tests, none a network fault:
 So no step fails for the image or the network. A run with every step passing still waits on those
 three tests, or on a host with nothing else running.
 
+### 2026-12-02: the Linux lane host
+
+[#3662](https://github.com/lushly-dev/afd/issues/3662)'s item 1 on the new lane host: a Linux
+computer (Ubuntu 24.04, x86-64, 32 threads, 60 GB of memory, a 3.7 TB scratch drive at
+`/dev-work`) with Docker Engine 29.10.1 on the computer itself, which also runs AFD's factory lane.
+What it needed that the runbook did not say is now in the runbook
+([Container runtime on the Linux lane host](../../../operations/loam-os-image.md#container-runtime-on-the-linux-lane-host)).
+Times are Pacific.
+
+**What is installed where.**
+
+- Docker's data root is `/dev-work/docker` and containerd's root is `/dev-work/containerd`. With
+  Docker 29's containerd image store, images live under containerd's root, so both were moved;
+  the owner approved the move and the host's setup session made it with `sudo` while both were
+  empty (2026-12-02).
+- The host binary, from `main` at `deb152204`, is `/dev-work/loam-os/host/bin/loam-os`
+  (`~/.cargo/bin/cargo install --path . --locked --root /dev-work/loam-os/host --target-dir
+  /dev-work/loam-os/target`, 1 min 49 s). It is on no `PATH`. rustup installed the 1.100.0
+  toolchain to build it.
+- The workspace is `/dev-work/loam-os/workspace` (`umbel.toml` from the example), with
+  `runtime.command = "/usr/bin/docker"` and no `vm`, the repository `afd` with
+  `source = "/dev-work/repos/afd"` (the lane's checkout), and the policies `none` and `registries`
+  as in the example. Sizes are the owner's for now (2026-12-02, relayed by the parent session):
+  small caps while Loam OS is in development, since this host also carries the AFD lane and up to
+  six other sessions. `lane` is 8 processors, 16 GB and 200 GB of disk; `cell` is 4, 8 GB and
+  100 GB; `capacity.machines = 2`, `disk_gb = 3000` of `/dev-work` and `min_free_disk_gb = 200`.
+  `workspace-doctor` is healthy, with every check passing.
+- The service is the user unit `~/.config/systemd/user/loam-os.service` (the runbook's, with these
+  paths and `RequiresMountsFor=/dev-work`, which in a user unit only orders it after the drive's
+  mount, from `/etc/fstab`), enabled and started on 2026-12-02 at 21:50, with
+  lingering on. It listens on `127.0.0.1:7420`, and a call without the token gets HTTP 401.
+  Through it, `host-status` reports the runtime reachable (Docker 29.10.1), the journal
+  `required` and writable, the two policies, `capacity.machines.max` 2 and nothing unlisted. The
+  unit's process holds the `docker` group, which the account's user manager lacked when it first
+  started (the runbook says so).
+
+**Image.** Built from `main` at `c5f953542`'s container file
+(`docker buildx build --platform linux/amd64 --load`, 4 min 53 s cold, 21:44 to 21:49):
+`loam-os-session@sha256:6dc0c3ee6398860b5d01f072b5e8fa6f88fd098d06d6bad15bb5c96bf7a131cf`, 5.4 GB
+unpacked, 1.44 GB of content. The first attempt, a minute after Docker restarted on its new data
+root, failed in under a second on a name lookup of `ghcr.io`; the same command then worked. A
+`docker run --rm --network none` of the digest showed:
+
+- the relay at `/usr/local/lib/loam-os/relay.mjs` (root, 0644), which `node --check` accepts;
+- `/opt/afd-dependencies` (`json.tar.xz`, `doctest.h`) with `AFD_DEPENDENCY_CACHE` pointing to it;
+- [#3483](https://github.com/lushly-dev/afd/pull/3483)'s PostgreSQL 18.6 through
+  `UMBEL_PG_BIN_DIR=/usr/lib/postgresql/18/bin`, with `initdb`, `pg_ctl start`,
+  `psql -Atc "select 1"` and `pg_ctl stop` working as `agent`, and SoftHSM 2.6.1 with
+  `/usr/lib/softhsm/libsofthsm2.so`;
+- Node 26.13.1, pnpm 12.22.0, Rust 1.100.0, uv 0.13.10, Python 3.12.16 and Git 2.53.0.
+
+**Check run 1 failed one step.** It was the runbook's check, run once, on `main` at `c5f953542` in
+a fresh container from that digest, with `--init --shm-size=2g --ulimit core=0` and the `lane`
+size's limits (`--cpus 8 --memory 16g --memory-swap 16g`, so no swap, as a lane machine has
+none), at normal priority. The script was passed as `docker run -i … bash -s`, without `-d`, and
+the client ran under `setsid nohup`. A first launch was stopped 16 s in, during its `git clone`,
+so that the tool shell's two-hour limit could not signal the container; `pnpm install` and
+`pnpm verify` never started in it.
+
+- **Start:** 21:50:03, at a one-minute load of 4.86. The clone took about 9 min (about 1 MB/s).
+- **Result:** `pnpm verify --all --keep-going` ran for 8093 s (2 h 14 min 53 s; the container
+  ran 8591 s, clone and install included) and **passed 186 of 187 steps**. `check (ci.yml)`
+  failed (176 s): `pnpm test` failed in one package, `endpoints/violet-service`, where
+  `test/api.test.ts > Lens follow-up endpoints (#117, #118) > records a snapshot that trends reads
+  back` read `summary.history.days` as 0, expecting 1 (274 passed, 10 skipped). Every other part
+  of `check` and every other workflow's step passed, Umbel's PostgreSQL and SoftHSM suites
+  included. verify recorded the failed run in its `runs.jsonl` and gave no pass for `pre-push`.
+- **Why it failed:** a race in `analyze.trends`, not the image. With no `until`, it reads
+  snapshots up to now, excluding now (`takenAt < until` in every store), so a snapshot taken in
+  the same millisecond as the trends call is left out; the test makes the two calls back to back,
+  6 ms in all. Filed as [#3925](https://github.com/lushly-dev/afd/issues/3925) under the epic.
+  As the brief required, there was no re-run.
+- **Memory:** no OOM kill (`OOMKilled` false, and the cgroup's `oom_kill` count stayed 0). The
+  cgroup's `memory.peak` reached the 16 GiB cap (17,179,897,856 bytes), page cache included;
+  `docker stats`, which leaves out inactive file cache, read at most 15.3 GiB.
+- **Load:** the one-minute load, read every 2 minutes (71 readings), was 0.42 to 15.99, 5.17 on
+  average, with AFD's lane running beside it.
+- **Disk:** at the end, `docker ps --all --size` gave the container's writable layer as 74.4 GB,
+  on `/dev-work`. The container was removed afterwards; nothing of the check remains in Docker.
+
+**The host's pin.** On 2026-12-03, after the check, `host-status` still named the example's
+all-zero digest: with a failed check the image was not pinned, and `real_network` and the relay
+proof were not run on this host ([#3662](https://github.com/lushly-dev/afd/issues/3662)). The
+image is in Docker's store. (Superseded 2026-12-03: pinned after check run 2, below.)
+
+**Check run 2, 2026-12-03, failed one step to a network outage.** The same check, once, on `main`
+at `9f1c0a0e7`, which holds #3925's fix ([#3950](https://github.com/lushly-dev/afd/pull/3950)),
+from the same digest (the check clones `main`, so the fix needed no new image), with the same
+flags and limits, launched the same way.
+
+- **Start:** 02:50:38 at a one-minute load of 5.04, with AFD's lane and another session's final
+  validation running beside it.
+- **Result:** `pnpm verify --all --keep-going` ran for 9255 s (2 h 34 min 15 s; the container
+  ran 9725 s) and **passed 190 of 191 steps**. `check (ci.yml)` failed (406 s) on its
+  `tooling-tests` part: 8 of 2065 tests, four in `scripts/findings-cpp.test.mjs`, three in
+  `scripts/findings-prove.test.mjs` and the end-to-end test in
+  `scripts/triage-gate-decisions.test.mjs`. In every one, `uv` failed to download a Python
+  package (`Failed to download …`); the two whose output kept the whole error name
+  `files.pythonhosted.org` and `dns error … failed to lookup address information: Try again`.
+  violet-service's trends test passed.
+- **Why it failed:** the host's network. Its wired port (an Intel I226-V on the `igc` driver, at
+  2.5 Gb/s) lost its link eight times between 03:00:44 and 03:04:52 (`eno1: NIC Link is Down`,
+  then `Up`, in the kernel's log), while `tooling-tests` ran; the journal records nothing on the
+  host that started it. Flow control was renegotiated from RX/TX to RX within the burst.
+- **Alone, it passes:** in fresh containers from the same digest with the same limits and commit,
+  the three files together passed 139 of 139 (05:33:56 to 05:37:24, clone and install included;
+  21 s in the test runner), and then `scripts/findings-cpp.test.mjs` alone 36 of 36 (05:37:45 to
+  05:45:22; 22 s in the test runner), so that each of the eight was seen passing by name.
+- **Memory:** no OOM kill. `memory.peak` reached the 16 GiB cap again (17,179,906,048 bytes,
+  page cache included); `docker stats` read at most 12.4 GiB.
+- **Load:** 81 readings, 2.1 to 20.28, 8.77 on average.
+- **Disk:** `docker ps --all --size` gave the writable layer as 75.9 GB. The container was
+  removed.
+
+**The link, and the day's outage.** The port's other drop that day came from the host's setup
+session, at 21:43:58 on 2026-12-02: `ethtool -G eno1 rx 4096 tx 4096` resets the link, which is
+what failed the first image build's name lookup. Then at 05:59:54 on 2026-12-03 the port left
+the PCIe bus (`igc 0000:05:00.0 eno1: PCIe link lost, device now detached`, then
+`igc: Failed to read reg 0xc030!` with a kernel warning from `igc_rd32`), and the host had no
+network, its resolver and Tailscale's checks failing, until it was restarted at 09:54. It
+restarted again at 10:02. Since the boot of 10:06 the kernel runs with `pcie_aspm=off`, and the
+port's Energy-Efficient Ethernet is off; to 22:23 that day the port had not dropped. Until that
+holds for longer, a check or a lane validation on this host that needs the network can fail with
+it, as run 2 did.
+
+**The pin, by the owner's exception.** On 2026-12-03 the owner accepted check run 2 for this one
+pin (the status block's decisions). From `endpoints/loam-os` at `07d195348` (`main` at
+`eae12a763` and this record):
+
+- **`real_network`** (`LOAM_OS_TRIAL_IMAGE=loam-os-session@sha256:6dc0c3ee… cargo test -j 4
+  --locked --test it real_network -- --ignored --nocapture`): passed in 20.45 s, 82 s with its
+  build. Its trial cache volume was removed afterwards.
+- **Pinned:** `/dev-work/loam-os/workspace/umbel.toml` names
+  `loam-os-session@sha256:6dc0c3ee6398860b5d01f072b5e8fa6f88fd098d06d6bad15bb5c96bf7a131cf`;
+  nothing else in the file changed, and the previous file is kept beside it as
+  `umbel.toml.2026-12-03-placeholder.bak`. After `systemctl --user restart loam-os`,
+  `workspace-doctor` was healthy with all 41 checks passing, and `host-status` reported the
+  runtime reachable (Docker 29.10.1), the image by that digest, the journal `required` and
+  writable, the policies `none` and `registries`, `machines.max` 2 and nothing unlisted.
+- **The relay proof**, through the installed host (`loam-os --workspace
+  /dev-work/loam-os/workspace call`): `machine-create` `{ repository: afd, for: main }` gave
+  `m-5kk0ceth3q` (`lane`, 8 processors, 16 GB, 200 GB, `network.default: none`, the pinned
+  digest). `run-start` with `head` `c84af1775` (the lane checkout's) and two `bash -c` steps gave
+  run `r-fpq8mx0cmn`, **`passed`** 7 s after it started, both steps code 0:
+  - **`none`** (60 ms): the machine had no name lookup of its own (`getent` found nothing, and a
+    direct `curl` exited 6), the proxy refused `https://registry.npmjs.org/` with 403, and
+    `UV_OFFLINE=1` was set. `connections`: `allowed: 0`, refused `registry.npmjs.org:443` ×1.
+  - **`registries`** (441 ms): through the proxy, `https://registry.npmjs.org/` and
+    `https://pypi.org/simple/setuptools/` answered 200, and `https://github.com/` was refused
+    with 403. `connections`: `allowed: 2`, refused `github.com:443` ×1.
+  - Each step's `hostEnv` set `HTTPS_PROXY` and `HTTP_PROXY` (and their lowercase forms) to its
+    own relay port, with `NO_PROXY` the loopback names.
+  - `machine-destroy` removed the container and the `work` and `build` volumes; afterwards
+    `host-status` showed no machine and nothing unlisted. The host's own cache volume for `afd`
+    stays.
+
 ## How the jobs were checked
 
 On 2026-11-21, after `pnpm -F "@lushly-dev/afd-cli..." build`, again after the walks' revision,
@@ -812,7 +975,7 @@ exception; D208 chose a sink-level write-ahead log for the journal, which M1 bui
 | 2026-11-26 | The session image session | M1's validate step under `none` needs `UV_OFFLINE=1` in its environment ([M0 measurements](#m0-measurements)); the host, not the image, sets it, since the install step needs uv online |
 | 2026-11-26 | The session image session | The Specimen host keeps Chromium's sandbox when the kernel allows user namespaces but the container runtime's seccomp profile refuses them, and then fails instead of retrying without it, as it does under AppArmor's restriction. The image sets `SPECIMEN_CHROMIUM_SANDBOX=0`; whether the host should detect this case is Specimen's call |
 | 2026-11-26 | The session image session | Better Auth's hosted-fixture contract tests start their runner with only `PATH`, `HOME` and `TMPDIR`, so a `PLAYWRIGHT_BROWSERS_PATH` does not reach it and the browsers must be in the default cache. The image keeps them there |
-| 2026-11-26 | The M0 exit session | At the next login or restart of the lane host, check that Colima's LaunchAgent started the virtual machine (`colima list`, `~/Library/Logs/dev.lushly.colima.log`); after `brew upgrade colima`, macOS may ask for consent to the external volume again ([runbook](../../../operations/loam-os-image.md#container-runtime-on-the-lane-host)). Until then a session started from Terminal or an agent app starts it. Checked 2026-11-27: there has been no login or restart since the agent was installed, so it is still open ([M0 measurements on the lane host](#m0-measurements-on-the-lane-host)). Checked again at M0's exit, 2026-11-27 11:32: still none, still open |
+| 2026-11-26 | The M0 exit session | At the next login or restart of the lane host, check that Colima's LaunchAgent started the virtual machine (`colima list`, `~/Library/Logs/dev.lushly.colima.log`); after `brew upgrade colima`, macOS may ask for consent to the external volume again ([runbook](../../../operations/loam-os-image.md#container-runtime-on-the-macos-lane-host)). Until then a session started from Terminal or an agent app starts it. Checked 2026-11-27: there has been no login or restart since the agent was installed, so it is still open ([M0 measurements on the lane host](#m0-measurements-on-the-lane-host)). Checked again at M0's exit, 2026-11-27 11:32: still none, still open |
 | 2026-11-26 | The M0 exit session | The install step reaches `github.com`, `release-assets.githubusercontent.com` and `raw.githubusercontent.com` for CMake's C++ dependencies. M1's `registries` policy lists them, or the image carries those dependencies |
 | 2026-11-26 | The M0 exit session | Timing limits fail under the lane host's load: the todo backend's thousand-writes test (2.8 to 3.3 s alone, against 5 s; [#2799](https://github.com/lushly-dev/afd/issues/2799)), the Loam kernel's `P5-A6` test, `violet-data-grid`'s 500 ms budget and Specimen's page deadline ([#2767](https://github.com/lushly-dev/afd/issues/2767)). Each passed alone. M1 decides how much of the host a lane machine gets (open), and whether a step that fails on a limit is repeated once: answered by the owner on 2026-11-28, no repeat ([the M1 plan](m1.plan.md#decided-by-the-owner)) |
 | 2026-11-26 | The M0 exit session | M1's host measures disk inside the runtime's virtual machine, or trims after destroying a machine: Colima's data disk does not give space back to the host until `fstrim` |
@@ -844,3 +1007,5 @@ exception; D208 chose a sink-level write-ahead log for the journal, which M1 bui
 | 2026-11-30 | Offline validate session, the rerun ([#3475](https://github.com/lushly-dev/afd/issues/3475)) | Ran `real_validate` again on #3483's image with #3563: 181 of 183 steps, the three failing tests tracked ([the rerun](#2026-11-30-the-rerun-on-3483s-image)); filed [#3618](https://github.com/lushly-dev/afd/issues/3618) |
 | 2026-11-30 | Pass line session ([#3475](https://github.com/lushly-dev/afd/issues/3475)) | At the owner's decision, a step's `passLine`: the host takes an exit of 0 for a pass only when the step printed that line, and `botcore-factory`'s `machine_step_pass_lines` sends `[verify] summary` for AFD's validate; `real_validate` names it too |
 | 2026-11-30 | Holds session ([#3675](https://github.com/lushly-dev/afd/issues/3675)) | Made every stop path from #3347's final review hold the run and its machine at the moment the stop is refused, not confirmed or not inspectable, and held a machine whose record names no container rather than releasing it; recorded under [M1 step 8](#steps) |
+| 2026-12-02 | Linux lane host session ([#3662](https://github.com/lushly-dev/afd/issues/3662)) | Installed the host from `main` as a systemd user service with its workspace on `/dev-work`, built the session image there (`sha256:6dc0c3ee…`) and confirmed its relay, dependency cache, PostgreSQL and SoftHSM, then ran the runbook's check once inside the `lane` size: 186 of 187 steps in 2 h 15 min, with one violet-service race failing ([#3925](https://github.com/lushly-dev/afd/issues/3925)), so the image was not pinned. Wrote #3662's runbook notes and the Linux lane host's ([2026-12-02](#2026-12-02-the-linux-lane-host)) |
+| 2026-12-03 | Linux lane host pin session ([#3662](https://github.com/lushly-dev/afd/issues/3662)) | Ran the image's check again on `main` with #3925's fix: 190 of 191 steps, its eight failing tooling tests a network outage (the port's link dropped) and passing alone. Recorded the port's link drops and the morning's outage. At the owner's one-time exception, ran `real_network`, pinned `sha256:6dc0c3ee…` on the host and passed the relay proof under `none` and `registries` ([2026-12-02](#2026-12-02-the-linux-lane-host)) |
