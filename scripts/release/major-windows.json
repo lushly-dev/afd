@@ -1,0 +1,12 @@
+{
+	"schemaVersion": 1,
+	"minimumGapDays": 56,
+	"units": {
+		"afd-npm": {
+			"lastMajor": {
+				"version": "3.0.0",
+				"date": "2026-11-29"
+			}
+		}
+	}
+}

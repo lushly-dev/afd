@@ -84,6 +84,18 @@ def test_afd_s_botcore_toml_states_its_labels_cheap_checks_and_gates():
     assert adapter.slot_clean_paths == ["foundations/specimen/host/target"]
 
 
+def test_a_repair_may_not_open_a_major_window_or_unhook_its_rule():
+    config = load_config(workspace=REPO_ROOT, discovered_plugins={"factory": FactoryPlugin()})
+    gate_paths = config.plugins["factory"].gate_paths
+    # The window file, the rule that reads it, and the script that runs the rule in the check.
+    for path in (
+        "scripts/release/major-windows.json",
+        "scripts/release/major-windows.mjs",
+        "scripts/release-track.mjs",
+    ):
+        assert matches(path, gate_paths), path
+
+
 @pytest.mark.parametrize(
     "path,expected",
     [

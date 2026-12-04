@@ -285,6 +285,11 @@ gate_paths = [
     # The exported-API gate and the fragment reading it shares (#4146).
     "scripts/release/api-report*.mjs",
     "scripts/release/fragment-bumps.mjs",
+    # A repair may not open a major window, change the rule that reads it, or unhook the rule from
+    # pnpm check:tracks, which release-track.mjs runs.
+    "scripts/release/major-windows.json",
+    "scripts/release/major-windows.mjs",
+    "scripts/release-track.mjs",
     "docs/features/active/factory-gateway/process.json",
     "biome.json",
     "package.json",

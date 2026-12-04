@@ -57,6 +57,7 @@ export const testFiles = [
 	'scripts/release/control.test.mjs',
 	'scripts/release/fragments.test.mjs',
 	'scripts/release/language.test.mjs',
+	'scripts/release/major-windows.test.mjs',
 	'scripts/release/manifest-requirements.test.mjs',
 	'scripts/release/manifest-breaks.test.mjs',
 	'scripts/release/provenance.test.mjs',

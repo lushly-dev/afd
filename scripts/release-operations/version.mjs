@@ -160,7 +160,8 @@ export function versionSelected({ root, plan, inventory, invoke = runChangesetVe
 		// dependent's consumers, so it ships only with a major of the dependent. A `workspace:^` peer is
 		// unchanged here and packs as the version it was built against: a preview line raises its floor
 		// that way without a major (#1066). So does a major of that peer: the dependent is patched and
-		// packs the new major as its floor, so add a major fragment for it by hand.
+		// packs the new major as its floor, so it needs a major fragment of its own, written by hand
+		// and admitted only while its unit's major window is open (scripts/release/major-windows.mjs).
 		for (const [manifest, before] of manifests) {
 			const now = JSON.parse(readFileSync(join(candidate, manifest), 'utf8'));
 			const peers = Object.keys(before.peerDependencies ?? {}).filter(
@@ -168,7 +169,7 @@ export function versionSelected({ root, plan, inventory, invoke = runChangesetVe
 			);
 			if (peers.length && semver.major(now.version) <= semver.major(before.version))
 				throw new Error(
-					`${now.name} ${before.version} -> ${now.version} changes its peer range on ${peers.join(', ')} without a major bump; add a major fragment for ${now.name} or widen its peer range`
+					`${now.name} ${before.version} -> ${now.version} changes its peer range on ${peers.join(', ')} without a major bump; widen its peer range, or add a major fragment for ${now.name} while its unit's major window is open (scripts/release/major-windows.json)`
 				);
 		}
 		const versioned = planRelease({
