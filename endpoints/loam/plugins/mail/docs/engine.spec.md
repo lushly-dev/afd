@@ -156,11 +156,26 @@ fails on a licence outside its allowlist, and the workflow runs it with the othe
 
 One directory holds everything: the platform's application-data directory for `loam-mail`
 (`~/Library/Application Support/loam-mail` on macOS), or `LOAM_MAIL_HOME`. It is created with
-mode `0700` and its files with `0600`. The program sets its file mode mask to `077`, so the files
+mode `0700` and its files with `0600` (on Windows, see below). The program sets its file mode mask to `077`, so the files
 a library creates with the default mode, such as the search index's, are the owner's alone too.
 Where the engine runs inside another program, which keeps its own mask, the index's files may be
 open to others, and its directory and the data directory, both `0700`, keep others from reaching
 them.
+
+On Windows there is no mode, so an access list does the same ([#3575](https://github.com/lushly-dev/afd/issues/3575)). Each directory and file
+the engine makes is created with the person as its owner and a list with one entry, theirs, that
+inherits nothing; what a library makes in such a directory inherits that entry. A data directory
+found open to others is closed when the store opens, and with it everything in it, whatever access
+lists that has, because Windows lets a user open a file they may read below a directory they may
+not list. The log's and the index's directories, the database's files and the journal are also
+looked at for themselves, in a data directory that is private; what else someone opens by hand in
+one stays open. A link in it is left alone, and the engine refuses one in the place of those.
+A directory that is open to others and holds files but no store is refused and left as it is:
+`LOAM_MAIL_HOME` names something else's, and the access taken from it could not be given back.
+SYSTEM and Administrators are not named: an administrator can take the files, as root can on Unix.
+A drive that keeps no access lists is refused, because nothing on it could be private. These calls
+need `unsafe` code, which the engine forbids, so they are in a crate of their own, `engine/windows`
+(`loam_mail_windows`), empty on every other platform.
 
 | Entry | Holds |
 | --- | --- |
@@ -302,9 +317,9 @@ directly at a terminal, with no server, may run for longer, printing its progres
   chosen by the person at the terminal when created (`mail-token-create { name, role? }`).
   An approver token is `lmail_approver_` and 64 hex digits; its approval summary names what it
   can do and notes that the engine cannot verify the person was asked. The command line gains
-  `--out <file>` for `mail-token-create`, creating a new owner-only (`0600`) file on Unix and
-  printing the path instead of the token; `--out` is refused on Windows until owner-only access
-  lists are built. `mail-token-list` includes `role`, and `mail-status` reports
+  `--out <file>` for `mail-token-create`, creating a new owner-only file and printing the path
+  instead of the token (on Windows since [#3575](https://github.com/lushly-dev/afd/issues/3575); it was refused there until the engine wrote access
+  lists). `mail-token-list` includes `role`, and `mail-status` reports
   `tokens: { agents, approvers }`. Over HTTP `/mcp`, `McpServer::with_approver` marks callers
   whose token has role `approver`; the same predicate strips `details.approvalToken` and sets the
   engine's suggestion on `APPROVAL_REQUIRED` results for non-approver MCP callers (HTTP agent
@@ -2432,7 +2447,7 @@ says otherwise.
 | `mail-status` | B | Read | cli, mcp | Sync state per mailbox ([5.7](#57-what-synced-means)), bursts, recent blocks, sends of unknown outcome (`outbound`, step D3). Step B5: and the server's work ([3.2](#32-modes)). Step D1: the operations running and stopped, and the proposals waiting for the person ([9.4](#94-the-policy)). Step F0: `build: { testDoubles: true }` in `test-doubles` builds. Step F1: `tokens: { agents, approvers }` |
 | `mail-account-list` | B | Read | cli, mcp | |
 | `mail-account-add`, `mail-account-remove` | B | Local; a person; removing is destructive | cli | Removing an account deletes its mail from the store, not from the provider, and its preview says so. Adding is step B3's; removing is step B5's ([3.5](#35-commands-only-a-person-may-run)) |
-| `mail-token-create`, `mail-token-revoke` | B | Local; a person; revoking is destructive | cli | The new token is shown once (or written to a new `0600` file via `--out` on Unix; refused on Windows). Its result is removed from the journal ([13.1](#131-the-journal)). Step B5: creating asks for approval and refuses a name another token has; revoking an id that is not there is `TOKEN_NOT_FOUND`. Step F1: `role` (`agent` or `approver`, `lmail_approver_` prefix) |
+| `mail-token-create`, `mail-token-revoke` | B | Local; a person; revoking is destructive | cli | The new token is shown once (or written to a new owner-only file via `--out`). Its result is removed from the journal ([13.1](#131-the-journal)). Step B5: creating asks for approval and refuses a name another token has; revoking an id that is not there is `TOKEN_NOT_FOUND`. Step F1: `role` (`agent` or `approver`, `lmail_approver_` prefix) |
 | `mail-token-list` | B | Read | cli | Each token's id, name, `role` (step F1) and when it was made; never the token, which the store does not have. A read, so no approval (step B5) |
 | `mail-sync` | B | Local | cli, mcp | Returns counts only ([5.7](#57-what-synced-means)). On a server it asks for a pass and returns at once (step B5) |
 | `mail-thread-list`, `mail-thread-open`, `mail-message-open` | B | Read | cli, mcp | An output budget on each; lists are paged by cursor. Step B4: `mail-thread-list` takes a mailbox's id and gives its threads newest first; `mail-thread-open` a thread's messages oldest first, with each message's evidence; `mail-message-open` fetches a message's body when it is not held, whole when it is 1 MiB or less and in parts when it is larger (M20), trying each mailbox that shows it, and gives its recipients, evidence, links, files and a window of its visible text, with where the next window starts. The window is fitted to the budget as the budget measures the result; when even a small window does not fit, the HTML, then the hidden text, then half the links are left out and named in `leftOut`, and past that the call fails rather than give an empty window. A person at a terminal gets each command's largest budget. Step F7b (the app's amendment, E6): each of `mail-thread-list`'s threads gains `lastSenderAddress` beside `lastSender` in its content part, and each of `mail-thread-open`'s messages gains `account` ([12.1](#121-content-labels)) |
@@ -2722,4 +2737,5 @@ Beside the proposal's [section 12](../../../../../docs/features/active/mail/mail
 - Encryption of the engine's own (M21).
 - Task support on any command, until Loam has a surface for tasks (L3).
 - Windows and Linux are not excluded, and nothing here is specific to macOS but the path named
-  in [3.1](#31-the-data-directory); they are not tested until someone needs them.
+  in [3.1](#31-the-data-directory). Linux runs every test. On Windows, Loam's desktop workflow runs
+  the owner-only files' tests and the engine's test build against Loam (P5-A9), daily and by hand.

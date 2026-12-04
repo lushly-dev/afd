@@ -992,27 +992,10 @@ fn write_private(
     bytes: &[u8],
 ) -> std::io::Result<()> {
     for directory in directories {
-        std::fs::create_dir_all(directory)?;
+        crate::home::create_private_dir(directory)?;
+        crate::home::make_private_dir(directory)?;
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        for directory in directories {
-            std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700))?;
-        }
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)?;
-        std::io::Write::write_all(&mut file, bytes)?;
-        Ok(())
-    }
-    #[cfg(not(unix))]
-    {
-        std::fs::write(path, bytes)
-    }
+    crate::home::replace_private_file(path, bytes)
 }
 
 /// Standard base64, padded.

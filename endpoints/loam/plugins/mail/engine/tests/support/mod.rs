@@ -24,6 +24,8 @@ pub mod imap;
 #[path = "../../src/doubles/smtp.rs"]
 pub mod smtp;
 
+pub mod private;
+
 #[allow(unreachable_pub)]
 pub mod synced;
 

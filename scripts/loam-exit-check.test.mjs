@@ -1558,7 +1558,7 @@ test('Milestone A: all green passes, each row counted in its places, each in its
 		'P5-A6: Kernel units 1; Desktop on Linux 1; Desktop on Windows 1',
 		'P5-A7: Kernel units 1',
 		'P5-A8: Chromium 1; Desktop on Linux 1; Desktop on Windows 1',
-		'P5-A9: Desktop on Linux 2',
+		'P5-A9: Desktop on Linux 2; Desktop on Windows 2',
 		"Section 16's bundle rows: Bundle budget JavaScript, minified 345700 of 346000, JavaScript, gzip 102898 of 103600, The `copilot-panel` chunk 66021 of 72800, The copilot runtime for `anthropic` and `test`, gzip 95985 of 120000, The copilot runtime for the OpenAI kinds 95847 of 120000",
 	]);
 	assert.deepEqual(observed, p5().minimums);
@@ -1812,7 +1812,7 @@ test('Milestone A: a Windows suite that printed no Vitest result line fails by i
 	assert.ok(!problems.some((entry) => entry.startsWith('Desktop on Linux:')));
 	assert.deepEqual(
 		problems.slice(1),
-		['A1', 'A2', 'A3', 'A6', 'A8'].map(
+		['A1', 'A2', 'A3', 'A6', 'A8', 'A9'].map(
 			(row) =>
 				`P5-${row}: no passing title in Desktop on Windows ("Desktop on Windows", step "Desktop suite under tauri-driver")`
 		)
@@ -1837,7 +1837,7 @@ test('Milestone A: a title counts only in its own run, job and step, and Kernel 
 	assert.deepEqual(problemsOf(crossed), [
 		'P5-A9: no passing title in Desktop on Linux ("Desktop on Linux", step "Desktop suite under tauri-driver")',
 	]);
-	// A9 on Windows counts nowhere: its place is Linux alone. The installers' step is no suite either.
+	// Nor does Windows' count for Linux: each is a place of its own.
 	const windows = p5();
 	windows.desktopLog = desktopLines(windows)
 		.map((entry) =>
@@ -1937,7 +1937,7 @@ test("Milestone A: the row table is section 18's Place column, and the Place col
 		P5_A_ROWS.map(({ row, in: places }) => [row, [...places].sort()]),
 		placed
 	);
-	// The Where prose read on its own gives the same places, but for A9's Windows half (below).
+	// The Where prose read on its own gives the same places.
 	const fromWhere = rows.map(([id, , where]) => {
 		const keys = new Set();
 		if (/Kernel units/.test(where)) keys.add('kernelUnits');
@@ -1947,19 +1947,13 @@ test("Milestone A: the row table is section 18's Place column, and the Place col
 		if (/WebView2/.test(where)) keys.add('desktopWindows');
 		return [id.slice(5), [...keys].sort()];
 	});
-	assert.deepEqual(
-		fromWhere.map(([row, keys]) => [
-			row,
-			row === 'A9' ? keys.filter((key) => key !== 'desktopWindows') : keys,
-		]),
-		placed
-	);
-	// A9 is Linux alone because the desktop suite leaves its file out on Windows, and that file is A9's.
+	assert.deepEqual(fromWhere, placed);
+	// The desktop suite leaves A9's file out on no platform that runs it.
 	const config = readFileSync(
 		join(root, 'endpoints/loam/packages/desktop/vitest.desktop.config.ts'),
 		'utf8'
 	);
-	assert.match(config, /process\.platform === 'win32' \? \['test\/mail\.test\.ts'\] : \[\]/);
+	assert.doesNotMatch(config, /mail\.test|process\.platform/);
 	assert.match(
 		readFileSync(join(root, 'endpoints/loam/packages/desktop/test/mail.test.ts'), 'utf8'),
 		/describe\('P5-A9: /

@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use sha2::{Digest, Sha256};
 
-use crate::home::{create_private_dir, private_file};
+use crate::home::{create_private_dir, create_private_file, make_private_dir};
 
 /// The name of a file in the log: the SHA-256 of the bytes it holds.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -108,6 +108,7 @@ impl Log {
         let root = root.into();
         let created = !root.is_dir();
         create_private_dir(&root)?;
+        make_private_dir(&root)?;
         if created {
             // The log's own name must survive a power failure too.
             durable::flush_directory(root.parent())?;
@@ -299,7 +300,7 @@ impl Log {
 
 /// Writes `bytes`, compressed, to a new private file at `path`.
 fn write_compressed(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let file = private_file().create_new(true).open(path)?;
+    let file = create_private_file(path)?;
     let mut encoder = zstd::stream::write::Encoder::new(file, COMPRESSION_LEVEL)?;
     encoder.write_all(bytes)?;
     encoder.finish()?.flush()

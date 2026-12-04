@@ -47,6 +47,7 @@ pub struct HttpWorld {
     pub behavior: HttpBehavior,
     pub connections: usize,
     /// Optional path to a `received.jsonl` file appended on every received request.
+    /// Whoever sets it makes the file, private: one that is gone is not made again.
     pub received_log: Option<PathBuf>,
 }
 
@@ -180,7 +181,6 @@ async fn serve(stream: TcpStream, world: Arc<Mutex<HttpWorld>>) {
             let mut line = entry.to_string();
             line.push('\n');
             let logged = std::fs::OpenOptions::new()
-                .create(true)
                 .append(true)
                 .open(path)
                 .and_then(|mut file| {

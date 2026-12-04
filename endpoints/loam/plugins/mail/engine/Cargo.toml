@@ -10,6 +10,7 @@ repository = "https://github.com/lushly-dev/afd"
 
 # The engine is its own workspace, as Umbel is (the engine's specification, section 2).
 [workspace]
+members = ["windows"]
 
 [lints.rust]
 unsafe_code = "forbid"
@@ -91,6 +92,11 @@ zstd = { version = "0.14", default-features = false }
 # terminal's hidden password entry, and the program's file mode mask.
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs", "process", "termios"] }
+
+# Files and directories only their owner can use: access lists on Windows, where a mode is nothing.
+# The engine's own crate, since the engine forbids `unsafe` and those calls need it.
+[target.'cfg(windows)'.dependencies]
+loam_mail_windows = { path = "windows" }
 
 # Account sign-ins in the macOS keychain (the specification's section 3.1). `keyring-core` with
 # the Apple store alone, as the `keyring` crate advises an application that knows its platforms.

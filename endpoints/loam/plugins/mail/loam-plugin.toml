@@ -27,7 +27,7 @@ service_mode = "login"
 
 # Placeholder digest replaced with the built target's SHA-256 when staging a release bundle.
 # Mail currently ships on macOS (`darwin-arm64`) only; `windows-x64` and `linux-x64` join
-# once platform keychains and Windows owner-only file ACLs land (docs/plugin.spec.md §14).
+# once their platform keychains land (docs/plugin.spec.md §14).
 [engine.artifacts."darwin-arm64"]
 path = "engines/darwin-arm64/loam-mail"
 sha256 = "0000000000000000000000000000000000000000000000000000000000000000"

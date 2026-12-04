@@ -8,6 +8,10 @@
 
 use std::process::Command;
 
+#[cfg(feature = "test-doubles")]
+#[path = "support/private.rs"]
+mod private;
+
 #[cfg(not(feature = "test-doubles"))]
 mod without_feature {
     use super::*;
@@ -84,13 +88,10 @@ mod without_feature {
 #[cfg(feature = "test-doubles")]
 mod with_feature {
     use super::*;
-    #[cfg(unix)]
     use std::ffi::OsString;
-    #[cfg(unix)]
     use std::io::{BufRead, BufReader};
     use std::process::Stdio;
     use std::sync::Arc;
-    #[cfg(unix)]
     use std::sync::Mutex;
 
     use loam_mail::cli::{Caller, EXIT_OK, Local, Person, Runner, run};
@@ -99,20 +100,16 @@ mod with_feature {
         TestDoubleConfig, TestEndpoints,
     };
     use loam_mail::doubles::imap::Server as ImapServer;
-    #[cfg(unix)]
     use loam_mail::doubles::world::{SEED_LOAM_DESKTOP, STRANGER_INSTRUCTION, WorldOutputs};
     use loam_mail::doubles::world::{SEED_MAIL_F_BASE, SEED_PASSWORD, SEED_USER, start_world};
     use loam_mail::engine::Engine;
     use loam_mail::home::Home;
     use loam_mail::provider::ProviderError;
-    #[cfg(unix)]
     use loam_mail::provider::http::HttpsPoster;
     use loam_mail::provider::imap::{Credentials, Endpoint, ICLOUD_NAMES, ImapConnector};
-    #[cfg(unix)]
     use loam_mail::provider::smtp::{SmtpEndpoint, SmtpSender};
     use loam_mail::secrets::{Secrets, account_key};
     use loam_mail::serve::running;
-    #[cfg(unix)]
     use serde_json::Value;
     use serde_json::json;
 
@@ -265,19 +262,9 @@ mod with_feature {
             secrets.get(&account_key("icloud", SEED_USER)).unwrap(),
             Some(SEED_PASSWORD.to_string())
         );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&secrets_path)
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777;
-            assert_eq!(mode, 0o600);
-        }
+        crate::private::assert_private_file(&secrets_path);
     }
 
-    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn ft14_test_world_seeds_mail_f_base_releases_store_and_logs_received() {
         let dir = tempfile::tempdir().unwrap();
@@ -300,11 +287,26 @@ mod with_feature {
             b"existing"
         );
 
+        // Refuses to add to secrets that are already there.
+        let taken_out = dir.path().join("taken-out");
+        std::fs::create_dir_all(&taken_out).unwrap();
+        std::fs::write(taken_out.join("secrets.json"), r#"{"mine":"kept"}"#).unwrap();
+        assert!(
+            start_world(SEED_MAIL_F_BASE, &dir.path().join("taken-home"), &taken_out)
+                .await
+                .is_err(),
+            "test-world must refuse an existing secrets.json"
+        );
+        assert_eq!(
+            std::fs::read_to_string(taken_out.join("secrets.json")).unwrap(),
+            r#"{"mine":"kept"}"#
+        );
+
         let world = start_world(SEED_MAIL_F_BASE, &home_dir, &out_dir)
             .await
             .expect("test-world seeds mail-f-base");
 
-        // Verify token files exist, have expected prefixes, and are private on Unix.
+        // Verify token files exist, have expected prefixes, and are their owner's alone.
         let agent_secret = std::fs::read_to_string(&world.outputs.agent_token).unwrap();
         let approver_secret = std::fs::read_to_string(&world.outputs.approver_token).unwrap();
         assert!(agent_secret.starts_with("lmail_agent_"));
@@ -314,9 +316,7 @@ mod with_feature {
             &world.outputs.approver_token,
             &world.outputs.secrets,
         ] {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600, "{}", path.display());
+            crate::private::assert_private_file(path);
         }
 
         // Load config via TestDoubleConfig (just as `loam-mail serve` does) and
@@ -596,7 +596,6 @@ mod with_feature {
         drop(world);
     }
 
-    #[cfg(unix)]
     #[test]
     fn ft14_built_binary_test_world_prints_paths_and_releases_store() {
         let program = env!("CARGO_BIN_EXE_loam-mail");
@@ -655,7 +654,6 @@ mod with_feature {
     }
 
     /// Opens `thread` with the built binary on a world `test-world` seeded, as a script reads it.
-    #[cfg(unix)]
     fn open_seeded_thread(program: &str, outputs: &WorldOutputs, thread: u32) -> Value {
         let status = Command::new(program)
             .args(["mail-thread-open", &json!({ "thread": thread }).to_string()])
@@ -675,7 +673,6 @@ mod with_feature {
     /// Loam's desktop seed (its phase 5 step 7): message 9 is a stranger's instruction and
     /// thread 7 is still Ada's; `mail-f-base`'s own message 9 stays the plain note. Both seeds
     /// are built by the same code, which differs only in message 9.
-    #[cfg(unix)]
     #[test]
     fn ft14_loam_desktop_seed_is_mail_f_base_with_a_strangers_instruction() {
         let program = env!("CARGO_BIN_EXE_loam-mail");
@@ -749,38 +746,6 @@ mod with_feature {
             }
             drop(child);
         }
-    }
-
-    #[cfg(not(unix))]
-    #[tokio::test]
-    async fn ft14_test_world_is_refused_on_windows_before_creating_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        let out = dir.path().join("out");
-        let err = start_world(SEED_MAIL_F_BASE, &home, &out)
-            .await
-            .err()
-            .expect("Windows must refuse test-world");
-        assert!(err.contains("refused"), "{err}");
-        assert!(!home.exists());
-        assert!(!out.exists());
-
-        let program = env!("CARGO_BIN_EXE_loam-mail");
-        let status = Command::new(program)
-            .args([
-                "test-world",
-                "--seed",
-                SEED_MAIL_F_BASE,
-                "--home",
-                home.to_str().unwrap(),
-                "--out",
-                out.to_str().unwrap(),
-            ])
-            .output()
-            .unwrap();
-        assert!(!status.status.success());
-        assert!(!home.exists());
-        assert!(!out.exists());
     }
 
     #[tokio::test]

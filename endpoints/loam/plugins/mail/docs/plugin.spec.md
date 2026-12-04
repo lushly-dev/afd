@@ -223,8 +223,9 @@ run as separate walks.
 - **Written to a file.** The command line gains `--out <file>` for `mail-token-create`: it creates
   a new file, refusing one that exists, private to the person before any byte of the token is
   written, and prints the path instead of the token. On Unix the file is created with mode `0600`.
-  **On Windows `--out` is refused** until the engine creates the file with an access list that
-  names only the person; the engine's private files are private only on Unix today (`home.rs`).
+  On Windows, since [#3575](https://github.com/lushly-dev/afd/issues/3575), it is created with an access list that names only the person, as every
+  private file of the engine is ([3.1](engine.spec.md#31-the-data-directory)), and a drive that
+  keeps no access lists is refused. That is what Loam's desktop host asks of a `bearer_file`.
   The path is the command line's flag, never command input, so the journal never holds it.
   Without `--out` the token is printed once, as an agent's is, on every platform, Windows included.
 - **A role is not changed.** To move from one role to the other, make a new token and revoke the
@@ -813,8 +814,7 @@ What the person does on the desktop, once Loam's phase 5 steps 4 and 5 accept th
 Loam's desktop transport speaks MCP 2026-07-28, and the engine has the changes of section 18:
 
 1. Run `loam-mail serve --port 7461` (a port the person chooses; the entry names it).
-2. At the engine's terminal, on macOS, the one platform where the engine can add an account today
-   (`--out` is refused on Windows, section 4.1):
+2. At the engine's terminal, on macOS, the one platform where the engine can add an account today:
    `loam-mail mail-token-create '{"name":"Loam","role":"approver"}' --out <file>`, and approve.
 3. Write the instance in `loam.deployment.toml` (below), with `[host] kind = "desktop"`, then run
    `loam deployment check` and `loam deployment write --host desktop --dist <the app's bundled dist> --out <app data>/site --mounts-out <app data>/mounts.json`
@@ -1059,10 +1059,9 @@ gives it a path with no terminal first. For mail it must provide:
   step 9c/9d (`launchd` LaunchAgent, Windows `HKCU\...\Run` + `engine-run`, Linux `systemd --user`
   / XDG Autostart) and driven from `host-setup`'s Plugins screen.
 - **Windows and Linux.** The engine keeps credentials in the macOS keychain only (its section 2;
-  section 12.4's test source is for tests and is never installed),
-  and its private files, `--out` included, are private only on Unix. The desktop lane runs on
-  Windows and Linux too, so mail there needs a keychain store per platform and owner-only access
-  lists on Windows first.
+  section 12.4's test source is for tests and is never installed). The desktop lane runs on
+  Windows and Linux too, so mail there needs a keychain store per platform first. Its private
+  files, `--out` included, are the owner's alone on every platform since [#3575](https://github.com/lushly-dev/afd/issues/3575).
 - **Upgrades:** a new engine binary is a new install (7.4); the data directory is kept.
 
 ## 15. Amendments to the engine's specification
@@ -1122,7 +1121,7 @@ specification (section 15) and adds its own line to the status file before it st
 | PR | Contents | Needs |
 | --- | --- | --- |
 | F0 | **Test doubles as a program** (section 12.4). The `test-doubles` feature and its `compile_error!` without debug assertions: the file store for sign-ins, the endpoints file with its rule of loopback IP literals, both variables or neither, the scripted IMAP server moved into the crate, `loam-mail test-world` with the `mail-f-base` seed so far as the engine has its records, its agent's and approver tokens in `--out` (F1's roles; until F1 merges, the agent's token alone), its release of the store and `received.jsonl`, the start-up line and `mail-status`'s `build`, `--version`'s features, and `loam-plugins.yml`'s runs with and without the feature and its release check. F2b adds D3's scripted SMTP server and the drafts to the seed; F3 adds the reply set | Step B5 only |
-| F1 | **Approver tokens and discovery.** The `role` column (the next free migration); `mail-token-create`'s `role` and summary; `--out`, refused on Windows; `mail-token-list`'s role; `mail-status`'s token counts; `with_approver`; the middleware that strips a held result's token for a non-approver over MCP and gives the engine's suggestion; AFD's bootstrap commands and `rules.rs`'s exemption for them; an AFD issue for `include_token`'s default (section 20, item 6). Tests F-T1 to F-T4 on a held test command listed over MCP, in a test registry built without `rules::check`, since `rules.rs` refuses such a command until F2a changes the rule; and F-T13 | Step B5 only |
+| F1 | **Approver tokens and discovery.** The `role` column (the next free migration); `mail-token-create`'s `role` and summary; `--out`, then refused on Windows (made there since [#3575](https://github.com/lushly-dev/afd/issues/3575)); `mail-token-list`'s role; `mail-status`'s token counts; `with_approver`; the middleware that strips a held result's token for a non-approver over MCP and gives the engine's suggestion; AFD's bootstrap commands and `rules.rs`'s exemption for them; an AFD issue for `include_token`'s default (section 20, item 6). Tests F-T1 to F-T4 on a held test command listed over MCP, in a test registry built without `rules::check`, since `rules.rs` refuses such a command until F2a changes the rule; and F-T13 | Step B5 only |
 | F2a | **Approving proposals released.** `mail-operation-approve` listed over MCP; the proposal's generation (a migration); `mail-operation-show`'s `proposal` and `digest`, and its preview-only form; the check before the hold and in the transaction; `PREVIEW_CHANGED`; the command line filling the digest; M18 and the phase B exit test amended; the new registry rule of section 5.1. Scenario file 3 with the `mail-f-base` seed, run in the workflow. Tests F-T5 to F-T7 for it. This proves the approval path before any send exists | F1; D1 (merged) |
 | F2b | **Sends and unsubscribes released.** `mail-draft-send` and `mail-unsubscribe` listed; `mail-unsubscribe-show`; the draft's revision checks, recipients' `basis` and size cap; `PREVIEW_TOO_LARGE`; `new` recipients allowed on approver-released sends and marked `new` in preview (Q2 (a)). Scenario files 1, 2 and 4. Tests F-T3 to F-T8 for both | F2a; D3 (merged) |
 | F3 | **Reply sets released, and units.** `mail-replyset-send` listed, with the set's revision, size cap and stored recipients; `mail-replyset-show` as the preview; `mail-replyset-next` as a read returning the unit and its claim; `mail-replyset-submit`; the claim's key; the per-reply records (migration); `UNIT_NOT_OPEN`. Scenario file 5. Tests F-T3, F-T4, F-T6 and F-T7 rerun for the set's send; F-T9 and F-T10 | F2a; E3 (merged) |
@@ -1146,7 +1145,7 @@ It is [the app's amendment](app.amendment.md) (F7), written 2026-11-29.
 
 | # | Test | Passes when |
 | --- | --- | --- |
-| F-T1 | Approver tokens are made only at the terminal | `mail-token-create` over MCP is `COMMAND_NOT_FOUND`; at the command line with no terminal, `PERSON_REQUIRED`; with one, it asks with the approver's summary; the store holds the hash and `role`; the token starts `lmail_approver_`; its result is not in the journal; `--out` creates a new `0600` file before writing, refuses one that exists, prints no token, and on Windows is refused |
+| F-T1 | Approver tokens are made only at the terminal | `mail-token-create` over MCP is `COMMAND_NOT_FOUND`; at the command line with no terminal, `PERSON_REQUIRED`; with one, it asks with the approver's summary; the store holds the hash and `role`; the token starts `lmail_approver_`; its result is not in the journal; `--out` creates a new `0600` file before writing, refuses one that exists and prints no token; on Windows the file's access list names only the person |
 | F-T2 | The approver mapping | An approver token's call is an approver to the crate; an agent token's, the command line's route and stdio's are not; a revoked approver is refused with `401` from the next request, and its outstanding hold cannot be redeemed; `mail-token-list` and `mail-status` give the role and the counts |
 | F-T3 | A non-approver's held result | Over MCP, an agent's call to each released command gives `APPROVAL_REQUIRED`, `retryable: false`, a summary with no content, the engine's suggestion and no `approvalToken`, and no elicitation; over stdio the same; on the command line's route the token is present |
 | F-T4 | An approver's release | An approver's held result carries the token; a retry with it in `_meta["dev.afd/approval"]` from an MCP 2026-07-28 request runs once; a second retry is refused; another approver token's retry with it is refused; the same retry on a 2025-era request, in `afd-batch` and in `afd-pipe` is refused and runs nothing; an agent's `_meta` is ignored; the key in tool arguments is `VALIDATION_ERROR` |
@@ -1157,7 +1156,7 @@ It is [the app's amendment](app.amendment.md) (F7), written 2026-11-29.
 | F-T9 | Units | `mail-replyset-next` is a read and not journaled; its result has the marker with `submit.command` `mail-replyset-submit`, `field` `text`, the claim in `submit.input` and instructions within 4,096 characters; the returned `unit` and `claim` equal the marker's exactly, and the unit stored with a submission equals the one handed out; `mail-replyset-submit` is a non-destructive mutation with no approval; a guessed claim, another reply's claim, a spent claim, a claim from before the reply's answers changed and a composer's late result after a person's edit are each `UNIT_NOT_OPEN`; a text over 32,768 characters is refused; the input cannot set a recipient; each submission is recorded with its inputs; the set's revision rises |
 | F-T10 | Units hold one reply's inputs | In a set of two senders, each unit's parts hold only its own sender's message and the answers to their questions, by search of the result for the other sender's text and address |
 | F-T11 | Per account (M36, Q1 (c)) | An agent's limits of 0 on one account make its change there a proposal while the other account keeps the default; an agent's or a script's change, resume or undo whose selection spans two accounts is refused (`SELECTION_SPANS_ACCOUNTS`), whether or not either account is guarded; the person's can |
-| F-T12 | One real confirmation, one send | In Loam's desktop suite (phase 5's step 7), with the real engine mounted by section 12's entry: on Linux, with the engine built with `test-doubles` (section 12.4), a person's confirmation of a send produces exactly one line in `received.jsonl` (section 12.4); Loam's transport on MCP 2025-06-18 cannot redeem the token, and the engine refuses it |
+| F-T12 | One real confirmation, one send | In Loam's desktop suite (phase 5's step 7), with the real engine mounted by section 12's entry: on Linux, and since #3575 on Windows, with the engine built with `test-doubles` (section 12.4), a person's confirmation of a send produces exactly one line in `received.jsonl` (section 12.4); Loam's transport on MCP 2025-06-18 cannot redeem the token, and the engine refuses it |
 | F-T13 | Discovery | Loam's `discoverInstance` against `loam-mail serve`, with an ordinary token and with an approver token, lists the engine's commands with the four released ones and no terminal-only one; `rules.rs` passes with the bootstrap commands registered |
 | F-T14 | Test doubles | A build without `test-doubles` has no `test-world`, ignores both variables and reports no feature; a release build with it fails to compile; a test build with an endpoints file naming `localhost`, a name, or an address outside `127.0.0.0/8` and `::1` refuses to start, and so does one with only one of the two variables; with neither it uses the keychain; `test-world` writes an agent's token and an approver token to new private files in `--out`, the first refused as an approver and the second marked one, both listed by `mail-token-list` with their roles; `test-world` releases the store, so `serve` starts on its `--home`; a message sent through the scripted SMTP server appears once in `received.jsonl`; `mail-account-add` writes the file store; `test-world` builds `mail-f-base` and `serve` reads it; the release profile's check fails when the feature is on |
 | Scenarios | The five files | Each passes against `loam-mail serve` on `mail-f-base` in the workflow, from F2a (file 3), F2b (files 1, 2 and 4) and F3 (file 5) |

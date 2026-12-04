@@ -1068,7 +1068,7 @@ export const SUITES = [
 			{
 				"gate": "mail",
 				"cwd": "endpoints/loam/plugins/mail/engine",
-				"run": "cargo fmt --check",
+				"run": "cargo fmt -p loam_mail -p loam_mail_windows --check",
 				"origin": {
 					"job": "Mail engine (fmt, clippy, test)",
 					"leg": "Mail engine (fmt, clippy, test)",

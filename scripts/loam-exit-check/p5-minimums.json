@@ -38,7 +38,8 @@
 				"desktopWindows": 1
 			},
 			"A9": {
-				"desktopLinux": 2
+				"desktopLinux": 2,
+				"desktopWindows": 2
 			}
 		}
 	}

@@ -4,6 +4,7 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use super::*;
+use crate::home::private::{assert_private_dir, assert_private_file, open_to_others};
 
 fn home() -> (tempfile::TempDir, Home) {
     let directory = tempfile::tempdir().expect("a temporary directory");
@@ -180,27 +181,24 @@ fn a_migration_that_fails_changes_nothing() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn the_directory_and_its_files_are_the_owners_alone() {
-    use std::os::unix::fs::PermissionsExt;
     let (_directory, home) = home();
     let (mut store, inbox, _) = seeded(&home);
     store
         .record_headers(inbox, "", &[header("1", "a", &[])], 2)
         .unwrap();
-    let mode = |path: &std::path::Path| path.metadata().unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode(home.root()), 0o700);
-    assert_eq!(mode(&home.blobs()), 0o700);
-    assert_eq!(mode(&home.index()), 0o700);
-    assert_eq!(mode(&home.database()), 0o600);
-    assert_eq!(mode(&home.lock_file()), 0o600);
+    assert_private_dir(home.root());
+    assert_private_dir(&home.blobs());
+    assert_private_dir(&home.index());
+    assert_private_file(&home.database());
+    assert_private_file(&home.lock_file());
     let mut files = 0;
     for shard in std::fs::read_dir(home.blobs()).unwrap() {
         let shard = shard.unwrap().path();
-        assert_eq!(mode(&shard), 0o700);
+        assert_private_dir(&shard);
         for file in std::fs::read_dir(shard).unwrap() {
-            assert_eq!(mode(&file.unwrap().path()), 0o600);
+            assert_private_file(&file.unwrap().path());
             files += 1;
         }
     }
@@ -842,29 +840,34 @@ fn a_message_is_unreturned_after_three_tries() {
     assert_eq!((counts.awaited, counts.unreturned), (1, 1));
 }
 
-#[cfg(unix)]
 #[test]
 fn a_directory_that_was_open_to_others_is_closed() {
-    use std::os::unix::fs::PermissionsExt;
     let (_directory, home) = home();
     std::fs::create_dir_all(home.root()).unwrap();
-    std::fs::set_permissions(home.root(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    open_to_others(home.root());
     let _store = Store::open(&home).unwrap();
-    assert_eq!(
-        home.root().metadata().unwrap().permissions().mode() & 0o777,
-        0o700
-    );
+    assert_private_dir(home.root());
     for file in ["mail.sqlite3", "mail.sqlite3-wal", "mail.sqlite3-shm"] {
-        let mode = home
-            .root()
-            .join(file)
-            .metadata()
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(mode, 0o600, "{file}");
+        assert_private_file(&home.root().join(file));
     }
+}
+
+/// Each is closed for itself: on Windows a closed directory does not keep
+/// others from a file in it that they may read and can name.
+#[test]
+fn files_opened_to_others_in_a_private_directory_are_closed() {
+    let (_directory, home) = home();
+    let (mut store, inbox, _) = seeded(&home);
+    store
+        .record_headers(inbox, "", &[header("1", "a", &[])], 2)
+        .unwrap();
+    drop(store);
+    open_to_others(&home.blobs());
+    open_to_others(&home.database());
+    assert_private_dir(home.root());
+    let _store = Store::open(&home).unwrap();
+    assert_private_dir(&home.blobs());
+    assert_private_file(&home.database());
 }
 
 #[test]

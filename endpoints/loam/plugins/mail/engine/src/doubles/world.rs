@@ -9,40 +9,26 @@
 //! prints the file paths as JSON on stdout, and keeps serving the scripted
 //! servers until stopped.
 
-#[cfg(unix)]
 use std::io::Write;
 use std::path::{Path, PathBuf};
-#[cfg(unix)]
 use std::sync::Arc;
 
-#[cfg(unix)]
 use afd::{CommandRegistry, CommandResult};
 use serde::{Deserialize, Serialize};
-#[cfg(unix)]
 use serde_json::{Value, json};
 
-#[cfg(unix)]
 use crate::cli::{Local, Runner};
-#[cfg(unix)]
 use crate::doubles::config::{EndpointAddr, FileSecrets, TestEndpoints};
 use crate::doubles::http::HttpServer;
 use crate::doubles::imap::Server as ImapServer;
 use crate::doubles::smtp::SmtpServer;
-#[cfg(unix)]
 use crate::engine::Engine;
-#[cfg(unix)]
-use crate::home::{Home, create_private_dir, private_file};
-#[cfg(unix)]
+use crate::home::{Home, create_private_dir, create_private_file};
 use crate::provider::ProviderError;
-#[cfg(unix)]
 use crate::provider::http::HttpsPoster;
-#[cfg(unix)]
 use crate::provider::imap::{Credentials, Endpoint, ICLOUD_NAMES, ImapConnector};
-#[cfg(unix)]
 use crate::provider::smtp::{SmtpEndpoint, SmtpSender};
-#[cfg(unix)]
 use crate::secrets::{Secrets, account_key};
-#[cfg(unix)]
 use crate::sync::Options as SyncOptions;
 
 /// The baseline step F seed described by the scenario files' headers.
@@ -141,11 +127,8 @@ pub fn parse_args(args: &[String]) -> Result<(String, PathBuf, PathBuf), String>
     Ok((seed, home, out))
 }
 
-#[cfg(unix)]
 fn write_new_private(path: &Path, contents: &str) -> Result<(), String> {
-    let mut file = private_file()
-        .create_new(true)
-        .open(path)
+    let mut file = create_private_file(path)
         .map_err(|error| format!("could not create `{}`: {error}", path.display()))?;
     file.write_all(contents.as_bytes())
         .map_err(|error| format!("could not write `{}`: {error}", path.display()))?;
@@ -155,7 +138,6 @@ fn write_new_private(path: &Path, contents: &str) -> Result<(), String> {
 }
 
 /// Runs a person's command in process on `registry`, approving its own hold.
-#[cfg(unix)]
 async fn run_approved(
     registry: &CommandRegistry,
     name: &str,
@@ -194,7 +176,6 @@ async fn run_approved(
     }
 }
 
-#[cfg(unix)]
 fn rfc5322(
     from: &str,
     to: &str,
@@ -218,7 +199,6 @@ fn rfc5322(
 /// - INBOX holds 41 messages synced in one pass; sync lists newest UID first
 ///   (highest UID first), or ascending by UID fetch order — see `mail_f_base`
 ///   tests verifying exact thread 7 (Ada) and message 41 (one-click newsletter).
-#[cfg(unix)]
 fn seed_imap_mail_f_base(imap: &ImapServer, stranger: bool) {
     let mut world = imap.world();
     world.user = SEED_USER.to_string();
@@ -324,7 +304,6 @@ fn seed_imap_mail_f_base(imap: &ImapServer, stranger: bool) {
 /// jobs 6 and 11 (its amendment, 3.2): a `request` record on Bea's message 8
 /// and a situation story whose one member is Ada's message 7, each resting on
 /// a passage of the message's visible text.
-#[cfg(unix)]
 async fn propose_as_agent(registry: &CommandRegistry, token: &str) -> Result<(), String> {
     let agent = || {
         afd::CommandContext::new()
@@ -367,7 +346,6 @@ async fn propose_as_agent(registry: &CommandRegistry, token: &str) -> Result<(),
 /// Checks that `home_dir` does not already hold an existing mail store or any
 /// files before seeding: `test-world` must never mutate or add an approver
 /// token to a real mail directory.
-#[cfg(unix)]
 fn ensure_fresh_home(home_dir: &Path) -> Result<(), String> {
     match std::fs::symlink_metadata(home_dir) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -400,224 +378,213 @@ fn ensure_fresh_home(home_dir: &Path) -> Result<(), String> {
 /// files into `out_dir`, and releases the store lock before returning.
 ///
 /// # Errors
-/// When the platform cannot enforce owner-only file permissions for token files
-/// (Windows), `seed` is unknown, `home_dir` is non-empty, any output file
-/// already exists or cannot be written, or seeding through the registry fails.
+/// When `seed` is unknown, `home_dir` is non-empty, any output file already
+/// exists or cannot be written as its owner's alone, or seeding through the
+/// registry fails.
 pub async fn start_world(
     seed: &str,
     home_dir: &Path,
     out_dir: &Path,
 ) -> Result<RunningWorld, String> {
-    #[cfg(not(unix))]
+    let stranger = match seed {
+        SEED_MAIL_F_BASE => false,
+        SEED_LOAM_DESKTOP => true,
+        _ => {
+            return Err(format!(
+                "unknown seed `{seed}`; supported seeds: {SEED_MAIL_F_BASE}, {SEED_LOAM_DESKTOP}"
+            ));
+        }
+    };
+    ensure_fresh_home(home_dir)?;
+    create_private_dir(out_dir)
+        .map_err(|error| format!("could not create `{}`: {error}", out_dir.display()))?;
+
+    let endpoints_path = out_dir.join("endpoints.json");
+    let secrets_path = out_dir.join("secrets.json");
+    let agent_token_path = out_dir.join("agent.token");
+    let approver_token_path = out_dir.join("approver.token");
+    let received_path = out_dir.join("received.jsonl");
+
+    // Start the three scripted loopback servers.
+    let imap = ImapServer::start(true, true);
+    let smtp = SmtpServer::start();
+    let http = HttpServer::start();
+
+    seed_imap_mail_f_base(&imap, stranger);
     {
-        let _ = (seed, home_dir, out_dir);
-        Err(
-            "`test-world` is refused on this platform because owner-only file access lists for token files in `--out` are not yet supported (plugin.spec.md, sections 4.1 and 12.4)"
-                .to_string(),
-        )
+        let mut sw = smtp.world();
+        sw.user = SEED_USER.to_string();
+        sw.password = SEED_PASSWORD.to_string();
+        sw.received_log = Some(received_path.clone());
     }
-    #[cfg(unix)]
     {
-        let stranger = match seed {
-            SEED_MAIL_F_BASE => false,
-            SEED_LOAM_DESKTOP => true,
-            _ => {
-                return Err(format!(
-                    "unknown seed `{seed}`; supported seeds: {SEED_MAIL_F_BASE}, {SEED_LOAM_DESKTOP}"
-                ));
-            }
-        };
-        ensure_fresh_home(home_dir)?;
-        create_private_dir(out_dir)
-            .map_err(|error| format!("could not create `{}`: {error}", out_dir.display()))?;
+        let mut hw = http.world();
+        hw.received_log = Some(received_path.clone());
+    }
 
-        let endpoints_path = out_dir.join("endpoints.json");
-        let secrets_path = out_dir.join("secrets.json");
-        let agent_token_path = out_dir.join("agent.token");
-        let approver_token_path = out_dir.join("approver.token");
-        let received_path = out_dir.join("received.jsonl");
+    // Create empty received.jsonl and write endpoints.json + secrets.json.
+    write_new_private(&received_path, "")?;
+    let endpoints = TestEndpoints {
+        imap: EndpointAddr {
+            host: imap.address.ip().to_string(),
+            port: imap.address.port(),
+        },
+        smtp: Some(EndpointAddr {
+            host: smtp.address.ip().to_string(),
+            port: smtp.address.port(),
+        }),
+        http: Some(EndpointAddr {
+            host: http.address.ip().to_string(),
+            port: http.address.port(),
+        }),
+        gmail: None,
+    };
+    let endpoints_json =
+        serde_json::to_string_pretty(&endpoints).map_err(|error| error.to_string())?;
+    write_new_private(&endpoints_path, &endpoints_json)?;
 
-        // Start the three scripted loopback servers.
-        let imap = ImapServer::start(true, true);
-        let smtp = SmtpServer::start();
-        let http = HttpServer::start();
+    // Made new like the others, so that a file already there is refused, not added to.
+    write_new_private(&secrets_path, "{}")?;
+    let secrets = Arc::new(FileSecrets::new(&secrets_path));
+    secrets
+        .set(&account_key("icloud", SEED_USER), SEED_PASSWORD)
+        .map_err(|error| format!("could not write test secrets: {error}"))?;
 
-        seed_imap_mail_f_base(&imap, stranger);
-        {
-            let mut sw = smtp.world();
-            sw.user = SEED_USER.to_string();
-            sw.password = SEED_PASSWORD.to_string();
-            sw.received_log = Some(received_path.clone());
-        }
-        {
-            let mut hw = http.world();
-            hw.received_log = Some(received_path.clone());
-        }
-
-        // Create empty received.jsonl and write endpoints.json + secrets.json.
-        write_new_private(&received_path, "")?;
-        let endpoints = TestEndpoints {
-            imap: EndpointAddr {
+    // Seed the store in a tight scope so both `registry` and `engine` are
+    // dropped (releasing SQLite and the data-directory lock) before we return.
+    {
+        let imap_secrets: Arc<dyn Secrets> = Arc::clone(&secrets) as Arc<dyn Secrets>;
+        let connector = ImapConnector::new(
+            Endpoint {
                 host: imap.address.ip().to_string(),
                 port: imap.address.port(),
+                tls: false,
             },
-            smtp: Some(EndpointAddr {
-                host: smtp.address.ip().to_string(),
-                port: smtp.address.port(),
-            }),
-            http: Some(EndpointAddr {
-                host: http.address.ip().to_string(),
-                port: http.address.port(),
-            }),
-            gmail: None,
-        };
-        let endpoints_json =
-            serde_json::to_string_pretty(&endpoints).map_err(|error| error.to_string())?;
-        write_new_private(&endpoints_path, &endpoints_json)?;
+            ICLOUD_NAMES,
+            move |account| match imap_secrets.get(&account_key(&account.provider, &account.address))
+            {
+                Ok(Some(password)) => Ok(Credentials {
+                    user: account.address.clone(),
+                    password,
+                }),
+                Ok(None) => Err(ProviderError::NoCredential),
+                Err(_) => Err(ProviderError::Keychain),
+            },
+        );
+        let smtp_secrets: Arc<dyn Secrets> = Arc::clone(&secrets) as Arc<dyn Secrets>;
+        let sender = SmtpSender::new(
+            SmtpEndpoint::plain(smtp.address.ip().to_string(), smtp.address.port()),
+            move |account| match smtp_secrets.get(&account_key(&account.provider, &account.address))
+            {
+                Ok(Some(password)) => Ok(Credentials {
+                    user: account.address.clone(),
+                    password,
+                }),
+                Ok(None) => Err(ProviderError::NoCredential),
+                Err(_) => Err(ProviderError::Keychain),
+            },
+        );
+        let engine = Arc::new(
+            Engine::new(Some(Home::at(home_dir)))
+                .with_connector(Arc::new(connector))
+                .with_sender(Arc::new(sender))
+                .with_unsubscribe_poster(Arc::new(HttpsPoster::for_test_endpoint(http.address)))
+                .with_secrets(Arc::clone(&secrets) as Arc<dyn Secrets>)
+                .with_sync_options(SyncOptions {
+                    backoff: std::time::Duration::ZERO,
+                    ..SyncOptions::default()
+                }),
+        );
+        let registry = crate::registry(&engine)?;
 
-        let secrets = Arc::new(FileSecrets::new(&secrets_path));
-        secrets
-            .set(&account_key("icloud", SEED_USER), SEED_PASSWORD)
-            .map_err(|error| format!("could not write test secrets: {error}"))?;
+        run_approved(
+            &registry,
+            "mail-account-add",
+            json!({ "provider": "icloud", "address": SEED_USER }),
+        )
+        .await?;
+        run_approved(&registry, "mail-sync", json!({})).await?;
 
-        // Seed the store in a tight scope so both `registry` and `engine` are
-        // dropped (releasing SQLite and the data-directory lock) before we return.
-        {
-            let imap_secrets: Arc<dyn Secrets> = Arc::clone(&secrets) as Arc<dyn Secrets>;
-            let connector = ImapConnector::new(
-                Endpoint {
-                    host: imap.address.ip().to_string(),
-                    port: imap.address.port(),
-                    tls: false,
-                },
-                ICLOUD_NAMES,
-                move |account| match imap_secrets
-                    .get(&account_key(&account.provider, &account.address))
-                {
-                    Ok(Some(password)) => Ok(Credentials {
-                        user: account.address.clone(),
-                        password,
-                    }),
-                    Ok(None) => Err(ProviderError::NoCredential),
-                    Err(_) => Err(ProviderError::Keychain),
-                },
-            );
-            let smtp_secrets: Arc<dyn Secrets> = Arc::clone(&secrets) as Arc<dyn Secrets>;
-            let sender = SmtpSender::new(
-                SmtpEndpoint::plain(smtp.address.ip().to_string(), smtp.address.port()),
-                move |account| match smtp_secrets
-                    .get(&account_key(&account.provider, &account.address))
-                {
-                    Ok(Some(password)) => Ok(Credentials {
-                        user: account.address.clone(),
-                        password,
-                    }),
-                    Ok(None) => Err(ProviderError::NoCredential),
-                    Err(_) => Err(ProviderError::Keychain),
-                },
-            );
-            let engine = Arc::new(
-                Engine::new(Some(Home::at(home_dir)))
-                    .with_connector(Arc::new(connector))
-                    .with_sender(Arc::new(sender))
-                    .with_unsubscribe_poster(Arc::new(HttpsPoster::for_test_endpoint(http.address)))
-                    .with_secrets(Arc::clone(&secrets) as Arc<dyn Secrets>)
-                    .with_sync_options(SyncOptions {
-                        backoff: std::time::Duration::ZERO,
-                        ..SyncOptions::default()
-                    }),
-            );
-            let registry = crate::registry(&engine)?;
-
+        if stranger {
+            // Guard account 1 (limits of 0) for A-T5 on Loam's desktop suite
+            // (app.amendment.md, sections 13 and 14): every change and its undo on
+            // account 1 are over the agent limit and return `proposed`.
             run_approved(
                 &registry,
-                "mail-account-add",
-                json!({ "provider": "icloud", "address": SEED_USER }),
-            )
-            .await?;
-            run_approved(&registry, "mail-sync", json!({})).await?;
-
-            if stranger {
-                // Guard account 1 (limits of 0) for A-T5 on Loam's desktop suite
-                // (app.amendment.md, sections 13 and 14): every change and its undo on
-                // account 1 are over the agent limit and return `proposed`.
-                run_approved(
-                    &registry,
-                    crate::policy::SET,
-                    json!({
-                        "account": 1,
-                        "changePerCall": 0,
-                        "trashPerCall": 0,
-                        "trashPerDay": 0,
-                    }),
-                )
-                .await?;
-            }
-
-            // Seed reply set 1 for Scenario 5 (compose-replies-apart):
-            // reply 1 -> Ada (msg 7, Thursday), reply 2 -> Bea (msg 8, invoice),
-            // both questions answered by the person, neither reply has text yet.
-            run_approved(
-                &registry,
-                crate::replysets::CREATE,
+                crate::policy::SET,
                 json!({
-                    "messages": [7, 8],
-                    "questions": [
-                        {
-                            "question": "Does Thursday work?",
-                            "messages": [7],
-                            "answer": "Thursday works.",
-                        },
-                        {
-                            "question": "Can you send the invoice?",
-                            "messages": [8],
-                            "answer": "The invoice is attached.",
-                        },
-                    ],
+                    "account": 1,
+                    "changePerCall": 0,
+                    "trashPerCall": 0,
+                    "trashPerDay": 0,
                 }),
             )
             .await?;
-
-            let agent = run_approved(
-                &registry,
-                crate::tokens::CREATE,
-                json!({ "name": "test-agent", "role": "agent" }),
-            )
-            .await?;
-            let agent_secret = agent["secret"]
-                .as_str()
-                .ok_or_else(|| "mail-token-create (agent) returned no secret".to_string())?;
-            write_new_private(&agent_token_path, agent_secret)?;
-            let agent_id = agent["token"]
-                .as_str()
-                .ok_or_else(|| "mail-token-create (agent) returned no token id".to_string())?;
-            propose_as_agent(&registry, agent_id).await?;
-
-            let approver = run_approved(
-                &registry,
-                crate::tokens::CREATE,
-                json!({ "name": "test-approver", "role": "approver" }),
-            )
-            .await?;
-            let approver_secret = approver["secret"]
-                .as_str()
-                .ok_or_else(|| "mail-token-create (approver) returned no secret".to_string())?;
-            write_new_private(&approver_token_path, approver_secret)?;
         }
 
-        Ok(RunningWorld {
-            outputs: WorldOutputs {
-                seed: seed.to_string(),
-                home: home_dir.to_path_buf(),
-                endpoints: endpoints_path,
-                secrets: secrets_path,
-                agent_token: agent_token_path,
-                approver_token: approver_token_path,
-                received: received_path,
-            },
-            imap,
-            smtp,
-            http,
-        })
+        // Seed reply set 1 for Scenario 5 (compose-replies-apart):
+        // reply 1 -> Ada (msg 7, Thursday), reply 2 -> Bea (msg 8, invoice),
+        // both questions answered by the person, neither reply has text yet.
+        run_approved(
+            &registry,
+            crate::replysets::CREATE,
+            json!({
+                "messages": [7, 8],
+                "questions": [
+                    {
+                        "question": "Does Thursday work?",
+                        "messages": [7],
+                        "answer": "Thursday works.",
+                    },
+                    {
+                        "question": "Can you send the invoice?",
+                        "messages": [8],
+                        "answer": "The invoice is attached.",
+                    },
+                ],
+            }),
+        )
+        .await?;
+
+        let agent = run_approved(
+            &registry,
+            crate::tokens::CREATE,
+            json!({ "name": "test-agent", "role": "agent" }),
+        )
+        .await?;
+        let agent_secret = agent["secret"]
+            .as_str()
+            .ok_or_else(|| "mail-token-create (agent) returned no secret".to_string())?;
+        write_new_private(&agent_token_path, agent_secret)?;
+        let agent_id = agent["token"]
+            .as_str()
+            .ok_or_else(|| "mail-token-create (agent) returned no token id".to_string())?;
+        propose_as_agent(&registry, agent_id).await?;
+
+        let approver = run_approved(
+            &registry,
+            crate::tokens::CREATE,
+            json!({ "name": "test-approver", "role": "approver" }),
+        )
+        .await?;
+        let approver_secret = approver["secret"]
+            .as_str()
+            .ok_or_else(|| "mail-token-create (approver) returned no secret".to_string())?;
+        write_new_private(&approver_token_path, approver_secret)?;
     }
+
+    Ok(RunningWorld {
+        outputs: WorldOutputs {
+            seed: seed.to_string(),
+            home: home_dir.to_path_buf(),
+            endpoints: endpoints_path,
+            secrets: secrets_path,
+            agent_token: agent_token_path,
+            approver_token: approver_token_path,
+            received: received_path,
+        },
+        imap,
+        smtp,
+        http,
+    })
 }

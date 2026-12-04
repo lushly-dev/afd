@@ -1285,6 +1285,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "keyring-core",
+ "loam_mail_windows",
  "mail-parser",
  "markup5ever_rcdom",
  "psl",
@@ -1303,6 +1304,14 @@ dependencies = [
  "tower",
  "url",
  "zstd",
+]
+
+[[package]]
+name = "loam_mail_windows"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -13,17 +13,18 @@
  * set's send is asked with the engine's slim preview (D175) and sends each reply once on confirm; no
  * approval token or bearer reaches the page, its storage or the app's log. What it does not prove: a model's
  * judgment (its scripts choose for it), the hold's ordering or a changed preview (the kernel's units over `mailfix`),
- * the engine's own rules (its tests and scenarios), or any of this on Windows, where `test-world` is refused and
- * `vitest.desktop.config.ts` leaves this file out, or macOS, whose suite is `test:macos`. Every wait is a poll with a deadline.
+ * the engine's own rules (its tests and scenarios), or any of this on macOS, whose suite is `test:macos`. Every wait
+ * is a poll with a deadline.
  */
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { chmod, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { type MailEngine, startMailEngine } from './fixtures/mail-engine';
 import { MAIL_MODEL, type MailModel, startMailModel } from './fixtures/mail-model';
+import { restrict } from './fixtures/owner-only';
 import {
 	type CommandResultLike,
 	type Desktop,
@@ -92,8 +93,7 @@ async function deployment(): Promise<string> {
 	const directory = await mkdtemp(join(tmpdir(), 'loam-desktop-mail-model-'));
 	const keyFile = join(directory, 'key');
 	await writeFile(keyFile, KEY, { mode: 0o600 });
-	// Only its owner may read it, as the Rust host requires of a key file (4.2), whatever the umask.
-	await chmod(keyFile, 0o600);
+	restrict(keyFile);
 	const mount = await packApp(join(MAIL, 'mount'));
 	const app = await packApp(join(MAIL, 'app'));
 	const command = (name: string, lines: string[]) => [
