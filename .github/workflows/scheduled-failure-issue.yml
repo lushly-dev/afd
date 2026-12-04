@@ -14,18 +14,28 @@ name: Scheduled failure issue
 on:
   workflow_run:
     workflows:
+      - Alfred
+      - Auth browser integration
       - Botcore
+      - Botcore factory
+      - C\+\+
       - CI
       - Conformance
-      - C\+\+
       - FAST-AF
+      - Health
+      - Health dashboard
       - Loam
       - Loam desktop
+      - Loam plugins
+      - Local hosted-test fixtures
       - Maturity registry
       - Python
       - Python newest MCP SDK
       - Rust
+      - Specimen
       - Umbel
+      - Umbel Release Build
+      - Violet
     branches: [main]
     types: [completed]
 

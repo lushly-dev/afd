@@ -51,9 +51,15 @@ export const AFD_SCOPE =
 /** The condition that opens the `if` of a job that needs `queue`. */
 export const GATE = "needs.queue.outputs.run == 'true'";
 
-/** The `queue` job of a path-filtered workflow, calling the reusable queue workflow (#1800). */
+/**
+ * The `queue` job of a path-filtered workflow, calling the reusable queue workflow (#1800). It
+ * grants `actions: read` so a push to main can find the queue's verdict on the commit (#4030).
+ */
 export const queueJob = (file) => `  queue:
     name: Merge queue paths
+    permissions:
+      actions: read
+      contents: read
     uses: ./.github/workflows/queue.yml
     with:
       workflow: ${file}`;

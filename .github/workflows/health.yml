@@ -21,6 +21,10 @@ on:
       - 'LICENSE'
       - '.github/workflows/health.yml'
       - '.github/workflows/queue.yml'
+  # A push to main the merge queue already passed skips its suites (#4030), so this daily run
+  # is the backstop: it re-saves main's caches after eviction and catches drift.
+  schedule:
+    - cron: '37 7 * * *'
 
 permissions:
   contents: read
@@ -33,6 +37,9 @@ concurrency:
 jobs:
   queue:
     name: Merge queue paths
+    permissions:
+      actions: read
+      contents: read
     uses: ./.github/workflows/queue.yml
     with:
       workflow: health.yml

@@ -45,6 +45,9 @@ concurrency:
 jobs:
   queue:
     name: Merge queue paths
+    permissions:
+      actions: read
+      contents: read
     uses: ./.github/workflows/queue.yml
     with:
       workflow: rust.yml

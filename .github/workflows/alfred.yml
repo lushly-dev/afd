@@ -55,6 +55,10 @@ on:
       - '.github/workflows/alfred.yml'
       - '.github/workflows/queue.yml'
       - '.github/actions/setup-node-pnpm/**'
+  # A push to main the merge queue already passed skips its suites (#4030), so this daily run
+  # is the backstop: it re-saves main's caches after eviction and catches drift.
+  schedule:
+    - cron: '3 8 * * *'
 
 permissions:
   contents: read
@@ -67,6 +71,9 @@ concurrency:
 jobs:
   queue:
     name: Merge queue paths
+    permissions:
+      actions: read
+      contents: read
     uses: ./.github/workflows/queue.yml
     with:
       workflow: alfred.yml

@@ -60,6 +60,10 @@ on:
       - '.github/workflows/queue.yml'
       - '.github/actions/setup-node-pnpm/**'
   workflow_dispatch:
+  # A push to main the merge queue already passed skips its suites (#4030), so this daily run
+  # is the backstop: it re-saves main's caches after eviction and catches drift.
+  schedule:
+    - cron: '57 8 * * *'
 
 permissions:
   contents: read
@@ -77,6 +81,9 @@ concurrency:
 jobs:
   queue:
     name: Merge queue paths
+    permissions:
+      actions: read
+      contents: read
     uses: ./.github/workflows/queue.yml
     with:
       workflow: specimen.yml
@@ -292,10 +299,12 @@ jobs:
           SPECIMEN_BUILD_REPORT: ${{ runner.temp }}/bench-report/specimen-build.json
         run: pnpm -F @lushly-dev/violet-elements test:stories
       # The bench's size delta against main's, module by module, in the job summary for the reviewer
-      # (#2634). Every run keeps its report as an artifact; main's is the newest one a push run on
-      # main kept, which is the bench as main builds it, since a push that leaves the bench alone does
-      # not run this job. Pull requests and merge groups read it the same way, and so does a push,
-      # against the push before it. Advisory: these steps never fail the job.
+      # (#2634). Every run keeps its report as an artifact; main's is the newest one a successful
+      # run on a commit main holds kept, which is the bench as main builds it, since a change that
+      # leaves the bench alone does not run this job. That run is usually the merge group that
+      # landed the commit: a push the queue already passed skips this job (#4030). Pull requests,
+      # merge groups and pushes all read it the same way, a push skipping its own commit. Advisory:
+      # these steps never fail the job.
       - name: Keep the bench report
         if: ${{ !cancelled() }}
         continue-on-error: true
@@ -312,19 +321,31 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           main="$RUNNER_TEMP/bench-main"
-          # Main's report is the newest one a successful push run on main kept: a failed run's report
-          # is not main's build, and neither is a pull request's from a fork's branch named main.
-          # Runs are newest first; one with no report left (expired, or the job skipped) is passed over.
+          # Main's report is the newest one a successful run on one of main's last 100 commits kept,
+          # whatever started it (usually the queue run that landed the commit): a failed run's report
+          # is not main's build, and a run on a commit main does not hold is not main's, which also
+          # passes over a fork's branch named main. The reports are listed newest first, so the
+          # window is the last 100 reports kept, not the last 100 runs, most of which keep none.
           base=""
-          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/specimen.yml/runs?branch=main&event=push&status=success&per_page=30" \
-            --jq '.workflow_runs[] | select(.head_repository.full_name == .repository.full_name) | "\(.id) \(.head_sha)"' || true)
+          mains=$(gh api "repos/$GITHUB_REPOSITORY/commits?sha=main&per_page=100" --jq '.[].sha' || true)
+          reports=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=violet-elements-bench-report&per_page=100" \
+            --jq '.artifacts[] | select(.expired | not)
+              | select(.workflow_run.head_repository_id == .workflow_run.repository_id)
+              | "\(.workflow_run.id) \(.workflow_run.head_sha)"' || true)
+          if [ -n "$mains" ]; then
+            reports=$(grep -Fwf <(printf '%s\n' "$mains") <<< "$reports" || true)
+          else
+            reports=""
+          fi
+          # A push compares with the main commit before it, not with its own merge group's report.
           while read -r id sha; do
-            [ -n "$id" ] && [ "$id" != "$GITHUB_RUN_ID" ] || continue
+            [ -n "$id" ] && [ "$id" != "$GITHUB_RUN_ID" ] && [ "$sha" != "$GITHUB_SHA" ] || continue
+            [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq .conclusion 2>/dev/null)" = success ] || continue
             if gh run download "$id" -n violet-elements-bench-report -D "$main" 2>/dev/null; then
               base="main @ $sha"
               break
             fi
-          done <<< "$runs"
+          done <<< "$reports"
           node foundations/fast-af/packages/violet-elements/scripts/size-delta.mjs \
             --before "$main/specimen-build.json" \
             --after "$RUNNER_TEMP/bench-report/specimen-build.json" \
