@@ -193,6 +193,28 @@
 			]
 		},
 		{
+			"id": "afd-cpp-changes",
+			"family": "afd",
+			"protocol": "npm-changesets",
+			"sourceRevision": "2b04196e41713467562fe01765ec1617da81cd0d",
+			"authority": "none: private Changesets stub authored in lushly-dev/afd; it holds afd-cpp's version for pnpm version-track cpp (the afd-cpp unit releases it, on cpp-v tags) and owns that track's fragments in .changeset. The manifest is private: true and cannot publish; the npm release never selects it",
+			"state": "quarantined",
+			"maturity": "internal",
+			"routes": [],
+			"gates": ["pnpm check", "release-approval"],
+			"fixed": false,
+			"distributions": [
+				{
+					"name": "afd-cpp",
+					"registry": "npm",
+					"manifest": "packages/cpp/package.json",
+					"format": "npm",
+					"initialVersion": "0.3.0",
+					"private": true
+				}
+			]
+		},
+		{
 			"id": "afd-spec-changes",
 			"family": "afd",
 			"protocol": "npm-changesets",
@@ -1772,7 +1794,7 @@
 						"id": "cpp",
 						"name": "C++",
 						"path": "packages/cpp",
-						"units": ["afd-cpp"],
+						"units": ["afd-cpp", "afd-cpp-changes"],
 						"summary": "A C++20 library for running commands inside an application, engine or tool."
 					}
 				]

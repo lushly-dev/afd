@@ -1,8 +1,8 @@
 /**
  * The release tracks that Changesets versions and something else publishes.
  *
- * Python, Botcore, the Rust crate and the contract have no npm package. Each has a private stub `package.json`
- * that holds its version, so a pull request records its change as one file in `.changeset/`
+ * Python, Botcore, the Rust crate, afd-cpp and the contract have no npm package. Each has a private stub
+ * `package.json` that holds its version, so a pull request records its change as one file in `.changeset/`
  * instead of a line every other pull request also inserts in the same changelog. `pnpm
  * version-track <track>` (scripts/release-track.mjs) consumes the fragments. This module is the
  * tracks and the text they are written in; it reads and writes nothing.
@@ -59,6 +59,17 @@ export const TRACKS = {
 		// Every Cargo.lock that builds this crate from its path records its version too, and
 		// `cargo --locked` refuses one that disagrees: the version step rewrites each it finds.
 		cargoCrate: 'afd',
+	},
+	cpp: {
+		package: 'afd-cpp',
+		unit: 'afd-cpp-changes',
+		directory: 'packages/cpp',
+		format: 'keep-a-changelog',
+		tagPrefix: 'cpp-v',
+		// Each section names the contract the release implements, as Python's and Rust's do (cut-release).
+		contractLine: true,
+		// Nothing publishes this one: consumers fetch the tag, or the tarball `publish-cpp.yml` attaches to it.
+		versionFiles: [{ file: 'packages/cpp/CMakeLists.txt', kind: 'cmake' }],
 	},
 	spec: {
 		package: 'afd-spec',
@@ -293,6 +304,19 @@ export function foldContractChangelog(changelog, { contract, bodies }) {
 const VERSION_TABLES = { pyproject: 'project', cargo: 'package' };
 const TOML_VERSION = /^version\s*=\s*"([^"]*)"/;
 const DUNDER_VERSION = /^__version__\b[^=\n]*=\s*(['"])([^'"\n]*)\1/;
+/**
+ * Where the `VERSION` argument of the first `project()` is in a CMakeLists.txt, as `[start, end]`, or
+ * null. Comments and quoted arguments are blanked first, so a `)` or a `VERSION` inside one is text.
+ */
+function cmakeVersionSpan(text) {
+	const code = text.replace(/"(?:\\[\s\S]|[^"\\])*"|#[^\r\n]*/g, (part) => ' '.repeat(part.length));
+	const project = /^[ \t]*project\s*\(([^)]*)\)/im.exec(code);
+	const version = project && /(\sVERSION\s+)(\S+)/.exec(project[1]);
+	if (!version) return null;
+	const start =
+		project.index + project[0].length - 1 - project[1].length + version.index + version[1].length;
+	return [start, start + version[2].length];
+}
 
 /**
  * The index of the line that states the version, or -1: `version = "…"` in the manifest's table
@@ -326,8 +350,13 @@ function versionLine(lines, kind, crate) {
 	});
 }
 
-/** `text` with its version set: see `versionLine` for where each kind states it. */
+/** `text` with its version set: see `versionLine` and `cmakeVersionSpan` for where each kind states it. */
 export function setVersion(text, kind, version, file, crate) {
+	if (kind === 'cmake') {
+		const span = cmakeVersionSpan(text);
+		if (!span) fail(`${file} states no version to set`);
+		return text.slice(0, span[0]) + version + text.slice(span[1]);
+	}
 	const eol = text.includes('\r\n') ? '\r\n' : '\n';
 	const lines = text.split(/\r?\n/);
 	const index = versionLine(lines, kind, crate);
@@ -341,6 +370,10 @@ export function setVersion(text, kind, version, file, crate) {
 
 /** The version `text` states, or null. */
 export function readVersion(text, kind, crate) {
+	if (kind === 'cmake') {
+		const span = cmakeVersionSpan(text);
+		return span && text.slice(...span);
+	}
 	const lines = text.split(/\r?\n/);
 	const index = versionLine(lines, kind, crate);
 	if (index < 0) return null;

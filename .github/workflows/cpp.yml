@@ -217,6 +217,8 @@ jobs:
               tf.extractall(dest, filter="data")
           PY
           tarball_src="$(echo "$RUNNER_TEMP/tarball-extract"/afd-cpp-*)"
+          # The release track's Changesets stub is not part of the library.
+          test ! -e "$tarball_src/package.json"
           cmake -S "$tarball_src" -B "$RUNNER_TEMP/tarball-build" -DCMAKE_BUILD_TYPE=Release -DAFD_BUILD_TESTS=OFF -DAFD_BUILD_EXAMPLES=OFF -DAFD_WARNINGS_AS_ERRORS=ON -DAFD_BUILD_MCP_STDIO=ON
           cmake --build "$RUNNER_TEMP/tarball-build" --config Release
           cmake --install "$RUNNER_TEMP/tarball-build" --config Release --prefix "$RUNNER_TEMP/tarball-prefix"

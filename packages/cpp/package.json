@@ -1,0 +1,6 @@
+{
+	"name": "afd-cpp",
+	"version": "0.3.0",
+	"private": true,
+	"description": "Changesets stub for the C++ afd-cpp release track. It holds the version that pnpm version-track cpp copies to project(afd VERSION ...) in CMakeLists.txt; it is never published to npm, and scripts/pack_source.py leaves it out of the source tarball."
+}

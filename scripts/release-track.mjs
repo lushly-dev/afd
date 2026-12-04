@@ -2,15 +2,15 @@
 /**
  * The version step and the check for the tracks Changesets versions and something else publishes:
  * Python (`python-v*` to PyPI), Botcore (`botcore-v*` to PyPI), the Rust crate (`rust-v*` to
- * crates.io) and the contract changelog.
+ * crates.io), afd-cpp (`cpp-v*`, which consumers fetch) and the contract changelog.
  *
- *   node scripts/release-track.mjs version <python|botcore|rust|spec> [--date YYYY-MM-DD] [--skip-tools]
+ *   node scripts/release-track.mjs version <python|botcore|rust|cpp|spec> [--date YYYY-MM-DD] [--skip-tools]
  *   node scripts/release-track.mjs check
  *
  * `version` consumes the track's fragments in `.changeset/`: Changesets bumps the private stub in
  * a disposable worktree that holds nothing else, and this script copies the version to the
  * project's own files (for Rust, `Cargo.toml` and every `Cargo.lock` that builds the crate from
- * its path), writes the dated changelog section, locks the uv projects that depend on it and
+ * its path; for C++, `project()` in `CMakeLists.txt`), writes the dated changelog section, locks the uv projects that depend on it and
  * records the rewritten imported files. It never tags or publishes; that is the
  * maintainer's, on the merged release commit (the cut-release skill).
  *
@@ -63,9 +63,7 @@ const workspacePackages = (root) =>
  * Published packages' changelogs that still hold a hand-written `Unreleased` section, each with the
  * issue that removes it. An entry fails once its section is gone, so the list only shrinks.
  */
-export const PENDING_UNRELEASED = {
-	'foundations/fast-af/packages/violet-elements/CHANGELOG.md': '#2876',
-};
+export const PENDING_UNRELEASED = {};
 /** The line of a heading that opens with Unreleased (`## [Unreleased]`, `# Unreleased changes`), or 0. */
 export function unreleasedLine(changelog) {
 	const inFence = fences();
