@@ -365,15 +365,15 @@ JournalContextDigest create_context_digest(const CommandContext& context,
         keys.emplace_back("random");
     }
     if (context.timeout_ms) {
-        keys.emplace_back("timeoutMs");
+        keys.emplace_back("timeout");
     }
     if (context.extra.is_object()) {
         for (auto it = context.extra.begin(); it != context.extra.end(); ++it) {
             // The engine's dispatch id never enters `keys`, in either spelling, even when a
             // middleware put a value under its name after the registry removed the caller's
-            // (spec/journal.md, "Context digest"; spec/dispatch.md, I4).
-            if (it.key() != "actor" && it.key() != "interface" && it.key() != "traceId" &&
-                it.key() != "dispatchId" && it.key() != "dispatch_id") {
+            // (spec/journal.md, "Context digest"; spec/dispatch.md, I4). A `null` is no value.
+            if (!it->is_null() && it.key() != "actor" && it.key() != "interface" &&
+                it.key() != "traceId" && it.key() != "dispatchId" && it.key() != "dispatch_id") {
                 keys.push_back(it.key());
             }
         }

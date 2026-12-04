@@ -63,6 +63,8 @@ interface DigestCase {
 	description: string;
 	extra: Record<string, string>;
 	journal: string[];
+	/** The context's own members, by their TypeScript names. */
+	members?: { timeout?: number; approval?: string };
 	canonical: string;
 	hash: string;
 }
@@ -348,6 +350,7 @@ describe('contextDigest', () => {
 				...Object.fromEntries(
 					Object.entries(vector.extra).map(([name, json]) => [name, JSON.parse(json) as unknown])
 				),
+				...vector.members,
 			} as CommandContext;
 			const digest = await createContextDigest(
 				context,

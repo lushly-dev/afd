@@ -475,7 +475,7 @@
 		]
 	},
 	"contextDigest": {
-		"setup": "Each case builds a context with the actor {\"kind\":\"agent\",\"id\":\"advisor\"}, the trace ID t1, no interface and the keys of `extra`, each holding the value its JSON text parses to, as a caller's would. The fields `journal` names are the declared context fields marked `journal: true`: the language's own journal function gives what the entry keeps of them, and the context digest of the context with those values is computed (spec/journal.md, \"Context digest\"). `canonical` is the canonical JSON the hash covers, written from the spec: object keys and the names in `keys` sorted as JavaScript sorts them, by UTF-16 code units, and numbers as JavaScript writes them. `hash` is `sha256:` and its lowercase hex SHA-256.",
+		"setup": "Each case builds a context with the actor {\"kind\":\"agent\",\"id\":\"advisor\"}, the trace ID t1, no interface and the keys of `extra`, each holding the value its JSON text parses to, as a caller's would. `members`, when present, also sets the context's own members as the language holds them: `timeout` (milliseconds) and `approval` (approval evidence). The fields `journal` names are the declared context fields marked `journal: true`: the language's own journal function gives what the entry keeps of them, and the context digest of the context with those values is computed (spec/journal.md, \"Context digest\"). `canonical` is the canonical JSON the hash covers, written from the spec: object keys and the names in `keys` sorted as JavaScript sorts them, by UTF-16 code units, and numbers as JavaScript writes them. `hash` is `sha256:` and its lowercase hex SHA-256.",
 		"cases": [
 			{
 				"description": "a journaled value's object keys are sorted by UTF-16 code units at every depth: an astral key (a surrogate pair) before a high-BMP one",
@@ -529,6 +529,48 @@
 				"journal": ["ﬀ", "😀"],
 				"canonical": "{\"actor\":{\"id\":\"advisor\",\"kind\":\"agent\"},\"contextOmitted\":[\"😀\",\"ﬀ\"],\"interface\":null,\"keys\":[],\"traceId\":\"t1\"}",
 				"hash": "sha256:8809269f583a69273b99e0bf52b3cdadc0866e2505980ea25c5746d0320bd4c8"
+			},
+			{
+				"description": "a declared context field holding null has no value: it is not kept in context and its name is not in keys",
+				"rule": "keys",
+				"extra": { "scope": "null" },
+				"journal": ["scope"],
+				"canonical": "{\"actor\":{\"id\":\"advisor\",\"kind\":\"agent\"},\"interface\":null,\"keys\":[],\"traceId\":\"t1\"}",
+				"hash": "sha256:1e5c31741102cc691890974c003b1927973ad331671b03613fb9a2f996bca67a"
+			},
+			{
+				"description": "a key holding null has no value, declared or not: its name is not in keys",
+				"rule": "keys",
+				"extra": { "note": "null", "z": "1" },
+				"journal": [],
+				"canonical": "{\"actor\":{\"id\":\"advisor\",\"kind\":\"agent\"},\"interface\":null,\"keys\":[\"z\"],\"traceId\":\"t1\"}",
+				"hash": "sha256:3d6f7aa5f503c56bbff50f4ea144077a29f93f959a89e7dede52c971da678e9a"
+			},
+			{
+				"description": "the timeout enters keys as timeout in every language, never timeoutMs",
+				"rule": "keys",
+				"extra": {},
+				"journal": [],
+				"members": { "timeout": 5000 },
+				"canonical": "{\"actor\":{\"id\":\"advisor\",\"kind\":\"agent\"},\"interface\":null,\"keys\":[\"timeout\"],\"traceId\":\"t1\"}",
+				"hash": "sha256:40f029f7b27c775de9feb52849dd9a7611b03af8f3c4358c1a567ece521634a6"
+			},
+			{
+				"description": "approval evidence enters keys as approval in every language",
+				"rule": "keys",
+				"extra": {},
+				"journal": [],
+				"members": { "approval": "token-1" },
+				"canonical": "{\"actor\":{\"id\":\"advisor\",\"kind\":\"agent\"},\"interface\":null,\"keys\":[\"approval\"],\"traceId\":\"t1\"}",
+				"hash": "sha256:eaddbfd54d9c15cf4c1d8e0be8467ae12c9ac53b29d86b3faa1c022cb8b0fce3"
+			},
+			{
+				"description": "an approval or timeout held as an ordinary context key, with the member unset, is named the same way",
+				"rule": "keys",
+				"extra": { "approval": "\"token-1\"", "timeout": "5000" },
+				"journal": [],
+				"canonical": "{\"actor\":{\"id\":\"advisor\",\"kind\":\"agent\"},\"interface\":null,\"keys\":[\"approval\",\"timeout\"],\"traceId\":\"t1\"}",
+				"hash": "sha256:2b255339553937b8fcbceac3ae162b8c0a88ff1569cb0f945c0e2d0cfc8c9ace"
 			}
 		]
 	}

@@ -741,6 +741,16 @@ TEST_CASE("journal-seams.json: the context digest cases") {
             REQUIRE(value.has_value());
             context.extra[name] = *value;
         }
+        // The context's own members, by their own names here.
+        if (vector.contains("members")) {
+            const auto& members = vector.at("members");
+            if (members.contains("timeout")) {
+                context.timeout_ms = members.at("timeout").get<double>();
+            }
+            if (members.contains("approval")) {
+                context.approval = members.at("approval").get<std::string>();
+            }
+        }
         // Declared as a host declares them, so the names come in the order the engine keeps.
         std::vector<afd::ContextField> fields;
         for (const auto& name : vector.at("journal")) {

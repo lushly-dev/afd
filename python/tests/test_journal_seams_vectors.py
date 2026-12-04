@@ -1106,13 +1106,27 @@ def test_context_digest_cases(case: dict[str, Any]):
     from afd.core.journal import create_context_digest
     from afd.server.journal import journal_context_fields
 
+    members = case.get("members", {})
     context = CommandContext(
         actor=Actor(kind="agent", id="advisor"),
         trace_id="t1",
         extra={name: json.loads(text) for name, text in case["extra"].items()},
+        # The context's own members, by their own names here.
+        timeout=members.get("timeout"),
+        approval=members.get("approval"),
     )
     digest = create_context_digest(context, journal_context_fields(context, case["journal"]))
     assert digest.hash == case["hash"]
     assert digest.interface is None
     canonical = hashlib.sha256(case["canonical"].encode("utf-8")).hexdigest()
     assert f"sha256:{canonical}" == case["hash"]
+
+
+@pytest.mark.parametrize("name", ["signal", "cancel", "credentials", "report_progress"])
+def test_an_unset_attribute_still_hides_an_extra_key_of_its_name(name: str):
+    # Only `approval` and `timeout` are named from `extra` over an unset attribute (#3169); the
+    # others hash as they did before it.
+    from afd.core.journal import create_context_digest
+
+    plain = create_context_digest(CommandContext(trace_id="t1"))
+    assert create_context_digest(CommandContext(trace_id="t1", extra={name: "x"})) == plain

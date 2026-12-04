@@ -60,7 +60,7 @@ function canonicalJson(value: unknown): string {
 
 /**
  * The values of the context fields `names` (those declared `journal: true`) that `context` has,
- * as an entry keeps them. A value over {@link MAX_JOURNAL_CONTEXT_BYTES} of canonical JSON is left
+ * as an entry keeps them. A `null` value counts as none. A value over {@link MAX_JOURNAL_CONTEXT_BYTES} of canonical JSON is left
  * out and its name listed in `contextOmitted`. Both members are omitted when empty.
  */
 export function journalContextFields(
@@ -71,7 +71,8 @@ export function journalContextFields(
 	const omitted: string[] = [];
 	for (const name of [...new Set(names)].sort()) {
 		const value = context[name];
-		if (value === undefined) continue;
+		// `null` is no value (`spec/context-fields.md`): neither kept nor hashed.
+		if (value === undefined || value === null) continue;
 		const json = canonicalJson(value);
 		if (new TextEncoder().encode(json).length > MAX_JOURNAL_CONTEXT_BYTES) omitted.push(name);
 		else kept[name] = JSON.parse(json);

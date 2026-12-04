@@ -60,6 +60,45 @@ def _extract_yaml(text: str) -> str:
     raise FrontmatterError("the frontmatter has no closing line ---")
 
 
+def _is_marker(line: str, marker: str) -> bool:
+    # A document marker (``---`` or ``...``) at a line's start, before its end, a space or a tab.
+    return line.startswith(marker) and line[3:4] in ("", " ", "\t")
+
+
+def _is_blank_or_comment(line: str) -> bool:
+    rest = line.lstrip(" \t")
+    return not rest or rest.startswith("#")
+
+
+def _strip_outer_byte_order_marks(yaml_text: str) -> str:
+    """``yaml_text`` without a byte order mark that starts a line outside the document.
+
+    YAML 1.2 (section 5.2) allows one at the start of the stream and before a document or a comment
+    outside it: before the first content (or a ``---`` or ``%`` directive line), or after a ``...``
+    line. One mark per line at most is dropped, here alone: the scanner drops none. Each other line
+    is kept as it is.
+    """
+    if "\ufeff" not in yaml_text:
+        return yaml_text
+    started = ended = directive_seen = False
+    out: list[str] = []
+    # Lines end where the scanner's do: at LF, CRLF or a bare CR.
+    for raw in re.split(r"(?<=\n)|(?<=\r)(?!\n)", yaml_text):
+        if raw.startswith("\ufeff") and ((not started and not directive_seen) or ended):
+            raw = raw[1:]
+        line = raw.rstrip("\r\n")
+        if not started and not ended and line.startswith("%"):
+            directive_seen = True
+        elif _is_marker(line, "---"):
+            started = True
+        elif _is_marker(line, "..."):
+            ended = True
+        elif not _is_blank_or_comment(line):
+            started = True
+        out.append(raw)
+    return "".join(out)
+
+
 def _parse_finite_int(raw: str, base: int) -> int:
     try:
         parsed = int(raw, base)
@@ -165,8 +204,7 @@ def _yaml12_loader(yaml: Any) -> Any:
                 )
 
         def scan_to_next_token(self) -> None:
-            if self.index == 0 and self.peek() == "\ufeff":
-                self.forward()
+            # A byte order mark outside the document is gone already (_strip_outer_byte_order_marks).
             found = False
             while not found:
                 leading = self.column == 0
@@ -452,7 +490,7 @@ def parse_frontmatter(text: str) -> dict[str, Any]:
             "Install with: pip install afd[server]"
         ) from exc
 
-    yaml_text, hidden = _hide_yaml11_breaks(_extract_yaml(text))
+    yaml_text, hidden = _hide_yaml11_breaks(_strip_outer_byte_order_marks(_extract_yaml(text)))
 
     # Explicit frame stack so deeply nested input can never hit Python's recursion limit.
     # Each frame is either ("seq", list) or ("map", dict, pending_key_or_sentinel).

@@ -309,7 +309,8 @@ async fn the_journal_keeps_the_expected_actor_and_a_digest_of_the_expected_conte
         assert_eq!(entry.context_digest.interface.as_deref(), Some("mcp"));
 
         // The digest covers the actor, the interface, the trace id and the *names* of the other
-        // context keys: here the defaults the server fills and the principal key.
+        // context keys that have a value: here the defaults the server fills, the principal key
+        // and the request id. A key holding `null` has no value and is not named.
         let principal = json!({
             "version": 1,
             "actor": serde_json::to_value(&actor).unwrap(),
@@ -327,8 +328,15 @@ async fn the_journal_keeps_the_expected_actor_and_a_digest_of_the_expected_conte
             .with_extra("dev.umbel/person-decision", Value::Null)
             .with_extra("dev.umbel/person-check", Value::Null)
             .with_extra("dev.umbel/preview-page", Value::Null)
-            .with_extra("dev.umbel/request-id", Value::Null)
-            .with_extra("dev.umbel/usage", Value::Null);
+            .with_extra("dev.umbel/request-id", json!("named only"))
+            // An HTTP request has a usage slot, whose id the call carries; a stdio one has none.
+            .with_extra(
+                "dev.umbel/usage",
+                match transport {
+                    Transport::Http => json!("named only"),
+                    _ => Value::Null,
+                },
+            );
         assert_eq!(
             entry.context_digest.hash,
             create_context_digest(&expected).hash,

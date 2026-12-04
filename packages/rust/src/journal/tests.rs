@@ -143,7 +143,7 @@ fn the_digest_hashes_key_names_but_not_values() {
     );
     assert_eq!(
         context_key_names(&base.with_timeout(5)),
-        ["authToken", "clock", "random", "timeoutMs"]
+        ["authToken", "clock", "random", "timeout"]
     );
 }
 

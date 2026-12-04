@@ -414,7 +414,11 @@ def _context_values(context: Any, *, recorded: bool = False) -> dict[str, Any]:
     extra = values.pop("extra", None)
     if isinstance(extra, dict):
         for name, value in extra.items():
-            values.setdefault(str(name), value)
+            name = str(name)
+            # An `extra` approval or timeout with a value is named even where the attribute of that
+            # name is unset, as one context key is in the other languages (spec/journal.md).
+            if name not in values or (name in ("approval", "timeout") and values[name] is None):
+                values[name] = value
     # The dispatch id is never part of the digest, by value or by name (spec/dispatch.md, I4).
     for name in DISPATCH_ID_NAMES:
         values.pop(name, None)

@@ -60,7 +60,11 @@ whitespace, and numbers as JavaScript's `JSON.stringify` writes them) of:
 
 `keys` is the list of the names of the other context keys that have a value, sorted the same way
 (by UTF-16 code units, so a name with a character beyond U+FFFF sorts before one with a character
-from U+E000 to U+FFFF, unlike in UTF-8 byte or code point order). Only the
+from U+E000 to U+FFFF, unlike in UTF-8 byte or code point order). A key holding `null` has no
+value, declared as a context field or not, so its name stays out (a declared field holding `null`
+is not journaled either: [context fields](./context-fields.md)). Every language names the
+context's timeout `timeout` and its approval evidence `approval` there, as TypeScript does, whether
+the context holds them as its own members or as ordinary keys. Only the
 names enter the hash, never the values, so a secret cannot be recovered from the journal even by
 guessing. The engine's own `dispatchId` ([dispatch](./dispatch.md#the-dispatch-id), I4) is not
 one of them: its name never enters `keys` and its value is not recorded, so a call hashes as it
@@ -75,7 +79,10 @@ When the entry has `outputBudget`, the hashed object gains `"outputBudget": <n>`
 the context key that holds the effective budget leaves `keys`. An entry with `idempotencyKey` hashes
 the same way: the hashed object gains `"idempotencyKey": <key>`, and the context key that holds it
 leaves `keys`. An entry without any of them hashes
-exactly as before, so existing journals and fixture lines keep their hashes. Two calls with the same hash had the same allowlisted values and the same context shape.
+exactly as before, so existing journals and fixture lines keep their hashes. (#3169 changed which
+names some languages put in `keys`: a key holding `null` (TypeScript, Rust, C++), the timeout and
+approval members (Rust, C++), and an `approval` or `timeout` held as an ordinary key while the
+member is unset (Python). A hash written before it is not recomputed the same there; nothing compares the two.) Two calls with the same hash had the same allowlisted values and the same context shape.
 Replay does not compare hashes: the replaying surface builds its own context. Hashes compare only
 within one implementation, because the context key names (`clock`, `random` and the rest) differ
 between languages.
