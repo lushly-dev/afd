@@ -2,8 +2,9 @@ name: Merge queue paths
 
 # Reusable gate for path-filtered workflows. A merge group starts every workflow with the
 # `merge_group` trigger regardless of its `paths` filter; this workflow checks the group's
-# diff against the caller's own `pull_request.paths` (scripts/affected.mjs trigger) and passes
-# every other event straight through.
+# diff against the caller's own `pull_request.paths` (scripts/affected.mjs trigger). A push to
+# main skips the suites when the queue already passed that commit and the push changes no cache
+# input (scripts/push-tested.mjs, #4030). Every other event passes straight through.
 on:
   workflow_call:
     inputs:
@@ -17,6 +18,8 @@ on:
         value: ${{ jobs.queue.outputs.run }}
 
 permissions:
+  # push-tested.mjs lists the `CI verdict` runs on the pushed commit.
+  actions: read
   contents: read
 
 jobs:
@@ -33,13 +36,24 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/push-tested.mjs
+          sparse-checkout-cone-mode: false
       - id: paths
         env:
           AFD_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.merge_group.base_sha || github.event.before }}
           WORKFLOW_FILE: ${{ inputs.workflow }}
+          GITHUB_TOKEN: ${{ github.token }}
+          PUSH_BEFORE: ${{ github.event.before }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
             node scripts/affected.mjs trigger "$WORKFLOW_FILE"
+          elif [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
+            node scripts/push-tested.mjs
           else
             echo "run=true" >> "$GITHUB_OUTPUT"
           fi

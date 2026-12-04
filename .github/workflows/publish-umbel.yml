@@ -55,6 +55,10 @@ jobs:
   build-and-smoke:
     name: Build and smoke-test release artifacts
     needs: version
+    # The called suite's queue job reads the merge queue's verdict on main pushes (#4030).
+    permissions:
+      actions: read
+      contents: read
     uses: ./.github/workflows/umbel-release-build.yml
     with:
       tag: ${{ github.ref_name }}
@@ -62,6 +66,10 @@ jobs:
   check:
     name: Umbel quality gate
     needs: version
+    # The called suite's queue job reads the merge queue's verdict on main pushes (#4030).
+    permissions:
+      actions: read
+      contents: read
     uses: ./.github/workflows/umbel.yml
 
   publish:
