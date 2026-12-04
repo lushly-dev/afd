@@ -17,17 +17,62 @@ Nothing builds or publishes one automatically.
 
 - A container runtime with BuildKit: Docker Desktop, Colima or Docker Engine with
   `docker buildx`. On macOS and Windows it runs the machines in a Linux virtual machine. The lane
-  host's is Colima ([Container runtime on the lane host](#container-runtime-on-the-lane-host)).
+  host's is Docker Engine on Linux, since 2026-12-02
+  ([Container runtime on the Linux lane host](#container-runtime-on-the-linux-lane-host)); the
+  macOS lane host before it ran Colima
+  ([Container runtime on the macOS lane host](#container-runtime-on-the-macos-lane-host)).
 - About 10 GB free for the build and its cache. The image is about 5.4 GB unpacked (1.4 GB of
   compressed layers).
 - About 70 GB more for each check below: one `pnpm verify --all` leaves its dependencies, build
   output and caches in the container (53 to 67 GB on 2026-11-26).
 - A checkout of `main`, fresh (`git fetch origin main`, then build from `origin/main`'s tree).
 
-### Container runtime on the lane host
+### Container runtime on the Linux lane host
 
-The lane host (the always-on Mac, a Mac mini M4 with 10 cores and 24 GB) runs Colima, installed
-on 2026-11-26:
+The lane host since 2026-12-02 is a Linux computer (Ubuntu 24.04, x86-64, 32 threads, 60 GB of
+memory) with Docker Engine on the computer itself, so no virtual machine sits between the host
+and its machines. It also carries AFD's factory lane, so its Loam OS sizes are small for now
+(the [STATUS](../features/active/loam-os/STATUS.md#2026-12-02-the-linux-lane-host)).
+
+- **What:** Docker Engine 29.10.1 from Docker's packages, rootful, run by systemd's
+  `docker.service`, with buildx 0.39.1 (BuildKit 0.35.1). Docker 29 uses the containerd image
+  store on a new install (`docker info` lists `driver-type io.containerd.snapshotter.v1`), so
+  `--load` keeps the image index and its digest resolves locally; there is nothing to turn on.
+- **Where its disk is:** the scratch drive, `/dev-work` (XFS with `ftype=1`, which overlay
+  needs), never the OS drive. Two settings, both needing `sudo` and a restart of `containerd`
+  and `docker`: `"data-root": "/dev-work/docker"` in `/etc/docker/daemon.json`, and
+  `root = "/dev-work/containerd"` in `/etc/containerd/config.toml`. Docker's `data-root` alone is
+  not enough: with the containerd store, every image's content and snapshots are under
+  containerd's root, `/var/lib/containerd` by default. Both were moved on 2026-12-02 while they
+  held nothing; `docker info --format '{{.DockerRootDir}}'` prints `/dev-work/docker` since.
+  The first build after that restart failed in under a second on a name lookup
+  (`lookup ghcr.io on 127.0.0.53:53: server misbehaving`); it worked on retry, 13 s later. The
+  setup session had just run `ethtool -G eno1`, which resets the port's link.
+- **Who reaches it:** the operator's account is in the `docker` group, which is root's equal
+  ([below](#install-the-host-as-a-service)). A process keeps the groups it started with, so a
+  shell opened before the account joined the group is refused the socket
+  (`permission denied while trying to connect to the docker API`); run Docker through
+  `sg docker -c '…'` there. The same holds for the account's systemd user manager, and so for a
+  `systemctl --user` service: until the manager restarts (a restart of the computer does it),
+  the host's unit cannot reach the runtime. `grep Groups /proc/<pid>/status` of the unit's main
+  process lists the group's id once it can.
+- **Its network:** one wired port, an Intel I226-V (`igc`) at 2.5 Gb/s. On 2026-12-03 it lost
+  its link eight times in four minutes, which failed check run 2's downloads, and later left the
+  PCIe bus (`eno1: PCIe link lost, device now detached`) until the host was restarted
+  ([STATUS](../features/active/loam-os/STATUS.md#2026-12-02-the-linux-lane-host)). Since then
+  the kernel runs with `pcie_aspm=off` and the port's Energy-Efficient Ethernet is off. Before a
+  check, and after one fails on a download, read the port's history:
+  `journalctl -k -b all | grep -E 'eno1: (NIC Link is|PCIe link lost)'` (every boot, since an
+  outage can end in a restart).
+- **Tools on `PATH`:** `cargo`, `node` and `pnpm` come from the account's shell profile
+  (`~/.cargo/bin`, and fnm's Node), so only a process that inherits that `PATH` finds them; a
+  systemd service, or a shell started with a clean environment, does not. Name them by full
+  path there (`~/.cargo/bin/cargo`), or run them through `bash -lc '…'`.
+
+### Container runtime on the macOS lane host
+
+The lane host until 2026-12-02 (the always-on Mac, a Mac mini M4 with 10 cores and 24 GB) runs
+Colima, installed on 2026-11-26:
 
 - **What:** `brew install colima docker docker-buildx` (Colima 0.10.3 on Lima 2.3.0, the Docker
   29.10.1 client, buildx 0.39.1). The engine in the virtual machine is Docker 29.5.2 (linux/arm64)
@@ -47,7 +92,10 @@ on 2026-11-26:
   `colima start --vm-type vz --vz-rosetta --arch aarch64 --cpu 6 --memory 16 --disk 200 --mount-type virtiofs`,
   and Colima keeps those settings in `$COLIMA_HOME/default/colima.yaml`, so a plain
   `colima start` uses them again. Change them with `colima stop`, then
-  `colima start --cpu <n> --memory <gb>` (the disk can grow but not shrink).
+  `colima start --cpu <n> --memory <gb>` (the disk can grow but not shrink). Rosetta is not
+  installed on that Mac, so `--vz-rosetta` does nothing: each `colima start` prints
+  `Unable to enable Rosetta`, and amd64 binaries run under QEMU's `binfmt_misc` handler
+  (`qemu-x86_64`). Nothing in the image needs them (checked 2026-11-29).
 - **Start and stop:** in a shell with `COLIMA_HOME` set, `colima start`, `colima stop` and
   `colima status`. `colima start` on a running machine prints `already running, ignoring` and
   starts nothing. `docker context ls` shows the `colima` context as current.
@@ -149,9 +197,24 @@ docker run --name loam-os-check --init --shm-size=2g --ulimit core=0 \
 - The container needs the network for the clone and the install, and for the first build of
   Rust and Python dependencies; the C++ build's are in the image (`AFD_DEPENDENCY_CACHE`). What a
   second run without it needs (`UV_OFFLINE=1`) is in the STATUS's M0 measurements.
+- On the lane host, add the `lane` size's limits as the host sets them on a lane machine:
+  `--cpus <cpus> --memory <memory_gb>g --memory-swap <memory_gb>g`, the swap equal to the memory
+  so the check has none, as a machine has none. Without `--memory-swap`, Docker lets a container
+  with `--memory` use as much swap again. The container's peak is `memory.peak` in its cgroup
+  (`/sys/fs/cgroup/system.slice/docker-<id>.scope/` under systemd and cgroup v2), and
+  `memory.events` counts `oom_kill`; read both while it runs, since the cgroup goes when it
+  stops.
 - Pass anything else on standard input (`docker run -i … bash -s < script.sh`), not with a bind
   mount: Colima shares only the home folder with its virtual machine, so a path on another
-  volume, such as `/Volumes/Dev`, mounts as an empty folder.
+  volume, such as `/Volumes/Dev`, mounts as an empty folder. Leave out `-d`: a detached
+  container's standard input is empty, and `bash -s` waits for it forever.
+- `docker run` passes the signals its client can catch to the container (`--sig-proxy`, on by
+  default), so a shell or tool that stops the client after a time limit with `SIGTERM` or
+  `SIGINT` stops the check with it; a client killed with `SIGKILL` passes nothing on and leaves
+  the container running. Where the check can outlast such a limit (an agent's tool shell allows
+  two hours), start the client from a wrapper script under `setsid nohup … &`, with its output
+  in a file. The file exists from the start, so have the wrapper write `docker run`'s exit status
+  and then a marker file once the client returns, and wait for the marker, not the output.
 
 The check passes when the summary has no `FAIL` and verify ends with
 `[verify] recorded the pass for <sha>`; `no record for pre-push: the checkout changed while
@@ -238,8 +301,10 @@ runtime, and Colima's, runs in its own virtual machine.
 
 The macOS agent below ran on the lane host on 2026-11-26: launchd kept it up, it answered
 `host-status` over MCP on `127.0.0.1:7420` with the runtime reachable, refused a call without the
-token with HTTP 401, and `loam-os call` still worked beside it. The systemd unit has not been run
-yet. Record each first install's result in the [Loam OS status](../features/active/loam-os/STATUS.md).
+token with HTTP 401, and `loam-os call` still worked beside it. The systemd unit below ran on the
+Linux lane host on 2026-12-02, with the same results
+([STATUS](../features/active/loam-os/STATUS.md#2026-12-02-the-linux-lane-host)). Record each first
+install's result in the [Loam OS status](../features/active/loam-os/STATUS.md).
 
 ### Build and configure
 
@@ -259,7 +324,7 @@ In `~/loam-os/umbel.toml`, set the image's `reference` to the digest pinned abov
 absolute path so the service does not depend on its `PATH` (Docker Desktop's per-user install puts
 it in `~/.docker/bin`; Homebrew's, which Colima uses, in `/opt/homebrew/bin`). Keep the workspace
 on the internal disk, as `~/loam-os` is: a job launchd starts cannot read an external volume until
-macOS has its consent for that binary (see [Container runtime on the lane host](#container-runtime-on-the-lane-host)). The Docker
+macOS has its consent for that binary (see [Container runtime on the macOS lane host](#container-runtime-on-the-macos-lane-host)). The Docker
 client reaches Colima's socket on the Dev volume from launchd all the same. Then check the
 configuration, which needs no running host:
 
@@ -271,6 +336,28 @@ Once the service below is running, check the host through it:
 
 ```sh
 loam-os --workspace ~/loam-os call host-status        # runtime.reachable: true, the image by digest
+```
+
+On the Linux lane host the binary, its build and the workspace are on the scratch drive, and the
+binary is in a folder of its own, on no shared `PATH`:
+
+```sh
+cd endpoints/loam-os
+~/.cargo/bin/cargo install --path . --locked --root /dev-work/loam-os/host \
+  --target-dir /dev-work/loam-os/target          # installs /dev-work/loam-os/host/bin/loam-os
+mkdir -p /dev-work/loam-os/workspace && cp examples/umbel.toml /dev-work/loam-os/workspace/umbel.toml
+```
+
+`--target-dir` keeps the build off the OS drive: with `--path`, `cargo install` builds in the
+crate's own `target` folder, inside the checkout. rustup installs the `rust-toolchain.toml`
+toolchain on first use if it is missing. In that `umbel.toml`, `runtime.command` is
+`/usr/bin/docker`, with no `vm`; the repository's `source` is the lane's checkout,
+`/dev-work/repos/afd`; and `capacity.disk_gb` is a share of `/dev-work`, which also holds Docker's
+data and the lane's builds. The checks above are then:
+
+```sh
+/dev-work/loam-os/host/bin/loam-os --workspace /dev-work/loam-os/workspace call workspace-doctor
+/dev-work/loam-os/host/bin/loam-os --workspace /dev-work/loam-os/workspace call host-status
 ```
 
 ### macOS (the lane host): a launchd agent
@@ -313,6 +400,10 @@ first call. Until it does, `host-status` answers `reachable: false`, and the doc
 Description=Loam OS host
 # The runtime may start after the host: host-status answers `reachable: false` until it does.
 After=podman.socket
+# With the binary or the workspace on another drive (/dev-work on the Linux lane host), order
+# the unit after its mount. In a user unit this adds only After=: the user manager cannot start
+# a system mount, so the drive must be mounted at boot (in /etc/fstab).
+# RequiresMountsFor=/dev-work
 
 [Service]
 ExecStart=%h/.local/bin/loam-os --workspace %h/loam-os serve --http --bind 127.0.0.1:7420
@@ -324,7 +415,13 @@ WantedBy=default.target
 ```
 
 Run `systemctl --user daemon-reload && systemctl --user enable --now loam-os`, and
-`loginctl enable-linger <account>` so the unit runs without a session.
+`loginctl enable-linger <account>` so the unit runs without a session. Change both paths in
+`ExecStart` where the binary or the workspace is elsewhere. A user unit cannot wait for a system
+service such as rootful Docker's `docker.service` (`After=podman.socket` orders it after the user's
+own rootless Podman socket), so on a Docker host the unit may start first; that is harmless, as
+the comment says. The account's user manager must hold the runtime's group
+([Who reaches it](#container-runtime-on-the-linux-lane-host)). `journalctl --user -u loam-os`
+shows its output, starting with `loam-os listening on http://127.0.0.1:7420/mcp`.
 
 ### Upgrade
 
