@@ -797,7 +797,7 @@ function extractCargoSteps(wf, jobId, { gate, skip } = {}) {
 		if (!step.run) continue;
 		const cwd = step.workingDirectory ?? job.defaultWorkingDirectory;
 		for (const raw of splitCommands(step.run)) {
-			if (!/^cargo (?:fmt|clippy|test)\b/.test(raw)) continue;
+			if (!/^cargo (?:fmt|clippy|test|doc)\b/.test(raw)) continue;
 			if (skip?.(raw)) continue;
 			const cmd = withNoFailFast(raw);
 			out.push(

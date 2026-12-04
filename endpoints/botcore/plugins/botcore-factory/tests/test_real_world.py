@@ -2107,8 +2107,15 @@ def test_a_merge_that_did_not_happen_is_an_error_not_a_clean_merge():
                 return AUTHOR  # The branch's author, whom the lane's merge is authored as.
             return "head1\n" if "rev-parse" in args else ""  # No unmerged paths.
 
+    unmerged = Unmerged()
     with pytest.raises(WorldError, match="did not happen"):
-        CliGit(Unmerged()).merge_main("slot", "main1")
+        CliGit(unmerged).merge_main("slot", "main1")
+    calls = [args for args, _ in unmerged.calls]
+    # The repository's hooks never run on the lane's merge, and a merge that stopped without
+    # conflicts (a hook refused it) is aborted, so the slot is not left mid-merge (#4021).
+    merge = next(args for args in calls if "merge" in args and "--no-edit" in args)
+    assert "--no-verify" in merge
+    assert calls[-1] == ["git", "-C", "slot", "merge", "--abort"]
 
     class Merged(FakeRun):
         def __call__(self, args, stdin=None, check=True):

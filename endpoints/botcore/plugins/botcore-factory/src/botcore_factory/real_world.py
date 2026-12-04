@@ -584,8 +584,14 @@ class CliGit(HandoffGitMixin):
     ) -> MergeOutcome:
         author, before = self._branch_author(path), self.head(path)
         # A conflict exits nonzero; the unmerged paths say so, and the merge is aborted.
+        # ``--no-verify`` skips the repository's pre-merge-commit and commit-msg hooks, as every
+        # other commit the lane makes does: they need the hook toolchain (``npx``) on the lane
+        # host's PATH, and a refusal there leaves the slot mid-merge (#4021).
         self.run(
-            ["git", "-C", path, *self._IDENTITY, "merge", "--no-edit", "--quiet", main], None, False
+            ["git", "-C", path, *self._IDENTITY, "merge", "--no-edit", "--no-verify", "--quiet"]
+            + [main],
+            None,
+            False,
         )
         files = self._unmerged(path)
         if files:
@@ -595,6 +601,9 @@ class CliGit(HandoffGitMixin):
             return MergeOutcome(False, conflicts=files)
         # No conflict is not a merge: the base must now be in the head's history.
         if not self._ancestor(path, main):
+            # A merge that stopped without conflicts (a hook refused its commit) still holds
+            # MERGE_HEAD; abort it so the slot is not left mid-merge (#4021).
+            self.abort_merge(path)
             raise WorldError(f"Merging {main} into the slot did not happen")
         # Only a commit this merge created is re-authored: its parents are the head it merged
         # into and the base. A fast-forward moved the head onto the base's own commit (a merge

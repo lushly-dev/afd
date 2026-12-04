@@ -666,7 +666,7 @@ impl McpServer {
     ///
     /// An approver promises what the server cannot check: it never gives the token to an agent
     /// or a model, and presents it only on a retry a person approved after seeing the action,
-    /// shown by the display rules ([`approval_display`](crate::approval_display)).
+    /// shown by the display rules ([`approval_display`](mod@crate::approval_display)).
     pub fn with_approver<F>(self, approver: F) -> Self
     where
         F: Fn(&CommandContext) -> bool + Send + Sync + 'static,
