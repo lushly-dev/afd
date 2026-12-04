@@ -1,4 +1,5 @@
-//! The todo plugin: the todo example's thirteen commands as a compiled plugin.
+//! The todo plugin: the todo example's thirteen commands as a compiled plugin, and the two
+//! commands the shared tasks suite runs as MCP tasks ([`task_commands`]).
 //!
 //! [`plugin`] links into a host as `compiled:todo` (`HostBuilder::with_compiled`); the
 //! `umbel-todo` binary is the `umbel` command line with it compiled in, which the todo example's
@@ -43,8 +44,26 @@ pub fn plugin() -> Todo {
 }
 
 impl Todo {
-    /// The thirteen backend command definitions and their input schemas, bound to this store.
+    /// The thirteen backend command definitions and their input schemas, bound to this store,
+    /// then the two of [`task_commands`].
     pub fn commands(&self) -> Vec<(CommandDefinition, Value)> {
-        todo_backend_rust::commands(Arc::clone(&self.store))
+        let mut commands = todo_backend_rust::commands(Arc::clone(&self.store));
+        commands.extend(task_commands());
+        commands
     }
+}
+
+/// The backend's tasks conformance commands (`todo_backend_rust::app::task_conformance_commands`,
+/// registered by the backend under `TASK_CONFORMANCE=1`), which the shared tasks suite runs as
+/// MCP tasks: `todo-slow-task` and the confirmation-gated `todo-confirm-task`, whose task asks
+/// its person through `input_required` (manifest version 8). They touch no store.
+///
+/// Umbel runs a command as a task only when its effects are more than `inspect` (a task's record
+/// must not keep what a read returns), so the manifest declares them `plugin-state`, the effect
+/// of the work they stand in for, and each definition says it is a mutation to agree with it.
+pub fn task_commands() -> Vec<(CommandDefinition, Value)> {
+    todo_backend_rust::app::task_conformance_commands()
+        .into_iter()
+        .map(|(definition, schema)| (definition.with_mutation(true), schema))
+        .collect()
 }

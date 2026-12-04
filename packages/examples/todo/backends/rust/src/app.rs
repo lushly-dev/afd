@@ -161,10 +161,27 @@ impl CommandHandler for SlowTask {
     }
 }
 
-/// Register the `todo-slow-task` command used by the shared tasks conformance suite
-/// (`TASK_CONFORMANCE=1`) to verify execution run budgets and post-completion retention, and
-/// `todo-confirm-task`, whose task asks the person.
+/// The shared tasks conformance suite's commands (`TASK_CONFORMANCE=1`), each with the JSON Schema
+/// of its input: `todo-slow-task`, which checks execution run budgets and post-completion
+/// retention, and `todo-confirm-task`, whose task asks the person. Nothing is registered: the
+/// binary registers them with [`register_task_conformance_command`], and Umbel's todo plugin
+/// declares them in its manifest.
+pub fn task_conformance_commands() -> Vec<(CommandDefinition, Value)> {
+    vec![slow_task(), confirm_task()]
+}
+
+/// Register [`task_conformance_commands`] in `registry`.
 pub fn register_task_conformance_command(registry: &CommandRegistry) -> Result<(), String> {
+    for (command, schema) in task_conformance_commands() {
+        registry
+            .register_with_schema(command, schema)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+/// `todo-slow-task` sleeps for `delayMs`, at most 10 seconds.
+fn slow_task() -> (CommandDefinition, Value) {
     let command = CommandDefinition::new(
         "todo-slow-task",
         "Sleep for delayMs to test task execution budgets and retention",
@@ -189,10 +206,7 @@ pub fn register_task_conformance_command(registry: &CommandRegistry) -> Result<(
         },
         "required": ["delayMs"]
     });
-    registry
-        .register_with_schema(command, schema)
-        .map_err(|error| error.to_string())?;
-    register_confirm_task(registry)
+    (command, schema)
 }
 
 /// `todo-confirm-task` echoes a note once the person confirms.
@@ -207,7 +221,7 @@ impl CommandHandler for ConfirmTask {
 
 /// A gated task command: under `CONFIRMATIONS=enforce` its task asks the person through
 /// `input_required` (`spec/tasks.md`, "Asking a person in a task", `tasks` 1.1).
-fn register_confirm_task(registry: &CommandRegistry) -> Result<(), String> {
+fn confirm_task() -> (CommandDefinition, Value) {
     let command = CommandDefinition::new(
         "todo-confirm-task",
         "Echo a note once the person confirms, asked inside the task",
@@ -231,7 +245,5 @@ fn register_confirm_task(registry: &CommandRegistry) -> Result<(), String> {
         "properties": { "note": { "type": "string" } },
         "required": ["note"]
     });
-    registry
-        .register_with_schema(command, schema)
-        .map_err(|error| error.to_string())
+    (command, schema)
 }

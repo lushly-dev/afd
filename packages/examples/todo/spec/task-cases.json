@@ -3,8 +3,9 @@
 	"tests": [
 		{
 			"name": "afd-detail reports task: optional on todo-create-batch",
-			"description": "Discovery metadata advertises task: optional on todo-create-batch and omits task on todo-create",
+			"description": "Discovery metadata advertises task: optional on todo-create-batch and omits task on todo-create. Not on umbel: Umbel's plugin loader sets every plugin command's task from its manifest, so afd-detail reports task: \"never\" on todo-create; omitting it is a host change, which CI keeps out of a plugin's pull request",
 			"client": "tasks",
+			"notOn": ["umbel"],
 			"implementedBy": ["typescript", "rust", "python"],
 			"setup": [],
 			"command": "afd-detail",
@@ -161,9 +162,9 @@
 		},
 		{
 			"name": "A gated task asks its person through input_required and runs when confirmed",
-			"description": "todo-confirm-task declares confirmPrompt and task: optional. A tasks-capable client that declares form elicitation gets a task that goes to input_required with one confirm question under a random key; the owner answers it with tasks/update and the command runs (tasks profile 1.1). Umbel keeps tasks 1.0, so it never asks",
+			"description": "todo-confirm-task declares confirmPrompt and task: optional. A tasks-capable client that declares form elicitation gets a task that goes to input_required with one confirm question under a random key; the owner answers it with tasks/update and the command runs (tasks profile 1.1). On Umbel the todo plugin declares it task = \"optional\" beside confirm_prompt (manifest version 8), and the suite runs over stdio, where Umbel serves tasks from AFD's in-memory task store, which keeps the input (Umbel's own SqliteTasks, behind its hosted HTTP surfaces, is covered by its own tests). Not on umbel-mounted: a mounted tool cannot be a task, since the mounted server runs it outside Umbel's task runner",
 			"client": "tasks-accept",
-			"notOn": ["umbel", "umbel-mounted"],
+			"notOn": ["umbel-mounted"],
 			"implementedBy": ["typescript", "rust", "python"],
 			"setup": [],
 			"command": "todo-confirm-task",
@@ -185,9 +186,9 @@
 		},
 		{
 			"name": "A gated task the person declines completes with CONFIRMATION_DECLINED",
-			"description": "The same question answered with a decline through tasks/update: the command does not run, and the task completes with the confirmation's own refusal",
+			"description": "The same question answered with a decline through tasks/update: the command does not run, and the task completes with the confirmation's own refusal. Not on umbel-mounted: a mounted tool cannot be a task, since the mounted server runs it outside Umbel's task runner",
 			"client": "tasks-decline",
-			"notOn": ["umbel", "umbel-mounted"],
+			"notOn": ["umbel-mounted"],
 			"implementedBy": ["typescript", "rust", "python"],
 			"setup": [],
 			"command": "todo-confirm-task",

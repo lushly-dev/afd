@@ -1,19 +1,19 @@
 //! The todo plugin through the test kit (phase 1 specification, sections 10.5 and 13): the
-//! thirteen commands are registered as the plugin's, the manifest equals the backend's
-//! definitions, and each command answers one call.
+//! thirteen commands and the tasks suite's two are registered as the plugin's, the manifest equals
+//! the backend's definitions, and each command answers one call.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::Path;
 use std::sync::Arc;
 
-use afd::{Actor, ActorKind, ApprovalPolicy};
+use afd::{Actor, ActorKind, ApprovalPolicy, TaskSupport};
 use serde_json::{Value, json};
 use umbel::cli::{Console, Environment};
 use umbel::plugins::{Asset, CompiledPlugin, PluginCommand, PluginError, Services};
 use umbel::testkit::TestHost;
 use umbel::testkit::mcp::Client;
 use umbel::workspace::Overrides;
-use umbel_plugin_todo::{MANIFEST, Todo, assets, plugin};
+use umbel_plugin_todo::{MANIFEST, Todo, assets, plugin, task_commands};
 
 #[derive(Clone)]
 struct CompiledTodo(Todo);
@@ -41,7 +41,7 @@ fn compiled() -> CompiledTodo {
     CompiledTodo(plugin())
 }
 
-const NAMES: [&str; 13] = [
+const NAMES: [&str; 15] = [
     "todo-create",
     "todo-list",
     "todo-get",
@@ -55,6 +55,8 @@ const NAMES: [&str; 13] = [
     "todo-toggle-batch",
     "todo-restore",
     "todo-history",
+    "todo-slow-task",
+    "todo-confirm-task",
 ];
 
 fn manifest() -> toml::Table {
@@ -66,7 +68,7 @@ fn host() -> TestHost {
 }
 
 #[tokio::test]
-async fn the_thirteen_commands_are_the_todo_plugins_with_clears_confirmation_prompt() {
+async fn the_fifteen_commands_are_the_todo_plugins_with_clears_confirmation_prompt() {
     let host = host();
     let registry = host.host().registry();
     for name in NAMES {
@@ -103,23 +105,58 @@ async fn the_thirteen_commands_are_the_todo_plugins_with_clears_confirmation_pro
     assert!(
         NAMES
             .iter()
-            .filter(|name| **name != "todo-clear")
+            .filter(|name| !["todo-clear", "todo-confirm-task"].contains(name))
             .all(|name| registry.get(name).unwrap().confirm_prompt.is_none())
     );
+    // The manifest's tasks (version 8 for the gated one): a test host's task store keeps input,
+    // so the gated `todo-confirm-task` is a task too.
+    let confirm = registry.get("todo-confirm-task").unwrap();
+    assert_eq!(
+        confirm.confirm_prompt.as_deref(),
+        Some("Run the confirmed task?")
+    );
+    for name in NAMES {
+        let expected =
+            if ["todo-create-batch", "todo-slow-task", "todo-confirm-task"].contains(&name) {
+                TaskSupport::Optional
+            } else {
+                TaskSupport::Never
+            };
+        assert_eq!(
+            registry.get(name).unwrap().task_support(),
+            expected,
+            "{name}"
+        );
+    }
 
     let shown = host.call("plugin-show", json!({"plugin": "todo"})).await;
     let shown = shown.data.unwrap();
     assert_eq!(shown["instance"]["status"], "loaded");
     assert_eq!(shown["grants"]["items"], json!([]), "no grants");
-    assert_eq!(shown["commands"].as_array().unwrap().len(), 13);
+    assert_eq!(shown["commands"].as_array().unwrap().len(), 15);
 }
 
 #[test]
 fn the_manifests_schemas_and_effects_equal_the_backends_definitions() {
     let manifest = manifest();
     let commands = manifest["commands"].as_array().unwrap();
-    let backend = todo_backend_rust::commands(Arc::new(todo_backend_rust::TodoStore::new()));
+    let mut backend = todo_backend_rust::commands(Arc::new(todo_backend_rust::TodoStore::new()));
+    // The backend's own definitions of the tasks suite's commands, before the plugin's override.
+    let fixtures = todo_backend_rust::app::task_conformance_commands();
+    let fixture_names: Vec<String> = fixtures
+        .iter()
+        .map(|(definition, _)| definition.name.clone())
+        .collect();
+    backend.extend(fixtures);
     assert_eq!(commands.len(), backend.len());
+    // The plugin marks them mutations on purpose: Umbel runs a task only for a command whose
+    // effects are more than inspect, so the manifest declares them plugin-state.
+    let overridden: Vec<String> = task_commands()
+        .into_iter()
+        .filter(|(definition, _)| definition.is_mutation())
+        .map(|(definition, _)| definition.name)
+        .collect();
+    assert_eq!(overridden, fixture_names);
     for (declared, (definition, schema)) in commands.iter().zip(&backend) {
         let name = definition.name.as_str();
         assert_eq!(declared["name"].as_str(), Some(name));
@@ -142,7 +179,13 @@ fn the_manifests_schemas_and_effects_equal_the_backends_definitions() {
             .iter()
             .map(|effect| effect.as_str().unwrap())
             .collect();
-        let expected = if definition.is_mutation() {
+        let fixture = fixture_names.iter().any(|fixture| fixture == name);
+        if fixture {
+            // The backend's own definition writes nothing; only the plugin's override is a
+            // mutation.
+            assert!(!definition.is_mutation(), "{name}");
+        }
+        let expected = if fixture || definition.is_mutation() {
             ["plugin-state"]
         } else {
             ["inspect"]
@@ -177,18 +220,28 @@ fn the_manifests_schemas_and_effects_equal_the_backends_definitions() {
             expected_approval,
             "{name}"
         );
-        let contexts: Vec<&str> = declared["contexts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|context| context.as_str().unwrap())
-            .collect();
+        let contexts: Option<Vec<&str>> = declared.get("contexts").map(|contexts| {
+            contexts
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|context| context.as_str().unwrap())
+                .collect()
+        });
         assert_eq!(
-            Some(contexts),
+            contexts,
             definition
                 .contexts
                 .as_ref()
                 .map(|contexts| contexts.iter().map(String::as_str).collect()),
+            "{name}"
+        );
+        assert_eq!(
+            declared
+                .get("task")
+                .and_then(toml::Value::as_str)
+                .unwrap_or("never"),
+            definition.task_support().as_str(),
             "{name}"
         );
     }
@@ -237,6 +290,8 @@ async fn each_command_answers_one_call() {
         ("todo-delete", json!({"id": id})),
         ("todo-restore", json!({"ids": [id]})),
         ("todo-history", json!({"todoId": id})),
+        ("todo-slow-task", json!({"delayMs": 0})),
+        ("todo-confirm-task", json!({"note": "Signed off"})),
     ];
     for (name, input) in calls {
         let result = host.call(name, input).await;
@@ -326,10 +381,14 @@ fn the_mounted_fixture_declares_the_same_effects_prompt_and_destructive_as_the_c
         found.sort();
         found
     };
-    assert_eq!(
-        declared(&mounted["mount"]["tools"], "tool"),
-        declared(&compiled["commands"], "name")
-    );
+    // A mounted tool cannot be a task, so the fixture leaves out the tasks suite's commands.
+    let tasks: Vec<String> = task_commands()
+        .into_iter()
+        .map(|(definition, _)| definition.name)
+        .collect();
+    let mut shared = declared(&compiled["commands"], "name");
+    shared.retain(|(name, ..)| !tasks.contains(name));
+    assert_eq!(declared(&mounted["mount"]["tools"], "tool"), shared);
 }
 
 #[tokio::test]

@@ -10,8 +10,8 @@ repository = "https://github.com/lushly-dev/afd"
 
 [dependencies]
 afd = { path = "../../../../packages/rust", default-features = false }
-# The todo example's library (specification section 10.5): the thirteen commands and the store,
-# without the backend's axum server.
+# The todo example's library (specification section 10.5): the thirteen commands, the tasks
+# suite's two and the store, without the backend's axum server.
 todo-backend-rust = { path = "../../../../packages/examples/todo/backends/rust", default-features = false }
 umbel-sdk = { path = "../../sdk" }
 serde_json = "1"
