@@ -48,6 +48,38 @@ the decisions taken since.
 
 ## Findings
 
+### 2026-12-04: three collecting machines, the same week read again
+
+- Hero and shadow-1 now collect hourly (both from 2026-12-04 UTC), beside random: each one's
+  `disk.toml` names its afd checkout in `gate_outcome_checkouts` and shares through
+  `skill_usage_shared` (Google Drive; shadow-1 syncs its folder with rclone before and after
+  `disk-run`). All three run Botcore 0.18.0.
+- `gate-outcome-report --by class` over the same window as the finding of 2026-12-03 (26 Nov to
+  2 Dec), read on 2026-12-04 with all three records: the findings, escapes and dispositions are
+  unchanged, and what the checks did is now partly known. The report does not split the gains by
+  machine: random also collected again that day, on 0.18.0, and 2 decision files were read (0
+  before).
+  - Proofs: 618 of 1,175 cited are `recorded` (52.6%; was 26, 2.2%) and 557 `claimed`.
+  - Decisions: 569 `check-added` (was 2) and 776 `check-unproven` (was 1,343).
+  - Checks on the reviewed state: 38 `passed`, 51 `failed`, 166 `unknown` and 2,271 `not-run`
+    (was 5, 21, 3 and 2,497). `findings_passed` is 38.
+  - Local verify runs in the window: 348 (was 61).
+- `check-added` by class, of valid findings: logic 232 of 628, contract 114 of 425, security 96
+  of 330, concurrency 38 of 164, parity 34 of 133, interface 24 of 121, other 16 of 199 and claim
+  15 of 526.
+- What still keeps it short:
+  - The hourly collection reads the last seven days, and Hero and shadow-1 first collected on
+    4 Dec, so their verify runs before 28 Nov are not in it.
+  - shadow-2, shadow-3 and Ghostwheel do not collect.
+  - Hero and shadow-1 stop their `ci` source at the first failed job's log. `gh` 2.104 and later
+    refuse to print a log that holds escape sequences unless `--allow-escape-sequences` is passed.
+    #4066 makes Botcore pass it, and merged after 0.18.0 was released.
+- Collecting machines should run one Botcore version. A collection reads again any line made
+  under older rules (`RULES` in `gate_outcome/record.py`: 2 in 0.15.0, 3 from 0.16.0). That costs
+  GitHub requests, not correctness. shadow-1's first collection, on 0.18.0, wrote 11,762 run
+  lines, 11,760 of them runs random had collected on 0.15.0, and used its whole 1,000-request
+  limit. random and Hero were moved to 0.18.0 the same day.
+
 ### 2026-12-03: the first full week by class, and what it cannot see
 
 - `gate-outcome-report --by class --ending-days-ago 1` (26 Nov to 2 Dec), from random's hourly
@@ -368,7 +400,9 @@ the decisions taken since.
   `lushly-botcore` 0.10.0 published 2026-11-26 (#2615); on that day one machine's settings named a
   checkout for the hourly collection. As of 2026-11-30, 0.15.0 is installed on Hero, random, the
   MacBook Air, shadow-1 and shadow-3, and on 2026-12-02 on shadow-2. Ghostwheel has no
-  installed Botcore; the lane environments in its checkout run the checkout's own (0.17.0).
+  installed Botcore; the lane environments in its checkout run the checkout's own (0.17.0). On
+  2026-12-04 random, Hero and shadow-1, the three machines that collect hourly, were all on
+  0.18.0, shadow-1 first and the other two later that day (see the finding of 2026-12-04).
 
 - Naming the verdict in this repository's `botcore.toml`: `[gate_outcome] verdict_workflows =
   ["ci-ok.yml"]` added on 2026-12-02, once no machine ran a Botcore before 0.10.0; those
