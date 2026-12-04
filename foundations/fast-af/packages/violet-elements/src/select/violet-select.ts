@@ -743,6 +743,10 @@ export class VioletSelect extends FASTElement {
 
     if (this.open) {
       requestAnimationFrame(() => {
+        // Closed before this frame (a fast Escape, a scripted commit): leave focus on the trigger.
+        if (!this.open) {
+          return;
+        }
         this.#positionPanel();
         this.#listbox?.focus();
         this.#scrollActiveIntoView();
@@ -881,6 +885,9 @@ export class VioletSelect extends FASTElement {
     panel.style.top = `${Math.max(viewportPadding, top)}px`;
 
     requestAnimationFrame(() => {
+      if (!this.open) {
+        return;
+      }
       const panelRect = panel.getBoundingClientRect();
 
       if (panelRect.right > window.innerWidth - viewportPadding) {
