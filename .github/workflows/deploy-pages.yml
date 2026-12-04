@@ -8,8 +8,15 @@ on:
   # Redeploy after each release on any of the four tracks so the stamped versions pick up
   # what was published (#551): npm (Release), PyPI, crates.io and the C++ tag. A failed or
   # skipped publish redeploys too; the stamp reads each registry live, so that deploy is harmless.
+  # GitHub reads each `workflows` entry as a filter pattern: the `+` in `C++` is escaped, because
+  # an unescaped one stops this file from loading and turns every completed run in the repository
+  # into a startup failure (as #2716 found in scheduled-failure-issue.yml).
   workflow_run:
-    workflows: [Release, Publish Python Package, Publish Rust Crate, Publish C++ Source Archive]
+    workflows:
+      - Release
+      - Publish Python Package
+      - Publish Rust Crate
+      - Publish C\+\+ Source Archive
     types: [completed]
   workflow_dispatch:
 
