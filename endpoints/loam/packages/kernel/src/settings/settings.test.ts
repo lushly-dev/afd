@@ -6,7 +6,13 @@
 
 import { MockAuthAdapter } from '@lushly-dev/afd-auth';
 import { type CommandResult, MemoryJournalSink } from '@lushly-dev/afd-core';
-import type { IdentityV1, ManifestV3, ProjectionV3, ProjectionV4 } from '@lushly-dev/loam-manifest';
+import {
+	type IdentityV1,
+	type ManifestV3,
+	type ProjectionV3,
+	type ProjectionV4,
+	readBoot,
+} from '@lushly-dev/loam-manifest';
 import { type AppCallContextV1, defineApp, success } from '@lushly-dev/loam-sdk';
 import { MemoryAdapter } from '@lushly-dev/local-db';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -795,7 +801,7 @@ describe('P4-E17: a hosted provider deployment refuses shared writes (section 13
 		await expectSharedRefused(kernel);
 	});
 
-	it('refuses them, failing closed, when no projection names the host: a failed app load', async () => {
+	it("refuses them on a hosted boot whose app load fails, as the boot's `hosted` names the host (#3975)", async () => {
 		const auth = new MockAuthAdapter();
 		auth._setUser({ id: 'mock-user-olu@example.com', email: 'olu@example.com', name: 'olu' });
 		const kernel = await createKernel({
@@ -826,6 +832,7 @@ describe('P4-E17: a hosted provider deployment refuses shared writes (section 13
 					},
 				],
 				identity: PROVIDER,
+				hosted: true,
 			} as never,
 			appsLoader: () => Promise.reject(new Error('The projection could not be read')),
 		});
@@ -833,6 +840,62 @@ describe('P4-E17: a hosted provider deployment refuses shared writes (section 13
 		vi.stubGlobal('reportError', vi.fn());
 		await kernel.startApps();
 		vi.unstubAllGlobals();
+		await expectSharedRefused(kernel);
+	});
+
+	it('decides from a boot that lists no app: a static one writes them locally, a hosted one with no server routing refuses (#3975)', async () => {
+		const booted = async (host: ProjectionV4['host']) => {
+			const boot = readBoot({ ...hostedOf(false), identity: PROVIDER, host });
+			if (!boot) throw new Error('The projection reads as a boot');
+			const auth = new MockAuthAdapter();
+			auth._setUser({ id: 'mock-user-olu@example.com', email: 'olu@example.com', name: 'olu' });
+			const kernel = await createKernel({
+				store: new MemoryAdapter(),
+				storeKind: 'memory',
+				journal: new MemoryJournalSink(),
+				auth,
+				environment: createFixedEnvironment(),
+				host: 'test',
+				identity: PROVIDER,
+				membership: OLU_OWNER,
+				boot,
+			});
+			kernels.push(kernel);
+			await kernel.startApps();
+			return kernel;
+		};
+		const local = await booted({ kind: 'static' });
+		const set = await local.call('setting-set', {
+			section: 'loam.documents',
+			key: 'trashDays',
+			value: 3,
+			level: 'workspace',
+		});
+		expect(set.success, JSON.stringify(set.error)).toBe(true);
+		expect(
+			(await local.call('setting-get', { section: 'loam.documents', key: 'trashDays' })).data
+		).toMatchObject({ value: 3, from: 'workspace' });
+		// The same boot naming `hosted`, with no `serverCall`, refuses, so the case above passes for its host alone.
+		await expectSharedRefused(await booted({ kind: 'hosted', kernel: 'api/kernel' }));
+	});
+
+	it('refuses them, failing closed, in a provider kernel given neither a deployment nor a boot (#3975)', async () => {
+		const auth = new MockAuthAdapter();
+		auth._setUser({ id: 'mock-user-olu@example.com', email: 'olu@example.com', name: 'olu' });
+		const kernel = await createKernel({
+			store: new MemoryAdapter(),
+			storeKind: 'memory',
+			journal: new MemoryJournalSink(),
+			auth,
+			environment: createFixedEnvironment(),
+			host: 'test',
+			identity: PROVIDER,
+			membership: OLU_OWNER,
+		});
+		kernels.push(kernel);
+		await expectSharedRefused(kernel);
+		// Stage B names no host either, so the refusal holds after it.
+		await kernel.startApps();
 		await expectSharedRefused(kernel);
 	});
 
