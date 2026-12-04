@@ -357,6 +357,72 @@ A record is a line of its own here, added by the pull request that ran it.
   (words rank a distinct partner first as often as a paraphrase's, the false nearness slice 5's
   `fused` run is to be compared on) holds for this one.
 
+- **What the `ideas-match` runs with a model below share** ([#4038](https://github.com/lushly-dev/afd/issues/4038)):
+  a clean checkout of `main` at `d920709d7` and one release `umbel-first-party` built from it with
+  `--features embed-static`, SHA-256 `7c1a9769ea3ba860f16c9562a31f5a6c8a3085565eaa5fa3f800bb5fb13370df`,
+  on Linux x86-64 with 12 cores beside other work. The gate is the host's own, at its default weight
+  (0.5) and k (5), on 1,000 probes made from dev pairs. The host names the models
+  `potion-base-8m@edc50cdc14ae741a` and `potion-base-32m@7547c91e61a395fb`. Datasets: `tapaco-en`
+  `fa76f1059964d5ff9206fb7657656753214b8a2fda236bfe7c4efffd23ff7e9f`, its haystack 8,000 ideas on each
+  side, and `paws-wiki` `9d3a946898f707ed2a023c92319a448a7aed3794b01fa2bb4b2ce59474b6ba3d`. The bands stay on words (`bandsOn`). To reproduce, with the
+  model downloaded as the README's Models section says: `cargo build --release --locked -p umbel-first-party --features embed-static`, then
+  `cargo run --release -p umbel-bench -- run --dataset <id> --umbel target/release/umbel-first-party --model <model>`.
+  Recorded 2026-12-04.
+
+- **`ideas-match`, `tapaco-en`, dev, split version 2, with `potion-base-8m`:** lane `fused`. The
+  gate passed: of 1,000 probes, words found 873 at 5 and `fused` 911, with no leak. Paraphrase,
+  8,000 pairs: at 1: 6,311 (0.7889); at 5: 7,298 (0.9123); at 10: 7,475 (0.9344); 887 partners
+  `likely-same`, 6,574 `related`, 14 `distant` and 525 not among the candidates. 47 minutes. Words alone, recorded
+  above on the same pairs with an earlier build: 5,805, 6,972 and 7,220.
+
+- **`ideas-match`, `tapaco-en`, dev, split version 2, with `potion-base-32m`:** lane `fused`. The
+  gate passed: words 873 at 5 and `fused` 914, with no leak. Paraphrase, 8,000 pairs: at 1: 6,351
+  (0.7939); at 5: 7,345 (0.9181); at 10: 7,522 (0.9403); 887 partners `likely-same`, 6,616
+  `related`, 19 `distant` and 478 not among the candidates. 55 minutes. It found slightly more than
+  the 8M model at each k, so it is the model held-out was run with, chosen on dev alone.
+
+- **`ideas-match`, `tapaco-en`, held-out, split version 2, with `potion-base-32m`, from `main`:** lane
+  `fused`, under the report dev's gate gave. Add `--split held-out` to the command above, after the dev run. Its line's SHA-256
+  `29f5d4dac02f52997dae29dd4c0b14845de3597c85ab107a89a8e1187958c462`. A haystack of 8,000 ideas; nothing excluded and no
+  sightings. Paraphrase, 8,000 pairs: at 1: 6,351 (0.7939); at 5: 7,313 (0.9141); at 10: 7,492
+  (0.9365); 859 partners `likely-same`, 6,620 `related`, 13 `distant` and 508 not among the
+  candidates; 21 `CONTENT_FLAGGED` warnings. 27 minutes. No failures were shown, and nothing was
+  tuned after it. Words alone on the same pairs, recorded
+  above, found 5,879, 6,949 and 7,185, with a binary built from `76d67b52d`.
+
+- **`ideas-match`, `paws-wiki`, dev, split version 1, with each model: `fused` was not served.** The
+  gate passed with neither. Of 1,000 probes, words found 966 at 5; `fused` found 965 with
+  `potion-base-8m` and 969 with `potion-base-32m`, where passing needs 20 more than words, and no
+  probe leaked. So the host served words (lane `words`, `meaning` `off`), and the two runs' counts are the
+  same. Paraphrase, 3,531 pairs: at 1: 956 (0.2707); at 5: 3,529 (0.9994); at 10: 3,531 (1.0).
+  Distinct, 4,461 pairs, where the partner appears: at 1: 1,304 (0.2923); at 5: 4,455 (0.9987); at
+  10: 4,461 (1.0), 3,535 of them `likely-same` and 926 `related`. A haystack of 4,961 ideas; 8
+  identical pairs not scored. 70 and 67 minutes. Words missed only 34 probes at 5, and neither model
+  did much better; a likely reason is that a pair's two sentences share nearly all their words.
+  No held-out run was made, since the harness refuses one that words alone would serve
+  (`MEANING_NOT_SERVED`), so the false nearness of distinct pairs is not measured under `fused`. The
+  `potion-base-32m` run is a second one: the first was stopped by its job's two-hour limit after 7,536 of
+  8,000 statements were matched, and left no report.
+
+- **`ideas-ask`, `perspectrum`, split version 1, what both runs share**
+  ([#4039](https://github.com/lushly-dev/afd/issues/4039)): a clean checkout of `main` at `03741674c`, and a
+  release `umbel-first-party` built from it, SHA-256
+  `7e0cf838aad78849ca524980420adf33ca23b556a041b2896d743ec964bc85e2`; dataset
+  `3ddb5e0f2e579a547d8aed0d6a10f1f97ed6d3f7ff9654abefe209cd54930d65`; lane `words`, the only one
+  `ideas-ask` has; the same machine. A hit is any perspective the claim is labelled with, for or against. To reproduce:
+  `cargo run --release -p umbel-bench -- run --dataset perspectrum --umbel target/release/umbel-first-party`,
+  adding `--split held-out` for held-out. Recorded 2026-12-04.
+
+- **`ideas-ask`, `perspectrum`, dev:** 453 claims, all scored, over a haystack of 4,251 ideas. At 1: 297
+  (0.6556); at 5: 360 (0.7947); at 10: 380 (0.8389). A claim has 1 to 127 labelled perspectives,
+  9 at the median; 2 claims are one of their own perspectives. 5 minutes.
+
+- **`ideas-ask`, `perspectrum`, held-out, from `main`:** its line's SHA-256
+  `3e24333089f1bc7e5d999ea22bb05b92646d607817f1b9ce021932dd6f6d33c3`. 454 claims, all scored, over a haystack of 4,115
+  ideas. At 1: 296 (0.6520); at 5: 348 (0.7665); at 10: 370 (0.8150). A claim has 1 to 74 labelled
+  perspectives, 9 at the median; 3 claims are one of their own perspectives; 4 `CONTENT_FLAGGED`
+  warnings. 6 minutes. No failures were shown, and nothing was tuned after it.
+
 ## Follow-ups not yet issues
 
 A new row goes at the end of its area's table. The last table holds every area's rows raised
