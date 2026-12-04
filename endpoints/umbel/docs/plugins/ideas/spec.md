@@ -470,7 +470,9 @@ Each has a hard ceiling in code (the same figures, but `statement_chars` 2000 an
 is a pack fault.
 
 The thresholds were set on phase 0's tokenizer. The host's lane uses the store's tokenizer (records host
-specification, 8.2), and step B6 measures again what that changes; its figures replace these in the default pack.
+specification, 8.2). Step B6 measured again what that changes on 2026-12-04
+([#3698](https://github.com/lushly-dev/afd/issues/3698)), and on its counts the owner confirmed these words bands
+unchanged in the default pack (the Ideas status's Q6). They stay provisional.
 
 ## 6. Matching and bands (D175)
 
@@ -1171,7 +1173,8 @@ specification](host-review.spec.md) and change host code only. "The Umbel gate" 
 | C5. Finding and first use | The skill, the README with 11.2's paragraph and 11.4's settings, `instructions.rs`; the owner's own local instance set up; this plugin's row in STATUS.md | The Umbel gate; the owner captures, asks and confirms a review of at least 50 proposals on the local page, and the report is read |
 
 C1 can start now; it needs step B4 (merged). C3 needs C1. C4 needs C3 and H3. B5 (meaning) and B6 (exit) of the
-records host specification run beside these; B6's figures replace the pack's bands.
+records host specification run beside these. B6's figures were measured on 2026-12-04, and on them the owner
+confirmed the pack's words bands unchanged (the Ideas status's Q6).
 
 ## 16. Out of scope, with seams
 
@@ -1224,7 +1227,7 @@ records host specification run beside these; B6's figures replace the pack's ban
 | 2026-11-12 | This specification | Which YAML reader `tests/scenarios.rs` uses, or JSON copies (14.3) | Done in step C1: `yaml-rust2` (C1-5) |
 | 2026-11-12 | This specification | The principals of an instance: that the stdio agent acting for `on_behalf_of`, the CLI operator and the page's preview reader read the same records under `default_access = "space"` is read from the code (`src/principal.rs:430`, `src/person/service.rs:716`), not run | In part in step C1: `tests/archive.rs` and `tests/label.rs` run it for the agent, the operator and the person at a terminal. Done in step C4 for the page's preview reader: `tests/review_page.rs` shows every staged decision of a part of 260 on the local page, read from the records the agent staged |
 | 2026-11-12 | This specification | A meaning lane for ranked find, so `ideas-ask` gains from B5 | A host change, after B6 |
-| 2026-11-12 | This specification | The pack's bands are on phase 0's tokenizer | Step B6's rerun replaces them |
+| 2026-11-12 | This specification | The pack's bands are on phase 0's tokenizer | Done 2026-12-04: step B6's rerun ([#3698](https://github.com/lushly-dev/afd/issues/3698)) measured them on the host's lane, and the owner confirmed them unchanged (the Ideas status's Q6) |
 | 2026-11-12 | This specification | A host write quota on declared puts | The records host specification's follow-up, B4's review |
 | 2026-11-12 | This specification | Better Auth cannot report user verification before its 1.8; the hosted page refuses a login without it (`src/auth/mod.rs:56`) | The hosted exit (the plan's Q1) |
 | 2026-11-12 | Step C1 | A change to the scenario files alone runs no test: `umbel.yml`'s path filters and its gate leave `docs/` out (C1-16) | A CI change: a `--path` the gate's `--except` does not override |
