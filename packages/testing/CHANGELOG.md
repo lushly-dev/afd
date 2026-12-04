@@ -1,5 +1,17 @@
 # @lushly-dev/afd-testing
 
+## 3.1.0
+
+### Minor Changes
+
+- [#3444](https://github.com/lushly-dev/afd/pull/3444) [`dfd4e2e`](https://github.com/lushly-dev/afd/commit/dfd4e2e7a23d18b85ac08f28611f331bc62e3971) Thanks [@Falkicon](https://github.com/Falkicon)! - A scenario step can send `_meta`, so a job can repeat a keyed call ([#3198](https://github.com/lushly-dev/afd/issues/3198)). A step's `meta` holds the `_meta` values for its call, such as `{ dev.afd/idempotencyKey: k1 }`, and step references resolve in it. `afd scenario run` sends it as the request's `_meta`. `InProcessExecutor` passes it to the handler as a fourth argument and sets `context.idempotencyKey` from `dev.afd/idempotencyKey`. A `retry` or `thenRetry` follow-up sends it again. `ScenarioExecutor` refuses a step that has it, because the subprocess CLI cannot send `_meta`. `expect.metadata` checks `result.metadata` the way `data` checks `result.data`, on a success or a failure, so a scenario can assert `metadata.idempotentReplay: true`. `McpClient`'s request options take `meta`, the `_meta` values a `tools/call` sends alongside `idempotencyKey`.
+
+### Patch Changes
+
+- Updated dependencies [[`53ffe30`](https://github.com/lushly-dev/afd/commit/53ffe3022518aeb711c0f1b7dc07eea6730e2ed5), [`5a244ef`](https://github.com/lushly-dev/afd/commit/5a244ef25d3dee303f31c3495fd93c45de347893), [`073973b`](https://github.com/lushly-dev/afd/commit/073973b328982f528bd4a0b8cea7ce848c5e0f64), [`4834325`](https://github.com/lushly-dev/afd/commit/4834325382d56dd5f9451cd0ace290fb30edad0a), [`049479c`](https://github.com/lushly-dev/afd/commit/049479c36547d0f7f96a2562bbab32d8816fa01c), [`bdbe2e9`](https://github.com/lushly-dev/afd/commit/bdbe2e9b1b11a5b8ffbadc38dfbd8a489ec2227f), [`1f8b4bf`](https://github.com/lushly-dev/afd/commit/1f8b4bfc4c2cd72a5eb89917e84e0890021dc88f), [`60b6422`](https://github.com/lushly-dev/afd/commit/60b6422fda4598caebdbd4da387178376138d3a3), [`a46da02`](https://github.com/lushly-dev/afd/commit/a46da02bc6a15996747f6533233748c5ebdbaf52), [`897e5a4`](https://github.com/lushly-dev/afd/commit/897e5a4560ffa0412263a5053d22c2b2fc1bafcd), [`253975c`](https://github.com/lushly-dev/afd/commit/253975c2ee392241a531bfcc3f0633b0df119e42), [`a1b5852`](https://github.com/lushly-dev/afd/commit/a1b58525c95dc80e133120c2205faa7b4b5df80f), [`00fd48a`](https://github.com/lushly-dev/afd/commit/00fd48a4d93c2c9a6018e12d9ebc07796cfb3f2c), [`cf48e3c`](https://github.com/lushly-dev/afd/commit/cf48e3c89f2333bd69ac4b8dc4beb11cc9bdf1a4)]:
+  - @lushly-dev/afd-server@3.1.0
+  - @lushly-dev/afd-core@3.1.0
+
 ## 3.0.0
 
 ### Major Changes

@@ -1,5 +1,24 @@
 # @lushly-dev/afd-view-state
 
+## 3.1.0
+
+### Minor Changes
+
+- [#3946](https://github.com/lushly-dev/afd/pull/3946) [`d04320f`](https://github.com/lushly-dev/afd/commit/d04320f71836a1a588a949573ec96ffa71aa7d31) Thanks [@Falkicon](https://github.com/Falkicon)! - Add Controls phase B (`bindControl`, `bindControls`, `ControlContract`, `ControlRegistry.onChange`, `ControlRegistry.notify`) and the shared view-state element binder (`bindViewState`, `ViewStateRegistry.notify`), plus reject non-finite numbers in control state readings ([#2488](https://github.com/lushly-dev/afd/issues/2488)).
+
+### Patch Changes
+
+- [#3424](https://github.com/lushly-dev/afd/pull/3424) [`2fefe8e`](https://github.com/lushly-dev/afd/commit/2fefe8ef2fefaed48ade71fa6e729bdde233a580) Thanks [@Falkicon](https://github.com/Falkicon)! - ### Fixed
+
+  - **A view-state flush in `pagehide` no longer waits for an IndexedDB event before its writes are requested** ([#660](https://github.com/lushly-dev/afd/issues/660)), which a page that unloads no longer gets. `IndexedDbAdapter.batch` now requests every write that reads nothing (a `POST` without `createOnly`, a `DELETE`) at once, and a batch of only those calls `IDBTransaction.commit()` without waiting for an event, once the connection is open. The batch stays all or nothing. `DebouncedPersistence` (and so `ViewStateRegistry.flush()`) writes every pending record in one `batch` of `POST`s, which replace each record whole, and falls back to the per-record `update` and `create` when the batch fails or rejects. A flush that starts while an earlier one is still being written still waits for it, so that window, about one transaction long, can still be lost ([#3403](https://github.com/lushly-dev/afd/issues/3403)). Checked with fake-indexeddb, not with a reload in a real browser.
+
+- [#3502](https://github.com/lushly-dev/afd/pull/3502) [`d401f3d`](https://github.com/lushly-dev/afd/commit/d401f3d4854e65340c8999d3c30c710f0a28cd65) Thanks [@Falkicon](https://github.com/Falkicon)! - ### Fixed
+
+  - **A `pagehide` view-state flush behind an in-flight flush now lands under IndexedDB** ([#3403](https://github.com/lushly-dev/afd/issues/3403)). `DataAdapter` gains an optional `readonly orderedWrites?: boolean` flag (set on `IndexedDbAdapter` and `SqliteAdapter`), `IndexedDbAdapter` caches its open `IDBDatabase` handle so blind-write batches open and commit synchronously inside `pagehide` once the database is open, and `DebouncedPersistence` starts a pending batch immediately on `orderedWrites` adapters instead of waiting for an earlier in-flight flush's completion event, preserving FIFO order, `flushedGeneration` fallback guards, and failed-record retries.
+
+- Updated dependencies [[`53ffe30`](https://github.com/lushly-dev/afd/commit/53ffe3022518aeb711c0f1b7dc07eea6730e2ed5), [`073973b`](https://github.com/lushly-dev/afd/commit/073973b328982f528bd4a0b8cea7ce848c5e0f64), [`bdbe2e9`](https://github.com/lushly-dev/afd/commit/bdbe2e9b1b11a5b8ffbadc38dfbd8a489ec2227f), [`1f8b4bf`](https://github.com/lushly-dev/afd/commit/1f8b4bfc4c2cd72a5eb89917e84e0890021dc88f), [`60b6422`](https://github.com/lushly-dev/afd/commit/60b6422fda4598caebdbd4da387178376138d3a3), [`a46da02`](https://github.com/lushly-dev/afd/commit/a46da02bc6a15996747f6533233748c5ebdbaf52), [`897e5a4`](https://github.com/lushly-dev/afd/commit/897e5a4560ffa0412263a5053d22c2b2fc1bafcd), [`253975c`](https://github.com/lushly-dev/afd/commit/253975c2ee392241a531bfcc3f0633b0df119e42), [`a1b5852`](https://github.com/lushly-dev/afd/commit/a1b58525c95dc80e133120c2205faa7b4b5df80f), [`00fd48a`](https://github.com/lushly-dev/afd/commit/00fd48a4d93c2c9a6018e12d9ebc07796cfb3f2c)]:
+  - @lushly-dev/afd-server@3.1.0
+
 ## 3.0.0
 
 ### Major Changes

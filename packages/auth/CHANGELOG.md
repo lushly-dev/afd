@@ -1,5 +1,16 @@
 # @lushly-dev/afd-auth
 
+## 3.1.0
+
+### Minor Changes
+
+- [#3355](https://github.com/lushly-dev/afd/pull/3355) [`985b926`](https://github.com/lushly-dev/afd/commit/985b9261b7156758ce7efac3de832106b5bdab94) Thanks [@Falkicon](https://github.com/Falkicon)! - Add the Node-only `@lushly-dev/afd-auth/testing` subpath (`allocateLoopbackPort`, `startTestHostChild`, `stopTestHostChild`, `startManagedTestHost`, `openTestSqliteDatabase`, `listenTestHttpServer`, `runTestHostChild`) so Better Auth test hosts share one child-process, scratch-directory, loopback-port, SQLite WAL/FK and HTTP/HTTPS server lifecycle without pulling Node modules into browser entries (`openTestSqliteDatabase` loads `node:sqlite` lazily for Node 22.13+ / 24+, while the other helpers run on Node 22.12+) ([#2776](https://github.com/lushly-dev/afd/issues/2776)).
+
+### Patch Changes
+
+- Updated dependencies [[`5a244ef`](https://github.com/lushly-dev/afd/commit/5a244ef25d3dee303f31c3495fd93c45de347893), [`4834325`](https://github.com/lushly-dev/afd/commit/4834325382d56dd5f9451cd0ace290fb30edad0a), [`049479c`](https://github.com/lushly-dev/afd/commit/049479c36547d0f7f96a2562bbab32d8816fa01c), [`60b6422`](https://github.com/lushly-dev/afd/commit/60b6422fda4598caebdbd4da387178376138d3a3), [`a46da02`](https://github.com/lushly-dev/afd/commit/a46da02bc6a15996747f6533233748c5ebdbaf52), [`253975c`](https://github.com/lushly-dev/afd/commit/253975c2ee392241a531bfcc3f0633b0df119e42), [`cf48e3c`](https://github.com/lushly-dev/afd/commit/cf48e3c89f2333bd69ac4b8dc4beb11cc9bdf1a4)]:
+  - @lushly-dev/afd-core@3.1.0
+
 ## 3.0.0
 
 ### Major Changes
