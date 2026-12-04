@@ -9,8 +9,10 @@ import { loadInventory } from './release/control.mjs';
 import {
 	CLAIM_READBACK_DEADLINE_MS,
 	CLAIM_READBACK_MAX_ATTEMPTS,
+	main as claimCommand,
 	releaseClaim,
 } from './release-claim.mjs';
+import { validateRecoveryEvidence } from './release-operations/recovery-approval.mjs';
 import { hash } from './release-operations/shared.mjs';
 
 const environment = {
@@ -865,4 +867,336 @@ test('supersedes record gives a fresh unclaimed digest and rejects malformed rec
 		assert.throws(() => f.invoke('inspect'), /supersedes/);
 		assert.equal(f.state.calls.length, calls);
 	}
+});
+
+// A run cancelled after its uploads leaves its claim pending (#4161). Only an approved recovery run
+// adopts it, and only once the repacked artifacts verify against the registry.
+function strandedFixture(t) {
+	const f = fixture(t);
+	const pending = f.invoke('acquire');
+	const nextEnvironment = { ...environment, GITHUB_RUN_ID: '456' };
+	const stranded = {
+		statusId: pending.statusId,
+		targetUrl: pending.targetUrl,
+		intentDigest: pending.intentDigest,
+	};
+	const plan = { sourceRevision: pending.commit, intentDigest: pending.intentDigest };
+	const calls = [];
+	const options = {
+		stranded,
+		plan,
+		environment: nextEnvironment,
+		reconcile: (args) => {
+			calls.push(args);
+			return { finalizationOnly: true, repacked: true, verified: ['a'], missing: [] };
+		},
+	};
+	return { f, pending, stranded, plan, calls, options, nextEnvironment };
+}
+test('adoption takes over only the exact stranded pending claim, after verification', (t) => {
+	const s = strandedFixture(t);
+	assert.equal(
+		`https://github.com/lushly-dev/afd/actions/runs/123/attempts/1`,
+		s.pending.targetUrl
+	);
+	for (const stranded of [
+		{ ...s.stranded, statusId: s.stranded.statusId + 1 },
+		{ ...s.stranded, targetUrl: 'https://github.com/lushly-dev/afd/actions/runs/124/attempts/1' },
+		{ ...s.stranded, intentDigest: 'f'.repeat(64) },
+		undefined,
+	])
+		assert.throws(
+			() => s.f.invoke('adopt', { ...s.options, stranded }),
+			/exact stranded claim/,
+			JSON.stringify(stranded)
+		);
+	for (const plan of [
+		{ ...s.plan, sourceRevision: 'f'.repeat(40) },
+		{ ...s.plan, intentDigest: 'f'.repeat(64) },
+		undefined,
+	])
+		assert.throws(() => s.f.invoke('adopt', { ...s.options, plan }), /exact stranded claim/);
+	// The run that owns the claim cannot adopt it from itself.
+	assert.throws(() => s.f.invoke('adopt', { ...s.options, environment }), /exact stranded claim/);
+	assert.equal(s.calls.length, 0);
+	// A verification failure leaves the stranded claim exactly as it was.
+	assert.throws(
+		() =>
+			s.f.invoke('adopt', {
+				...s.options,
+				reconcile: () => {
+					throw new Error('Registry tarball differs from approved artifact');
+				},
+			}),
+		/Registry tarball differs/
+	);
+	assert.equal(s.f.state.entries.length, 1);
+	assert.equal(s.f.state.entries[0].id, s.pending.statusId);
+	const adopted = s.f.invoke('adopt', s.options);
+	assert.equal(s.calls.length, 1);
+	assert.equal(s.calls[0].repacked, true);
+	assert.equal(s.calls[0].receipt, undefined);
+	assert.equal(adopted.state, 'pending');
+	assert.match(adopted.targetUrl, /\/runs\/456\/attempts\/1$/);
+	assert.deepEqual(adopted.recoveredFrom, {
+		statusId: s.pending.statusId,
+		targetUrl: s.pending.targetUrl,
+	});
+	assert.equal(adopted.reconciliation.repacked, true);
+	assert.equal(s.f.state.entries[1].id, s.pending.statusId);
+	assert.match(
+		s.f.state.calls.filter(({ body }) => body).at(-1).body.description,
+		new RegExp(`stranded status ${s.pending.statusId}`)
+	);
+	// Adopted once: the stranded status is no longer the current one.
+	assert.throws(() => s.f.invoke('adopt', s.options), /exact stranded claim/);
+	// The recovery run fails or completes its adopted claim as any owner does.
+	assert.throws(() => s.f.invoke('fail', { claim: adopted }), /not owned by this run attempt/);
+	const failed = s.f.invoke('fail', { claim: adopted, environment: s.nextEnvironment });
+	assert.equal(failed.state, 'failure');
+	assert.match(failed.targetUrl, /\/runs\/456\//);
+});
+test('adoption refuses a failed or completed claim, which the other paths own', (t) => {
+	const s = strandedFixture(t);
+	const failed = s.f.invoke('fail', { claim: s.pending });
+	assert.throws(
+		() =>
+			s.f.invoke('adopt', { ...s.options, stranded: { ...s.stranded, statusId: failed.statusId } }),
+		/exact stranded claim/
+	);
+	const t2 = strandedFixture(t);
+	const { claim, plan, receipt } = completed(t2.f, t2.pending);
+	const succeeded = t2.f.invoke('complete', {
+		claim,
+		plan,
+		receipt,
+		validate: () => {},
+	});
+	assert.throws(
+		() =>
+			t2.f.invoke('adopt', {
+				...t2.options,
+				stranded: { ...t2.stranded, statusId: succeeded.statusId },
+			}),
+		/exact stranded claim/
+	);
+	assert.equal(s.calls.length + t2.calls.length, 0);
+});
+test('a stranded claim that changes during verification is not adopted', (t) => {
+	const s = strandedFixture(t);
+	assert.throws(
+		() =>
+			s.f.invoke('adopt', {
+				...s.options,
+				reconcile: () => {
+					s.f.state.entries.unshift({
+						id: 999,
+						context: s.pending.context,
+						state: 'failure',
+						target_url: s.pending.targetUrl,
+					});
+					return { verified: [], missing: [] };
+				},
+			}),
+		/stranded claim changed during reconciliation/
+	);
+});
+
+test('a retry adopts the failed or cancelled recovery that took the stranded claim', (t) => {
+	const s = strandedFixture(t);
+	const adopted = s.f.invoke('adopt', s.options);
+	const failed = s.f.invoke('fail', { claim: adopted, environment: s.nextEnvironment });
+	const retryEnvironment = { ...environment, GITHUB_RUN_ID: '789' };
+	const origin = { statusId: s.pending.statusId, targetUrl: s.pending.targetUrl };
+	const retry = {
+		...s.options,
+		environment: retryEnvironment,
+		stranded: {
+			statusId: failed.statusId,
+			targetUrl: failed.targetUrl,
+			intentDigest: failed.intentDigest,
+			states: ['pending', 'failure'],
+			origin,
+		},
+	};
+	for (const stranded of [
+		{ ...retry.stranded, states: ['pending'] },
+		{ ...retry.stranded, origin: { ...origin, statusId: failed.statusId } },
+		{ ...retry.stranded, origin: { ...origin, targetUrl: failed.targetUrl } },
+		{ ...retry.stranded, origin: undefined, states: ['failure'] },
+	])
+		assert.throws(
+			() => s.f.invoke('adopt', { ...retry, stranded }),
+			/exact stranded claim/,
+			JSON.stringify(stranded)
+		);
+	const again = s.f.invoke('adopt', retry);
+	assert.equal(again.state, 'pending');
+	assert.match(again.targetUrl, /\/runs\/789\//);
+	assert.deepEqual(again.recoveredFrom, { statusId: failed.statusId, targetUrl: failed.targetUrl });
+	assert.match(
+		s.f.state.calls.filter(({ body }) => body).at(-1).body.description,
+		new RegExp(`failed status ${failed.statusId}`)
+	);
+});
+test('a recovery cancelled before it held its adopted claim can be adopted while pending', (t) => {
+	const s = strandedFixture(t);
+	const adopted = s.f.invoke('adopt', s.options);
+	const again = s.f.invoke('adopt', {
+		...s.options,
+		environment: { ...environment, GITHUB_RUN_ID: '789' },
+		stranded: {
+			statusId: adopted.statusId,
+			targetUrl: adopted.targetUrl,
+			intentDigest: adopted.intentDigest,
+			states: ['pending', 'failure'],
+			origin: { statusId: s.pending.statusId, targetUrl: s.pending.targetUrl },
+		},
+	});
+	assert.equal(again.state, 'pending');
+});
+// A cancel can land between a claim POST and the claim file, so the hold reads the claim this run
+// attempt owns from GitHub (#4161 review).
+test('hold fails the pending claim this attempt owns without a claim file', (t) => {
+	const f = fixture(t);
+	const pending = f.invoke('acquire');
+	const writes = () => f.state.calls.filter(({ body }) => body).length;
+	const held = f.invoke('hold');
+	assert.equal(held.state, 'failure');
+	assert.equal(held.held, true);
+	assert.equal(f.state.entries[1].id, pending.statusId);
+	// Held once: a second hold finds its own failure and writes nothing.
+	const before = writes();
+	assert.equal(f.invoke('hold').held, false);
+	assert.equal(writes(), before);
+});
+test('hold never writes over another run or a success, and waits out readback lag first', (t) => {
+	const f = fixture(t);
+	let waited = 0;
+	const lagging = { wait: () => waited++ };
+	// Nothing claimed: nothing to hold, after bounded waiting for this attempt's claim to appear.
+	assert.equal(f.invoke('hold', lagging).held, false);
+	assert.ok(waited > 0 && waited < CLAIM_READBACK_MAX_ATTEMPTS);
+	f.invoke('acquire');
+	const other = { ...environment, GITHUB_RUN_ID: '999' };
+	assert.equal(f.invoke('hold', { environment: other }).held, false);
+	assert.equal(f.state.entries.length, 1);
+	f.state.entries.unshift({ ...f.state.entries[0], id: 50, state: 'success' });
+	const held = f.invoke('hold');
+	assert.equal(held.held, false);
+	assert.equal(held.state, 'succeeded');
+	assert.equal(f.state.entries.length, 2);
+});
+// A hold runs as its job ends: a read that hangs must not outlast it (#4161 review).
+test('every read a hold makes is bounded by one deadline', (t) => {
+	const f = fixture(t);
+	const timeouts = [];
+	let time = 0;
+	const api = (request) => {
+		if (!request.body) {
+			timeouts.push(request.timeoutMs);
+			time += 1000;
+		}
+		return f.options.api(request);
+	};
+	const wait = (milliseconds) => {
+		time += milliseconds;
+	};
+	// Nothing claimed, so the hold reads several times while it waits out readback lag; each read
+	// gets only what is left of the one deadline the hold started with.
+	assert.equal(f.invoke('hold', { api, wait, now: () => time }).held, false);
+	assert.ok(timeouts.length > 1);
+	assert.equal(timeouts[0], CLAIM_READBACK_DEADLINE_MS);
+	for (let index = 1; index < timeouts.length; index++)
+		assert.ok(timeouts[index] > 0 && timeouts[index] < timeouts[index - 1], `${timeouts}`);
+});
+// The evidence recovery reads whichever hold wrote npm-claim-result.json: the one that posted the
+// failure, or a later one that found it already held (#4161 review).
+test('either hold record is the failed claim the evidence recovery takes', (t) => {
+	for (const again of [false, true]) {
+		const f = fixture(t);
+		f.invoke('acquire');
+		const posted = f.invoke('hold');
+		const record = again ? f.invoke('hold') : posted;
+		assert.equal(record.held, !again);
+		const plan = {
+			binding: 'plan',
+			sourceRevision: record.commit,
+			intentDigest: record.intentDigest,
+		};
+		validateRecoveryEvidence(
+			{
+				planBinding: 'plan',
+				sourceRevision: record.commit,
+				intentDigest: record.intentDigest,
+				failedStatusId: posted.statusId,
+				runId: environment.GITHUB_RUN_ID,
+				attempt: environment.GITHUB_RUN_ATTEMPT,
+			},
+			plan,
+			record
+		);
+		const recovered = f.invoke('reconcile', {
+			claim: record,
+			plan,
+			receipt: { state: 'held' },
+			environment: { ...environment, GITHUB_RUN_ID: '456' },
+			reconcile: () => ({ verified: ['a'], missing: [] }),
+		});
+		assert.equal(recovered.recoveredFrom.statusId, posted.statusId);
+	}
+});
+test('hold picks up its own claim once readback shows it', (t) => {
+	const f = fixture(t);
+	const pending = f.invoke('acquire');
+	const own = f.state.entries.shift();
+	let reads = 0;
+	const api = (request) => {
+		if (!request.body && ++reads === 3) f.state.entries.unshift(own);
+		return f.options.api(request);
+	};
+	const held = f.invoke('hold', { api });
+	assert.equal(held.held, true);
+	assert.equal(f.state.entries[1].id, pending.statusId);
+});
+test('hold completes a claim whose receipt finalized, and fails one whose receipt did not', (t) => {
+	const f = fixture(t);
+	const { plan, receipt } = completed(f, f.invoke('acquire'));
+	const succeeded = f.invoke('hold', { plan, receipt, validate: () => {} });
+	assert.equal(succeeded.state, 'succeeded');
+	assert.equal(succeeded.held, false);
+	assert.equal(f.state.entries[0].state, 'success');
+	const g = fixture(t);
+	const second = completed(g, g.invoke('acquire'));
+	const failed = g.invoke('hold', {
+		plan: second.plan,
+		receipt: { ...second.receipt, binding: 'another plan' },
+		validate: () => {},
+	});
+	assert.equal(failed.state, 'failure');
+	const h = fixture(t);
+	const third = completed(h, h.invoke('acquire'));
+	const unfinalized = h.invoke('hold', {
+		plan: third.plan,
+		receipt: { ...third.receipt, finalization: { state: 'running' } },
+		validate: () => {},
+	});
+	assert.equal(unfinalized.state, 'failure');
+});
+test('the claim command takes hold and --root, and leaves adopt to the recovery library', (t) => {
+	const f = fixture(t);
+	const output = join(f.root, '..', `${f.root.split(/[\\/]/).at(-1)}-out.json`);
+	t.after(() => rmSync(output, { force: true }));
+	assert.throws(() => claimCommand(['adopt', '--output', output]), /library|release-recover/);
+	assert.throws(
+		() => claimCommand(['unknown', '--output', output]),
+		(error) => {
+			assert.doesNotMatch(error.message, /adopt/);
+			return /Usage/.test(error.message);
+		}
+	);
+	assert.throws(
+		() => claimCommand(['hold', '--output', output, '--root', join(f.root, 'missing')]),
+		/release intent is missing/
+	);
 });

@@ -14,6 +14,7 @@ import {
 } from './release/control.mjs';
 import { recordReleaseProvenance } from './release/provenance.mjs';
 import { createPublishPlan, publishPlan } from './release-operations/publish.mjs';
+import { holdReceipt } from './release-operations/recovery.mjs';
 import { pendingUnits, selectDefault } from './release-operations/selection.mjs';
 import { json, readRegistry, registryNames, run } from './release-operations/shared.mjs';
 import { versionSelected } from './release-operations/version.mjs';
@@ -229,9 +230,16 @@ export function main(args = process.argv.slice(2)) {
 			plan: json(resolve(opts.plan)),
 			receiptFile: resolve(opts.receipt ?? `${opts.plan}.receipt.json`),
 		});
+	} else if (command === 'hold') {
+		// release.yml runs this when a publishing job is cancelled or times out mid-step (#4161).
+		if (!opts.receipt) throw new Error('hold requires --receipt');
+		result = holdReceipt(
+			resolve(opts.receipt),
+			'The run stopped before it recorded an outcome (cancelled or timed out)'
+		) ?? { state: 'missing' };
 	} else
 		throw new Error(
-			'Expected select, status, intent-status, intent-landing, version, plan, publish, or admission'
+			'Expected select, status, intent-status, intent-landing, version, plan, publish, hold, or admission'
 		);
 	const output = `${JSON.stringify(result, null, '\t')}\n`;
 	if (opts.output) writeFileSync(resolve(opts.output), output);

@@ -1,9 +1,9 @@
 {
 	"schemaVersion": 1,
-	"runId": "43111505926",
+	"mode": "stranded-pending",
+	"runId": "47423749420",
 	"attempt": "1",
-	"sourceRevision": "6ed92b68e28a9cc12da8b1a6dff8f7cac162f00e",
-	"planBinding": "1cb4a73993d0b2d057d64764e9c545667bfe37beec0f001796ed1a9e8e012e1b",
-	"intentDigest": "3cbf58d4419eb5cf4dffe04627eec0ae230fe354564639add2cdbe7eef26ff35",
-	"failedStatusId": 58681037000
+	"sourceRevision": "c893ed28a356afbf4a3a167d8ca97d7e33a6ad7a",
+	"intentDigest": "ce68e31875db9854700cb68140340b50c68b006d2e0c6c4d6f4c00525b899cff",
+	"pendingStatusId": 60708296203
 }

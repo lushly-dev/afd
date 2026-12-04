@@ -165,6 +165,11 @@ function statuses(options, key, { deadline, expectedId } = {}) {
 	}
 	throw held('GitHub status pagination exceeded safety bound');
 }
+/** The target URL a claim write records: the run attempt that owns it. */
+export const runAttemptUrl = (runId, attempt) =>
+	`https://github.com/${repository}/actions/runs/${runId}/attempts/${attempt}`;
+const runAttemptPattern =
+	/^https:\/\/github\.com\/lushly-dev\/afd\/actions\/runs\/[1-9]\d*\/attempts\/[1-9]\d*$/;
 function owner(environment) {
 	if (
 		environment.GITHUB_SERVER_URL !== 'https://github.com' ||
@@ -173,7 +178,7 @@ function owner(environment) {
 		!/^\d+$/.test(environment.GITHUB_RUN_ATTEMPT ?? '')
 	)
 		throw held('claim writes require a known GitHub Actions run and attempt');
-	return `https://github.com/${repository}/actions/runs/${environment.GITHUB_RUN_ID}/attempts/${environment.GITHUB_RUN_ATTEMPT}`;
+	return runAttemptUrl(environment.GITHUB_RUN_ID, environment.GITHUB_RUN_ATTEMPT);
 }
 function verifyOwn(key, current, claim, targetUrl) {
 	if (
@@ -187,7 +192,13 @@ function verifyOwn(key, current, claim, targetUrl) {
 	)
 		throw held('pending claim is not owned by this run attempt');
 }
-function post(options, key, state, targetUrl, { recoveryStatusId, expectedPriorId = null } = {}) {
+function post(
+	options,
+	key,
+	state,
+	targetUrl,
+	{ recoveryStatusId, recoveredState = 'held', expectedPriorId = null } = {}
+) {
 	const result = options.api({
 		root: options.root,
 		endpoint: `repos/${repository}/statuses/${key.commit}`,
@@ -196,7 +207,7 @@ function post(options, key, state, targetUrl, { recoveryStatusId, expectedPriorI
 			context: key.context,
 			target_url: targetUrl,
 			description: recoveryStatusId
-				? `Explicit recovery of held status ${recoveryStatusId}; verification pending`
+				? `Explicit recovery of ${recoveredState} status ${recoveryStatusId}; verification pending`
 				: state === 'success'
 					? 'npm upload and finalization verified'
 					: 'npm publication requires reconciliation until complete',
@@ -250,6 +261,7 @@ export function releaseClaim({
 	claim,
 	plan,
 	receipt,
+	stranded,
 	environment = process.env,
 	command = run,
 	api = githubApi,
@@ -259,7 +271,7 @@ export function releaseClaim({
 	wait = (milliseconds) =>
 		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds),
 }) {
-	if (!['inspect', 'acquire', 'complete', 'fail', 'reconcile'].includes(action))
+	if (!['inspect', 'acquire', 'complete', 'fail', 'reconcile', 'adopt', 'hold'].includes(action))
 		throw new Error('Unknown claim action');
 	const options = { root, environment, command, api, now, wait };
 	const key = identity(options);
@@ -267,7 +279,9 @@ export function releaseClaim({
 		if (action !== 'inspect') throw held('release intent is missing');
 		return { state: 'missing' };
 	}
-	const current = statuses(options, key)[0];
+	// A hold runs as a job ends, so one deadline bounds every read it makes, each request included.
+	const holdDeadline = action === 'hold' ? now() + CLAIM_READBACK_DEADLINE_MS : undefined;
+	const current = statuses(options, key, { deadline: holdDeadline })[0];
 	if (action === 'inspect') {
 		if (current && current.state !== 'success')
 			throw held(`durable release claim is ${current.state}`);
@@ -305,67 +319,164 @@ export function releaseClaim({
 			reconciliation,
 		};
 	}
+	// A run that ended without recording an outcome left its claim pending (#4161). Adoption takes
+	// over only that exact status, from another run, after the repacked artifacts verify against the
+	// registry; a failure before then leaves the stranded claim as it was, holding every later run.
+	// A retry names the failed (or, unheld, still pending) status of the recovery that adopted it,
+	// and `origin` ties it to the stranded status the approval names, still in the history.
+	if (action === 'adopt') {
+		const states = stranded?.states ?? ['pending'];
+		const origin = stranded?.origin ?? stranded;
+		if (
+			!stranded ||
+			!states.every((state) => ['pending', 'failure'].includes(state)) ||
+			!states.includes(current?.state) ||
+			current.id !== stranded.statusId ||
+			current.target_url !== stranded.targetUrl ||
+			!runAttemptPattern.test(stranded.targetUrl) ||
+			stranded.targetUrl === targetUrl ||
+			stranded.intentDigest !== key.intentDigest ||
+			!runAttemptPattern.test(origin?.targetUrl ?? '') ||
+			!statuses(options, key).some(
+				(entry) =>
+					entry.id === origin.statusId &&
+					entry.state === 'pending' &&
+					entry.target_url === origin.targetUrl
+			) ||
+			plan?.sourceRevision !== command('git', ['rev-parse', 'HEAD'], root).trim() ||
+			plan.intentDigest !== key.intentDigest
+		)
+			throw held('adoption does not match the exact stranded claim');
+		const reconciliation = reconcile({ root, plan, repacked: true });
+		if (statuses(options, key)[0]?.id !== current.id)
+			throw held('stranded claim changed during reconciliation');
+		return {
+			...post(options, key, 'pending', targetUrl, {
+				recoveryStatusId: current.id,
+				recoveredState: current.state === 'pending' ? 'stranded' : 'failed',
+				expectedPriorId: current.id,
+			}),
+			recoveredFrom: { statusId: current.id, targetUrl: current.target_url },
+			reconciliation,
+		};
+	}
 	if (action === 'acquire') {
 		if (current) throw held(`existing release claim is ${current.state}`);
 		return post(options, key, 'pending', targetUrl, { expectedPriorId: null });
 	}
-	verifyOwn(key, current, claim, targetUrl);
-	if (action === 'complete') {
-		if (
-			!plan ||
-			plan.intentDigest !== key.intentDigest ||
-			!receipt ||
-			receipt.binding !== plan.binding ||
-			receipt.state !== 'complete' ||
-			receipt.finalization?.state !== 'complete' ||
-			!Array.isArray(plan.artifacts) ||
-			!plan.artifacts.length ||
-			!Array.isArray(receipt.publishedPackages) ||
-			receipt.publishedPackages.length !== plan.artifacts.length ||
-			new Set(receipt.publishedPackages.map((entry) => entry.name)).size !==
-				plan.artifacts.length ||
-			!Array.isArray(receipt.finalization.tags) ||
-			receipt.finalization.tags.length !== plan.artifacts.length ||
-			plan.artifacts.some(
-				(artifact) =>
-					!receipt.publishedPackages.some(
-						(entry) =>
-							entry.name === artifact.name &&
-							entry.version === artifact.version &&
-							entry.tag === `${artifact.name}@${artifact.version}`
-					) || !receipt.finalization.tags.includes(`${artifact.name}@${artifact.version}`)
-			) ||
-			receipt.finalization.head !== command('git', ['rev-parse', 'HEAD'], root).trim()
-		)
-			throw held('publication, finalization, or current intent binding is incomplete');
-		validate(root, plan, plan.core.registryEvidence);
+	// The hold steps run when a job fails or is cancelled, and a cancel can land between a claim POST
+	// and the file that records it; so the claim to hold is the one GitHub shows this attempt owning.
+	// A success, or another run's claim, is never written over. A receipt that finished finalizing
+	// completes instead: only then can a `complete` POST have landed before the cancel.
+	if (action === 'hold') {
+		const own = settle(options, key, targetUrl, current, holdDeadline);
+		if (own?.target_url !== targetUrl || own.state !== 'pending')
+			return {
+				...key,
+				state: own ? (own.state === 'success' ? 'succeeded' : own.state) : 'unclaimed',
+				...(own ? { statusId: own.id, targetUrl: own.target_url } : {}),
+				held: false,
+			};
+		let finished = false;
+		if (receipt?.state === 'complete' && receipt.finalization?.state === 'complete')
+			try {
+				validateCompletion(options, key, plan, receipt, validate);
+				finished = true;
+			} catch {
+				// An incomplete or mismatched completion is held as a failure below.
+			}
+		return {
+			...post(options, key, finished ? 'success' : 'failure', targetUrl, {
+				expectedPriorId: own.id,
+			}),
+			held: !finished,
+		};
 	}
+	verifyOwn(key, current, claim, targetUrl);
+	if (action === 'complete') validateCompletion(options, key, plan, receipt, validate);
 	return post(options, key, action === 'complete' ? 'success' : 'failure', targetUrl, {
 		expectedPriorId: current.id,
 	});
 }
+/** What `complete` requires: the plan, its complete receipt and finalization, at this checkout. */
+function validateCompletion({ root, command }, key, plan, receipt, validate) {
+	if (
+		!plan ||
+		plan.intentDigest !== key.intentDigest ||
+		!receipt ||
+		receipt.binding !== plan.binding ||
+		receipt.state !== 'complete' ||
+		receipt.finalization?.state !== 'complete' ||
+		!Array.isArray(plan.artifacts) ||
+		!plan.artifacts.length ||
+		!Array.isArray(receipt.publishedPackages) ||
+		receipt.publishedPackages.length !== plan.artifacts.length ||
+		new Set(receipt.publishedPackages.map((entry) => entry.name)).size !== plan.artifacts.length ||
+		!Array.isArray(receipt.finalization.tags) ||
+		receipt.finalization.tags.length !== plan.artifacts.length ||
+		plan.artifacts.some(
+			(artifact) =>
+				!receipt.publishedPackages.some(
+					(entry) =>
+						entry.name === artifact.name &&
+						entry.version === artifact.version &&
+						entry.tag === `${artifact.name}@${artifact.version}`
+				) || !receipt.finalization.tags.includes(`${artifact.name}@${artifact.version}`)
+		) ||
+		receipt.finalization.head !== command('git', ['rev-parse', 'HEAD'], root).trim()
+	)
+		throw held('publication, finalization, or current intent binding is incomplete');
+	validate(root, plan, plan.core.registryEvidence);
+}
+/**
+ * The latest status, once it is this attempt's own or a success; GitHub's statuses lag their POST
+ * (#1590), so a claim this attempt wrote just before it was cancelled may take a few reads to show.
+ */
+function settle(options, key, targetUrl, first, deadline) {
+	let current = first;
+	let pause = firstReadbackWaitMs;
+	for (let attempt = 1; ; attempt++) {
+		if (current && (current.state === 'success' || current.target_url === targetUrl))
+			return current;
+		if (attempt >= CLAIM_READBACK_MAX_ATTEMPTS || deadline - options.now() <= pause) return current;
+		options.wait(pause);
+		pause = Math.min(pause * 2, longestReadbackWaitMs);
+		current = statuses(options, key, { deadline })[0];
+	}
+}
 export function main(args = process.argv.slice(2)) {
 	const action = args.shift();
+	const usage =
+		'Usage: release-claim.mjs inspect|acquire|complete|fail|reconcile|hold --output <json> [--root <dir> --claim <json> --plan <json> --receipt <json>]';
+	// Adoption needs the approval's stranded status and a repacked plan, which only
+	// release-recover.mjs assembles; it is not a command.
+	if (action === 'adopt')
+		throw new Error('adopt is library-only: release-recover.mjs adopts a stranded claim');
+	if (!['inspect', 'acquire', 'complete', 'fail', 'reconcile', 'hold'].includes(action))
+		throw new Error(usage);
 	const options = {};
 	while (args.length) {
 		const option = args.shift();
 		if (
-			!['--output', '--claim', '--plan', '--receipt'].includes(option) ||
+			!['--output', '--root', '--claim', '--plan', '--receipt'].includes(option) ||
 			!args[0] ||
 			options[option]
 		)
-			throw new Error(
-				'Usage: release-claim.mjs inspect|acquire|complete|fail|reconcile --output <json> [--claim <json> --plan <json> --receipt <json>]'
-			);
+			throw new Error(usage);
 		options[option] = args.shift();
 	}
 	if (!options['--output']) throw new Error('Claim output path is required');
+	// A hold runs after a failure or cancel at any step, so a plan or receipt it names may not exist.
+	const read = (option) => {
+		const file = options[option] && resolve(options[option]);
+		return file && (action !== 'hold' || existsSync(file)) ? json(file) : undefined;
+	};
 	const result = releaseClaim({
 		action,
-		root: process.cwd(),
-		claim: options['--claim'] ? json(resolve(options['--claim'])) : undefined,
-		plan: options['--plan'] ? json(resolve(options['--plan'])) : undefined,
-		receipt: options['--receipt'] ? json(resolve(options['--receipt'])) : undefined,
+		root: resolve(options['--root'] ?? process.cwd()),
+		claim: read('--claim'),
+		plan: read('--plan'),
+		receipt: read('--receipt'),
 	});
 	writeFileSync(resolve(options['--output']), `${JSON.stringify(result, null, '\t')}\n`);
 	process.stdout.write(`${JSON.stringify(result)}\n`);

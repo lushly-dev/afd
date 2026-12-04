@@ -278,6 +278,14 @@ export function createPublishPlan({
 		core,
 		sourceDigest: source,
 		exclude,
+		// Packing runs each package's build output through this Node and pnpm; a later repack of the
+		// same source (a stranded claim, #4161) must use the same ones to reproduce the bytes.
+		toolchain: {
+			node: process.version,
+			pnpm: run('pnpm', ['--version'], root, {
+				env: { ...process.env, ...PNPM_NO_INSTALL_ENV },
+			}).trim(),
+		},
 		artifacts,
 	});
 }
