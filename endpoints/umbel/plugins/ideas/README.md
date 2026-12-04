@@ -30,11 +30,36 @@ the person decided.
 
 The first way in to a local instance is to ask your agent to follow
 [the setup skill](../../skills/setup-local/SKILL.md). It sets up `memory` and `context`, with
-session capture if you choose it, and this plugin if you ask for it: it runs
-`init --plugins memory,context,ideas`, then appends the lines `init` does not write (the space's
-person, `default_access`, the page and the first-class tools), showing them first and writing them
-only on your yes. Its instance does what the one below does, with `context` added, in the space
-`main` for the person `human:local`. The rest of this section is the same instance by hand.
+session capture if you choose it, and this plugin if you ask for it: it runs one
+`init --plugins memory,context,ideas` with five options, shows its `--dry-run` first and writes
+only on your yes. Its [step 3](../../skills/setup-local/SKILL.md#with-ideas) gives the command
+whole. Each option writes one part of the instance below into the table it names, for the space
+`main` and the person `human:local`:
+
+- `--grant-access ideas.records_write=space` writes `default_access = "space"` in this plugin's
+  write grant, so the agent, the person at a terminal and the review page read the same records.
+- `--person human:local` writes the space's `person`, the person the local agent acts for
+  (`on_behalf_of = "local"`). Only they affirm an idea, inside a call they confirm.
+- `--person-page 127.0.0.1:7421` enables `[person.local]` with that `bind`, the review page on
+  loopback only. The page has no sign-in: any process or account on the machine can approve there,
+  and `workspace doctor` warns `person.local` to say so.
+- `--decision-ttl-s 3600` writes `[person] decision_ttl_s`, so a long review is read in one
+  decision of up to an hour; without it, a decision lasts 600 seconds.
+- `--first-class-tools ideas-capture,ideas-ask,ideas-guide,memory-remember` writes
+  `[mcp] first_class_tools`, the tools the agent sees as its own, up to eight; the rest stay behind
+  `afd-call`.
+
+Its instance does what the one below does, with `context` added. `init` never changes an existing
+`umbel.toml`: it refuses a directory that holds one with `ALREADY_EXISTS`. To add this plugin to a
+workspace kept from before, edit its `umbel.toml` by hand from the block below, with the
+workspace's own space and person in place of `garden` and `human:gardener`: for one `init` wrote,
+the space `main` and the person `human:local`, whom its `on_behalf_of = "local"` already names.
+That is `config_version` at least 7 (`[person]` needs it), `"ideas"` in `[plugins]`'s `enabled`,
+the `[plugins.ideas]` table and its `[plugins.ideas.grants.records_write]` grant with the space in
+`allow`, the space's `[spaces.<space>]` table with its `person`, `[principal]`'s `on_behalf_of` as
+the part of that person after `human:` (`"local"` for `human:local`), `[person]`,
+`[person.local]` and `[mcp]`'s `first_class_tools`. The rest of this section is that instance by
+hand.
 
 One person, one machine, an agent over stdio, and the local person page for review (the
 specification, sections 9 and 11). It needs the `umbel-first-party` binary, which compiles this
@@ -45,11 +70,13 @@ cargo install --locked --path endpoints/umbel/first-party
 mkdir -p ~/ideas
 ```
 
-Write `~/ideas/umbel.toml` by hand. `umbel-first-party init <dir> --plugins memory,ideas` enables
-both plugins and allows their write grants, but only for the space `main`, and it writes no space's
-person, no `default_access`, no local page and no `first_class_tools`, which this instance needs. To
-compare, run it with `--dry-run` on a directory that holds no `umbel.toml` (it refuses one that
-does): it prints the `umbel.toml` it would write, plugin tables included, and writes nothing.
+Write `~/ideas/umbel.toml` by hand. It names its own space and person, `garden` and
+`human:gardener`, where `init` writes the space `main` and `on_behalf_of = "local"`; `init` with
+the options above writes the same tables and values for `main` and `human:local`, at the current
+`config_version`, with `context` enabled too, and with `default_space` and `local_id` left to
+their defaults (`main` and `"local"`). To compare, run that `init` with `--dry-run` on a directory
+that holds no `umbel.toml`: it prints the `umbel.toml` it would write, plugin tables included, and
+writes nothing.
 
 ```toml
 config_version = 7
