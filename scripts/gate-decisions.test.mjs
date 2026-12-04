@@ -1744,6 +1744,36 @@ jobs:
 		);
 	});
 
+	it('matches repeated unnamed steps by occurrence, so an unchanged workflow passes', () => {
+		const twoCheckouts = `name: Paths
+on:
+  push:
+    branches: [main]
+  merge_group:
+jobs:
+  queue:
+    runs-on: ubuntu-latest
+    steps:
+      - if: github.event_name == 'merge_group'
+        uses: actions/checkout@v7
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/checkout@v7
+`;
+		const repo = workflowRepo({ 'paths.yml': twoCheckouts });
+		assert.deepEqual(repo.check().problems, []);
+		writeFileSync(
+			join(repo.dir, '.github/workflows/paths.yml'),
+			twoCheckouts.replace(
+				"github.event_name == 'push' && github.ref == 'refs/heads/main'",
+				"github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor == 'x'"
+			)
+		);
+		assert.match(
+			repo.check().problems.join('\n'),
+			/paths\.yml: job "queue" step "actions\/checkout@v7" added or narrowed event condition/
+		);
+	});
+
 	it('rejects narrower glob subsumption and paths-ignore negation removal', () => {
 		assert.equal(patternSubsumes('packages/core/a/**', 'packages/core/**'), false);
 		assert.equal(patternSubsumes('**/a/**', 'packages/core/**'), false);
