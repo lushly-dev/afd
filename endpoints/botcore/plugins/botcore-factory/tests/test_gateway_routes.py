@@ -5614,3 +5614,176 @@ def test_gateway_audit_ignores_pre_close_lease_after_reopen(tmp_path):
     audit = gw.client("owner").call("gateway-audit", {"repo": gw.repo})
     assert audit["success"]
     assert audit["data"]["outside"] == []
+
+
+# ── pr-dequeue: the foreman takes a pull request out of the queue (#4047) ──
+
+
+def test_the_foreman_may_dequeue_but_never_merge():
+    """#4047: the owner gave the foreman a way to stop a merge, never to make one."""
+    assert "pr-dequeue" in ROUTES["foreman"] and "pr-dequeue" in ROUTES["owner"]
+    assert "pr-merge" not in ROUTES["foreman"]
+    for route in ("cell", "session", "lane", "heartbeat"):
+        assert "pr-dequeue" not in ROUTES[route]
+
+
+def test_the_foreman_takes_a_queued_pull_request_out_and_the_audit_names_it(run, tmp_path):
+    gateway = behind_a_queue(run, 44, PR44_HEAD)
+    assert gateway("lane", "pr-merge", repo=REPO, number=44, head=PR44_HEAD).data["state"] == (
+        "queued"
+    )
+    assert gateway("foreman", "pr-merge", repo=REPO, number=44, head=PR44_HEAD).error.code == (
+        "COMMAND_NOT_FOUND"
+    )
+    dequeued = gateway("foreman", "pr-dequeue", repo=REPO, number=44, head=PR44_HEAD)
+    assert dequeued.data == {
+        "state": "open",
+        "autoMerge": False,
+        "changed": True,
+        "dequeued": True,
+        "mergeQueue": {"required": True, "queued": False},
+    }
+    assert dequeued.reasoning == "Pull request 44: took it out of the merge queue"
+    pull = next(p for p in gateway.github()["pullRequests"] if p["number"] == 44)
+    assert pull["mergeQueue"] == {"required": True} and pull["autoMerge"] is False
+    entry = read_journal(tmp_path / "run" / "state" / "journal")[-1]
+    assert entry.command == "pr-dequeue"
+    assert entry.input == {"repo": REPO, "number": 44, "head": PR44_HEAD}
+    assert entry.result == {"success": True, "data": {"dequeued": True}}
+    rows = gateway("foreman", "gateway-audit", repo=REPO, pr=44).data["entries"]
+    assert [row["command"] for row in rows] == ["verification-record", "pr-merge", "pr-dequeue"]
+    assert rows[-1]["actor"]["id"].startswith("foreman") and rows[-1]["target"] == "pr#44"
+    again = gateway("foreman", "pr-dequeue", repo=REPO, number=44, head=PR44_HEAD)
+    assert (again.data["changed"], again.data["dequeued"]) == (False, False)
+    assert again.reasoning == "Pull request 44 was not set to merge"
+
+
+def test_the_foreman_turns_off_auto_merge_waiting_to_enter_the_queue(run):
+    gateway = behind_a_queue(run, 47, PR47_HEAD)
+    assert gateway("lane", "pr-merge", repo=REPO, number=47, head=PR47_HEAD).data["autoMerge"]
+    result = gateway("foreman", "pr-dequeue", repo=REPO, number=47, head=PR47_HEAD)
+    assert result.data == {
+        "state": "open",
+        "autoMerge": False,
+        "changed": True,
+        "dequeued": False,
+        "mergeQueue": {"required": True, "queued": False},
+    }
+    assert result.reasoning == "Pull request 47: turned auto-merge off"
+
+
+@pytest.mark.parametrize(
+    "queue,number,head,set_up",
+    [
+        (True, 44, PR44_HEAD, True),  # In the queue.
+        (True, 47, PR47_HEAD, True),  # Auto-merge set, waiting to enter.
+        (True, 44, PR44_HEAD, False),  # Validated and green: pr-merge would queue it.
+        (False, 44, PR44_HEAD, False),  # Validated and green: pr-merge would merge it.
+        (False, 41, "1" * 40, False),  # Already merged.
+    ],
+)
+def test_pr_dequeue_never_merges_or_queues(run, monkeypatch, queue, number, head, set_up):
+    """Whatever it finds, pr-dequeue's only GitHub writes turn auto-merge off and dequeue."""
+    gateway = behind_a_queue(run, number, head) if queue else run()
+    if not queue and number != 41:
+        assert gateway(
+            "lane", "verification-record", repo=REPO, head=head, result="passed", summary="ok"
+        ).success
+    if set_up:
+        assert gateway("lane", "pr-merge", repo=REPO, number=number, head=head).success
+    before = next(p for p in gateway.github()["pullRequests"] if p["number"] == number)
+
+    def forbidden(self, *args, **kwargs):
+        raise AssertionError("pr-dequeue reached a write that merges or queues")
+
+    # add_comment and set_labels are pr-merge's post-merge claim cleanup (_release_on_merge).
+    for method in ("merge_pull", "enable_auto_merge", "enqueue_pull", "add_comment", "set_labels"):
+        monkeypatch.setattr(FakeGitHub, method, forbidden)
+    result = gateway("foreman", "pr-dequeue", repo=REPO, number=number, head=head)
+    assert result.success, result.error
+    after = next(p for p in gateway.github()["pullRequests"] if p["number"] == number)
+    assert after["state"] == before["state"]
+    assert after.get("autoMerge") in (False, None)
+    assert not (after.get("mergeQueue") or {}).get("queued")
+    assert result.data["state"] == ("merged" if number == 41 else "open")
+
+
+def test_pr_dequeue_is_bound_to_the_head_it_was_given(run, tmp_path):
+    gateway = behind_a_queue(run, 44, PR44_HEAD)
+    assert gateway("lane", "pr-merge", repo=REPO, number=44, head=PR44_HEAD).success
+    result = gateway("foreman", "pr-dequeue", repo=REPO, number=44, head="9" * 40)
+    assert result.error.code == "HEAD_MOVED" and result.error.details["head"] == PR44_HEAD
+    assert "pr-status" in result.error.suggestion and "pr-dequeue" in result.error.suggestion
+    pull = next(p for p in gateway.github()["pullRequests"] if p["number"] == 44)
+    assert pull["mergeQueue"]["queued"] is True  # Still queued: nothing was written.
+    entry = read_journal(tmp_path / "run" / "state" / "journal")[-1]
+    assert entry.command == "pr-dequeue"
+    assert entry.result == {"success": False, "error": {"code": "HEAD_MOVED"}}
+
+
+@pytest.mark.parametrize("number,state", [(41, "merged"), (42, "closed"), (44, "open")])
+def test_a_stale_head_is_refused_whatever_the_state(run, number, state):
+    gateway = run()
+    pull = next(p for p in gateway.github()["pullRequests"] if p["number"] == number)
+    assert gateway("owner", "pr-status", repo=REPO, number=number).data["state"] == state
+    result = gateway("foreman", "pr-dequeue", repo=REPO, number=number, head="9" * 40)
+    assert result.error.code == "HEAD_MOVED" and result.error.details["head"] == pull["head"]
+
+
+def test_a_head_that_moves_between_writes_stops_the_second(run, monkeypatch, tmp_path):
+    """The dequeue took, but GitHub queued the pull request again at a head the foreman never
+    read: the second pass is refused before it writes, and the journal keeps that the first
+    pass dequeued."""
+    gateway = behind_a_queue(run, 44, PR44_HEAD)
+    assert gateway("lane", "pr-merge", repo=REPO, number=44, head=PR44_HEAD).success
+    calls = []
+
+    def requeued(self, repo, number):
+        calls.append(number)
+        with self._write(repo) as data:
+            pull = self._pull(data, number)
+            pull.update(head="f" * 40)
+            self._enqueue(pull, "f" * 40)
+
+    monkeypatch.setattr(FakeGitHub, "dequeue_pull", requeued)
+    result = gateway("foreman", "pr-dequeue", repo=REPO, number=44, head=PR44_HEAD)
+    assert result.error.code == "HEAD_MOVED" and result.error.details["head"] == "f" * 40
+    assert result.error.details["changed"] is True and result.error.details["dequeued"] is True
+    assert calls == [44]  # Once: the second dequeue would act on the new head.
+    entry = read_journal(tmp_path / "run" / "state" / "journal")[-1]
+    assert entry.command == "pr-dequeue"
+    assert entry.result == {"success": False, "error": {"code": "HEAD_MOVED", "dequeued": True}}
+
+
+def test_pr_dequeue_on_a_closed_or_merged_pull_request_writes_nothing(run):
+    gateway = run()
+    closed = gateway("foreman", "pr-dequeue", repo=REPO, number=42, head="2" * 40)
+    assert closed.error.code == "PR_CLOSED"
+    merged = gateway("foreman", "pr-dequeue", repo=REPO, number=41, head="1" * 40)
+    assert merged.data == {
+        "state": "merged",
+        "autoMerge": False,
+        "changed": False,
+        "dequeued": False,
+    }
+    missing = gateway("foreman", "pr-dequeue", repo=REPO, number=4999, head="1" * 40)
+    assert missing.error.code == "NOT_FOUND"
+
+
+def test_a_dequeue_that_does_not_take_says_to_call_pr_dequeue_again(run, monkeypatch):
+    monkeypatch.setattr(FakeGitHub, "dequeue_pull", lambda self, repo, number: None)
+    gateway = behind_a_queue(run, 44, PR44_HEAD)
+    assert gateway("lane", "pr-merge", repo=REPO, number=44, head=PR44_HEAD).success
+    result = gateway("foreman", "pr-dequeue", repo=REPO, number=44, head=PR44_HEAD)
+    assert result.error.code == "STILL_QUEUED"
+    assert "pr-dequeue again" in result.error.suggestion
+    assert "pr-merge" not in result.error.suggestion
+
+
+def test_pr_dequeue_spends_the_foreman_s_write_budget(run):
+    gateway = behind_a_queue(run, 44, PR44_HEAD, writesPerHour={"foreman": 0})
+    assert gateway("lane", "pr-merge", repo=REPO, number=44, head=PR44_HEAD).success
+    result = gateway("foreman", "pr-dequeue", repo=REPO, number=44, head=PR44_HEAD)
+    assert result.error.code == "WRITE_BUDGET_EXCEEDED"
+    pull = next(p for p in gateway.github()["pullRequests"] if p["number"] == 44)
+    assert pull["mergeQueue"]["queued"] is True

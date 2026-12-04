@@ -62,14 +62,73 @@ def pr_merge(
     return _merge(gw, repo, pull, enqueue_only=enqueue_only)
 
 
-def _cancel(gw: Gateway, repo: str, pull: dict[str, Any]) -> CommandResult[Any]:
+def pr_dequeue(gw: Gateway, repo: str, number: int, head: str) -> CommandResult[Any]:
+    """Take a pull request out of the merge queue, or turn its auto-merge off, bound to the
+    head the caller read (#4047). The foreman's route serves this and not ``pr-merge``: its
+    only GitHub writes are ``disable_auto_merge`` and ``dequeue_pull`` (``_cancel``), so it
+    can never merge or enqueue, and a merged pull request is reported without the claim
+    cleanup ``pr-merge`` runs.
+
+    The head is compared first, whatever the state, and again before ``_cancel``'s second
+    write. GitHub's dequeue and auto-merge mutations take no head, so the binding is the
+    gateway's own check: a push from outside the gateway between the read and the write can
+    still be cancelled, which stops a merge and never makes one. A queued pull request's
+    branch is locked, so its head cannot move while it is queued."""
+    from botcore_factory.gateway.service import refuse
+
+    gw.repo(repo)
+    pull = gw.pull_or_refuse(repo, number)
+    if pull["head"] != head:
+        raise _head_moved(number, pull["head"], head)
+    state = gw.pull_state(pull)
+    if state == "merged":
+        return success(
+            {"state": "merged", "autoMerge": False, "changed": False, "dequeued": False},
+            reasoning=f"Pull request {number} already merged",
+        )
+    if state == "closed":
+        raise refuse(
+            "PR_CLOSED",
+            f"Pull request {number} is closed without merging",
+            "Nothing needs taking out: a closed pull request is not in the merge queue. "
+            "Call pr-status to confirm",
+            number=number,
+        )
+    return _cancel(gw, repo, pull, command="pr-dequeue", head=head)
+
+
+def _head_moved(number: int, current: str, given: str, **details: Any) -> Refusal:
+    from botcore_factory.gateway.service import refuse
+
+    return refuse(
+        "HEAD_MOVED",
+        f"Pull request {number}'s head is {current}, not {given}",
+        "The branch moved: call pr-status, check the new head is the one to take out, "
+        "and call pr-dequeue with it",
+        head=current,
+        **details,
+    )
+
+
+def _cancel(
+    gw: Gateway,
+    repo: str,
+    pull: dict[str, Any],
+    *,
+    command: str = "pr-merge",
+    head: str | None = None,
+) -> CommandResult[Any]:
     """Turn auto-merge off and take the pull request out of the merge queue, then say what
     GitHub shows, never what was asked: auto-merge can become a queue entry between the
     read and the write, so it is read again and cancelled once more before answering.
     Turning auto-merge off leaves a queued pull request in the queue (#2809), so a queued
-    one is dequeued too, and the answer's ``dequeued`` records which of the two ran."""
+    one is dequeued too, and the answer's ``dequeued`` records which of the two ran.
+    ``command`` is the caller's (``pr-merge`` with cancel, or ``pr-dequeue``): it is what the
+    write budget counts and what a refusal says to call again. With ``head`` (pr-dequeue),
+    a read that shows another head is refused HEAD_MOVED before any further write."""
     from botcore_factory.gateway.service import refuse
 
+    again = "pr-merge with cancel" if command == "pr-merge" else command
     number = pull["number"]
     changed = dequeued = disabled = False
     refused = ""  # What GitHub said when it would not turn auto-merge off.
@@ -77,8 +136,10 @@ def _cancel(gw: Gateway, repo: str, pull: dict[str, Any]) -> CommandResult[Any]:
         queued_now = bool((pull.get("mergeQueue") or {}).get("queued"))
         if not pull.get("autoMerge") and not queued_now:
             break
+        if head is not None and pull["head"] != head:
+            raise _head_moved(number, pull["head"], head, changed=changed, dequeued=dequeued)
         if not changed:
-            gw.spend("pr-merge")
+            gw.spend(command)
         changed = True
         if pull.get("autoMerge"):
             # Refused when it is no longer set (it became a queue entry): the next read
@@ -114,7 +175,7 @@ def _cancel(gw: Gateway, repo: str, pull: dict[str, Any]) -> CommandResult[Any]:
                 f"Pull request {number} is still set to merge: GitHub refused to turn "
                 f"auto-merge off ({refused})",
                 "Read GitHub's answer: a permission the gateway lacks is the owner's to "
-                "grant; otherwise call pr-status, then pr-merge with cancel again",
+                f"grant; otherwise call pr-status, then {again} again",
                 number=number,
                 refused=refused,
                 dequeued=dequeued,
@@ -122,7 +183,7 @@ def _cancel(gw: Gateway, repo: str, pull: dict[str, Any]) -> CommandResult[Any]:
         raise refuse(
             "STILL_QUEUED",
             f"Pull request {number} is still set to merge after cancelling twice",
-            "Call pr-status, then pr-merge with cancel again; GitHub may be re-queueing it",
+            f"Call pr-status, then {again} again; GitHub may be re-queueing it",
             number=number,
             dequeued=dequeued,
             **({"refused": refused} if refused else {}),

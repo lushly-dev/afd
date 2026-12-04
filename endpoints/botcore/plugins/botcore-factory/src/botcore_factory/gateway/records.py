@@ -37,6 +37,7 @@ WRITE_COMMANDS = {
     "pr-open",
     "verification-record",
     "pr-merge",
+    "pr-dequeue",
     "pr-revert",
     "workflow-rerun",
     "variable-set",
@@ -50,7 +51,7 @@ EVENT_KINDS = (
     "owner-commented",
     "outside-write",
 )
-_PULL_COMMANDS = {"pr-open", "pr-merge", "workflow-rerun"}
+_PULL_COMMANDS = {"pr-open", "pr-merge", "pr-dequeue", "workflow-rerun"}
 
 
 def _targets(entry: JournalEntry, heads: dict[str, int]) -> list[str]:
@@ -113,7 +114,9 @@ def audit_record(record: JournalRecord) -> JournalRecord:
     `SECRET_IN_BODY`, so an input is never kept whole: only the audit's fields of the right type
     (`repo`, `number`, `numbers`, `head`, `ref`, `cancel`, `state`), and of the result only
     `success`, an error's `code`, a pull request `number` and whether a cancel `dequeued` it
-    (#2809). The actor, timestamp and trace ID stay; the tape goes.
+    (#2809), from its data or, when it was refused after writing (`HEAD_MOVED`,
+    `STILL_QUEUED`), from the error's details (#4047). The actor, timestamp and trace ID stay;
+    the tape goes.
     """
     data = record.input if isinstance(record.input, dict) else {}
     kept_input = {
@@ -143,6 +146,9 @@ def audit_record(record: JournalRecord) -> JournalRecord:
     failure = result.get("error")
     if isinstance(failure, dict) and isinstance(failure.get("code"), str):
         kept_result["error"] = {"code": failure["code"]}
+        details = failure.get("details")
+        if isinstance(details, dict) and isinstance(details.get("dequeued"), bool):
+            kept_result["error"]["dequeued"] = details["dequeued"]
     return dataclasses.replace(record, input=kept_input, result=kept_result, tape=None)
 
 
