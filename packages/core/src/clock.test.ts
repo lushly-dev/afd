@@ -71,11 +71,11 @@ describe('seededRandom', () => {
 	});
 
 	it('stays in [0, 1)', () => {
+		// One assertion over all draws: 20,000 expect() calls ran past 5 s on a loaded host.
 		const random = seededRandom('range');
-		for (let i = 0; i < 10_000; i++) {
-			const value = random.next();
-			expect(value).toBeGreaterThanOrEqual(0);
-			expect(value).toBeLessThan(1);
-		}
+		const outOfRange = Array.from({ length: 10_000 }, () => random.next()).filter(
+			(value) => !(value >= 0 && value < 1)
+		);
+		expect(outOfRange).toEqual([]);
 	});
 });

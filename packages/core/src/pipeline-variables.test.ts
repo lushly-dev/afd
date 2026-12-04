@@ -315,7 +315,11 @@ describe('limits', () => {
 		expect(() => resolveVariables(cyclic, context)).toThrow(/nested deeper than 64 levels/);
 	});
 
-	it('rejects unbounded $input fan-out expansion and combined nesting depth (#1704)', async () => {
+	// Resolving and copying 100,000+ elements under V8 coverage on a loaded host runs past
+	// Vitest's 5 s default (#3495).
+	it('rejects unbounded $input fan-out expansion and combined nesting depth (#1704)', {
+		timeout: 30_000,
+	}, async () => {
 		const big = Array.from({ length: 1_000 }, (_, i) => i);
 		const fanOut = Array.from({ length: 200 }, () => '$input');
 		expect(() => resolveVariables({ items: fanOut }, { steps: [], pipelineInput: big })).toThrow(
