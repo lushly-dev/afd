@@ -128,7 +128,9 @@ async fn rule_1_opaque_tokens_go_to_introspection_and_jws_never_do() {
         calls: AtomicUsize::new(0),
         answer,
     });
-    let verifier = verifier().with_introspection(Arc::clone(&introspection));
+    let verifier = verifier()
+        .with_introspection(Arc::clone(&introspection))
+        .unwrap();
     let parts = http::Request::new(()).into_parts().0;
     let credentials = verifier.verify("opaque-token", &parts).await.unwrap();
     assert_eq!(credentials.subject, "user-1");
@@ -999,14 +1001,17 @@ fn authorization_rejects_mismatched_scope_qualifiers() {
         Err(AuthConfigError::InvalidOption(msg)) if msg.contains("scope qualifier")
     ));
 
-    // Verifier sets qualifier, metadata does not -> InvalidOption.
-    assert!(matches!(
-        Authorization::new(
-            metadata(),
-            verifier_with(rules().with_scope_qualifier(qualifier).unwrap())
-        ),
-        Err(AuthConfigError::InvalidOption(msg)) if msg.contains("scope qualifier")
-    ));
+    // Verifier sets qualifier, metadata does not -> the metadata publishes the verifier's.
+    let defaulted = Authorization::new(
+        metadata().with_scopes_supported(["todo:read"]).unwrap(),
+        verifier_with(rules().with_scope_qualifier(qualifier).unwrap()),
+    )
+    .unwrap();
+    assert_eq!(defaulted.metadata().scope_qualifier(), Some(qualifier));
+    assert_eq!(
+        defaulted.metadata().document()["scopes_supported"],
+        json!([format!("{qualifier}todo:read")])
+    );
 
     // Different qualifiers -> InvalidOption.
     assert!(matches!(
@@ -1023,6 +1028,97 @@ fn authorization_rejects_mismatched_scope_qualifiers() {
         verifier_with(rules().with_scope_qualifier(qualifier).unwrap())
     )
     .is_ok());
+}
+
+#[test]
+fn authorization_takes_the_verifiers_bound_token_rule_unless_set() {
+    let bound = || verifier_with(rules().with_require_bound_tokens(true));
+    // Metadata that never set the rule publishes the verifier's.
+    let defaulted = Authorization::new(metadata(), bound()).unwrap();
+    assert!(defaulted.metadata().bound_tokens_required());
+    assert_eq!(
+        defaulted.metadata().document()["tls_client_certificate_bound_access_tokens"],
+        json!(true)
+    );
+    // An explicit rule that disagrees is still refused, in either direction.
+    assert!(matches!(
+        Authorization::new(metadata().with_bound_tokens_required(false), bound()),
+        Err(AuthConfigError::InvalidOption(msg)) if msg.contains("bound tokens")
+    ));
+    assert!(matches!(
+        Authorization::new(metadata().with_bound_tokens_required(true), verifier()),
+        Err(AuthConfigError::InvalidOption(msg)) if msg.contains("bound tokens")
+    ));
+    // A verifier that says no rules leaves unset metadata at `false`.
+    let silent = Introspection {
+        calls: AtomicUsize::new(0),
+        answer: json!({}),
+    };
+    let plain = Authorization::new(metadata(), silent).unwrap();
+    assert!(!plain.metadata().bound_tokens_required());
+    assert_eq!(
+        plain.metadata().document()["tls_client_certificate_bound_access_tokens"],
+        json!(false)
+    );
+}
+
+/// An introspection verifier that says its rules, so the JWT verifier can check them.
+struct RuledIntrospection(TokenRules);
+
+#[async_trait]
+impl TokenVerifier for RuledIntrospection {
+    async fn verify(
+        &self,
+        _token: &str,
+        _request: &http::request::Parts,
+    ) -> Result<Credentials, AuthRefusal> {
+        Err(AuthRefusal::new(RuleCode::Unavailable))
+    }
+
+    fn rules(&self) -> Option<&TokenRules> {
+        Some(&self.0)
+    }
+}
+
+#[test]
+fn introspection_must_agree_with_the_jwt_verifier() {
+    let qualifier = "https://todo.example.com/mcp/";
+    let refusal = |outer: TokenRules, inner: TokenRules| match verifier_with(outer)
+        .with_introspection(RuledIntrospection(inner))
+    {
+        Err(AuthConfigError::InvalidOption(msg)) => msg,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+
+    let msg = refusal(
+        rules(),
+        TokenRules::new("https://other.example.com/mcp").unwrap(),
+    );
+    assert!(msg.contains("resource"), "{msg}");
+    let msg = refusal(rules(), rules().with_require_bound_tokens(true));
+    assert!(msg.contains("require_bound_tokens"), "{msg}");
+    let msg = refusal(rules().with_scope_qualifier(qualifier).unwrap(), rules());
+    assert!(msg.contains("scope_qualifier"), "{msg}");
+    let msg = refusal(rules(), rules().with_scope_qualifier(qualifier).unwrap());
+    assert!(msg.contains("scope_qualifier"), "{msg}");
+    let msg = refusal(
+        rules().with_scope_qualifier(qualifier).unwrap(),
+        rules()
+            .with_scope_qualifier("https://other.example.com/mcp/")
+            .unwrap(),
+    );
+    assert!(msg.contains("scope_qualifier"), "{msg}");
+
+    // Agreeing rules, or none said, are accepted.
+    let same = rules().with_scope_qualifier(qualifier).unwrap();
+    assert!(verifier_with(same.clone())
+        .with_introspection(RuledIntrospection(same))
+        .is_ok());
+    let silent = Introspection {
+        calls: AtomicUsize::new(0),
+        answer: json!({}),
+    };
+    assert!(verifier().with_introspection(silent).is_ok());
 }
 
 #[tokio::test]

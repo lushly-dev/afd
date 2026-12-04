@@ -396,9 +396,46 @@ impl JwtVerifier {
     /// Send every token that is not a compact JWS to `verifier`, the one introspection issuer
     /// (`spec/authorization.md`, M3 rule 1). It should apply
     /// [`check_introspection`](super::check_introspection) to the endpoint's answer.
-    pub fn with_introspection(mut self, verifier: impl TokenVerifier + 'static) -> Self {
+    ///
+    /// # Errors
+    /// `verifier`'s rules ([`TokenVerifier::rules`]), when it says them, accept another resource,
+    /// binding requirement or scope qualifier than this verifier's: one server would then publish
+    /// one qualifier while introspection strips another.
+    pub fn with_introspection(
+        mut self,
+        verifier: impl TokenVerifier + 'static,
+    ) -> Result<Self, super::AuthConfigError> {
+        if let Some(inner) = verifier.rules() {
+            let outer = &self.rules;
+            let disagreement = if inner.resource() != outer.resource() {
+                Some((
+                    "resource",
+                    format!("{:?}", inner.resource()),
+                    format!("{:?}", outer.resource()),
+                ))
+            } else if inner.require_bound_tokens() != outer.require_bound_tokens() {
+                Some((
+                    "require_bound_tokens",
+                    inner.require_bound_tokens().to_string(),
+                    outer.require_bound_tokens().to_string(),
+                ))
+            } else if inner.scope_qualifier() != outer.scope_qualifier() {
+                Some((
+                    "scope_qualifier",
+                    format!("{:?}", inner.scope_qualifier()),
+                    format!("{:?}", outer.scope_qualifier()),
+                ))
+            } else {
+                None
+            };
+            if let Some((setting, inner, outer)) = disagreement {
+                return Err(super::AuthConfigError::InvalidOption(format!(
+                    "[AFD] the introspection verifier's {setting} is {inner} but the JWT verifier's is {outer}"
+                )));
+            }
+        }
         self.introspection = Some(Arc::new(verifier));
-        self
+        Ok(self)
     }
 
     /// Read the time from `clock`. Default: the system clock.

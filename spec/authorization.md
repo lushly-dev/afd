@@ -778,7 +778,7 @@ Two registration modes are supported; Dynamic Client Registration (RFC 7591) is 
 | `authorizationServers` | The metadata's `authorization_servers` | Required, at least one |
 | Verifier | A `TokenVerifier` (Rust: AFD's `JwtVerifier`, or the host's) with its issuers, their algorithm lists, optional [claim profiles](#m33-the-claim-profile) and key source, the clock skew, the maximum lifetime, the scope prefix, optional `scopeQualifier` and limit, and whether bound tokens are required | Required |
 | `scopesSupported` | The metadata's `scopes_supported`, and the 401's `scope` | `[]` |
-| `scopeQualifier` | Optional qualifier prefixed to every published scope ([M5](#m5-401-and-403), [M6](#after-routing-insufficient_scope), [M7](#m7-protected-resource-metadata)) and stripped on verification ([M3.2](#m32-the-scope-claim)) | None |
+| `scopeQualifier` | Optional qualifier prefixed to every published scope ([M5](#m5-401-and-403), [M6](#after-routing-insufficient_scope), [M7](#m7-protected-resource-metadata)) and stripped on verification ([M3.2](#m32-the-scope-claim)). When the verifier says its rules, a server given no qualifier publishes the verifier's, and the server's must then equal the verifier's (one set and the other not is a mismatch). An introspection verifier that says its rules must agree with the JWT verifier on the qualifier, the resource and bound tokens. Either mismatch fails configuration. Whether bound tokens are required defaults to the verifier's in the same way | The verifier's, else none |
 | `requiredScopes` | Scopes every request needs | `[]` |
 | `resolver` | A `ScopeResolver` | None: the static rule |
 | `filterToolsByScope` | List filtering ([M6](#listing)) | `false` |
