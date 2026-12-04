@@ -256,6 +256,8 @@ Rendered from [`spec/capabilities/`](../spec/capabilities/README.md) (`typescrip
 | MCP JSON-RPC types and helpers | Yes | Partial: Pythonic names; no notification type or error-code constants | Yes | Deferred (C++ proposal scope) |
 <!-- generated:capabilities:parity.mcp-server:end -->
 
+Skill frontmatter: all four refuse a byte order mark that starts a line inside the document before its first content (#4082). A literal one after the first content differs (open, [#4118](https://github.com/lushly-dev/afd/issues/4118)): Rust refuses it outside a quoted scalar, as YAML 1.2 does, and TypeScript, Python and C++ keep it as text.
+
 ### Clients and tooling
 
 <!-- generated:capabilities:parity.clients-tooling:start -->
