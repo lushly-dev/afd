@@ -104,6 +104,42 @@ pub(crate) use workspace_backup::{workspace_backup, workspace_restore};
 pub(crate) use workspace_doctor::workspace_doctor;
 pub(crate) use workspace_show::workspace_show;
 
+/// The commands a host with no plugin exposes to MCP over a local workspace (`auth.mode =
+/// "none"`), in this build: its built-ins and AFD's bootstrap commands. `init
+/// --first-class-tools` admits these beside the commands of the plugins it enables (#4023), before
+/// any host exists to ask; a test seals such a host and compares.
+#[cfg(feature = "cli")]
+pub(crate) fn local_mcp_builtins() -> Vec<String> {
+    let mut names: Vec<String> = [
+        "workspace-show",
+        "workspace-doctor",
+        "auth-show",
+        "plugin-list",
+        "plugin-show",
+        "skill-list",
+        "event-list",
+        "event-ack",
+        "space-list",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    if cfg!(feature = "auth") {
+        names.push("usage-list".to_owned());
+    }
+    if cfg!(any(feature = "store-embedded", feature = "store-postgres")) {
+        names.push("store-show".to_owned());
+    }
+    let registry = std::sync::Arc::new(afd::CommandRegistry::new());
+    names.extend(
+        afd::get_bootstrap_commands(&registry)
+            .into_iter()
+            .filter(|command| command.expose.is_exposed_to(afd::CommandInterface::Mcp))
+            .map(|command| command.name),
+    );
+    names
+}
+
 /// A built-in command and the whole input schema to register it with.
 pub(crate) struct Builtin {
     pub definition: CommandDefinition,

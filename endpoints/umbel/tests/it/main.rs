@@ -72,6 +72,8 @@ mod grants;
 mod hello_three_ways;
 mod host_redaction;
 mod hybrid_surface;
+#[cfg(feature = "cli")]
+mod init_options;
 mod journal_digest;
 mod journal_events;
 mod journal_lifecycle;

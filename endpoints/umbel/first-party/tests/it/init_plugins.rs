@@ -95,3 +95,100 @@ fn a_single_plugin_binary_names_itself_and_its_plugins() {
     assert_eq!(code, 0, "{doctor}");
     assert_eq!(doctor["data"]["healthy"], true, "{doctor}");
 }
+
+/// `--grant-access` lands in the grant it names whatever the order of `--plugins` (#4023): with
+/// `ideas` between `context` and `memory`, `default_access` is in `ideas`' `records_write` and
+/// memory's `memory_write` keeps its default; a grant `ideas` does not declare is refused with
+/// the ones it does, and nothing is written.
+#[test]
+fn grant_access_lands_in_the_named_grant_in_any_order() {
+    let home = tempfile::tempdir().unwrap();
+    let ws = home.path().join("umbel-ws");
+    let (code, dry) = run(
+        BIN,
+        &[
+            "init",
+            path(&ws),
+            "--plugins",
+            "context,ideas,memory",
+            "--grant-access",
+            "ideas.records_write=space",
+            "--dry-run",
+        ],
+    );
+    assert_eq!(code, 0, "{dry}");
+    assert!(!ws.exists(), "--dry-run wrote {}", ws.display());
+    let config: toml::Table = dry["data"]["toml"].as_str().unwrap().parse().unwrap();
+    let plugins = &config["plugins"];
+    assert_eq!(
+        plugins["ideas"]["grants"]["records_write"]["default_access"].as_str(),
+        Some("space"),
+        "{config}"
+    );
+    assert_eq!(
+        plugins["memory"]["grants"]["memory_write"].get("default_access"),
+        None,
+        "{config}"
+    );
+
+    let (code, refused) = run(
+        BIN,
+        &[
+            "init",
+            path(&ws),
+            "--plugins",
+            "context,ideas,memory",
+            "--grant-access",
+            "ideas.memory_write=space",
+        ],
+    );
+    assert_eq!(code, 1, "{refused}");
+    assert_eq!(refused["error"]["code"], "INVALID_INPUT", "{refused}");
+    assert_eq!(
+        refused["error"]["suggestion"],
+        "The write grants of ideas that take a default access: records_write."
+    );
+    assert!(!ws.exists(), "a refused init wrote {}", ws.display());
+}
+
+/// A pipeline is a first-class tool only when `--plugins` names every plugin its steps need:
+/// `knowledge-refresh` runs `sources-sync`, so with knowledge alone it would not register and
+/// the workspace would not open (#4023).
+#[test]
+fn a_pipeline_is_first_class_only_with_the_plugins_its_steps_need() {
+    let home = tempfile::tempdir().unwrap();
+    let alone = home.path().join("alone");
+    let (code, refused) = run(
+        BIN,
+        &[
+            "init",
+            path(&alone),
+            "--plugins",
+            "knowledge",
+            "--first-class-tools",
+            "knowledge-refresh",
+        ],
+    );
+    assert_eq!(code, 1, "{refused}");
+    assert_eq!(refused["error"]["code"], "INVALID_INPUT", "{refused}");
+    let suggestion = refused["error"]["suggestion"].as_str().unwrap();
+    assert!(!suggestion.contains("knowledge-refresh"), "{suggestion}");
+    assert!(!alone.exists(), "a refused init wrote {}", alone.display());
+
+    let both = home.path().join("both");
+    let (code, written) = run(
+        BIN,
+        &[
+            "init",
+            path(&both),
+            "--plugins",
+            "sources,knowledge",
+            "--first-class-tools",
+            "knowledge-refresh",
+        ],
+    );
+    assert_eq!(code, 0, "{written}");
+    let (code, doctor) = run(BIN, &["--workspace", path(&both), "workspace", "doctor"]);
+    assert_eq!(code, 0, "{doctor}");
+    assert_eq!(doctor["data"]["healthy"], true, "{doctor}");
+}

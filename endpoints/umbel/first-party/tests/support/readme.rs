@@ -4,13 +4,13 @@
 use std::path::Path;
 
 /// Every command of `program` in the `sh` blocks of `text`, as words: `~/` is `home`, and a
-/// double-quoted `"$name"` is the value `vars` gives it. A command ends at the end of its line or
-/// at the `)` that closes a `$(...)`.
+/// double-quoted `"$name"` is the value `vars` gives it. A line that ends in ` \` goes on into the
+/// next. A command ends at the end of its line or at the `)` that closes a `$(...)`.
 pub fn commands(text: &str, program: &str, home: &Path, vars: &[(&str, &str)]) -> Vec<Vec<String>> {
     let prefix = format!("{program} ");
     let mut commands = Vec::new();
     for block in text.split("```sh\n").skip(1) {
-        let block = block.split_once("```").unwrap().0;
+        let block = block.split_once("```").unwrap().0.replace(" \\\n", " ");
         for line in block.lines() {
             let mut rest = line;
             while let Some(at) = rest.find(&prefix) {

@@ -9,12 +9,11 @@ description: >
 
 # Set up a local Umbel instance
 
-You take a person from the two binaries to a workspace their harness uses. Every step is a command
-but one, the lines an Ideas instance needs that `init` does not write (step 3); this skill says
-what to ask, what to show and where to stop. Claude Code is the only harness with
-hook settings to print. For another, connect the server with that harness's own command and stop at
-step 6: capture there goes through the hook's `generic` profile, which the person wires themselves
-(the README's "A harness with no profile of its own").
+You take a person from the two binaries to a workspace their harness uses. Every step is a
+command; this skill says what to ask, what to show and where to stop. Claude Code is the only
+harness with hook settings to print. For another, connect the server with that harness's own
+command and stop at step 6: capture there goes through the hook's `generic` profile, which the
+person wires themselves (the README's "A harness with no profile of its own").
 
 Three rules hold throughout, because each step touches something that is the person's:
 
@@ -68,51 +67,32 @@ allowed for the space `main` because the workspace is one person's on one machin
 
 ### With ideas
 
-Run these two instead, with `ideas` named last:
+Run these two instead. `--plugins` may name the three in any order: `init` writes each option into
+the table it names.
 
 ```sh
-umbel-first-party init ~/umbel-ws --plugins memory,context,ideas --dry-run
-umbel-first-party init ~/umbel-ws --plugins memory,context,ideas
+umbel-first-party init ~/umbel-ws --plugins memory,context,ideas \
+  --grant-access ideas.records_write=space --person human:local \
+  --person-page 127.0.0.1:7421 --decision-ttl-s 3600 \
+  --first-class-tools ideas-capture,ideas-ask,ideas-guide,memory-remember --dry-run
+umbel-first-party init ~/umbel-ws --plugins memory,context,ideas \
+  --grant-access ideas.records_write=space --person human:local \
+  --person-page 127.0.0.1:7421 --decision-ttl-s 3600 \
+  --first-class-tools ideas-capture,ideas-ask,ideas-guide,memory-remember
 ```
 
-`init` writes no person for the space, no review page and no first-class tools, and no command
-writes them yet, so these lines are written by hand. Their first line has to land in `ideas`' write
-grant, so check the dry run's output ends with the table `[plugins.ideas.grants.records_write]`.
-If it ends with any other table, stop: `ideas` was not named last, and appending would put
-`default_access` in another plugin's grant, where it would share that plugin's records instead.
-Show the lines with the dry run's output, tell the person what each part does (below), and ask
-for one yes that covers both. On that yes, run `init`, then append the lines, unchanged, to the end
-of `~/umbel-ws/umbel.toml`:
+Show the dry run's output and tell the person what each option does, then ask for one yes:
 
-```toml
-default_access = "space"
-
-[spaces.main]
-person = "human:local"
-
-[person]
-decision_ttl_s = 3600
-
-[person.local]
-enabled = true
-bind = "127.0.0.1:7421"
-
-[mcp]
-first_class_tools = ["ideas-capture", "ideas-ask", "ideas-guide", "memory-remember"]
-```
-
-Before asking, tell the person what each part does:
-
-- `default_access` belongs to the table `init` writes last, `ideas`' `records_write` grant, which
-  is why `ideas` comes last in `--plugins`. It lets the agent, the person at a terminal and the
-  review page read the same ideas.
-- `human:local` is the person the local agent acts for (`on_behalf_of = "local"`). Only they
-  affirm an idea, inside a call they confirm.
-- `[person.local]` is the review page, on loopback only; a review is read in one decision of up to
-  an hour. It has no sign-in: any process or account on this machine can approve there, which is
-  the warning step 4's doctor gives. If the person wants another loopback port than 7421, change `bind` before asking, so
-  the yes covers the lines as they are written.
-- `first_class_tools` are the tools the agent sees as its own, up to eight; the rest stay behind
+- `--grant-access ideas.records_write=space` writes `default_access = "space"` in `ideas`' write
+  grant, so the agent, the person at a terminal and the review page read the same ideas.
+- `--person human:local` is the person the local agent acts for (`on_behalf_of = "local"`). Only
+  they affirm an idea, inside a call they confirm.
+- `--person-page` is the review page, on loopback only, and `--decision-ttl-s 3600` lets a review
+  be read in one decision of up to an hour. The page has no sign-in: any process or account on
+  this machine can approve there, which is the warning step 4's doctor gives. If the person wants
+  another loopback port than 7421, change it in both commands before asking, so the yes covers
+  the file as it is written.
+- `--first-class-tools` are the tools the agent sees as its own, up to eight; the rest stay behind
   `afd-call`.
 
 ## 4. Check

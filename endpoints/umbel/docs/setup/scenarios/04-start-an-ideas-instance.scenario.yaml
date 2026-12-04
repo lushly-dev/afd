@@ -2,15 +2,16 @@
 # invented.
 #
 # What a scenario cannot express: the setup itself. The workspace these steps run against is the
-# one the skill (`skills/setup-local/SKILL.md`, step 3) writes with
+# one the skill (`skills/setup-local/SKILL.md`, step 3) writes, once the person agrees, with
 #
-#   umbel-first-party init ~/umbel-ws --plugins memory,context,ideas
+#   umbel-first-party init ~/umbel-ws --plugins memory,context,ideas \
+#     --grant-access ideas.records_write=space --person human:local \
+#     --person-page 127.0.0.1:7421 --decision-ttl-s 3600 \
+#     --first-class-tools ideas-capture,ideas-ask,ideas-guide,memory-remember
 #
-# followed by the lines it appends by hand once the person agrees: `default_access = "space"` on
-# `ideas`' write grant, `[spaces.main] person = "human:local"`, the local review page and the
-# first-class tools. `init` is a CLI verb, not a registry command, and no command writes those
-# lines. `first-party/tests/it/setup_skill.rs` walks the same steps, and the doctor's warning
-# about the page, which leaves it healthy.
+# (#4023; until then the skill appended these settings by hand). `init` is a CLI verb, not a
+# registry command. `first-party/tests/it/setup_skill.rs` walks the same steps, and the doctor's
+# warning about the page, which leaves it healthy.
 
 name: Start a local instance that keeps my ideas
 description: >-

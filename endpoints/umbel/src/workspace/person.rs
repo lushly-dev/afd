@@ -196,33 +196,8 @@ fn local_page(table: &Table, mode: AuthMode) -> Result<LocalPageConfig, Workspac
     let enabled = reader.boolean("enabled")?.unwrap_or(false);
     let bind = match reader.string("bind")? {
         None => LocalPageConfig::default().bind,
-        Some(text) => {
-            let bind: SocketAddr = text.parse().map_err(|_| {
-                WorkspaceError::config_invalid(
-                    "person.local.bind",
-                    format!("must be an address and a port such as {DEFAULT_LOCAL_PAGE_BIND}, not `{text}`"),
-                )
-            })?;
-            // One spelling for each address, which the schema's pattern states: no leading zero,
-            // `::1` written short, and a port of 1 to 65535.
-            if bind.to_string() != text || bind.port() == 0 {
-                return Err(WorkspaceError::config_invalid(
-                    "person.local.bind",
-                    format!(
-                        "must be written as {DEFAULT_LOCAL_PAGE_BIND} or [::1]:7421 are, with a port of 1 to 65535, not `{text}`"
-                    ),
-                ));
-            }
-            if !bind.ip().is_loopback() {
-                return Err(WorkspaceError::config_invalid(
-                    "person.local.bind",
-                    format!(
-                        "must be a loopback address (127.0.0.0/8 or ::1), not `{text}`: the local page has no login, so it is never served to the network"
-                    ),
-                ));
-            }
-            bind
-        }
+        Some(text) => local_page_bind(&text)
+            .map_err(|problem| WorkspaceError::config_invalid("person.local.bind", problem))?,
     };
     if enabled && mode != AuthMode::None {
         return Err(WorkspaceError::config_invalid(
@@ -251,6 +226,26 @@ fn local_page(table: &Table, mode: AuthMode) -> Result<LocalPageConfig, Workspac
         bind,
         public_origin,
     })
+}
+
+/// `person.local.bind` as `text` writes it, or the rule it breaks: an address and a port in the
+/// one spelling the schema's pattern states (no leading zero, `::1` written short, a port of 1 to
+/// 65535), on loopback. `init --person-page` checks its value with it too (#4023).
+pub(crate) fn local_page_bind(text: &str) -> Result<SocketAddr, String> {
+    let bind: SocketAddr = text.parse().map_err(|_| {
+        format!("must be an address and a port such as {DEFAULT_LOCAL_PAGE_BIND}, not `{text}`")
+    })?;
+    if bind.to_string() != text || bind.port() == 0 {
+        return Err(format!(
+            "must be written as {DEFAULT_LOCAL_PAGE_BIND} or [::1]:7421 are, with a port of 1 to 65535, not `{text}`"
+        ));
+    }
+    if !bind.ip().is_loopback() {
+        return Err(format!(
+            "must be a loopback address (127.0.0.0/8 or ::1), not `{text}`: the local page has no login, so it is never served to the network"
+        ));
+    }
+    Ok(bind)
 }
 
 /// `person.local.public_origin`: an `https` origin, `https://<host>[:<port>]`, with no user

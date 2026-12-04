@@ -396,6 +396,16 @@ plugins it has. `init` never changes an existing `umbel.toml`, hosted or local: 
 already holds one, it refuses with `ALREADY_EXISTS` and leaves the file as it is. To enable these
 plugins in a workspace you already have, add the two tables above to its `[plugins]` by hand.
 
+`init` also writes what a local instance of a plugin such as Ideas needs, each into the table it
+names, so the order of `--plugins` never matters. `--grant-access <plugin>.<grant>=<access>`
+(repeatable) sets `default_access` on a write grant of a plugin `--plugins` names; `--person
+human:<id>` sets `[spaces.main] person`; `--person-page <loopback address>` enables
+`[person.local]`; `--decision-ttl-s <seconds>` sets `[person] decision_ttl_s` (60 to 86400; 600
+when absent); `--first-class-tools <list>` sets `[mcp] first_class_tools` to at most eight
+commands, each one the host's own or one of a plugin `--plugins` names. Each is checked before
+anything is written and refused with a suggestion when it breaks the rule, and `--dry-run` shows
+the result. [The setup skill](skills/setup-local/SKILL.md) runs them for Ideas.
+
 Without `context`, capture still works, and each session start fails open: the session starts with
 no added context, and `umbel-hook status` reports the event `session-start` with the code
 `COMMAND_NOT_FOUND`.

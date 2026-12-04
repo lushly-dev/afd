@@ -20,6 +20,7 @@ mod record_limits;
 mod records;
 mod space;
 
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -70,10 +71,14 @@ pub use journal_config::{
 };
 pub use keys::{KEY_BYTES, TOKEN_CHARS};
 pub use layout::Layout;
+#[cfg(feature = "cli")]
+pub(crate) use person::local_page_bind;
 pub use person::{
     AssuranceLevel, DEFAULT_DECISION_TTL_S, DEFAULT_LOCAL_PAGE_BIND, DEFAULT_VERIFIED_LEVELS,
     LocalPageConfig, PERSON_DECISION_TTL_MAX_S, PERSON_DECISION_TTL_MIN_S, PersonConfig,
 };
+#[cfg(feature = "cli")]
+pub(crate) use plugins_config::takes_default_access;
 pub use plugins_config::{
     DefaultAccess, InstanceJournal, Limits, MemoryWritePolicy, PluginInstance, PluginsConfig,
     RecordsWriters, caps,
@@ -82,6 +87,8 @@ pub use record_limits::{
     DEFAULT_KIND_POSTINGS, DEFAULT_KIND_RECORDS, MAX_KIND_LIMIT, default_record_quota,
 };
 pub(crate) use records::effective_root;
+#[cfg(feature = "cli")]
+pub(crate) use records::is_space_person;
 pub use records::{
     DEFAULT_MEANING_K, DEFAULT_MEANING_WEIGHT, DEFAULT_MODEL_MAX_LENGTH, DEFAULT_MODEL_TIMEOUT_MS,
     MeaningConfig, ModelConfig, ModelProvider, Pooling, VerifiedAdmits,
@@ -240,23 +247,25 @@ impl Workspace {
     /// `ALREADY_EXISTS` when `dir` holds `umbel.toml`; `WORKSPACE_CONFIG_INVALID` for a bad
     /// `name`; `WORKSPACE_STATE_UNWRITABLE` when something cannot be written.
     pub fn init(dir: impl AsRef<Path>, name: Option<&str>) -> Result<Self, WorkspaceError> {
-        Self::init_with(dir, name, &[])
+        Self::init_with(dir, name, &[], &InitOptions::default())
     }
 
-    /// [`init`](Self::init), with `plugins` enabled in their order, as [`init_config`] writes
-    /// them (`init --plugins`, #3700). Never overwrites an existing `umbel.toml`.
+    /// [`init`](Self::init), with `plugins` enabled in their order and `options` written, as
+    /// [`init_config`] writes them (`init --plugins`, #3700; the other options, #4023). Never
+    /// overwrites an existing `umbel.toml`.
     ///
     /// # Errors
-    /// As [`init`](Self::init), and `WORKSPACE_CONFIG_INVALID` when a plugin's table does not
+    /// As [`init`](Self::init), and `WORKSPACE_CONFIG_INVALID` when what it would write does not
     /// validate.
     pub fn init_with(
         dir: impl AsRef<Path>,
         name: Option<&str>,
         plugins: &[InitPlugin],
+        options: &InitOptions,
     ) -> Result<Self, WorkspaceError> {
         let dir = std::path::absolute(dir.as_ref()).unwrap_or_else(|_| dir.as_ref().to_path_buf());
         let layout = Layout::new(&dir);
-        let text = init_config(&dir, name, plugins)?;
+        let text = init_config(&dir, name, plugins, options)?;
 
         fs::create_dir_all(&dir).map_err(|error| WorkspaceError::unwritable(&dir, error))?;
         let mut file = OpenOptions::new()
@@ -304,7 +313,7 @@ impl Workspace {
     /// `WORKSPACE_CONFIG_INVALID`, which the default configuration never is.
     #[cfg(feature = "cli")]
     pub(crate) fn unwritten(dir: &Path) -> Result<Self, WorkspaceError> {
-        let file = ConfigFile::parse(&init_config(dir, None, &[])?)?;
+        let file = ConfigFile::parse(&init_config(dir, None, &[], &InitOptions::default())?)?;
         let calls = file.call_limits()?;
         let config = file.into_config(dir)?;
         Ok(Self {
@@ -654,7 +663,8 @@ impl Workspace {
 
 /// A plugin that `init --plugins` enables (#3700): the compiled plugin `id`, enabled as
 /// `source = "compiled:<id>"`, and the write grants (those that need an allow list) that its
-/// manifest declares, each allowed for the default space.
+/// manifest declares, each allowed for the default space, with the `default_access` of those
+/// `init --grant-access` names (#4023).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct InitPlugin {
@@ -662,6 +672,9 @@ pub struct InitPlugin {
     pub id: String,
     /// The write grants allowed for the default space, in the manifest's order.
     pub write_grants: Vec<String>,
+    /// `default_access` of some of those grants, by grant name; none is written for the rest, and
+    /// [`init_config`] refuses a grant that is not one of `write_grants`.
+    pub default_access: BTreeMap<String, DefaultAccess>,
 }
 
 impl InitPlugin {
@@ -670,6 +683,7 @@ impl InitPlugin {
         Self {
             id: id.into(),
             write_grants,
+            default_access: BTreeMap::new(),
         }
     }
 
@@ -684,17 +698,43 @@ impl InitPlugin {
     }
 }
 
+/// What `init` writes besides the plugins (#4023), each into the table that holds it; `None`
+/// or empty writes nothing, so the parser's default holds.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct InitOptions {
+    /// `[spaces.main] person`: the person whose decisions give standing in the default space.
+    pub person: Option<String>,
+    /// `[person.local]`, enabled on this loopback address: the local person page.
+    pub person_page: Option<std::net::SocketAddr>,
+    /// `[person] decision_ttl_s`.
+    pub decision_ttl_s: Option<u64>,
+    /// `[mcp] first_class_tools`, in order.
+    pub first_class_tools: Vec<String>,
+}
+
+impl InitOptions {
+    /// Whether any option is set.
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
 /// The `umbel.toml` that [`Workspace::init_with`] writes in `dir`, validated through the
 /// configuration parser and written nowhere: `init --dry-run` prints it. It is a local,
 /// single-person workspace, so every write grant of an enabled plugin is allowed for the
-/// default space, `main` (the owner's decision 4 on #3700); it sets no hosted mode.
+/// default space, `main` (the owner's decision 4 on #3700); it sets no hosted mode. Each of
+/// `options` and each plugin's `default_access` is written into the table it names, whatever
+/// the order of `plugins` (#4023).
 ///
 /// # Errors
-/// `WORKSPACE_CONFIG_INVALID` for a bad `name` or a plugin table that does not validate.
+/// `WORKSPACE_CONFIG_INVALID` for a bad `name`, a `default_access` for a grant the plugin is not
+/// given, or anything that does not validate.
 pub fn init_config(
     dir: &Path,
     name: Option<&str>,
     plugins: &[InitPlugin],
+    options: &InitOptions,
 ) -> Result<String, WorkspaceError> {
     use toml::{Table, Value};
     let mut table = Table::new();
@@ -711,6 +751,13 @@ pub fn init_config(
         Value::String(DEFAULT_LOCAL_ID.to_owned()),
     );
     table.insert("principal".into(), Value::Table(principal));
+    if let Some(person) = &options.person {
+        let mut space = Table::new();
+        space.insert("person".into(), Value::String(person.clone()));
+        let mut spaces = Table::new();
+        spaces.insert(SpaceId::MAIN.into(), Value::Table(space));
+        table.insert("spaces".into(), Value::Table(spaces));
+    }
     if !plugins.is_empty() {
         let mut section = Table::new();
         section.insert(
@@ -723,6 +770,16 @@ pub fn init_config(
             ),
         );
         for plugin in plugins {
+            if let Some(grant) = plugin
+                .default_access
+                .keys()
+                .find(|grant| !plugin.write_grants.contains(grant))
+            {
+                return Err(WorkspaceError::config_invalid(
+                    &format!("plugins.{}.grants.{grant}.default_access", plugin.id),
+                    "names a write grant the plugin is not given",
+                ));
+            }
             let mut instance = Table::new();
             instance.insert(
                 "source".into(),
@@ -731,18 +788,54 @@ pub fn init_config(
             if !plugin.write_grants.is_empty() {
                 let mut grants = Table::new();
                 for grant in &plugin.write_grants {
-                    let mut allow = Table::new();
-                    allow.insert(
+                    let mut entry = Table::new();
+                    entry.insert(
                         "allow".into(),
                         Value::Array(vec![Value::String(InitPlugin::allow_entry(grant))]),
                     );
-                    grants.insert(grant.clone(), Value::Table(allow));
+                    if let Some(access) = plugin.default_access.get(grant) {
+                        entry.insert(
+                            "default_access".into(),
+                            Value::String(access.as_str().to_owned()),
+                        );
+                    }
+                    grants.insert(grant.clone(), Value::Table(entry));
                 }
                 instance.insert("grants".into(), Value::Table(grants));
             }
             section.insert(plugin.id.clone(), Value::Table(instance));
         }
         table.insert("plugins".into(), Value::Table(section));
+    }
+    if options.decision_ttl_s.is_some() || options.person_page.is_some() {
+        let mut person = Table::new();
+        if let Some(ttl) = options.decision_ttl_s {
+            person.insert(
+                "decision_ttl_s".into(),
+                Value::Integer(i64::try_from(ttl).unwrap_or(i64::MAX)),
+            );
+        }
+        if let Some(bind) = options.person_page {
+            let mut local = Table::new();
+            local.insert("enabled".into(), Value::Boolean(true));
+            local.insert("bind".into(), Value::String(bind.to_string()));
+            person.insert("local".into(), Value::Table(local));
+        }
+        table.insert("person".into(), Value::Table(person));
+    }
+    if !options.first_class_tools.is_empty() {
+        let mut mcp = Table::new();
+        mcp.insert(
+            "first_class_tools".into(),
+            Value::Array(
+                options
+                    .first_class_tools
+                    .iter()
+                    .map(|tool| Value::String(tool.clone()))
+                    .collect(),
+            ),
+        );
+        table.insert("mcp".into(), Value::Table(mcp));
     }
     let text =
         toml::to_string(&table).map_err(|error| WorkspaceError::config_invalid("name", error))?;
