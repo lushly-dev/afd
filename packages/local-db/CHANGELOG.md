@@ -1,5 +1,27 @@
 # @lushly-dev/local-db
 
+## 3.1.0
+
+### Minor Changes
+
+- [#3215](https://github.com/lushly-dev/afd/pull/3215) [`465f4e1`](https://github.com/lushly-dev/afd/commit/465f4e1779d673cac9885cc6dc521c0aaff8667e) Thanks [@Falkicon](https://github.com/Falkicon)! - A `batch()` `POST` can now be create-only: with `createOnly: true` it fails with a 409 (`CONFLICT`) and rolls the batch back when a record with that ID exists, instead of replacing it. `MemoryAdapter`, `IndexedDbAdapter` and `SqliteAdapter` implement it, and `createOnly: true` on any other method is a 400 (`false` is the same as leaving it out). `HttpAdapter` sends the flag in the batch body, so a server behind it must honour it, and `runDataAdapterContract` now checks these rules, so a custom adapter run against it must too. The to-do example uses it to stop two processes from writing one history number ([#1317](https://github.com/lushly-dev/afd/issues/1317)).
+
+- [#3210](https://github.com/lushly-dev/afd/pull/3210) [`5366e55`](https://github.com/lushly-dev/afd/commit/5366e55a454e8e3212b3053fcb38e8d7092f3222) Thanks [@Falkicon](https://github.com/Falkicon)! - `SqliteAdapter` takes `readOnly: true`, for a tool that reads a SQLite file another program owns and may be writing, such as the Loam desktop's store. A read-only adapter opens the file with `node:sqlite`'s `readOnly`, creates no database and never changes the main file (SQLite may create `-wal` and `-shm` files beside a WAL file it reads, the `-wal` empty). It changes no setting, refuses a file whose `user_version` is not 1, ignores tables beside `records`, and answers every write with `STORAGE_ERROR`. A `batch` of `GET`s alone still runs.
+
+  The new `@lushly-dev/local-db/support` entry exports the rules every adapter shares, for an adapter written elsewhere that must match them: `queryRows`, `asRow`, `recordId`, `requireId`, `UPSERT_TABLES`, `parseBatchPath`, `rolledBack`, `assertValidName` and `jsonCopy`, with the `Row` type. It is browser-safe and loads no adapter. Nothing that already exists changes.
+
+- [#3351](https://github.com/lushly-dev/afd/pull/3351) [`f3b4224`](https://github.com/lushly-dev/afd/commit/f3b422472eaaf39d919c1d8c24f099139706ddd5) Thanks [@Falkicon](https://github.com/Falkicon)! - `@lushly-dev/local-db/support` now also exports `isCreateOnly` and `recordExists`, so external adapters (such as Loam desktop's `DesktopStoreAdapter`) share the same `batch()` `createOnly` validation and 409 `CONFLICT` error rules as the built-in adapters ([#3190](https://github.com/lushly-dev/afd/issues/3190)).
+
+### Patch Changes
+
+- [#3424](https://github.com/lushly-dev/afd/pull/3424) [`2fefe8e`](https://github.com/lushly-dev/afd/commit/2fefe8ef2fefaed48ade71fa6e729bdde233a580) Thanks [@Falkicon](https://github.com/Falkicon)! - ### Fixed
+
+  - **A view-state flush in `pagehide` no longer waits for an IndexedDB event before its writes are requested** ([#660](https://github.com/lushly-dev/afd/issues/660)), which a page that unloads no longer gets. `IndexedDbAdapter.batch` now requests every write that reads nothing (a `POST` without `createOnly`, a `DELETE`) at once, and a batch of only those calls `IDBTransaction.commit()` without waiting for an event, once the connection is open. The batch stays all or nothing. `DebouncedPersistence` (and so `ViewStateRegistry.flush()`) writes every pending record in one `batch` of `POST`s, which replace each record whole, and falls back to the per-record `update` and `create` when the batch fails or rejects. A flush that starts while an earlier one is still being written still waits for it, so that window, about one transaction long, can still be lost ([#3403](https://github.com/lushly-dev/afd/issues/3403)). Checked with fake-indexeddb, not with a reload in a real browser.
+
+- [#3502](https://github.com/lushly-dev/afd/pull/3502) [`d401f3d`](https://github.com/lushly-dev/afd/commit/d401f3d4854e65340c8999d3c30c710f0a28cd65) Thanks [@Falkicon](https://github.com/Falkicon)! - ### Fixed
+
+  - **A `pagehide` view-state flush behind an in-flight flush now lands under IndexedDB** ([#3403](https://github.com/lushly-dev/afd/issues/3403)). `DataAdapter` gains an optional `readonly orderedWrites?: boolean` flag (set on `IndexedDbAdapter` and `SqliteAdapter`), `IndexedDbAdapter` caches its open `IDBDatabase` handle so blind-write batches open and commit synchronously inside `pagehide` once the database is open, and `DebouncedPersistence` starts a pending batch immediately on `orderedWrites` adapters instead of waiting for an earlier in-flight flush's completion event, preserving FIFO order, `flushedGeneration` fallback guards, and failed-record retries.
+
 ## 3.0.0
 
 ### Minor Changes

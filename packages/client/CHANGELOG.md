@@ -1,5 +1,24 @@
 # @lushly-dev/afd-client
 
+## 3.1.0
+
+### Minor Changes
+
+- [#3444](https://github.com/lushly-dev/afd/pull/3444) [`dfd4e2e`](https://github.com/lushly-dev/afd/commit/dfd4e2e7a23d18b85ac08f28611f331bc62e3971) Thanks [@Falkicon](https://github.com/Falkicon)! - A scenario step can send `_meta`, so a job can repeat a keyed call ([#3198](https://github.com/lushly-dev/afd/issues/3198)). A step's `meta` holds the `_meta` values for its call, such as `{ dev.afd/idempotencyKey: k1 }`, and step references resolve in it. `afd scenario run` sends it as the request's `_meta`. `InProcessExecutor` passes it to the handler as a fourth argument and sets `context.idempotencyKey` from `dev.afd/idempotencyKey`. A `retry` or `thenRetry` follow-up sends it again. `ScenarioExecutor` refuses a step that has it, because the subprocess CLI cannot send `_meta`. `expect.metadata` checks `result.metadata` the way `data` checks `result.data`, on a success or a failure, so a scenario can assert `metadata.idempotentReplay: true`. `McpClient`'s request options take `meta`, the `_meta` values a `tools/call` sends alongside `idempotencyKey`.
+
+- [#3425](https://github.com/lushly-dev/afd/pull/3425) [`e97e410`](https://github.com/lushly-dev/afd/commit/e97e4105f1de740b55fbfc4b36a225a6573180ce) Thanks [@Falkicon](https://github.com/Falkicon)! - Add the `rawToolsList` option to `StreamableHttpTransportOptions` so hosts talking to untrusted MCP servers can fetch one raw `tools/list` page without SDK auto-pagination, tool caching, or main-thread `outputSchema` validation ([#713](https://github.com/lushly-dev/afd/issues/713)).
+
+- [#3516](https://github.com/lushly-dev/afd/pull/3516) [`a1b5852`](https://github.com/lushly-dev/afd/commit/a1b58525c95dc80e133120c2205faa7b4b5df80f) Thanks [@Falkicon](https://github.com/Falkicon)! - Added opt-in `input_required` support for gated MCP tasks ([#2507](https://github.com/lushly-dev/afd/issues/2507) phase 1, `spec/tasks.md` "Asking a person in a task"):
+
+  - `@lushly-dev/afd-server`: `TaskOptions.allowInput` (default `false`) allows `task: 'optional' | 'required'` commands that also declare `confirmPrompt`, `approval`, or `confirmationMode: 'host-verified'`. Tasks ask confirmation, approval, and host-verified relay questions through `status: 'input_required'` and `tasks/update`, enforce input-specific scope checks (`ScopeView.decideTaskInput`, with resolver `defer` failing closed) on creation, poll, and update, strip `details.approvalToken` for non-approver readers, and atomically gate `handler-started` against `cancel-requested`. While `allowInput` is enabled, `_meta["dev.afd/contract"]` omits `tasks` until the 1.1 profile lands across all languages.
+  - `@lushly-dev/afd-client`: `McpClient` handles `status: 'input_required'` in task polling by invoking `onElicitation` and submitting answers through `updateTask()` (`tasks/update`) at most once per question key, returning an `INPUT_REQUIRED` result with `taskId` and `inputRequests` when no elicitation handler is configured.
+
+### Patch Changes
+
+- [#3430](https://github.com/lushly-dev/afd/pull/3430) [`a46da02`](https://github.com/lushly-dev/afd/commit/a46da02bc6a15996747f6533233748c5ebdbaf52) Thanks [@Falkicon](https://github.com/Falkicon)! - AFD-generated trace IDs are now opaque 128-bit cryptographic random values encoded as 32 lowercase hex digits (`spec/dispatch.md`, T1–T3), with no timestamps, invocation-kind prefixes or counters, and every `executeBatch` item and `executePipeline` / `DirectClient.pipe` step receives its own independent trace ID instead of `<batch>-<index>` or `<pipeline>-step-<i>` ([#3297](https://github.com/lushly-dev/afd/issues/3297), [#3406](https://github.com/lushly-dev/afd/issues/3406)). A non-empty `traceId` a trusted `createContext` hook returns is now kept and stamped on the call, as Python and Rust already do (T3), instead of being ignored; a hook that copies a request header into it lets the client choose the trace ID.
+- Updated dependencies [[`5a244ef`](https://github.com/lushly-dev/afd/commit/5a244ef25d3dee303f31c3495fd93c45de347893), [`4834325`](https://github.com/lushly-dev/afd/commit/4834325382d56dd5f9451cd0ace290fb30edad0a), [`049479c`](https://github.com/lushly-dev/afd/commit/049479c36547d0f7f96a2562bbab32d8816fa01c), [`60b6422`](https://github.com/lushly-dev/afd/commit/60b6422fda4598caebdbd4da387178376138d3a3), [`a46da02`](https://github.com/lushly-dev/afd/commit/a46da02bc6a15996747f6533233748c5ebdbaf52), [`253975c`](https://github.com/lushly-dev/afd/commit/253975c2ee392241a531bfcc3f0633b0df119e42), [`cf48e3c`](https://github.com/lushly-dev/afd/commit/cf48e3c89f2333bd69ac4b8dc4beb11cc9bdf1a4)]:
+  - @lushly-dev/afd-core@3.1.0
+
 ## 3.0.0
 
 ### Minor Changes
