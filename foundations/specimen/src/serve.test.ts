@@ -194,12 +194,22 @@ describe('serveSpecimens', { timeout: 60_000 }, () => {
 		await writeFile(join(root, 'server.key'), 'hunter2\n');
 		await writeFile(join(root, '.git/config'), '[remote] url = https://user:hunter2@x\n');
 		await writeFile(join(root, '.specimen/private.json'), '"hunter2"\n');
+		await writeFile(join(root, 'plain.txt'), 'plain\n');
 		const server = await serve({ root });
+		// On Windows Vite's raw `/@fs/` handler drops the drive from `/@fs/C:/…` and looks on the
+		// server's current drive (or share), so a project elsewhere is never found there and the
+		// index page may answer in place of the refusal: still not the file. A harmless file shows
+		// whether that handler reaches the project.
+		const reachable = (await text(`${server.url}${fsUrl(join(root, 'plain.txt'))}`)) === 'plain\n';
+		if (process.platform !== 'win32') expect(reachable).toBe(true);
+		const index = await text(`${server.url}/`);
 		for (const file of ['.env', '.env.local', '.npmrc', 'server.key', '.git/config']) {
 			for (const query of ['', '?raw']) {
 				const response = await fetch(`${server.url}${fsUrl(join(root, file))}${query}`);
-				expect(response.status, `${file}${query}`).not.toBe(200);
-				expect(await response.text()).not.toContain('hunter2');
+				const body = await response.text();
+				expect(body).not.toContain('hunter2');
+				if (!reachable && response.status === 200) expect(body, `${file}${query}`).toBe(index);
+				else expect(response.status, `${file}${query}`).not.toBe(200);
 			}
 		}
 		const store = await fetch(`${server.url}${fsUrl(join(root, '.specimen/private.json'))}`);
