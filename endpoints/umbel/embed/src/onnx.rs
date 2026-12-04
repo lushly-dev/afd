@@ -49,7 +49,8 @@ impl OnnxEmbedder {
     /// refuse a dimension outside 16..=4096.
     ///
     /// # Errors
-    /// [`EmbedError::Invalid`] when the bytes fail to load, the probe fails, or the resulting
+    /// [`EmbedError::Invalid`] when the CPU lacks AVX2 on x86-64 (checked before the runtime
+    /// starts), when the bytes fail to load, the probe fails, or the resulting
     /// dimension is outside 16..=4096.
     pub fn from_bytes(
         model: ModelId,
@@ -57,6 +58,19 @@ impl OnnxEmbedder {
         pooling: OnnxPooling,
         max_length: usize,
     ) -> Result<Self, EmbedError> {
+        Self::from_bytes_on_cpu(model, files, pooling, max_length, crate::host_has_avx2())
+    }
+
+    /// [`Self::from_bytes`] with the CPU's AVX2 support given as a value, refused before any
+    /// ONNX Runtime call.
+    fn from_bytes_on_cpu(
+        model: ModelId,
+        files: OnnxFiles,
+        pooling: OnnxPooling,
+        max_length: usize,
+        avx2: bool,
+    ) -> Result<Self, EmbedError> {
+        crate::check_onnx_cpu(avx2)?;
         let tokenizer_files = TokenizerFiles {
             tokenizer_file: files.tokenizer,
             config_file: files.config,
@@ -109,5 +123,28 @@ impl Embedder for OnnxEmbedder {
             .embed(texts, None)
             .map_err(|_| EmbedError::Unavailable("onnx embedding call failed".to_owned()))?;
         check_vectors(vectors, texts.len(), self.dimensions)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn from_bytes_refuses_a_cpu_without_avx2_before_reading_the_model() {
+        let files = OnnxFiles {
+            model: b"not onnx".to_vec(),
+            tokenizer: b"{}".to_vec(),
+            config: b"{}".to_vec(),
+            special_tokens_map: b"{}".to_vec(),
+            tokenizer_config: b"{}".to_vec(),
+        };
+        let model = ModelId::parse("m1@0123456789abcdef").expect("model id");
+        let Err(EmbedError::Invalid(message)) =
+            OnnxEmbedder::from_bytes_on_cpu(model, files, OnnxPooling::Mean, 512, false)
+        else {
+            panic!("a CPU without AVX2 must be refused");
+        };
+        assert!(message.contains("AVX2"), "{message}");
     }
 }
