@@ -180,7 +180,7 @@ cargo run --release -p umbel-bench -- run --dataset tapaco-en --umbel target/rel
 cargo run --release -p umbel-bench -- run --dataset perspectrum --umbel target/release/umbel-first-party
 ```
 
-`--max-questions` (dev only; `--max-pairs` is the same flag) runs the first few dev questions, pairs or claims, for a quick look; with pairs and claims the haystack shrinks too. On one machine, LongMemEval's dev side took about seven minutes and its held-out side 25, each PAWS-Wiki side about 35, and TaPaCo's v2 dev side about 12 (Umbel's [STATUS](../docs/STATUS.md#retrieval-benchmark)).
+`--max-questions` (dev only; `--max-pairs` is the same flag) runs the first few dev questions, pairs or claims, for a quick look; with pairs and claims the haystack shrinks too. On a 20-core machine, LongMemEval's dev side took about seven minutes and its held-out side 25, each PAWS-Wiki side about 35, and TaPaCo's v2 dev side about 12. On a 12-core one beside other work, each Perspectrum side took five or six, and a pair dataset's side with a model 27 to 70 (Umbel's [STATUS](../docs/STATUS.md#retrieval-benchmark)).
 
 Each prints one JSON object, `{"success": true, "data": ...}` or `{"success": false, "error": {"code", "message", "suggestion"}}`. It exits 1 on a refusal and 2 on a usage error (`USAGE_INVALID`); `--help` and `--version` print text.
 
