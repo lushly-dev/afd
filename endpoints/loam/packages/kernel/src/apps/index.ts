@@ -10,6 +10,7 @@ import { createAppCallRegistry } from '@lushly-dev/afd-server/direct';
 import {
 	type ManifestRead,
 	type ManifestV4,
+	mountedKeyOf,
 	NOTICES_V1,
 	type ProjectionAppV1,
 	SHELL_DOMAINS_V1,
@@ -317,7 +318,14 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 		let definitions: ZodCommandDefinition[];
 		try {
 			definitions = (manifest.commands ?? []).map((command: ManifestCommand) =>
-				defineAppCommand(command, manifest.plugin.version, gated(record, command.name, invoke))
+				defineAppCommand(
+					// The deployer's word over the manifest's (phase 5 specification, 9.1): `kindRefusal` let only `false` by.
+					entry.commands && Object.hasOwn(entry.commands, command.name)
+						? { ...command, expose: { ...command.expose, apps: false } }
+						: command,
+					manifest.plugin.version,
+					gated(record, command.name, invoke)
+				)
 			);
 		} catch (cause) {
 			return settle(
@@ -435,7 +443,7 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 		// Every entry claims its domain, whatever else refuses it, as `deployment check` has it (D66).
 		const mounted = manifest
 			? manifest.plugin.kind === 'mounted'
-			: MOUNTED_KEYS.some((key) => entry[key] !== undefined);
+			: mountedKeyOf(entry, MOUNTED_KEYS) !== undefined;
 		const claim = mounted ? domains.claimPrefix(entry, manifest) : domains.claimApp(entry);
 
 		if (read === undefined) {

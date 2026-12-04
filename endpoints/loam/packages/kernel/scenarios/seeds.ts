@@ -251,6 +251,8 @@ async function p4Base(
 		mailfixb?: ReturnType<typeof mountedMailfix>;
 		/** Keys over `mailfix`'s entry, for a test of another `approvals` or preview (7.2). */
 		mailfixEntry?: Record<string, unknown>;
+		/** Keys over a served app's entry, by instance, for a test of a native app's own `commands` (9.1). */
+		entries?: Readonly<Record<string, Record<string, unknown>>>;
 		/** Changes to the apps' manifests as read, by instance: `p5-base`'s milestone B overlay. */
 		overlay?: Readonly<Record<string, (manifest: ManifestV4) => ManifestV4>>;
 		/** `provider` identity on a desktop host, with its membership, for a test of a signed-in person's view. */
@@ -318,7 +320,7 @@ async function p4Base(
 			? { packs: extra.packs.map((pack) => pack.projection) }
 			: {}),
 		apps: [
-			...served.apps,
+			...served.apps.map((app) => ({ ...app, ...extra.entries?.[app.instance] })),
 			...(mailfix
 				? [
 						{ ...mailfixEntry(900), ...extra.mailfixEntry },
@@ -451,6 +453,8 @@ export async function p5Base(options: {
 	mailfix?: ReturnType<typeof mountedMailfix>;
 	/** Keys over `mailfix`'s entry, for a test of another `approvals` or preview (7.2). */
 	mailfixEntry?: Record<string, unknown>;
+	/** Keys over a served app's entry, by instance, for a test of a native app's own `commands` (9.1). */
+	entries?: Readonly<Record<string, Record<string, unknown>>>;
 	/** A test's own changes to the apps' manifests as read, after milestone B's overlay. */
 	overlay?: Readonly<Record<string, (manifest: ManifestV4) => ManifestV4>>;
 	/** `provider` identity on a desktop host, with its membership (the person signs in as in `p4-base`). */
@@ -487,6 +491,7 @@ export async function p5Base(options: {
 		),
 		mailfix: options.mailfix ?? mountedMailfix(),
 		...(options.mailfixEntry ? { mailfixEntry: options.mailfixEntry } : {}),
+		...(options.entries ? { entries: options.entries } : {}),
 		...(options.mailfixb ? { mailfixb: mountedMailfix() } : {}),
 		...(options.identity ? { identity: options.identity } : {}),
 		...(options.provider

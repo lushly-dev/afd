@@ -6,6 +6,7 @@
 
 import { approvalsRefusals } from './approvals-rules.js';
 import { deploymentRefusals } from './deployment-refusals.js';
+import { mountedKeyOf } from './narrowing.js';
 import { keyOf } from './pointers.js';
 import type { IdentityMethodV1, IdentityV1 } from './read-boot.js';
 import { isReservedPackId } from './read-pack.js';
@@ -47,6 +48,7 @@ export function workspaceNameOf(id: string): string {
 	return `${id.charAt(0).toUpperCase()}${id.slice(1)}`;
 }
 
+/** In the file's order, `commands` last, so it is an entry's first mounted key only when it is its one mounted key. */
 const MOUNTED_KEYS = [
 	'prefix',
 	'audience',
@@ -99,7 +101,8 @@ function instanceRefusals(id: string, entry: Instance): DeploymentRefusal[] {
 	): void => {
 		refusals.push({ code, key: keyOf(`/apps/${id}${pointer}`), message, suggestion });
 	};
-	const mounted = MOUNTED_KEYS.some((key) => entry[key] !== undefined);
+	const mountedKey = mountedKeyOf(entry, MOUNTED_KEYS);
+	const mounted = mountedKey !== undefined;
 	if (!mounted && id !== entry.app) {
 		refuse(
 			'DEPLOYMENT_INSTANCE_MISMATCH',
@@ -108,7 +111,9 @@ function instanceRefusals(id: string, entry: Instance): DeploymentRefusal[] {
 			`Rename the table \`[apps.${entry.app}]\`. A mounted instance names itself, with \`audience\`.`
 		);
 	}
-	if (mounted && entry.audience === undefined) {
+	// `commands` alone does not say which kind of app this is, so the package's own check decides: a mounted one is asked
+	// for `audience` there, and a native or view one is told what it may say (phase 5 specification, 9.1).
+	if (mounted && mountedKey !== 'commands' && entry.audience === undefined) {
 		refuse(
 			'DEPLOYMENT_AUDIENCE_REQUIRED',
 			'/audience',

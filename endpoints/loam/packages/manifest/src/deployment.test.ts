@@ -317,6 +317,42 @@ describe('readDeployment', () => {
 		);
 	});
 
+	it('reads a native entry that only closes commands to other apps (phase 5 specification, 9.1)', () => {
+		const codes = (id: string, commands: object, version = 4) => {
+			const read = readDeployment({
+				deployment_version: version,
+				apps: { [id]: { app: 'tally', package: './apps/tally', commands } },
+			});
+			return read.ok ? [] : read.refusals.map((each) => each.code);
+		};
+		const closes = { 'tally-get': { expose: { apps: false } } };
+		expect(codes('tally', closes)).toEqual([]);
+		expect(codes('tally', closes, 3)).toEqual(['DEPLOYMENT_EXPOSE_UNAVAILABLE']);
+		// Still a native entry, so it is named as its app.
+		expect(codes('other', closes)).toEqual(['DEPLOYMENT_INSTANCE_MISMATCH']);
+	});
+
+	it("leaves an entry whose one mounted key is `commands` to the package's own check (phase 5 specification, 9.1)", () => {
+		const closes = { 'tally-get': { expose: { apps: false } } };
+		// Anything more under `commands` alone is for the package's own check to name, which knows the app's kind.
+		const widened = { ...closes, 'tally-add': { expose: { apps: true } } };
+		const alone = readDeployment({
+			deployment_version: 4,
+			apps: { tally: { app: 'tally', package: './apps/tally', commands: widened } },
+		});
+		expect(alone.ok).toBe(true);
+		// With another mounted key it is a mounted instance, which says whom it serves.
+		const labelled = readDeployment({
+			deployment_version: 4,
+			apps: {
+				tally: { app: 'tally', package: './apps/tally', labels: 'whole', commands: closes },
+			},
+		});
+		expect(labelled.ok ? [] : labelled.refusals.map((each) => each.code)).toEqual([
+			'DEPLOYMENT_AUDIENCE_REQUIRED',
+		]);
+	});
+
 	describe('approvals and preview (phase 5 specification, 7.2; P5-A6)', () => {
 		const send = {
 			expose: { agent: true },

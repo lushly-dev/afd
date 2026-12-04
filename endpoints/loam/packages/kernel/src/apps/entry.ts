@@ -8,6 +8,8 @@ import {
 	type ManifestRefusal,
 	type ManifestRefusalCode,
 	type ManifestV4,
+	mountedKeyOf,
+	nativeEntryProblem,
 	type ProjectionAppV1,
 	SERVED_GRANTS_V2,
 	SPECIALIST_BUDGET_DEFAULTS_V1,
@@ -27,7 +29,7 @@ const TRUST: Readonly<Record<AppKind, AppRecord['detail']['trust']>> = {
 	view: 'sandboxed',
 	mounted: 'external',
 };
-/** Keys of a projection entry only a mounted instance has. */
+/** Keys of a projection entry only a mounted instance has, `commands` unless it only closes commands to apps (9.1). */
 export const MOUNTED_KEYS = [
 	'prefix',
 	'audience',
@@ -61,7 +63,7 @@ export function baseRecord(
 	rawKind: unknown
 ): AppRecord {
 	const rail = manifest?.ui?.surfaces?.rail;
-	const hasMountedKey = MOUNTED_KEYS.some((key) => entry[key] !== undefined);
+	const hasMountedKey = mountedKeyOf(entry, MOUNTED_KEYS) !== undefined;
 	const kind: AppKind =
 		manifest?.plugin.kind ??
 		(rawKind === 'native' || rawKind === 'view' || rawKind === 'mounted'
@@ -199,15 +201,8 @@ export function kindRefusal(
 		}
 		return undefined;
 	}
-	const stray = MOUNTED_KEYS.find((key) => entry[key] !== undefined);
-	if (stray !== undefined) {
-		return errorOf(
-			'DEPLOYMENT_INSTANCE_MISMATCH',
-			`\`${stray}\` is for a mounted instance, and this package is \`${kind}\`.`,
-			'Remove the key, or point `package` at a mounted app.'
-		);
-	}
-	return undefined;
+	const problem = nativeEntryProblem(entry, MOUNTED_KEYS, manifest);
+	return problem && errorOf('DEPLOYMENT_INSTANCE_MISMATCH', problem.message, problem.suggestion);
 }
 
 export const transportOf = (entry: ProjectionAppV1, manifest: ManifestV4): 'http' | 'stdio' =>

@@ -16,7 +16,9 @@ import {
 	type HostKindV1,
 	type IdentityV1,
 	type ManifestV4,
+	mountedKeyOf,
 	NOTICES_V1,
+	nativeEntryProblem,
 	SHELL_DOMAINS_V1,
 } from '@lushly-dev/loam-manifest';
 import {
@@ -231,13 +233,12 @@ function kindFindings(
 		}
 		return found;
 	}
-	const stray = MOUNTED_KEYS.find((key) => entry[key] !== undefined);
-	if (stray) {
+	const problem = nativeEntryProblem(entry, MOUNTED_KEYS, manifest);
+	if (problem) {
 		found.push({
+			...problem,
 			code: 'DEPLOYMENT_INSTANCE_MISMATCH',
-			key: appKey(id, `/${stray}`),
-			message: `\`${stray}\` is for a mounted instance, and this package is \`${kind}\`.`,
-			suggestion: 'Remove the key, or point `package` at a mounted app.',
+			key: appKey(id, `/${problem.key}`),
 		});
 	}
 	return found;
@@ -623,7 +624,7 @@ export async function analyzeDeployment(
 			}
 		}
 		const { manifest } = state;
-		const hasMountedKey = MOUNTED_KEYS.some((key) => entry[key] !== undefined);
+		const hasMountedKey = mountedKeyOf(entry, MOUNTED_KEYS) !== undefined;
 		const mounted = manifest ? manifest.plugin.kind === 'mounted' : hasMountedKey;
 		const effect: InstanceEffect = {
 			id,
