@@ -2,7 +2,7 @@
 	"schemaVersion": 1,
 	"selectedUnits": ["specimen", "specimen-afd", "specimen-cli", "violet-elements", "violet-npm"],
 	"inventoryHash": "0ad3b0079695697b838f8e09b95c2240a89f8b8f2c1e6ca02d32e0d873385bf6",
-	"sourceDigest": "8c1dc8b386b9c69eaf5f32e96abd62f7a7ddb071cf6f8c0b9181f55f21f43bcc",
+	"sourceDigest": "d63c4e32df88a421f349aaf52fa5e0a73baf41a9d021ff96a57ff840c8046aaa",
 	"distributions": [
 		{
 			"name": "@lushly-dev/specimen",
