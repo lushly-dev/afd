@@ -817,6 +817,19 @@ function lockfileStaged(runGit) {
 }
 
 /**
+ * The environment a scope's `script` runs in. Tests run without Vitest's on-disk module cache
+ * (`fsModuleCache`, at `node_modules/.vitest-cache`): a test run beside a build of its
+ * dependencies can store a failed resolution there, which then fails every later run for a
+ * reason its output does not name (#3453). A config that sets the option, or a caller that sets
+ * `VITEST_FS_MODULE_CACHE`, still decides. Only this step is covered (`pnpm check` and `ci.yml`):
+ * a workflow suite that runs `vitest` itself, such as Loam's, still uses the cache.
+ */
+export function scriptEnvironment(script, environment = process.env) {
+	if (script !== 'test' || environment.VITEST_FS_MODULE_CACHE !== undefined) return environment;
+	return { ...environment, VITEST_FS_MODULE_CACHE: '0' };
+}
+
+/**
  * Runs a workspace package script over `scope`, honoring pre-commit merge pre-build and lockfile
  * failure hints (#3228). Injectable `runPnpm` / `runGit` / `log` keep the entry point testable.
  */
@@ -827,7 +840,13 @@ export function runAffectedScript({
 	preCommit = null,
 	root: dir = root,
 	git: runGit = git,
-	runPnpm = (args) => execFileSync('pnpm', args, { cwd: dir, stdio: 'inherit', shell: windows }),
+	runPnpm = (args) =>
+		execFileSync('pnpm', args, {
+			cwd: dir,
+			stdio: 'inherit',
+			shell: windows,
+			env: scriptEnvironment(script),
+		}),
 	log = (line) => console.error(line),
 }) {
 	const args = pnpmArgs(scope, script, options);

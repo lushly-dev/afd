@@ -29,6 +29,18 @@ plugin's tests.
 
 The queue, validation, base moves, merges, ejections and repairs.
 
+#### A closing keyword in the body's prose is refused before the branch queues, 2026-12-03
+
+Pull request [#4067](https://github.com/lushly-dev/afd/pull/4067), for [#4034](https://github.com/lushly-dev/afd/issues/4034), found in the Phase 1 measured run:
+a body opening with `Closes #551. The Pages deploy ...` passed `lane-enqueue` and validation, then
+the gateway's `pr-open` refused it (`CLOSING_KEYWORD_IN_BODY`) and the branch was ejected as an
+excused `pr-failed`. `body_check.stray_closing_keyword` strips the body as the lane does before
+`pr-open` (`strip_closing_lines` with the entry's issues) and applies the gateway's own
+`CLOSING_KEYWORD` to what is left. `lane-enqueue` and `lane-handoff` refuse such a body as
+`BODY_INVALID` before the adapter's `body_check`, and the lane ejects it as `body-invalid` before
+the push, with or without a configured `body_check`. `scripts/findings.mjs check-body` is
+unchanged: it also checks bodies outside the factory, which may carry closing keywords.
+
 #### Re-run cancelled sibling workflows when a body edit makes `ci-ok` fail, 2026-11-30
 
 Pull request [#3549](https://github.com/lushly-dev/afd/pull/3549), for

@@ -83,8 +83,9 @@ that rebases, or one a squashing queue adds for every commit author who is not t
 request's), `merge-failed` (GitHub
 refused the merge, or the pull request left the merge queue unmerged for another reason, which
 `detail` gives when GitHub does), `review-unverified`, `body-invalid` (the base's
-`body_check` refused the body the lane was about to post; nothing was pushed: correct the body
-file and enqueue again), `node-missing` (the branch's own
+`body_check` refused the body the lane was about to post, or it held a closing keyword the
+gateway's `pr-open` would refuse; nothing was pushed: correct the body file and enqueue
+again), `node-missing` (the branch's own
 `.nvmrc` names a Node the lane host lacks, or an alias, or the branch deletes or blanks
 `.nvmrc`; `detail` starts `NODE_MISSING`: keep the base's `.nvmrc`, or the owner installs that
 Node on the lane host); with `detail`, `lines`,
@@ -318,8 +319,10 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
   `DIRTY_WORKTREE` (names the files), `NOT_CONFIGURED` (no `review_evidence`), `REVIEW_MISSING`
   (no review recorded for the exact head; advisory, since it runs the branch's own verifier: the
   lane checks again with the base's before each validation and ejects as `review-unverified`),
-  `BODY_INVALID` (the adapter's `body_check` refused the body file the PR would be opened with,
-  with its first lines; advisory, since it runs the branch's own check: the lane checks the whole
+  `BODY_INVALID` (the body file the PR would be opened with holds a closing keyword outside the
+  lane's own `Closes #<n>` lines for the cell's issues, which the gateway's `pr-open` refuses as
+  `CLOSING_KEYWORD_IN_BODY`; or the adapter's `body_check` refused it, with its first lines;
+  advisory, since it runs the branch's own check: the lane checks the whole
   body again with the base's before it posts it and ejects as `body-invalid`),
   `BODY_CHECK_FAILED` (that check could not run, or exited with neither 0 nor 3),
   `GATE_EDIT_IN_REPAIR` (a repair after a failing check edits `gate_paths`; names them; only the

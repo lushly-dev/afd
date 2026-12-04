@@ -977,7 +977,7 @@ def lane_handoff(
     queue._check_clean(factory, worktree)
     queue._check_review(factory, worktree, head)
     resolved_body_file = body_file or cell.get("bodyFile")
-    queue._check_body(factory, worktree, resolved_body_file)
+    queue._check_body(factory, worktree, resolved_body_file, list(cell.get("issues") or []))
     gate_state = {"events": snap.get("events", [])} if snap is not None else factory.store.read()
     queue._check_gate(factory, worktree, branch, head, cell, gate_state)
     stages = queue._prequeue(factory, worktree)

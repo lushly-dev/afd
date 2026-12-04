@@ -11,6 +11,11 @@ accept and ``BODY_REFUSED`` to refuse; any other exit is a check that did not ru
 feedback only (``BODY_INVALID``); the lane runs it again from its ``review`` slot at the base, on
 the whole body it is about to post, and that run binds (``body-invalid``). AFD's adapter names
 ``scripts/findings.mjs check-body`` (lushly-dev/afd#3187).
+
+Both also refuse a body that still holds a closing keyword once the lane's own ``Closes #<n>``
+lines are stripped (``stray_closing_keyword``): the gateway's ``pr-open`` writes those from
+``closes[]`` and refuses any other (``CLOSING_KEYWORD_IN_BODY``), so a keyword in the prose would
+otherwise fail only after a whole validation run, as ``pr-failed`` (lushly-dev/afd#4034).
 """
 
 from __future__ import annotations
@@ -20,6 +25,8 @@ import os
 import tempfile
 from collections.abc import Sequence
 
+from botcore_factory.gateway.secrets import CLOSING_KEYWORD
+from botcore_factory.real_gateway import strip_closing_lines
 from botcore_factory.world import Completed, Processes
 
 #: The placeholder the adapter's ``body_check`` names the body's file by.
@@ -28,6 +35,26 @@ BODY_FILE = "{body_file}"
 BODY_REFUSED = 3
 #: Seconds; the check only reads one file.
 BODY_TIMEOUT = 120
+
+
+def stray_closing_keyword(body: str, closes: Sequence[int]) -> str | None:
+    """The first closing keyword ``pr-open`` would refuse in ``body``, or None.
+
+    The body is stripped as the lane strips it before ``pr-open`` (``strip_closing_lines`` with
+    the entry's issues), so a standalone ``Closes #<n>`` line for one of ``closes`` passes and a
+    keyword anywhere else, such as ``Closes #551.`` opening a paragraph, is what is returned."""
+    clean, _ = strip_closing_lines(body, list(closes))
+    match = CLOSING_KEYWORD.search(clean)
+    return match.group(0) if match else None
+
+
+def closing_keyword_reason(keyword: str) -> str:
+    """Why a body holding ``keyword`` is refused, worded as the lane and ``lane-enqueue`` say it."""
+    return (
+        f'the body holds the closing keyword "{keyword}", which the gateway\'s pr-open refuses '
+        "(CLOSING_KEYWORD_IN_BODY): the lane writes Closes lines from the entry's issues, so "
+        'drop it from the prose or write the issue as "#<n>" or "Refs #<n>"'
+    )
 
 
 def run_body_check(processes: Processes, command: Sequence[str], body: str, cwd: str) -> Completed:
