@@ -302,6 +302,8 @@ A new row goes at the end of its area's table. The last table holds every area's
 
 | Date | Raised by | Follow-up | Status |
 | --- | --- | --- | --- |
+| 2026-12-04 UTC | The owner's decision on Loam's [#3572](https://github.com/lushly-dev/afd/issues/3572) | The proposal's L3, a shell surface for long-running commands (state, cancel, resume), is assigned to the Mail feature, once the TypeScript client supports MCP Tasks (the proposal's A2, marked satisfied 2026-11-22 by #2034) | Open: [#4075](https://github.com/lushly-dev/afd/issues/4075) |
+| 2026-12-04 UTC | The owner's decision on Loam's [#3572](https://github.com/lushly-dev/afd/issues/3572) | The proposal's L4, a kit component for reviewing a batch of proposed changes, is assigned to the Mail feature, with its reply sets | Open: [#4076](https://github.com/lushly-dev/afd/issues/4076) |
 
 ### Follow-ups: to 2026-11-18, every area
 
