@@ -559,17 +559,38 @@ describe('P6-M1: E3, E4 and E6 scenarios against stock umbel instances through t
 		}
 		expect(scopeSrv.seen.length).toBe(seenBeforeRefresh);
 
+		// A command forwarded through the relay. Discovery (`afd-help`, `afd-detail`) is journaled too, and other
+		// instances' background discovery can still be running here, so it is not counted (#3980).
+		const isForwardedRelay = (entry: Record<string, unknown>) => {
+			const command = (entry.input as { command?: string } | undefined)?.command;
+			return (
+				entry.command === 'mount-relay' &&
+				(entry.result as { success?: boolean } | undefined)?.success === true &&
+				command !== 'afd-help' &&
+				command !== 'afd-detail'
+			);
+		};
+		const relaySuccessCount = async () => (await host.journal()).filter(isForwardedRelay).length;
+		const isAtlasWorkRelay = (entry: Record<string, unknown>) => {
+			const input = entry.input as { instance?: string; scope?: { project?: string } } | undefined;
+			return (
+				isForwardedRelay(entry) &&
+				input?.instance === 'work' &&
+				input.scope?.project === projectIds.atlas
+			);
+		};
+		const atlasWorkRelays = async () => (await host.journal()).filter(isAtlasWorkRelay).length;
+		const atlasWorkBeforePin = await atlasWorkRelays();
+
 		// Pinning: Atlas pins space = "main" on stock Umbel through the hosted relay.
 		const pinned = await callIn(page, 'work-hello-greet', { name: 'Bea' }, projectIds.atlas);
 		expect(pinned.success, JSON.stringify(pinned.error)).toBe(true);
 		expect(pinned.data).toMatchObject({ greeting: 'Hello, Bea!', space: 'main' });
 
 		// Refusals: none may send ANY upstream HTTP request to Umbel (`workProxy.requests`) or `scopeSrv`, nor record a
-		// forwarded `mount-relay` success in the server journal.
-		const isForwardedRelay = (entry: Record<string, unknown>) =>
-			entry.command === 'mount-relay' &&
-			(entry.result as { success?: boolean } | undefined)?.success === true;
-		const relaySuccessCount = async () => (await host.journal()).filter(isForwardedRelay).length;
+		// forwarded `mount-relay` success in the server journal. The relay journals a forwarded call after its answer
+		// has gone back (#3980), so the baseline is read only once the pinned call's own record has landed.
+		await expect.poll(atlasWorkRelays, { timeout: 10_000 }).toBe(atlasWorkBeforePin + 1);
 		const forwardedBeforeRefusals = await relaySuccessCount();
 		const workUpstreamBefore = workProxy.requests.length;
 
