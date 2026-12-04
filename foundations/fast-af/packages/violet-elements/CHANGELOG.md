@@ -102,6 +102,38 @@
 - Type-check component specs in CI and local verify; type segment queries correctly. Stories are excluded from this check and type-checked separately by Specimen.
 - Run four stories at once in `test:stories` (Specimen's `test.workers`, default 2), for both the story contract and the pack check. No published file changes.
 
+## 0.2.0-preview.8
+
+### Minor Changes
+
+- [#3364](https://github.com/lushly-dev/afd/pull/3364) [`84d6a6f`](https://github.com/lushly-dev/afd/commit/84d6a6f2bfccfa045c0e606aedbdbfaaee9e23d6) Thanks [@Falkicon](https://github.com/Falkicon)! - Author the first `violet-elements` patterns (`select`, `field`, and `dialog.modal`) with portable gates, link them from component guides while keeping API-specific guidance intact, add play-free setup stories, and rebuild the format 2 component pack ([#2826](https://github.com/lushly-dev/afd/issues/2826)).
+
+  Fix `specimen-host` role target resolution for top-layer modal `<dialog>` elements when `showModal()` marks `#specimen-root` inert in Blink's AXTree, bound `TARGET_NOT_FOUND` retry polling within remaining expectation timeouts, and keep `layout` checks on viewport-anchored modal dialogs instead of climbing to `0x0` shadow hosts.
+
+- [#3107](https://github.com/lushly-dev/afd/pull/3107) [`2a6608e`](https://github.com/lushly-dev/afd/commit/2a6608e7ff07b944a864b66e5caa8be705475b38) Thanks [@Falkicon](https://github.com/Falkicon)! - The built-in theme set has a `high-contrast-dark` preset, high contrast drawn on black with the same 7:1 text and 3:1 non-text contrast as `high-contrast`, and `tokens/violet-theme.export.json` carries it, so a dark-mode page that asks for more contrast can stay dark ([#2721](https://github.com/lushly-dev/afd/issues/2721)).
+
+- [#3474](https://github.com/lushly-dev/afd/pull/3474) [`58d7090`](https://github.com/lushly-dev/afd/commit/58d7090e400894264200667ccdfe19043bb78a77) Thanks [@Falkicon](https://github.com/Falkicon)! - Three presentational result-state elements, each taking plain properties and knowing nothing about commands ([#2273](https://github.com/lushly-dev/afd/issues/2273)):
+
+  - `violet-error-notice`: a failure's message and recovery suggestion in an assertive `violet-alert`, with an optional retry button (`retryable`, `retry-label`, `busy`) that fires `retry`.
+  - `violet-confirm-dialog`: a modal alertdialog on `violet-dialog` that focuses Cancel, cancels on Escape, fires `confirm` and `cancel`, and shows `busy` and `error-message` while the action runs.
+  - `violet-collection-state`: the loading, ready, empty and error states of a list or search region, keeping empty (plain text) distinct from failure (an alert).
+
+  Each passes the portable gates of its `afd-defaults@1.0.0` pattern (`error-recovery`, `destructive-confirm`, `collection-states`), which the package's Specimen configuration now loads.
+
+- [#3727](https://github.com/lushly-dev/afd/pull/3727) [`b79331d`](https://github.com/lushly-dev/afd/commit/b79331d5d767c38ab68f5517b4c144c7b3d187b9) Thanks [@Falkicon](https://github.com/Falkicon)! - Add `<violet-undo-notice>`, a thin presentational undo offer built on a polite `violet-alert` (`[#3710](https://github.com/lushly-dev/afd/issues/3710)`): takes plain properties (`heading`, `message`, `undo-label`, `busy`, `dismissible`), fires `undo` and `dismiss`, and passes the `afd-defaults@1.0.0` `undo-offer` portable gates.
+
+### Patch Changes
+
+- [#3016](https://github.com/lushly-dev/afd/pull/3016) [`67ec5f8`](https://github.com/lushly-dev/afd/commit/67ec5f8ebf2535386099f7ace5e8a9fddfdebba5) Thanks [@Falkicon](https://github.com/Falkicon)! - Keep pending row-mode focus in `violet-data-grid` when virtual scrolling temporarily parks focus on `.table-scroll` before the target row mounts ([#2960](https://github.com/lushly-dev/afd/issues/2960)).
+
+- [#3812](https://github.com/lushly-dev/afd/pull/3812) [`2f096a3`](https://github.com/lushly-dev/afd/commit/2f096a33d606661514f960930b6238aa4877d4b8) Thanks [@Falkicon](https://github.com/Falkicon)! - Keep virtualized row-mode `violet-data-grid` body Tab stops on a visible mounted row instead of an off-screen overscan row, and resync the virtualizer on header focus and forward Tab when focusing a non-sticky header moves `scrollTop` ([#3522](https://github.com/lushly-dev/afd/issues/3522)).
+
+- [#3810](https://github.com/lushly-dev/afd/pull/3810) [`21d75ab`](https://github.com/lushly-dev/afd/commit/21d75ab29ee931aedc8a93647fc95752c04abcd8) Thanks [@Falkicon](https://github.com/Falkicon)! - Fix virtualized row-mode `violet-data-grid` body Tab stop selection to pick the first visible mounted row rather than an offscreen overscan row, avoiding unexpected scroll jumps and duplicate Tab stops on WebKit ([#3758](https://github.com/lushly-dev/afd/issues/3758)).
+
+- [#4048](https://github.com/lushly-dev/afd/pull/4048) [`221c46f`](https://github.com/lushly-dev/afd/commit/221c46f509592a528f1e89f36bcf44eb3baf2044) Thanks [@Falkicon](https://github.com/Falkicon)! - `violet-select` no longer moves focus to its listbox, or repositions its panel, from the frame queued on opening when the select has closed before that frame runs, so a fast Escape or a scripted close keeps focus on the trigger ([#3768](https://github.com/lushly-dev/afd/issues/3768)).
+
+- [#4048](https://github.com/lushly-dev/afd/pull/4048) [`221c46f`](https://github.com/lushly-dev/afd/commit/221c46f509592a528f1e89f36bcf44eb3baf2044) Thanks [@Falkicon](https://github.com/Falkicon)! - `violet-tool-result-card` hides its pending and executing spinner from assistive technology instead of labelling it "In progress", so the summary button is named by its summary text alone in every state ([#3537](https://github.com/lushly-dev/afd/issues/3537)).
+
 ## 0.2.0-preview.7
 
 ### Minor Changes

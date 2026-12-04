@@ -1,5 +1,17 @@
 # @lushly-dev/violet-server
 
+## 0.3.0-preview.8
+
+### Patch Changes
+
+- [#3806](https://github.com/lushly-dev/afd/pull/3806) [`80e3d65`](https://github.com/lushly-dev/afd/commit/80e3d6515efaf49f68f8f17d13f44d6b9cab64c8) Thanks [@Falkicon](https://github.com/Falkicon)! - Add store-backed API key management for a host that keeps keys ([#3716](https://github.com/lushly-dev/afd/issues/3716)). `violet-key-create` stores a key with the node it is bound to and, for a page's key, its allowed origins, and returns the token once with no hash; `violet-key-list` lists keys, all or those bound to a node or under it, a page at a time, never with a token or hash; `violet-key-revoke` marks a key revoked, and refuses to revoke the key making the call. A host supplies the store as `CommandContext.keys` (`KeyStore`; `createMemoryKeyStore()` for tests) and registers the commands with `registerKeyCommands()`, which `initializeWorkerCore()` now calls.
+
+  A host that authenticates callers sets `CommandContext.scope` (`CallScope`: key id, bound node, scopes). The registry refuses a command declared `access: 'root'` with `INSUFFICIENT_SCOPE`, before reading its input, to any caller but the root key (unbound, with the `*` scope), and to a context that sets no scope at all. Every key command, `apikeys.create` and `apikeys.check` included, is root-only. A local host that holds the database passes `LOCAL_ROOT_SCOPE`, as the Violet CLI and `violet-server`'s stdio MCP server now do, so `violet apikeys create`, `violet apikeys check` and their MCP tools work as before; `violet-server`'s HTTP API, whose calls set no scope, now refuses `apikeys.create` and `apikeys.check`. `violet-key-create` refuses the `*` scope: the root key is still made offline with `violet apikeys create` and seeded.
+
+- Updated dependencies [[`7b529fb`](https://github.com/lushly-dev/afd/commit/7b529fb09d15fd60e79a40e0baf9158f6f4f8383), [`0c404cb`](https://github.com/lushly-dev/afd/commit/0c404cbde23537f1759ec1202fb0b87bb1815b64), [`32220e1`](https://github.com/lushly-dev/afd/commit/32220e111196045a7740fe1241438d8b8f62a0ac), [`0f099cf`](https://github.com/lushly-dev/afd/commit/0f099cf3e03c05122714cf5ef2b8a7ca6998942b), [`626e372`](https://github.com/lushly-dev/afd/commit/626e372195c334d0cec182fc58d3152d4e211105), [`46bcd57`](https://github.com/lushly-dev/afd/commit/46bcd57d9905869578293d3924d439daceba5567), [`0765003`](https://github.com/lushly-dev/afd/commit/0765003903006215f0da9e277d3511eadac2da6d), [`80e3d65`](https://github.com/lushly-dev/afd/commit/80e3d6515efaf49f68f8f17d13f44d6b9cab64c8), [`0b50993`](https://github.com/lushly-dev/afd/commit/0b509931fb0722491177e9fae3b99782fdedc799), [`5f640b0`](https://github.com/lushly-dev/afd/commit/5f640b09da13b4afee490fc132b209ca366f505f), [`9f1c0a0`](https://github.com/lushly-dev/afd/commit/9f1c0a0e7fc0dfc49b0d773e98a1c33b94eb7077), [`35902d0`](https://github.com/lushly-dev/afd/commit/35902d0ec22fc8a47be9c1de7c9bcc4e81c99ee9), [`bc94491`](https://github.com/lushly-dev/afd/commit/bc9449171d5e003486a12b5721b170e24fed9424)]:
+  - @lushly-dev/violet-afd@0.3.0-preview.8
+  - @lushly-dev/violet-core@0.3.0-preview.8
+
 ## 0.3.0-preview.7
 
 ### Patch Changes

@@ -1,5 +1,18 @@
 # @lushly-dev/violet-runtime
 
+## 0.3.0-preview.8
+
+### Minor Changes
+
+- [#3811](https://github.com/lushly-dev/afd/pull/3811) [`46bcd57`](https://github.com/lushly-dev/afd/commit/46bcd57d9905869578293d3924d439daceba5567) Thanks [@Falkicon](https://github.com/Falkicon)! - Add HTTP ETag and `If-None-Match` conditional revalidation to `@lushly-dev/violet-runtime` (`CacheEntry.etag`, `TokenCache.set(..., etag?)`, revalidation on `load`, `switchNode`, and `preload`, and `Cache-Control: no-store` handling). Cached entries that carry an ETag now revalidate via `If-None-Match` on `load`, `switchNode`, and `preload` even within `cacheTtl` so live theme switchers detect server updates immediately, and propagate network/HTTP errors on revalidation rather than silently returning stale tokens during an outage; servers that return no ETag keep the existing TTL-only cache behavior. Also document `If-None-Match` and `304 Not Modified` on `GET /api/v1/nodes/{id}/tokens` in `buildOpenApiSpec()`, and export the webhook signing, URL policy, and dispatcher utilities from `@lushly-dev/violet-afd` ([#3718](https://github.com/lushly-dev/afd/issues/3718), [#3719](https://github.com/lushly-dev/afd/issues/3719)).
+
+- [#3944](https://github.com/lushly-dev/afd/pull/3944) [`5f640b0`](https://github.com/lushly-dev/afd/commit/5f640b09da13b4afee490fc132b209ca366f505f) Thanks [@Falkicon](https://github.com/Falkicon)! - A key for a page's theme switcher (Hosted Violet phase B3, [#3631](https://github.com/lushly-dev/afd/issues/3631)):
+
+  - **`theme:read`:** a new scope that `tokens:read`, `read` and `*` cover. It reaches one read, `tokens.resolve` without lineage, and a caller that holds it without `tokens:read` gets each token's `id`, `value`, `resolvedValue` and `finalValue`, with `resolvedAt` set to the node asked for: no `ancestryChain`, metadata, owner, reason, lineage or source name, and no token whose reference does not resolve there (its value names the token it points at, which a copy can bring from another branch). A loop it meets suggests telling the theme's maintainer, not commands it cannot run. `includeLineage` needs `tokens:read`, checked before the node is looked up. `tokens.resolve`'s output schema now marks `ancestryChain` and each token's `metadata` optional.
+  - **`violet-key-create`:** a page's key has `theme:read` alone, a `node` and at least one origin, or it is refused with `VALIDATION_ERROR` and a suggestion; no other key may list origins. An origin is taken only as a browser sends it (https, or http on `localhost`, `127.0.0.1` or `[::1]`; no wildcard, `null`, path, default port or upper case). The `BINDING_NOT_ENFORCED` warning is gone, since the service enforces origins, and a page's key is warned `PAGE_KEY`: every visitor can read it, and the origin check is not authentication; its reasoning says to put it in the page, not in a secret store. `apikeys.create` refuses `theme:read`, and the seed check warns `PAGE_KEY_INCOMPLETE` for a page's key the service would refuse.
+  - **`violet-runtime`:** a `429 Too Many Requests` for a node the runtime holds in its cache is answered with the cached copy (a `cache:hit` event with `limited: true`), and the next load asks again; with nothing cached it still fails. A runtime with an `apiKey` keys its cache entries by a fingerprint of that key (FNV-1a, not the key), so two keys in one page's storage never read each other's copies; what an earlier version cached under a key is not read, so the first load after the upgrade fetches afresh.
+  - **`violet-core`:** the OpenAPI description of `GET /api/v1/nodes/{id}/tokens` names `theme:read` and `ORIGIN_NOT_ALLOWED`.
+
 ## 0.3.0-preview.7
 
 ### Minor Changes

@@ -1,62 +1,92 @@
 {
 	"schemaVersion": 1,
-	"selectedUnits": ["afd-npm"],
-	"inventoryHash": "36772ca4927bae4fe405b384b417951806ea0b1a6e9ea9c2e0be5c63e5657210",
-	"sourceDigest": "3107abc754e77d12c14c70c83e42073ec310c800e272fef9d36bc1802418d22b",
+	"selectedUnits": ["specimen", "specimen-afd", "specimen-cli", "violet-elements", "violet-npm"],
+	"inventoryHash": "0ad3b0079695697b838f8e09b95c2240a89f8b8f2c1e6ca02d32e0d873385bf6",
+	"sourceDigest": "8c1dc8b386b9c69eaf5f32e96abd62f7a7ddb071cf6f8c0b9181f55f21f43bcc",
 	"distributions": [
 		{
-			"name": "@lushly-dev/afd-adapters",
-			"version": "3.1.0",
-			"manifest": "packages/adapters/package.json",
-			"manifestHash": "c61b47263d4f28a2fb7e3538c22a27e2b5ab16cfb2f0dbc76ed690a748255a89"
+			"name": "@lushly-dev/specimen",
+			"version": "2.2.0-preview.11",
+			"manifest": "foundations/specimen/package.json",
+			"manifestHash": "27fba9cda957246ed27d99d79cd6aa0b7062aaab611b89486ba04766737014d1"
 		},
 		{
-			"name": "@lushly-dev/afd-auth",
-			"version": "3.1.0",
-			"manifest": "packages/auth/package.json",
-			"manifestHash": "850e6f84c1ea159790f9d60ba885007e92b1c4548c064dae3b9b28cd3934fa7f"
+			"name": "@lushly-dev/specimen-host-darwin-arm64",
+			"version": "2.2.0-preview.11",
+			"manifest": "foundations/specimen/packages/host-darwin-arm64/package.json",
+			"manifestHash": "947e7533917b532285d756ff881e0fb53ac5e60256d007327d3efd11d909b2a7"
 		},
 		{
-			"name": "@lushly-dev/afd-cli",
-			"version": "3.1.0",
-			"manifest": "packages/cli/package.json",
-			"manifestHash": "30ec7d76e14a2d0b3ed8dae8a6b3c0b2d08ec657f09676c9923618b1fafd0483"
+			"name": "@lushly-dev/specimen-host-darwin-x64",
+			"version": "2.2.0-preview.11",
+			"manifest": "foundations/specimen/packages/host-darwin-x64/package.json",
+			"manifestHash": "d9dbcffc6b349674f1c76d37491f25083b70afc7a9bb0b55ac416fc954ab2766"
 		},
 		{
-			"name": "@lushly-dev/afd-client",
-			"version": "3.1.0",
-			"manifest": "packages/client/package.json",
-			"manifestHash": "80a6dadbb5c785cf5673115203297d30c0c643cb7c414df40896cef34b0d393e"
+			"name": "@lushly-dev/specimen-host-linux-arm64-gnu",
+			"version": "2.2.0-preview.11",
+			"manifest": "foundations/specimen/packages/host-linux-arm64-gnu/package.json",
+			"manifestHash": "6f4442aba04f3bcffd87173fa1570f6d05c4c7fffba7149cc4048e4fcbc24886"
 		},
 		{
-			"name": "@lushly-dev/afd-core",
-			"version": "3.1.0",
-			"manifest": "packages/core/package.json",
-			"manifestHash": "abee5699fd5ee2c7a5540c6049716d54b0ddb4f1922aa5165e50fdc0b405bfbe"
+			"name": "@lushly-dev/specimen-host-linux-x64-gnu",
+			"version": "2.2.0-preview.11",
+			"manifest": "foundations/specimen/packages/host-linux-x64-gnu/package.json",
+			"manifestHash": "99c6d1c47676f75ad6cb6acfdfeb930d5e17ecaace5488d9dcb382823242914c"
 		},
 		{
-			"name": "@lushly-dev/local-db",
-			"version": "3.1.0",
-			"manifest": "packages/local-db/package.json",
-			"manifestHash": "5237d0deb7f485c1ad00b5c5b04e3ea9267aad2102d11e5a5c7dc756c9e04d96"
+			"name": "@lushly-dev/specimen-host-win32-x64",
+			"version": "2.2.0-preview.11",
+			"manifest": "foundations/specimen/packages/host-win32-x64/package.json",
+			"manifestHash": "27813b843115f95f3454fa126a7501b3bf256dfc686de2a8abf176c109cac9cf"
 		},
 		{
-			"name": "@lushly-dev/afd-server",
-			"version": "3.1.0",
-			"manifest": "packages/server/package.json",
-			"manifestHash": "202fdc0fcc1ae26f1bdac1c5c6ace9c017a9cadfa4f0dd7b7eb52a815e2741ec"
+			"name": "@lushly-dev/specimen-afd",
+			"version": "2.2.0-preview.8",
+			"manifest": "integrations/specimen-afd/package.json",
+			"manifestHash": "16629239992b6d20da6a85730c3f596e8eef464868d56a363ca04a80fbc18f2d"
 		},
 		{
-			"name": "@lushly-dev/afd-testing",
-			"version": "3.1.0",
-			"manifest": "packages/testing/package.json",
-			"manifestHash": "0bde55381d8f156ad6631967db2c1e0431208b772aad84c09dfd075f7668fe53"
+			"name": "@lushly-dev/specimen-cli",
+			"version": "2.2.0-preview.5",
+			"manifest": "endpoints/specimen-cli/package.json",
+			"manifestHash": "99b2ee12c71f7077c534b21143792ab6ff2d32eb517d78ab930189046815e57e"
 		},
 		{
-			"name": "@lushly-dev/afd-view-state",
-			"version": "3.1.0",
-			"manifest": "packages/view-state/package.json",
-			"manifestHash": "49afd08b5e2f6e84aaac395c19d0bbc15996c6c14245653fa7405b6feb87a3cc"
+			"name": "@lushly-dev/violet-elements",
+			"version": "0.2.0-preview.8",
+			"manifest": "foundations/fast-af/packages/violet-elements/package.json",
+			"manifestHash": "a29fd575cb9cbaf72c645ceb4147fccc659a730d7d54362fa0d07b0ced173be6"
+		},
+		{
+			"name": "@lushly-dev/violet-core",
+			"version": "0.3.0-preview.8",
+			"manifest": "foundations/violet/packages/core/package.json",
+			"manifestHash": "74715f4e886a008b9896ba379b19e669e7b91fd35ca6311f6263abf30ec2fefc"
+		},
+		{
+			"name": "@lushly-dev/violet-runtime",
+			"version": "0.3.0-preview.8",
+			"manifest": "foundations/violet/packages/runtime/package.json",
+			"manifestHash": "364c8307eac8968657c351bccd76cb39939a27a7ef3b9ea16ca65930a1c0f1f3"
+		},
+		{
+			"name": "@lushly-dev/violet-cli",
+			"version": "0.3.0-preview.8",
+			"manifest": "endpoints/violet-cli/package.json",
+			"manifestHash": "92fc2f8ba0affce9917d98b5b0760958f08c91720d5511cb02292815c9f1fcc7"
+		},
+		{
+			"name": "@lushly-dev/violet-server",
+			"version": "0.3.0-preview.8",
+			"manifest": "endpoints/violet-server/package.json",
+			"manifestHash": "0c7c97393b53cade8c9a0359075cde4a26e6b1fca6109a6eb6bd949292922b1e"
+		},
+		{
+			"name": "@lushly-dev/violet-afd",
+			"version": "0.3.0-preview.8",
+			"manifest": "integrations/violet-afd/package.json",
+			"manifestHash": "b773930190eb4961eff802bd409f3669445699742fdd9d852a160f60a676e864"
 		}
 	]
 }
