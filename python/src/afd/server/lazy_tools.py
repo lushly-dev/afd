@@ -8,6 +8,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
 from afd.core.approval import approval_mode
+from afd.core.command_tools import qualified_scopes
 from afd.core.commands import CommandDefinition, command_to_mcp_tool, serialize_command_examples
 from afd.core.errors import Recovery
 from afd.core.result import CommandResult, error, success
@@ -270,8 +271,10 @@ def execute_detail(
     all_registered_commands: Sequence[CommandDefinition],
     exposed_command_names: set[str],
     raw_input: dict[str, Any] | None,
+    scope_qualifier: str | None = None,
 ) -> CommandResult[list[dict[str, Any]]]:
-    """Return detailed command metadata for one or more command names."""
+    """Return detailed command metadata for one or more command names. With
+    ``scope_qualifier``, ``scopes`` names them qualified (spec/authorization.md, M6)."""
 
     payload = raw_input or {}
     requested = payload.get("command")
@@ -318,7 +321,9 @@ def execute_detail(
             "callable": command.name in exposed_command_names,
             "requires": list(command.requires) if command.requires else None,
             "contexts": list(command.contexts) if command.contexts else None,
-            "scopes": list(command.scopes) if command.scopes else None,
+            "scopes": (
+                qualified_scopes(command.scopes, scope_qualifier) if command.scopes else None
+            ),
             "examples": (
                 serialize_command_examples(list(command.examples)) if command.examples else None
             ),

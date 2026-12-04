@@ -1,0 +1,5 @@
+---
+"afd-spec": patch
+---
+
+Under a `scopeQualifier`, tool metadata now names scopes qualified ([`spec/authorization.md`](https://github.com/lushly-dev/afd/blob/main/spec/authorization.md#tool-metadata), M6 "Tool metadata"; [#3995](https://github.com/lushly-dev/afd/issues/3995), the owner's decision of 2026-12-03): `tools/list` `_meta.scopes` (and grouped `_meta.actions`), `afd-detail` and `afd-help` are published scopes, prefixed with the qualifier in declared order, so a client that builds its token request from `_meta.scopes` asks for exactly what the 403 and `INSUFFICIENT_SCOPE` name. The declaration and every scope decision stay bare. [`spec/vectors/authorization.json`](https://github.com/lushly-dev/afd/blob/main/spec/vectors/authorization.json) gains a `toolMetadata` section of three cases, which TypeScript, Python and Rust load. It refines the `mcp.auth.claim-profiles` capability of `authorization` 1.1, whose contract text is still unreleased, so the profile version is unchanged. `@lushly-dev/afd-server` 3.1.0 already shipped the qualifier with tool metadata left bare; its next release names those scopes qualified.

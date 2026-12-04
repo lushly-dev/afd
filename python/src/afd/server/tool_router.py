@@ -106,6 +106,8 @@ class ToolRouterDeps:
     # the caller's own actor (a context hook's) and credentials.
     idempotency: IdempotencyStep | None = None
     idempotency_caller: Callable[[Any, Any], IdempotencyCaller | None] | None = None
+    # The server's scope qualifier: afd-detail names each command's scopes qualified (M6).
+    scope_qualifier: str | None = None
 
 
 NOT_IN_CONTEXT_SUGGESTION = (
@@ -647,7 +649,10 @@ def create_tool_router(deps: ToolRouterDeps) -> Callable[..., Awaitable[Any]]:
                 view,
             )
             return execute_detail(
-                visible_all_commands, exposed_command_names, {} if args is None else args
+                visible_all_commands,
+                exposed_command_names,
+                {} if args is None else args,
+                scope_qualifier=deps.scope_qualifier,
             )
 
         if tool_name == "afd-batch":

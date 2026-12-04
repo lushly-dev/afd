@@ -343,3 +343,36 @@ describe('grouped tool names under every strategy (#2632)', () => {
 		expect(result.data).toEqual({ name: 'nothing', input: { action: 'x' } });
 	});
 });
+
+describe('grouped _meta.actions under a scope qualifier (spec/authorization.md, M6; #3995)', () => {
+	const purge = defineCommand({
+		name: 'todo-purge',
+		description: 'Purge todos',
+		category: 'todo',
+		expose: { mcp: true },
+		scopes: ['todo:admin'],
+		input: z.object({}),
+		handler: async () => ({ success: true, data: {} }),
+	});
+	const actions = (scopeQualifier?: string) => {
+		const tool = getToolsList([purge], 'grouped', undefined, undefined, {
+			...(scopeQualifier !== undefined && { scopeQualifier }),
+		}).find((t) => t.name === 'todo');
+		if (!tool) throw new Error('No grouped tool todo');
+		return (tool._meta as { actions: Array<{ scopes?: string[] }> }).actions;
+	};
+
+	it('names a hybrid first-class tool’s scopes qualified', () => {
+		const tool = getToolsList([purge], 'hybrid', undefined, undefined, {
+			firstClassTools: ['todo-purge'],
+			scopeQualifier: 'api://todo/',
+		}).find((t) => t.name === 'todo-purge');
+		expect(tool?._meta?.scopes).toEqual(['api://todo/todo:admin']);
+	});
+
+	it('names each action’s scopes qualified, and bare without a qualifier', () => {
+		expect(actions('api://todo/')[0]?.scopes).toEqual(['api://todo/todo:admin']);
+		expect(actions()[0]?.scopes).toEqual(['todo:admin']);
+		expect(purge.scopes).toEqual(['todo:admin']);
+	});
+});

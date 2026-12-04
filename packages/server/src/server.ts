@@ -356,6 +356,11 @@ function createServerCore(options: McpHandlerOptions) {
 	});
 
 	const remoteCommands = registeredCommands.filter((command) => isMcpExposed(command));
+	// Checked here, so a bad `auth` option fails a stdio server too; the layer is built for HTTP.
+	// Tool metadata names each command's scopes with the configured qualifier (M6).
+	const scopeQualifier = options.auth
+		? checkAuthOptions(options.auth, remoteCommands).resource.scopeQualifier
+		: undefined;
 	const remoteCommandMap = new Map(remoteCommands.map((command) => [command.name, command]));
 	const serverValidated: NonNullable<ExecutionDeps['validated']> = async (
 		commandName,
@@ -435,6 +440,7 @@ function createServerCore(options: McpHandlerOptions) {
 		idempotency,
 		maxBatchSize,
 		maxBatchParallelism,
+		...(scopeQualifier !== undefined && { scopeQualifier }),
 	});
 	/**
 	 * What only the HTTP `/rpc`, `/batch` and `/stream` routes use, built when HTTP is served: an
@@ -477,6 +483,7 @@ function createServerCore(options: McpHandlerOptions) {
 			outputSchema: options.advertiseOutputSchema,
 			confirmations: confirmations.mode,
 			firstClassTools,
+			...(scopeQualifier !== undefined && { scopeQualifier }),
 		},
 		contexts: contexts?.map((context) => context.name),
 	});
@@ -486,8 +493,6 @@ function createServerCore(options: McpHandlerOptions) {
 			resolveContextState(context, contextState)?.getActive()
 		);
 
-	// Checked here, so a bad `auth` option fails a stdio server too; the layer is built for HTTP.
-	if (options.auth) checkAuthOptions(options.auth, remoteCommands);
 	const listedApprovalCommands = new Set<string>();
 	for (const mw of middleware) {
 		for (const cmdName of approvalProcessState(mw)?.listedGatedCommands ?? []) {

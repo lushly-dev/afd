@@ -195,6 +195,11 @@ export interface ToolRouterDeps {
 	 * `false` (`spec/recovery.md`, "Engine errors").
 	 */
 	metaTools?: boolean;
+	/**
+	 * The server's scope qualifier: afd-detail names each command's `scopes` with it
+	 * (`spec/authorization.md`, M6 "Tool metadata"). Default: none, so they stay bare.
+	 */
+	scopeQualifier?: string;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -605,7 +610,8 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 				contextFilteredCmds,
 				exposedNames,
 				parsed.data,
-				notFoundNext(can)
+				notFoundNext(can),
+				deps.scopeQualifier
 			);
 			return out(result, false);
 		}

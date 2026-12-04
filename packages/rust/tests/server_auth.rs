@@ -1066,3 +1066,139 @@ async fn qualified_scopes_round_trip_through_bearer_layer_and_insufficient_scope
         format!("Obtain a token for {RESOURCE} that also grants {qualifier}todo:read, then retry.")
     );
 }
+
+// ─── M6: tool metadata under a scope qualifier (#3995) ──────────────────────────────────────
+
+#[tokio::test]
+async fn tool_metadata_names_scopes_qualified_and_decisions_stay_bare() {
+    let qualifier = "api://todo/";
+    let qualified_auth = || {
+        Authorization::new(
+            metadata(),
+            verifier_with(rules().with_scope_qualifier(qualifier).unwrap()),
+        )
+        .unwrap()
+    };
+    let fixture = fixture();
+    // A bare grant: the decision reads the declaration bare.
+    let token = token_with_scope(Some("todo:read todo:admin"));
+    let admin = json!([format!("{qualifier}todo:admin")]);
+
+    for strategy in [
+        ToolStrategy::Individual,
+        ToolStrategy::Grouped,
+        ToolStrategy::Hybrid,
+    ] {
+        let server = fixture.server(strategy, qualified_auth());
+        let listed = send(&server, post("tools/list", json!({}), Some(&token))).await;
+        let tools = listed.body["result"]["tools"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{}", listed.text));
+        let tool = |name: &str| tools.iter().find(|tool| tool["name"] == name).cloned();
+        match strategy {
+            ToolStrategy::Grouped => {
+                let group = tool("todo").expect("todo group");
+                let actions = group["_meta"]["actions"].as_array().unwrap();
+                let purge = actions
+                    .iter()
+                    .find(|entry| entry["command"] == "todo-purge")
+                    .unwrap();
+                assert_eq!(purge["scopes"], admin, "{strategy:?}");
+            }
+            ToolStrategy::Hybrid => {
+                let list = tool("todo-list").expect("first-class todo-list");
+                assert_eq!(
+                    list["_meta"]["scopes"],
+                    json!([format!("{qualifier}todo:read")])
+                );
+            }
+            _ => {
+                let purge = tool("todo-purge").expect("todo-purge");
+                assert_eq!(purge["_meta"]["scopes"], admin, "{strategy:?}");
+            }
+        }
+
+        let detail = send(
+            &server,
+            post(
+                "tools/call",
+                call(
+                    "afd-detail",
+                    json!({ "command": ["todo-purge", "info-ping"] }),
+                ),
+                Some(&token),
+            ),
+        )
+        .await;
+        let entries = &command_result(&detail.body)["data"];
+        assert_eq!(entries[0]["scopes"], admin, "{}", detail.text);
+        assert!(entries[1].get("scopes").is_none(), "{}", detail.text);
+    }
+
+    // The bare grant still runs a call: the declaration and the decision stay bare.
+    let server = fixture.server(ToolStrategy::Individual, qualified_auth());
+    let ran = send(
+        &server,
+        post("tools/call", call("todo-list", json!({})), Some(&token)),
+    )
+    .await;
+    assert_eq!(command_result(&ran.body)["success"], true, "{}", ran.text);
+
+    // Without a qualifier the metadata stays bare.
+    let bare = fixture.server(ToolStrategy::Individual, authorization());
+    let listed = send(&bare, post("tools/list", json!({}), Some(&token))).await;
+    let purge = listed.body["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "todo-purge")
+        .cloned()
+        .unwrap();
+    assert_eq!(purge["_meta"]["scopes"], json!(["todo:admin"]));
+}
+
+#[test]
+fn host_tool_definitions_name_scopes_qualified_and_unscoped_tools_stay_as_given() {
+    let qualifier = "api://todo/";
+    let fixture = fixture();
+    let authorization = Authorization::new(
+        metadata(),
+        verifier_with(rules().with_scope_qualifier(qualifier).unwrap()),
+    )
+    .unwrap();
+    let server = fixture
+        .server(ToolStrategy::Individual, authorization)
+        .with_tools(vec![
+            json!({ "name": "todo-list", "inputSchema": { "type": "object" } }),
+            json!({
+                "name": "todo-create",
+                "inputSchema": { "type": "object" },
+                "_meta": { "category": "todo" },
+            }),
+            json!({ "name": "info-ping", "inputSchema": { "type": "object" } }),
+        ]);
+    let tools = server.tools();
+    let tool = |name: &str| {
+        tools
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("{name} in {tools:?}"))
+    };
+    // A host's definition without `_meta` gets the declared scopes, qualified.
+    assert_eq!(
+        tool("todo-list")["_meta"],
+        json!({ "scopes": [format!("{qualifier}todo:read")] })
+    );
+    // One with other `_meta` keeps it beside them.
+    assert_eq!(
+        tool("todo-create")["_meta"],
+        json!({ "category": "todo", "scopes": [format!("{qualifier}todo:write")] })
+    );
+    // A command with no scopes is listed as given: no `_meta` is added, not even `null`.
+    assert!(
+        tool("info-ping").get("_meta").is_none(),
+        "{:?}",
+        tool("info-ping")
+    );
+}

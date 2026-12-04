@@ -515,7 +515,7 @@
 			"status": "yes",
 			"note": "([#3623](https://github.com/lushly-dev/afd/issues/3623), step A2; `ClaimProfile`, `JwtIssuer::with_profile`, `check_jws_header_for`, `check_claims_for`, `TokenRules::with_scope_qualifier`, `ProtectedResource::with_scope_qualifier`)",
 			"views": {
-				"auth-profiles": "([#3623](https://github.com/lushly-dev/afd/issues/3623), step A2; `ClaimProfile`, `JwtIssuer::with_profile`, `check_jws_header_for`, `check_claims_for`, `TokenRules::with_scope_qualifier`, `ProtectedResource::with_scope_qualifier`)"
+				"auth-profiles": "([#3623](https://github.com/lushly-dev/afd/issues/3623), step A2; `ClaimProfile`, `JwtIssuer::with_profile`, `check_jws_header_for`, `check_claims_for`, `TokenRules::with_scope_qualifier`, `ProtectedResource::with_scope_qualifier`; [#3995](https://github.com/lushly-dev/afd/issues/3995): `tools/list` `_meta.scopes` and `afd-detail` name scopes qualified)"
 			},
 			"evidence": [
 				"packages/rust/tests/authorization_cases.rs",

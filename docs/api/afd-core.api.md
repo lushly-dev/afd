@@ -752,7 +752,7 @@ export function collectStreamData<T>(stream: AsyncGenerator<StreamChunk<T>, void
 export function commandResultOutputSchema(dataSchema: JsonSchema): JsonSchema;
 export function commandToMcpTool<TInput, TOutput>(command: CommandDefinition<TInput, TOutput>): { _meta?: CommandToolMeta; name: string; description: string; inputSchema: { type: 'object'; properties: Record<string, JsonSchema>; required: string[]; }; };
 export function commandToolAnnotations(command: Pick<CommandDefinition, 'mutation' | 'destructive' | 'idempotency'>): CommandToolAnnotations | undefined;
-export function commandToolMeta(command: MetadataFields & { approval?: ApprovalPolicy<never>; outputBudget?: OutputBudget; }, outputSchema?: JsonSchema): CommandToolMeta | undefined;
+export function commandToolMeta(command: MetadataFields & { approval?: ApprovalPolicy<never>; outputBudget?: OutputBudget; }, outputSchema?: JsonSchema, scopeQualifier?: string): CommandToolMeta | undefined;
 export function commandsToMcpTools(commands: CommandDefinition[]): ReturnType<typeof commandToMcpTool>[];
 export function consumeStream<T>(stream: AsyncGenerator<StreamChunk<T>, void, unknown>, callbacks: StreamCallbacks<T>): Promise<CompleteChunk<T> | ErrorChunk>;
 export function createBatchRequest(commands: Array<Omit<BatchCommand, 'id'> & { id?: string; }>, options?: BatchOptions): BatchRequest;

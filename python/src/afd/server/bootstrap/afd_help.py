@@ -8,6 +8,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
 
+from afd.core.command_tools import qualified_scopes
 from afd.core.commands import (
     CommandContext,
     CommandDefinition,
@@ -86,6 +87,7 @@ async def _afd_help_handler(
     tool_strategy: str | None = None,
     first_class_tools: list[str] | None = None,
     context_fields: list[dict[str, Any]] | None = None,
+    scope_qualifier: str | None = None,
 ) -> CommandResult[AfdHelpOutput]:
     view = scope_view_of(context)
     all_commands = listed_commands(get_commands(), view)
@@ -117,7 +119,7 @@ async def _afd_help_handler(
             description=command.description,
             requires=command.requires or None,
             contexts=command.contexts or None,
-            scopes=list(command.scopes) if command.scopes else None,
+            scopes=qualified_scopes(command.scopes, scope_qualifier) if command.scopes else None,
             first_class=True if command.name in first_class else None,
         )
 
@@ -168,13 +170,16 @@ def create_afd_help_command(
     tool_strategy: str | None = None,
     first_class_tools: list[str] | None = None,
     context_fields: Sequence[ContextField] | None = None,
+    scope_qualifier: str | None = None,
 ) -> CommandDefinition:
     """Create the ``afd-help`` bootstrap command.
 
     A server passes its ``tool_strategy`` (reported as ``toolStrategy``), for the hybrid
     strategy its ``first_class_tools`` (reported as ``firstClassTools``, with ``firstClass:
     true`` on each of their entries), and its declared ``context_fields`` (reported as
-    ``contextFields``, as ``server/discover`` lists them). Each is omitted when not given.
+    ``contextFields``, as ``server/discover`` lists them). Each is omitted when not given. With
+    ``scope_qualifier`` (the server's), each command's ``scopes`` are named qualified
+    (``spec/authorization.md``, M6 "Tool metadata").
     """
     described = describe_context_fields(context_fields) if context_fields else None
 
@@ -189,7 +194,13 @@ def create_afd_help_command(
         except ValidationError as exc:
             return _input_validation_failure(AfdHelpInput, input, exc)
         return await _afd_help_handler(
-            parsed_input, context, get_commands, tool_strategy, first_class_tools, described
+            parsed_input,
+            context,
+            get_commands,
+            tool_strategy,
+            first_class_tools,
+            described,
+            scope_qualifier,
         )
 
     return CommandDefinition(

@@ -90,7 +90,10 @@ interface GroupedPiece {
 	acceptsConfirm: boolean;
 }
 
-function groupedPiece(cmd: ZodCommandDefinition, mode: ConfirmationMode | undefined): GroupedPiece {
+function groupedPiece(
+	cmd: ZodCommandDefinition,
+	options: Pick<ToolsListOptions, 'confirmations' | 'scopeQualifier'>
+): GroupedPiece {
 	const action = commandAction(cmd);
 	const branch = {
 		...commandInputSchema(cmd),
@@ -105,12 +108,12 @@ function groupedPiece(cmd: ZodCommandDefinition, mode: ConfirmationMode | undefi
 			command: cmd.name,
 			description: cmd.description,
 			inputSchema: commandInputSchema(cmd),
-			...commandToolMeta(cmd, cmd.outputJsonSchema),
+			...commandToolMeta(cmd, cmd.outputJsonSchema, options.scopeQualifier),
 		},
 		branch,
 		branchLength: branchJson.length,
 		hasRef: branchJson.includes('"$ref"'),
-		acceptsConfirm: acceptsConfirm(cmd, mode),
+		acceptsConfirm: acceptsConfirm(cmd, options.confirmations),
 	};
 }
 
@@ -187,6 +190,11 @@ export interface ToolsListOptions {
 	confirmations?: ConfirmationMode;
 	/** The hybrid strategy's first-class command names, in list order. */
 	firstClassTools?: readonly string[];
+	/**
+	 * The server's scope qualifier: each command's `_meta.scopes` is prefixed with it
+	 * (`spec/authorization.md`, M6 "Tool metadata"). Default: none, so they stay bare.
+	 */
+	scopeQualifier?: string;
 }
 
 /**
@@ -195,9 +203,9 @@ export interface ToolsListOptions {
  */
 function commandTool(
 	cmd: ZodCommandDefinition,
-	options: Pick<ToolsListOptions, 'outputSchema' | 'confirmations'>
+	options: Pick<ToolsListOptions, 'outputSchema' | 'confirmations' | 'scopeQualifier'>
 ): McpToolDefinition {
-	const meta = commandToolMeta(cmd, cmd.outputJsonSchema);
+	const meta = commandToolMeta(cmd, cmd.outputJsonSchema, options.scopeQualifier);
 	const annotations = commandToolAnnotations(cmd);
 	const outputSchema =
 		options.outputSchema !== false && cmd.outputJsonSchema
@@ -275,7 +283,7 @@ export function getToolsList(
 	const groupedTools = Array.from(groups, ([groupName, groupCmds]) =>
 		groupedTool(
 			groupName,
-			groupCmds.map((cmd) => groupedPiece(cmd, options.confirmations))
+			groupCmds.map((cmd) => groupedPiece(cmd, options))
 		)
 	);
 
@@ -348,7 +356,7 @@ export function createToolsList(
 	const pieceOf = (cmd: ZodCommandDefinition): GroupedPiece => {
 		let piece = pieces.get(cmd);
 		if (!piece) {
-			piece = groupedPiece(cmd, options.confirmations);
+			piece = groupedPiece(cmd, options);
 			pieces.set(cmd, piece);
 		}
 		return piece;

@@ -822,6 +822,12 @@ class MCPServer:
         )
         self._first_class_checked = True
 
+    def _scope_qualifier(self) -> str | None:
+        """The configured scope qualifier, which tool metadata prefixes to each command's scopes
+        (``spec/authorization.md``, M6 "Tool metadata"); none without authorization."""
+        layer = self._auth_layer
+        return layer.protected_resource.scope_qualifier if layer is not None else None
+
     def _get_bootstrap_commands(self) -> list[CommandDefinition]:
         if self._bootstrap_commands is None:
             options: dict[str, Any] = {
@@ -835,6 +841,7 @@ class MCPServer:
             if self.config.context_fields:
                 options["context_fields"] = list(self.config.context_fields)
             options["include_discovery"] = self.config.bootstrap
+            options["scope_qualifier"] = self._scope_qualifier()
             if self.config.contexts:
                 options["get_contexts"] = self.list_contexts
                 options["context_state"] = self._context_state
@@ -1531,6 +1538,7 @@ class MCPServer:
                     get_scope_view=self._current_scope_view,
                     max_batch_size=self.config.max_batch_size,
                     max_batch_parallelism=self.config.max_batch_parallelism,
+                    scope_qualifier=self._scope_qualifier(),
                     **lane.router_deps(self, _CURRENT_REQUEST.get),
                 )
             )
@@ -1626,6 +1634,7 @@ class MCPServer:
             self._confirmations,
             tuple(first_class) if first_class is not None else None,
             self.config.advertise_output_schema,
+            self._scope_qualifier(),
         )
         cached = self._tool_lists.get(key)
         if cached is None or cached.group_by is not self.config.group_by:
@@ -1640,6 +1649,7 @@ class MCPServer:
                     confirmations=self._confirmations,
                     first_class_tools=first_class,
                     output_schema=self.config.advertise_output_schema,
+                    scope_qualifier=self._scope_qualifier(),
                 ),
                 self.config.group_by,
             )
