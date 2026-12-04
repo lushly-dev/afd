@@ -1262,6 +1262,27 @@ function checkScheduleExpr(file, where, expr, schedules, problems) {
 	}
 }
 
+/**
+ * Keys a job's steps for matching across the base and the change: its name, else its `run`,
+ * else its `uses`, else its index. Two steps can share a key (two checkouts of one pin guarded
+ * by different events), so a repeated key gets its occurrence after a NUL, which no YAML key
+ * holds, and each step is matched with the step in the same place among those sharing its key.
+ *
+ * @param {Array<{ name?: string, run?: string, uses?: string, index: number }>} steps
+ * @returns {Map<object, string>}
+ */
+export function stepKeys(steps) {
+	const seen = new Map();
+	const keys = new Map();
+	for (const s of steps) {
+		const base = s.name ?? s.run ?? s.uses ?? String(s.index);
+		const n = (seen.get(base) ?? 0) + 1;
+		seen.set(base, n);
+		keys.set(s, n === 1 ? base : `${base}\u0000${n}`);
+	}
+	return keys;
+}
+
 export function checkWorkflowsAndEntries({
 	root = null,
 	currentWorkflows,
@@ -1432,19 +1453,16 @@ export function checkWorkflowsAndEntries({
 
 			// Step-level event conditions on existing jobs (including renamed steps).
 			const beforeStepsByKey = new Map();
-			for (const s of beforeJob?.steps ?? []) {
-				const key = s.name ?? s.run ?? s.uses ?? String(s.index);
-				if (!beforeStepsByKey.has(key)) beforeStepsByKey.set(key, s);
-			}
-			const afterStepKeys = new Set(
-				afterJob.steps.map((s) => s.name ?? s.run ?? s.uses ?? String(s.index))
-			);
+			const beforeKeys = stepKeys(beforeJob?.steps ?? []);
+			for (const s of beforeJob?.steps ?? []) beforeStepsByKey.set(beforeKeys.get(s), s);
+			const afterKeys = stepKeys(afterJob.steps);
+			const afterStepKeys = new Set(afterKeys.values());
 			const removedSteps = [...beforeStepsByKey.keys()].filter((k) => !afterStepKeys.has(k));
 
 			for (const step of afterJob.steps) {
 				const afterStepIf = normalizeExpr(step.if);
 				if (!afterStepIf || !EVENT_REF.test(afterStepIf)) continue;
-				const key = step.name ?? step.run ?? step.uses ?? String(step.index);
+				const key = afterKeys.get(step);
 				const prevStep = beforeStepsByKey.get(key);
 				const beforeStepIf = normalizeExpr(prevStep?.if ?? null);
 				if (afterStepIf === beforeStepIf) continue;

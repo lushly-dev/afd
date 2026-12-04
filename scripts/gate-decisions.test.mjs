@@ -1687,6 +1687,38 @@ jobs:
 		assert.match(problems, /liston\.yml: job "t" step "Run" added or narrowed event condition/);
 	});
 
+	it('matches steps that share a key by their place, not by the first of them', () => {
+		const twoCheckouts = (secondIf) => `name: Queue
+on: [push, merge_group]
+jobs:
+  queue:
+    runs-on: ubuntu-latest
+    steps:
+      - if: github.event_name == 'merge_group'
+        uses: actions/checkout@v7
+      - if: ${secondIf}
+        uses: actions/checkout@v7
+      - run: node queue.mjs
+`;
+		const before = twoCheckouts("github.event_name == 'push'");
+		const unchanged = workflowRepo({ 'queue.yml': before });
+		writeFileSync(
+			join(unchanged.dir, '.github/workflows/queue.yml'),
+			before.replace('node queue.mjs', 'node queue.mjs --quiet')
+		);
+		assert.deepEqual(unchanged.check().problems, []);
+
+		const narrowed = workflowRepo({ 'queue.yml': before });
+		writeFileSync(
+			join(narrowed.dir, '.github/workflows/queue.yml'),
+			twoCheckouts("github.event_name == 'push' && github.ref == 'refs/heads/main'")
+		);
+		assert.match(
+			narrowed.check().problems.join('\n'),
+			/queue\.yml: job "queue" step .* added or narrowed event condition/
+		);
+	});
+
 	it('refuses renamed job/step with event if, types narrowing, and enforces check scope', () => {
 		const repo = workflowRepo();
 		const wfPath = join(repo.dir, '.github/workflows/shed.yml');
