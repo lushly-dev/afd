@@ -15,7 +15,7 @@ use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler};
 use serde_json::{json, Value};
 
-use crate::commands::Visibility;
+use crate::commands::{BoxFuture, Visibility};
 use crate::context_fields::AFD_CONTEXT_FIELDS_META_KEY;
 
 use super::{authz, internal, panic_guard, router, tasks, McpServer, ResourceCaller};
@@ -70,7 +70,7 @@ impl ServerHandler for McpServer {
     ) -> Result<ListToolsResult, ErrorData> {
         self.run_guarded(
             &context,
-            panic_guard::guard_request(async {
+            Box::pin(panic_guard::guard_request(async {
                 let credentials = authz::check_request(self, &context)?;
                 self.validate_strategy().map_err(internal)?;
                 self.validate_task_commands().map_err(internal)?;
@@ -103,7 +103,7 @@ impl ServerHandler for McpServer {
                     "cacheScope": cache_scope,
                 }))
                 .map_err(internal)
-            }),
+            })),
         )
         .await
     }
@@ -113,21 +113,24 @@ impl ServerHandler for McpServer {
         request: InitializeRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<InitializeResult, ErrorData> {
-        self.run_guarded(&context, async {
-            authz::check_request(self, &context)?;
-            context.peer.set_peer_info(request.clone());
-            let mut result = self.negotiate_initialize(&request)?;
-            if !self.declares_tasks_to(&context) {
-                tasks::without_tasks(&mut result.capabilities);
-            }
-            let contract =
-                serde_json::to_value(self.server_contract(&context)).map_err(internal)?;
-            result
-                .meta
-                .get_or_insert_with(MetaObject::new)
-                .insert(crate::CONTRACT_META_KEY.to_owned(), contract);
-            Ok(result)
-        })
+        self.run_guarded(
+            &context,
+            Box::pin(async {
+                authz::check_request(self, &context)?;
+                context.peer.set_peer_info(request.clone());
+                let mut result = self.negotiate_initialize(&request)?;
+                if !self.declares_tasks_to(&context) {
+                    tasks::without_tasks(&mut result.capabilities);
+                }
+                let contract =
+                    serde_json::to_value(self.server_contract(&context)).map_err(internal)?;
+                result
+                    .meta
+                    .get_or_insert_with(MetaObject::new)
+                    .insert(crate::CONTRACT_META_KEY.to_owned(), contract);
+                Ok(result)
+            }),
+        )
         .await
     }
 
@@ -135,40 +138,43 @@ impl ServerHandler for McpServer {
         &self,
         context: RequestContext<RoleServer>,
     ) -> Result<DiscoverResult, ErrorData> {
-        self.run_guarded(&context, async {
-            authz::check_request(self, &context)?;
-            self.validate_strategy().map_err(internal)?;
-            self.validate_task_commands().map_err(internal)?;
-            self.check_request_instances().map_err(internal)?;
-            let mut info = self.get_info();
-            if !self.declares_tasks_to(&context) {
-                tasks::without_tasks(&mut info.capabilities);
-            }
-            let mut result = DiscoverResult::from_server_info(
-                self.supported_protocol_versions().into_owned(),
-                info,
-            )
-            .with_ttl_ms(self.tools_list_ttl_ms())
-            .with_cache_scope(CacheScope::Public);
-            let contract =
-                serde_json::to_value(self.server_contract(&context)).map_err(internal)?;
-            result
-                .meta
-                .get_or_insert_with(MetaObject::new)
-                .insert(crate::CONTRACT_META_KEY.to_owned(), contract);
-            // The declared context fields (`spec/context-fields.md`, "Discovery"), next to the
-            // `serverInfo` that `from_server_info` puts in `_meta`. Not in `initialize`, as in
-            // TypeScript.
-            let fields = self.inner.registry.context_fields();
-            if !fields.is_empty() {
-                let described = serde_json::to_value(fields).map_err(internal)?;
+        self.run_guarded(
+            &context,
+            Box::pin(async {
+                authz::check_request(self, &context)?;
+                self.validate_strategy().map_err(internal)?;
+                self.validate_task_commands().map_err(internal)?;
+                self.check_request_instances().map_err(internal)?;
+                let mut info = self.get_info();
+                if !self.declares_tasks_to(&context) {
+                    tasks::without_tasks(&mut info.capabilities);
+                }
+                let mut result = DiscoverResult::from_server_info(
+                    self.supported_protocol_versions().into_owned(),
+                    info,
+                )
+                .with_ttl_ms(self.tools_list_ttl_ms())
+                .with_cache_scope(CacheScope::Public);
+                let contract =
+                    serde_json::to_value(self.server_contract(&context)).map_err(internal)?;
                 result
                     .meta
                     .get_or_insert_with(MetaObject::new)
-                    .insert(AFD_CONTEXT_FIELDS_META_KEY.to_owned(), described);
-            }
-            Ok(result)
-        })
+                    .insert(crate::CONTRACT_META_KEY.to_owned(), contract);
+                // The declared context fields (`spec/context-fields.md`, "Discovery"), next to the
+                // `serverInfo` that `from_server_info` puts in `_meta`. Not in `initialize`, as in
+                // TypeScript.
+                let fields = self.inner.registry.context_fields();
+                if !fields.is_empty() {
+                    let described = serde_json::to_value(fields).map_err(internal)?;
+                    result
+                        .meta
+                        .get_or_insert_with(MetaObject::new)
+                        .insert(AFD_CONTEXT_FIELDS_META_KEY.to_owned(), described);
+                }
+                Ok(result)
+            }),
+        )
         .await
     }
 
@@ -177,10 +183,13 @@ impl ServerHandler for McpServer {
         request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
-        self.run_guarded(&context, async {
-            let caller = ResourceCaller::new(authz::check_request(self, &context)?);
-            self.serve_list_resources(request, &context, &caller).await
-        })
+        self.run_guarded(
+            &context,
+            Box::pin(async {
+                let caller = ResourceCaller::new(authz::check_request(self, &context)?);
+                self.serve_list_resources(request, &context, &caller).await
+            }),
+        )
         .await
     }
 
@@ -189,10 +198,13 @@ impl ServerHandler for McpServer {
         request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListResourceTemplatesResult, ErrorData> {
-        self.run_guarded(&context, async {
-            authz::check_request(self, &context)?;
-            self.serve_list_resource_templates(request, &context).await
-        })
+        self.run_guarded(
+            &context,
+            Box::pin(async {
+                authz::check_request(self, &context)?;
+                self.serve_list_resource_templates(request, &context).await
+            }),
+        )
         .await
     }
 
@@ -201,10 +213,13 @@ impl ServerHandler for McpServer {
         request: ReadResourceRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
-        self.run_guarded(&context, async {
-            let caller = ResourceCaller::new(authz::check_request(self, &context)?);
-            self.serve_read_resource(request, &context, &caller).await
-        })
+        self.run_guarded(
+            &context,
+            Box::pin(async {
+                let caller = ResourceCaller::new(authz::check_request(self, &context)?);
+                self.serve_read_resource(request, &context, &caller).await
+            }),
+        )
         .await
     }
 
@@ -213,11 +228,14 @@ impl ServerHandler for McpServer {
         request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListSkillsResult, ErrorData> {
-        self.run_guarded(&context, async {
-            authz::check_request(self, &context)?;
-            let cursor = request.as_ref().and_then(|request| request.cursor.as_ref());
-            self.serve_list_skills(cursor, &context)
-        })
+        self.run_guarded(
+            &context,
+            Box::pin(async {
+                authz::check_request(self, &context)?;
+                let cursor = request.as_ref().and_then(|request| request.cursor.as_ref());
+                self.serve_list_skills(cursor, &context)
+            }),
+        )
         .await
     }
 
@@ -226,10 +244,13 @@ impl ServerHandler for McpServer {
         request: GetSkillRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<GetSkillResult, ErrorData> {
-        self.run_guarded(&context, async {
-            authz::check_request(self, &context)?;
-            self.serve_get_skill(&request.uri, &context)
-        })
+        self.run_guarded(
+            &context,
+            Box::pin(async {
+                authz::check_request(self, &context)?;
+                self.serve_get_skill(&request.uri, &context)
+            }),
+        )
         .await
     }
 
@@ -238,10 +259,13 @@ impl ServerHandler for McpServer {
         request: ReadResourceDirectoryRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceDirectoryResult, ErrorData> {
-        self.run_guarded(&context, async {
-            authz::check_request(self, &context)?;
-            self.serve_read_directory(&request.uri, &context)
-        })
+        self.run_guarded(
+            &context,
+            Box::pin(async {
+                authz::check_request(self, &context)?;
+                self.serve_read_directory(&request.uri, &context)
+            }),
+        )
         .await
     }
 
@@ -250,10 +274,13 @@ impl ServerHandler for McpServer {
         request: CustomRequest,
         context: RequestContext<RoleServer>,
     ) -> Result<CustomResult, ErrorData> {
-        self.run_guarded(&context, async {
-            authz::check_request(self, &context)?;
-            self.serve_custom_request(request, &context).await
-        })
+        self.run_guarded(
+            &context,
+            Box::pin(async {
+                authz::check_request(self, &context)?;
+                self.serve_custom_request(request, &context).await
+            }),
+        )
         .await
     }
 
@@ -262,17 +289,8 @@ impl ServerHandler for McpServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        self.run_guarded(&context, async {
-            if let Err(message) = self
-                .validate_strategy()
-                .and_then(|()| self.validate_task_commands())
-                .and_then(|()| self.check_request_instances())
-            {
-                return Err(internal(message));
-            }
-            panic_guard::guard_call(router::route(self, &request, &context)).await
-        })
-        .await
+        self.run_guarded(&context, self.routed_call(&request, &context))
+            .await
     }
 
     async fn get_task(
@@ -282,7 +300,9 @@ impl ServerHandler for McpServer {
     ) -> Result<GetTaskResult, ErrorData> {
         self.run_guarded(
             &context,
-            panic_guard::guard_request(self.serve_get_task(request, &context)),
+            Box::pin(panic_guard::guard_request(
+                self.serve_get_task(request, &context),
+            )),
         )
         .await
     }
@@ -294,7 +314,9 @@ impl ServerHandler for McpServer {
     ) -> Result<(), ErrorData> {
         self.run_guarded(
             &context,
-            panic_guard::guard_request(self.serve_update_task(request, &context)),
+            Box::pin(panic_guard::guard_request(
+                self.serve_update_task(request, &context),
+            )),
         )
         .await
     }
@@ -306,9 +328,33 @@ impl ServerHandler for McpServer {
     ) -> Result<(), ErrorData> {
         self.run_guarded(
             &context,
-            panic_guard::guard_request(self.serve_cancel_task(request, &context)),
+            Box::pin(panic_guard::guard_request(
+                self.serve_cancel_task(request, &context),
+            )),
         )
         .await
+    }
+}
+
+impl McpServer {
+    /// A `tools/call`'s checks and route, boxed by a plain function so that `call_tool`'s own
+    /// poll frame never holds the guarded router future (about 22 KiB in a debug build) while
+    /// building it; [`McpServer::run_guarded`] takes it boxed (#2309, #3992).
+    fn routed_call<'a>(
+        &'a self,
+        request: &'a CallToolRequestParams,
+        context: &'a RequestContext<RoleServer>,
+    ) -> BoxFuture<'a, Result<CallToolResponse, ErrorData>> {
+        Box::pin(async move {
+            if let Err(message) = self
+                .validate_strategy()
+                .and_then(|()| self.validate_task_commands())
+                .and_then(|()| self.check_request_instances())
+            {
+                return Err(internal(message));
+            }
+            panic_guard::guard_call(router::route(self, request, context)).await
+        })
     }
 }
 
@@ -343,6 +389,72 @@ fn admit_requires(tools: &mut [Value], known: &Visibility) {
             for action in actions {
                 admit(action, known);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The size of the future `handler` returns, without building its arguments.
+    fn future_size<'a, A, B, F: std::future::Future>(
+        _handler: impl FnOnce(&'a McpServer, A, B) -> F,
+    ) -> usize {
+        std::mem::size_of::<F>()
+    }
+
+    /// `rmcp` holds a handler's future inline in its own, so a handler that held a request's
+    /// whole future inline grew every frame polling it: a stdio `tools/call` overflowed the
+    /// 1 MiB main-thread stack of a Windows debug build (#2309, #3992). Each must stay small.
+    #[test]
+    fn handler_futures_hold_the_request_future_boxed() {
+        const BOUND: usize = 4096;
+        let sizes = [
+            (
+                "call_tool",
+                future_size(
+                    |server,
+                     request: CallToolRequestParams,
+                     context: RequestContext<RoleServer>| {
+                        ServerHandler::call_tool(server, request, context)
+                    },
+                ),
+            ),
+            (
+                "list_tools",
+                future_size(
+                    |server,
+                     request: Option<PaginatedRequestParams>,
+                     context: RequestContext<RoleServer>| {
+                        ServerHandler::list_tools(server, request, context)
+                    },
+                ),
+            ),
+            (
+                "initialize",
+                future_size(
+                    |server,
+                     request: InitializeRequestParams,
+                     context: RequestContext<RoleServer>| {
+                        ServerHandler::initialize(server, request, context)
+                    },
+                ),
+            ),
+            (
+                "get_task",
+                future_size(
+                    |server, request: GetTaskParams, context: RequestContext<RoleServer>| {
+                        ServerHandler::get_task(server, request, context)
+                    },
+                ),
+            ),
+        ];
+        for (handler, size) in sizes {
+            assert!(
+                size <= BOUND,
+                "{handler}'s future is {size} bytes, over {BOUND}"
+            );
         }
     }
 }

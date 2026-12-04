@@ -783,15 +783,15 @@ impl McpServer {
         Ok(collapse_boxed_guards(guards).map(Arc::from))
     }
 
-    async fn run_guarded<T, F>(
+    /// Run one request's `future` under the server's lifecycle guards, acquired before it is
+    /// first polled. `future` comes boxed, so neither this future nor the handler's holds it
+    /// inline: a `tools/call`'s is about 22 KiB in a debug build, and held inline it overflowed
+    /// the 1 MiB main-thread stack of a Windows debug build (#2309, #3992).
+    async fn run_guarded<T>(
         &self,
         context: &RequestContext<RoleServer>,
-        future: F,
-    ) -> Result<T, ErrorData>
-    where
-        F: std::future::Future<Output = Result<T, ErrorData>>,
-    {
-        let future = Box::pin(future);
+        future: crate::commands::BoxFuture<'_, Result<T, ErrorData>>,
+    ) -> Result<T, ErrorData> {
         let serve_guard: Option<Arc<dyn std::any::Any + Send + Sync>> = self
             .acquire_serve_guard()
             .map_err(|message| ErrorData::internal_error(message, None))?
