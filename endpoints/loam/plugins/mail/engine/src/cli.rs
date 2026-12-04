@@ -330,63 +330,42 @@ fn parse_command_args(
     Ok(Ok((input, out_path)))
 }
 
-/// Checks whether `--out <path>` can be used on this platform and that no file
-/// exists there yet, before asking the person or creating a token.
+/// Checks that `--out <path>` names a new file in a directory that exists,
+/// before asking the person or creating a token.
 fn check_token_out_path(path: &std::path::Path, err: &mut dyn Write) -> std::io::Result<bool> {
-    #[cfg(not(unix))]
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+        && !parent.is_dir()
     {
-        let _ = path;
         writeln!(
             err,
-            "{PROGRAM}: `--out` is refused on this platform because owner-only file access lists are not yet supported; omit `--out` to print the token once."
+            "{PROGRAM}: parent directory `{}` does not exist for `--out`.",
+            parent.display()
         )?;
-        Ok(false)
+        return Ok(false);
     }
-    #[cfg(unix)]
-    {
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-            && !parent.is_dir()
-        {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => {
             writeln!(
                 err,
-                "{PROGRAM}: parent directory `{}` does not exist for `--out`.",
-                parent.display()
+                "{PROGRAM}: `{}` already exists; `--out` refuses to overwrite an existing file.",
+                path.display()
             )?;
-            return Ok(false);
+            Ok(false)
         }
-        match std::fs::symlink_metadata(path) {
-            Ok(_) => {
-                writeln!(
-                    err,
-                    "{PROGRAM}: `{}` already exists; `--out` refuses to overwrite an existing file.",
-                    path.display()
-                )?;
-                Ok(false)
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
-            Err(error) => {
-                writeln!(
-                    err,
-                    "{PROGRAM}: cannot inspect `{}`: {error}",
-                    path.display()
-                )?;
-                Ok(false)
-            }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(error) => {
+            writeln!(
+                err,
+                "{PROGRAM}: cannot inspect `{}`: {error}",
+                path.display()
+            )?;
+            Ok(false)
         }
     }
 }
 
-/// Reserves a brand-new `0600` file at `path` (atomically via `create_new(true)`)
-/// before issuing the token so concurrent creation or permission errors fail
-/// before any active credential is created.
-#[cfg(unix)]
-fn reserve_token_out_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
-    crate::home::private_file().create_new(true).open(path)
-}
-
-/// Writes `secret` into a previously reserved `0600` file and syncs it to disk.
-#[cfg(unix)]
+/// Writes `secret` into the file `--out` reserved and syncs it to disk.
 fn finish_token_out_file(file: &mut std::fs::File, secret: &str) -> std::io::Result<()> {
     file.write_all(secret.as_bytes())?;
     file.sync_all()?;
@@ -577,16 +556,14 @@ fn run_command(
                     }
                     kept = Some((ask.key, before));
                 }
-                // Reserve the `--out` file atomically (`0600`, `create_new`)
+                // Reserve the `--out` file, new and its owner's alone,
                 // right before issuing the token so concurrent creation or
                 // permission errors fail before any active token is stored.
-                #[cfg(unix)]
                 let mut reserved_out: Option<std::fs::File> = None;
-                #[cfg(unix)]
                 if name == crate::tokens::CREATE
                     && let Some(path) = token_out.as_deref()
                 {
-                    match reserve_token_out_file(path) {
+                    match crate::home::create_private_file(path) {
                         Ok(file) => reserved_out = Some(file),
                         Err(error) => {
                             writeln!(
@@ -611,7 +588,6 @@ fn run_command(
                 if let Some(finished) = finished {
                     result = finished;
                 }
-                #[cfg(unix)]
                 if let Some(path) = token_out.as_deref()
                     && (interrupted || !result.success)
                 {
@@ -655,7 +631,6 @@ fn run_command(
                     }
                     return Ok(EXIT_INTERRUPTED);
                 }
-                #[cfg(unix)]
                 if result.success
                     && name == crate::tokens::CREATE
                     && let (Some(path), Some(mut file)) =
@@ -717,7 +692,7 @@ fn run_command(
         details.remove("approvalToken");
     }
     if result.success && name == crate::tokens::CREATE && token_out.is_some() {
-        // On Unix, `--out` is reserved before the held retry and written
+        // `--out` is reserved before the held retry and written
         // directly in the approval branch above; never print a secret if
         // `mail-token-create` ever returns without passing through a hold.
         writeln!(

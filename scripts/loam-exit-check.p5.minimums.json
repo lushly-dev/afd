@@ -4,7 +4,7 @@
 		"Milestones A, B and C's counts were set from the manual runs on main in `observed` using --print-minimums.",
 		"After that, when exit tests are added or removed on purpose, run the check on runs that have them with --print-minimums and copy the counts it prints here in the same pull request, saying why each changed."
 	],
-	"observed": "Milestone A: manual runs on main at b5efe6f6 (2026-11-26): loam.yml 45822277634, ci.yml 45822283163, loam-desktop.yml 45822288786. Each count is what --print-minimums printed, except P5-A8's desktopWindows: that run's Windows job failed one of its three P5-A8 tests on a stale element (the panel redrew its cards between finding and clicking Decline), fixed in #2657, so its minimum is the three the file holds, as on Linux. Milestone B: manual runs on main at 62bda26e (2026-11-29 Pacific / 2026-11-30 UTC; all four workflows succeeded on attempt 1 with zero retries; every job succeeded except ci.yml's Pull request title, skipped by design on workflow_dispatch): loam.yml 46335217639, ci.yml 46335220972, loam-desktop.yml 46335223999, loam-plugins.yml 46335227157; every count in `b` is what --print-minimums printed. Milestone C & Phase 5 exit: manual runs on main at 8d30b54a (2026-11-30): loam.yml 46486463628 (attempt 1, all 8 jobs success), ci.yml 46486469290 (attempt 1, Node 22/24/26 success, Pull request title skipped by design), loam-desktop.yml 46486475903 (attempt 2 after Windows D52 S1 hosted-runner noise #3592; Linux and macOS attempt 1, Windows attempt 2 all success), loam-plugins.yml 46486482132 (attempt 1, all 6 jobs success); every count in `c` is what --print-minimums printed.",
+	"observed": "Milestone A: manual runs on main at b5efe6f6 (2026-11-26): loam.yml 45822277634, ci.yml 45822283163, loam-desktop.yml 45822288786. Each count is what --print-minimums printed, except P5-A8's desktopWindows: that run's Windows job failed one of its three P5-A8 tests on a stale element (the panel redrew its cards between finding and clicking Decline), fixed in #2657, so its minimum is the three the file holds, as on Linux. Milestone B: manual runs on main at 62bda26e (2026-11-29 Pacific / 2026-11-30 UTC; all four workflows succeeded on attempt 1 with zero retries; every job succeeded except ci.yml's Pull request title, skipped by design on workflow_dispatch): loam.yml 46335217639, ci.yml 46335220972, loam-desktop.yml 46335223999, loam-plugins.yml 46335227157; every count in `b` is what --print-minimums printed. Milestone C & Phase 5 exit: manual runs on main at 8d30b54a (2026-11-30): loam.yml 46486463628 (attempt 1, all 8 jobs success), ci.yml 46486469290 (attempt 1, Node 22/24/26 success, Pull request title skipped by design), loam-desktop.yml 46486475903 (attempt 2 after Windows D52 S1 hosted-runner noise #3592; Linux and macOS attempt 1, Windows attempt 2 all success), loam-plugins.yml 46486482132 (attempt 1, all 6 jobs success); every count in `c` is what --print-minimums printed. Since then (#3575): A9 is seven in each desktop job, as loam-desktop.yml 47317075457 (2026-12-04, a manual run on the branch at 7fca1f0b3) has it. The Windows job runs test/mail.test.ts now, and the seventh, A-T5, was added to that file after milestone A's runs; it counts by its describe's title.",
 	"minimums": {
 		"a": {
 			"A1": {
@@ -43,7 +43,8 @@
 				"desktopWindows": 3
 			},
 			"A9": {
-				"desktopLinux": 6
+				"desktopLinux": 7,
+				"desktopWindows": 7
 			}
 		},
 		"b": {

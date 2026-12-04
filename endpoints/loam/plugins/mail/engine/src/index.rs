@@ -337,25 +337,23 @@ impl Index {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use std::os::unix::fs::PermissionsExt;
-
     use super::Index;
+    use crate::home::private::{assert_private_dir, open_to_others};
 
     #[test]
     fn its_directory_is_the_owners_alone_new_or_found_open() {
         let parent = tempfile::tempdir().unwrap();
-        let mode = |path: &std::path::Path| path.metadata().unwrap().permissions().mode() & 0o777;
         let made = parent.path().join("made");
         drop(Index::open(&made).unwrap());
-        assert_eq!(mode(&made), 0o700);
+        assert_private_dir(&made);
         let found = parent.path().join("found");
         std::fs::create_dir(&found).unwrap();
-        std::fs::set_permissions(&found, std::fs::Permissions::from_mode(0o755)).unwrap();
+        open_to_others(&found);
         drop(Index::open(&found).unwrap());
-        assert_eq!(mode(&found), 0o700);
+        assert_private_dir(&found);
     }
 }

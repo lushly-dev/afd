@@ -417,6 +417,14 @@ impl Store {
     fn open_with(home: &Home, migrations: &[&str]) -> Result<Self, StoreError> {
         let lock = home.lock()?;
         let log = Log::open(home.blobs())?;
+        // The database and its write-ahead log are closed to others before
+        // SQLite writes anything more to them, and again once it has made them.
+        let restrict_database = || {
+            ["sqlite3", "sqlite3-wal", "sqlite3-shm"]
+                .iter()
+                .try_for_each(|ending| restrict_to_owner(&home.database().with_extension(ending)))
+        };
+        restrict_database()?;
         let mut connection = Connection::open(home.database())?;
         restrict_to_owner(&home.database())?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
@@ -456,10 +464,7 @@ impl Store {
             // once for pre-bearer `/health` verification (amendment 5.1/5.2).
             tokens::ensure_proof_key(&connection, wall_clock())?;
         }
-        // The write-ahead log and its index take the database file's mode
-        // when SQLite creates them; this covers ones left from before.
-        restrict_to_owner(&home.database().with_extension("sqlite3-wal"))?;
-        restrict_to_owner(&home.database().with_extension("sqlite3-shm"))?;
+        restrict_database()?;
         Ok(Self {
             connection,
             log,
@@ -1362,18 +1367,12 @@ fn count(value: i64) -> u64 {
 /// SQLite creates its files with the process's default mode, inside a
 /// directory only the owner can enter.
 fn restrict_to_owner(path: &std::path::Path) -> Result<(), StoreError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        match std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(StoreError::Home(HomeError::Io(error))),
+    match crate::home::make_private_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(StoreError::Home(HomeError::Io(error)))
         }
+        _ => Ok(()),
     }
-    #[cfg(not(unix))]
-    let _ = path;
-    Ok(())
 }
 
 #[cfg(test)]

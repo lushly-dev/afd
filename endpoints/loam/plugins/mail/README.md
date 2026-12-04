@@ -124,8 +124,7 @@ for the full contract.
    loam-mail serve --port 7461
    ```
 
-2. At the engine's terminal on macOS, mint an approver token for Loam and approve the hold
-   (`--out` is refused on Windows):
+2. At the engine's terminal on macOS, mint an approver token for Loam and approve the hold:
 
    ```sh
    loam-mail mail-token-create '{"name":"Loam","role":"approver"}' --out <token-file>
@@ -309,7 +308,7 @@ for the full contract.
 
    `mounts.json` holds the copied bearer and must remain private to the person.
 
-Loam's desktop suite mounts the engine with this entry on every Linux run (`test/mail.test.ts`, P5-A9),
+Loam's desktop suite mounts the engine with this entry on every Linux and Windows run (`test/mail.test.ts`, P5-A9),
 against a test build seeded by `loam-mail test-world --seed loam-desktop`, with the mail app beside it.
 
 ## Plugin bundle & no-terminal pairing (Loam step 9)

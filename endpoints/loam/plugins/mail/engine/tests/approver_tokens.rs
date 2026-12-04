@@ -23,6 +23,9 @@ use loam_mail::store::{Store, TokenRole};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+#[path = "support/private.rs"]
+mod private;
+
 const PORT: u16 = 4322;
 const CLI_TOKEN: &str = "lmail_cli_f1_test";
 const GOOD_HOST: &str = "127.0.0.1:4322";
@@ -224,7 +227,7 @@ fn held_test_setup() -> (Setup, Arc<AtomicUsize>) {
 
 /// F-T1: Approver tokens are made only at the terminal, carry the exact summary,
 /// prefix `lmail_approver_`, stored hash + role, never journaled, and `--out`
-/// obeys the Unix `0600` new-file rule and Windows refusal.
+/// makes a new file that is its owner's alone.
 #[test]
 fn ft1_approver_tokens_are_made_only_at_the_terminal() {
     let setup = setup();
@@ -330,7 +333,7 @@ fn ft1_approver_tokens_are_made_only_at_the_terminal() {
         "prefix leaked to journal"
     );
 
-    // 4. `--out <file>` behavior per platform.
+    // 4. `--out <file>` holds the token, in a new file that is its owner's alone.
     let out_file = setup.dir.path().join("approver.tok");
     let args = vec![
         "mail-token-create".to_string(),
@@ -353,65 +356,49 @@ fn ft1_approver_tokens_are_made_only_at_the_terminal() {
     )
     .unwrap();
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(code, EXIT_OK, "{}", String::from_utf8_lossy(&err));
-        let out_text = String::from_utf8(out).unwrap();
-        let file_secret = std::fs::read_to_string(&out_file).unwrap();
-        assert!(file_secret.starts_with("lmail_approver_"));
-        assert!(
-            !out_text.contains(&file_secret),
-            "secret must not be printed"
-        );
-        assert!(!out_text.contains("lmail_approver_"));
-        let parsed: Value = serde_json::from_str(&out_text).unwrap();
-        assert!(parsed["data"].get("secret").is_none());
-        assert_eq!(parsed["data"]["out"], out_file.display().to_string());
-        let mode = std::fs::metadata(&out_file).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600, "token file must be 0600");
-        // Journal must not hold the `--out` path.
-        let journal = std::fs::read_to_string(loam_mail::journal::path(&setup.home)).unwrap();
-        assert!(!journal.contains(&out_file.display().to_string()));
-        assert!(!journal.contains(&file_secret));
+    assert_eq!(code, EXIT_OK, "{}", String::from_utf8_lossy(&err));
+    let out_text = String::from_utf8(out).unwrap();
+    let file_secret = std::fs::read_to_string(&out_file).unwrap();
+    assert!(file_secret.starts_with("lmail_approver_"));
+    assert!(
+        !out_text.contains(&file_secret),
+        "secret must not be printed"
+    );
+    assert!(!out_text.contains("lmail_approver_"));
+    let parsed: Value = serde_json::from_str(&out_text).unwrap();
+    assert!(parsed["data"].get("secret").is_none());
+    assert_eq!(parsed["data"]["out"], out_file.display().to_string());
+    private::assert_private_file(&out_file);
+    // Journal must not hold the `--out` path.
+    let journal = std::fs::read_to_string(loam_mail::journal::path(&setup.home)).unwrap();
+    let path = serde_json::to_string(&out_file.display().to_string()).unwrap();
+    assert!(!journal.contains(path.trim_matches('"')));
+    assert!(!journal.contains(&file_secret));
 
-        // Existing file is refused before asking.
-        let args_again = vec![
-            "mail-token-create".to_string(),
-            r#"{"name":"LoamOut2","role":"approver"}"#.to_string(),
-            "--out".to_string(),
-            out_file.display().to_string(),
-        ];
-        let (mut out2, mut err2) = (Vec::new(), Vec::new());
-        let mut person2 = ScriptedPerson {
-            approve: true,
-            asked: Vec::new(),
-        };
-        let code2 = run(
-            &args_again,
-            &setup.registry,
-            Caller::Terminal(&mut person2),
-            &InMemory::default(),
-            &mut out2,
-            &mut err2,
-        )
-        .unwrap();
-        assert_eq!(code2, EXIT_FAILED);
-        assert!(person2.asked.is_empty(), "must refuse before asking");
-        assert_eq!(std::fs::read_to_string(&out_file).unwrap(), file_secret);
-    }
-
-    #[cfg(not(unix))]
-    {
-        assert_eq!(code, EXIT_FAILED);
-        assert!(
-            person.asked.is_empty(),
-            "Windows must refuse --out before asking"
-        );
-        assert!(!out_file.exists(), "no file created on Windows");
-        let err_text = String::from_utf8(err).unwrap();
-        assert!(err_text.contains("--out"), "{err_text}");
-    }
+    // Existing file is refused before asking.
+    let args_again = vec![
+        "mail-token-create".to_string(),
+        r#"{"name":"LoamOut2","role":"approver"}"#.to_string(),
+        "--out".to_string(),
+        out_file.display().to_string(),
+    ];
+    let (mut out2, mut err2) = (Vec::new(), Vec::new());
+    let mut person2 = ScriptedPerson {
+        approve: true,
+        asked: Vec::new(),
+    };
+    let code2 = run(
+        &args_again,
+        &setup.registry,
+        Caller::Terminal(&mut person2),
+        &InMemory::default(),
+        &mut out2,
+        &mut err2,
+    )
+    .unwrap();
+    assert_eq!(code2, EXIT_FAILED);
+    assert!(person2.asked.is_empty(), "must refuse before asking");
+    assert_eq!(std::fs::read_to_string(&out_file).unwrap(), file_secret);
 }
 
 /// Migration 18 upgrades an existing v17 store's tokens to role `agent`.

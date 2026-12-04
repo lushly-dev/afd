@@ -542,27 +542,30 @@ fn a_file_is_opened_as_a_path_at_the_command_line_and_as_bytes_elsewhere() {
     assert_eq!(at_cli["success"], true, "{at_cli}");
     let path = std::path::PathBuf::from(at_cli["data"]["path"].as_str().unwrap());
     assert_eq!(std::fs::read(&path).unwrap(), b"%PDF-1.7");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
-    }
-    #[cfg(unix)]
-    for directory in [
-        path.parent().unwrap(),
-        path.parent().unwrap().parent().unwrap(),
-    ] {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(directory).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o700, "{}", directory.display());
-    }
+    support::private::assert_private_file(&path);
+    let directory = path.parent().unwrap();
+    support::private::assert_private_dir(directory);
+    support::private::assert_private_dir(directory.parent().unwrap());
     // The engine names the file: its place, and the ending its bytes show.
     assert_eq!(
         path.file_name().unwrap().to_str().unwrap(),
         format!("{}.pdf", place.as_str().unwrap().replace('.', "_"))
     );
     assert_labelled(&at_cli, &["label.pdf"]);
+    // Opened again, it is a new file: whoever could use what was there, or
+    // holds it open, does not get the mail.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(&path, "older").unwrap();
+    let held = directory.join("held");
+    std::fs::hard_link(&path, &held).unwrap();
+    let again = fixture.cli(
+        "mail-attachment-open",
+        json!({ "message": rich, "place": place }),
+    );
+    assert_eq!(again["success"], true, "{again}");
+    assert_eq!(std::fs::read(&path).unwrap(), b"%PDF-1.7");
+    support::private::assert_private_file(&path);
+    assert_eq!(std::fs::read(&held).unwrap(), b"older");
     let elsewhere = fixture.call(
         "mail-attachment-open",
         json!({ "message": rich, "place": place }),

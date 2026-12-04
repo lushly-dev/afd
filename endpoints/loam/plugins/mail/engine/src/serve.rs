@@ -33,7 +33,7 @@ use serde_json::json;
 use tower::Service;
 
 use crate::engine::Engine;
-use crate::home::{Home, private_file};
+use crate::home::{Home, replace_private_file};
 use crate::tokens;
 use crate::work::Worker;
 
@@ -78,18 +78,6 @@ pub fn server_file(home: &Home) -> PathBuf {
 #[must_use]
 pub fn cli_token_file(home: &Home) -> PathBuf {
     home.root().join("cli.token")
-}
-
-/// Writes `contents` to `path`, readable by the person alone, replacing
-/// what was there by a rename so that a reader never sees half of it.
-fn write_private(path: &std::path::Path, contents: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    let partial = path.with_extension("partial");
-    let _ = std::fs::remove_file(&partial);
-    let mut file = private_file().create_new(true).open(&partial)?;
-    file.write_all(contents.as_bytes())?;
-    file.sync_all()?;
-    std::fs::rename(&partial, path)
 }
 
 /// The MCP server over `registry`: its MCP-exposed commands, the crate's
@@ -502,7 +490,7 @@ pub async fn serve(
         files: vec![server_file(&home), cli_token_file(&home)],
     };
     // The token first, so that whoever finds the server can read it.
-    write_private(&cli_token_file(&home), &cli_token)
+    replace_private_file(&cli_token_file(&home), cli_token.as_bytes())
         .map_err(|error| format!("could not write cli.token: {error}"))?;
     let entry = ServerEntry {
         pid: std::process::id(),
@@ -511,7 +499,7 @@ pub async fn serve(
         proof_key: engine.proof_key().map(|key| tokens::encode_hex(&key)),
     };
     let entry = serde_json::to_string(&entry).map_err(|error| error.to_string())?;
-    write_private(&server_file(&home), &entry)
+    replace_private_file(&server_file(&home), entry.as_bytes())
         .map_err(|error| format!("could not write server.json: {error}"))?;
     let worker = Worker::start(&engine);
     #[cfg(feature = "test-doubles")]

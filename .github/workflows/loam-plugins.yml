@@ -149,7 +149,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: endpoints/loam/plugins/mail/engine
       - name: Format
-        run: cargo fmt --check
+        run: cargo fmt -p loam_mail -p loam_mail_windows --check
       - name: Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Clippy (test-doubles)

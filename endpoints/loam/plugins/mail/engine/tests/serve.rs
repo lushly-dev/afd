@@ -16,6 +16,9 @@ use loam_mail::serve::{ServerEntry, cli_token_file, router, running, server_file
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+#[path = "support/private.rs"]
+mod private;
+
 const PORT: u16 = 4321;
 const CLI_TOKEN: &str = "lmail_cli_test";
 
@@ -582,15 +585,7 @@ async fn a_new_token_is_named_once_and_never_journaled() {
     assert_eq!(held, 2, "both holds are journaled");
     // Read commands are not journaled.
     assert!(!journal.contains("mail-token-list"), "{journal}");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(loam_mail::journal::path(&setup.home))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600);
-    }
+    private::assert_private_file(&loam_mail::journal::path(&setup.home));
 }
 
 #[tokio::test]
@@ -657,11 +652,8 @@ async fn the_command_line_forwards_to_a_running_server_and_the_server_cleans_up(
     }
     let entry = entry.expect("the server wrote server.json");
     assert_eq!(entry.pid, std::process::id());
-    #[cfg(unix)]
     for file in [server_file(&home), cli_token_file(&home)] {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600, "{}", file.display());
+        private::assert_private_file(&file);
     }
 
     // Another process's view: the store is owned, so the command goes to

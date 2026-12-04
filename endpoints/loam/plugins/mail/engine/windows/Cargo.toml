@@ -1,0 +1,40 @@
+[package]
+name = "loam_mail_windows"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+publish = false
+license = "MIT"
+description = "Loam Mail's engine on Windows: files and directories only their owner can use, behind safe functions"
+repository = "https://github.com/lushly-dev/afd"
+
+[lib]
+name = "loam_mail_windows"
+
+# The library is empty on every other platform. `windows-sys` 0.61 is already in the engine's lock.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+	"Win32_Foundation",
+	"Win32_Security",
+	"Win32_Security_Authorization",
+	"Win32_Storage_FileSystem",
+	"Win32_System_SystemServices",
+	"Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tempfile = "3"
+
+# The engine forbids `unsafe`, and this crate is where its Windows calls live, as `umbel-windows` is
+# Umbel's: `unsafe_code` is `deny`, not `forbid`, and only the module that calls Windows allows it,
+# with a `SAFETY` comment at every call.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+unreachable_pub = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+undocumented_unsafe_blocks = "warn"

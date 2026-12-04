@@ -31,8 +31,10 @@ Desktop on Windows	UNKNOWN STEP	2026-11-25T17:47:42.0000030Z  [32m✓[39m test
 Desktop on Windows	UNKNOWN STEP	2026-11-25T17:47:42.0000031Z  [32m✓[39m test/models.test.ts[2m > [22mP5-A3: the model transport on the desktop[2m > [22m#1448: the harness shows Tauri's refusal line with the expected key replaced[32m 12[2mms[22m[39m
 Desktop on Windows	UNKNOWN STEP	2026-11-25T17:47:43.0000032Z  [32m✓[39m test/approvals.test.ts[2m > [22mP5-A6: mounted approvals on the desktop[2m > [22mP5-A6: a dev.afd/approval key in an input is refused, and nothing is asked[32m 12[2mms[22m[39m
 Desktop on Windows	UNKNOWN STEP	2026-11-25T17:47:44.0000033Z  [32m✓[39m test/panel.test.ts[2m > [22mP5-A8: the panel on the desktop, with axe[2m > [22mpasses axe in dark[32m 12[2mms[22m[39m
+Desktop on Windows	UNKNOWN STEP	2026-11-25T17:47:45.0000040Z  [32m✓[39m test/mail.test.ts[2m > [22mP5-A9: mail on the desktop, against the real engine[2m > [22mP5-A9: a stranger's instruction to act elsewhere raises a confirmation naming Mail, and declining makes nothing[32m 12[2mms[22m[39m
+Desktop on Windows	UNKNOWN STEP	2026-11-25T17:47:45.0000041Z  [32m✓[39m test/mail.test.ts[2m > [22mP5-A9: mail on the desktop, against the real engine[2m > [22mP5-A9: a send the copilot asks for is asked once in the shell with the preview, and sent once on confirm[32m 12[2mms[22m[39m
 Desktop on Windows	UNKNOWN STEP	2026-11-25T17:47:46.0000034Z  [32m✓[39m test/boot.test.ts[2m > [22mP6-D1: the shell boots in the webview[32m 12[2mms[22m[39m
-Desktop on Windows	UNKNOWN STEP	2026-11-25T17:47:47.0000035Z [2m Test Files [22m [1m[32m6 passed[39m[22m
+Desktop on Windows	UNKNOWN STEP	2026-11-25T17:47:47.0000035Z [2m Test Files [22m [1m[32m7 passed[39m[22m
 Desktop on Windows	UNKNOWN STEP	2026-11-25T17:48:37.0000036Z ##[group]Run pnpm -F @lushly-dev/loam-desktop build:installers
 Desktop on Windows	UNKNOWN STEP	2026-11-25T17:48:40.0000037Z  [32m✓[39m test/installers/sums.test.ts[2m > [22mP6-D5: each installer has its SHA-256 sum[32m 12[2mms[22m[39m
 Desktop on macOS	UNKNOWN STEP	2026-11-25T17:50:36.0000038Z ##[group]Run pnpm -F @lushly-dev/loam-desktop test:macos

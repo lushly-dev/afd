@@ -21,7 +21,7 @@ use std::sync::{Mutex, PoisonError};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::home::{create_private_dir, private_file};
+use crate::home::{create_private_dir, create_private_file, open_private_file};
 use crate::provider::http::{UnsubscribeOutcome, UnsubscribePoster};
 use crate::secrets::{Secrets, SecretsError};
 use crate::tokens::random_hex;
@@ -161,7 +161,7 @@ impl TestEndpoints {
 /// File-backed [`Secrets`] store for `LOAM_MAIL_TEST_SECRETS`.
 ///
 /// Stores a JSON object mapping `<provider>:<address>` to secret strings.
-/// Created with owner-only permissions on Unix (`0600`).
+/// Created as its owner's alone.
 pub struct FileSecrets {
     path: PathBuf,
     guard: Mutex<()>,
@@ -214,10 +214,7 @@ impl FileSecrets {
         let mut lock_os = self.path.as_os_str().to_os_string();
         lock_os.push(".lock");
         let lock_path = PathBuf::from(lock_os);
-        let lock = private_file()
-            .create(true)
-            .open(&lock_path)
-            .map_err(|_| SecretsError::Refused)?;
+        let lock = open_private_file(&lock_path).map_err(|_| SecretsError::Refused)?;
         lock.lock().map_err(|_| SecretsError::Refused)?;
         Ok(lock)
     }
@@ -245,7 +242,7 @@ impl FileSecrets {
         let body = serde_json::to_string_pretty(map).map_err(|_| SecretsError::Refused)?;
         let temp = self.unique_temp_path()?;
         let write_result = (|| -> std::io::Result<()> {
-            let mut file = private_file().create_new(true).open(&temp)?;
+            let mut file = create_private_file(&temp)?;
             file.write_all(body.as_bytes())?;
             file.sync_all()?;
             drop(file);

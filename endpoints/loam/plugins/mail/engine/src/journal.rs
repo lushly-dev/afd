@@ -26,7 +26,7 @@ use afd::{
 use async_trait::async_trait;
 
 use crate::engine::Engine;
-use crate::home::{Home, create_private_dir, private_file};
+use crate::home::{Home, create_private_dir, make_private_file, open_private_file};
 
 /// The journal's file in `home`.
 #[must_use]
@@ -81,22 +81,14 @@ struct PrivateFile {
 
 impl PrivateFile {
     fn prepare(&self) -> std::io::Result<()> {
-        create_private_dir(self.home.root())?;
-        let file = private_file()
-            .create(true)
-            .truncate(false)
-            .open(self.file.path())?;
         // A file made before by something else may be open to others.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if file.metadata()?.permissions().mode() & 0o077 != 0 {
-                file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-            }
+        match make_private_file(self.file.path()) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            prepared => return prepared,
         }
-        #[cfg(not(unix))]
-        let _ = file;
-        Ok(())
+        create_private_dir(self.home.root())?;
+        drop(open_private_file(self.file.path())?);
+        make_private_file(self.file.path())
     }
 }
 

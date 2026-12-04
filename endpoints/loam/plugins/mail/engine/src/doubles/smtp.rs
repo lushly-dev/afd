@@ -72,6 +72,7 @@ pub struct SmtpWorld {
     pub faults: VecDeque<Option<SmtpFault>>,
     pub connections: usize,
     /// Optional path to a `received.jsonl` file appended on every received message.
+    /// Whoever sets it makes the file, private: one that is gone is not made again.
     pub received_log: Option<PathBuf>,
 }
 
@@ -106,10 +107,7 @@ impl SmtpWorld {
             });
             let mut line = entry.to_string();
             line.push('\n');
-            let mut file = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)?;
+            let mut file = std::fs::OpenOptions::new().append(true).open(path)?;
             file.write_all(line.as_bytes())?;
             file.flush()?;
         }

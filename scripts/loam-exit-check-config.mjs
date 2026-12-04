@@ -542,9 +542,7 @@ export const P5_A_ROWS = [
 	{ row: 'A6', in: ['kernelUnits', 'desktopLinux', 'desktopWindows'] },
 	{ row: 'A7', in: ['kernelUnits'] },
 	{ row: 'A8', in: ['chromium', 'desktopLinux', 'desktopWindows'] },
-	// Linux alone: vitest.desktop.config.ts leaves `test/mail.test.ts` out on Windows, where the engine's
-	// `test-world` is refused (the mail plugin's specification, 12.4).
-	{ row: 'A9', in: ['desktopLinux'] },
+	{ row: 'A9', in: ['desktopLinux', 'desktopWindows'] },
 ];
 
 /**
