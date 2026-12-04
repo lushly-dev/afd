@@ -72,11 +72,11 @@ function deploymentRow(
 				code: 'DEPLOYMENT_EXPOSE_UNAVAILABLE',
 				message:
 					expose === 'apps'
-						? '`expose.apps` lets other apps call one command of a mounted instance, so it is set under `commands`, in a version 4 file (phase 5 specification, 7.5).'
+						? '`expose.apps` says whether other apps may call one command, so it is set under `commands`, in a version 4 file (phase 5 specification, 7.5, 9.1).'
 						: `\`expose.${expose}\` has no surface in phase 1.`,
 				suggestion:
 					expose === 'apps'
-						? 'Set `commands."<name>".expose.apps = true` for each command other apps may call, with `deployment_version = 4`.'
+						? 'Set `commands."<name>".expose.apps` with `deployment_version = 4`: `true` for a mounted command other apps may call, `false` to close a native app\'s.'
 						: `Set \`${expose} = false\`, or remove it.`,
 			};
 		}

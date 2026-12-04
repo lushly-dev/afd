@@ -683,7 +683,7 @@ command = ["umbel", "--workspace", "/home/me/notes-umbel", "serve", "--stdio"]
 | The schema: an unknown key at any depth, a value out of shape | `DEPLOYMENT_INVALID` |
 | A `deployment_version` it does not read | `DEPLOYMENT_VERSION_UNSUPPORTED` |
 | An entry with no mounted key whose table name is not its `app` | `DEPLOYMENT_INSTANCE_MISMATCH` |
-| A mounted key with no `audience` | `DEPLOYMENT_AUDIENCE_REQUIRED` |
+| A mounted key with no `audience`, other than `commands` alone ([phase 5's 9.1](../5-copilot/spec.md#a-deployer-closes-a-native-command-to-other-apps-3571-amended-2026-12-04)) | `DEPLOYMENT_AUDIENCE_REQUIRED` |
 | `audience = "team"` with `transport = "stdio"` or a `command` | `DEPLOYMENT_TEAM_NEEDS_HTTP` |
 | `bearer_file` with `bearer_env` | `DEPLOYMENT_CREDENTIAL_CONFLICT` |
 | A `url` that is neither `https://` nor `http://` on a loopback address | `DEPLOYMENT_URL_INVALID` |

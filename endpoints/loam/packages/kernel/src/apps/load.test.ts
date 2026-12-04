@@ -276,6 +276,26 @@ describe('section 10: a bad app is reported and never stops the kernel', () => {
 		expect((await statusOf(kernel, 'alias'))?.error?.code).toBe('DEPLOYMENT_INSTANCE_MISMATCH');
 	});
 
+	it.each([
+		['is an empty table', {}],
+		['widens a command', { 'probe-list': { expose: { apps: true } } }],
+		['says more than apps', { 'probe-list': { expose: { apps: false, agent: false } } }],
+		['overrides an effect', { 'probe-list': { expose: { apps: false }, destructive: false } }],
+		['names no command of it', { 'probe-lsit': { expose: { apps: false } } }],
+	])(
+		'refuses a native entry whose `commands` %s, and reads one that only closes (9.1)',
+		async (_name, commands) => {
+			const packages = { 'apps/probe/': { manifest: PROBE_MANIFEST } };
+			const refused = await boot([entry('probe', 'probe', { commands })], packages);
+			const status = await statusOf(refused.kernel, 'probe');
+			expect(status?.state).toBe('refused');
+			expect(status?.error?.code).toBe('DEPLOYMENT_INSTANCE_MISMATCH');
+			const closes = { 'probe-list': { expose: { apps: false } } };
+			const closed = await boot([entry('probe', 'probe', { commands: closes })], packages);
+			expect((await statusOf(closed.kernel, 'probe'))?.state).toBe('ready');
+		}
+	);
+
 	it('answers a config that fails its schema with paths and rules, never values', async () => {
 		const { kernel } = await boot(
 			[

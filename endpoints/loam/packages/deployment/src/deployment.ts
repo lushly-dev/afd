@@ -143,7 +143,7 @@ export function bootRecordOf(
 		);
 	return {
 		title: entry.title ?? rail?.label ?? manifest?.plugin.title ?? id,
-		kind: manifest?.plugin.kind ?? 'native',
+		kind: manifest?.plugin.kind ?? unreadKind(effect),
 		icon: rail?.icon ?? DEFAULT_ICON,
 		order: entry.order ?? rail?.order ?? DEFAULT_ORDER,
 		scope_levels: levels,
@@ -153,6 +153,12 @@ export function bootRecordOf(
 		layout: (manifest?.ui?.layout ?? {}) as ProjectionBootV2['layout'],
 		refusal: refusalFor(id, findings),
 	};
+}
+
+/** An instance's kind with no manifest, as the kernel's own record has it: a refused one's word, then the entry's keys. */
+function unreadKind({ rawKind, mounted }: InstanceEffect): ProjectionBootV2['kind'] {
+	if (rawKind === 'native' || rawKind === 'view' || rawKind === 'mounted') return rawKind;
+	return mounted ? 'mounted' : 'native';
 }
 
 /** JSON with every object's keys sorted, so equal values give equal text. */

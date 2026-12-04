@@ -128,6 +128,65 @@ describe('P5-B1: native calls grants on createAppCallRegistry', () => {
 		expect(read.error).toEqual(callNotGranted());
 	});
 
+	it('P5-B1: refuses a granted call the deployer closed to apps, as any ungranted name, and leaves the rest', async () => {
+		// The caller is granted two of the callee's commands, so closing one shows the other is untouched.
+		const overlay = {
+			[CALLEE]: (manifest: ManifestV4): ManifestV4 => ({
+				...manifest,
+				commands: (manifest.commands ?? []).map((command) =>
+					command.name === ADD ? { ...command, expose: { ...command.expose, apps: true } } : command
+				),
+			}),
+			[CALLER]: (manifest: ManifestV4): ManifestV4 => ({
+				...manifest,
+				calls: [{ app: CALLEE, commands: [READ, ADD] }],
+			}),
+		};
+		const closed = { commands: { [READ]: { expose: { apps: false } } } };
+		seeded = await p5Base({ provider: false, overlay, entries: { [CALLEE]: closed } });
+		const made = seeded;
+		expect((await made.kernel.appPort(CALLER).call(READ, {})).error).toEqual(callNotGranted());
+		const added = await made.kernel.appPort(CALLER).call(ADD, { by: 1 });
+		expect(added.success, JSON.stringify(added.error)).toBe(true);
+		// The app's own port and the person's palette, neither of which the key is about.
+		expect((await made.kernel.appPort(CALLEE).call(READ, {})).data).toMatchObject({ total: 4 });
+		expect((await made.kernel.call(READ, {})).data).toMatchObject({ total: 4 });
+		expect((await made.kernel.call('app-get', { instance: CALLEE })).data).toMatchObject({
+			kind: 'native',
+			state: 'ready',
+		});
+	});
+
+	it('P5-B1: shows a caller nothing of an instance whose granted commands the deployer closed (9.2)', async () => {
+		const overlay = {
+			[CALLER]: (manifest: ManifestV4): ManifestV4 => ({
+				...manifest,
+				grants: [...(manifest.grants ?? []), { name: 'events', reason: 'Reads the bus.' }],
+			}),
+		};
+		const seen: number[] = [];
+		for (const closed of [false, true]) {
+			const commands = { [READ]: { expose: { apps: false } } };
+			seeded = await p5Base({
+				provider: false,
+				overlay,
+				...(closed ? { entries: { [CALLEE]: { commands } } } : {}),
+			});
+			const { kernel } = seeded;
+			await kernel.appPort(CALLEE).call(RESET, {});
+			const listed = await kernel
+				.appPort(CALLER)
+				.call<{ events: Array<{ instance?: string }> }>('event-list', {
+					kinds: ['confirmation-raised'],
+				});
+			expect(listed.success, JSON.stringify(listed.error)).toBe(true);
+			seen.push(listed.data?.events.length ?? -1);
+			await seeded.dispose();
+			seeded = undefined;
+		}
+		expect(seen).toEqual([1, 0]);
+	});
+
 	it('P5-B1: tells two mounts of one plugin apart by their own commands (call.app === callee.app)', async () => {
 		const made = await base(true);
 		const peek = await made.kernel

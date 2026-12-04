@@ -165,6 +165,88 @@ describe('deployment write', () => {
 		});
 	});
 
+	it('closes a native command to other apps, and refuses a name or an override its package does not have (phase 5 specification, 9.1)', async () => {
+		const commands = [
+			{
+				name: 'tally-get',
+				description: 'Read the count.',
+				effects: ['plugin-state'],
+				input_schema: { type: 'object', properties: {}, additionalProperties: false },
+				expose: { apps: true },
+			},
+		];
+		const tally = nativePackage('tally', { manifest_version: 3, commands });
+		const file = (name: string, expose: string) =>
+			`deployment_version = 4\n\n[apps.tally]\napp = "tally"\npackage = "tally"\n\n[apps.tally.commands."${name}"]\nexpose = { ${expose} }\n`;
+		const paths = await layout(file('tally-get', 'apps = false'), { tally });
+		const analysis = await analyzeDeployment(paths.config);
+		expect([...analysis.refusals, ...analysis.instanceRefusals]).toEqual([]);
+		expect(await write_(paths)).toMatchObject({ ok: true });
+		const projection = JSON.parse(readFileSync(join(paths.out, 'deployment.json'), 'utf8'));
+		expect(readProjection(projection).ok).toBe(true);
+		expect(projection.apps[0].commands).toEqual({ 'tally-get': { expose: { apps: false } } });
+
+		const refusals = async (toml: string, packages: Record<string, unknown> = { tally }) => {
+			const { refusals, instanceRefusals } = await analyzeDeployment(
+				(await layout(toml, packages)).config
+			);
+			return [...refusals, ...instanceRefusals];
+		};
+		expect(await refusals(file('tally-gte', 'apps = false'))).toMatchObject([
+			{ code: 'DEPLOYMENT_INSTANCE_MISMATCH', key: 'apps.tally.commands' },
+		]);
+		// Wider than the key allows: named as what it is, with the one form that is accepted, for a view too.
+		const view = {
+			...viewPackage('tally'),
+			manifest_version: 3,
+			view: { handlers: 'dist/handlers.html' },
+			commands,
+		};
+		for (const found of [
+			await refusals(file('tally-get', 'apps = true')),
+			await refusals(file('tally-get', 'apps = false, agent = false')),
+			await refusals(`${file('tally-get', 'apps = false')}effects = ["plugin-state"]\n`),
+			(await refusals(file('tally-get', 'apps = true'), { tally: view })).filter(
+				(each) => each.code !== 'VIEW_SANDBOX_ORIGIN_INVALID'
+			),
+		]) {
+			expect(found).toMatchObject([
+				{
+					code: 'DEPLOYMENT_INSTANCE_MISMATCH',
+					key: 'apps.tally.commands',
+					suggestion: expect.stringContaining('expose.apps = false'),
+				},
+			]);
+		}
+		expect(
+			(await refusals(file('tally-get', 'apps = false'), { tally: view })).map((each) => each.code)
+		).toEqual(['VIEW_SANDBOX_ORIGIN_INVALID']);
+		// A mounted package is still asked whom it serves, whatever its `commands` say.
+		for (const expose of ['apps = true', 'apps = false'])
+			expect(
+				await refusals(file('tally-get', expose), { tally: mountedPackage('tally') })
+			).toContainEqual(
+				expect.objectContaining({
+					code: 'DEPLOYMENT_AUDIENCE_REQUIRED',
+					key: 'apps.tally.audience',
+				})
+			);
+	});
+
+	it("records an entry's kind by a refused manifest's word, else by its mounted keys", async () => {
+		const paths = await layout(
+			'deployment_version = 4\n\n[apps.work]\napp = "umbel"\npackage = "gone"\naudience = "person"\n\n[apps.hello]\napp = "hello"\npackage = "gone"\n\n[apps.board]\napp = "board"\npackage = "board"\n',
+			{ board: { ...viewPackage('board'), unknown: true } }
+		);
+		expect(await write_(paths)).toMatchObject({ ok: true });
+		const { apps } = JSON.parse(readFileSync(join(paths.out, 'deployment.json'), 'utf8'));
+		expect(apps.map((each: { boot: { kind: string } }) => each.boot.kind)).toEqual([
+			'mounted',
+			'native',
+			'view',
+		]);
+	});
+
 	it("carries a mounted entry's approvals and a command's preview into the projection (phase 5 specification, 7.2)", async () => {
 		const paths = await layout(
 			'deployment_version = 4\n\n[apps.mail]\napp = "mailfix"\npackage = "mailfix"\nprefix = "mailfix"\naudience = "person"\ntransport = "http"\nurl = "http://127.0.0.1:1/mcp"\napprovals = "shell"\n\n[apps.mail.commands."mailfix-draft-send"]\nexpose = { agent = true }\npreview = { command = "mailfix-draft-show", input = ["draft"] }\n',
