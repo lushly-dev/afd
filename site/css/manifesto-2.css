@@ -271,6 +271,9 @@ code {
 .display-line {
 	display: block;
 }
+/* Paper is 3.18:1 on the red and 3.8:1 on the hero's darker slash: enough
+   for this display line (large text, 3:1) and for nothing smaller. Text below
+   display size on the red stays --color-on-signal, 4.87:1 on the slash (#1567). */
 .display em {
 	color: var(--paper);
 	font-style: normal;
@@ -2148,6 +2151,14 @@ textarea[aria-invalid="true"] {
 	.display {
 		font-size: var(--t-display);
 	}
+	/* The dev home's nav carries a third action, Agent view: closer gaps and a
+	   bare GitHub label keep the row inside a 375px screen (#4044). */
+	.nav-actions:has(.agent-toggle) {
+		gap: var(--space-3);
+	}
+	.nav-actions:has(.agent-toggle) .github-link .icon {
+		display: none;
+	}
 }
 @media (min-width: 390px) and (max-width: 440px) {
 	.display {
@@ -2157,6 +2168,12 @@ textarea[aria-invalid="true"] {
 @media (max-width: 370px) {
 	.display {
 		font-size: var(--t-display);
+	}
+	/* Below that the three actions cannot share the row: the dev home's GitHub
+	   link goes. The footer's Source link still reaches the repository in the
+	   human view; agent view hides the footer, so there it has no link. */
+	.nav-actions:has(.agent-toggle) .github-link {
+		display: none;
 	}
 	.opening-actions .button {
 		padding-inline: 12px;
