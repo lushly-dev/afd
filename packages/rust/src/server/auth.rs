@@ -335,7 +335,10 @@ pub trait TokenVerifier: Send + Sync {
     ) -> Result<Credentials, AuthRefusal>;
 
     /// The claim rules this verifier applies, when it can say: [`Authorization::new`] then checks
-    /// that the metadata publishes the same resource, binding requirement and scope qualifier.
+    /// that the metadata publishes the same resource, binding requirement and scope qualifier, and
+    /// [`JwtVerifier::with_introspection`](super::auth::JwtVerifier::with_introspection) that an
+    /// introspection verifier accepts the same resource, binding requirement and scope qualifier
+    /// as the JWT verifier.
     fn rules(&self) -> Option<&TokenRules> {
         None
     }
@@ -386,14 +389,28 @@ impl Authorization {
     /// Authorization by `verifier` for the resource `metadata` describes, with no required scope,
     /// the static scope rule, unfiltered listings, and a 1 MiB body cap.
     ///
+    /// When the verifier says its rules, metadata that sets no `scope_qualifier` publishes the
+    /// verifier's, and metadata that never called
+    /// [`ProtectedResource::with_bound_tokens_required`] publishes the verifier's binding
+    /// requirement (`spec/authorization.md`, the Options table).
+    ///
     /// # Errors
     /// The verifier's rules ([`TokenVerifier::rules`]) name another resource than the metadata,
-    /// or disagree with it on whether bound tokens are required or on `scope_qualifier`.
+    /// or, after those defaults, disagree with it on whether bound tokens are required or on the
+    /// `scope_qualifier` (one set and the other not included).
     pub fn new(
-        metadata: ProtectedResource,
+        mut metadata: ProtectedResource,
         verifier: impl TokenVerifier + 'static,
     ) -> Result<Self, AuthConfigError> {
         if let Some(rules) = verifier.rules() {
+            if metadata.scope_qualifier().is_none() {
+                if let Some(qualifier) = rules.scope_qualifier() {
+                    metadata = metadata.with_scope_qualifier(qualifier)?;
+                }
+            }
+            if !metadata.bound_tokens_set() {
+                metadata = metadata.with_bound_tokens_required(rules.require_bound_tokens());
+            }
             if rules.resource() != metadata.resource() {
                 return Err(AuthConfigError::InvalidOption(format!(
                     "[AFD] the verifier accepts the audience {:?} but the metadata publishes the resource {:?}",

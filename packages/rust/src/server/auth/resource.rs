@@ -126,7 +126,9 @@ pub struct ProtectedResource {
     scopes_supported: Vec<String>,
     scope_qualifier: Option<String>,
     resource_name: Option<String>,
-    bound_tokens_required: bool,
+    /// `None` until set: [`Authorization::new`](crate::server::auth::Authorization::new) then
+    /// takes the verifier's.
+    bound_tokens_required: Option<bool>,
     /// What a caller obtains to gain a scope, in the step-up suggestion; `None` for "a token for
     /// <resource>".
     scope_source: Option<String>,
@@ -173,7 +175,7 @@ impl ProtectedResource {
             scopes_supported: Vec::new(),
             scope_qualifier: None,
             resource_name: None,
-            bound_tokens_required: false,
+            bound_tokens_required: None,
             scope_source: None,
         })
     }
@@ -230,9 +232,11 @@ impl ProtectedResource {
     }
 
     /// Publish `tls_client_certificate_bound_access_tokens: true`: the verifier requires
-    /// certificate-bound tokens. It must agree with the verifier's rules. Default: `false`.
+    /// certificate-bound tokens. It must agree with the verifier's rules. Default: the
+    /// verifier's, when [`Authorization::new`](crate::server::auth::Authorization::new) is given
+    /// one that says its rules, else `false`.
     pub fn with_bound_tokens_required(mut self, required: bool) -> Self {
-        self.bound_tokens_required = required;
+        self.bound_tokens_required = Some(required);
         self
     }
 
@@ -270,7 +274,12 @@ impl ProtectedResource {
 
     /// Whether bound tokens are required.
     pub fn bound_tokens_required(&self) -> bool {
-        self.bound_tokens_required
+        self.bound_tokens_required.unwrap_or(false)
+    }
+
+    /// Whether [`Self::with_bound_tokens_required`] was called.
+    pub(crate) fn bound_tokens_set(&self) -> bool {
+        self.bound_tokens_required.is_some()
     }
 
     /// Prefix every valid scope token in `scopes` with `scope_qualifier`, when configured.
@@ -338,7 +347,7 @@ impl ProtectedResource {
         }
         document.insert(
             "tls_client_certificate_bound_access_tokens".into(),
-            json!(self.bound_tokens_required),
+            json!(self.bound_tokens_required()),
         );
         Value::Object(document)
     }
