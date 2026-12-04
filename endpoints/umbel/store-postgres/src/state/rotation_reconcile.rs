@@ -7,7 +7,7 @@ use umbel_store::StoreError;
 
 use crate::connect::PgDedicatedConnection;
 use crate::error::map_pg_error;
-use crate::keyring::EpochState;
+use crate::keyring::{EpochEntryMeta, EpochState};
 use crate::meta::SpaceEpochDiagnostics;
 use crate::seal::PaddingBucket;
 use crate::tx::{
@@ -159,13 +159,18 @@ pub(crate) fn inspect_state_epochs_impl(
 /// crash or keyring outage after committing `live_epochs` / `umbel_meta.epochs` in PostgreSQL
 /// never leaves a retired epoch stuck in `EpochState::Current` or blocks `destroy_epoch`.
 ///
-/// Mirrors the space backend's `reconcile_keyring_epochs_from_meta`. Returns the set of epoch
-/// numbers whose keyring destruction was replayed during reconciliation.
+/// Mirrors the space backend's `reconcile_keyring_epochs_from_meta`, including its recovery
+/// window rule for a replayed `destroyed` intent (#3939): the keyring entry is destroyed only
+/// once the keyring's own `retired_at <= replay_destroy_cutoff_ms`; before then the replay is
+/// skipped, an entry not yet retired is stamped retired first, and `None` defers every destroyed
+/// replay to the maintenance and rekey paths. Returns the set of epoch numbers whose keyring
+/// destruction was replayed during reconciliation.
 pub(crate) fn reconcile_state_keyring_epochs_from_meta(
     ctx: &PgStateContext,
     conn: &PgDedicatedConnection,
     current_epoch: u64,
     authority: Option<&crate::keyring::StateAuthorityProof>,
+    replay_destroy_cutoff_ms: Option<i64>,
 ) -> Result<HashSet<u64>, StoreError> {
     let owned_auth = if authority.is_none() && ctx.key_namespace().is_none() {
         Some(super::authority::verify_authority_fence_readonly_on(
@@ -203,12 +208,16 @@ pub(crate) fn reconcile_state_keyring_epochs_from_meta(
 
     let backend_id = ctx.backend_id();
     let s = ctx.schema().as_str();
-    let keyring_epochs: HashMap<u64, EpochState> = ctx
+    let keyring_entries: HashMap<u64, EpochEntryMeta> = ctx
         .keyring()
         .backend()
         .list_epochs(backend_id, s)?
         .into_iter()
-        .map(|e| (e.epoch, e.state))
+        .map(|e| (e.epoch, e))
+        .collect();
+    let keyring_epochs: HashMap<u64, EpochState> = keyring_entries
+        .iter()
+        .map(|(&ep, e)| (ep, e.state))
         .collect();
 
     match keyring_epochs.get(&current_epoch) {
@@ -263,6 +272,28 @@ pub(crate) fn reconcile_state_keyring_epochs_from_meta(
                     .mark_epoch_retired(backend_id, s, ep)?,
             },
             ("destroyed", Some(_)) => {
+                // Wait out the recovery window from the keyring's own `retired_at` (#3939).
+                let kr_retired_at = keyring_entries.get(&ep).and_then(|e| {
+                    (e.state == EpochState::Retired)
+                        .then_some(e.retired_at)
+                        .flatten()
+                });
+                let Some(kr_ts) = kr_retired_at else {
+                    verify_state_epoch_unreferenced_for_replay(ctx, conn, ep)?;
+                    match eff_auth {
+                        Some(auth) => ctx
+                            .keyring()
+                            .mark_epoch_retired_bound(backend_id, s, ep, auth)?,
+                        None => ctx
+                            .keyring()
+                            .backend()
+                            .mark_epoch_retired(backend_id, s, ep)?,
+                    }
+                    continue;
+                };
+                if replay_destroy_cutoff_ms.is_none_or(|cutoff| kr_ts > cutoff) {
+                    continue;
+                }
                 verify_state_epoch_unreferenced_for_replay(ctx, conn, ep)?;
                 let destroy_res = match eff_auth {
                     Some(auth) => ctx

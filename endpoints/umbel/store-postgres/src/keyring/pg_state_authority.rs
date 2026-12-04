@@ -1129,8 +1129,12 @@ pub(crate) fn set_epoch_state_pg(
            AND schema_name OPERATOR(pg_catalog.=) $3 \
            AND epoch OPERATOR(pg_catalog.=) $4"
     } else {
+        // An entry already retired keeps its timestamp; one retired now gets `$1` even if it
+        // carries a stale one from an earlier retirement (#3939).
         "UPDATE umbel_keyring.epoch_keys \
-         SET state = 'retired', retired_at = COALESCE(retired_at, $1) \
+         SET retired_at = CASE WHEN state OPERATOR(pg_catalog.=) 'retired' \
+                               THEN COALESCE(retired_at, $1) ELSE $1 END, \
+             state = 'retired' \
          WHERE backend_id OPERATOR(pg_catalog.=) $2 \
            AND schema_name OPERATOR(pg_catalog.=) $3 \
            AND epoch OPERATOR(pg_catalog.=) $4"

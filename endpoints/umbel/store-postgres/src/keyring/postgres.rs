@@ -34,6 +34,23 @@ use crate::tx::{
 use super::pg_long_lived as ll;
 pub use crate::keyring::pg_migrate::{KEYRING_SCHEMA, KEYRING_TABLES, migrate_keyring};
 
+/// Map an error from the `root_bootstrap_*` functions: a keyring migrated by a binary that
+/// predates them asks for `store-init`, whose migration installs them; raised `corrupt:` and
+/// `invalid:` messages keep their kind.
+fn map_root_bootstrap_fn_error(error: &tokio_postgres::Error) -> StoreError {
+    if error
+        .as_db_error()
+        .is_some_and(|db| *db.code() == tokio_postgres::error::SqlState::UNDEFINED_FUNCTION)
+    {
+        return StoreError::Invalid(
+            "the keyring has no root key yet and lacks the `umbel_keyring.root_bootstrap_*` \
+             functions; run `store-init` to migrate it, then open it again"
+                .to_owned(),
+        );
+    }
+    super::pg_move_keys::map_move_fn_pg_error(error)
+}
+
 pub(crate) fn epoch_key_aad(
     backend_id: &str,
     schema_name: &str,
@@ -103,8 +120,9 @@ impl PostgresKeyring {
         }
     }
 
-    /// Arm a one-shot hook that runs immediately before lost-`COMMIT` `Aborted` period cleanup
-    /// (`testkit` only), allowing deterministic concurrency tests of recovery vs. contention.
+    /// Arm a one-shot hook that runs immediately before lost-`COMMIT` `Aborted` period cleanup,
+    /// or before the cleanup of a failed first-root bootstrap (`testkit` only), allowing
+    /// deterministic tests of recovery vs. contention and of crash recovery.
     #[cfg(feature = "testkit")]
     pub fn set_next_before_abort_cleanup(&self, hook: impl FnOnce() + Send + 'static) {
         *self
@@ -257,10 +275,25 @@ impl PostgresKeyring {
         Ok(root)
     }
 
+    /// Return the active root key, bootstrapping the first one if `umbel_keyring.state` has no
+    /// row yet. A lost race to a concurrent bootstrapper re-reads the published row.
     fn ensure_root_key(&self) -> Result<KeyHandle, StoreError> {
+        for _ in 0..3 {
+            if let Some(handle) = self.read_active_root_key()? {
+                return Ok(handle);
+            }
+            if let Some(handle) = self.bootstrap_root_key()? {
+                return Ok(handle);
+            }
+        }
+        Err(StoreError::Busy)
+    }
+
+    /// Read `umbel_keyring.state`'s root key under the root lock and check the key service
+    /// still holds it active; `None` when no root key has been published.
+    fn read_active_root_key(&self) -> Result<Option<KeyHandle>, StoreError> {
         let pool = self.pool.inner().clone();
         let ks = Arc::clone(&self.key_service);
-        let now = self.now_ms();
         self.pool.runtime().block_on(async move {
             let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
             let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
@@ -268,47 +301,147 @@ impl PostgresKeyring {
             tx.query_one("SELECT pg_catalog.pg_advisory_xact_lock($1, $2)", &[&k1, &k2])
                 .await
                 .map_err(|e| map_pg_error(&e))?;
-
-            if let Some(row) = tx
+            let Some(row) = tx
                 .query_opt(
                     "SELECT root_key_handle FROM umbel_keyring.state WHERE id OPERATOR(pg_catalog.=) 1",
                     &[],
                 )
                 .await
                 .map_err(|e| map_pg_error(&e))?
-            {
-                let raw: String = row.get(0);
-                let handle = KeyHandle::parse(raw).map_err(|e| e.to_store_error())?;
-                // Verify the root key is still active and non-extractable in KeyService.
-                let state = ks.state(&handle).map_err(|e| e.to_store_error())?;
-                if state != KeyState::Active {
-                    return Err(StoreError::Corrupt(format!(
-                        "keyring root key `{handle}` is not active ({state:?})"
-                    )));
-                }
+            else {
                 tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                return Ok(handle);
+                return Ok(None);
+            };
+            let raw: String = row.get(0);
+            let handle = KeyHandle::parse(raw).map_err(|e| e.to_store_error())?;
+            // Verify the root key is still active and non-extractable in KeyService.
+            let state = ks.state(&handle).map_err(|e| e.to_store_error())?;
+            if state != KeyState::Active {
+                return Err(StoreError::Corrupt(format!(
+                    "keyring root key `{handle}` is not active ({state:?})"
+                )));
             }
-
-            let label = random_label("umbel-root")?;
-            let handle = ks.create(&label).map_err(|e| e.to_store_error())?;
-            let inserted = tx
-                .execute(
-                    "INSERT INTO umbel_keyring.state \
-                     (id, generation, root_key_handle, root_created_at, updated_at) \
-                     VALUES (1, 1, $1, $2, $2)",
-                    &[&handle.as_str(), &now],
-                )
-                .await;
-            if let Err(err) = inserted {
-                let _ = ks.destroy(&handle);
-                return Err(map_pg_error(&err));
-            }
-            // Do NOT destroy `handle` on an ambiguous `commit()` error: PostgreSQL may have
-            // committed the row before the connection dropped.
             tx.commit().await.map_err(|e| map_pg_error(&e))?;
-            Ok(handle)
+            Ok(Some(handle))
         })
+    }
+
+    /// Create the first root key behind a durable `'root_alloc'` intent (#3940), as
+    /// `rotate_root_key` does for later ones: `root_bootstrap_intent` makes a random label, takes
+    /// its session allocation lock and commits the intent; then `ks.create(label)`; then
+    /// `root_bootstrap_publish` inserts `state` and deletes the intent in one transaction. A crash
+    /// at any point leaves a row `resume_pending_destructions` finds. The runtime role reaches
+    /// `pending_key_destructions` and `state` only through those functions, which act only while
+    /// `state` has no row, and it never names the label.
+    ///
+    /// The functions take the root lock after the allocation lock, the order
+    /// `destroy_root_alloc_if_unheld` uses. After a failure past `ks.create` the intent is kept
+    /// and, once the allocation lock is released, cleaned up best effort: that cleanup destroys
+    /// the key only while the intent is still pending and no row names the key, so an ambiguous
+    /// publish commit that did land is never undone. `None` means another bootstrap published
+    /// first.
+    fn bootstrap_root_key(&self) -> Result<Option<KeyHandle>, StoreError> {
+        enum Outcome {
+            Published(KeyHandle),
+            StateExists,
+            Orphaned,
+        }
+        let pool = self.pool.inner().clone();
+        let ks = Arc::clone(&self.key_service);
+        let now = self.now_ms();
+        #[cfg(feature = "testkit")]
+        let commit_fault_slot = Arc::clone(self.commit_fault_slot());
+        type Run = (Result<Outcome, (StoreError, bool)>, Option<KeyHandle>);
+        let run: Result<Run, StoreError> = self.pool.runtime().block_on(async move {
+            let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
+            // The function takes a session lock on a label this side does not know yet, and a
+            // failed transaction keeps it, so a connection whose intent call failed is closed
+            // rather than returned to the pool.
+            let intent: Result<Option<String>, StoreError> = async {
+                let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
+                let label: Option<String> = tx
+                    .query_one("SELECT umbel_keyring.root_bootstrap_intent($1)", &[&now])
+                    .await
+                    .map_err(|e| map_root_bootstrap_fn_error(&e))?
+                    .get(0);
+                tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                Ok(label)
+            }
+            .await;
+            let label = match intent {
+                Ok(Some(label)) => label,
+                Ok(None) => return Ok((Ok(Outcome::StateExists), None)),
+                Err(err) => {
+                    let _ = crate::connect::PooledPgClient::take(client);
+                    return Err(err);
+                }
+            };
+            let (ak1, ak2) = super::postgres_ops::alloc_intent_lock_key(&label);
+            let intent_handle = KeyHandle::parse(&label).map_err(|e| e.to_store_error());
+            let res: Result<Outcome, (StoreError, bool)> = async {
+                let before = |e: StoreError| (e, false);
+                let after = |e: StoreError| (e, true);
+                let _ = intent_handle.clone().map_err(before)?;
+                // `ks.create` can fail after making the object (a lost PKCS#11 session), so its
+                // failure keeps the intent and cleans up like any later failure.
+                let handle = ks.create(&label).map_err(|e| after(e.to_store_error()))?;
+                if handle.as_str() != label {
+                    // Never destroy an unexpected handle: it could name a live key. The intent
+                    // for `label` stays for `resume_pending_destructions`.
+                    return Err(before(StoreError::Corrupt(format!(
+                        "key service returned unexpected root handle `{handle}` for label \
+                         `{label}`; unexpected handle preserved for operator reconciliation"
+                    ))));
+                }
+                let tx = begin_write_tx(&mut client, TxMode::Admin)
+                    .await
+                    .map_err(after)?;
+                let published: bool = tx
+                    .query_one(
+                        "SELECT umbel_keyring.root_bootstrap_publish($1, $2)",
+                        &[&handle.as_str(), &now],
+                    )
+                    .await
+                    .map_err(|e| after(map_root_bootstrap_fn_error(&e)))?
+                    .get(0);
+                #[cfg(feature = "testkit")]
+                crate::tx::commit_maybe_fault(tx, crate::tx::take_commit_fault(&commit_fault_slot))
+                    .await
+                    .map_err(after)?;
+                #[cfg(not(feature = "testkit"))]
+                tx.commit().await.map_err(|e| after(map_pg_error(&e)))?;
+                Ok(if published {
+                    Outcome::Published(handle)
+                } else {
+                    Outcome::Orphaned
+                })
+            }
+            .await;
+            super::postgres_ops::unlock_session_or_discard(client, ak1, ak2).await;
+            Ok((res, intent_handle.ok()))
+        });
+        let (res, intent_handle) = run?;
+        let cleanup = || {
+            if let Some(handle) = &intent_handle {
+                let _ = self.destroy_root_alloc_if_unheld(handle);
+            }
+        };
+        match res {
+            Ok(Outcome::Published(handle)) => Ok(Some(handle)),
+            Ok(Outcome::StateExists) => Ok(None),
+            Ok(Outcome::Orphaned) => {
+                cleanup();
+                Ok(None)
+            }
+            Err((err, after_create)) => {
+                if after_create {
+                    #[cfg(feature = "testkit")]
+                    self.run_before_abort_cleanup_hook();
+                    cleanup();
+                }
+                Err(err)
+            }
+        }
     }
 
     /// Rotate `state_lookup` -> `state_lookup_prev` and generate a fresh `state_lookup` key under

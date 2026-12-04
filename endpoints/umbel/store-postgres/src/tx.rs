@@ -114,7 +114,7 @@ pub enum AdvisoryNamespace {
 }
 
 impl AdvisoryNamespace {
-    const fn tag(self) -> &'static str {
+    pub(crate) const fn tag(self) -> &'static str {
         match self {
             Self::IndexWriter => "umbel:index-writer:",
             Self::RotationLease => "umbel:rotation-lease:",

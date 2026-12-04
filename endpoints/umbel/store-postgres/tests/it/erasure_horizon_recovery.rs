@@ -23,6 +23,28 @@ const T0_MS: i64 = 1_770_000_000_000;
 const ROTATE_HOURS: u64 = 24;
 const RECOVERY_DAYS: u64 = 30;
 
+/// Move the keyring's own `retired_at` for `epochs` past the recovery window, leaving the
+/// content side's timestamps (and so the rekey pre-pass's view of other epochs) untouched.
+fn age_keyring_retirement(keyring_pg: &PgCluster, schema: &SchemaName, epochs: &[u64]) {
+    let aged = T0_MS - i64::try_from(RECOVERY_DAYS + 1).unwrap() * 86_400_000;
+    let list = epochs
+        .iter()
+        .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    keyring_pg
+        .run_sql_socket(
+            keyring_pg.superuser(),
+            keyring_pg.database(),
+            &format!(
+                "UPDATE umbel_keyring.epoch_keys SET retired_at = {aged} \
+                 WHERE schema_name = '{}' AND epoch IN ({list}) AND state = 'retired';",
+                schema.as_str()
+            ),
+        )
+        .expect("age keyring retirement");
+}
+
 /// `rekey_on_demand` reports replayed pending destructions from `umbel_meta.epochs` (including
 /// partial progress before a later replay failure), and `rotate_root_key_with_partial` preserves
 /// the committed `RootRotateReport` when post-commit old-root destruction fails.
@@ -89,7 +111,9 @@ fn rekey_reports_replayed_destructions_and_root_rotate_preserves_committed_repor
         .expect("epoch 4");
 
     // 1. Healthy replay: mark epoch 1 `'destroyed'` in `umbel_meta.epochs` while still present in
-    // `umbel_keyring.epoch_keys`. `rekey_on_demand` must replay it and report `[1]`.
+    // `umbel_keyring.epoch_keys`. Inside the recovery window (the keyring retired it at `T0_MS`)
+    // `rekey_on_demand` must skip it (#3939); once the keyring's own `retired_at` is past the
+    // window it must replay it and report `[1]`.
     content
         .run_sql_socket(
             content.superuser(),
@@ -101,6 +125,18 @@ fn rekey_reports_replayed_destructions_and_root_rotate_preserves_committed_repor
             ),
         )
         .expect("mark epoch 1 destroyed in meta");
+    let inside = key_admin
+        .rekey_on_demand(false, RECOVERY_DAYS, None)
+        .expect("replay inside the window is skipped, not failed");
+    assert!(
+        inside.destroyed_epochs.is_empty(),
+        "a replayed destroy must wait out the recovery window: {inside:?}"
+    );
+    assert!(
+        pg_kr.load_epoch_key("main", schema.as_str(), 1).is_ok(),
+        "epoch 1 key must survive inside the recovery window"
+    );
+    age_keyring_retirement(&keyring_pg, &schema, &[1]);
     let replay_ok = key_admin
         .rekey_on_demand(false, RECOVERY_DAYS, None)
         .expect("healthy replay of epoch 1");
@@ -124,6 +160,7 @@ fn rekey_reports_replayed_destructions_and_root_rotate_preserves_committed_repor
             ),
         )
         .expect("mark epochs 2 & 3 destroyed in meta");
+    age_keyring_retirement(&keyring_pg, &schema, &[2, 3]);
     let replay_err = key_admin
         .rekey_on_demand(false, RECOVERY_DAYS, None)
         .expect_err("3rd replay destroy fails");
@@ -1074,5 +1111,313 @@ fn root_rotate_atomically_rotates_state_lookup_and_never_replays_unscoped_period
             .last_verified_at_ms,
         None,
         "standalone rotate_state_lookup_key must clear last_verified_at"
+    );
+}
+
+/// #3939: a content-side `destroyed` epoch whose keyring entry is retired inside the recovery
+/// window survives every replay path (reopen, a rotation step, a rekey, a confirmed early
+/// `destroyBefore`) until the keyring's own `retired_at` plus the window has passed. The window
+/// runs from the keyring's timestamp, never the content side's: an entry the keyring did not yet
+/// hold as retired is stamped retired at replay time and waits a full window from then.
+#[test]
+fn replayed_destroy_waits_out_recovery_window_from_keyring_retired_at() {
+    // A stale `retired_at` from an earlier retirement that the replay must not reuse.
+    space_replay_waits_out_the_keyring_window(Some(T0_MS - 40 * 86_400_000), false);
+}
+
+#[test]
+fn replayed_destroy_of_a_never_retired_entry_waits_and_reports_incomplete() {
+    space_replay_waits_out_the_keyring_window(None, false);
+}
+
+#[test]
+fn replayed_destroy_stamped_by_the_confirmed_run_reports_incomplete() {
+    space_replay_waits_out_the_keyring_window(None, true);
+}
+
+/// `confirmed_run_stamps`: the first run to find the content-side `destroyed` epoch is the
+/// confirmed `destroyBefore` run itself, which stamps the keyring entry retired after its cutoff.
+fn space_replay_waits_out_the_keyring_window(
+    stale_retired_at: Option<i64>,
+    confirmed_run_stamps: bool,
+) {
+    use umbel_store::KeyAdmin as _;
+    use umbel_store_postgres::EpochState;
+
+    const DAY_MS: i64 = 86_400_000;
+    let stale = stale_retired_at.map_or_else(|| "NULL".to_owned(), |ts| ts.to_string());
+    let content = PgCluster::start().expect("start content cluster");
+    let keyring_pg = PgCluster::start().expect("start keyring cluster");
+    let clock = Arc::new(TestClock::new(T0_MS));
+    let clock_dyn: Arc<dyn PgClock> = clock.clone();
+
+    let (kr_pool, kr_admin) = open_runtime_and_admin(&keyring_pg);
+    migrate_keyring(&kr_admin, keyring_pg.runtime().user()).expect("migrate keyring");
+    let ks: Arc<dyn KeyService> = Arc::new(TestKeyService::with_clock_and_delay(
+        Arc::clone(&clock_dyn),
+        0,
+    ));
+    let pg_kr = Arc::new(PostgresKeyring::new(kr_pool, ks).with_clock(Arc::clone(&clock_dyn)));
+    let naming = pg_kr.get_or_create_long_lived(NAMING_KEY).expect("naming");
+    let keyring = Arc::new(Keyring::with_reload_interval(
+        pg_kr.clone() as Arc<dyn KeyringBackend>,
+        Duration::from_millis(10),
+    ));
+
+    let (content_pool, content_admin) = open_runtime_and_admin(&content);
+    migrate_meta(&content_admin, content.runtime().user()).expect("migrate meta");
+    let schema = SchemaName::for_space(&naming, "alpha");
+    migrate_space(
+        &content_admin,
+        &schema,
+        content.runtime().user(),
+        "st-alpha",
+    )
+    .expect("migrate space");
+    let key_admin = PgKeyAdmin::new(
+        content_pool,
+        Arc::clone(&keyring),
+        "main",
+        "alpha",
+        schema.clone(),
+        ROTATE_HOURS,
+    )
+    .with_clock(Arc::clone(&clock_dyn));
+    assert_eq!(key_admin.initialize_epoch().expect("epoch 1"), 1);
+    let first = key_admin
+        .rekey_on_demand(true, RECOVERY_DAYS, Some(T0_MS))
+        .expect("epoch 2 retires epoch 1 at T0");
+    assert!(
+        first.destruction_completed,
+        "an epoch this run retired is not one it was asked to destroy: {first:?}"
+    );
+
+    // The content side marks epoch 1 destroyed (retired at T0 there), while the keyring entry is
+    // still `current`, as after a crash before the keyring caught up.
+    content
+        .run_sql_socket(
+            content.superuser(),
+            content.database(),
+            &format!(
+                "UPDATE umbel_meta.epochs SET state = 'destroyed', destroyed_at = {T0_MS} \
+                 WHERE schema_name = '{}' AND epoch = 1;",
+                schema.as_str()
+            ),
+        )
+        .expect("mark epoch 1 destroyed in meta");
+    keyring_pg
+        .run_sql_socket(
+            keyring_pg.superuser(),
+            keyring_pg.database(),
+            &format!(
+                "UPDATE umbel_keyring.epoch_keys SET state = 'current', retired_at = {stale} \
+                 WHERE schema_name = '{}' AND epoch = 1;",
+                schema.as_str()
+            ),
+        )
+        .expect("put the keyring entry back to current");
+    let epoch1 = || {
+        pg_kr
+            .list_epochs("main", schema.as_str())
+            .expect("list epochs")
+            .into_iter()
+            .find(|e| e.epoch == 1)
+    };
+
+    let stamped_at = if confirmed_run_stamps {
+        T0_MS + 31 * DAY_MS
+    } else {
+        // T0 + 10 days: a rotation step stamps the keyring entry retired now and skips the
+        // destroy.
+        let stamped_at = clock.advance_days(10);
+        let _ = key_admin.rotate_step(64).expect("rotation step");
+        let entry = epoch1().expect("epoch 1 survives the rotation step");
+        assert_eq!(entry.state, EpochState::Retired);
+        assert_eq!(entry.retired_at, Some(stamped_at));
+        stamped_at
+    };
+
+    // T0 + 31 days: past the window from the content side's T0, inside it from the keyring's.
+    clock.set_ms(T0_MS + 31 * DAY_MS);
+    if !confirmed_run_stamps {
+        assert_eq!(key_admin.verify_current_epoch().expect("reopen"), 2);
+        let rekey = key_admin
+            .rekey_on_demand(false, RECOVERY_DAYS, None)
+            .expect("rekey inside the keyring's window");
+        assert!(
+            rekey.destroyed_epochs.is_empty(),
+            "rekey must not replay inside the window: {rekey:?}"
+        );
+    }
+    // A cutoff a day back, so an entry the run itself stamps is retired after it.
+    let early = key_admin
+        .rekey_on_demand(false, RECOVERY_DAYS, Some(clock.now_ms() - DAY_MS))
+        .expect("confirmed early destroyBefore");
+    let entry = epoch1().expect("epoch 1 survives the confirmed run");
+    assert_eq!(entry.state, EpochState::Retired);
+    assert_eq!(entry.retired_at, Some(stamped_at));
+    assert!(
+        !early.destroyed_epochs.contains(&1),
+        "a confirmed early destroy must not shortcut the replay window: {early:?}"
+    );
+    assert!(
+        !early.destruction_completed,
+        "a confirmed early destroy that leaves epoch 1 alive must not report completion: {early:?}"
+    );
+    let maint = key_admin
+        .try_run_maintenance_cycle(RECOVERY_DAYS, 16, Duration::ZERO, None)
+        .expect("maintenance inside the keyring's window");
+    assert!(
+        !maint.destroyed_epochs.contains(&1),
+        "maintenance must not replay inside the window: {maint:?}"
+    );
+    assert!(epoch1().is_some(), "epoch 1 key survives inside the window");
+
+    // Past the keyring's own window: the replay destroys the key.
+    clock.set_ms(stamped_at + i64::try_from(RECOVERY_DAYS).unwrap() * DAY_MS + 1);
+    let past = key_admin
+        .rekey_on_demand(false, RECOVERY_DAYS, None)
+        .expect("rekey past the window");
+    if confirmed_run_stamps {
+        // Epoch 2, retired by a rotation no later than epoch 1's stamp, is due too.
+        assert_eq!(past.destroyed_epochs, vec![1, 2], "{past:?}");
+    } else {
+        assert_eq!(past.destroyed_epochs, vec![1], "{past:?}");
+    }
+    assert!(
+        epoch1().is_none(),
+        "epoch 1 key is destroyed past the window"
+    );
+    assert!(matches!(
+        pg_kr.load_epoch_key("main", schema.as_str(), 1),
+        Err(StoreError::EpochMissing { epoch: 1 })
+    ));
+}
+
+/// #3939, `@state` mirror: the same recovery-window rule for a replayed `destroyed` intent.
+#[test]
+fn state_replayed_destroy_waits_out_recovery_window_from_keyring_retired_at() {
+    use umbel_store_postgres::EpochState;
+
+    const DAY_MS: i64 = 86_400_000;
+    let stale = T0_MS - 40 * DAY_MS;
+    let keyring_pg = PgCluster::start().expect("start keyring cluster");
+    let state_pg = PgCluster::start().expect("start @state cluster");
+    let clock = Arc::new(TestClock::new(T0_MS));
+    let clock_dyn: Arc<dyn PgClock> = clock.clone();
+
+    let (kr_pool, kr_admin) = open_runtime_and_admin(&keyring_pg);
+    migrate_keyring(&kr_admin, keyring_pg.runtime().user()).expect("migrate keyring");
+    let ks: Arc<dyn KeyService> = Arc::new(TestKeyService::with_clock_and_delay(
+        Arc::clone(&clock_dyn),
+        0,
+    ));
+    let pg_kr = Arc::new(PostgresKeyring::new(kr_pool, ks).with_clock(Arc::clone(&clock_dyn)));
+    let naming = pg_kr.get_or_create_long_lived(NAMING_KEY).expect("naming");
+    let _ = pg_kr.get_or_create_long_lived(ATTEST_KEY).expect("attest");
+    let _ = pg_kr
+        .get_or_create_long_lived(STATE_LOOKUP_KEY)
+        .expect("state_lookup");
+    let keyring = Arc::new(Keyring::with_reload_interval(
+        pg_kr.clone() as Arc<dyn KeyringBackend>,
+        Duration::from_millis(10),
+    ));
+
+    let (state_pool, state_admin_conn) = open_runtime_and_admin(&state_pg);
+    migrate_meta(&state_admin_conn, state_pg.runtime().user()).expect("migrate meta");
+    let state_schema = SchemaName::for_space(&naming, umbel_store_postgres::STATE_SPACE_NAME);
+    umbel_store_postgres::migrate_state(
+        &state_admin_conn,
+        &state_schema,
+        state_pg.runtime().user(),
+        "st-state",
+    )
+    .expect("migrate @state");
+    let state_ctx = umbel_store_postgres::PgStateContext::new(
+        state_pool,
+        keyring,
+        "main".to_owned(),
+        state_schema.clone(),
+        ROTATE_HOURS,
+    );
+    let admin =
+        umbel_store_postgres::PgStateKeyAdmin::new(state_ctx).with_clock(Arc::clone(&clock_dyn));
+    assert_eq!(admin.initialize_epoch().expect("@state epoch 1"), 1);
+    admin
+        .rekey_on_demand(true, RECOVERY_DAYS, None)
+        .expect("epoch 2 retires epoch 1 at T0");
+
+    state_pg
+        .run_sql_socket(
+            state_pg.superuser(),
+            state_pg.database(),
+            &format!(
+                "UPDATE umbel_meta.epochs SET state = 'destroyed', destroyed_at = {T0_MS} \
+                 WHERE schema_name = '{}' AND epoch = 1;",
+                state_schema.as_str()
+            ),
+        )
+        .expect("mark @state epoch 1 destroyed in meta");
+    keyring_pg
+        .run_sql_socket(
+            keyring_pg.superuser(),
+            keyring_pg.database(),
+            &format!(
+                "UPDATE umbel_keyring.epoch_keys SET state = 'current', retired_at = {stale} \
+                 WHERE schema_name = '{}' AND epoch = 1;",
+                state_schema.as_str()
+            ),
+        )
+        .expect("put the keyring entry back to current with a stale retired_at");
+    let epoch1 = || {
+        pg_kr
+            .list_epochs("main", state_schema.as_str())
+            .expect("list epochs")
+            .into_iter()
+            .find(|e| e.epoch == 1)
+    };
+
+    let stamped_at = clock.advance_days(10);
+    let _ = admin.rotate_step(64).expect("rotation step");
+    let entry = epoch1().expect("epoch 1 survives the rotation step");
+    assert_eq!(entry.state, EpochState::Retired);
+    assert_eq!(entry.retired_at, Some(stamped_at));
+
+    clock.set_ms(T0_MS + 31 * DAY_MS);
+    let rekey = admin
+        .rekey_on_demand(false, RECOVERY_DAYS, None)
+        .expect("rekey inside the keyring's window");
+    assert!(
+        rekey.destroyed_epochs.is_empty(),
+        "rekey must not replay inside the window: {rekey:?}"
+    );
+    let early = admin
+        .rekey_on_demand(false, RECOVERY_DAYS, Some(clock.now_ms()))
+        .expect("confirmed early destroyBefore");
+    assert!(
+        !early.destroyed_epochs.contains(&1),
+        "a confirmed early destroy must not shortcut the replay window: {early:?}"
+    );
+    assert!(
+        !early.destruction_completed,
+        "a confirmed early destroy that leaves epoch 1 alive must not report completion: {early:?}"
+    );
+    let maint = admin
+        .try_run_maintenance_cycle_with_allocation(RECOVERY_DAYS, 16, Duration::ZERO, None, false)
+        .expect("maintenance inside the keyring's window");
+    assert!(
+        !maint.destroyed_epochs.contains(&1),
+        "maintenance must not replay inside the window: {maint:?}"
+    );
+    assert!(epoch1().is_some(), "epoch 1 key survives inside the window");
+
+    clock.set_ms(stamped_at + i64::try_from(RECOVERY_DAYS).unwrap() * DAY_MS + 1);
+    let past = admin
+        .try_run_maintenance_cycle_with_allocation(RECOVERY_DAYS, 16, Duration::ZERO, None, false)
+        .expect("maintenance past the window");
+    assert!(past.destroyed_epochs.contains(&1), "{past:?}");
+    assert!(
+        epoch1().is_none(),
+        "epoch 1 key is destroyed past the window"
     );
 }

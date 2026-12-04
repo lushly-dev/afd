@@ -192,11 +192,14 @@ async fn migrate_keyring_tx(
 
     // Enforce least-privilege runtime grants at the database level (section 4.7):
     // - `schema_version`: SELECT only.
-    // - `state`: SELECT, INSERT (bootstrap) and UPDATE ONLY on `(generation, last_verified_at,
-    //   updated_at)` so the runtime role can NEVER switch `root_key_handle` or delete state.
+    // - `state`: SELECT and UPDATE ONLY on `(generation, last_verified_at, updated_at)` so the
+    //   runtime role can NEVER choose or switch `root_key_handle` or delete state; the first row
+    //   is inserted only by `root_bootstrap_publish` behind its intent (#3940).
     // - `long_lived_keys`: SELECT, INSERT only so only the keyring admin role can rewrap/UPDATE.
     // - `pending_key_destructions`: SELECT and UPDATE (`destroyed_at`) only so only admin can
-    //   schedule root destructions while runtime can resume interrupted destructions.
+    //   schedule root destructions while runtime can resume interrupted destructions. The first
+    //   root key's `'root_alloc'` intent goes only through the `root_bootstrap_*` functions
+    //   below, which act only while `state` has no row (#3940).
     // - `period_keys`, `epoch_keys`: CRUD needed by rotation and epoch destruction.
     // - `move_reservations`: NO direct table grants for runtime (Class B); runtime reaches the
     //   reservation row ONLY through the narrowly scoped `SECURITY DEFINER` state-machine
@@ -206,7 +209,7 @@ async fn migrate_keyring_tx(
         "REVOKE ALL ON TABLE {KEYRING_SCHEMA}.schema_version FROM PUBLIC, {role_q};\n\
          GRANT SELECT ON TABLE {KEYRING_SCHEMA}.schema_version TO {role_q};\n\
          REVOKE ALL ON TABLE {KEYRING_SCHEMA}.state FROM PUBLIC, {role_q};\n\
-         GRANT SELECT, INSERT, UPDATE (generation, last_verified_at, updated_at) \
+         GRANT SELECT, UPDATE (generation, last_verified_at, updated_at) \
              ON TABLE {KEYRING_SCHEMA}.state TO {role_q};\n\
          REVOKE ALL ON TABLE {KEYRING_SCHEMA}.long_lived_keys FROM PUBLIC, {role_q};\n\
          GRANT SELECT, INSERT ON TABLE {KEYRING_SCHEMA}.long_lived_keys TO {role_q};\n\
@@ -226,6 +229,9 @@ async fn migrate_keyring_tx(
 
     let (root_k1, root_k2) = advisory_lock_key(AdvisoryNamespace::Migration, "umbel_keyring:root");
     tx.batch_execute(&move_reservation_functions_ddl(root_k1, root_k2, &role_q))
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+    tx.batch_execute(&root_bootstrap_functions_ddl(root_k1, root_k2, &role_q))
         .await
         .map_err(|e| map_pg_error(&e))?;
 
@@ -854,6 +860,122 @@ REVOKE ALL ON FUNCTION umbel_keyring.move_release_open(text, boolean, text, text
 GRANT EXECUTE ON FUNCTION umbel_keyring.move_release_open(text, boolean, text, text) TO {role_q};
 REVOKE ALL ON FUNCTION umbel_keyring.move_release_sealed(text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION umbel_keyring.move_release_sealed(text, text) TO {role_q};
+"#
+    )
+}
+
+/// Build the `SECURITY DEFINER` functions through which the runtime role bootstraps the first
+/// root key with a durable allocation intent (#3940), without a direct grant on
+/// `umbel_keyring.pending_key_destructions`:
+/// - `root_bootstrap_intent(created_at)` makes a fresh random `umbel-root-<16 hex>` handle, takes
+///   its session allocation lock (the key `alloc_intent_lock_key` derives, so
+///   `destroy_root_alloc_if_unheld` cannot run on it until the caller lets go), and records a
+///   `'root_alloc'` row (`destroyed_at = -1`, as `rotate_root_key` does), only while
+///   `umbel_keyring.state` has no row. It returns the handle, or `NULL` (holding no lock) once a
+///   root key is published. The caller never names the handle, so it cannot have recovery
+///   destroy a key it did not create, such as another keyring's root on a shared token.
+/// - `root_bootstrap_publish(handle, now)` inserts the `state` row naming `handle` and deletes
+///   its intent in the same transaction, only while `state` has no row and the in-flight intent
+///   exists; it returns `false` when another bootstrap published first.
+///
+/// Both enforce `umbel.mode = 'admin'` and serialize on `"umbel_keyring:root"` (`k1, k2`), after
+/// the allocation lock, the order `destroy_root_alloc_if_unheld` uses. Neither acts on a keyring
+/// that already has a root key. The migration re-creates them on every run, so `store-init`
+/// installs them on a keyring migrated by an older binary without a schema version change.
+fn root_bootstrap_functions_ddl(k1: i32, k2: i32, role_q: &str) -> String {
+    let alloc_scope = format!(
+        "{}{}",
+        AdvisoryNamespace::Migration.tag(),
+        crate::keyring::postgres_ops::ALLOC_INTENT_SCOPE_PREFIX
+    );
+    format!(
+        r#"
+CREATE OR REPLACE FUNCTION umbel_keyring.root_bootstrap_intent(p_created_at bigint)
+RETURNS text
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+    v_handle text;
+    v_digest bytea;
+    v_k1     integer;
+    v_k2     integer;
+BEGIN
+    IF pg_catalog.current_setting('umbel.mode', true) IS DISTINCT FROM 'admin' THEN
+        RAISE EXCEPTION 'umbel.mode must be admin' USING ERRCODE = '42501';
+    END IF;
+    IF p_created_at IS NULL THEN
+        RAISE EXCEPTION 'invalid:bootstrap root intent needs a creation time';
+    END IF;
+    v_handle := 'umbel-root-' || pg_catalog.substr(pg_catalog.encode(pg_catalog.sha256(
+        pg_catalog.convert_to(pg_catalog.gen_random_uuid()::text || pg_catalog.gen_random_uuid()::text, 'UTF8')
+    ), 'hex'), 1, 16);
+    v_digest := pg_catalog.sha256(pg_catalog.convert_to('{alloc_scope}' || v_handle, 'UTF8'));
+    v_k1 := ('x' || pg_catalog.encode(pg_catalog.substr(v_digest, 1, 4), 'hex'))::bit(32)::integer;
+    v_k2 := ('x' || pg_catalog.encode(pg_catalog.substr(v_digest, 5, 4), 'hex'))::bit(32)::integer;
+    PERFORM pg_catalog.pg_advisory_lock(v_k1, v_k2);
+    PERFORM pg_catalog.pg_advisory_xact_lock({k1}, {k2});
+    IF EXISTS (SELECT 1 FROM umbel_keyring.state WHERE id = 1) THEN
+        PERFORM pg_catalog.pg_advisory_unlock(v_k1, v_k2);
+        RETURN NULL;
+    END IF;
+    INSERT INTO umbel_keyring.pending_key_destructions (key_handle, kind, created_at, destroyed_at)
+    VALUES (v_handle, 'root_alloc', p_created_at, -1)
+    ON CONFLICT (key_handle) DO NOTHING;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'corrupt:pending_key_destructions already records bootstrap root handle %', v_handle;
+    END IF;
+    RETURN v_handle;
+END;
+$fn$;
+
+CREATE OR REPLACE FUNCTION umbel_keyring.root_bootstrap_publish(
+    p_handle text,
+    p_now    bigint
+)
+RETURNS boolean
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+    IF pg_catalog.current_setting('umbel.mode', true) IS DISTINCT FROM 'admin' THEN
+        RAISE EXCEPTION 'umbel.mode must be admin' USING ERRCODE = '42501';
+    END IF;
+    IF p_handle IS NULL OR p_handle !~ '^umbel-root-[0-9a-f]{{16}}$' THEN
+        RAISE EXCEPTION 'invalid:bootstrap root handle must be umbel-root- and 16 hex digits';
+    END IF;
+    IF p_now IS NULL THEN
+        RAISE EXCEPTION 'invalid:bootstrap root publish needs a time';
+    END IF;
+    PERFORM pg_catalog.pg_advisory_xact_lock({k1}, {k2});
+    IF EXISTS (SELECT 1 FROM umbel_keyring.state WHERE id = 1) THEN
+        RETURN false;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM umbel_keyring.pending_key_destructions
+         WHERE key_handle = p_handle
+           AND kind = 'root_alloc'
+           AND destroyed_at < 0
+    ) THEN
+        RAISE EXCEPTION 'corrupt:no in-flight root_alloc intent for bootstrap root handle %', p_handle;
+    END IF;
+    INSERT INTO umbel_keyring.state (id, generation, root_key_handle, root_created_at, updated_at)
+    VALUES (1, 1, p_handle, p_now, p_now);
+    DELETE FROM umbel_keyring.pending_key_destructions
+     WHERE key_handle = p_handle
+       AND kind = 'root_alloc';
+    RETURN true;
+END;
+$fn$;
+
+REVOKE ALL ON FUNCTION umbel_keyring.root_bootstrap_intent(bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION umbel_keyring.root_bootstrap_intent(bigint) TO {role_q};
+REVOKE ALL ON FUNCTION umbel_keyring.root_bootstrap_publish(text, bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION umbel_keyring.root_bootstrap_publish(text, bigint) TO {role_q};
 "#
     )
 }

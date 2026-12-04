@@ -678,10 +678,12 @@ impl KeyringBackend for FilesKeyring {
         if entry.state.as_live().is_none() {
             return Err(StoreError::EpochMissing { epoch });
         }
-        entry.state = StoredEpochLifecycle::Retired;
-        if entry.retired_at.is_none() {
+        // Keep the timestamp of an entry already retired; an entry retired now gets `retired_at_ms`
+        // even if it carries a stale one from an earlier retirement (#3939).
+        if entry.state != StoredEpochLifecycle::Retired || entry.retired_at.is_none() {
             entry.retired_at = Some(retired_at_ms);
         }
+        entry.state = StoredEpochLifecycle::Retired;
         save_state_for_cleanup(guard.root_dir, &state, prev_len, true)
     }
 
