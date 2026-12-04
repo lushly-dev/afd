@@ -47,6 +47,7 @@ mod erasure_horizon;
 mod erasure_horizon_commit;
 mod erasure_horizon_ops;
 mod erasure_horizon_recovery;
+mod event_batching;
 mod keyring;
 mod keyring_round15;
 mod keyring_round2;

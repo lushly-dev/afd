@@ -32,7 +32,7 @@ use umbel_testkit_pg::PgCluster;
 
 use crate::support::open_runtime_and_admin;
 
-fn setup_hardening_env() -> (
+pub(crate) fn setup_hardening_env() -> (
     PgCluster,
     PgCluster,
     PgAdminConnection,

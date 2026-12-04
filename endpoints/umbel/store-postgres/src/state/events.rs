@@ -1,8 +1,10 @@
-//! PostgreSQL sealed [`EventLog`] (phase 6 specification, sections 3.1 and 5.3; D29, D66, D230).
+//! PostgreSQL sealed [`EventLog`] (phase 6 specification, sections 3.1 and 5.3; D29, D66, D230,
+//! D242).
 //!
-//! In a shared deployment, [`PgEventLog::append`] writes the journal entry and its projected event
-//! in a single PostgreSQL transaction under `<state>.head FOR UPDATE`. Nothing is ever pending, so
-//! `catch_up` and `repair` only inspect `<state>.event_heads`.
+//! In a shared deployment, [`PgEventLog::append`] writes each journal entry and its projected
+//! event atomically under `<state>.head FOR NO KEY UPDATE`, batching concurrent same-space
+//! callers on one host instance into a single transaction (see [`super::events_batch`]). Nothing
+//! is ever pending, so `catch_up` and `repair` only inspect `<state>.event_heads`.
 //!
 //! `<state>.events` is governed by forced per-command RLS (`RlsKind::RowAccess`): version-0 events
 //! without an access set store an epoch-keyed `LookupDomain::OpenEvent` token in `events.access`,
@@ -22,6 +24,7 @@ use crate::keyservice::now_ms;
 use crate::seal::{LookupDomain, PaddingBucket, lookup_value};
 use crate::tx::{TxAccess, TxMode, begin_read_tx, begin_write_tx};
 
+use super::events_batch::AppendQueues;
 pub use super::events_rows::EventConsistencyReport;
 use super::events_rows::{
     EVENTS_TABLE, HEADS_TABLE, JOURNAL_TABLE, OPEN_EVENT_MARKER, STORE, insert_sealed_event_tx,
@@ -43,6 +46,7 @@ const JOURNAL_PAGE: i64 = 500;
 pub struct PgEventLog {
     ctx: PgStateContext,
     projection: Arc<dyn Projection>,
+    append_queues: AppendQueues,
     #[cfg(feature = "testkit")]
     rebuild_after_scan_hook: Option<Arc<dyn Fn() + Send + Sync>>,
     #[cfg(feature = "testkit")]
@@ -64,6 +68,7 @@ impl PgEventLog {
         Self {
             ctx,
             projection,
+            append_queues: AppendQueues::default(),
             #[cfg(feature = "testkit")]
             rebuild_after_scan_hook: None,
             #[cfg(feature = "testkit")]
@@ -92,6 +97,50 @@ impl PgEventLog {
     ) -> Self {
         self.rebuild_after_phase2_lock_hook = Some(hook);
         self
+    }
+
+    /// Largest multi-caller batch observed by this log's group-commit queues (testkit only).
+    #[cfg(feature = "testkit")]
+    #[must_use]
+    pub fn max_append_batch_size(&self) -> usize {
+        self.append_queues.max_batch_seen()
+    }
+
+    /// Number of callers currently queued behind an active drainer for `space` (testkit only).
+    #[cfg(feature = "testkit")]
+    #[must_use]
+    pub fn queued_waiters_for_space(&self, space: Option<&str>) -> usize {
+        self.append_queues.queued_waiters_for_space(space)
+    }
+
+    /// Override the queued-waiter timeout for `PgEventLog::append` (testkit only).
+    #[cfg(feature = "testkit")]
+    #[must_use]
+    pub fn with_queue_wait_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.append_queues = self.append_queues.with_queue_wait_timeout(timeout);
+        self
+    }
+
+    /// Override the per-statement bulk `unnest` byte budget for `PgEventLog::append` (testkit only).
+    #[cfg(feature = "testkit")]
+    #[must_use]
+    pub fn with_max_bulk_insert_bytes(mut self, max_bytes: usize) -> Self {
+        self.append_queues = self.append_queues.with_max_bulk_insert_bytes(max_bytes);
+        self
+    }
+
+    /// Effective transaction-local `synchronous_commit` observed on the last journal batch (testkit only).
+    #[cfg(feature = "testkit")]
+    #[must_use]
+    pub fn last_synchronous_commit(&self) -> Option<String> {
+        self.append_queues.last_synchronous_commit()
+    }
+
+    /// Cumulative `(journal_chunks, event_chunks)` bulk `unnest` statements executed (testkit only).
+    #[cfg(feature = "testkit")]
+    #[must_use]
+    pub fn bulk_insert_chunk_counts(&self) -> (usize, usize) {
+        self.append_queues.bulk_insert_chunk_counts()
     }
 
     /// Verify journal readability and per-space event-stream consistency inside a single
@@ -553,147 +602,8 @@ impl EventLog for PgEventLog {
         if let Some(ref sp) = entry.space {
             validate_space_id(sp)?;
         }
-        let line_fn = entry.line;
-        let target_space = entry.space;
-        let projection = Arc::clone(&self.projection);
-        let s = self.ctx.schema().as_str().to_owned();
-        let ctx_bg = self.ctx.clone();
-
-        let res: Result<u64, StoreError> = self.ctx.pool().runtime().block_on(async move {
-            let mut client = ctx_bg.checkout_client().await?;
-            let tx = begin_write_tx(&mut client, TxMode::Derivation).await?;
-            if let Some(sp) = target_space.as_deref() {
-                lock_space_events_op(&tx, &ctx_bg, sp).await?;
-            }
-            let head = lock_state_head_no_key_update(&tx, ctx_bg.schema()).await?;
-            let next_seq = head
-                .journal_seq
-                .checked_add(1)
-                .ok_or_else(|| StoreError::Corrupt("journal_seq overflow".to_owned()))?;
-            let next_seq_i64 = i64::try_from(next_seq)
-                .map_err(|_| StoreError::Corrupt("journal_seq exceeds i64".to_owned()))?;
-
-            let line = line_fn(next_seq);
-            let view = projection.entry(line.as_bytes()).map_err(|e| {
-                StoreError::invalid(format!("journal entry line failed projection: {e}"))
-            })?;
-            let view_space = view.space();
-            // When the caller targets a space stream (`Some(sp)`), require the entry's projected
-            // space to match `sp`. When `target_space` is `None`, allow journal-only appends even
-            // when the entry names an undeclared workspace space (`JournalAppend` contract).
-            if let Some(sp) = target_space.as_deref()
-                && view_space.as_deref() != Some(sp)
-            {
-                return Err(StoreError::invalid(format!(
-                    "journal entry projected space {:?} does not match caller space `{sp}`",
-                    view_space
-                )));
-            }
-            let trace_id = view.trace_id().map(ToOwned::to_owned);
-            let at_ms = match view.timestamp_ms() {
-                Some(ts) => ts,
-                None => effective_now_tx(&tx, ctx_bg.clock_mode(), now_ms()).await?,
-            };
-
-            let epoch = head.current_epoch;
-            let epoch_i64 = i64::try_from(epoch)
-                .map_err(|_| StoreError::Corrupt("epoch exceeds i64".to_owned()))?;
-            let ek = ctx_bg.epoch_key(epoch)?;
-            let lk = ctx_bg.epoch_lookup_key(epoch)?;
-
-            let row_pk = next_seq.to_string();
-            let mirror = JournalMirror {
-                seq: next_seq,
-                trace_id: trace_id.clone(),
-                at_ms,
-                space: view_space,
-            };
-            let (wk, sm, sl) = seal_state_row(
-                &ek,
-                epoch,
-                JOURNAL_TABLE,
-                &row_pk,
-                &row_pk,
-                "sealed_line",
-                &mirror,
-                line.as_bytes(),
-                PaddingBucket::Content,
-            )?;
-            tx.execute(
-                &format!(
-                    "INSERT INTO {s}.{JOURNAL_TABLE} \
-                     (seq, epoch, trace_id, at_ms, wrapped_key, sealed_mirror, sealed_line) \
-                     VALUES ($1, $2, $3, $4, $5, $6, $7)"
-                ),
-                &[&next_seq_i64, &epoch_i64, &trace_id, &at_ms, &wk, &sm, &sl],
-            )
-            .await
-            .map_err(|e| map_pg_error(&e))?;
-
-            if let Some(sp) = target_space.as_deref() {
-                let space_lookup = lookup_value(&lk, LookupDomain::Space, sp.as_bytes());
-                let sl_bytes = space_lookup.as_slice();
-                let prev = read_event_head_for_update(&tx, &ctx_bg, &head, sp).await?;
-                let next_ev_seq = prev
-                    .map_or(0, |(ev, _)| ev)
-                    .checked_add(1)
-                    .ok_or_else(|| StoreError::Corrupt("event_seq overflow".to_owned()))?;
-                let event_line = view.event(sp, next_ev_seq).map_err(|e| {
-                    StoreError::invalid(format!("event projection for `{sp}` failed: {e}"))
-                })?;
-                let ev_view = projection.event(event_line.as_bytes()).map_err(|e| {
-                    StoreError::Corrupt(format!("projected event failed parse: {e:?}"))
-                })?;
-                let access_tokens = ev_view.access().map(|a| a.to_vec());
-
-                insert_sealed_event_tx(
-                    &tx,
-                    &s,
-                    &ek,
-                    &lk,
-                    epoch,
-                    epoch_i64,
-                    sp,
-                    sl_bytes,
-                    next_ev_seq,
-                    next_seq,
-                    trace_id.as_deref(),
-                    at_ms,
-                    access_tokens,
-                    event_line.as_bytes(),
-                )
-                .await?;
-                upsert_event_head_tx(
-                    &tx,
-                    &ctx_bg,
-                    &head,
-                    &ek,
-                    epoch,
-                    epoch_i64,
-                    sp,
-                    sl_bytes,
-                    next_ev_seq,
-                    next_seq,
-                    at_ms,
-                )
-                .await?;
-            }
-
-            tx.execute(
-                &format!(
-                    "UPDATE {s}.head SET journal_seq = $1, updated_at = $2 \
-                     WHERE id OPERATOR(pg_catalog.=) 1"
-                ),
-                &[&next_seq_i64, &at_ms],
-            )
-            .await
-            .map_err(|e| map_pg_error(&e))?;
-
-            tx.commit().await.map_err(|e| map_pg_error(&e))?;
-            Ok(next_seq)
-        });
-
-        res.map_err(|e| map_store_to_state(STORE, e))
+        self.append_queues
+            .append(&self.ctx, &self.projection, entry)
     }
 
     fn read_journal(
