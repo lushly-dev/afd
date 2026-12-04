@@ -60,8 +60,9 @@ class ReviewLane(BaseModel):
 
 READS = ("gateway-status", "issue-get", "comment-list", "claim-list", "pr-status", "review-get")
 CLAIMS = ("issue-claim", "issue-release")
-#: What each route serves. The foreman has no push, merge or validation; a cell pushes only
-#: its queue ref, records its review and files its follow-up issues (#4043).
+#: What each route serves. The foreman has no push, merge or validation, only pr-dequeue to take
+#: a pull request out of the merge queue (#4047); a cell pushes only its queue ref, records its
+#: review and files its follow-up issues (#4043).
 ROUTES: dict[str, tuple[str, ...]] = {
     "cell": (
         *READS,
@@ -84,6 +85,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
         "issue-create",
         "ref-publish",
         "ref-delete",
+        "pr-dequeue",
         "pr-revert",
         "variable-set",
         "gateway-audit",
@@ -534,6 +536,18 @@ def _lane_and_records(get: Callable[[], Gateway]) -> dict[str, Any]:
             lambda: get().pr_merge(repo, number, head, cancel, enqueue_only=enqueue_only)
         )
 
+    async def pr_dequeue(repo: Repo, number: Number, head: Sha) -> CommandResult[Any]:
+        """Take a pull request out of the merge queue, or turn its auto-merge off while it
+        waits to enter; never merges or queues. Answers what GitHub then shows, with dequeued
+        saying whether it left the queue (STILL_QUEUED if it is still set to merge).
+
+        Args:
+            repo: owner/name of a repository this gateway serves.
+            number: The pull request.
+            head: The full SHA you read with pr-status; any other head is HEAD_MOVED.
+        """
+        return await write(lambda: get().pr_dequeue(repo, number, head))
+
     async def pr_revert(
         repo: Repo, numbers: Annotated[list[int], Field(min_length=1, max_length=10)], reason: str
     ) -> CommandResult[Any]:
@@ -677,6 +691,7 @@ def _lane_and_records(get: Callable[[], Gateway]) -> dict[str, Any]:
         "pr-open": pr_open,
         "verification-record": verification_record,
         "pr-merge": pr_merge,
+        "pr-dequeue": pr_dequeue,
         "pr-revert": pr_revert,
         "workflow-rerun": workflow_rerun,
         "variable-set": variable_set,

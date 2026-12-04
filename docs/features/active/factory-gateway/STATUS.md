@@ -328,6 +328,7 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
 | 2026-11-21 | Factory merges keep the owner as the commit's author by rebase: the gateway rebase-merges one commit he authored, in both repositories, after a squash by the App credited the bot (lushly#2707). He accepted that rebase merging is allowed in both repositories and that AFD's merge queue then rebases every pull request, a session's included, so a branch of several commits is squashed to one before it is queued. Tested in Lushly before anything changed in AFD ([#1809](https://github.com/lushly-dev/afd/issues/1809)) |
 | 2026-11-26 | The gateway sets an issue's type and parent in G1 ([#2515](https://github.com/lushly-dev/afd/issues/2515)): `type` and `parent` on `issue-create`, and `issue-set` to change or clear them, so the foreman's and owner's epic writes in `references/epics.md` move with G1's other triage writes; a session that opens an epic stays on `gh` until G5, by the rule of 2026-11-15. Drafted in the proposal; implementation and its job in [#2729](https://github.com/lushly-dev/afd/issues/2729) |
 | 2026-11-30 | For G3's events, the gateway polls GitHub with conditional requests, not GitHub webhooks through Tailscale Funnel (the proposal's question 5), so the gateway host keeps no public endpoint ([#3471](https://github.com/lushly-dev/afd/issues/3471)). G0 is marked landed in `process.json` now that both repositories' process checks run, without waiting for G1's exit |
+| 2026-12-04 (UTC, as #4047 records it) | The foreman may take a pull request out of the merge queue and do nothing else with a merge: `pr-dequeue` on the `foreman` route, bound to the head it read, while `pr-merge` stays the lane's and owner's ([#4047](https://github.com/lushly-dev/afd/issues/4047)). Prompted by lushly#3293, which sat in Lushly's queue with a known test fault that every group built on it would fail |
 | Open | The six questions in [For the owner](factory-gateway.proposal.md#for-the-owner), the ranking of the jobs first |
 
 ## Session log
@@ -1270,6 +1271,20 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
     (`REF_NOT_ALLOWED`) and fails closed. Each machine's token must name its machine
     (`<role>@<machine>`) for the lane and a session on one machine to share its record's
     binding.
+- 2026-12-04: The foreman takes a pull request out of the merge queue with `pr-dequeue`
+  ([#4047](https://github.com/lushly-dev/afd/issues/4047), branch
+  `t3/gateway-foreman-dequeue-4047`). It runs the cancel `pr-merge` runs, so its only GitHub writes
+  turn auto-merge off and dequeue, and it is refused `HEAD_MOVED` for a head other than the one
+  given, checked first and again before a second write (GitHub's dequeue takes no head). The
+  journal keeps `dequeued`, and `gateway-audit` lists the call under the pull request. AFD's
+  `run-fleet` runbook points at it.
+  - **Checks:** `tests/test_gateway_routes.py`: the foreman route serves `pr-dequeue` and still
+    refuses `pr-merge`; with `merge_pull`, `enable_auto_merge`, `enqueue_pull`, `add_comment` and
+    `set_labels` made to fail, `pr-dequeue` succeeds on a queued, an auto-merge, a green unqueued
+    and a merged pull request; a stale head is refused in every state and on the second write.
+  - **Open:** the gateway on the lane host serves it only once updated to the merged commit
+    ([Update the code](../../../operations/factory-gateway.md#update-the-code)); then Lushly's
+    `run-fleet` skill and `merge-lane.md` point at it.
 
 ## Follow-ups not yet issues
 

@@ -190,7 +190,12 @@ route (five at first; `/heartbeat` added 2026-11-24):
   token file or the owner's `gh` sign-in. G1 makes that harder and visible (below); G4 removes it.
 - **The foreman never merges.** `pr-merge`, `branch-push` to a branch people see and
   `verification-record` are on the lane's route only. A foreman misled by text in an issue has no
-  command that lands code.
+  command that lands code. Its one command that touches a merge is `pr-dequeue`
+  (added 2026-12-04 by the owner's decision, [#4047](https://github.com/lushly-dev/afd/issues/4047)),
+  which takes a pull request out of the merge queue and can only stop a merge, never make one.
+  It reaches any open pull request in a served repository, the owner's included, as the owner
+  approved; it is bound to the head the foreman read (a check the gateway makes, since GitHub's
+  dequeue takes no head), journaled, and counted against the foreman's write budget.
 - **No raw escape hatch.** There is no `gh api` passthrough and no code-running tool; botcore's
   legacy `{name}-run` meta-tool is not served. A write the commands do not cover is a new command.
 - **A write budget.** Each caller has a budget of writes per hour (`writes.perHour`, per class).
@@ -413,6 +418,7 @@ lane's loop can hold without its queued branches' code being able to merge).
 | `pr-open` | L O | `branch`, `title`, `body`, `closes[]`, `base?` (defaults to `main`) | `number`, `created`, `updated`, `closes[]`, `author`: opens the pull request for the branch against `base`, or updates the open one's title, body and closing lines, which the gateway writes | `NO_BRANCH`, `CLAIM_LOST`, `SECRET_IN_BODY`, `CLOSING_KEYWORD_IN_BODY`, `NOT_GATEWAY_PR` | G1 |
 | `verification-record` | L O | `head`, `result` (`passed` or `failed`), `summary` | `check { name, conclusion }` | `NOT_FOUND` (head not on GitHub), `SECRET_IN_BODY` | G1 |
 | `pr-merge` | L O | `number`, `head`, `cancel?`, `enqueue_only?` (behind a merge queue, refuses `CHECKS_NOT_PASSED` instead of enabling auto-merge) | `state` (`merged`, or `queued` under auto-merge bound to `head`, by the repository's merge method; with `cancel`, `open` with auto-merge off and out of the merge queue, as the lane does when it ejects the branch: a pull request the queue already holds is dequeued, since turning auto-merge off leaves it queued ([#2809](https://github.com/lushly-dev/afd/issues/2809)); `merged` with `changed: false` when it merged first), `autoMerge`, `changed`, `dequeued` (with `cancel`; journaled with it) | In this order: `HEAD_MOVED`, `VALIDATION_MISSING`, `CLAIM_LOST`, `CHECK_NOT_REQUIRED` (the required check is not required on `main`, so auto-merge would not wait), `NOT_MERGEABLE`; with `enqueue_only`, `MERGE_QUEUE_NOT_ENABLED` or `CHECKS_NOT_PASSED`; `MERGE_METHOD_NOT_ALLOWED` when GitHub refuses the configured method; `PR_CLOSED` for a pull request closed without merging; with `cancel`, `STILL_QUEUED` when GitHub still shows it set to merge | G1 |
+| `pr-dequeue` | F O | `number`, `head` (the head read with `pr-status`) | What `pr-merge` with `cancel` answers: `state` (`open` with auto-merge off and out of the merge queue, or `merged` with `changed: false` when it merged first), `autoMerge`, `changed`, `dequeued` (journaled), `mergeQueue?`. Its only GitHub writes turn auto-merge off and dequeue: it never merges, queues or enables auto-merge (added 2026-12-04, [#4047](https://github.com/lushly-dev/afd/issues/4047)) | `HEAD_MOVED` (checked first, whatever the state, and again before a second write), `PR_CLOSED`, `STILL_QUEUED`, `NOT_FOUND` | G1 |
 | `pr-revert` | F L O | `numbers[]`, `reason` | `revertPrs[] { reverts, number, created }` | `NOT_MERGED`, `NOT_FOUND`, `SECRET_IN_BODY` | G1 |
 | `variable-set` | F O | `name`, `value` | `name`, `value`, `previous` | `VARIABLE_NOT_ALLOWED`, `SECRET_IN_BODY` | G1 |
 | `gateway-audit` | F O | `issue?`, `pr?`, `since?`, `actor?`, `limit?`, `cursor?` | `entries[] { seq, timestamp, command, actor, target, success }`, `outside[] { at, kind, target, by, label? }`, `nextCursor?` | — | G1 |
@@ -439,6 +445,12 @@ GitHub's own limits (an issue as its own parent, a cycle, 100 sub-issues) come b
 
 **Why `variable-set` has no job of its own.** It exists for the factory's `lane-host-set`, whose
 job (the factory's job 02, "move the lane to another machine") covers it.
+
+**Why `pr-dequeue` has no job of its own.** It is job 05's cancel (`pr-merge` with `cancel`, which
+the lane uses when it ejects a branch) offered on the foreman's route, bound to a head, for a
+foreman that sees a queued pull request every group built on it will fail
+([#4047](https://github.com/lushly-dev/afd/issues/4047)). Its route, its head binding and that it
+never merges or queues are covered by the gateway's route tests.
 
 **Not drafted.** No command deletes anything, changes branch protection, reruns or cancels a
 workflow, dispatches a workflow, publishes a release or approves a pull request. Those stay with
@@ -578,7 +590,7 @@ changes.
 |---|---|
 | The App key leaks from the gateway host | The file is readable only by the service user; the gateway never returns an installation token; the App has no administration permission, so it cannot remove protection; `gateway-status` reports the key's age, and rotation is in the runbook |
 | A caller's token leaks | Tokens are per caller and revoked with the operator CLI; the route listens on the tailnet only; the write budget bounds the damage before anyone notices |
-| An agent is misled by text in an issue | Issue text arrives labelled content; cells have no write but their queue ref; the foreman has no merge or push; the lane merges only a head it recorded as validated |
+| An agent is misled by text in an issue | Issue text arrives labelled content; cells have no write but their queue ref; the foreman has no merge or push (its `pr-dequeue` only stops a merge, at the head the gateway saw it read); the lane merges only a head it recorded as validated |
 | Code under validation reaches a credential | Until G4, a branch's tests run where the lane's token and the owner's sign-in are readable, as they do today; G4 runs validation as a user with neither |
 | A caller forges a claim by writing the marker comment | Only the bot's comments count, apart from the owner's own claims during the cutover; claims are written only by the gateway |
 | An agent bypasses the gateway with the owner's sign-in | G1 makes it harder (read-only token, hooks) and visible (`gateway-audit`); G4 removes the credential; G5 removes the ambiguity |

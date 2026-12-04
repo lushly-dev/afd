@@ -1254,6 +1254,9 @@ class Gateway:
     ) -> CommandResult[Any]:
         return service_merge.pr_merge(self, repo, number, head, cancel, enqueue_only=enqueue_only)
 
+    def pr_dequeue(self, repo: str, number: int, head: str) -> CommandResult[Any]:
+        return service_merge.pr_dequeue(self, repo, number, head)
+
     def _queued(self, pull: dict[str, Any], *, changed: bool) -> dict[str, Any]:
         return service_merge.queued(pull, changed=changed)
 

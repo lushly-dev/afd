@@ -35,8 +35,9 @@ in `.mcp.json`; check with `factory-gateway mcp --check`). Exit 0 is success, 1 
   record is bound to the machine the first writer's token names (its actor after `@`); another
   machine's record is FORBIDDEN, except to the owner.
 - foreman: reads, claims, issue-label, issue-set, issue-state, issue-comment, issue-create,
-  ref-delete (factory queue and handoff ejection/branch refs only), pr-revert, variable-set,
-  gateway-audit, gateway-wait. No push, pr-merge or verification-record.
+  ref-delete (factory queue and handoff ejection/branch refs only), pr-dequeue, pr-revert,
+  variable-set, gateway-audit, gateway-wait. No push, pr-merge or verification-record:
+  pr-dequeue takes a pull request out of the merge queue and can never merge or queue one.
 - lane: reads, claims, issue-comment, issue-create, branch-push (refs/heads/*,
   refs/factory/queue/*, refs/factory/handoff/branches/*), ref-publish (inbox, handoff status,
   ejected), ref-delete (queue, inbox, handoff ejected/branches), pr-open, verification-record,
@@ -146,6 +147,16 @@ is triage's rule, not the gateway's.
    request queued) and answers what GitHub then shows, with dequeued saying whether it took
    it out, which the journal keeps (STILL_QUEUED if it is still set to merge).
    NOT_QUEUED: GitHub took the request and shows nothing for it.
+   pr-dequeue {number, head} (foreman and owner) is that cancel and nothing else: it turns
+   auto-merge off and takes the pull request out of the queue, answering the same state,
+   autoMerge, changed, dequeued and mergeQueue (STILL_QUEUED if it is still set to merge).
+   Unlike cancel it is bound to head: read it with pr-status first. Any other head is
+   HEAD_MOVED, whatever the state, and so is a head that moves before its second write.
+   GitHub's dequeue takes no head, so the check is the gateway's: a push from outside the
+   gateway in between can still be cancelled (a queued pull request's branch is locked). A
+   merged pull request answers state merged with changed false; a closed one is PR_CLOSED. It
+   never merges, queues or enables auto-merge. The journal keeps whether it dequeued, and
+   gateway-audit lists the call under the pull request.
    The App queued a pull request in AFD on 2026-11-23: the queue's rebase kept the owner as
    author with the bot as committer (lushly-dev/afd#1809). A queue that squashes a pull
    request the App opened may credit the owner as a co-author, which a base that refuses
