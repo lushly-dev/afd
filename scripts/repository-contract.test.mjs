@@ -78,10 +78,13 @@ test('release documentation and workflow agree with root scripts', () => {
 		'run: node scripts/release-version-pr.mjs --route npm-prerelease'
 	);
 	assert.ok(qualityGate >= 0, 'release workflow must run pnpm check');
+	// The gate runs in the release job, and the version-prs job, which comes after it in the
+	// file, waits for that job to finish (release-pr-author.test.mjs pins its needs).
 	assert.ok(
 		versionMain > qualityGate && versionPre > qualityGate,
 		'quality gate must finish before version PR steps'
 	);
+	assert.match(release, /\n {2}version-prs:\n {4}needs: \[hosts-needed, release\]\n/);
 	// Publication and tags belong exclusively to the guarded scripts; never to changesets/action.
 	assert.doesNotMatch(release, /uses: changesets\/action@/);
 	assert.doesNotMatch(release, /publish-script:/);
@@ -256,7 +259,7 @@ test('an approved Specimen release builds and stages every prebuilt host before 
 		gate >= 0 && stage > gate && plan > stage,
 		'stage the hosts after the gate, before packing'
 	);
-	// Without the hosts the release job still versions; after a failed host build it does not run.
+	// Without the hosts the release job still publishes; after a failed host build it does not run.
 	assert.match(workflow, /needs: \[hosts-needed, specimen-hosts\]/);
 	assert.match(
 		workflow,

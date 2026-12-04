@@ -1,0 +1,27 @@
+{
+	"format": 2,
+	"id": "release-release-trigger-narrowed",
+	"kind": "trigger-narrowed",
+	"date": "2026-12-04",
+	"target": {
+		"workflow": "release.yml",
+		"job": "release"
+	},
+	"approved": {
+		"by": "owner",
+		"at": "2026-12-04",
+		"how": "direct message in the T3 session for #4037"
+	},
+	"replay": null,
+	"files": [
+		".github/workflows/release.yml"
+	],
+	"evidence": [
+		"The release job publishes to npm and checks nothing; since 2026-12-03 its npm environment requires a reviewer, so every push run without publishable intent waited for approval and the version PR refreshes behind it stopped (#4037).",
+		"The claim and intent checks the job ran move to the hosts-needed job, which runs on every push without the environment; a new version-prs job refreshes the version PRs."
+	],
+	"expected": "Release runs only when the intent is publishable, so each push refreshes the version PRs without an approval, and every publish still waits for the npm environment's reviewer.",
+	"look_again": "2027-03-04",
+	"replaces": null,
+	"digest": "180f7a5bc1ea9a7763b653cac9b81a6bca4c7affcf22d1bccb62576e10571ba3"
+}
