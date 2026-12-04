@@ -540,7 +540,7 @@ mod tests {
     #[test]
     fn the_mode_follows_the_state_file_and_fails_closed() {
         use std::os::unix::fs::PermissionsExt;
-        let data = tempfile::tempdir().unwrap();
+        let data = crate::test_dir();
         assert_eq!(mode(data.path()), Ok(Mode::Managed(None)));
 
         // A deployer's site makes it `cli`; a site with no `index.html`, as a managed one is, does not.
@@ -566,7 +566,7 @@ mod tests {
 
     #[test]
     fn p5_s9_6_state_lock_enforces_exclusive_ownership_and_contention() {
-        let data = tempfile::tempdir().unwrap();
+        let data = crate::test_dir();
         let held = StateLock::acquire(data.path()).expect("initial lock acquisition");
         // Verify on the open handle while held (Windows refuses `owner_only(path)`'s
         // `FILE_SHARE_READ`-only reopen while a writer handle is open).
@@ -604,7 +604,7 @@ mod tests {
     #[test]
     fn p5_s9_6_state_lock_refuses_non_owner_only_permissions_symlinks_and_writable_dir() {
         use std::os::unix::fs::PermissionsExt;
-        let data = tempfile::tempdir().unwrap();
+        let data = crate::test_dir();
         let lock_path = data.path().join(LOCK_FILE);
         std::fs::write(&lock_path, b"").unwrap();
         std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o644)).unwrap();
@@ -663,7 +663,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn p5_s9_6_state_lock_refuses_directory_in_place_on_windows() {
-        let data = tempfile::tempdir().unwrap();
+        let data = crate::test_dir();
         let lock_path = data.path().join(LOCK_FILE);
         std::fs::create_dir(&lock_path).unwrap();
         assert_eq!(StateLock::acquire(data.path()).unwrap_err(), PERMISSIONS);
@@ -676,7 +676,7 @@ mod tests {
     #[test]
     fn p5_s9_6_sweep_orphans_clears_staging_and_pending_launches_without_touching_committed_files()
     {
-        let data = tempfile::tempdir().unwrap();
+        let data = crate::test_dir();
         let plugins_staging = data.path().join("plugins/.staging/prop-1");
         let root_staging = data.path().join(".staging/prop-2");
         let site_staging = data.path().join(".site-staging");
@@ -707,7 +707,7 @@ mod tests {
         // never deleting the outside target.
         #[cfg(unix)]
         let outside = {
-            let outside = tempfile::tempdir().unwrap();
+            let outside = crate::test_dir();
             std::fs::write(outside.path().join("keep.txt"), b"keep").unwrap();
             std::os::unix::fs::symlink(outside.path(), data.path().join("plugins/.staging/link"))
                 .unwrap();

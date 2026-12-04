@@ -2,6 +2,9 @@
 //! `loam-notices` custom protocol): zero IPC permissions under Tauri's ACL, strict CSP headers and
 //! `<meta>` policy, sandboxed `RUST_STANDARD_LIBRARY_NOTICES.html` frame, optional
 //! `APPIMAGE_SYSTEM_NOTICES.txt` serving, symlink and traversal refusal, and navigation guard.
+#[path = "support/test_dir.rs"]
+mod test_dir;
+
 use loam_desktop::models::Models;
 use loam_desktop::mounts::Mounts;
 use loam_desktop::notices_window::{
@@ -87,7 +90,7 @@ fn invoke_on(
 
 #[test]
 fn notices_window_has_zero_ipc_permissions_under_tauri_acl() {
-    let data = tempfile::tempdir().unwrap();
+    let data = test_dir::test_dir();
     let bundled_factory: Arc<dyn Fn() -> site::Lookup + Send + Sync> =
         Arc::new(|| Box::new(|_| None));
     let app = mock_builder()
@@ -147,7 +150,7 @@ fn notices_window_has_zero_ipc_permissions_under_tauri_acl() {
 
 #[test]
 fn loam_notices_protocol_serves_viewer_assets_and_packaged_notices_with_strict_csp() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_dir::test_dir();
     std::fs::write(
         dir.path().join(THIRD_PARTY_NOTICES_FILE),
         "Third-party notices for Loam 0.1.0\n",
@@ -313,7 +316,7 @@ fn notices_navigation_guard_admits_only_notices_origin_documents() {
 
 #[test]
 fn open_or_focus_notices_creates_singleton_window_and_cleans_ephemeral_profile() {
-    let data = tempfile::tempdir().unwrap();
+    let data = test_dir::test_dir();
     let notices_state = Arc::new(NoticesState::new());
     let app = mock_builder()
         .register_uri_scheme_protocol("loam-notices", |_, _| empty())
@@ -348,13 +351,13 @@ fn open_or_focus_notices_creates_singleton_window_and_cleans_ephemeral_profile()
 
 #[test]
 fn sweep_notices_webview_dirs_removes_only_ephemeral_notices_dirs() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_dir::test_dir();
     let stale = dir
         .path()
         .join(format!("{NOTICES_EPHEMERAL_DIR_PREFIX}abc"));
     let keep = dir.path().join("webview");
-    std::fs::create_dir_all(&stale).unwrap();
-    std::fs::create_dir_all(&keep).unwrap();
+    test_dir::create_dir_all(&stale).unwrap();
+    test_dir::create_dir_all(&keep).unwrap();
     sweep_notices_webview_dirs(dir.path());
     assert!(!stale.exists());
     assert!(keep.exists());

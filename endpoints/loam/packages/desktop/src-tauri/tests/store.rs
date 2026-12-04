@@ -1,5 +1,8 @@
 //! P6-D8 (phase 6 specification, 10.5): `loam-desktop store backup` and `store path` resolve `<store dir>` before
 //! Tauri starts, so their rule must be the one the running app reads from Tauri, `app_local_data_dir()`.
+#[path = "support/test_dir.rs"]
+mod test_dir;
+
 use tauri::Manager;
 use tauri::test::mock_builder;
 
@@ -37,7 +40,7 @@ fn p6_d8_a_process_without_the_lock_opens_no_host_setup() {
     fn empty() -> tauri::http::Response<Cow<'static, [u8]>> {
         tauri::http::Response::new(Cow::Borrowed(&[][..]))
     }
-    let data = tempfile::tempdir().expect("temp data dir");
+    let data = test_dir::test_dir();
     let bundled_factory: Arc<dyn Fn() -> site::Lookup + Send + Sync> =
         Arc::new(|| Box::new(|_| None));
     let app = mock_builder()

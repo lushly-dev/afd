@@ -241,7 +241,7 @@ fn golden_profile(golden: &Json) -> Profile<'static> {
 /// engine that authenticates.
 fn assert_golden(name: &str, golden: &Json) -> Materialized {
     let expected = golden.get("expected").unwrap();
-    let data = tempfile::tempdir().unwrap();
+    let data = crate::test_dir();
     let state = install(data.path(), golden);
     let built = project(data.path(), &state, &golden_profile(golden)).unwrap();
 
@@ -343,7 +343,7 @@ fn p5_s9_6_each_golden_variant_is_what_the_materializer_writes_byte_for_byte() {
 #[test]
 fn p5_s9_6_nothing_of_a_location_or_credential_is_served() {
     let golden = fixture();
-    let data = tempfile::tempdir().unwrap();
+    let data = crate::test_dir();
     let state = install(data.path(), &golden);
     let built = project(data.path(), &state, &golden_profile(&golden)).unwrap();
     // Each failure names the value by its label, never the value itself.
@@ -367,7 +367,7 @@ fn p5_s9_6_nothing_of_a_location_or_credential_is_served() {
 
 #[test]
 fn a_bare_desktop_frames_nothing_and_digests_as_the_cli_does() {
-    let data = tempfile::tempdir().unwrap();
+    let data = crate::test_dir();
     let root = data.path().join("plugins/notes").join(bundle_of("notes"));
     write(
         &root.join("plugin-manifest.json"),
@@ -454,7 +454,7 @@ fn a_mounted_instance_that_lets_its_views_render_carries_views_and_frames_the_sa
         (None, false, "'none'"),
     ] {
         let golden = mounted_only(views);
-        let data = tempfile::tempdir().unwrap();
+        let data = crate::test_dir();
         let mut state = install(data.path(), &golden);
         state.copilot = None;
         let built = project(data.path(), &state, &golden_profile(&golden)).unwrap();
@@ -523,7 +523,7 @@ fn boot_records_follow_boot_record_of() {
 #[test]
 fn commit_swaps_the_site_whole_and_writes_the_state_last() {
     let golden = fixture();
-    let data = tempfile::tempdir().unwrap();
+    let data = crate::test_dir();
     let state = install(data.path(), &golden);
     // A deployer's or an attacker's shell planted in `site/` does not survive: a managed site holds no shell file.
     write(
@@ -609,7 +609,7 @@ fn commit_swaps_the_site_whole_and_writes_the_state_last() {
 #[test]
 fn a_refused_state_changes_nothing() {
     let golden = fixture();
-    let data = tempfile::tempdir().unwrap();
+    let data = crate::test_dir();
     let state = install(data.path(), &golden);
     commit(data.path(), &state, &golden_profile(&golden), "build-1").unwrap();
     let before = |name: &str| std::fs::read(data.path().join(name)).unwrap();
@@ -788,7 +788,7 @@ fn refuses_a_state_its_bundles_do_not_match() {
         ),
     ];
     for (name, change) in cases {
-        let data = tempfile::tempdir().unwrap();
+        let data = crate::test_dir();
         let mut state = install(data.path(), &golden);
         assert!(
             project(data.path(), &state, &profile).is_ok(),
@@ -808,10 +808,10 @@ fn refuses_a_state_its_bundles_do_not_match() {
 fn a_link_in_a_package_or_for_its_directory_is_refused() {
     let golden = fixture();
     let profile = golden_profile(&golden);
-    let outside = tempfile::tempdir().unwrap();
+    let outside = crate::test_dir();
     write(&outside.path().join("secret"), b"not the plugin's");
 
-    let data = tempfile::tempdir().unwrap();
+    let data = crate::test_dir();
     let state = install(data.path(), &golden);
     let package = data
         .path()
@@ -822,7 +822,7 @@ fn a_link_in_a_package_or_for_its_directory_is_refused() {
     assert_eq!(project(data.path(), &state, &profile).err(), Some(INVALID));
 
     // An app directory that is a link out of its bundle.
-    let data = tempfile::tempdir().unwrap();
+    let data = crate::test_dir();
     let state = install(data.path(), &golden);
     let package = data
         .path()
@@ -837,7 +837,7 @@ fn a_link_in_a_package_or_for_its_directory_is_refused() {
 
 #[test]
 fn models_json_holds_each_providers_access_as_the_cli_writes_it() {
-    let data = tempfile::tempdir().unwrap();
+    let data = crate::test_dir();
     let key_file = data.path().join("keys/openai.key");
     let mut state = DesktopState::fresh();
     state.copilot = Some(Copilot {
@@ -873,7 +873,7 @@ fn models_json_holds_each_providers_access_as_the_cli_writes_it() {
 fn a_key_file_is_only_the_fallbacks_own_place() {
     let golden = fixture();
     let profile = golden_profile(&golden);
-    let data = tempfile::tempdir().unwrap();
+    let data = crate::test_dir();
     let mut state = install(data.path(), &golden);
     // A key file inside a package would be copied into the served site; one in `site/` would be swapped away.
     let package_key = data
@@ -901,7 +901,7 @@ fn a_key_file_is_only_the_fallbacks_own_place() {
 fn an_app_manifest_with_fractions_is_read_as_the_cli_reads_it() {
     // `profile-cases.json`'s `ui-settings-shapes-accepted` holds `1.5` and `0.5`, which `readManifest` accepts.
     let golden = fixture();
-    let data = tempfile::tempdir().unwrap();
+    let data = crate::test_dir();
     let state = install(data.path(), &golden);
     let path = data
         .path()
@@ -918,7 +918,7 @@ fn an_app_manifest_with_fractions_is_read_as_the_cli_reads_it() {
 #[test]
 fn a_state_its_reader_would_refuse_is_never_committed() {
     let golden = fixture();
-    let data = tempfile::tempdir().unwrap();
+    let data = crate::test_dir();
     let mut state = install(data.path(), &golden);
     let revocation = crate::desktop_state::PendingRevocation {
         plugin_id: "mail".into(),
@@ -941,7 +941,7 @@ fn a_state_its_reader_would_refuse_is_never_committed() {
 fn a_failed_private_write_after_the_swap_leaves_the_committed_state() {
     let golden = fixture();
     let profile = golden_profile(&golden);
-    let data = tempfile::tempdir().unwrap();
+    let data = crate::test_dir();
     let state = install(data.path(), &golden);
     commit(data.path(), &state, &profile, "build-1").unwrap();
     let committed = std::fs::read(data.path().join(desktop_state::FILE)).unwrap();
@@ -973,10 +973,10 @@ fn a_failed_private_write_after_the_swap_leaves_the_committed_state() {
 fn a_linked_bundle_or_a_link_inside_it_is_refused() {
     let golden = fixture();
     let profile = golden_profile(&golden);
-    let outside = tempfile::tempdir().unwrap();
+    let outside = crate::test_dir();
 
     // The bundle's directory itself a link to a copy elsewhere.
-    let data = tempfile::tempdir().unwrap();
+    let data = crate::test_dir();
     let state = install(data.path(), &golden);
     let bundle = data.path().join("plugins/board").join(bundle_of("board"));
     let moved = outside.path().join("bundle");
@@ -985,7 +985,7 @@ fn a_linked_bundle_or_a_link_inside_it_is_refused() {
     assert_eq!(project(data.path(), &state, &profile).err(), Some(INVALID));
 
     // An app's directory a link to a sibling inside the same bundle.
-    let data = tempfile::tempdir().unwrap();
+    let data = crate::test_dir();
     let state = install(data.path(), &golden);
     let root = data.path().join("plugins/mail").join(bundle_of("mail"));
     std::fs::remove_dir_all(root.join("apps/mailapp")).unwrap();
@@ -993,7 +993,7 @@ fn a_linked_bundle_or_a_link_inside_it_is_refused() {
     assert_eq!(project(data.path(), &state, &profile).err(), Some(INVALID));
 
     // A manifest that is a link.
-    let data = tempfile::tempdir().unwrap();
+    let data = crate::test_dir();
     let state = install(data.path(), &golden);
     let manifest = data
         .path()
@@ -1008,7 +1008,7 @@ fn a_linked_bundle_or_a_link_inside_it_is_refused() {
 
 #[test]
 fn a_reserved_instance_is_refused() {
-    let data = tempfile::tempdir().unwrap();
+    let data = crate::test_dir();
     let root = data
         .path()
         .join("plugins/shellish")
@@ -1047,7 +1047,7 @@ fn a_reserved_instance_is_refused() {
 fn p5_s9_6_reconcile_is_noop_when_current_and_repairs_missing_stale_or_upgraded_artifacts() {
     let golden = fixture();
     let profile = golden_profile(&golden);
-    let data = tempfile::tempdir().unwrap();
+    let data = crate::test_dir();
     let state = install(data.path(), &golden);
     let initial = commit(data.path(), &state, &profile, "build-1").unwrap();
 
@@ -1117,7 +1117,7 @@ fn p5_s9_6_reconcile_is_noop_when_current_and_repairs_missing_stale_or_upgraded_
 
 #[test]
 fn p5_s9_6_reconcile_recovers_interrupted_app_only_js_upgrade_with_identical_generation() {
-    let data = tempfile::tempdir().unwrap();
+    let data = crate::test_dir();
     let profile = Profile::default_profile();
     let old_sha = "1".repeat(64);
     let new_sha = "2".repeat(64);
