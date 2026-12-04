@@ -1,9 +1,12 @@
 name: Playwright browsers
 description: >-
-  Installs Playwright browsers with their system packages, and tries once more after a failure. A
-  runner whose apt package lists are stale or half synced fails `--with-deps` with "Unable to
-  locate package" although the next run passes (#1674), so a failed install refreshes the lists,
-  waits and runs again before the job fails.
+  Installs Playwright browsers with their system packages. Each step tries again after a failure:
+  a runner whose apt package lists are stale or half synced fails with "Unable to locate package"
+  although the next run passes (#1674), and the runners' Azure Ubuntu mirror sometimes serves a
+  package at a few KB/s (#4033). On Linux every apt call is therefore bounded by one deadline
+  inside the callers' 10-minute step limit: the packages download in attempts that switch to
+  archive.ubuntu.com after a stall, apt resumes each partial file, and the install then unpacks
+  from its cache.
 
 inputs:
   package:
@@ -22,11 +25,94 @@ runs:
         PACKAGE: ${{ inputs.package }}
         BROWSERS: ${{ inputs.browsers }}
       run: |
-        # $BROWSERS is unquoted on purpose: it is a list.
+        # $BROWSERS and $missing are unquoted on purpose: they are lists.
         # shellcheck disable=SC2086
-        install() { pnpm -F "$PACKAGE" exec playwright install --with-deps $BROWSERS; }
-        if install; then exit 0; fi
-        echo "::warning::Playwright's install failed; refreshing the package lists and trying once more (#1674)"
-        if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update || true; fi
-        sleep 15
-        install
+        playwright() { pnpm -F "$PACKAGE" exec playwright "$@"; }
+
+        if [ "$RUNNER_OS" != Linux ]; then
+          if playwright install --with-deps $BROWSERS; then exit 0; fi
+          echo "::warning::Playwright's install failed; trying once more (#1674)"
+          sleep 15
+          playwright install --with-deps $BROWSERS
+          exit
+        fi
+
+        # Every caller gives this step 10 minutes. The apt work below ends by this deadline (plus
+        # each call's 10-second kill grace): downloads stop 120 seconds before it, which leaves
+        # time to unpack them, and the closing check (at most 70 seconds) still fits after it.
+        deadline=$((SECONDS + 510))
+        left() { echo $((deadline - SECONDS - 120)); }
+        # GitHub's images point apt at /etc/apt/apt-mirrors.txt (`mirror+file:`), whose first
+        # entry is the Azure mirror; other images name it in their sources. Dropping it leaves
+        # archive.ubuntu.com, and apt resumes partial downloads from there.
+        switch_mirror() {
+          echo "::warning::$1; switching to archive.ubuntu.com (#1674, #4033)"
+          local mirrors=/etc/apt/apt-mirrors.txt
+          if [ -f "$mirrors" ]; then
+            sudo sed -i '/azure\.archive\.ubuntu\.com/d' "$mirrors"
+            if ! grep -q '[^[:space:]]' "$mirrors"; then
+              echo 'http://archive.ubuntu.com/ubuntu/' | sudo tee "$mirrors" >/dev/null
+            fi
+          fi
+          for list in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+            if [ -f "$list" ]; then sudo sed -i 's#://azure\.archive\.ubuntu\.com/#://archive.ubuntu.com/#g' "$list"; fi
+          done
+          sudo timeout -k 10 60 apt-get update || true
+        }
+        # Playwright's own report of the packages these browsers need that the runner lacks:
+        # "Missing system dependencies (N):" and one indented name per line, or "All system
+        # dependencies are installed." It exits nonzero while anything is missing.
+        dry_run() { timeout -k 10 60 pnpm -F "$PACKAGE" exec playwright install-deps --dry-run $BROWSERS; }
+
+        # The browsers themselves come from Playwright's CDN, not the apt mirror.
+        if ! playwright install $BROWSERS; then
+          echo "::warning::Playwright's browser download failed; trying once more"
+          sleep 15
+          playwright install $BROWSERS
+        fi
+
+        if ! sudo timeout -k 10 60 apt-get update; then switch_mirror "Refreshing the package lists failed or stalled"; fi
+        report=$(dry_run || true)
+        if ! grep -qE '^(Missing system dependencies|All system dependencies are installed)' <<<"$report"; then
+          # Half-synced package lists make apt's simulation fail (#1674): refresh and ask again.
+          echo "$report"
+          switch_mirror "Playwright could not list the missing packages"
+          sleep 15
+          report=$(dry_run || true)
+        fi
+        echo "$report"
+        if grep -q 'All system dependencies are installed' <<<"$report"; then exit 0; fi
+        missing=$(sed -n 's/^  \([^ ]\+\)$/\1/p' <<<"$report")
+        if ! grep -q '^Missing system dependencies' <<<"$report" || [ -z "$missing" ]; then
+          echo "::warning::Playwright did not list the missing packages; installing them its own way"
+          # `timeout 0` would never time out, so the bound is at least 30 seconds.
+          bound=$((deadline - SECONDS))
+          if [ "$bound" -lt 30 ]; then bound=30; fi
+          timeout -k 10 "$bound" pnpm -F "$PACKAGE" exec playwright install-deps $BROWSERS
+          exit
+        fi
+
+        # A stalled download leaves time for the next attempt; apt keeps partial files and
+        # resumes them. Each attempt after the first uses the main archive (#4033).
+        downloaded=false
+        for attempt in 1 2 3; do
+          bound=$(left)
+          if [ "$bound" -lt 30 ]; then break; fi
+          if [ "$bound" -gt 180 ]; then bound=180; fi
+          if sudo timeout -k 10 "$bound" apt-get install --download-only -y --no-install-recommends -o Acquire::Retries=3 $missing; then
+            downloaded=true
+            break
+          fi
+          if [ "$attempt" -lt 3 ]; then
+            switch_mirror "Downloading the system packages failed or stalled (attempt $attempt)"
+          fi
+        done
+        if [ "$downloaded" != true ]; then
+          echo "::error::The browsers' system packages did not download before the step's deadline (#4033)"
+          exit 1
+        fi
+        bound=$((deadline - SECONDS))
+        if [ "$bound" -lt 60 ]; then bound=60; fi
+        sudo timeout -k 10 "$bound" apt-get install -y --no-install-recommends $missing
+        # The same check --with-deps made: nothing the browsers need is still missing.
+        dry_run
