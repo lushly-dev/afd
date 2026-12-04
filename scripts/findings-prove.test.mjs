@@ -104,9 +104,15 @@ const assertTools = (tools) => {
 			`${name} is missing, and AFD_REQUIRE_TOOLS asks for it (ci.yml installs it)`
 		);
 };
+// Every run here, in this process and in the processes it starts, takes its temporary
+// directories from one of its own, so that the `afd-proof-*` log folders a proof keeps for a
+// person to read are removed with it (#3989).
+const ownTemporary = realpathSync(mkdtempSync(join(tmpdir(), 'afd-findings-prove-test-')));
+for (const name of ['TMPDIR', 'TMP', 'TEMP']) process.env[name] = ownTemporary;
 const temporary = [];
 after(() => {
 	for (const directory of temporary) rmSync(directory, { recursive: true, force: true });
+	rmSync(ownTemporary, { recursive: true, force: true });
 });
 
 /** The environment for fixtures: none of the hook's GIT_ variables, and not this runner's context. */

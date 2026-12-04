@@ -117,21 +117,63 @@ export function verdict(runs, expected = []) {
 	};
 }
 
+/**
+ * A read of GitHub's API that may give a different answer next time: a `5xx`, a `429`, a `403`
+ * that is a rate limit, or a fetch that failed. The poll logs it and reads again (#3987).
+ */
+export class TransientReadError extends Error {}
+
+const HEADERS = (token) => ({
+	Accept: 'application/vnd.github+json',
+	Authorization: `Bearer ${token}`,
+	'X-GitHub-Api-Version': '2022-11-28',
+});
+
+/**
+ * Whether a `403` is a rate limit. GitHub marks a primary limit with `x-ratelimit-remaining: 0`, and
+ * a secondary limit with `retry-after` or only with its message.
+ */
+async function isRateLimited(response) {
+	const header = (name) => response.headers?.get?.(name) ?? null;
+	if (header('x-ratelimit-remaining') === '0' || header('retry-after') !== null) return true;
+	try {
+		return /rate limit/i.test(await response.text());
+	} catch {
+		return false;
+	}
+}
+
+async function readJson({ url, token, fetchImpl, what }) {
+	let response;
+	try {
+		response = await fetchImpl(url, { headers: HEADERS(token) });
+	} catch (error) {
+		throw new TransientReadError(`could not reach GitHub for ${what}: ${error.message}`);
+	}
+	if (!response.ok) {
+		const message = `GitHub returned ${response.status} for ${what}`;
+		const transient =
+			response.status >= 500 ||
+			response.status === 429 ||
+			(response.status === 403 && (await isRateLimited(response)));
+		throw transient ? new TransientReadError(message) : new Error(message);
+	}
+	try {
+		return await response.json();
+	} catch (error) {
+		throw new TransientReadError(`could not read GitHub's answer for ${what}: ${error.message}`);
+	}
+}
+
 async function readRuns({ repository, sha, event, token, fetchImpl }) {
 	const runs = [];
 	for (let page = 1; page <= 10; page++) {
-		const response = await fetchImpl(
-			`https://api.github.com/repos/${repository}/actions/runs?head_sha=${sha}&event=${event}&per_page=100&page=${page}`,
-			{
-				headers: {
-					Accept: 'application/vnd.github+json',
-					Authorization: `Bearer ${token}`,
-					'X-GitHub-Api-Version': '2022-11-28',
-				},
-			}
-		);
-		if (!response.ok) throw new Error(`GitHub returned ${response.status} for the workflow runs`);
-		const body = await response.json();
+		const body = await readJson({
+			url: `https://api.github.com/repos/${repository}/actions/runs?head_sha=${sha}&event=${event}&per_page=100&page=${page}`,
+			token,
+			fetchImpl,
+			what: 'the workflow runs',
+		});
 		runs.push(...body.workflow_runs);
 		if (body.workflow_runs.length < 100) return runs;
 	}
@@ -139,19 +181,12 @@ async function readRuns({ repository, sha, event, token, fetchImpl }) {
 }
 
 async function readRunJobCount({ repository, runId, token, fetchImpl }) {
-	const response = await fetchImpl(
-		`https://api.github.com/repos/${repository}/actions/runs/${runId}/jobs?per_page=1`,
-		{
-			headers: {
-				Accept: 'application/vnd.github+json',
-				Authorization: `Bearer ${token}`,
-				'X-GitHub-Api-Version': '2022-11-28',
-			},
-		}
-	);
-	if (!response.ok)
-		throw new Error(`GitHub returned ${response.status} for the jobs of workflow run ${runId}`);
-	const body = await response.json();
+	const body = await readJson({
+		url: `https://api.github.com/repos/${repository}/actions/runs/${runId}/jobs?per_page=1`,
+		token,
+		fetchImpl,
+		what: `the jobs of workflow run ${runId}`,
+	});
 	if (typeof body.total_count === 'number') return body.total_count;
 	if (Array.isArray(body.jobs)) return body.jobs.length;
 	throw new Error(`GitHub returned an unexpected jobs payload for workflow run ${runId}`);
@@ -162,7 +197,8 @@ const line = (run) => `${run.name}: ${run.conclusion ?? run.status} ${run.html_u
 /**
  * Poll until the runs settle. Success must hold across two reads `settleMs` apart, so a workflow
  * that registers late is still waited for. An `expected` workflow with no run after `startMs`
- * fails the verdict: it is not going to start.
+ * fails the verdict: it is not going to start. A read that may succeed next time is logged and
+ * read again at the next poll, within the deadline; any other failed read throws.
  */
 export async function waitForVerdict({
 	repository,
@@ -186,48 +222,59 @@ export async function waitForVerdict({
 	const pushRunsWithJobs = new Set();
 	let succeededAt = null;
 	while (now() < deadline) {
-		const result = verdict(await readRuns({ repository, sha, event, token, fetchImpl }), expected);
-		if (result.state === 'failure') {
-			for (const run of result.failed) log(`FAILED ${line(run)}`);
-			return { code: 1, result };
-		}
-		if (event === 'pull_request') {
-			// GitHub reports an unparseable or otherwise invalid workflow file as a completed
-			// `failure` or `startup_failure` run on `push` with 0 jobs and starts no `pull_request`
-			// run for it (#3330).
-			const pushRuns = await readRuns({ repository, sha, event: 'push', token, fetchImpl });
-			const fileIssues = [];
-			for (const run of pushFailures(pushRuns)) {
-				const key = `${run.id}:${run.run_attempt ?? 1}`;
-				if (pushRunsWithJobs.has(key)) continue;
-				if ((await readRunJobCount({ repository, runId: run.id, token, fetchImpl })) === 0)
-					fileIssues.push(run);
-				else pushRunsWithJobs.add(key);
+		try {
+			const result = verdict(
+				await readRuns({ repository, sha, event, token, fetchImpl }),
+				expected
+			);
+			if (result.state === 'failure') {
+				for (const run of result.failed) log(`FAILED ${line(run)}`);
+				return { code: 1, result };
 			}
-			if (fileIssues.length > 0) {
-				for (const run of fileIssues)
-					log(`FAILED WORKFLOW FILE ${line(run)} (push run failed with 0 jobs)`);
-				return {
-					code: 1,
-					result: { ...result, state: 'failure', failed: [...result.failed, ...fileIssues] },
-				};
+			// Reset before the reads below, so a failed one cannot keep an earlier success.
+			if (result.state !== 'success') succeededAt = null;
+			if (event === 'pull_request') {
+				// GitHub reports an unparseable or otherwise invalid workflow file as a completed
+				// `failure` or `startup_failure` run on `push` with 0 jobs and starts no `pull_request`
+				// run for it (#3330).
+				const pushRuns = await readRuns({ repository, sha, event: 'push', token, fetchImpl });
+				const fileIssues = [];
+				for (const run of pushFailures(pushRuns)) {
+					const key = `${run.id}:${run.run_attempt ?? 1}`;
+					if (pushRunsWithJobs.has(key)) continue;
+					if ((await readRunJobCount({ repository, runId: run.id, token, fetchImpl })) === 0)
+						fileIssues.push(run);
+					else pushRunsWithJobs.add(key);
+				}
+				if (fileIssues.length > 0) {
+					for (const run of fileIssues)
+						log(`FAILED WORKFLOW FILE ${line(run)} (push run failed with 0 jobs)`);
+					return {
+						code: 1,
+						result: { ...result, state: 'failure', failed: [...result.failed, ...fileIssues] },
+					};
+				}
 			}
-		}
-		if (result.missing.length > 0 && now() - began >= startMs) {
-			for (const path of result.missing) log(`NOT STARTED ${path}: no ${event} run on ${sha}`);
-			return { code: 1, result };
-		}
-		if (result.state === 'success') {
-			succeededAt ??= now();
-			if (now() - succeededAt >= settleMs) {
-				for (const run of result.passed) log(`passed ${line(run)}`);
-				log(`${result.passed.length} workflow(s) passed on ${sha}.`);
-				return { code: 0, result };
+			if (result.missing.length > 0 && now() - began >= startMs) {
+				for (const path of result.missing) log(`NOT STARTED ${path}: no ${event} run on ${sha}`);
+				return { code: 1, result };
 			}
-		} else {
-			succeededAt = null;
-			const waiting = [...result.pending.map((run) => run.name), ...result.missing];
-			log(`waiting for ${waiting.join(', ')}`);
+			if (result.state === 'success') {
+				succeededAt ??= now();
+				if (now() - succeededAt >= settleMs) {
+					for (const run of result.passed) log(`passed ${line(run)}`);
+					log(`${result.passed.length} workflow(s) passed on ${sha}.`);
+					return { code: 0, result };
+				}
+			} else {
+				const waiting = [...result.pending.map((run) => run.name), ...result.missing];
+				log(`waiting for ${waiting.join(', ')}`);
+			}
+		} catch (error) {
+			// A failed read is neither success nor failure: `succeededAt` stays as it was, and
+			// success still needs two good reads `settleMs` apart.
+			if (!(error instanceof TransientReadError)) throw error;
+			log(`${error.message}; reading again`);
 		}
 		await sleep(pollMs);
 	}
