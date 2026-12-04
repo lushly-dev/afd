@@ -59,10 +59,11 @@ from botcore_factory.lane_base import (
     REVIEW_SLOT,
     VALIDATION_FIELDS,
     LaneTrouble,
+    NodeUnavailable,
     first_lines,
     log_path,
 )
-from botcore_factory.lane_coverage import NVMRC_BLANK, NVMRC_DELETED, Coverage, NodeUnavailable
+from botcore_factory.lane_coverage import NVMRC_BLANK, NVMRC_DELETED, Coverage
 from botcore_factory.lane_merge import Merging
 from botcore_factory.runtime import Factory, Refusal
 from botcore_factory.validation_lock import parse_job_handle
@@ -806,12 +807,31 @@ class Step(Merging, Coverage):
         committed only when nothing is left unmerged. None when the branch was ejected.
         """
         names: list[str] = []
+        node: list[str] | None = None
         for spec in self.config.regenerate:
             if not any(matches(conflict, spec.paths) for conflict in conflicts):
                 continue
+            if node is None:
+                # The base's pinned Node, from its clean review slot: never the lane's own PATH
+                # (lushly-dev/afd#4009), and never the merge slot's .nvmrc, which is the
+                # branch's own until validation has judged it (lushly-dev/afd#1352).
+                try:
+                    review = self.world.git.prepare_slot(REVIEW_SLOT, "", base)
+                    node = self.base_node_path(review, f"regenerating files for {entry['branch']}")
+                except (WorldError, LaneTrouble) as exc:
+                    self.world.git.abort_merge(path)
+                    if isinstance(exc, LaneTrouble):
+                        raise
+                    raise LaneTrouble(
+                        f"Preparing the review slot at {base} to regenerate files failed: {exc}"
+                    ) from exc
             try:
                 done = self.world.processes.run(
-                    spec.run, cwd=path, timeout=REGENERATE_TIMEOUT, label=f"regenerate:{spec.name}"
+                    spec.run,
+                    cwd=path,
+                    timeout=REGENERATE_TIMEOUT,
+                    label=f"regenerate:{spec.name}",
+                    path=node,
                 )
             except WorldError as exc:
                 self.world.git.abort_merge(path)
@@ -863,9 +883,10 @@ class Step(Merging, Coverage):
             raise LaneTrouble(
                 f"Preparing the review slot at {base} for test changes failed: {exc}"
             ) from exc
+        node = self.base_node_path(checkout, f"reading test changes for {entry['branch']}")
         try:
             return change_report.run_report(
-                self.factory, cwd=checkout, worktree=checkout, base=base, head=head
+                self.factory, cwd=checkout, worktree=checkout, base=base, head=head, path=node
             )
         except WorldError as exc:
             raise LaneTrouble(f"Reading test changes for {entry['branch']} failed: {exc}") from exc
@@ -1067,9 +1088,10 @@ class Step(Merging, Coverage):
             part.replace("{head}", entry["head"]).replace("{worktree}", worktree)
             for part in command
         ]
+        path = self.base_node_path(checkout, f"checking the review of {entry['branch']}")
         try:
             done = self.world.processes.run(
-                argv, cwd=checkout, timeout=REVIEW_TIMEOUT, label="review-evidence"
+                argv, cwd=checkout, timeout=REVIEW_TIMEOUT, label="review-evidence", path=path
             )
         except WorldError as exc:
             raise LaneTrouble(f"Checking the review of {entry['branch']} failed: {exc}") from exc

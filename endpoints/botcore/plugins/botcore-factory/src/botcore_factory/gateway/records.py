@@ -1,9 +1,9 @@
 """The gateway's records: the audit (G1), review records (G2) and events (G3).
 
-The audit answers "who did this" from AFD's journal (and any seeded rows), and lists writes to
-watched targets (claimed issues, the bot's pull requests) that GitHub reports and the journal
-does not hold. Events are derived from the same GitHub reads, and each consumer is given an
-event once.
+The audit answers "who did this" from AFD's journal (and any seeded rows), and lists writes
+GitHub reports that the journal does not hold: on an issue while a gateway claim held it, and on
+the bot's pull requests. Events are derived from the same GitHub reads, and each consumer is
+given an event once.
 """
 
 from __future__ import annotations
@@ -17,7 +17,14 @@ from typing import Any
 from afd import Actor, CommandResult, JournalRecord, error, success
 from afd.core.journal import JournalEntry
 
-from botcore_factory.gateway.claims import Claim, iso, parse_time, read_claim, reopened_close_at
+from botcore_factory.gateway.claims import (
+    CLAIM,
+    RELEASE,
+    iso,
+    parse_time,
+)
+from botcore_factory.gateway.claims import markers as claim_markers
+from botcore_factory.gateway.github import FEED_SIZE
 from botcore_factory.gateway.reviews import lane_name, lane_refusal, review_key
 from botcore_factory.gateway.service import REVIEW, Gateway, refuse
 from botcore_factory.gateway.state import read_journal
@@ -71,6 +78,9 @@ def _targets(entry: JournalEntry, heads: dict[str, int]) -> list[str]:
         return [f"pr#{heads[head]}"] if head in heads else [f"head:{head}"]
     if command in {"branch-push", "ref-publish", "ref-delete"}:
         return [data.get("ref", "")]
+    if command == "issue-create":  # The new issue's number is in the result only.
+        number = result.get("number")
+        return [f"issue#{number}"] if _number(number) else []
     if "numbers" in data:
         return [f"issue#{n}" for n in data["numbers"]]
     if "number" in data:
@@ -205,33 +215,132 @@ def journal_rows(
     return rows
 
 
-def watched(gateway: Gateway, repo: str) -> set[str]:
-    targets = set()
-    for issue in gateway.scans.cached_issues(repo):
-        record = read_claim(
-            issue["number"],
-            issue.get("comments", []),
-            gateway.config,
-            gateway.now(),
-            closed_at=reopened_close_at(issue),
-        )
-        if isinstance(record, Claim):
-            targets.add(f"issue#{issue['number']}")
-    for pull in gateway.scans.cached_pulls(repo):
-        if pull.get("author") == gateway.config.bot:
-            targets.add(f"pr#{pull['number']}")
-    return targets
+#: What ``outside`` never compares, said with every audit so an empty list is not read as
+#: "nothing else was written" (lushly-dev/afd#3964).
+NOT_COVERED = (
+    "issues while no claim held them, and issues never claimed through the gateway",
+    "pull requests not the bot's: the bot's open ones, its latest closed ones and, with since, "
+    "those the gateway opened in the window",
+    "branch pushes to anything but the bot's open pull requests",
+    "refs outside refs/heads",
+    "repository settings, releases, tags and workflow runs started elsewhere",
+    "claims written by the cutover's legacy account, not the gateway's bot",
+    "claim markers older than an issue's latest 100 comments, so such a claim's span starts late",
+)
+_CLAIM_COMMANDS = {"issue-claim", "issue-release"}
+
+Span = tuple[datetime, datetime | None]
+
+
+def claim_spans(issue: dict[str, Any], config: Any) -> list[Span]:
+    """When a gateway claim held ``issue``, from its claim and release markers (what GitHub
+    holds, not when a command started): a claim opens a span, a renewal by the same branch
+    extends it, a release ends it (a retried release changes nothing), and a lease that ran out
+    or the issue's last close ends it there. An open span (``None``) still holds."""
+    spans: list[Span] = []
+    held: dict[str, tuple[datetime, datetime]] = {}  # branch: (start, leaseUntil)
+    closed = parse_time(issue.get("lastClosedAt"))
+
+    def close(branch: str, end: datetime) -> None:
+        start, until = held.pop(branch)
+        spans.append((start, min(end, until)))
+
+    comments = sorted(issue.get("comments", []), key=lambda c: c.get("at") or "")
+    for comment in comments:
+        at = parse_time(comment.get("at"))
+        if at is None or comment.get("author") != config.bot:
+            continue
+        for kind, value in claim_markers(comment.get("body", "")):
+            branch = str(value.get("branch", ""))
+            if kind == CLAIM and (until := parse_time(value.get("leaseUntil"))) is not None:
+                if branch in held and held[branch][1] < at:
+                    close(branch, held[branch][1])  # Lapsed before it was claimed again.
+                elif branch in held and closed is not None and held[branch][0] <= closed < at:
+                    close(branch, closed)  # Claimed again after a reopen: a span of its own.
+                start = held[branch][0] if branch in held else at
+                held[branch] = (start, until)
+            elif kind == RELEASE and branch in held:
+                close(branch, at)
+    spans.extend((start, until) for start, until in held.values())
+    out: list[Span] = []
+    for start, end in spans:
+        if closed is not None and start <= closed and (end is None or closed < end):
+            end = closed
+        out.append((start, end))
+    return out
+
+
+def _within(at: datetime | None, spans: list[Span], now: datetime) -> bool:
+    if at is None:  # GitHub gave no time: count it while a claim holds the issue now.
+        return any(end is None or end > now for _, end in spans)
+    return any(start <= at and (end is None or at <= end) for start, end in spans)
+
+
+def _claimed_issues(gateway: Gateway, repo: str, start: datetime | None) -> dict[str, list[Span]]:
+    """Each issue a gateway claim held, with its spans: every issue in the scan, and with
+    ``start`` every issue a claim or release command named since then (one that failed part-way
+    too, which may have written its marker), read from GitHub when the scan lacks it."""
+    issues = {issue["number"]: issue for issue in gateway.scans.cached_issues(repo)}
+    if start is not None:
+        for row in journal_rows(gateway, repo, since=start):
+            if row["command"] not in _CLAIM_COMMANDS:
+                continue
+            for target in row["targets"]:
+                if isinstance(target, str) and target.startswith("issue#"):
+                    number = int(target.removeprefix("issue#"))
+                    if number not in issues and (found := gateway.github.issue(repo, number)):
+                        issues[number] = found
+    claimed = {}
+    for number, issue in issues.items():
+        spans = claim_spans(issue, gateway.config)
+        if spans:
+            claimed[f"issue#{number}"] = spans
+    return claimed
+
+
+def _bot_pulls(gateway: Gateway, repo: str, start: datetime | None) -> set[str]:
+    """The bot's pull requests: those in the scan, and with ``start`` each the gateway opened
+    since then (``pr-open``), which a scan of the latest closed ones may have lost."""
+    pulls = {
+        f"pr#{pull['number']}"
+        for pull in gateway.scans.cached_pulls(repo)
+        if pull.get("author") == gateway.config.bot
+    }
+    if start is not None:
+        for row in journal_rows(gateway, repo, since=start):
+            if row["command"] == "pr-open" and row["success"]:
+                pulls.update(t for t in row["targets"] if isinstance(t, str))
+    return pulls
 
 
 def outside_writes(gateway: Gateway, repo: str, since: str | None) -> list[dict[str, Any]]:
-    """Writes GitHub reports on watched targets that did not come through the gateway."""
-    targets, bot, start = watched(gateway, repo), gateway.config.bot, parse_time(since)
+    """Writes GitHub reports that did not come through the gateway: on an issue while a
+    gateway claim held it, and on the bot's pull requests."""
+    return outside_report(gateway, repo, since)[0]
+
+
+def outside_report(
+    gateway: Gateway, repo: str, since: str | None
+) -> tuple[list[dict[str, Any]], str | None]:
+    """``outside_writes``, and the time from which it is whole when a feed it reads was cut at
+    ``FEED_SIZE`` items after ``since`` (None when nothing in the window was cut)."""
+    bot, start, now = gateway.config.bot, parse_time(since), gateway.now()
+    claimed = _claimed_issues(gateway, repo, start)
+    pulls = _bot_pulls(gateway, repo, start)
+
+    def counted(target: str, at: str | None) -> bool:
+        if target in pulls:
+            return True
+        return target in claimed and _within(parse_time(at) if at else None, claimed[target], now)
+
     found = []
-    for event in gateway.github.issue_events(repo):
-        if event["target"] in targets and event.get("by") != bot:
+    events = gateway.github.issue_events(repo)
+    comments = gateway.github.comment_feed(repo)
+    for event in events:
+        if counted(event["target"], event.get("at")) and event.get("by") != bot:
             found.append({key: event.get(key) for key in ("at", "kind", "target", "by", "label")})
-    for comment in gateway.github.comment_feed(repo):
-        if comment["target"] in targets and comment.get("by") != bot:
+    for comment in comments:
+        if counted(comment["target"], comment.get("at")) and comment.get("by") != bot:
             found.append(
                 {
                     "at": comment["at"],
@@ -240,6 +349,14 @@ def outside_writes(gateway: Gateway, repo: str, since: str | None) -> list[dict[
                     "by": comment.get("by"),
                 }
             )
+    whole_from = None
+    # Each feed is its latest FEED_SIZE items by the time it is sorted on: events by when they
+    # happened, comments by when they were last updated (an old edited comment sorts first).
+    for feed, key in ((events, "at"), (comments, "updated")):
+        times = [t for row in feed if (t := parse_time(row.get(key) or row.get("at"))) is not None]
+        if len(feed) >= FEED_SIZE and times and (start is None or min(times) > start):
+            oldest = min(times)
+            whole_from = oldest if whole_from is None else max(whole_from, oldest)
     open_bot_pulls = [
         pull
         for pull in gateway.scans.cached_pulls(repo)
@@ -272,7 +389,8 @@ def outside_writes(gateway: Gateway, repo: str, since: str | None) -> list[dict[
         or (parsed := parse_time(row["at"])) is None
         or parsed >= start
     ]
-    return sorted(found, key=lambda row: row.get("at") or "")
+    rows = sorted(found, key=lambda row: row.get("at") or "")
+    return rows, iso(whole_from) if whole_from is not None else None
 
 
 def gateway_audit(
@@ -297,16 +415,17 @@ def gateway_audit(
             continue
         if filters.get("actor") and row["actor"].get("id") != filters["actor"]:
             continue
-        rows.append({key: value for key, value in row.items() if key != "targets"})
+        rows.append(row)
+    outside, whole_from = outside_report(gateway, repo, filters.get("since"))
     offset = gateway.offset(cursor)
     data: dict[str, Any] = {
         "entries": rows[offset : offset + limit],
-        "outside": [
-            row
-            for row in outside_writes(gateway, repo, filters.get("since"))
-            if not wanted or row["target"] in wanted
-        ],
+        "outside": [row for row in outside if not wanted or row["target"] in wanted],
+        "notCovered": list(NOT_COVERED),
     }
+    if whole_from is not None:
+        # GitHub's feeds gave their latest items only: writes before this are not compared.
+        data["outsideFrom"] = whole_from
     if offset + limit < len(rows):
         data["nextCursor"] = str(offset + limit)
     return success(

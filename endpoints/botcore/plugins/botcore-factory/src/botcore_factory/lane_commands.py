@@ -148,13 +148,15 @@ def make_lane_commands(get: Callable[[], Factory]) -> list[Callable[..., Any]]:
             )
         )
 
-    async def foreman_handoff(session: str) -> CommandResult[Any]:
+    async def foreman_handoff(session: str, to: str | None = None) -> CommandResult[Any]:
         """Free the lane for another foreman session: the holder's own, or once its lease ran out.
 
         Args:
             session: The session that holds the lane, as FOREMAN_BUSY names it.
+            to: A session to give the lane back to: it is no longer refused FOREMAN_STALE (the
+                webhook wake's bound thread, after an interactive foreman took the lane).
         """
-        return await execute(lambda: success(foreman.handoff(get(), session)))
+        return await execute(lambda: success(foreman.handoff(get(), session, to)))
 
     async def ejection_excuse(
         branch: str, reason: str, session: str | None = None

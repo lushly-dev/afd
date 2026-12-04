@@ -8,7 +8,7 @@ claim comments of ``status:in-progress`` issues (``claims``).
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
@@ -23,7 +23,7 @@ from botcore_factory.labels import (
     issue_violations,
 )
 from botcore_factory.runtime import Factory, Refusal, fix_input
-from botcore_factory.world import Issue
+from botcore_factory.world import Issue, PullRequest
 
 
 @dataclass(frozen=True)
@@ -35,6 +35,10 @@ class Backlog:
     with_open_pr: frozenset[int]
     claims: dict[int, Claim | None]
     now: datetime
+    #: The open PRs that would close each issue.
+    open_prs: dict[int, tuple[PullRequest, ...]] = field(default_factory=dict)
+    #: The branch the lane merges into.
+    base_branch: str = "main"
 
     @property
     def claimed(self) -> frozenset[int]:
@@ -45,6 +49,23 @@ class Backlog:
 
     def open_issues(self) -> list[Issue]:
         return [issue for issue in self.issues if issue.state == "OPEN"]
+
+    def only_own_pr(self, number: int, branch: str | None) -> bool:
+        """Whether exactly one open PR would close ``number``, and it is one the lane updates
+        for ``branch``: that branch in this repository (never a fork's of the same name), into
+        the lane's base, opened by a bot (the gateway's App: its ``pr-open`` refuses a person's
+        PR). A fleet branch left stranded with its PR open, which its cell may take back
+        (lushly-dev/afd#4003)."""
+        found = self.open_prs.get(number, ())
+        if not branch or len(found) != 1:
+            return False
+        pr = found[0]
+        return (
+            pr.branch == branch
+            and not pr.cross_repository
+            and pr.base == self.base_branch
+            and pr.by_bot
+        )
 
 
 def read_backlog(factory: Factory, numbers: Sequence[int] | None = None) -> Backlog:
@@ -62,7 +83,12 @@ def read_backlog(factory: Factory, numbers: Sequence[int] | None = None) -> Back
     definitions = factory.definitions()
     github = factory.world.github
     issues = [github.get_issue(n) for n in numbers] if numbers else github.list_issues()
-    with_open_pr = frozenset(n for pr in github.open_pull_requests() for n in pr.closes)
+    pulls = github.open_pull_requests()
+    with_open_pr = frozenset(n for pr in pulls for n in pr.closes)
+    open_prs: dict[int, list[PullRequest]] = {}
+    for pr in pulls:
+        for n in dict.fromkeys(pr.closes):
+            open_prs.setdefault(n, []).append(pr)
     now = factory.world.clock.now()
     gateway_claims = github.list_claims()
     if gateway_claims is not None:
@@ -77,7 +103,15 @@ def read_backlog(factory: Factory, numbers: Sequence[int] | None = None) -> Back
             for issue in issues
             if issue.state == "OPEN" and IN_PROGRESS in issue.labels
         }
-    return Backlog(tuple(issues), definitions, with_open_pr, claims, now)
+    return Backlog(
+        tuple(issues),
+        definitions,
+        with_open_pr,
+        claims,
+        now,
+        {n: tuple(found) for n, found in open_prs.items()},
+        factory.config.base_branch,
+    )
 
 
 def dispatchable(backlog: Backlog) -> list[int]:
@@ -127,22 +161,28 @@ def check(backlog: Backlog) -> dict[str, Any]:
 
 
 def not_dispatchable_reasons(
-    backlog: Backlog, issue: Issue, *, allow_own_claim: bool = False
+    backlog: Backlog, issue: Issue, *, allow_own_claim: bool = False, branch: str | None = None
 ) -> list[str]:
     """Why a cell may not take ``issue``; empty when it may.
 
-    When ``allow_own_claim`` is true (resuming this branch/machine's own partial claim), the
-    matching claim and its ``status:in-progress`` label are exempted while every other hold
-    (assignee, ``needs:decision``, open closing PR, rule violations) is still evaluated.
+    When ``allow_own_claim`` is true (resuming this branch/machine's own partial claim, or
+    taking back a stranded branch whose claim is missing or lapsed), the matching claim and
+    its ``status:in-progress`` label are exempted while every other hold (assignee,
+    ``needs:decision``, open closing PR, rule violations) is still evaluated. An open closing
+    PR whose head is ``branch`` itself, and no other, does not hold it: the lane updates
+    that PR (lushly-dev/afd#4003).
     """
     if issue.state != "OPEN":
         return [f"#{issue.number} is {issue.state.lower()}"]
+    with_open_pr = backlog.with_open_pr
+    if backlog.only_own_pr(issue.number, branch):
+        with_open_pr = with_open_pr - {issue.number}
     if not allow_own_claim:
         if PLANNED not in issue.labels:
             statuses = [label for label in issue.labels if label.startswith("status:")]
             return [f"#{issue.number} is not planned ({', '.join(statuses) or 'no status label'})"]
         candidate = backlog.candidate(issue)
-        return held_reasons(candidate, backlog.definitions, backlog.with_open_pr, backlog.claimed)
+        return held_reasons(candidate, backlog.definitions, with_open_pr, backlog.claimed)
     if PLANNED not in issue.labels and IN_PROGRESS not in issue.labels:
         statuses = [label for label in issue.labels if label.startswith("status:")]
         return [f"#{issue.number} is not planned ({', '.join(statuses) or 'no status label'})"]
@@ -156,7 +196,7 @@ def not_dispatchable_reasons(
     labels = tuple(PLANNED if label == IN_PROGRESS else label for label in issue.labels)
     candidate = Candidate(issue.number, labels, issue.assigned, issue.created_at)
     claimed = backlog.claimed - {issue.number}
-    reasons = held_reasons(candidate, backlog.definitions, backlog.with_open_pr, claimed)
+    reasons = held_reasons(candidate, backlog.definitions, with_open_pr, claimed)
     if orig_status_problems:
         reasons.append(f"breaks a rule: {'; '.join(orig_status_problems)}")
     return reasons

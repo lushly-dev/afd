@@ -393,8 +393,8 @@ def test_enqueue_respects_approval_written_concurrently_during_prequeue(make_run
     factory = with_test_changes(run)
     orig_run = factory.world.processes.run
 
-    def approve_during_prequeue(args, cwd, timeout=None, *, label=None):
-        result = orig_run(args, cwd, timeout=timeout, label=label)
+    def approve_during_prequeue(args, cwd, timeout=None, *, label=None, path=()):
+        result = orig_run(args, cwd, timeout=timeout, label=label, path=path)
         if label == "prequeue:lint":
             with run.store.update("concurrent approve") as state:
                 cell = next(c for c in state["cells"] if c["branch"] == "fix/quarantine-flaky")

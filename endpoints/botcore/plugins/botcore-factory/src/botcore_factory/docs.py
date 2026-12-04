@@ -25,9 +25,11 @@ open wait leaves the events to its successor. Another session is refused
 A session another one took the lane from (after its lease ran out, or a `foreman_handoff`) is
 superseded: its foreman commands are refused `FOREMAN_STALE` (naming the newer session and
 when), since its brief may be out of date. Stop and report; a foreman that should run again
-starts in a new session. A session whose lease was handed over or ran out between the check
-and the change (a wait without `timeout_ms` keeps no lease) is refused `FOREMAN_LOST` and changes
-nothing: read `lane_status`, then call again if no other session holds the lane.
+starts in a new session, or, for the webhook wake's bound thread, the session handing over
+names it in `foreman_handoff(session, to)`. A session whose lease was handed over or ran out
+between the check and the change (a wait without `timeout_ms` keeps no lease) is refused
+`FOREMAN_LOST` and changes nothing: read `lane_status`, then call again if no other session
+holds the lane.
 `gate_allow` and `ejection_excuse` are the live foreman's alone: they never take the lane, and a
 call that names no session, another session's, or comes while no session holds the lane, is
 refused `FOREMAN_REQUIRED`, which names neither the holder nor a way to take the lane. A cell's
@@ -276,7 +278,10 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
   `ALREADY_CLAIMED` (names the holding branch), `NOT_DISPATCHABLE` (triage has not planned it,
   or a rule holds it),
   `WRITE_FAILED` (a claim write failed; the claims it wrote are put back, and it names any it
-  could not). A refusal writes nothing.
+  could not). A refusal writes nothing. A stranded branch is taken back rather than refused:
+  when exactly one open PR would close an issue and it is one the lane updates for `branch`
+  (that branch in this repository, into the lane's base, opened by the gateway's bot) and the
+  issue's claim is missing or lapsed, the cell claims it and the lane updates that PR.
 - `lane_status(limit?, cursor?)` -> `runId`, `host {id, isLaneHost, laneHost}`, `running`,
   `paused`, `pauseReason`, `waitingOnHostLock` (deterministic holder or head waiter summary when
   another lane owns or leads the shared host validation lock), `hostLock {version, owner,
@@ -391,9 +396,12 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
   and `FOREMAN_BUSY` while another session holds the lane, and `FOREMAN_LOST` when its session
   lost the lease before events were given to it; with `session` it takes the lease,
   and keeps it while waiting when `timeout_ms` is given.
-- `foreman_handoff(session)` -> `released` (the lease, or null when none was held): frees the
+- `foreman_handoff(session, to?)` -> `released` (the lease, or null when none was held): frees the
   lane for another foreman; the owner's call when a session has ended. It names the holder's
-  session, or any once the lease ran out; otherwise `NOT_FOREMAN`.
+  session, or any once the lease ran out; otherwise `NOT_FOREMAN`. With `to`, that session is no
+  longer superseded (`restored`: it, or null when it was not), so the webhook wake's bound thread
+  can take the lane again after an interactive foreman hands it back; only the session that
+  holds the lane, or held it last, may name `to` (`NOT_FOREMAN`).
 - `event_resolve(id, note)` -> `resolved`. Refuses `NOT_FOUND`.
 - `lane_pause(reason?)`, `lane_resume(reason?)` -> `paused`; resuming answers `lane-error`.
 - `cell_attach(branch, thread)` -> `cell`, whose `threads` lists every thread attached to it.

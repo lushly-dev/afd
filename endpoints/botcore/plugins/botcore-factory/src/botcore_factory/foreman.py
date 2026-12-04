@@ -18,7 +18,10 @@ A session another one took the lane from is superseded (``lane.supersededForemen
 foreman that woke after a usage-limit reset took an expired lease and acted on an outdated
 brief after a newer foreman had done the work (lushly-dev/afd#1595). A superseded session's
 foreman commands are refused ``FOREMAN_STALE``, whether or not anyone holds the lease now; a
-foreman that should come back starts in a new session, which reads ``lane-status`` first.
+foreman that should come back starts in a new session, which reads ``lane-status`` first. A
+session bound to one thread for good, such as the webhook wake's, cannot start a new one, so
+``foreman-handoff`` naming it as ``to`` clears its supersession: the session handing over (or,
+once the lease ran out, the owner) gives the lane back to it (lushly-dev/afd#4004).
 
 The lease is checked twice (lushly-dev/afd#1633): ``hold`` before a command acts, so a refusal
 comes before anything else is read, and ``check`` again inside the store transaction that acts
@@ -283,8 +286,11 @@ def renew(factory: Factory, session: str) -> None:
         hold(factory, session, "lane-wait")
 
 
-def handoff(factory: Factory, session: str) -> dict[str, Any]:
-    """Release the lease: the holder's own session, or anyone once it has run out."""
+def handoff(factory: Factory, session: str, to: str | None = None) -> dict[str, Any]:
+    """Release the lease: the holder's own session, or anyone once it has run out. With ``to``,
+    that session is no longer superseded, so it may take the lane again (a webhook-bound
+    thread, whose session never changes); ``restored`` says whether it was. ``to`` needs the
+    session that holds the lane, or held it last, whether or not its lease ran out."""
     if not session.strip():
         raise Refusal(
             "VALIDATION_ERROR",
@@ -292,11 +298,32 @@ def handoff(factory: Factory, session: str) -> dict[str, Any]:
             "Pass the holder's session",
             recovery=fix_input("session"),
         )
+    if to is not None and (not to.strip() or to == session):
+        raise Refusal(
+            "VALIDATION_ERROR",
+            "to is empty" if not to.strip() else "to names the session handing over",
+            "Pass the session that should take the lane next, such as the webhook wake's",
+            recovery=fix_input("to"),
+        )
     now = factory.world.clock.now()
     with factory.store.update(f"foreman-handoff {session}") as state:
         lease = state["lane"].get("foreman")
+        if to is not None:
+            # Only the session that holds the lane, or held it last, gives it back: a lease that
+            # ran out frees the lane for anyone, but never lets anyone lift a supersession.
+            holder = lease["session"] if lease else state["lane"].get("lastForeman")
+            if holder != session:
+                raise Refusal(
+                    "NOT_FOREMAN",
+                    f"Session {session} does not hold the lane and was not its last foreman "
+                    f"({holder or 'none is recorded'}), so it cannot give the lane to {to}",
+                    "Only the session that holds the lane, or held it last, names to: ask that "
+                    "session, or have a foreman take the lane and hand it over with to",
+                    recovery=STOP,
+                    holder=holder,
+                )
         if lease is None:
-            return {"released": None}
+            return {"released": None, **_restore(factory, state, session, to)}
         if _live(lease, now) and lease["session"] != session:
             raise Refusal(
                 "NOT_FOREMAN",
@@ -310,4 +337,16 @@ def handoff(factory: Factory, session: str) -> dict[str, Any]:
         # The next session to take the lane supersedes this one.
         state["lane"]["lastForeman"] = lease["session"]
         factory.store.log({"kind": "foreman-handoff", "session": lease["session"]})
-        return {"released": lease}
+        return {"released": lease, **_restore(factory, state, session, to)}
+
+
+def _restore(
+    factory: Factory, state: dict[str, Any], session: str, to: str | None
+) -> dict[str, Any]:
+    """Inside ``handoff``'s transaction: clear ``to``'s supersession; nothing without ``to``."""
+    if to is None:
+        return {}
+    restored = (state["lane"].get("supersededForemen") or {}).pop(to, None) is not None
+    if restored:
+        factory.store.log({"kind": "foreman-restored", "session": to, "by": session})
+    return {"restored": to if restored else None}

@@ -161,9 +161,16 @@ def parse_report(raw: str) -> dict[str, Any]:
 
 
 def run_report(
-    factory: Factory, *, cwd: str, worktree: str, base: str, head: str
+    factory: Factory,
+    *,
+    cwd: str,
+    worktree: str,
+    base: str,
+    head: str,
+    path: Sequence[str] = (),
 ) -> dict[str, Any] | None:
-    """Run the adapter's ``test_changes`` command and return its validated report.
+    """Run the adapter's ``test_changes`` command and return its validated report. ``path``
+    goes first on its ``PATH`` (the lane's pinned Node).
 
     Returns ``None`` when the adapter configures no ``test_changes`` command. Any non-zero exit
     or malformed output raises ``WorldError``.
@@ -176,7 +183,7 @@ def run_report(
         for part in command
     ]
     done = factory.world.processes.run(
-        argv, cwd=cwd, timeout=TEST_CHANGES_TIMEOUT, label="test-changes"
+        argv, cwd=cwd, timeout=TEST_CHANGES_TIMEOUT, label="test-changes", path=path
     )
     if done.returncode != 0:
         output = (done.stderr + "\n" + done.stdout).strip()
