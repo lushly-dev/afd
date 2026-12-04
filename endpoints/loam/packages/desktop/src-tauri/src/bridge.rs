@@ -299,7 +299,7 @@ mod tests {
 
     #[test]
     fn a_connection_whose_process_has_ended_is_unavailable() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dir();
         assert_eq!(connect(dir.path()).err(), Some(UNAVAILABLE));
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .arg("--list")

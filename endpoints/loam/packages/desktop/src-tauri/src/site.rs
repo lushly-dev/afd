@@ -856,7 +856,7 @@ mod tests {
     const PAGE: &str = "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; frame-src 'none'; object-src 'none'; base-uri 'none'\"><title>Loam</title>";
 
     fn site() -> (tempfile::TempDir, PathBuf) {
-        let data = tempfile::tempdir().unwrap();
+        let data = crate::test_dir();
         let root = data.path().join("site");
         std::fs::create_dir_all(root.join("sandbox")).unwrap();
         std::fs::create_dir_all(root.join("assets")).unwrap();
@@ -1194,7 +1194,7 @@ mod tests {
 
     #[test]
     fn p5_s9_6_managed_mode_ignores_planted_shell_files_and_serves_deployment_and_apps_from_disk() {
-        let data = tempfile::tempdir().unwrap();
+        let data = crate::test_dir();
         let site_dir = data.path().join("site");
         std::fs::create_dir_all(site_dir.join("assets")).unwrap();
         std::fs::create_dir_all(site_dir.join("sandbox/copilot")).unwrap();
@@ -1323,7 +1323,7 @@ mod tests {
 
     #[test]
     fn p5_s9_6_managed_mode_rewrites_frame_src_in_memory_and_enforces_csp_ceiling() {
-        let data = tempfile::tempdir().unwrap();
+        let data = crate::test_dir();
         let site_dir = data.path().join("site");
         std::fs::create_dir_all(&site_dir).unwrap();
 

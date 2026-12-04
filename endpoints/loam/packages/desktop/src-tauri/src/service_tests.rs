@@ -117,8 +117,8 @@ fn p5_s9_4_linux_systemd_unit_and_xdg_desktop_match_exact_rules() {
 
 #[test]
 fn p5_s9_4_profile_scoped_service_ids_differ_from_default() {
-    let dir_a = tempfile::tempdir().unwrap();
-    let dir_b = tempfile::tempdir().unwrap();
+    let dir_a = crate::test_dir();
+    let dir_b = crate::test_dir();
     assert_eq!(service_id("mail", None).unwrap(), "mail");
     let a = service_id("mail", Some(dir_a.path())).unwrap();
     let b = service_id("mail", Some(dir_b.path())).unwrap();
@@ -130,7 +130,7 @@ fn p5_s9_4_profile_scoped_service_ids_differ_from_default() {
 
 #[test]
 fn p5_s9_4_launch_descriptor_validates_owner_only_and_containment() {
-    let data = tempfile::tempdir().unwrap();
+    let data = crate::test_dir();
     let sha = "a".repeat(64);
     let plugin_dir = data.path().join("plugins/mail");
     ensure_dir_owner_only(&plugin_dir).unwrap();
@@ -169,7 +169,7 @@ fn p5_s9_4_launch_descriptor_validates_owner_only_and_containment() {
 
 #[test]
 fn p5_s9_4_stderr_log_rotation_caps_at_1_mib_max_2_files() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dir();
     let log = stderr_log_path(dir.path(), "mail");
     std::fs::create_dir_all(log.parent().unwrap()).unwrap();
     // Write 1.5 MiB through `pump_rotated_stderr`: must rotate into `.1` and keep active <= 1 MiB.

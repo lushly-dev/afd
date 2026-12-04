@@ -46,7 +46,7 @@ fn code(result: Result<Value, StoreError>) -> &'static str {
 
 #[test]
 fn p6_d8_the_schema_is_made_once_and_a_foreign_file_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dir();
     drop(open_file(dir.path()).unwrap());
     let connection = open_file(dir.path()).unwrap();
     let version: i64 = connection
@@ -74,7 +74,7 @@ fn p6_d8_the_schema_is_made_once_and_a_foreign_file_is_refused() {
     drop(connection);
 
     // `SqliteAdapter`'s own file: version 1 without the desktop's tables.
-    let adapter = tempfile::tempdir().unwrap();
+    let adapter = crate::test_dir();
     Connection::open(adapter.path().join(FILE))
         .unwrap()
         .execute_batch(
@@ -87,7 +87,7 @@ fn p6_d8_the_schema_is_made_once_and_a_foreign_file_is_refused() {
         "CREATE TABLE other (x); PRAGMA user_version = 0;",
         "PRAGMA user_version = 2;",
     ] {
-        let foreign = tempfile::tempdir().unwrap();
+        let foreign = crate::test_dir();
         Connection::open(foreign.path().join(FILE))
             .unwrap()
             .execute_batch(setup)
@@ -107,7 +107,7 @@ fn p6_d8_the_schema_is_made_once_and_a_foreign_file_is_refused() {
 
 #[test]
 fn p6_d8_journal_mode_and_synchronous_read_back() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dir();
     let connection = open_file(dir.path()).unwrap();
     let mode: String = connection
         .query_row("PRAGMA journal_mode", [], |row| row.get(0))
@@ -136,7 +136,7 @@ fn p6_d8_journal_mode_and_synchronous_read_back() {
 
 #[test]
 fn p6_d8_a_fault_inside_store_write_leaves_nothing_after_a_reopen_too() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dir();
     let mut store = store_in(dir.path());
     let lease = ready(&mut store);
     put(&mut store, &lease, "notes", "kept", r#"{"id":"kept"}"#);
@@ -191,7 +191,7 @@ fn p6_d8_a_fault_inside_store_write_leaves_nothing_after_a_reopen_too() {
 
 #[test]
 fn p6_d8_a_journal_seq_gap_is_refused_and_nothing_is_written() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dir();
     let mut store = store_in(dir.path());
     let lease = ready(&mut store);
     let append = |store: &mut Store, seq: i64, id: &str| {
@@ -258,7 +258,7 @@ fn p6_d8_a_journal_seq_gap_is_refused_and_nothing_is_written() {
 
 #[test]
 fn p6_d8_the_lease_is_one_per_page_load_and_a_page_load_ends_it() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dir();
     let handle = StoreHandle::start(store_in(dir.path()));
     let open = || handle.call_blocking(Command::Open, b"{}".to_vec());
     let health = |lease: &str| {
@@ -300,7 +300,7 @@ fn p6_d8_the_lease_is_one_per_page_load_and_a_page_load_ends_it() {
 
 #[test]
 fn p6_d8_commit_answers_the_last_moved_seq_and_the_next_append_follows_it() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dir();
     let mut store = store_in(dir.path());
     let lease = call(&mut store, "store_open", json!({})).unwrap()["lease"]
         .as_str()
@@ -376,7 +376,7 @@ fn p6_d8_commit_answers_the_last_moved_seq_and_the_next_append_follows_it() {
 
 #[test]
 fn p6_d8_digests_are_refused_with_zero_counts_and_required_with_others() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dir();
     let mut store = store_in(dir.path());
     let lease = call(&mut store, "store_open", json!({})).unwrap()["lease"]
         .as_str()
@@ -430,7 +430,7 @@ fn p6_d8_digests_are_refused_with_zero_counts_and_required_with_others() {
 
 #[test]
 fn p6_d8_writes_are_refused_before_ready_and_moves_after_it() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dir();
     let mut store = store_in(dir.path());
     let lease = call(&mut store, "store_open", json!({})).unwrap()["lease"]
         .as_str()
@@ -526,7 +526,7 @@ fn p6_d8_writes_are_refused_before_ready_and_moves_after_it() {
 
 #[test]
 fn p6_d8_a_request_over_64_mib_is_refused_before_it_is_read() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dir();
     let mut store = store_in(dir.path());
     let body = vec![b' '; MAX_REQUEST + 1];
     for command in [Command::Open, Command::Read, Command::Write, Command::Move] {
@@ -555,7 +555,7 @@ fn p6_d8_a_request_over_64_mib_is_refused_before_it_is_read() {
 
 /// `query` over one filter on `field` for each stored value: which rows match, which are candidates.
 fn query_rows(rows: &[(&str, &str)], filters: Value, paging: Value) -> Value {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dir();
     let mut store = store_in(dir.path());
     let lease = ready(&mut store);
     for (id, value) in rows {
@@ -693,7 +693,7 @@ fn p6_d8_lock_helper() {
 #[test]
 fn p6_d8_the_lock_held_by_another_process_refuses_the_store() {
     use std::io::BufRead;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dir();
     let mut helper = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
@@ -729,7 +729,7 @@ fn p6_d8_the_lock_held_by_another_process_refuses_the_store() {
 #[test]
 fn p6_d8_store_path_prints_the_file_in_the_store_dir() {
     // `tests/store.rs` checks that `platform_dir` is Tauri's own `app_local_data_dir()`.
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dir();
     let (status, out) = store_backup::run_in(dir.path(), &["path".into()]);
     assert_eq!(status, 0);
     assert_eq!(
@@ -763,7 +763,7 @@ fn ready_file(dir: &Path, records: usize) {
 
 #[test]
 fn p6_d8_store_backup_copies_while_a_writer_writes_and_refuses_an_existing_out() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dir();
     ready_file(dir.path(), 50);
     // A writer on its own connection, writing while the copy runs.
     let writing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
@@ -838,14 +838,14 @@ fn corrupt(dir: &Path) {
 
 #[test]
 fn p6_d8_a_failed_store_backup_removes_its_partial_copy() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dir();
     ready_file(dir.path(), 200);
     corrupt(dir.path());
     let out = dir.path().join("copy.sqlite");
     assert!(store_backup::backup(dir.path(), &out).is_err());
     assert!(!out.exists(), "no partial copy is left");
     // A missing file and another program's are refused before any copy.
-    let empty = tempfile::tempdir().unwrap();
+    let empty = crate::test_dir();
     assert!(store_backup::backup(empty.path(), &empty.path().join("copy")).is_err());
     assert!(!empty.path().join("copy").exists());
 }
@@ -900,7 +900,7 @@ fn p6_d8_the_names_sort_as_the_times_do() {
 
 #[test]
 fn p6_d8_the_automatic_backup_keeps_five_and_never_prunes_the_copy_just_made() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dir();
     ready_file(dir.path(), 3);
     let connection = open_file(dir.path()).unwrap();
     std::fs::create_dir_all(dir.path().join(BACKUPS)).unwrap();
@@ -971,7 +971,7 @@ fn p6_d8_the_automatic_backup_keeps_five_and_never_prunes_the_copy_just_made() {
 #[test]
 fn p6_d8_the_backups_folder_is_owner_only() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dir();
     ready_file(dir.path(), 1);
     let connection = open_file(dir.path()).unwrap();
     assert!(auto_backup(&connection, dir.path(), at(1000)).unwrap().ok);
@@ -989,7 +989,7 @@ fn p6_d8_the_backups_folder_is_owner_only() {
 
 #[test]
 fn p6_d8_a_failed_automatic_backup_keeps_the_older_copies_and_answers_ok_false() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dir();
     ready_file(dir.path(), 200);
     {
         let connection = open_file(dir.path()).unwrap();
@@ -1015,7 +1015,7 @@ fn p6_d8_a_failed_automatic_backup_keeps_the_older_copies_and_answers_ok_false()
 #[test]
 fn p6_d8_no_copy_for_a_missing_refused_or_unready_file_or_another_mode() {
     // Missing: the start makes the file, and copies nothing.
-    let missing = tempfile::tempdir().unwrap();
+    let missing = crate::test_dir();
     let handle = start(missing.path(), true, false);
     let opened = handle.call_blocking(Command::Open, b"{}".to_vec()).unwrap();
     assert_eq!(opened["lastBackup"], Value::Null);
@@ -1030,7 +1030,7 @@ fn p6_d8_no_copy_for_a_missing_refused_or_unready_file_or_another_mode() {
     handle.close();
     assert!(copies(missing.path()).is_empty());
     // Refused: no store, and no copy.
-    let refused = tempfile::tempdir().unwrap();
+    let refused = crate::test_dir();
     Connection::open(refused.path().join(FILE))
         .unwrap()
         .execute_batch("PRAGMA user_version = 2;")
@@ -1039,7 +1039,7 @@ fn p6_d8_no_copy_for_a_missing_refused_or_unready_file_or_another_mode() {
     assert_eq!(handle.failure(), Some(UNAVAILABLE));
     assert!(!refused.path().join(BACKUPS).exists());
     // Ready, in a mode other than the default (the harness): no copy. In the default mode: one, at this start.
-    let ready_dir = tempfile::tempdir().unwrap();
+    let ready_dir = crate::test_dir();
     ready_file(ready_dir.path(), 2);
     start(ready_dir.path(), false, false).close();
     assert!(copies(ready_dir.path()).is_empty());
@@ -1056,10 +1056,10 @@ fn p6_d8_no_copy_for_a_missing_refused_or_unready_file_or_another_mode() {
 
 #[test]
 fn p6_d8_the_data_store_identifier_and_the_macos_version() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dir();
     let identifier = store_backup::data_store_identifier(dir.path());
     assert_eq!(identifier, store_backup::data_store_identifier(dir.path()));
-    let other = tempfile::tempdir().unwrap();
+    let other = crate::test_dir();
     assert_ne!(
         identifier,
         store_backup::data_store_identifier(other.path())
@@ -1080,7 +1080,7 @@ fn p6_d8_the_data_store_identifier_and_the_macos_version() {
 
 #[test]
 fn p6_d8_an_exit_checkpoint_a_reader_blocks_is_reported_not_whole() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dir();
     let mut store = store_in(dir.path());
     let lease = ready(&mut store);
     put(&mut store, &lease, "t", "a", "{}");
@@ -1136,7 +1136,7 @@ fn p6_d8_a_record_deeper_than_json1_reads_is_stored_and_a_candidate() {
 
 #[test]
 fn p6_d8_a_query_names_at_most_64_keys_and_a_body_over_the_bound_is_never_written_out() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dir();
     let mut store = store_in(dir.path());
     let lease = ready(&mut store);
     let keys = |n: usize| {

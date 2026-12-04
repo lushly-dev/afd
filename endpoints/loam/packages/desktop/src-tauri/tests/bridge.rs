@@ -3,6 +3,9 @@
 //! desktop suite runs the same against the running app; this proves the bridge's own rules on every platform's
 //! `cargo test`: the round trip, the re-read after a restart, the answer when the app is closed, `--print-connection`,
 //! and the owner-only rule.
+#[path = "support/test_dir.rs"]
+mod test_dir;
+
 use loam_desktop::connection::{self, Connection};
 use loam_desktop::inbound::{self, Deliver, Inbound};
 use serde_json::{Value, json};
@@ -113,7 +116,7 @@ fn request(id: u64, method: &str) -> Value {
 #[test]
 fn p6_d7_the_bridge_round_trips_re_reads_after_a_restart_and_answers_when_the_app_is_closed() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let data = tempfile::tempdir().unwrap();
+    let data = test_dir::test_dir();
     let (port, stop) = serve(&runtime, data.path(), 0);
 
     let mut bridge = Bridge::start(data.path());
@@ -162,7 +165,7 @@ fn p6_d7_the_bridge_round_trips_re_reads_after_a_restart_and_answers_when_the_ap
 #[test]
 fn p6_d7_the_bridge_keeps_its_clients_session_across_a_restart_until_the_next_initialize() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let data = tempfile::tempdir().unwrap();
+    let data = test_dir::test_dir();
     let (port, stop) = serve(&runtime, data.path(), 0);
     let mut bridge = Bridge::start(data.path());
     let client = |answer: Value| answer["result"]["client"].clone();
@@ -184,7 +187,7 @@ fn p6_d7_the_bridge_keeps_its_clients_session_across_a_restart_until_the_next_in
 
 #[test]
 fn p6_d7_with_the_app_closed_the_first_request_is_answered_and_the_bridge_exits_non_zero() {
-    let data = tempfile::tempdir().unwrap();
+    let data = test_dir::test_dir();
     let mut bridge = Bridge::start(data.path());
     bridge.send(request(7, "initialize"));
     let answer = bridge.answer();
@@ -199,7 +202,7 @@ fn p6_d7_with_the_app_closed_the_first_request_is_answered_and_the_bridge_exits_
 #[test]
 fn p6_d7_print_connection_prints_the_url_and_this_runs_header() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let data = tempfile::tempdir().unwrap();
+    let data = test_dir::test_dir();
     let print = || {
         Command::new(env!("CARGO_BIN_EXE_loam-desktop"))
             .args(["mcp", "--print-connection"])
@@ -233,7 +236,7 @@ fn p6_d7_print_connection_prints_the_url_and_this_runs_header() {
 #[test]
 fn p6_d7_a_message_that_may_have_reached_loam_is_never_sent_again() {
     use std::io::Read;
-    let data = tempfile::tempdir().unwrap();
+    let data = test_dir::test_dir();
     // A listener that reads each request and closes the connection without an answer, counting them.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -266,7 +269,7 @@ fn p6_d7_a_message_that_may_have_reached_loam_is_never_sent_again() {
 #[test]
 fn p6_d7_once_inbound_json_is_gone_no_line_is_sent_to_its_port() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let data = tempfile::tempdir().unwrap();
+    let data = test_dir::test_dir();
     let (_port, _stop) = serve(&runtime, data.path(), 0);
     let mut bridge = Bridge::start(data.path());
     assert_eq!(
