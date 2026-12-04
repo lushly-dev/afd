@@ -305,12 +305,19 @@ describe('createTimeoutController', () => {
 		expect(controller.signal.aborted).toBe(false);
 	});
 
-	it('aborts after timeout', async () => {
-		const controller = createTimeoutController(50);
+	it('aborts after timeout', () => {
+		// Fake timers: a real 100 ms wait raced the 50 ms timer on a loaded host.
+		vi.useFakeTimers();
+		try {
+			const controller = createTimeoutController(50);
 
-		await new Promise((resolve) => setTimeout(resolve, 100));
-
-		expect(controller.signal.aborted).toBe(true);
+			vi.advanceTimersByTime(49);
+			expect(controller.signal.aborted).toBe(false);
+			vi.advanceTimersByTime(1);
+			expect(controller.signal.aborted).toBe(true);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('can be manually aborted', () => {
