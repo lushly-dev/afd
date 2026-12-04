@@ -2,6 +2,7 @@
 // frontmatter parser in frontmatter.cpp (spec/mcp-resources.md, S2).
 #include "mcp_stdio/frontmatter_scalar.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
@@ -401,6 +402,88 @@ bool is_blank_or_comment(std::string_view line) noexcept {
         ++i;
     }
     return i == line.size() || line[i] == '#';
+}
+
+std::optional<std::string> directive_error(std::string_view line, Directives& directives) {
+    // The name, then its parameters, each after whitespace, up to a comment.
+    std::vector<std::string_view> words;
+    std::size_t i = 1U;
+    while (i < line.size()) {
+        const std::size_t start = i;
+        while (i < line.size() && !is_space_or_tab(line[i])) {
+            ++i;
+        }
+        words.push_back(line.substr(start, i - start));
+        while (i < line.size() && is_space_or_tab(line[i])) {
+            ++i;
+        }
+        if (i < line.size() && line[i] == '#') {
+            break;
+        }
+    }
+    const auto invalid = [&line] {
+        return std::optional<std::string>("invalid YAML directive '" + std::string(line) + "'");
+    };
+    if (words.empty() || words.front().empty()) {
+        return invalid();
+    }
+    if (words.front() == "YAML") {
+        const std::string_view version = words.size() == 2U ? words[1] : std::string_view();
+        const std::size_t dot = version.find('.');
+        const auto digits = [](std::string_view text) {
+            return !text.empty() && std::all_of(text.begin(), text.end(), is_digit);
+        };
+        if (dot == std::string_view::npos || !digits(version.substr(0, dot)) ||
+            !digits(version.substr(dot + 1U))) {
+            return invalid();
+        }
+        if (directives.yaml) {
+            return std::optional<std::string>("duplicate %YAML directive");
+        }
+        directives.yaml = true;
+    } else if (words.front() == "TAG") {
+        if (words.size() != 3U) {
+            return invalid();
+        }
+        const std::string_view handle = words[1];
+        const bool named = handle.size() > 2U && handle.back() == '!' &&
+                           std::all_of(handle.begin() + 1, handle.end() - 1, [](char c) {
+                               // YAML 1.2's word characters, and `_`, which the other three
+                               // languages accept.
+                               return is_digit(c) || c == '-' || c == '_' ||
+                                      (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+                           });
+        if (handle.front() != '!' || !(handle == "!" || handle == "!!" || named)) {
+            return invalid();
+        }
+        // The prefix is URI characters (section 6.8.2.2), `%` only as an escape, and starts with
+        // `!` or with a character other than a flow indicator.
+        const std::string_view prefix = words[2];
+        if (std::string_view(",[]{}").find(prefix.front()) != std::string_view::npos) {
+            return invalid();
+        }
+        for (std::size_t k = 0; k < prefix.size(); ++k) {
+            const char c = prefix[k];
+            if (c == '%') {
+                if (k + 2U >= prefix.size() || hex_value(prefix[k + 1U]) < 0 ||
+                    hex_value(prefix[k + 2U]) < 0) {
+                    return invalid();
+                }
+                k += 2U;
+            } else if (!is_digit(c) && !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') &&
+                       std::string_view("-#;/?:@&=+$,_.!~*'()[]").find(c) ==
+                           std::string_view::npos) {
+                return invalid();
+            }
+        }
+        auto& handles = directives.tag_handles;
+        if (std::find(handles.begin(), handles.end(), handle) != handles.end()) {
+            return std::optional<std::string>("duplicate %TAG directive for '" +
+                                              std::string(handle) + "'");
+        }
+        handles.emplace_back(handle);
+    }
+    return std::nullopt;
 }
 
 bool is_sequence_dash(std::string_view line, std::size_t col) noexcept {

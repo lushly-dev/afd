@@ -15,7 +15,7 @@ namespace recovery_vectors {
 
 afd::CommandError parse_error(const afd::Json& value) {
     auto parsed = afd::CommandError::from_json(value);
-    REQUIRE_MESSAGE(parsed.has_value(), parsed.error());
+    REQUIRE_MESSAGE(parsed.has_value(), afd_test::problem(parsed));
     return *parsed;
 }
 

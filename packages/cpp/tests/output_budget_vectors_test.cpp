@@ -45,7 +45,7 @@ std::string description_of(const Json& item) {
 
 afd::CommandResult parse_result(const Json& value) {
     auto parsed = afd::CommandResult::from_json(value);
-    REQUIRE_MESSAGE(parsed.has_value(), parsed.error());
+    REQUIRE_MESSAGE(parsed.has_value(), afd_test::problem(parsed));
     return std::move(*parsed);
 }
 
@@ -61,7 +61,7 @@ afd::CommandDefinition make_definition(std::string name, const Json& declaration
     def.expose.mcp = true;
     if (!declaration.is_null()) {
         auto parsed = afd::OutputBudget::from_json(declaration);
-        REQUIRE_MESSAGE(parsed.has_value(), parsed.error());
+        REQUIRE_MESSAGE(parsed.has_value(), afd_test::problem(parsed));
         def.output_budget = *parsed;
     }
     return def;
@@ -232,7 +232,8 @@ TEST_CASE("output budgets: outputBudget and output_budget are reserved context f
             {.context_fields = {afd::ContextField{
                  .name = name, .meta = "dev.example/budget", .schema = {{"type", "number"}}}}});
         REQUIRE_FALSE(created.has_value());
-        CHECK_MESSAGE(created.error().find(name) != std::string::npos, created.error());
+        CHECK_MESSAGE(afd_test::problem(created).find(name) != std::string::npos,
+                      afd_test::problem(created));
     }
 }
 
@@ -645,7 +646,7 @@ TEST_CASE("output budgets: buffered execute_stream skips B5 check (spec B7)") {
     const std::vector<afd::StreamChunk> chunks = registry.execute_stream("doc-stream");
     CHECK(seen == 64);
     const auto collected = afd::collect_stream_data(chunks);
-    REQUIRE_MESSAGE(collected.has_value(), collected.error().message);
+    REQUIRE_MESSAGE(collected.has_value(), afd_test::problem(collected));
     CHECK(collected->size() == 2);
     REQUIRE_FALSE(chunks.empty());
     REQUIRE(afd::is_complete_chunk(chunks.back()));
@@ -710,7 +711,7 @@ TEST_CASE("output budgets: journal records effective budget and replay restores 
         }
 
         const auto round_tripped = afd::parse_journal(serialized);
-        REQUIRE_MESSAGE(round_tripped.has_value(), round_tripped.error());
+        REQUIRE_MESSAGE(round_tripped.has_value(), afd_test::problem(round_tripped));
         REQUIRE(round_tripped->size() == 1);
         CHECK_MESSAGE((*round_tripped)[0].output_budget == expected, label);
 
@@ -1057,7 +1058,7 @@ struct McpClient {
     static McpClient connect(const afd::CommandRegistry& registry, bool modern,
                              StdioServerOptions options = {}) {
         auto created = StdioServer::create(registry, std::move(options));
-        REQUIRE_MESSAGE(created.has_value(), created.error());
+        REQUIRE_MESSAGE(created.has_value(), afd_test::problem(created));
         McpClient client{.modern = modern, .server = std::move(*created)};
         if (!modern) {
             const Json init =

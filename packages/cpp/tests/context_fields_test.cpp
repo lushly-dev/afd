@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "problem.hpp"
 #include <doctest.h>
 
 namespace {
@@ -47,7 +48,7 @@ std::shared_ptr<afd::CommandRegistry> registry_with(std::vector<afd::ContextFiel
                                                     afd::CommandRegistryOptions options = {}) {
     options.context_fields = std::move(fields);
     auto created = afd::CommandRegistry::create(std::move(options));
-    REQUIRE_MESSAGE(created.has_value(), created.error());
+    REQUIRE_MESSAGE(created.has_value(), afd_test::problem(created));
     const auto error = (*created)->register_command(scope_echo());
     REQUIRE_MESSAGE(!error, error.value_or(""));
     return *created;
@@ -426,7 +427,7 @@ TEST_CASE("an entry's context and contextOmitted round-trip, after contextDigest
     const auto entries = *journal.sink->read();
     const std::string text = afd::serialize_journal(entries);
     auto parsed = afd::parse_journal(text);
-    REQUIRE_MESSAGE(parsed.has_value(), parsed.error());
+    REQUIRE_MESSAGE(parsed.has_value(), afd_test::problem(parsed));
     REQUIRE(parsed->size() == 2);
     CHECK((*parsed)[0].context == entries[0].context);
     CHECK((*parsed)[1].context_omitted == entries[1].context_omitted);
@@ -461,7 +462,7 @@ TEST_CASE("an entry's context must be an object and contextOmitted an array of s
     entry["context"] = {{"scope", {{"project", "p-1"}}}};
     entry["contextOmitted"] = afd::Json::array({"space"});
     auto parsed = afd::JournalEntry::from_json(entry);
-    REQUIRE_MESSAGE(parsed.has_value(), parsed.error());
+    REQUIRE_MESSAGE(parsed.has_value(), afd_test::problem(parsed));
     CHECK(parsed->context == entry["context"]);
     CHECK(parsed->context_omitted == std::vector<std::string>{"space"});
 }

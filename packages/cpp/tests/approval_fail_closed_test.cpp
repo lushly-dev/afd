@@ -15,6 +15,7 @@
 
 #include "detail/approval_admission.hpp"
 #include "detail/call_state.hpp"
+#include "problem.hpp"
 #include <doctest.h>
 
 // Named, so a unity build does not merge these helpers with approval_test.cpp's.
@@ -75,7 +76,7 @@ registry_of(std::vector<afd::CommandDefinition> commands,
 afd::CommandMiddleware approval_middleware(std::vector<afd::ApprovalCommand> commands = {}) {
     auto middleware =
         afd::create_approval_middleware({.secrets = {secret}, .commands = std::move(commands)});
-    REQUIRE_MESSAGE(middleware.has_value(), (middleware ? "" : middleware.error()));
+    REQUIRE_MESSAGE(middleware.has_value(), afd_test::problem(middleware));
     return *middleware;
 }
 

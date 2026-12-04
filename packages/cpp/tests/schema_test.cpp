@@ -8,13 +8,14 @@
 #include <utility>
 #include <vector>
 
+#include "problem.hpp"
 #include <doctest.h>
 
 namespace {
 
 afd::CompiledSchema compile(const afd::Json& schema) {
     auto compiled = afd::CompiledSchema::compile(schema);
-    REQUIRE_MESSAGE(compiled.has_value(), compiled.error());
+    REQUIRE_MESSAGE(compiled.has_value(), afd_test::problem(compiled));
     return *compiled;
 }
 
@@ -126,7 +127,7 @@ TEST_CASE("every todo input schema compiles with its shared definitions") {
         afd::Json schema = it.value().at("input");
         schema["definitions"] = spec->at("definitions");
         const auto compiled = afd::CompiledSchema::compile(schema);
-        CHECK_MESSAGE(compiled.has_value(), (compiled.has_value() ? "" : compiled.error()));
+        CHECK_MESSAGE(compiled.has_value(), afd_test::problem(compiled));
     }
 }
 

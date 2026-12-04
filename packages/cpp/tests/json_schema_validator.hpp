@@ -19,6 +19,7 @@
 #include <string_view>
 #include <utility>
 
+#include "problem.hpp"
 #include <doctest.h>
 
 namespace afd_test {
@@ -34,7 +35,7 @@ public:
             const std::string text{std::istreambuf_iterator<char>(in),
                                    std::istreambuf_iterator<char>()};
             auto parsed = afd::parse_bounded(text);
-            REQUIRE_MESSAGE(parsed.has_value(), file << ": " << parsed.error().message);
+            REQUIRE_MESSAGE(parsed.has_value(), file << ": " << problem(parsed));
             const std::string id = parsed->at("$id").get<std::string>();
             reg.by_file_[file] = id;
             reg.by_id_[id] = std::move(*parsed);
