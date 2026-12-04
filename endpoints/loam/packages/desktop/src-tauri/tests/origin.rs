@@ -6,6 +6,9 @@
 //! P5-A3: "from the sandbox proxy and a view it is refused"), and step 11b `inbound_reply` (10.8 and P6-D6: "from the
 //! proxy frame or a view is refused"). Step 11d adds the store file's four commands (10.5): refused from each frame,
 //! by effect, since a count read from the shell before and after shows nothing written.
+#[path = "support/test_dir.rs"]
+mod test_dir;
+
 use loam_desktop::models::{Models, PROVIDER_UNKNOWN};
 use loam_desktop::mounts::{INSTANCE_UNKNOWN, Mounts};
 use loam_desktop::setup_window::{SetupState, host_setup_origin};
@@ -25,7 +28,7 @@ fn empty() -> tauri::http::Response<Cow<'static, [u8]>> {
 
 #[test]
 fn p6_d4_an_invoke_from_a_frame_is_refused_by_the_origin_check_itself() {
-    let data = tempfile::tempdir().expect("temp data dir");
+    let data = test_dir::test_dir();
     let bundled_factory: Arc<dyn Fn() -> site::Lookup + Send + Sync> =
         Arc::new(|| Box::new(|_| None));
     let app = mock_builder()

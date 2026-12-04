@@ -10,6 +10,9 @@
 //! 2. When invoked with no engine subcommand (`cargo test --locked`), drives the full lifecycle
 //!    core (`plugins::*`, `service::*`, live `Mounts` + `SiteState`, real `loam-desktop engine-run`
 //!    under `LOAM_TEST_SERVICE_DIR`, and `loam-desktop plugin` CLI).
+#[path = "support/test_dir.rs"]
+mod test_dir;
+
 use bytes::Bytes;
 use flate2::Compression;
 use flate2::write::DeflateEncoder;
@@ -47,7 +50,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tempfile::TempDir;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -103,7 +105,7 @@ fn fixture_state_dir() -> PathBuf {
         .and_then(|n| n.to_str())
         .unwrap_or("fixture");
     let state = data_dir.join("fixture-state").join(plugin_id);
-    std::fs::create_dir_all(&state).expect("create fixture state dir");
+    test_dir::create_dir_all(&state).expect("create fixture state dir");
     state
 }
 
@@ -717,7 +719,7 @@ fn supervisor_bin() -> &'static Path {
 // ---------------------------------------------------------------------------
 
 fn run_all_tests() {
-    let svc_dir = TempDir::new().expect("service temp dir");
+    let svc_dir = test_dir::test_dir();
     let svc_root = svc_dir.path().join("services");
     // SAFETY: single-threaded test harness sets env before spawning any supervisor threads.
     unsafe {
@@ -756,9 +758,9 @@ fn run_all_tests() {
 }
 
 fn test_pure_app_install_upgrade_uninstall() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = test_dir::test_dir();
     let data = tmp.path().join("data");
-    std::fs::create_dir_all(&data).unwrap();
+    test_dir::create_dir_all(&data).unwrap();
     let kc_state = Arc::new(Mutex::new(MockKeychainState::default()));
     let mut host = PluginHost::new(&data, Some(&data), "test-build-1");
     host.keychain = mock_keychain(kc_state, false);
@@ -912,9 +914,9 @@ fn test_pure_app_install_upgrade_uninstall() {
 }
 
 fn test_inspect_safety_toctou_and_conflicts() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = test_dir::test_dir();
     let data = tmp.path().join("data");
-    std::fs::create_dir_all(&data).unwrap();
+    test_dir::create_dir_all(&data).unwrap();
     let kc_state = Arc::new(Mutex::new(MockKeychainState::default()));
     let mut host = PluginHost::new(&data, Some(&data), "test-build-1");
     host.keychain = mock_keychain(kc_state, false);
@@ -974,9 +976,9 @@ fn test_inspect_safety_toctou_and_conflicts() {
 }
 
 fn test_doubles_refused_with_clean_rollback() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = test_dir::test_dir();
     let data = tmp.path().join("data");
-    std::fs::create_dir_all(&data).unwrap();
+    test_dir::create_dir_all(&data).unwrap();
     let kc_state = Arc::new(Mutex::new(MockKeychainState::default()));
     let mut host = PluginHost::new(&data, Some(&data), "test-build-1");
     host.keychain = mock_keychain(kc_state.clone(), false);
@@ -1073,9 +1075,9 @@ fn test_port_squatter_never_receives_bearer() {
 
 fn test_keychain_caps_and_linux_file_fallback() {
     let mut cleanup = ServiceCleanup::new();
-    let tmp = TempDir::new().unwrap();
+    let tmp = test_dir::test_dir();
     let data = tmp.path().join("data");
-    std::fs::create_dir_all(&data).unwrap();
+    test_dir::create_dir_all(&data).unwrap();
     let store = PendingInstallStore::new();
     let arch_path = tmp.path().join("kc.loam-plugin");
     std::fs::write(
@@ -1144,9 +1146,9 @@ fn test_keychain_caps_and_linux_file_fallback() {
 
 fn test_engine_install_live_mounts_rotate_upgrade_rollback_uninstall() {
     let mut cleanup = ServiceCleanup::new();
-    let tmp = TempDir::new().unwrap();
+    let tmp = test_dir::test_dir();
     let data = tmp.path().join("data");
-    std::fs::create_dir_all(&data).unwrap();
+    test_dir::create_dir_all(&data).unwrap();
     cleanup.track(&data, Some(&data), "mail-sim");
 
     let kc_state = Arc::new(Mutex::new(MockKeychainState::default()));
@@ -1464,11 +1466,11 @@ fn test_engine_install_live_mounts_rotate_upgrade_rollback_uninstall() {
 
 fn test_multi_profile_isolation() {
     let mut cleanup = ServiceCleanup::new();
-    let tmp = TempDir::new().unwrap();
+    let tmp = test_dir::test_dir();
     let data_a = tmp.path().join("profile-a");
     let data_b = tmp.path().join("profile-b");
-    std::fs::create_dir_all(&data_a).unwrap();
-    std::fs::create_dir_all(&data_b).unwrap();
+    test_dir::create_dir_all(&data_a).unwrap();
+    test_dir::create_dir_all(&data_b).unwrap();
     cleanup.track(&data_a, Some(&data_a), "iso-pack");
     cleanup.track(&data_b, Some(&data_b), "iso-pack");
 
@@ -1512,9 +1514,9 @@ fn test_multi_profile_isolation() {
 }
 
 fn test_cli_plugin_subcommands() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = test_dir::test_dir();
     let data = tmp.path().join("cli-data");
-    std::fs::create_dir_all(&data).unwrap();
+    test_dir::create_dir_all(&data).unwrap();
     let arch_v1 = tmp.path().join("cli-v1.loam-plugin");
     let arch_v2 = tmp.path().join("cli-v2.loam-plugin");
     std::fs::write(
@@ -1671,7 +1673,7 @@ fn test_packed_app_refusals_sse_probe_and_logon_profile() {
 
     // 3. Logon launch `engine-run <id> --data-dir <custom>` with LOAM_DESKTOP_DATA_DIR UNSET
     //    derives the custom profile's service identity and stops cleanly via `signal_stop`.
-    let tmp = TempDir::new().unwrap();
+    let tmp = test_dir::test_dir();
     let custom_data = tmp.path().join("custom-logon-profile");
     let sha = "b".repeat(64);
     let target = Target::current().unwrap();
@@ -1687,7 +1689,7 @@ fn test_packed_app_refusals_sse_probe_and_logon_profile() {
         .join("engines")
         .join(target.as_str())
         .join(bin_name);
-    std::fs::create_dir_all(bin_path.parent().unwrap()).unwrap();
+    test_dir::create_dir_all(bin_path.parent().unwrap()).unwrap();
     std::fs::copy(std::env::current_exe().unwrap(), &bin_path).unwrap();
     let port =
         loam_desktop::plugins_engine::allocate_port(&desktop_state::DesktopState::fresh(), None)
@@ -1814,9 +1816,9 @@ fn custom_engine_archive(
 }
 
 fn test_p5_s9_7_multi_engine_coexistence_and_d166_proposal_retry() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = test_dir::test_dir();
     let data = tmp.path().join("data");
-    std::fs::create_dir_all(&data).unwrap();
+    test_dir::create_dir_all(&data).unwrap();
     let kc_state = Arc::new(Mutex::new(MockKeychainState::default()));
     let store = PendingInstallStore::new();
 

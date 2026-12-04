@@ -994,6 +994,22 @@ pub fn run() {
     });
 }
 
+/// A temporary directory for the crate's tests, made with mode `0755` on Unix, so the umask can
+/// only narrow it and it is never group- or world-writable (#4051). The desktop refuses a data or
+/// lock directory its group or others can write, so a test directory made with the default mode
+/// under a umask of `0002` (`0775`) failed closed where CI's `0022` passed.
+#[cfg(test)]
+pub(crate) fn test_dir() -> tempfile::TempDir {
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o755));
+    }
+    builder.tempdir().expect("test directory")
+}
+
 #[cfg(test)]
 #[path = "lib_tests.rs"]
 mod tests;

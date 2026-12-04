@@ -618,7 +618,7 @@ fn p5_s9_2_shared_manifest_cases_valid_refused_app_cases_and_bundle_digest() {
 fn p5_s9_2_all_shared_archive_cases_valid_and_refused_match_sha256_code_key_and_reason() {
     let cases = cases_json();
     let archives = &cases["archives"];
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_dir();
 
     // All 5 valid archives.
     let valid = archives["valid"].as_array().unwrap();
@@ -669,7 +669,7 @@ fn p5_s9_2_all_shared_archive_cases_valid_and_refused_match_sha256_code_key_and_
 #[test]
 fn p5_s9_2_directory_staging_refuses_symlinks_and_strips_exec_bits() {
     use std::os::unix::fs::PermissionsExt;
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_dir();
     let src = tmp.path().join("bundle");
     std::fs::create_dir_all(src.join("apps/sketch")).unwrap();
     std::fs::write(

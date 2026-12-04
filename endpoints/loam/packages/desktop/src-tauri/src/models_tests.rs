@@ -341,7 +341,7 @@ fn restrict(path: &Path) {
 
 #[test]
 fn p5_a3_models_json_is_read_strictly_and_refused_unless_owner_only() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dir();
     let path = dir.path().join("models.json");
     assert!(read(&path).unwrap().is_empty());
     let file = |text: &str| {
@@ -379,7 +379,7 @@ fn p5_a3_models_json_is_read_strictly_and_refused_unless_owner_only() {
 
 #[test]
 fn p5_a3_a_key_file_must_be_owner_only_and_hold_a_key() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dir();
     let path = dir.path().join("k.key");
     std::fs::write(&path, "sk-a-file-key-0123\n").unwrap();
     #[cfg(unix)]
@@ -961,7 +961,7 @@ async fn p5_a3_run_refuses_a_quoted_or_split_key_with_model_stream_refused() {
 
 #[test]
 fn p5_a3_a_missing_key_file_is_a_missing_key() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dir();
     let reference = KeyRef::File(FileRef {
         file: dir.path().join("absent.key"),
     });
@@ -972,7 +972,7 @@ fn p5_a3_a_missing_key_file_is_a_missing_key() {
 #[test]
 fn p5_a3_a_key_file_reached_through_a_link_is_refused() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dir();
     let real = dir.path().join("real.key");
     std::fs::write(&real, "sk-a-file-key-0123").unwrap();
     std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();

@@ -6,7 +6,7 @@ use sha2::Sha256;
 
 #[test]
 fn p5_s9_3_mounts_json_validates_bearer_keychain_and_proof_key() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dir();
     let path = dir.path().join("mounts.json");
     let valid_proof = "ab".repeat(32);
 
@@ -185,7 +185,7 @@ fn p5_s9_6_mounts_rs_parses_materializer_golden_fixture_mounts_json() {
     let golden_path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../manifest/test/fixtures/desktop-projection-golden.json");
     let golden = Json::parse(&std::fs::read(golden_path).unwrap()).unwrap();
-    let data = tempfile::tempdir().unwrap();
+    let data = crate::test_dir();
     let write_file = |path: &Path, bytes: &[u8]| {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, bytes).unwrap();

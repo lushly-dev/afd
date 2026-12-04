@@ -1,6 +1,9 @@
 //! P5-S9-1 & P5-S9-7 integration tests for `host-setup` trust boundary, cross-window isolation,
 //! `loam-host` protocol & CSP, OS `.loam-plugin` sanitization, bundled plugin discovery, strict
 //! `deny_unknown_fields`, and side-by-side multi-plugin coexistence.
+#[path = "support/test_dir.rs"]
+mod test_dir;
+
 use loam_desktop::models::Models;
 use loam_desktop::mounts::Mounts;
 use loam_desktop::plugins::{
@@ -94,7 +97,7 @@ fn invoke_on(
 
 #[test]
 fn p5_s9_1_cross_window_acl_origin_gate_and_deny_unknown_fields() {
-    let data = tempfile::tempdir().unwrap();
+    let data = test_dir::test_dir();
     let bundled_factory: Arc<dyn Fn() -> site::Lookup + Send + Sync> =
         Arc::new(|| Box::new(|_| None));
     let app = mock_builder()
@@ -342,10 +345,10 @@ fn p5_s9_1_debounce_ephemeral_sweep_os_plugin_sanitization_and_bundled_discovery
     assert!(state.try_acquire_open_debounce(t0 + SETUP_OPEN_DEBOUNCE));
 
     // Ephemeral webview dir sweep removes `.setup-webview-*` and leaves `webview/` & `site/`.
-    let data = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(data.path().join(format!("{EPHEMERAL_DIR_PREFIX}abc"))).unwrap();
-    std::fs::create_dir_all(data.path().join("webview")).unwrap();
-    std::fs::create_dir_all(data.path().join("site")).unwrap();
+    let data = test_dir::test_dir();
+    test_dir::create_dir_all(data.path().join(format!("{EPHEMERAL_DIR_PREFIX}abc"))).unwrap();
+    test_dir::create_dir_all(data.path().join("webview")).unwrap();
+    test_dir::create_dir_all(data.path().join("site")).unwrap();
     sweep_setup_webview_dirs(data.path());
     assert!(
         !data
@@ -423,7 +426,7 @@ fn p5_s9_1_debounce_ephemeral_sweep_os_plugin_sanitization_and_bundled_discovery
 
 fn write_pure_app_bundle(dir: &Path, plugin_id: &str, title: &str, version: &str, app_id: &str) {
     let app_dir = dir.join("apps").join(app_id).join("dist");
-    std::fs::create_dir_all(&app_dir).unwrap();
+    test_dir::create_dir_all(&app_dir).unwrap();
     std::fs::write(
         app_dir.join("view.js"),
         format!("export const v = '{version}';"),
@@ -471,8 +474,8 @@ fn write_pure_app_bundle(dir: &Path, plugin_id: &str, title: &str, version: &str
 
 #[test]
 fn p5_s9_7_multiple_plugins_coexist_upgrade_and_uninstall_independently() {
-    let data = tempfile::tempdir().unwrap();
-    let src = tempfile::tempdir().unwrap();
+    let data = test_dir::test_dir();
+    let src = test_dir::test_dir();
     let host = PluginHost::new(data.path(), Some(data.path()), "build-s9-7");
     let store = PendingInstallStore::new();
 

@@ -683,8 +683,8 @@ mod tests {
         assert_eq!(mount_service(None), "loam-plugin-mount");
         assert_eq!(MOUNT_SERVICE, crate::materialize::MOUNT_KEYCHAIN);
 
-        let dir_a = tempfile::tempdir().unwrap();
-        let dir_b = tempfile::tempdir().unwrap();
+        let dir_a = crate::test_dir();
+        let dir_b = crate::test_dir();
         let suffix_a = profile_suffix(dir_a.path());
         let suffix_b = profile_suffix(dir_b.path());
         assert_eq!(suffix_a.len(), 8);
@@ -793,7 +793,7 @@ mod tests {
         // #3618's cause, made to happen: a script some process still holds open for writing
         // cannot be run (`ETXTBSY`), which `write_via` reports as `Unavailable`.
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dir();
         let script = dir.path().join("fake-secret-tool");
         std::fs::write(
             &script,
@@ -828,7 +828,7 @@ mod tests {
     #[test]
     fn p5_s9_3_linux_secret_tool_pipes_secret_on_stdin_never_argv() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dir();
         let store_file = dir.path().join("stored.txt");
         let argv_file = dir.path().join("argv.txt");
         let fail_flag = dir.path().join("fail.flag");
@@ -975,7 +975,7 @@ mod tests {
     #[test]
     fn p5_a3_macos_cli_written_entry_follows_ordered_search_list_via_security_framework() {
         use std::io::Write;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dir();
         let make_keychain = |name: &str, secret: &str| {
             let kc_path = dir.path().join(name);
             let kc_str = kc_path.to_str().unwrap();

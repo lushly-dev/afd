@@ -124,7 +124,7 @@ fn base_save(id: &str, kind: Kind, model: &str) -> ModelSaveInput {
 
 #[tokio::test]
 async fn p5_s9_5_anthropic_save_verify_and_key_only_update_preserve_working_key_on_401() {
-    let data = tempfile::tempdir().unwrap();
+    let data = crate::test_dir();
     let store: FakeStore = Arc::default();
     let (ok_url, ok_seen) =
         spawn_mock_models_server(StatusCode::OK, r#"{"data":[{"id":"claude-secret-body"}]}"#).await;
@@ -189,7 +189,7 @@ async fn p5_s9_5_anthropic_save_verify_and_key_only_update_preserve_working_key_
 
 #[tokio::test]
 async fn p5_s9_5_destination_change_refuses_silent_key_rebind_until_confirmed() {
-    let data = tempfile::tempdir().unwrap();
+    let data = crate::test_dir();
     let store: FakeStore = Arc::default();
     let (ok_url, _) = spawn_mock_models_server(StatusCode::OK, "{}").await;
 
@@ -216,7 +216,7 @@ async fn p5_s9_5_destination_change_refuses_silent_key_rebind_until_confirmed() 
 
 #[tokio::test]
 async fn p5_s9_5_offline_unreachable_skip_verify_and_localhost_rejected() {
-    let data = tempfile::tempdir().unwrap();
+    let data = crate::test_dir();
     let store: FakeStore = Arc::default();
     let mut host = ModelHost::new(data.path(), Some(data.path()), "build-1");
     host.keychain = fake_keychain(store, false, false, false);
@@ -254,7 +254,7 @@ async fn p5_s9_5_offline_unreachable_skip_verify_and_localhost_rejected() {
 
 #[tokio::test]
 async fn p5_s9_5_linux_file_fallback_and_windows_too_long_cap_and_remove_default() {
-    let data = tempfile::tempdir().unwrap();
+    let data = crate::test_dir();
     let store: FakeStore = Arc::default();
     let (ok_url, _) = spawn_mock_models_server(StatusCode::OK, "{}").await;
 
@@ -316,7 +316,7 @@ async fn p5_s9_5_linux_file_fallback_and_windows_too_long_cap_and_remove_default
 
 #[tokio::test]
 async fn p5_s9_5_cli_mode_coexistence_allows_keychain_only_and_never_touches_cli_files() {
-    let data = tempfile::tempdir().unwrap();
+    let data = crate::test_dir();
     std::fs::create_dir_all(data.path().join("site")).unwrap();
     std::fs::write(data.path().join("site/index.html"), "<!doctype html>").unwrap();
     let models_json = serde_json::json!({
@@ -475,7 +475,7 @@ async fn spawn_mock_openai_sse_server() -> (String, Arc<Mutex<Vec<(String, Optio
 
 #[tokio::test]
 async fn p5_s9_5_atomic_destination_key_switch_and_live_models_send() {
-    let data = tempfile::tempdir().unwrap();
+    let data = crate::test_dir();
     let store: FakeStore = Arc::default();
     let (url_a, seen_a) = spawn_mock_openai_sse_server().await;
     let (url_b, seen_b) = spawn_mock_openai_sse_server().await;
@@ -628,7 +628,7 @@ async fn p5_s9_5_atomic_destination_key_switch_and_live_models_send() {
 
 #[tokio::test]
 async fn p5_s9_5_keyless_kind_change_refused_remove_propagates_delete_error_and_debug_redacts() {
-    let data = tempfile::tempdir().unwrap();
+    let data = crate::test_dir();
     let store: FakeStore = Arc::default();
     let (ok_url, _) = spawn_mock_models_server(StatusCode::OK, "{}").await;
 

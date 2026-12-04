@@ -1,0 +1,14 @@
+# A directory made with the default mode follows the process umask: under 0002 it is group-writable,
+# and the desktop refuses a data or lock directory its group can write, so a test using these passes
+# on CI (0022) and fails elsewhere (#4051). Tests take their directories from `crate::test_dir` or
+# `tests/support/test_dir.rs`, which give mode 0755 (at most 0755, never group- or world-writable).
+disallowed-methods = [
+    { path = "tempfile::tempdir", reason = "follows the umask (#4051): use crate::test_dir or tests/support/test_dir.rs" },
+    { path = "tempfile::tempdir_in", reason = "follows the umask (#4051): use crate::test_dir or tests/support/test_dir.rs" },
+    { path = "tempfile::TempDir::new", reason = "follows the umask (#4051): use crate::test_dir or tests/support/test_dir.rs" },
+    { path = "tempfile::TempDir::new_in", reason = "follows the umask (#4051): use crate::test_dir or tests/support/test_dir.rs" },
+    { path = "tempfile::TempDir::with_prefix", reason = "follows the umask (#4051): use crate::test_dir or tests/support/test_dir.rs" },
+    { path = "tempfile::TempDir::with_prefix_in", reason = "follows the umask (#4051): use crate::test_dir or tests/support/test_dir.rs" },
+    { path = "tempfile::TempDir::with_suffix", reason = "follows the umask (#4051): use crate::test_dir or tests/support/test_dir.rs" },
+    { path = "tempfile::TempDir::with_suffix_in", reason = "follows the umask (#4051): use crate::test_dir or tests/support/test_dir.rs" },
+]
