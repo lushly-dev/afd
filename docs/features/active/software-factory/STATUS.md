@@ -489,6 +489,14 @@ how to record a decision with `event-resolve` and its `note` argument.
 
 The lane host, its slots, Node and the other toolchains.
 
+#### Windows-only work may run on the workstation, 2026-12-04
+
+The workstation still carries no fleet load ([Host roles](#host-roles-a-dedicated-linux-lane-host-cells-on-linux-agent-runners-2026-11-30)),
+but it is the owner's only Windows machine, so by the owner's decision of 2026-12-04 work that
+only Windows can run may run there: a reproduction of a failure seen only on a loaded Windows
+host ([#3109](https://github.com/lushly-dev/afd/issues/3109)), a Windows `pnpm verify`, or a
+Windows-only suite. Cells, lanes and the gateway never run there.
+
 #### Live slot-capacity cap and available-memory slot budgeting, 2026-12-01
 
 Pull request [#3734](https://github.com/lushly-dev/afd/pull/3734), for
@@ -536,7 +544,8 @@ console events and load kept ending it on Windows; these decisions move it again
   the cells enqueue with `lane-handoff`. The first such cell is Phase 3's
   [live cross-machine proof](#phase-3-cells-on-other-machines); `run-fleet` changes once it lands.
 - **The workstation and the laptop carry no fleet load.** The workstation is the owner's
-  main machine and the laptop travels. The always-on Mac's lane drains to the workstation's
+  main machine and the laptop travels (Windows-only work is the
+  [exception](#windows-only-work-may-run-on-the-workstation-2026-12-04)). The always-on Mac's lane drains to the workstation's
   host record (`lane-host-set` with `drain`), which only records the host: nobody starts the
   lane there. One more `lane-host-set` moves it on to the Linux lane host once that host
   has its runbook notes and readiness record. Lushly's lane moves from the always-on Mac
