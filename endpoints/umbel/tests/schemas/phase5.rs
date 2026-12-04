@@ -59,7 +59,7 @@ fn every_version_constant_names_a_schema_file() {
     assert_eq!(umbel::PRINCIPAL_VERSIONS, [0, 1]);
     assert_eq!(umbel::ENVELOPE_VERSIONS, [0, 1, 2, 3, 4]);
     assert_eq!(umbel::EVENT_VERSIONS, [0, 1, 2, 3, 4]);
-    assert_eq!(umbel::PROPOSAL_VERSIONS, [1, 2, 3]);
+    assert_eq!(umbel::PROPOSAL_VERSIONS, [1, 2, 3, 4]);
     assert_eq!(umbel::CURSOR_VERSIONS, [0, 1]);
     assert_eq!(umbel::LOCATOR_VERSIONS, [1, 2]);
     // The versions this host writes: the envelope, the event and the memory record from step 5,
