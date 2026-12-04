@@ -566,6 +566,11 @@ jobs:
         run: pnpm --filter @afd/example-todo test:conformance:umbel --suite approvals
       - name: Approvals (umbel-todo, MCP 2026-07-28)
         run: pnpm --filter @afd/example-todo test:conformance:umbel --suite approvals --mode modern
+      # Tasks need MCP 2026-07-28. The todo plugin's tasks (manifest version 8) include the gated
+      # todo-confirm-task, whose task asks its person through input_required (tasks 1.1). Not
+      # for the mounted backend: a mounted tool cannot be a task.
+      - name: Tasks (umbel-todo, MCP 2026-07-28)
+        run: pnpm --filter @afd/example-todo test:conformance:umbel --suite tasks --mode modern
       # Run 4: the stock umbel binary, with no plugin compiled in, mounts the Rust todo
       # backend over Streamable HTTP from plugins/todo in the workspace.
       - name: Todo conformance (stock umbel, mounted Rust backend)

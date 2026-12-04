@@ -1691,6 +1691,18 @@ export const SUITES = [
 				"tools": [
 					"cargo"
 				],
+				"run": "pnpm --filter @afd/example-todo test:conformance:umbel --suite tasks --mode modern",
+				"origin": {
+					"job": "Umbel (todo conformance, mounted run, AFD clients)",
+					"leg": "Umbel (todo conformance, mounted run, AFD clients)",
+					"step": "Tasks (umbel-todo, MCP 2026-07-28)"
+				}
+			},
+			{
+				"gate": "conformance",
+				"tools": [
+					"cargo"
+				],
 				"run": "pnpm --filter @afd/example-todo test:conformance:umbel-mounted",
 				"origin": {
 					"job": "Umbel (todo conformance, mounted run, AFD clients)",

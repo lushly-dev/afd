@@ -37,6 +37,9 @@ hold; `server::mcp_server` adds the context commands, then the bootstrap command
 TypeScript's server orders them. The binary, the CLI, the shell and the servers need the `server`
 feature, which is on by default; without it (`--no-default-features`) the crate depends on `afd`
 without its `server` feature and on neither `axum` nor `tower-http`.
+`app::task_conformance_commands()` returns the two commands the shared tasks suite adds under
+`TASK_CONFORMANCE=1`, `todo-slow-task` and the confirmation-gated `todo-confirm-task`, the same
+way; Umbel's todo plugin declares them too, so the suite runs on Umbel.
 
 ## Quick start
 

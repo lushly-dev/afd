@@ -1,11 +1,11 @@
-manifest_version = 1
+manifest_version = 8
 protocol = 1
 
 [plugin]
 id = "todo"
 title = "Todo"
 version = "0.1.0"
-description = "The todo example as a compiled plugin: thirteen commands over an in-memory store, the conformance fixture."
+description = "The todo example as a compiled plugin: thirteen commands over an in-memory store, and two the tasks suite runs, the conformance fixture."
 kind = "compiled"
 domains = ["todo"]
 
@@ -105,6 +105,7 @@ input_schema = "schemas/todo-create-batch.input.json"
 category = "todo"
 version = "1.0.0"
 contexts = ["todo-editing"]
+task = "optional"
 
 [[commands]]
 name = "todo-delete-batch"
@@ -142,3 +143,25 @@ input_schema = "schemas/todo-history.input.json"
 category = "todo"
 version = "1.0.0"
 contexts = ["todo-reading", "todo-editing"]
+
+# The tasks suite's commands (`todo_backend_rust::app::task_conformance_commands`). They touch no
+# store, but Umbel runs a task only for a command whose effects are more than inspect, so each
+# declares the effect of the work it stands in for (`umbel_plugin_todo::task_commands`).
+[[commands]]
+name = "todo-slow-task"
+description = "Sleep for delayMs to test task execution budgets and retention"
+effects = ["plugin-state"]
+input_schema = "schemas/todo-slow-task.input.json"
+expose = { mcp = true, agent = true, cli = false }
+task = "optional"
+
+# Gated and a task (manifest version 8): under mcp.confirmations = "enforce" its task asks the
+# person through input_required (AFD tasks profile 1.1).
+[[commands]]
+name = "todo-confirm-task"
+description = "Echo a note once the person confirms, asked inside the task"
+effects = ["plugin-state"]
+input_schema = "schemas/todo-confirm-task.input.json"
+expose = { mcp = true, agent = true, cli = false }
+confirm_prompt = "Run the confirmed task?"
+task = "optional"

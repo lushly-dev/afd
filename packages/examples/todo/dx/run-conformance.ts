@@ -180,8 +180,12 @@ async function startUmbel(
 	const confirmations = extraEnv.CONFIRMATIONS === 'enforce' ? 'enforce' : 'off';
 	const approvals = extraEnv.APPROVALS === 'agents' ? 'mcp-elicitation' : 'off';
 	// MCP 2025 form elicitation needs a stateful back channel (stdio); MCP 2026-07-28 carries
-	// elicitations statelessly over Streamable HTTP.
-	const useStdio = extraEnv.APPROVALS === 'agents' && mode !== 'modern';
+	// elicitations statelessly over Streamable HTTP. The tasks suite runs over stdio too: in auth
+	// mode `none` Umbel's HTTP endpoint has one loopback principal for every caller, so it offers
+	// no tasks, while stdio keeps AFD's in-memory task store, one per connection (the phase 5
+	// specification's 10.2 amendment, "where tasks are shared").
+	const useStdio =
+		(extraEnv.APPROVALS === 'agents' && mode !== 'modern') || extraEnv.TASK_CONFORMANCE === '1';
 	const workspace = await mkdtemp(path.join(tmpdir(), 'umbel-todo-conformance-'));
 	const cleanups: Array<() => Promise<void>> = [
 		() => rm(workspace, { recursive: true, force: true }),

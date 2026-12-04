@@ -130,6 +130,8 @@ answers with `tasks/update` (tasks profile 1.1).
 | TypeScript | `pnpm test:conformance:ts --suite tasks --mode modern` | All cases + wire checks |
 | Rust | `pnpm test:conformance:rs --suite tasks --mode modern` | All cases + wire checks |
 | Python | `pnpm test:conformance:py --suite tasks --mode modern` | All cases + wire checks |
+| Umbel (compiled) | `pnpm test:conformance:umbel --suite tasks --mode modern` | All Rust cases but `afd-detail`'s (Umbel reports `task: "never"` on a plugin command) + the `tasks/update`, `tasks/cancel` and `-32602` checks, over stdio: in auth mode `none` Umbel's HTTP endpoint offers no tasks. The todo plugin's manifest (version 8) declares the tasks, the gated `todo-confirm-task` included. The retention and run-budget checks need the backend's `TASK_*` settings, which Umbel does not take |
+| Umbel (mounted) | N/A (a mounted tool cannot be a task: the mounted server runs it, outside Umbel's task runner) | — |
 | C++ | N/A (not planned for C++) | — |
 
 ## Shared Database
