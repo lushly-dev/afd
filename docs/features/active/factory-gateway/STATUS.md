@@ -30,8 +30,9 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   [For the owner](factory-gateway.proposal.md#for-the-owner) and the App (G0) are still his.
   Superseded: the App was made on 2026-11-15, and questions 4 (in part), 5 and 6 are answered
   (Owner decisions, below).
-- **Last verified:** 2026-12-03 (dates in this file are Pacific time): Lushly's half of G1's exit
-  run, in the 2026-12-03 entry below. 2026-11-28: the gateway updated to
+- **Last verified:** 2026-12-03 (dates in this file are Pacific time): the gateway moved to the
+  Linux lane host ([#3892](https://github.com/lushly-dev/afd/issues/3892)), and Lushly's half of
+  G1's exit run, both in the 2026-12-03 entries below. 2026-11-28: the gateway updated to
   `9488cfc4` and a live `issue-create` and `issue-set` run on two test issues, in the
   2026-11-28 entry below. 2026-11-24: the gateway updated to
   `c22624e1` by the new `install.sh`, built beside the running code, below; earlier the same
@@ -94,7 +95,8 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   repositories (`mergeMethods`, 2026-11-19, since AFD became squash-only; superseded for Lushly
   on 2026-11-21, below). Both mains fetched at startup (the log shows no fetch warning across
   two starts; not read again after the restart of 2026-11-21). It survived that restart
-  (G0's exit, below).
+  (G0's exit, below). Superseded 2026-12-03: moved to the Linux lane host under systemd
+  ([#3892](https://github.com/lushly-dev/afd/issues/3892), session log below).
 - **Operating it:** the [runbook](../../../operations/factory-gateway.md), with the install
   script, the launch daemon and an example configuration beside it. On 2026-11-21 its two
   scripts ran on the gateway host as they stand at commit `8c72670c` of
@@ -1184,6 +1186,59 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   - **Open:** Antigravity runs no repository hooks and Codex no prompt hook, so a cell's own shell
     there keeps the host's sign-in
     ([#4012](https://github.com/lushly-dev/afd/issues/4012)).
+- 2026-12-03: Factory Gateway moved from the always-on Mac to the Linux lane host
+  ([#3892](https://github.com/lushly-dev/afd/issues/3892), steps 1–10 of the runbook's
+  [Move the gateway to the Linux host](../../../operations/factory-gateway.md#move-the-gateway-to-the-linux-host);
+  downtime about 70 s, 08:47:53Z to 08:49:04Z, no rollback).
+  - **Install and sandbox check (steps 1–4, while the always-on Mac kept serving):**
+    `install-linux.sh` ran as root on the Linux lane host from `origin/main` (`REVISION`
+    `0fd9e50dd`), creating the `factorygw` system account, `/opt/factory-gateway`,
+    `/etc/factory-gateway` and `/var/lib/factory-gateway`, and installing the hardened systemd unit
+    (`systemd-analyze security factory-gateway` exposure score **1.5 (OK)**). `gateway-status` on
+    the owner route answered as `lushly-factory-gateway[bot]` for both repositories
+    (`lushly-dev/afd` and `lushly-dev/lushly`); the service was then disabled and stopped until the
+    cut-over. `app.pem` was streamed over SSH from the always-on Mac and its temporary home-folder
+    copy removed after install.
+  - **Cut-over and import (steps 5–9):** stopped `dev.lushly.factory-gateway` on the always-on Mac
+    (`launchctl bootout`) and moved its plist to `dev.lushly.factory-gateway.plist.off`; streamed
+    `/Library/FactoryGateway/data` (`tar --no-mac-metadata --no-xattrs`) over SSH and imported it
+    with `import-data-linux.sh` (15 tokens, 6 journal days and 2 bare mirrors migrated;
+    `factory-gateway.service` active and enabled; the Linux host's `owner.token` reissued against
+    the imported store). Verified on the Linux lane host: `gateway-status` passes on both `owner`
+    and `foreman` routes with journal size unchanged at 819,993 bytes; `claim-list` counts matched
+    before and after (6 in `lushly-dev/afd`, 10 in `lushly-dev/lushly`, same issue numbers); and
+    `gateway-audit` for `lushly-dev/afd` retained the always-on Mac's prior writes. One Lushly
+    branch (`claude/2856-seed-pack-duplicates`,
+    [lushly#3264](https://github.com/lushly-dev/lushly/pull/3264)) hit `GATEWAY_UNAVAILABLE` at
+    08:48:45Z during the 70 s window, paused without falling back to `gh`, resumed at 08:52:38Z and
+    merged at 09:50:15Z.
+  - **Caller addresses repointed (step 10, last address updated 2026-12-03 at 22:29 PST /
+    2026-12-04T06:29Z; verification partial):**
+    - Linux lane host (`lane.env`, `t3.env`, `shell.sh`, `60-factory-gateway.conf`, user systemd
+      env; `afd-lane` restarted; `factory-gateway mcp --check` exited 0; a doubled-URL edit in
+      `shell.sh` was repaired afterward);
+    - always-on Mac (`.zshenv`, `launchctl setenv`, Lushly merge lane's `gateway.url` dial;
+      `factory-gateway mcp --check` exited 0);
+    - Windows workstation (`FACTORY_GATEWAY_URL` user env var; confirmed HTTP 401 without token;
+      `mcp --check` skipped because no route or token is configured there);
+    - cell hosts (T3 sessions restarted on the new address; `mcp --check` not run);
+    - laptop (`.zshenv` and `launchctl`; confirmed HTTP 401 without token; `mcp --check` skipped
+      because no tokens exist on the laptop; open apps and shells still need a restart).
+    - Both lanes (`lushly-dev/afd` on the Linux lane host and `lushly-dev/lushly` on the always-on
+      Mac) reported `running: true, stale: false` to the Linux gateway, and the private operations
+      record was updated ([lushly-ops#73](https://github.com/lushly-dev/lushly-ops/pull/73),
+      [lushly-ops#74](https://github.com/lushly-dev/lushly-ops/pull/74)).
+  - **Not yet verified:** a full reboot of the Linux lane host to confirm boot start after
+    `tailscaled.service` (the runbook's
+    [Restart and boot](../../../operations/factory-gateway.md#restart-and-boot) check) has not been
+    tried yet.
+  - **Open (owner step 11):** replace the GitHub App private key
+    ([Replace the App's key](../../../operations/factory-gateway.md#replace-the-apps-key)), since
+    `app.pem` left the always-on Mac over SSH, and delete the old key on GitHub (plus any old
+    `.pem` download on the Windows workstation); on or after ~2026-12-07, remove
+    `~/factory-gateway-data.tar`, `~/gateway.json`, `/var/lib/factory-gateway.before-import-*` and
+    `~/.config/factory-gateway/owner.token.before-import-*` on the Linux lane host, and remove the
+    always-on Mac's old install (keeping `~/.config/factory-gateway` while it calls the gateway).
 
 ## Follow-ups not yet issues
 
@@ -1193,4 +1248,4 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
 | 2026-11-14 | Proposal session | botcore's host changes ([What botcore needs](factory-gateway.proposal.md#what-botcore-needs)) overlap the factory's Phase 1 host changes; whichever starts first does them once for both. Superseded: taken 2026-11-14 by the gateway's G1 session on the gateway host: the gateway's host changes are done once, for both |
 | 2026-11-18 | Commit-credit session | `lushly-dev/afd` now allows squash merges only, at the owner's direction: a merge commit or rebase merge carried branch commits, co-author lines included, onto `main` unchanged ([#1523](https://github.com/lushly-dev/afd/pull/1523)). A gateway that serves AFD needs `"mergeMethods": {"lushly-dev/afd": "squash"}`. Its default merge commit is now refused with `MERGE_METHOD_NOT_ALLOWED`. Its squashes already give their own commit message ([#1520](https://github.com/lushly-dev/afd/pull/1520)). Superseded: the merge queue rebases since 2026-11-22 ([#1809](https://github.com/lushly-dev/afd/issues/1809)), and the gateway's `mergeMethods` for AFD is `rebase` since 2026-11-23 |
 | 2026-11-21 | Gateway session, from the runbook's review | ~~The install script removes the running code before it builds the new, so a failed build leaves the gateway down: build beside it and switch~~ (done 2026-11-24, session log). Its update form ran as root on the gateway host on 2026-11-24; its first-install form and a real key passed in have not run as root in its present shape (the first install ran only against a scratch root). ~~`reconfigure.sh`'s state line can still end its run after the restart~~ (fixed 2026-11-24). ~~Separately, `gateway-status` does not report the key's age the proposal promises: [#1833](https://github.com/lushly-dev/afd/issues/1833)~~ (merged in [#2303](https://github.com/lushly-dev/afd/pull/2303) on 2026-11-23: `ages { appKey, token }` on every route, plus `rateLimit.graphql` when GitHub supplies the GraphQL budget; the gateway host serves them since its update to `3fe08c00` on 2026-11-23) |
-| 2026-12-02 | Linux gateway session ([#3892](https://github.com/lushly-dev/afd/issues/3892)) | Owner steps: the runbook's "Move the gateway to the Linux host", steps 1–4, install as root on the Linux lane host and check `gateway-status` while the Mac keeps serving (#3898), which is the first run of the account, `/opt`, `/etc` and the system unit with its full sandbox; then the cut-over by the runbook's "Move the gateway to the Linux host", whose Mac-side `tar --no-mac-metadata --no-xattrs` has not run. Record both here. The cut-over ran on 2026-12-03, seen from the Mac's side in that day's session-log entry; the host's own checks and the runbook's clean-up (step 11) are still to record |
+| 2026-12-02 | Linux gateway session ([#3892](https://github.com/lushly-dev/afd/issues/3892)) | ~~Owner steps: the runbook's "Move the gateway to the Linux host", steps 1–4, install as root on the Linux lane host and check `gateway-status` while the Mac keeps serving (#3898), which is the first run of the account, `/opt`, `/etc` and the system unit with its full sandbox; then the cut-over by the runbook's "Move the gateway to the Linux host", whose Mac-side `tar --no-mac-metadata --no-xattrs` has not run. Record both here.~~ The cut-over ran on 2026-12-03, seen from the Mac's side in that day's session-log entry; ~~the host's own checks and the runbook's clean-up (step 11) are still to record~~ Superseded 2026-12-03: the Linux host's install, cut-over and caller checks are recorded in the 2026-12-03 cut-over session-log entry above (closing `#3892`). Still open: Linux host reboot verification and step-11 owner actions (replace the GitHub App private key; on or after ~2026-12-07 remove the Linux migration backups and the always-on Mac's old install) |
