@@ -60,6 +60,7 @@ pub mod moves;
 mod records;
 pub mod rotation;
 mod rotation_destroy;
+mod rotation_meta;
 mod rotation_ops;
 mod rotation_rows;
 pub mod runtime;

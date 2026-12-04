@@ -736,7 +736,9 @@ namespace = "corp"
 
             // 4b. Simulated crash between PG `@state` marking epoch 2 `destroyed` and keyring
             //     deletion must recover cleanly on the next `store-rekey state=true` instead of
-            //     failing closed with `Corrupt` (Blocker 3 regression).
+            //     failing closed with `Corrupt` (Blocker 3 regression). The replay waits out the
+            //     recovery window from the keyring's own `retired_at` (#3939), so the key is kept
+            //     until that timestamp is past the window.
             content
                 .run_sql_socket(
                     content.superuser(),
@@ -763,15 +765,49 @@ namespace = "corp"
                 recover_json["error"]["code"],
                 recover_json["error"]["message"]
             );
-            let ep2_state = pg_kr
-                .list_epochs("pg", state_schema.as_str())
-                .expect("list @state epochs after recovery")
-                .into_iter()
-                .find(|e| e.epoch == 2)
-                .map(|e| e.state);
+            let ep2_state = || {
+                pg_kr
+                    .list_epochs("pg", state_schema.as_str())
+                    .expect("list @state epochs after recovery")
+                    .into_iter()
+                    .find(|e| e.epoch == 2)
+                    .map(|e| e.state)
+            };
+            assert_eq!(
+                ep2_state(),
+                Some(umbel_store_postgres::EpochState::Retired),
+                "epoch 2 must be kept inside the recovery window"
+            );
+            kr_cluster
+                .run_sql_socket(
+                    kr_cluster.superuser(),
+                    kr_cluster.database(),
+                    &format!(
+                        "UPDATE umbel_keyring.epoch_keys SET retired_at = {} \
+                         WHERE schema_name = '{}' AND epoch = 2",
+                        t0_ms - 31 * 24 * MS_PER_HOUR,
+                        state_schema.as_str(),
+                    ),
+                )
+                .expect("age @state epoch 2's keyring retirement past the window");
+            let replay_run = cli_at(
+                ws.path(),
+                t0_ms + 3 * MS_PER_HOUR + 3000,
+                &["call", "store-rekey", "state=true"],
+            );
+            assert_run_no_secrets(&replay_run, &secret_refs);
+            let replay_json = replay_run.json();
+            assert_eq!(
+                replay_json["success"],
+                json!(true),
+                "the replay past the window must succeed: code={} message={}",
+                replay_json["error"]["code"],
+                replay_json["error"]["message"]
+            );
             assert!(
-                ep2_state.is_none(),
-                "epoch 2 must be destroyed (deleted) in keyring after reconciliation, got: {ep2_state:?}"
+                ep2_state().is_none(),
+                "epoch 2 must be destroyed (deleted) in keyring once past the window, got: {:?}",
+                ep2_state()
             );
 
             // Cursor row remains readable after rotations + epoch 1 & 2 destruction.

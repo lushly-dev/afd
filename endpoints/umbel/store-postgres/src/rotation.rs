@@ -146,6 +146,15 @@ impl PgKeyAdmin {
         self.clock.now_ms()
     }
 
+    /// `now - max(recovery_days, 1) days`: a retired epoch whose keyring and content
+    /// `retired_at` are both at or before this has waited out the recovery window.
+    pub(crate) fn recovery_cutoff_ms(&self, recovery_days: u64) -> i64 {
+        let window_ms = i64::try_from(recovery_days.max(1))
+            .unwrap_or(i64::MAX)
+            .saturating_mul(crate::clock::MS_PER_DAY);
+        self.now_ms().saturating_sub(window_ms)
+    }
+
     pub(crate) fn bound_store_id_owned(&self) -> Option<String> {
         self.bound_store_id
             .as_ref()
@@ -207,7 +216,7 @@ impl PgKeyAdmin {
             .map_err(|e| tag_keyring_unavailable(e.error))?;
         let current = head.current_epoch;
         // Reconcile committed metadata and safely replay any interrupted `destroyed` intents.
-        let _ = self.reconcile_keyring_epochs_from_meta(lease.conn(), current)?;
+        let _ = self.reconcile_keyring_epochs_from_meta(lease.conn(), current, None)?;
         // Bypass the in-memory cache so reopen always proves the backing keyring and key service
         // can still unwrap the current epoch key.
         let _ = self
@@ -368,7 +377,7 @@ impl PgKeyAdmin {
         // Reconcile committed metadata and safely replay any pending `destroyed` intents under
         // this lease BEFORE checking frozen rotatability.
         let _ = self
-            .reconcile_keyring_epochs_from_meta(lease.conn(), head.current_epoch)
+            .reconcile_keyring_epochs_from_meta(lease.conn(), head.current_epoch, None)
             .map_err(pre_err)?;
         ensure_space_rotatable(&head).map_err(pre_err)?;
 
@@ -912,21 +921,34 @@ impl PgKeyAdmin {
     /// keyring, safely validating and replaying any interrupted destruction intents under the head
     /// lock and failing closed on missing or incompatible current-epoch entries.
     ///
+    /// A replayed `destroyed` intent always waits out the recovery window, measured from the
+    /// keyring's own `retired_at` and never from the content side's (#3939): the replay destroys
+    /// the keyring entry only once it is retired with `retired_at <= replay_destroy_cutoff_ms`.
+    /// Before then it is skipped, not failed; an entry not yet retired is stamped retired at
+    /// `now` first. `None` (a caller that does not know `recovery_days`) defers every destroyed
+    /// replay to the maintenance and rekey paths, which pass `now - window`.
+    ///
     /// Returns the set of epochs whose pending keyring destruction was completed during this call.
     pub(crate) fn reconcile_keyring_epochs_from_meta(
         &self,
         conn: &PgDedicatedConnection,
         current_epoch: u64,
+        replay_destroy_cutoff_ms: Option<i64>,
     ) -> Result<std::collections::HashSet<u64>, StoreError> {
-        self.reconcile_keyring_epochs_from_meta_detailed(conn, current_epoch)
-            .map(|v| v.into_iter().collect())
-            .map_err(|e| e.error)
+        self.reconcile_keyring_epochs_from_meta_detailed(
+            conn,
+            current_epoch,
+            replay_destroy_cutoff_ms,
+        )
+        .map(|v| v.into_iter().collect())
+        .map_err(|e| e.error)
     }
 
     pub(crate) fn reconcile_keyring_epochs_from_meta_detailed(
         &self,
         conn: &PgDedicatedConnection,
         current_epoch: u64,
+        replay_destroy_cutoff_ms: Option<i64>,
     ) -> Result<Vec<u64>, ReconcilePartialError> {
         let pre_err = |error| ReconcilePartialError {
             replayed_destroyed: Vec::new(),
@@ -967,14 +989,18 @@ impl PgKeyAdmin {
             })
             .map_err(pre_err)?;
 
-        let keyring_epochs: HashMap<u64, crate::keyring::EpochState> = self
+        let keyring_entries: HashMap<u64, crate::keyring::EpochEntryMeta> = self
             .keyring
             .backend()
             .list_epochs(&self.backend_id, self.schema.as_str())
             .map_err(tag_keyring_unavailable)
             .map_err(pre_err)?
             .into_iter()
-            .map(|e| (e.epoch, e.state))
+            .map(|e| (e.epoch, e))
+            .collect();
+        let keyring_epochs: HashMap<u64, crate::keyring::EpochState> = keyring_entries
+            .iter()
+            .map(|(&ep, e)| (ep, e.state))
             .collect();
 
         // Always verify the active head.current_epoch exists and is not retired in the keyring.
@@ -1089,6 +1115,47 @@ impl PgKeyAdmin {
                     }
                 }
                 ("destroyed", Some(_)) => {
+                    // A replayed destroy waits out the recovery window from the keyring's own
+                    // `retired_at`, never the content side's (#3939). An entry the keyring does
+                    // not yet hold as retired (with a timestamp) is stamped retired now, exactly
+                    // as the `retired` branch does, and skipped.
+                    let kr_retired_at = keyring_entries.get(&ep).and_then(|e| {
+                        (e.state == crate::keyring::EpochState::Retired)
+                            .then_some(e.retired_at)
+                            .flatten()
+                    });
+                    let Some(kr_ts) = kr_retired_at else {
+                        if let Err(err) = self.verify_epoch_unreferenced_for_replay(conn, ep) {
+                            return Err(ReconcilePartialError {
+                                replayed_destroyed,
+                                uncertain_epoch: None,
+                                commit_unknown: false,
+                                error: err,
+                            });
+                        }
+                        if let Err(err) = self
+                            .keyring
+                            .backend()
+                            .mark_epoch_retired_at(
+                                &self.backend_id,
+                                self.schema.as_str(),
+                                ep,
+                                self.now_ms(),
+                            )
+                            .map_err(tag_keyring_unavailable)
+                        {
+                            return Err(ReconcilePartialError {
+                                replayed_destroyed,
+                                uncertain_epoch: None,
+                                commit_unknown: false,
+                                error: err,
+                            });
+                        }
+                        continue;
+                    };
+                    if replay_destroy_cutoff_ms.is_none_or(|cutoff| kr_ts > cutoff) {
+                        continue;
+                    }
                     // Validate under `head FOR UPDATE` + step 4b RLS + 17-table reference count
                     // before touching the keyring so inconsistent metadata can never destroy a
                     // live or referenced key.
@@ -1168,7 +1235,7 @@ impl PgKeyAdmin {
         // Reconcile any previously committed current/retired/destroyed epoch metadata into the
         // keyring BEFORE checking frozen rotatability or completion.
         let _ = self
-            .reconcile_keyring_epochs_from_meta(lease.conn(), head.current_epoch)
+            .reconcile_keyring_epochs_from_meta(lease.conn(), head.current_epoch, None)
             .map_err(pre_err)?;
         ensure_space_rotatable(&head).map_err(pre_err)?;
 

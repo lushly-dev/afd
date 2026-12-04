@@ -1297,3 +1297,37 @@ fn pr1_review_regressions_cluster_match_period_refs_host_auth_and_files_recovery
         "retrying get_or_create_long_lived after pre-save_state crash must advance generation"
     );
 }
+
+/// #3939: retiring an entry the `files` keyring holds as current stamps a fresh `retired_at`,
+/// never the stale one an earlier retirement left behind; an entry already retired keeps its first.
+#[test]
+fn files_retiring_a_current_entry_stamps_a_fresh_retired_at() {
+    let tmp = tempfile::tempdir().expect("files tempdir");
+    let clock = Arc::new(umbel_store_postgres::TestClock::new(1_760_000_000_000));
+    let fk = FilesKeyring::open_with_clock(tmp.path(), clock).expect("open files");
+    let schema = test_schema("retire-fresh");
+    let s = schema.as_str();
+    let _ = fk.ensure_epoch_key("main", s, 1, 1).expect("seed epoch 1");
+    let retired_at = || {
+        fk.list_epochs("main", s)
+            .expect("list epochs")
+            .into_iter()
+            .find(|e| e.epoch == 1)
+            .and_then(|e| e.retired_at)
+    };
+    fk.mark_epoch_retired_at("main", s, 1, 1_000)
+        .expect("retire");
+    fk.mark_epoch_current("main", s, 1)
+        .expect("back to current");
+    assert_eq!(retired_at(), Some(1_000), "precondition: a stale stamp");
+    fk.mark_epoch_retired_at("main", s, 1, 5_000)
+        .expect("retire again");
+    assert_eq!(retired_at(), Some(5_000), "a new retirement is stamped now");
+    fk.mark_epoch_retired_at("main", s, 1, 9_000)
+        .expect("retire once more");
+    assert_eq!(
+        retired_at(),
+        Some(5_000),
+        "an entry already retired keeps its first stamp"
+    );
+}

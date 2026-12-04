@@ -642,7 +642,8 @@ fn rotation_rewraps_index_and_memory_tables_enforces_lease_and_epoch_in_use() {
 
     // Replaying a valid committed destruction intent: mark unreferenced retired epoch 2
     // `destroyed` in `umbel_meta.epochs` (and absent from `head.live_epochs`) while the keyring
-    // still holds epoch 2, and prove `verify_current_epoch` (reopen) replays the keyring deletion.
+    // still holds epoch 2. Reopen does not know the recovery window, so it defers the replay
+    // (#3939); maintenance replays it once the keyring's own `retired_at` is past the window.
     content_cluster
         .run_sql_tcp(
             content_cluster.admin(),
@@ -660,8 +661,37 @@ fn rotation_rewraps_index_and_memory_tables_enforces_lease_and_epoch_in_use() {
     assert_eq!(
         key_admin
             .verify_current_epoch()
-            .expect("reopen must replay valid destroyed intent"),
+            .expect("reopen must accept a deferred destroyed intent"),
         3
+    );
+    assert!(
+        keyring.backend().load_epoch_key("main", s, 2).is_ok(),
+        "reopen must not replay a destroy inside the recovery window"
+    );
+    let inside = key_admin
+        .try_run_maintenance_cycle(30, 16, std::time::Duration::ZERO, None)
+        .expect("maintenance inside the window");
+    assert!(
+        !inside.destroyed_epochs.contains(&2),
+        "maintenance must not replay a destroy inside the recovery window: {inside:?}"
+    );
+    assert!(keyring.backend().load_epoch_key("main", s, 2).is_ok());
+    keyring_cluster
+        .run_sql_tcp(
+            keyring_cluster.admin(),
+            &format!(
+                "SET umbel.mode = 'admin'; \
+                 UPDATE umbel_keyring.epoch_keys SET retired_at = 1000 \
+                 WHERE schema_name = '{s_owned}' AND epoch = 2"
+            ),
+        )
+        .expect("age epoch 2's keyring retirement past the recovery window");
+    let past = key_admin
+        .try_run_maintenance_cycle(30, 16, std::time::Duration::ZERO, None)
+        .expect("maintenance past the window replays the destroyed intent");
+    assert!(
+        past.destroyed_epochs.contains(&2),
+        "maintenance must replay the destroy past the recovery window: {past:?}"
     );
     assert_eq!(
         keyring.epoch_key("main", s, 2).err(),

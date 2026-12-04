@@ -17,6 +17,7 @@ use super::{StateHeadRow, lock_state_head};
 use crate::error::map_pg_error;
 use crate::keyring::{EpochEntryMeta, EpochState, PeriodAllocation};
 use crate::rotation::{MAX_ROTATE_BATCH, RotationLease};
+use crate::rotation_meta::{explicit_destroy_left_keys, meta_retired_and_destroyed};
 use crate::rotation_ops::{
     MaintenanceCycleError, MaintenanceOutcome, RekeySpaceError, RekeySpaceOutcome,
     RotateStepPartialError,
@@ -43,6 +44,12 @@ fn empty_outcome() -> MaintenanceOutcome {
         orphaned_handle: None,
         cleanup_error: None,
     }
+}
+
+fn recovery_window_ms(recovery_days: u64) -> i64 {
+    i64::try_from(recovery_days)
+        .unwrap_or(i64::MAX)
+        .saturating_mul(MS_PER_DAY)
 }
 
 fn is_stopped(stop: Option<&(Mutex<bool>, Condvar)>) -> bool {
@@ -225,6 +232,7 @@ impl PgStateKeyAdmin {
             lease.conn(),
             head.current_epoch,
             auth.as_ref(),
+            Some(self.recovery_cutoff_ms(recovery_days)),
         ) {
             Ok(replayed) => {
                 for ep in replayed {
@@ -332,9 +340,7 @@ impl PgStateKeyAdmin {
         }
 
         // Step 3: Destroy retired epochs past `recovery_days`.
-        let recovery_window_ms = i64::try_from(recovery_days)
-            .unwrap_or(i64::MAX)
-            .saturating_mul(MS_PER_DAY);
+        let recovery_window_ms = recovery_window_ms(recovery_days);
         let candidates = match self.retired_epochs_past_window(lease, recovery_window_ms) {
             Ok(c) => c,
             Err(err) => return Err(fail(outcome, err)),
@@ -358,6 +364,21 @@ impl PgStateKeyAdmin {
         }
 
         Ok(outcome)
+    }
+
+    /// The destroyed-replay cutoff for the maintenance cycle: `now` minus the same window its
+    /// step 3 applies to retired epochs.
+    fn recovery_cutoff_ms(&self, recovery_days: u64) -> i64 {
+        self.clock
+            .now_ms()
+            .saturating_sub(recovery_window_ms(recovery_days))
+    }
+
+    /// The recovery cutoff for `store-rekey`: `now - max(recovery_days, 1) days`.
+    fn rekey_recovery_cutoff_ms(&self, recovery_days: u64) -> i64 {
+        self.clock
+            .now_ms()
+            .saturating_sub(recovery_window_ms(recovery_days.max(1)))
     }
 
     fn retired_epochs_past_window(
@@ -490,37 +511,18 @@ impl PgStateKeyAdmin {
         allowed: Option<&HashSet<u64>>,
         exclude_head: Option<&StateHeadRow>,
     ) -> Result<Vec<EpochEntryMeta>, StoreError> {
-        let schema = self.ctx.schema().as_str().to_owned();
-        let meta_retired: HashMap<u64, Option<i64>> =
-            lease.conn().with_client(move |client_mutex| async move {
-                let mut client = client_mutex.lock().await;
-                let tx = begin_read_tx(&mut client, &TxAccess::Rotation, true).await?;
-                let rows = tx
-                    .query(
-                        "SELECT epoch, retired_at FROM umbel_meta.epochs \
-                         WHERE schema_name OPERATOR(pg_catalog.=) $1 \
-                           AND state OPERATOR(pg_catalog.=) 'retired'",
-                        &[&schema],
-                    )
-                    .await
-                    .map_err(|e| map_pg_error(&e))?;
-                tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                let mut map = HashMap::with_capacity(rows.len());
-                for r in rows {
-                    let ep_i64: i64 = r.get(0);
-                    let ep = u64::try_from(ep_i64).map_err(|_| {
-                        StoreError::Corrupt(format!("negative epoch {ep_i64} in umbel_meta.epochs"))
-                    })?;
-                    let retired_at: Option<i64> = r.get(1);
-                    map.insert(ep, retired_at);
-                }
-                Ok(map)
-            })?;
-        let entries = self
+        let (meta_retired, meta_destroyed) =
+            meta_retired_and_destroyed(lease, self.ctx.schema().as_str(), true)?;
+        // A content-side `destroyed` epoch is left to the destroyed replay, which waits out the
+        // recovery window (#3939); it is neither a candidate nor a missing-retired-row `Corrupt`.
+        let entries: Vec<EpochEntryMeta> = self
             .ctx
             .keyring()
             .backend()
-            .list_epochs(self.ctx.backend_id(), self.ctx.schema().as_str())?;
+            .list_epochs(self.ctx.backend_id(), self.ctx.schema().as_str())?
+            .into_iter()
+            .filter(|e| !meta_destroyed.contains(&e.epoch))
+            .collect();
         self.filter_verified_retired_epochs(entries, &meta_retired, cutoff, allowed, exclude_head)
     }
 
@@ -717,13 +719,15 @@ impl PgStateKeyAdmin {
 
         // Reconcile any committed content-side epoch transitions (`umbel_meta.epochs.state =
         // 'destroyed'` / `'retired'` / `'current'`) into the keyring BEFORE capturing
-        // `pre_rotation_explicit` so a crash between PG commit and keyring deletion resumes cleanly
-        // instead of failing `filter_verified_retired_epochs` with `Corrupt`.
+        // `pre_rotation_explicit`. A replayed destroy waits out the recovery window even when
+        // `destroy_before_ms` asks for an early destruction (#3939); until then the keyring entry
+        // stays retired and `verified_due_retired_epochs_on` skips it.
         match super::rotation_reconcile::reconcile_state_keyring_epochs_from_meta(
             &self.ctx,
             lease.conn(),
             head.current_epoch,
             auth.as_ref(),
+            Some(self.rekey_recovery_cutoff_ms(recovery_days)),
         ) {
             Ok(replayed) => {
                 partial.destroyed_epochs.extend(replayed);
@@ -747,11 +751,8 @@ impl PgStateKeyAdmin {
             None => None,
         };
 
-        let window_ms = i64::try_from(recovery_days.max(1))
-            .unwrap_or(i64::MAX)
-            .saturating_mul(MS_PER_DAY);
         let cutoff =
-            destroy_before_ms.unwrap_or_else(|| self.clock.now_ms().saturating_sub(window_ms));
+            destroy_before_ms.unwrap_or_else(|| self.rekey_recovery_cutoff_ms(recovery_days));
 
         // Pre-pass: destroy already-eligible retired epochs before allocating a new epoch.
         {
@@ -992,7 +993,14 @@ impl PgStateKeyAdmin {
             Err(err) => return Err(fail(partial, err)),
         };
 
-        partial.destruction_completed = partial.epochs_in_use.is_empty();
+        let left = pre_rotation_explicit.as_ref().map_or(Ok(false), |asked| {
+            let (schema, kept) = (self.ctx.schema().as_str(), &partial.retired_epochs_kept);
+            explicit_destroy_left_keys(lease, schema, true, asked, kept)
+        });
+        partial.destruction_completed = match left {
+            Ok(left) => partial.epochs_in_use.is_empty() && !left,
+            Err(err) => return Err(fail(partial, err)),
+        };
         if !partial.completed && partial.epochs_in_use.is_empty() {
             let msg = format!(
                 "@state {} still has {} stranded row(s) below current epoch {} on non-live epoch(s); inspect with workspace-doctor",
@@ -1066,6 +1074,7 @@ impl PgStateKeyAdmin {
             lease.conn(),
             head.current_epoch,
             auth.as_ref(),
+            None,
         )
         .map_err(pre_err)?;
         let target_epoch = head.current_epoch;

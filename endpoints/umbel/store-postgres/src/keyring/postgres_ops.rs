@@ -24,10 +24,14 @@ pub(super) fn period_item_lock_key(backend_id: &str, period_id: i64) -> (i32, i3
     )
 }
 
+/// Scope prefix of [`alloc_intent_lock_key`], shared with the SQL derivation in
+/// `umbel_keyring.root_bootstrap_intent` so the two cannot drift.
+pub(super) const ALLOC_INTENT_SCOPE_PREFIX: &str = "umbel_keyring:alloc:";
+
 pub(super) fn alloc_intent_lock_key(handle: &str) -> (i32, i32) {
     advisory_lock_key(
         AdvisoryNamespace::Migration,
-        &format!("umbel_keyring:alloc:{handle}"),
+        &format!("{ALLOC_INTENT_SCOPE_PREFIX}{handle}"),
     )
 }
 

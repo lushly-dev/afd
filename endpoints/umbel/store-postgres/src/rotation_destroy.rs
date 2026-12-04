@@ -66,7 +66,7 @@ impl PgKeyAdmin {
                 error: e.error,
             })?;
         let replayed = self
-            .reconcile_keyring_epochs_from_meta_detailed(lease.conn(), head.current_epoch)
+            .reconcile_keyring_epochs_from_meta_detailed(lease.conn(), head.current_epoch, None)
             .map_err(|err| DestroyEpochPartialError {
                 destroy_attempted: err.uncertain_epoch == Some(epoch),
                 commit_unknown: err.commit_unknown,

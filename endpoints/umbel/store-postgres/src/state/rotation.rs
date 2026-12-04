@@ -843,6 +843,7 @@ impl PgStateKeyAdmin {
             lease.conn(),
             head.current_epoch,
             auth.as_ref(),
+            None,
         )?;
         let target_epoch = head.current_epoch;
 
@@ -972,6 +973,7 @@ impl PgStateKeyAdmin {
             lease.conn(),
             head.current_epoch,
             auth.as_ref(),
+            None,
         )?;
         if finished_target_marker || replayed.contains(&epoch) {
             let _ = self.ctx.keyring().force_refresh()?;
