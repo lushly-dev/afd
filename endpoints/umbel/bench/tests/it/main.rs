@@ -2,6 +2,7 @@
 //! here is invented; no test reads or fetches a real one.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod ask;
 mod end_to_end;
 mod fused;
 mod held_out_record;

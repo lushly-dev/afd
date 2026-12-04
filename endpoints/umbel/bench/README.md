@@ -1,6 +1,6 @@
 # umbel-bench
 
-A retrieval benchmark for Umbel on public data ([#3697](https://github.com/lushly-dev/afd/issues/3697)). It writes a public dataset through Umbel's served commands, asks through them and reports retrieval recall at k: `memory-recall` on LongMemEval, and `ideas-match` on PAWS-Wiki and TaPaCo English.
+A retrieval benchmark for Umbel on public data ([#3697](https://github.com/lushly-dev/afd/issues/3697)). It writes a public dataset through Umbel's served commands, asks through them and reports retrieval recall at k: `memory-recall` on LongMemEval, `ideas-match` on PAWS-Wiki and TaPaCo English, and `ideas-ask` on Perspectrum.
 
 ## Jobs
 
@@ -10,15 +10,15 @@ A retrieval benchmark for Umbel on public data ([#3697](https://github.com/lushl
 - **Check a downloaded dataset against its pin.** `umbel-bench dataset-verify`.
 - **Reproduce a committed split.** `umbel-bench split-check` cuts the split again from the pinned file and compares it with the committed one.
 
-`run` measures `memory-recall` on LongMemEval and `ideas-match`, by words or with `--model` by words and meaning (`fused`), on PAWS-Wiki and TaPaCo; `ideas-ask` waits for its dataset ([#4039](https://github.com/lushly-dev/afd/issues/4039)). The plan, its six slices and the owner's decisions are in the issue's [approach](https://github.com/lushly-dev/afd/issues/3697#issuecomment-7330148552), [decisions](https://github.com/lushly-dev/afd/issues/3697#issuecomment-7339054384), [the abstention-pair decision](https://github.com/lushly-dev/afd/issues/3697#issuecomment-7356586666), [the decisions on slice 3's open rows](https://github.com/lushly-dev/afd/issues/3697#issuecomment-7371835224) and [the decisions on slice 4's](https://github.com/lushly-dev/afd/issues/3697#issuecomment-7393838656).
+`run` measures `memory-recall` on LongMemEval and `ideas-match`, by words or with `--model` by words and meaning (`fused`), on PAWS-Wiki and TaPaCo, and `ideas-ask` on Perspectrum ([the owner's decision](https://github.com/lushly-dev/afd/issues/4039)). The plan, its six slices and the owner's decisions are in the issue's [approach](https://github.com/lushly-dev/afd/issues/3697#issuecomment-7330148552), [decisions](https://github.com/lushly-dev/afd/issues/3697#issuecomment-7339054384), [the abstention-pair decision](https://github.com/lushly-dev/afd/issues/3697#issuecomment-7356586666), [the decisions on slice 3's open rows](https://github.com/lushly-dev/afd/issues/3697#issuecomment-7371835224) and [the decisions on slice 4's](https://github.com/lushly-dev/afd/issues/3697#issuecomment-7393838656).
 
 ## Rules it holds
 
 - **No dataset in the tree.** You download each file once, outside this checkout. `umbel-bench` downloads nothing, and no test, build script or workflow fetches a dataset; the tests use invented fixtures.
 - **Pinned bytes.** [`datasets.toml`](datasets.toml) pins each file's URL, licence, size and SHA-256. The harness hashes the file it is given and refuses one whose digest differs from its pin (`DATASET_DIGEST_MISMATCH`), and refuses a path inside a git checkout, this one or any other (`DATASET_INSIDE_CHECKOUT`), so a dataset cannot be staged by accident. A file the authors publish in another form (an archive, or Parquet) is pinned twice: the published file as `from`, and the file made from it with the line below, which is the one the harness reads.
-- **The split comes first.** Each split is cut once, before any tuning, and committed under [`splits/`](splits/). It holds unit ids (questions, pairs or paraphrase sets), the dataset's digest and the method, and none of the dataset's text. A test holds each split file's SHA-256, so a changed split is a new version, never an edit, and the earlier version stays committed for the record. A smaller version may be cut inside an earlier one: its dev units come only from the earlier dev side and its held-out units only from the earlier held-out side, so no unit changes sides between versions, and `split-check`, `run` and the tests refuse a file that breaks this (`SPLIT_NOT_WITHIN`). No sentence lies on both sides of a pair dataset's split (`SPLIT_LEAK` otherwise), compared by its letters and digits, lowercased: `split-cut`, `split-check` and `run` check it on the dataset, and the tests check the rule on invented files.
+- **The split comes first.** Each split is cut once, before any tuning, and committed under [`splits/`](splits/). It holds unit ids (questions, pairs, paraphrase sets or claims), the dataset's digest and the method, and none of the dataset's text. A test holds each split file's SHA-256, so a changed split is a new version, never an edit, and the earlier version stays committed for the record. A smaller version may be cut inside an earlier one: its dev units come only from the earlier dev side and its held-out units only from the earlier held-out side, so no unit changes sides between versions, and `split-check`, `run` and the tests refuse a file that breaks this (`SPLIT_NOT_WITHIN`). No sentence lies on both sides of a pair dataset's split, nor a claim's or perspective's text on both sides of Perspectrum's (`SPLIT_LEAK` otherwise), compared by its letters and digits, lowercased: `split-cut`, `split-check` and `run` check it on the dataset, and the tests check the rule on invented files.
 - **The served path only.** The benchmark is a client of a built `umbel-first-party`. It links no `umbel` crate: a test reads `cargo metadata` and fails if `umbel` or any `umbel-*` crate enters its dependency closure.
-- **A throwaway instance, never yours.** `run` makes a fresh temporary directory (for each LongMemEval question, or once for a pair dataset's side), runs `umbel-first-party init` there, enables `memory` or `ideas`, and serves it over MCP stdio. Every child runs without `UMBEL_WORKSPACE` or any other inherited `UMBEL_*` variable, no flag of `umbel-bench` names a workspace, and before the first write `memory-status`, or `ideas-find`'s totals of live and declined ideas, must report an empty store (`STORE_NOT_EMPTY` otherwise).
+- **A throwaway instance, never yours.** `run` makes a fresh temporary directory (for each LongMemEval question, or once for a side of the other datasets), runs `umbel-first-party init` there, enables `memory` or `ideas`, and serves it over MCP stdio. Every child runs without `UMBEL_WORKSPACE` or any other inherited `UMBEL_*` variable, no flag of `umbel-bench` names a workspace, and before the first write `memory-status`, or `ideas-find`'s totals of live and declined ideas, must report an empty store (`STORE_NOT_EMPTY` otherwise).
 - **Held-out is run once and recorded.** Dev is the default. `--split held-out` refuses a dirty tree (`TREE_DIRTY`), appends its stamp to [`held-out-runs.jsonl`](held-out-runs.jsonl) before it starts, and reports aggregate counts only. That file is committed and append-only: the next held-out run refuses the tree until the line is committed, and a test refuses a line whose SHA-256 is not in its list, so the digest goes in with it. Held-out is run from `main` after the change it measures has landed, and recorded in a pull request of its own ([#3697](https://github.com/lushly-dev/afd/issues/3697#issuecomment-7393838656)); to run several from one `main` commit, set each line aside after its run so the next runs on `main`'s clean tree, then put them back in run order with their digests. Only a run without `--show-failures` may be set aside: the next run reads earlier failures from the file, so commit such a run's line before any other held-out run. The report's commit is the harness's checkout; the Umbel binary is named only by its SHA-256, so build it from the same commit. `--show-failures` adds each question's rank; that run, and every later held-out run on the same split version or on a version cut inside it, is stamped `afterFailuresRead`.
 
 ## Datasets
@@ -29,6 +29,8 @@ A retrieval benchmark for Umbel on public data ([#3697](https://github.com/lushl
 | `paws-wiki` | PAWS-Wiki, labelled final: the authors' dev and test files ([authors](https://github.com/google-research-datasets/paws), [Hugging Face](https://huggingface.co/datasets/google-research-datasets/paws)) | Any purpose; acknowledgement of Google LLC as the data source appreciated (the dataset card and the authors' `LICENSE`). PAWS-QQP is not used: it needs QQP's own licence | `dev.tsv`, made from Hugging Face's Parquet conversion, `validation-00000-of-00001.parquet` (1,230,379 bytes, `7760d829453764ba342a6f562809a8ed21c2c3eec3fd9ffa544089f145d42f6d`) | 1,886,784 bytes | `069c5c604db421f5d3513e932e9b1025456f1ffa7321ddb8336189bbc627bd67` |
 | | | | `test.tsv`, from `test-00000-of-00001.parquet` (1,235,128 bytes, `ae342ff12bb84b84b95f468abf5db6cb7c7bd578271299fe9c99be75b8132f4d`) | 1,898,716 bytes | `51fc5f45bf33e7991a0c09b38bb4ff1ee482afd170128ae5ae5d8c4ba1d250cf` |
 | `tapaco-en` | TaPaCo 1.0, English ([Zenodo record 3707949](https://zenodo.org/records/3707949)) | CC BY 2.0 (the record; the sentences are Tatoeba's) | `en.txt`, from `tapaco_v1.0.zip` (32,213,126 bytes, `b8463e8087df02ad1a077a12b8316a29fb1e2f3a8dac328841044611e75c67ff`) | 9,779,029 bytes | `fa76f1059964d5ff9206fb7657656753214b8a2fda236bfe7c4efffd23ff7e9f` |
+| `perspectrum` | Perspectrum 1.0: 907 debatable claims, and a pool of short perspectives each claim is labelled with, for and against ([authors](https://github.com/CogComp/perspectrum)) | CC BY-SA 4.0 ([the repository's `license.txt`](https://github.com/CogComp/perspectrum/blob/b42c27b85f20f2a35c0a0895698fa242ccf160ab/data/dataset/license.txt)) | `perspectrum_with_answers_v1.0.json` | 896,802 bytes | `39d0391d26ebe21efb1cc3162abcc3c4212d2eadfb07514129c3015d6f6ae1f1` |
+| | | | `perspective_pool_v1.0.json` | 1,297,468 bytes | `d4d4e78c4777ea971d26546a8819aa9e02c5a68ffff45e10b40ca0cb91b43ae4` |
 
 Download each file into `$XDG_CACHE_HOME/umbel-bench/<dataset>/` (or `~/.cache/umbel-bench/<dataset>/`), where the harness looks by default. One line per file:
 
@@ -51,6 +53,13 @@ TaPaCo's English file is extracted, unchanged, from the record's archive (a Zeno
 ```sh
 curl -fL --create-dirs -o "${XDG_CACHE_HOME:-$HOME/.cache}/umbel-bench/tapaco-en/source/tapaco_v1.0.zip" https://zenodo.org/records/3707949/files/tapaco_v1.0.zip
 unzip -p "${XDG_CACHE_HOME:-$HOME/.cache}/umbel-bench/tapaco-en/source/tapaco_v1.0.zip" tapaco_v1.0/en.txt > "${XDG_CACHE_HOME:-$HOME/.cache}/umbel-bench/tapaco-en/en.txt"
+```
+
+Perspectrum's two files are published as they are read:
+
+```sh
+curl -fL --create-dirs -o "${XDG_CACHE_HOME:-$HOME/.cache}/umbel-bench/perspectrum/perspectrum_with_answers_v1.0.json" https://raw.githubusercontent.com/CogComp/perspectrum/b42c27b85f20f2a35c0a0895698fa242ccf160ab/data/dataset/perspectrum_with_answers_v1.0.json
+curl -fL --create-dirs -o "${XDG_CACHE_HOME:-$HOME/.cache}/umbel-bench/perspectrum/perspective_pool_v1.0.json" https://raw.githubusercontent.com/CogComp/perspectrum/b42c27b85f20f2a35c0a0895698fa242ccf160ab/data/dataset/perspective_pool_v1.0.json
 ```
 
 Each URL names a fixed revision or record, so it keeps serving the pinned bytes, and `sha256sum` on a downloaded file gives its `from` digest above. Pass `--data <file>` to read a file from somewhere else outside the checkout, once for each of the dataset's files in `dataset-list`'s order (`dev.tsv`, then `test.tsv`). Every directory above a file must lie outside a git checkout: if your home directory is one (dotfiles kept in git, say), set `XDG_CACHE_HOME` to a directory outside it, or pass `--data`. A dataset of several files is named in splits and reports by the SHA-256 of its `sha256sum` lines, in that order (`dataset-list` prints it as `digest`).
@@ -87,8 +96,11 @@ No transformer model is pinned yet: the host's `onnx` provider loads ONNX Runtim
 | [`paws-wiki.v1.json`](splits/paws-wiki.v1.json) | 8,000 pairs | 8,000 pairs | The authors' files: `dev.tsv` is dev and `test.tsv` is held out; ids are `dev-<id>` and `test-<id>` | none |
 | [`tapaco-en.v1.json`](splits/tapaco-en.v1.json), superseded by v2 | 31,022 sets | 31,023 sets | `sha256("umbel-bench:tapaco-en:v1:" + group)`, the group being the smallest set id among the sets that share a sentence with it, directly or through others | none |
 | [`tapaco-en.v2.json`](splits/tapaco-en.v2.json) | 8,000 sets, from v1's dev side | 8,000 sets, from v1's held-out side | `sha256("umbel-bench:tapaco-en:v2:" + group)`, the same groups; the other 46,045 sets are left out | none |
+| [`perspectrum.v1.json`](splits/perspectrum.v1.json) | 453 claims | 454 claims | `sha256("umbel-bench:perspectrum:v1:" + group)`, the group being the smallest claim id among the claims that share a text with it, its own or a labelled perspective's, directly or through others | none |
 
 An abstention question (`<id>_abs`) is its base question reworded so the haystack no longer answers it, so it is assigned by its base question's id (its group) and the two always share a side. Dev's total is shared among the question types in proportion to their sizes, by the largest-remainder method, and each type gives dev its groups with the smallest keys while they fit its share. The split file states the method in full. TaPaCo's v1 is cut in halves so that the two sides' haystacks are about the same size, as PAWS-Wiki's are; 27 sentences appear in two sets each (comparing letters and digits, lowercased), and those 52 sets form groups that stay on one side. PAWS-Wiki reuses each source sentence in several pairs, but no sentence of the authors' dev file is in their test file. Dev is where changes are developed; held-out is run once for a change and recorded.
+
+Perspectrum's authors publish a split, and it is not used: 851 of the 8,370 labelled perspectives are labelled both on a claim of their test side and on one of their train or dev side, so a side's haystack would hold text the other was tuned on. Cut by group instead, the 907 claims form 751 groups, the largest of 11.
 
 `run` uses each dataset's current split, its highest version. TaPaCo's v1 halves do not run as mapped: on v1's dev side, after 23,680 side A statements were captured, an `ideas-capture` of 64 passed the host's 25-second compiled-call deadline, since a capture's candidate search grows with the store ([#4022](https://github.com/lushly-dev/afd/issues/4022)). The owner chose a smaller split over changing the capture mapping ([decision](https://github.com/lushly-dev/afd/issues/3697#issuecomment-7393838656)), so v2 takes 8,000 sets a side, and a side's haystack is at most 8,000 ideas:
 
@@ -136,6 +148,18 @@ Umbel serves `fused` (words and meaning) only where an instance's own labelled p
 
 Probes come from dev alone (`PROBES_NOT_DEV` otherwise, and a test checks that no held-out id of a current split is a dev id). If the gate does not pass on dev, the run goes on by words alone, its `lane` says so, and that is the result. The report adds `model` and `gate`, with the host's own report: counts only, among them how many probes' partners words and `fused` each found at 1, 3, 5, 10 and 20. The bands stay on words (`bandsOn`), since the pack has no `[bands.fused]` table for a pinned model.
 
+## The `ideas-ask` run
+
+| Step | What the harness does |
+| --- | --- |
+| Instance | One fresh workspace for the side, so the haystack is every perspective the side's claims are labelled with; the report gives its size (`haystack.ideas`) |
+| Capture | Each perspective once with `ideas-capture`, in ascending id, as `ideas-match`'s side A is. A text already held is a sighting, and the idea captured at its first sighting stands for both. One the pack would refuse is left out and counted (`haystack.unfit`) |
+| Ask | Each claim as it stands with `ideas-ask`, limit 10 |
+| Score | A hit at k is any of the claim's labelled perspectives among the first k ideas, for or against, since the command finds what the person holds that bears on a question. Recall at 1, 5 and 10, as counts over n with rates |
+| Beside it | `labelledPerspectives` gives the least, the median and the most a scored claim has, since more of them makes a hit easier. `heldAsItself` counts the scored claims one of whose perspectives is the claim's own text |
+
+The lane is words: `ideas-ask` has no meaning lane (ideas specification, 6.4), so `--model` is refused (`FLAG_NOT_APPLICABLE`), and these figures are the baseline such a lane would be judged against. The queries are claims ("X should be banned"), not questions, and the topics are public debate, not one person's views. The report follows the same rules as the others; its rows are per claim.
+
 ## Commands
 
 From `endpoints/umbel/`:
@@ -153,9 +177,10 @@ cargo run --release -p umbel-bench -- run --dataset paws-wiki --umbel target/rel
 cargo run --release -p umbel-bench -- run --dataset tapaco-en --umbel target/release/umbel-first-party
 cargo build --release --locked -p umbel-first-party --features embed-static
 cargo run --release -p umbel-bench -- run --dataset tapaco-en --umbel target/release/umbel-first-party --model potion-base-8m
+cargo run --release -p umbel-bench -- run --dataset perspectrum --umbel target/release/umbel-first-party
 ```
 
-`--max-questions` (dev only; `--max-pairs` is the same flag) runs the first few dev questions, or pairs, for a quick look; with pairs the haystack shrinks too. On one machine, LongMemEval's dev side took about seven minutes and its held-out side 25, each PAWS-Wiki side about 35, and TaPaCo's v2 dev side about 12 (Umbel's [STATUS](../docs/STATUS.md#retrieval-benchmark)).
+`--max-questions` (dev only; `--max-pairs` is the same flag) runs the first few dev questions, pairs or claims, for a quick look; with pairs and claims the haystack shrinks too. On one machine, LongMemEval's dev side took about seven minutes and its held-out side 25, each PAWS-Wiki side about 35, and TaPaCo's v2 dev side about 12 (Umbel's [STATUS](../docs/STATUS.md#retrieval-benchmark)).
 
 Each prints one JSON object, `{"success": true, "data": ...}` or `{"success": false, "error": {"code", "message", "suggestion"}}`. It exits 1 on a refusal and 2 on a usage error (`USAGE_INVALID`); `--help` and `--version` print text.
 
@@ -185,7 +210,7 @@ A probe is one probe statement. Its `duplicates` are the records of its candidat
 cargo test --locked -p umbel-bench
 ```
 
-They run in Umbel's workspace suite and need no dataset: the loaders, the cutter, the leak check, the mapping, the scoring and the refusals run on invented questions and pairs, and the split tests read only the committed splits and the pins. Four tests run invented questions and pairs through a real binary and are ignored by default; build the binary first. The one with a model needs `--features embed-static` and `potion-base-8m` downloaded:
+They run in Umbel's workspace suite and need no dataset: the loaders, the cutter, the leak check, the mapping, the scoring and the refusals run on invented questions, pairs and claims, and the split tests read only the committed splits and the pins. Five tests run invented questions, pairs and claims through a real binary and are ignored by default; build the binary first. The one with a model needs `--features embed-static` and `potion-base-8m` downloaded:
 
 ```sh
 cargo build --release --locked -p umbel-first-party --features embed-static

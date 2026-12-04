@@ -103,19 +103,50 @@ pub struct IdeasCounts {
     pub meaning: BTreeMap<String, usize>,
 }
 
-impl IdeasCounts {
-    fn add_warnings(&mut self, result: &Value) {
-        for warning in result
-            .get("warnings")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            if let Some(code) = warning.get("code").and_then(Value::as_str) {
-                *self.warnings.entry(code.to_owned()).or_default() += 1;
-            }
+/// Adds `result`'s warnings to `warnings`, by code.
+pub(crate) fn count_warnings(warnings: &mut BTreeMap<String, usize>, result: &Value) {
+    for warning in result
+        .get("warnings")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(code) = warning.get("code").and_then(Value::as_str) {
+            *warnings.entry(code.to_owned()).or_default() += 1;
         }
     }
+}
+
+/// Captures `statements` with `ideas-capture`, [`CAPTURE_BATCH`] a call, and returns each one's
+/// outcome in order. `what` names them in what `progress` is told.
+pub(crate) fn capture_all(
+    instance: &mut Instance,
+    statements: &[&str],
+    what: &str,
+    warnings: &mut BTreeMap<String, usize>,
+    progress: &mut dyn FnMut(&str),
+) -> Result<Vec<Captured>, BenchError> {
+    let mut captured = Vec::with_capacity(statements.len());
+    for (batch, chunk) in statements.chunks(CAPTURE_BATCH).enumerate() {
+        let input = capture_input(chunk, &format!("umbel-bench:a:{batch}"));
+        let result = instance.data("ideas-capture", &input, None)?;
+        count_warnings(warnings, &result);
+        let outcomes = capture_outcomes(result.get("data").unwrap_or(&Value::Null));
+        if outcomes.len() != chunk.len() {
+            return Err(unexpected("ideas-capture", "an outcome for every idea"));
+        }
+        for outcome in outcomes {
+            captured.push(
+                outcome.ok_or_else(|| unexpected("ideas-capture", "an id and outcome for each"))?,
+            );
+        }
+        progress(&format!(
+            "captured {} of {} {what}",
+            captured.len(),
+            statements.len()
+        ));
+    }
+    Ok(captured)
 }
 
 /// What one side's run gave.
@@ -283,38 +314,26 @@ pub fn run_side_with(
     let fit: Vec<usize> = (0..pairs.len())
         .filter(|index| rows[*index].excluded.is_none())
         .collect();
+    let statements: Vec<&str> = fit.iter().map(|index| pairs[*index].a.as_str()).collect();
+    let captured = capture_all(
+        &mut instance,
+        &statements,
+        "side A statements",
+        &mut counts.warnings,
+        progress,
+    )?;
+    counts.capture_calls = statements.len().div_ceil(CAPTURE_BATCH);
+    let haystack = captured
+        .iter()
+        .filter(|c| matches!(c, Captured::New(_)))
+        .count();
     let mut partner: BTreeMap<usize, String> = BTreeMap::new();
-    let mut haystack = 0;
-    for (batch, chunk) in fit.chunks(CAPTURE_BATCH).enumerate() {
-        let statements: Vec<&str> = chunk.iter().map(|index| pairs[*index].a.as_str()).collect();
-        let input = capture_input(&statements, &format!("umbel-bench:a:{batch}"));
-        let result = instance.data("ideas-capture", &input, None)?;
-        counts.capture_calls += 1;
-        counts.add_warnings(&result);
-        let outcomes = capture_outcomes(result.get("data").unwrap_or(&Value::Null));
-        if outcomes.len() != chunk.len() {
-            return Err(unexpected("ideas-capture", "an outcome for every idea"));
-        }
-        for (index, outcome) in chunk.iter().zip(outcomes) {
-            match outcome {
-                Some(Captured::New(id)) => {
-                    haystack += 1;
-                    partner.insert(*index, id);
-                }
-                // The id is the idea captured at the text's first sighting, earlier in this call
-                // or in an earlier one: that idea is the pair's partner.
-                Some(Captured::Sighting(id)) => {
-                    rows[*index].sighting = true;
-                    partner.insert(*index, id);
-                }
-                None => return Err(unexpected("ideas-capture", "an id and outcome for each")),
-            }
-        }
-        progress(&format!(
-            "captured {} of {} side A statements",
-            (batch * CAPTURE_BATCH + chunk.len()).min(fit.len()),
-            fit.len()
-        ));
+    for (index, outcome) in fit.iter().zip(captured) {
+        // A sighting's id is the idea captured at the text's first sighting, earlier in the same
+        // call or in an earlier one: that idea is the pair's partner.
+        rows[*index].sighting = matches!(outcome, Captured::Sighting(_));
+        let (Captured::New(id) | Captured::Sighting(id)) = outcome;
+        partner.insert(*index, id);
     }
 
     let gate = match meaning {
@@ -353,7 +372,7 @@ pub fn run_side_with(
         if too_large(&result) {
             counts.results_limited += 1;
         }
-        counts.add_warnings(&result);
+        count_warnings(&mut counts.warnings, &result);
         let data = result.get("data").unwrap_or(&Value::Null);
         for (key, map) in [
             ("bandsOn", &mut counts.bands_on),
@@ -393,7 +412,7 @@ pub fn run_side_with(
     })
 }
 
-fn unexpected(command: &str, missing: &str) -> BenchError {
+pub(crate) fn unexpected(command: &str, missing: &str) -> BenchError {
     BenchError::new(
         "UMBEL_FAILED",
         format!("{command}'s answer did not hold {missing}"),

@@ -13,12 +13,14 @@ use std::time::SystemTime;
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 use umbel_bench::BenchError;
+use umbel_bench::ask_run::{self, AskTally};
 use umbel_bench::dataset::{self, Loaded, Units};
 use umbel_bench::driver::{self, run_question};
 use umbel_bench::gate::{self, GateRecord, GateSource, Meaning};
 use umbel_bench::heldout::{self, HeldOutRun, RUN_FORMAT};
 use umbel_bench::ideas_run::{self, IdeasTally};
 use umbel_bench::models::{CheckedModel, ModelPin, ModelPins};
+use umbel_bench::perspectrum::Perspectrum;
 use umbel_bench::pins::{DatasetPin, Pins, default_cache_dir, sha256_file, verify_file};
 use umbel_bench::probes::{self, Target};
 use umbel_bench::run::{self, Row, RunOptions, Side, Stamp, Tally};
@@ -54,8 +56,9 @@ enum Command {
     /// Check that the committed split covers the pinned file and equals a fresh cut of it.
     SplitCheck(DataArgs),
     /// Run a split side through a built umbel-first-party and write the report to the cache
-    /// directory: memory-recall for longmemeval-s, one fresh workspace per question, and
-    /// ideas-match for paws-wiki and tapaco-en, one fresh workspace for the side.
+    /// directory: memory-recall for longmemeval-s, one fresh workspace per question; and
+    /// ideas-match for paws-wiki and tapaco-en, and ideas-ask for perspectrum, one fresh workspace
+    /// for the side.
     Run {
         #[command(flatten)]
         data: DataArgs,
@@ -70,7 +73,7 @@ enum Command {
         /// version says it came after failures were read.
         #[arg(long)]
         show_failures: bool,
-        /// Dev only: run the first this many dev questions, or pairs, for a quick look.
+        /// Dev only: run the first this many dev questions, pairs or claims, for a quick look.
         #[arg(long, visible_alias = "max-pairs")]
         max_questions: Option<usize>,
         /// ideas-match only: measure `fused` with this model of models.toml. Dev measures the
@@ -305,6 +308,7 @@ fn run_benchmark(
     let command = match loaded.units {
         Units::LongMemEval(_) => run::COMMAND,
         Units::Paws { .. } | Units::Tapaco(_) => ideas_run::COMMAND,
+        Units::Perspectrum(_) => ask_run::COMMAND,
     };
     let (binary_sha256, _) = sha256_file(&binary).map_err(|error| {
         BenchError::new(
@@ -356,6 +360,7 @@ fn run_benchmark(
 
     let report = match &loaded.units {
         Units::LongMemEval(_) => recall_run(&binary, &loaded, &committed, options, stamp, dataset)?,
+        Units::Perspectrum(data) => ask(&binary, data, &committed, options, stamp)?,
         Units::Paws { .. } | Units::Tapaco(_) => {
             let (report, gate) = match_run(
                 &binary,
@@ -491,13 +496,46 @@ fn recall_run(
     }))
 }
 
+/// The `ideas-ask` run: one fresh workspace for the side, whose haystack is every perspective its
+/// claims are labelled with.
+fn ask(
+    binary: &Path,
+    data: &Perspectrum,
+    committed: &SplitFile,
+    options: RunOptions,
+    mut stamp: Stamp,
+) -> Result<Value, BenchError> {
+    let side: HashSet<&str> = match options.side {
+        Side::Dev => &committed.dev,
+        Side::HeldOut => &committed.held_out,
+    }
+    .iter()
+    .map(String::as_str)
+    .collect();
+    let mut claims = data.side(&side);
+    let on_side = claims.len();
+    claims.truncate(options.max_questions.unwrap_or(on_side));
+    let outcome = ask_run::run_side(binary, data, &claims, &mut |done| {
+        eprintln!("umbel-bench: {done}");
+    })?;
+    stamp.finished_at = run::rfc3339(SystemTime::now());
+    Ok(ask_run::report(&AskTally {
+        dataset: &committed.dataset,
+        side: options.side,
+        stamp,
+        on_side,
+        not_run: on_side - claims.len(),
+        outcome,
+    }))
+}
+
 /// The pinned model `id`, for a dataset of pairs. Reads no file, so a wrong flag is refused first.
 fn model_pin(id: &str, dataset: &str) -> Result<ModelPin, BenchError> {
-    if dataset == "longmemeval-s" {
+    if ["longmemeval-s", "perspectrum"].contains(&dataset) {
         return Err(BenchError::new(
             "FLAG_NOT_APPLICABLE",
-            "--model applies to ideas-match: memory-recall has no meaning lane",
-            "Leave out --model with longmemeval-s",
+            "--model applies to ideas-match: memory-recall and ideas-ask have no meaning lane",
+            format!("Leave out --model with {dataset}"),
         ));
     }
     ModelPins::builtin()?.model(id).cloned()
