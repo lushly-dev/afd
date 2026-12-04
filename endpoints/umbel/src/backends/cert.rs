@@ -79,6 +79,17 @@ pub(crate) fn verify_backend_certification(
     server: &ServerInfo,
     required_scope: CertificationScope,
 ) -> Result<VerifiedCertification, CertFailure> {
+    verify_backend_certification_memoized(pool, keyring, server, required_scope, None, None)
+}
+
+pub(crate) fn verify_backend_certification_memoized(
+    pool: &PgPool,
+    keyring: &Keyring,
+    server: &ServerInfo,
+    required_scope: CertificationScope,
+    memo: Option<&super::preflight::VerifiedCertMemo>,
+    preloaded_attest: Option<&mut super::preflight::LiveAttestSlot>,
+) -> Result<VerifiedCertification, CertFailure> {
     let stored = load_certification(
         pool,
         CRATE_NAME,
@@ -99,6 +110,60 @@ pub(crate) fn verify_backend_certification(
         });
     };
 
+    // Lazily load `attest` directly from the durable backend at most ONCE per preflight round
+    // (or once for standalone calls) so out-of-band deletion or replacement takes effect
+    // immediately even without a keyring generation bump. On key-load failure, check `report_json`
+    // shape first to preserve `Tampered` precedence over key-load errors.
+    let loaded_attest;
+    let attest_res: Result<&[u8; 32], StoreError> = match preloaded_attest {
+        Some(slot) => {
+            let entry = slot.get_or_insert_with(|| keyring.load_long_lived_key_live(ATTEST_KEY));
+            match entry {
+                Ok(k) => Ok(&**k),
+                Err(err) => Err(err.clone()),
+            }
+        }
+        None => {
+            loaded_attest = keyring.load_long_lived_key_live(ATTEST_KEY);
+            match &loaded_attest {
+                Ok(k) => Ok(&**k),
+                Err(err) => Err(err.clone()),
+            }
+        }
+    };
+    let attest_key = match attest_res {
+        Ok(k) => k,
+        Err(err) => {
+            let report: Value =
+                serde_json::from_slice(&row.report_json).map_err(|_| CertFailure::Tampered {
+                    reason: "stored certification report_json is not valid JSON".to_owned(),
+                })?;
+            if !report.is_object() {
+                return Err(CertFailure::Tampered {
+                    reason: "stored certification report_json is not a JSON object".to_owned(),
+                });
+            }
+            return Err(match err {
+                StoreError::Unavailable { .. } => CertFailure::KeyringUnavailable {
+                    reason: err.to_string(),
+                },
+                other => CertFailure::Store(other),
+            });
+        }
+    };
+
+    let memo_digest = memo.map(|m| {
+        (
+            m,
+            super::preflight::certification_digest(&row, server, required_scope, attest_key),
+        )
+    });
+    if let Some((m, ref digest)) = memo_digest
+        && let Some(cached) = m.get(digest)
+    {
+        return Ok(cached);
+    }
+
     let report: Value =
         serde_json::from_slice(&row.report_json).map_err(|_| CertFailure::Tampered {
             reason: "stored certification report_json is not valid JSON".to_owned(),
@@ -108,15 +173,6 @@ pub(crate) fn verify_backend_certification(
             reason: "stored certification report_json is not a JSON object".to_owned(),
         });
     };
-
-    let attest_key = keyring
-        .load_long_lived_key(ATTEST_KEY)
-        .map_err(|err| match err {
-            StoreError::Unavailable { .. } => CertFailure::KeyringUnavailable {
-                reason: err.to_string(),
-            },
-            other => CertFailure::Store(other),
-        })?;
 
     // 1. Verify MAC integrity BEFORE checking outcome or scope so tampering is always `STORE_CORRUPT`.
     let report_mac = decode_report_mac(obj).ok_or_else(|| CertFailure::Tampered {
@@ -131,7 +187,7 @@ pub(crate) fn verify_backend_certification(
     let mut unsigned = obj.clone();
     unsigned.remove("mac");
     let canonical = canonical_json(&Value::Object(unsigned));
-    if verify_attest_mac(&attest_key, canonical.as_bytes(), &report_mac).is_err() {
+    if verify_attest_mac(attest_key, canonical.as_bytes(), &report_mac).is_err() {
         return Err(CertFailure::Tampered {
             reason: "certification report MAC does not verify under the keyring attest key"
                 .to_owned(),
@@ -201,11 +257,11 @@ pub(crate) fn verify_backend_certification(
     }
 
     // 3. Enforce required scope (`Space` never satisfies `Full`, D235).
-    if !Certification::verify_signed_for_scope(&report, &*attest_key, required_scope) {
+    if !Certification::verify_signed_for_scope(&report, attest_key, required_scope) {
         if required_scope == CertificationScope::Full
             && Certification::verify_signed_for_scope(
                 &report,
-                &*attest_key,
+                attest_key,
                 CertificationScope::Space,
             )
         {
@@ -242,13 +298,17 @@ pub(crate) fn verify_backend_certification(
         .and_then(|v| u32::try_from(v).ok())
         .unwrap_or(0);
 
-    Ok(VerifiedCertification {
+    let verified = VerifiedCertification {
         scope,
         at,
         suite_version,
         groups,
         cases,
-    })
+    };
+    if let Some((m, digest)) = memo_digest {
+        m.insert(digest, verified.clone());
+    }
+    Ok(verified)
 }
 
 fn decode_report_mac(obj: &serde_json::Map<String, Value>) -> Option<[u8; 32]> {

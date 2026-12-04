@@ -5,6 +5,7 @@
 use std::fmt::Write as _;
 
 use sha2::{Digest, Sha256};
+use tokio_postgres::types::Type;
 use tokio_postgres::{Client, GenericClient, IsolationLevel, Transaction};
 use umbel_store::{Rev, StoreError};
 
@@ -189,12 +190,12 @@ pub async fn begin_read_tx<'a>(
         TxAccess::Read(tokens) => format_bytea_array(tokens),
         _ => String::new(),
     };
-    tx.query_one(
+    tx.query_typed_one(
         "SELECT pg_catalog.set_config('search_path', 'pg_catalog, pg_temp', true), \
                 pg_catalog.set_config('default_transaction_read_only', 'on', true), \
                 pg_catalog.set_config('umbel.mode', $1, true), \
                 pg_catalog.set_config('umbel.reader', $2, true)",
-        &[&mode, &reader],
+        &[(&mode, Type::TEXT), (&reader, Type::TEXT)],
     )
     .await
     .map_err(|e| map_pg_error(&e))?;
@@ -227,11 +228,11 @@ pub async fn begin_write_tx<'a>(
         .await
         .map_err(|e| map_pg_error(&e))?;
     let mode_str = mode.as_str();
-    tx.query_one(
+    tx.query_typed_one(
         "SELECT pg_catalog.set_config('search_path', 'pg_catalog, pg_temp', true), \
                 pg_catalog.set_config('umbel.mode', $1, true), \
                 pg_catalog.set_config('umbel.reader', '', true)",
-        &[&mode_str],
+        &[(&mode_str, Type::TEXT)],
     )
     .await
     .map_err(|e| map_pg_error(&e))?;

@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 
+use tokio_postgres::types::Type;
 use umbel_store::StoreError;
 use zeroize::Zeroizing;
 
@@ -173,7 +174,7 @@ pub fn load_certification(
         let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
         let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
         let row = tx
-            .query_opt(
+            .query_typed_opt(
                 "SELECT system_identifier, outcome, report_json, mac, recorded_at \
                  FROM umbel_meta.certifications \
                  WHERE crate_name OPERATOR(pg_catalog.=) $1 \
@@ -183,12 +184,12 @@ pub fn load_certification(
                    AND server_major OPERATOR(pg_catalog.=) $5 \
                    AND suite_version OPERATOR(pg_catalog.=) $6",
                 &[
-                    &crate_name,
-                    &crate_version,
-                    &schema_i32,
-                    &server_product,
-                    &major_i32,
-                    &suite_i32,
+                    (&crate_name, Type::TEXT),
+                    (&crate_version, Type::TEXT),
+                    (&schema_i32, Type::INT4),
+                    (&server_product, Type::TEXT),
+                    (&major_i32, Type::INT4),
+                    (&suite_i32, Type::INT4),
                 ],
             )
             .await

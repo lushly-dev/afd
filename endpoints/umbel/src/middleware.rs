@@ -558,21 +558,9 @@ pub(crate) fn backend_certification_check(
                     Auth(CommandError),
                 }
                 let checked = crate::store::store_blocking(move || -> Result<(), PreflightErr> {
-                    if check_declared_separation {
-                        stores
-                            .check_declared_backends_separated()
-                            .map_err(PreflightErr::Cert)?;
-                    }
-                    if check_state {
-                        stores
-                            .check_state_backend_certified()
-                            .map_err(PreflightErr::Cert)?;
-                    }
-                    for space in &pg_spaces {
-                        stores
-                            .check_space_backend_certified(space)
-                            .map_err(PreflightErr::Cert)?;
-                    }
+                    stores
+                        .check_command_preflight(check_declared_separation, check_state, &pg_spaces)
+                        .map_err(PreflightErr::Cert)?;
                     for space in &move_spaces {
                         stores
                             .reconcile_space_on_open(space)

@@ -23,7 +23,8 @@ use umbel_store_postgres::{
     today_utc,
 };
 
-use super::cert::{CertFailure, VerifiedCertification, verify_backend_certification};
+use super::cert::{CertFailure, VerifiedCertification};
+use super::preflight::{check_separation_with_content_info, probe_content_info_for_separation};
 use super::{CertError, erasure_horizon_value, read_secret, resolve_path};
 use crate::host::HostError;
 use crate::store::{SpaceStores, codes};
@@ -385,50 +386,11 @@ pub(crate) fn check_separation_preserving_source(
     content_pool: &PgPool,
     keyring_pool: &PgPool,
 ) -> Result<KeyringSeparationReport, StoreError> {
-    let content_info = content_pool.probe_server_info().map_err(|err| match err {
-        StoreError::Invalid(msg) => StoreError::Invalid(format!(
-            "content cluster cannot read pg_control_system() under runtime role `{}` ({msg}); \
-             restore `GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO \"{}\"`",
-            content_pool.config().user(),
-            content_pool.config().user()
-        )),
-        other => other,
-    })?;
-    let keyring_info = keyring_pool.probe_server_info().map_err(|err| match err {
-        err @ StoreError::Unavailable { .. } => {
-            StoreError::Invalid(format!("{}: {err}", codes::KEYRING_UNAVAILABLE))
-        }
-        StoreError::Invalid(msg) => StoreError::Invalid(format!(
-            "keyring cluster cannot read pg_control_system() under runtime role `{}` ({msg}); \
-             restore `GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO \"{}\"`",
-            keyring_pool.config().user(),
-            keyring_pool.config().user()
-        )),
-        other => other,
-    })?;
-    if content_info.system_identifier.trim().is_empty()
-        || keyring_info.system_identifier.trim().is_empty()
-    {
-        return Err(StoreError::Invalid(
-            "pg_control_system() returned an empty system_identifier; \
-             restore `GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO <runtime_role>`"
-                .to_owned(),
-        ));
-    }
-    if content_info.system_identifier == keyring_info.system_identifier {
-        return Err(StoreError::Invalid(format!(
-            "keyring cluster and content cluster share system_identifier `{}`: \
-             the keyring must live on a separate PostgreSQL cluster (section 4.7)",
-            content_info.system_identifier
-        )));
-    }
-    Ok(KeyringSeparationReport {
-        content_system_id: content_info.system_identifier,
-        keyring_system_id: keyring_info.system_identifier,
-    })
+    let content_info = probe_content_info_for_separation(content_pool)?;
+    check_separation_with_content_info(&content_info, keyring_pool)
 }
 
-fn is_keyring_unavailable_store_error(err: &StoreError) -> Option<&str> {
+pub(super) fn is_keyring_unavailable_store_error(err: &StoreError) -> Option<&str> {
     match err {
         StoreError::Invalid(msg) => msg
             .strip_prefix(codes::KEYRING_UNAVAILABLE)
@@ -442,13 +404,15 @@ fn is_keyring_unavailable_store_error(err: &StoreError) -> Option<&str> {
 /// Field declaration order matters: `contexts` drops before `cache_dirs` so live `PgIndex`
 /// handles close before their private `inst-*` cache directories are removed.
 pub(crate) struct PgBackendHub {
-    workspace: Arc<Workspace>,
+    pub(super) workspace: Arc<Workspace>,
     read_only: bool,
     pools: Mutex<BTreeMap<String, PgPool>>,
     keyring: Mutex<Option<OpenedKeyring>>,
     contexts: Mutex<BTreeMap<String, PgSpaceContext>>,
     cache_dirs: Mutex<BTreeMap<String, InstanceCacheRoot>>,
     suspended_allocation_backends: Mutex<BTreeSet<String>>,
+    pub(super) preflight: super::preflight::PreflightCoalescer,
+    cert_memo: super::preflight::VerifiedCertMemo,
 }
 
 impl PgBackendHub {
@@ -466,6 +430,8 @@ impl PgBackendHub {
             contexts: Mutex::new(BTreeMap::new()),
             cache_dirs: Mutex::new(BTreeMap::new()),
             suspended_allocation_backends: Mutex::new(BTreeSet::new()),
+            preflight: super::preflight::PreflightCoalescer::default(),
+            cert_memo: super::preflight::VerifiedCertMemo::default(),
         }
     }
 
@@ -568,8 +534,33 @@ impl PgBackendHub {
         ),
         CertError,
     > {
-        let pool = self.pool_for(backend_id).map_err(CertError::Other)?;
-        let server = pool.probe_server_info().map_err(CertError::Other)?;
+        self.verify_backend_inner(backend_id, required_scope, None, false, None)
+    }
+
+    pub(super) fn verify_backend_inner(
+        &self,
+        backend_id: &str,
+        required_scope: CertificationScope,
+        pre_probed: Option<(PgPool, umbel_store::ServerInfo)>,
+        already_separated: bool,
+        preloaded_attest: Option<&mut super::preflight::LiveAttestSlot>,
+    ) -> Result<
+        (
+            PgPool,
+            Arc<Keyring>,
+            umbel_store::ServerInfo,
+            VerifiedCertification,
+        ),
+        CertError,
+    > {
+        let (pool, server) = match pre_probed {
+            Some(pair) => pair,
+            None => {
+                let pool = self.pool_for(backend_id).map_err(CertError::Other)?;
+                let server = pool.probe_server_info().map_err(CertError::Other)?;
+                (pool, server)
+            }
+        };
         check_server_support(&server, today_utc()).map_err(CertError::Other)?;
         let (keyring, kr_pool, _) = self.keyring().map_err(|err| match err {
             StoreError::Unavailable { .. } => CertError::KeyringUnavailable {
@@ -577,8 +568,8 @@ impl PgBackendHub {
             },
             other => CertError::Other(other),
         })?;
-        if let Some(kr_pool) = &kr_pool {
-            check_separation_preserving_source(&pool, kr_pool).map_err(|err| {
+        if !already_separated && let Some(kr_pool) = &kr_pool {
+            check_separation_with_content_info(&server, kr_pool).map_err(|err| {
                 if let Some(reason) = is_keyring_unavailable_store_error(&err) {
                     CertError::KeyringUnavailable {
                         reason: reason.to_owned(),
@@ -589,76 +580,27 @@ impl PgBackendHub {
             })?;
         }
         let _ = check_schema_version(&pool).map_err(CertError::Other)?;
-        let verified = verify_backend_certification(&pool, &keyring, &server, required_scope)
-            .map_err(|err| match err {
-                CertFailure::Uncertified { reason } => CertError::Uncertified {
-                    backend: backend_id.to_owned(),
-                    reason,
-                },
-                CertFailure::Tampered { reason } => CertError::Tampered {
-                    backend: backend_id.to_owned(),
-                    reason,
-                },
-                CertFailure::KeyringUnavailable { reason } => {
-                    CertError::KeyringUnavailable { reason }
-                }
-                CertFailure::Store(err) => CertError::Other(err),
-            })?;
-        Ok((pool, keyring, server, verified))
-    }
-
-    /// Check that the backend serving `space_id` is certified at `CertificationScope::Space` (and
-    /// passes MAC + separation + schema checks).
-    pub(crate) fn check_space_certified(&self, space_id: &SpaceId) -> Result<(), CertError> {
-        let backend_id = self.workspace.config().backends.backend_of(space_id);
-        if backend_id == crate::workspace::EMBEDDED_BACKEND {
-            return Ok(());
-        }
-        let _ = self.verify_backend(backend_id, CertificationScope::Space)?;
-        Ok(())
-    }
-
-    /// Check that `deployment.state` is certified at `CertificationScope::Full` (D235).
-    pub(crate) fn check_state_certified(&self, backend_id: &str) -> Result<(), CertError> {
-        let _ = self.verify_backend(backend_id, CertificationScope::Full)?;
-        Ok(())
-    }
-
-    /// Check runtime-role keyring separation for every declared PostgreSQL content backend
-    /// (including unassigned backends) so bare `Host::mcp_server()` embedders enforce the same
-    /// separation preflight as `umbel serve`, `Host::http_router()`, and `Host::http_server()`.
-    pub(crate) fn check_declared_backends_separated(&self) -> Result<(), CertError> {
-        let config = self.workspace.config();
-        if config.backends.backends.is_empty()
-            || !matches!(
-                config.backends.keyring,
-                Some(KeyringConfig::Postgres { .. })
-            )
-        {
-            return Ok(());
-        }
-        let (_, kr_pool, _) = self.keyring().map_err(|err| match err {
-            StoreError::Unavailable { .. } => CertError::KeyringUnavailable {
-                reason: err.to_string(),
+        let verified = super::cert::verify_backend_certification_memoized(
+            &pool,
+            &keyring,
+            &server,
+            required_scope,
+            Some(&self.cert_memo),
+            preloaded_attest,
+        )
+        .map_err(|err| match err {
+            CertFailure::Uncertified { reason } => CertError::Uncertified {
+                backend: backend_id.to_owned(),
+                reason,
             },
-            other => CertError::Other(other),
+            CertFailure::Tampered { reason } => CertError::Tampered {
+                backend: backend_id.to_owned(),
+                reason,
+            },
+            CertFailure::KeyringUnavailable { reason } => CertError::KeyringUnavailable { reason },
+            CertFailure::Store(err) => CertError::Other(err),
         })?;
-        let Some(kr_pool) = kr_pool else {
-            return Ok(());
-        };
-        for backend in &config.backends.backends {
-            let pool = self.pool_for(&backend.id).map_err(CertError::Other)?;
-            check_separation_preserving_source(&pool, &kr_pool).map_err(|err| {
-                if let Some(reason) = is_keyring_unavailable_store_error(&err) {
-                    CertError::KeyringUnavailable {
-                        reason: reason.to_owned(),
-                    }
-                } else {
-                    CertError::Other(err)
-                }
-            })?;
-        }
-        Ok(())
+        Ok((pool, keyring, server, verified))
     }
 
     /// Check whether a PostgreSQL space's schema is already initialized (purely read-only,

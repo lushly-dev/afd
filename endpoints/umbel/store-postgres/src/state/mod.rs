@@ -643,7 +643,7 @@ pub(crate) fn map_store_to_state(store: &'static str, err: StoreError) -> StateE
 /// Read PostgreSQL's `clock_timestamp()` in epoch milliseconds inside an open transaction.
 pub(crate) async fn query_clock_ms_tx(tx: &Transaction<'_>) -> Result<i64, StoreError> {
     let row = tx
-        .query_one(
+        .query_typed_one(
             "SELECT pg_catalog.floor(pg_catalog.date_part('epoch', pg_catalog.clock_timestamp()) * 1000)::bigint",
             &[],
         )
@@ -654,7 +654,7 @@ pub(crate) async fn query_clock_ms_tx(tx: &Transaction<'_>) -> Result<i64, Store
 
 async fn query_clock_ms_client(client: &tokio_postgres::Client) -> Result<i64, StoreError> {
     let row = client
-        .query_one(
+        .query_typed_one(
             "SELECT pg_catalog.floor(pg_catalog.date_part('epoch', pg_catalog.clock_timestamp()) * 1000)::bigint",
             &[],
         )
@@ -686,7 +686,7 @@ pub(crate) async fn read_state_head(
         s = schema.as_str()
     );
     let row = tx
-        .query_opt(&sql, &[])
+        .query_typed_opt(&sql, &[])
         .await
         .map_err(|e| map_pg_error(&e))?
         .ok_or_else(|| StoreError::Corrupt(format!("missing {}.head row", schema.as_str())))?;
@@ -704,7 +704,7 @@ pub(crate) async fn lock_state_head(
         s = schema.as_str()
     );
     let row = tx
-        .query_opt(&sql, &[])
+        .query_typed_opt(&sql, &[])
         .await
         .map_err(|e| map_pg_error(&e))?
         .ok_or_else(|| StoreError::Corrupt(format!("missing {}.head row", schema.as_str())))?;
@@ -724,7 +724,7 @@ pub(crate) async fn lock_state_head_no_key_update(
         s = schema.as_str()
     );
     let row = tx
-        .query_opt(&sql, &[])
+        .query_typed_opt(&sql, &[])
         .await
         .map_err(|e| map_pg_error(&e))?
         .ok_or_else(|| StoreError::Corrupt(format!("missing {}.head row", schema.as_str())))?;
@@ -744,7 +744,7 @@ pub(crate) async fn key_share_state_head(
         s = schema.as_str()
     );
     let row = tx
-        .query_opt(&sql, &[])
+        .query_typed_opt(&sql, &[])
         .await
         .map_err(|e| map_pg_error(&e))?
         .ok_or_else(|| StoreError::Corrupt(format!("missing {}.head row", schema.as_str())))?;
@@ -763,7 +763,7 @@ pub(crate) async fn share_state_head(
         s = schema.as_str()
     );
     let row = tx
-        .query_opt(&sql, &[])
+        .query_typed_opt(&sql, &[])
         .await
         .map_err(|e| map_pg_error(&e))?
         .ok_or_else(|| StoreError::Corrupt(format!("missing {}.head row", schema.as_str())))?;

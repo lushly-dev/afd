@@ -124,6 +124,8 @@ mod plugin_mounted;
 #[cfg(feature = "cli")]
 mod plugin_scaffold;
 mod plugin_spaces;
+#[cfg(all(feature = "store-postgres", feature = "cli"))]
+mod preflight_hardening;
 mod principal_v1;
 #[cfg(feature = "cli")]
 mod process;
