@@ -348,6 +348,11 @@ where
             dir,
             name,
             plugins,
+            grant_access,
+            person,
+            person_page,
+            decision_ttl_s,
+            first_class_tools,
             dry_run,
         } => {
             let dir = environment.cwd.join(dir.unwrap_or_default());
@@ -355,6 +360,11 @@ where
                 dir: &dir,
                 name: name.as_deref(),
                 plugins: &plugins,
+                grant_access: &grant_access,
+                person: person.as_deref(),
+                person_page: person_page.as_deref(),
+                decision_ttl_s,
+                first_class_tools: &first_class_tools,
                 dry_run,
                 bin_name: &init_name,
             };

@@ -186,7 +186,7 @@ fn the_skill_sets_up_capture_on_a_temporary_home() {
     let mut walked: Vec<&Vec<String>> = Vec::new();
     let find = |list: &'static str, all: &[Vec<String>], needle: &str| -> usize {
         all.iter()
-            .position(|words| words.iter().any(|w| w.contains(needle)))
+            .position(|words| words.iter().any(|w| w == needle))
             .unwrap_or_else(|| panic!("the skill runs no {list} command with {needle}"))
     };
 
@@ -469,22 +469,12 @@ fn inits<'a>(
     (dry, write)
 }
 
-/// The skill's one TOML block: the lines for ideas that it appends to what `init` writes.
-fn ideas_lines() -> &'static str {
-    let blocks: Vec<&str> = SKILL
-        .split("```toml\n")
-        .skip(1)
-        .map(|block| block.split_once("```").unwrap().0)
-        .collect();
-    assert_eq!(blocks.len(), 1, "{blocks:?}");
-    blocks[0]
-}
-
-/// The skill with ideas, walked as written on a temporary home: the dry run and `init` with
-/// `ideas` last, the lines appended by hand into the table `init` writes last, a healthy doctor
-/// that warns about the page, all three plugins loaded, the server with the first-class tools,
-/// the skill's own checks, then the agent's first use over MCP: a capture of invented statements
-/// the person at a terminal reads too, and a match that finds them.
+/// The skill with ideas, walked as written on a temporary home: the dry run and `init` with the
+/// options an Ideas instance needs, each written into its own table with nothing appended
+/// (#4023), a healthy doctor that warns about the page, all three plugins loaded, the server
+/// with the first-class tools, the skill's own checks, then the agent's first use over MCP: a
+/// capture of invented statements the person at a terminal reads too, and a match that finds
+/// them.
 #[test]
 fn the_skill_sets_up_ideas_on_a_temporary_home() {
     let home = tempfile::tempdir().unwrap();
@@ -501,49 +491,59 @@ fn the_skill_sets_up_ideas_on_a_temporary_home() {
         found[0]
     };
 
-    // 3. Write the workspace: the dry run writes nothing and ends in `ideas`' write grant, so
-    // the appended lines' first key lands in it; `init` writes the same, and the lines go after.
+    // 3. Write the workspace: one command, the dry run first, which writes nothing; `init` writes
+    // what it printed, and nothing is appended. The skill's yes covers the whole file.
     let (dry, write) = inits(&first, &ws, "memory,context,ideas");
+    let options = [
+        "--grant-access",
+        "ideas.records_write=space",
+        "--person",
+        "human:local",
+        "--person-page",
+        "127.0.0.1:7421",
+        "--decision-ttl-s",
+        "3600",
+        "--first-class-tools",
+        "ideas-capture,ideas-ask,ideas-guide,memory-remember",
+    ];
+    assert_eq!(write[4..], options, "{write:?}");
+    assert_eq!(dry[4..dry.len() - 1], options, "{dry:?}");
+    assert!(!SKILL.contains("```toml"), "the skill appends no TOML");
     let (code, out, err) = first_party(dry, false);
     assert_eq!(code, 0, "{out}{err}");
     let printed = json_of(dry, &out, &err)["data"]["toml"]
         .as_str()
         .unwrap()
         .to_owned();
-    assert!(
-        printed.ends_with("\n[plugins.ideas.grants.records_write]\nallow = [\"main\"]\n"),
-        "{printed}"
-    );
     assert!(!ws.exists(), "--dry-run wrote {}", ws.display());
-    // The skill has the agent check that ending before it appends, since another order puts the
-    // line in another plugin's grant (memory's, for `context,ideas,memory`), where it is valid.
-    let prose = SKILL.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(
-        prose.contains(
-            "check the dry run's output ends with the table `[plugins.ideas.grants.records_write]`. If it ends with any other table, stop"
-        ),
-        "the skill does not check where the appended lines land"
-    );
     let (code, out, err) = first_party(write, false);
     assert_eq!(code, 0, "{out}{err}");
     let config = ws.join("umbel.toml");
     assert_eq!(std::fs::read_to_string(&config).unwrap(), printed);
-    let lines = ideas_lines();
-    let mut file = std::fs::OpenOptions::new()
-        .append(true)
-        .open(&config)
-        .unwrap();
-    std::io::Write::write_all(&mut file, lines.as_bytes()).unwrap();
-    drop(file);
-    let written: toml::Table = std::fs::read_to_string(&config).unwrap().parse().unwrap();
-    let grant = &written["plugins"]["ideas"]["grants"]["records_write"];
-    assert_eq!(grant["default_access"].as_str(), Some("space"), "{written}");
+    let written: toml::Table = printed.parse().unwrap();
+    let plugins = &written["plugins"];
+    assert_eq!(
+        plugins["ideas"]["grants"]["records_write"]["default_access"].as_str(),
+        Some("space"),
+        "{written}"
+    );
+    assert_eq!(
+        plugins["memory"]["grants"]["memory_write"].get("default_access"),
+        None,
+        "memory's sharing is unchanged: {written}"
+    );
     assert_eq!(
         written["spaces"]["main"]["person"].as_str(),
         Some("human:local"),
         "the person the local agent acts for: {written}"
     );
     assert_eq!(written["principal"]["on_behalf_of"].as_str(), Some("local"));
+    assert_eq!(written["person"]["decision_ttl_s"].as_integer(), Some(3600));
+    assert_eq!(
+        written["person"]["local"]["bind"].as_str(),
+        Some("127.0.0.1:7421")
+    );
+    assert_eq!(written["person"]["local"]["enabled"].as_bool(), Some(true));
     walked.extend([dry, write]);
 
     // 4. Check: healthy, with the page's warning the skill tells the person about.

@@ -56,6 +56,25 @@ pub(crate) enum Verb {
         /// workspace each one's write grants are allowed for the default space.
         #[arg(long, value_delimiter = ',', value_name = "LIST")]
         plugins: Vec<String>,
+        /// Set the default access (private or space) of a write grant of a plugin in --plugins,
+        /// such as <plugin>.records_write=space; repeat for another grant.
+        #[arg(long, value_name = "PLUGIN.GRANT=ACCESS")]
+        grant_access: Vec<String>,
+        /// The person whose decisions give standing in the default space, human:<id>
+        /// ([spaces.main] person).
+        #[arg(long, value_name = "PRINCIPAL")]
+        person: Option<String>,
+        /// Enable the local person page on this loopback address ([person.local]).
+        #[arg(long, value_name = "ADDR")]
+        person_page: Option<String>,
+        /// How long a person decision lasts, in seconds, 60 to 86400 ([person]
+        /// decision_ttl_s; 600 when absent).
+        #[arg(long, value_name = "SECONDS")]
+        decision_ttl_s: Option<u64>,
+        /// The tools an MCP client sees first, comma-separated, at most eight: commands of the
+        /// plugins in --plugins or the host's own ([mcp] first_class_tools).
+        #[arg(long, value_delimiter = ',', value_name = "LIST")]
+        first_class_tools: Vec<String>,
         /// Print the umbel.toml it would write, grants included, and write nothing.
         #[arg(long)]
         dry_run: bool,

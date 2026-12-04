@@ -290,13 +290,19 @@ pub(super) struct SpaceStanding {
     pub(super) meaning: Option<MeaningConfig>,
 }
 
+/// Whether `text` may be a space's `person`: a principal string `human:<id>`. `init --person`
+/// checks its value with it too (#4023).
+pub(crate) fn is_space_person(text: &str) -> bool {
+    parse_principal(text).is_ok_and(|(kind, _)| kind == "human")
+}
+
 /// `person`, `verified_admits` and `[meaning]` of the space table `entry`.
 pub(super) fn space_standing(entry: &Table, key: &str) -> Result<SpaceStanding, WorkspaceError> {
     let reader = Reader::new(Some(entry), key);
     let at = |name: &str| format!("{key}.{name}");
     let person = reader.string("person")?;
     if let Some(person) = &person
-        && !parse_principal(person).is_ok_and(|(kind, _)| kind == "human")
+        && !is_space_person(person)
     {
         return Err(WorkspaceError::config_invalid(
             &at("person"),

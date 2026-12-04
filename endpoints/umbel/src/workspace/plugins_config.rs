@@ -117,6 +117,25 @@ pub(crate) fn is_collection_level(grant: &str) -> bool {
     matches!(grant, "content_write" | "documents_write")
 }
 
+/// The keys a `grants.<grant>` table holds in configuration `version`.
+fn grant_keys(grant: &str, version: u32) -> &'static [&'static str] {
+    match (grant, version) {
+        ("memory_write", 5..) => MEMORY_WRITE_GRANT_KEYS_V5,
+        ("memory_write", _) => MEMORY_WRITE_GRANT_KEYS,
+        ("records_write", 9..) => RECORDS_WRITE_GRANT_KEYS_V9,
+        ("records_write", 6..) => RECORDS_WRITE_GRANT_KEYS_V6,
+        _ => GRANT_KEYS,
+    }
+}
+
+/// Whether the table of the write grant `grant` takes `default_access` in the configuration
+/// version `init` writes (`init --grant-access`, #4023): `memory_write` and `records_write`.
+#[cfg(feature = "cli")]
+pub(crate) fn takes_default_access(grant: &str) -> bool {
+    crate::plugins::needs_allow_list(grant)
+        && grant_keys(grant, super::CONFIG_VERSION).contains(&"default_access")
+}
+
 /// The component limits.
 pub(super) const LIMITS_KEYS: &[&str] = &["fuel", "timeout_ms", "memory_bytes", "table_elements"];
 
@@ -163,12 +182,20 @@ pub enum DefaultAccess {
 }
 
 impl DefaultAccess {
+    /// Both, in the order above.
+    pub const ALL: [Self; 2] = [Self::Private, Self::Space];
+
     /// The configuration spelling.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Private => "private",
             Self::Space => "space",
         }
+    }
+
+    /// The access spelled `text`, if any.
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|access| access.as_str() == text)
     }
 }
 
@@ -672,13 +699,7 @@ fn allow_lists(
                 "must be a table with an allow list",
             ));
         };
-        let known = match (grant.as_str(), version) {
-            ("memory_write", 5..) => MEMORY_WRITE_GRANT_KEYS_V5,
-            ("memory_write", _) => MEMORY_WRITE_GRANT_KEYS,
-            ("records_write", 9..) => RECORDS_WRITE_GRANT_KEYS_V9,
-            ("records_write", 6..) => RECORDS_WRITE_GRANT_KEYS_V6,
-            _ => GRANT_KEYS,
-        };
+        let known = grant_keys(grant, version);
         if let Some(unknown) = entry.keys().find(|k| !known.contains(&k.as_str())) {
             return Err(WorkspaceError::config_invalid(
                 &format!("{grant_key}.{unknown}"),
@@ -861,16 +882,14 @@ fn parse_records_writers(
 
 /// `default_access` of a grant table: `private` (the default) or `space`.
 fn default_access(entry: &Table, grant_key: &str) -> Result<DefaultAccess, WorkspaceError> {
-    match Reader::new(Some(entry), grant_key)
-        .string("default_access")?
-        .as_deref()
-    {
-        None | Some("private") => Ok(DefaultAccess::Private),
-        Some("space") => Ok(DefaultAccess::Space),
-        Some(_) => Err(WorkspaceError::config_invalid(
-            &format!("{grant_key}.default_access"),
-            "must be \"private\" or \"space\"",
-        )),
+    match Reader::new(Some(entry), grant_key).string("default_access")? {
+        None => Ok(DefaultAccess::Private),
+        Some(text) => DefaultAccess::parse(&text).ok_or_else(|| {
+            WorkspaceError::config_invalid(
+                &format!("{grant_key}.default_access"),
+                "must be \"private\" or \"space\"",
+            )
+        }),
     }
 }
 
