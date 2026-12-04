@@ -416,14 +416,21 @@ describe('the command line release.yml runs', () => {
 	});
 });
 
-/** The steps of release.yml's `release` job, in order: [{ name, text }]. */
-function releaseSteps() {
+/** release.yml's jobs by id: { [id]: text }. */
+function releaseJobs() {
 	const text = readFileSync(join(root, '.github/workflows/release.yml'), 'utf8');
-	const start = text.indexOf('\n  release:\n');
-	const end = text.indexOf('\n  recover:\n');
-	assert.ok(start > 0 && end > start, 'release.yml has a release job followed by recover');
-	return text
-		.slice(start, end)
+	const body = text.slice(text.indexOf('\njobs:\n'));
+	const starts = [...body.matchAll(/\n {2}([a-z][\w-]*):\n/g)];
+	return Object.fromEntries(
+		starts.map((match, index) => [match[1], body.slice(match.index, starts[index + 1]?.index)])
+	);
+}
+
+/** The steps of release.yml's `version-prs` job, in order: [{ name, text }]. */
+function releaseSteps() {
+	const job = releaseJobs()['version-prs'];
+	assert.ok(job, 'release.yml has a version-prs job');
+	return job
 		.split(/\n(?= {6}- )/)
 		.slice(1)
 		.map((step) => ({ name: /^\s+(?:- )?name: (.+)$/m.exec(step)?.[1] ?? '', text: step }));
@@ -441,11 +448,59 @@ describe('release.yml', () => {
 	const PRE_PR = 'Update npm-prerelease release PR';
 	const condition = (name) => /^\s+if: (.+)$/m.exec(steps[at(name)].text)?.[1];
 
-	it('updates npm-main and npm-prerelease version PRs after the release PR token and tag push', () => {
-		assert.ok(at('Configure release tag author') < at(MAIN_PR));
-		assert.ok(at('Push release tags and create GitHub Releases') < at(MAIN_PR));
+	it('updates npm-main and npm-prerelease version PRs after the release PR token and the release job', () => {
 		assert.ok(at('Create release pull request token') < at(MAIN_PR));
 		assert.ok(at('Create release pull request token') < at(PRE_PR));
+		const jobs = releaseJobs();
+		const versionPrs = jobs['version-prs'];
+		assert.match(versionPrs, /^ {4}needs: \[hosts-needed, release\]$/m);
+		// The release job pushes its tags before it finishes, and so before any version PR moves.
+		const release = jobs.release;
+		assert.ok(release.indexOf('- name: Configure release tag author') >= 0);
+		assert.ok(release.indexOf('- name: Push release tags and create GitHub Releases') >= 0);
+		// A held or unpublished release stops the refresh, as it did when both lived in one job:
+		// a failed preflight leaves `publishable` empty, so its own result must be checked too.
+		assert.match(versionPrs, /needs\.hosts-needed\.result == 'success' &&/);
+		assert.match(versionPrs, /needs\.release\.result == 'success' \|\|/);
+		assert.match(
+			versionPrs,
+			/needs\.release\.result == 'skipped' && needs\.hosts-needed\.outputs\.publishable != 'true'/
+		);
+		assert.doesNotMatch(jobs.release, /release-version-pr\.mjs/);
+	});
+
+	it('waits for the npm environment only with publishable intent (#4037)', () => {
+		const jobs = releaseJobs();
+		assert.doesNotMatch(jobs['version-prs'], /environment:|id-token/);
+		assert.doesNotMatch(jobs['hosts-needed'], /environment:|id-token/);
+		assert.match(jobs.release, /^ {6}needs\.hosts-needed\.outputs\.publishable == 'true' &&$/m);
+		// The claim and the intent are read, and a held publication fails, before the environment.
+		assert.match(jobs['hosts-needed'], /release-claim\.mjs inspect/);
+		assert.match(jobs['hosts-needed'], /registry versions exist without verified finalization/);
+		assert.match(
+			jobs['hosts-needed'],
+			/publishable: \$\{\{ steps\.intent\.outputs\.publishable \}\}/
+		);
+	});
+
+	it("leaves every Release job out of the factory lane's main health (botcore.toml)", () => {
+		// The lane reads job check runs apart from `workflow: Release`: a job it does not exclude
+		// times out its watch while it waits for approval, or pauses the lane as main-broken.
+		const toml = readFileSync(join(root, 'botcore.toml'), 'utf8');
+		const block = /^main_checks = \[\n([\s\S]*?)^\]/m.exec(toml)?.[1] ?? '';
+		const excluded = [...block.matchAll(/^\s*"!(.+)",?$/gm)].map((match) => match[1]);
+		const glob = (pattern) =>
+			new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`);
+		const names = Object.values(releaseJobs()).map((job) =>
+			/^ {4}name: (.+)$/m.exec(job)[1].replace(/\$\{\{[^}]+\}\}/g, 'x')
+		);
+		assert.ok(names.length >= 5, 'release.yml has its jobs');
+		for (const name of names) {
+			assert.ok(
+				excluded.some((pattern) => glob(pattern).test(name)),
+				`botcore.toml main_checks must exclude the "${name}" job`
+			);
+		}
 	});
 
 	it('gates each route on its own selection output, runs npm-prerelease independently of npm-main, and lets neither fail quietly', () => {

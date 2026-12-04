@@ -205,9 +205,10 @@ revalidate_paths = [
 # ci-ok runs on pull requests only: after a merge that was not validated again, main is red when a
 # check run on its merge commit fails, apart from publishing and deploying.
 main_checks = [
-    "!Version or Publish",
+    "!Read npm release state",
+    "!Publish",
+    "!Version PRs",
     "!Reconcile held npm publication",
-    "!Select prebuilt hosts",
     "!Specimen host (*",
     "!deploy",
     "!Publish to *",

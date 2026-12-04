@@ -23,29 +23,40 @@ env:
   LEFTHOOK: '0'
 
 jobs:
+  # Reads the durable claim and the committed intent without the npm environment, whose required
+  # reviewer would otherwise hold every push run (#4037). It holds the run as the release job does:
+  # a pending or failed claim, or registry versions without a verified finalization, fail here, so
+  # neither the release job nor the version PRs run. Only a run with publishable intent goes on to
+  # the release job and waits for approval; that job reads both again before it publishes.
   # An approved release of Specimen publishes its prebuilt native hosts with the core, at its
-  # version, and each must be built on its own platform. This reads the same committed intent the
-  # release job does and decides only whether to build them; the release job decides again and
-  # fails if a host it needs is missing.
+  # version, and each must be built on its own platform, so this also decides whether to build
+  # them; the release job decides again and fails if a host it needs is missing.
   hosts-needed:
     if: github.event_name == 'push'
-    name: Select prebuilt hosts
+    name: Read npm release state
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
+      statuses: read
     outputs:
+      publishable: ${{ steps.intent.outputs.publishable }}
       specimen: ${{ steps.intent.outputs.specimen }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/setup-node-pnpm
+      - name: Inspect durable publication claim
+        run: node scripts/release-claim.mjs inspect --output "$RUNNER_TEMP/npm-claim-status.json"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Inspect approved npm release intent
         id: intent
         run: |
           node scripts/release-control.mjs intent-status --output "$RUNNER_TEMP/npm-intent-status.json"
-          node --input-type=module -e 'import fs from "node:fs"; const status = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/npm-intent-status.json`)); fs.appendFileSync(process.env.GITHUB_OUTPUT, `specimen=${status.publishable && status.selectedUnits.includes("specimen")}\n`);'
+          node --input-type=module -e 'import fs from "node:fs"; const status = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/npm-intent-status.json`)); const claim = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/npm-claim-status.json`)); if (status.state === "fulfilled" && claim.state !== "succeeded") throw new Error("Publication held: registry versions exist without verified finalization"); if (status.publishable && claim.state === "succeeded") throw new Error("Publication held: completed claim disagrees with registry"); fs.appendFileSync(process.env.GITHUB_OUTPUT, `publishable=${status.publishable}\nspecimen=${status.publishable && status.selectedUnits.includes("specimen")}\n`);'
 
   # Built on the images specimen.yml's host-packages job checks them on (Linux links glibc 2.35),
   # with no build cache, and staged through stage.mjs, which reads each binary's header.
@@ -100,12 +111,14 @@ jobs:
 
   release:
     needs: [hosts-needed, specimen-hosts]
-    # Runs when no host was needed, and never after a host build failed.
+    # Runs only with publishable intent, so only such a run waits for the npm environment's
+    # approval (#4037); when no host was needed or every host built, never after a failed build.
     if: >-
       github.event_name == 'push' && !cancelled() &&
       needs.hosts-needed.result == 'success' &&
+      needs.hosts-needed.outputs.publishable == 'true' &&
       contains(fromJSON('["success", "skipped"]'), needs.specimen-hosts.result)
-    name: Version or Publish
+    name: Publish
     runs-on: ubuntu-latest
     timeout-minutes: 45
     # npm trusted publishers name this environment, which deploys only from main (platform-releases.md).
@@ -253,6 +266,34 @@ jobs:
             ${{ runner.temp }}/npm-plan.json.artifacts/
           if-no-files-found: warn
           retention-days: 30
+
+  # Refreshes the version pull requests on every push, without the npm environment: they publish
+  # nothing, and its required reviewer would otherwise hold each refresh (#4037). After a publish
+  # it runs once the release job has finished; it never runs after a held claim, nor when
+  # publishable intent was not published (a failed host build or release job).
+  version-prs:
+    needs: [hosts-needed, release]
+    if: >-
+      github.event_name == 'push' && !cancelled() &&
+      needs.hosts-needed.result == 'success' &&
+      (needs.release.result == 'success' ||
+      (needs.release.result == 'skipped' && needs.hosts-needed.outputs.publishable != 'true'))
+    name: Version PRs
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js and pnpm
+        uses: ./.github/actions/setup-node-pnpm
+        with:
+          registry-url: 'https://registry.npmjs.org'
 
       - name: Select pending release batches
         id: selection
