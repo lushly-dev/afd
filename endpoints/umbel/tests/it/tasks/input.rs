@@ -5,6 +5,10 @@
 //! approval or a question is shown, and answered, only by a caller who may act on the task's
 //! input.
 //!
+//! A plugin's gated command (manifest version 8, D241) asks the same way: a compiled plugin's
+//! confirmation is asked in its task and answered or declined, and its approval is refused at
+//! once and kept, as an embedder's.
+//!
 //! A hosted mode holds `mcp.approvals` at `enforce` (a person is proved on the person page, never
 //! through form elicitation), so an approval's task is refused at once rather than asked.
 use super::*;
@@ -593,4 +597,196 @@ async fn a_task_that_asks_nothing_keeps_no_input() {
         "{after:?}"
     );
     assert!(!after.approval_refusal, "{after:?}");
+}
+
+// ─── A plugin's gated task (manifest version 8, D241) ────────────────────────────────────────
+
+const ASKER: &str = r#"manifest_version = 8
+protocol = 1
+
+[plugin]
+id = "asker"
+title = "Asker"
+version = "0.1.0"
+description = "A plugin whose gated commands may run as tasks that ask their person."
+kind = "compiled"
+domains = ["asker"]
+
+[[commands]]
+name = "asker-confirm"
+description = "Echo a note once the person confirms."
+effects = ["plugin-state"]
+input_schema = { type = "object", properties = { space = { type = "string" }, note = { type = "string" } }, additionalProperties = false }
+confirm_prompt = "Run the asker's job?"
+task = "optional"
+
+[[commands]]
+name = "asker-approve"
+description = "Echo a note once an approver approves."
+effects = ["plugin-state"]
+input_schema = { type = "object", properties = { space = { type = "string" }, note = { type = "string" } }, additionalProperties = false }
+approval = "required"
+task = "optional"
+"#;
+
+/// The `asker` plugin: its two gated commands echo their note.
+struct Asker;
+
+impl Plugin for Asker {
+    fn manifest(&self) -> &'static str {
+        ASKER
+    }
+
+    fn handle(&self, _name: &str, input: Value, _cx: &mut Cx) -> Outcome {
+        umbel_sdk::success(json!({ "note": input["note"] }))
+    }
+}
+
+/// Two hosts with the tasker workspace's plugins and `asker` enabled and compiled in.
+async fn asker_world() -> World {
+    World::start_plugins(
+        "[plugins]\nenabled = [\"tasker\", \"piper\", \"asker\"]\n\n[plugins.tasker.grants.index_write]\nallow = [\"main\"]\n",
+        "",
+        "config_version = 5",
+        |builder| builder.with_compiled(umbel::plugins::sdk(Asker)),
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plugin_s_confirmation_is_asked_in_its_task_and_runs_once_confirmed() {
+    let world = asker_world().await;
+    let ada = bearer(&world.token("ada", "app"));
+    // The server asks: it advertises `tasks` 1.1, and the command may be a task.
+    let discover = rpc(&world.a.client, "server/discover", json!({}), true, &ada).await;
+    assert_eq!(
+        contract_tasks(&discover.json()["result"]),
+        json!({ "version": "1.1" }),
+        "{}",
+        discover.text
+    );
+    let detail = inline(
+        &rpc(
+            &world.a.client,
+            "tools/call",
+            json!({ "name": "afd-detail", "arguments": { "command": ["asker-confirm"] } }),
+            true,
+            &ada,
+        )
+        .await,
+    );
+    assert_eq!(detail["data"][0]["task"], json!("optional"), "{detail}");
+    let id = id_of(
+        &call_asking_with(
+            &world.a.client,
+            &ada,
+            "asker-confirm",
+            json!({ "note": "Signed off" }),
+        )
+        .await,
+    );
+    let (body, key) = asked(&world.b.client, &id, &ada).await;
+    assert_eq!(
+        body["result"]["statusMessage"],
+        json!("Waiting for confirmation of 'asker-confirm'"),
+        "{body}"
+    );
+    assert!(key.starts_with("confirm-"), "{key}");
+    assert_eq!(
+        body["result"]["inputRequests"][&key]["params"]["message"],
+        json!("Run the asker's job?"),
+        "{body}"
+    );
+    assert!(kept(world.dir.path(), &id).question);
+    let accept = json!({ "action": "accept", "content": { "confirm": true } });
+    let reply = answer(&world.b.client, &id, &key, accept, &ada).await;
+    assert_eq!(reply.status, 200, "{}", reply.text);
+    assert!(reply.json()["error"].is_null(), "{}", reply.text);
+    let result = task_result(&finished(&world.a.client, &id, &ada).await);
+    assert_eq!(result["success"], json!(true), "{result}");
+    assert_eq!(result["data"]["note"], json!("Signed off"), "{result}");
+    assert_eq!(
+        kept(world.dir.path(), &id).handler_started,
+        Some(true),
+        "the plugin's handler ran"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plugin_s_declined_confirmation_finishes_its_task_without_running_it() {
+    let world = asker_world().await;
+    let ada = bearer(&world.token("ada", "app"));
+    let id = id_of(
+        &call_asking_with(
+            &world.a.client,
+            &ada,
+            "asker-confirm",
+            json!({ "note": "Not signed off" }),
+        )
+        .await,
+    );
+    let (_, key) = asked(&world.a.client, &id, &ada).await;
+    let reply = answer(
+        &world.b.client,
+        &id,
+        &key,
+        json!({ "action": "decline" }),
+        &ada,
+    )
+    .await;
+    assert_eq!(reply.status, 200, "{}", reply.text);
+    let result = task_result(&finished(&world.b.client, &id, &ada).await);
+    assert_eq!(result["success"], json!(false), "{result}");
+    assert_eq!(
+        result["error"]["code"],
+        json!("CONFIRMATION_DECLINED"),
+        "{result}"
+    );
+    assert!(
+        result["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("The command did not run"),
+        "{result}"
+    );
+    assert_eq!(kept(world.dir.path(), &id).handler_started, Some(false));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plugin_s_approval_task_is_refused_at_once_and_kept_as_an_embedder_s() {
+    let world = asker_world().await;
+    let ada = approver(&world);
+    let id = id_of(
+        &call_asking_with(
+            &world.a.client,
+            &ada,
+            "asker-approve",
+            json!({ "space": "main", "note": "Refund" }),
+        )
+        .await,
+    );
+    let result = task_result(&finished(&world.b.client, &id, &ada).await);
+    assert_eq!(result["success"], json!(false), "{result}");
+    assert_eq!(
+        result["error"]["code"],
+        json!("APPROVAL_REQUIRED"),
+        "{result}"
+    );
+    assert!(
+        result["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("The command did not run"),
+        "{result}"
+    );
+    assert_eq!(
+        kept(world.dir.path(), &id),
+        Kept {
+            handler_started: Some(false),
+            snapshot: true,
+            question: false,
+            answer: false,
+            approval_refusal: true,
+        }
+    );
 }

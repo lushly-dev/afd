@@ -139,12 +139,12 @@ fn versions_1_to_6_name_and_refuse_the_key() {
 
 #[test]
 fn version_7_keeps_every_earlier_key_and_reservation() {
-    assert_eq!(umbel::MANIFEST_VERSION, 7);
-    assert_eq!(umbel::MANIFEST_VERSIONS, [1, 2, 3, 4, 5, 6, 7]);
-    let error = parse(&head(8, "compiled", "")).unwrap_err();
+    assert_eq!(umbel::MANIFEST_VERSION, 8);
+    assert_eq!(umbel::MANIFEST_VERSIONS, [1, 2, 3, 4, 5, 6, 7, 8]);
+    let error = parse(&head(9, "compiled", "")).unwrap_err();
     assert_eq!(error.code(), "PLUGIN_PROTOCOL_UNSUPPORTED");
     assert!(
-        error.suggestion().contains("manifest versions 1 to 7"),
+        error.suggestion().contains("manifest versions 1 to 8"),
         "{error}"
     );
     // Version 6's records, in a version 7 manifest.

@@ -1,6 +1,7 @@
-//! `umbel-plugin.toml`, manifest versions 1 to 7 (specification section 2, D37; phase 2 section
+//! `umbel-plugin.toml`, manifest versions 1 to 8 (specification section 2, D37; phase 2 section
 //! 3.4, D54; phase 3 section 2.3; phase 4 section 2.2, in [`v4`]; phase 5 section 2.3, in [`v5`];
-//! the records host specification section 2, in [`v6`]; phase 1 section 8.7, in [`v7`]).
+//! the records host specification section 2, in [`v6`]; phase 1 section 8.7, in [`v7`]; D241, in
+//! [`v8`]).
 //!
 //! [`Manifest::parse`] reads and validates the text; [`Manifest::validate_files`] checks what it
 //! names on disk; [`Manifest::load`] does both for a plugin directory. Every failure is a
@@ -31,6 +32,7 @@ mod v4;
 mod v5;
 mod v6;
 mod v7;
+mod v8;
 mod versioned;
 
 pub use v4::PipelineResult;
@@ -1546,9 +1548,13 @@ fn command(
             effects: &effects,
             expose: &expose,
             journal: journal.as_ref(),
-            confirm_prompt: confirm_prompt.is_some(),
-            approval: approval.is_gated(),
-            authority_prompt: authority_prompt.is_some(),
+            gates: v8::Gates {
+                manifest_version: table.manifest_version,
+                confirm_prompt: confirm_prompt.is_some(),
+                approval: approval.is_gated(),
+                authority_prompt: authority_prompt.is_some(),
+                require_human,
+            },
         },
     )?;
     // Refused on a component command (D191): `authority_prompt` is for memory writes, which a

@@ -31,7 +31,8 @@
 //!   that any of its steps is not exposed to is `PLUGIN_MANIFEST_INVALID`, naming the step. A
 //!   pipeline of manifest versions 1 to 3 keeps phase 1's exposure to every surface, unchecked.
 //! - **Task and person** (manifest version 5, phase 5 section 2.3). A pipeline's `task` is admitted
-//!   only when every step's own `task` is not `never`; its `person` only when every step is a
+//!   only when every step's own `task` is not `never` and no step is gated (a gated step of
+//!   manifest version 8 is a task only on its own); its `person` only when every step is a
 //!   `require-human` command whose assurance it admits (as strong on each surface, and naming MCP
 //!   only when the step does). Otherwise `PLUGIN_MANIFEST_INVALID`, naming the step.
 //!
@@ -90,8 +91,11 @@ pub(crate) struct Known {
     pub authority_prompt: Option<String>,
     /// The interfaces the command is exposed to (phase 4 section 2.2).
     pub expose: ExposeOptions,
-    /// The command's `task` (manifest version 5); `never` for the host's commands.
+    /// The command's `task` as a step (manifest version 5): `never` for the host's commands and
+    /// for a gated one (version 8).
     pub task: TaskMode,
+    /// Whether the command is a gated task (manifest version 8), which is a task only on its own.
+    pub gated_task: bool,
     /// The command's `person`, set for a `require-human` command (manifest version 5).
     pub person: Option<PersonDecl>,
 }
@@ -346,14 +350,19 @@ fn check_task_and_person(
         ))
     };
     if pipeline.task != TaskMode::Never
-        && let Some((name, _, _)) = steps
+        && let Some((name, known, _)) = steps
             .iter()
             .find(|(_, known, _)| known.task == TaskMode::Never)
     {
+        let why = if known.gated_task {
+            "is a gated task, which asks its person only in a task of its own"
+        } else {
+            "is never a task"
+        };
         return refuse(
             "task",
             format!(
-                "is \"{}\", but its step `{name}` is never a task: a pipeline runs as a task only when every step may",
+                "is \"{}\", but its step `{name}` {why}: a pipeline runs as a task only when every step may",
                 pipeline.task.as_str()
             ),
         );

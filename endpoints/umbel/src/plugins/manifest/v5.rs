@@ -192,15 +192,13 @@ pub(super) struct TaskRules<'a> {
     pub effects: &'a [Effect],
     pub expose: &'a Expose,
     pub journal: Option<&'a JournalDecl>,
-    pub confirm_prompt: bool,
-    pub approval: bool,
-    pub authority_prompt: bool,
+    pub gates: super::v8::Gates,
 }
 
 /// `task = "never" | "optional" | "required"` of a command (section 2.3), refused on digest
-/// journaling, a confirmation (`confirm_prompt`, so `confirm` and `confirm_preview` too), an
-/// approval or an `authority_prompt`; without MCP exposure; on a component command; and on a
-/// command whose effects are `inspect` alone, since read results carry content.
+/// journaling; beside a gate as [`super::v8::gate_refusal`] says (before manifest version 8 beside
+/// any confirmation, approval or `authority_prompt`); without MCP exposure; on a component
+/// command; and on a command whose effects are `inspect` alone, since read results carry content.
 pub(super) fn command_task(
     table: &Tbl<'_>,
     rules: &TaskRules<'_>,
@@ -213,16 +211,9 @@ pub(super) fn command_task(
         Some(
             "is not available to a component command: a task runs in the host's task runner, which a component call cannot report to",
         )
-    } else if rules.confirm_prompt {
-        Some("is refused beside confirm_prompt: a task never waits for a confirmation")
-    } else if rules.approval {
-        Some(
-            "is refused beside approval = \"required\" or \"non-human\": a task never waits for an approval",
-        )
-    } else if rules.authority_prompt {
-        Some("is refused beside authority_prompt: a task never waits for a person at a terminal")
     } else {
-        task_refusal(rules.effects, rules.expose.mcp, rules.journal)
+        super::v8::gate_refusal(task, &rules.gates)
+            .or_else(|| task_refusal(rules.effects, rules.expose.mcp, rules.journal))
     };
     match refused {
         Some(why) => Err(table.bad("task", why)),

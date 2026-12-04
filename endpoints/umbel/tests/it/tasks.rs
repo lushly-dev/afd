@@ -485,8 +485,19 @@ impl World {
 
     /// [`Self::start_on`], each process with the commands `more` registers besides.
     async fn start_more(extra: &str, version: &str, more: fn(HostBuilder) -> HostBuilder) -> Self {
+        Self::start_plugins(TASKER_PLUGINS, extra, version, more).await
+    }
+
+    /// [`Self::start_more`] with `plugins` as the `[plugins]` table instead of
+    /// [`TASKER_PLUGINS`], so `more` may compile in a plugin it enables.
+    async fn start_plugins(
+        plugins: &str,
+        extra: &str,
+        version: &str,
+        more: fn(HostBuilder) -> HostBuilder,
+    ) -> Self {
         let kit = TestIdp::start().await.unwrap();
-        let rest = format!("{SPACES}\n{TASKER_PLUGINS}{extra}");
+        let rest = format!("{SPACES}\n{plugins}{extra}");
         let setup = support::oauth::Setup {
             rest: &rest,
             ..support::oauth::Setup::default()

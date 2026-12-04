@@ -2733,6 +2733,71 @@ async fn a_backend_that_leaves_keeps_input_at_its_default_makes_umbel_a_tasks_1_
     );
 }
 
+/// A plugin's gated task (manifest version 8, D241) on a store that keeps no input: the host
+/// registers it with the task its manifest declares only where tasks keep their input
+/// (`CommandDecl::served_task`), so a server on a `tasks` 1.0 store, as a shared deployment's
+/// HTTP surfaces are, is built and serves the command inline, where its manifest's own task
+/// would have been refused.
+#[test]
+fn a_plugin_s_gated_task_is_served_inline_on_a_store_that_keeps_no_input() {
+    let fixture = Fixture::new();
+    let path = fixture.dir.path().join("shared").join("tasks.sqlite3");
+    let one_zero = || {
+        SqliteTasks::from_store(
+            Arc::new(OneZero(EmbeddedTasks::new(&path, 1_000))),
+            vec![7; 32],
+            Arc::new(fixture.clock.clone()),
+            "main".into(),
+            None,
+            None,
+        )
+        .unwrap()
+    };
+    let manifest = crate::plugins::Manifest::parse(
+        "manifest_version = 8
+protocol = 1
+
+[plugin]
+id = \"orders\"
+title = \"Orders\"
+version = \"0.1.0\"
+description = \"Orders.\"
+kind = \"compiled\"
+domains = [\"orders\"]
+
+[[commands]]
+name = \"orders-cancel\"
+description = \"Cancel it.\"
+effects = [\"plugin-state\"]
+input_schema = { type = \"object\" }
+confirm_prompt = \"Cancel it?\"
+task = \"optional\"
+",
+        "umbel-plugin.toml",
+    )
+    .unwrap();
+    let decl = &manifest.commands[0];
+    let server = |store: SqliteTasks, tasks_keep_input: bool| {
+        let registry = afd::CommandRegistry::new();
+        let mut cancel = CommandDefinition::new("orders-cancel", "Cancel it.", vec![], Nothing)
+            .with_confirm_prompt("Cancel it?")
+            .with_task(decl.served_task(tasks_keep_input).support());
+        cancel.expose.mcp = true;
+        registry.register(cancel).unwrap();
+        afd::server::McpServer::new(Arc::new(registry), "umbel", "0")
+            .with_task_store(store)
+            .with_task_options(options().with_callers_identified_by_hook())
+            .with_context_hook(|_request, context| async move { Ok(context) })
+    };
+    // As declared, AFD refuses the command on the 1.0 store; served inline, the server is built.
+    let refused = server(one_zero(), true).validate().unwrap_err();
+    assert!(refused.to_string().contains("keeps_input"), "{refused}");
+    assert_eq!(decl.served_task(false), crate::plugins::TaskMode::Never);
+    server(one_zero(), false).validate().unwrap();
+    // On the embedded store, which keeps input, it stays the task its manifest declares.
+    server(fixture.store(), true).validate().unwrap();
+}
+
 /// A gate's refusal as AFD's runner builds it (`input_gate.rs`, `input_runner.rs`), with the
 /// input-derived parts a task must not keep.
 fn gate_refusal(code: &str, reason: Option<&str>) -> Map<String, Value> {
