@@ -266,7 +266,7 @@ pub fn retire_embedded_space_dir_with_record(
         space,
         &retiring_file,
         options,
-        Some(handle_lock),
+        handle_lock,
         Some(verifier),
     )
 }

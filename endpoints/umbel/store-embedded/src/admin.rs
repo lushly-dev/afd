@@ -692,6 +692,13 @@ impl StoreAdmin for EmbeddedSpaceAdmin {
         // Canonical lock order: move.lock -> handle.lock -> ConnectionLimit -> SQLite.
         let space_dir = self.space_dir.clone();
         refuse_links(&space_dir)?;
+        // A snapshot or index session of this process holds `handle.lock` shared, so the
+        // exclusive lock cannot be taken until those are closed. They are closed only once
+        // every check below has passed (`handle_lock_then_turn`), so a retire refused by one of
+        // those checks leaves them open. A retire that then cannot take `handle.lock`, or its
+        // turn, answers `Busy` with nothing published and with this process's snapshots and
+        // index writer closed: retire releases them (a writer's staged batch is lost), and it
+        // cannot learn whether another holder has the lock while its own handles share it.
         let pre_handle_lock = if crate::move_state::has_live_handle_locks(&space_dir) {
             None
         } else {
@@ -699,7 +706,7 @@ impl StoreAdmin for EmbeddedSpaceAdmin {
                 &space_dir, timeout,
             )?)
         };
-        let _turn = crate::limit::enter(self.sqlite.pool().limit(), timeout)?;
+        let turn = crate::limit::enter(self.sqlite.pool().limit(), timeout)?;
         let gate_ctx = crate::move_gate::GateContext::new(
             &space_dir,
             &self.space,
@@ -720,6 +727,13 @@ impl StoreAdmin for EmbeddedSpaceAdmin {
                         to: Some(existing.target_backend),
                     });
                 }
+                let (handle_lock, _turn) = handle_lock_then_turn(
+                    &space_dir,
+                    self.sqlite.pool().limit(),
+                    timeout,
+                    pre_handle_lock,
+                    turn,
+                )?;
                 self.sqlite.pool().close_idle();
                 self.memory.reset_cached_locked()?;
                 self.tantivy.close();
@@ -729,7 +743,7 @@ impl StoreAdmin for EmbeddedSpaceAdmin {
                     self.options,
                     self.sqlite.pool().limit(),
                     self.move_record_verifier.as_ref(),
-                    pre_handle_lock,
+                    Some(handle_lock),
                 )?;
                 return Ok(());
             }
@@ -761,8 +775,18 @@ impl StoreAdmin for EmbeddedSpaceAdmin {
                 return Err(StoreError::Busy);
             }
             Some(mf) if mf.state == MoveFileState::Aborted => {
-                if mf.move_id != mark.move_id {
+                // What the transition gate refuses for an aborted target, checked here so that
+                // such a retire is refused before any handle of this process is closed.
+                if mf.move_id != mark.move_id || live_store_id != mf.store_id {
                     return Err(StoreError::Busy);
+                }
+                if self.move_record_verifier.is_none() {
+                    return Err(StoreError::Unavailable { retryable: false });
+                }
+                if mf.move_record.is_none() {
+                    return Err(StoreError::Corrupt(
+                        "aborted retirement missing signed moveRecord".to_owned(),
+                    ));
                 }
                 (MoveWriteMode::MoveProtocol, true, mf.move_record.clone())
             }
@@ -775,8 +799,6 @@ impl StoreAdmin for EmbeddedSpaceAdmin {
             Some(_) => return Err(StoreError::Busy),
         };
 
-        // Step 1: validate transition table, authenticate MAC, and atomically publish `move.json`
-        // with `state = "retiring"` through the single transition gate.
         let retiring_file = MoveFile {
             version: MOVE_FILE_VERSION,
             state: MoveFileState::Retiring,
@@ -788,6 +810,25 @@ impl StoreAdmin for EmbeddedSpaceAdmin {
             aborted,
             move_record: preserved_move_record,
         };
+        // Check the record as the transition gate will, before any handle is closed: a retire
+        // the gate would refuse for its record must leave this process's handles as they were.
+        let _ = crate::move_gate::authenticate_retirement_move_file(
+            &self.space,
+            &retiring_file,
+            self.move_record_verifier.as_ref(),
+        )?;
+        // Every check has passed: take `handle.lock` now if a handle of this process held it,
+        // before `retiring` is published, so a retire that cannot take it publishes nothing.
+        let (handle_lock, _turn) = handle_lock_then_turn(
+            &space_dir,
+            self.sqlite.pool().limit(),
+            timeout,
+            pre_handle_lock,
+            turn,
+        )?;
+
+        // Step 1: validate transition table, authenticate MAC, and atomically publish `move.json`
+        // with `state = "retiring"` through the single transition gate.
         commit_move_file_transition(
             &space_dir,
             &self.space,
@@ -809,7 +850,7 @@ impl StoreAdmin for EmbeddedSpaceAdmin {
             &self.space,
             &retiring_file,
             self.options,
-            pre_handle_lock,
+            handle_lock,
             self.move_record_verifier.as_ref(),
         )
     }
@@ -871,6 +912,57 @@ pub(crate) fn retire_dir_resume_locked(
     retire_dir_resume_with_lock(space_dir, space, options, limit, verifier, None)
 }
 
+/// The exclusive `handle.lock` and a [`crate::ConnectionLimit`] turn for a retire, in the
+/// canonical order `move.lock -> handle.lock -> ConnectionLimit -> SQLite` (#3958).
+///
+/// A caller that took `handle.lock` before its turn passes both through. One that could not,
+/// because a snapshot or index session of this process held the lock shared, gives its turn back,
+/// closes those handles and takes the lock before a new turn, so it never waits for `handle.lock`
+/// while holding a turn. The caller holds `move.lock` exclusively throughout, so what it checked
+/// under the first turn still holds under the second.
+///
+/// Turns nest on one thread (`limit.rs`), so giving this one back frees the limit only when the
+/// caller is not itself inside a turn: a retire called from within one (a snapshot export's sink,
+/// say) keeps the outer turn through the wait, as every call made under a turn does.
+fn handle_lock_then_turn(
+    space_dir: &Path,
+    limit: Option<&crate::ConnectionLimit>,
+    timeout: Duration,
+    pre_handle_lock: Option<crate::move_state::SpaceHandleLock>,
+    turn: Option<crate::limit::Turn>,
+) -> Result<
+    (
+        crate::move_state::SpaceHandleLock,
+        Option<crate::limit::Turn>,
+    ),
+    StoreError,
+> {
+    if let Some(lock) = pre_handle_lock {
+        return Ok((lock, turn));
+    }
+    drop(turn);
+    crate::move_state::close_space_handles(space_dir);
+    let lock = crate::move_state::lock_handle_exclusive(space_dir, timeout)?;
+    Ok((lock, crate::limit::enter(limit, timeout)?))
+}
+
+/// The exclusive `handle.lock` for rolling a retirement forward, taken before the caller's
+/// [`crate::ConnectionLimit`] turn. The space is already marked for retirement and its record is
+/// authenticated, so this process's own handles, which can no longer serve it, are closed first
+/// if the lock is not yet held: before the surviving files' bindings are checked, since that
+/// check reads SQLite and so comes after the lock.
+fn resume_handle_lock(
+    space_dir: &Path,
+    timeout: Duration,
+    pre_handle_lock: Option<crate::move_state::SpaceHandleLock>,
+) -> Result<crate::move_state::SpaceHandleLock, StoreError> {
+    if let Some(lock) = pre_handle_lock {
+        return Ok(lock);
+    }
+    crate::move_state::close_space_handles(space_dir);
+    crate::move_state::lock_handle_exclusive(space_dir, timeout)
+}
+
 pub(crate) fn retire_dir_resume_with_lock(
     space_dir: &Path,
     space: &str,
@@ -905,6 +997,7 @@ pub(crate) fn retire_dir_resume_with_lock(
             ensure_move_file_durable(space_dir)?;
             let _ = crate::move_gate::authenticate_target_move_file(space, &mf, verifier)?;
             refuse_links(space_dir)?;
+            let handle_lock = resume_handle_lock(space_dir, timeout, pre_handle_lock)?;
             let _turn = crate::limit::enter(limit, timeout)?;
             verify_surviving_db_bindings(
                 space_dir,
@@ -945,12 +1038,6 @@ pub(crate) fn retire_dir_resume_with_lock(
                 aborted: true,
                 move_record: mf.move_record,
             };
-            // Acquire `handle.lock` before writing `retiring` if not already held.
-            crate::move_state::close_space_handles(space_dir);
-            let handle_lock = match pre_handle_lock {
-                Some(lock) => lock,
-                None => crate::move_state::lock_handle_exclusive(space_dir, timeout)?,
-            };
             commit_move_file_transition(
                 space_dir,
                 space,
@@ -960,14 +1047,7 @@ pub(crate) fn retire_dir_resume_with_lock(
                 timeout,
             )?;
             points::crash("retire-mark");
-            finish_retire_steps(
-                space_dir,
-                space,
-                &retiring,
-                options,
-                Some(handle_lock),
-                verifier,
-            )?;
+            finish_retire_steps(space_dir, space, &retiring, options, handle_lock, verifier)?;
             Ok(true)
         }
         MoveFileState::Retiring => {
@@ -975,6 +1055,7 @@ pub(crate) fn retire_dir_resume_with_lock(
             ensure_move_file_durable(space_dir)?;
             let _ = crate::move_gate::authenticate_retirement_move_file(space, &mf, verifier)?;
             refuse_links(space_dir)?;
+            let handle_lock = resume_handle_lock(space_dir, timeout, pre_handle_lock)?;
             let _turn = crate::limit::enter(limit, timeout)?;
             verify_surviving_db_bindings(
                 space_dir,
@@ -982,7 +1063,7 @@ pub(crate) fn retire_dir_resume_with_lock(
                 mf.memory_store_id.as_deref(),
                 false,
             )?;
-            finish_retire_steps(space_dir, space, &mf, options, pre_handle_lock, verifier)?;
+            finish_retire_steps(space_dir, space, &mf, options, handle_lock, verifier)?;
             Ok(true)
         }
     }
@@ -1107,12 +1188,15 @@ pub(crate) fn refuse_links(space_dir: &Path) -> Result<(), StoreError> {
 ///    and pre-migration copies), `index/`, `frozen.json`, and orphan `.move.json.*.tmp` files,
 ///    syncing directories durably. NEVER unlinks `move.lock` or `handle.lock`.
 /// 4. Atomically rewrite `move.json` with `state = "retired"`.
+///
+/// The caller passes the exclusive `handle.lock` it took before its `ConnectionLimit` turn, so
+/// these steps can never wait for that lock while holding a turn (#3958).
 pub(crate) fn finish_retire_steps(
     space_dir: &Path,
     space: &str,
     retiring: &MoveFile,
     options: StoreOptions,
-    pre_handle_lock: Option<crate::move_state::SpaceHandleLock>,
+    _handle_lock: crate::move_state::SpaceHandleLock,
     verifier: Option<&crate::MoveRecordVerifier>,
 ) -> Result<(), StoreError> {
     let store_dir = space_dir.join(STORE_DIR);
@@ -1121,10 +1205,6 @@ pub(crate) fn finish_retire_steps(
     refuse_links(space_dir)?;
 
     crate::move_state::close_space_handles(space_dir);
-    let _handle_lock = match pre_handle_lock {
-        Some(lock) => lock,
-        None => crate::move_state::lock_handle_exclusive(space_dir, timeout)?,
-    };
 
     // Step 2: destroy every live key in memory.keys (if present).
     if keys_path.is_file() {

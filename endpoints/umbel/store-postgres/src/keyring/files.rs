@@ -29,6 +29,8 @@ use crate::keyring::{
 mod dir;
 #[path = "files_extended.rs"]
 mod extended;
+#[path = "files_sweep.rs"]
+mod sweep;
 use crate::seal::{EpochKey, KEY_BYTES, encode_hex, fill_random};
 pub(super) use dir::{DirHandle, verify_regular_0600};
 
@@ -172,6 +174,16 @@ impl FilesKeyring {
                 save_state(guard.root_dir, &initial)?;
             } else {
                 let _ = load_state(guard.root_dir)?;
+            }
+            // Under the lock no publication is under way, so a temporary key file here was left
+            // by one that was interrupted (#3982).
+            let swept = sweep::sweep_stale_temps(guard.root_dir);
+            if swept.failed > 0 {
+                tracing::warn!(
+                    failed = swept.failed,
+                    removed = swept.removed,
+                    "the file keyring left temporary files of an interrupted publication in place"
+                );
             }
         }
         Ok(keyring)
