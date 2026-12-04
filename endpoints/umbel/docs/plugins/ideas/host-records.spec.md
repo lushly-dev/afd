@@ -966,8 +966,9 @@ New dependencies, all optional except the first two:
 | `reqwest` 0.13, features `rustls` and `blocking` | `umbel-embed` | `http` | The HTTP provider |
 
 The `umbel` crate gains the features `embed-static`, `embed-onnx` and `embed-http`, each `["dep:umbel-embed",
-"umbel-embed/<name>"]`. None is in `default`. `umbel-first-party` enables none; the instance's operator builds with
-the one its eval chose.
+"umbel-embed/<name>"]`. None is in `default`. `umbel-first-party` forwards the three under the same names (2026-12-04,
+[#4038](https://github.com/lushly-dev/afd/issues/4038)) and enables none; the instance's operator builds with the one
+its eval chose.
 
 ## 2. Declaration (D159)
 

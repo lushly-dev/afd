@@ -14,6 +14,13 @@ default = ["code"]
 # Forwards tree-sitter code indexing to the knowledge plugin; disabling default features builds
 # `umbel-knowledge` and `umbel-first-party` with plain-text code collections.
 code = ["umbel-plugin-knowledge/code"]
+# Forward the host's optional embedding providers for record lanes (records host specification,
+# sections 1 and 9.2). None is on by default, so a released binary serves words alone; a build with
+# one serves `fused` only in a space that configures a model and passes its gate (section 10).
+# `umbel-bench --model` needs such a build.
+embed-static = ["umbel/embed-static"]
+embed-onnx = ["umbel/embed-onnx"]
+embed-http = ["umbel/embed-http"]
 
 # The only crate that depends on the memory and context plugins together (D80), and the curator
 # beside the knowledge plugin (D3): each plugin reads the others' stores only through the host's

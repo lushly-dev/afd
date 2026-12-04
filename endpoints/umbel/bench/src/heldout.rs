@@ -45,6 +45,9 @@ pub struct HeldOutRun {
     pub binary_sha256: String,
     /// The SHA-256 of the dataset file.
     pub dataset_sha256: String,
+    /// The model `fused` was asked of, by its id in `models.toml`. Absent for words alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     /// Whether the run showed per-question results (`--show-failures`).
     pub show_failures: bool,
     /// When the run started, RFC 3339 in UTC.

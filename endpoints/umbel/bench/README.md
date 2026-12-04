@@ -6,10 +6,11 @@ A retrieval benchmark for Umbel on public data ([#3697](https://github.com/lushl
 
 - **Compare a ranking change with `main` on dev.** `umbel-bench run` against a binary built from the change and one built from `main`, and compare recall at 1, 5 and 10.
 - **Record a held-out figure for a merged change.** `umbel-bench run --split held-out` once for the change, then record the counts in Umbel's [STATUS](../docs/STATUS.md) with the commit, the dataset's digest, the split version, the lanes served and the model id.
+- **See what a meaning lane adds.** `umbel-bench run --model <id>` on a pair dataset, and compare it with the same run without `--model`.
 - **Check a downloaded dataset against its pin.** `umbel-bench dataset-verify`.
 - **Reproduce a committed split.** `umbel-bench split-check` cuts the split again from the pinned file and compares it with the committed one.
 
-`run` measures `memory-recall` on LongMemEval and `ideas-match`, by words, on PAWS-Wiki and TaPaCo; `fused` and `ideas-ask` come in later slices. The plan, its six slices and the owner's decisions are in the issue's [approach](https://github.com/lushly-dev/afd/issues/3697#issuecomment-7330148552), [decisions](https://github.com/lushly-dev/afd/issues/3697#issuecomment-7339054384), [the abstention-pair decision](https://github.com/lushly-dev/afd/issues/3697#issuecomment-7356586666), [the decisions on slice 3's open rows](https://github.com/lushly-dev/afd/issues/3697#issuecomment-7371835224) and [the decisions on slice 4's](https://github.com/lushly-dev/afd/issues/3697#issuecomment-7393838656).
+`run` measures `memory-recall` on LongMemEval and `ideas-match`, by words or with `--model` by words and meaning (`fused`), on PAWS-Wiki and TaPaCo; `ideas-ask` waits for its dataset ([#4039](https://github.com/lushly-dev/afd/issues/4039)). The plan, its six slices and the owner's decisions are in the issue's [approach](https://github.com/lushly-dev/afd/issues/3697#issuecomment-7330148552), [decisions](https://github.com/lushly-dev/afd/issues/3697#issuecomment-7339054384), [the abstention-pair decision](https://github.com/lushly-dev/afd/issues/3697#issuecomment-7356586666), [the decisions on slice 3's open rows](https://github.com/lushly-dev/afd/issues/3697#issuecomment-7371835224) and [the decisions on slice 4's](https://github.com/lushly-dev/afd/issues/3697#issuecomment-7393838656).
 
 ## Rules it holds
 
@@ -54,6 +55,30 @@ unzip -p "${XDG_CACHE_HOME:-$HOME/.cache}/umbel-bench/tapaco-en/source/tapaco_v1
 
 Each URL names a fixed revision or record, so it keeps serving the pinned bytes, and `sha256sum` on a downloaded file gives its `from` digest above. Pass `--data <file>` to read a file from somewhere else outside the checkout, once for each of the dataset's files in `dataset-list`'s order (`dev.tsv`, then `test.tsv`). Every directory above a file must lie outside a git checkout: if your home directory is one (dotfiles kept in git, say), set `XDG_CACHE_HOME` to a directory outside it, or pass `--data`. A dataset of several files is named in splits and reports by the SHA-256 of its `sha256sum` lines, in that order (`dataset-list` prints it as `digest`).
 
+## Models
+
+`--model` takes one of the embedding models pinned in [`models.toml`](models.toml), under the datasets' rules: you download each file once, outside this checkout, and the harness refuses one whose digest differs from its pin (`MODEL_FILE_REFUSED`). Both are static models, so a run needs a binary built with `--features embed-static` and no inference runtime.
+
+| Model | Source | Licence | File | Size | SHA-256 |
+| --- | --- | --- | --- | --- | --- |
+| `potion-base-8m` | [potion-base-8M, a static Model2Vec model](https://huggingface.co/minishlab/potion-base-8M) | MIT (the model card) | `model.safetensors` | 30,236,760 bytes | `f65d0f325faadc1e121c319e2faa41170d3fa07d8c89abd48ca5358d9a223de2` |
+| `potion-base-8m` | [potion-base-8M, a static Model2Vec model](https://huggingface.co/minishlab/potion-base-8M) | MIT (the model card) | `tokenizer.json` | 683,666 bytes | `e67e803f624fb4d67dea1c730d06e1067e1b14d830e2c2202569e3ef0f70bb50` |
+| `potion-base-8m` | [potion-base-8M, a static Model2Vec model](https://huggingface.co/minishlab/potion-base-8M) | MIT (the model card) | `config.json` | 202 bytes | `2a6ac0e9aaa356a68a5688070db78fc3a464fefe85d2f06a1905ce3718687553` |
+| `potion-base-32m` | [potion-base-32M, a static Model2Vec model](https://huggingface.co/minishlab/potion-base-32M) | MIT (the model card) | `model.safetensors` | 129,210,456 bytes | `99f6c33204c9231a7391871b7a3c91409b532c8f587a9ea44fc282303d8dec28` |
+| `potion-base-32m` | [potion-base-32M, a static Model2Vec model](https://huggingface.co/minishlab/potion-base-32M) | MIT (the model card) | `tokenizer.json` | 1,493,150 bytes | `7d75cbc54318138807c401b0f0c9721117c628b39de8e8e0edb6cb17e0ee7d18` |
+| `potion-base-32m` | [potion-base-32M, a static Model2Vec model](https://huggingface.co/minishlab/potion-base-32M) | MIT (the model card) | `config.json` | 202 bytes | `63c00d90824c832c04ec1d02b6a983fb90489bf049f29fbff15ba481b8a432ee` |
+
+```sh
+curl -fL --create-dirs -o "${XDG_CACHE_HOME:-$HOME/.cache}/umbel-bench/models/potion-base-8m/model.safetensors" https://huggingface.co/minishlab/potion-base-8M/resolve/bf8b056651a2c21b8d2565580b8569da283cab23/model.safetensors
+curl -fL --create-dirs -o "${XDG_CACHE_HOME:-$HOME/.cache}/umbel-bench/models/potion-base-8m/tokenizer.json" https://huggingface.co/minishlab/potion-base-8M/resolve/bf8b056651a2c21b8d2565580b8569da283cab23/tokenizer.json
+curl -fL --create-dirs -o "${XDG_CACHE_HOME:-$HOME/.cache}/umbel-bench/models/potion-base-8m/config.json" https://huggingface.co/minishlab/potion-base-8M/resolve/bf8b056651a2c21b8d2565580b8569da283cab23/config.json
+curl -fL --create-dirs -o "${XDG_CACHE_HOME:-$HOME/.cache}/umbel-bench/models/potion-base-32m/model.safetensors" https://huggingface.co/minishlab/potion-base-32M/resolve/1e5a03f8eeb2c98b928fbbd846f22f816360919f/model.safetensors
+curl -fL --create-dirs -o "${XDG_CACHE_HOME:-$HOME/.cache}/umbel-bench/models/potion-base-32m/tokenizer.json" https://huggingface.co/minishlab/potion-base-32M/resolve/1e5a03f8eeb2c98b928fbbd846f22f816360919f/tokenizer.json
+curl -fL --create-dirs -o "${XDG_CACHE_HOME:-$HOME/.cache}/umbel-bench/models/potion-base-32m/config.json" https://huggingface.co/minishlab/potion-base-32M/resolve/1e5a03f8eeb2c98b928fbbd846f22f816360919f/config.json
+```
+
+No transformer model is pinned yet: the host's `onnx` provider loads ONNX Runtime's prebuilt library, which needs a CPU with AVX2, and the machine these figures are from has none.
+
 ## Splits
 
 | Split | Dev | Held-out | Assigned by | Stratified by |
@@ -83,7 +108,7 @@ An abstention question (`<id>_abs`) is its base question reworded so the haystac
 | Score | Hits collapsed to sessions in rank order; a hit at k is any evidence session among the first k sessions. Recall at 1, 5 and 10 is reported as counts over n, with rates, overall and by question type |
 | Abstention | The 30 `_abs` questions are counted and neither run nor scored. Each refers to an event the haystack does not hold, so it has no answer location, and LongMemEval's authors skip all 30 in their own retrieval evaluation for that reason ([README](https://github.com/xiaowu0162/LongMemEval#memory-retrieval)). These figures are still not the authors': their averages also leave out every question with no user turn marked as evidence, which this run scores |
 
-The report also counts what the host did to the text: `flagged`, `redactions` by kind, `refused`, `RESULTS_LIMITED`, and `created`, `observed` and `replayed` entries. It is written to `<cache>/umbel-bench/<dataset>/reports/<split>-<time>.json`, holds counts, rates, question ids and ranks, and none of the dataset's text, and is stamped with the commit, the binary's SHA-256, the dataset's SHA-256 and the split version. Stdout carries the report without its per-question rows and its `mapping`, with the report's path as `report` and, on held-out, the appended line's SHA-256 as `heldOutRecord`.
+The report also counts what the host did to the text: `flagged`, `redactions` by kind, `refused`, `RESULTS_LIMITED`, and `created`, `observed` and `replayed` entries. It is written to `<cache>/umbel-bench/<dataset>/reports/<split>-<time>.json` (`<split>-<time>-<model>.json` with `--model`), holds counts, rates, question ids and ranks, and none of the dataset's text, and is stamped with the commit, the binary's SHA-256, the dataset's SHA-256 and the split version. Stdout carries the report without its per-question rows and its `mapping`, with the report's path as `report` and, on held-out, the appended line's SHA-256 as `heldOutRecord`.
 
 ## The `ideas-match` run
 
@@ -98,7 +123,18 @@ The report also counts what the host did to the text: `flagged`, `redactions` by
 | Rank | The partner's rank among the `nearest` candidates. An `identical` candidate that is not the partner is set aside: it is side B's own text held as another pair's side A, which PAWS-Wiki does in about two thirds of its pairs |
 | Score | A paraphrase pair is a hit at k when its partner is among the first k: recall at 1, 5 and 10, as counts over n with rates. A distinct pair is counted where its partner appears, at 1, 5 and 10, and in which band (`likely-same`, `related`, `distant`), so false nearness is read on the bands served. Each kind reports its partners' bands and how many were not found |
 
-The lane is words alone: `umbel-first-party` serves no meaning lane, and the report counts the `bandsOn` and `meaning` every match answered with. Its `host` block counts the calls, the matches sent again in halves, and every warning by code. It is written beside the LongMemEval reports, holds counts, rates, pair ids, ranks and bands, and none of the dataset's text, and carries the same stamp; per-pair rows follow the same rule as per-question rows.
+Without `--model` the lane is words alone. The report's `lane` is the one the host served, read from the `meaning` every match answered with, and it counts those and `bandsOn`. Its `host` block counts the calls, the matches sent again in halves, and every warning by code. It is written beside the LongMemEval reports, holds counts, rates, pair ids, ranks and bands, and none of the dataset's text, and carries the same stamp; per-pair rows follow the same rule as per-question rows.
+
+### With a model: `fused`
+
+Umbel serves `fused` (words and meaning) only where an instance's own labelled probes show that it finds more than words alone: the gate of the [records host specification](../docs/plugins/ideas/host-records.spec.md#10-the-gate-for-a-meaning-lane-d167), section 10. `--model <id>` runs the side above with that gate between capture and match, at the host's default weight (0.5) and k (5):
+
+| Side | The gate |
+| --- | --- |
+| Dev | The harness writes a probes file from the side's captured paraphrases (side B, whose duplicate is its partner's wording, `<idea id>.1`), runs `store-records-eval` on it, and starts the server again, which serves `fused` if the report passes. A distinct pair gives no probe. Above 1,000, the probes are the 1,000 pairs with the smallest `sha256("umbel-bench:probes:" + id)`. A run of the whole side keeps the report as `<cache>/umbel-bench/<dataset>/gates/v<split>-<model>.json` |
+| Held-out | No probes are made: the harness copies dev's report into the workspace. The host binds a report to the space, plugin, kind, declaration, normalisation, model, weight and k, and not to a store, so it accepts the copy. Nor does it bind one to its own ranking code, so the harness refuses a gate that another `umbel-first-party` binary measured (`GATE_MISMATCH`): run dev and held-out with the same build. The harness first checks this in a workspace of its own, before the run is recorded, and refuses a run that would be served by words alone (`MEANING_NOT_SERVED`), since a run without `--model` records that |
+
+Probes come from dev alone (`PROBES_NOT_DEV` otherwise, and a test checks that no held-out id of a current split is a dev id). If the gate does not pass on dev, the run goes on by words alone, its `lane` says so, and that is the result. The report adds `model` and `gate`, with the host's own report: counts only, among them how many probes' partners words and `fused` each found at 1, 3, 5, 10 and 20. The bands stay on words (`bandsOn`), since the pack has no `[bands.fused]` table for a pinned model.
 
 ## Commands
 
@@ -115,6 +151,8 @@ cargo run --release -p umbel-bench -- run --dataset longmemeval-s --umbel target
 cargo run --release -p umbel-bench -- run --dataset longmemeval-s --umbel target/release/umbel-first-party --split held-out
 cargo run --release -p umbel-bench -- run --dataset paws-wiki --umbel target/release/umbel-first-party
 cargo run --release -p umbel-bench -- run --dataset tapaco-en --umbel target/release/umbel-first-party
+cargo build --release --locked -p umbel-first-party --features embed-static
+cargo run --release -p umbel-bench -- run --dataset tapaco-en --umbel target/release/umbel-first-party --model potion-base-8m
 ```
 
 `--max-questions` (dev only; `--max-pairs` is the same flag) runs the first few dev questions, or pairs, for a quick look; with pairs the haystack shrinks too. On one machine, LongMemEval's dev side took about seven minutes and its held-out side 25, each PAWS-Wiki side about 35, and TaPaCo's v2 dev side about 12 (Umbel's [STATUS](../docs/STATUS.md#retrieval-benchmark)).
@@ -125,7 +163,7 @@ Each prints one JSON object, `{"success": true, "data": ...}` or `{"success": fa
 
 ## Probes for `store-records-eval`
 
-`probes-write` turns labelled pairs into a probes file for the host's `store-records-eval` (`schemas/record-probes.v1.json`, the [records host specification](../docs/plugins/ideas/host-records.spec.md#10-the-gate-for-a-meaning-lane-d167), section 10). It is shared by a deployer's run over their own labelled pairs ([#3698](https://github.com/lushly-dev/afd/issues/3698)) and the `fused` slice of this benchmark ([#4038](https://github.com/lushly-dev/afd/issues/4038)), which can call `umbel_bench::probes::probes_file` in process.
+`probes-write` turns labelled pairs into a probes file for the host's `store-records-eval` (`schemas/record-probes.v1.json`, the [records host specification](../docs/plugins/ideas/host-records.spec.md#10-the-gate-for-a-meaning-lane-d167), section 10). It is shared by a deployer's run over their own labelled pairs ([#3698](https://github.com/lushly-dev/afd/issues/3698)) and the `fused` slice of this benchmark ([#4038](https://github.com/lushly-dev/afd/issues/4038)), which makes its dev probes with `umbel_bench::probes::probes_file` in process.
 
 ```sh
 cargo run --release -p umbel-bench -- probes-write --pairs <pairs.jsonl> --records <records.json> --space main --stratum cross-source --out <probes.json>
@@ -137,6 +175,8 @@ cargo run --release -p umbel-bench -- probes-write --pairs <pairs.jsonl> --recor
 | `--records` | One JSON object from each statement's own id to the record the store holds for it: for Ideas, the idea's first wording, `<idea id>.1` |
 | `--plugin`, `--kind` | Default `ideas` and `wording` |
 
+Each probe's `reader` is `null`, the space's person, so the space needs a `person` in `umbel.toml`, which `init` does not set: `store-records-eval` refuses the file without one (`RECORD_PROBES_INVALID`).
+
 A probe is one probe statement. Its `duplicates` are the records of its candidates labelled `same`, and `self` is its own record when the store holds one, which the eval excludes. A `same` candidate the map does not name, or that maps to the probe's own record, could never be found, so it is dropped and counted. Every path must lie outside a git checkout (`PRIVATE_INSIDE_CHECKOUT`), the file is written readable by its owner only, and the command prints counts only: pairs, probes, probes with a duplicate, probes with `self`, and what was dropped.
 
 ## Tests
@@ -145,9 +185,9 @@ A probe is one probe statement. Its `duplicates` are the records of its candidat
 cargo test --locked -p umbel-bench
 ```
 
-They run in Umbel's workspace suite and need no dataset: the loaders, the cutter, the leak check, the mapping, the scoring and the refusals run on invented questions and pairs, and the split tests read only the committed splits and the pins. Three tests run invented questions and pairs through a real binary and are ignored by default; build the binary first:
+They run in Umbel's workspace suite and need no dataset: the loaders, the cutter, the leak check, the mapping, the scoring and the refusals run on invented questions and pairs, and the split tests read only the committed splits and the pins. Four tests run invented questions and pairs through a real binary and are ignored by default; build the binary first. The one with a model needs `--features embed-static` and `potion-base-8m` downloaded:
 
 ```sh
-cargo build --release --locked -p umbel-first-party
+cargo build --release --locked -p umbel-first-party --features embed-static
 cargo test --locked -p umbel-bench --test it end_to_end -- --ignored
 ```

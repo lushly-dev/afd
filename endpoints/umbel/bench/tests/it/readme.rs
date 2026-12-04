@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use umbel_bench::models::ModelPins;
 use umbel_bench::pins::Pins;
 
 fn cache_path(dataset: &str, name: &str) -> String {
@@ -64,6 +65,24 @@ fn the_readme_has_one_line_per_pinned_file() {
                 "the README gives {}'s SHA-256",
                 file.name
             );
+        }
+    }
+}
+
+#[test]
+fn the_readme_has_one_download_line_per_model_file() {
+    let readme =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md")).unwrap();
+    for model in &ModelPins::builtin().unwrap().models {
+        for file in &model.files {
+            let target = cache_path("models", &format!("{}/{}", model.id, file.name));
+            let line = format!("curl -fL --create-dirs -o {target} {}", file.url);
+            assert_eq!(
+                readme.lines().filter(|given| *given == line).count(),
+                1,
+                "{line}"
+            );
+            assert!(readme.contains(&file.sha256), "{}/{}", model.id, file.name);
         }
     }
 }

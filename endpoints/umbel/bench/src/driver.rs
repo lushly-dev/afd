@@ -26,6 +26,7 @@ use crate::longmemeval::Question;
 use crate::mapping::{
     self, PART_BYTES, RECALL_BUDGET_BYTES, RecordSessions, SessionRef, capture_calls,
 };
+use crate::models::CheckedModel;
 use crate::score::{HostCounts, first_evidence_rank, has_warning};
 
 /// How long one call may take before the driver gives up on the instance.
@@ -296,6 +297,20 @@ impl Server {
     }
 }
 
+impl Server {
+    /// Closes the server's stdin and waits for it to end by itself, for at most ten seconds.
+    fn finish(mut self) {
+        drop(self.stdin.take());
+        for _ in 0..100 {
+            if !matches!(self.child.try_wait(), Ok(None)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // Dropped here: a server still running is killed.
+    }
+}
+
 impl Drop for Server {
     fn drop(&mut self) {
         drop(self.stdin.take());
@@ -304,9 +319,33 @@ impl Drop for Server {
     }
 }
 
+/// The space `init` makes, and the only one a run uses.
+pub const SPACE: &str = "main";
+
+/// The principal whose records a run writes and reads: the person `init` has an agent on stdio
+/// act for.
+pub fn reader(config: &str) -> Result<String, BenchError> {
+    toml::from_str::<toml::Table>(config)
+        .ok()
+        .as_ref()
+        .and_then(|table| table.get("principal")?.get("on_behalf_of")?.as_str())
+        .map(|id| format!("human:{id}"))
+        .ok_or_else(|| {
+            BenchError::new(
+                "WORKSPACE_UNEXPECTED",
+                "the new workspace's umbel.toml names no principal.on_behalf_of",
+                "Check that --umbel names a built umbel-first-party",
+            )
+        })
+}
+
 /// A fresh workspace with one plugin enabled, its server running, and its store seen empty.
 pub struct Instance {
-    server: Server,
+    /// `None` only between [`Instance::stop`] and [`Instance::start`].
+    server: Option<Server>,
+    binary: PathBuf,
+    workspace: PathBuf,
+    reader: String,
     // Dropped after the server, so the directory goes once nothing has it open.
     _dir: tempfile::TempDir,
 }
@@ -315,6 +354,16 @@ impl Instance {
     /// Makes the workspace with `plugin` enabled, starts its server and checks its store is
     /// empty.
     pub fn create(binary: &Path, plugin: Plugin) -> Result<Self, BenchError> {
+        Self::create_with(binary, plugin, None)
+    }
+
+    /// [`Instance::create`], with `model` configured for the space's meaning. The model is loaded
+    /// by every process of the instance, and serves nothing until a gate report passes.
+    pub fn create_with(
+        binary: &Path,
+        plugin: Plugin,
+        model: Option<&CheckedModel>,
+    ) -> Result<Self, BenchError> {
         let dir = tempfile::Builder::new()
             .prefix("umbel-bench-")
             .tempdir()
@@ -351,10 +400,26 @@ impl Instance {
             Plugin::Memory => enable_memory(&config)?,
             Plugin::Ideas => enable_ideas(&config)?,
         };
-        std::fs::write(&config_path, enabled)
+        let configured = match model {
+            None => enabled,
+            Some(model) => {
+                model
+                    .install(&workspace)
+                    .map_err(|error| umbel_failed("the model could not be copied", error))?;
+                model.pin.configure(&enabled)?
+            }
+        };
+        std::fs::write(&config_path, configured)
             .map_err(|error| umbel_failed("umbel.toml could not be written", error))?;
-        let server = Server::start(binary, &workspace)?;
-        let mut instance = Self { server, _dir: dir };
+        let reader = reader(&config)?;
+        let server = Some(Server::start(binary, &workspace)?);
+        let mut instance = Self {
+            server,
+            binary: binary.to_owned(),
+            workspace,
+            reader,
+            _dir: dir,
+        };
         match plugin {
             Plugin::Memory => check_empty(&instance.data("memory-status", &json!({}), None)?)?,
             Plugin::Ideas => {
@@ -378,7 +443,10 @@ impl Instance {
         input: &Value,
         budget: Option<u64>,
     ) -> Result<Value, BenchError> {
-        self.server.call(command, input, budget)
+        self.server
+            .as_mut()
+            .ok_or_else(|| umbel_failed("the server is stopped", command))?
+            .call(command, input, budget)
     }
 
     /// Runs `command` and returns its result, or an error naming its code.
@@ -388,11 +456,79 @@ impl Instance {
         input: &Value,
         budget: Option<u64>,
     ) -> Result<Value, BenchError> {
-        let result = self.server.call(command, input, budget)?;
+        let result = self.call(command, input, budget)?;
         if result.get("success") != Some(&Value::Bool(true)) {
             return Err(command_failed(command, &result));
         }
         Ok(result)
+    }
+}
+
+impl Instance {
+    /// The principal whose records the run writes and reads.
+    pub fn reader(&self) -> &str {
+        &self.reader
+    }
+
+    /// Ends the server, so a command line can have the workspace to itself and the next
+    /// [`Instance::start`] reads a gate report afresh.
+    pub fn stop(&mut self) {
+        if let Some(server) = self.server.take() {
+            server.finish();
+        }
+    }
+
+    /// Starts the server again on the same workspace.
+    pub fn start(&mut self) -> Result<(), BenchError> {
+        if self.server.is_none() {
+            self.server = Some(Server::start(&self.binary, &self.workspace)?);
+        }
+        Ok(())
+    }
+
+    /// Writes `value` at `path`, relative to the workspace.
+    pub fn write_json(&self, path: &str, value: &Value) -> Result<(), BenchError> {
+        let path = self.workspace.join(path);
+        path.parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&path, value.to_string()))
+            .map_err(|error| umbel_failed("the workspace could not be written", error))
+    }
+
+    /// Runs `umbel <args>` on the workspace, for the operator's commands MCP does not expose, and
+    /// returns its command result, `success: false` included.
+    pub fn cli(&self, args: &[&str]) -> Result<Value, BenchError> {
+        let name = args.join(" ");
+        let output = child_command(&self.binary, std::env::vars_os())
+            .arg("--workspace")
+            .arg(&self.workspace)
+            .args(args)
+            .current_dir(&self.workspace)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .map_err(|error| umbel_failed(&format!("`{name}` did not start"), error))?;
+        serde_json::from_slice::<Value>(&output.stdout)
+            .ok()
+            .filter(|result| result.get("success").is_some())
+            .ok_or_else(|| umbel_failed(&format!("`{name}` gave no command result"), output.status))
+    }
+
+    /// The doctor's `records.meaning` check: its status (`pass`, `warn` or `fail`) and message.
+    pub fn meaning_check(&self) -> Result<(String, String), BenchError> {
+        let result = self.cli(&["workspace", "doctor"])?;
+        let checks = result.pointer("/data/checks").and_then(Value::as_array);
+        checks
+            .into_iter()
+            .flatten()
+            .find(|check| check.get("id").and_then(Value::as_str) == Some("records.meaning"))
+            .and_then(|check| {
+                Some((
+                    check.get("status")?.as_str()?.to_owned(),
+                    check.get("message")?.as_str()?.to_owned(),
+                ))
+            })
+            .ok_or_else(|| umbel_failed("workspace doctor", "no records.meaning check"))
     }
 }
 

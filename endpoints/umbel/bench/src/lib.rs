@@ -9,10 +9,12 @@
 //!   committed under `splits/`.
 //! - [`pairs`], [`ideas`] and [`ideas_run`]: how sentence pairs become `ideas-capture` and
 //!   `ideas-match` calls, one workspace per split side, and their report.
+//! - [`models`], [`dev_probes`] and [`gate`]: the pinned embedding models `fused` is measured with,
+//!   the probes made from dev pairs alone, and the gate that decides whether `fused` is served.
 //! - [`mapping`]: how a question becomes `memory-capture` and `memory-recall` calls, and how hits
 //!   become ranked sessions.
-//! - [`probes`]: labelled pairs to a `store-records-eval` probes file, shared with a deployer's
-//!   run over their own pairs (issue #3698).
+//! - [`probes`]: labelled pairs to a `store-records-eval` probes file, for [`dev_probes`] and for a
+//!   deployer's run over their own pairs (issue #3698).
 //! - [`driver`]: a throwaway Umbel instance per question, reached over MCP stdio.
 //! - [`score`]: recall at 1, 5 and 10, and what the host did to the text.
 //! - [`run`] and [`heldout`]: the `run` command's checks, its report and the held-out record.
@@ -21,13 +23,16 @@
 //! reads `cargo metadata` to hold that.
 
 pub mod dataset;
+pub mod dev_probes;
 pub mod driver;
 pub mod error;
+pub mod gate;
 pub mod heldout;
 pub mod ideas;
 pub mod ideas_run;
 pub mod longmemeval;
 pub mod mapping;
+pub mod models;
 pub mod pairs;
 pub mod paws;
 pub mod pins;

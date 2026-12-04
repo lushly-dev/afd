@@ -71,9 +71,29 @@ fn run(commit: &str, show_failures: bool) -> HeldOutRun {
         commit: commit.to_owned(),
         binary_sha256: "b".repeat(64),
         dataset_sha256: "d".repeat(64),
+        model: None,
         show_failures,
         started_at: "2001-02-03T04:05:06Z".to_owned(),
     }
+}
+
+#[test]
+fn a_run_with_a_model_names_it_and_one_without_leaves_it_out() {
+    let words = run(&"1".repeat(40), false);
+    let fused = HeldOutRun {
+        model: Some("potion-base-8m".to_owned()),
+        ..words.clone()
+    };
+    let (words_line, fused_line) = (
+        heldout::line(&words).unwrap(),
+        heldout::line(&fused).unwrap(),
+    );
+    assert!(!words_line.contains("model"));
+    assert!(fused_line.contains(r#""model":"potion-base-8m""#));
+    assert_eq!(
+        heldout::parse(&format!("{words_line}{fused_line}")).unwrap(),
+        [words, fused]
+    );
 }
 
 #[test]
