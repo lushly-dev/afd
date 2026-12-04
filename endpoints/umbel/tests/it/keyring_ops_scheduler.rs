@@ -194,8 +194,17 @@ fn rotation_scheduler_rotates_destroys_respects_lease_and_shuts_down_cleanly() {
             .expect("certified backend must start scheduler")
             .expect("scheduler must start for workspace with PostgreSQL space");
 
-        // Let the scheduler run at least a couple ticks while external lease is held.
-        tokio::time::sleep(Duration::from_millis(120)).await;
+        // Hold the external lease until the scheduler has met it at least once (#4103): a fixed
+        // sleep let a slow first tick land after the release, recording no contention.
+        let contention_deadline = Instant::now() + Duration::from_secs(10);
+        while handle.stats().lease_contentions == 0 {
+            assert!(
+                Instant::now() < contention_deadline,
+                "timed out waiting for the scheduler to meet the held lease: {:?}",
+                handle.stats()
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         let ep_while_held = content
             .run_sql_socket(
                 content.superuser(),
