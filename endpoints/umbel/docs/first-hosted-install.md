@@ -4,7 +4,7 @@
 | --- | --- |
 | Serves | A deployer taking one Linux machine from nothing to a small team signed in to one hosted Umbel instance on the embedded store |
 | Issue | [#3626](https://github.com/lushly-dev/afd/issues/3626) (Track G of the [first hosted install plan](first-hosted-install-plan.md#track-g-the-guide), epic [#3622](https://github.com/lushly-dev/afd/issues/3622)) |
-| Stage | **Step G1 (against a build from source):** items 1, 2, 5, 6 and 8 written and run against `umbel-first-party` built from `main` at `2213fc75d` on `2026-12-01`. Items 3, 4, 7 and 9 — and every live-provider check — are marked **not yet run** and wait for step G2 (after R3, U4, I2 and provider F5) |
+| Stage | **Step G1 (against a build from source):** items 1, 2, 5, 6 and 8 written and run against `umbel-first-party` built from `main` at `2213fc75d` on `2026-12-01`. Items 3, 4, 7 and 9 — and every live-provider check — are marked **not yet run** and wait for step G2 (after R3, I2 and provider F5; auth profiles step U4 has landed) |
 | Read first | [Phase 5 specification](phases/5-auth-hosted/spec.md) (sections 5, 6.1, 6.2), [First hosted install plan](first-hosted-install-plan.md), [First hosted release specification](first-hosted-release.spec.md) (R1), [Ideas plugin specification](plugins/ideas/spec.md) (sections 9 and 11.4, I1) |
 
 ## Verification status (2026-12-01, step G1)
@@ -15,11 +15,11 @@ All non-provider commands in sections 1, 2, 5, 6 and 8 were executed on `2026-12
 
 - Downloading and verifying a released binary or container image (section 1 / section 7, waits for R3).
 - Starting `umbel-first-party serve --http` against live HTTPS traffic (checked via `serve --help` in G1; live run waits for G2 and provider F5).
-- Configuring a live sign-in provider preset (`better-auth` or `entra`) and passing `auth.issuers`, `auth.subjects`, `auth.person` and U4's `auth.provider` checks (section 3 and section 5, waits for U4 and provider F5).
+- Configuring a live sign-in provider preset (`better-auth` or `entra`) and passing `auth.issuers`, `auth.subjects`, `auth.person` and U4's `auth.provider` checks (section 3 and section 5, waits for provider F5).
 - End-to-end two-person team login and review on a hosted Ideas configuration (section 4, waits for I2 and R3).
 - Upgrading an existing hosted workspace to a later release candidate (section 7, waits for R2 and R3).
 - Verifying a previously affirmed local wording under `verifiedOnly` after moving to hosted mode (unit-tested in `src/plugins/record_services.rs:959-970`; live hosted check left to G2).
-- Registering and connecting an MCP harness end to end (section 9, waits for U4, R3 and provider F5).
+- Registering and connecting an MCP harness end to end (section 9, waits for R3 and provider F5).
 
 ---
 
@@ -161,7 +161,7 @@ Options:
 
 ## 3. Sign-in provider and `[auth]` *(not yet run — left to step G2)*
 
-This section will show complete `[auth]` configuration using the deployer-chosen provider preset (Better Auth or Microsoft Entra ID per [auth profiles](phases/5-auth-hosted/auth-profiles.spec.md) and owner decision F5 / [D234](decisions.md)). It waits for auth profiles step U4 (`#3624`) and the first release R3 (`#3625`).
+This section will show complete `[auth]` configuration using the deployer-chosen provider preset (Better Auth or Microsoft Entra ID per [auth profiles](phases/5-auth-hosted/auth-profiles.spec.md) and owner decision F5 / [D234](decisions.md)). It waits for the first release R3 (`#3625`); auth profiles step U4 (`#3624`), which adds the presets' doctor notes, has landed.
 
 Until G2 lands, configure `config_version = 9` per the [phase 5 specification, section 2.2](phases/5-auth-hosted/spec.md#22-workspace-configuration-version-5-d107). Note that `umbel-first-party init` writes `[principal] on_behalf_of = "local"`: hosted validation (`check_hosted`) requires a namespaced `principal.local_id = "<ns>/<id>"` and refuses any unnamespaced `principal.on_behalf_of`, so replace `[principal]` with `local_id = "team/operator"` (removing `on_behalf_of` or namespacing it), then add `[auth] mode = "oauth"`, `[auth.namespaces.<ns>]`, `[auth.issuers.<alias>]` (`issuer`, `namespace`, `access_tokens = true`), `[auth.namespaces.<ns>.person]` (for person-gated commands), and `[mcp] confirmations = "require-human"`.
 
@@ -185,7 +185,7 @@ When healthy, the command exits `0` with `data.healthy = true` and checks in `da
 
 ### Observed hosted run without a live provider (`2026-12-01`)
 
-Against a valid `config_version = 9` hosted configuration (`auth.mode = "oauth"`, in-process TLS on `0.0.0.0:8443`, `[principal]` `local_id = "team/ada"`, `[principal.equivalents]`, `mcp.confirmations = "require-human"`, placeholder issuer `https://idp.invalid`), all 14 hosted `auth.*` checks ran (formatted from `error.details.checks`):
+Against a valid `config_version = 9` hosted configuration (`auth.mode = "oauth"`, in-process TLS on `0.0.0.0:8443`, `[principal]` `local_id = "team/ada"`, `[principal.equivalents]`, `mcp.confirmations = "require-human"`, placeholder issuer `https://idp.invalid`), all 14 hosted `auth.*` checks ran (formatted from `error.details.checks`; observed before step U4 added `auth.provider`, the fifteenth):
 
 ```text
 auth.mode            [pass]: auth.mode is "oauth" with 1 token issuer(s) (idp)
@@ -226,16 +226,17 @@ auth.confirmations [fail]: mcp.confirmations is "enforce": a caller's own confir
 | `auth.trusted_proxies` | Lists a loopback IP (any local process can spoof peer IP) or a non-loopback IP while bound to loopback (warn) | Leave `http.trusted_proxies` unset on single-host setups; list only dedicated non-loopback PROXY-v2 proxies |
 | `auth.ca_files` | An issuer's `ca_file` is missing, unreadable, invalid PEM, expired, or writable by group/other | Point `ca_file` at a valid root PEM owned by the service user with `chmod go-w` |
 | `auth.issuers` | Provider OIDC/OAuth discovery metadata or JWKS cannot be reached over HTTPS without redirects, returned `issuer` mismatches config, JWKS lacks usable signing keys (`kid`) or matching `algorithms`, or introspection endpoint/credentials fail *(passing run left to G2)* | Verify exact `issuer` URL, outbound HTTPS connectivity, `ca_file`, provider signing `algorithms` / JWKS `kid`s, and introspection client credentials |
+| `auth.provider` | An issuer names a provisional preset (both `better-auth` and `entra` are, until confirmed against a real deployment), reads `scope` while `auth.scope_qualifier` is set, or has an `audience` other than `http.public_url` (each a warning; it never fails). It also notes each value a preset filled and the provider-side settings Umbel cannot see *(live run left to G2)* | Work through the checklist it prints at the provider; see the [auth profiles specification](phases/5-auth-hosted/auth-profiles.spec.md), section 7 |
 | `auth.subjects` | Issuer uses `sub` while provider's `subject_types_supported` omits `public` (or metadata unreachable) *(passing run left to G2)* | Configure provider for public subjects or set `subject_claim` to a stable public claim (such as `oid`) |
 | `auth.services` | Token issuer declares neither `services.clients` nor `services.claim` (warn) | Set `services = { clients = [...] }` or `services.claim = { name = "...", value = "..." }` so app-only tokens do not map to humans |
 | `auth.principals` | `principal.local_id` is not namespaced (`<ns>/<id>`), or a `readers`/approver/group member entry cannot be produced by any namespace or `[principal.equivalents]` | Namespace `principal.local_id` (`team/operator`) and map legacy local principals via `[principal.equivalents]` |
-| `auth.person` | A namespace's person login lacks valid `acr_values`/`uv_amr`, pairs `mfa` with a non-phishing-resistant `acr`, or provider `claims_supported` omits `acr`/`amr` *(passing run and U4's declared-rule warnings left to G2)* | Configure phishing-resistant `acr_values` (`phr`/`phrh`) and RFC 8176 `uv_amr` (or `mfa` with `phr`/`phrh`), or use a preset once U4 lands |
+| `auth.person` | A namespace's person login without a declared assurance rule lacks valid `acr_values`/`uv_amr`, pairs `mfa` with a non-phishing-resistant `acr`, or provider `claims_supported` omits `acr`/`amr` (a warning where the login sets `claims_supported_check = "warn"`, as `entra` does) *(passing run left to G2); warns once per declared assurance rule (U4), adding that a single factor may pass when the rule requires no multi-factor or user-verification method* | Configure phishing-resistant `acr_values` (`phr`/`phrh`) and RFC 8176 `uv_amr` (or `mfa` with `phr`/`phrh`), or use a preset (`better-auth` fills exactly that) |
 | `auth.person_listener` | `[http.person]` applies **only** in `auth.mode = "gateway"` (config parsing refuses it in `oauth` and `none` modes). In `gateway` mode, omitting `[http.person]` is allowed when no verified commands are served, and warns while disabling configured person logins/verified commands; setting it checks its own host, bind and TLS | In `oauth` mode, leave `[http.person]` unset (the person page is served beside `/mcp` at `http.public_url`). In `gateway` mode serving verified commands, configure `[http.person]` on its own HTTPS host with its own TLS certificate and key |
 | `auth.secrets` | A `*_env` environment variable (`client_secret_env`) is unset in the host process environment | Export the named secret variable in the service unit/environment; never put secrets in `umbel.toml` |
 | `auth.shared` | `state/shared/` is not writable or sits on a remote/FUSE filesystem | Move the workspace onto a local disk writable by the Umbel user |
 | `auth.confirmations` | `mcp.confirmations = "enforce"` in a hosted mode | Set `mcp.confirmations = "require-human"` (or `"off"`, though `"require-human"` is recommended for teams) |
 
-*(Step G2 adds `auth.provider` and declared-rule warnings introduced by auth profiles step U4.)*
+*(Auth profiles step U4 added `auth.provider` and `auth.person`'s declared-rule warnings; step G2 records a live run of both.)*
 
 ---
 

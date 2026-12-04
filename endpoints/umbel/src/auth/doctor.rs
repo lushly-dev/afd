@@ -30,6 +30,8 @@ use crate::workspace::{
     check_public_url,
 };
 
+mod profiles;
+
 /// How many entries a check names before it counts the rest.
 const MAX_LISTED: usize = 20;
 
@@ -65,6 +67,7 @@ pub(crate) fn checks(inputs: &Inputs<'_>) -> Vec<Check> {
         trusted_proxies(config),
         ca_files(inputs),
         issuers(config, &probes),
+        profiles::provider(config),
         subjects(config, &probes),
         services(config),
         principals(config),
@@ -1096,6 +1099,7 @@ fn person(inputs: &Inputs<'_>, probes: &[Probe]) -> Check {
                 ));
             }
         }
+        profiles::declared_rules(&mut found, ns, &login.assurance);
         if found.failures.len() == failures {
             valid.push(ns.clone());
         } else if !gated.is_empty() || !relayed.is_empty() {
@@ -1118,11 +1122,7 @@ fn person(inputs: &Inputs<'_>, probes: &[Probe]) -> Check {
             listed(&valid)
         )
     };
-    found.into_check(
-        "auth.person",
-        passed,
-        "Give each person login acr_values its provider lists in acr_values_supported and that require user verification, and uv_amr from RFC 8176 (pin, fpt, face, iris, retina, vbm), or mfa (a passkey login) where every class is phr or phrh; use a provider that publishes acr and amr in claims_supported.",
-    )
+    found.into_check("auth.person", passed, &profiles::person_suggestion(auth))
 }
 
 // ── auth.person_listener ────────────────────────────────────────────────────────────────────────

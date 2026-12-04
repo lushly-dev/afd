@@ -201,16 +201,18 @@ pub const RECORD_CHECKS: [&str; 6] = [
 ];
 
 /// The hosted profile's checks (phase 5 specification, section 6.1, with `auth.ca_files` from
-/// step 2c, `auth.trusted_proxies` from step 3 and `auth.person_listener` from step 5b), in the
-/// order the report holds them. They apply whenever `auth.mode` is not `none`;
+/// step 2c, `auth.trusted_proxies` from step 3, `auth.person_listener` from step 5b and
+/// `auth.provider` from the auth profiles specification's step U4, 7.4), in the order the report
+/// holds them. They apply whenever `auth.mode` is not `none`;
 /// in mode `none`, `auth.tls` alone runs, and only when `[http.tls]` is set.
-pub const AUTH_CHECKS: [&str; 14] = [
+pub const AUTH_CHECKS: [&str; 15] = [
     "auth.mode",
     "auth.public_url",
     "auth.tls",
     "auth.trusted_proxies",
     "auth.ca_files",
     "auth.issuers",
+    "auth.provider",
     "auth.subjects",
     "auth.services",
     "auth.principals",
