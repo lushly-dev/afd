@@ -167,6 +167,7 @@ class Advancing(StepBase):
             cwd=checkout,
             timeout=UNITS_TIMEOUT_SECONDS,
             label="units",
+            path=self.base_node_path(checkout, "reading the units main's changes affect"),
         )
         if done.returncode != 0:
             raise WorldError(f"units exited {done.returncode}: {done.stderr.strip()[:200]}")

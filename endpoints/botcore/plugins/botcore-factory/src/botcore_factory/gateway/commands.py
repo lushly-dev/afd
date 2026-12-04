@@ -613,8 +613,10 @@ def _lane_and_records(get: Callable[[], Gateway]) -> dict[str, Any]:
         limit: Annotated[int, Field(ge=1, le=200)] = 50,
         cursor: str | None = None,
     ) -> CommandResult[Any]:
-        """List the gateway's writes with the caller that made each, and writes to factory
-        work that did not come through the gateway.
+        """List the gateway's writes with the caller that made each and every target it wrote,
+        and writes to factory work that did not come through the gateway (outside), with what
+        outside does not compare (notCovered) and, when GitHub's feeds cut the window, the time
+        from which outside is whole (outsideFrom).
 
         Args:
             repo: owner/name of a repository this gateway serves.

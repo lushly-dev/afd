@@ -432,8 +432,9 @@ class OsProcesses:
         timeout: float | None = None,
         *,
         label: str | None = None,
+        path: Sequence[str] = (),
     ) -> Completed:
-        return run_process(args, cwd=cwd, timeout=timeout)
+        return run_process(args, cwd=cwd, timeout=timeout, env=path_env(path))
 
     def start_job(self, steps: Sequence[dict[str, Any]], cwd: str, log: str, *, label: str) -> str:
         """``python -m botcore_factory.job`` in its own group, its output appended to ``log``."""

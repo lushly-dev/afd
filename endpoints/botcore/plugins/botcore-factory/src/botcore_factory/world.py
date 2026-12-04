@@ -101,6 +101,11 @@ class PullRequest:
     number: int
     branch: str = ""
     closes: tuple[int, ...] = ()
+    #: The branch it would merge into, and whether its head is in another repository (a fork).
+    base: str = ""
+    cross_repository: bool = False
+    #: Whether a bot (the factory gateway's App) opened it, not a person.
+    by_bot: bool = False
 
 
 @dataclass(frozen=True)
@@ -803,11 +808,14 @@ class Processes(Protocol):
         timeout: float | None = None,
         *,
         label: str | None = None,
+        path: Sequence[str] = (),
     ) -> Completed:
         """Run an argument list (never a shell string) and wait for it.
 
         ``label`` says what the run is for (``prequeue:lint``, ``review-evidence``), so a fixture
-        world can answer it; the real world ignores it.
+        world can answer it; the real world ignores it. ``path`` (directories) goes before this
+        process's ``PATH``, and the program is found on that ``PATH``, as a job step's ``path``
+        is (lushly-dev/afd#4009).
         """
         ...
 

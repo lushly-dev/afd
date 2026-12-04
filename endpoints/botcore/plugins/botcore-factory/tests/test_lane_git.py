@@ -197,6 +197,7 @@ def test_a_branch_that_rewrites_the_verifier_still_needs_its_review(tmp_path, mo
         world=world,
         cell=lambda branch: {"worktree": str(cell)},
         eject=lambda entry, cause, text, log=None: ejected.append((cause, text)),
+        base_node_path=lambda checkout, doing: [],
     )
     assert Step.review_verified(lane, {"branch": "feat/cell", "head": reviewed}, base)
     assert not ejected
@@ -922,7 +923,9 @@ def test_a_branch_that_rewrites_report_test_changes_still_gets_base_s_findings(
     assert advisory["findingCount"] == 0
 
     # Authoritative lane run executes base's copy from the clean review slot and catches it.
-    lane = SimpleNamespace(config=adapter, world=world, factory=factory)
+    lane = SimpleNamespace(
+        config=adapter, world=world, factory=factory, base_node_path=lambda checkout, doing: []
+    )
     authoritative = Step.read_test_changes(
         lane, {"branch": "feat/factory-cheat"}, str(cell), base, head
     )
@@ -949,3 +952,25 @@ def test_a_branch_that_rewrites_report_test_changes_still_gets_base_s_findings(
         lane, {"branch": "feat/factory-cheat"}, str(cell), base, attr_head
     )
     assert any(f["kind"] == "assertions-rewritten" for f in attr_report["findings"])
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a POSIX shell script stands in for node")
+def test_a_lane_run_finds_its_program_on_the_path_it_is_given(tmp_path, monkeypatch):
+    """#4009: the lane host's PATH has no node; the run's ``path`` (the pinned Node's bin) does."""
+    from botcore_factory.real_system import OsProcesses
+
+    node_bin = tmp_path / "node-26" / "bin"
+    node_bin.mkdir(parents=True)
+    node = node_bin / "node"
+    node.write_text('#!/bin/sh\necho pinned "$@"\n')
+    node.chmod(0o755)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))  # Nothing else: a host's /usr/bin may hold node.
+    processes = OsProcesses()
+    with pytest.raises(WorldError, match="node is not on PATH"):
+        processes.run(["node", "verify"], cwd=str(tmp_path), label="review-evidence")
+    done = processes.run(
+        ["node", "verify"], cwd=str(tmp_path), label="review-evidence", path=[str(node_bin)]
+    )
+    assert (done.returncode, done.stdout.strip()) == (0, "pinned verify")

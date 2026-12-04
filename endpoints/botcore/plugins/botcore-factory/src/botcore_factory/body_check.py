@@ -57,8 +57,16 @@ def closing_keyword_reason(keyword: str) -> str:
     )
 
 
-def run_body_check(processes: Processes, command: Sequence[str], body: str, cwd: str) -> Completed:
-    """Run ``command`` in ``cwd`` on ``body``, written to a temporary file ``{body_file}`` names.
+def run_body_check(
+    processes: Processes,
+    command: Sequence[str],
+    body: str,
+    cwd: str,
+    *,
+    node_path: Sequence[str] = (),
+) -> Completed:
+    """Run ``command`` in ``cwd`` on ``body``, written to a temporary file ``{body_file}`` names,
+    with ``node_path`` first on its ``PATH`` (the lane's pinned Node).
 
     The file is removed afterwards, whatever the check did. Raises WorldError when the command
     cannot run or exceeds ``BODY_TIMEOUT``.
@@ -68,7 +76,9 @@ def run_body_check(processes: Processes, command: Sequence[str], body: str, cwd:
         with os.fdopen(handle, "w", encoding="utf-8", newline="") as file:
             file.write(body)
         argv = [part.replace(BODY_FILE, path) for part in command]
-        return processes.run(argv, cwd=cwd, timeout=BODY_TIMEOUT, label="body-check")
+        return processes.run(
+            argv, cwd=cwd, timeout=BODY_TIMEOUT, label="body-check", path=node_path
+        )
     finally:
         with contextlib.suppress(OSError):
             os.unlink(path)

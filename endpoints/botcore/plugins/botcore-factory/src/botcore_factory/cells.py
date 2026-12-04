@@ -380,6 +380,12 @@ def _check_issues(
                 # Resuming our own interrupted/partial claim (the gateway allows retrying
                 # issue-claim as the same holder after an upstream outage).
                 own_partial = True
+            elif (claim is None or claim.expired(backlog.now)) and backlog.only_own_pr(
+                number, branch
+            ):
+                # A stranded fleet branch (lushly-dev/afd#4003): its claim is missing or
+                # lapsed and its own PR is the only one open, so its cell takes it back.
+                own_partial = True
             else:
                 holder = (
                     f"{claim.branch} ({claim.machine}, lease until {claim.lease_until}"
@@ -395,7 +401,9 @@ def _check_issues(
                     recovery=call("issue-check"),
                     holder=claim.describe() if claim else None,
                 )
-        reasons = not_dispatchable_reasons(backlog, issue, allow_own_claim=own_partial)
+        reasons = not_dispatchable_reasons(
+            backlog, issue, allow_own_claim=own_partial, branch=branch
+        )
         if reasons:
             raise Refusal(
                 "NOT_DISPATCHABLE",

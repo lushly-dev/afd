@@ -180,6 +180,86 @@ async def test_registering_claims_the_issue_and_assigns_the_roomiest_plan(make_r
     assert data["dispatchable"] == [201] and [s["number"] for s in data["staleClaims"]] == [208]
 
 
+# lushly-dev/afd#4003: a fleet branch left with its PR open and no claim is taken back.
+
+
+def _stranded(run, number: int, *prs: tuple, labels: list[str] | None = None) -> None:
+    """``prs`` (number, head branch[, fields]) would close ``number``; ``labels`` replace its
+    own."""
+    data = run.world_data()
+    issue = next((i for i in data["issues"] if i["number"] == number), None)
+    if issue is None:
+        issue = {"number": number, "assignees": [], "createdAt": "2030-01-01T06:00:00Z"}
+        data["issues"].append(issue)
+    if labels is not None:
+        issue["labels"] = labels
+    issue["openPrs"] = [pr[0] for pr in prs]
+    data["pullRequests"] = [
+        *data.get("pullRequests", []),
+        *(
+            {"number": pr[0], "branch": pr[1], "closes": [number], **(pr[2] if pr[2:] else {})}
+            for pr in prs
+        ),
+    ]
+    run.world_path.write_text(json.dumps(data), encoding="utf-8")
+
+
+STRANDED = ["status:in-progress", "execution:bounded", "area:cli"]
+
+
+@pytest.mark.parametrize(
+    "number,labels",
+    [
+        (208, None),  # Its claim lapsed.
+        (230, STRANDED),  # status:in-progress without a claim comment.
+        (231, ["status:planned", "execution:bounded", "area:cli"]),  # Relabelled to planned.
+    ],
+    ids=["lapsed", "unrecorded", "planned"],
+)
+async def test_a_stranded_branch_whose_own_pr_is_open_is_taken_back(make_run, number, labels):
+    run = make_run("backlog")
+    _stranded(run, number, (3686, "fleet/stranded"), labels=labels)
+    result = await run.call("cell_register", branch="fleet/stranded", issues=[number], route="r")
+    assert result.success, result.error
+    issue = next(i for i in run.world_data()["issues"] if i["number"] == number)
+    assert IN_PROGRESS in issue["labels"] and PLANNED not in issue["labels"]
+    assert '"branch": "fleet/stranded"' in issue["comments"][-1]["body"]
+    assert run.state()["cells"][-1]["branch"] == "fleet/stranded"
+
+
+@pytest.mark.parametrize(
+    "number,prs,labels,code",
+    [
+        (208, [(3686, "fix/other")], None, "ALREADY_CLAIMED"),  # Another branch's PR.
+        (208, [(3686, "fleet/stranded"), (3690, "fix/other")], None, "ALREADY_CLAIMED"),
+        (205, [(3686, "fleet/stranded")], None, "ALREADY_CLAIMED"),  # A live claim holds it.
+        (231, [(3686, "fix/other")], ["status:planned", "execution:bounded"], "NOT_DISPATCHABLE"),
+        (
+            231,
+            [(3686, "fleet/stranded")],
+            ["status:planned", "execution:bounded", "needs:decision"],
+            "NOT_DISPATCHABLE",
+        ),
+    ],
+    ids=[
+        "other-pr",
+        "two-prs",
+        "live-claim",
+        "planned-other-pr",
+        "other-hold",
+    ],
+)
+async def test_a_stranded_branch_is_still_refused_for_any_other_hold(
+    make_run, number, prs, labels, code
+):
+    run = make_run("backlog")
+    _stranded(run, number, *prs, labels=labels)
+    before = run.snapshot()
+    result = await run.call("cell_register", branch="fleet/stranded", issues=[number], route="r")
+    assert not result.success and result.error.code == code, result.error
+    assert run.snapshot() == before
+
+
 async def test_the_operator_s_alias_names_the_machine_in_the_claim(make_run):
     run = make_run("backlog", machineAlias="always-on")
     result = await run.call("cell_register", branch="fix/alias", issues=[206], route="r")

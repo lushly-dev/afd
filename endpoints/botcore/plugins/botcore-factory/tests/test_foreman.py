@@ -166,6 +166,68 @@ async def test_a_handoff_supersedes_the_session_that_handed_over(make_run):
     ).success
 
 
+async def test_an_interactive_foreman_hands_the_lane_back_to_the_webhook_thread(make_run):
+    """lushly-dev/afd#4004: every webhook wake runs in one bound thread, so its session never
+    changes; once an interactive foreman took the lane, every wake was refused FOREMAN_STALE."""
+    run = make_run()
+    hook, interactive = "thread-webhook", "thread-owner"
+    await run.call("lane_wait", consumer="foreman", timeout_ms=0, session=hook)
+    assert (await run.call("foreman_handoff", session=hook)).success  # The wake's turn ends.
+    await run.call("lane_wait", consumer="foreman", timeout_ms=1, session=interactive)
+    stale = await run.call("lane_wait", consumer="foreman", timeout_ms=0, session=hook)
+    assert stale.error.code == "FOREMAN_STALE"
+
+    handed = await run.call("foreman_handoff", session=interactive, to=hook)
+    assert handed.data["released"]["session"] == interactive
+    assert handed.data["restored"] == hook
+    woken = await run.call("lane_wait", consumer="foreman", timeout_ms=0, session=hook)
+    assert woken.success  # The next wake is accepted, with no task rebound.
+    assert lease(run)["session"] == hook
+    # The session that handed over is the one superseded now.
+    assert run.state()["lane"]["supersededForemen"][interactive]["by"] == hook
+    refused = await run.call("dial_set", key="lane.queueMax", value=4, session=interactive)
+    assert refused.error.code == "FOREMAN_STALE"
+
+
+async def test_a_handoff_to_a_session_needs_the_holder_and_names_another(make_run):
+    run = make_run()
+    await run.call("lane_wait", consumer="foreman", timeout_ms=1, session="thread-a")
+    await run.call("foreman_handoff", session="thread-a")
+    await run.call("lane_wait", consumer="foreman", timeout_ms=1, session="thread-b")
+    other = await run.call("foreman_handoff", session="thread-c", to="thread-a")
+    assert other.error.code == "NOT_FOREMAN"
+    assert "thread-a" in run.state()["lane"]["supersededForemen"]  # Still superseded.
+    for to in ("thread-b", " "):
+        bad = await run.call("foreman_handoff", session="thread-b", to=to)
+        assert bad.error.code == "VALIDATION_ERROR", to
+    # Once released, the last holder may still give the lane back.
+    assert (await run.call("foreman_handoff", session="thread-b")).success
+    again = await run.call("foreman_handoff", session="thread-b", to="thread-a")
+    assert again.data == {"released": None, "restored": "thread-a"}
+    never = await run.call("foreman_handoff", session="thread-b", to="thread-z")
+    assert never.data == {"released": None, "restored": None}
+
+
+async def test_no_session_but_the_last_holder_lifts_a_supersession(make_run):
+    """Review of #4004: a lease that ran out or was released lets anyone free the lane, but
+    never lets an unrelated session un-supersede another."""
+    run = make_run()
+    await run.call("lane_wait", consumer="foreman", timeout_ms=1, session="thread-a")
+    await run.call("foreman_handoff", session="thread-a")
+    await run.call("lane_wait", consumer="foreman", timeout_ms=1, session="thread-b")
+    run.change_world(now="2030-01-01T01:00:00Z")  # thread-b's lease has run out.
+    expired = await run.call("foreman_handoff", session="thread-c", to="thread-a")
+    assert expired.error.code == "NOT_FOREMAN" and expired.error.suggestion
+    assert lease(run)["session"] == "thread-b"  # Nothing was released either.
+    assert (await run.call("foreman_handoff", session="thread-b")).success
+    released = await run.call("foreman_handoff", session="thread-c", to="thread-a")
+    assert released.error.code == "NOT_FOREMAN"
+    assert "thread-a" in run.state()["lane"]["supersededForemen"]
+    # The last holder still may, after its lease ran out and was released.
+    restored = await run.call("foreman_handoff", session="thread-b", to="thread-a")
+    assert restored.data["restored"] == "thread-a"
+
+
 def test_the_longest_superseded_sessions_are_forgotten_first(monkeypatch):
     monkeypatch.setattr(foreman, "SUPERSEDED_KEPT", 2)
     lane: dict = {}

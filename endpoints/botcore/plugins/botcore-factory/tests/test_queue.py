@@ -310,9 +310,9 @@ async def test_the_prequeue_stages_run_without_the_state_lock(make_run):
         def __getattr__(self, name):
             return getattr(run.world.processes, name)
 
-        def run(self, args, cwd, timeout=None, *, label=None):
+        def run(self, args, cwd, timeout=None, *, label=None, path=()):
             held.append((label, run.store.lock_path.exists()))
-            return run.world.processes.run(args, cwd, timeout, label=label)
+            return run.world.processes.run(args, cwd, timeout, label=label, path=path)
 
     result = await run.call("lane_enqueue", run.host(processes=Watching()), worktree="wt/parser")
     assert result.success, result.error

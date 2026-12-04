@@ -132,7 +132,14 @@ class FixtureGitHub:
         for number, pr in listed.items():
             closes.setdefault(number, set()).update(pr.get("closes", []))
         return [
-            PullRequest(number, listed.get(number, {}).get("branch", ""), tuple(sorted(issues)))
+            PullRequest(
+                number,
+                listed.get(number, {}).get("branch", ""),
+                tuple(sorted(issues)),
+                base=listed.get(number, {}).get("base", "main"),
+                cross_repository=bool(listed.get(number, {}).get("crossRepository", False)),
+                by_bot=bool(listed.get(number, {}).get("byBot", True)),  # The gateway's PRs.
+            )
             for number, issues in sorted(closes.items())
         ]
 
@@ -1092,7 +1099,11 @@ class FixtureProcesses:
         timeout: float | None = None,
         *,
         label: str | None = None,
+        path: Sequence[str] = (),
     ) -> Completed:
+        if path and label:  # What each labelled run found first on PATH, for tests to read.
+            self._processes().setdefault("paths", {})[label] = list(path)
+            self.store.save()
         if label == "units":
             return _units_run(self.store, tuple(args))
         if label == "test-changes":

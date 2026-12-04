@@ -254,7 +254,8 @@ class GhGitHub(GitHubRerunMixin):
                     "--limit",
                     str(READ_LIMIT),
                     "--json",
-                    "number,headRefName,closingIssuesReferences",
+                    "number,headRefName,baseRefName,isCrossRepository,author,"
+                    "closingIssuesReferences",
                 ]
             ),
             "gh pr list",
@@ -266,6 +267,9 @@ class GhGitHub(GitHubRerunMixin):
                 row["number"],
                 row.get("headRefName", ""),
                 tuple(ref["number"] for ref in row.get("closingIssuesReferences") or []),
+                base=row.get("baseRefName", ""),
+                cross_repository=bool(row.get("isCrossRepository")),
+                by_bot=bool((row.get("author") or {}).get("is_bot")),
             )
             for row in rows
         ]
