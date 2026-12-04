@@ -504,7 +504,7 @@ export function checkApiReports({
 				`${target.name} needs a \`${need.level}\` release fragment for this API change, ` +
 					`but this change's own fragments give it ${have ? `\`${have}\`` : 'none'}:\n${why}\n` +
 					(need.level === 'major'
-						? '  Keep the old export, member or signature working beside the new one (an added overload or trailing optional parameter needs only a `minor`), or add a `major` fragment naming the break.'
+						? '  Keep the old export, member or signature working beside the new one (an added overload or trailing optional parameter needs only a `minor`), or add a `major` fragment naming the break, which lands only while the major window of its release unit is open (docs/operations/platform-releases.md#major-windows).'
 						: '  Add a `minor` fragment naming the new export (pnpm changeset).')
 			);
 		}

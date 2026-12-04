@@ -18,8 +18,9 @@ import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join, sep } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { loadInventory } from './release/control.mjs';
+import { loadInventory, parseFragments } from './release/control.mjs';
 import { execTool, tarCommand } from './release/exec-tool.mjs';
+import { checkMajorWindows, WINDOWS_FILE } from './release/major-windows.mjs';
 import {
 	assertLandingIntent,
 	createPublishPlan,
@@ -780,6 +781,71 @@ test('the version step leaves an intent the repository lint accepts and planning
 	assert.throws(() => shell(f.root, process.execPath, biome));
 	formatIntent(f.root);
 	shell(f.root, process.execPath, biome);
+	commit(f.root);
+	assert.deepEqual(readIntent(f.root).selectedUnits, ['a']);
+});
+test('pnpm version-packages versions a major only through its open window, and closes it', (t) => {
+	const f = fixture(t);
+	write(f.root, '.changeset/break.md', '---\n"@fixture/a": major\n---\n\nRemove an export.\n');
+	write(f.root, '.gitignore', 'node_modules\n');
+	writeFileSync(join(f.root, 'biome.json'), readFileSync(join(repository, 'biome.json')));
+	// Tools of the fixture's own, so the step's default Changesets run cannot touch the repository's.
+	for (const name of ['@changesets/cli', '@biomejs/biome']) {
+		mkdirSync(dirname(join(f.root, 'node_modules', name)), { recursive: true });
+		symlinkSync(
+			realpathSync(join(repository, 'node_modules', name)),
+			join(f.root, 'node_modules', name),
+			process.platform === 'win32' ? 'junction' : 'dir'
+		);
+	}
+	commit(f.root);
+	const supplied = join(f.base, 'evidence.json');
+	writeFileSync(supplied, JSON.stringify(f.evidence));
+	const version = () =>
+		main([
+			'version',
+			'--root',
+			f.root,
+			'--units',
+			'a',
+			'--registry-evidence',
+			supplied,
+			'--output',
+			join(f.base, 'version.json'),
+		]);
+	// Closed: the command refuses before it writes a file, whatever let the fragment in.
+	assert.throws(
+		version,
+		/Fix the major windows first: \.changeset\/break\.md bumps @fixture\/a by major, and the a major window is closed \(1\.0\.0 would become 2\.0\.0\)\. Ship the compatible half as a minor/
+	);
+	assert.equal(shell(f.root, 'git', ['status', '--porcelain']), '');
+	const windows = (entry) => ({ schemaVersion: 1, minimumGapDays: 56, units: { a: entry } });
+	write(
+		f.root,
+		WINDOWS_FILE,
+		windows({ lastMajor: { version: '1.0.0', date: '2020-01-01' }, open: { major: 2, epic: 7 } })
+	);
+	commit(f.root);
+	const utcDay = () => new Date().toISOString().slice(0, 10);
+	const before = utcDay();
+	const result = version();
+	assert.deepEqual(result.closedMajorWindows, ['a']);
+	assert.equal(JSON.parse(readFileSync(join(f.root, 'packages/a/package.json'))).version, '2.0.0');
+	assert.equal(existsSync(join(f.root, '.changeset/break.md')), false);
+	const closed = JSON.parse(readFileSync(join(f.root, WINDOWS_FILE), 'utf8'));
+	// The clock's day, read on each side of the run in case midnight UTC fell inside it.
+	assert.ok([before, utcDay()].includes(closed.units.a.lastMajor.date));
+	assert.deepEqual(
+		closed,
+		windows({ lastMajor: { version: '2.0.0', date: closed.units.a.lastMajor.date } })
+	);
+	// The release commit carries the closed file: the gate's rule passes on it, and the intent the
+	// step wrote reads once that commit is made.
+	const inventory = loadInventory(f.root);
+	assert.deepEqual(
+		checkMajorWindows({ root: f.root, inventory, fragments: parseFragments(f.root, inventory) }),
+		[]
+	);
 	commit(f.root);
 	assert.deepEqual(readIntent(f.root).selectedUnits, ['a']);
 });

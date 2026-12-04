@@ -67,6 +67,32 @@ The contract stub's version is not the contract version. `spec/VERSION` (`1.0`, 
 
 `pnpm check:tracks`, in `pnpm check` and the pre-push hook, fails on an entry under `Unreleased` in the Python, Botcore, Rust or C++ changelog, on a hand-written `Unreleased` section in a published npm package's `CHANGELOG.md`, which Changesets writes (a removal still pending is listed in `PENDING_UNRELEASED` with its issue), on a `spec/CHANGELOG.md` that differs from the digest its stub pins, on a stub that disagrees with `pyproject.toml`, `__version__`, `Cargo.toml`, a path `Cargo.lock` or `CMakeLists.txt`, on a stub or inventory unit that could publish, and on a private package missing from the `ignore` list.
 
+## Major windows
+
+A major release is one decision, made by the owner, and never a side effect of a pull request. `pnpm check:tracks` refuses a `major` fragment unless its release unit's window is open in `scripts/release/major-windows.json` (`scripts/release/major-windows.mjs` holds the rules), and both version steps apply the same rule before they write anything, so a fragment that reached `main` round the check is still not versioned. A version step reads the rule whole, as the check does: one held fragment or one window entry it cannot read holds every unit and route until it is fixed, which is the state that already fails the check on `main`. A unit the file does not open is closed, and so is every unit when the file is missing or cannot be read.
+
+```json
+{
+	"schemaVersion": 1,
+	"minimumGapDays": 56,
+	"units": {
+		"afd-npm": {
+			"lastMajor": { "version": "3.0.0", "date": "2026-11-29" },
+			"open": { "major": 4, "epic": 1234 }
+		}
+	}
+}
+```
+
+- **`open.major`** is the major the window admits, so it shuts by itself: once the unit reaches that version the window is spent and admits nothing more. A prerelease of the major (`4.0.0-preview.1`) keeps it open. The keys are unit ids from `scripts/release/inventory.json`; the nine `afd-npm` packages share one window.
+- **`open.epic`** is the issue that collects the unit's breaking changes.
+- **The gap.** A window may not open sooner than `minimumGapDays` after `lastMajor.date`, unless `open.waiver` says why this major cannot wait. The file may raise that number, to ten years at most, and may not set it under 56: a shorter number would cut every gap short without a reason, which is what the waiver is for, one major at a time. A window for a unit's first major (`1.0.0`) has nothing to measure from. A unit first published above 1.0 (Specimen began at `2.2.0-preview`) has no earlier `N.0.0` to date: with no `lastMajor` written, its first window opens only with a `waiver` that says so.
+- **A version past the last major.** A unit whose version has reached a major above its `lastMajor` fails the check unless its window is open for that major, so a version written by hand cannot stand in for a held fragment.
+- **Closing.** The version step (`pnpm version-packages`, and `pnpm version-track` for a track) replaces a spent `open` with `lastMajor`, the version and the UTC day the step ran, in the release commit. That day is the clock's whatever `--date` a track's changelog section carries, because the next gap is measured from it. The check fails a spent window left behind.
+- **With the window closed,** a breaking change ships as its compatible half: the new behaviour beside the old, the old marked deprecated, in a `minor`. The removal is filed as an issue and lands when the window opens.
+
+Opening a window is an edit to that file by the owner or on the owner's word in the current turn, as publishing is. The file, its rules and the script that runs them in the check (`scripts/release-track.mjs`) are in the factory's `gate_paths`, so a cell's repair can neither open a window nor unhook the rule. [Plan and status](../features/active/major-windows/STATUS.md).
+
 ## Holds and recovery
 
 A failed or uncertain publication requires receipt and registry reconciliation before retry. Never overwrite versions, infer absence from a stale cached response, automatically fall back to a second publisher, or label a partial family as fully released. Tag/release finalization failures also hold their receipts; repair the missing step only after matching registry bytes and source identity.

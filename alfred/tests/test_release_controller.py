@@ -28,6 +28,9 @@ def repo(tmp_path):
     # Controller source is copied verbatim; no fixture edits to release algorithms.
     for relative in ("scripts/release", "scripts/release-operations"):
         shutil.copytree(AFD_ROOT / relative, root / relative)
+    # The windows file is this repository's data, not controller source: it names units the
+    # fixture does not have. Without it every unit is closed, which the fixture's patches need.
+    (root / "scripts/release/major-windows.json").unlink(missing_ok=True)
     shutil.copyfile(AFD_ROOT / "scripts/release-control.mjs", root / "scripts/release-control.mjs")
     (root / "node_modules").symlink_to(AFD_ROOT / "node_modules", target_is_directory=True)
     write(

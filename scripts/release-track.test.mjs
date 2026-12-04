@@ -15,6 +15,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { loadInventory, parseFragments } from './release/control.mjs';
 import { execTool } from './release/exec-tool.mjs';
+import { WINDOWS_FILE } from './release/major-windows.mjs';
 import {
 	ignores,
 	parseEntries,
@@ -289,6 +290,149 @@ const fragment = (name, type, body) => `---\n"${name}": ${type}\n---\n\n${body}\
 test('the fixture passes the check, and so does this repository', (t) => {
 	assert.deepEqual(messages(fixture(t).root), []);
 	assert.deepEqual(checkTracks({ root: repository }), []);
+});
+
+test("a major fragment is held until its unit's major window opens", (t) => {
+	const f = fixture(t);
+	f.write('.changeset/break.md', '---\n"@fixture/a": major\n---\n\nRemove an export.\n');
+	const today = new Date('2027-02-01T12:00:00Z');
+	const held =
+		'.changeset/break.md bumps @fixture/a by major, and the a major window is closed (1.0.0 would become 2.0.0)';
+	assert.deepEqual(messages(f.root, { today }), [held]);
+	const windows = (open) => ({
+		schemaVersion: 1,
+		minimumGapDays: 56,
+		units: { a: { lastMajor: { version: '1.0.0', date: '2026-11-29' }, ...open } },
+	});
+	// Recording the last major opens nothing.
+	f.write(WINDOWS_FILE, windows({}));
+	assert.deepEqual(messages(f.root, { today }), [held]);
+	f.write(WINDOWS_FILE, windows({ open: { major: 2, epic: 1 } }));
+	assert.deepEqual(messages(f.root, { today }), []);
+	// The same window, read inside the minimum gap, admits nothing.
+	assert.deepEqual(messages(f.root, { today: new Date('2026-12-10T12:00:00Z') }), [
+		`${WINDOWS_FILE}: a opens 2.0.0 11 days after 1.0.0 (2026-11-29); the minimum is 56`,
+		held,
+	]);
+});
+
+/**
+ * The fixture with Botcore past 1.0, where a track's major is a release of its own (before it, a
+ * break is a minor), and a `major` fragment for it. `open` commits a window for 2.0.0 that opened
+ * long enough after 1.0.0; `version` runs the step with the clock at `today`.
+ */
+function botcoreMajor(t) {
+	const f = fixture(t, {
+		fragments: { break: fragment('lushly-botcore', 'major', '### Breaking changes\n\n- A break.') },
+	});
+	for (const file of ['package.json', 'pyproject.toml', 'src/botcore/__init__.py', 'CHANGELOG.md'])
+		f.write(
+			`endpoints/botcore/${file}`,
+			f.read(`endpoints/botcore/${file}`).replaceAll('0.7.0', '1.4.0')
+		);
+	commit(f.root, 'botcore 1.4.0');
+	const today = new Date('2027-02-01T12:00:00Z');
+	const windows = (entry) => ({
+		schemaVersion: 1,
+		minimumGapDays: 56,
+		units: { 'botcore-changes': entry },
+	});
+	const open = () => {
+		f.write(
+			WINDOWS_FILE,
+			windows({ lastMajor: { version: '1.0.0', date: '2026-06-01' }, open: { major: 2, epic: 7 } })
+		);
+		commit(f.root, 'open the window');
+	};
+	const version = (options = {}) =>
+		versionTrack({
+			pendingUnreleased: {},
+			root: f.root,
+			name: 'botcore',
+			invoke: changesets,
+			execute: () => {},
+			today,
+			...options,
+		});
+	return { f, today, windows, open, version };
+}
+
+test('the major of a track is versioned only through its open window, which the step then closes', (t) => {
+	const { f, today, windows, open, version } = botcoreMajor(t);
+	// Closed: the step refuses before it writes anything, and says what to do instead.
+	assert.throws(
+		version,
+		/Fix the tracks first: \.changeset\/break\.md bumps lushly-botcore by major, and the botcore-changes major window is closed \(1\.4\.0 would become 2\.0\.0\)\. Ship the compatible half as a minor/
+	);
+	assert.equal(shell(f.root, 'git', ['status', '--porcelain']), '');
+	open();
+	const result = version();
+	assert.equal(result.version, '2.0.0');
+	assert.deepEqual(result.consumed, ['.changeset/break.md']);
+	assert.equal(existsSync(join(f.root, '.changeset/break.md')), false);
+	assert.deepEqual(
+		JSON.parse(f.read(WINDOWS_FILE)),
+		windows({ lastMajor: { version: '2.0.0', date: '2027-02-01' } })
+	);
+	assert.deepEqual(messages(f.root, { today }), []);
+});
+
+test('a window closes on the UTC day the step ran, whatever date the section carries', (t) => {
+	const { f, windows, open, version } = botcoreMajor(t);
+	open();
+	// Set back, the section's date would record the major months early and cut the next gap short.
+	version({ date: '2026-06-05' });
+	assert.match(f.read('endpoints/botcore/CHANGELOG.md'), /^## \[2\.0\.0\] - 2026-06-05$/m);
+	assert.deepEqual(
+		JSON.parse(f.read(WINDOWS_FILE)),
+		windows({ lastMajor: { version: '2.0.0', date: '2027-02-01' } })
+	);
+});
+
+test('the version step lists the windows file when it closes a window, and only then', (t) => {
+	const { open, version } = botcoreMajor(t);
+	open();
+	assert.ok(version().changed.includes(WINDOWS_FILE));
+	// A step that closes nothing leaves the file as it is, and out of its list.
+	const f = fixture(t, {
+		fragments: { py: fragment('afd-python', 'patch', '### Fixed\n\n- A fix.') },
+	});
+	const windows = `${JSON.stringify({ schemaVersion: 1, minimumGapDays: 56, units: { a: { lastMajor: { version: '1.0.0', date: '2026-11-29' } } } })}\n`;
+	f.write(WINDOWS_FILE, windows);
+	commit(f.root, 'windows');
+	const result = versionTrack({
+		pendingUnreleased: {},
+		root: f.root,
+		name: 'python',
+		invoke: changesets,
+		execute: () => {},
+	});
+	assert.equal(result.version, '0.11.1');
+	assert.equal(result.changed.includes(WINDOWS_FILE), false);
+	assert.equal(f.read(WINDOWS_FILE), windows);
+});
+
+test('a --date that is no real day is refused before anything is written', (t) => {
+	const f = fixture(t, {
+		fragments: { py: fragment('afd-python', 'patch', '### Fixed\n\n- A fix.') },
+	});
+	for (const date of ['2027-02-30', '2027-13-01', '1 February 2027'])
+		assert.throws(
+			() =>
+				versionTrack({
+					pendingUnreleased: {},
+					root: f.root,
+					name: 'python',
+					date,
+					invoke: changesets,
+					execute: () => {},
+				}),
+			/--date takes a real day as YYYY-MM-DD/,
+			date
+		);
+	assert.equal(JSON.parse(f.read('python/package.json')).version, '0.11.0');
+	assert.equal(existsSync(join(f.root, '.changeset/py.md')), true);
+	assert.equal(shell(f.root, 'git', ['status', '--porcelain']), '');
 });
 
 test('a hand edit under Unreleased is named with its file and line', (t) => {

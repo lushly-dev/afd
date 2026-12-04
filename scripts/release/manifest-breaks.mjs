@@ -285,7 +285,7 @@ export function checkManifestBreaks({
 			group.length > 1 ? `"${entry.name}" (or another of its fixed group)` : `"${entry.name}"`;
 		for (const { field, change } of breaks)
 			failures.push(
-				`${entry.manifest}: ${field}: ${change}. This breaks ${entry.name}'s consumers, and this change adds no ${wanted} fragment for ${who} in .changeset/; add one, or undo the change.`
+				`${entry.manifest}: ${field}: ${change}. This breaks ${entry.name}'s consumers, and this change adds no ${wanted} fragment for ${who} in .changeset/; add one, or undo the change. A \`major\` fragment lands only while the unit's major window is open, which is the owner's decision (docs/operations/platform-releases.md#major-windows).`
 			);
 	}
 	return { checked: pairs.map(({ entry }) => entry.manifest), failures };
