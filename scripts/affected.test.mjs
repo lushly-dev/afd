@@ -30,6 +30,7 @@ import {
 	preflightRustVerify,
 	resolvePreCommitScope,
 	runAffectedScript,
+	scriptEnvironment,
 	stepExecution,
 	suiteRemoteOnly,
 	workflowTrigger,
@@ -2139,4 +2140,14 @@ test('a verify whose work never settles exits 13, not 0 (#3475)', (t) => {
 	assert.match(run.stdout, /main started/, `the entry ran main: ${run.stderr}`);
 	assert.equal(run.status, 13, `an unsettled verify exited ${run.status}: ${run.stderr}`);
 	assert.match(run.stderr, /unsettled top-level await/i);
+});
+
+test("the test run skips Vitest's on-disk module cache unless the caller chose (#3453)", () => {
+	assert.equal(scriptEnvironment('test', { PATH: '/bin' }).VITEST_FS_MODULE_CACHE, '0');
+	assert.equal(
+		scriptEnvironment('test', { VITEST_FS_MODULE_CACHE: '1' }).VITEST_FS_MODULE_CACHE,
+		'1'
+	);
+	assert.equal(scriptEnvironment('build', { PATH: '/bin' }).VITEST_FS_MODULE_CACHE, undefined);
+	assert.equal(scriptEnvironment('typecheck', { PATH: '/bin' }).VITEST_FS_MODULE_CACHE, undefined);
 });

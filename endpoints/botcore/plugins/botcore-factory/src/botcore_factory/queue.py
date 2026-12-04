@@ -24,7 +24,12 @@ from typing import Any
 
 from botcore_factory import change_report, dials, records
 from botcore_factory.adapter import matches
-from botcore_factory.body_check import BODY_REFUSED, run_body_check
+from botcore_factory.body_check import (
+    BODY_REFUSED,
+    closing_keyword_reason,
+    run_body_check,
+    stray_closing_keyword,
+)
 from botcore_factory.changes import ChangeSubmission
 from botcore_factory.claims import format_time
 from botcore_factory.events import answer, emit
@@ -123,17 +128,32 @@ def _check_review(factory: Factory, worktree: str, head: str) -> None:
         )
 
 
-def _check_body(factory: Factory, worktree: str, body_file: str | None) -> None:
-    """The adapter's ``body_check`` on the resolved body file, from the cell's own worktree.
+def _check_body(
+    factory: Factory, worktree: str, body_file: str | None, closes: list[int] | None = None
+) -> None:
+    """The adapter's ``body_check`` on the resolved body file, from the cell's own worktree,
+    after the gateway's closing-keyword rule (``stray_closing_keyword``, with ``closes`` the
+    issues the lane will write Closes lines for).
 
     Fast feedback only, since it runs the branch's copy: the lane checks the whole body again
     with the base's copy before it posts it, and ejects as ``body-invalid``. No body file, or one
     that is not there, leaves the lane nothing of the cell's to post, so nothing is checked."""
     command = factory.config.body_check
-    if not command or not body_file:
+    if not body_file:
         return
     body = factory.world.git.read_file(worktree, body_file)
     if not body:
+        return
+    keyword = stray_closing_keyword(body, closes or [])
+    if keyword is not None:
+        raise Refusal(
+            "BODY_INVALID",
+            f"The pull request body {body_file} was refused: {closing_keyword_reason(keyword)}",
+            f"Remove the closing keyword from {body_file} (the lane closes the issues the cell "
+            "names), then lane-enqueue or lane-handoff again, with nothing to commit",
+            recovery=EXTERNAL,
+        )
+    if not command:
         return
     try:
         done = run_body_check(factory.world.processes, command, body, worktree)
@@ -689,7 +709,9 @@ def enqueue(
     _check_host(factory)
     _check_clean(factory, worktree)
     _check_review(factory, worktree, head)
-    _check_body(factory, worktree, body_file or cell.get("bodyFile"))
+    _check_body(
+        factory, worktree, body_file or cell.get("bodyFile"), list(cell.get("issues") or [])
+    )
     _check_gate(factory, worktree, branch, head, cell, snapshot_state)
     stages = _prequeue(factory, worktree)
     trunk_tip = _check_trunk_conflict(factory, worktree, branch, head)

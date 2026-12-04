@@ -109,6 +109,14 @@ fn a_file_that_is_not_a_database_is_corrupt() {
 fn checkpoint_truncates_the_wal_and_is_best_effort_beside_a_reader() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let store = open_with(dir.path(), "main", StoreOptions::default()).expect("opening");
+    // SQLite checkpoints and deletes the log when the last connection closes. On Windows the
+    // pool keeps no idle connection (#3810), so without one held here the log is gone after
+    // every call and the first assertion cannot hold (#3952). A connection opens the file only
+    // when it is first used, so it reads once to hold its shared lock, without a transaction.
+    let holder = Connection::open(database(dir.path())).expect("a connection that keeps the log");
+    let _: i64 = holder
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .expect("the holder opens the database");
     for n in 0..20 {
         let id = format!("a/doc-{n}");
         store

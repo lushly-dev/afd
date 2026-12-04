@@ -106,6 +106,70 @@ def test_enqueue_checks_the_previous_attempt_s_body_file(make_run):
     assert checks(run)[-1]["body"] == "## Review\n\nno block\n"
 
 
+# The gateway's closing-keyword rule (lushly-dev/afd#4034): pr-open writes Closes lines from
+# closes[] and refuses any other closing keyword, so both checks refuse one in the prose first.
+
+
+@pytest.mark.parametrize(
+    "body,closes,found",
+    [
+        ("Closes #551. The Pages deploy failed.\n", [551], "Closes #551"),
+        ("Why.\n\nThis fixes: lushly-dev/afd#7 too.\n", [], "fixes: lushly-dev/afd#7"),
+        ("Why.\n\nCloses #7\n", [101], "Closes #7"),  # A line for an issue the lane won't write.
+        ("Why.\n\nCloses #101\n", [101], None),  # The lane's own form, for its own issue.
+        ("Refs #551 and #552; see https://example.test/issues/3.\n", [], None),
+    ],
+)
+def test_stray_closing_keyword_is_what_pr_open_would_refuse(body, closes, found):
+    from botcore_factory.body_check import stray_closing_keyword
+    from botcore_factory.gateway.secrets import CLOSING_KEYWORD
+    from botcore_factory.real_gateway import strip_closing_lines
+
+    assert stray_closing_keyword(body, closes) == found
+    # The same verdict the gateway reaches on the body the lane sends it.
+    assert bool(CLOSING_KEYWORD.search(strip_closing_lines(body, closes)[0])) == (found is not None)
+
+
+@pytest.mark.parametrize("configured", [True, False])
+def test_enqueue_refuses_a_closing_keyword_in_the_prose_before_the_body_check(make_run, configured):
+    from botcore_factory import queue as lane_queue
+    from botcore_factory.runtime import Refusal
+
+    run = make_run("running")
+    with_body(run, "wt/parser", "Closes #101. The parser accepts empty input.\n" + BODY)
+    factory = enqueue_factory(run) if configured else run.factory()
+    before = run.snapshot()[1:]
+    with pytest.raises(Refusal) as refused:
+        lane_queue.enqueue(factory, "wt/parser", None, "pr-body.md")
+    assert refused.value.code == "BODY_INVALID"
+    assert '"Closes #101"' in refused.value.message
+    assert "CLOSING_KEYWORD_IN_BODY" in refused.value.message
+    assert "lane-enqueue" in refused.value.suggestion
+    assert checks(run) == []  # Refused before the adapter's check ran.
+    assert run.snapshot()[1:] == before
+
+
+def test_the_closing_keyword_refusal_names_both_hand_off_commands(make_run):
+    """The refusal is reached from lane-enqueue and lane-handoff alike, so it names both."""
+    from botcore_factory import queue as lane_queue
+    from botcore_factory.runtime import Refusal
+
+    run = make_run("running")
+    with_body(run, "wt/parser", "Resolves #101 in passing.\n")
+    with pytest.raises(Refusal) as refused:
+        lane_queue.enqueue(run.factory(), "wt/parser", None, "pr-body.md")
+    assert "lane-enqueue or lane-handoff again" in refused.value.suggestion
+
+
+def test_enqueue_accepts_a_standalone_closes_line_for_the_cell_s_issue(make_run):
+    from botcore_factory import queue as lane_queue
+
+    run = make_run("running")
+    with_body(run, "wt/parser", BODY + "\nCloses #101\n")
+    data = lane_queue.enqueue(enqueue_factory(run), "wt/parser", None, "pr-body.md")
+    assert data["state"] == "queued"
+
+
 # The lane: the base's copy, on the whole body, before anything is pushed.
 
 
@@ -669,3 +733,20 @@ def test_a_repair_revalidated_onto_a_new_head_gets_a_fresh_cancelled_sibling_rer
         "b2c3d4e+main-1",
     ]
     assert "merged feat/export-csv (PR 600)" in run_steps(lane, body_check=CHECK)
+
+
+@pytest.mark.parametrize("check", [CHECK, None])
+def test_a_closing_keyword_in_the_prose_ejects_as_body_invalid_before_the_push(lane, check):
+    """lushly-dev/afd#4034: without this the gateway refused it at pr-open, as ``pr-failed``."""
+    lane.change_world(
+        worktrees={"wt/export-csv": {"files": {"pr-body.md": "Fixes #104 for CSV.\n" + BODY}}}
+    )
+    options = {"body_check": check} if check else {}
+    run_steps(lane, **options)
+    actions = run_steps(lane, **options)
+    assert "ejected feat/export-csv (body-invalid)" in actions
+    assert not any(action.startswith("opened PR") for action in actions)
+    assert "feat/export-csv" not in lane.world_data().get("pushed", {})
+    ejected = events(lane, "ejected")[0]
+    assert ejected["reason"] == "body-invalid" and '"Fixes #104"' in ejected["detail"]
+    assert checks(lane) == []

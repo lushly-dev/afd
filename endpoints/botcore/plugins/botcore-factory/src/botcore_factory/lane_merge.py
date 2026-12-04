@@ -48,7 +48,12 @@ from typing import Any
 
 from botcore_factory import experience, lane_machine, loam_os
 from botcore_factory.adapter import matches
-from botcore_factory.body_check import BODY_REFUSED, run_body_check
+from botcore_factory.body_check import (
+    BODY_REFUSED,
+    closing_keyword_reason,
+    run_body_check,
+    stray_closing_keyword,
+)
 from botcore_factory.cells import holding_seats
 from botcore_factory.lane_advance import Advancing
 from botcore_factory.lane_base import (
@@ -290,7 +295,12 @@ class Merging(Advancing):
         of the base, on the whole body as composed, before anything is pushed. A refusal (exit
         ``BODY_REFUSED``) ejects as ``body-invalid``, the branch's own failure; any other failure
         of the check is the lane's trouble, so a check broken on the base pauses the lane rather
-        than ejecting every branch. No ``body_check`` checks nothing."""
+        than ejecting every branch. No ``body_check`` checks nothing but the gateway's
+        closing-keyword rule, which ejects as ``body-invalid`` too (lushly-dev/afd#4034)."""
+        keyword = stray_closing_keyword(body, list(entry.get("issues", [])))
+        if keyword is not None:
+            self.eject(entry, "body-invalid", closing_keyword_reason(keyword))
+            return False
         command = self.config.body_check
         if not command:
             return True

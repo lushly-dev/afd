@@ -3096,3 +3096,32 @@ def test_a_lane_that_starts_publishes_its_status_again(make_run):
     resume(factory)
     publish()
     assert factory.world.git.handoff_status()["laneHost"] == "workstation"
+
+
+def test_remote_handoff_refuses_a_closing_keyword_in_the_prose_before_publishing(make_run):
+    """#4034: a remote hand-off is refused BODY_INVALID before anything reaches the inbox, as
+    lane-enqueue is, when the body's prose holds a closing keyword pr-open would refuse."""
+    from botcore_factory.runtime import Refusal
+
+    remote = make_run(
+        laneHost="workstation",
+        thisMachine="laptop",
+        issues=[{"number": 42, "title": "Session issue", "state": "open"}],
+        worktrees={
+            "wt/sess": {
+                "branch": "feat/sess-inline",
+                "head": "a" * 40,
+                "review": {"head": "a" * 40},
+                "prequeue": {"lint": "pass", "typecheck": "pass"},
+                "files": {"body.md": "## Summary\n\nFixes #42 by accepting empty input.\n"},
+            }
+        },
+    )
+    remote_factory = remote.factory()
+    with pytest.raises(Refusal) as refused:
+        handoff.lane_handoff(
+            remote_factory, "wt/sess", title="fix", body_file="body.md", session=True, issues=[42]
+        )
+    assert refused.value.code == "BODY_INVALID"
+    assert '"Fixes #42"' in refused.value.message
+    assert remote_factory.world.git.handoff_inbox() == []

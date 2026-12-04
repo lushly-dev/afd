@@ -91,8 +91,6 @@ fn meta_lock(dir: &Path) -> Arc<dyn MetaLock> {
 /// process never retains mapped segment files that would block another process from retiring the
 /// space.
 struct IndexSlot {
-    #[cfg_attr(not(windows), allow(dead_code))]
-    space_dir: PathBuf,
     dir: PathBuf,
     lock_timeout: Duration,
     #[cfg(not(windows))]
@@ -120,45 +118,33 @@ impl IndexSlot {
         }
     }
 
+    /// The open index, kept between calls; Windows opens one per call (`with_open_locked`).
+    #[cfg(not(windows))]
     fn with_open<T>(
         &self,
         work: impl FnOnce(&LexicalIndex) -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
-        #[cfg(windows)]
         {
-            let _move_lock =
-                crate::move_state::lock_space_shared(&self.space_dir, self.lock_timeout)?;
-            let lexical = self.open_lexical()?;
-            let result = work(&lexical);
-            self.prefix_terms_visited
-                .fetch_add(lexical.prefix_terms_visited(), Ordering::AcqRel);
-            drop(lexical);
-            result
-        }
-        #[cfg(not(windows))]
-        {
-            {
-                let guard = self
-                    .lexical
-                    .read()
-                    .map_err(|_| StoreError::Io("index handle lock poisoned".to_owned()))?;
-                if let Some(lexical) = guard.as_ref() {
-                    return work(lexical);
-                }
-            }
-            let mut guard = self
+            let guard = self
                 .lexical
-                .write()
+                .read()
                 .map_err(|_| StoreError::Io("index handle lock poisoned".to_owned()))?;
-            let lexical = match guard.as_ref() {
-                Some(lexical) => lexical,
-                None => {
-                    let opened = self.open_lexical()?;
-                    guard.insert(opened)
-                }
-            };
-            work(lexical)
+            if let Some(lexical) = guard.as_ref() {
+                return work(lexical);
+            }
         }
+        let mut guard = self
+            .lexical
+            .write()
+            .map_err(|_| StoreError::Io("index handle lock poisoned".to_owned()))?;
+        let lexical = match guard.as_ref() {
+            Some(lexical) => lexical,
+            None => {
+                let opened = self.open_lexical()?;
+                guard.insert(opened)
+            }
+        };
+        work(lexical)
     }
 
     fn with_open_locked<T>(
@@ -500,7 +486,6 @@ impl TantivyIndex {
             }
         }
         let slot = Arc::new(IndexSlot {
-            space_dir: space_dir.to_path_buf(),
             dir: dir.clone(),
             lock_timeout,
             #[cfg(not(windows))]
