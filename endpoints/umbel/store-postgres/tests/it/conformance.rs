@@ -4,7 +4,7 @@
 //! [`PgSpaceAdmin`], and [`PgStateStores`] implementations.
 //!
 //! Runs `run_suite` + `Report::assert_certified` as the runtime role across all 38 conformance
-//! groups (30 space groups + 8 `state_*` groups = 249 cases, 0 failures, 0 skips — including
+//! groups (30 space groups + 8 `state_*` groups = 250 cases, 0 failures, 0 skips — including
 //! `concurrency`, `durability`, `instances`, `crash`, `rotation`, `exactness`, `memory_exactness`,
 //! `memory_erase`, the four record-lane groups `lane`, `standing`, `matching`, `quota`, and all
 //! eight `state_*` groups), and signs the `certification.v1.json` report at `Full` scope under
@@ -556,7 +556,7 @@ fn writer_child() {
 }
 
 /// Certify `umbel-store-postgres` at [`CertificationScope::Full`] (all 38 conformance groups:
-/// 30 space groups + 8 `state_*` groups = 249 cases, 0 failures, 0 skips) running as the runtime
+/// 30 space groups + 8 `state_*` groups = 250 cases, 0 failures, 0 skips) running as the runtime
 /// role against separate PostgreSQL content and keyring clusters with SoftHSM (`Pkcs11KeyService`).
 #[test]
 fn the_suite_certifies_the_postgres_backend_at_full_scope() {
@@ -807,7 +807,7 @@ fn the_suite_certifies_the_postgres_backend_at_full_scope() {
                 ("state_cursors", 4),
                 ("state_nonces", 3),
                 ("state_limits", 4),
-                ("state_person", 4),
+                ("state_person", 5),
                 ("state_tasks", 5),
                 ("state_usage", 4),
                 ("state_keys", 4),

@@ -6,19 +6,20 @@
 use serde_json::Map;
 
 use super::{StateCtx, StateEnv};
-use crate::ActorKind;
 use crate::conformance::{CaseResult, ensure, ensure_eq, pass};
 use crate::state::{
     DecidedPage, DecisionStatus, LoginStart, NewDecision, NewLogin, PageAction, PageChoice,
     PersonActorRef, PersonChainEntry, PersonDecisionFor, RenderPage, RenderedPage, StateError,
     VerifiedLogin,
 };
+use crate::{ActorKind, Evidence};
 
 pub(super) const CASES: &[(&str, super::StateCaseFn)] = &[
     ("a_decision_is_recorded_once_and_read_everywhere", recorded),
     ("a_pending_decision_lives_until_it_expires", expiry),
     ("a_login_is_taken_once_in_its_browser_and_expires", logins),
     ("a_hosted_decision_is_decided_once_by_its_login", decided),
+    ("a_declared_login_records_its_level_and_evidence", declared),
 ];
 
 const T0: i64 = 1_000;
@@ -219,6 +220,8 @@ fn decided(env: &StateEnv<'_>) -> CaseResult {
             Some(&VerifiedLogin {
                 auth_time_ms: T0 + 2,
                 acr: "mfa".to_owned(),
+                level: "verified".to_owned(),
+                evidence: None,
                 preview_hash: "sha256:p1".to_owned(),
                 preview_ok: true,
             }),
@@ -302,5 +305,85 @@ fn decided(env: &StateEnv<'_>) -> CaseResult {
             .is_empty(),
         "no longer pending",
     )?;
+    pass()
+}
+
+fn declared(env: &StateEnv<'_>) -> CaseResult {
+    let (dir, s) = env.fresh()?;
+    let p = &*s.person;
+    let evidence = Evidence {
+        rule: "entra-passkey".to_owned(),
+        acr_claim: "acrs".to_owned(),
+        amr: vec!["fido".to_owned(), "mfa".to_owned()],
+    };
+    let proof = |level: &str, evidence: Option<Evidence>| VerifiedLogin {
+        auth_time_ms: T0 + 2,
+        acr: "c1".to_owned(),
+        level: level.to_owned(),
+        evidence,
+        preview_hash: "sha256:p1".to_owned(),
+        preview_ok: true,
+    };
+    p.create(&decision("dec-d", T0), T0).sctx("create")?;
+    p.start_login(&login("log-d", "dec-d", T0 + 1), T0 + 1)
+        .sctx("start_login")?;
+    p.take_login("log-d", "browser-1", T0 + 2)
+        .sctx("take")?
+        .ok_or("not taken")?;
+    // A proof whose level and evidence disagree is refused, in both directions.
+    ensure(
+        p.finish_login("log-d", Some(&proof("declared", None)))
+            .is_err(),
+        "a declared proof without evidence is refused",
+    )?;
+    ensure(
+        p.finish_login("log-d", Some(&proof("verified", Some(evidence.clone()))))
+            .is_err(),
+        "a verified proof with evidence is refused",
+    )?;
+    ensure(
+        p.finish_login("log-d", Some(&proof("declared", Some(evidence.clone()))))
+            .sctx("finish")?,
+        "finished",
+    )?;
+    p.render(
+        &RenderPage {
+            decision: "dec-d".to_owned(),
+            login: "log-d".to_owned(),
+            page: 1,
+            pages: 1,
+            hash: "sha256:p1".to_owned(),
+            items: vec!["i-1".to_owned()],
+            ttl_ms: TTL,
+        },
+        T0 + 3,
+    )
+    .sctx("render")?;
+    let choice = PageChoice {
+        page: 1,
+        action: PageAction::Approve,
+        checked: vec![0],
+        hash: "sha256:p1".to_owned(),
+        max_age_ms: TTL,
+    };
+    match p
+        .decide("dec-d", "log-d", "browser-1", &choice, T0 + 4)
+        .sctx("decide")?
+    {
+        DecidedPage::Recorded(d) => {
+            ensure_eq(d.level(), "declared", "the decision records `declared`")?;
+            ensure_eq(d.evidence, Some(evidence.clone()), "with its evidence")?;
+        }
+        other => return Err(format!("the decision was not recorded: {other:?}")),
+    }
+    // Every handle reads the same level and evidence back.
+    let again = env.open(dir.path())?;
+    let read = again
+        .person
+        .decision("dec-d")
+        .sctx("decision")?
+        .ok_or("the decision is gone")?;
+    ensure_eq(read.level(), "declared", "read back as `declared`")?;
+    ensure_eq(read.evidence, Some(evidence), "read back with its evidence")?;
     pass()
 }

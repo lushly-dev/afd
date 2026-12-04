@@ -86,6 +86,9 @@ pub(crate) const LOCAL_NAMESPACE: &str = "local";
 /// The level and method of a decision made on the local page (section 6.4).
 pub(crate) const LOCAL_LEVEL: &str = "local";
 pub(crate) const LOCAL_METHOD: &str = "local-page";
+/// The level of a decision on the hosted person page proven by a declared assurance rule
+/// (the auth profiles specification, section 6.3).
+pub(crate) const DECLARED_LEVEL: &str = "declared";
 
 /// The CLI's decision expired before it was decided (section 10.5): retryable.
 #[cfg_attr(not(feature = "auth"), allow(dead_code))]
@@ -158,7 +161,8 @@ pub(crate) struct PersonMark {
     pub(crate) command: String,
     pub(crate) input_digest: String,
     pub(crate) surface: Surface,
-    /// `verified`, or `local` for a decision on the local page.
+    /// `verified`, `declared` (a hosted person-page login proven by a declared rule), or `local`
+    /// for a decision on the local page.
     pub(crate) level: String,
     /// `person-page`, or `local-page`.
     pub(crate) method: String,
@@ -166,8 +170,11 @@ pub(crate) struct PersonMark {
     pub(crate) namespace: String,
     /// The login's `auth_time`, ISO 8601 UTC; empty on the local page, which has no login.
     pub(crate) auth_time: String,
-    /// The login's `acr`; empty on the local page.
+    /// The login's `acr` (or matched `acrs` value); empty on the local page.
     pub(crate) acr: String,
+    /// How a declared assurance rule proved the person; present only when `level == "declared"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) evidence: Option<umbel_store::Evidence>,
     /// When the person decided, ISO 8601 UTC.
     pub(crate) at: String,
     /// The ids of the preview's items the person pulled out (the Ideas host-review
@@ -180,6 +187,20 @@ impl PersonMark {
     /// The mark on `context`, if a well-formed one is there.
     pub(crate) fn of(context: &CommandContext) -> Option<Self> {
         serde_json::from_value(context.extra.get(PERSON_DECISION_KEY)?.clone()).ok()
+    }
+
+    /// Whether this mark carries a consistent hosted person-page assurance: `method ==
+    /// "person-page"` with either `level == "verified"` and no evidence, or `level == "declared"`
+    /// with valid evidence (the auth profiles specification, section 6.3).
+    pub(crate) fn is_hosted(&self) -> bool {
+        if self.method != "person-page" {
+            return false;
+        }
+        match (self.level.as_str(), self.evidence.as_ref()) {
+            ("verified", None) => true,
+            (DECLARED_LEVEL, Some(evidence)) => evidence.is_valid(),
+            _ => false,
+        }
     }
 }
 
@@ -366,14 +387,13 @@ pub(crate) fn attested(
     if mark.command != command
         || context.interface != Some(interface)
         || mark.input_digest != digest
-        || mark.level != "verified"
-        || mark.method != "person-page"
+        || !mark.is_hosted()
     {
         return None;
     }
     let present = Principal::from_context(context)
         .and_then(|principal| principal.human_present)
-        .is_some_and(|present| present.level == "verified" && present.method == "person-page");
+        .is_some_and(|present| present.level == mark.level && present.method == "person-page");
     if !present {
         return None;
     }
@@ -392,6 +412,7 @@ pub(crate) fn attested(
         auth_time: mark.auth_time,
         acr: mark.acr,
         level: mark.level,
+        evidence: mark.evidence.map(Box::new),
         excluded: mark.excluded,
     })
 }
@@ -415,6 +436,7 @@ fn attested_local(
         || mark.input_digest != digest
         || mark.method != LOCAL_METHOD
         || mark.namespace != LOCAL_NAMESPACE
+        || mark.evidence.is_some()
         || !present_as(context, LOCAL_LEVEL, LOCAL_METHOD)
     {
         return None;
@@ -427,6 +449,7 @@ fn attested_local(
         auth_time: String::new(),
         acr: String::new(),
         level: LOCAL_LEVEL.to_owned(),
+        evidence: None,
         excluded: mark.excluded,
     })
 }
@@ -474,16 +497,28 @@ pub(crate) fn gate_proof(
     let verified = |surface: &str| {
         attested(config, command, input, context)
             .filter(|decision| decision.surface == surface)
-            .map(|decision| {
-                // A decision on the local page is `local`, never `verified` (section 6.5).
+            .and_then(|decision| {
+                // A decision on the local page is `local`, never `verified` (section 6.5);
+                // a declared decision records its rule's evidence (auth profiles 6.3).
                 if decision.level == LOCAL_LEVEL {
-                    umbel_store::Assurance::local()
-                } else {
-                    umbel_store::Assurance::verified(
+                    Some(umbel_store::Assurance::local())
+                } else if decision.level == DECLARED_LEVEL {
+                    let evidence = decision
+                        .evidence
+                        .map(|ev| *ev)
+                        .filter(umbel_store::Evidence::is_valid)?;
+                    Some(umbel_store::Assurance::declared(
                         &decision.namespace,
                         &decision.auth_time,
                         &decision.acr,
-                    )
+                        evidence,
+                    ))
+                } else {
+                    Some(umbel_store::Assurance::verified(
+                        &decision.namespace,
+                        &decision.auth_time,
+                        &decision.acr,
+                    ))
                 }
             })
     };
@@ -569,14 +604,13 @@ pub(crate) async fn admit(
     if mark.command != command
         || mark.surface != surface
         || mark.input_digest != digest
-        || mark.level != "verified"
-        || mark.method != "person-page"
+        || !mark.is_hosted()
     {
         return Err(refuse());
     }
     let present = Principal::from_context(context)
         .and_then(|principal| principal.human_present)
-        .is_some_and(|present| present.level == "verified" && present.method == "person-page");
+        .is_some_and(|present| present.level == mark.level && present.method == "person-page");
     if !present {
         return Err(refuse());
     }
@@ -793,623 +827,4 @@ pub(crate) fn local_expired(command: &str) -> CommandError {
 }
 
 #[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used)]
-    use super::*;
-    use afd::{Actor, Credentials};
-    use std::sync::Mutex;
-
-    /// A ledger that admits what it is told and records what it was asked.
-    struct Fake {
-        admit: bool,
-        asked: Mutex<Vec<(DecisionFor, String, String)>>,
-    }
-
-    impl DecisionLedger for Fake {
-        fn admit(
-            &self,
-            _mark: &PersonMark,
-            who: &DecisionFor,
-            command: &str,
-            input_digest: &str,
-        ) -> Result<(), CommandError> {
-            self.asked.lock().unwrap().push((
-                who.clone(),
-                command.to_owned(),
-                input_digest.to_owned(),
-            ));
-            if self.admit {
-                Ok(())
-            } else {
-                Err(not_decided(command))
-            }
-        }
-    }
-
-    fn config() -> Config {
-        crate::workspace::ConfigFile::parse("config_version = 5\n")
-            .and_then(|file| file.into_config(std::path::Path::new("/w")))
-            .expect("a valid configuration")
-    }
-
-    fn input() -> Value {
-        serde_json::json!({ "proposal": "p-1" })
-    }
-
-    /// An MCP context of a verified agent `corp/client` acting for `corp/ada`, decided for
-    /// `command` with `input`'s digest, with `humanPresent` when `present`.
-    fn context(command: &str, input: &Value, present: bool) -> CommandContext {
-        let mut context = CommandContext::new();
-        context.interface = Some(CommandInterface::Mcp);
-        context.credentials = Some(std::sync::Arc::new(Credentials::new(
-            "https://as.example.com",
-            "ada",
-            "client",
-            "https://umbel.example.com/mcp",
-            0,
-            60,
-        )));
-        let mut principal = Principal::new(
-            Actor::new(ActorKind::Agent)
-                .with_id("corp/client")
-                .with_on_behalf_of("corp/ada"),
-            Transport::Http,
-            Authentication::Verified,
-        );
-        principal.namespace = Some("corp".into());
-        principal.issuer = Some("as".into());
-        if present {
-            principal.human_present = Some(crate::principal::HumanPresent {
-                level: "verified".into(),
-                method: "person-page".into(),
-                at: "2026-11-08T00:00:00.000Z".into(),
-                auth_time: Some("2026-11-08T00:00:00.000Z".into()),
-                acr: Some("phr".into()),
-            });
-        }
-        principal.apply(&mut context);
-        let mark = PersonMark {
-            id: "a".repeat(26),
-            command: command.into(),
-            input_digest: afd::input_digest(input).unwrap(),
-            surface: Surface::Mcp,
-            level: "verified".into(),
-            method: "person-page".into(),
-            namespace: "corp".into(),
-            auth_time: "2026-11-08T00:00:00.000Z".into(),
-            acr: "phr".into(),
-            at: "2026-11-08T00:00:00.000Z".into(),
-            excluded: Vec::new(),
-        };
-        context.extra.insert(
-            PERSON_DECISION_KEY.to_owned(),
-            serde_json::to_value(mark).unwrap(),
-        );
-        context
-    }
-
-    fn fake(admit: bool) -> Fake {
-        Fake {
-            admit,
-            asked: Mutex::new(Vec::new()),
-        }
-    }
-
-    #[tokio::test]
-    async fn a_mark_admits_only_its_command_input_surface_and_caller_once_the_ledger_agrees() {
-        let config = config();
-        let ledger = std::sync::Arc::new(fake(true));
-        let shared: std::sync::Arc<dyn DecisionLedger> = ledger.clone();
-        let admitted = |context: &CommandContext, command: &str, input: &Value, surface| {
-            let (config, context, command, input, ledger) = (
-                config.clone(),
-                context.clone(),
-                command.to_owned(),
-                input.clone(),
-                std::sync::Arc::clone(&shared),
-            );
-            async move {
-                admit(&config, &command, &input, &context, surface, Some(ledger))
-                    .await
-                    .is_ok()
-            }
-        };
-        let good = context("gate-approve", &input(), true);
-        assert!(admitted(&good, "gate-approve", &input(), Surface::Mcp).await);
-        let asked = ledger.asked.lock().unwrap().pop().unwrap();
-        assert_eq!(asked.0.subject, "ada");
-        assert_eq!(asked.0.client_id.as_deref(), Some("client"));
-        // Another command, another input, another surface: refused before the ledger.
-        assert!(!admitted(&good, "gate-reject", &input(), Surface::Mcp).await);
-        assert!(
-            !admitted(
-                &good,
-                "gate-approve",
-                &serde_json::json!({ "proposal": "p-2" }),
-                Surface::Mcp
-            )
-            .await
-        );
-        assert!(!admitted(&good, "gate-approve", &input(), Surface::Cli).await);
-        // No humanPresent, no mark, or the CLI interface: refused.
-        assert!(
-            !admitted(
-                &context("gate-approve", &input(), false),
-                "gate-approve",
-                &input(),
-                Surface::Mcp
-            )
-            .await
-        );
-        let mut unmarked = good.clone();
-        unmarked.extra.remove(PERSON_DECISION_KEY);
-        assert!(!admitted(&unmarked, "gate-approve", &input(), Surface::Mcp).await);
-        let mut cli = good.clone();
-        cli.interface = Some(CommandInterface::Cli);
-        assert!(!admitted(&cli, "gate-approve", &input(), Surface::Mcp).await);
-        assert!(ledger.asked.lock().unwrap().is_empty());
-        // A ledger that refuses (another for, not approved, already run), or none: refused.
-        let refusing: std::sync::Arc<dyn DecisionLedger> = std::sync::Arc::new(fake(false));
-        assert!(
-            admit(
-                &config,
-                "gate-approve",
-                &input(),
-                &good,
-                Surface::Mcp,
-                Some(refusing)
-            )
-            .await
-            .is_err()
-        );
-        assert!(
-            admit(&config, "gate-approve", &input(), &good, Surface::Mcp, None)
-                .await
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn the_plugin_is_told_of_a_decision_for_its_own_call_only() {
-        let config = config();
-        let good = context("gate-approve", &input(), true);
-        let decided = attested(&config, "gate-approve", &input(), &good).unwrap();
-        assert_eq!(decided.person, "corp/ada");
-        assert_eq!(decided.surface, "mcp");
-        assert_eq!(decided.namespace, "corp");
-        assert_eq!(decided.acr, "phr");
-        assert_eq!(decided.auth_time, "2026-11-08T00:00:00.000Z");
-        // Another command (one the handler runs in process with the same context), another
-        // input, no humanPresent, another interface or no mark: not told.
-        assert!(attested(&config, "gate-reject", &input(), &good).is_none());
-        assert!(
-            attested(
-                &config,
-                "gate-approve",
-                &serde_json::json!({ "proposal": "p-2" }),
-                &good
-            )
-            .is_none()
-        );
-        let absent = context("gate-approve", &input(), false);
-        assert!(attested(&config, "gate-approve", &input(), &absent).is_none());
-        let mut cli = good.clone();
-        cli.interface = Some(CommandInterface::Cli);
-        assert!(attested(&config, "gate-approve", &input(), &cli).is_none());
-        let mut unmarked = good.clone();
-        unmarked.extra.remove(PERSON_DECISION_KEY);
-        assert!(attested(&config, "gate-approve", &input(), &unmarked).is_none());
-        // A mark of another namespace than the person the caller acts for.
-        let mut elsewhere = good.clone();
-        let mut mark = PersonMark::of(&good).unwrap();
-        mark.namespace = "else".into();
-        elsewhere.extra.insert(
-            PERSON_DECISION_KEY.to_owned(),
-            serde_json::to_value(mark).unwrap(),
-        );
-        assert!(attested(&config, "gate-approve", &input(), &elsewhere).is_none());
-    }
-
-    /// The records host specification, section 6.1, check 2: the proof a standing fact is
-    /// written under is the one the person gate accepted for this command, on this surface, for
-    /// this input, by this caller. Every other call gets none.
-    #[test]
-    fn the_gate_proof_is_for_this_command_surface_input_and_caller() {
-        use crate::plugins::{Assurance as Level, PersonDecl};
-        let config = config();
-        let terminal = PersonDecl::default();
-        let over_mcp = PersonDecl {
-            mcp: Some(Level::Verified),
-            ..terminal
-        };
-        let at_page = PersonDecl {
-            cli: Level::Verified,
-            ..terminal
-        };
-        let proof = |command: &str, person: PersonDecl, input: &Value, context: &CommandContext| {
-            gate_proof(&config, command, person, input, context)
-        };
-
-        // Over MCP: a decision on the person page for this very call.
-        let good = context("notes-review", &input(), true);
-        let assurance = proof("notes-review", over_mcp, &input(), &good).unwrap();
-        assert_eq!(
-            assurance,
-            umbel_store::Assurance::verified("corp", "2026-11-08T00:00:00.000Z", "phr")
-        );
-        assert!(assurance.is_valid(3));
-        // A decision for another command: one the handler runs in process, or a pipeline's
-        // step, under the decided call's context.
-        assert!(proof("notes-capture", over_mcp, &input(), &good).is_none());
-        // For another input.
-        let other = serde_json::json!({ "proposal": "p-2" });
-        assert!(proof("notes-review", over_mcp, &other, &good).is_none());
-        // For another person: a mark of a namespace the caller is not in, and a caller with no
-        // person behind it.
-        let mut elsewhere = good.clone();
-        let mut mark = PersonMark::of(&good).unwrap();
-        mark.namespace = "else".into();
-        elsewhere.extra.insert(
-            PERSON_DECISION_KEY.to_owned(),
-            serde_json::to_value(mark).unwrap(),
-        );
-        assert!(proof("notes-review", over_mcp, &input(), &elsewhere).is_none());
-        let mut service = good.clone();
-        let mut principal = Principal::from_context(&good).unwrap();
-        principal.actor = Actor::new(ActorKind::Service).with_id("corp/sync");
-        principal.apply(&mut service);
-        assert!(proof("notes-review", over_mcp, &input(), &service).is_none());
-        // Without `humanPresent`, without the mark, or with a mark that is not the page's.
-        let absent = context("notes-review", &input(), false);
-        assert!(proof("notes-review", over_mcp, &input(), &absent).is_none());
-        let mut unmarked = good.clone();
-        unmarked.extra.remove(PERSON_DECISION_KEY);
-        assert!(proof("notes-review", over_mcp, &input(), &unmarked).is_none());
-        let mut forged = good.clone();
-        forged.extra.insert(
-            PERSON_DECISION_KEY.to_owned(),
-            serde_json::json!({ "command": "notes-review", "level": "verified" }),
-        );
-        assert!(proof("notes-review", over_mcp, &input(), &forged).is_none());
-        // A command that names no assurance over MCP takes none there, whatever the call
-        // carries; nor does a decision made for MCP stand at the CLI, or the other way.
-        assert!(proof("notes-review", terminal, &input(), &good).is_none());
-        assert!(proof("notes-review", at_page, &input(), &good).is_none());
-        let mut moved = good.clone();
-        moved.interface = Some(CommandInterface::Cli);
-        assert!(proof("notes-review", at_page, &input(), &moved).is_none());
-        assert!(proof("notes-review", over_mcp, &input(), &moved).is_none());
-
-        // At a terminal: the mark the CLI set after its prompt, naming this command.
-        // What the CLI sets for a person at a terminal who answered the prompt of `confirmed`:
-        // the confirmed mark and the human-present mark, both naming the command it ran.
-        let cli = |confirmed: Option<&str>| {
-            let mut context = CommandContext::new();
-            context.interface = Some(CommandInterface::Cli);
-            Principal::new(
-                Actor::new(ActorKind::Human).with_id("local"),
-                Transport::Cli,
-                Authentication::Process,
-            )
-            .apply(&mut context);
-            if let Some(confirmed) = confirmed {
-                context.extra.insert(
-                    crate::middleware::HUMAN_CONFIRMED_KEY.to_owned(),
-                    Value::from(confirmed),
-                );
-                context.extra.insert(
-                    crate::authority::HUMAN_PRESENT_KEY.to_owned(),
-                    Value::from(confirmed),
-                );
-            }
-            crate::authority::seal_cli(&mut context);
-            context
-        };
-        let confirmed = cli(Some("notes-review"));
-        let mut unsealed = confirmed.clone();
-        unsealed.extra.remove(crate::authority::CLI_SEAL_KEY);
-        assert!(proof("notes-review", terminal, &input(), &unsealed).is_none());
-        assert_eq!(
-            proof("notes-review", terminal, &input(), &confirmed),
-            Some(umbel_store::Assurance::terminal())
-        );
-        // The terminal's mark is not bound to an input: one confirmation is one command.
-        assert!(proof("notes-review", terminal, &other, &confirmed).is_some());
-        // No mark; a mark naming another command, as a pipeline's step runs under its
-        // pipeline's; and a mark that is not a command's name.
-        assert!(proof("notes-review", terminal, &input(), &cli(None)).is_none());
-        assert!(proof("notes-review", terminal, &input(), &cli(Some("notes-pipe"))).is_none());
-        let mut truthy = cli(None);
-        truthy.extra.insert(
-            crate::middleware::HUMAN_CONFIRMED_KEY.to_owned(),
-            Value::Bool(true),
-        );
-        assert!(proof("notes-review", terminal, &input(), &truthy).is_none());
-        // An agent variable: the CLI asks and marks the confirmation, and withholds the
-        // human-present mark. The plugin gate passes such a call; it carries no proof.
-        let mut agent_variable = confirmed.clone();
-        agent_variable
-            .extra
-            .remove(crate::authority::HUMAN_PRESENT_KEY);
-        assert!(proof("notes-review", terminal, &input(), &agent_variable).is_none());
-        // Nor does a human-present mark for another command, a caller that is not a human, or
-        // one that did not come through the CLI's own transport.
-        let mut elsewhere_present = confirmed.clone();
-        elsewhere_present.extra.insert(
-            crate::authority::HUMAN_PRESENT_KEY.to_owned(),
-            Value::from("notes-pipe"),
-        );
-        assert!(proof("notes-review", terminal, &input(), &elsewhere_present).is_none());
-        for (kind, transport) in [
-            (ActorKind::Agent, Transport::Cli),
-            (ActorKind::Human, Transport::Library),
-        ] {
-            let mut other = confirmed.clone();
-            let authentication = if transport == Transport::Cli {
-                Authentication::Process
-            } else {
-                Authentication::Embedder
-            };
-            Principal::new(Actor::new(kind).with_id("local"), transport, authentication)
-                .apply(&mut other);
-            assert!(proof("notes-review", terminal, &input(), &other).is_none());
-        }
-        // The terminal mark never stands in for `verified`, at the CLI or over MCP.
-        assert!(proof("notes-review", at_page, &input(), &confirmed).is_none());
-        let mut over = confirmed.clone();
-        over.interface = Some(CommandInterface::Mcp);
-        assert!(proof("notes-review", over_mcp, &input(), &over).is_none());
-        assert!(proof("notes-review", terminal, &input(), &over).is_none());
-        // Anything that is neither the CLI nor MCP (a batch, an in-process agent, the library)
-        // has no proof, whatever marks it carries.
-        for interface in [None, Some(CommandInterface::Agent)] {
-            let mut context = confirmed.clone();
-            context.interface = interface;
-            for person in [terminal, at_page, over_mcp] {
-                assert!(proof("notes-review", person, &input(), &context).is_none());
-            }
-            let mut decided = good.clone();
-            decided.interface = interface;
-            for person in [terminal, at_page, over_mcp] {
-                assert!(proof("notes-review", person, &input(), &decided).is_none());
-            }
-        }
-    }
-
-    #[test]
-    fn the_page_asked_for_is_named_only_to_the_preview_it_runs() {
-        let mut context = CommandContext::new();
-        assert!(page_of("gate-preview", &context).is_none());
-        context.extra.insert(
-            PREVIEW_PAGE_KEY.to_owned(),
-            serde_json::json!({ "preview": "gate-preview", "page": 3 }),
-        );
-        assert_eq!(page_of("gate-preview", &context), Some(3));
-        assert!(page_of("gate-approve", &context).is_none());
-        for value in [
-            serde_json::json!({ "preview": "gate-preview", "page": 0 }),
-            serde_json::json!({ "preview": "gate-preview", "page": "2" }),
-            Value::Null,
-        ] {
-            context.extra.insert(PREVIEW_PAGE_KEY.to_owned(), value);
-            assert!(page_of("gate-preview", &context).is_none());
-        }
-    }
-
-    #[test]
-    fn the_hosts_check_is_named_only_to_the_preview_it_runs() {
-        let mut context = CommandContext::new();
-        assert!(check_of("gate-preview", &context).is_none());
-        context.extra.insert(
-            PERSON_CHECK_KEY.to_owned(),
-            serde_json::json!({ "command": "gate-approve", "preview": "gate-preview", "surface": "mcp" }),
-        );
-        let check = check_of("gate-preview", &context).unwrap();
-        assert_eq!(check.command, "gate-approve");
-        assert_eq!(check.surface, "mcp");
-        // Any other command run with the context, or a surface that is not one: none.
-        assert!(check_of("gate-approve", &context).is_none());
-        context.extra.insert(
-            PERSON_CHECK_KEY.to_owned(),
-            serde_json::json!({ "command": "gate-approve", "preview": "gate-preview", "surface": "web" }),
-        );
-        assert!(check_of("gate-preview", &context).is_none());
-        context
-            .extra
-            .insert(PERSON_CHECK_KEY.to_owned(), Value::Null);
-        assert!(check_of("gate-preview", &context).is_none());
-    }
-
-    /// A workspace in mode `none` whose local page is served, the stdio caller acting for `ada`.
-    #[cfg(feature = "auth")]
-    fn local_config() -> Config {
-        crate::workspace::ConfigFile::parse(
-            "config_version = 7\n[principal]\nlocal_id = \"local\"\non_behalf_of = \"ada\"\n[person.local]\nenabled = true\n",
-        )
-        .and_then(|file| file.into_config(std::path::Path::new("/w")))
-        .expect("a valid configuration")
-    }
-
-    /// An MCP context of the stdio caller, marked `local` for `command` with `input`'s digest
-    /// when `marked`, as the plugin gate's wrapper hands it to the handler.
-    #[cfg(feature = "auth")]
-    fn stdio(command: &str, input: &Value, marked: bool) -> CommandContext {
-        let mut context = CommandContext::new().with_trace_id("trace-1");
-        context.interface = Some(CommandInterface::Mcp);
-        Principal::new(
-            Actor::new(ActorKind::Agent)
-                .with_id("local")
-                .with_on_behalf_of("ada"),
-            Transport::Stdio,
-            Authentication::Process,
-        )
-        .apply(&mut context);
-        if !marked {
-            return context;
-        }
-        let marks = std::sync::Arc::new(LocalMarks::default());
-        let _held = marks.hold("call-1", local_mark(command, input)).unwrap();
-        marks.take_for(command, "call-1", &context).unwrap()
-    }
-
-    #[cfg(feature = "auth")]
-    fn local_mark(command: &str, input: &Value) -> PersonMark {
-        PersonMark {
-            id: "b".repeat(26),
-            command: command.into(),
-            input_digest: afd::input_digest(input).unwrap(),
-            surface: Surface::Mcp,
-            level: LOCAL_LEVEL.into(),
-            method: LOCAL_METHOD.into(),
-            namespace: LOCAL_NAMESPACE.into(),
-            auth_time: String::new(),
-            acr: String::new(),
-            at: "2026-11-13T00:00:00.000Z".into(),
-            excluded: vec!["bed-1-a".into()],
-        }
-    }
-
-    /// The Ideas host-review specification, section 6.2: the local page decides only for the
-    /// workspace's stdio caller, and its mark is told as `local` to that call alone.
-    #[cfg(feature = "auth")]
-    #[test]
-    fn a_local_mark_is_local_for_the_stdio_callers_own_call_only() {
-        use crate::plugins::{Assurance as Level, PersonDecl};
-        let config = local_config();
-        let over_mcp = PersonDecl {
-            mcp: Some(Level::Verified),
-            ..PersonDecl::default()
-        };
-        let marked = stdio("notes-verify", &input(), true);
-        let who = for_of_local(&config, &marked).unwrap();
-        assert_eq!(who.namespace, LOCAL_NAMESPACE);
-        assert_eq!(who.subject, "human:ada");
-        assert!(who.issuer.is_none() && who.client_id.is_none());
-        let decided = attested(&config, "notes-verify", &input(), &marked).unwrap();
-        assert_eq!(decided.level, "local");
-        assert_eq!(decided.person, "human:ada");
-        assert!(decided.namespace.is_empty() && decided.auth_time.is_empty());
-        assert_eq!(decided.excluded, vec!["bed-1-a".to_owned()]);
-        // Recorded as `local`, never `verified`.
-        let proof = gate_proof(&config, "notes-verify", over_mcp, &input(), &marked).unwrap();
-        assert_eq!(proof, umbel_store::Assurance::local());
-        assert!(!proof.is_valid(3) && proof.is_valid(4));
-        // Another command, another input, the CLI, or no `humanPresent`: nothing.
-        assert!(attested(&config, "notes-other", &input(), &marked).is_none());
-        let other = serde_json::json!({ "proposal": "p-2" });
-        assert!(attested(&config, "notes-verify", &other, &marked).is_none());
-        let mut cli = marked.clone();
-        cli.interface = Some(CommandInterface::Cli);
-        assert!(attested(&config, "notes-verify", &input(), &cli).is_none());
-        let mut absent = marked.clone();
-        let mut principal = Principal::from_context(&absent).unwrap();
-        principal.human_present = None;
-        principal.apply(&mut absent);
-        assert!(attested(&config, "notes-verify", &input(), &absent).is_none());
-        // A mark claiming `verified` on the local page's decision is no verified decision.
-        let mut claimed = marked.clone();
-        let mut mark = PersonMark::of(&marked).unwrap();
-        mark.level = "verified".into();
-        mark.method = "person-page".into();
-        claimed.extra.insert(
-            PERSON_DECISION_KEY.to_owned(),
-            serde_json::to_value(mark).unwrap(),
-        );
-        assert!(attested(&config, "notes-verify", &input(), &claimed).is_none());
-        // The loopback HTTP agent, a hosted caller and the library are no stdio caller.
-        let mut loopback = marked.clone();
-        Principal::new(
-            Actor::new(ActorKind::Agent).with_id("loopback"),
-            Transport::Http,
-            Authentication::None,
-        )
-        .apply(&mut loopback);
-        assert!(for_of_local(&config, &loopback).is_err());
-        assert!(attested(&config, "notes-verify", &input(), &loopback).is_none());
-        let library = {
-            let mut context = marked.clone();
-            Principal::new(
-                Actor::new(ActorKind::Human).with_id("ada"),
-                Transport::Library,
-                Authentication::Embedder,
-            )
-            .apply(&mut context);
-            context
-        };
-        assert!(for_of_local(&config, &library).is_err());
-        assert!(for_of_local(&config, &context("notes-verify", &input(), true)).is_err());
-        // Where the local page is not served, no mark of it counts.
-        let hosted = super::tests::config();
-        assert!(for_of_local(&hosted, &marked).is_err());
-        assert!(attested(&hosted, "notes-verify", &input(), &marked).is_none());
-        assert!(gate_proof(&hosted, "notes-verify", over_mcp, &input(), &marked).is_none());
-    }
-
-    #[cfg(feature = "auth")]
-    #[test]
-    fn a_held_mark_is_taken_once_for_its_command_and_dropped_with_its_call() {
-        let marks = std::sync::Arc::new(LocalMarks::default());
-        let context = stdio("notes-verify", &input(), false);
-        let held = marks
-            .hold("call-1", local_mark("notes-verify", &input()))
-            .unwrap();
-        // One mark a dispatch, and none for a call with no dispatch id.
-        assert!(
-            marks
-                .hold("call-1", local_mark("notes-verify", &input()))
-                .is_none()
-        );
-        assert!(
-            marks
-                .hold("", local_mark("notes-verify", &input()))
-                .is_none()
-        );
-        // Not by trace id, which a caller chooses (#3590): a context with no dispatch id, or
-        // whose trace id is the slot's key, takes nothing.
-        let under_trace = marks.hold("trace-1", local_mark("notes-verify", &input()));
-        assert!(marks.take("notes-verify", &context).is_none());
-        drop(under_trace);
-        // Another command of the same dispatch gets nothing.
-        assert!(marks.take_for("notes-other", "call-1", &context).is_none());
-        let taken = marks.take_for("notes-verify", "call-1", &context).unwrap();
-        assert!(PersonMark::of(&taken).is_some());
-        let present = Principal::from_context(&taken)
-            .unwrap()
-            .human_present
-            .unwrap();
-        assert_eq!(
-            (present.level.as_str(), present.method.as_str()),
-            ("local", "local-page")
-        );
-        // Taken once.
-        assert!(marks.take_for("notes-verify", "call-1", &context).is_none());
-        drop(held);
-        // A mark the handler never took goes with its call.
-        let held = marks
-            .hold("call-1", local_mark("notes-verify", &input()))
-            .unwrap();
-        assert_eq!(marks.len(), 1);
-        drop(held);
-        assert_eq!(marks.len(), 0);
-    }
-
-    #[test]
-    fn a_service_or_a_caller_without_credentials_has_no_person() {
-        let mut service = context("gate-approve", &input(), true);
-        let mut principal = Principal::from_context(&service).unwrap();
-        principal.actor = Actor::new(ActorKind::Service).with_id("corp/bot");
-        principal.apply(&mut service);
-        assert!(for_of_mcp(&service).is_err());
-        let mut bare = context("gate-approve", &input(), true);
-        bare.credentials = None;
-        assert!(for_of_mcp(&bare).is_err());
-        // A person outside the caller's namespace.
-        let mut other = context("gate-approve", &input(), true);
-        let mut principal = Principal::from_context(&other).unwrap();
-        principal.actor = Actor::new(ActorKind::Agent)
-            .with_id("corp/client")
-            .with_on_behalf_of("else/ada");
-        principal.apply(&mut other);
-        assert!(for_of_mcp(&other).is_err());
-    }
-}
+mod tests;

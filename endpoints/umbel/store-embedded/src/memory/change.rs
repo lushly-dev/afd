@@ -138,8 +138,12 @@ impl SqliteMemoryStore {
                     .into());
                 }
                 let Some(assurance) = req.assurance.clone().filter(|assurance| {
-                    // A memory write's envelope is version 3: no `local` assurance.
+                    // A memory confirmation records terminal, verified or embedder at envelope
+                    // version 3, or declared (with its evidence) at version 4 (D237); never
+                    // local (H3).
                     assurance.is_valid(umbel_store::MEMORY_ENVELOPE_VERSION)
+                        || (assurance.level == "declared"
+                            && assurance.is_valid(umbel_store::DECLARED_ASSURANCE_ENVELOPE_VERSION))
                 }) else {
                     return Err(StoreError::invalid(
                         "memory-confirm: the host records how the person was proven (assurance)",
@@ -161,12 +165,17 @@ impl SqliteMemoryStore {
                     recorded,
                     req.trace_id.clone(),
                     |v| {
-                        // A confirmation records how its person was proven (envelope version 3,
-                        // memory record version 2). The version keeps its writer's principal,
-                        // agent and chain; a version written before version 3 recorded no chain,
-                        // so its confirmed version carries an empty one.
+                        // A confirmation records how its person was proven: envelope version 3
+                        // for terminal, verified or embedder, or version 4 for declared with its
+                        // evidence (D237), keeping memory record version 2. The version keeps its
+                        // writer's principal, agent and chain; a version written before version 3
+                        // recorded no chain, so its confirmed version carries an empty one.
                         v.envelope.authority = Some(Authority::Person.as_str().to_owned());
-                        v.envelope.version = umbel_store::MEMORY_ENVELOPE_VERSION;
+                        v.envelope.version = if assurance.level == "declared" {
+                            umbel_store::DECLARED_ASSURANCE_ENVELOPE_VERSION
+                        } else {
+                            umbel_store::MEMORY_ENVELOPE_VERSION
+                        };
                         if v.envelope.delegation_chain.is_none() {
                             v.envelope.delegation_chain = Some(Vec::new());
                         }

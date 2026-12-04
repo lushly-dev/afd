@@ -5,7 +5,7 @@ use rusqlite::{Connection, params};
 use std::path::Path;
 
 /// The schema version of `person.sqlite3`, as the embedded store writes it.
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 fn store(dir: &Path) -> SqlitePerson {
     SqlitePerson::new(&dir.join("shared").join("person.sqlite3"), 1_000)
@@ -99,6 +99,8 @@ fn verified(ok: bool) -> Verified {
     Verified {
         auth_time_ms: 1,
         acr: "phr".into(),
+        level: "verified".into(),
+        evidence: None,
         preview_hash: format!("sha256:{}", "0".repeat(64)),
         preview_ok: ok,
     }
@@ -597,11 +599,18 @@ fn a_version_2_store_gains_the_binding_and_its_rows_have_none() {
         Some("mac")
     );
     drop(store);
-    // Back to version 2: the column dropped, as a version 2 host wrote the file.
+    // Back to version 2: the v3 and v4 columns dropped, as a version 2 host wrote the file.
     {
         let connection = Connection::open(&path).unwrap();
         connection
-            .execute_batch("ALTER TABLE decisions DROP COLUMN binding; PRAGMA user_version = 2;")
+            .execute_batch(
+                "ALTER TABLE decisions DROP COLUMN binding;
+                 ALTER TABLE decisions DROP COLUMN level;
+                 ALTER TABLE decisions DROP COLUMN evidence;
+                 ALTER TABLE logins DROP COLUMN level;
+                 ALTER TABLE logins DROP COLUMN evidence;
+                 PRAGMA user_version = 2;",
+            )
             .unwrap();
     }
     let store = SqlitePerson::new(&path, 1_000);
@@ -786,4 +795,210 @@ fn two_processes_migrating_a_version_1_store_at_once_both_open_it() {
     for handle in handles {
         assert!(handle.join().unwrap().unwrap());
     }
+}
+
+#[test]
+fn a_declared_decision_persists_level_and_evidence_and_validates_v2() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(dir.path());
+    let now = 20_000_000;
+    let evidence = umbel_store::Evidence {
+        rule: "entra-passkey".into(),
+        acr_claim: "acrs".into(),
+        amr: vec!["fido".into(), "mfa".into()],
+    };
+    store.create(&decision("d1", now), now).unwrap();
+    store.start_login(&login("l1", "d1", now), now).unwrap();
+    store
+        .take_login("l1", &"ab".repeat(32), now)
+        .unwrap()
+        .unwrap();
+    // Inconsistent level/evidence pairs are refused before recording.
+    assert!(
+        store
+            .finish_login(
+                "l1",
+                Some(&Verified {
+                    auth_time_ms: now,
+                    acr: "c1".into(),
+                    level: "declared".into(),
+                    evidence: None,
+                    preview_hash: page_hash(1),
+                    preview_ok: true,
+                }),
+            )
+            .is_err()
+    );
+    assert!(
+        store
+            .finish_login(
+                "l1",
+                Some(&Verified {
+                    auth_time_ms: now,
+                    acr: "phr".into(),
+                    level: "verified".into(),
+                    evidence: Some(evidence.clone()),
+                    preview_hash: page_hash(1),
+                    preview_ok: true,
+                }),
+            )
+            .is_err()
+    );
+    assert!(
+        store
+            .finish_login(
+                "l1",
+                Some(&Verified {
+                    auth_time_ms: now,
+                    acr: "c1".into(),
+                    level: "declared".into(),
+                    evidence: Some(evidence.clone()),
+                    preview_hash: page_hash(1),
+                    preview_ok: true,
+                }),
+            )
+            .unwrap()
+    );
+    rendered_of(&store, "d1", "l1", 1, 1, &[], now);
+    let Decided::Recorded(decided) = store
+        .decide("d1", "l1", &"ab".repeat(32), &choice(APPROVE), now)
+        .unwrap()
+    else {
+        panic!("expected recorded decision");
+    };
+    assert_eq!(decided.level(), "declared");
+    assert_eq!(decided.evidence, Some(evidence.clone()));
+    let v2 = decided.to_v2();
+    assert_eq!(v2["level"], "declared");
+    assert_eq!(
+        v2["evidence"],
+        serde_json::json!({
+            "rule": "entra-passkey",
+            "acrClaim": "acrs",
+            "amr": ["fido", "mfa"]
+        })
+    );
+    // Standard verified decision omits `evidence` completely.
+    store.create(&decision("d2", now), now).unwrap();
+    store.start_login(&login("l2", "d2", now), now).unwrap();
+    store
+        .take_login("l2", &"ab".repeat(32), now)
+        .unwrap()
+        .unwrap();
+    assert!(store.finish_login("l2", Some(&verified(true))).unwrap());
+    rendered_of(&store, "d2", "l2", 1, 1, &[], now);
+    let Decided::Recorded(std_decided) = store
+        .decide("d2", "l2", &"ab".repeat(32), &choice(APPROVE), now)
+        .unwrap()
+    else {
+        panic!("expected recorded standard decision");
+    };
+    assert_eq!(std_decided.level(), "verified");
+    assert_eq!(std_decided.evidence, None);
+    let std_v2_bytes = serde_json::to_string(&std_decided.to_v2()).unwrap();
+    let expected_std_v2 = format!(
+        r#"{{"acr":"phr","authTime":"1970-01-01T00:00:00.001Z","command":"gate-approve","createdAt":"1970-01-01T05:33:20.000Z","decidedAt":"1970-01-01T05:33:20.000Z","excluded":[],"expires":"1970-01-01T05:43:20.000Z","for":{{"actor":{{"id":"corp/client","kind":"agent","onBehalfOf":"corp/ada"}},"clientId":"client","issuer":"as","namespace":"corp","subject":"ada"}},"id":"d2","inputDigest":"{}","level":"verified","pages":[{{"hash":"{}","items":[],"page":1}}],"previewHash":"{}","properties":{{"proposal":"p-1"}},"status":"approved","version":2}}"#,
+        "d".repeat(43),
+        page_hash(1),
+        page_hash(1),
+    );
+    assert_eq!(std_v2_bytes, expected_std_v2);
+}
+
+#[test]
+fn a_version_3_store_migrates_to_version_4_preserving_existing_decisions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shared").join("person.sqlite3");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let now = 21_000_000;
+    let for_json = serde_json::to_string(&decision("d1", now).for_).unwrap();
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE decisions (id TEXT PRIMARY KEY NOT NULL, for_json TEXT NOT NULL,
+                 command TEXT NOT NULL, input_digest TEXT NOT NULL, properties TEXT NOT NULL,
+                 spaces TEXT NOT NULL, chain TEXT NOT NULL, trace_id TEXT,
+                 created_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL, status TEXT NOT NULL,
+                 decided_ms INTEGER, auth_time_ms INTEGER, acr TEXT, preview_hash TEXT,
+                 pages_total INTEGER, pages TEXT NOT NULL DEFAULT '[]',
+                 excluded TEXT NOT NULL DEFAULT '[]', binding TEXT) WITHOUT ROWID;
+             CREATE TABLE logins (id TEXT PRIMARY KEY NOT NULL, decision TEXT NOT NULL,
+                 verifier TEXT NOT NULL, nonce TEXT NOT NULL, browser_hash TEXT NOT NULL,
+                 created_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL, status TEXT NOT NULL,
+                 auth_time_ms INTEGER, acr TEXT, preview_hash TEXT,
+                 preview_ok INTEGER NOT NULL DEFAULT 0, namespace TEXT) WITHOUT ROWID;
+             PRAGMA journal_mode = WAL;
+             PRAGMA user_version = 3;",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO decisions (id, for_json, command, input_digest, properties, spaces, chain,
+                 created_ms, expires_ms, status, decided_ms, auth_time_ms, acr, preview_hash)
+             VALUES ('d1', ?1, 'gate-approve', ?2, '{}', '[\"main\"]', '[]', ?3, ?4, 'approved', ?3, ?3, 'phr', ?5)",
+            params![for_json, "d".repeat(43), now, now + 600_000, page_hash(1)],
+        )
+        .unwrap();
+        // Also seed a pending v3 decision and an in-flight verified v3 login row (no `level`
+        // column yet) to verify `decide` completes it as `"verified"` with no evidence after upgrade.
+        let pages_json = serde_json::to_string(&[serde_json::json!({
+            "page": 1,
+            "hash": page_hash(1),
+            "items": []
+        })])
+        .unwrap();
+        conn.execute(
+            "INSERT INTO decisions (id, for_json, command, input_digest, properties, spaces, chain,
+                 created_ms, expires_ms, status, pages_total, pages)
+             VALUES ('d2', ?1, 'gate-approve', ?2, '{}', '[\"main\"]', '[]', ?3, ?4, 'pending', 1, ?5)",
+            params![for_json, "d".repeat(43), now, now + 600_000, pages_json],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO logins (id, decision, verifier, nonce, browser_hash,
+                 created_ms, expires_ms, status, auth_time_ms, acr, preview_hash, preview_ok)
+             VALUES ('l2', 'd2', 'v', 'n', ?1, ?2, ?3, 'verified', ?2, 'phr', ?4, 1)",
+            params!["ab".repeat(32), now, now + 600_000, page_hash(1)],
+        )
+        .unwrap();
+    }
+    let migrated = store(dir.path());
+    let row = migrated.decision("d1").unwrap().unwrap();
+    assert_eq!(row.status, Status::Approved);
+    assert_eq!(row.level(), "verified");
+    assert_eq!(row.evidence, None);
+    // In-flight v3 login completes cleanly as `"verified"` with no `evidence`.
+    let Decided::Recorded(completed) = migrated
+        .decide("d2", "l2", &"ab".repeat(32), &choice(APPROVE), now)
+        .unwrap()
+    else {
+        panic!("expected v3 in-flight login to complete after v4 migration");
+    };
+    assert_eq!(completed.status, Status::Approved);
+    assert_eq!(completed.level(), "verified");
+    assert_eq!(completed.evidence, None);
+    assert!(completed.to_v2().get("evidence").is_none());
+    let version: i64 = Connection::open(&path)
+        .unwrap()
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    // The pre-migration copy (D200 / #1772) holds the untouched version 3 database.
+    let backup = dir
+        .path()
+        .join("shared")
+        .join("person.sqlite3.v3.pre-migration");
+    assert!(backup.exists(), "expected pre-migration copy at {backup:?}");
+    let backup_conn = Connection::open(&backup).unwrap();
+    let backup_ver: i64 = backup_conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(backup_ver, 3);
+    let backup_count: i64 = backup_conn
+        .query_row(
+            "SELECT COUNT(*) FROM decisions WHERE id = 'd1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(backup_count, 1);
 }

@@ -91,6 +91,28 @@
 				},
 				{
 					"$ref": "provenance-envelope.v3.json"
+				},
+				{
+					"allOf": [
+						{
+							"$ref": "provenance-envelope.v4.json"
+						},
+						{
+							"properties": {
+								"confirmation": {
+									"properties": {
+										"assurance": {
+											"properties": {
+												"level": {
+													"const": "declared"
+												}
+											}
+										}
+									}
+								}
+							}
+						}
+					]
 				}
 			]
 		}

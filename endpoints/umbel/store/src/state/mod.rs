@@ -36,10 +36,11 @@ pub use keys::{KEY_BYTES, KeyStore, TOKEN_CHARS};
 pub use limits::{Admission, LimitStore};
 pub use nonces::{MAX_KEEP_MS, MAX_KEY_BYTES, NonceStore};
 pub use person::{
-    DecidedPage, Decision, DecisionStatus, KEEP_AFTER_EXPIRY_MS, LOGIN_START_TTL_MS, Login,
-    LoginStart, LoginStatus, MAX_EXCLUDED, MAX_LIVE_LIST_LOGINS, MAX_LOGINS_PER_DECISION,
-    NewDecision, NewListLogin, NewLogin, PageAction, PageChoice, PersonActorRef, PersonChainEntry,
-    PersonDecisionFor, PersonStore, RenderPage, RenderedPage, SeenPage, VerifiedLogin,
+    DECLARED_LEVEL, DecidedPage, Decision, DecisionStatus, KEEP_AFTER_EXPIRY_MS,
+    LOGIN_START_TTL_MS, Login, LoginStart, LoginStatus, MAX_EXCLUDED, MAX_LIVE_LIST_LOGINS,
+    MAX_LOGINS_PER_DECISION, NewDecision, NewListLogin, NewLogin, PageAction, PageChoice,
+    PersonActorRef, PersonChainEntry, PersonDecisionFor, PersonStore, RenderPage, RenderedPage,
+    SeenPage, VerifiedLogin,
 };
 pub use tasks::{
     DEFAULT_TASK_RETENTION_MS, TASK_LOST_CODE, TaskAccessCheck, TaskAnswer, TaskClock,

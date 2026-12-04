@@ -38,13 +38,66 @@ use crate::auth::gateway::{
 use crate::auth::keys::{
     DiscoveryError, IssuerKeys, MAX_CACHE_MS, MIN_CACHE_MS, REFETCH_INTERVAL_MS, cache_ms,
 };
-use crate::workspace::PersonLogin;
+use crate::workspace::{AcrClaim, ClaimsSupportedCheck, PersonLogin};
+
+/// Join `items` for a diagnostic message: `"a"`, `"a and b"`, `"a, b and c"`.
+fn join_list(items: &[&str]) -> String {
+    match items.split_last() {
+        None => String::new(),
+        Some((only, [])) => (*only).to_owned(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// The distinct class values a login's rules read from `acr` and from `acrs`, each in
+/// configuration order (the auth profiles specification, section 5).
+fn collect_acr_values(login: &PersonLogin) -> (Vec<String>, Vec<String>) {
+    let mut acr = Vec::new();
+    let mut acrs = Vec::new();
+    let push = |target: &mut Vec<String>, values: &[String]| {
+        for value in values {
+            if !target.contains(value) {
+                target.push(value.clone());
+            }
+        }
+    };
+    if login.has_standard_rule() {
+        push(&mut acr, &login.acr_values);
+    }
+    for rule in &login.assurance {
+        match rule.acr_claim {
+            AcrClaim::Acr => push(&mut acr, &rule.acr_values),
+            AcrClaim::Acrs => push(&mut acrs, &rule.acr_values),
+        }
+    }
+    (acr, acrs)
+}
+
+/// The first [`umbel_store::MAX_EVIDENCE_AMR`] `amr` strings of 1 to
+/// [`umbel_store::MAX_EVIDENCE_AMR_CHARS`] visible ASCII characters (`%x21-7E`) in token order
+/// (the auth profiles specification, section 6.3).
+fn evidence_amr(claims: &Map<String, Value>) -> Vec<String> {
+    claims
+        .get("amr")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|method| {
+            (1..=umbel_store::MAX_EVIDENCE_AMR_CHARS).contains(&method.len())
+                && method.bytes().all(|b| b.is_ascii_graphic())
+        })
+        .take(umbel_store::MAX_EVIDENCE_AMR)
+        .map(str::to_owned)
+        .collect()
+}
 
 /// What `auth.person` found for one namespace's login against its provider's document: the
 /// failures (the namespace's verified commands are not served while there is one) and the
 /// warnings. The doctor and the person page both run it, so the doctor passes exactly what is
 /// served. `strict` (mode `gateway`, amendment from step 5b) fails a login whose `acr_values`
-/// names a class that is not phishing-resistant; otherwise such a class warns.
+/// names a class that is not phishing-resistant or that holds declared assurance rules; otherwise
+/// a phishable class warns.
 pub(crate) fn login_findings(
     ns: &str,
     at: &str,
@@ -54,15 +107,10 @@ pub(crate) fn login_findings(
 ) -> (Vec<String>, Vec<String>) {
     let mut failures = Vec::new();
     let mut warnings = Vec::new();
-    // A login with declared assurance rules only (the auth profiles specification, 6.1; the
-    // `entra` preset's default) has no rule the page checks yet: the declared rules are applied
-    // from that specification's step U3. Until then it fails here, so its namespace's verified
-    // commands are not served, and the return refuses every ID token (`acr_values` is empty).
-    if !login.has_standard_rule() && !login.assurance.is_empty() {
+    if strict && !login.assurance.is_empty() {
         failures.push(format!(
-            "namespace {ns}: its person login proves a person by declared assurance rules only, and this build does not check declared rules yet (the auth profiles specification, step U3); set acr_values and uv_amr, the standard rule, to serve it"
+            "namespace {ns}: its person login defines declared assurance rules, which mode gateway does not accept; use acr_values and uv_amr with phishing-resistant classes instead"
         ));
-        return (failures, warnings);
     }
     let phishable: Vec<&str> = login
         .acr_values
@@ -83,60 +131,82 @@ pub(crate) fn login_findings(
             ));
         }
     }
-    if login.acr_values.is_empty() {
-        failures.push(format!(
-            "namespace {ns}: its person login's acr_values is empty"
-        ));
+    if !login.has_standard_rule() && login.assurance.is_empty() {
+        if login.acr_values.is_empty() {
+            failures.push(format!(
+                "namespace {ns}: its person login's acr_values is empty"
+            ));
+        }
+        if login.uv_amr.is_empty() {
+            failures.push(format!(
+                "namespace {ns}: its person login's uv_amr is empty"
+            ));
+        }
     }
-    if login.uv_amr.is_empty() {
-        failures.push(format!(
-            "namespace {ns}: its person login's uv_amr is empty"
-        ));
-    }
-    if let Some(problem) = crate::auth::uv_amr_problem(&login.acr_values, &login.uv_amr) {
+    if login.has_standard_rule()
+        && let Some(problem) = crate::auth::uv_amr_problem(&login.acr_values, &login.uv_amr)
+    {
         failures.push(format!("namespace {ns}: uv_amr {problem}"));
     }
-    match strings(document.get("acr_values_supported")) {
-        Some(Some(supported)) => {
-            let missing: Vec<&str> = login
-                .acr_values
-                .iter()
-                .map(String::as_str)
-                .filter(|acr| !supported.contains(acr))
-                .collect();
-            if !missing.is_empty() {
-                failures.push(format!(
-                    "namespace {ns}: {at}'s acr_values_supported lacks {}, so a login asking for it is not user-verified",
-                    missing.join(", ")
-                ));
+    let (acr_values, acrs_values) = collect_acr_values(login);
+    if !acr_values.is_empty() {
+        match strings(document.get("acr_values_supported")) {
+            Some(Some(supported)) => {
+                let missing: Vec<&str> = acr_values
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|acr| !supported.contains(acr))
+                    .collect();
+                if !missing.is_empty() {
+                    failures.push(format!(
+                        "namespace {ns}: {at}'s acr_values_supported lacks {}, so a login asking for it is not user-verified",
+                        missing.join(", ")
+                    ));
+                }
             }
+            Some(None) => failures.push(format!(
+                "namespace {ns}: {at}'s acr_values_supported is not a list of strings"
+            )),
+            None => warnings.push(format!(
+                "namespace {ns}: {at} publishes no acr_values_supported, so whether it supports {} cannot be confirmed before a login",
+                acr_values.join(", ")
+            )),
         }
-        Some(None) => failures.push(format!(
-            "namespace {ns}: {at}'s acr_values_supported is not a list of strings"
-        )),
-        None => warnings.push(format!(
-            "namespace {ns}: {at} publishes no acr_values_supported, so whether it supports {} cannot be confirmed before a login",
-            login.acr_values.join(", ")
-        )),
     }
+    let mut required_claims = Vec::new();
+    if !acr_values.is_empty() {
+        required_claims.push("acr");
+    }
+    if !acrs_values.is_empty() {
+        required_claims.push("acrs");
+    }
+    required_claims.push("amr");
     match strings(document.get("claims_supported")) {
         Some(Some(claims)) => {
-            let missing: Vec<&str> = ["acr", "amr"]
-                .into_iter()
+            let missing: Vec<&str> = required_claims
+                .iter()
+                .copied()
                 .filter(|claim| !claims.contains(claim))
                 .collect();
             if !missing.is_empty() {
-                failures.push(format!(
-                    "namespace {ns}: {at}'s claims_supported lacks {}, so an ID token cannot prove user verification",
-                    missing.join(" and ")
-                ));
+                match login.claims_supported_check {
+                    ClaimsSupportedCheck::Fail => failures.push(format!(
+                        "namespace {ns}: {at}'s claims_supported lacks {}, so an ID token cannot prove user verification",
+                        join_list(&missing)
+                    )),
+                    ClaimsSupportedCheck::Warn => warnings.push(format!(
+                        "namespace {ns}: {at}'s claims_supported lacks {}; the deployer says its ID tokens carry them anyway; each login is still checked for them",
+                        join_list(&missing)
+                    )),
+                }
             }
         }
         Some(None) => failures.push(format!(
             "namespace {ns}: {at}'s claims_supported is not a list of strings"
         )),
         None => warnings.push(format!(
-            "namespace {ns}: {at} publishes no claims_supported, so whether its ID tokens carry acr and amr cannot be confirmed before a login"
+            "namespace {ns}: {at} publishes no claims_supported, so whether its ID tokens carry {} cannot be confirmed before a login",
+            join_list(&required_claims)
         )),
     }
     (failures, warnings)
@@ -230,7 +300,12 @@ pub(crate) struct Proved {
     pub(crate) subject: String,
     /// `auth_time`, epoch seconds.
     pub(crate) auth_time_s: i64,
+    /// The matched `acr` value, or for a declared rule on `acrs`, the matched `acrs` value.
     pub(crate) acr: String,
+    /// `"verified"` (the standard rule) or `"declared"` (a declared assurance rule).
+    pub(crate) level: String,
+    /// How a declared rule proved the person; `None` for the standard rule.
+    pub(crate) evidence: Option<umbel_store::Evidence>,
 }
 
 /// What the ID token must match: the login's own values.
@@ -544,9 +619,10 @@ impl Provider {
             .unwrap_or_else(|_| Err("its provider's check did not finish".to_owned()))
     }
 
-    /// The authorization request (7.2, step 2): authorization code with PKCE `S256`, `state`,
-    /// `nonce`, `prompt=login`, `max_age`, `acr_values`, a `claims` request marking `acr`
-    /// essential with those values (and `amr` and `auth_time` essential too), and
+    /// The authorization request (7.2, step 2; auth profiles specification, section 5):
+    /// authorization code with PKCE `S256`, `state`, `nonce`, `prompt=login`, `max_age`,
+    /// `acr_values` (when any rule reads `acr`), a `claims` request marking `acr` and/or `acrs`
+    /// essential with each rule's values (and `amr` and `auth_time` essential too), and
     /// `response_mode=query`.
     pub(crate) fn authorization_url(
         &self,
@@ -556,28 +632,43 @@ impl Provider {
         nonce: &str,
         challenge: &str,
     ) -> String {
-        let claims = serde_json::json!({
-            "id_token": {
-                "acr": { "essential": true, "values": self.login.acr_values },
-                "amr": { "essential": true },
-                "auth_time": { "essential": true },
-            }
-        });
-        let pairs: Vec<(&str, String)> = vec![
+        let (acr_values, acrs_values) = collect_acr_values(&self.login);
+        let mut id_token = Map::new();
+        if !acr_values.is_empty() {
+            id_token.insert(
+                "acr".to_owned(),
+                serde_json::json!({ "essential": true, "values": acr_values }),
+            );
+        }
+        if !acrs_values.is_empty() {
+            id_token.insert(
+                "acrs".to_owned(),
+                serde_json::json!({ "essential": true, "values": acrs_values }),
+            );
+        }
+        id_token.insert("amr".to_owned(), serde_json::json!({ "essential": true }));
+        id_token.insert(
+            "auth_time".to_owned(),
+            serde_json::json!({ "essential": true }),
+        );
+        let claims = serde_json::json!({ "id_token": Value::Object(id_token) });
+        let mut pairs: Vec<(&str, String)> = vec![
             ("response_type", "code".to_owned()),
             ("client_id", self.login.client_id.clone()),
             ("redirect_uri", redirect_uri.to_owned()),
-            ("scope", "openid".to_owned()),
+            ("scope", self.login.scopes.join(" ")),
             ("state", state.to_owned()),
             ("nonce", nonce.to_owned()),
             ("code_challenge", challenge.to_owned()),
             ("code_challenge_method", "S256".to_owned()),
             ("prompt", "login".to_owned()),
             ("max_age", self.login.max_age_s.to_string()),
-            ("acr_values", self.login.acr_values.join(" ")),
-            ("claims", claims.to_string()),
-            ("response_mode", "query".to_owned()),
         ];
+        if !acr_values.is_empty() {
+            pairs.push(("acr_values", acr_values.join(" ")));
+        }
+        pairs.push(("claims", claims.to_string()));
+        pairs.push(("response_mode", "query".to_owned()));
         let query: Vec<String> = pairs
             .iter()
             .map(|(name, value)| format!("{name}={}", url_encode(value)))
@@ -752,38 +843,110 @@ impl Provider {
         {
             return Err(Refusal::AuthTime);
         }
-        // User verification (owner decision 6): both, on every login.
-        let acr = claims
-            .get("acr")
-            .and_then(Value::as_str)
-            .ok_or(Refusal::Acr)?;
-        if !self.login.acr_values.iter().any(|value| value == acr) {
-            return Err(Refusal::Acr);
-        }
-        // Mode `gateway` (step 5b): a class that is not phishing-resistant is refused at return
-        // too, whatever the configuration asked for.
-        if self.phishing_resistant && !crate::auth::PHISHING_RESISTANT_ACR.contains(&acr) {
-            return Err(Refusal::Acr);
-        }
-        let verified_by = claims
+        // User verification (owner decision 6; auth profiles specification, section 6.1): the
+        // standard rule is tried first, then each declared rule in configuration order (never in
+        // mode `gateway`, where `phishing_resistant` holds the login to phishing-resistant
+        // standard classes). The refusal code is `acr` when no rule's class matched, else `amr`.
+        let standard_amr: Option<Vec<&str>> = claims
             .get("amr")
             .and_then(Value::as_array)
-            .ok_or(Refusal::Amr)?;
-        // `mfa` counts only with a phishing-resistant `acr` (D181), checked here as well as at
-        // open, so a login built around the configuration's rules is refused too.
-        let user_verified = verified_by
-            .iter()
-            .filter_map(Value::as_str)
-            .any(|method| crate::auth::proves_user_verification(method, acr, &self.login.uv_amr));
-        if !user_verified {
-            return Err(Refusal::Amr);
+            .map(|items| items.iter().filter_map(Value::as_str).collect());
+        let declared_amr: Option<Vec<&str>> = claims
+            .get("amr")
+            .and_then(Value::as_array)
+            .and_then(|items| items.iter().map(Value::as_str).collect());
+        let mut acr_matched = false;
+        let mut proved: Option<(String, String, Option<umbel_store::Evidence>)> = None;
+
+        if self.login.has_standard_rule()
+            && let Some(acr) = claims.get("acr").and_then(Value::as_str)
+            && self.login.acr_values.iter().any(|value| value == acr)
+            && (!self.phishing_resistant || crate::auth::PHISHING_RESISTANT_ACR.contains(&acr))
+        {
+            acr_matched = true;
+            // `mfa` counts only with a phishing-resistant `acr` (D181), checked here as well as
+            // at open, so a login built around the configuration's rules is refused too.
+            if standard_amr.as_ref().is_some_and(|methods| {
+                methods.iter().any(|method| {
+                    crate::auth::proves_user_verification(method, acr, &self.login.uv_amr)
+                })
+            }) {
+                proved = Some(("verified".to_owned(), acr.to_owned(), None));
+            }
         }
+
+        if proved.is_none() && !self.phishing_resistant {
+            for rule in &self.login.assurance {
+                let matched_acr = match rule.acr_claim {
+                    AcrClaim::Acr => claims
+                        .get("acr")
+                        .and_then(Value::as_str)
+                        .filter(|acr| rule.acr_values.iter().any(|allowed| allowed == acr)),
+                    AcrClaim::Acrs => match claims.get("acrs") {
+                        Some(Value::String(value))
+                            if rule.acr_values.iter().any(|allowed| allowed == value) =>
+                        {
+                            Some(value.as_str())
+                        }
+                        Some(Value::Array(items)) => items
+                            .iter()
+                            .map(Value::as_str)
+                            .collect::<Option<Vec<&str>>>()
+                            .and_then(|values| {
+                                values
+                                    .into_iter()
+                                    .find(|value| rule.acr_values.iter().any(|a| a == value))
+                            }),
+                        _ => None,
+                    },
+                };
+                let Some(acr) = matched_acr else {
+                    continue;
+                };
+                acr_matched = true;
+                let Some(methods) = declared_amr.as_deref() else {
+                    continue;
+                };
+                let all_ok = rule
+                    .amr_all
+                    .iter()
+                    .all(|req| methods.contains(&req.as_str()));
+                let any_ok = rule.amr_any.is_empty()
+                    || rule
+                        .amr_any
+                        .iter()
+                        .any(|opt| methods.contains(&opt.as_str()));
+                if all_ok && any_ok {
+                    let evidence = umbel_store::Evidence {
+                        rule: rule.name.clone(),
+                        acr_claim: rule.acr_claim.as_str().to_owned(),
+                        amr: evidence_amr(claims),
+                    };
+                    if evidence.is_valid() {
+                        proved = Some((
+                            super::DECLARED_LEVEL.to_owned(),
+                            acr.to_owned(),
+                            Some(evidence),
+                        ));
+                        break;
+                    }
+                }
+            }
+        }
+
+        let (level, acr, evidence) = match proved {
+            Some(found) => found,
+            None if acr_matched => return Err(Refusal::Amr),
+            None => return Err(Refusal::Acr),
+        };
         let subject =
             claim_text(claims.get(self.login.subject_claim.as_str())).ok_or(Refusal::Subject)?;
         Ok(Proved {
             subject: subject.to_owned(),
             auth_time_s: auth_time,
-            acr: acr.to_owned(),
+            acr,
+            level,
+            evidence,
         })
     }
 }
@@ -830,34 +993,70 @@ mod tests {
     }
 
     #[test]
-    fn a_login_with_declared_rules_only_fails_auth_person_until_they_are_checked() {
-        let document = serde_json::json!({ "acr_values_supported": ["c1"], "claims_supported": ["acr", "acrs", "amr"] });
-        for strict in [true, false] {
-            let (failures, _) = login_findings(
-                "work",
-                "entra",
-                &declared_only(),
-                document.as_object().unwrap(),
-                strict,
-            );
-            assert_eq!(failures.len(), 1, "{failures:?}");
-            assert!(
-                failures[0].contains("declared assurance rules only"),
-                "{failures:?}"
-            );
-        }
-        // With the standard rule beside them, the login is checked exactly as before.
+    fn a_login_with_declared_rules_checks_only_the_claims_its_rules_read() {
+        // Entra's declared rules read `acrs` only, so `acr_values_supported` is skipped and
+        // `claims_supported` checks `acrs` and `amr`.
+        let document = serde_json::json!({ "claims_supported": ["acrs", "amr"] });
+        let (failures, warnings) = login_findings(
+            "work",
+            "entra",
+            &declared_only(),
+            document.as_object().unwrap(),
+            false,
+        );
+        assert!(
+            failures.is_empty() && warnings.is_empty(),
+            "{failures:?} {warnings:?}"
+        );
+        // Mode gateway still refuses declared rules.
+        let (failures, _) = login_findings(
+            "work",
+            "entra",
+            &declared_only(),
+            document.as_object().unwrap(),
+            true,
+        );
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert!(
+            failures[0].contains("declared assurance rules"),
+            "{failures:?}"
+        );
+        // Lacking `amr` fails under `fail` and warns under `warn`.
+        let lacking = serde_json::json!({ "claims_supported": ["acrs"] });
+        let (failures, warnings) = login_findings(
+            "work",
+            "entra",
+            &declared_only(),
+            lacking.as_object().unwrap(),
+            false,
+        );
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let mut warn = declared_only();
+        warn.claims_supported_check = ClaimsSupportedCheck::Warn;
+        let (failures, warnings) =
+            login_findings("work", "entra", &warn, lacking.as_object().unwrap(), false);
+        assert!(failures.is_empty(), "{failures:?}");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].contains("claims_supported lacks amr; the deployer says its ID tokens carry them anyway; each login is still checked for them"),
+            "{warnings:?}"
+        );
+        // With the standard rule beside them, both `acr` and `acrs` are required.
         let mut both = declared_only();
         both.acr_values = vec!["phr".into()];
         both.uv_amr = vec!["pin".into()];
-        let document = serde_json::json!({ "acr_values_supported": ["phr"], "claims_supported": ["acr", "amr"] });
+        let document = serde_json::json!({ "acr_values_supported": ["phr"], "claims_supported": ["acr", "acrs", "amr"] });
         let (failures, warnings) =
             login_findings("work", "entra", &both, document.as_object().unwrap(), false);
-        assert!(failures.is_empty() && warnings.is_empty(), "{failures:?}");
+        assert!(
+            failures.is_empty() && warnings.is_empty(),
+            "{failures:?} {warnings:?}"
+        );
     }
 
     #[tokio::test]
-    async fn a_login_with_declared_rules_only_admits_no_id_token() {
+    async fn a_login_with_declared_rules_proves_matching_id_tokens_and_refuses_others() {
         let kit = umbel_testkit_idp::TestIdp::start().await.unwrap();
         let environment = crate::auth::fetch::AuthEnvironment {
             roots: vec![kit.ca().certificate_pem().as_bytes().to_vec()],
@@ -870,7 +1069,7 @@ mod tests {
             kit.identity_provider().issuer(),
             vec!["RS256".into()],
             declared_only(),
-            fetcher,
+            fetcher.clone(),
             &environment,
             60,
             Some("secret".into()),
@@ -880,25 +1079,77 @@ mod tests {
             nonce: "n-1",
             started_ms: now_ms - 5_000,
         };
-        // An ID token every declared rule would match, and one the standard rule's own shape
-        // would: each is refused as insufficient, since no rule the page checks exists yet.
-        for (acr, amr) in [
-            ("c1", serde_json::json!(["fido", "mfa"])),
-            ("c1", serde_json::json!(["hwk", "ngcmfa", "mfa"])),
-            ("phr", serde_json::json!(["mfa", "pin"])),
-        ] {
-            let token = kit
-                .identity_provider()
-                .id_token("ada", "page")
-                .nonce("n-1")
-                .claim("acr", serde_json::json!(acr))
-                .claim("acrs", serde_json::json!([acr]))
-                .claim("amr", amr)
-                .sign();
-            let refusal = provider.verify(&token, &expected).await.err();
-            assert_eq!(refusal, Some(Refusal::Acr), "{acr}");
-            assert!(Refusal::Acr.insufficient());
-        }
+        // First Entra rule: `acrs = ["c1"]` (no `acr` claim at all!) and `amr = ["fido", "mfa"]`.
+        let passkey = kit
+            .identity_provider()
+            .id_token("ada", "page")
+            .nonce("n-1")
+            .claim("acrs", serde_json::json!(["c1"]))
+            .claim("amr", serde_json::json!(["fido", "mfa"]))
+            .sign();
+        let proved = provider.verify(&passkey, &expected).await.unwrap();
+        assert_eq!(proved.level, "declared");
+        assert_eq!(proved.acr, "c1");
+        assert_eq!(
+            proved.evidence,
+            Some(umbel_store::Evidence {
+                rule: "entra-passkey".into(),
+                acr_claim: "acrs".into(),
+                amr: vec!["fido".into(), "mfa".into()],
+            })
+        );
+        // Second Entra rule: `acrs = "c1"` (string form) and `amr = ["hwk", "ngcmfa", "mfa"]`.
+        let whfb = kit
+            .identity_provider()
+            .id_token("ada", "page")
+            .nonce("n-1")
+            .claim("acrs", serde_json::json!("c1"))
+            .claim("amr", serde_json::json!(["hwk", "ngcmfa", "mfa"]))
+            .sign();
+        let proved = provider.verify(&whfb, &expected).await.unwrap();
+        assert_eq!(proved.level, "declared");
+        assert_eq!(proved.evidence.unwrap().rule, "entra-hello");
+        // Matching `acrs` with non-matching `amr` refuses with `Refusal::Amr`.
+        let wrong_amr = kit
+            .identity_provider()
+            .id_token("ada", "page")
+            .nonce("n-1")
+            .claim("acrs", serde_json::json!(["c1"]))
+            .claim("amr", serde_json::json!(["pwd", "mfa"]))
+            .sign();
+        assert_eq!(
+            provider.verify(&wrong_amr, &expected).await.err(),
+            Some(Refusal::Amr)
+        );
+        // Non-matching `acr`/`acrs` refuses with `Refusal::Acr`.
+        let wrong_acr = kit
+            .identity_provider()
+            .id_token("ada", "page")
+            .nonce("n-1")
+            .claim("acr", serde_json::json!("phr"))
+            .claim("amr", serde_json::json!(["mfa", "pin"]))
+            .sign();
+        assert_eq!(
+            provider.verify(&wrong_acr, &expected).await.err(),
+            Some(Refusal::Acr)
+        );
+        // Mode gateway refuses declared rules at return too.
+        let gateway = Provider::new(
+            "work",
+            "idp",
+            kit.identity_provider().issuer(),
+            vec!["RS256".into()],
+            declared_only(),
+            fetcher,
+            &environment,
+            60,
+            Some("secret".into()),
+        )
+        .with_phishing_resistance(true);
+        assert_eq!(
+            gateway.verify(&passkey, &expected).await.err(),
+            Some(Refusal::Acr)
+        );
     }
 
     #[test]

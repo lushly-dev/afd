@@ -58,8 +58,9 @@ pub const CURATOR_VERSION: u32 = 1;
 /// Every principal projection version (`schemas/principal.v0.json`, `principal.v1.json`).
 pub const PRINCIPAL_VERSIONS: &[u32] = &[0, 1];
 /// Every provenance envelope version (`schemas/provenance-envelope.v0.json` to `.v4.json`). Version
-/// 4 is version 3 with the `local` assurance, written only for an envelope that carries one (the
-/// Ideas host-review specification, section 6.4).
+/// 4 is version 3 with the `local` or `declared` assurance, written only for an envelope that
+/// carries one (the Ideas host-review specification, section 6.4; the auth profiles specification,
+/// section 6.3, D237).
 pub const ENVELOPE_VERSIONS: &[u32] = &[0, 1, 2, 3, 4];
 /// Every event version (`schemas/event.v0.json` to `event.v4.json`).
 pub const EVENT_VERSIONS: &[u32] = &[0, 1, 2, 3, 4];

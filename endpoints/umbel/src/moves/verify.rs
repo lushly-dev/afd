@@ -899,12 +899,14 @@ pub(crate) fn to_stored_login(
         preview_hash: l.preview_hash,
         preview_ok: l.preview_ok,
         namespace: l.namespace,
+        level: l.level,
+        evidence: l.evidence,
     }
 }
 
 #[cfg(feature = "auth")]
 pub(crate) fn decision_digest_value(d: &umbel_store::state::Decision) -> Value {
-    json!({
+    let mut value = json!({
         "id": d.id,
         "for": d.for_,
         "command": d.command,
@@ -924,7 +926,18 @@ pub(crate) fn decision_digest_value(d: &umbel_store::state::Decision) -> Value {
         "pages": d.pages,
         "excluded": d.excluded,
         "binding": d.binding,
-    })
+    });
+    // Step U3's level and evidence, only when set: a move that dropped them must not verify, and
+    // a row without them digests as it did before.
+    if let Some(object) = value.as_object_mut() {
+        if let Some(level) = &d.level {
+            object.insert("level".to_owned(), json!(level));
+        }
+        if let Some(evidence) = &d.evidence {
+            object.insert("evidence".to_owned(), json!(evidence));
+        }
+    }
+    value
 }
 
 #[cfg(feature = "auth")]
@@ -950,4 +963,105 @@ pub(crate) fn task_digest_value(t: &umbel_store::state::TaskRecord) -> Value {
         "error": t.error,
         "input": t.input,
     })
+}
+
+#[cfg(all(test, feature = "auth"))]
+mod tests {
+    use serde_json::{Map, json};
+    use umbel_store::Evidence;
+    use umbel_store::state::{
+        Decision, DecisionStatus, LoginStatus, PersonActorRef, PersonDecisionFor,
+    };
+    use umbel_store_embedded::state::ExportedLogin;
+
+    use super::{decision_digest_value, to_stored_login};
+
+    fn evidence(rule: &str) -> Evidence {
+        Evidence {
+            rule: rule.to_owned(),
+            acr_claim: "acrs".to_owned(),
+            amr: vec!["fido".to_owned()],
+        }
+    }
+
+    fn decision(level: Option<&str>, evidence: Option<Evidence>) -> Decision {
+        Decision {
+            id: "dec-1".to_owned(),
+            for_: PersonDecisionFor {
+                actor: PersonActorRef {
+                    kind: umbel_store::ActorKind::Human,
+                    id: Some("ada".to_owned()),
+                    on_behalf_of: None,
+                },
+                client_id: None,
+                issuer: Some("corp".to_owned()),
+                namespace: "corp".to_owned(),
+                subject: "ada".to_owned(),
+            },
+            command: "docs-delete".to_owned(),
+            input_digest: "sha256:00".to_owned(),
+            properties: Map::new(),
+            spaces: Vec::new(),
+            chain: Vec::new(),
+            trace_id: None,
+            created_ms: 1_000,
+            expires_ms: 61_000,
+            status: DecisionStatus::Approved,
+            decided_ms: Some(2_000),
+            auth_time_ms: Some(1_500),
+            acr: Some("c1".to_owned()),
+            level: level.map(str::to_owned),
+            evidence,
+            preview_hash: Some("sha256:p1".to_owned()),
+            pages_total: Some(1),
+            pages: Vec::new(),
+            excluded: Vec::new(),
+            binding: None,
+        }
+    }
+
+    #[test]
+    fn a_moved_login_keeps_its_level_and_evidence() {
+        let stored = to_stored_login(ExportedLogin {
+            id: "log-1".to_owned(),
+            decision: "dec-1".to_owned(),
+            verifier: "v".to_owned(),
+            nonce: "n".to_owned(),
+            browser_hash: "abcd".to_owned(),
+            created_ms: 1_000,
+            expires_ms: 61_000,
+            status: LoginStatus::Verified,
+            auth_time_ms: Some(1_500),
+            acr: Some("c1".to_owned()),
+            preview_hash: Some("sha256:p1".to_owned()),
+            preview_ok: true,
+            namespace: None,
+            level: Some("declared".to_owned()),
+            evidence: Some(evidence("entra-passkey")),
+        });
+        assert_eq!(stored.level.as_deref(), Some("declared"));
+        assert_eq!(stored.evidence, Some(evidence("entra-passkey")));
+    }
+
+    #[test]
+    fn a_decision_digest_names_its_level_and_evidence_only_when_set() {
+        // A row from before step U3 digests exactly as it did, with neither key.
+        let legacy = decision_digest_value(&decision(None, None));
+        assert!(legacy.get("level").is_none() && legacy.get("evidence").is_none());
+        // A declared decision's digest moves with its level and with its evidence.
+        let declared =
+            decision_digest_value(&decision(Some("declared"), Some(evidence("entra-passkey"))));
+        assert_eq!(declared["level"], json!("declared"));
+        assert_eq!(declared["evidence"]["rule"], json!("entra-passkey"));
+        assert_ne!(declared, legacy);
+        let other_evidence =
+            decision_digest_value(&decision(Some("declared"), Some(evidence("other-rule"))));
+        assert_eq!(other_evidence["evidence"]["rule"], json!("other-rule"));
+        assert_ne!(declared, other_evidence);
+        // A verified decision names its level and carries no evidence key.
+        let verified = decision_digest_value(&decision(Some("verified"), None));
+        assert_eq!(verified["level"], json!("verified"));
+        assert!(verified.get("evidence").is_none());
+        assert_ne!(verified, legacy);
+    }
 }

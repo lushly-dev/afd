@@ -1919,6 +1919,25 @@ fn a_version_4_envelope_holds_a_declared_assurance_with_its_evidence() {
     let mut as_v3 = envelope;
     as_v3.version = 3;
     assert!(as_v3.check("main").is_err());
+
+    // D237: memory-record.v2, event.v4 and event-view.v1 admit a version 4 declared confirmation
+    // and refuse a version 4 local confirmation.
+    let memory_v2 = self::validator("memory-record.v2");
+    let mem_base = example("memory-record.v2", "");
+    let mem_declared = set(&mem_base, "/provenance", declared.clone());
+    assert!(memory_v2.is_valid(&mem_declared), "{mem_declared}");
+    let local_env = example("provenance-envelope.v4", "");
+    assert!(!memory_v2.is_valid(&set(&mem_base, "/provenance", local_env.clone())));
+
+    let event_v4 = self::validator("event.v4");
+    let ev_base = example("event.v4", "");
+    assert!(event_v4.is_valid(&set(&ev_base, "/provenance", declared.clone())));
+    assert!(!event_v4.is_valid(&set(&ev_base, "/provenance", local_env.clone())));
+
+    let view_v1 = self::validator("event-view.v1");
+    let view_base = example("event-view.v1", "");
+    assert!(view_v1.is_valid(&set(&view_base, "/provenance", declared)));
+    assert!(!view_v1.is_valid(&set(&view_base, "/provenance", local_env)));
 }
 
 #[test]

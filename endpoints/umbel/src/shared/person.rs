@@ -132,6 +132,11 @@ pub(crate) struct Decision {
     pub(crate) decided_ms: Option<i64>,
     pub(crate) auth_time_ms: Option<i64>,
     pub(crate) acr: Option<String>,
+    /// `"verified"` or `"declared"` on a decided hosted decision; `None` while pending, on the
+    /// local page, or on rows migrated from schema version 3.
+    pub(crate) level: Option<String>,
+    /// How a declared assurance rule proved the person; `Some` only when `level` is `"declared"`.
+    pub(crate) evidence: Option<umbel_store::Evidence>,
     pub(crate) preview_hash: Option<String>,
     /// The number of pages the rendered pages said there were; `None` before the first.
     pub(crate) pages_total: Option<u32>,
@@ -170,25 +175,29 @@ impl Decision {
             && self.for_.client_id.is_none()
             && self.auth_time_ms.is_none()
             && self.acr.is_none()
+            && self.level.is_none()
+            && self.evidence.is_none()
     }
 
-    /// The level a decided decision records: `local` on the local page, else `verified`.
-    pub(crate) fn level(&self) -> &'static str {
+    /// The level a decided decision records: `local` on the local page, else `declared` or
+    /// `verified`.
+    pub(crate) fn level(&self) -> &str {
         if self.is_local() {
             crate::person::LOCAL_LEVEL
         } else {
-            "verified"
+            self.level.as_deref().unwrap_or("verified")
         }
     }
 
-    /// The decision as `person-decision.v2.json` gives it: the fields of section 7.2, and the
-    /// pages rendered and the items pulled out (the Ideas host-review specification, section
-    /// 3), never the page's own columns.
+    /// The decision as `person-decision.v2.json` gives it: the fields of section 7.2, the pages
+    /// rendered and the items pulled out (the Ideas host-review specification, section 3), and
+    /// `evidence` on a decided `declared` decision only (the auth profiles specification, section
+    /// 6.3), never the page's own columns.
     #[cfg(test)]
     pub(crate) fn to_v2(&self) -> Value {
         use crate::person::iso;
         let decided = self.status != Status::Pending;
-        serde_json::json!({
+        let mut value = serde_json::json!({
             "version": crate::versions::PERSON_VERSION,
             "id": self.id,
             "for": self.for_,
@@ -205,7 +214,16 @@ impl Decision {
             "previewHash": self.preview_hash.as_ref().filter(|_| decided),
             "pages": self.pages,
             "excluded": self.excluded,
-        })
+        });
+        if decided
+            && self.level() == crate::person::DECLARED_LEVEL
+            && let Some(evidence) = &self.evidence
+            && let Some(map) = value.as_object_mut()
+            && let Ok(encoded) = serde_json::to_value(evidence)
+        {
+            map.insert("evidence".to_owned(), encoded);
+        }
+        value
     }
 }
 
@@ -279,6 +297,10 @@ impl std::fmt::Debug for Login {
 pub(crate) struct Verified {
     pub(crate) auth_time_ms: i64,
     pub(crate) acr: String,
+    /// `"verified"` or `"declared"`.
+    pub(crate) level: String,
+    /// How a declared rule proved the person; `Some` only when `level == "declared"`.
+    pub(crate) evidence: Option<umbel_store::Evidence>,
     /// `sha256:<hex>` of the first page the login rendered.
     pub(crate) preview_hash: String,
     /// Whether that page could be shown. Approve is gated on the decision's pages, not on this.

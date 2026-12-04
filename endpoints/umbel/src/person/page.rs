@@ -959,6 +959,8 @@ impl PersonPage {
                 let verified = Verified {
                     auth_time_ms: proved.auth_time_s.saturating_mul(1000),
                     acr: proved.acr.clone(),
+                    level: proved.level.clone(),
+                    evidence: proved.evidence.clone(),
                     preview_hash: format!("sha256:{}", sha256_hex("")),
                     preview_ok: false,
                 };
@@ -988,6 +990,8 @@ impl PersonPage {
         let verified = Verified {
             auth_time_ms: proved.auth_time_s.saturating_mul(1000),
             acr: proved.acr.clone(),
+            level: proved.level.clone(),
+            evidence: proved.evidence.clone(),
             preview_hash: shown.hash.clone(),
             preview_ok: shown.ok,
         };

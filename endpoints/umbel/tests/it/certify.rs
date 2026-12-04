@@ -78,7 +78,7 @@ async fn call_as(
 /// - uncertified refusal (`STORE_BACKEND_UNCERTIFIED`: operator details vs non-operator redaction,
 ///   and uniform `SPACE_NOT_READABLE` for hosted non-readers), while embedded spaces stay usable,
 /// - `store-certify` spawning `umbel store certify --child` (38 full groups: 30 space + 8 state,
-///   249 cases, 0 skips), scratch schema cleanup, and secret hygiene,
+///   250 cases, 0 skips), scratch schema cleanup, and secret hygiene,
 /// - end-to-end reads/writes on certified PG space + embedded space in one workspace,
 /// - operator-only backend, certification, epoch, and honest erasure horizon fields in
 ///   `workspace-show` and `store-show` (hidden from non-operators),
@@ -407,7 +407,7 @@ fn store_init_certify_scope_tamper_and_exposure_end_to_end() {
                 umbel_store::conformance::CertificationScope::Full.expected_suite_counts();
             assert_eq!(
                 (groups, cases),
-                (38, 249),
+                (38, 250),
                 "the full suite's registry counts"
             );
             assert_eq!(cert_json["data"]["suite"]["cases"], json!(cases));
@@ -837,7 +837,7 @@ allow = ["main"]
             }
 
             // 6. D235 scope enforcement (step 9):
-            // 6a. The real `Full`-scope certification from `store-certify` (38 groups, 249 cases)
+            // 6a. The real `Full`-scope certification from `store-certify` (38 groups, 250 cases)
             // NOW SATISFIES `deployment.state = "pg"` at startup, on HTTP/MCP boundaries, and in
             // `workspace-doctor` (`backends.certified`, `backends.rls`, `store.epochs`, `deployment.*`).
             {

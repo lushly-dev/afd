@@ -402,5 +402,59 @@ fn confirm(env: &MemoryEnv<'_>) -> CaseResult {
         req.id = samples::memory_id(n);
         expect_err(m.confirm(req, &ada()), "flagged or transcript", invalid)?;
     }
+    // D237: a declared assurance with valid evidence confirms at envelope version 4; a declared
+    // assurance without evidence, or a local assurance (H3), is refused.
+    let declared_id = samples::memory_id(4);
+    write(m, T0, vec![note(4, "an agent's note confirmed declared")])?;
+    let declared_rec = get_at(m, &declared_id, T0, &ada())?.ok_or("the declared note")?;
+    let declared_hash = declared_rec.content_hash.as_str().to_owned();
+    let mut local_req = request(ADA, &declared_hash);
+    local_req.id = declared_id.clone();
+    local_req.assurance = Some(crate::Assurance::local());
+    expect_err(m.confirm(local_req, &ada()), "local assurance", invalid)?;
+    let evidence = crate::Evidence {
+        rule: "entra-passkey".to_owned(),
+        acr_claim: "acrs".to_owned(),
+        amr: vec!["fido".to_owned(), "mfa".to_owned()],
+    };
+    let declared =
+        crate::Assurance::declared("work", "2026-12-02T08:00:00.000Z", "c1", evidence.clone());
+    let mut bare_req = request(ADA, &declared_hash);
+    bare_req.id = declared_id.clone();
+    bare_req.assurance = Some(crate::Assurance {
+        evidence: None,
+        ..declared.clone()
+    });
+    expect_err(
+        m.confirm(bare_req, &ada()),
+        "declared without evidence",
+        invalid,
+    )?;
+    let mut declared_req = request(ADA, &declared_hash);
+    declared_req.id = declared_id.clone();
+    declared_req.assurance = Some(declared.clone());
+    let declared_meta = m.confirm(declared_req, &ada()).ctx("confirm declared")?;
+    ensure_eq(declared_meta.record_version, 2, "declared version 2")?;
+    let declared_confirmed =
+        get_at(m, &declared_id, now, &ada())?.ok_or("the declared confirmed record")?;
+    ensure_eq(
+        declared_confirmed.provenance.version,
+        crate::DECLARED_ASSURANCE_ENVELOPE_VERSION,
+        "declared confirmation writes envelope version 4",
+    )?;
+    ensure_eq(
+        declared_confirmed
+            .provenance
+            .confirmation
+            .as_ref()
+            .and_then(|c| c.assurance.clone()),
+        Some(declared),
+        "declared assurance with evidence preserved",
+    )?;
+    ensure_eq(
+        confirmed.provenance.version,
+        crate::MEMORY_ENVELOPE_VERSION,
+        "non-declared confirmation keeps envelope version 3",
+    )?;
     pass()
 }

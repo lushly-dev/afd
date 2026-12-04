@@ -102,6 +102,7 @@ mod moves;
 mod multi_process;
 mod no_auth_server;
 mod packs;
+mod person_assurance;
 mod person_local;
 mod person_local_dispatch;
 mod person_page;

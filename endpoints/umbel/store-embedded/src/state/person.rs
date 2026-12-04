@@ -1,18 +1,18 @@
 //! Embedded SQLite implementation of [`umbel_store::state::PersonStore`]
-//! (`state/shared/person.sqlite3`, schema `user_version` 3).
+//! (`state/shared/person.sqlite3`, schema `user_version` 4).
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use umbel_store::ActorKind;
 use umbel_store::state::{
-    DecidedPage, Decision, DecisionStatus, KEEP_AFTER_EXPIRY_MS, Login, LoginStart, LoginStatus,
-    MAX_EXCLUDED, MAX_LIVE_LIST_LOGINS, MAX_LOGINS_PER_DECISION, NewDecision, NewListLogin,
-    NewLogin, PageAction, PageChoice, PersonActorRef, PersonDecisionFor, PersonStore, RenderPage,
-    RenderedPage, SeenPage, StateError, StateResult, VerifiedLogin,
+    DECLARED_LEVEL, DecidedPage, Decision, DecisionStatus, KEEP_AFTER_EXPIRY_MS, Login, LoginStart,
+    LoginStatus, MAX_EXCLUDED, MAX_LIVE_LIST_LOGINS, MAX_LOGINS_PER_DECISION, NewDecision,
+    NewListLogin, NewLogin, PageAction, PageChoice, PersonActorRef, PersonDecisionFor, PersonStore,
+    RenderPage, RenderedPage, SeenPage, StateError, StateResult, VerifiedLogin,
 };
+use umbel_store::{ActorKind, Evidence};
 
 use crate::files::{ensure_dir_private, ensure_file_private};
 
@@ -23,15 +23,15 @@ use super::{
 
 /// Store name in errors and logs.
 const STORE: &str = "person";
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 const PURGE_BATCH: i64 = 64;
 /// Maximum lifetime of a decision after it began, however often its pages render (24h).
 const MAX_DECISION_LIFE_MS: i64 = 86_400_000;
 
-const DECISION_COLUMNS: &str = "id, for_json, command, input_digest, properties, spaces, chain, trace_id, created_ms, expires_ms, status, decided_ms, auth_time_ms, acr, preview_hash, pages_total, pages, excluded, binding";
+const DECISION_COLUMNS: &str = "id, for_json, command, input_digest, properties, spaces, chain, trace_id, created_ms, expires_ms, status, decided_ms, auth_time_ms, acr, preview_hash, pages_total, pages, excluded, binding, level, evidence";
 
-type RawDecision = (Decision, String, String, String, String);
-type Proof = (i64, String, String);
+type RawDecision = (Decision, String, String, String, String, Option<String>);
+type Proof = (i64, String, String, String, Option<Evidence>);
 
 /// SQLite-backed shared person-decision and login store, opened lazily on first use.
 pub struct SqlitePerson {
@@ -75,6 +75,10 @@ pub struct ExportedLogin {
     pub preview_ok: bool,
     /// Optional login namespace.
     pub namespace: Option<String>,
+    /// Recorded assurance level (`"verified"` or `"declared"`); `None` before schema version 4.
+    pub level: Option<String>,
+    /// The evidence a `declared` login carries.
+    pub evidence: Option<Evidence>,
 }
 
 impl SqlitePerson {
@@ -145,7 +149,9 @@ impl SqlitePerson {
                  pages_total INTEGER,
                  pages TEXT NOT NULL DEFAULT '[]',
                  excluded TEXT NOT NULL DEFAULT '[]',
-                 binding TEXT
+                 binding TEXT,
+                 level TEXT,
+                 evidence TEXT
              ) WITHOUT ROWID;
              CREATE INDEX IF NOT EXISTS decisions_expires ON decisions (expires_ms);
              CREATE TABLE IF NOT EXISTS logins (
@@ -161,7 +167,9 @@ impl SqlitePerson {
                  acr TEXT,
                  preview_hash TEXT,
                  preview_ok INTEGER NOT NULL DEFAULT 0,
-                 namespace TEXT
+                 namespace TEXT,
+                 level TEXT,
+                 evidence TEXT
              ) WITHOUT ROWID;
              CREATE INDEX IF NOT EXISTS logins_expires ON logins (expires_ms);
              CREATE INDEX IF NOT EXISTS logins_decision ON logins (decision);
@@ -175,7 +183,7 @@ impl SqlitePerson {
             0 => conn
                 .execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))
                 .map_err(|e| map_sql_state(STORE, &e))?,
-            1 | 2 => migrate(&conn, path, SCHEMA_VERSION).map_err(|e| map_sql_state(STORE, &e))?,
+            1..=3 => migrate(&conn, path, SCHEMA_VERSION).map_err(|e| map_sql_state(STORE, &e))?,
             SCHEMA_VERSION => {}
             other => {
                 return Err(state_failed(
@@ -214,8 +222,8 @@ impl SqlitePerson {
                 super::ensure_empty_v0(STORE, conn)?;
                 return Ok((Vec::new(), Vec::new()));
             }
-            (1 | 2 | SCHEMA_VERSION, true, true) => {}
-            (0 | 1 | 2 | SCHEMA_VERSION, _, _) => {
+            (1..=SCHEMA_VERSION, true, true) => {}
+            (0..=SCHEMA_VERSION, _, _) => {
                 return Err(StateError::Corrupt {
                     store: STORE,
                     message: format!(
@@ -290,7 +298,14 @@ impl SqlitePerson {
                 "pages",
                 "excluded",
                 "binding",
+                "level",
+                "evidence",
             ],
+        };
+        let dec_cols: &[&str] = if version == 3 {
+            &dec_cols[..dec_cols.len() - 2]
+        } else {
+            dec_cols
         };
         let login_cols: &[&str] = if version == 1 {
             &[
@@ -322,7 +337,14 @@ impl SqlitePerson {
                 "preview_hash",
                 "preview_ok",
                 "namespace",
+                "level",
+                "evidence",
             ]
+        };
+        let login_cols: &[&str] = if (2..=3).contains(&version) {
+            &login_cols[..login_cols.len() - 2]
+        } else {
+            login_cols
         };
         super::ensure_exact_schema(
             STORE,
@@ -334,13 +356,19 @@ impl SqlitePerson {
             1 => {
                 "SELECT id, for_json, command, input_digest, properties, spaces, chain, trace_id, \
                          created_ms, expires_ms, status, decided_ms, auth_time_ms, acr, \
-                         preview_hash, NULL, '[]', '[]', NULL \
+                         preview_hash, NULL, '[]', '[]', NULL, NULL, NULL \
                   FROM decisions ORDER BY id ASC"
             }
             2 => {
                 "SELECT id, for_json, command, input_digest, properties, spaces, chain, trace_id, \
                          created_ms, expires_ms, status, decided_ms, auth_time_ms, acr, \
-                         preview_hash, pages_total, pages, excluded, NULL \
+                         preview_hash, pages_total, pages, excluded, NULL, NULL, NULL \
+                  FROM decisions ORDER BY id ASC"
+            }
+            3 => {
+                "SELECT id, for_json, command, input_digest, properties, spaces, chain, trace_id, \
+                         created_ms, expires_ms, status, decided_ms, auth_time_ms, acr, \
+                         preview_hash, pages_total, pages, excluded, binding, NULL, NULL \
                   FROM decisions ORDER BY id ASC"
             }
             _ => &format!("SELECT {DECISION_COLUMNS} FROM decisions ORDER BY id ASC"),
@@ -356,14 +384,23 @@ impl SqlitePerson {
             let raw = row.map_err(|e| map_sql_state(STORE, &e))?;
             decisions.push(checked_strict(raw)?);
         }
-        let logins_sql = if version == 1 {
-            "SELECT id, decision, verifier, nonce, browser_hash, created_ms, expires_ms, \
-                    status, auth_time_ms, acr, preview_hash, preview_ok, NULL \
-             FROM logins ORDER BY id ASC"
-        } else {
-            "SELECT id, decision, verifier, nonce, browser_hash, created_ms, expires_ms, \
-                    status, auth_time_ms, acr, preview_hash, preview_ok, namespace \
-             FROM logins ORDER BY id ASC"
+        let logins_sql = match version {
+            1 => {
+                "SELECT id, decision, verifier, nonce, browser_hash, created_ms, expires_ms, \
+                        status, auth_time_ms, acr, preview_hash, preview_ok, NULL, NULL, NULL \
+                 FROM logins ORDER BY id ASC"
+            }
+            2 | 3 => {
+                "SELECT id, decision, verifier, nonce, browser_hash, created_ms, expires_ms, \
+                        status, auth_time_ms, acr, preview_hash, preview_ok, namespace, NULL, NULL \
+                 FROM logins ORDER BY id ASC"
+            }
+            _ => {
+                "SELECT id, decision, verifier, nonce, browser_hash, created_ms, expires_ms, \
+                        status, auth_time_ms, acr, preview_hash, preview_ok, namespace, level, \
+                        evidence \
+                 FROM logins ORDER BY id ASC"
+            }
         };
         let mut l_stmt = conn
             .prepare(logins_sql)
@@ -384,6 +421,8 @@ impl SqlitePerson {
                     row.get::<_, Option<String>>(10)?,
                     row.get::<_, i64>(11)? != 0,
                     row.get::<_, Option<String>>(12)?,
+                    row.get::<_, Option<String>>(13)?,
+                    row.get::<_, Option<String>>(14)?,
                 ))
             })
             .map_err(|e| map_sql_state(STORE, &e))?;
@@ -403,7 +442,12 @@ impl SqlitePerson {
                 preview_hash,
                 preview_ok,
                 namespace,
+                level,
+                evidence,
             ) = row.map_err(|e| map_sql_state(STORE, &e))?;
+            let evidence = exported_evidence(level.as_deref(), evidence, || {
+                format!("person login `{id}`")
+            })?;
             let status = LoginStatus::parse(&status_str).ok_or_else(|| StateError::Corrupt {
                 store: STORE,
                 message: format!("person login `{id}` has unknown status `{status_str}`"),
@@ -422,6 +466,8 @@ impl SqlitePerson {
                 preview_hash,
                 preview_ok,
                 namespace,
+                level,
+                evidence,
             });
         }
         Ok((decisions, logins))
@@ -486,7 +532,7 @@ impl SqlitePerson {
                     return Ok(DecidedPage::Moved(target));
                 }
                 PageAction::Approve => {
-                    if let Some((auth_time_ms, _, _)) = &proof
+                    if let Some((auth_time_ms, _, _, _, _)) = &proof
                         && now_ms.saturating_sub(*auth_time_ms) > choice.max_age_ms
                     {
                         return Ok(DecidedPage::Stale);
@@ -505,7 +551,7 @@ impl SqlitePerson {
                 PageAction::Decline => {
                     let first = proof
                         .as_ref()
-                        .map_or_else(|| choice.hash.clone(), |(_, _, first)| first.clone());
+                        .map_or_else(|| choice.hash.clone(), |(_, _, first, _, _)| first.clone());
                     let hash = row
                         .seen(choice.page)
                         .map_or(first, |seen| seen.hash.clone());
@@ -521,14 +567,19 @@ impl SqlitePerson {
                     .map_err(|e| map_sql_state(STORE, &e))?,
                 None => 1,
             };
-            let (auth_time_ms, acr) = match &proof {
-                Some((auth_time_ms, acr, _)) => (Some(*auth_time_ms), Some(acr.clone())),
-                None => (None, None),
+            let (auth_time_ms, acr, level, evidence) = match &proof {
+                Some((auth_time_ms, acr, _, level, evidence)) => (
+                    Some(*auth_time_ms),
+                    Some(acr.clone()),
+                    Some(level.clone()),
+                    evidence.as_ref().map(json_text).transpose()?,
+                ),
+                None => (None, None, None, None),
             };
             let recorded = tx
                 .execute(
                     "UPDATE decisions SET status = ?2, decided_ms = ?3, auth_time_ms = ?4, acr = ?5,
-                         preview_hash = ?6, excluded = ?7
+                         preview_hash = ?6, excluded = ?7, level = ?8, evidence = ?9
                      WHERE id = ?1 AND status = 'pending' AND expires_ms > ?3",
                     params![
                         decision,
@@ -538,6 +589,8 @@ impl SqlitePerson {
                         acr,
                         preview_hash,
                         json_text(&excluded)?,
+                        level,
+                        evidence,
                     ],
                 )
                 .map_err(|e| map_sql_state(STORE, &e))?;
@@ -555,7 +608,7 @@ fn migrate(conn: &Connection, path: &Path, to: i64) -> rusqlite::Result<()> {
     conn.execute_batch("BEGIN IMMEDIATE")?;
     let migrated = (|| {
         let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        if version != 1 && version != 2 {
+        if !(1..=3).contains(&version) {
             return Ok(());
         }
         copy_before_migration_sql(path, version)?;
@@ -567,8 +620,14 @@ fn migrate(conn: &Connection, path: &Path, to: i64) -> rusqlite::Result<()> {
                  ALTER TABLE logins ADD COLUMN namespace TEXT;",
             )?;
         }
+        if version <= 2 {
+            conn.execute_batch("ALTER TABLE decisions ADD COLUMN binding TEXT;")?;
+        }
         conn.execute_batch(&format!(
-            "ALTER TABLE decisions ADD COLUMN binding TEXT;
+            "ALTER TABLE decisions ADD COLUMN level TEXT;
+             ALTER TABLE decisions ADD COLUMN evidence TEXT;
+             ALTER TABLE logins ADD COLUMN level TEXT;
+             ALTER TABLE logins ADD COLUMN evidence TEXT;
              PRAGMA user_version = {to};"
         ))
     })();
@@ -611,17 +670,26 @@ fn decision_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawDecision> {
         decided_ms: row.get(11)?,
         auth_time_ms: row.get(12)?,
         acr: row.get(13)?,
+        level: row.get(19)?,
+        evidence: None,
         preview_hash: row.get(14)?,
         pages_total: row.get(15)?,
         pages: Vec::new(),
         excluded: Vec::new(),
         binding: row.get(18)?,
     };
-    Ok((decision, status, for_json, row.get(16)?, row.get(17)?))
+    Ok((
+        decision,
+        status,
+        for_json,
+        row.get(16)?,
+        row.get(17)?,
+        row.get(20)?,
+    ))
 }
 
 fn checked(found: Option<RawDecision>) -> StateResult<Option<Decision>> {
-    let Some((mut decision, status, for_json, pages, excluded)) = found else {
+    let Some((mut decision, status, for_json, pages, excluded, evidence)) = found else {
         return Ok(None);
     };
     let status = DecisionStatus::parse(&status).ok_or_else(|| StateError::Corrupt {
@@ -642,6 +710,26 @@ fn checked(found: Option<RawDecision>) -> StateResult<Option<Decision>> {
         store: STORE,
         message: "a person decision's excluded items cannot be read".to_owned(),
     })?;
+    decision.evidence = match evidence {
+        Some(text) => Some(
+            serde_json::from_str(&text).map_err(|_| StateError::Corrupt {
+                store: STORE,
+                message: "a person decision's evidence cannot be read".to_owned(),
+            })?,
+        ),
+        None => None,
+    };
+    let level_ok = match (decision.level.as_deref(), decision.evidence.as_ref()) {
+        (None | Some("verified"), None) => true,
+        (Some(DECLARED_LEVEL), Some(ev)) => ev.is_valid(),
+        _ => false,
+    };
+    if !level_ok {
+        return Err(StateError::Corrupt {
+            store: STORE,
+            message: "a person decision's level and evidence disagree".to_owned(),
+        });
+    }
     decision.status = status;
     Ok(Some(decision))
 }
@@ -655,6 +743,7 @@ struct StrictRawDecision {
     chain_json: String,
     pages_json: String,
     excluded_json: String,
+    evidence_json: Option<String>,
 }
 
 fn decision_row_strict(row: &rusqlite::Row<'_>) -> rusqlite::Result<StrictRawDecision> {
@@ -665,6 +754,7 @@ fn decision_row_strict(row: &rusqlite::Row<'_>) -> rusqlite::Result<StrictRawDec
     let chain_json: String = row.get(6)?;
     let pages_json: String = row.get(16)?;
     let excluded_json: String = row.get(17)?;
+    let evidence_json: Option<String> = row.get(20)?;
     let decision = Decision {
         id: row.get(0)?,
         for_: PersonDecisionFor {
@@ -690,6 +780,8 @@ fn decision_row_strict(row: &rusqlite::Row<'_>) -> rusqlite::Result<StrictRawDec
         decided_ms: row.get(11)?,
         auth_time_ms: row.get(12)?,
         acr: row.get(13)?,
+        level: row.get(19)?,
+        evidence: None,
         preview_hash: row.get(14)?,
         pages_total: row.get(15)?,
         pages: Vec::new(),
@@ -705,6 +797,7 @@ fn decision_row_strict(row: &rusqlite::Row<'_>) -> rusqlite::Result<StrictRawDec
         chain_json,
         pages_json,
         excluded_json,
+        evidence_json,
     })
 }
 
@@ -749,7 +842,41 @@ fn checked_strict(raw: StrictRawDecision) -> StateResult<Decision> {
                 decision.id
             ),
         })?;
+    let id = decision.id.clone();
+    decision.evidence = exported_evidence(decision.level.as_deref(), raw.evidence_json, || {
+        format!("person decision `{id}`")
+    })?;
     Ok(decision)
+}
+
+/// Read an exported row's `evidence` and hold it to its `level` as the live readers do: no level
+/// or `verified` carries none, and `declared` carries valid evidence.
+fn exported_evidence(
+    level: Option<&str>,
+    evidence: Option<String>,
+    row: impl Fn() -> String,
+) -> StateResult<Option<Evidence>> {
+    let evidence: Option<Evidence> = match evidence {
+        Some(text) => Some(
+            serde_json::from_str(&text).map_err(|_| StateError::Corrupt {
+                store: STORE,
+                message: format!("{} `evidence` JSON is corrupt", row()),
+            })?,
+        ),
+        None => None,
+    };
+    let agrees = match (level, evidence.as_ref()) {
+        (None | Some("verified"), None) => true,
+        (Some(DECLARED_LEVEL), Some(evidence)) => evidence.is_valid(),
+        _ => false,
+    };
+    if !agrees {
+        return Err(StateError::Corrupt {
+            store: STORE,
+            message: format!("{} level and evidence disagree", row()),
+        });
+    }
+    Ok(evidence)
 }
 
 fn excluded_after(decision: &Decision, number: u32, checked_pos: &[usize]) -> Option<Vec<String>> {
@@ -793,10 +920,12 @@ fn usable_login(
         Option<i64>,
         Option<String>,
         Option<String>,
+        Option<String>,
+        Option<String>,
     );
     let found: Option<Row> = conn
         .query_row(
-            "SELECT decision, browser_hash, expires_ms, status, auth_time_ms, acr, preview_hash
+            "SELECT decision, browser_hash, expires_ms, status, auth_time_ms, acr, preview_hash, level, evidence
              FROM logins WHERE id = ?1",
             params![login],
             |row| {
@@ -808,22 +937,49 @@ fn usable_login(
                     row.get(4)?,
                     row.get(5)?,
                     row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
                 ))
             },
         )
         .optional()
         .map_err(|e| map_sql_state(STORE, &e))?;
-    let Some((of, hash, expires_ms, status, Some(auth_time_ms), Some(acr), Some(preview_hash))) =
-        found
+    let Some((
+        of,
+        hash,
+        expires_ms,
+        status,
+        Some(auth_time_ms),
+        Some(acr),
+        Some(preview_hash),
+        level,
+        evidence_text,
+    )) = found
     else {
         return Ok(None);
     };
-    let usable = !decision.is_empty()
+    let level = level.unwrap_or_else(|| "verified".to_owned());
+    let evidence: Option<Evidence> = match evidence_text {
+        Some(text) => Some(
+            serde_json::from_str(&text).map_err(|_| StateError::Corrupt {
+                store: STORE,
+                message: "a login's evidence cannot be read".to_owned(),
+            })?,
+        ),
+        None => None,
+    };
+    let level_ok = match (level.as_str(), evidence.as_ref()) {
+        ("verified", None) => true,
+        (DECLARED_LEVEL, Some(ev)) => ev.is_valid(),
+        _ => false,
+    };
+    let usable = level_ok
+        && !decision.is_empty()
         && of == decision
         && same_digest(&hash, browser_hash)
         && now_ms < expires_ms
         && LoginStatus::parse(&status) == Some(LoginStatus::Verified);
-    Ok(usable.then_some((auth_time_ms, acr, preview_hash)))
+    Ok(usable.then_some((auth_time_ms, acr, preview_hash, level, evidence)))
 }
 
 fn json_text(value: &impl serde::Serialize) -> StateResult<String> {
@@ -873,7 +1029,7 @@ impl PersonStore for SqlitePerson {
                     &format!(
                         "INSERT INTO decisions ({DECISION_COLUMNS}) VALUES
                          (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending', NULL, NULL, NULL, NULL,
-                          NULL, '[]', '[]', ?11)
+                          NULL, '[]', '[]', ?11, NULL, NULL)
                          ON CONFLICT (id) DO NOTHING"
                     ),
                     params![
@@ -1008,23 +1164,41 @@ impl PersonStore for SqlitePerson {
 
     fn finish_login(&self, id: &str, verified: Option<&VerifiedLogin>) -> StateResult<bool> {
         check_blocking(STORE)?;
+        if let Some(verified) = verified {
+            let valid = match (verified.level.as_str(), verified.evidence.as_ref()) {
+                ("verified", None) => true,
+                (DECLARED_LEVEL, Some(ev)) => ev.is_valid(),
+                _ => false,
+            };
+            if !valid {
+                return Err(state_failed(
+                    STORE,
+                    "a verified login's level and evidence disagree",
+                ));
+            }
+        }
         self.with(|conn| {
             let changed = match verified {
-                Some(verified) => conn.execute(
-                    "UPDATE logins SET status = 'verified', auth_time_ms = ?2, acr = ?3,
-                         preview_hash = ?4, preview_ok = ?5,
-                         expires_ms = COALESCE(
-                             (SELECT d.expires_ms FROM decisions d WHERE d.id = logins.decision),
-                             expires_ms)
-                     WHERE id = ?1 AND status = 'returning'",
-                    params![
-                        id,
-                        verified.auth_time_ms,
-                        verified.acr,
-                        verified.preview_hash,
-                        i64::from(verified.preview_ok),
-                    ],
-                ),
+                Some(verified) => {
+                    let evidence = verified.evidence.as_ref().map(json_text).transpose()?;
+                    conn.execute(
+                        "UPDATE logins SET status = 'verified', auth_time_ms = ?2, acr = ?3,
+                             preview_hash = ?4, preview_ok = ?5, level = ?6, evidence = ?7,
+                             expires_ms = COALESCE(
+                                 (SELECT d.expires_ms FROM decisions d WHERE d.id = logins.decision),
+                                 expires_ms)
+                         WHERE id = ?1 AND status = 'returning'",
+                        params![
+                            id,
+                            verified.auth_time_ms,
+                            verified.acr,
+                            verified.preview_hash,
+                            i64::from(verified.preview_ok),
+                            verified.level,
+                            evidence,
+                        ],
+                    )
+                }
                 None => conn.execute(
                     "UPDATE logins SET status = 'failed' WHERE id = ?1 AND status = 'returning'",
                     params![id],
