@@ -25,11 +25,13 @@ reason = "Reads, changes and sends your mail through your mail engine."
 name = "events"
 reason = "Refreshes what it shows when your mail is changed through Loam."
 
-# The amendment's grant (5.1) as far as F7e builds it: every read the engine has today, the changes of
+# The amendment's grant (5.1) as far as F7g builds it: every read the engine has today, the changes of
 # 4.1 and the operations' Undo, Resume and Cancel (F7c), dismissing proposals, suggestions and proposed
-# stories and withdrawing records (F7e), and F6's reply. Each later step adds its own commands.
-# `mail-draft-send` and `mail-operation-approve` are held for a person: Loam asks in the slot with
-# `mail-draft-show`'s and `mail-operation-show`'s preview.
+# stories and withdrawing records (F7e), F6's reply, and screening and stories (F7g): the sender
+# decisions' batch and its preview, and unsubscribing. Each later step adds its own commands.
+# `mail-draft-send`, `mail-operation-approve`, `mail-unsubscribe` and `mail-sender-screen-batch` are held
+# for a person: Loam asks in the slot with `mail-draft-show`'s, `mail-operation-show`'s,
+# `mail-unsubscribe-show`'s and `mail-sender-screen-batch-show`'s preview.
 [[calls]]
 app = "mail"
 commands = [
@@ -55,6 +57,7 @@ commands = [
 	"mail-unsubscribe-show",
 	"mail-replyset-show",
 	"mail-replyset-preview",
+	"mail-sender-screen-batch-show",
 	# changing the mailbox, under the policy (F7c) and removing proposals/claims (F7e)
 	"mail-selection-create",
 	"mail-archive",
@@ -74,6 +77,9 @@ commands = [
 	# held for a person
 	"mail-draft-send",
 	"mail-operation-approve",
+	"mail-unsubscribe",
+	# held for a person, and the app's alone: the copilot is not given it (Q1 (c), M49)
+	"mail-sender-screen-batch",
 ]
 
 [ui.surfaces.rail]

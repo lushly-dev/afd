@@ -1,6 +1,6 @@
-/** The amendment's grant (5.1) as F7a to F7e build it, and what it must never hold, for the manifest's tests. */
+/** The amendment's grant (5.1) as F7a to F7g build it, and what it must never hold, for the manifest's tests. */
 
-/** The reads of the amendment's 5.1 that the engine has today (E1's and E5's join with their steps). */
+/** The reads of the amendment's 5.1 that the engine has today (E1's and E5's join with their steps), and E3's preview. */
 export const READS = [
 	'mail-status',
 	'mail-account-list',
@@ -23,6 +23,7 @@ export const READS = [
 	'mail-unsubscribe-show',
 	'mail-replyset-show',
 	'mail-replyset-preview',
+	'mail-sender-screen-batch-show',
 ];
 
 /** F7c's changes of 4.1, Undo/Resume/Cancel, and F7e's dismissals/withdrawals: for the app alone (5.2, M49). */
@@ -41,9 +42,18 @@ export const CHANGES = [
 	'mail-story-dismiss',
 ];
 
-/** F6's reply: the copilot drafts too (5.2). The send, and F7c's approval in place, are held for a person (5.3). */
+/**
+ * F6's reply: the copilot drafts too (5.2). The send, F7c's approval in place and F7g's unsubscribe are held for a
+ * person (5.3), and the copilot may ask for each.
+ */
 export const WRITES = ['mail-draft-create', 'mail-draft-update'];
-export const HELD = ['mail-draft-send', 'mail-operation-approve'];
+export const HELD = ['mail-draft-send', 'mail-operation-approve', 'mail-unsubscribe'];
+
+/**
+ * Held for a person and the app's alone (5.2, Q1 (c)): F7g's sender decisions in a batch, which the copilot is not
+ * given (M49, A11), with its preview.
+ */
+export const DECISIONS = ['mail-sender-screen-batch'];
 
 /**
  * Commands the grant never names (3.1, 5.1, A-T1): the terminal's (accounts, tokens, the policy, rebuilds, a sender

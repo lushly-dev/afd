@@ -298,4 +298,32 @@ describe('A-T9: updates', () => {
 		expect(seen).toEqual([]);
 		expect(updates.cursor).toBe('v1.0');
 	});
+
+	it('while the view holds an outstanding answer, focus and the tick read it again with the status unchanged', async () => {
+		const mail = engine();
+		const time = environment();
+		const why: Why[] = [];
+		let outstanding = false;
+		const updates = new Updates({
+			client: mail.client,
+			environment: time.env,
+			refresh: (reason) => {
+				why.push(reason);
+			},
+			outstanding: () => outstanding,
+		});
+		await updates.start();
+		// Nothing outstanding and nothing moved: the status alone is read.
+		await updates.wake();
+		expect(why).toEqual([]);
+		// A question asked in the shell waits: focus and the tick read the view again, though the status is the same.
+		outstanding = true;
+		await updates.wake();
+		expect(why).toEqual(['sync']);
+		time.fire();
+		await tick();
+		await tick();
+		await tick();
+		expect(why).toEqual(['sync', 'sync']);
+	});
 });

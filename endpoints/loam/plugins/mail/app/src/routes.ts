@@ -1,8 +1,8 @@
 /**
  * @fileoverview The app's routes (the app's amendment, section 4): each view is a route kept by `context.navigate`, so
  * a reload reopens it and the copilot can open it with `shell-open`. F7a's views: V1's `inbox`, `mailbox/<id>` and
- * `mailbox/<id>/snoozed`, V2's `thread/<id>` and V3's `search`; F7c's V7, `operation/<id>`; F7e's V6, `waiting`. No
- * route, or one this app does not know, is the inbox.
+ * `mailbox/<id>/snoozed`, V2's `thread/<id>` and V3's `search`; F7c's V7, `operation/<id>`; F7e's V6, `waiting`; F7g's
+ * V4, `screening`, and V5, `stories` and `story/<id>`. No route, or one this app does not know, is the inbox.
  */
 
 export type Route =
@@ -11,12 +11,16 @@ export type Route =
 	| { view: 'thread'; thread: number }
 	| { view: 'search' }
 	| { view: 'operation'; operation: number }
-	| { view: 'waiting' };
+	| { view: 'waiting' }
+	| { view: 'screening' }
+	| { view: 'stories' }
+	| { view: 'story'; story: number };
 
 const ID = '(\\d{1,15})';
 const MAILBOX = new RegExp(`^mailbox/${ID}(/snoozed)?$`);
 const THREAD = new RegExp(`^thread/${ID}$`);
 const OPERATION = new RegExp(`^operation/${ID}$`);
+const STORY = new RegExp(`^story/${ID}$`);
 
 /** The view a route names. */
 export function routeOf(route: string | undefined | null): Route {
@@ -27,6 +31,10 @@ export function routeOf(route: string | undefined | null): Route {
 	if (mailbox) return { view: 'mailbox', mailbox: Number(mailbox[1]), snoozed: !!mailbox[2] };
 	if (text === 'search') return { view: 'search' };
 	if (text === 'waiting') return { view: 'waiting' };
+	if (text === 'screening') return { view: 'screening' };
+	if (text === 'stories') return { view: 'stories' };
+	const story = STORY.exec(text);
+	if (story) return { view: 'story', story: Number(story[1]) };
 	const operation = OPERATION.exec(text);
 	if (operation) return { view: 'operation', operation: Number(operation[1]) };
 	return { view: 'inbox' };
@@ -43,6 +51,12 @@ export function pathOf(route: Route): string {
 			return 'search';
 		case 'waiting':
 			return 'waiting';
+		case 'screening':
+			return 'screening';
+		case 'stories':
+			return 'stories';
+		case 'story':
+			return `story/${route.story}`;
 		case 'operation':
 			return `operation/${route.operation}`;
 		default:

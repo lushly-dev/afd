@@ -34,6 +34,18 @@ export interface StatusAccount {
 	mailboxes: StatusMailbox[];
 }
 
+/** One of `mail-status`'s `screening.blockedLately`: a sender, when, and the person or the suggestion it came from. */
+export interface BlockedLately {
+	sender: number;
+	blockedAt?: number;
+	by?: {
+		kind?: string;
+		suggestion?: number;
+		proposer?: { kind?: string; token?: string | null; name?: string | null } | null;
+	} | null;
+	content?: { trust?: string; address?: string | null };
+}
+
 /** `mail-status`'s result, the parts the app reads. */
 export interface Status {
 	accounts: StatusAccount[];
@@ -41,9 +53,17 @@ export interface Status {
 		ready?: boolean;
 		queue?: { senders?: number; messages?: number } | null;
 		suggestionsWaiting?: number;
+		/** The 20 latest senders blocked in the last 30 days, so a wrong block is seen (the engine's 7.3; V4). */
+		blockedLately?: BlockedLately[];
+		blockedLatelyTotal?: number;
 	};
 	operations?: { proposed?: number; running?: number; stopped?: number };
-	outbound?: { sending?: number; unknown?: number };
+	outbound?: {
+		sending?: number;
+		unknown?: number;
+		/** Each send or unsubscribe whose outcome is not known, by kind and account (the engine's 9.5). */
+		unknownSends?: Array<{ outbound?: number; kind?: string; account?: number }>;
+	};
 	work?: unknown;
 }
 

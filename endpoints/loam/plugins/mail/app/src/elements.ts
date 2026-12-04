@@ -1,8 +1,9 @@
 /**
  * @fileoverview Mail's main surface (the app's amendment, section 4): its routes and navigation, V1 (home and lists),
- * V2 (a thread, read and replied to, F6's slice kept), V3 (search), V7 (one operation), the changes of 4.1 from V1, V2
- * and V3, and the update loop of M45. Each view's logic lives apart from this element (`changes.ts`, `lists.ts`,
- * `operation.ts`, `reading.ts`, `reply.ts`, `search.ts`, `updates.ts`) so a test drives it with a scripted client;
+ * V2 (a thread, read and replied to, F6's slice kept), V3 (search), V4 (screening), V5 (stories), V6 (waiting for
+ * you), V7 (one operation), the changes of 4.1 from V1, V2, V3 and V5, and the update loop of M45. Each view's logic
+ * lives apart from this element (`changes.ts`, `lists.ts`, `operation.ts`, `reading.ts`, `reply.ts`, `screening.ts`,
+ * `search.ts`, `stories.ts`, `updates.ts`, `waiting.ts`) so a test drives it with a scripted client;
  * this element routes, binds and forwards. The element keeps F6's name, `mail-reply`, and
  * F6's thread field, reply fields and `phase`, `to` and `noticeText`, which Loam's desktop suite (P5-A9) drives.
  */
@@ -20,16 +21,27 @@ import {
 	targetsOf,
 	type Waiting,
 } from './changes.js';
+import { storedCursor } from './cursor.js';
+import { MOST_DECISIONS, type SenderDecision } from './decisions.js';
 import type { Explained } from './errors.js';
 import { Lists, type MailboxItem, type ThreadRow } from './lists.js';
+import { openRoute } from './opening.js';
 import { type Action, OperationView, POLL_RUNNING_MS } from './operation.js';
 import { type MessageView, Reading } from './reading.js';
 import { type Notice, type Phase, Reply, type ThreadMessage, threadOfRoute } from './reply.js';
 import { pathOf, type Route, routeOf } from './routes.js';
+import {
+	type BlockedRow,
+	type ScreeningSender,
+	ScreeningView,
+	type UnknownRow,
+} from './screening.js';
 import { type HitRow, Search } from './search.js';
+import { type MemberRow, StoriesView, type StoryCard, type StoryRow } from './stories.js';
 import { oneLine } from './text.js';
 import { Updates } from './updates.js';
 import { mainStyles, mainTemplate } from './views.js';
+import type { ScreeningSuggestion } from './views-screening.js';
 import {
 	type WaitingProposal,
 	type WaitingStory,
@@ -97,6 +109,31 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	declare waitingBusy: boolean;
 	declare waitingOutcome: string;
 	declare waitingStoriesNote: string;
+	// V4: Screening.
+	declare screeningSenders: ScreeningSender[];
+	declare screeningSuggestions: ScreeningSuggestion[];
+	declare screeningBlocked: BlockedRow[];
+	declare screeningBlockedNote: string;
+	declare screeningSendersNote: string;
+	declare screeningMail: UnknownRow[];
+	declare screeningMailMore: boolean;
+	declare screeningPreview: string[];
+	declare screeningDecided: string[];
+	declare screeningOutcome: string;
+	declare screeningChosen: number;
+	declare screeningLoading: boolean;
+	declare screeningBusy: boolean;
+	// V5: Stories.
+	declare storyRows: StoryRow[];
+	declare storiesMore: boolean;
+	declare storiesSince: string;
+	declare storiesGone: number;
+	declare storyCard: StoryCard | null;
+	declare storyMembers: MemberRow[];
+	declare storyMembersMore: boolean;
+	declare storiesOutcome: string;
+	declare storiesLoading: boolean;
+	declare storiesBusy: boolean;
 
 	#reply: Reply | undefined;
 	#reading: Reading | undefined;
@@ -106,6 +143,8 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	#changes: Changes | undefined;
 	#operation: OperationView | undefined;
 	#waiting: WaitingView | undefined;
+	#screening: ScreeningView | undefined;
+	#stories: StoriesView | undefined;
 	/** The timer that reads a running operation's progress again. */
 	#poll: ReturnType<typeof setTimeout> | undefined;
 	/** The path last shown, so a route the shell echoes back is not read twice. */
@@ -164,6 +203,29 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		this.waitingBusy = false;
 		this.waitingOutcome = '';
 		this.waitingStoriesNote = '';
+		this.screeningSenders = [];
+		this.screeningSuggestions = [];
+		this.screeningBlocked = [];
+		this.screeningBlockedNote = '';
+		this.screeningSendersNote = '';
+		this.screeningMail = [];
+		this.screeningMailMore = false;
+		this.screeningPreview = [];
+		this.screeningDecided = [];
+		this.screeningOutcome = '';
+		this.screeningChosen = 0;
+		this.screeningLoading = false;
+		this.screeningBusy = false;
+		this.storyRows = [];
+		this.storiesMore = false;
+		this.storiesSince = '';
+		this.storiesGone = 0;
+		this.storyCard = null;
+		this.storyMembers = [];
+		this.storyMembersMore = false;
+		this.storiesOutcome = '';
+		this.storiesLoading = false;
+		this.storiesBusy = false;
 	}
 
 	get waitingNavLabel(): string {
@@ -205,6 +267,12 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 			this.#changes = new Changes(client, () => this.#syncChanges());
 			this.#operation = new OperationView(client, this.#changes, () => this.#syncOperation());
 			this.#waiting = new WaitingView(client, this.#changes, () => this.#syncWaiting());
+			this.#screening = new ScreeningView(client, () => this.#syncScreening());
+			this.#stories = new StoriesView(client, storedCursor(), () => this.#syncStories());
+			// Neither view's action overlaps a change of 4.1 (V6 registers its own guard).
+			this.#changes.guardWith(
+				() => this.#screening?.acting === true || this.#stories?.acting === true
+			);
 			this.#updates = new Updates({
 				client,
 				...(context.events ? { events: context.events } : {}),
@@ -216,6 +284,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 					visible: () => document.visibilityState === 'visible',
 				},
 				refresh: () => this.#refresh(),
+				outstanding: () => this.#outstanding(),
 			});
 		}
 		window.addEventListener('focus', this.#wake);
@@ -235,6 +304,8 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		this.#operation?.close();
 		this.#reading?.close();
 		this.#waiting?.close();
+		this.#screening?.close();
+		this.#stories?.close();
 		this.#shown = null;
 	}
 
@@ -266,6 +337,8 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		this.#clearChoice();
 		if (route.view !== 'thread') this.#reading?.close();
 		if (route.view !== 'waiting') this.#waiting?.close();
+		if (route.view !== 'screening') this.#screening?.close();
+		if (route.view !== 'stories' && route.view !== 'story') this.#stories?.close();
 		if (route.view !== 'operation') {
 			clearTimeout(this.#poll);
 			this.#poll = undefined;
@@ -274,11 +347,15 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		// Move offers each account's mailboxes from `mail-status`, which only the lists read on their own.
 		if (route.view !== 'inbox' && route.view !== 'mailbox' && !this.#lists?.status)
 			void this.#lists?.readStatus().then(() => this.#syncLists());
-		if (route.view === 'thread') await this.#openThread(route.thread);
-		else if (route.view === 'search') this.#syncSearch();
-		else if (route.view === 'operation') await this.#operation?.open(route.operation);
-		else if (route.view === 'waiting') await this.#waiting?.open();
-		else await this.#lists?.open(route);
+		await openRoute(route, {
+			thread: (thread) => this.#openThread(thread),
+			search: () => this.#syncSearch(),
+			operation: this.#operation,
+			waiting: this.#waiting,
+			screening: this.#screening,
+			stories: this.#stories,
+			lists: this.#lists,
+		});
 	}
 
 	async #openThread(thread: number): Promise<void> {
@@ -288,6 +365,15 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		if (reply.thread !== thread || reply.phase === 'failed') await reply.open(thread);
 		if (this.view.view === 'thread' && this.view.thread === thread && reply.thread === thread)
 			await this.#reading?.open(thread, reply.messages);
+	}
+
+	/** Whether the view on screen holds an answer or an outcome still to learn (5.3). */
+	#outstanding(): boolean {
+		const view = this.view.view;
+		if (view === 'waiting') return this.#waiting?.outstanding === true;
+		if (view === 'screening') return this.#screening?.outstanding === true;
+		if (view === 'stories' || view === 'story') return this.#stories?.outstanding === true;
+		return false;
 	}
 
 	/** Reads what is on screen again, as M45's paths ask. The reply is not read again: it would overwrite typing. */
@@ -301,6 +387,14 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		if (route.view === 'waiting') {
 			await this.#waiting?.refresh();
 			if (await this.#lists?.readStatus()) this.#syncLists();
+			return;
+		}
+		if (route.view === 'screening') {
+			await this.#screening?.refresh();
+			return;
+		}
+		if (route.view === 'stories' || route.view === 'story') {
+			await this.#stories?.refresh();
 			return;
 		}
 		if (route.view === 'thread') {
@@ -378,6 +472,9 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		if (this.view.view === 'search') void this.#search?.refresh();
 		else if (this.view.view === 'operation') void this.#operation?.refresh();
 		else if (this.view.view === 'waiting') void this.#waiting?.refresh();
+		else if (this.view.view === 'screening') void this.#screening?.refresh();
+		else if (this.view.view === 'stories') void this.#stories?.openList();
+		else if (this.view.view === 'story') void this.#stories?.openStory(this.view.story);
 		else if (this.view.view !== 'thread') void this.#lists?.open(this.view);
 	}
 
@@ -456,7 +553,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 			return `All ${this.chosenAll} ${this.chosenAll === 1 ? 'message' : 'messages'} here are chosen`;
 		const n = this.chosen.length;
 		if (n > 0) return `${n} chosen`;
-		return this.view.view === 'search'
+		return this.view.view === 'search' || this.view.view === 'story'
 			? 'Choose messages to change them'
 			: 'Choose threads to change them';
 	}
@@ -488,6 +585,14 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		);
 	}
 
+	/** A story's member, chosen or not, under its own account (E6). */
+	chooseMember(member: MemberRow, on: boolean): void {
+		this.#choose(
+			{ key: `m${member.message}`, account: member.account, message: member.message },
+			on
+		);
+	}
+
 	/** A search hit, chosen or not, under its own account (E6). */
 	chooseHit(hit: HitRow, on: boolean): void {
 		this.#choose({ key: `m${hit.message}`, account: hit.account, message: hit.message }, on);
@@ -514,6 +619,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	get canChooseAll(): boolean {
 		const view = this.view;
 		if (view.view === 'search') return this.hits.length > 0;
+		if (view.view === 'story') return this.storyMembers.length > 0;
 		return (
 			(view.view === 'inbox' || (view.view === 'mailbox' && !view.snoozed)) && this.rows.length > 0
 		);
@@ -613,6 +719,100 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		if (await this.#lists?.readStatus()) this.#syncLists();
 	}
 
+	async acceptSuggestion(suggestion: number): Promise<void> {
+		await this.#waiting?.acceptSuggestion(suggestion);
+		if (await this.#lists?.readStatus()) this.#syncLists();
+	}
+
+	// V4: Screening.
+
+	get screeningChoiceLine(): string {
+		const n = this.screeningChosen;
+		if (n === 0) return 'Choose Screen in or Block for each sender, then Decide';
+		return `${n} ${n === 1 ? 'sender' : 'senders'} chosen, of at most ${MOST_DECISIONS} at once`;
+	}
+
+	chooseSender(sender: number, decision: SenderDecision): void {
+		this.#screening?.choose(sender, decision);
+	}
+
+	clearSenders(): void {
+		this.#screening?.clear();
+	}
+
+	async decideSenders(): Promise<void> {
+		if (this.changing || this.#waiting?.acting) return;
+		await this.#screening?.decide();
+		if (await this.#lists?.readStatus()) this.#syncLists();
+	}
+
+	moreScreeningMail(): void {
+		void this.#screening?.nextMail();
+	}
+
+	dismissScreeningSuggestion(suggestion: number): void {
+		void this.#screening?.dismissSuggestion(suggestion);
+	}
+
+	#syncScreening(): void {
+		const view = this.#screening;
+		if (!view) return;
+		this.screeningSenders = view.senders;
+		this.screeningSuggestions = view.senders.flatMap((row) =>
+			row.suggestions.map((each) => ({ ...each, senderLine: row.senderLine }))
+		);
+		this.screeningBlocked = view.blocked;
+		this.screeningBlockedNote = view.blockedNote;
+		this.screeningSendersNote = view.sendersNote;
+		this.screeningMail = view.mail;
+		this.screeningMailMore = view.mailMore;
+		this.screeningPreview = view.preview;
+		this.screeningDecided = view.decided;
+		this.screeningOutcome = view.outcome;
+		this.screeningChosen = view.chosen;
+		this.screeningLoading = view.loading;
+		this.screeningBusy = view.acting;
+		if (this.view.view === 'screening') this.#say(view.notice);
+	}
+
+	// V5: Stories.
+
+	moreStories(): void {
+		void this.#stories?.nextStories();
+	}
+
+	moreMembers(): void {
+		void this.#stories?.nextMembers();
+	}
+
+	unsubscribeMember(message: number): void {
+		if (this.changing) return;
+		void this.#stories?.unsubscribe(message);
+	}
+
+	async dismissOpenStory(): Promise<void> {
+		const stories = this.#stories;
+		if (!stories) return;
+		await stories.dismiss();
+		if (stories.dismissed) this.go('stories');
+	}
+
+	#syncStories(): void {
+		const view = this.#stories;
+		if (!view) return;
+		this.storyRows = view.stories;
+		this.storiesMore = view.more;
+		this.storiesSince = view.sinceNote;
+		this.storiesGone = view.gone;
+		this.storyCard = view.card;
+		this.storyMembers = view.members;
+		this.storyMembersMore = view.membersMore;
+		this.storiesOutcome = view.outcome;
+		this.storiesLoading = view.loading;
+		this.storiesBusy = view.acting;
+		if (this.view.view === 'stories' || this.view.view === 'story') this.#say(view.notice);
+	}
+
 	#syncWaiting(): void {
 		const waiting = this.#waiting;
 		if (!waiting) return;
@@ -710,6 +910,29 @@ for (const name of [
 	'waitingBusy',
 	'waitingOutcome',
 	'waitingStoriesNote',
+	'screeningSenders',
+	'screeningSuggestions',
+	'screeningBlocked',
+	'screeningBlockedNote',
+	'screeningSendersNote',
+	'screeningMail',
+	'screeningMailMore',
+	'screeningPreview',
+	'screeningDecided',
+	'screeningOutcome',
+	'screeningChosen',
+	'screeningLoading',
+	'screeningBusy',
+	'storyRows',
+	'storiesMore',
+	'storiesSince',
+	'storiesGone',
+	'storyCard',
+	'storyMembers',
+	'storyMembersMore',
+	'storiesOutcome',
+	'storiesLoading',
+	'storiesBusy',
 ])
 	observable(MailReply.prototype, name);
 

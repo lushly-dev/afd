@@ -146,9 +146,13 @@ describe('V6: Waiting for you', () => {
 				sender: 5,
 				senderLine: 'News Desk <news@example.com>',
 				decision: 'Suggested: screen out (block their mail)',
+				suggested: 'out',
+				canAccept: true,
 				proposer: 'Suggested by an agent (triage-bot)',
 				facts: 'Never written to · 4 from people new to you, 2 bulk or list',
 				acting: false,
+				notification: null,
+				preview: [],
 				note: '',
 			},
 		]);

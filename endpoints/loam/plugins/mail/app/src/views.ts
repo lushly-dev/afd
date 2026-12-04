@@ -1,7 +1,8 @@
 /**
  * @fileoverview The main surface's templates and styles: navigation, V1 (home and lists), V2 (a thread, read and
- * replied to), V3 (search), V7 (one operation), and the changes of 4.1 with the last action's outcome, Undo and
- * Approve. Every value from mail is bound as text, which FAST sets as a text node and never parses
+ * replied to), V3 (search), V6 (waiting for you), V7 (one operation), and the changes of 4.1 with the last action's
+ * outcome, Undo and Approve; V4's and V5's templates are `views-screening.ts` and `views-stories.ts`, and the parts
+ * several views share `views-parts.ts`. Every value from mail is bound as text, which FAST sets as a text node and never parses
  * as markup; none is bound to an attribute, so no `href`, `src` or `style` carries content (the app's amendment,
  * section 6). What came from mail sits under a label that says so, apart from the engine's facts in the app's words.
  */
@@ -13,34 +14,17 @@ import type { MailboxItem, ThreadRow } from './lists.js';
 import type { MessageView, RecordShown } from './reading.js';
 import type { HitRow } from './search.js';
 import type { ShownLink } from './text.js';
+import {
+	actionsTemplate,
+	checkedOf,
+	choiceTemplate,
+	hostOf,
+	textLine,
+	typedValue,
+} from './views-parts.js';
+import { screeningTemplate } from './views-screening.js';
+import { storyTemplate as openStoryTemplate, storiesTemplate } from './views-stories.js';
 import type { WaitingProposal, WaitingStory, WaitingSuggestion } from './waiting.js';
-
-interface Field extends HTMLElement {
-	value: string;
-}
-
-export const typedValue = (event: Event): string => (event.target as Field | null)?.value ?? '';
-
-/** Whether a checkbox's change left it checked. */
-export const checkedOf = (event: Event): boolean =>
-	(event.target as { checked?: boolean } | null)?.checked === true;
-
-/** The value a select's change chose. */
-export const chosenOf = (event: Event): string =>
-	String((event as CustomEvent<{ value?: string }>).detail?.value ?? typedValue(event));
-
-/** Finds the enclosing `MailReply` host from any nested FAST execution context. */
-function hostOf(context: { parent?: unknown; parentContext?: unknown } | null): MailReply | null {
-	let current = context;
-	while (current) {
-		const parent = current.parent as Partial<MailReply> | undefined;
-		if (parent && typeof parent.withdrawRecord === 'function') return parent as MailReply;
-		current = (current.parentContext ?? null) as typeof current;
-	}
-	return null;
-}
-
-const textLine = html<string>`<li>${(line) => line}</li>`;
 
 const mailboxTemplate = html<MailboxItem, MailReply>`
 	<li>
@@ -96,92 +80,6 @@ const hitTemplate = html<HitRow, MailReply>`
 		<p class="snippet" dir="auto">${(h) => h.snippet}</p>
 		<p class="meta">${(h) => h.when}</p>
 	</li>
-`;
-
-const targetTemplate = html<MailboxItem>`
-	<violet-option value="${(m) => String(m.mailbox)}">${(m) => m.name}</violet-option>
-`;
-
-/** The changes of 4.1, on what is chosen, or on a thread's messages. */
-const actionsTemplate = html<MailReply>`
-	<violet-button
-		class="change-archive"
-		appearance="secondary"
-		?disabled="${(x) => x.changing}"
-		@click="${(x) => x.change('archive')}"
-		>Archive</violet-button
-	>
-	<violet-button
-		class="change-read"
-		appearance="secondary"
-		?disabled="${(x) => x.changing}"
-		@click="${(x) => x.change('read')}"
-		>Mark read</violet-button
-	>
-	<violet-button
-		class="change-unread"
-		appearance="secondary"
-		?disabled="${(x) => x.changing}"
-		@click="${(x) => x.change('unread')}"
-		>Mark unread</violet-button
-	>
-	<violet-button
-		class="change-flag"
-		appearance="secondary"
-		?disabled="${(x) => x.changing}"
-		@click="${(x) => x.change('flag')}"
-		>Flag</violet-button
-	>
-	<violet-button
-		class="change-unflag"
-		appearance="secondary"
-		?disabled="${(x) => x.changing}"
-		@click="${(x) => x.change('unflag')}"
-		>Clear flag</violet-button
-	>
-	${when(
-		(x) => x.moveTargets.length > 0,
-		html<MailReply>`<violet-select
-			class="move-to"
-			label="Move to"
-			?disabled="${(x) => x.changing}"
-			@change="${(x, c) => x.moveChosen(chosenOf(c.event))}"
-			>${repeat((x) => x.moveTargets, targetTemplate)}</violet-select
-		>`
-	)}
-	<violet-button
-		class="change-trash"
-		appearance="danger"
-		?disabled="${(x) => x.changing}"
-		@click="${(x) => x.change('trash')}"
-		>Move to trash</violet-button
-	>
-`;
-
-/** What is chosen in a list or a search, "all of these", and what can be done with it. */
-const choiceTemplate = html<MailReply>`
-	<div class="row choice" role="group" aria-label="Change what you chose">
-		<p class="meta" role="status">${(x) => x.choiceLine}</p>
-		${when(
-			(x) => x.canChooseAll && x.chosenAll === 0,
-			html<MailReply>`<violet-button
-				class="choose-all"
-				appearance="quiet"
-				?disabled="${(x) => x.changing}"
-				@click="${(x) => x.chooseAll()}"
-				>Choose all here</violet-button
-			>`
-		)}
-		${when(
-			(x) => x.chosen.length > 0 || x.chosenAll > 0,
-			html<MailReply>`${actionsTemplate}<violet-button
-					class="clear-choice"
-					appearance="quiet"
-					@click="${(x) => x.clearChoice()}"
-					>Clear</violet-button
-				>`
-		)}
-	</div>
 `;
 
 const outcomeTemplate = html<Outcome, MailReply>`
@@ -378,10 +276,29 @@ const suggestionTemplate = html<WaitingSuggestion, MailReply>`
 		<p class="meta">${(s) => s.proposer}</p>
 		${when((s) => !!s.facts, html<WaitingSuggestion>`<p class="meta">${(s) => s.facts}</p>`)}
 		${when(
+			(s) => s.preview.length > 0,
+			html<WaitingSuggestion>`<p class="label">What Loam asks you to confirm: the sender as its mail names it, then what changes</p>
+				<ul class="lines suggestion-preview">
+					${repeat((s) => s.preview, textLine)}
+				</ul>`
+		)}
+		${when(
 			(s) => !!s.note,
 			html<WaitingSuggestion>`<p class="meta" role="status">${(s) => s.note}</p>`
 		)}
 		<div class="row">
+			${when(
+				(s) => s.canAccept,
+				html<WaitingSuggestion, MailReply>`<violet-button
+					class="suggestion-accept"
+					appearance="primary"
+					aria-label="${(s) => `Accept sender suggestion ${s.suggestion}`}"
+					:ariaLabel="${(s) => `Accept sender suggestion ${s.suggestion}`}"
+					?disabled="${(s, c) => s.acting || !!s.notification || c.parent.waitingBusy || c.parent.changing}"
+					@click="${(s, c) => c.parent.acceptSuggestion(s.suggestion)}"
+					>Accept</violet-button
+				>`
+			)}
 			<violet-button
 				class="suggestion-dismiss"
 				appearance="secondary"
@@ -793,6 +710,20 @@ export const mainTemplate = html<MailReply>`
 				@click="${(x) => x.go('waiting')}"
 				>${(x) => x.waitingNavLabel}</violet-button
 			>
+			<violet-button
+				class="nav-screening"
+				appearance="quiet"
+				aria-pressed="${(x) => String(x.view.view === 'screening')}"
+				@click="${(x) => x.go('screening')}"
+				>Screening</violet-button
+			>
+			<violet-button
+				class="nav-stories"
+				appearance="quiet"
+				aria-pressed="${(x) => String(x.view.view === 'stories' || x.view.view === 'story')}"
+				@click="${(x) => x.go('stories')}"
+				>Stories</violet-button
+			>
 		</nav>
 		<div class="row" role="group" aria-label="Open a thread">
 			<violet-text-field
@@ -836,6 +767,9 @@ export const mainTemplate = html<MailReply>`
 	${when((x) => x.view.view === 'thread', threadTemplate)}
 	${when((x) => x.view.view === 'operation', operationTemplate)}
 	${when((x) => x.view.view === 'waiting', queueTemplate)}
+	${when((x) => x.view.view === 'screening', screeningTemplate)}
+	${when((x) => x.view.view === 'stories', storiesTemplate)}
+	${when((x) => x.view.view === 'story', openStoryTemplate)}
 `;
 
 export const mainStyles = css`
@@ -880,7 +814,10 @@ export const mainStyles = css`
 	.operation,
 	.waiting,
 	.queue,
-	.queue-group {
+	.queue-group,
+	.screening,
+	.stories,
+	.story {
 		display: grid;
 		gap: var(--violet-space-stack-group);
 	}

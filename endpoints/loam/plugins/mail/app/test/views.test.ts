@@ -23,7 +23,7 @@ const base = {
 };
 
 describe('routes', () => {
-	it('names each of F7a’s views, and reads anything else as the inbox', () => {
+	it('names each of its views, and reads anything else as the inbox', () => {
 		for (const path of [
 			'inbox',
 			'mailbox/9',
@@ -32,18 +32,26 @@ describe('routes', () => {
 			'search',
 			'operation/4',
 			'waiting',
+			'screening',
+			'stories',
+			'story/3',
 		])
 			expect(pathOf(routeOf(path))).toBe(path);
 		expect(routeOf('mailbox/9/snoozed')).toEqual({ view: 'mailbox', mailbox: 9, snoozed: true });
 		expect(routeOf('thread/12')).toEqual({ view: 'thread', thread: 12 });
 		expect(routeOf('operation/4')).toEqual({ view: 'operation', operation: 4 });
 		expect(routeOf('waiting')).toEqual({ view: 'waiting' });
+		// F7g's V4 and V5 (A-T10: a reload reopens the route's view from the engine).
+		expect(routeOf('screening')).toEqual({ view: 'screening' });
+		expect(routeOf('stories')).toEqual({ view: 'stories' });
+		expect(routeOf('story/3')).toEqual({ view: 'story', story: 3 });
 		for (const other of [
 			undefined,
 			'',
 			'thread/x',
 			'mailbox/',
-			'story/3',
+			'story/',
+			'story/x',
 			'thread/1234567890123456',
 			'operation/',
 		])

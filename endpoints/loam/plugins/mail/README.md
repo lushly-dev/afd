@@ -140,8 +140,9 @@ for the full contract.
 
 4. Add the mounted instance in a version-4 `loam.deployment.toml` (with `[host] kind = "desktop"`),
    naming the packed mount directory, bearer file, `labels = "per-part"`, `approvals = "shell"`,
-   all four released MCP commands' previews (`mail-operation-approve`, `mail-draft-send`,
-   `mail-unsubscribe`, and `mail-replyset-send`), `mail-replyset-submit` for fresh-context units,
+   all five released MCP commands' previews (`mail-operation-approve`, `mail-draft-send`,
+   `mail-unsubscribe`, `mail-replyset-send`, and `mail-sender-screen-batch`, the last for the mail app
+   alone, with `mail-sender-screen-batch-show`), `mail-replyset-submit` for fresh-context units,
    and every other command another app may call, the mail app's among them (`expose.apps` is set
    per command):
 
@@ -178,6 +179,11 @@ for the full contract.
    [apps.mail.commands."mail-replyset-send"]
    expose = { agent = true, apps = true }
    preview = { command = "mail-replyset-preview", input = ["replyset", "revision"] }
+
+   # A decision on senders is the person's: the mail app's alone, so the copilot is not given it.
+   [apps.mail.commands."mail-sender-screen-batch"]
+   expose = { apps = true }
+   preview = { command = "mail-sender-screen-batch-show", input = ["decisions", "digest"] }
 
    [apps.mail.commands."mail-replyset-submit"]
    expose = { agent = true }
@@ -245,6 +251,9 @@ for the full contract.
    expose = { agent = true, palette = true, apps = true }
 
    [apps.mail.commands."mail-replyset-preview"]
+   expose = { agent = true, palette = true, apps = true }
+
+   [apps.mail.commands."mail-sender-screen-batch-show"]
    expose = { agent = true, palette = true, apps = true }
 
    # The mail app's changes, for `apps` alone: the copilot is not given them (the amendment's M49).
@@ -343,6 +352,15 @@ minute while it is visible, for what sync brought. It holds no mail and has no c
 own: its `calls` grant names the mounted instance `mail`'s reads and F6's `mail-draft-create`,
 `mail-draft-update` and `mail-draft-send`, each of which the instance's entry must expose to apps
 (step 4).
+
+From F7g it also has `screening`, where the person picks senders to screen in or block and decides
+on at most 19 at once through the held `mail-sender-screen-batch`, asked in Loam's slot with
+`mail-sender-screen-batch-show`'s preview (the same path accepts a sender suggestion in `waiting`),
+and `stories` and `story/<id>`, which mark what changed since the person last looked, act on a
+story one account at a time, unsubscribe from a member's list with the held `mail-unsubscribe`, and
+dismiss a proposed story. The stories' cursor is the one value it keeps across sessions, in the
+browser's `localStorage` under `mailapp:mail:stories-cursor`; losing it only resets "since you last
+looked" to now.
 
 ```sh
 pnpm -F "@lushly-dev/loam-app-mail..." -F "!@lushly-dev/loam-host" build

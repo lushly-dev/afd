@@ -237,11 +237,14 @@ export function partsOf(
 
 /**
  * "All of these" as the view's own query, one per account (4.1): each account's inbox for the merged inbox, the
- * mailbox shown, or the search's words in each account. A list leaves out the threads a snooze holds, so its
- * selection does too (`snoozed: false`, E9); "all of these" is not offered over a mailbox's snoozed threads.
+ * mailbox shown, the search's words in each account, or a story in each account (V5, `{ story, account }`). A list
+ * leaves out the threads a snooze holds, so its selection does too (`snoozed: false`, E9); "all of these" is not
+ * offered over a mailbox's snoozed threads.
  */
 export function scopesOf(route: Route, status: Status | null, searched: string): Scope[] {
 	const accounts = status?.accounts ?? [];
+	if (route.view === 'story')
+		return accounts.map((account) => ({ account: account.account, query: { story: route.story } }));
 	if (route.view === 'search')
 		return searched
 			? accounts.map((account) => ({ account: account.account, query: { text: searched } }))
@@ -305,8 +308,8 @@ export class Changes {
 	#refreshAgain = false;
 	/** The proposals this app has seen end here (approved, dismissed, expired): a late read never offers one again. */
 	readonly #settled = new Set<number>();
-	/** Optional predicate reporting another view (V6) is mid-action so Changes does not overlap it. */
-	#otherBusy: () => boolean = () => false;
+	/** Predicates reporting another view (V4, V5, V6) is mid-action, so Changes does not overlap it. */
+	readonly #otherBusy: Array<() => boolean> = [];
 
 	/** The operations the last action made, for Undo (section 7): until the next action. */
 	last: number[] = [];
@@ -322,13 +325,13 @@ export class Changes {
 		this.#changed = changed;
 	}
 
-	/** Registers a peer busy check (such as V6's `acting`) so inline changes never overlap a V6 action. */
+	/** Registers a peer busy check (such as V6's `acting`) so inline changes never overlap another view's action. */
 	guardWith(otherBusy: () => boolean): void {
-		this.#otherBusy = otherBusy;
+		this.#otherBusy.push(otherBusy);
 	}
 
 	get #locked(): boolean {
-		return this.busy || this.#otherBusy();
+		return this.busy || this.#otherBusy.some((busy) => busy());
 	}
 
 	/** How many messages "all of these" chose. */

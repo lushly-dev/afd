@@ -16,7 +16,8 @@ export type Doing =
 	| 'change'
 	| 'suggest'
 	| 'undo'
-	| 'dismiss';
+	| 'dismiss'
+	| 'decide';
 
 /** What the view offers after the words. */
 export type Offer =
@@ -74,6 +75,7 @@ function declined(doing: Doing): string {
 	if (doing === 'send') return 'Not sent';
 	if (doing === 'unsubscribe') return 'Not unsubscribed';
 	if (doing === 'approve') return 'Not approved';
+	if (doing === 'decide') return 'Nothing was decided';
 	return 'Not done';
 }
 
