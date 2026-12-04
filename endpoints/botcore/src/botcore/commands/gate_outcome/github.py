@@ -23,6 +23,10 @@ TIMEOUT = 60.0
 CHECK_EVERY = 100  # requests between two looks at the account's allowance
 _STATUS = re.compile(r"\(HTTP (\d{3})\)")
 _RATE = re.compile(r"rate limit", re.IGNORECASE)
+# gh 2.104 and later refuse to print a response that holds terminal escape sequences (a job's
+# log, with its colours) unless told to; earlier versions do not know the flag
+_ESCAPES = "--allow-escape-sequences"
+_allow_escapes = False  # set once gh has asked for the flag, so later calls pass it at once
 
 
 class ServiceUnavailable(Exception):
@@ -70,10 +74,34 @@ def call(endpoint: str, query: str | None = None) -> Answer:
     back (not installed, not signed in, no network, no answer in time). A GraphQL answer that
     holds `data` or `errors` is an answer, though `gh` fails for its errors (a number that
     names nothing, a query GitHub cannot parse)."""
+    global _allow_escapes  # noqa: PLW0603 - what this gh accepts, learned once per process
+    done = _run(endpoint, query, allow_escapes=_allow_escapes)
+    if done.returncode != 0 and not _allow_escapes and _ESCAPES.encode() in done.stderr:
+        _allow_escapes = True  # a gh that refuses them knows the flag: ask once more with it
+        done = _run(endpoint, query, allow_escapes=True)
+    stdout = done.stdout.decode("utf-8", errors="replace")
+    stderr = done.stderr.decode("utf-8", errors="replace").strip()
+    try:
+        body: object = json.loads(stdout) if stdout.strip() else None
+    except ValueError:
+        body = None
+    found = _STATUS.search(stderr)
+    answered = isinstance(body, dict) and ("data" in body or "errors" in body)
+    if done.returncode == 0 or (query is not None and answered and found is None):
+        return Answer(200, body, message=stderr if done.returncode else "", text=stdout)
+    if found is None:  # no HTTP answer: not signed in, no network
+        raise NoAnswer(stderr.splitlines()[-1] if stderr else "gh api failed")
+    return Answer(int(found.group(1)), body, stderr)
+
+
+def _run(endpoint: str, query: str | None, *, allow_escapes: bool) -> subprocess.CompletedProcess:
+    """Run `gh api` once for `call`, with `--allow-escape-sequences` when `allow_escapes`."""
     env = {**os.environ, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"}
     args = ["gh", "api", "-H", "Accept: application/vnd.github+json", endpoint]
     if query is not None:
         args = ["gh", "api", "graphql", "--input", "-"]
+    if allow_escapes:
+        args.insert(2, _ESCAPES)
     try:
         with command("asking GitHub", endpoint.partition("?")[0], TIMEOUT):
             done = subprocess.run(  # noqa: S603 - a fixed program and an endpoint we built
@@ -89,19 +117,7 @@ def call(endpoint: str, query: str | None = None) -> Answer:
         raise ServiceUnavailable("gh is not installed or not on PATH") from exc
     except subprocess.TimeoutExpired as exc:
         raise NoAnswer(f"gh api {endpoint} did not answer in {TIMEOUT:.0f}s") from exc
-    stdout = done.stdout.decode("utf-8", errors="replace")
-    stderr = done.stderr.decode("utf-8", errors="replace").strip()
-    try:
-        body: object = json.loads(stdout) if stdout.strip() else None
-    except ValueError:
-        body = None
-    found = _STATUS.search(stderr)
-    answered = isinstance(body, dict) and ("data" in body or "errors" in body)
-    if done.returncode == 0 or (query is not None and answered and found is None):
-        return Answer(200, body, message=stderr if done.returncode else "", text=stdout)
-    if found is None:  # no HTTP answer: not signed in, no network
-        raise NoAnswer(stderr.splitlines()[-1] if stderr else "gh api failed")
-    return Answer(int(found.group(1)), body, stderr)
+    return done
 
 
 @dataclass

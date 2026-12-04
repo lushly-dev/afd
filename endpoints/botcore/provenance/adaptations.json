@@ -3941,10 +3941,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "9a298c2f72155ca8d49704d67b868a26fd742dbdba331ae3726d6add4539d34e",
+      "current_import_sha256": "6411c3b1da06257a8f49c28aea7d13f5dc4f8073cf4dd5d0ed3a2d0b7c75dbad",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Add gate-outcome-collect and gate-outcome-report (lushly-dev/afd#2481); Report gate outcomes by check: the checks known at the default branch's tip, a hook group step's commands from Lefthook's summary, verdict workflows left out of the totals, and scenarios 01 and 03 through the scenario runner (#2482); Add the main source of gate-outcome-collect and gate-outcome-report by area: fix commits and reverts on the default branch with their units, test paths, closed issues, Found-by lines and last-edit age; scenarios 02 and 03 through the scenario runner (#2483); gate-outcome-collect reads review findings, proofs, local verify runs and decision files; gate-outcome-report by class and by decision (lushly-dev/afd#3188); gate-outcome-collect: retry a request that got no answer once, and split run-list spans until one page holds each so pages read are kept (#3948)"
+      "import_reason": "Add gate-outcome-collect and gate-outcome-report (lushly-dev/afd#2481); Report gate outcomes by check: the checks known at the default branch's tip, a hook group step's commands from Lefthook's summary, verdict workflows left out of the totals, and scenarios 01 and 03 through the scenario runner (#2482); Add the main source of gate-outcome-collect and gate-outcome-report by area: fix commits and reverts on the default branch with their units, test paths, closed issues, Found-by lines and last-edit age; scenarios 02 and 03 through the scenario runner (#2483); gate-outcome-collect reads review findings, proofs, local verify runs and decision files; gate-outcome-report by class and by decision (lushly-dev/afd#3188); gate-outcome-collect: retry a request that got no answer once, and split run-list spans until one page holds each so pages read are kept (#3948); gate-outcome: retry gh api with --allow-escape-sequences when gh 2.104+ refuses a job log"
     },
     {
       "path": "src/botcore/commands/gate_outcome/hourly.py",
@@ -8453,6 +8453,17 @@
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
       "import_reason": "Gate outcome collection in the hourly job, the record's fold at 180 days and the lower report limit (lushly-dev/afd#2484)"
+    },
+    {
+      "path": "tests/test_gate_outcome_github_call.py",
+      "origin": "local-after-import",
+      "upstream_sha256": null,
+      "staged_sha256": null,
+      "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+      "current_import_sha256": "cc643a5ab820be34e647612e52478cc21cbed1dcfc31ee28797d5b432630cafc",
+      "stage_classification": "not-in-staging",
+      "import_classification": "added-after-staging",
+      "import_reason": "gate-outcome: retry gh api with --allow-escape-sequences when gh 2.104+ refuses a job log"
     },
     {
       "path": "tests/test_gate_outcome_hourly.py",
