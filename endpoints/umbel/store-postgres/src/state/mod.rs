@@ -11,6 +11,7 @@ mod authority_verify;
 pub mod cursors;
 mod deployment_registry;
 pub mod events;
+mod events_batch;
 mod events_rows;
 mod fs_cleanup;
 pub mod keys;
@@ -772,23 +773,14 @@ pub(crate) async fn key_share_state_head(
     parse_state_head(&row)
 }
 
-/// Lock `<state>.head FOR SHARE` (blocks epoch destruction/switch from dropping `current_epoch`
-/// underneath an active non-journal state write while allowing concurrent state writes).
+/// Lock `<state>.head FOR KEY SHARE` (blocks epoch destruction/switch via `FOR UPDATE` from
+/// dropping `current_epoch` underneath an active non-journal state write while staying compatible
+/// with concurrent `FOR NO KEY UPDATE` journal appends and other non-journal state writes).
 pub(crate) async fn share_state_head(
     tx: &Transaction<'_>,
     schema: &SchemaName,
 ) -> Result<StateHeadRow, StoreError> {
-    let sql = format!(
-        "SELECT journal_seq, current_epoch, live_epochs, store_id \
-         FROM {s}.head WHERE id OPERATOR(pg_catalog.=) 1 FOR SHARE",
-        s = schema.as_str()
-    );
-    let row = tx
-        .query_typed_opt(&sql, &[])
-        .await
-        .map_err(|e| map_pg_error(&e))?
-        .ok_or_else(|| StoreError::Corrupt(format!("missing {}.head row", schema.as_str())))?;
-    parse_state_head(&row)
+    key_share_state_head(tx, schema).await
 }
 
 fn parse_state_head(row: &tokio_postgres::Row) -> Result<StateHeadRow, StoreError> {

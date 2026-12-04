@@ -28,6 +28,7 @@ pub(super) struct SuiteEvent {
     pub(super) line: String,
     seq: u64,
     journal_seq: u64,
+    space: Option<String>,
     access: Option<Vec<String>>,
 }
 
@@ -95,6 +96,10 @@ impl EventView for SuiteEvent {
         self.access.as_deref()
     }
 
+    fn space(&self) -> Option<&str> {
+        self.space.as_deref()
+    }
+
     fn into_any(self: Box<Self>) -> Box<dyn Any + Send> {
         self
     }
@@ -131,6 +136,10 @@ impl Projection for SuiteProjection {
                 "is not an event: no seq or journalSeq".to_owned(),
             ));
         };
+        let space = value
+            .get("space")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         let access = value.get("access").and_then(Value::as_array).map(|tokens| {
             tokens
                 .iter()
@@ -142,6 +151,7 @@ impl Projection for SuiteProjection {
             line: String::from_utf8_lossy(line).into_owned(),
             seq,
             journal_seq,
+            space,
             access,
         }))
     }
