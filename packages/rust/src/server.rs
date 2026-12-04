@@ -999,6 +999,7 @@ impl McpServer {
         self.command_tool(name)
             .map(|tool| self.with_confirm_argument(tool))
             .map(|tool| self.with_output_schema(tool))
+            .map(|tool| self.with_qualified_scopes(tool))
     }
 
     /// How this server lists its tools, for `afd-help`.
@@ -1144,7 +1145,8 @@ impl McpServer {
                     .into_iter()
                     .map(|tool| self.with_served_task(tool))
                     .map(|tool| self.with_confirm_argument(tool))
-                    .map(|tool| self.with_output_schema(tool)),
+                    .map(|tool| self.with_output_schema(tool))
+                    .map(|tool| self.with_qualified_scopes(tool)),
             );
             return tools;
         }
@@ -1168,6 +1170,7 @@ impl McpServer {
         tools.extend(strategy::grouped_tools(
             &listed,
             self.inner.group_by.as_ref(),
+            authz::scope_qualifier(self),
         ));
         tools
     }
@@ -1299,6 +1302,39 @@ impl McpServer {
             ));
         }
         lines.join(" ")
+    }
+
+    /// `tool` with its command's declared scopes in `_meta.scopes`, each prefixed with the
+    /// configured scope qualifier (`spec/authorization.md`, M6, "Tool metadata"), so a client
+    /// requests exactly what the server publishes elsewhere. A definition from
+    /// [`McpServer::with_tools`] gets them too, beside its other `_meta` entries. Without a
+    /// qualifier, or for a command with no scopes, the tool is unchanged.
+    fn with_qualified_scopes(&self, mut tool: Value) -> Value {
+        let Some(qualifier) = authz::scope_qualifier(self) else {
+            return tool;
+        };
+        let scopes = tool
+            .get("name")
+            .and_then(Value::as_str)
+            .and_then(|name| self.inner.registry.get(name))
+            .and_then(|command| command.scopes.clone())
+            .filter(|scopes| !scopes.is_empty());
+        let (Some(scopes), Some(object)) = (scopes, tool.as_object_mut()) else {
+            return tool;
+        };
+        let meta = object
+            .entry("_meta")
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+        if !meta.is_object() {
+            *meta = Value::Object(serde_json::Map::new());
+        }
+        if let Some(meta) = meta.as_object_mut() {
+            meta.insert(
+                "scopes".to_owned(),
+                strategy::qualified_scopes(&scopes, Some(qualifier)),
+            );
+        }
+        tool
     }
 
     /// Set (or, when switched off, remove) the top-level `outputSchema` of a listed tool.

@@ -43,7 +43,7 @@ an unset field stays distinguishable from an explicit `false`.
 | `examples` | `{ title, input }[]` | None | `_meta`, afd-detail, afd-help (full). Each `input` must pass the input schema when the command is defined |
 | `contexts` | string[] | None: the command is visible in every context | `_meta`, afd-detail. Calls, afd-discover, afd-detail, the context tools and the individual and grouped tools/list scope on it; the hybrid tools/list does not ([H4](./contexts.md#the-hybrid-strategy)) |
 | `toolMeta` | object: `_meta` key to JSON value | None | Merged into the command tool's `_meta`, a grouped action entry and afd-detail (`toolMeta`). Keys follow the [key rule](./mcp-tools.md#t2-the-key-rule): reverse-DNS prefixed keys outside `dev.afd/`, or the MCP Apps key `ui`; anything else is refused at registration ([T1](./mcp-tools.md#t1-extra-entries-on-a-commands-tool)) |
-| `scopes` | string[] of OAuth scope names | None: the command needs no scope of its own | `_meta`, afd-detail. Enforced only on authorized HTTP: the scopes a caller's token needs, beside the server's `requiredScopes`. A host `ScopeResolver` may decide each call instead ([Scopes](#scopes)) |
+| `scopes` | string[] of OAuth scope names | None: the command needs no scope of its own | `_meta`, afd-detail. Enforced only on authorized HTTP: the scopes a caller's token needs, beside the server's `requiredScopes`. A host `ScopeResolver` may decide each call instead. Named qualified on a server with a `scopeQualifier` ([Scopes](#scopes)) |
 | `confirmationMode` | `host-verified` | None: the server's `confirmations` option applies | `_meta`, afd-detail. Only the host's `HumanRelay` may confirm the command over MCP ([Host-verified confirmation](./confirmations.md#host-verified-confirmation)) |
 | `task` | `never`, `optional` or `required` | `never` | `_meta`, afd-detail. Whether an MCP call may run as a task ([Tasks](#tasks)). Refused at registration beside `confirmPrompt`, an `approval` other than `not-required`, or `confirmationMode`, unless the server [asks a person in a task](./tasks.md#asking-a-person-in-a-task) (`tasks` 1.1) |
 | `outputBudget` | `{ defaultBytes, maxBytes }`, positive integers, `defaultBytes ≤ maxBytes` | None: the result is not checked | `_meta["dev.afd/outputBudget"]`, afd-detail (`outputBudget`). Callers ask per call in `_meta["dev.afd/outputBudget"]`; an over-budget read becomes `OUTPUT_BUDGET_EXCEEDED`, a mutation keeps its result with a warning ([output budgets](./output-budgets.md)) |
@@ -114,6 +114,8 @@ Whether a call to the command may run as an MCP task is the `tasks` profile's: [
 ## Scopes
 
 The OAuth scopes a call needs are the `authorization` profile's: [the command's `scopes` field](./authorization.md#the-commands-scopes-field).
+On a server with a `scopeQualifier`, the surfaces name each scope qualified, as the server
+publishes it, while the declaration stays bare: [tool metadata](./authorization.md#tool-metadata).
 
 ## App-to-app calls
 

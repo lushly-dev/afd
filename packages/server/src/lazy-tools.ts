@@ -199,12 +199,15 @@ export function executeDiscover(
  * @param next - The command an entry's not-found suggestion points to, one the caller can call.
  *   The entry carries no recovery: the step is the caller's own (`spec/recovery.md`, "Engine
  *   errors"). Default: `afd-discover`, which the router that serves `afd-detail` serves too
+ * @param scopeQualifier - The server's scope qualifier, prefixed to each of an entry's `scopes`
+ *   (`spec/authorization.md`, M6 "Tool metadata"). Default: none, so they stay bare
  */
 export function executeDetail(
 	allRegisteredCommands: ZodCommandDefinition[],
 	exposedCommandNames: Set<string>,
 	input: DetailInput,
-	next: NotFoundNext | null = 'afd-discover'
+	next: NotFoundNext | null = 'afd-discover',
+	scopeQualifier?: string
 ): CommandResult<DetailEntry[]> {
 	const startTime = performance.now();
 	const rawNames = Array.isArray(input.command) ? input.command : [input.command];
@@ -252,7 +255,9 @@ export function executeDetail(
 			...(cmd.examples?.length && { examples: cmd.examples }),
 			...(cmd.contexts?.length && { contexts: cmd.contexts }),
 			...(cmd.toolMeta && Object.keys(cmd.toolMeta).length > 0 && { toolMeta: cmd.toolMeta }),
-			...(cmd.scopes?.length && { scopes: cmd.scopes }),
+			...(cmd.scopes?.length && {
+				scopes: cmd.scopes.map((scope) => `${scopeQualifier ?? ''}${scope}`),
+			}),
 			...(cmd.confirmationMode !== undefined && { confirmationMode: cmd.confirmationMode }),
 			...(cmd.task !== undefined && { task: cmd.task }),
 			...(cmd.idempotency !== undefined && { idempotency: cmd.idempotency }),

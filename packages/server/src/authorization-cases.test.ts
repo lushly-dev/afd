@@ -3,11 +3,12 @@
  * covers (`spec/authorization.md`, M2, M3, M3.1, M3.2, M3.3, M4, M5 and M7): `bearer`, `challenges`,
  * `metadataUrls`, `metadataDocuments`, `audience`, `scopeClaims`, `jwtHeaders`, `keys` and
  * `claims`. `principal-binding.test.ts` loads `principalBindings`; scopes (M6) load
- * `staticScopes` and `batches`.
+ * `staticScopes` and `batches`. `toolMetadata` runs here through the server's tool list.
  */
 
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { canonicalJson, sha256Base64url } from './approval-crypto.js';
 import { inputDigest } from './human-relay.js';
 import { extractBearer } from './mcp-auth-bearer.js';
@@ -21,10 +22,20 @@ import {
 	parseScopeClaim,
 	type TokenRulesOptions,
 } from './mcp-auth-rules.js';
+import { defineCommand } from './schema.js';
+import { getToolsList } from './tools.js';
 
 type Expected<T> = T | { refused: string };
 
+interface ToolMetadataCase {
+	description: string;
+	scopes: string[];
+	scopeQualifier?: string;
+	expected: string[];
+}
+
 interface Cases {
+	toolMetadata: ToolMetadataCase[];
 	resource: string;
 	now: number;
 	config: Record<string, unknown>;
@@ -233,7 +244,7 @@ describe('P3-E9: spec/vectors/authorization.json: claims (M3 rules 5 to 10, M4)'
 		}
 	});
 
-	it('loads every case of the ten sections', () => {
+	it('loads every case of the eleven sections', () => {
 		expect(cases.bearer.length).toBeGreaterThan(0);
 		expect(
 			[
@@ -246,9 +257,10 @@ describe('P3-E9: spec/vectors/authorization.json: claims (M3 rules 5 to 10, M4)'
 				cases.jwtHeaders,
 				cases.keys,
 				cases.claims,
+				cases.toolMetadata,
 				cases.inputDigests,
 			].map((section) => section.length)
-		).toEqual([19, 7, 4, 4, 20, 28, 30, 17, 61, 5]);
+		).toEqual([19, 7, 4, 4, 20, 28, 30, 17, 61, 3, 5]);
 		// Every case runs: none is skipped by name, claim profiles and the qualifier included.
 		expect(cases.jwtHeaders.filter((entry) => entry.profile !== undefined)).toHaveLength(6);
 		expect(
@@ -258,6 +270,26 @@ describe('P3-E9: spec/vectors/authorization.json: claims (M3 rules 5 to 10, M4)'
 					('profile' in entry.config || 'scopeQualifier' in entry.config)
 			)
 		).toHaveLength(17);
+	});
+});
+
+describe('spec/vectors/authorization.json: toolMetadata (M6, #3995)', () => {
+	it.each(cases.toolMetadata)('$description', ({ scopes, scopeQualifier, expected }) => {
+		const command = defineCommand({
+			name: 'todo-purge',
+			description: 'Purge todos',
+			expose: { mcp: true },
+			scopes,
+			input: z.object({}),
+			handler: async () => ({ success: true, data: {} }),
+		});
+		const options = scopeQualifier !== undefined ? { scopeQualifier } : {};
+		const tool = getToolsList([command], 'individual', undefined, undefined, options).find(
+			(entry) => entry.name === 'todo-purge'
+		);
+		expect(tool?._meta?.scopes).toEqual(expected);
+		// The declaration stays bare.
+		expect(command.scopes).toEqual(scopes);
 	});
 });
 

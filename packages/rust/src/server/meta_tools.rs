@@ -530,11 +530,13 @@ const MAX_DETAIL_NAMES: usize = 10;
 
 /// `afd-detail` over `commands` (MCP-exposed and in the active context), with their tools.
 /// `known`, on an authorized server, is which commands exist for the caller: a `requires` names
-/// only those (`spec/authorization.md`, M6, "Hidden commands").
+/// only those (`spec/authorization.md`, M6, "Hidden commands"). `scope_qualifier`, the server's,
+/// prefixes each entry's `scopes` (M6, "Tool metadata").
 pub(crate) fn detail(
     commands: &[(Arc<CommandDefinition>, Option<Value>)],
     args: &Value,
     known: Option<&Visibility>,
+    scope_qualifier: Option<&str>,
 ) -> CommandResult<Value> {
     let started = Instant::now();
     let names: Vec<String> = strings(&args["command"])
@@ -564,7 +566,7 @@ pub(crate) fn detail(
                     },
                 })
             }
-            Some((command, tool)) => detail_entry(command, tool.as_ref(), known),
+            Some((command, tool)) => detail_entry(command, tool.as_ref(), known, scope_qualifier),
         })
         .collect();
     let found = entries
@@ -582,6 +584,7 @@ fn detail_entry(
     command: &CommandDefinition,
     tool: Option<&Value>,
     known: Option<&Visibility>,
+    scope_qualifier: Option<&str>,
 ) -> Value {
     let mut entry = Map::new();
     entry.insert("name".into(), json!(command.name));
@@ -684,7 +687,7 @@ fn detail_entry(
             .scopes
             .as_ref()
             .filter(|scopes| !scopes.is_empty())
-            .map(|scopes| json!(scopes)),
+            .map(|scopes| super::strategy::qualified_scopes(scopes, scope_qualifier)),
     );
     optional(
         "confirmationMode",

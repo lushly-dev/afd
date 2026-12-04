@@ -31,6 +31,7 @@ def get_bootstrap_commands(
     tool_strategy = options.get("tool_strategy")
     first_class_tools = options.get("first_class_tools")
     context_fields = options.get("context_fields")
+    scope_qualifier = options.get("scope_qualifier")
     # afd-help, afd-docs and afd-schema; a server leaves them out unless it opts in (D5).
     include_discovery = options.get("include_discovery", True)
 
@@ -49,7 +50,9 @@ def get_bootstrap_commands(
         return commands
     commands.extend(
         [
-            create_afd_help_command(get_commands, tool_strategy, first_class_tools, context_fields),
+            create_afd_help_command(
+                get_commands, tool_strategy, first_class_tools, context_fields, scope_qualifier
+            ),
             create_afd_docs_command(get_commands),
             create_afd_schema_command(get_commands, get_json_schema),
         ]

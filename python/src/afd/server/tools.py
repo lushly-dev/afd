@@ -240,12 +240,15 @@ per-action schemas that are inlined as ``params.anyOf``."""
 
 
 def _individual_tool(
-    command: CommandDefinition, confirmations: str, output_schema: bool = True
+    command: CommandDefinition,
+    confirmations: str,
+    output_schema: bool = True,
+    scope_qualifier: str | None = None,
 ) -> dict[str, Any]:
     """The command's tool, with the ``confirm`` argument when the command accepts it, and the
     CommandResult envelope as its top-level ``outputSchema`` when the command has ``returns``
     (``spec/command-metadata.md``, "Structured results") and ``output_schema`` is on."""
-    tool = command_to_mcp_tool(command)
+    tool = command_to_mcp_tool(command, scope_qualifier=scope_qualifier)
     if accepts_confirm(command, confirmations):
         schema = dict(tool["inputSchema"])
         schema["properties"] = {**(schema.get("properties") or {}), "confirm": CONFIRM_PROPERTY}
@@ -260,6 +263,7 @@ def _hybrid_tools_list(
     first_class_tools: Sequence[str],
     confirmations: str,
     output_schema: bool = True,
+    scope_qualifier: str | None = None,
 ) -> list[dict[str, Any]]:
     """The hybrid list (spec/tool-strategies.md, H3): the five meta-tools, the context tools
     when the server has contexts, then the first-class command tools in configured order.
@@ -279,7 +283,7 @@ def _hybrid_tools_list(
     return [
         *meta_tools,
         *(
-            _individual_tool(command, confirmations, output_schema)
+            _individual_tool(command, confirmations, output_schema, scope_qualifier)
             for command in [*context_tools, *first_class]
         ),
     ]
@@ -336,6 +340,7 @@ def _grouped_tool(
     group_name: str,
     members: Sequence[CommandDefinition],
     confirmations: str,
+    scope_qualifier: str | None = None,
 ) -> dict[str, Any]:
     """One grouped tool, as TypeScript's: ``{ action, params }``, every action's schema and
     metadata in ``_meta.actions``, and the schemas inlined as ``params.anyOf`` when they fit in
@@ -349,7 +354,7 @@ def _grouped_tool(
             actions.append(action)
         # The command's own schema: a grouped tool takes `confirm` beside `action`, never in
         # `params`, as TypeScript's does.
-        tool = command_to_mcp_tool(command)
+        tool = command_to_mcp_tool(command, scope_qualifier=scope_qualifier)
         entries.append(
             {
                 "action": action,
@@ -412,6 +417,7 @@ def get_tools_list(
     confirmations: str = "off",
     first_class_tools: Sequence[str] | None = None,
     output_schema: bool = True,
+    scope_qualifier: str | None = None,
 ) -> list[dict[str, Any]]:
     """Return the MCP-visible tool list for the selected strategy (spec/tool-strategies.md, #533).
 
@@ -421,19 +427,20 @@ def get_tools_list(
     command tools or as one grouped tool per group in the order of each group's first command.
     With ``confirmations="enforce"``, confirm-gated tools advertise the ``confirm`` argument. A
     command listed as its own tool with ``returns`` advertises the CommandResult envelope as its
-    top-level ``outputSchema`` unless ``output_schema`` is off.
+    top-level ``outputSchema`` unless ``output_schema`` is off. With ``scope_qualifier``, each
+    command's ``_meta.scopes`` names its scopes qualified (spec/authorization.md, M6).
     """
 
     if tool_strategy in ("hybrid", "lazy"):
         listed = (first_class_tools or []) if tool_strategy == "hybrid" else []
-        return _hybrid_tools_list(commands, listed, confirmations, output_schema)
+        return _hybrid_tools_list(commands, listed, confirmations, output_schema, scope_qualifier)
 
     filtered_commands = filter_commands_by_context(commands, active_context)
     if tool_strategy == "individual":
         return [
             *META_TOOLS,
             *(
-                _individual_tool(command, confirmations, output_schema)
+                _individual_tool(command, confirmations, output_schema, scope_qualifier)
                 for command in filtered_commands
             ),
         ]
@@ -445,7 +452,7 @@ def get_tools_list(
     return [
         *META_TOOLS,
         *(
-            _grouped_tool(group_name, members, confirmations)
+            _grouped_tool(group_name, members, confirmations, scope_qualifier)
             for group_name, members in groups.items()
         ),
     ]

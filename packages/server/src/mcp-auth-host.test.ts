@@ -733,6 +733,40 @@ describe('#3623: M3.3 and M5 to M7, a claim profile and a scope qualifier on the
 		expect(modern.error.data).toMatchObject(hint);
 	});
 
+	it('names tool metadata’s scopes qualified: tools/list _meta.scopes and afd-detail (#3995)', async () => {
+		const held = ['todo:read', 'todo:write', 'todo:admin'];
+		const { base } = await gateway(() => credentials({ scopes: held }), {
+			check: false,
+			auth: qualified(),
+		});
+		const qualifiedScopes = [`${QUALIFIER}todo:write`, `${QUALIFIER}todo:admin`];
+		const listed = JSON.parse((await post(`${base}/message`, rpc('tools/list'))).text);
+		const purge = listed.result.tools.find((tool: { name: string }) => tool.name === 'todo-purge');
+		expect(purge._meta.scopes).toEqual(qualifiedScopes);
+		const detail = JSON.parse(
+			(
+				await post(
+					`${base}/message`,
+					rpc('tools/call', { name: 'afd-detail', arguments: { command: 'todo-purge' } })
+				)
+			).text
+		);
+		const entries = JSON.parse(detail.result.content[0].text).data;
+		expect(entries[0].scopes).toEqual(qualifiedScopes);
+		// The decision reads the declaration bare: the bare grant runs the call.
+		const purged = JSON.parse((await post(`${base}/rpc`, rpc('todo-purge'))).text);
+		expect(purged.result).toMatchObject({ success: true });
+	});
+
+	it('leaves tool metadata’s scopes bare without a qualifier', async () => {
+		const { base } = await gateway(() => credentials({ scopes: ['todo:read'] }), {
+			check: false,
+		});
+		const listed = JSON.parse((await post(`${base}/message`, rpc('tools/list'))).text);
+		const purge = listed.result.tools.find((tool: { name: string }) => tool.name === 'todo-purge');
+		expect(purge._meta.scopes).toEqual(['todo:write', 'todo:admin']);
+	});
+
 	it('refuses an auth.scopeQualifier it is given that M3.3 does not allow, naming it', () => {
 		for (const scopeQualifier of [null, '', 'has space/', 42]) {
 			expect(

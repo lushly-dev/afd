@@ -727,7 +727,12 @@ impl Call<'_> {
                         (command, tool)
                     })
                     .collect();
-                let mut result = meta_tools::detail(&commands, &args, self.known.as_ref());
+                let mut result = meta_tools::detail(
+                    &commands,
+                    &args,
+                    self.known.as_ref(),
+                    authz::scope_qualifier(self.server),
+                );
                 // What this server does with each command's `task` (`with_inline_gated_tasks`).
                 for entry in result.data.iter_mut().filter_map(Value::as_array_mut).flatten() {
                     let overridden = commands.iter().any(|(command, _)| {

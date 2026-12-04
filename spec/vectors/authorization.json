@@ -1,5 +1,5 @@
 {
-	"description": "MCP authorization (spec/authorization.md, M1 to M8): the Authorization header and query rules, the 401 and 403 challenges and bodies, the protected-resource metadata URLs and document, the audience comparison, the scope claim, the JWT header and key rules on decoded JSON, the claim rules after the signature, static scope decisions, the batch aggregation of decisions, the principal binding (#532) and the relay input digest (spec/confirmations.md, \"Host-verified confirmation\"). Written from the spec, with every expected value computed by Node from the rules as the spec states them; digests are the SHA-256 of the canonical JSON, unpadded base64url. No reference implementation exists yet, so no generator is committed. Signatures, key fetching and introspection are left to each language's suite.",
+	"description": "MCP authorization (spec/authorization.md, M1 to M8): the Authorization header and query rules, the 401 and 403 challenges and bodies, the protected-resource metadata URLs and document, the audience comparison, the scope claim, the JWT header and key rules on decoded JSON, the claim rules after the signature, static scope decisions, the scopes tool metadata names, the batch aggregation of decisions, the principal binding (#532) and the relay input digest (spec/confirmations.md, \"Host-verified confirmation\"). Written from the spec, with every expected value computed by Node from the rules as the spec states them; digests are the SHA-256 of the canonical JSON, unpadded base64url. No reference implementation exists yet, so no generator is committed. Signatures, key fetching and introspection are left to each language's suite.",
 	"resource": "https://todo.example.com/mcp",
 	"resourceMetadata": "https://todo.example.com/.well-known/oauth-protected-resource/mcp",
 	"issuer": "https://auth.example.com",
@@ -2979,6 +2979,25 @@
 			"expected": {
 				"missing": ["todo:write"]
 			}
+		}
+	],
+	"toolMetadata": [
+		{
+			"description": "no qualifier: the declared scopes, bare and in order",
+			"scopes": ["todo:admin", "todo:read"],
+			"expected": ["todo:admin", "todo:read"]
+		},
+		{
+			"description": "a qualifier prefixes each scope, in order",
+			"scopes": ["todo:admin", "todo:read"],
+			"scopeQualifier": "api://todo/",
+			"expected": ["api://todo/todo:admin", "api://todo/todo:read"]
+		},
+		{
+			"description": "a resource-shaped qualifier, as 403 challenges name it",
+			"scopes": ["todo:write"],
+			"scopeQualifier": "https://todo.example.com/mcp/",
+			"expected": ["https://todo.example.com/mcp/todo:write"]
 		}
 	],
 	"batches": [

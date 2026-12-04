@@ -32,14 +32,17 @@ export type CommandToolMeta = MetadataFields & {
 
 /**
  * Omit unset fields and empty arrays, while preserving explicitly set false booleans. The
- * command's extra `toolMeta` entries are emitted beside the server's own.
+ * command's extra `toolMeta` entries are emitted beside the server's own. With a
+ * `scopeQualifier` (the server's, `spec/authorization.md` M6 "Tool metadata"), each of `scopes`
+ * is prefixed with it, so a client requests exactly what the server publishes elsewhere.
  */
 export function commandToolMeta(
 	command: MetadataFields & {
 		approval?: ApprovalPolicy<never>;
 		outputBudget?: OutputBudget;
 	},
-	outputSchema?: JsonSchema
+	outputSchema?: JsonSchema,
+	scopeQualifier?: string
 ): CommandToolMeta | undefined {
 	const approval = approvalMode(command.approval);
 	// The extra entries come first: the key rule (spec/mcp-resources.md, T2) refuses every key the
@@ -56,7 +59,11 @@ export function commandToolMeta(
 		...(command.examples?.length && { examples: command.examples }),
 		...(outputSchema && { outputSchema: { ...outputSchema } }),
 		...(command.contexts?.length && { contexts: command.contexts }),
-		...(command.scopes?.length && { scopes: command.scopes }),
+		...(command.scopes?.length && {
+			scopes: scopeQualifier
+				? command.scopes.map((scope) => `${scopeQualifier}${scope}`)
+				: command.scopes,
+		}),
 		...(command.confirmationMode != null && { confirmationMode: command.confirmationMode }),
 		...(command.task != null && { task: command.task }),
 		...(command.outputBudget && {

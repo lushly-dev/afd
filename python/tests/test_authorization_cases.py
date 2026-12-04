@@ -1,8 +1,8 @@
 """Shared MCP authorization conformance cases (``spec/vectors/authorization.json``) covering
-M2, M3 (rules 2–3 and 5–10), M3.1, M3.2, M4, M5, M6 (``staticScopes`` and ``batches``), M7
-and ``inputDigests`` (``spec/confirmations.md``, "Host-verified confirmation").
+M2, M3 (rules 2–3 and 5–10), M3.1, M3.2, M4, M5, M6 (``staticScopes``, ``toolMetadata`` and
+``batches``), M7 and ``inputDigests`` (``spec/confirmations.md``, "Host-verified confirmation").
 
-``test_principal_binding.py`` loads ``principalBindings``, bringing Python to all 13/13 sections.
+``test_principal_binding.py`` loads ``principalBindings``, bringing Python to all 14/14 sections.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from urllib.parse import urlparse
 
 import pytest
 
+from afd.core.commands import CommandDefinition, command_to_mcp_tool
 from afd.server import (
     ClaimProfile,
     Credentials,
@@ -55,7 +56,7 @@ def _profile(options: dict[str, Any] | None) -> ClaimProfile | None:
     return ClaimProfile(**{names[key]: value for key, value in options.items()})
 
 
-def test_loads_every_case_of_the_twelve_sections() -> None:
+def test_loads_every_case_of_the_thirteen_sections() -> None:
     counts = [
         len(CASES[section])
         for section in (
@@ -69,11 +70,12 @@ def test_loads_every_case_of_the_twelve_sections() -> None:
             "keys",
             "claims",
             "staticScopes",
+            "toolMetadata",
             "batches",
             "inputDigests",
         )
     ]
-    assert counts == [19, 7, 4, 4, 20, 28, 30, 17, 61, 8, 7, 5]
+    assert counts == [19, 7, 4, 4, 20, 28, 30, 17, 61, 8, 3, 7, 5]
     # Every case runs: none is skipped by name, claim profiles and the qualifier included.
     assert sum(1 for case in CASES["jwtHeaders"] if "profile" in case) == 6
     assert (
@@ -297,6 +299,22 @@ def test_static_scope_cases(case: dict[str, Any]) -> None:
         assert decision == "allowed"
     else:
         assert decision == ScopeMissing(tuple(case["expected"]["missing"]))
+
+
+@pytest.mark.parametrize(
+    "case", CASES["toolMetadata"], ids=[case["description"] for case in CASES["toolMetadata"]]
+)
+def test_tool_metadata_cases(case: dict[str, Any]) -> None:
+    command = CommandDefinition(
+        name="todo-purge",
+        description="Purge todos",
+        handler=lambda _input, _ctx=None: None,
+        scopes=list(case["scopes"]),
+    )
+    tool = command_to_mcp_tool(command, scope_qualifier=case.get("scopeQualifier"))
+    assert tool["_meta"]["scopes"] == case["expected"]
+    # The declaration stays bare.
+    assert list(command.scopes or []) == case["scopes"]
 
 
 @pytest.mark.parametrize(

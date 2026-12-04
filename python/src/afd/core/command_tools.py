@@ -31,13 +31,17 @@ def commands_to_mcp_tools(commands: Sequence[CommandDefinition]) -> list[dict[st
     return [command_to_mcp_tool(cmd) for cmd in commands if is_mcp_exposed(cmd)]
 
 
-def command_to_mcp_tool(command: CommandDefinition) -> dict[str, Any]:
+def command_to_mcp_tool(
+    command: CommandDefinition, *, scope_qualifier: str | None = None
+) -> dict[str, Any]:
     """Convert a CommandDefinition to MCP tool format.
 
     This is used by the server module to expose commands as MCP tools.
 
     Args:
         command: The command definition.
+        scope_qualifier: The server's scope qualifier, prefixed to each of ``_meta.scopes``
+            (``spec/authorization.md``, M6 "Tool metadata"); none leaves them bare.
 
     Returns:
         A dict in MCP tool format with name, description, and inputSchema.
@@ -117,7 +121,9 @@ def command_to_mcp_tool(command: CommandDefinition) -> dict[str, Any]:
     if command.contexts:
         meta["contexts"] = list(command.contexts)
     if command.scopes:
-        meta["scopes"] = list(command.scopes)
+        # Published scopes (spec/authorization.md, M6 "Tool metadata"): qualified when the
+        # server configures a scope qualifier, so a client requests exactly what is listed.
+        meta["scopes"] = qualified_scopes(command.scopes, scope_qualifier)
     if command.task is not None:
         meta["task"] = command.task
     if command.output_budget is not None:
@@ -129,6 +135,14 @@ def command_to_mcp_tool(command: CommandDefinition) -> dict[str, Any]:
         tool["_meta"] = meta
 
     return tool
+
+
+def qualified_scopes(scopes: Sequence[str], scope_qualifier: str | None) -> list[str]:
+    """A command's declared ``scopes`` as tool metadata names them (``spec/authorization.md``,
+    M6 "Tool metadata"): each prefixed with ``scope_qualifier`` when one is configured, in order.
+    The declaration itself, and every scope decision, stays bare."""
+    prefix = scope_qualifier or ""
+    return [f"{prefix}{scope}" for scope in scopes]
 
 
 def command_tool_annotations(command: CommandDefinition) -> dict[str, bool] | None:
