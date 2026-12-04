@@ -177,6 +177,20 @@ expose = { apps = true }
 [engine.mount.commands."mail-story-dismiss"]
 expose = { apps = true }
 
+# Snoozing a thread, settling a send of unknown outcome (E7) and putting drafts aside (F7i), for `apps`
+# alone (5.2, M49): only the person settles an unknown send, and no job needs the copilot to make these.
+[engine.mount.commands."mail-thread-snooze"]
+expose = { apps = true }
+
+[engine.mount.commands."mail-outbound-settle"]
+expose = { apps = true }
+
+[engine.mount.commands."mail-draft-discard"]
+expose = { apps = true }
+
+[engine.mount.commands."mail-draft-restore"]
+expose = { apps = true }
+
 # The reply the copilot drafts (phase 5's P5-A9) and the mail app writes.
 [engine.mount.commands."mail-draft-create"]
 expose = { agent = true, palette = true, apps = true }

@@ -8,6 +8,10 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 const VIEWS = readFileSync(fileURLToPath(new URL('../src/views.ts', import.meta.url)), 'utf8');
+const WRITING = readFileSync(
+	fileURLToPath(new URL('../src/views-writing.ts', import.meta.url)),
+	'utf8'
+);
 
 describe('views: distinct accessible labels on repeated action buttons', () => {
 	it('gives record withdraw and V6 approve/dismiss buttons engine-fact aria-labels', () => {
@@ -18,5 +22,22 @@ describe('views: distinct accessible labels on repeated action buttons', () => {
 		expect(VIEWS).toContain('aria-label="${(s) => `Dismiss proposed story ${s.story}`}"');
 		expect(VIEWS).toContain('aria-label="${(w) => `Approve change ${w.operation}`}"');
 		expect(VIEWS).toContain('aria-label="${(w) => `Dismiss change ${w.operation}`}"');
+	});
+
+	it("gives V8's discard and restore and V1's settle buttons engine-fact aria-labels (F7i)", () => {
+		expect(WRITING).toContain('aria-label="${(d) => `Discard draft ${d.draft}`}"');
+		expect(WRITING).toContain('aria-label="${(d) => `Restore draft ${d.draft}`}"');
+		expect(WRITING).toContain('aria-label="${(u) => `It went: ${u.title}`}"');
+		expect(WRITING).toContain('aria-label="${(u) => `It did not go: ${u.title}`}"');
+		expect(WRITING).toContain('aria-label="${(u) => `See draft ${u.draft}`}"');
+	});
+});
+
+describe('V2: the snooze day field (F7i review)', () => {
+	it('the snooze day binds one event, so one pick is handled once', () => {
+		const start = WRITING.indexOf('class="snooze-day"');
+		const field = WRITING.slice(start, WRITING.indexOf('</violet-text-field>', start));
+		expect(start).toBeGreaterThan(-1);
+		expect(field.match(/@(input|change)=/g)).toEqual(['@input=']);
 	});
 });

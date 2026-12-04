@@ -248,9 +248,16 @@ describe('mail loam-plugin.toml', () => {
 				input: ['decisions', 'digest'],
 			});
 		}
-		// What only the app may call, once a later step adds it: E5's HTML and E7's settling (5.2, A9).
+		// What only the app may call: E7's settling, named since F7i, so the copilot is not given it, and E5's HTML once
+		// a later step adds it (5.2, A9, M49).
+		expect(plugin.get('mail-outbound-settle')?.expose).toEqual({ apps: true });
 		for (const command of ['mail-message-render', 'mail-outbound-settle'])
 			if (plugin.has(command)) expect(plugin.get(command)?.expose, command).toEqual({ apps: true });
+		// No exposure the copilot had before F7i changed: drafting stays its, and the send stays held with its preview.
+		expect(plugin.get('mail-draft-send')?.preview).toEqual({
+			command: 'mail-draft-show',
+			input: ['draft', 'revision'],
+		});
 		// No terminal command, no composer's, no agent's proposal (3.1).
 		for (const command of NEVER) expect(calls, command).not.toContain(command);
 	});

@@ -1,7 +1,8 @@
 /**
  * @fileoverview The main surface's templates and styles: navigation, V1 (home and lists), V2 (a thread, read and
  * replied to), V3 (search), V6 (waiting for you), V7 (one operation), and the changes of 4.1 with the last action's
- * outcome, Undo and Approve; V4's and V5's templates are `views-screening.ts` and `views-stories.ts`, and the parts
+ * outcome, Undo and Approve; V4's and V5's templates are `views-screening.ts` and `views-stories.ts`, F7i's V8, V1's
+ * sends of unknown outcome and V2's snooze `views-writing.ts`, and the parts
  * several views share `views-parts.ts`. Every value from mail is bound as text, which FAST sets as a text node and never parses
  * as markup; none is bound to an attribute, so no `href`, `src` or `style` carries content (the app's amendment,
  * section 6). What came from mail sits under a label that says so, apart from the engine's facts in the app's words.
@@ -24,6 +25,7 @@ import {
 } from './views-parts.js';
 import { screeningTemplate } from './views-screening.js';
 import { storyTemplate as openStoryTemplate, storiesTemplate } from './views-stories.js';
+import { draftsTemplate, settlingTemplate, snoozeTemplate } from './views-writing.js';
 import type { WaitingProposal, WaitingStory, WaitingSuggestion } from './waiting.js';
 
 const mailboxTemplate = html<MailboxItem, MailReply>`
@@ -395,6 +397,7 @@ const listsTemplate = html<MailReply>`
 		<ul class="lines meta">
 			${repeat((x) => x.limits, textLine)}
 		</ul>
+		${settlingTemplate}
 	</section>
 	<nav class="mailboxes" aria-label="Mailboxes">
 		<p class="label">Your mailboxes, named as your provider names them</p>
@@ -673,6 +676,7 @@ const threadTemplate = html<MailReply>`
 					<p class="meta">Changes act on this thread's messages, each in the account that shows it</p>
 					${actionsTemplate}
 				</div>
+				${snoozeTemplate}
 				${when(
 					(x) => x.cut,
 					html<MailReply>`<p class="meta">
@@ -724,6 +728,13 @@ export const mainTemplate = html<MailReply>`
 				@click="${(x) => x.go('stories')}"
 				>Stories</violet-button
 			>
+			<violet-button
+				class="nav-drafts"
+				appearance="quiet"
+				aria-pressed="${(x) => String(x.view.view === 'drafts' || x.view.view === 'draft')}"
+				@click="${(x) => x.go('drafts')}"
+				>Drafts</violet-button
+			>
 		</nav>
 		<div class="row" role="group" aria-label="Open a thread">
 			<violet-text-field
@@ -770,6 +781,7 @@ export const mainTemplate = html<MailReply>`
 	${when((x) => x.view.view === 'screening', screeningTemplate)}
 	${when((x) => x.view.view === 'stories', storiesTemplate)}
 	${when((x) => x.view.view === 'story', openStoryTemplate)}
+	${when((x) => x.view.view === 'drafts' || x.view.view === 'draft', draftsTemplate)}
 `;
 
 export const mainStyles = css`
@@ -817,7 +829,9 @@ export const mainStyles = css`
 	.queue-group,
 	.screening,
 	.stories,
-	.story {
+	.story,
+	.drafts-view,
+	.unknown-sends {
 		display: grid;
 		gap: var(--violet-space-stack-group);
 	}
@@ -895,6 +909,12 @@ export const mainStyles = css`
 	}
 	.items > li > .choose {
 		justify-self: start;
+	}
+	.recipients > li {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--violet-space-inline-tight);
+		align-items: baseline;
 	}
 	@media (forced-colors: active) {
 		:host,

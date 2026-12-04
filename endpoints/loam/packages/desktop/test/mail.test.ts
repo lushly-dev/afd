@@ -74,7 +74,7 @@ const MAIL_APP_READS = [
 	'mail-sender-screen-batch-show',
 ];
 
-/** The changes the mail app makes, each exposed to apps alone (its amendment, 5.2 and M49; steps F7c and F7e). */
+/** The changes the mail app makes, each exposed to apps alone (its amendment, 5.2 and M49; steps F7c, F7e and F7i). */
 const MAIL_APP_CHANGES = [
 	'mail-selection-create',
 	'mail-archive',
@@ -88,6 +88,10 @@ const MAIL_APP_CHANGES = [
 	'mail-sender-dismiss',
 	'mail-record-withdraw',
 	'mail-story-dismiss',
+	'mail-thread-snooze',
+	'mail-outbound-settle',
+	'mail-draft-discard',
+	'mail-draft-restore',
 ];
 
 /** The entry the mail README's step 4 gives, with this run's port and token, the mail app beside it, and the model. */

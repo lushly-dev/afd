@@ -9,7 +9,7 @@ afd_contract = "1.0"
 id = "mailapp"
 title = "Mail"
 version = "0.1.0"
-description = "Read your mail across accounts, search it, archive, move, mark and trash it with Undo, review what waits for you, and reply to a thread once you confirm."
+description = "Read your mail across accounts, search it, archive, move, mark, snooze and trash it with Undo, review what waits for you, write and send mail once you confirm, and settle a send whose outcome is not known."
 kind = "native"
 domains = ["mailapp"]
 license = "MIT"
@@ -25,10 +25,11 @@ reason = "Reads, changes and sends your mail through your mail engine."
 name = "events"
 reason = "Refreshes what it shows when your mail is changed through Loam."
 
-# The amendment's grant (5.1) as far as F7g builds it: every read the engine has today, the changes of
+# The amendment's grant (5.1) as far as F7i builds it: every read the engine has today, the changes of
 # 4.1 and the operations' Undo, Resume and Cancel (F7c), dismissing proposals, suggestions and proposed
-# stories and withdrawing records (F7e), F6's reply, and screening and stories (F7g): the sender
-# decisions' batch and its preview, and unsubscribing. Each later step adds its own commands.
+# stories and withdrawing records (F7e), F6's reply, screening and stories (F7g): the sender decisions'
+# batch and its preview, and unsubscribing; and writing (F7i): snoozing a thread, settling a send of
+# unknown outcome (E7), and discarding and restoring drafts. Each later step adds its own commands.
 # `mail-draft-send`, `mail-operation-approve`, `mail-unsubscribe` and `mail-sender-screen-batch` are held
 # for a person: Loam asks in the slot with `mail-draft-show`'s, `mail-operation-show`'s,
 # `mail-unsubscribe-show`'s and `mail-sender-screen-batch-show`'s preview.
@@ -71,6 +72,11 @@ commands = [
 	"mail-sender-dismiss",
 	"mail-record-withdraw",
 	"mail-story-dismiss",
+	# snoozing, settling a send of unknown outcome (E7), and putting drafts aside (F7i): the app's alone
+	"mail-thread-snooze",
+	"mail-outbound-settle",
+	"mail-draft-discard",
+	"mail-draft-restore",
 	# writing
 	"mail-draft-create",
 	"mail-draft-update",

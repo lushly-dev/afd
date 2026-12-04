@@ -9,14 +9,18 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { Changes } from '../src/changes.js';
+import { DraftsView } from '../src/drafts.js';
 import { Lists } from '../src/lists.js';
 import { OperationView } from '../src/operation.js';
+import { UnknownSends } from '../src/outbound.js';
 import { Reading } from '../src/reading.js';
 import { Reply } from '../src/reply.js';
 import { ScreeningView } from '../src/screening.js';
 import { Search } from '../src/search.js';
+import { Snoozing } from '../src/snooze.js';
 import { StoriesView } from '../src/stories.js';
 import { WaitingView } from '../src/waiting.js';
+import { draftData } from './draft-fixtures.js';
 import { failed, listed, ok, scripted, statusOf } from './scripted.js';
 
 const SRC = fileURLToPath(new URL('../src/', import.meta.url));
@@ -222,6 +226,50 @@ describe('A-T3: no token in the app', () => {
 				stories.members,
 				stories.notice,
 				written,
+			])
+		).not.toContain(TOKEN);
+	});
+
+	it("keeps no trace of a token a held refusal carried in V8's Send, V1's settle or V2's snooze (F7i)", async () => {
+		const leaked = (code: string) =>
+			failed(code, 'Only the person can release it', {
+				suggestion: `Pass ${TOKEN}`,
+				details: { approvalToken: TOKEN },
+			});
+		const { client } = scripted({
+			'mail-draft-show': [ok(draftData(5, 2))],
+			'mail-draft-send': [leaked('APPROVAL_REQUIRED')],
+			'mail-outbound-settle': [leaked('APPROVAL_REQUIRED')],
+			'mail-thread-snooze': [leaked('APPROVAL_REQUIRED')],
+		});
+		const drafts = new DraftsView(client);
+		await drafts.openDraft(5);
+		await drafts.send();
+		const unknown = new UnknownSends(client);
+		unknown.take(
+			{
+				outbound: {
+					unknown: 1,
+					unknownSends: [{ outbound: 7, draft: 5, account: 1, kind: 'draft' }],
+				},
+			} as never,
+			new Map()
+		);
+		await unknown.settle(7, true);
+		const snoozing = new Snoozing(client);
+		snoozing.show(3);
+		await snoozing.end();
+		expect(unknown.rows[0]?.note).toMatch(/^Not settled: /);
+		for (const state of [drafts, unknown, snoozing])
+			expect(JSON.stringify(state)).not.toContain(TOKEN);
+		expect(
+			JSON.stringify([
+				drafts.notice,
+				drafts.outcome,
+				drafts.draft,
+				unknown.rows,
+				unknown.outcome,
+				snoozing.notice,
 			])
 		).not.toContain(TOKEN);
 	});

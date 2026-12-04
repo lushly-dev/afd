@@ -292,6 +292,19 @@ for the full contract.
    [apps.mail.commands."mail-story-dismiss"]
    expose = { apps = true }
 
+   # Snoozing, settling a send of unknown outcome and putting drafts aside: the app's alone too.
+   [apps.mail.commands."mail-thread-snooze"]
+   expose = { apps = true }
+
+   [apps.mail.commands."mail-outbound-settle"]
+   expose = { apps = true }
+
+   [apps.mail.commands."mail-draft-discard"]
+   expose = { apps = true }
+
+   [apps.mail.commands."mail-draft-restore"]
+   expose = { apps = true }
+
    [apps.mail.commands."mail-draft-create"]
    expose = { agent = true, palette = true, apps = true }
 
@@ -360,6 +373,15 @@ story one account at a time, unsubscribe from a member's list with the held `mai
 dismiss a proposed story. The stories' cursor is the one value it keeps across sessions, in the
 browser's `localStorage` under `mailapp:mail:stories-cursor`; losing it only resets "since you last
 looked" to now.
+
+From F7i it also has `drafts` and `draft/<id>`: the open drafts and the discarded ones with when
+each goes, a new message from the account the person picks, a draft with each recipient's reason
+(a recipient the person has never written to is marked new), discard and restore, and Send, held
+and asked in Loam's slot with `mail-draft-show`'s preview. Loam shows a send whole only up to 79
+recipients and 64 KiB, so the view refuses Send past either before asking, and says how to fit.
+A thread can be snoozed until a day the person picks. The inbox lists each send whose outcome is
+not known, and the person settles it with "It went" or "It did not go"
+(`mail-outbound-settle`); the app never sends one again itself.
 
 ```sh
 pnpm -F "@lushly-dev/loam-app-mail..." -F "!@lushly-dev/loam-host" build
