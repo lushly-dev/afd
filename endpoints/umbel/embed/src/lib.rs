@@ -83,9 +83,57 @@ pub(crate) fn check_vectors(
     Ok(vectors)
 }
 
+/// Whether this CPU can run the prebuilt ONNX Runtime that the `onnx` provider links.
+///
+/// On x86-64 that runtime is built for AVX2 and stops the process with an illegal instruction
+/// without it, which would end the host rather than leave the model unloaded (section 9.2).
+/// Other architectures report `true`.
+#[cfg(any(feature = "onnx", test))]
+pub(crate) fn host_has_avx2() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::arch::is_x86_feature_detected!("avx2")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        true
+    }
+}
+
+/// Refuse to start ONNX Runtime on a CPU without the AVX2 its prebuilt binaries need. Takes the
+/// detected feature as a value so the refusal can be tested on any CPU.
+///
+/// # Errors
+/// [`EmbedError::Invalid`] naming AVX2 when `avx2` is `false`.
+#[cfg(any(feature = "onnx", test))]
+pub(crate) fn check_onnx_cpu(avx2: bool) -> Result<(), EmbedError> {
+    if avx2 {
+        Ok(())
+    } else {
+        Err(EmbedError::Invalid(
+            "the onnx provider needs a CPU with AVX2, and this one has none; its prebuilt ONNX \
+             Runtime would stop the host with an illegal instruction, so use the static or http \
+             provider on this machine"
+                .to_owned(),
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cpu_without_avx2_is_refused_before_the_onnx_runtime_starts() {
+        let err = check_onnx_cpu(false).expect_err("no AVX2 must refuse");
+        let EmbedError::Invalid(message) = err else {
+            panic!("expected Invalid, got {err:?}");
+        };
+        assert!(message.contains("AVX2"), "{message}");
+        assert!(!message.contains("  "), "{message}");
+        assert_eq!(check_onnx_cpu(true), Ok(()));
+        let _ = host_has_avx2();
+    }
 
     #[test]
     fn dimensions_are_bounded_to_16_through_4096() {
