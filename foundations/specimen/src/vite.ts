@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import {
 	build,
 	createServer,
+	type FSWatcher,
 	normalizePath,
 	type Plugin,
 	type Rolldown,
@@ -188,13 +189,21 @@ export interface BenchSite {
 	root: string;
 	runtime: string;
 	plugin: Plugin;
+	/** The configuration the catalog and the build read now. */
+	readonly config: LoadedConfig;
+	/** Serve a reloaded configuration's catalog from the next load on. */
+	setConfig(config: LoadedConfig): void;
 	build(
 		outDir: string
 	): Promise<{ directory: string; shellBytes: number; budget: number; files: string[] }>;
 	dispose(): Promise<void>;
 }
 
-export async function prepareBenchSite(config: LoadedConfig): Promise<BenchSite> {
+export async function prepareBenchSite(
+	initial: LoadedConfig,
+	options: { catalogReady?: () => Promise<void> } = {}
+): Promise<BenchSite> {
+	let config = initial;
 	const root = await realpath(await mkdtemp(join(tmpdir(), 'afd-specimen-')));
 	const runtime = await runtimePath();
 	await writeFile(join(root, 'index.html'), html);
@@ -210,15 +219,25 @@ export async function prepareBenchSite(config: LoadedConfig): Promise<BenchSite>
 			if (id === 'vitest/browser')
 				return join(dirname(runtime), `vitest-browser${extname(runtime)}`);
 		},
-		load(id) {
+		async load(id) {
 			if (id === '\0specimen-entry') return entrySource(runtime);
-			if (id === CATALOG) return catalogSource(config);
+			if (id === CATALOG) {
+				// A reload the project started finishes before the next page reads the catalog.
+				await options.catalogReady?.();
+				return catalogSource(config);
+			}
 		},
 	};
 	return {
 		root,
 		runtime,
 		plugin,
+		get config() {
+			return config;
+		},
+		setConfig(next) {
+			config = next;
+		},
 		build: (outDir) =>
 			buildStatic(
 				root,
@@ -312,12 +331,279 @@ export function optimizerWrites(root: string): {
 	};
 }
 
+/** How {@link startBenchServer} listens, and whether it follows the project's edits. */
+export interface BenchServerOptions {
+	/** Keep a captured document mounted: no hot reload. */
+	automation?: boolean;
+	/** The TCP port; `0`, the default, takes any free one. A port in use fails instead of moving. */
+	port?: number;
+	/** The interface to bind; `127.0.0.1` by default, so only this machine can reach it. */
+	host?: string;
+	/**
+	 * Follow the project: watch its root, and when the configuration, a story module or the set of
+	 * files changes, load the configuration again and serve its catalog from the next page load.
+	 * A changed source module is rebuilt by Vite on its next request either way.
+	 */
+	reload?: {
+		load(): Promise<LoadedConfig>;
+		/** A reload that failed; the last catalog that loaded stays served. */
+		onError?(error: unknown): void;
+	};
+}
+
+/**
+ * The project's files whose change can change the catalog, besides a file added or removed. Every
+ * file story discovery read is one, including a file that indexed to no stories this time.
+ */
+function catalogInputs(config: LoadedConfig): Set<string> {
+	return new Set(
+		[
+			config.file,
+			config.manifestFile,
+			...Object.values(bundled(config).modules),
+			...config.jobSourceModules,
+			...(config.stories?.discovery.files ?? []).map((file) =>
+				resolve(config.root, file.replace(/^\\\\\?\\/, ''))
+			),
+		].filter((file): file is string => typeof file === 'string')
+	);
+}
+
+/**
+ * Vite's default `server.fs.deny`. Setting the option replaces the list rather than adding to it,
+ * so the bench repeats it: a served project never hands out its secrets or its repository.
+ */
+const VITE_FS_DENY = [
+	'.env',
+	'.env.*',
+	'*.{crt,pem,key,p12,pfx,cer,der}',
+	'.npmrc',
+	'.yarnrc.yml',
+	'**/.git/**',
+];
+
+/**
+ * Whether `VITE_FS_DENY` or the private `.specimen` store covers a file, by the parts of its path
+ * relative to a root it is served from: a static directory never serves what `/@fs/` refuses.
+ */
+function deniedFile(root: string, file: string): boolean {
+	// Case-blind, as Vite's own check is: macOS and Windows file systems ignore case by default.
+	const parts = relative(root, file).toLowerCase().split(sep);
+	const name = parts.at(-1) ?? '';
+	return (
+		parts.some((part) => part === '.git' || part === '.specimen') ||
+		name === '.env' ||
+		name.startsWith('.env.') ||
+		name === '.npmrc' ||
+		name === '.yarnrc.yml' ||
+		/\.(?:crt|pem|key|p12|pfx|cer|der)$/.test(name)
+	);
+}
+
+/** What a static directory's file is served as, by extension; anything else is bytes. */
+const STATIC_TYPES: Record<string, string> = {
+	'.avif': 'image/avif',
+	'.css': 'text/css; charset=utf-8',
+	'.gif': 'image/gif',
+	'.html': 'text/html; charset=utf-8',
+	'.ico': 'image/x-icon',
+	'.jpeg': 'image/jpeg',
+	'.jpg': 'image/jpeg',
+	'.js': 'text/javascript; charset=utf-8',
+	'.json': 'application/json; charset=utf-8',
+	'.mjs': 'text/javascript; charset=utf-8',
+	'.mp4': 'video/mp4',
+	'.otf': 'font/otf',
+	'.png': 'image/png',
+	'.svg': 'image/svg+xml',
+	'.ttf': 'font/ttf',
+	'.txt': 'text/plain; charset=utf-8',
+	'.wasm': 'application/wasm',
+	'.webm': 'video/webm',
+	'.webp': 'image/webp',
+	'.woff': 'font/woff',
+	'.woff2': 'font/woff2',
+};
+
+/** The bench's own routes, which a static directory mounted at `/` never shadows. */
+const BENCH_ROUTE = /^\/(?:$|index\.html$|specimen\.html$|@|__specimen|node_modules\/)/;
+
+/** A Windows 8.3 short name, such as `ENV~1`, by Vite's own pattern. */
+const SHORT_NAME = /^[^~.]{1,6}~\d+(?:\.[^~.]{0,3})?$/;
+
+/** The file a configured static directory serves at `pathname`, as the static build copies it. */
+async function staticFile(
+	staticDirs: LoadedConfig['staticDirs'],
+	projectRoot: string,
+	pathname: string
+): Promise<string | undefined> {
+	if (BENCH_ROUTE.test(pathname)) return undefined;
+	// Vite's guards against Windows aliases: an alternate data stream (`.env::$DATA`) and a short
+	// name (`ENV~1`) reach a denied file under another name.
+	if (pathname.includes(':') || pathname.split('/').some((part) => SHORT_NAME.test(part)))
+		return undefined;
+	for (const { from, to } of staticDirs) {
+		const prefix = to.endsWith('/') ? to : `${to}/`;
+		if (!pathname.startsWith(prefix)) continue;
+		const file = resolve(from, pathname.slice(prefix.length));
+		if (!isContained(from, file) || file === resolve(from)) continue;
+		if (deniedFile(from, file) || deniedFile(projectRoot, file)) continue;
+		try {
+			await assertRealFileContained(from, file, `Static file escapes its directory: ${pathname}`);
+			// A symlink's target is what is read, so it must pass the same refusal.
+			const target = await realpath(file);
+			if (deniedFile(await realpath(from), target) || deniedFile(projectRoot, target)) continue;
+			if ((await stat(target)).isFile()) return target;
+		} catch {}
+	}
+	return undefined;
+}
+
+function portInUse(port: number, cause: unknown): SpecimenHostError {
+	const error: SpecimenHostError = new Error(
+		`Port ${port} is already in use`,
+		cause === undefined ? undefined : { cause }
+	);
+	error.code = 'PORT_IN_USE';
+	error.suggestion = 'Pass another port, or 0 (the default) to take any free one';
+	return error;
+}
+
+/** An origin a browser can open for a bound address, IPv6 in brackets. */
+function originOf(address: string, port: number): string {
+	return `http://${address.includes(':') ? `[${address}]` : address}:${port}`;
+}
+
 export async function startBenchServer(
 	config: LoadedConfig,
-	options: { automation?: boolean } = {}
+	options: BenchServerOptions = {}
 ): Promise<BenchServer> {
-	const site = await prepareBenchSite(config);
+	const port = options.port ?? 0;
+	if (!Number.isInteger(port) || port < 0 || port > 65_535)
+		throw new Error(`Bench server port must be an integer from 0 to 65535: ${port}`);
+	const host = options.host ?? '127.0.0.1';
+	// Node binds every interface for an empty host; only a named address may widen the default.
+	if (!host.trim()) throw new Error('Bench server host must name an address, such as 127.0.0.1');
+	const reload = options.reload;
+	let closed = false;
+	let catalogReload: Promise<void> = Promise.resolve();
+	const site = await prepareBenchSite(config, { catalogReady: () => catalogReload });
 	const { root, runtime, plugin } = site;
+	let inputs = catalogInputs(config);
+	let reloadQueued = false;
+	/** The project's own watcher, and when its first scan is done: no edit after that is missed. */
+	let projectWatcher: FSWatcher | undefined;
+	let projectWatched: Promise<void> = Promise.resolve();
+	/** Files Vite has transformed, and so watches and reports itself. */
+	const served = new Set<string>();
+	const followProject: Plugin = {
+		name: 'afd-specimen-follow-project',
+		apply: 'serve',
+		// Vite watches every module it transforms, so recording them here says which project
+		// events Vite reports itself. Chokidar's own list forgets a deleted file before its
+		// `unlink` arrives, so it cannot say that for a deletion.
+		transform(_code, id) {
+			const file = id.split('?', 1)[0] ?? '';
+			if (reload && file && !file.includes('\0')) served.add(resolve(file));
+		},
+		configureServer(devServer) {
+			if (!reload) return;
+			const projectRoot = resolve(config.root);
+			const invalidateCatalog = () => {
+				const environment = devServer.environments.client;
+				const catalog = environment.moduleGraph.getModuleById(CATALOG);
+				if (catalog) environment.moduleGraph.invalidateModule(catalog);
+			};
+			const reloadCatalog = async () => {
+				reloadQueued = false;
+				if (closed) return;
+				const before = catalogSource(site.config);
+				let next: LoadedConfig;
+				try {
+					next = await reload.load();
+				} catch (error) {
+					// The caller's handler cannot stop later reloads, nor the next catalog load.
+					try {
+						reload.onError?.(error);
+					} catch {}
+					return;
+				}
+				if (closed) return;
+				site.setConfig(next);
+				inputs = catalogInputs(next);
+				if (catalogSource(next) !== before) {
+					invalidateCatalog();
+					devServer.ws.send({ type: 'full-reload', path: '*' });
+				}
+			};
+			const follow = (kind: 'add' | 'change' | 'unlink', file: string) => {
+				if (closed || !isContained(projectRoot, file)) return;
+				if (kind === 'change' && !inputs.has(file)) return;
+				// Invalidate now, so a page loaded during the reload waits for its catalog.
+				invalidateCatalog();
+				if (reloadQueued) return;
+				reloadQueued = true;
+				catalogReload = catalogReload.then(reloadCatalog);
+			};
+			// Chokidar says `ready` once, for the paths it started with, so a path added to Vite's
+			// watcher afterwards never says when it is watched, and an edit before then is lost. A
+			// watcher of the same class, started on the project root, says exactly that.
+			const Watcher = devServer.watcher.constructor as new (options: object) => FSWatcher;
+			const watcher = new Watcher({
+				ignoreInitial: true,
+				ignorePermissionErrors: true,
+				ignored: ['**/.git/**', '**/node_modules/**', '**/.specimen/**'],
+			});
+			projectWatcher = watcher;
+			projectWatched = new Promise<void>((done) => watcher.once('ready', () => done()));
+			for (const kind of ['add', 'unlink', 'change'] as const) {
+				watcher.on(kind, (file: string) => {
+					// Vite rebuilds and hot-reloads what the project's edit touched. A module Vite has
+					// served it already watches itself, so forwarding that one would reload twice.
+					const viteWatches =
+						served.has(file) ||
+						devServer.watcher.getWatched()[dirname(file)]?.includes(basename(file));
+					if (kind === 'unlink') served.delete(file);
+					if (!viteWatches) devServer.watcher.emit(kind, file);
+					follow(kind, file);
+				});
+			}
+			watcher.add(projectRoot);
+		},
+	};
+	const staticServe: Plugin = {
+		name: 'afd-specimen-static-dirs',
+		apply: 'serve',
+		configureServer(devServer) {
+			devServer.middlewares.use((req, res, next) => {
+				if ((req.method !== 'GET' && req.method !== 'HEAD') || !site.config.staticDirs.length)
+					return next();
+				let pathname: string;
+				try {
+					pathname = decodeURIComponent(new URL(req.url ?? '/', 'http://127.0.0.1').pathname);
+				} catch {
+					return next();
+				}
+				void staticFile(site.config.staticDirs, resolve(site.config.root), pathname).then(
+					async (file) => {
+						if (!file) return next();
+						try {
+							const data = await readFile(file);
+							res.statusCode = 200;
+							res.setHeader(
+								'Content-Type',
+								STATIC_TYPES[extname(file).toLowerCase()] ?? 'application/octet-stream'
+							);
+							res.setHeader('Cache-Control', 'no-cache');
+							res.end(req.method === 'HEAD' ? undefined : data);
+						} catch {
+							next();
+						}
+					}
+				);
+			});
+		},
+	};
 	const cachedDevMaps: Plugin = {
 		name: 'afd-specimen-cached-dev-maps',
 		apply: 'serve',
@@ -551,7 +837,7 @@ export async function startBenchServer(
 	const server = await createServer({
 		configFile: false,
 		root,
-		plugins: [plugin, compareServe, cachedDevMaps],
+		plugins: [plugin, compareServe, staticServe, cachedDevMaps, followProject],
 		// The HTML references a virtual entry; scan its actual import roots before
 		// dynamic specimen loading can discover dependencies and reload the page.
 		optimizeDeps: {
@@ -560,37 +846,49 @@ export async function startBenchServer(
 		},
 		logLevel: 'silent',
 		server: {
-			host: '127.0.0.1',
-			port: 0,
+			host,
+			port,
+			strictPort: port !== 0,
+			// Vite's own ignores (dependencies, git) stay; the private capture store joins them.
+			watch: reload ? { ignored: ['**/.specimen/**'] } : undefined,
 			// Captures must retain their document even if dependency discovery or a
 			// source edit requests a reload. Interactive benches retain live updates.
 			hmr: options.automation ? false : undefined,
 			// The runtime's directory and its parent, which holds the lazily loaded normalizer.
 			fs: {
 				allow: [root, config.root, dirname(dirname(runtime))],
-				deny: ['**/.specimen/**'],
+				deny: [...VITE_FS_DENY, '**/.specimen/**'],
 			},
 		},
 	});
 	try {
 		await server.listen();
+		await projectWatched;
 	} catch (error) {
+		await projectWatcher?.close();
 		await server.close();
 		await writes.dispose();
+		// Vite reports a taken fixed port as a plain error, without Node's EADDRINUSE code.
+		const message = error instanceof Error ? error.message : '';
+		if (port !== 0 && /^Port \d+ is already in use$/.test(message)) throw portInUse(port, error);
 		throw error;
 	}
 	const address = server.httpServer?.address();
 	if (!address || typeof address === 'string') {
+		await projectWatcher?.close();
 		await server.close();
 		await writes.dispose();
 		throw new Error('Bench server did not bind a TCP port');
 	}
 	return {
-		url: `http://127.0.0.1:${address.port}`,
+		url: originOf(address.address, address.port),
 		server,
 		async close() {
+			closed = true;
 			try {
+				await projectWatcher?.close();
 				await server.close();
+				await catalogReload;
 			} finally {
 				// After the optimizer's last write, which can outlive `server.close()`.
 				await writes.dispose();

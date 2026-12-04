@@ -4,8 +4,8 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import type { CommandResult } from '@lushly-dev/afd-core';
-import { failure } from '@lushly-dev/afd-server/define';
-import { createSpecimenBench } from '@lushly-dev/specimen';
+import { failure, success } from '@lushly-dev/afd-server/define';
+import { createSpecimenBench, type SpecimenServer, serveSpecimens } from '@lushly-dev/specimen';
 import type { BenchOptions } from '@lushly-dev/specimen/types';
 import {
 	executeSpecimenCommand,
@@ -39,6 +39,10 @@ export interface CliIO {
 	confirmPrompt?: (
 		prompt: string
 	) => Promise<boolean | { confirmed: boolean; confirmedBy?: string }>;
+	/** Starts the interactive bench for `serve`; `serveSpecimens` by default. */
+	serve?: typeof serveSpecimens;
+	/** Resolves when `serve` should stop; by default on SIGINT or SIGTERM. */
+	untilStopped?: () => Promise<void>;
 }
 
 const SPECIMEN_CLI_SPECS = buildSpecimenCliSpecs();
@@ -538,10 +542,158 @@ async function resolveConfirmation(
 	return undefined;
 }
 
-/** Return an exit code; stdout always contains exactly one CommandResult JSON value. */
+const SERVE_OPTIONS = new Set(['port', 'host', 'root', 'config']);
+const SERVE_USAGE =
+	'Use specimen serve [--port N] [--host ADDRESS] [--root DIR] [--config FILE]; the port is 0 to 65535 (0, the default, takes any free one).';
+
+function usageSuggestion(): string {
+	return formatCliUsageSuggestion(SPECIMEN_CLI_SPECS).replace(
+		'Use specimen <command> (',
+		'Use specimen <command> (serve, '
+	);
+}
+
+/** Until the person stops the process: the first SIGINT or SIGTERM. */
+function untilSignal(): Promise<void> {
+	return new Promise((done) => {
+		const stop = () => {
+			process.off('SIGINT', stop);
+			process.off('SIGTERM', stop);
+			done();
+		};
+		process.on('SIGINT', stop);
+		process.on('SIGTERM', stop);
+	});
+}
+
+function parseServeArgs(args: string[]): Map<string, string> {
+	const options = new Map<string, string>();
+	for (let index = 0; index < args.length; index++) {
+		const arg = args[index] as string;
+		if (!arg.startsWith('--')) throw new Error(`serve expects 0 positional arguments: ${arg}`);
+		const [name, inline] = arg.slice(2).split(/=(.*)/s, 2) as [string, string | undefined];
+		if (!SERVE_OPTIONS.has(name)) throw new Error(`Unknown option for serve: --${name}`);
+		if (options.has(name)) throw new Error(`Option --${name} was given twice`);
+		const value = inline ?? args[++index];
+		if (value === undefined || !value.trim() || (inline === undefined && value.startsWith('--')))
+			throw new Error(`Option --${name} needs a value`);
+		options.set(name, value);
+	}
+	const port = options.get('port');
+	if (port !== undefined && (!/^\d+$/.test(port) || Number(port) > 65_535))
+		throw new Error(`Option --port must be an integer from 0 to 65535: ${port}`);
+	return options;
+}
+
+/**
+ * `specimen serve`: one CommandResult once the bench listens (or why it could not), then serve
+ * until stopped. Reload failures and the stop go to stderr, so stdout keeps exactly one value.
+ */
+async function runServe(
+	args: string[],
+	io: CliIO,
+	stdout: (text: string) => void,
+	stderr: (text: string) => void
+): Promise<number> {
+	let server: SpecimenServer;
+	try {
+		const options = parseServeArgs(args);
+		const root = resolve(options.get('root') ?? process.cwd());
+		const port = options.get('port');
+		const host = options.get('host');
+		const configFile = options.get('config');
+		server = await (io.serve ?? serveSpecimens)({
+			root,
+			...(configFile === undefined ? {} : { configFile }),
+			...(port === undefined ? {} : { port: Number(port) }),
+			...(host === undefined ? {} : { host }),
+			onReloadError: (error) =>
+				stderr(`[serve] Kept the last catalog; the configuration did not load: ${error.message}\n`),
+		});
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		const { code, suggestion } = error as { code?: unknown; suggestion?: unknown };
+		const inUse = code === 'PORT_IN_USE' || code === 'EADDRINUSE';
+		stderr(`${message}\n`);
+		stdout(
+			`${JSON.stringify(
+				failure({
+					code: inUse
+						? 'PORT_IN_USE'
+						: typeof code === 'string' && code
+							? code
+							: 'SPECIMEN_CLI_ERROR',
+					message,
+					suggestion: inUse
+						? 'Pass another --port, or omit it to take any free port'
+						: typeof suggestion === 'string' && suggestion
+							? suggestion
+							: SERVE_USAGE,
+				})
+			)}\n`
+		);
+		return 1;
+	}
+	stdout(
+		`${JSON.stringify(
+			success(
+				{
+					url: server.url,
+					host: server.host,
+					port: server.port,
+					pages: { index: `${server.url}/`, preview: `${server.url}/specimen.html` },
+				},
+				{
+					reasoning:
+						'Serving the bench from the project sources; an edited source is rebuilt on its next load. Stop with Ctrl+C.',
+				}
+			)
+		)}\n`
+	);
+	stderr(`[serve] ${server.url}/ (Ctrl+C stops it)\n`);
+	let code = 0;
+	try {
+		await (io.untilStopped ?? untilSignal)();
+	} catch (error) {
+		stderr(`${error instanceof Error ? error.message : String(error)}\n`);
+		code = 1;
+	}
+	try {
+		await server.close();
+	} catch (error) {
+		stderr(`${error instanceof Error ? error.message : String(error)}\n`);
+		code = 1;
+	}
+	return code;
+}
+
+/**
+ * The arguments of a `serve` call, with `--root` and `--config` accepted before the command as
+ * every other command accepts them; `undefined` when the command is another.
+ */
+function serveArgs(args: string[]): string[] | undefined {
+	for (let index = 0; index < args.length; index++) {
+		const arg = args[index] as string;
+		if (arg === 'serve') return [...args.slice(0, index), ...args.slice(index + 1)];
+		if (/^--(?:root|config)=/.test(arg)) continue;
+		if (arg === '--root' || arg === '--config') {
+			index++;
+			continue;
+		}
+		return undefined;
+	}
+	return undefined;
+}
+
+/**
+ * Return an exit code; stdout always contains exactly one CommandResult JSON value. `serve` writes
+ * its value once the bench listens and returns when it is stopped.
+ */
 export async function runCli(args: string[], io: CliIO = {}): Promise<number> {
 	const stdout = io.stdout ?? ((text: string) => process.stdout.write(text));
 	const stderr = io.stderr ?? ((text: string) => process.stderr.write(text));
+	const serve = serveArgs(args);
+	if (serve) return runServe(serve, io, stdout, stderr);
 	let bench: CliBench | undefined;
 	let result: CommandResult<unknown>;
 	let output: string | undefined;
@@ -611,7 +763,7 @@ export async function runCli(args: string[], io: CliIO = {}): Promise<number> {
 		result = failure({
 			code: 'SPECIMEN_CLI_ERROR',
 			message,
-			suggestion: formatCliUsageSuggestion(SPECIMEN_CLI_SPECS),
+			suggestion: usageSuggestion(),
 		});
 	} finally {
 		if (bench) {
