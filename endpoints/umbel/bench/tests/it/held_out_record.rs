@@ -12,6 +12,10 @@ const RECORDED: &[&str] = &[
     "a397bac25b911a89f65689be535c1ba7eaa8ef1f76e70cc2c2a102f3b61a5198",
     // ideas-match on paws-wiki v1, at 2976346a3 (slice 4 of #3697).
     "25e209f11811d2633bdfa26872222dc3aa717aa639517c911b97ecc3e04e8c8a",
+    // ideas-match on tapaco-en v2, from `main` at 76d67b52d (#3697's held-out follow-up).
+    "e229104a97ff12e2b690ced4dcf234ceb6cc0c1dc59724300a404ba9704d90f1",
+    // ideas-match on paws-wiki v1, from `main` at 76d67b52d; supersedes the 2976346a3 line.
+    "5caaaf9b3e851d0375add18514756d89903e937dad0a57d945f670d4a10c403d",
 ];
 
 fn sha256_hex(bytes: &[u8]) -> String {

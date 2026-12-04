@@ -281,7 +281,8 @@ A record is a line of its own here, added by the pull request that ran it.
   Distinct, 4,461 pairs, where the partner appears: at 1: 1,304 (0.2923); at 5: 4,455 (0.9987);
   at 10: 4,461 (1.0), 3,535 of them `likely-same` and 926 `related`. 35 minutes.
 
-- **`ideas-match`, `paws-wiki`, held-out** (harness `2976346a3`): a haystack of 4,947 ideas; 14
+- **`ideas-match`, `paws-wiki`, held-out, superseded by the run from `main` below** (harness
+  `2976346a3`, a branch commit `main` never holds; its line in `held-out-runs.jsonl` stays): a haystack of 4,947 ideas; 14
   identical pairs counted, not scored; 3,045 sightings scored. Paraphrase, 3,526 pairs: at 1:
   969 (0.2748); at 5: 3,526 (1.0); at 10: 3,526 (1.0). Distinct, 4,460 pairs, where the partner
   appears: at 1: 1,293 (0.2899); at 5 and at 10: 4,460 (1.0), 3,639 of them `likely-same` and
@@ -319,6 +320,38 @@ A record is a line of its own here, added by the pull request that ran it.
   time, a little under half of it capture, with no other run beside it. These are a different
   8,000 sets from v1's first 8,000, so the two records are not a comparison. Held-out on v2 is
   run from `main` in a pull request of its own.
+
+- **What the two held-out runs from `main` below share:** both were made, by
+  [the owner's decision](https://github.com/lushly-dev/afd/issues/3697#issuecomment-7393838656),
+  from a clean checkout of `main` at `76d67b52d` (after [#4028](https://github.com/lushly-dev/afd/pull/4028)),
+  which each line of `held-out-runs.jsonl` names; a release `umbel-first-party` built from that
+  commit, SHA-256 `51bd875dcbb1346f91870301b1fa78c116d1842ad8340dae9bab35a56612e63d`; lane
+  `words`; no model; neither showed failures, and nothing was tuned after either. TaPaCo ran
+  first, then PAWS-Wiki, one after the other on Linux x86-64 with 20 cores beside other work.
+  The second run was made on the same clean tree with the first line set aside, so it also names
+  `main`, and both lines go in with [#4031](https://github.com/lushly-dev/afd/pull/4031). Recorded 2026-12-04.
+
+- **`ideas-match`, `tapaco-en`, held-out, split version 2, from `main`:** dataset
+  `fa76f1059964d5ff9206fb7657656753214b8a2fda236bfe7c4efffd23ff7e9f`; its line's SHA-256
+  `e229104a97ff12e2b690ced4dcf234ceb6cc0c1dc59724300a404ba9704d90f1`. To reproduce:
+  `cargo run --release -p umbel-bench -- run --dataset tapaco-en --umbel target/release/umbel-first-party --split held-out`.
+  A haystack of 8,000 ideas, captured in 125 calls of 64 with none past the deadline; nothing
+  excluded and no sightings. Paraphrase, 8,000 pairs: at 1: 5,879 (0.7349); at 5: 6,949
+  (0.8686); at 10: 7,185 (0.8981); 859 partners `likely-same`, 6,326 `related` and 815 not
+  among the candidates; 20 `CONTENT_FLAGGED` warnings. 13 minutes 51 seconds.
+
+- **`ideas-match`, `paws-wiki`, held-out, split version 1, from `main`, replacing the `2976346a3` record above:**
+  dataset `9d3a946898f707ed2a023c92319a448a7aed3794b01fa2bb4b2ce59474b6ba3d`; its line's
+  SHA-256 `5caaaf9b3e851d0375add18514756d89903e937dad0a57d945f670d4a10c403d`. To reproduce:
+  `cargo run --release -p umbel-bench -- run --dataset paws-wiki --umbel target/release/umbel-first-party --split held-out`.
+  A haystack of 4,947 ideas; 14 identical pairs counted, not scored; 3,045 sightings scored.
+  Paraphrase, 3,526 pairs: at 1: 969 (0.2748); at 5 and at 10: 3,526 (1.0). Distinct, 4,460
+  pairs, where the partner appears: at 1: 1,293 (0.2899); at 5 and at 10: 4,460 (1.0), 3,639
+  of them `likely-same` and 821 `related`. 29 minutes 20 seconds. Every count equals the
+  `2976346a3` run's, whose binary was built from `8446911c5`, so nothing that changed on `main`
+  between the two binaries moved a count on this side, and the superseded record's reading
+  (words rank a distinct partner first as often as a paraphrase's, the false nearness slice 5's
+  `fused` run is to be compared on) holds for this one.
 
 ## Follow-ups not yet issues
 
@@ -386,7 +419,7 @@ to 2026-11-18; a row there is still edited in place when its status changes, unl
 | 2026-12-02 | The retrieval benchmark, slice 3 ([session](sessions/2026-12-02-t3-ideas-match-datasets.md), [#3697](https://github.com/lushly-dev/afd/issues/3697)) | PAWS-Wiki reuses source sentences, so in each file about 3,000 of the 8,000 pairs have a side A already captured; the approach counts such sightings and does not score them, which leaves out a subset that is not random. Their partner idea is unambiguous (the sighted one), so they could be scored instead. Decide before slice 4 records a figure on `paws-wiki.v1` | Done in slice 4 ([#4011](https://github.com/lushly-dev/afd/pull/4011)), by [the owner's decision](https://github.com/lushly-dev/afd/issues/3697#issuecomment-7371835224): sightings are scored, side B matched against the idea captured at that sentence's first sighting, and the report counts them (`sightingsScored`) |
 | 2026-12-02 | The retrieval benchmark, slice 3 ([session](sessions/2026-12-02-t3-ideas-match-datasets.md), [#3697](https://github.com/lushly-dev/afd/issues/3697)) | Choices the approach left open, made in slice 3, to confirm before slice 4 records a figure: the partner's rank counts `ideas-match`'s `nearest` candidates and sets aside an `identical` one that is not the partner (about 5,300 of each PAWS file's side B are another pair's side A); TaPaCo is split in halves by set, 31,022 and 31,023, and each set gives one pair, its two lowest sentence ids; PAWS-Wiki's files are made from Hugging Face's Parquet conversion of the authors' files, since the authors' own download refuses anonymous readers | Confirmed by [the owner's decision](https://github.com/lushly-dev/afd/issues/3697#issuecomment-7371835224), all three as made; closed in slice 4 ([#4011](https://github.com/lushly-dev/afd/pull/4011)) |
 | 2026-12-03 | The retrieval benchmark, slice 4 ([session](sessions/2026-12-03-t3-umbel-bench-heldout-figures.md), [#3697](https://github.com/lushly-dev/afd/issues/3697)) | TaPaCo's whole sides do not run as mapped: a capture's candidate search grows with the store, and on dev an `ideas-capture` of 64 passed the host's 25-second compiled-call deadline (`OUTCOME_UNKNOWN`) after 23,680 side A statements were captured. Dev is recorded on its first 8,000 pairs and held-out was not run. Decide: capture fewer a call (a mapping change, run on dev first; a whole side would then take several hours), cut a smaller TaPaCo split (v2), or wait for capture to scale | Done in [#4028](https://github.com/lushly-dev/afd/pull/4028), by [the owner's decision](https://github.com/lushly-dev/afd/issues/3697#issuecomment-7393838656): a v2 split of 8,000 sets a side, cut inside v1, whose dev side ran to the end; the mapping stays at 64 a call, and the slowdown is [#4022](https://github.com/lushly-dev/afd/issues/4022) |
-| 2026-12-03 | The retrieval benchmark, slice 4 ([session](sessions/2026-12-03-t3-umbel-bench-heldout-figures.md), [#3697](https://github.com/lushly-dev/afd/issues/3697)) | A held-out run stamps the harness's commit, but the merge queue lands one folded commit, so a run made on a branch names a commit `main` never holds (slice 4's PAWS-Wiki run names `2976346a3`). Decide: run held-out from `main` once the change has landed and record its line in a pull request of its own, or accept a branch commit with the pull request that folds it | Decided by [the owner](https://github.com/lushly-dev/afd/issues/3697#issuecomment-7393838656): held-out is run from `main` and recorded in a pull request of its own. Open until that pull request re-runs PAWS-Wiki's held-out side from `main` and runs TaPaCo v2's |
+| 2026-12-03 | The retrieval benchmark, slice 4 ([session](sessions/2026-12-03-t3-umbel-bench-heldout-figures.md), [#3697](https://github.com/lushly-dev/afd/issues/3697)) | A held-out run stamps the harness's commit, but the merge queue lands one folded commit, so a run made on a branch names a commit `main` never holds (slice 4's PAWS-Wiki run names `2976346a3`). Decide: run held-out from `main` once the change has landed and record its line in a pull request of its own, or accept a branch commit with the pull request that folds it | Decided by [the owner](https://github.com/lushly-dev/afd/issues/3697#issuecomment-7393838656): held-out is run from `main` and recorded in a pull request of its own. Done in [#4031](https://github.com/lushly-dev/afd/pull/4031) ([session](sessions/2026-12-04-t3-record-held-out-benchmarks.md)), by that decision: TaPaCo v2's held-out side and PAWS-Wiki's were run from `main` at `76d67b52d`, and the `2976346a3` record is marked superseded |
 
 ### Follow-ups: to 2026-11-18, every area
 
