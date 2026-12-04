@@ -32,6 +32,7 @@ WRITES = frozenset(
         "add_comment",
         "create_issue",
         "set_issue_type",
+        "set_issue_state",
         "add_sub_issue",
         "remove_sub_issue",
         "update_ref",

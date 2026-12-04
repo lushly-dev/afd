@@ -43,6 +43,8 @@ UPLOAD_GIT_SECONDS = 300.0
 #: Live uploads one caller may hold.
 MAX_LIVE_UPLOADS = 5
 MAIN = "refs/heads/main"
+#: The most top-level entries ``mirror_commit`` reads the content of.
+MAX_INSPECTED_ENTRIES = 100
 
 _mirror_locks: dict[Path, threading.Lock] = {}
 _mirror_locks_guard = threading.Lock()
@@ -72,6 +74,19 @@ def git(
     """Run git against the bare mirror, within ``deadline`` (a ``time.monotonic()`` value),
     with ``env`` added to its environment (how a credential reaches it, never argv). A
     non-zero exit, or running out of time, is GitError."""
+    return git_bytes(mirror, *arguments, deadline=deadline, env=env, stdin_text=stdin_text).decode(
+        "utf-8", errors="replace"
+    )
+
+
+def git_bytes(
+    mirror: Path,
+    *arguments: str,
+    deadline: float | None = None,
+    env: dict[str, str] | None = None,
+    stdin_text: str | None = None,
+) -> bytes:
+    """``git`` answering its output as bytes (a blob's content)."""
     remaining = 300.0 if deadline is None else deadline - time.monotonic()
     if remaining <= 0:
         raise GitError("the upload ran out of time")
@@ -103,11 +118,11 @@ def git(
                 os.killpg(process.pid, signal.SIGKILL)
         process.communicate()
         raise GitError("the upload ran out of time") from None
-    stdout = raw_out.decode("utf-8", errors="replace")
     stderr = raw_err.decode("utf-8", errors="replace")
     if process.returncode != 0:
+        stdout = raw_out.decode("utf-8", errors="replace")
         raise GitError(stderr.strip() or f"git {arguments[0]} failed", stdout)
-    return stdout
+    return bytes(raw_out)
 
 
 def mirror_path(data_dir: Path, repo: str) -> Path:
@@ -136,6 +151,51 @@ def mirror_contains(data_dir: Path, repo: str, head: str, commit: str) -> bool:
     except GitError:
         return False
     return True
+
+
+def mirror_commit(
+    data_dir: Path, repo: str, head: str, max_read_bytes: int, max_total_bytes: int
+) -> dict[str, Any] | None:
+    """What ``head`` is in the repository's mirror: its ``parents`` and its tree's top-level
+    ``entries`` (``name``, ``mode``, ``type``, ``size``). Only when the blobs come to at most
+    ``max_total_bytes`` in all, in at most ``MAX_INSPECTED_ENTRIES`` entries, is each blob of at
+    most ``max_read_bytes`` read, as ``content``,
+    so an oversized capture is refused from its sizes alone. None when the mirror lacks the
+    object or it is not a commit (a tag is never peeled: the ref takes the object named)."""
+    mirror = mirror_path(data_dir, repo)
+    if not (mirror / "HEAD").exists():
+        return None
+    try:
+        with mirror_lock(mirror):
+            if git(mirror, "cat-file", "-t", head).strip() != "commit":
+                return None
+            line = git(mirror, "rev-list", "--parents", "-n", "1", head)
+            listed = git(mirror, "ls-tree", "-l", "-z", head)
+            entries: list[dict[str, Any]] = []
+            shas: dict[str, str] = {}
+            for row in filter(None, listed.split("\0")):
+                meta, _, name = row.partition("\t")
+                mode, kind, sha, size = meta.split()
+                entries.append(
+                    {
+                        "name": name,
+                        "mode": mode,
+                        "type": kind,
+                        "size": int(size) if size.isdigit() else 0,
+                    }
+                )
+                shas[name] = sha
+            total = sum(entry["size"] for entry in entries if entry["type"] == "blob")
+            # One read per entry, so a tree of many entries is refused from its listing alone.
+            if total <= max_total_bytes and len(entries) <= MAX_INSPECTED_ENTRIES:
+                for entry in entries:
+                    if entry["type"] == "blob" and entry["size"] <= max_read_bytes:
+                        entry["content"] = git_bytes(
+                            mirror, "cat-file", "blob", shas[entry["name"]]
+                        )
+    except (GitError, ValueError):
+        return None
+    return {"parents": line.split()[1:], "entries": entries}
 
 
 def read_bundle(mirror: Path, bundle: Path, upload_id: str, deadline: float) -> dict[str, Any]:

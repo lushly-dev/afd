@@ -1,4 +1,11 @@
-"""Factory metadata ref publication (``ref-publish``) and scratch ref deletion (``ref-delete``)."""
+"""Factory metadata ref publication (``ref-publish``) and scratch ref deletion (``ref-delete``).
+
+A machine's readiness record (``refs/factory/hosts/<alias>``, #3851) is bound to the machine
+that first writes it through the gateway: the part of the token's actor after ``@``
+(``lane@<machine>``), or the whole actor when it has none. The binding is kept in the gateway's
+own state, never on GitHub, so a host name never becomes public. Another machine's record is
+refused; the owner route writes any.
+"""
 
 from __future__ import annotations
 
@@ -18,11 +25,15 @@ INBOX_PREFIX = "refs/factory/inbox/"
 HANDOFF_STATUS_REF = "refs/factory/handoff/status"
 HANDOFF_EJECTED_PREFIX = "refs/factory/handoff/ejected/"
 HANDOFF_BRANCH_PREFIX = "refs/factory/handoff/branches/"
+HOSTS_PREFIX = "refs/factory/hosts/"
+#: The routes a machine's probe and the lane's capacity measurement run on.
+HOST_RECORD_ROUTES = ("session", "foreman", "lane", "owner")
 
 _MAX_INBOX_BYTES = 512 * 1024
 _MAX_STATUS_BYTES = 512 * 1024
 _MAX_EJECTION_BYTES = 256 * 1024
 _MAX_LOG_BYTES = 300 * 1024
+_MAX_HOST_BYTES = 16 * 1024
 _SAFE_FILENAME = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
@@ -151,6 +162,134 @@ def _valid_ref_suffix(suffix: str, *, allow_slash: bool) -> bool:
     )
 
 
+def _caller_machine() -> str:
+    from botcore_factory.gateway.service import _actor
+
+    actor = str(_actor().get("id") or "")
+    head, at, machine = actor.rpartition("@")
+    return machine if head and at and machine else actor
+
+
+def _host_record_or_refuse(gw: Gateway, repo: str, ref: str, verb: str) -> tuple[str, str]:
+    """The record's alias and the caller's machine, once the caller may ``verb`` it."""
+    from botcore_factory.gateway.service import refuse
+
+    alias = ref.removeprefix(HOSTS_PREFIX)
+    if not _valid_ref_suffix(alias, allow_slash=False):
+        raise refuse(
+            "REF_NOT_ALLOWED",
+            f"{ref} must name a single machine alias",
+            f"{verb.capitalize()} {HOSTS_PREFIX}<alias>, the machine's public alias",
+            ref=ref,
+        )
+    if gw.route not in HOST_RECORD_ROUTES:
+        raise refuse(
+            "REF_NOT_ALLOWED",
+            f"Route /{gw.route} cannot {verb} host records",
+            "A machine's probe writes its record on /session, /foreman, /lane or /owner",
+            ref=ref,
+        )
+    machine = _caller_machine()
+    bound = gw.state.get("hostRecords", {}).get(f"{repo}:{alias}")
+    if gw.route != "owner" and bound is not None and bound != machine:
+        raise refuse(
+            "FORBIDDEN",
+            f"{ref} belongs to another machine; this token cannot {verb} it",
+            "Write only this machine's own record (its alias); the owner route can "
+            f"{verb} any record",
+            ref=ref,
+        )
+    return alias, machine
+
+
+def _bind_host_record(gw: Gateway, repo: str, alias: str, machine: str | None) -> None:
+    """Bind the record to ``machine``, or forget its binding with None."""
+    bindings = dict(gw.state.get("hostRecords", {}))
+    key = f"{repo}:{alias}"
+    if machine is None:
+        bindings.pop(key, None)
+    elif gw.route != "owner":
+        # The owner's write binds nothing: the machine's own next write still binds it.
+        bindings[key] = machine
+    gw.state.put("hostRecords", bindings)
+
+
+def _check_ejection(gw: Gateway, ref: str, files: dict[str, str]) -> None:
+    from botcore_factory.gateway.service import refuse
+
+    suffix = ref.removeprefix(HANDOFF_EJECTED_PREFIX)
+    if not _valid_ref_suffix(suffix, allow_slash=True):
+        raise refuse(
+            "REF_NOT_ALLOWED",
+            f"{ref} must name a valid branch under {HANDOFF_EJECTED_PREFIX}",
+            f"Publish to {HANDOFF_EJECTED_PREFIX}<branch>",
+            ref=ref,
+        )
+    if gw.route not in ("lane", "owner"):
+        raise refuse(
+            "REF_NOT_ALLOWED",
+            f"Route /{gw.route} cannot publish ejection refs",
+            "Only /lane and /owner publish handoff ejections",
+            ref=ref,
+        )
+    if "ejection.json" not in files or not set(files) <= {"ejection.json", "attempt.log"}:
+        raise refuse(
+            "VALIDATION_ERROR",
+            f"{ref} requires ejection.json and allows only attempt.log alongside it",
+            "Pass files={'ejection.json': '<json object>', 'attempt.log': '<text>'}",
+        )
+    # Failing test output in ejection logs/details may legitimately quote gateway markers,
+    # so allow reserved markers here while still enforcing secret rules and byte ceilings.
+    _require_json_object(
+        gw,
+        "ejection.json",
+        files["ejection.json"],
+        _MAX_EJECTION_BYTES,
+        allow_reserved_markers=True,
+    )
+    if "attempt.log" in files:
+        _check_file(
+            gw,
+            "attempt.log",
+            files["attempt.log"],
+            _MAX_LOG_BYTES,
+            allow_reserved_markers=True,
+        )
+
+
+def _check_host_record(gw: Gateway, repo: str, ref: str, files: dict[str, str]) -> tuple[str, str]:
+    """A machine's own ``host.json``, whose id is the alias its ref names."""
+    from botcore_factory.gateway.service import refuse
+
+    alias, machine = _host_record_or_refuse(gw, repo, ref, "publish")
+    if set(files) != {"host.json"}:
+        raise refuse(
+            "VALIDATION_ERROR",
+            f"{ref} accepts only host.json",
+            "Pass files={'host.json': '<json object>'}",
+        )
+    record = _require_json_object(gw, "host.json", files["host.json"], _MAX_HOST_BYTES)
+    if record.get("id") != alias:
+        raise refuse(
+            "VALIDATION_ERROR",
+            f"host.json's id must be {alias!r}, the alias its ref names",
+            f"Publish a record to {HOSTS_PREFIX}<its id>",
+            ref=ref,
+        )
+    from botcore_factory.world import HostRecord
+
+    try:  # Every machine reads it back as a HostRecord: one it cannot read breaks the list.
+        HostRecord.read(record, alias)
+    except (TypeError, ValueError) as exc:
+        raise refuse(
+            "VALIDATION_ERROR",
+            f"host.json is not a readiness record every machine can read: {exc}",
+            "Publish the record lane-host-probe writes (HostRecord.describe())",
+            ref=ref,
+        ) from None
+    return alias, machine
+
+
 def ref_publish(
     gw: Gateway, repo: str, ref: str, files: dict[str, str], message: str
 ) -> CommandResult[Any]:
@@ -245,54 +384,23 @@ def ref_publish(
             )
         _require_json_object(gw, "status.json", files["status.json"], _MAX_STATUS_BYTES)
     elif ref.startswith(HANDOFF_EJECTED_PREFIX):
-        suffix = ref.removeprefix(HANDOFF_EJECTED_PREFIX)
-        if not _valid_ref_suffix(suffix, allow_slash=True):
-            raise refuse(
-                "REF_NOT_ALLOWED",
-                f"{ref} must name a valid branch under {HANDOFF_EJECTED_PREFIX}",
-                f"Publish to {HANDOFF_EJECTED_PREFIX}<branch>",
-                ref=ref,
-            )
-        if gw.route not in ("lane", "owner"):
-            raise refuse(
-                "REF_NOT_ALLOWED",
-                f"Route /{gw.route} cannot publish ejection refs",
-                "Only /lane and /owner publish handoff ejections",
-                ref=ref,
-            )
-        if "ejection.json" not in files or not set(files) <= {"ejection.json", "attempt.log"}:
-            raise refuse(
-                "VALIDATION_ERROR",
-                f"{ref} requires ejection.json and allows only attempt.log alongside it",
-                "Pass files={'ejection.json': '<json object>', 'attempt.log': '<text>'}",
-            )
-        # Failing test output in ejection logs/details may legitimately quote gateway markers,
-        # so allow reserved markers here while still enforcing secret rules and byte ceilings.
-        _require_json_object(
-            gw,
-            "ejection.json",
-            files["ejection.json"],
-            _MAX_EJECTION_BYTES,
-            allow_reserved_markers=True,
-        )
-        if "attempt.log" in files:
-            _check_file(
-                gw,
-                "attempt.log",
-                files["attempt.log"],
-                _MAX_LOG_BYTES,
-                allow_reserved_markers=True,
-            )
+        _check_ejection(gw, ref, files)
+    elif ref.startswith(HOSTS_PREFIX):
+        alias, machine = _check_host_record(gw, repo, ref, files)
     else:
         raise refuse(
             "REF_NOT_ALLOWED",
             f"{ref} is not a factory handoff metadata ref",
-            f"Publish only to {INBOX_PREFIX}<id>, {HANDOFF_STATUS_REF}, or "
-            f"{HANDOFF_EJECTED_PREFIX}<branch>",
+            f"Publish only to {INBOX_PREFIX}<id>, {HANDOFF_STATUS_REF}, "
+            f"{HANDOFF_EJECTED_PREFIX}<branch> or {HOSTS_PREFIX}<alias>",
             ref=ref,
         )
 
     gw.spend("ref-publish")
+    if ref.startswith(HOSTS_PREFIX):
+        # Bound before the write, so a write GitHub made but did not answer stays this
+        # machine's; a write that failed leaves only a binding the same machine retries under.
+        _bind_host_record(gw, repo, alias, machine)
     head = gw.github.write_ref_files(repo, ref, dict(files), message)
     return success(
         {"ref": ref, "head": head, "changed": True, "by": gw.config.bot},
@@ -327,6 +435,8 @@ def ref_delete(
             "Only factory queue, inbox, and handoff ejection/branch refs may be deleted",
             ref=ref,
         )
+    if ref.startswith(HOSTS_PREFIX):
+        return _host_record_delete(gw, repo, ref, expected_head)
     allowed: tuple[str, ...]
     if gw.route in ("lane", "owner"):
         allowed = (QUEUE_PREFIX, INBOX_PREFIX, HANDOFF_EJECTED_PREFIX, HANDOFF_BRANCH_PREFIX)
@@ -374,6 +484,45 @@ def ref_delete(
             "Read the ref again and retry if it still holds the expected commit",
             head=moved.head,
         ) from None
+    return success(
+        {"ref": ref, "deleted": True, "changed": True, "previous": current, "by": gw.config.bot},
+        reasoning=f"Deleted {ref}",
+    )
+
+
+def _host_record_delete(
+    gw: Gateway, repo: str, ref: str, expected_head: str | None
+) -> CommandResult[Any]:
+    """Delete a machine's record (a probe moving it to a new alias); absent is done, and with
+    ``expected_head`` a record that moved since is left as it is."""
+    from botcore_factory.gateway.service import refuse
+
+    alias, _machine = _host_record_or_refuse(gw, repo, ref, "delete")
+    current = gw.github.ref(repo, ref)
+    if current is None:
+        _bind_host_record(gw, repo, alias, None)
+        return success(
+            {"ref": ref, "deleted": False, "changed": False},
+            reasoning=f"{ref} is already absent",
+        )
+    if expected_head is not None and current != expected_head:
+        raise refuse(
+            "HEAD_MOVED",
+            f"{ref} is at {current}, not expected {expected_head}; nothing was deleted",
+            "Read the record again before deleting it",
+            head=current,
+        )
+    gw.spend("ref-delete")
+    try:
+        gw.github.delete_ref(repo, ref, current)
+    except HeadMoved as moved:
+        raise refuse(
+            "HEAD_MOVED",
+            f"{ref} moved to {moved.head or 'nothing'} during delete; nothing was deleted",
+            "Read the record again and retry",
+            head=moved.head,
+        ) from None
+    _bind_host_record(gw, repo, alias, None)
     return success(
         {"ref": ref, "deleted": True, "changed": True, "previous": current, "by": gw.config.bot},
         reasoning=f"Deleted {ref}",

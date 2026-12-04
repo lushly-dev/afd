@@ -561,6 +561,10 @@ class GitHubApp:
     def set_issue_type(self, repo: str, number: int, type: str | None) -> None:
         self._call("PATCH", f"/repos/{repo}/issues/{number}", json={"type": type})
 
+    def set_issue_state(self, repo: str, number: int, state: str, reason: str | None) -> None:
+        fields = {"state": state, "state_reason": reason if state == "closed" else "reopened"}
+        self._call("PATCH", f"/repos/{repo}/issues/{number}", json=fields)
+
     def _issue_id(self, repo: str, number: int) -> int:
         """The issue's database id, which the sub-issue endpoints take, not its number."""
         return int(self._call("GET", f"/repos/{repo}/issues/{number}")["id"])

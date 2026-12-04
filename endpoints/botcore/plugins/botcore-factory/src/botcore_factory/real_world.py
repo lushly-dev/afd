@@ -5,10 +5,10 @@ the operating system's processes.
 This is the only module that starts processes. Every command is an argument list, never a
 shell string, and on Windows the program is started by its resolved path (``shutil.which``),
 so ``gh`` is found without a shell. Issue, pull-request, verification, variable writes,
-branch/queue-ref pushes, queue-ref deletions, and hand-off ref updates go through the factory
-gateway client (``real_gateway.GatewayBridge``); nothing falls back to ``gh`` or ``git push``
-for those writes. (Host-record refs move to ``lane-heartbeat`` in #3467; Actions reruns in
-#3609.)
+branch/queue-ref pushes, queue-ref deletions, hand-off ref updates and host-record refs
+(``ref-publish`` and ``ref-delete`` on ``refs/factory/hosts/<alias>``, #3851) go through the
+factory gateway client (``real_gateway.GatewayBridge``); nothing falls back to ``gh`` or
+``git push`` for those writes. (Actions reruns in #3609.)
 """
 
 from __future__ import annotations
@@ -340,39 +340,24 @@ class CliGit(HandoffGitMixin):
         )
 
     def delete_host_record(self, host_id: str) -> None:
-        ref = f"refs/factory/hosts/{host_id}"
-        if self.run(["git", "ls-remote", "origin", ref]).strip():
-            self.run(["git", "push", "--quiet", "origin", f":{ref}"])
-        # The local copy too, so this machine stops reading it before its next fetch.
-        self.run(["git", "update-ref", "-d", ref])
+        # Through the gateway (already gone is done), then the local copy, so this machine
+        # stops reading it before its next fetch.
+        alias = self._validate_ref_part(host_id, allow_slash=False)
+        self._delete_remote_ref(f"refs/factory/hosts/{alias}")
 
     def publish_host_record(self, record: HostRecord) -> None:
-        """A one-file commit on refs/factory/hosts/<id>, made without touching the checkout."""
+        """Publish ``host.json`` to refs/factory/hosts/<id> through the gateway, which writes
+        the one-file commit; the checkout is never touched."""
+        alias = self._validate_ref_part(record.id, allow_slash=False)
         body = json.dumps(record.describe(), indent=2, sort_keys=True) + "\n"
-        blob = self.run(["git", "hash-object", "-w", "--stdin"], body).strip()
-        tree = self.run(["git", "mktree"], f"100644 blob {blob}\thost.json\n").strip()
-        commit = self.run(
-            [
-                "git",
-                "-c",
-                "user.name=botcore-factory",
-                "-c",
-                "user.email=factory@localhost",
-                "commit-tree",
-                tree,
-                "-m",
-                f"Readiness of {record.id}",
-            ]
-        ).strip()
-        self.run(
-            [
-                "git",
-                "push",
-                "--force",
-                "--quiet",
-                "origin",
-                f"{commit}:refs/factory/hosts/{record.id}",
-            ]
+        self._gateway.call(
+            "ref-publish",
+            {
+                "repo": self._repo(self.target),
+                "ref": f"refs/factory/hosts/{alias}",
+                "files": {"host.json": body},
+                "message": f"Readiness of {alias}",
+            },
         )
 
     def origin_reachable(self) -> bool:

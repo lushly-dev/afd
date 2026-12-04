@@ -17,7 +17,7 @@ from afd import CommandResult
 from botcore.host import CommandPolicy
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints
 
-from botcore_factory.gateway import issue_tree, records
+from botcore_factory.gateway import evidence, issue_tree, records
 from botcore_factory.gateway.github import GitHubRefused, GitHubUnavailable
 from botcore_factory.gateway.service import (
     Gateway,
@@ -61,18 +61,28 @@ class ReviewLane(BaseModel):
 READS = ("gateway-status", "issue-get", "comment-list", "claim-list", "pr-status", "review-get")
 CLAIMS = ("issue-claim", "issue-release")
 #: What each route serves. The foreman has no push, merge or validation; a cell pushes only
-#: its queue ref and records its review.
+#: its queue ref, records its review and files its follow-up issues (#4043).
 ROUTES: dict[str, tuple[str, ...]] = {
-    "cell": (*READS, "branch-push", "ref-publish", "review-record"),
+    "cell": (
+        *READS,
+        "branch-push",
+        "ref-publish",
+        "review-record",
+        "issue-create",
+        "evidence-publish",
+    ),
     # A session hands its branch to the lane through its queue and inbox refs, as a cell does.
-    "session": (*READS, *CLAIMS, "branch-push", "ref-publish"),
+    # ref-publish and ref-delete also carry this machine's host record (#3851).
+    "session": (*READS, *CLAIMS, "branch-push", "ref-publish", "ref-delete", "evidence-publish"),
     "foreman": (
         *READS,
         *CLAIMS,
         "issue-label",
         "issue-set",
+        "issue-state",
         "issue-comment",
         "issue-create",
+        "ref-publish",
         "ref-delete",
         "pr-revert",
         "variable-set",
@@ -96,6 +106,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
         "lane-heartbeat",
     ),
 }
+# The owner has evidence-publish (#3963) and the cell's follow-up filing through the cell route.
 ROUTES["owner"] = tuple(dict.fromkeys([*ROUTES["foreman"], *ROUTES["lane"], *ROUTES["cell"]]))
 #: A lane's health report only. A lane runs queued branches' own code as its own process, so
 #: any token it holds can be read by that code: this route's token cannot push, merge or claim.
@@ -280,7 +291,8 @@ def _reads_claims_and_issues(route: str, get: Callable[[], Gateway], host: str) 
         """File an issue once, with an optional type and parent.
 
         An open issue filed with the same dedupe_key is returned instead, given whichever of
-        the type and parent it still lacks.
+        the type and parent it still lacks. On the cell route it files only a follow-up: a
+        dedupe_key, and a parent or the needs:repro label, are required.
 
         Args:
             repo: owner/name of a repository this gateway serves.
@@ -289,13 +301,39 @@ def _reads_claims_and_issues(route: str, get: Callable[[], Gateway], host: str) 
             labels: Labels the repository defines.
             type: An issue type the organization defines, by name (Epic, Task).
             parent: An issue in this repository; the new issue is filed as its sub-issue.
-            dedupe_key: A key you choose; the same key never files twice.
+            dedupe_key: A key you choose; the same key never files twice. A key starting
+                "cell:" is a cell's: other routes are refused it (VALIDATION_ERROR).
         """
         return await write(
             lambda: issue_tree.issue_create(
-                get(), repo, title, body, labels or [], dedupe_key, type, parent
+                get(),
+                repo,
+                title,
+                body,
+                labels or [],
+                dedupe_key,
+                type,
+                parent,
+                follow_up_only=route == "cell",
             )
         )
+
+    async def issue_state(
+        repo: Repo,
+        number: Number,
+        state: Literal["open", "closed"],
+        reason: Literal["completed", "not_planned", "duplicate"] | None = None,
+    ) -> CommandResult[Any]:
+        """Close or reopen an issue, never a pull request; returns the state before and after.
+
+        Args:
+            repo: owner/name of a repository this gateway serves.
+            number: The issue.
+            state: closed or open.
+            reason: Why it closes (completed, not_planned or duplicate); required to close,
+                refused with open.
+        """
+        return await write(lambda: issue_tree.issue_state(get(), repo, number, state, reason))
 
     async def issue_set(
         repo: Repo,
@@ -335,6 +373,7 @@ def _reads_claims_and_issues(route: str, get: Callable[[], Gateway], host: str) 
         "issue-release": issue_release_owner if route == "owner" else issue_release,
         "issue-label": issue_label,
         "issue-set": issue_set,
+        "issue-state": issue_state,
         "issue-comment": issue_comment,
         "issue-create": issue_create,
     }
@@ -377,7 +416,10 @@ def _lane_and_records(get: Callable[[], Gateway]) -> dict[str, Any]:
 
         Cells and sessions may publish only refs/factory/inbox/<id> (request.json); the lane and
         owner may also publish refs/factory/handoff/status (status.json) and
-        refs/factory/handoff/ejected/<branch> (ejection.json, attempt.log).
+        refs/factory/handoff/ejected/<branch> (ejection.json, attempt.log). A session, the
+        foreman, the lane and the owner publish this machine's readiness record to
+        refs/factory/hosts/<alias> (host.json, whose id is the alias); another machine's record
+        is refused FORBIDDEN, except to the owner.
 
         Args:
             repo: owner/name of a repository this gateway serves.
@@ -387,12 +429,42 @@ def _lane_and_records(get: Callable[[], Gateway]) -> dict[str, Any]:
         """
         return await write(lambda: get().ref_publish(repo, ref, files, message))
 
+    async def evidence_publish(  # noqa: PLR0913 - the command's inputs
+        repo: Repo,
+        number: Number,
+        holder: Holder,
+        head: Sha,
+        bundle: Name,
+        expected_head: Sha | None = None,
+    ) -> CommandResult[Any]:
+        """Publish an issue's UX captures to refs/evidence/issue-<number> from an upload.
+
+        Commit the capture folder on the ref's current tip (an orphan root when it is absent):
+        flat .png, .jpg, .jpeg, .webp and .gif files (each at most 5 MiB, 20 MiB in all) and an
+        optional README.md. Bundle it, POST it to /uploads on this route, and pass the id. Only
+        the holder of the issue's claim publishes; a recapture keeps earlier commits reachable.
+
+        Args:
+            repo: owner/name of a repository this gateway serves.
+            number: The issue the captures are for.
+            holder: The branch and machine holding the issue's claim.
+            head: The capture commit.
+            bundle: The upload id POST /uploads returned.
+            expected_head: The ref's tip you committed on; refused HEAD_MOVED if it moved.
+        """
+        return await write(
+            lambda: evidence.evidence_publish(
+                get(), repo, number, holder.model_dump(), head, bundle, expected_head
+            )
+        )
+
     async def ref_delete(
         repo: Repo,
         ref: Name,
         expected_head: Sha | None = None,
     ) -> CommandResult[Any]:
-        """Delete a caller-scoped factory scratch ref (queue, inbox, or handoff ejection/branch).
+        """Delete a caller-scoped factory scratch ref (queue, inbox, or handoff ejection/branch),
+        or this machine's own host record (refs/factory/hosts/<alias>).
 
         Deleting refs/factory/queue/<branch> requires expected_head so a newer queued commit is
         never clobbered. Never deletes refs/heads/* or tags.
@@ -600,6 +672,7 @@ def _lane_and_records(get: Callable[[], Gateway]) -> dict[str, Any]:
     return {
         "branch-push": branch_push,
         "ref-publish": ref_publish,
+        "evidence-publish": evidence_publish,
         "ref-delete": ref_delete,
         "pr-open": pr_open,
         "verification-record": verification_record,

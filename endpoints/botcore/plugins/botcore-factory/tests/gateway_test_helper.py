@@ -25,7 +25,12 @@ from botcore_factory.gateway.harness import ROUTE_ACTORS
 from botcore_factory.gateway.hosts import build_gateway_host
 from botcore_factory.gateway.service import Gateway
 from botcore_factory.gateway.state import GatewayState
-from botcore_factory.gateway.uploads import BundleUploads, mirror_contains, mirror_path
+from botcore_factory.gateway.uploads import (
+    BundleUploads,
+    mirror_commit,
+    mirror_contains,
+    mirror_path,
+)
 
 
 class _MirroringFakeGitHub(FakeGitHub):
@@ -207,6 +212,9 @@ class FakeGatewayHarness:
         def contains(r: str, head: str, commit: str) -> bool:
             return mirror_contains(self.data_dir, r, head, commit)
 
+        def inspect(r: str, head: str, max_read: int, max_total: int) -> dict[str, Any] | None:
+            return mirror_commit(self.data_dir, r, head, max_read, max_total)
+
         self._hosts = {
             route: build_gateway_host(
                 route,
@@ -215,6 +223,7 @@ class FakeGatewayHarness:
                 config=self.config,
                 state=self.state,
                 contains=contains,
+                inspect=inspect,
             )
             for route in ROUTES
         }

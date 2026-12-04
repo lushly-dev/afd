@@ -26,7 +26,8 @@ FACTORY_GATEWAY_TOKEN_FILE=~/.config/factory-gateway/cell.token before `uv run`.
 Run the tests you changed, not whole suites or reproduction loops: the lane's validation shares
 this host. A new or rebased worktree needs `pnpm install --frozen-lockfile` (start-session runs it)
 and a build of the packages your tests and the pre-queue typecheck import before they pass:
-lane-enqueue's lint stage fails without it. A flake you cannot reproduce in one run becomes a needs:repro issue.
+lane-enqueue's lint stage fails without it. A flake you cannot reproduce in one run becomes a needs:repro issue:
+file it yourself with the cell route's `issue-create`, `labels: ["needs:repro"]` and a `dedupe_key`.
 If ejected from a Loam OS lane (`machineRun` in the ejection) for a failure that does not reproduce
 on this host, you may reproduce it through `loam-os --workspace ~/loam-os call ...`: `run-get` the
 ejected run for its `head`, `base` and `steps`, `machine-create` one machine for your own branch
