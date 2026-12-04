@@ -17,6 +17,7 @@ const manifest = JSON.parse(readFileSync(join(import.meta.dirname, '../package.j
 describe('optional peers', () => {
 	it('are the manifest’s optional peers, at its ranges, and dependencies of nothing', () => {
 		const listed = { ...OPTIONAL_PEERS.build, ...OPTIONAL_PEERS.test };
+		expect(OPTIONAL_PEERS.serve).toEqual(OPTIONAL_PEERS.build);
 		const optional = Object.keys(manifest.peerDependenciesMeta).filter(
 			(name) => manifest.peerDependenciesMeta[name].optional === true
 		);
@@ -59,6 +60,13 @@ describe('the static build without Vite', () => {
 			peers: { vite: '^8.3.0' },
 		});
 		expect(error?.cause).toBe(cause);
+	});
+
+	it('names the interactive bench when serving needed Vite', () => {
+		const error = missingBuildPeer(notFound('vite'), 'serve');
+		expect(error?.code).toBe(OPTIONAL_PEER_MISSING);
+		expect(error?.message).toMatch(/^Specimen's interactive bench needs vite, /);
+		expect(error?.details).toMatchObject({ feature: 'serve', package: 'vite' });
 	});
 
 	it('leaves any other failure as it was', () => {

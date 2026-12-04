@@ -19,7 +19,7 @@ npm installs the prebuilt native host for your system with it: Linux on glibc (x
 
 Listing, rendering, comparing and every AFD command but `specimen-build` need nothing more. Two parts of Specimen use packages it declares as optional peers, so a project installs them only when it uses that part, at the ranges Specimen's manifest states:
 
-- The [static build](#build-a-review-page) needs Vite: `npm install --save-dev "vite@^8.3.0"`. `@lushly-dev/specimen-cli` depends on it, so `specimen build` needs no install.
+- The [static build](#build-a-review-page) and the [interactive bench](#serve-the-bench-while-you-edit) need Vite: `npm install --save-dev "vite@^8.3.0"`. `@lushly-dev/specimen-cli` depends on it, so `specimen build` and `specimen serve` need no install.
 - [`@lushly-dev/specimen/test`](#helpers-and-types), the helpers a retained story's play imports, needs Testing Library, jest-dom, Vitest's `expect` and `spy`, and chai: `npm install --save-dev "@testing-library/dom@^10.4.1" "@testing-library/jest-dom@6.9.1" "@testing-library/user-event@^14.6.13" "@types/chai@^5.2.2" "@vitest/expect@3.2.4" "@vitest/spy@3.2.4" "chai@^5.2.0"`.
 
 Without Vite, a build fails with `OPTIONAL_PEER_MISSING`, naming it and the command that installs it. Without the helpers, rendering a story that imports them fails the same way, and a run's failure names the package and the command. A static build of such a story without the helpers stops on the unresolved import as Vite reports it, not with `OPTIONAL_PEER_MISSING`.
@@ -431,6 +431,16 @@ Each bench page, this one included, starts `Math.random` from a fixed seed, so a
 
 A link can also carry `checkpoint`: `after-run` runs a retained story's play in the preview, for up to 15 seconds. Any other named checkpoint needs the host's real input, so the page shows the mount and names the `specimen render` command that reaches it. The preview's frame sets `data-specimen-preview="ready"` on its root element when it is done, and shows any error in `#specimen-page-error`.
 
+### Serve the bench while you edit
+
+```sh
+node endpoints/specimen-cli/dist/bin.js --root foundations/specimen/fixtures serve --port 4173
+```
+
+`specimen serve [--port N] [--host ADDRESS]` serves the same index and preview pages from Vite's dev server instead of writing them, so looking at a story after an edit needs no rebuild. It binds `127.0.0.1` by default; `--port 0`, the default, takes any free port, and a port in use fails with `PORT_IN_USE` instead of moving. It serves the configured `staticDirs` where the static build copies them, and never `.env` files, keys and certificates, `.npmrc`, `.yarnrc.yml`, `.git` or the private `.specimen` store. Another `--host` serves the project's other source files to whoever can reach that address; an empty one is refused. It writes one CommandResult, with the `url` and both pages, once it listens, and serves until Ctrl+C or SIGTERM.
+
+An edited source module is rebuilt on its next request, and an open page reloads. A change to the configuration, a story file (one that indexed to no stories included), the manifest or a job source, or a file added or removed under the root, loads the configuration again before the next page reads the catalog; the open page reloads when the catalog changed. A configuration that fails to load keeps the last catalog, and the reason goes to stderr. Vite's watcher drops a second change to one file within 50 ms of the first. In code, `serveSpecimens({ root, port, host, onReloadError })` from `@lushly-dev/specimen` does the same and returns `{ url, host, port, close() }`.
+
 `specimen-build.json` describes the build without running it:
 
 - `entries`: each case's identity and `url`.
@@ -489,7 +499,7 @@ try {
 
 `createSpecimenCommands(bench)` from the separately installed `@lushly-dev/specimen-afd` integration returns MCP-exposed AFD definitions suitable for `createMcpServer({ commands })`. CLI and programmatic command execution validate the same inputs and outputs. The native host process and its browser remain owned by the bench and must be closed by its caller.
 
-Creating or listing a bench loads configuration without starting a browser. The first render starts the [native host](#native-host), which renders outside the caller's process: the caller loads neither Vite, Playwright nor an HTML parser to render, and closing the bench ends the host and its browser. `build()` loads Vite, an optional peer the project installs. Operations accepted by one bench run serially; `close()` rejects new work, drains accepted work and releases its backend references. Always await it.
+Creating or listing a bench loads configuration without starting a browser. The first render starts the [native host](#native-host), which renders outside the caller's process: the caller loads neither Vite, Playwright nor an HTML parser to render, and closing the bench ends the host and its browser. `build()` and `serveSpecimens()` load Vite, an optional peer the project installs. Operations accepted by one bench run serially; `close()` rejects new work, drains accepted work and releases its backend references. Always await it.
 
 `runtimeIsolation: 'process'` also moves the bench's remaining Node-side work (validation, provenance and observation assembly) into one private Node worker, started on first use; close waits for its exit. Reuse a bench across captures to amortize startup. The compiled package must be built before using this mode, including from source tests; it launches plain JavaScript without inheriting TypeScript loaders.
 

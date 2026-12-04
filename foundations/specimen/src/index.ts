@@ -328,6 +328,7 @@ export {
 	runReview,
 } from './review.js';
 export { renderReviewPageHtml } from './review-page.js';
+export { type ServeOptions, type SpecimenServer, serveSpecimens } from './serve.js';
 export {
 	CAPTURE_LABELS_FILE,
 	CAPTURE_SETS_DIR,

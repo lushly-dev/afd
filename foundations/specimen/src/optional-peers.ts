@@ -11,6 +11,8 @@ import type { BenchSite } from './vite.js';
 export const OPTIONAL_PEERS = {
 	/** The static build (`build()`, `specimen-build`), which bundles the bench with Vite. */
 	build: { vite: '^8.3.0' },
+	/** The interactive bench (`serveSpecimens()`, `specimen serve`), Vite's dev server. */
+	serve: { vite: '^8.3.0' },
 	/** `@lushly-dev/specimen/test`, the helpers a retained story's play imports. */
 	test: {
 		'@testing-library/dom': '^10.4.1',
@@ -29,6 +31,7 @@ export const OPTIONAL_PEER_MISSING = 'OPTIONAL_PEER_MISSING';
 
 const FEATURES: Record<OptionalPeerFeature, string> = {
 	build: "Specimen's static build",
+	serve: "Specimen's interactive bench",
 	test: '@lushly-dev/specimen/test',
 };
 
@@ -67,15 +70,18 @@ function peerOf(feature: OptionalPeerFeature, specifier: string): string | undef
 }
 
 /**
- * Node's error for an import of a build peer that is not installed, as Specimen's static build
- * error; `undefined` for any other error.
+ * Node's error for an import of a Vite peer that is not installed, as the error of the feature
+ * that needed it (the static build or the interactive bench); `undefined` for any other error.
  */
-export function missingBuildPeer(error: unknown): SpecimenHostError | undefined {
+export function missingBuildPeer(
+	error: unknown,
+	feature: 'build' | 'serve' = 'build'
+): SpecimenHostError | undefined {
 	const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
 	if (code !== 'ERR_MODULE_NOT_FOUND' || typeof message !== 'string') return undefined;
 	const specifier = message.match(/Cannot find (?:package|module) '([^']+)'/)?.[1];
-	const missing = specifier === undefined ? undefined : peerOf('build', specifier);
-	return missing === undefined ? undefined : optionalPeerError('build', missing, error);
+	const missing = specifier === undefined ? undefined : peerOf(feature, specifier);
+	return missing === undefined ? undefined : optionalPeerError(feature, missing, error);
 }
 
 /** The bare specifiers `@lushly-dev/specimen/test` imports at runtime; a unit test holds them to it. */
