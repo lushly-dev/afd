@@ -77,11 +77,52 @@ def test_gh_reads_issues_as_argument_lists():
                 "--limit",
                 "2000",
                 "--json",
-                "number,title,state,labels,assignees,createdAt,url,parent",
+                "number,title,state,labels,assignees,createdAt,author,url,parent",
             ],
             None,
         )
     ]
+
+
+def test_gh_and_the_gateway_read_an_issue_s_author_as_a_kind_and_a_login(tmp_path):
+    """gh spells an App app/<slug>; the gateway (REST) spells it <slug>[bot]. Both reduce to the
+    same identity, and an author either cannot read is None (#4149)."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    from botcore_factory.labels import Identity
+
+    rows = [
+        {**issue_row(1), "author": {"login": "app/factory-bot", "is_bot": True}},
+        {**issue_row(2), "author": {"login": "owner-person", "is_bot": False}},
+        {**issue_row(3), "author": None},
+        issue_row(4),
+    ]
+    issues = GhGitHub(FakeRun({"gh issue list": json.dumps(rows)})).list_issues()
+    assert [issue.author for issue in issues] == [
+        Identity("app", "factory-bot"),
+        Identity("user", "owner-person"),
+        None,
+        None,
+    ]
+    gw = FakeGatewayHarness(
+        tmp_path,
+        repo="lushly-dev/afd",
+        fixture={
+            "issues": [
+                {
+                    "number": 7,
+                    "title": "Issue 7",
+                    "state": "open",
+                    "author": {"login": "factory-bot[bot]", "association": "NONE"},
+                },
+                {"number": 8, "title": "Issue 8", "state": "open"},
+            ]
+        },
+    )
+    run = FakeRun({"gh repo view": json.dumps({"nameWithOwner": "lushly-dev/afd"})})
+    github = GhGitHub(run, gateway=gw.client("lane"))
+    assert github.get_issue(7).author == Identity("app", "factory-bot")
+    assert github.get_issue(8).author is None
 
 
 def test_a_read_at_the_limit_is_refused_as_possibly_cut():

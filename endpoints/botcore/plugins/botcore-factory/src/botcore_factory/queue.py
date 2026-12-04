@@ -34,6 +34,7 @@ from botcore_factory.changes import ChangeSubmission
 from botcore_factory.claims import format_time
 from botcore_factory.events import answer, emit
 from botcore_factory.gateway.reviews import review_refusal
+from botcore_factory.labels import outside_reason
 from botcore_factory.lane_base import MERGE_QUEUED, open_index
 from botcore_factory.lane_host import read_lane_host
 from botcore_factory.real_gateway import strip_closing_lines
@@ -710,6 +711,40 @@ def _read_enqueue_issues(factory: Factory, cell: dict[str, Any]) -> list[Issue]:
     return rows
 
 
+def _check_outside_work(
+    factory: Factory, branch: str, cell: dict[str, Any], issue_rows: list[Issue]
+) -> None:
+    """Refuse a branch whose issues include outside work the owner has not accepted (#4149).
+
+    A session's hand-off makes its cell here, without cell-register, so this is where its
+    issues meet the author rule; a fleet cell's are judged again, in case the acceptance was
+    withdrawn or the issue edited since. Every status counts: the branch closes the issue.
+    """
+    trust = factory.trust()
+    if trust is None:
+        return
+    read = {issue.number for issue in issue_rows}
+    unread = [number for number in cell.get("issues", []) if number not in read]
+    reasons = [f"#{number} could not be read" for number in unread]
+    for issue in issue_rows:
+        reason = outside_reason(
+            issue.labels, author=issue.author, acceptance=issue.acceptance, trust=trust
+        )
+        if reason is not None:
+            reasons.append(f"#{issue.number} is {reason}")
+    if reasons:
+        raise Refusal(
+            "NOT_DISPATCHABLE",
+            f"{branch} closes work the owner has not accepted: {'; '.join(reasons)}",
+            "Leave it to the owner: only the owner adds intake:accepted, after reading the issue "
+            "as it now stands. Defer it with needs:decision, assigned to the owner; the branch "
+            "can be enqueued once the owner has accepted every issue it closes",
+            recovery=EXTERNAL,
+            reasons=reasons,
+            **({"trustedAuthors": {"problem": trust.problem}} if trust.problem else {}),
+        )
+
+
 def _record_trunk_enqueue(
     factory: Factory,
     state: dict[str, Any],
@@ -796,6 +831,7 @@ def enqueue(
     stages = _prequeue(factory, worktree)
     trunk_tip = _check_trunk_conflict(factory, worktree, branch, head)
     issue_rows = _read_enqueue_issues(factory, cell)
+    _check_outside_work(factory, branch, cell, issue_rows)
     profile = _profile_from_issues(issue_rows)
     report, base = _read_test_changes(factory, worktree, branch, head)
     hold_reasons: list[str] = []

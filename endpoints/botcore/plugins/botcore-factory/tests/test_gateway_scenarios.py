@@ -45,6 +45,7 @@ ROUTES = {
     "17-file-an-epic-and-its-parts": "foreman",
     "18-publish-and-clean-handoff-refs": "lane",
     "19-rerun-cancelled-workflows": "lane",
+    "20-leave-outside-work-to-the-owner": "foreman",
 }
 
 

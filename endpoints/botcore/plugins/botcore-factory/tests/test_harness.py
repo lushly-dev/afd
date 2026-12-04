@@ -25,8 +25,16 @@ def cli(tmp_path, monkeypatch, capsys):
     return call
 
 
+def owned(world: dict) -> dict:
+    """The fixture with every issue filed by the owner: the harness runs on AFD's own config,
+    whose trusted-author list holds an issue with no author back as outside work (#4149)."""
+    for issue in world["issues"]:
+        issue.setdefault("author", {"login": "Falkicon", "type": "User"})
+    return world
+
+
 def test_a_run_applies_its_fixture_then_calls_kebab_case_commands(cli):
-    code, applied = cli("fixture-apply", {"fixture": fixture("backlog")})
+    code, applied = cli("fixture-apply", {"fixture": owned(fixture("backlog"))})
     assert (
         code == 0 and "issues" in applied["data"]["world"] and "cells" in applied["data"]["state"]
     )

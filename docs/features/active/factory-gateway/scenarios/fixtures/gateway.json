@@ -16,6 +16,7 @@
 		"status:triage",
 		"status:planned",
 		"status:in-progress",
+		"status:deferred",
 		"priority:1",
 		"area:core",
 		"needs:decision",

@@ -95,6 +95,29 @@ async def test_issue_check_reports_the_backlog(make_run):
     assert data["total"]["dispatchable"] == 2 and "nextCursor" not in data
 
 
+async def test_issue_check_returns_why_an_unusable_trusted_author_list_holds_everything(
+    make_run, tmp_path
+):
+    """With trusted_authors named and the file missing, every planned issue is held, and the
+    answer says why outside its paged lists (#4149)."""
+    from conftest import example_repository
+
+    target = example_repository(tmp_path / "with-list")
+    adapter = (target / "botcore.toml").read_text(encoding="utf-8")
+    adapter = adapter.replace(
+        "[plugins.factory]\n", '[plugins.factory]\ntrusted_authors = "trusted-authors.json"\n', 1
+    )
+    (target / "botcore.toml").write_text(adapter, encoding="utf-8")
+    run = make_run("backlog")
+    result = await run.call("issue_check", host=run.host(target=target), limit=1)
+    assert result.success, result.error
+    assert result.data["dispatchable"] == []
+    assert result.data["trustedAuthors"]["problem"].startswith(
+        "cannot use the trusted-author list: "
+    )
+    assert "trustedAuthors" not in result.data["total"]
+
+
 async def test_issue_check_holds_a_breaking_issue_until_its_unit_s_window_opens(tmp_path):
     """The parent names the unit through its next-major epic in the adapter's windows file."""
     target = example_repository(tmp_path / "repo")
@@ -1146,3 +1169,192 @@ async def test_no_plan_windows_are_unreadable_whatever_the_dial(make_run, provid
     assert (await run.call("plan_list")).error.code == "PLANS_UNREADABLE"
     status = (await run.call("lane_status")).data
     assert status["canStartCell"] is False and "plans" in status["reason"]
+
+
+# The author rule (#4149): the example repository names a trusted-author list holding only
+# example-owner, and example-stranger files work.
+
+STRANGER = {"login": "example-stranger", "is_bot": False}
+ACCEPTED_PLANNED = ["status:planned", "execution:bounded", "intake:accepted"]
+
+
+def _outside_issue(number: int, labels: list[str], **more) -> dict:
+    return {
+        "number": number,
+        "title": f"Outside issue {number}",
+        "labels": labels,
+        "assignees": [],
+        "createdAt": "2030-01-01T09:00:00Z",
+        "author": STRANGER,
+        **more,
+    }
+
+
+def _trusting_example_owner(tmp_path):
+    from conftest import example_repository
+
+    target = example_repository(tmp_path / "with-list")
+    adapter = (target / "botcore.toml").read_text(encoding="utf-8")
+    adapter = adapter.replace(
+        "[plugins.factory]\n", '[plugins.factory]\ntrusted_authors = "trusted-authors.json"\n', 1
+    )
+    (target / "botcore.toml").write_text(adapter, encoding="utf-8")
+    listed = {"schemaVersion": 1, "issues": [{"kind": "user", "login": "example-owner"}]}
+    (target / "trusted-authors.json").write_text(json.dumps(listed), encoding="utf-8")
+    return target
+
+
+async def test_cell_register_leaves_an_outside_issue_to_the_owner(make_run, tmp_path):
+    target = _trusting_example_owner(tmp_path)
+    run = make_run(issues=[_outside_issue(302, ["status:planned", "execution:bounded"])])
+    result = await run.call(
+        "cell_register",
+        host=run.host(target=target),
+        branch="fix/stranger-request",
+        issues=[302],
+        route="sol/high",
+    )
+    assert result.error.code == "NOT_DISPATCHABLE"
+    assert "outside account user example-stranger" in result.error.message
+    assert "only the owner adds intake:accepted" in result.error.suggestion
+    assert "needs:decision" in result.error.suggestion
+    assert "triage-issues" not in result.error.suggestion
+
+
+async def test_cell_register_holds_an_outside_issue_edited_after_the_owner_accepted_it(
+    make_run, tmp_path
+):
+    target = _trusting_example_owner(tmp_path)
+    run = make_run(
+        issues=[
+            _outside_issue(
+                303,
+                ACCEPTED_PLANNED,
+                accepted={"at": "2030-01-02T00:00:00Z", "editedAt": "2030-01-01T12:00:00Z"},
+            ),
+            _outside_issue(
+                304,
+                ACCEPTED_PLANNED,
+                accepted={"at": "2030-01-02T00:00:00Z", "editedAt": "2030-01-02T06:00:00Z"},
+            ),
+            _outside_issue(305, ACCEPTED_PLANNED),  # A gateway that does not date the label.
+        ],
+    )
+    host = run.host(target=target)
+    for number in (304, 305):
+        refused = await run.call(
+            "cell_register", host=host, branch=f"fix/o-{number}", issues=[number], route="r"
+        )
+        assert refused.error.code == "NOT_DISPATCHABLE", number
+        assert "edited after intake:accepted" in refused.error.message, number
+    taken = await run.call("cell_register", host=host, branch="fix/o-303", issues=[303], route="r")
+    assert taken.success, taken.error
+
+
+async def test_lane_enqueue_refuses_a_session_hand_off_of_unaccepted_outside_work(
+    make_run, tmp_path
+):
+    """A session's hand-off makes its cell at lane-enqueue, without cell-register."""
+    target = _trusting_example_owner(tmp_path)
+    worktree = {
+        "head": "a" * 40,
+        "review": {"head": "a" * 40},
+        "prequeue": {"lint": "pass", "typecheck": "pass"},
+    }
+    run = make_run(
+        laneHost="workstation",
+        thisMachine="workstation",
+        worktrees={
+            "wt/outside": {**worktree, "branch": "feat/outside"},
+            "wt/owner": {
+                **worktree,
+                "branch": "feat/owner",
+                "head": "b" * 40,
+                "review": {"head": "b" * 40},
+            },
+        },
+        issues=[
+            _outside_issue(42, ["status:triage"]),
+            {**_outside_issue(43, ["status:triage"]), "author": {"login": "example-owner"}},
+        ],
+    )
+    host = run.host(target=target)
+    refused = await run.call(
+        "lane_enqueue", host=host, worktree="wt/outside", title="feat: x", session=True, issues=[42]
+    )
+    assert refused.error.code == "NOT_DISPATCHABLE"
+    assert "#42 is from outside account user example-stranger" in refused.error.message
+    assert "only the owner adds intake:accepted" in refused.error.suggestion
+    assert run.state()["queue"] == []
+    queued = await run.call(
+        "lane_enqueue", host=host, worktree="wt/owner", title="feat: y", session=True, issues=[43]
+    )
+    assert queued.success, queued.error
+
+
+async def test_lane_handoff_from_another_machine_refuses_unaccepted_outside_work(
+    make_run, tmp_path
+):
+    """Off the lane host, lane-handoff pushes a request instead of calling lane-enqueue."""
+    target = _trusting_example_owner(tmp_path)
+    run = make_run(
+        laneHost="workstation",
+        thisMachine="laptop",
+        worktrees={
+            "wt/outside": {
+                "branch": "feat/outside",
+                "head": "a" * 40,
+                "review": {"head": "a" * 40},
+                "prequeue": {"lint": "pass", "typecheck": "pass"},
+            }
+        },
+        issues=[_outside_issue(42, ["status:triage"])],
+    )
+    refused = await run.call(
+        "lane_handoff",
+        host=run.host(target=target),
+        worktree="wt/outside",
+        title="feat: x",
+        session=True,
+        issues=[42],
+    )
+    assert refused.error.code == "NOT_DISPATCHABLE"
+    assert "#42 is from outside account user example-stranger" in refused.error.message
+    assert not run.world_data().get("handoffInbox")
+    assert not run.world_data().get("originQueueRefs")
+
+
+def test_the_lane_host_drops_an_inbox_hand_off_of_unaccepted_outside_work(make_run, tmp_path):
+    """The lane host judges a request again with its own list: the sender's ran on its tree."""
+    from botcore_factory import handoff
+
+    target = _trusting_example_owner(tmp_path)
+    run = make_run(
+        laneHost="workstation",
+        thisMachine="workstation",
+        issues=[_outside_issue(42, ["status:triage"])],
+    )
+    run.change_world(
+        handoffInbox={
+            "req-outside": {
+                "id": "req-outside",
+                "branch": "feat/outside",
+                "head": "a" * 40,
+                "machine": "laptop",
+                "session": True,
+                "gatewayRoute": "session",
+                "issues": [42],
+                "requestedAt": "2030-01-01T12:00:00Z",
+            }
+        }
+    )
+    actions: list[str] = []
+    with run.store.update("ingest-outside") as state:
+        ingested = handoff.ingest_inbox(run.factory(target), state, "2030-01-01T12:02:00Z", actions)
+    assert ingested == 0
+    assert any(
+        "dropped handoff req-outside" in a and "outside account user example-stranger" in a
+        for a in actions
+    ), actions
+    assert run.state()["queue"] == [] and run.state()["cells"] == []
+    assert not run.world_data().get("handoffInbox")

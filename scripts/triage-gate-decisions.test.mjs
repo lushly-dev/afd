@@ -6,7 +6,12 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { issueViolations, isUntriaged, loadDefinitions } from './issue-labels.mjs';
+import {
+	issueViolations,
+	isUntriaged,
+	loadDefinitions,
+	loadTrustedAuthors,
+} from './issue-labels.mjs';
 import {
 	DEFAULT_EPIC,
 	DEFAULT_LABELS,
@@ -307,7 +312,14 @@ describe('findExistingIssue', () => {
 
 describe('formatDecisionIssue, formatTarget, SKILL.md & labels contract', () => {
 	it('produces valid untriaged labels defined in .github/labels.json and valid next-step command', () => {
-		assert.deepEqual(issueViolations({ labels: DEFAULT_LABELS, assigned: false }, DEFINITIONS), []);
+		assert.deepEqual(
+			issueViolations(
+				{ labels: DEFAULT_LABELS, assigned: false },
+				DEFINITIONS,
+				loadTrustedAuthors()
+			),
+			[]
+		);
 		assert.equal(isUntriaged(DEFAULT_LABELS), true);
 
 		const spec = formatDecisionIssue(

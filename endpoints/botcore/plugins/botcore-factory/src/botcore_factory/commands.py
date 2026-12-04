@@ -92,6 +92,16 @@ def executor() -> Callable[[Callable[[], CommandResult[Any]]], Awaitable[Command
     return execute
 
 
+def _page_report(report: dict[str, Any], limit: int | None, cursor: str | None) -> dict[str, Any]:
+    """Page issue-check's lists. ``trustedAuthors`` is not a list: it says why every author
+    reads as outside, so it is returned whole on every page."""
+    trusted = report.pop("trustedAuthors", None)
+    data = paginate(report, limit, cursor)
+    if trusted is not None:
+        data["trustedAuthors"] = trusted
+    return data
+
+
 def make_commands(get: Callable[[], Factory]) -> list[Callable[..., Any]]:
     """The commands of one host; ``get`` returns that host's Factory."""
     run = executor()
@@ -109,7 +119,7 @@ def make_commands(get: Callable[[], Factory]) -> list[Callable[..., Any]]:
 
         def body() -> CommandResult[Any]:
             report = intake.check(intake.read_backlog(get(), numbers))
-            data = paginate(report, limit, cursor)
+            data = _page_report(report, limit, cursor)
             return success(
                 data,
                 reasoning=(
