@@ -262,6 +262,134 @@ fn a_snapshot_taken_before_a_retire_exports_nothing_after_it() {
     assert_eq!(emitted, 0);
 }
 
+/// `retire` takes `handle.lock` before it publishes anything, also when a snapshot of this
+/// process holds the lock (#3958): while another holder keeps it, the retire answers `Busy` and
+/// the space is not marked `retiring`.
+#[test]
+fn a_retire_that_cannot_take_the_handle_lock_publishes_nothing() {
+    let dir = tempdir().unwrap();
+    let space = populated(dir.path());
+    let space_dir = EmbeddedBackend::new(dir.path(), opts()).space_dir("main");
+    let snapshot = space.admin.snapshot().unwrap();
+    // A second holder of the shared lock, as a snapshot in another process would be.
+    let other = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(space_dir.join("handle.lock"))
+        .unwrap();
+    other.lock_shared().unwrap();
+    let mark = || RetiredMark {
+        move_id: "mv-late-lock".into(),
+        target_backend: "pg".into(),
+        retired_at: "2026-12-03T13:00:00.000Z".into(),
+        completed: false,
+    };
+
+    assert!(matches!(space.admin.retire(mark()), Err(StoreError::Busy)));
+    assert!(
+        !space_dir.join("move.json").exists(),
+        "a retire that could not take handle.lock must not mark the space retiring"
+    );
+    assert!(space_dir.join("store/store.sqlite3").is_file());
+
+    drop(other);
+    space.admin.retire(mark()).unwrap();
+    assert!(!space_dir.join("store/store.sqlite3").exists());
+    drop(snapshot);
+}
+
+/// While `retire` waits for `handle.lock` it holds no `ConnectionLimit` turn (#3958): the order
+/// is `handle.lock`, then the turn, so other work on the same limit is served during the wait.
+#[test]
+fn a_retire_waiting_for_the_handle_lock_holds_no_connection_turn() {
+    let dir = tempdir().unwrap();
+    let limit = umbel_store_embedded::ConnectionLimit::new(1);
+    let backend = EmbeddedBackend::new(dir.path(), opts()).with_connection_limit(limit.clone());
+    let space = backend.open_space("main").unwrap();
+    space
+        .documents
+        .put_document(
+            samples::document("notes/doc", &["space"], "text", "tr-1"),
+            Expect::Any,
+        )
+        .unwrap();
+    let space_dir = backend.space_dir("main");
+    let snapshot = space.admin.snapshot().unwrap();
+    let other = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(space_dir.join("handle.lock"))
+        .unwrap();
+    other.lock_shared().unwrap();
+
+    std::thread::scope(|scope| {
+        let retiring = scope.spawn(|| {
+            space.admin.retire(RetiredMark {
+                move_id: "mv-turn".into(),
+                target_backend: "pg".into(),
+                retired_at: AT.into(),
+                completed: false,
+            })
+        });
+        // The retire waits the lock timeout (two seconds) for `handle.lock`. Its checks before
+        // the wait take a turn for a moment, so the samples start well after them, and through
+        // half a second of the wait it must hold no turn. They end a second before the wait
+        // does, and stop if a slow host let the retire finish first.
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        for _ in 0..10 {
+            if retiring.is_finished() {
+                break;
+            }
+            assert_eq!(
+                limit.in_use(),
+                0,
+                "a retire waiting for handle.lock must not hold a turn"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(matches!(retiring.join().unwrap(), Err(StoreError::Busy)));
+    });
+    assert!(!space_dir.join("move.json").exists());
+    drop(other);
+    drop(snapshot);
+}
+
+/// A retire whose record the transition gate would refuse closes nothing (#3958): the record is
+/// checked before this process's handles are released, so a live index writer keeps its batch.
+#[test]
+fn a_retire_refused_for_its_record_leaves_a_live_index_writer_open() {
+    let dir = tempdir().unwrap();
+    let backend = EmbeddedBackend::new(dir.path(), opts());
+    let space_dir = backend.space_dir("main");
+    let space = backend.open_space("main").unwrap();
+    space
+        .documents
+        .put_document(
+            samples::document("notes/doc", &["space"], "text", "tr-1"),
+            Expect::Any,
+        )
+        .unwrap();
+    let mut writer = space.index.writer().unwrap();
+    writer
+        .replace(
+            &"notes/doc".to_owned(),
+            vec![samples::chunk("notes/doc", 0, "Title", "text", &["space"])],
+        )
+        .unwrap();
+
+    let refused = space.admin.retire(RetiredMark {
+        move_id: "   ".into(),
+        target_backend: "pg".into(),
+        retired_at: AT.into(),
+        completed: false,
+    });
+    assert!(refused.is_err(), "a blank move id must be refused");
+    assert!(!space_dir.join("move.json").exists());
+    writer
+        .commit(1)
+        .expect("the refused retire must leave the writer's batch");
+}
+
 #[test]
 fn resume_destroys_nothing_on_a_moved_file_the_store_never_recorded() {
     let dir = tempdir().unwrap();

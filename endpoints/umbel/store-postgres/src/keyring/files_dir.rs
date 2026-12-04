@@ -239,6 +239,19 @@ impl DirHandle {
         }
     }
 
+    /// Whether `name` is a regular file, without following a symbolic link. `false` for a link,
+    /// a FIFO, a directory, any other kind and a name that is not there.
+    pub(in crate::keyring) fn is_regular_no_follow(&self, name: &str) -> Result<bool, StoreError> {
+        use rustix::fs::{AtFlags, FileType, statat};
+        use rustix::io::Errno;
+
+        match statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(st) => Ok(FileType::from_raw_mode(st.st_mode) == FileType::RegularFile),
+            Err(Errno::NOENT) => Ok(false),
+            Err(e) => Err(map_errno(Path::new(name), e)),
+        }
+    }
+
     pub(in crate::keyring) fn open_or_create_0600(&self, name: &str) -> Result<File, StoreError> {
         use rustix::fs::{Mode, OFlags, openat};
         let fd = openat(
@@ -256,7 +269,9 @@ impl DirHandle {
         let fd = openat(
             &self.fd,
             name,
-            OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            // `NONBLOCK` changes nothing for a regular file; a FIFO with no reader is refused
+            // (`ENXIO`) where the open would otherwise wait for one.
+            OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
             Mode::empty(),
         )
         .map_err(|e| map_errno(Path::new(name), e))?;
@@ -534,6 +549,17 @@ impl DirHandle {
                 p.display()
             ))),
             Ok(_) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(StoreError::Io(format!("cannot stat {}: {e}", p.display()))),
+        }
+    }
+
+    /// Whether `name` is a regular file, without following a symbolic link. `false` for a link,
+    /// a directory, any other kind and a name that is not there.
+    pub(in crate::keyring) fn is_regular_no_follow(&self, name: &str) -> Result<bool, StoreError> {
+        let p = self.path.join(name);
+        match std::fs::symlink_metadata(&p) {
+            Ok(meta) => Ok(meta.file_type().is_file()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(StoreError::Io(format!("cannot stat {}: {e}", p.display()))),
         }

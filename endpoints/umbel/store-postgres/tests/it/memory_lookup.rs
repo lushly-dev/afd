@@ -57,8 +57,29 @@ fn setup_memory_space_with_ks(
     Arc<TestKeyService>,
     Arc<PostgresKeyring>,
 ) {
+    setup_memory_space_inner(space_name, salt, false)
+}
+
+/// `statement_logging` turns `log_statement = 'all'` on for the content cluster before any
+/// connection to it is opened.
+fn setup_memory_space_inner(
+    space_name: &str,
+    salt: u8,
+    statement_logging: bool,
+) -> (
+    PgCluster,
+    PgCluster,
+    SchemaName,
+    PgSpaceContext,
+    PgMemoryStore,
+    Arc<TestKeyService>,
+    Arc<PostgresKeyring>,
+) {
     let content_cluster = PgCluster::start().expect("content cluster");
     let keyring_cluster = PgCluster::start().expect("keyring cluster");
+    if statement_logging {
+        enable_statement_logging(&content_cluster);
+    }
     let (content_pool, content_admin) = open_runtime_and_admin(&content_cluster);
     let (keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
 
@@ -117,6 +138,58 @@ fn setup_memory_space(
 ) {
     let (c, k, s, ctx, mem, _ks, _pg_kr) = setup_memory_space_with_ks(space_name, salt);
     (c, k, s, ctx, mem)
+}
+
+/// A memory space whose content cluster logs every statement from its first pooled connection.
+///
+/// `pg_reload_conf()` only signals the postmaster and returns. A test that turned logging on
+/// after its pool was open could run its next statement on a pooled connection before that
+/// backend applied the reload, and its count of logged statements then missed the first one
+/// (#3993). Here the setting is in effect before the pool exists, so every connection the store
+/// uses starts with it and nothing depends on when a reload reaches a backend.
+fn setup_logged_memory_space(
+    space_name: &str,
+    salt: u8,
+) -> (
+    PgCluster,
+    PgCluster,
+    SchemaName,
+    PgSpaceContext,
+    PgMemoryStore,
+) {
+    let (c, k, s, ctx, mem, _ks, _pg_kr) = setup_memory_space_inner(space_name, salt, true);
+    (c, k, s, ctx, mem)
+}
+
+/// Turn on `log_statement = 'all'` and wait until a new connection starts with it. Each
+/// `run_sql_tcp` call is a new connection, and a backend takes the postmaster's settings when it
+/// starts, so every connection opened after this returns logs its statements.
+fn enable_statement_logging(cc: &PgCluster) {
+    cc.run_sql_tcp(cc.superuser(), "ALTER SYSTEM SET log_statement = 'all'")
+        .expect("enable statement logging");
+    cc.run_sql_tcp(cc.superuser(), "SELECT pg_reload_conf()")
+        .expect("reload pg conf");
+    let deadline = Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let setting = cc
+            .run_sql_tcp(cc.superuser(), "SHOW log_statement")
+            .expect("show log_statement");
+        if setting == "all" {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "log_statement is still `{setting}` 30 seconds after the reload"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// The length of the cluster's server log, as the point a count of logged statements starts at.
+fn server_log_len(cc: &PgCluster) -> usize {
+    std::fs::read_to_string(cc.log_file())
+        .unwrap_or_default()
+        .len()
 }
 
 #[test]
@@ -1569,7 +1642,7 @@ fn review_empty_v2_sealed_version_rejected_by_get_and_check() {
 /// SQL query per returned hit.
 #[test]
 fn review_recall_batches_author_lookups_in_bounded_statements() {
-    let (cc, _kc, schema, _ctx, memory) = setup_memory_space("rev-recall-a6", 0x7b);
+    let (cc, _kc, schema, _ctx, memory) = setup_logged_memory_space("rev-recall-a6", 0x7b);
     let ada = ada_reader();
 
     let entries: Vec<_> = (1..=10u64)
@@ -1589,13 +1662,7 @@ fn review_recall_batches_author_lookups_in_bounded_statements() {
         .expect("write 10 hits");
 
     let s = schema.as_str();
-    cc.run_sql_tcp(cc.superuser(), "ALTER SYSTEM SET log_statement = 'all'")
-        .expect("enable statement logging");
-    cc.run_sql_tcp(cc.superuser(), "SELECT pg_reload_conf()")
-        .expect("reload pg conf");
-    let log_before = std::fs::read_to_string(cc.log_file())
-        .unwrap_or_default()
-        .len();
+    let log_before = server_log_len(&cc);
     let page = memory
         .recall(
             &RecallQuery {
@@ -3433,7 +3500,7 @@ fn review_snippet_matches_unicode61_private_use_and_diacritics() {
 /// and preserving exact authenticated `access`, `capture_key` and `agent_id`.
 #[test]
 fn review_blind_erase_plan_and_commit_succeed_keyless_without_querying_memory_keys() {
-    let (cc, _kc, schema, _ctx, memory) = setup_memory_space("rev-blind-keyless", 0xa1);
+    let (cc, _kc, schema, _ctx, memory) = setup_logged_memory_space("rev-blind-keyless", 0xa1);
 
     let mut batch = samples::memory_batch(
         samples::MEMORY_AT,
@@ -3462,13 +3529,7 @@ fn review_blind_erase_plan_and_commit_succeed_keyless_without_querying_memory_ke
     )
     .expect("corrupt wrapped_key");
 
-    cc.run_sql_tcp(cc.superuser(), "ALTER SYSTEM SET log_statement = 'all'")
-        .expect("enable statement logging");
-    cc.run_sql_tcp(cc.superuser(), "SELECT pg_reload_conf()")
-        .expect("reload pg conf");
-    let log_before = std::fs::read_to_string(cc.log_file())
-        .unwrap_or_default()
-        .len();
+    let log_before = server_log_len(&cc);
 
     let owners = vec!["human:bob".to_owned(), "human:ada".to_owned()];
     let targets = memory
@@ -5243,7 +5304,7 @@ fn review_live_rotation_rejects_damaged_keyed_v1_record_and_version_envelopes() 
 /// row in a partition chunk into one `Vec<Row>`.
 #[test]
 fn review_recall_unindexed_scan_paginates_in_bounded_pages() {
-    let (cc, _kc, schema, ctx, memory) = setup_memory_space("rev-unidx-page", 0xc7);
+    let (cc, _kc, schema, ctx, memory) = setup_logged_memory_space("rev-unidx-page", 0xc7);
     let admin = PgSpaceAdmin::new(ctx.clone());
     let bounded = PgMemoryStore::new(ctx).with_recall_ceiling(2);
     let ada = ada_reader();
@@ -5284,13 +5345,7 @@ fn review_recall_unindexed_scan_paginates_in_bounded_pages() {
     let mut iter = exported.into_iter().map(Ok);
     admin.import(&mut iter).expect("import 5 pending records");
 
-    cc.run_sql_tcp(cc.superuser(), "ALTER SYSTEM SET log_statement = 'all'")
-        .expect("enable statement logging");
-    cc.run_sql_tcp(cc.superuser(), "SELECT pg_reload_conf()")
-        .expect("reload pg conf");
-    let log_before = std::fs::read_to_string(cc.log_file())
-        .unwrap_or_default()
-        .len();
+    let log_before = server_log_len(&cc);
 
     let page = bounded
         .recall(
@@ -5970,7 +6025,7 @@ fn review_import_rejects_empty_sealed_body_for_v1_and_v2_and_leaves_space_empty(
 /// -> 3 queries).
 #[test]
 fn review_recall_statement_count_matches_contract() {
-    let (cc, _kc, schema, ctx, memory) = setup_memory_space("rev-stmt-cnt", 0xd0);
+    let (cc, _kc, schema, ctx, memory) = setup_logged_memory_space("rev-stmt-cnt", 0xd0);
     let admin = PgSpaceAdmin::new(ctx.clone());
     let ada = ada_reader();
 
@@ -5998,13 +6053,7 @@ fn review_recall_statement_count_matches_contract() {
         ))
         .expect("write live");
 
-    cc.run_sql_tcp(cc.superuser(), "ALTER SYSTEM SET log_statement = 'all'")
-        .expect("enable log_statement");
-    cc.run_sql_tcp(cc.superuser(), "SELECT pg_reload_conf()")
-        .expect("reload conf");
-    let log_before = std::fs::read_to_string(cc.log_file())
-        .unwrap_or_default()
-        .len();
+    let log_before = server_log_len(&cc);
 
     let page = memory
         .recall(
