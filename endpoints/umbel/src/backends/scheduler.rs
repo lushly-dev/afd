@@ -90,7 +90,8 @@ pub struct OrphanedKeyHandle {
     pub cleanup_error: Option<String>,
 }
 
-/// Cumulative counters returned when [`RotationSchedulerHandle::stop_and_wait`] joins.
+/// Cumulative counters returned when [`RotationSchedulerHandle::stop_and_wait`] joins, and seen
+/// so far through [`RotationSchedulerHandle::stats`].
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct SchedulerStats {
     /// Total workspace maintenance ticks completed.
@@ -120,6 +121,7 @@ pub struct SchedulerStats {
 pub struct RotationSchedulerHandle {
     stop_tx: watch::Sender<bool>,
     blocking_stop: Arc<(Mutex<bool>, Condvar)>,
+    progress: watch::Receiver<SchedulerStats>,
     join: Option<JoinHandle<Result<SchedulerStats, tokio::task::JoinError>>>,
 }
 
@@ -132,6 +134,12 @@ impl std::fmt::Debug for RotationSchedulerHandle {
 }
 
 impl RotationSchedulerHandle {
+    /// The counters as of the last tick the scheduler finished.
+    #[must_use]
+    pub fn stats(&self) -> SchedulerStats {
+        self.progress.borrow().clone()
+    }
+
     /// Signal the scheduler to exit cleanly after finishing any single in-flight batch.
     pub fn signal_stop(&self) {
         trigger_blocking_stop(&self.blocking_stop);
@@ -217,6 +225,7 @@ pub(crate) fn start_rotation_scheduler(
     let custom_keyring: Arc<Mutex<Option<Arc<Keyring>>>> = Arc::new(Mutex::new(None));
     let (stop_tx, mut stop_rx) = watch::channel(false);
     let blocking_stop = Arc::new((Mutex::new(false), Condvar::new()));
+    let (progress_tx, progress) = watch::channel(SchedulerStats::default());
 
     // Bridge `external_stop` (e.g. `umbel serve`'s SIGINT/SIGTERM watch channel) to both
     // `blocking_stop` (waking any inter-batch pause immediately) and `stop_tx`. Exit promptly if
@@ -340,6 +349,7 @@ pub(crate) fn start_rotation_scheduler(
                             stats.suspended_allocation_backends.push(b);
                         }
                     }
+                    progress_tx.send_replace(stats.clone());
                 }
                 Err(join_err) => {
                     warn!(
@@ -374,6 +384,7 @@ pub(crate) fn start_rotation_scheduler(
     Some(RotationSchedulerHandle {
         stop_tx,
         blocking_stop,
+        progress,
         join: Some(join),
     })
 }
