@@ -316,6 +316,12 @@ impl PgConnectConfig {
         Duration::from_millis(self.lock_timeout_ms)
     }
 
+    /// Configured `lock_timeout` in milliseconds.
+    #[must_use]
+    pub(crate) fn lock_timeout_ms(&self) -> u64 {
+        self.lock_timeout_ms
+    }
+
     /// Validate every connection parameter before touching the network.
     ///
     /// # Errors

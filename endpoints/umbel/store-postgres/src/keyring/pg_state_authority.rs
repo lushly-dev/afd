@@ -1,14 +1,38 @@
 //! Authoritative `@state` content database binding, 3-phase physical-restore fencing, cleanup
 //! lock serialization, and authority-bound epoch/move keyring operations (Astra B1–B7).
 
+use std::cell::Cell;
 use std::fmt;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+thread_local! {
+    static PG_KEYRING_DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+pub(crate) fn current_keyring_deadline() -> Option<Instant> {
+    PG_KEYRING_DEADLINE.with(Cell::get)
+}
+
+/// Run `f` with a thread-local keyring deadline inherited by synchronous [`PostgresKeyring`]
+/// cache refresh (`generation`, `list_all_live_epoch_keys`) and `load_epoch_key` calls (#4101).
+pub(crate) fn with_keyring_deadline<T>(deadline: Option<Instant>, f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<Instant>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            PG_KEYRING_DEADLINE.with(|c| c.set(self.0));
+        }
+    }
+    let prev = PG_KEYRING_DEADLINE.with(|c| c.replace(deadline));
+    let _guard = Reset(prev);
+    f()
+}
 
 use tokio_postgres::Transaction;
 use umbel_store::StoreError;
 
-use crate::connect::{PgDedicatedConnection, PgEndpoint, PgPool};
+use crate::connect::{PgDedicatedConnection, PgEndpoint, PgPool, PooledPgClient};
 use crate::error::{map_pg_error, map_pool_error};
 use crate::keyservice::now_ms;
 use crate::runtime::PgRuntime;
@@ -514,12 +538,11 @@ pub(crate) async fn assert_state_binding_proof_tx(
                 proof.primary.timeline_id
             )),
         }),
-        Some(b) => Err(StoreError::Conflict {
-            current: Some(format!(
-                "authoritative @state writer fence mismatch (keyring fence_seq={} vs content fence_seq={}); this database may be a stale physical restore or superseded by failover",
-                b.fence_seq, proof.fence_seq
-            )),
-        }),
+        Some(b) => Err(format_fence_mismatch_error(
+            b.fence_seq,
+            proof.fence_seq,
+            false,
+        )),
         None => Err(StoreError::Invalid(
             "keyring has no authoritative @state database binding; run `umbel store init` on the authoritative @state database (or run `umbel store rebind --state` after failover or an endpoint change)"
                 .to_owned(),
@@ -600,6 +623,46 @@ pub(crate) fn claim_state_binding_pg(
     })
 }
 
+/// Clamp the transaction-local PostgreSQL `lock_timeout` to the smaller of `configured_ms` and
+/// the remaining time until `deadline` (minimum `1ms`), so consecutive lock acquisitions share
+/// one absolute wall-clock deadline (#4101).
+pub(crate) async fn apply_deadline_lock_timeout_tx(
+    tx: &Transaction<'_>,
+    configured_ms: u64,
+    deadline: Instant,
+) -> Result<(), StoreError> {
+    let budget = deadline.saturating_duration_since(Instant::now());
+    if budget.is_zero() {
+        return Err(StoreError::Busy);
+    }
+    let budget_ms = u64::try_from(budget.as_millis()).unwrap_or(u64::MAX);
+    let cap_ms = budget_ms.min(configured_ms).max(1);
+    let setting = format!("{cap_ms}ms");
+    tx.query_one(
+        "SELECT pg_catalog.set_config('lock_timeout', $1, true)",
+        &[&setting],
+    )
+    .await
+    .map_err(|e| map_pg_error(&e))?;
+    Ok(())
+}
+
+/// Check out a pooled PostgreSQL client before `deadline`, returning retryable [`StoreError::Busy`]
+/// if the deadline elapses before a slot becomes free (#4101).
+pub(crate) async fn checkout_pool_before(
+    pool: &PgPool,
+    deadline: Instant,
+) -> Result<PooledPgClient, StoreError> {
+    let budget = deadline.saturating_duration_since(Instant::now());
+    if budget.is_zero() {
+        return Err(StoreError::Busy);
+    }
+    tokio::time::timeout(budget, pool.inner().get())
+        .await
+        .map_err(|_| StoreError::Busy)?
+        .map_err(|e| map_pool_error(&e))
+}
+
 /// Phase 2 of the 3-phase crash-safe writer fence advance: under `"umbel_keyring:root"`, verifies
 /// `primary` (`system_identifier`, `database`, `endpoint`, `timeline_id`) AND either
 /// `(k_seq == cur_seq && k_nonce == cur_nonce)` (normal advance -> updates keyring to
@@ -613,6 +676,19 @@ pub(crate) fn advance_state_authority_fence_pg(
     cur_nonce: &str,
     pending_nonce: &str,
 ) -> Result<StateAuthorityProof, StoreError> {
+    advance_state_authority_fence_pg_bounded(pool, primary, cur_seq, cur_nonce, pending_nonce, None)
+}
+
+/// Bounded variant of [`advance_state_authority_fence_pg`] that enforces `deadline` across pool
+/// checkout and keyring advisory lock acquisition when called from a retry loop (#4101).
+pub(crate) fn advance_state_authority_fence_pg_bounded(
+    pool: &PgPool,
+    primary: &StatePrimaryIdentity,
+    cur_seq: u64,
+    cur_nonce: &str,
+    pending_nonce: &str,
+    deadline: Option<Instant>,
+) -> Result<StateAuthorityProof, StoreError> {
     primary.validate()?;
     if pending_nonce.is_empty() {
         return Err(StoreError::invalid(
@@ -624,13 +700,25 @@ pub(crate) fn advance_state_authority_fence_pg(
         .ok_or_else(|| StoreError::Corrupt("state authority fence_seq overflow".to_owned()))?;
     let next_seq_i64 = i64::try_from(next_seq)
         .map_err(|_| StoreError::Corrupt("state authority fence_seq exceeds i64".to_owned()))?;
-    let inner = pool.inner().clone();
+    let pool_clone = pool.clone();
+    let configured_ms = pool.config().lock_timeout_ms();
     let primary_owned = primary.clone();
     let cur_owned = cur_nonce.to_owned();
     let pend_owned = pending_nonce.to_owned();
     pool.runtime().block_on(async move {
-        let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+        let mut client = if let Some(dl) = deadline {
+            checkout_pool_before(&pool_clone, dl).await?
+        } else {
+            pool_clone
+                .inner()
+                .get()
+                .await
+                .map_err(|e| map_pool_error(&e))?
+        };
         let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
+        if let Some(dl) = deadline {
+            apply_deadline_lock_timeout_tx(&tx, configured_ms, dl).await?;
+        }
         let (k1, k2) = advisory_lock_key(AdvisoryNamespace::Migration, "umbel_keyring:root");
         tx.query_one(
             "SELECT pg_catalog.pg_advisory_xact_lock($1, $2)",
@@ -684,27 +772,27 @@ pub(crate) fn advance_state_authority_fence_pg(
                 pend_owned,
             ));
         }
-        Err(StoreError::Conflict {
-            current: Some(format!(
-                "authoritative @state writer fence mismatch (keyring fence_seq={} vs content fence_seq={cur_seq}); this database may be a stale physical restore or superseded by failover",
-                bound.fence_seq
-            )),
-        })
+        Err(format_fence_mismatch_error(bound.fence_seq, cur_seq, false))
     })
 }
 
 /// Verify `umbel_keyring.state_binding` inside an already-open keyring read transaction while
 /// acquiring `"umbel_keyring:authority-rebind"` SHARED and `"umbel_keyring:root"` SHARED so no
 /// administrative failover rebind can commit until the caller finishes and commits its transaction
-/// (Astra B5).
+/// (Astra B5). When `lock_deadline` is `Some((configured_ms, deadline))`, re-clamps `lock_timeout`
+/// before EACH lock wait so consecutive waits share one absolute deadline (#4101).
 pub(crate) async fn verify_state_authority_fence_tx(
     tx: &Transaction<'_>,
     primary: &StatePrimaryIdentity,
     cur_seq: u64,
     cur_nonce: &str,
     pending_nonce: Option<&str>,
+    lock_deadline: Option<(u64, Instant)>,
 ) -> Result<StateAuthorityProof, StoreError> {
     primary.validate()?;
+    if let Some((configured_ms, dl)) = lock_deadline {
+        apply_deadline_lock_timeout_tx(tx, configured_ms, dl).await?;
+    }
     let (rk1, rk2) = advisory_lock_key(AdvisoryNamespace::Migration, AUTHORITY_REBIND_LOCK);
     tx.query_one(
         "SELECT pg_catalog.pg_advisory_xact_lock_shared($1, $2)",
@@ -712,6 +800,9 @@ pub(crate) async fn verify_state_authority_fence_tx(
     )
     .await
     .map_err(|e| map_pg_error(&e))?;
+    if let Some((configured_ms, dl)) = lock_deadline {
+        apply_deadline_lock_timeout_tx(tx, configured_ms, dl).await?;
+    }
     let (k1, k2) = advisory_lock_key(AdvisoryNamespace::Migration, "umbel_keyring:root");
     tx.query_one(
         "SELECT pg_catalog.pg_advisory_xact_lock_shared($1, $2)",
@@ -758,12 +849,38 @@ pub(crate) async fn verify_state_authority_fence_tx(
             bound.fence_nonce,
         ));
     }
-    Err(StoreError::Conflict {
+    Err(format_fence_mismatch_error(bound.fence_seq, cur_seq, true))
+}
+
+fn format_fence_mismatch_error(
+    keyring_seq: u64,
+    content_seq: u64,
+    with_rebind_hint: bool,
+) -> StoreError {
+    let suffix = if with_rebind_hint {
+        " (run `umbel store rebind --state` after intentional failover)"
+    } else {
+        ""
+    };
+    StoreError::Conflict {
         current: Some(format!(
-            "authoritative @state writer fence mismatch (keyring fence_seq={} vs content fence_seq={cur_seq}); this database may be a stale physical restore or superseded by failover (run `umbel store rebind --state` after intentional failover)",
-            bound.fence_seq
+            "authoritative @state writer fence mismatch (keyring fence_seq={keyring_seq} vs content fence_seq={content_seq}); this database may be a stale physical restore or superseded by failover{suffix}"
         )),
-    })
+    }
+}
+
+/// Extract `(keyring_fence_seq, content_fence_seq)` from a writer-fence mismatch conflict error
+/// emitted by [`verify_state_authority_fence_tx`] or [`advance_state_authority_fence_pg`].
+/// Returns `None` for primary-identity mismatches or any other error variant.
+pub(crate) fn parse_fence_mismatch_seqs(err: &StoreError) -> Option<(u64, u64)> {
+    let StoreError::Conflict { current: Some(msg) } = err else {
+        return None;
+    };
+    let rest =
+        msg.strip_prefix("authoritative @state writer fence mismatch (keyring fence_seq=")?;
+    let (kr_str, rest) = rest.split_once(" vs content fence_seq=")?;
+    let (content_str, _) = rest.split_once(')')?;
+    Some((kr_str.parse().ok()?, content_str.parse().ok()?))
 }
 
 /// Read-only verification under `"umbel_keyring:root"` shared lock that `umbel_keyring.state_binding`
@@ -776,13 +893,35 @@ pub(crate) fn verify_state_authority_fence_pg(
     cur_nonce: &str,
     pending_nonce: Option<&str>,
 ) -> Result<StateAuthorityProof, StoreError> {
+    verify_state_authority_fence_pg_bounded(pool, primary, cur_seq, cur_nonce, pending_nonce, None)
+}
+
+/// Bounded variant of [`verify_state_authority_fence_pg`] that enforces `deadline` across pool
+/// checkout and both keyring advisory lock acquisitions when called from a retry loop (#4101).
+pub(crate) fn verify_state_authority_fence_pg_bounded(
+    pool: &PgPool,
+    primary: &StatePrimaryIdentity,
+    cur_seq: u64,
+    cur_nonce: &str,
+    pending_nonce: Option<&str>,
+    deadline: Option<Instant>,
+) -> Result<StateAuthorityProof, StoreError> {
     primary.validate()?;
-    let inner = pool.inner().clone();
+    let pool_clone = pool.clone();
+    let configured_ms = pool.config().lock_timeout_ms();
     let primary_owned = primary.clone();
     let cur_owned = cur_nonce.to_owned();
     let pend_owned = pending_nonce.map(str::to_owned);
     pool.runtime().block_on(async move {
-        let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+        let mut client = if let Some(dl) = deadline {
+            checkout_pool_before(&pool_clone, dl).await?
+        } else {
+            pool_clone
+                .inner()
+                .get()
+                .await
+                .map_err(|e| map_pool_error(&e))?
+        };
         let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
         let proof = verify_state_authority_fence_tx(
             &tx,
@@ -790,6 +929,7 @@ pub(crate) fn verify_state_authority_fence_pg(
             cur_seq,
             &cur_owned,
             pend_owned.as_deref(),
+            deadline.map(|dl| (configured_ms, dl)),
         )
         .await?;
         tx.commit().await.map_err(|e| map_pg_error(&e))?;
@@ -1168,8 +1308,32 @@ pub(crate) fn set_epoch_state_pg(
 mod tests {
     use std::net::IpAddr;
 
-    use super::{VerifiedTargetMoveState, canonical_endpoint_with_ip};
+    use super::{
+        VerifiedTargetMoveState, canonical_endpoint_with_ip, format_fence_mismatch_error,
+        parse_fence_mismatch_seqs,
+    };
     use crate::connect::PgEndpoint;
+    use umbel_store::StoreError;
+
+    #[test]
+    fn parse_fence_mismatch_seqs_extracts_sequences_and_ignores_other_errors() {
+        let with_hint = format_fence_mismatch_error(6, 5, true);
+        assert_eq!(parse_fence_mismatch_seqs(&with_hint), Some((6, 5)));
+        let without_hint = format_fence_mismatch_error(4, 7, false);
+        assert_eq!(parse_fence_mismatch_seqs(&without_hint), Some((4, 7)));
+
+        let primary_mismatch = StoreError::Conflict {
+            current: Some(
+                "keyring is bound to authoritative @state primary `a/b@c` (timeline 1), not `d/e@f` (timeline 2)".to_owned(),
+            ),
+        };
+        assert_eq!(parse_fence_mismatch_seqs(&primary_mismatch), None);
+        assert_eq!(parse_fence_mismatch_seqs(&StoreError::Busy), None);
+        assert_eq!(
+            parse_fence_mismatch_seqs(&StoreError::Invalid("unbound".to_owned())),
+            None
+        );
+    }
 
     #[test]
     fn canonical_endpoint_classifies_trailing_dot_and_peer_ip_loopback_and_hashes_machine_id() {

@@ -64,6 +64,7 @@ mod root_bootstrap;
 mod rotation;
 mod state;
 mod state_authority;
+mod state_authority_fence;
 mod state_hardening;
 mod state_move;
 mod tamper;

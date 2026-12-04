@@ -4,20 +4,34 @@
 
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::time::Instant;
 
 use umbel_store::StoreError;
 
 use crate::connect::{PgAdminConnection, PgDedicatedConnection};
-use crate::error::{map_pg_error, map_pool_error};
+use crate::error::map_pg_error;
 use crate::keyring::{
     KeyringCleanupFence, StateAuthorityProof, StatePrimaryIdentity, StateRebindReport,
-    VerifiedReceiptReleaseProof, VerifiedTargetMoveState,
+    VerifiedReceiptReleaseProof, VerifiedTargetMoveState, advance_state_authority_fence_pg_bounded,
+    apply_deadline_lock_timeout_tx, with_keyring_deadline,
 };
 use crate::seal::{PaddingBucket, encode_hex, fill_random};
 use crate::tx::{
     AdvisoryNamespace, TxAccess, TxMode, advisory_lock_key, begin_read_tx, begin_write_tx,
 };
 
+use super::authority_verify::{
+    MAX_FENCE_VERIFY_DURATION, fence_retry_delay, is_keyring_ahead_fence_mismatch,
+    remaining_fence_budget,
+};
+pub(crate) use super::authority_verify::{
+    commit_move_fenced_tx, connect_verified_authoritative_state_connection,
+    run_with_move_authority_fence, verify_authority_fence_readonly_impl,
+    verify_authority_fence_readonly_on, verify_readonly_on_client,
+};
+pub(super) use super::authority_verify::{
+    commit_state_tx_under_authority_guard, verify_authority_fence_on_tx,
+};
 use super::mirrors::DeploymentInstanceMirror;
 use super::rotation::DEPLOYMENT_TABLE;
 use super::rotation_lookups::{verify_prod_state_schema, verify_prod_state_schema_and_keyring};
@@ -248,47 +262,6 @@ pub(super) async fn probe_state_primary_identity_tx(
     })
 }
 
-/// Verify `@state`'s authoritative primary identity and `authority:fence` directly inside the
-/// caller's already-open `@state` transaction `tx` (which MUST already hold
-/// `{s}:deployment-instances` SHARED or EXCLUSIVE), returning the bound [`StateAuthorityProof`]
-/// verified against `umbel_keyring.state_binding` (Astra B1 + B2).
-pub(super) async fn verify_authority_fence_on_tx(
-    tx: &tokio_postgres::Transaction<'_>,
-    ctx: &PgStateContext,
-    dedicated_peer_ip: Option<IpAddr>,
-) -> Result<StateAuthorityProof, StoreError> {
-    verify_prod_state_schema(ctx)?;
-    let primary = probe_state_primary_identity_tx(tx, ctx, dedicated_peer_ip).await?;
-    if let Some(expected) = ctx.bound_primary()
-        && *expected != primary
-    {
-        return Err(StoreError::Conflict {
-            current: Some(format!(
-                "@state primary identity changed after pool binding (bound {}:{}, observed {}:{}); close this pool and restart",
-                expected.system_identifier,
-                expected.timeline_id,
-                primary.system_identifier,
-                primary.timeline_id,
-            )),
-        });
-    }
-    let Some((cur_seq, cur_nonce, pending_nonce)) = read_authority_fence_tx(tx, ctx, false).await?
-    else {
-        return Err(StoreError::Invalid(
-            "@state is missing its `authority:fence` marker; run `umbel store init` first"
-                .to_owned(),
-        ));
-    };
-    ctx.keyring_call(|| {
-        ctx.keyring().verify_state_authority_fence(
-            &primary,
-            cur_seq,
-            &cur_nonce,
-            pending_nonce.as_deref(),
-        )
-    })
-}
-
 async fn read_verified_target_move_state_tx(
     tx: &tokio_postgres::Transaction<'_>,
     ctx: &PgStateContext,
@@ -344,7 +317,11 @@ pub(super) async fn read_authority_fence_tx(
     tx: &tokio_postgres::Transaction<'_>,
     ctx: &PgStateContext,
     for_update: bool,
+    deadline: Option<Instant>,
 ) -> Result<Option<(u64, String, Option<String>)>, StoreError> {
+    if let Some(dl) = deadline {
+        apply_deadline_lock_timeout_tx(tx, ctx.pool().config().lock_timeout_ms(), dl).await?;
+    }
     let s = ctx.schema().as_str();
     let suffix = if for_update { " FOR UPDATE" } else { "" };
     let row = tx
@@ -362,13 +339,15 @@ pub(super) async fn read_authority_fence_tx(
     let Some(r) = row else {
         return Ok(None);
     };
-    let mirror = verify_deployment_marker_row(
-        ctx,
-        &r,
-        AUTHORITY_FENCE_INSTANCE_ID,
-        AUTHORITY_FENCE_VERSION,
-        Some(AUTHORITY_FENCE_INSTANCE_ID),
-    )?;
+    let mirror = with_keyring_deadline(deadline, || {
+        verify_deployment_marker_row(
+            ctx,
+            &r,
+            AUTHORITY_FENCE_INSTANCE_ID,
+            AUTHORITY_FENCE_VERSION,
+            Some(AUTHORITY_FENCE_INSTANCE_ID),
+        )
+    })?;
     let seq = mirror.fence_seq.ok_or_else(|| {
         StoreError::Corrupt("authority:fence marker is missing fence_seq".to_owned())
     })?;
@@ -579,7 +558,8 @@ async fn persist_initial_fence_on_client(
     )
     .await
     .map_err(|e| map_pg_error(&e))?;
-    if let Some((existing_seq, existing_nonce, _)) = read_authority_fence_tx(&tx, ctx, true).await?
+    if let Some((existing_seq, existing_nonce, _)) =
+        read_authority_fence_tx(&tx, ctx, true, None).await?
     {
         if existing_seq == 1 && existing_nonce == nonce_owned {
             tx.execute(
@@ -667,9 +647,14 @@ async fn advance_phase1_on_client(
     client: &mut tokio_postgres::Client,
     ctx: &PgStateContext,
     dedicated_peer_ip: Option<IpAddr>,
+    lock_deadline: Option<Instant>,
 ) -> Result<(StatePrimaryIdentity, u64, String, String), StoreError> {
     let s = ctx.schema().as_str();
+    let configured_ms = ctx.pool().config().lock_timeout_ms();
     let tx = begin_write_tx(client, TxMode::Admin).await?;
+    if let Some(dl) = lock_deadline {
+        apply_deadline_lock_timeout_tx(&tx, configured_ms, dl).await?;
+    }
     let (k1, k2) = advisory_lock_key(
         AdvisoryNamespace::StateOp,
         &format!("{s}:deployment-instances"),
@@ -681,8 +666,12 @@ async fn advance_phase1_on_client(
     .await
     .map_err(|e| map_pg_error(&e))?;
     let primary = probe_state_primary_identity_tx(&tx, ctx, dedicated_peer_ip).await?;
+    if let Some(dl) = lock_deadline {
+        apply_deadline_lock_timeout_tx(&tx, configured_ms, dl).await?;
+    }
     let head = share_state_head(&tx, ctx.schema()).await?;
-    let Some((seq, nonce, existing_pending)) = read_authority_fence_tx(&tx, ctx, true).await?
+    let Some((seq, nonce, existing_pending)) =
+        read_authority_fence_tx(&tx, ctx, true, lock_deadline).await?
     else {
         return Err(StoreError::Invalid(
             "@state is missing its `authority:fence` marker; run `umbel store init` first"
@@ -693,6 +682,7 @@ async fn advance_phase1_on_client(
         Some(p) if !p.is_empty() => p,
         _ => {
             let fresh = generate_fence_nonce()?;
+            with_keyring_deadline(lock_deadline, || ctx.epoch_key(head.current_epoch))?;
             write_authority_fence_tx(
                 &tx,
                 ctx,
@@ -712,9 +702,14 @@ async fn advance_phase1_on_client(
 async fn read_observed_seq_on_client(
     client: &mut tokio_postgres::Client,
     ctx: &PgStateContext,
+    lock_deadline: Option<Instant>,
 ) -> Result<Option<u64>, StoreError> {
     let s = ctx.schema().as_str();
+    let configured_ms = ctx.pool().config().lock_timeout_ms();
     let tx = begin_read_tx(client, &TxAccess::Admin, false).await?;
+    if let Some(dl) = lock_deadline {
+        apply_deadline_lock_timeout_tx(&tx, configured_ms, dl).await?;
+    }
     let (k1, k2) = advisory_lock_key(
         AdvisoryNamespace::StateOp,
         &format!("{s}:deployment-instances"),
@@ -725,7 +720,7 @@ async fn read_observed_seq_on_client(
     )
     .await
     .map_err(|e| map_pg_error(&e))?;
-    let seq = read_authority_fence_tx(&tx, ctx, false)
+    let seq = read_authority_fence_tx(&tx, ctx, false, lock_deadline)
         .await?
         .map(|(seq, _, _)| seq);
     tx.commit().await.map_err(|e| map_pg_error(&e))?;
@@ -753,7 +748,7 @@ async fn advance_phase3_on_client(
     .await
     .map_err(|e| map_pg_error(&e))?;
     let head = share_state_head(&tx, ctx.schema()).await?;
-    match read_authority_fence_tx(&tx, ctx, true).await? {
+    match read_authority_fence_tx(&tx, ctx, true, None).await? {
         Some((existing_seq, existing_nonce, existing_pending))
             if existing_seq == expected_cur_seq
                 && existing_nonce == expected_cur_nonce
@@ -820,6 +815,29 @@ pub(crate) fn advance_phase3_for_test_on(
     })
 }
 
+/// Test-only helper running Phase 1 (reserving `pending_fence_nonce` in `@state`) and Phase 2
+/// (advancing `umbel_keyring.state_binding`) on `conn` while stopping BEFORE Phase 3 promotion,
+/// so integration tests can deterministically exercise an opener meeting an in-flight advance.
+#[cfg(any(test, feature = "testkit"))]
+pub(crate) fn advance_fence_through_phase2_for_test_on(
+    ctx: &PgStateContext,
+    conn: &PgDedicatedConnection,
+) -> Result<StateAuthorityProof, StoreError> {
+    umbel_store::blocking::check()?;
+    verify_prod_state_schema(ctx)?;
+    let ctx_bg = ctx.clone();
+    let peer_ip = conn.peer_ip();
+    let (primary, cur_seq, cur_nonce, pending_nonce) =
+        conn.with_client(move |client_mutex| async move {
+            let mut client = client_mutex.lock().await;
+            advance_phase1_on_client(&mut client, &ctx_bg, peer_ip, None).await
+        })?;
+    ctx.keyring_call(|| {
+        ctx.keyring()
+            .advance_state_authority_fence(&primary, cur_seq, &cur_nonce, &pending_nonce)
+    })
+}
+
 /// Three-phase crash-safe authority fence verification and rotation between `@state` and
 /// `umbel_keyring.state_binding`, bound strictly to a single [`PgDedicatedConnection`] across
 /// Phase 1, Phase 2 conflict checks, and strict-CAS Phase 3 promotion (Class 2).
@@ -829,43 +847,86 @@ pub(crate) fn advance_and_verify_authority_fence_on(
 ) -> Result<StateAuthorityProof, StoreError> {
     umbel_store::blocking::check()?;
     verify_prod_state_schema(ctx)?;
-    let mut attempt = 0u8;
+    let mut retry_started: Option<Instant> = None;
+    let mut attempt = 0usize;
     let (proof, expected_cur_seq, expected_cur_nonce) = loop {
         attempt += 1;
+        let retry_deadline = retry_started.map(|s| s + MAX_FENCE_VERIFY_DURATION);
+        if let Some(dl) = retry_deadline
+            && remaining_fence_budget(dl).is_none()
+        {
+            tracing::warn!(
+                attempt,
+                "@state authority fence advance retry budget exhausted before Phase 1; returning retryable Busy"
+            );
+            return Err(StoreError::Busy);
+        }
         let ctx_bg = ctx.clone();
         let peer_ip = conn.peer_ip();
         let (primary, cur_seq, cur_nonce, pending_nonce) =
             conn.with_client(move |client_mutex| async move {
                 let mut client = client_mutex.lock().await;
-                advance_phase1_on_client(&mut client, &ctx_bg, peer_ip).await
+                advance_phase1_on_client(&mut client, &ctx_bg, peer_ip, retry_deadline).await
             })?;
 
         // Phase 2: atomically verify and advance `umbel_keyring.state_binding`.
-        match ctx.keyring_call(|| {
-            ctx.keyring().advance_state_authority_fence(
-                &primary,
-                cur_seq,
-                &cur_nonce,
-                &pending_nonce,
-            )
-        }) {
+        if let Some(dl) = retry_deadline
+            && remaining_fence_budget(dl).is_none()
+        {
+            tracing::warn!(
+                attempt,
+                content_seq = cur_seq,
+                "@state authority fence advance retry budget exhausted before Phase 2; returning retryable Busy"
+            );
+            return Err(StoreError::Busy);
+        }
+        let phase2_res = match (retry_deadline, ctx.keyring().pg_pool()) {
+            (Some(dl), Some(kr_pool)) => ctx.keyring_call(|| {
+                advance_state_authority_fence_pg_bounded(
+                    kr_pool,
+                    &primary,
+                    cur_seq,
+                    &cur_nonce,
+                    &pending_nonce,
+                    Some(dl),
+                )
+            }),
+            _ => ctx.keyring_call(|| {
+                ctx.keyring().advance_state_authority_fence(
+                    &primary,
+                    cur_seq,
+                    &cur_nonce,
+                    &pending_nonce,
+                )
+            }),
+        };
+        match phase2_res {
             Ok(proof) => break (proof, cur_seq, cur_nonce),
-            Err(err @ StoreError::Conflict { .. }) => {
+            Err(err) if is_keyring_ahead_fence_mismatch(&err) => {
+                let started = *retry_started.get_or_insert_with(Instant::now);
+                let deadline = started + MAX_FENCE_VERIFY_DURATION;
+                if remaining_fence_budget(deadline).is_none() {
+                    return Err(StoreError::Busy);
+                }
                 let ctx_chk = ctx.clone();
                 let observed_seq = conn.with_client(move |client_mutex| async move {
                     let mut client = client_mutex.lock().await;
-                    read_observed_seq_on_client(&mut client, &ctx_chk).await
+                    read_observed_seq_on_client(&mut client, &ctx_chk, Some(deadline)).await
                 })?;
                 if observed_seq.is_some_and(|seq| seq > cur_seq) {
-                    if attempt < 4 {
-                        continue;
+                    let Some(delay) = fence_retry_delay(attempt, started.elapsed()) else {
+                        tracing::warn!(
+                            attempt,
+                            prev_seq = cur_seq,
+                            observed_seq,
+                            "@state authority fence advance retries exhausted under concurrent advances; returning retryable Busy"
+                        );
+                        return Err(StoreError::Busy);
+                    };
+                    if !delay.is_zero() {
+                        std::thread::sleep(delay);
                     }
-                    return Err(StoreError::Conflict {
-                        current: Some(
-                            "authoritative @state writer fence advance contended with concurrent peers (fence_seq kept advancing); retry startup"
-                                .to_owned(),
-                        ),
-                    });
+                    continue;
                 }
                 return Err(err);
             }
@@ -890,276 +951,6 @@ pub(crate) fn advance_and_verify_authority_fence_on(
         .await
     })?;
     Ok(proof)
-}
-
-pub(crate) async fn verify_readonly_on_client(
-    client: &mut tokio_postgres::Client,
-    ctx: &PgStateContext,
-    dedicated_peer_ip: Option<IpAddr>,
-) -> Result<StateAuthorityProof, StoreError> {
-    let s = ctx.schema().as_str();
-    let tx = begin_read_tx(client, &TxAccess::Admin, false).await?;
-    let (k1, k2) = advisory_lock_key(
-        AdvisoryNamespace::StateOp,
-        &format!("{s}:deployment-instances"),
-    );
-    tx.query_one(
-        "SELECT pg_catalog.pg_advisory_xact_lock_shared($1, $2)",
-        &[&k1, &k2],
-    )
-    .await
-    .map_err(|e| map_pg_error(&e))?;
-    let proof = verify_authority_fence_on_tx(&tx, ctx, dedicated_peer_ip).await?;
-    tx.commit().await.map_err(|e| map_pg_error(&e))?;
-    Ok(proof)
-}
-
-/// Read-only verification of `@state`'s `authority:fence` against `umbel_keyring.state_binding`
-/// on a fresh dedicated connection (using that connection's own TCP peer IP; Class 2).
-pub(crate) fn verify_authority_fence_readonly_impl(
-    ctx: &PgStateContext,
-) -> Result<StateAuthorityProof, StoreError> {
-    let conn = ctx.pool().connect_dedicated()?;
-    verify_authority_fence_readonly_on(ctx, &conn)
-}
-
-/// Open a dedicated connection to `@state`, verify its `authority:fence` against
-/// `umbel_keyring.state_binding`, and return that SAME verified connection so callers (such as
-/// `list_retired_before` preview) read metadata directly from the verified primary with zero
-/// failover window.
-pub(crate) fn connect_verified_authoritative_state_connection(
-    ctx: &PgStateContext,
-) -> Result<PgDedicatedConnection, StoreError> {
-    let conn = ctx.pool().connect_dedicated()?;
-    verify_authority_fence_readonly_on(ctx, &conn)?;
-    Ok(conn)
-}
-
-pub(crate) fn verify_authority_fence_readonly_on(
-    ctx: &PgStateContext,
-    conn: &PgDedicatedConnection,
-) -> Result<StateAuthorityProof, StoreError> {
-    umbel_store::blocking::check()?;
-    verify_prod_state_schema(ctx)?;
-    let ctx_bg = ctx.clone();
-    let peer_ip = conn.peer_ip();
-    conn.with_client(move |client_mutex| async move {
-        let mut client = client_mutex.lock().await;
-        verify_readonly_on_client(&mut client, &ctx_bg, peer_ip).await
-    })
-}
-
-/// Commit a `@state` lease transaction (`register_instance` or `heartbeat_instance`) ONLY while
-/// holding `"umbel_keyring:authority-rebind"` SHARED and `"umbel_keyring:root"` SHARED inside an
-/// open pooled keyring transaction that verified `umbel_keyring.state_binding` against the primary
-/// identity probed directly ON `state_tx` (the exact connection committing the lease write!),
-/// closing any cross-connection promotion or failover race window (Astra B1 + B5).
-///
-/// Strict lock order: `{s}:deployment-instances` (already held EXCLUSIVE on `state_tx`) ->
-/// `"umbel_keyring:authority-rebind"` (SHARED) -> `"umbel_keyring:root"` (SHARED).
-pub(super) async fn commit_state_tx_under_authority_guard<'a>(
-    state_tx: tokio_postgres::Transaction<'a>,
-    ctx: &PgStateContext,
-    dedicated_peer_ip: Option<IpAddr>,
-    check_authority: bool,
-    map_authority_loss_to_invalid: bool,
-    before_state_commit: impl FnOnce(),
-) -> Result<(), StoreError> {
-    if !check_authority {
-        before_state_commit();
-        state_tx.commit().await.map_err(|e| map_pg_error(&e))?;
-        return Ok(());
-    }
-    let map_err = |err: StoreError| {
-        if map_authority_loss_to_invalid {
-            map_heartbeat_authority_err(err)
-        } else {
-            err
-        }
-    };
-    verify_prod_state_schema(ctx).map_err(map_err)?;
-    let primary = probe_state_primary_identity_tx(&state_tx, ctx, dedicated_peer_ip)
-        .await
-        .map_err(map_err)?;
-    if let Some(expected) = ctx.bound_primary()
-        && *expected != primary
-    {
-        return Err(map_err(StoreError::Conflict {
-            current: Some(format!(
-                "@state primary identity changed after pool binding (bound {}:{}, observed {}:{}); revoking serving lease",
-                expected.system_identifier,
-                expected.timeline_id,
-                primary.system_identifier,
-                primary.timeline_id,
-            )),
-        }));
-    }
-    let Some((cur_seq, cur_nonce, pending_nonce)) = read_authority_fence_tx(&state_tx, ctx, false)
-        .await
-        .map_err(map_err)?
-    else {
-        return Err(map_err(StoreError::Invalid(
-            "@state is missing its `authority:fence` marker; run `umbel store init` first"
-                .to_owned(),
-        )));
-    };
-    if let Some(kr_pool) = ctx.keyring().pg_pool() {
-        let mut kr_client = kr_pool
-            .inner()
-            .get()
-            .await
-            .map_err(|e| map_err(map_pool_error(&e)))?;
-        let kr_tx = begin_read_tx(&mut kr_client, &TxAccess::Admin, false)
-            .await
-            .map_err(map_err)?;
-        let _proof = crate::keyring::verify_state_authority_fence_tx(
-            &kr_tx,
-            &primary,
-            cur_seq,
-            &cur_nonce,
-            pending_nonce.as_deref(),
-        )
-        .await
-        .map_err(map_err)?;
-        before_state_commit();
-        state_tx.commit().await.map_err(|e| map_pg_error(&e))?;
-        let _ = kr_tx.commit().await;
-    } else {
-        let _proof = ctx
-            .keyring_call(|| {
-                ctx.keyring().verify_state_authority_fence(
-                    &primary,
-                    cur_seq,
-                    &cur_nonce,
-                    pending_nonce.as_deref(),
-                )
-            })
-            .map_err(map_err)?;
-        before_state_commit();
-        state_tx.commit().await.map_err(|e| map_pg_error(&e))?;
-    }
-    Ok(())
-}
-
-/// Acquire and verify the PostgreSQL keyring authority fence (`umbel_keyring:authority-rebind`
-/// SHARED + `umbel_keyring:root` SHARED under explicit `READ COMMITTED`, matching
-/// `pinned_authority_proof`, and confirming `umbel_keyring.move_check_open`) for an active
-/// `store-move --state` transaction (B2).
-///
-/// For normal serving traffic (`ctx.active_move_attempt().is_none()`), returns `Ok(None)` with
-/// zero round trips. Call BEFORE any non-transactional sequence mutation (`setval`/`nextval`) or
-/// right before `state_tx.commit()`, and hold the returned keyring transaction open until AFTER
-/// `state_tx.commit()` completes.
-pub(crate) async fn acquire_move_authority_fence_tx<'a>(
-    state_tx: &tokio_postgres::Transaction<'_>,
-    ctx: &PgStateContext,
-    kr_client: &'a mut Option<crate::connect::PooledPgClient>,
-) -> Result<Option<tokio_postgres::Transaction<'a>>, StoreError> {
-    let Some((move_id, attempt_token)) = ctx.active_move_attempt() else {
-        return Ok(None);
-    };
-    verify_prod_state_schema(ctx)?;
-    let primary = probe_state_primary_identity_tx(state_tx, ctx, ctx.pinned_peer_ip()).await?;
-    if let Some(expected) = ctx.bound_primary()
-        && *expected != primary
-    {
-        return Err(StoreError::Conflict {
-            current: Some(format!(
-                "@state primary identity changed after pool binding (bound {}:{}, observed {}:{}); refusing move-bound write",
-                expected.system_identifier,
-                expected.timeline_id,
-                primary.system_identifier,
-                primary.timeline_id,
-            )),
-        });
-    }
-    let Some((cur_seq, cur_nonce, pending_nonce)) =
-        read_authority_fence_tx(state_tx, ctx, false).await?
-    else {
-        return Err(StoreError::Invalid(
-            "@state is missing its `authority:fence` marker; run `umbel store init` first"
-                .to_owned(),
-        ));
-    };
-    if let Some(kr_pool) = ctx.keyring().pg_pool() {
-        let client = kr_pool
-            .inner()
-            .get()
-            .await
-            .map_err(|e| map_pool_error(&e))?;
-        let slot = kr_client.insert(client);
-        let kr_tx = begin_read_tx(slot, &TxAccess::Admin, false).await?;
-        let proof = crate::keyring::verify_state_authority_fence_tx(
-            &kr_tx,
-            &primary,
-            cur_seq,
-            &cur_nonce,
-            pending_nonce.as_deref(),
-        )
-        .await?;
-        if let Some(pinned) = ctx.pinned_authority_proof()
-            && *pinned != proof
-        {
-            return Err(StoreError::Conflict {
-                current: Some(format!(
-                    "@state authority fence advanced during move-bound write (pinned seq {}, observed seq {}); refusing commit on superseded connection",
-                    pinned.fence_seq, proof.fence_seq
-                )),
-            });
-        }
-        let is_open: bool = kr_tx
-            .query_one(
-                "SELECT umbel_keyring.move_check_open($1, $2)",
-                &[&move_id, &attempt_token],
-            )
-            .await
-            .map_err(|e| map_pg_error(&e))?
-            .get(0);
-        if !is_open {
-            return Err(StoreError::Conflict {
-                current: Some(format!(
-                    "keyring reservation for state-move `{move_id}` is no longer open for this attempt; refusing move-bound commit"
-                )),
-            });
-        }
-        Ok(Some(kr_tx))
-    } else {
-        let proof = ctx.keyring_call(|| {
-            ctx.keyring().verify_state_authority_fence(
-                &primary,
-                cur_seq,
-                &cur_nonce,
-                pending_nonce.as_deref(),
-            )
-        })?;
-        if let Some(pinned) = ctx.pinned_authority_proof()
-            && *pinned != proof
-        {
-            return Err(StoreError::Conflict {
-                current: Some(format!(
-                    "@state authority fence advanced during move-bound write (pinned seq {}, observed seq {}); refusing commit",
-                    pinned.fence_seq, proof.fence_seq
-                )),
-            });
-        }
-        Ok(None)
-    }
-}
-
-/// Commit a `@state` write transaction, holding the PostgreSQL keyring authority fence
-/// (`umbel_keyring:authority-rebind` SHARED + `umbel_keyring:root` SHARED under `READ COMMITTED`)
-/// across `state_tx.commit()` whenever `ctx` is bound to an active `store-move --state` attempt.
-pub(crate) async fn commit_move_fenced_tx(
-    state_tx: tokio_postgres::Transaction<'_>,
-    ctx: &PgStateContext,
-) -> Result<(), StoreError> {
-    let mut kr_client = None;
-    let kr_tx = acquire_move_authority_fence_tx(&state_tx, ctx, &mut kr_client).await?;
-    state_tx.commit().await.map_err(|e| map_pg_error(&e))?;
-    if let Some(kr_tx) = kr_tx {
-        let _ = kr_tx.commit().await;
-    }
-    Ok(())
 }
 
 /// Admin failover rebind: holds `{s}:deployment-instances` EXCLUSIVE across probing the target's
@@ -1197,7 +988,7 @@ pub(crate) fn bind_state_database_admin_impl(
         .map_err(|e| map_pg_error(&e))?;
         let primary = probe_state_primary_identity_tx(&tx, &ctx_bg, peer_ip).await?;
         let target_move_state = read_verified_target_move_state_tx(&tx, &ctx_bg).await?;
-        let existing_seq = read_authority_fence_tx(&tx, &ctx_bg, true)
+        let existing_seq = read_authority_fence_tx(&tx, &ctx_bg, true, None)
             .await?
             .map(|(seq, _, _)| seq);
         let min_next_seq = existing_seq.map_or(1, |s| s.saturating_add(1));

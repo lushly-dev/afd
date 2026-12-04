@@ -265,65 +265,61 @@ impl PgLimitStore {
                 let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
                 let head = share_state_head(&tx, ctx_bg.schema()).await?;
                 super::assert_active_move_tx(&tx, &ctx_bg).await?;
-                let mut kr_client = None;
-                let kr_tx =
-                    super::acquire_move_authority_fence_tx(&tx, &ctx_bg, &mut kr_client).await?;
                 let epoch = head.current_epoch;
                 let epoch_i64 = i64::try_from(epoch)
                     .map_err(|_| StoreError::Corrupt("epoch exceeds i64".to_owned()))?;
                 let ek = ctx_bg.epoch_key(epoch)?;
-                let qualified_hits = format!("{s}.{HITS_TABLE}");
-                let row_id: i64 = tx
-                    .query_one(
-                        "SELECT pg_catalog.nextval(pg_catalog.pg_get_serial_sequence($1, 'id'))",
-                        &[&qualified_hits],
+                super::run_with_move_authority_fence(tx, &ctx_bg, |tx| async move {
+                    let qualified_hits = format!("{s}.{HITS_TABLE}");
+                    let row_id: i64 = tx
+                        .query_one(
+                            "SELECT pg_catalog.nextval(pg_catalog.pg_get_serial_sequence($1, 'id'))",
+                            &[&qualified_hits],
+                        )
+                        .await
+                        .map_err(|e| map_pg_error(&e))?
+                        .get(0);
+                    let row_pk = row_id.to_string();
+                    let mirror = LimitHitMirror {
+                        id: row_id,
+                        key_lookup: encode_hex(&cur_lookup),
+                        at_ms,
+                        expires_ms,
+                    };
+                    let (wrapped_key, sealed_mirror, sealed_key) = seal_state_row(
+                        &ek,
+                        epoch,
+                        HITS_TABLE,
+                        &row_pk,
+                        &row_pk,
+                        "sealed_key",
+                        &mirror,
+                        key_owned.as_bytes(),
+                        PaddingBucket::Identifier,
+                    )?;
+                    tx.execute(
+                        &format!(
+                            "INSERT INTO {s}.{HITS_TABLE} \
+                             (id, key_lookup, epoch, at_ms, expires_ms, wrapped_key, sealed_mirror, sealed_key) \
+                             OVERRIDING SYSTEM VALUE \
+                             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"
+                        ),
+                        &[
+                            &row_id,
+                            &cur_lookup,
+                            &epoch_i64,
+                            &at_ms,
+                            &expires_ms,
+                            &wrapped_key,
+                            &sealed_mirror,
+                            &sealed_key,
+                        ],
                     )
                     .await
-                    .map_err(|e| map_pg_error(&e))?
-                    .get(0);
-                let row_pk = row_id.to_string();
-                let mirror = LimitHitMirror {
-                    id: row_id,
-                    key_lookup: encode_hex(&cur_lookup),
-                    at_ms,
-                    expires_ms,
-                };
-                let (wrapped_key, sealed_mirror, sealed_key) = seal_state_row(
-                    &ek,
-                    epoch,
-                    HITS_TABLE,
-                    &row_pk,
-                    &row_pk,
-                    "sealed_key",
-                    &mirror,
-                    key_owned.as_bytes(),
-                    PaddingBucket::Identifier,
-                )?;
-                tx.execute(
-                    &format!(
-                        "INSERT INTO {s}.{HITS_TABLE} \
-                         (id, key_lookup, epoch, at_ms, expires_ms, wrapped_key, sealed_mirror, sealed_key) \
-                         OVERRIDING SYSTEM VALUE \
-                         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"
-                    ),
-                    &[
-                        &row_id,
-                        &cur_lookup,
-                        &epoch_i64,
-                        &at_ms,
-                        &expires_ms,
-                        &wrapped_key,
-                        &sealed_mirror,
-                        &sealed_key,
-                    ],
-                )
+                    .map_err(|e| map_pg_error(&e))?;
+                    Ok((tx, ()))
+                })
                 .await
-                .map_err(|e| map_pg_error(&e))?;
-                tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                if let Some(kr_tx) = kr_tx {
-                    let _ = kr_tx.commit().await;
-                }
-                Ok(())
             })
         })();
         res.map_err(|e| map_store_to_state(STORE, e))
@@ -353,66 +349,62 @@ impl PgLimitStore {
                 let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
                 let head = share_state_head(&tx, ctx_bg.schema()).await?;
                 super::assert_active_move_tx(&tx, &ctx_bg).await?;
-                let mut kr_client = None;
-                let kr_tx =
-                    super::acquire_move_authority_fence_tx(&tx, &ctx_bg, &mut kr_client).await?;
                 let epoch = head.current_epoch;
                 let epoch_i64 = i64::try_from(epoch)
                     .map_err(|_| StoreError::Corrupt("epoch exceeds i64".to_owned()))?;
                 let ek = ctx_bg.epoch_key(epoch)?;
-                let qualified_bytes = format!("{s}.{BYTES_TABLE}");
-                let row_id: i64 = tx
-                    .query_one(
-                        "SELECT pg_catalog.nextval(pg_catalog.pg_get_serial_sequence($1, 'id'))",
-                        &[&qualified_bytes],
+                super::run_with_move_authority_fence(tx, &ctx_bg, |tx| async move {
+                    let qualified_bytes = format!("{s}.{BYTES_TABLE}");
+                    let row_id: i64 = tx
+                        .query_one(
+                            "SELECT pg_catalog.nextval(pg_catalog.pg_get_serial_sequence($1, 'id'))",
+                            &[&qualified_bytes],
+                        )
+                        .await
+                        .map_err(|e| map_pg_error(&e))?
+                        .get(0);
+                    let row_pk = row_id.to_string();
+                    let mirror = LimitByteMirror {
+                        id: row_id,
+                        key_lookup: encode_hex(&cur_lookup),
+                        at_ms,
+                        amount,
+                        expires_ms,
+                    };
+                    let (wrapped_key, sealed_mirror, sealed_key) = seal_state_row(
+                        &ek,
+                        epoch,
+                        BYTES_TABLE,
+                        &row_pk,
+                        &row_pk,
+                        "sealed_key",
+                        &mirror,
+                        key_owned.as_bytes(),
+                        PaddingBucket::Identifier,
+                    )?;
+                    tx.execute(
+                        &format!(
+                            "INSERT INTO {s}.{BYTES_TABLE} \
+                             (id, key_lookup, epoch, at_ms, expires_ms, wrapped_key, sealed_mirror, sealed_key) \
+                             OVERRIDING SYSTEM VALUE \
+                             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"
+                        ),
+                        &[
+                            &row_id,
+                            &cur_lookup,
+                            &epoch_i64,
+                            &at_ms,
+                            &expires_ms,
+                            &wrapped_key,
+                            &sealed_mirror,
+                            &sealed_key,
+                        ],
                     )
                     .await
-                    .map_err(|e| map_pg_error(&e))?
-                    .get(0);
-                let row_pk = row_id.to_string();
-                let mirror = LimitByteMirror {
-                    id: row_id,
-                    key_lookup: encode_hex(&cur_lookup),
-                    at_ms,
-                    amount,
-                    expires_ms,
-                };
-                let (wrapped_key, sealed_mirror, sealed_key) = seal_state_row(
-                    &ek,
-                    epoch,
-                    BYTES_TABLE,
-                    &row_pk,
-                    &row_pk,
-                    "sealed_key",
-                    &mirror,
-                    key_owned.as_bytes(),
-                    PaddingBucket::Identifier,
-                )?;
-                tx.execute(
-                    &format!(
-                        "INSERT INTO {s}.{BYTES_TABLE} \
-                         (id, key_lookup, epoch, at_ms, expires_ms, wrapped_key, sealed_mirror, sealed_key) \
-                         OVERRIDING SYSTEM VALUE \
-                         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"
-                    ),
-                    &[
-                        &row_id,
-                        &cur_lookup,
-                        &epoch_i64,
-                        &at_ms,
-                        &expires_ms,
-                        &wrapped_key,
-                        &sealed_mirror,
-                        &sealed_key,
-                    ],
-                )
+                    .map_err(|e| map_pg_error(&e))?;
+                    Ok((tx, ()))
+                })
                 .await
-                .map_err(|e| map_pg_error(&e))?;
-                tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                if let Some(kr_tx) = kr_tx {
-                    let _ = kr_tx.commit().await;
-                }
-                Ok(())
             })
         })();
         res.map_err(|e| map_store_to_state(STORE, e))
@@ -441,131 +433,134 @@ impl PgLimitStore {
                 let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
                 let head = share_state_head(&tx, ctx_bg.schema()).await?;
                 super::assert_active_move_for_replace_tx(&tx, &ctx_bg).await?;
-                let mut kr_client = None;
-                let kr_tx =
-                    super::acquire_move_authority_fence_tx(&tx, &ctx_bg, &mut kr_client).await?;
                 let epoch = head.current_epoch;
                 let epoch_i64 = i64::try_from(epoch)
                     .map_err(|_| StoreError::Corrupt("epoch exceeds i64".to_owned()))?;
                 let ek = ctx_bg.epoch_key(epoch)?;
+                super::run_with_move_authority_fence(tx, &ctx_bg, |tx| async move {
+                    tx.execute(&format!("DELETE FROM {s}.{HITS_TABLE}"), &[])
+                        .await
+                        .map_err(|e| map_pg_error(&e))?;
+                    tx.execute(&format!("DELETE FROM {s}.{BYTES_TABLE}"), &[])
+                        .await
+                        .map_err(|e| map_pg_error(&e))?;
 
-                tx.execute(&format!("DELETE FROM {s}.{HITS_TABLE}"), &[])
-                    .await
-                    .map_err(|e| map_pg_error(&e))?;
-                tx.execute(&format!("DELETE FROM {s}.{BYTES_TABLE}"), &[])
-                    .await
-                    .map_err(|e| map_pg_error(&e))?;
-
-                let qualified_hits = format!("{s}.{HITS_TABLE}");
-                for (key, at_ms, expires_ms) in &hits_owned {
-                    let (cur_lookup, _) =
-                        state_key_candidates(&cur_lk, None, LookupDomain::LimitKey, key.as_bytes());
-                    let row_id: i64 = tx
-                        .query_one(
-                            "SELECT pg_catalog.nextval(pg_catalog.pg_get_serial_sequence($1, 'id'))",
-                            &[&qualified_hits],
+                    let qualified_hits = format!("{s}.{HITS_TABLE}");
+                    for (key, at_ms, expires_ms) in &hits_owned {
+                        let (cur_lookup, _) = state_key_candidates(
+                            &cur_lk,
+                            None,
+                            LookupDomain::LimitKey,
+                            key.as_bytes(),
+                        );
+                        let row_id: i64 = tx
+                            .query_one(
+                                "SELECT pg_catalog.nextval(pg_catalog.pg_get_serial_sequence($1, 'id'))",
+                                &[&qualified_hits],
+                            )
+                            .await
+                            .map_err(|e| map_pg_error(&e))?
+                            .get(0);
+                        let row_pk = row_id.to_string();
+                        let mirror = LimitHitMirror {
+                            id: row_id,
+                            key_lookup: encode_hex(&cur_lookup),
+                            at_ms: *at_ms,
+                            expires_ms: *expires_ms,
+                        };
+                        let (wrapped_key, sealed_mirror, sealed_key) = seal_state_row(
+                            &ek,
+                            epoch,
+                            HITS_TABLE,
+                            &row_pk,
+                            &row_pk,
+                            "sealed_key",
+                            &mirror,
+                            key.as_bytes(),
+                            PaddingBucket::Identifier,
+                        )?;
+                        tx.execute(
+                            &format!(
+                                "INSERT INTO {s}.{HITS_TABLE} \
+                                 (id, key_lookup, epoch, at_ms, expires_ms, wrapped_key, sealed_mirror, sealed_key) \
+                                 OVERRIDING SYSTEM VALUE \
+                                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"
+                            ),
+                            &[
+                                &row_id,
+                                &cur_lookup,
+                                &epoch_i64,
+                                at_ms,
+                                expires_ms,
+                                &wrapped_key,
+                                &sealed_mirror,
+                                &sealed_key,
+                            ],
                         )
                         .await
-                        .map_err(|e| map_pg_error(&e))?
-                        .get(0);
-                    let row_pk = row_id.to_string();
-                    let mirror = LimitHitMirror {
-                        id: row_id,
-                        key_lookup: encode_hex(&cur_lookup),
-                        at_ms: *at_ms,
-                        expires_ms: *expires_ms,
-                    };
-                    let (wrapped_key, sealed_mirror, sealed_key) = seal_state_row(
-                        &ek,
-                        epoch,
-                        HITS_TABLE,
-                        &row_pk,
-                        &row_pk,
-                        "sealed_key",
-                        &mirror,
-                        key.as_bytes(),
-                        PaddingBucket::Identifier,
-                    )?;
-                    tx.execute(
-                        &format!(
-                            "INSERT INTO {s}.{HITS_TABLE} \
-                             (id, key_lookup, epoch, at_ms, expires_ms, wrapped_key, sealed_mirror, sealed_key) \
-                             OVERRIDING SYSTEM VALUE \
-                             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"
-                        ),
-                        &[
-                            &row_id,
-                            &cur_lookup,
-                            &epoch_i64,
-                            at_ms,
-                            expires_ms,
-                            &wrapped_key,
-                            &sealed_mirror,
-                            &sealed_key,
-                        ],
-                    )
-                    .await
-                    .map_err(|e| map_pg_error(&e))?;
-                }
+                        .map_err(|e| map_pg_error(&e))?;
+                    }
 
-                let qualified_bytes = format!("{s}.{BYTES_TABLE}");
-                for (key, at_ms, amount, expires_ms) in &bytes_owned {
-                    let (cur_lookup, _) =
-                        state_key_candidates(&cur_lk, None, LookupDomain::LimitKey, key.as_bytes());
-                    let row_id: i64 = tx
-                        .query_one(
-                            "SELECT pg_catalog.nextval(pg_catalog.pg_get_serial_sequence($1, 'id'))",
-                            &[&qualified_bytes],
+                    let qualified_bytes = format!("{s}.{BYTES_TABLE}");
+                    for (key, at_ms, amount, expires_ms) in &bytes_owned {
+                        let (cur_lookup, _) = state_key_candidates(
+                            &cur_lk,
+                            None,
+                            LookupDomain::LimitKey,
+                            key.as_bytes(),
+                        );
+                        let row_id: i64 = tx
+                            .query_one(
+                                "SELECT pg_catalog.nextval(pg_catalog.pg_get_serial_sequence($1, 'id'))",
+                                &[&qualified_bytes],
+                            )
+                            .await
+                            .map_err(|e| map_pg_error(&e))?
+                            .get(0);
+                        let row_pk = row_id.to_string();
+                        let mirror = LimitByteMirror {
+                            id: row_id,
+                            key_lookup: encode_hex(&cur_lookup),
+                            at_ms: *at_ms,
+                            amount: *amount,
+                            expires_ms: *expires_ms,
+                        };
+                        let (wrapped_key, sealed_mirror, sealed_key) = seal_state_row(
+                            &ek,
+                            epoch,
+                            BYTES_TABLE,
+                            &row_pk,
+                            &row_pk,
+                            "sealed_key",
+                            &mirror,
+                            key.as_bytes(),
+                            PaddingBucket::Identifier,
+                        )?;
+                        tx.execute(
+                            &format!(
+                                "INSERT INTO {s}.{BYTES_TABLE} \
+                                 (id, key_lookup, epoch, at_ms, expires_ms, wrapped_key, sealed_mirror, sealed_key) \
+                                 OVERRIDING SYSTEM VALUE \
+                                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"
+                            ),
+                            &[
+                                &row_id,
+                                &cur_lookup,
+                                &epoch_i64,
+                                at_ms,
+                                expires_ms,
+                                &wrapped_key,
+                                &sealed_mirror,
+                                &sealed_key,
+                            ],
                         )
                         .await
-                        .map_err(|e| map_pg_error(&e))?
-                        .get(0);
-                    let row_pk = row_id.to_string();
-                    let mirror = LimitByteMirror {
-                        id: row_id,
-                        key_lookup: encode_hex(&cur_lookup),
-                        at_ms: *at_ms,
-                        amount: *amount,
-                        expires_ms: *expires_ms,
-                    };
-                    let (wrapped_key, sealed_mirror, sealed_key) = seal_state_row(
-                        &ek,
-                        epoch,
-                        BYTES_TABLE,
-                        &row_pk,
-                        &row_pk,
-                        "sealed_key",
-                        &mirror,
-                        key.as_bytes(),
-                        PaddingBucket::Identifier,
-                    )?;
-                    tx.execute(
-                        &format!(
-                            "INSERT INTO {s}.{BYTES_TABLE} \
-                             (id, key_lookup, epoch, at_ms, expires_ms, wrapped_key, sealed_mirror, sealed_key) \
-                             OVERRIDING SYSTEM VALUE \
-                             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"
-                        ),
-                        &[
-                            &row_id,
-                            &cur_lookup,
-                            &epoch_i64,
-                            at_ms,
-                            expires_ms,
-                            &wrapped_key,
-                            &sealed_mirror,
-                            &sealed_key,
-                        ],
-                    )
-                    .await
-                    .map_err(|e| map_pg_error(&e))?;
-                }
+                        .map_err(|e| map_pg_error(&e))?;
+                    }
 
-                tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                if let Some(kr_tx) = kr_tx {
-                    let _ = kr_tx.commit().await;
-                }
-                Ok(())
+                    Ok((tx, ()))
+                })
+                .await
             })
         })();
         res.map_err(|e| map_store_to_state(STORE, e))
