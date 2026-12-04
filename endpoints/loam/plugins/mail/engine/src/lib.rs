@@ -9,8 +9,8 @@
 //! (classes, the person's decisions and agents' suggestions), stream stories,
 //! bursts, selections and the person's policy, the changes at the provider
 //! with their operations, undo and proposals, drafts and snoozed threads,
-//! unsubscribe, proposed records, the person's decisions on senders in a
-//! batch,
+//! unsubscribe, settling a send of unknown outcome, proposed records, the
+//! person's decisions on senders in a batch,
 //! the tokens and the journal,
 //! and the server: `serve` over HTTP, `mcp` over stdio, and the command
 //! line's forwarding to a running server. The other commands arrive with the
@@ -41,6 +41,7 @@ pub mod journal;
 pub mod log;
 pub mod operate;
 pub mod operations;
+pub mod outbound;
 pub mod pair;
 pub mod parts;
 pub mod policy;
@@ -188,6 +189,7 @@ fn register_all(
     registry.register(drafts::snooze(Arc::clone(engine)))?;
     registry.register(unsubscribe::show(Arc::clone(engine)))?;
     registry.register(unsubscribe::unsubscribe(Arc::clone(engine)))?;
+    registry.register(outbound::settle(Arc::clone(engine)))?;
     registry.register(records::list(Arc::clone(engine)))?;
     registry.register(records::propose(Arc::clone(engine)))?;
     registry.register(records::withdraw(Arc::clone(engine)))?;

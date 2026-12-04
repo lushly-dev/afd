@@ -144,6 +144,15 @@ fn main() -> ExitCode {
         }
         _ => {}
     }
+    // Only the person settles a send of unknown outcome (the app's amendment,
+    // E7). With no terminal on standard input it is refused before the store
+    // is opened, since opening it marks an interrupted send `unknown`.
+    if args.first().map(String::as_str) == Some(loam_mail::outbound::SETTLE)
+        && !std::io::stdin().is_terminal()
+    {
+        println!("{}", loam_mail::outbound::refused_without_a_terminal());
+        return ExitCode::from(loam_mail::cli::EXIT_FAILED);
+    }
     let registry = match loam_mail::registry(&engine) {
         Ok(registry) => registry,
         Err(broken) => {

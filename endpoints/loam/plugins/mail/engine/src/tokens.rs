@@ -153,7 +153,7 @@ pub fn approval_summary(command: &str, input: &serde_json::Value) -> Option<Stri
                     "Make a token named \"{name}\", for an agent to reach your mail over MCP while `loam-mail serve` runs"
                 )),
                 TokenRole::Approver => Some(format!(
-                    "Make an approver token named \"{name}\". Whoever holds it can send mail, unsubscribe, approve agents' proposals and decide on senders from this computer, with no limit, while `loam-mail serve` runs and until you revoke it. The engine cannot check that you were asked: give it only to Loam, which asks you before each one."
+                    "Make an approver token named \"{name}\". Whoever holds it can send mail, unsubscribe, approve agents' proposals and decide on senders from this computer, with no limit, while `loam-mail serve` runs and until you revoke it. The engine cannot check that you were asked: give it only to Loam, which asks you before each one. Its holder can also say whether a send of unknown outcome went, which cannot be undone."
                 )),
             }
         }
@@ -476,5 +476,23 @@ mod tests {
         assert!(summary.contains("with no limit"));
         assert!(summary.contains("The engine cannot check that you were asked"));
         assert!(approval_summary(CREATE, &json!({ "name": "loam", "role": "unknown" })).is_none());
+    }
+
+    /// The app's amendment, E7: an approver token also settles a send of
+    /// unknown outcome, which Loam does not hold for approval, so the
+    /// summary says so apart from what Loam asks before.
+    #[test]
+    fn approver_summary_names_settling_an_unknown_send() {
+        let summary = approval_summary(CREATE, &json!({ "name": "loam", "role": "approver" }))
+            .expect("approver summary");
+        assert!(
+            summary.ends_with(
+                "which asks you before each one. Its holder can also say whether a send of unknown outcome went, which cannot be undone."
+            ),
+            "{summary}"
+        );
+        let agent = approval_summary(CREATE, &json!({ "name": "claude", "role": "agent" }))
+            .expect("agent summary");
+        assert!(!agent.contains("unknown outcome"), "{agent}");
     }
 }

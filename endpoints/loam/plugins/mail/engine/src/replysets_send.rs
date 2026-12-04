@@ -82,7 +82,12 @@ pub(super) fn unsendable(
     match detail.set.state {
         ReplySetState::Sending => return Some(send_refusal(id, ReplySetSendRefusal::Sending)),
         ReplySetState::Sent => return Some(send_refusal(id, ReplySetSendRefusal::Sent)),
-        ReplySetState::Unknown => return Some(send_refusal(id, ReplySetSendRefusal::Unknown)),
+        ReplySetState::Unknown => {
+            return Some(send_refusal(
+                id,
+                ReplySetSendRefusal::Unknown(detail.unknown_attempt()),
+            ));
+        }
         ReplySetState::Open | ReplySetState::Partial => {}
     }
     if let Some(expected) = expected
@@ -95,7 +100,10 @@ pub(super) fn unsendable(
         .iter()
         .any(|r| r.send_state == ReplySendState::Unknown)
     {
-        return Some(send_refusal(id, ReplySetSendRefusal::Unknown));
+        return Some(send_refusal(
+            id,
+            ReplySetSendRefusal::Unknown(detail.unknown_attempt()),
+        ));
     }
     let missing = detail
         .replies
@@ -484,9 +492,10 @@ impl CommandHandler for SendReplySet {
                                 ("remaining".to_string(), json!(remaining)),
                                 ("recordSaved".to_string(), json!(record_saved)),
                             ]))
-                            .with_suggestion(
-                                "Check your Sent mailbox and mail-status before deciding how to proceed; this send is never retried.",
-                            ),
+                            .with_suggestion(crate::outbound::settle_suggestion(
+                                crate::outbound::CHECK_SENT,
+                                Some(outbound_id),
+                            )),
                     );
                 }
             }

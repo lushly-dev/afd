@@ -416,8 +416,9 @@ pub enum ReplySetRefusal {
     Sending,
     /// The set has already been sent.
     Sent,
-    /// The set had an unknown send outcome and is locked.
-    Unknown,
+    /// The set had an unknown send outcome and is locked: the attempt of
+    /// its first reply of unknown outcome, read with the set.
+    Unknown(Option<i64>),
     /// The named question does not belong to this set.
     QuestionNotFound(i64),
     /// The named reply does not belong to this set.
@@ -440,8 +441,9 @@ pub enum ReplySetSendRefusal {
     Sending,
     /// Already sent.
     Sent,
-    /// Previous send ended with an unknown outcome.
-    Unknown,
+    /// Previous send ended with an unknown outcome: the attempt of its
+    /// first reply of unknown outcome, read with the set.
+    Unknown(Option<i64>),
     /// Revision does not match the previewed revision (`PREVIEW_CHANGED`).
     Changed {
         /// Current revision.
@@ -1157,7 +1159,9 @@ impl Store {
         match current.set.state {
             ReplySetState::Sending => return Ok(Err(ReplySetRefusal::Sending)),
             ReplySetState::Sent => return Ok(Err(ReplySetRefusal::Sent)),
-            ReplySetState::Unknown => return Ok(Err(ReplySetRefusal::Unknown)),
+            ReplySetState::Unknown => {
+                return Ok(Err(ReplySetRefusal::Unknown(current.unknown_attempt())));
+            }
             ReplySetState::Open | ReplySetState::Partial => {}
         }
         if current.set.revision != expected_revision {
@@ -1305,7 +1309,9 @@ impl Store {
         match current.set.state {
             ReplySetState::Sending => return Ok(Err(ReplySetRefusal::Sending)),
             ReplySetState::Sent => return Ok(Err(ReplySetRefusal::Sent)),
-            ReplySetState::Unknown => return Ok(Err(ReplySetRefusal::Unknown)),
+            ReplySetState::Unknown => {
+                return Ok(Err(ReplySetRefusal::Unknown(current.unknown_attempt())));
+            }
             ReplySetState::Open | ReplySetState::Partial => {}
         }
         let Some(reply) = current.replies.iter().find(|r| r.id == reply_id) else {

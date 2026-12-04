@@ -173,12 +173,9 @@ fn refusal(id: i64, why: DraftRefusal) -> CommandError {
             CommandError::new("INVALID_INPUT", format!("draft {id} has already been sent"))
                 .with_suggestion("Write a new draft with mail-draft-create.")
         }
-        DraftRefusal::Unknown => CommandError::new(
-            "SEND_OUTCOME_UNKNOWN",
+        DraftRefusal::Unknown(outbound) => crate::outbound::unknown_refusal(
             format!("a send of draft {id} ended with an unknown outcome"),
-        )
-        .with_suggestion(
-            "Check your Sent mailbox and mail-status; write a new draft if it did not go.",
+            outbound,
         ),
         DraftRefusal::PreviewTooLarge => preview_too_large(),
     }
@@ -1030,6 +1027,7 @@ mod tests {
             discarded_at: None,
             send_state: SendState::None,
             recipient_bases: Some(bases.clone()),
+            unknown_outbound: None,
         };
         let preview = draft_json(&row, Some("me@example.com"), &[], Some(&bases), true);
         assert!(preview_fits_limits(

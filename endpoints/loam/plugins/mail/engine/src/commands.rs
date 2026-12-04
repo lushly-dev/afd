@@ -532,20 +532,33 @@ impl CommandHandler for Status {
             });
             let (unknown_total, unknown_rows) = store.unknown_outbound(PROPOSALS_SHOWN)?;
             let sending_total = store.sending_outbound_count()?;
-            let outbound = json!({
-                "sending": sending_total,
-                "unknown": unknown_total,
-                "unknownSends": unknown_rows.iter().map(|row| json!({
+            let mut unknown_sends = Vec::with_capacity(unknown_rows.len());
+            for row in &unknown_rows {
+                // A reply set's attempt names its set and reply, so the person
+                // settles it by id, never by its recipients.
+                let reply = if row.kind == "replyset" {
+                    store.reply_of_attempt(row.id)?
+                } else {
+                    None
+                };
+                unknown_sends.push(json!({
                     "outbound": row.id,
                     "draft": row.draft,
                     "revision": row.draft_revision,
+                    "replyset": reply.map(|(set, _)| set),
+                    "reply": reply.map(|(_, reply)| reply),
                     "account": row.account.0,
                     "kind": row.kind,
                     "recipients": row.recipients,
                     "startedAt": row.started_at,
                     "finishedAt": row.finished_at,
                     "error": row.error,
-                })).collect::<Vec<_>>(),
+                }));
+            }
+            let outbound = json!({
+                "sending": sending_total,
+                "unknown": unknown_total,
+                "unknownSends": unknown_sends,
             });
             Ok((result, stale, screening, operations, outbound, token_counts))
         });

@@ -25,6 +25,7 @@ mod schema;
 mod screening;
 mod selections;
 mod senders;
+mod settle;
 mod stories;
 mod sync;
 mod tokens;
@@ -73,6 +74,7 @@ pub use selections::{
     MOST_SELECTIONS, SELECTION_LIFETIME, Selected, SelectionItem, SelectionQuery, SelectionRow,
 };
 pub use senders::{SenderPlace, SenderQuery, SenderRow, domain_of, sender_id};
+pub use settle::{Settled, SettledDraft, SettledReply};
 pub use stories::{
     KINDS_SHOWN, KindRow, LEAST_MESSAGES, ProposedMeta, StoryChanges, StoryCursor, StoryMessage,
     StoryMessages, StoryRow, USUAL_SHAPE,

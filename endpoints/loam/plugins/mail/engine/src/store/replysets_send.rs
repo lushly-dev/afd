@@ -55,7 +55,9 @@ impl Store {
         match detail.set.state {
             ReplySetState::Sending => return Ok(Err(ReplySetSendRefusal::Sending)),
             ReplySetState::Sent => return Ok(Err(ReplySetSendRefusal::Sent)),
-            ReplySetState::Unknown => return Ok(Err(ReplySetSendRefusal::Unknown)),
+            ReplySetState::Unknown => {
+                return Ok(Err(ReplySetSendRefusal::Unknown(detail.unknown_attempt())));
+            }
             ReplySetState::Open | ReplySetState::Partial => {}
         }
         if detail.set.revision != expected_revision {
@@ -68,7 +70,7 @@ impl Store {
             .iter()
             .any(|r| r.send_state == ReplySendState::Unknown)
         {
-            return Ok(Err(ReplySetSendRefusal::Unknown));
+            return Ok(Err(ReplySetSendRefusal::Unknown(detail.unknown_attempt())));
         }
         let missing = detail
             .replies
