@@ -446,15 +446,19 @@ impl jsonschema::Retrieve for Siblings {
     }
 }
 
-/// A validator of `memory-record.v2.json`, with the envelope it refers to (every version written
-/// since phase 5 step 5).
+/// A validator of `memory-record.v2.json`, with the envelopes a record carries: version 3, written
+/// since phase 5 step 5, and version 4, which the record schema admits from auth profiles step U3
+/// on for a confirmation proven by a declared assurance rule.
 pub fn record_validator() -> jsonschema::Validator {
     let parse = |text: &str| -> Value { serde_json::from_str(text).unwrap() };
     let record = parse(include_str!("../../../../schemas/memory-record.v2.json"));
     let envelope = parse(include_str!(
         "../../../../schemas/provenance-envelope.v3.json"
     ));
-    let siblings = [&record, &envelope]
+    let declared = parse(include_str!(
+        "../../../../schemas/provenance-envelope.v4.json"
+    ));
+    let siblings = [&record, &envelope, &declared]
         .into_iter()
         .map(|schema| (schema["$id"].as_str().unwrap().to_owned(), schema.clone()))
         .collect();
