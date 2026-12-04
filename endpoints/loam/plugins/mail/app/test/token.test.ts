@@ -13,7 +13,9 @@ import { Lists } from '../src/lists.js';
 import { OperationView } from '../src/operation.js';
 import { Reading } from '../src/reading.js';
 import { Reply } from '../src/reply.js';
+import { ScreeningView } from '../src/screening.js';
 import { Search } from '../src/search.js';
+import { StoriesView } from '../src/stories.js';
 import { WaitingView } from '../src/waiting.js';
 import { failed, listed, ok, scripted, statusOf } from './scripted.js';
 
@@ -21,13 +23,20 @@ const SRC = fileURLToPath(new URL('../src/', import.meta.url));
 const TOKEN = 'lmail_approver_SECRET0123456789';
 
 describe('A-T3: no token in the app', () => {
-	it('writes to no browser storage, cookie or log', () => {
+	it("writes to no browser storage, cookie or log, but the stories' cursor in cursor.ts (A-T10)", () => {
 		for (const name of readdirSync(SRC).filter((file) => file.endsWith('.ts'))) {
 			const text = readFileSync(`${SRC}${name}`, 'utf8');
 			expect(text, name).not.toMatch(
-				/localStorage|sessionStorage|indexedDB|document\.cookie|console\.|approvalToken|Authorization|bearer/i
+				/sessionStorage|indexedDB|document\.cookie|console\.|approvalToken|Authorization|bearer/i
 			);
+			// The one value kept across sessions, M46's stories' cursor, is written by `cursor.ts` alone.
+			if (name !== 'cursor.ts') expect(text, name).not.toMatch(/localStorage|setItem|getItem/);
 		}
+		const cursor = readFileSync(`${SRC}cursor.ts`, 'utf8');
+		// One key, written in one place.
+		expect(cursor.match(/\.setItem\(/g)).toHaveLength(1);
+		expect(cursor).toMatch(/setItem\(STORIES_CURSOR_KEY, cursor\)/);
+		expect(cursor).not.toMatch(/removeItem|clear\(/);
 	});
 
 	it('keeps no trace of a token a held refusal carried, in any view', async () => {
@@ -142,6 +151,77 @@ describe('A-T3: no token in the app', () => {
 				waiting.stories,
 				waiting.notice,
 				waiting.outcome,
+			])
+		).not.toContain(TOKEN);
+	});
+
+	it("keeps no trace of a token a held refusal carried in V4's batch, V6's Accept or V5's unsubscribe (F7g)", async () => {
+		const leaked = failed('APPROVAL_REQUIRED', 'Only the person can release it', {
+			suggestion: `Pass ${TOKEN}`,
+			details: { approvalToken: TOKEN },
+		});
+		const sender = { trust: 'content', address: 'a@example.com', name: 'A' };
+		const { client } = scripted({
+			'mail-sender-list': [ok({ senders: [{ sender: 5 }], nextCursor: null })],
+			'mail-sender-show': [
+				ok({
+					sender: 5,
+					content: sender,
+					suggestions: [{ suggestion: 9, sender: 5, decision: 'in', state: 'open' }],
+				}),
+			],
+			'mail-status': [ok(statusOf([1, 1]))],
+			'mail-message-list': [ok({ class: 'unknown', messages: [], nextCursor: null })],
+			'mail-sender-screen-batch-show': [
+				ok({
+					decisions: [{ sender: 5, decision: 'in', current: 'undecided', content: sender }],
+					digest: 'd'.repeat(43),
+				}),
+			],
+			'mail-sender-screen-batch': [leaked],
+			'mail-operation-list': [ok({ operations: [], nextCursor: null })],
+			'mail-story-list': [ok({ stories: [], nextCursor: null })],
+			'mail-story-changes': [ok({ changes: [], reset: false, more: false, nextCursor: '1.2' })],
+			'mail-story-open': [
+				ok({
+					story: { story: 3, kind: 'stream', by: 'list', messages: 1, content: { title: 'L' } },
+					messages: [{ message: 41, thread: 41, account: 1, class: 'bulk', content: {} }],
+					nextCursor: null,
+				}),
+			],
+			'mail-unsubscribe-show': [
+				ok({
+					unsubscribe: { message: 41, method: 'one-click', digest: 'u'.repeat(43), content: {} },
+				}),
+			],
+			'mail-unsubscribe': [leaked],
+		});
+		const screening = new ScreeningView(client);
+		await screening.open();
+		screening.choose(5, 'in');
+		await screening.decide();
+		const waiting = new WaitingView(client);
+		await waiting.open();
+		await waiting.acceptSuggestion(9);
+		const written: string[] = [];
+		const stories = new StoriesView(client, {
+			read: () => null,
+			write: (cursor) => written.push(cursor),
+		});
+		await stories.openStory(3);
+		await stories.unsubscribe(41);
+		for (const state of [screening, waiting, stories])
+			expect(JSON.stringify(state)).not.toContain(TOKEN);
+		expect(
+			JSON.stringify([
+				screening.notice,
+				screening.outcome,
+				screening.preview,
+				waiting.suggestions,
+				waiting.outcome,
+				stories.members,
+				stories.notice,
+				written,
 			])
 		).not.toContain(TOKEN);
 	});

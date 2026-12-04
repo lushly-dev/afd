@@ -19,7 +19,7 @@ import {
 	readAppManifest,
 } from '@lushly-dev/loam-cli';
 import { afterEach, describe, expect, it } from 'vitest';
-import { CHANGES, HELD, NEVER, READS, WRITES } from './grant.js';
+import { CHANGES, DECISIONS, HELD, NEVER, READS, WRITES } from './grant.js';
 
 const APP_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const MAIL_ROOT = join(APP_ROOT, '..');
@@ -207,7 +207,7 @@ describe('mail loam-plugin.toml', () => {
 		const calls = (appManifest.calls ?? []).flatMap((call) =>
 			call.app === 'mail' ? (call.commands ?? []) : []
 		);
-		expect(calls).toEqual([...READS, ...CHANGES, ...WRITES, ...HELD]);
+		expect(calls).toEqual([...READS, ...CHANGES, ...WRITES, ...HELD, ...DECISIONS]);
 		for (const command of calls) {
 			expect(mountTools.has(command), `${command} missing from mount/loam-app.toml`).toBe(true);
 			expect(plugin.get(command)?.expose.apps, `${command} needs expose.apps`).toBe(true);
@@ -233,6 +233,20 @@ describe('mail loam-plugin.toml', () => {
 		for (const command of HELD) {
 			expect(plugin.get(command)?.expose, command).toEqual({ agent: true, apps: true });
 			expect(plugin.get(command)?.preview, command).toBeDefined();
+		}
+		// Unsubscribe keeps the table it had before the app called it: the copilot may ask, with its preview (F7g).
+		expect(plugin.get('mail-unsubscribe')?.preview).toEqual({
+			command: 'mail-unsubscribe-show',
+			input: ['message', 'digest'],
+		});
+		// A decision on senders is the person's: held with its preview, and the app's alone, so the copilot is not
+		// given it (5.2, M49, A11; A-T14). Its preview is a read the copilot keeps.
+		for (const command of DECISIONS) {
+			expect(plugin.get(command)?.expose, command).toEqual({ apps: true });
+			expect(plugin.get(command)?.preview, command).toEqual({
+				command: 'mail-sender-screen-batch-show',
+				input: ['decisions', 'digest'],
+			});
 		}
 		// What only the app may call, once a later step adds it: E5's HTML and E7's settling (5.2, A9).
 		for (const command of ['mail-message-render', 'mail-outbound-settle'])

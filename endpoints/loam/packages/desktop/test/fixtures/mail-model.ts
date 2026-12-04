@@ -24,6 +24,8 @@ interface Message {
 export interface MailModelRequest {
 	/** Whether the request offered tools: a unit's composer is offered none. */
 	tools: boolean;
+	/** The names of the tools it offered, so a test can say what the copilot could never call. */
+	toolNames: string[];
 	/** The script the turn's last person message named, or `compose` for a unit's composer. */
 	asked: string;
 	messages: Message[];
@@ -150,6 +152,15 @@ function next(body: Record<string, unknown>, asked: string, results: string[]): 
 	return script?.(results) ?? { text: script ? 'Done.' : 'No script' };
 }
 
+/** The function names a request's Chat Completions `tools` offered. */
+function namesOf(tools: unknown): string[] {
+	if (!Array.isArray(tools)) return [];
+	return tools.flatMap((tool) => {
+		const named = (tool as { function?: { name?: unknown } } | null)?.function?.name;
+		return typeof named === 'string' ? [named] : [];
+	});
+}
+
 const chunk = (value: unknown) => `data: ${JSON.stringify(value)}\n\n`;
 
 function answer(step: Step, response: ServerResponse, turn: number): void {
@@ -208,6 +219,7 @@ export async function startMailModel(): Promise<MailModel> {
 			const { asked, results } = read(body);
 			requests.push({
 				tools: Array.isArray(body.tools) && body.tools.length > 0,
+				toolNames: namesOf(body.tools),
 				asked,
 				messages: (Array.isArray(body.messages) ? body.messages : []) as Message[],
 			});

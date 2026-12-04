@@ -41,7 +41,9 @@ labels = "per-part"
 approvals = "shell"
 expose = { agent = true, palette = true }
 
-# All four person-approved commands released over MCP (plugin.spec.md sections 5.1 and 12.2):
+# All five person-approved commands released over MCP (plugin.spec.md sections 5.1 and 12.2). The
+# fifth, `mail-sender-screen-batch` (the app's amendment, E3 and 5.2), is named for `apps` alone: a
+# decision on senders is the person's, so the copilot is not given it (M49, A11).
 [engine.mount.commands."mail-operation-approve"]
 expose = { agent = true, apps = true }
 preview = { command = "mail-operation-show", input = ["operation", "digest"] }
@@ -58,12 +60,16 @@ preview = { command = "mail-unsubscribe-show", input = ["message", "digest"] }
 expose = { agent = true, apps = true }
 preview = { command = "mail-replyset-preview", input = ["replyset", "revision"] }
 
+[engine.mount.commands."mail-sender-screen-batch"]
+expose = { apps = true }
+preview = { command = "mail-sender-screen-batch-show", input = ["decisions", "digest"] }
+
 # Fresh-context unit submission (agent-only).
 [engine.mount.commands."mail-replyset-submit"]
 expose = { agent = true }
 
 # Commands the native mail app (`mailapp`) calls through its `calls` grant (the app's amendment, 5.1
-# and 5.2; the held four above are among them). A command named here takes its exposure from its own
+# and 5.2; the held five above are among them). A command named here takes its exposure from its own
 # table alone, so each read keeps `agent` and `palette`, which the instance gives every unnamed
 # command, beside `apps`.
 [engine.mount.commands."mail-status"]
@@ -127,6 +133,9 @@ expose = { agent = true, palette = true, apps = true }
 expose = { agent = true, palette = true, apps = true }
 
 [engine.mount.commands."mail-replyset-preview"]
+expose = { agent = true, palette = true, apps = true }
+
+[engine.mount.commands."mail-sender-screen-batch-show"]
 expose = { agent = true, palette = true, apps = true }
 
 # The changes the mail app makes (the app's amendment, 4.1, F7c). Named for `apps` alone (M49): no

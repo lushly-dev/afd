@@ -10,8 +10,9 @@
  * nothing; a send the copilot asks for, and one the person makes by pressing Send in the mail app, are each asked
  * once in the shell with the engine's own preview and sent once on the person's confirm, to the thread's sender; a
  * reply set's units are each composed from only their own message, and the conversation never sees either; the reply
- * set's send is asked with the engine's slim preview (D175) and sends each reply once on confirm; no
- * approval token or bearer reaches the page, its storage or the app's log. What it does not prove: a model's
+ * set's send is asked with the engine's slim preview (D175) and sends each reply once on confirm; V4's batch of sender
+ * decisions (the mail app's amendment, A-T14) is asked once in the slot with its preview, fits 19 senders and refuses
+ * 20, and is never offered to the copilot; no approval token or bearer reaches the page, its storage or the app's log. What it does not prove: a model's
  * judgment (its scripts choose for it), the hold's ordering or a changed preview (the kernel's units over `mailfix`),
  * the engine's own rules (its tests and scenarios), or any of this on Windows, where `test-world` is refused and
  * `vitest.desktop.config.ts` leaves this file out, or macOS, whose suite is `test:macos`. Every wait is a poll with a deadline.
@@ -69,6 +70,7 @@ const MAIL_APP_READS = [
 	'mail-unsubscribe-show',
 	'mail-replyset-show',
 	'mail-replyset-preview',
+	'mail-sender-screen-batch-show',
 ];
 
 /** The changes the mail app makes, each exposed to apps alone (its amendment, 5.2 and M49; steps F7c and F7e). */
@@ -126,6 +128,11 @@ async function deployment(): Promise<string> {
 			...held('mail-draft-send', 'mail-draft-show', ['draft', 'revision']),
 			...held('mail-unsubscribe', 'mail-unsubscribe-show', ['message', 'digest']),
 			...held('mail-replyset-send', 'mail-replyset-preview', ['replyset', 'revision']),
+			// The fifth, for the mail app alone (the engine's E3; the app's amendment, 4 and M49): never the copilot's.
+			...command('mail-sender-screen-batch', [
+				'expose = { apps = true }',
+				'preview = { command = "mail-sender-screen-batch-show", input = ["decisions", "digest"] }',
+			]),
 			...command('mail-replyset-submit', ['expose = { agent = true }']),
 			// The mail app's reads and its reply, as the plugin's README entry names them (its amendment, 5.2).
 			...MAIL_APP_READS.flatMap(reachable),
@@ -915,6 +922,126 @@ describe('P5-A9: mail on the desktop, against the real engine', () => {
 			state
 		);
 		expect(await inboxHas(1)).toBe(true);
+		expect(await prompts()).toEqual([]);
+		expect(await pending()).toEqual([]);
+	});
+
+	it("A-T14: V4's batch is asked once in the slot with its preview, 19 senders fit and 20 are refused, and the copilot is never offered it", async () => {
+		// The copilot is offered the preview's read but never the batch itself (M49, A11): a turn of its own, which no
+		// script answers, so this test needs no other test's requests.
+		const asked = model.requests.length;
+		const { turn: plain } = await turn('say hello');
+		expect(plain.calls).toEqual([]);
+		const offered = model.requests.slice(asked).filter((each) => each.tools);
+		expect(offered.length).toBeGreaterThan(0);
+		for (const request of offered) {
+			expect(request.toolNames).toContain('mail-sender-screen-batch-show');
+			expect(request.toolNames).not.toContain('mail-sender-screen-batch');
+		}
+		// Nor can an agent call it: the kernel refuses a command its entry does not expose to agents, before the engine.
+		const forged = await agentCall('mail-sender-screen-batch', {
+			decisions: [{ sender: 1, decision: 'in' }],
+			digest: 'A'.repeat(43),
+		});
+		expect(forged.error?.code).toBe('COMMAND_NOT_EXPOSED');
+		expect(await prompts()).toEqual([]);
+		expect(await pending()).toEqual([]);
+
+		const waiting = dataOf<{ senders: Array<{ sender: number }> }>(
+			await call('mail-sender-list', { waiting: true, limit: 100 })
+		).senders.map((each) => each.sender);
+		// `loam-desktop` seeds about forty unknown senders: enough for the twentieth.
+		expect(waiting.length).toBeGreaterThanOrEqual(20);
+		const twenty = waiting.slice(0, 20);
+		const nineteen = twenty.slice(0, 19);
+		// The engine's limit (E3's MOST_DECISIONS): twenty is refused before any store read, nineteen fit.
+		const tooMany = await call('mail-sender-screen-batch-show', {
+			decisions: twenty.map((sender) => ({ sender, decision: 'in' })),
+		});
+		expect(tooMany.error?.code).toBe('INVALID_INPUT');
+		const fits = dataOf<{ decisions: unknown[]; digest: string }>(
+			await call('mail-sender-screen-batch-show', {
+				decisions: nineteen.map((sender) => ({ sender, decision: 'in' })),
+			})
+		);
+		expect(fits.decisions).toHaveLength(19);
+		expect(fits.digest).toMatch(/^[A-Za-z0-9_-]{43}$/);
+
+		dataOf(await call('app-open', { instance: 'mailapp' }));
+		const state = () => inMailApp<string>('state');
+		await until(() => inMailApp<boolean>('found'), 'the mail app', 30_000, state);
+		await press('.nav-screening');
+		const screenIn = (sender: number) =>
+			`.screen-sender .decide-in[aria-label="Screen in sender ${sender}"]`;
+		for (const sender of twenty) {
+			await until(
+				() => inMailApp<boolean>('enabled', screenIn(sender)),
+				`Screen in for sender ${sender}`,
+				30_000,
+				state
+			);
+			await press(screenIn(sender));
+		}
+		// A twentieth pick is refused in the app, before any call: nothing is asked.
+		await press('.decide');
+		await until(
+			async () =>
+				((await inMailApp<string>('text', '.view-notice')) ?? '').includes('at most 19')
+					? true
+					: undefined,
+			'the app to refuse twenty senders',
+			30_000,
+			state
+		);
+		expect(await prompts()).toEqual([]);
+		expect(await pending()).toEqual([]);
+
+		// Without the twentieth, the nineteen are asked once in the slot with the batch's preview.
+		await press(screenIn(twenty[19] as number));
+		await press('.decide');
+		const prompt = await until(
+			async () => (await prompts())[0],
+			'the slot asking to decide on nineteen senders',
+			30_000,
+			state
+		);
+		expect(prompt.for).toMatchObject({
+			command: 'mail-sender-screen-batch',
+			preview: { command: 'mail-sender-screen-batch-show' },
+		});
+		const shown = (prompt.for?.preview?.data ?? {}) as { decisions?: Array<{ sender: number }> };
+		expect(shown.decisions?.map((each) => each.sender).sort((a, b) => a - b)).toEqual(
+			[...nineteen].sort((a, b) => a - b)
+		);
+		expect(await prompts()).toHaveLength(1);
+		expect(await pending()).toEqual([]);
+		const before = dataOf<{ decision?: { decision?: string } | null }>(
+			await call('mail-sender-show', { sender: nineteen[0] })
+		);
+		expect(before.decision?.decision ?? 'undecided').toBe('undecided');
+
+		dataOf(await call('overlay-dismiss', { overlayId: prompt.overlayId, result: 'confirm' }));
+		await until(
+			async () =>
+				((await inMailApp<string>('text', '.screening-outcome')) ?? '').startsWith(
+					'Decided on 19 senders'
+				)
+					? true
+					: undefined,
+			'the app to say the nineteen were decided',
+			30_000,
+			state
+		);
+		for (const sender of nineteen) {
+			const after = dataOf<{ decision?: { decision?: string } | null }>(
+				await call('mail-sender-show', { sender })
+			);
+			expect(after.decision?.decision, `sender ${sender}`).toBe('in');
+		}
+		const left = dataOf<{ decision?: { decision?: string } | null }>(
+			await call('mail-sender-show', { sender: twenty[19] })
+		);
+		expect(left.decision?.decision ?? 'undecided').toBe('undecided');
 		expect(await prompts()).toEqual([]);
 		expect(await pending()).toEqual([]);
 	});

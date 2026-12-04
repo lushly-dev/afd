@@ -849,7 +849,12 @@ expose = { agent = true, palette = true, apps = true }
 [apps.mail.commands."mail-draft-show"]
 expose = { agent = true, palette = true, apps = true }
 
-# The four released commands, each with its preview.
+# The batch's preview, which the mail app reads before it asks (the app's amendment, E3).
+[apps.mail.commands."mail-sender-screen-batch-show"]
+expose = { agent = true, palette = true, apps = true }
+
+# The five released commands, each with its preview (the fifth, from the app's amendment's E3, for the
+# mail app alone: its `expose` names `apps` and not `agent`).
 [apps.mail.commands."mail-draft-send"]
 expose = { agent = true, apps = true }
 preview = { command = "mail-draft-show", input = ["draft", "revision"] }
@@ -865,6 +870,10 @@ preview = { command = "mail-unsubscribe-show", input = ["message", "digest"] }
 [apps.mail.commands."mail-operation-approve"]
 expose = { agent = true, apps = true }
 preview = { command = "mail-operation-show", input = ["operation", "digest"] }
+
+[apps.mail.commands."mail-sender-screen-batch"]
+expose = { apps = true }
+preview = { command = "mail-sender-screen-batch-show", input = ["decisions", "digest"] }
 
 # The unit's submit, which 7.3 requires the entry to name. Only the composer calls it.
 [apps.mail.commands."mail-replyset-submit"]

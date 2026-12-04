@@ -9,9 +9,12 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { decidedLines, previewLine } from '../src/decisions.js';
 import { Lists } from '../src/lists.js';
 import { factsOf, Reading, recordOf } from '../src/reading.js';
+import { blockedRowOf, ScreeningView, senderRowOf } from '../src/screening.js';
 import { Search } from '../src/search.js';
+import { aboutOf, StoriesView, storyRowOf, unsubscribeLinesOf } from '../src/stories.js';
 import { bodyText, escapeOf, linkOf, oneLine, who, whoListed } from '../src/text.js';
 import { proposalViewOf, storyViewOf, suggestionViewOf } from '../src/waiting.js';
 import { listed, ok, scripted, statusOf } from './scripted.js';
@@ -348,6 +351,117 @@ describe('A-T2: each view shows hostile content as text', () => {
 		expect(story.about).toBe('Proposed situation story by an agent (bot[U+0007]) · 1 message');
 	});
 
+	it('V4 and V5: senders, previews, decisions, mail waiting, stories, members and unsubscribes escape hostile content and show sender addresses', async () => {
+		const sender = { trust: 'content', name: HOSTILE, address: `desk${RLO}@evil.example` };
+		const line = `${SHOWN} <desk[U+202E]@evil.example>`;
+		expect(senderRowOf({ sender: 5, content: sender }).senderLine).toBe(line);
+		expect(
+			blockedRowOf({
+				sender: 6,
+				blockedAt: 1,
+				by: { kind: 'person' },
+				content: { address: HOSTILE },
+			}).address
+		).toBe(SHOWN);
+		expect(
+			previewLine({
+				sender: 5,
+				decision: 'in',
+				current: `x${BEL}`,
+				changes: 1,
+				written: 0,
+				content: sender,
+			})
+		).toBe(`${line} · Screen in (now x[U+0007]) · 1 held message changes class · never written to`);
+		expect(
+			decidedLines(
+				{ decisions: [{ sender: 5, decision: 'out', previous: `y${ZWSP}` }] },
+				new Map([[5, line]])
+			)
+		).toEqual([`${line}: was y[U+200B], now blocked`]);
+
+		const { client } = scripted({
+			'mail-sender-list': [ok({ senders: [], nextCursor: null })],
+			'mail-status': [ok(statusOf([1, 1]))],
+			'mail-message-list': [
+				ok({
+					messages: [
+						{ message: 1, thread: 1, content: { sender, subject: HOSTILE, snippet: HOSTILE } },
+					],
+					nextCursor: null,
+				}),
+			],
+			'mail-story-open': [
+				ok({
+					story: {
+						story: 2,
+						kind: 'stream',
+						by: 'list',
+						messages: 1,
+						content: { trust: 'content', title: HOSTILE, listId: HOSTILE, senderAddress: HOSTILE },
+					},
+					kindsShown: [{ kind: 'k', messages: 1, content: { subject: HOSTILE } }],
+					messages: [
+						{
+							message: 3,
+							thread: 3,
+							account: 1,
+							class: 'bulk',
+							content: { sender, subject: HOSTILE, snippet: HOSTILE, passage: HOSTILE },
+						},
+					],
+					nextCursor: null,
+				}),
+			],
+		});
+		const screening = new ScreeningView(client);
+		await screening.open();
+		expect(screening.mail[0]).toMatchObject({ sender: line, subject: SHOWN, snippet: SHOWN });
+
+		const stories = new StoriesView(client, { read: () => null, write: () => {} });
+		await stories.openStory(2);
+		expect(stories.card).toMatchObject({
+			title: SHOWN,
+			from: [`List: ${SHOWN}`, `Sender: ${SHOWN}`],
+			kinds: [`1 message like “${SHOWN}”`],
+		});
+		expect(stories.members[0]).toMatchObject({
+			sender: line,
+			subject: SHOWN,
+			snippet: SHOWN,
+			passage: SHOWN,
+		});
+		expect(
+			storyRowOf(
+				{ story: 4, kind: 'stream', by: 'list', messages: 1, content: { title: HOSTILE } },
+				false
+			).title
+		).toBe(SHOWN);
+		expect(
+			aboutOf({
+				story: 4,
+				kind: `situation${RLO}`,
+				by: 'proposed',
+				proposer: { kind: 'agent', name: `bot${BEL}` },
+				messages: 1,
+			})
+		).toBe('Proposed situation[U+202E] by an agent (bot[U+0007]) · 1 message');
+		expect(
+			unsubscribeLinesOf({
+				message: 3,
+				method: 'one-click',
+				digest: 'u'.repeat(43),
+				account: { id: 1, address: `me${ZWSP}@example.com` },
+				content: { target: HOSTILE, listId: HOSTILE, sender },
+			})
+		).toEqual([
+			`By a one-click request to ${SHOWN}`,
+			`List: ${SHOWN}`,
+			`From: ${line}`,
+			'Sent from your account me[U+200B]@example.com',
+		]);
+	});
+
 	it('words only the facts the engine vouches for', () => {
 		expect(factsOf({ authentication: null }, 'known')).toEqual([
 			'From someone you have written to',
@@ -376,7 +490,15 @@ describe('A-T2: the views bind only text', () => {
 	});
 
 	it("every interpolation in the views' templates is a binding, a directive or a template, never a string", () => {
-		const views = sources.find((source) => source.name === 'views.ts')?.text ?? '';
+		// `views.ts` and the templates beside it (`views-parts.ts`, F7g's `views-screening.ts` and `views-stories.ts`).
+		const templates = sources.filter((source) => /^views(?:-[a-z]+)?\.ts$/.test(source.name));
+		expect(templates.map((source) => source.name).sort()).toEqual([
+			'views-parts.ts',
+			'views-screening.ts',
+			'views-stories.ts',
+			'views.ts',
+		]);
+		const views = templates.map((source) => source.text).join('\n');
 		const holes = [...views.matchAll(/\$\{\s*([^\s(}]*)/g)].map((found) => found[1] ?? '');
 		expect(holes.length).toBeGreaterThan(20);
 		// A hole inside a binding's own string (`thread/${r.thread}`) names the binding's parameter.

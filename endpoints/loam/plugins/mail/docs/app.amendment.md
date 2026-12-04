@@ -283,6 +283,11 @@ files (`--tag slice --tag f7c`).
 `remove-agent-claim` (13 steps) pass against `loam-mail test-world` on `mail-f-base`, and run in
 `loam-plugins.yml` alongside `slice` and `f7c` (`--tag slice --tag f7c --tag f7e`).
 
+**Added by F7g** on 2026-12-04: `act-on-a-stream` and `screen-senders`, tagged `f7g`, join the others
+in `loam-plugins.yml` (`--tag f7g`). F7g did not run them again locally: it was built on Windows,
+where `loam-mail test-world` is refused. F7a's run above passed `act-on-a-stream` and stopped
+`screen-senders` at E3, which F7f has since built; this pull request adds both to CI.
+
 ### 3.3 Reviewed and walked
 
 Two independent readers, Gemini 4 Neon (`high`) and Claude Opus 5.5 (`high`), each given the
@@ -695,7 +700,7 @@ needs them.
 | F7d | **Engine: an approver dismisses** (E4). Built ([#3663](https://github.com/lushly-dev/afd/issues/3663)), with the engine's 7.3, 9.4 and 11 amended and its tests in `engine/tests/f7d_*.rs` | Q3 (b) |
 | F7e | **Waiting for you** (V6): proposals with their preview, approve and dismiss; sender suggestions; proposed stories and records removed (job 11); the counts in V1; A-T5 on the desktop suite, with a guarded account in `loam-desktop`'s seed so that a change and its undo are both over the limit. Built ([#3709](https://github.com/lushly-dev/afd/issues/3709)) | F7c; F7d under Q3 (b) |
 | F7f | **Engine: sender decisions in a batch** (E3), with phase 5's 7.2 amended (N2); trust review. Built ([#4058](https://github.com/lushly-dev/afd/issues/4058)), with the engine's 7.3, 11 and 12.3, the plugin's M31 and 5.1, and its tests in `engine/tests/f7f_*.rs` | Q1 (c) |
-| F7g | **Screening and stories** (V4, V5): the queue and its decisions, Q1's accept path in V6, stories with changes since the stories' cursor (`localStorage` until N5), acting on a story, unsubscribing; A-T10, A-T14 | F7c; F7f under Q1 (c) |
+| F7g | **Screening and stories** (V4, V5): the queue and its decisions, Q1's accept path in V6, stories with changes since the stories' cursor (`localStorage` until N5), acting on a story, unsubscribing; A-T10, A-T14. Built ([#4098](https://github.com/lushly-dev/afd/issues/4098)): V4 and V6's Accept share one path (`decisions.ts`) that refuses more than 19 picks before any call and reads 5.3's outcomes; V4 dismisses any open suggestion it shows, as E4 lets an approver; a batch whose answer is not known (`MOUNT_UNREACHABLE`) is section 8's "anything else", whose Retry only reads again; the cursor's key is `mailapp:mail:stories-cursor`, written by `cursor.ts` alone, and a cursor the engine refuses is dropped and read from now; an unsubscribe asked in the shell or of unknown outcome is read against `mail-status`'s `outbound` (`unknownSends`) and never sent again; a member more than one account holds offers no Unsubscribe, saying so, until `mail-unsubscribe`'s preview can name the account (N6); Loam's entry gains the batch for apps alone and its preview for the agent, the palette and apps (M31, plugin 5.1); A-T14's desktop half is in `packages/desktop/test/mail.test.ts` | F7c; F7f under Q1 (c) |
 | F7h | **Engine: settling a send of unknown outcome** (E7); trust review | F7a |
 | F7i | **Writing** (V8): new messages, the drafts list, discard and restore, recipients' bases, the draft's count at the shell's ceiling pinned; snooze and the snoozed list; settling an unknown send in V1; A-T15 | F7a, F7h |
 | Loam N6 | **A preview's optional keys** (N6), Loam's pull request | Loam's amendment |

@@ -5,7 +5,8 @@
  * (`mail-sender-list { suggested: true }` + `mail-sender-show`), and proposed stories (`mail-story-list`, filtered to
  * `proposed`). Proposals can be approved (held, `mail-operation-approve` with 5.3's outcomes) or dismissed
  * (`mail-operation-dismiss`, E4); sender suggestions and proposed stories can be dismissed (`mail-sender-dismiss`, E4;
- * `mail-story-dismiss`). Q1 (c)'s accept path for suggestions joins in F7g once F7f adds `mail-sender-screen-batch`.
+ * `mail-story-dismiss`). Q1 (c)'s accept path (F7g): Accept sends a suggestion's decision through the same held batch
+ * as V4, `mail-sender-screen-batch` after its preview `mail-sender-screen-batch-show` (`decisions.ts`, 5.3).
  */
 
 import type { CommandResult } from '@lushly-dev/loam-sdk';
@@ -16,6 +17,7 @@ import {
 	type PreviewPlace,
 	verbsOf,
 } from './changes.js';
+import { type Decided, decideSenders, inboxOutcome } from './decisions.js';
 import { type Explained, explain } from './errors.js';
 import type { MailClient } from './reply.js';
 import { dateOf, oneLine, who } from './text.js';
@@ -117,6 +119,14 @@ export interface WaitingSuggestion {
 	senderLine: string;
 	/** Engine fact: what decision was suggested. */
 	decision: string;
+	/** The suggested decision as the engine names it (`in` or `out`), which Accept sends (Q1 (c)). */
+	suggested: string;
+	/** Whether Accept is offered: a suggestion of in or out. */
+	canAccept: boolean;
+	/** Inbox confirmation id while the person's answer to an Accept waits in Loam's inbox. */
+	notification: string | null;
+	/** What Accept would change, as `mail-sender-screen-batch-show` gives it and Loam asks to confirm (5.3). */
+	preview: string[];
 	/** Engine fact: who suggested it. */
 	proposer: string;
 	/** Engine facts: sender history and class counts. */
@@ -272,9 +282,13 @@ export function suggestionViewOf(
 		sender: sender.sender,
 		senderLine: who(sender.content),
 		decision,
+		suggested: suggestion.decision,
+		canAccept: suggestion.decision === 'in' || suggestion.decision === 'out',
 		proposer: `Suggested by ${proposerOf(suggestion.proposer)}`,
 		facts: parts.join(' · '),
 		acting: false,
+		notification: null,
+		preview: [],
 		note: '',
 	};
 }
@@ -305,6 +319,15 @@ export class WaitingView {
 	#token = 0;
 	/** Pending inbox confirmation ids kept across close/open so reopening V6 reads their outcome (5.3). */
 	readonly #pendingNotifications = new Map<number, string>();
+	/** Accepts whose answer waits in Loam's inbox, by suggestion, kept across close/open as proposals' are (5.3). */
+	readonly #pendingAccepts = new Map<
+		number,
+		{ notification: string; names: Map<number, string>; sender: number }
+	>();
+	/** The action running, so only it releases `acting`: a held call keeps V6 busy even after it is left (5.3). */
+	#action = 0;
+	/** The V6 opening the running action began in: a V6 opened since reads itself while it runs. */
+	#actionEpoch = -1;
 
 	loading = false;
 	acting = false;
@@ -324,6 +347,11 @@ export class WaitingView {
 		changes?.guardWith(() => this.acting);
 	}
 
+	/** Whether an answer V6 asked for still waits, so M45's focus and tick read V6 again (5.3). */
+	get outstanding(): boolean {
+		return this.#pendingNotifications.size > 0 || this.#pendingAccepts.size > 0;
+	}
+
 	/** Opens V6 from a clean slate and reads all three waiting lists. */
 	async open(): Promise<void> {
 		this.#epoch++;
@@ -336,11 +364,13 @@ export class WaitingView {
 		await this.refresh();
 	}
 
-	/** Leaves V6 so any in-flight read drops its result; pending inbox confirmation ids stay for reopen (5.3). */
+	/**
+	 * Leaves V6 so any in-flight read drops its result; pending inbox confirmation ids stay for reopen (5.3). An action
+	 * still out keeps V6 busy until it ends, and a held call's outcome is recorded whenever it comes.
+	 */
 	close(): void {
 		this.#epoch++;
 		this.loading = false;
-		this.acting = false;
 		this.notice = null;
 		this.outcome = '';
 		this.storiesNote = '';
@@ -355,10 +385,10 @@ export class WaitingView {
 	 * still-open proposals and checking `confirmation-get` for them (5.3). One section failing leaves the others shown.
 	 */
 	async refresh(): Promise<void> {
-		if (this.acting) return;
+		if (this.#busyHere()) return;
 		const epoch = this.#epoch;
 		const token = ++this.#token;
-		const current = () => epoch === this.#epoch && token === this.#token && !this.acting;
+		const current = () => epoch === this.#epoch && token === this.#token && !this.#busyHere();
 		this.loading = true;
 		this.#changed();
 		try {
@@ -388,6 +418,15 @@ export class WaitingView {
 				}
 			}
 
+			// And any Accept answered in the inbox since (Q1 (c), 5.3).
+			for (const [suggestion, pending] of [...this.#pendingAccepts]) {
+				const settled = await inboxOutcome(this.#client, pending.notification, pending.names);
+				if (!current()) return;
+				if (!settled) continue;
+				this.#pendingAccepts.delete(suggestion);
+				this.outcome = acceptedText(settled);
+			}
+
 			const [proposalsRes, suggestionsRes, storiesRes] = await Promise.all([
 				this.#readProposals(this.#pendingNotifications),
 				this.#readSuggestions(),
@@ -404,7 +443,18 @@ export class WaitingView {
 				}
 			} else firstError ??= proposalsRes.failed;
 			if ('items' in suggestionsRes) {
-				this.suggestions = suggestionsRes.items;
+				const waitingOn = this.#acceptingSenders();
+				this.suggestions = suggestionsRes.items.map((item) => {
+					const pending = this.#pendingAccepts.get(item.suggestion);
+					if (pending)
+						return {
+							...item,
+							notification: pending.notification,
+							note: 'Waiting for your answer in the inbox',
+						};
+					// Another suggestion on a sender whose Accept waits: nothing is asked twice for one sender.
+					return waitingOn.has(item.sender) ? { ...item, canAccept: false } : item;
+				});
 				if (suggestionsRes.failed) firstError ??= suggestionsRes.failed;
 			} else firstError ??= suggestionsRes.failed;
 			if ('items' in storiesRes) {
@@ -536,6 +586,8 @@ export class WaitingView {
 		const item = this.proposals.find((each) => each.operation === operation);
 		if (!item || item.acting || this.acting || this.#changes?.busy) return;
 		const epoch = this.#epoch;
+		const action = ++this.#action;
+		this.#actionEpoch = epoch;
 		// Supersede any in-flight `refresh()` so it cannot overwrite the settled or pending state.
 		this.#token++;
 		this.loading = false;
@@ -575,15 +627,18 @@ export class WaitingView {
 				operation,
 				digest: fresh.digest,
 			});
-			if (this.#epoch !== epoch) return;
+			// Once asked, its outcome is recorded whatever the person opened since: a settled change for Undo, an inbox
+			// answer to read on reopening (5.3).
 			if (result.success && result.data) {
 				this.#settleProposal(operation, result.data);
 				return;
 			}
 			const code = result.error?.code ?? '';
 			const details = result.error?.details as { notification?: string } | undefined;
-			if (code === 'CONFIRMATION_PENDING' && typeof details?.notification === 'string') {
+			if (code === 'CONFIRMATION_PENDING' && typeof details?.notification === 'string')
 				this.#pendingNotifications.set(operation, details.notification);
+			if (this.#epoch !== epoch) return;
+			if (code === 'CONFIRMATION_PENDING' && typeof details?.notification === 'string') {
 				this.#putProposal(operation, {
 					acting: false,
 					notification: details.notification,
@@ -617,12 +672,13 @@ export class WaitingView {
 			}
 			this.#putProposal(operation, { acting: false, notification: null, note: said.text });
 		} finally {
-			if (this.#epoch === epoch) {
-				if (this.proposals.some((each) => each.operation === operation && each.acting))
-					this.#putProposal(operation, { acting: false });
-				this.acting = false;
-				this.#changed();
-			}
+			if (
+				this.#epoch === epoch &&
+				this.proposals.some((each) => each.operation === operation && each.acting)
+			)
+				this.#putProposal(operation, { acting: false });
+			if (action === this.#action) this.acting = false;
+			this.#changed();
 		}
 	}
 
@@ -631,6 +687,8 @@ export class WaitingView {
 		const item = this.proposals.find((each) => each.operation === operation);
 		if (!item || item.acting || this.acting || this.#changes?.busy) return;
 		const epoch = this.#epoch;
+		const action = ++this.#action;
+		this.#actionEpoch = epoch;
 		this.#token++;
 		this.loading = false;
 		this.acting = true;
@@ -662,12 +720,95 @@ export class WaitingView {
 			}
 			this.#putProposal(operation, { acting: false, note: said.text });
 		} finally {
-			if (this.#epoch === epoch) {
-				if (this.proposals.some((each) => each.operation === operation && each.acting))
-					this.#putProposal(operation, { acting: false });
-				this.acting = false;
-				this.#changed();
+			if (
+				this.#epoch === epoch &&
+				this.proposals.some((each) => each.operation === operation && each.acting)
+			)
+				this.#putProposal(operation, { acting: false });
+			if (action === this.#action) this.acting = false;
+			this.#changed();
+		}
+	}
+
+	/**
+	 * Accepts an open sender suggestion (Q1 (c)): its decision as a batch of one through `mail-sender-screen-batch`, held
+	 * for the person, after its preview `mail-sender-screen-batch-show` (5.3). Deciding closes the suggestion.
+	 */
+	async acceptSuggestion(suggestion: number): Promise<void> {
+		const item = this.suggestions.find((each) => each.suggestion === suggestion);
+		if (!item?.canAccept || item.acting || this.acting || this.#changes?.busy) return;
+		// An answer already waits in the inbox for this sender: it is kept until it settles, and nothing is asked twice,
+		// on this suggestion or another on the same sender (5.3).
+		if (item.notification || this.#acceptingSenders().has(item.sender)) return;
+		const epoch = this.#epoch;
+		const action = ++this.#action;
+		this.#actionEpoch = epoch;
+		this.#token++;
+		this.loading = false;
+		this.acting = true;
+		this.outcome = '';
+		this.#putSuggestion(suggestion, {
+			acting: true,
+			notification: null,
+			preview: [],
+			note: 'Reading what it would change',
+		});
+		const names = new Map([[item.sender, item.senderLine]]);
+		try {
+			const settled = await decideSenders(
+				this.#client,
+				[{ sender: item.sender, decision: item.suggested === 'out' ? 'out' : 'in' }],
+				// What Loam will ask to confirm, shown on the suggestion before it asks (5.3).
+				(lines) =>
+					this.#putSuggestion(suggestion, { preview: lines, note: 'Confirm it in Loam to decide' }),
+				() => this.#epoch === epoch
+			);
+			// Once asked, an inbox answer is kept whatever the person opened since, and read on reopening (5.3).
+			if (settled.kind === 'inbox')
+				this.#pendingAccepts.set(suggestion, {
+					notification: settled.notification,
+					names,
+					sender: item.sender,
+				});
+			if (this.#epoch !== epoch || settled.kind === 'left') return;
+			if (settled.kind === 'done') {
+				// Deciding closes every open suggestion on the sender, not only this one (E3).
+				this.suggestions = this.suggestions.filter((each) => each.sender !== item.sender);
+				this.outcome = acceptedText(settled);
+				return;
 			}
+			if (settled.kind === 'inbox') {
+				this.#putSuggestion(suggestion, {
+					acting: false,
+					notification: settled.notification,
+					note: settled.text,
+				});
+				this.suggestions = this.suggestions.map((each) =>
+					each.sender === item.sender && each.suggestion !== suggestion
+						? { ...each, canAccept: false }
+						: each
+				);
+				return;
+			}
+			if (settled.kind === 'changed') {
+				this.#putSuggestion(suggestion, {
+					acting: false,
+					notification: null,
+					preview: settled.preview,
+					note: settled.text,
+				});
+				return;
+			}
+			const note = settled.kind === 'failed' ? settled.said.text : settled.text;
+			this.#putSuggestion(suggestion, { acting: false, notification: null, note });
+		} finally {
+			if (
+				this.#epoch === epoch &&
+				this.suggestions.some((each) => each.suggestion === suggestion && each.acting)
+			)
+				this.#putSuggestion(suggestion, { acting: false });
+			if (action === this.#action) this.acting = false;
+			this.#changed();
 		}
 	}
 
@@ -676,10 +817,13 @@ export class WaitingView {
 		const item = this.suggestions.find((each) => each.suggestion === suggestion);
 		if (!item || item.acting || this.acting || this.#changes?.busy) return;
 		const epoch = this.#epoch;
+		const action = ++this.#action;
+		this.#actionEpoch = epoch;
 		this.#token++;
 		this.loading = false;
 		this.acting = true;
 		this.outcome = '';
+		// An Accept whose answer waits stays kept: its outcome is still read and said (5.3).
 		this.#putSuggestion(suggestion, { acting: true, note: 'Dismissing' });
 		try {
 			const result = await this.#client.call<{ suggestion: number; state: string }>(
@@ -702,12 +846,13 @@ export class WaitingView {
 			}
 			this.#putSuggestion(suggestion, { acting: false, note: said.text });
 		} finally {
-			if (this.#epoch === epoch) {
-				if (this.suggestions.some((each) => each.suggestion === suggestion && each.acting))
-					this.#putSuggestion(suggestion, { acting: false });
-				this.acting = false;
-				this.#changed();
-			}
+			if (
+				this.#epoch === epoch &&
+				this.suggestions.some((each) => each.suggestion === suggestion && each.acting)
+			)
+				this.#putSuggestion(suggestion, { acting: false });
+			if (action === this.#action) this.acting = false;
+			this.#changed();
 		}
 	}
 
@@ -716,6 +861,8 @@ export class WaitingView {
 		const item = this.stories.find((each) => each.story === story);
 		if (!item || item.acting || this.acting || this.#changes?.busy) return;
 		const epoch = this.#epoch;
+		const action = ++this.#action;
+		this.#actionEpoch = epoch;
 		this.#token++;
 		this.loading = false;
 		this.acting = true;
@@ -743,13 +890,21 @@ export class WaitingView {
 			}
 			this.#putStory(story, { acting: false, note: said.text });
 		} finally {
-			if (this.#epoch === epoch) {
-				if (this.stories.some((each) => each.story === story && each.acting))
-					this.#putStory(story, { acting: false });
-				this.acting = false;
-				this.#changed();
-			}
+			if (this.#epoch === epoch && this.stories.some((each) => each.story === story && each.acting))
+				this.#putStory(story, { acting: false });
+			if (action === this.#action) this.acting = false;
+			this.#changed();
 		}
+	}
+
+	/** Whether an action begun in this opening of V6 runs: one begun in an earlier opening does not hold its reads. */
+	#busyHere(): boolean {
+		return this.acting && this.#actionEpoch === this.#epoch;
+	}
+
+	/** The senders an Accept's answer waits on. */
+	#acceptingSenders(): Set<number> {
+		return new Set([...this.#pendingAccepts.values()].map((each) => each.sender));
 	}
 
 	#settleProposal(operation: number, data: OperationData): void {
@@ -790,4 +945,12 @@ export class WaitingView {
 		);
 		this.#changed();
 	}
+}
+
+/** An accepted suggestion's outcome as V6 says it. */
+function acceptedText(settled: Decided): string {
+	if (settled.kind === 'done') return `Accepted: ${settled.lines.join('; ') || settled.text}`;
+	if (settled.kind === 'failed') return settled.said.text;
+	if (settled.kind === 'left') return '';
+	return settled.text;
 }

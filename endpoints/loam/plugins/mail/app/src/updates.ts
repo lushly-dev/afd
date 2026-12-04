@@ -77,6 +77,7 @@ export class Updates {
 	readonly #events: EventsV1 | undefined;
 	readonly #environment: Environment;
 	readonly #refresh: (why: Why) => Promise<void> | void;
+	readonly #outstanding: () => boolean;
 	#cursor: string | null = null;
 	#stories: string | null = null;
 	#status = '';
@@ -94,11 +95,18 @@ export class Updates {
 		events?: EventsV1;
 		environment: Environment;
 		refresh: (why: Why) => Promise<void> | void;
+		/**
+		 * Whether the view on screen holds an answer or an outcome still to learn (5.3). A question declined in the shell
+		 * raises no event and may change nothing the status shows, so while one is held, focus and the tick read the view
+		 * again whatever the status says. Otherwise the view is read again only when the status moved.
+		 */
+		outstanding?: () => boolean;
 	}) {
 		this.#client = options.client;
 		this.#events = options.events;
 		this.#environment = options.environment;
 		this.#refresh = options.refresh;
+		this.#outstanding = options.outstanding ?? (() => false);
 	}
 
 	/** The events' cursor, for a test. */
@@ -260,6 +268,7 @@ export class Updates {
 	}
 
 	async #check(generation: number): Promise<void> {
-		if (await this.#readSync(generation)) await this.#again(generation, 'sync');
+		const moved = await this.#readSync(generation);
+		if (moved || this.#outstanding()) await this.#again(generation, 'sync');
 	}
 }
