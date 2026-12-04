@@ -810,3 +810,97 @@ fn document_write_waits_on_move_lock_and_fails_busy_during_exclusive_move() {
         "expected Busy, got {err:?}"
     );
 }
+
+/// A freeze finishes an erasure a crash interrupted under its own exclusive `move.lock`, without
+/// waiting on a second `move.lock` of its own, so the frozen space holds no row whose key is gone
+/// (#3935).
+#[test]
+fn freeze_finishes_an_interrupted_erasure_under_its_move_lock() {
+    let dir = tempdir().unwrap();
+    let space = populated(dir.path());
+    let store = EmbeddedBackend::new(dir.path(), opts())
+        .space_dir("main")
+        .join("store");
+    let id = samples::memory_id(1);
+    // A forget's step 2: the key is destroyed and its marker unsettled, the rows still stand.
+    Connection::open(store.join("memory.keys"))
+        .unwrap()
+        .execute(
+            "UPDATE record_keys SET key = NULL, destroyed_at = 1764000000000, kind = 'forget', \
+             settled = 0 WHERE id = ?1",
+            [&id],
+        )
+        .unwrap();
+    let rows = || -> i64 {
+        Connection::open(store.join("memory.sqlite3"))
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM records WHERE id = ?1", [&id], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(rows(), 1, "the interrupted forget left its rows");
+    space
+        .admin
+        .freeze(FreezeMark {
+            move_id: "mv-erase".into(),
+            target_backend: "pg".into(),
+            frozen_at: "2026-11-29T13:00:00.000Z".into(),
+        })
+        .unwrap();
+    assert_eq!(
+        rows(),
+        0,
+        "the freeze finished the forget before marking the space"
+    );
+    let settled: i64 = Connection::open(store.join("memory.keys"))
+        .unwrap()
+        .query_row(
+            "SELECT settled FROM record_keys WHERE id = ?1",
+            [&id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(settled, 1, "the marker settled");
+}
+
+/// A freeze that cannot finish an interrupted erasure, here because another connection holds
+/// `memory.keys` exclusively, answers `Busy` and publishes no freeze mark (#3935).
+#[test]
+fn a_freeze_that_cannot_finish_an_erasure_publishes_nothing() {
+    let dir = tempdir().unwrap();
+    let space = populated(dir.path());
+    let store = EmbeddedBackend::new(dir.path(), opts())
+        .space_dir("main")
+        .join("store");
+    let id = samples::memory_id(1);
+    let keys = Connection::open(store.join("memory.keys")).unwrap();
+    keys.execute(
+        "UPDATE record_keys SET key = NULL, destroyed_at = 1764000000000, kind = 'forget', \
+         settled = 0 WHERE id = ?1",
+        [&id],
+    )
+    .unwrap();
+    keys.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let mark = || FreezeMark {
+        move_id: "mv-busy".into(),
+        target_backend: "pg".into(),
+        frozen_at: "2026-11-29T13:00:00.000Z".into(),
+    };
+    let refused = space.admin.freeze(mark());
+    assert!(
+        matches!(refused, Err(StoreError::Busy)),
+        "expected Busy, got {refused:?}"
+    );
+    keys.execute_batch("COMMIT").unwrap();
+    drop(keys);
+    // Nothing was marked: a write still lands, and a retry freezes once the erasure finishes.
+    space
+        .documents
+        .put_document(
+            samples::document("notes/after", &["space"], "text", "tr-2"),
+            Expect::Any,
+        )
+        .unwrap();
+    space.admin.freeze(mark()).unwrap();
+}

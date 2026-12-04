@@ -115,31 +115,6 @@ impl MemoryPool {
         })
     }
 
-    /// Cross `move_gate` (`Reader`, side-effect-free) for key-file diagnostics.
-    pub(crate) fn check_reader_gate(&self) -> Result<(), StoreError> {
-        let binding = self
-            .bound_space
-            .lock()
-            .map_err(|_| StoreError::Io("memory pool binding lock poisoned".to_owned()))?
-            .clone();
-        let ctx = crate::move_gate::GateContext::new(
-            &self.space_dir,
-            &self.space,
-            self.timeout,
-            self.limit.as_ref(),
-            self.move_record_verifier.as_ref(),
-        )
-        .side_effect_free(true);
-        crate::move_gate::check_unlocked(
-            &ctx,
-            crate::move_gate::GatePurpose::Reader {
-                binding: Some(&binding),
-                doc_only: false,
-            },
-        )?;
-        Ok(())
-    }
-
     /// Cross `move_gate` (`Writer`, side-effect-free) before mutating memory or key files.
     pub(crate) fn check_writable_side_effect_free(&self) -> Result<(), StoreError> {
         let binding = self
@@ -242,6 +217,11 @@ impl MemoryPool {
 
     pub(crate) fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The database's store id, known once a gated read or write has opened it.
+    pub(crate) fn store_id(&self) -> Option<String> {
+        self.store_id.lock().ok().and_then(|sid| sid.clone())
     }
 
     pub(crate) fn key_file(&self) -> &KeyFile {
@@ -392,6 +372,24 @@ impl MemoryPool {
     ) -> Result<T, StoreError> {
         umbel_store::blocking::check()?;
         let _move_lock = crate::move_state::lock_space_shared(&self.space_dir, self.timeout)?;
+        self.write_gated(work)
+    }
+
+    /// [`Self::write`] for a caller that already holds `move.lock` exclusively (a freeze), so it
+    /// never waits on a second `move.lock` descriptor of its own.
+    pub(crate) fn write_move_locked<T>(
+        &self,
+        work: impl FnOnce(&mut Connection) -> Result<T, Fail>,
+    ) -> Result<T, StoreError> {
+        umbel_store::blocking::check()?;
+        self.write_gated(work)
+    }
+
+    /// The body of a write once `move.lock` is held, shared or exclusive.
+    fn write_gated<T>(
+        &self,
+        work: impl FnOnce(&mut Connection) -> Result<T, Fail>,
+    ) -> Result<T, StoreError> {
         let _turn = crate::limit::enter(self.limit.as_ref(), self.timeout)?;
         let binding = self
             .bound_space

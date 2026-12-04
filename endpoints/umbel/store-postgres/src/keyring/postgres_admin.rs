@@ -219,46 +219,6 @@ impl PostgresKeyring {
         Ok(())
     }
 
-    /// Verify `handle` is neither the active root key in `umbel_keyring.state` nor referenced by
-    /// any row in `umbel_keyring.long_lived_keys` before calling `KeyService::destroy`.
-    pub(super) fn ensure_not_active_root(&self, handle: &KeyHandle) -> Result<(), StoreError> {
-        let pool = self.pool().inner().clone();
-        let h_str = handle.as_str().to_owned();
-        self.pool().runtime().block_on(async move {
-            let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
-            let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
-            let is_active_state: bool = tx
-                .query_one(
-                    "SELECT EXISTS ( \
-                         SELECT 1 FROM umbel_keyring.state \
-                         WHERE root_key_handle OPERATOR(pg_catalog.=) $1 \
-                     )",
-                    &[&h_str],
-                )
-                .await
-                .map_err(|e| map_pg_error(&e))?
-                .get(0);
-            let is_referenced_ll: bool = tx
-                .query_one(
-                    "SELECT EXISTS ( \
-                         SELECT 1 FROM umbel_keyring.long_lived_keys \
-                         WHERE root_key_handle OPERATOR(pg_catalog.=) $1 \
-                     )",
-                    &[&h_str],
-                )
-                .await
-                .map_err(|e| map_pg_error(&e))?
-                .get(0);
-            tx.commit().await.map_err(|e| map_pg_error(&e))?;
-            if is_active_state || is_referenced_ll {
-                return Err(StoreError::Corrupt(format!(
-                    "refusing to destroy active or referenced root key handle `{h_str}`"
-                )));
-            }
-            Ok(())
-        })
-    }
-
     /// Rotate the keyring root key (`store-root-rotate`, section 4.7): enforced at the database
     /// level to require the **keyring admin role** (`PgAdminConnection`).
     ///
@@ -673,28 +633,9 @@ impl PostgresKeyring {
         // `pending_key_destructions`; double-check `old_handle` is no longer active or referenced
         // before calling `KeyService::destroy`, then destroy it and mark it completed. If any
         // post-commit step fails, return the committed report so the operator does not re-rotate.
-        if let Err(error) = self.ensure_not_active_root(&old_handle) {
-            let observed_prev_state = ks.state(&old_handle).ok();
-            return Err(RootRotatePartialError {
-                committed: Some(Box::new(RootRotateReport {
-                    new_handle,
-                    previous_handle: old_handle,
-                    previous_state: observed_prev_state,
-                    rewrapped_count,
-                    generation,
-                    rotated_at_ms: now,
-                    state_lookup_rotated,
-                    state_lookup_prev_pending,
-                })),
-                commit_unknown: false,
-                attempted_new_handle: None,
-                cleanup_error: None,
-                error,
-            });
-        }
-        let outcome = match ks.destroy(&old_handle) {
+        let outcome = match self.destroy_root_if_unreferenced(&old_handle) {
             Ok(o) => o,
-            Err(err) => {
+            Err(error) => {
                 let observed_prev_state = ks.state(&old_handle).ok();
                 return Err(RootRotatePartialError {
                     committed: Some(Box::new(RootRotateReport {
@@ -710,7 +651,7 @@ impl PostgresKeyring {
                     commit_unknown: false,
                     attempted_new_handle: None,
                     cleanup_error: None,
-                    error: err.to_store_error(),
+                    error,
                 });
             }
         };
