@@ -105,6 +105,7 @@ def issue_create(  # noqa: PLR0913 - the command's inputs
     follow_up_only: bool = False,
 ) -> CommandResult[Any]:
     gateway.repo(repo)
+    gateway.owner_accepts(labels)
     if follow_up_only:
         follow_up_or_refuse(labels, parent, dedupe_key)
         # Its own namespace: a cell's retry finds only a cell's filing, never completing the

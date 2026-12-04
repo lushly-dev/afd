@@ -1,19 +1,43 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
+// Names added after a test that uses them, read from the namespace so the file still loads where
+// they are missing (findings.mjs prove runs these tests on the tree the review read).
+import * as issueLabels from './issue-labels.mjs';
 import {
+	authorIdentity,
 	dispatchOrder,
 	issueViolations,
+	isTrustedAuthor,
 	isUntriaged,
 	labelDifferences,
 	loadDefinitions,
+	loadTrustedAuthors,
 	parseDefinitions,
+	parseTrustedAuthors,
 	RULE_LABELS,
 	run,
 } from './issue-labels.mjs';
 
 const DEFINITIONS = loadDefinitions();
 
-const violations = (labels, assigned = false) => issueViolations({ labels, assigned }, DEFINITIONS);
+/** A list of its own, so the rules' tests do not depend on who the checked-in list names. */
+const TRUST = parseTrustedAuthors(
+	JSON.stringify({
+		schemaVersion: 1,
+		issues: [
+			{ kind: 'user', login: 'owner-person' },
+			{ kind: 'app', login: 'factory-bot' },
+		],
+	})
+);
+const OWNER = { kind: 'user', login: 'owner-person' };
+const GH_OWNER = { login: 'owner-person', is_bot: false };
+
+const violations = (labels, assigned = false, author = OWNER) =>
+	issueViolations({ labels, assigned, author }, DEFINITIONS, TRUST);
 
 /** A fake `gh` that answers reads from fixtures and records every call. */
 function fakeGh({ issues = [], prs = [], labels = [], fail = false } = {}) {
@@ -32,11 +56,12 @@ function fakeGh({ issues = [], prs = [], labels = [], fail = false } = {}) {
 	return { gh, calls };
 }
 
-function exec(argv, gh) {
+function exec(argv, gh, trust = TRUST) {
 	const out = [];
 	const err = [];
 	const code = run(argv, {
 		gh,
+		trust,
 		log: (line) => out.push(line),
 		error: (line) => err.push(line),
 	});
@@ -47,7 +72,8 @@ const issue = (
 	number,
 	names,
 	assignees = [],
-	createdAt = `2030-01-01T${10 + (number % 10)}:00:00Z`
+	createdAt = `2030-01-01T${10 + (number % 10)}:00:00Z`,
+	author = GH_OWNER
 ) => ({
 	number,
 	title: `Issue ${number}`,
@@ -55,6 +81,7 @@ const issue = (
 	labels: names.map((name) => ({ name })),
 	assignees: assignees.map((login) => ({ login })),
 	createdAt,
+	author,
 });
 
 const isRead = ([group, action]) =>
@@ -153,6 +180,7 @@ describe('breaking issues', () => {
 		labels: planned,
 		assigned: false,
 		createdAt: '2030-01-01T00:00:00Z',
+		author: OWNER,
 		parent,
 	});
 	const windows = (entry) => ({
@@ -161,10 +189,16 @@ describe('breaking issues', () => {
 		units: { 'afd-npm': { lastMajor: { version: '3.0.0', date: '2026-11-29' }, ...entry } },
 	});
 	const reasons = (issues, file) =>
-		dispatchOrder(issues, DEFINITIONS, new Set(), file).held.map((h) => [h.number, h.reasons]);
+		dispatchOrder(issues, DEFINITIONS, new Set(), TRUST, file).held.map((h) => [
+			h.number,
+			h.reasons,
+		]);
 
 	it('accepts the label set: breaking is a planned issue like any other', () => {
-		assert.deepEqual(issueViolations({ labels: planned, assigned: false }, DEFINITIONS), []);
+		assert.deepEqual(
+			issueViolations({ labels: planned, assigned: false, author: OWNER }, DEFINITIONS, TRUST),
+			[]
+		);
 	});
 
 	it("holds a breaking issue under its unit's epic while the window is closed, naming the day", () => {
@@ -175,7 +209,13 @@ describe('breaking issues', () => {
 
 	it('lists it once the window that names the epic is open', () => {
 		const open = windows({ epic: 4321, open: { major: 4, epic: 4321 } });
-		const { dispatchable, held } = dispatchOrder([issue(1, 4321)], DEFINITIONS, new Set(), open);
+		const { dispatchable, held } = dispatchOrder(
+			[issue(1, 4321)],
+			DEFINITIONS,
+			new Set(),
+			TRUST,
+			open
+		);
 		assert.deepEqual(
 			dispatchable.map((i) => i.number),
 			[1]
@@ -251,6 +291,7 @@ describe('breaking issues', () => {
 							labels: planned.map((name) => ({ name })),
 							assignees: [],
 							createdAt: '2030-01-01T00:00:00Z',
+							author: GH_OWNER,
 							url: 'https://github.com/lushly-dev/afd/issues/7',
 							parent: { number: 4321, url: 'https://github.com/lushly-dev/afd/issues/4321' },
 						},
@@ -261,6 +302,7 @@ describe('breaking issues', () => {
 							labels: planned.map((name) => ({ name })),
 							assignees: [],
 							createdAt: '2030-01-01T00:00:00Z',
+							author: GH_OWNER,
 							url: 'https://github.com/lushly-dev/afd/issues/8',
 							parent: { number: 4321, url: 'https://github.com/lushly-dev/lushly/issues/4321' },
 						},
@@ -268,6 +310,7 @@ describe('breaking issues', () => {
 				: '[]';
 		const code = run(['dispatch'], {
 			gh,
+			trust: TRUST,
 			log: (line) => logs.push(line),
 			windows: windows({ epic: 4321 }),
 		});
@@ -279,6 +322,7 @@ describe('breaking issues', () => {
 		logs.length = 0;
 		run(['dispatch'], {
 			gh,
+			trust: TRUST,
 			log: (line) => logs.push(line),
 			windows: windows({ epic: 4321, open: { major: 4, epic: 4321 } }),
 		});
@@ -293,6 +337,7 @@ describe('dispatchOrder', () => {
 		labels,
 		assigned,
 		createdAt,
+		author: OWNER,
 	});
 
 	it('orders priority:0, then priority:1, then the rest, oldest first', () => {
@@ -305,7 +350,9 @@ describe('dispatchOrder', () => {
 				flat(4, [...planned, 'priority:1'], { createdAt: '2030-01-04T00:00:00Z' }),
 				flat(5, planned, { createdAt: '2030-01-01T00:00:00Z' }),
 			],
-			DEFINITIONS
+			DEFINITIONS,
+			new Set(),
+			TRUST
 		);
 		assert.deepEqual(
 			dispatchable.map((i) => i.number),
@@ -325,7 +372,8 @@ describe('dispatchOrder', () => {
 				flat(16, ['status:triage']),
 			],
 			DEFINITIONS,
-			new Set([13])
+			new Set([13]),
+			TRUST
 		);
 		assert.deepEqual(
 			dispatchable.map((i) => i.number),
@@ -364,7 +412,7 @@ describe('check', () => {
 		const { gh } = fakeGh({ issues: [issue(4, ['status:planned', 'execution:deep'])] });
 		const { code, out } = exec(['check', '--json'], gh);
 		assert.equal(code, 0);
-		assert.deepEqual(JSON.parse(out), { checked: 1, untriaged: [], violations: [] });
+		assert.deepEqual(JSON.parse(out), { checked: 1, untriaged: [], accepted: [], violations: [] });
 	});
 
 	it('reads only the numbered issues when given numbers', () => {
@@ -373,13 +421,20 @@ describe('check', () => {
 		assert.equal(code, 1);
 		assert.ok(out.includes('status:planned without an execution profile'));
 		assert.deepEqual(calls, [
-			['issue', 'view', '5', '--json', 'number,title,state,labels,assignees,createdAt,url,parent'],
+			[
+				'issue',
+				'view',
+				'5',
+				'--json',
+				'number,title,state,labels,assignees,createdAt,author,url,parent',
+			],
 		]);
 	});
 
 	it('checks a proposed label set without calling GitHub', () => {
 		const { gh, calls } = fakeGh();
-		assert.equal(exec(['check', '--labels', 'status:planned,execution:bounded'], gh).code, 0);
+		const planned = ['check', '--labels', 'status:planned,execution:bounded'];
+		assert.equal(exec([...planned, '--author', 'owner-person'], gh).code, 0);
 		const failing = exec(['check', '--labels', 'status:deferred,needs:decision'], gh);
 		assert.equal(failing.code, 1);
 		assert.equal(failing.out, '- needs:decision unassigned');
@@ -501,5 +556,302 @@ describe('labels', () => {
 		const [entry] = DEFINITIONS;
 		const upper = { ...entry, color: entry.color.toUpperCase() };
 		assert.deepEqual(labelDifferences([entry], [upper]).changed, []);
+	});
+});
+
+describe('the author rule (#4149)', () => {
+	const MALLORY = { login: 'mallory', is_bot: false };
+	const planned = ['status:planned', 'execution:bounded'];
+
+	it('check fails an outside account planned issue and names the account', () => {
+		const { gh } = fakeGh({ issues: [issue(30, planned, [], undefined, MALLORY)] });
+		const { code, out } = exec(['check', '30'], gh);
+		assert.equal(code, 1);
+		assert.ok(
+			out.includes(
+				'  - status:planned from outside account user mallory without intake:accepted, which only the owner adds'
+			),
+			out
+		);
+	});
+
+	it('check fails an outside account in-progress issue too', () => {
+		assert.deepEqual(
+			violations(['status:in-progress', 'execution:deep'], false, authorIdentity(MALLORY)),
+			[
+				'status:in-progress from outside account user mallory without intake:accepted, which only the owner adds',
+			]
+		);
+		assert.deepEqual(violations(['status:triage'], false, authorIdentity(MALLORY)), []);
+		assert.deepEqual(
+			violations(['status:deferred', 'needs:decision'], true, authorIdentity(MALLORY)),
+			[]
+		);
+	});
+
+	it('dispatch leaves out an outside account planned issue until intake:accepted', () => {
+		const held = fakeGh({ issues: [issue(31, planned, [], undefined, MALLORY)] });
+		const before = JSON.parse(exec(['dispatch', '--json'], held.gh).out);
+		assert.deepEqual(before.dispatchable, []);
+		assert.match(before.held[0].reasons.join('; '), /from outside account user mallory/);
+		const accepted = fakeGh({
+			issues: [issue(31, [...planned, 'intake:accepted'], [], undefined, MALLORY)],
+		});
+		const after = JSON.parse(exec(['dispatch', '--json'], accepted.gh).out);
+		assert.deepEqual(
+			after.dispatchable.map((i) => i.number),
+			[31]
+		);
+		assert.deepEqual(after.held, []);
+	});
+
+	it('an author that cannot be read is outside', () => {
+		const unreadable = [
+			null,
+			undefined,
+			{},
+			{ login: null, is_bot: false },
+			{ login: '', is_bot: false },
+			{ login: 'owner-person', is_bot: true },
+			{ login: 'owner-person', is_bot: 'false' },
+			{ login: 'owner-person', type: 'Organization' },
+			{ login: 'app/factory-bot', is_bot: false },
+			{ login: 'app/', is_bot: true },
+			{ login: 'owner person' },
+			'-owner-person',
+		];
+		for (const raw of unreadable) {
+			assert.equal(authorIdentity(raw), null, JSON.stringify(raw));
+			assert.deepEqual(
+				violations(planned, false, authorIdentity(raw)),
+				[
+					'status:planned from an author that cannot be read without intake:accepted, which only the owner adds',
+				],
+				JSON.stringify(raw)
+			);
+		}
+		const { gh } = fakeGh({ issues: [issue(32, planned, [], undefined, null)] });
+		assert.equal(exec(['check', '32'], gh).code, 1);
+	});
+
+	it('an App and a user of the same name are different identities', () => {
+		assert.deepEqual(authorIdentity({ login: 'app/factory-bot', is_bot: true }), {
+			kind: 'app',
+			login: 'factory-bot',
+		});
+		assert.deepEqual(authorIdentity({ login: 'factory-bot[bot]', type: 'Bot' }), {
+			kind: 'app',
+			login: 'factory-bot',
+		});
+		assert.deepEqual(authorIdentity('factory-bot[bot]'), { kind: 'app', login: 'factory-bot' });
+		assert.equal(isTrustedAuthor(TRUST, authorIdentity('app/factory-bot')), true);
+		// The user account named like the App, and an App named like the owner, are outside.
+		assert.equal(
+			isTrustedAuthor(TRUST, authorIdentity({ login: 'factory-bot', is_bot: false })),
+			false
+		);
+		assert.equal(
+			isTrustedAuthor(TRUST, authorIdentity({ login: 'app/owner-person', is_bot: true })),
+			false
+		);
+		assert.equal(isTrustedAuthor(TRUST, authorIdentity('owner-person[bot]')), false);
+		// GitHub logins ignore case, so the list does too.
+		assert.equal(isTrustedAuthor(TRUST, authorIdentity('Owner-Person')), true);
+	});
+
+	it('a missing, unreadable or misshapen list trusts no one', (t) => {
+		const dir = mkdtempSync(join(tmpdir(), 'afd-trusted-authors-'));
+		t.after(() => rmSync(dir, { recursive: true, force: true }));
+		const owner = { kind: 'user', login: 'owner-person' };
+		const cases = {
+			missing: null,
+			'not JSON': '{',
+			'a list': JSON.stringify([owner]),
+			'no version': JSON.stringify({ issues: [owner] }),
+			'another version': JSON.stringify({ schemaVersion: 2, issues: [owner] }),
+			'an unknown key': JSON.stringify({ schemaVersion: 1, issues: [owner], extra: [] }),
+			'a comment that is no string': JSON.stringify({
+				schemaVersion: 1,
+				issues: [owner],
+				$comment: 1,
+			}),
+			'pullRequests not a list': JSON.stringify({
+				schemaVersion: 1,
+				issues: [owner],
+				pullRequests: {},
+			}),
+			'a nested pullRequests entry': JSON.stringify({
+				schemaVersion: 1,
+				issues: [owner],
+				pullRequests: [{ login: { a: 'b' } }],
+			}),
+			'an unknown entry key': JSON.stringify({
+				schemaVersion: 1,
+				issues: [{ ...owner, id: 1 }],
+			}),
+			'a bare login': JSON.stringify({ schemaVersion: 1, issues: ['owner-person'] }),
+			'no kind': JSON.stringify({ schemaVersion: 1, issues: [{ login: 'owner-person' }] }),
+			'a bad kind': JSON.stringify({ schemaVersion: 1, issues: [{ ...owner, kind: 'bot' }] }),
+			'a spelt App': JSON.stringify({
+				schemaVersion: 1,
+				issues: [{ kind: 'app', login: 'factory-bot[bot]' }],
+			}),
+			'a duplicate': JSON.stringify({ schemaVersion: 1, issues: [owner, owner] }),
+		};
+		for (const [name, text] of Object.entries(cases)) {
+			const path = join(dir, `${name}.json`);
+			if (text !== null) writeFileSync(path, text);
+			const trust = loadTrustedAuthors(path);
+			assert.equal(trust.keys.size, 0, name);
+			assert.match(trust.problem, /^cannot use the trusted-author list: /, name);
+			assert.equal(isTrustedAuthor(trust, OWNER), false, name);
+			const { gh } = fakeGh({ issues: [issue(33, planned)] });
+			const { code, err } = exec(['check', '33'], gh, trust);
+			assert.equal(code, 1, name);
+			assert.match(err, /every author reads as outside/, name);
+		}
+	});
+
+	it('check --labels judges the author only when --author names one', () => {
+		const { gh, calls } = fakeGh();
+		const labels = ['check', '--labels', 'status:planned,execution:bounded'];
+		// A label set proposed before the issue exists (the defect sweep's filing) has no author.
+		assert.equal(exec(labels, gh).code, 0);
+		const outside = exec([...labels, '--author', 'mallory'], gh);
+		assert.equal(outside.code, 1);
+		assert.match(outside.out, /from outside account user mallory/);
+		const unread = exec([...labels, '--author', 'not a login'], gh);
+		assert.equal(unread.code, 1);
+		assert.match(unread.out, /from an author that cannot be read/);
+		assert.equal(exec([...labels, '--author', 'app/factory-bot'], gh).code, 0);
+		assert.equal(
+			exec(
+				[
+					'check',
+					'--labels',
+					'status:planned,execution:bounded,intake:accepted',
+					'--author',
+					'mallory',
+				],
+				gh
+			).code,
+			0
+		);
+		assert.deepEqual(calls, []);
+	});
+
+	it('issueViolations refuses to run without the trusted authors', () => {
+		assert.throws(() => issueViolations({ labels: [], assigned: false }, DEFINITIONS), TypeError);
+		const one = {
+			number: 1,
+			labels: ['status:planned'],
+			assigned: false,
+			createdAt: '',
+			author: OWNER,
+		};
+		assert.throws(() => dispatchOrder([one], DEFINITIONS, new Set()), TypeError);
+	});
+
+	it('the checked-in list names the owner, the factory gateway App and github-actions', () => {
+		const trust = loadTrustedAuthors();
+		assert.equal(trust.problem, null);
+		assert.deepEqual([...trust.keys].sort(), [
+			'app:github-actions',
+			'app:lushly-factory-gateway',
+			'user:falkicon',
+		]);
+	});
+
+	it('a key given twice, or a backslash, makes the list trust no one', () => {
+		const entry = '{ "kind": "user", "login": "owner-person" }';
+		const cases = {
+			'issues twice': `{ "schemaVersion": 1, "issues": [], "issues": [${entry}] }`,
+			'schemaVersion twice': `{ "schemaVersion": 2, "schemaVersion": 1, "issues": [${entry}] }`,
+			'login twice': `{ "schemaVersion": 1, "issues": [{ "kind": "user", "login": "x", "login": "owner-person" }] }`,
+			'an escaped key': `{ "schemaVersion": 1, "issues": [], "\\u0069ssues": [${entry}] }`,
+			'a pullRequests key twice': `{ "schemaVersion": 1, "issues": [${entry}], "pullRequests": [{ "login": "a", "login": "b" }] }`,
+		};
+		for (const [name, text] of Object.entries(cases)) {
+			assert.throws(() => parseTrustedAuthors(text), /given twice|backslash/, name);
+		}
+		assert.deepEqual(
+			[...parseTrustedAuthors(`{ "schemaVersion": 1, "issues": [${entry}] }`).keys],
+			['user:owner-person']
+		);
+	});
+
+	it("takes a comment and ci-ok's pullRequests list beside the issues list", () => {
+		// #4150's ci-ok reads pullRequests from the same file and judges its entries.
+		const text = JSON.stringify({
+			$comment: 'Who is trusted.',
+			schemaVersion: 1,
+			issues: [{ kind: 'user', login: 'owner-person' }],
+			pullRequests: [{ login: 'owner-person', type: 'User', role: 'owner', id: 7, x: null }],
+		});
+		assert.deepEqual([...parseTrustedAuthors(text).keys], ['user:owner-person']);
+	});
+
+	it('check --json and dispatch --json say why the list cannot be used', () => {
+		const broken = { keys: new Set(), problem: 'cannot use the trusted-author list: x' };
+		const { gh } = fakeGh({ issues: [issue(34, planned)] });
+		const checked = JSON.parse(exec(['check', '34', '--json'], gh, broken).out);
+		assert.deepEqual(checked.trustedAuthors, { problem: broken.problem });
+		const dispatched = JSON.parse(exec(['dispatch', '--json'], gh, broken).out);
+		assert.deepEqual(dispatched.trustedAuthors, { problem: broken.problem });
+		assert.equal('trustedAuthors' in JSON.parse(exec(['dispatch', '--json'], gh).out), false);
+	});
+
+	it("check --labels --author '' warns that every author reads as outside", () => {
+		const broken = { keys: new Set(), problem: 'cannot use the trusted-author list: x' };
+		const { gh } = fakeGh();
+		const labels = ['check', '--labels', 'status:planned,execution:bounded'];
+		assert.match(
+			exec([...labels, '--author', ''], gh, broken).err,
+			/every author reads as outside/
+		);
+		assert.equal(exec(labels, gh, broken).err, '');
+	});
+
+	it('check lists a deferred issue the owner has since accepted, for triage to classify', () => {
+		const deferral = ['status:deferred', 'needs:decision', 'intake:accepted'];
+		const stranger = { login: 'mallory', is_bot: false };
+		const { gh } = fakeGh({
+			issues: [issue(35, deferral, ['owner-person'], undefined, stranger), issue(36, planned)],
+		});
+		const out = JSON.parse(exec(['check', '--json'], gh).out);
+		assert.deepEqual(out.accepted, [35]);
+		assert.match(exec(['check'], gh).out, /Deferred, then accepted, to classify: #35/);
+		assert.equal(issueLabels.isAcceptedDeferral(['status:deferred', 'needs:decision']), false);
+	});
+
+	it('an acceptance older than the last edit, or undated, does not count', () => {
+		const mallory = { kind: 'user', login: 'mallory' };
+		const labels = [...planned, 'intake:accepted'];
+		const judged = (acceptance) =>
+			issueViolations({ labels, assigned: false, author: mallory, acceptance }, DEFINITIONS, TRUST);
+		assert.deepEqual(judged(undefined), []); // gh does not date it: the label alone counts.
+		assert.deepEqual(judged({ at: '2030-01-02T00:00:00Z', editedAt: '2030-01-01T00:00:00Z' }), []);
+		assert.deepEqual(judged({ at: '2030-01-02T00:00:00Z', editedAt: null }), []);
+		for (const acceptance of [
+			{ at: '2030-01-02T00:00:00Z', editedAt: '2030-01-03T00:00:00Z' },
+			{ at: null, editedAt: null },
+			{},
+		]) {
+			assert.deepEqual(judged(acceptance), [
+				'status:planned from outside account user mallory, edited after intake:accepted or with an acceptance that cannot be dated: the owner adds it again after reading the edit',
+			]);
+		}
+	});
+
+	it('an edit in the same second as the acceptance voids it', () => {
+		const labels = [...planned, 'intake:accepted'];
+		const same = { at: '2030-01-02T00:00:00Z', editedAt: '2030-01-02T00:00:00Z' };
+		const author = { kind: 'user', login: 'mallory' };
+		const problems = issueViolations(
+			{ labels, assigned: false, author, acceptance: same },
+			DEFINITIONS,
+			TRUST
+		);
+		assert.match(problems.join('\n'), /edited after intake:accepted/);
 	});
 });

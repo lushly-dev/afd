@@ -18,21 +18,40 @@ from botcore_factory.labels import (
     RULE_LABELS,
     Candidate,
     DefinitionsError,
+    Identity,
+    author_identity,
     breaking_hold,
     dispatch_order,
     is_untriaged,
     issue_violations,
     label_differences,
     load_definitions,
+    load_trusted_authors,
     load_windows,
     parse_definitions,
+    parse_trusted_authors,
 )
 
 DEFINITIONS = load_definitions(REPO_ROOT / ".github/labels.json")
 
+#: A list of its own, as the JavaScript tests use, so the rules do not depend on the checked-in one.
+TRUST_TEXT = json.dumps(
+    {
+        "schemaVersion": 1,
+        "issues": [
+            {"kind": "user", "login": "owner-person"},
+            {"kind": "app", "login": "factory-bot"},
+        ],
+    }
+)
+TRUST = parse_trusted_authors(TRUST_TEXT)
+OWNER = Identity("user", "owner-person")
+MALLORY = Identity("user", "mallory")
+PLANNED_BOUNDED = ["status:planned", "execution:bounded"]
 
-def violations(labels, assigned=False):
-    return issue_violations(labels, assigned, DEFINITIONS)
+
+def violations(labels, assigned=False, author=OWNER, trust=TRUST):
+    return issue_violations(labels, assigned, DEFINITIONS, author=author, trust=trust)
 
 
 def test_the_file_defines_every_rule_label_none_legacy():
@@ -147,8 +166,8 @@ def test_untriaged_is_no_status_or_only_triage_never_a_claim(labels, expected):
     assert is_untriaged(labels) is expected
 
 
-def flat(number, labels, assigned=False, created_at="2030-01-01T09:00:00Z"):
-    return Candidate(number, tuple(labels), assigned, created_at)
+def flat(number, labels, assigned=False, created_at="2030-01-01T09:00:00Z", author=OWNER):
+    return Candidate(number, tuple(labels), assigned, created_at, author)
 
 
 def test_dispatch_orders_priority_0_then_1_then_the_rest_oldest_first():
@@ -162,6 +181,7 @@ def test_dispatch_orders_priority_0_then_1_then_the_rest_oldest_first():
             flat(5, planned, created_at="2030-01-01T00:00:00Z"),
         ],
         DEFINITIONS,
+        trust=TRUST,
     )
     assert [issue.number for issue in ready] == [4, 3, 2, 5, 1]
 
@@ -179,6 +199,7 @@ def test_dispatch_holds_back_the_owner_s_lane_claims_open_prs_and_rule_breakers(
         ],
         DEFINITIONS,
         {13},
+        trust=TRUST,
     )
     assert [issue.number for issue in ready] == [10]
     assert [(h["number"], "; ".join(h["reasons"])) for h in held] == [
@@ -191,35 +212,131 @@ def test_dispatch_holds_back_the_owner_s_lane_claims_open_prs_and_rule_breakers(
 
 def test_dispatch_also_holds_issues_a_claim_comment_holds():
     ready, held = dispatch_order(
-        [flat(20, ["status:planned", "execution:bounded"])], DEFINITIONS, claimed={20}
+        [flat(20, ["status:planned", "execution:bounded"])], DEFINITIONS, claimed={20}, trust=TRUST
     )
     assert ready == [] and held == [{"number": 20, "reasons": ["claimed"]}]
 
 
+#: Authors as gh and the gateway report them, and as nobody can read them.
+RAW_AUTHORS = [
+    {"login": "owner-person", "is_bot": False},
+    {"login": "app/factory-bot", "is_bot": True},
+    {"login": "factory-bot[bot]", "association": "NONE"},
+    {"login": "factory-bot", "is_bot": False},
+    {"login": "app/owner-person", "is_bot": True},
+    {"login": "mallory", "is_bot": False},
+    {"login": "Owner-Person"},
+    {"login": "owner-person", "is_bot": True},
+    {"login": "owner-person", "type": "Organization"},
+    {"login": "owner person"},
+    {"login": None},
+    {},
+    None,
+    "factory-bot[bot]",
+    "app/",
+    {"login": "factory-bot[bot]", "type": "User"},
+    {"login": "owner-person", "type": "Mannequin"},
+    {"login": "owner-person", "is_bot": "false"},
+    {"login": "app/factory-bot", "is_bot": 1},
+]
+
+#: The gateway's acceptance dates for an outside, accepted issue: none (a gh read), dated before
+#: or without an edit, edited after, and undated.
+ACCEPTANCES = [
+    None,
+    {"at": "2030-01-02T00:00:00Z", "editedAt": "2030-01-01T00:00:00Z"},
+    {"at": "2030-01-02T00:00:00Z", "editedAt": None},
+    {"at": "2030-01-02T00:00:00Z", "editedAt": "2030-01-03T00:00:00Z"},
+    {"at": "2030-01-02T00:00:00Z", "editedAt": "2030-01-02T00:00:00Z"},
+    {"at": None, "editedAt": None},
+    {},
+]
+
 AGREEMENT = [
-    *[(labels, False) for labels, _ in FLAGGED],
-    *[(labels, True) for labels, _ in FLAGGED],
-    (["status:planned", "execution:bounded", "needs:approach", "risk:high", "type:bug"], False),
-    (["status:in-progress", "execution:deep", "status:triage", "made-up"], False),
-    ([], False),
+    *[(labels, False, RAW_AUTHORS[0]) for labels, _ in FLAGGED],
+    *[(labels, True, RAW_AUTHORS[0]) for labels, _ in FLAGGED],
+    (
+        ["status:planned", "execution:bounded", "needs:approach", "risk:high", "type:bug"],
+        False,
+        RAW_AUTHORS[0],
+    ),
+    (["status:in-progress", "execution:deep", "status:triage", "made-up"], False, RAW_AUTHORS[0]),
+    ([], False, RAW_AUTHORS[0]),
+    *[(PLANNED_BOUNDED, False, raw) for raw in RAW_AUTHORS],
+    *[([*PLANNED_BOUNDED, "intake:accepted"], False, raw) for raw in RAW_AUTHORS],
+    *[(["status:in-progress", "execution:deep"], False, raw) for raw in RAW_AUTHORS],
+    *[
+        ([*PLANNED_BOUNDED, "intake:accepted"], False, {"login": "mallory"}, accepted)
+        for accepted in ACCEPTANCES
+    ],
+]
+
+#: Lists both readers must refuse, and one each must take.
+LISTS = [
+    TRUST_TEXT,
+    "[]",
+    json.dumps({"issues": []}),
+    json.dumps({"schemaVersion": 2, "issues": []}),
+    json.dumps({"schemaVersion": True, "issues": []}),
+    json.dumps({"schemaVersion": 1, "issues": [], "other": []}),
+    json.dumps({"schemaVersion": 1, "issues": [], "$comment": 1}),
+    json.dumps({"schemaVersion": 1, "issues": [], "pullRequests": {}}),
+    json.dumps({"schemaVersion": 1, "issues": [], "pullRequests": [["Falkicon"]]}),
+    json.dumps({"schemaVersion": 1, "issues": [], "pullRequests": [{"login": {"a": "b"}}]}),
+    '{"schemaVersion": 1, "issues": [], "pullRequests": [{"login": "a", "login": "b"}]}',
+    json.dumps({"schemaVersion": 1, "issues": [{"kind": "user", "login": "a", "id": 1}]}),
+    json.dumps({"schemaVersion": 1, "issues": ["owner-person"]}),
+    json.dumps({"schemaVersion": 1, "issues": [{"login": "owner-person"}]}),
+    json.dumps({"schemaVersion": 1, "issues": [{"kind": "bot", "login": "owner-person"}]}),
+    json.dumps({"schemaVersion": 1, "issues": [{"kind": "app", "login": "factory-bot[bot]"}]}),
+    json.dumps(
+        {
+            "schemaVersion": 1,
+            "issues": [{"kind": "user", "login": "A"}, {"kind": "user", "login": "a"}],
+        }
+    ),
+    '{"schemaVersion": 1.0, "issues": [{"kind": "user", "login": "owner-person"}]}',
+    json.dumps({"schemaVersion": 1, "issues": [{"kind": "user", "login": 7}]}),
+    '{"schemaVersion": 1, "issues": [], "issues": [{"kind": "user", "login": "owner-person"}]}',
+    '{"schemaVersion": 1, "issues": [{"kind": "user", "login": "x", "login": "owner-person"}]}',
+    '{"schemaVersion": 1, "\\u0069ssues": [{"kind": "user", "login": "owner-person"}]}',
 ]
 
 JS_CHECK = """
 import { pathToFileURL } from 'node:url';
 const lib = await import(pathToFileURL(process.argv[2]).href);
 const definitions = lib.loadDefinitions();
-const cases = JSON.parse(process.argv[1]);
-const out = cases.map(([labels, assigned]) => ({
-  violations: lib.issueViolations({ labels, assigned }, definitions),
+const { cases, lists, trust: trustText } = JSON.parse(process.argv[1]);
+const trust = lib.parseTrustedAuthors(trustText);
+const out = cases.map(([labels, assigned, raw, acceptance]) => ({
+  author: lib.authorIdentity(raw),
+  violations: lib.issueViolations(
+    { labels, assigned, author: lib.authorIdentity(raw), acceptance }, definitions, trust),
   untriaged: lib.isUntriaged(labels),
 }));
-const issues = cases.map(([labels, assigned], i) => ({
-  number: i + 1, labels, assigned, createdAt: `2030-01-${String(1 + (i % 9)).padStart(2, '0')}`,
+const issues = cases.map(([labels, assigned, raw], i) => ({
+  number: i + 1, labels, assigned, author: lib.authorIdentity(raw),
+  createdAt: `2030-01-${String(1 + (i % 9)).padStart(2, '0')}`,
 }));
-const order = lib.dispatchOrder(issues, definitions, new Set([2]));
-console.log(JSON.stringify({ out, order: { ready: order.dispatchable.map((i) => i.number),
+const order = lib.dispatchOrder(issues, definitions, new Set([2]), trust);
+const parsed = lists.map((text) => {
+  try { return [...lib.parseTrustedAuthors(text).keys].sort(); } catch { return null; }
+});
+console.log(JSON.stringify({ out, parsed, order: { ready: order.dispatchable.map((i) => i.number),
   held: order.held } }));
 """
+
+
+def _identity(raw):
+    found = author_identity(raw)
+    return None if found is None else {"kind": found.kind, "login": found.login}
+
+
+def _parsed(text):
+    try:
+        return sorted(parse_trusted_authors(text).keys)
+    except ValueError:
+        return None
 
 
 def test_python_and_javascript_agree_on_every_case():
@@ -227,9 +344,10 @@ def test_python_and_javascript_agree_on_every_case():
     node = shutil.which("node")
     assert node, "Node is required to compare the rules with scripts/issue-labels.mjs"
     script = REPO_ROOT / "scripts/issue-labels.mjs"
+    payload = json.dumps({"cases": AGREEMENT, "lists": LISTS, "trust": TRUST_TEXT})
     done = subprocess.run(  # noqa: S603 - an argument list, no shell
         # The cases come first: the checker runs its CLI when argv[1] names it.
-        [node, "--input-type=module", "-e", JS_CHECK, json.dumps(AGREEMENT), str(script)],
+        [node, "--input-type=module", "-e", JS_CHECK, payload, str(script)],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -237,16 +355,33 @@ def test_python_and_javascript_agree_on_every_case():
         timeout=60,
     )
     js = json.loads(done.stdout)
+    from botcore_factory.labels import acceptance_from
+
     python = [
-        {"violations": violations(labels, assigned), "untriaged": is_untriaged(labels)}
-        for labels, assigned in AGREEMENT
+        {
+            "author": _identity(raw),
+            "violations": issue_violations(
+                labels,
+                assigned,
+                DEFINITIONS,
+                author=author_identity(raw),
+                trust=TRUST,
+                acceptance=None if accepted is None else acceptance_from(accepted),
+            ),
+            "untriaged": is_untriaged(labels),
+        }
+        for labels, assigned, raw, *rest in AGREEMENT
+        for accepted in [rest[0] if rest else None]
     ]
     assert python == js["out"]
+    assert [_parsed(text) for text in LISTS] == js["parsed"]
     candidates = [
-        Candidate(i + 1, tuple(labels), assigned, f"2030-01-{1 + (i % 9):02d}")
-        for i, (labels, assigned) in enumerate(AGREEMENT)
+        Candidate(
+            i + 1, tuple(labels), assigned, f"2030-01-{1 + (i % 9):02d}", author_identity(raw)
+        )
+        for i, (labels, assigned, raw, *_) in enumerate(AGREEMENT)
     ]
-    ready, held = dispatch_order(candidates, DEFINITIONS, {2})
+    ready, held = dispatch_order(candidates, DEFINITIONS, {2}, trust=TRUST)
     assert {"ready": [c.number for c in ready], "held": held} == js["order"]
 
 
@@ -316,7 +451,7 @@ def test_breaking_holds_agree_with_javascript():
 def test_dispatch_holds_a_breaking_issue_until_its_unit_s_window_opens():
     labels = ("status:planned", "execution:bounded", "breaking")
     issue = Candidate(30, labels, False, "2030-01-01", parent=4321)
-    ready, held = dispatch_order([issue], DEFINITIONS, windows=_windows(epic=4321))
+    ready, held = dispatch_order([issue], DEFINITIONS, windows=_windows(epic=4321), trust=None)
     assert ready == []
     assert held == [
         {
@@ -325,13 +460,13 @@ def test_dispatch_holds_a_breaking_issue_until_its_unit_s_window_opens():
         }
     ]
     opened = _windows(epic=4321, open={"major": 4, "epic": 4321})
-    assert dispatch_order([issue], DEFINITIONS, windows=opened) == ([issue], [])
+    assert dispatch_order([issue], DEFINITIONS, windows=opened, trust=None) == ([issue], [])
     # No windows file read at all holds it; an issue without the label is untouched.
-    assert dispatch_order([issue], DEFINITIONS)[1][0]["reasons"] == [
+    assert dispatch_order([issue], DEFINITIONS, trust=None)[1][0]["reasons"] == [
         "breaking: scripts/release/major-windows.json cannot be read, so every breaking issue waits"
     ]
     plain = Candidate(31, labels[:2], False, "2030-01-01")
-    assert dispatch_order([plain], DEFINITIONS) == ([plain], [])
+    assert dispatch_order([plain], DEFINITIONS, trust=None) == ([plain], [])
 
 
 def test_the_windows_file_reads_as_none_when_missing_or_not_an_object(tmp_path):
@@ -370,6 +505,212 @@ def test_labels_report_missing_extra_and_changed():
 def test_labels_compare_colors_without_regard_to_case():
     entry = DEFINITIONS[0]
     assert label_differences([entry], [{**entry, "color": entry["color"].upper()}])["changed"] == []
+
+
+# ── the author rule (#4149) ─────────────────────────────────────────────────
+
+
+def _backlog(issues, trust=TRUST):
+    from datetime import UTC, datetime
+
+    from botcore_factory.intake import Backlog
+
+    return Backlog(
+        tuple(issues), DEFINITIONS, frozenset(), {}, datetime(2030, 1, 2, tzinfo=UTC), trust
+    )
+
+
+def _issue(number, labels, author):
+    from botcore_factory.world import Issue
+
+    return Issue(
+        number, f"Issue {number}", tuple(labels), (), "2030-01-01T09:00:00Z", "OPEN", author
+    )
+
+
+def test_issue_check_fails_an_outside_account_s_planned_issue_and_names_the_account():
+    from botcore_factory.intake import check
+
+    report = check(_backlog([_issue(30, PLANNED_BOUNDED, MALLORY)]))
+    assert report["violations"] == [
+        {
+            "number": 30,
+            "rule": "status:planned from outside account user mallory without intake:accepted, "
+            "which only the owner adds",
+        }
+    ]
+    assert report["dispatchable"] == []
+    assert "trustedAuthors" not in report
+
+
+def test_issue_check_dispatches_an_outside_account_s_issue_once_accepted():
+    from botcore_factory.intake import check
+
+    accepted = check(_backlog([_issue(31, [*PLANNED_BOUNDED, "intake:accepted"], MALLORY)]))
+    assert accepted["violations"] == [] and accepted["dispatchable"] == [31]
+    owner = check(_backlog([_issue(32, PLANNED_BOUNDED, OWNER)]))
+    assert owner["violations"] == [] and owner["dispatchable"] == [32]
+
+
+def test_cell_register_s_check_holds_an_outside_account_s_issue_even_on_its_own_claim():
+    from botcore_factory.intake import not_dispatchable_reasons
+
+    issue = _issue(33, ["status:in-progress", "execution:bounded"], MALLORY)
+    backlog = _backlog([issue])
+    reasons = not_dispatchable_reasons(backlog, issue, allow_own_claim=True)
+    assert any("from outside account user mallory" in reason for reason in reasons), reasons
+    planned = _issue(34, PLANNED_BOUNDED, MALLORY)
+    assert not_dispatchable_reasons(_backlog([planned]), planned)
+
+
+def test_an_issue_whose_author_cannot_be_read_is_outside():
+    from botcore_factory.intake import check
+
+    for raw in ({"login": None}, {}, None, {"login": "owner-person", "is_bot": True}, "app/"):
+        assert author_identity(raw) is None, raw
+    report = check(_backlog([_issue(35, PLANNED_BOUNDED, None)]))
+    assert report["dispatchable"] == []
+    assert report["violations"][0]["rule"].startswith(
+        "status:planned from an author that cannot be read"
+    )
+
+
+def test_an_app_and_a_user_of_the_same_name_are_different_authors():
+    assert author_identity({"login": "app/factory-bot", "is_bot": True}) == Identity(
+        "app", "factory-bot"
+    )
+    assert author_identity({"login": "factory-bot[bot]"}) == Identity("app", "factory-bot")
+    assert TRUST.trusts(author_identity({"login": "factory-bot[bot]"}))
+    assert not TRUST.trusts(author_identity({"login": "factory-bot", "is_bot": False}))
+    assert not TRUST.trusts(author_identity({"login": "app/owner-person", "is_bot": True}))
+    assert not TRUST.trusts(author_identity("owner-person[bot]"))
+    assert TRUST.trusts(author_identity("Owner-Person"))  # GitHub logins ignore case.
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        None,
+        "{",
+        "[]",
+        json.dumps(
+            {"schemaVersion": 1, "issues": [{"kind": "user", "login": "owner-person"}], "x": 1}
+        ),
+        json.dumps({"schemaVersion": 1, "issues": [{"login": "owner-person"}]}),
+        json.dumps({"schemaVersion": 2, "issues": [{"kind": "user", "login": "owner-person"}]}),
+    ],
+    ids=["missing", "not-json", "a-list", "unknown-key", "no-kind", "another-version"],
+)
+def test_a_missing_unreadable_or_misshapen_list_trusts_no_one(tmp_path, text):
+    from botcore_factory.intake import check
+
+    path = tmp_path / "trusted-authors.json"
+    if text is not None:
+        path.write_text(text, encoding="utf-8")
+    trust = load_trusted_authors(path)
+    assert trust.keys == frozenset()
+    assert trust.problem and trust.problem.startswith("cannot use the trusted-author list: ")
+    report = check(_backlog([_issue(36, PLANNED_BOUNDED, OWNER)], trust))
+    assert report["dispatchable"] == []
+    assert report["trustedAuthors"] == {"problem": trust.problem}
+
+
+def test_a_repository_that_names_no_list_has_no_author_rule():
+    from botcore_factory.intake import check
+
+    report = check(_backlog([_issue(37, PLANNED_BOUNDED, None)], trust=None))
+    assert report["violations"] == [] and report["dispatchable"] == [37]
+
+
+def test_the_list_may_carry_a_comment_and_ci_ok_s_pull_request_list():
+    """#4150's ci-ok reads pullRequests from the same file; this reader leaves its entries to
+    that rule but still counts their keys, so one given twice there is refused too."""
+    text = json.dumps(
+        {
+            "$comment": "Who is trusted.",
+            "schemaVersion": 1,
+            "issues": [{"kind": "user", "login": "owner-person"}],
+            "pullRequests": [
+                {"login": "owner-person", "type": "User", "role": "owner", "id": 7, "x": None}
+            ],
+        }
+    )
+    assert parse_trusted_authors(text).keys == frozenset({"user:owner-person"})
+
+
+def test_afd_s_list_names_the_owner_the_gateway_app_and_github_actions():
+    trust = load_trusted_authors(REPO_ROOT / "scripts/policy/trusted-authors.json")
+    assert trust.problem is None
+    assert sorted(trust.keys) == [
+        "app:github-actions",
+        "app:lushly-factory-gateway",
+        "user:falkicon",
+    ]
+
+
+def test_the_hold_outside_work_job_s_fixture_gives_the_job_s_answers():
+    """docs/features/active/outside-trust/scenarios/hold-outside-work.scenario.yaml is checked,
+    not run (the factory's example repository names no list): its rule runs here, on its fixture
+    read as the fixture world reads it, with a list naming example-owner."""
+    from botcore_factory.fixture_parts import _issue as fixture_issue
+    from botcore_factory.intake import check, not_dispatchable_reasons
+
+    data = json.loads(
+        (
+            REPO_ROOT / "docs/features/active/outside-trust/scenarios/fixtures/outside-issue.json"
+        ).read_text(encoding="utf-8")
+    )
+    issues = [fixture_issue(raw) for raw in data["issues"]]
+    trust = parse_trusted_authors(
+        json.dumps({"schemaVersion": 1, "issues": [{"kind": "user", "login": "example-owner"}]})
+    )
+    backlog = _backlog(issues, trust)
+    report = check(backlog)
+    assert [v["number"] for v in report["violations"]] == [302]
+    assert "outside account user example-stranger" in report["violations"][0]["rule"]
+    assert report["dispatchable"] == [301, 303]
+    stranger, accepted = issues[1], issues[2]
+    assert any("intake:accepted" in r for r in not_dispatchable_reasons(backlog, stranger))
+    assert not_dispatchable_reasons(backlog, accepted) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"schemaVersion": 1, "issues": [], "issues": [{"kind": "user", "login": "owner-person"}]}',
+        '{"schemaVersion": 2, "schemaVersion": 1, "issues": []}',
+        '{"schemaVersion": 1, "issues": [{"kind": "user", "login": "x", "login": "owner-person"}]}',
+        '{"schemaVersion": 1, "issues": [], "\\u0069ssues": [{"kind": "user", "login": "a"}]}',
+    ],
+    ids=["issues-twice", "version-twice", "login-twice", "escaped-key"],
+)
+def test_a_key_given_twice_or_a_backslash_makes_the_list_trust_no_one(tmp_path, text):
+    path = tmp_path / "trusted-authors.json"
+    path.write_text(text, encoding="utf-8")
+    trust = load_trusted_authors(path)
+    assert trust.keys == frozenset()
+    assert trust.problem in (
+        "cannot use the trusted-author list: a key is given twice",
+        "cannot use the trusted-author list: the list holds a backslash",
+    )
+
+
+def test_a_list_nested_too_deeply_trusts_no_one_and_says_why(tmp_path):
+    path = tmp_path / "trusted-authors.json"
+    path.write_text("[" * 100_000 + "]" * 100_000, encoding="utf-8")
+    trust = load_trusted_authors(path)
+    assert trust.keys == frozenset()
+    assert trust.problem == "cannot use the trusted-author list: it is nested too deeply"
+
+
+def test_a_backlog_must_be_given_the_trusted_authors():
+    """None means "this repository has no author rule", so a caller must say it."""
+    from datetime import UTC, datetime
+
+    from botcore_factory.intake import Backlog
+
+    with pytest.raises(TypeError):
+        Backlog((), DEFINITIONS, frozenset(), {}, datetime(2030, 1, 2, tzinfo=UTC))  # type: ignore[call-arg]
 
 
 def test_a_parent_in_another_repository_is_no_parent():

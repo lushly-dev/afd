@@ -41,6 +41,7 @@ from botcore_factory.gateway.github import (
     MergeMethodNotAllowed,
 )
 from botcore_factory.gateway.secrets import STATELESS_GITHUB_TOKEN
+from botcore_factory.labels import ACCEPTED
 from botcore_factory.private_files import (
     read_private_file_mtime as read_private_file_mtime,
 )
@@ -292,6 +293,7 @@ class GitHubApp:
         issue["type"] = (node.get("issueType") or {}).get("name")
         issue["parent"] = _parent(node.get("parent"), repo)
         issue["subIssues"] = int((node.get("subIssuesSummary") or {}).get("total") or 0)
+        issue["acceptedAt"], issue["editedAt"] = _intake_times(node)
         closing = (node.get("closedByPullRequestsReferences") or {}).get("nodes") or []
         issue["closedBy"] = sorted(
             pull["number"]
@@ -337,6 +339,13 @@ class GitHubApp:
             **({"lastClosedAt": last_closed_at} if last_closed_at else {}),
             "author": {
                 "login": _login(node.get("author")),
+                # GraphQL's actor type (User, Bot, Mannequin, ...): a reader that trusts an
+                # author by login must tell a user from any other actor of the same login.
+                **(
+                    {"type": node["author"]["__typename"]}
+                    if (node.get("author") or {}).get("__typename")
+                    else {}
+                ),
                 "association": node["authorAssociation"],
             },
             "comments": rows,
@@ -928,6 +937,27 @@ def _login(user: dict[str, Any] | None) -> str | None:
     return f"{login}[bot]" if bot and login and not login.endswith("[bot]") else login
 
 
+def _intake_times(node: dict[str, Any]) -> tuple[str | None, str | None]:
+    """When ``intake:accepted`` was last added, and when the title or body was last edited:
+    each None when GitHub's answer does not show it."""
+    events = [e for e in ((node.get("intakeEvents") or {}).get("nodes") or []) if e]
+    accepted = [
+        e["createdAt"]
+        for e in events
+        if e.get("__typename") == "LabeledEvent"
+        and (e.get("label") or {}).get("name") == ACCEPTED
+        and e.get("createdAt")
+    ]
+    edits = [
+        e["createdAt"]
+        for e in events
+        if e.get("__typename") == "RenamedTitleEvent" and e.get("createdAt")
+    ]
+    if node.get("lastEditedAt"):
+        edits.append(node["lastEditedAt"])
+    return (max(accepted) if accepted else None, max(edits) if edits else None)
+
+
 def _parent(node: dict[str, Any] | None, repo: str) -> int | str | None:
     """A parent's number in ``repo``, or ``owner/name#number`` for one in another repository."""
     if not node:
@@ -1122,10 +1152,18 @@ _PULL_FIELDS = """number state title body headRefName baseRefName headRefOid mer
     labels(first: 100) { nodes { name } }
     closingIssuesReferences(first: 20) { nodes { number } }"""
 
-#: Only the one-issue read asks who closes it, and its type, parent and sub-issues: in a scan
-#: they would multiply every page's cost.
+#: Only the one-issue read asks who closes it, its type, parent and sub-issues, and when it
+#: was accepted and edited: in a scan they would multiply every page's cost.
 _CLOSED_BY = """closedByPullRequestsReferences(first: 50, includeClosedPrs: true) {
       nodes { number repository { nameWithOwner } }
+    }
+    lastEditedAt
+    intakeEvents: timelineItems(last: 100, itemTypes: [LABELED_EVENT, RENAMED_TITLE_EVENT]) {
+      nodes {
+        __typename
+        ... on LabeledEvent { createdAt label { name } }
+        ... on RenamedTitleEvent { createdAt }
+      }
     }
     issueType { name }
     parent { number repository { nameWithOwner } }

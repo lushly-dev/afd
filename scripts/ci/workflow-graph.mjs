@@ -136,7 +136,10 @@ export const WORKFLOW_GRAPH = {
 		groups: ['botcore', 'python', 'afdCore', 'afdTesting', 'pnpmLock', 'gateScripts'],
 		extra: [
 			'docs/features/active/software-factory/scenarios/**',
+			'docs/features/active/factory-gateway/scenarios/**',
+			'docs/features/active/outside-trust/scenarios/**',
 			'scripts/issue-labels.mjs',
+			'scripts/policy/trusted-authors.json',
 			'scripts/pre-push.mjs',
 			'scripts/verify-record.mjs',
 			'scripts/affected/**',

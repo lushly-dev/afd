@@ -97,6 +97,9 @@ exclude = [
 # the lane's slots).
 [plugins.factory]
 labels = ".github/labels.json"
+# An issue from an account not on this list is not dispatchable until the owner adds
+# intake:accepted; an author or a list that cannot be read is outside (lushly-dev/afd#4149).
+trusted_authors = "scripts/policy/trusted-authors.json"
 # A `breaking` issue waits until the window of the unit whose next-major epic is its parent opens.
 major_windows = "scripts/release/major-windows.json"
 install = ["pnpm", "install", "--frozen-lockfile"]
@@ -262,6 +265,7 @@ gate_paths = [
     "scripts/gate-discipline.test.mjs",
     ".claude/skills/maintain-gates/scripts/**",
     "endpoints/botcore/src/botcore/skills/gate-discipline/scripts/**",
+    # Runs the author rule and reads scripts/policy/trusted-authors.json (under scripts/policy/**).
     "scripts/issue-labels.mjs",
     "scripts/affected*",
     "scripts/cargo-target.mjs",
