@@ -137,6 +137,25 @@ describe('mergeGroupWorkflows', () => {
 	});
 });
 
+/**
+ * A fake GitHub's answer for an `Error` in the reads: `new Error('503')` answers that status, with
+ * the error's `headers` and `body`; `new TypeError(...)` is a fetch that failed; and
+ * `new SyntaxError(...)` is a `200` whose body is not JSON.
+ */
+function failedAnswer(error) {
+	if (error instanceof TypeError) throw error;
+	if (error instanceof SyntaxError)
+		return { ok: true, status: 200, json: async () => Promise.reject(error) };
+	return {
+		ok: false,
+		status: Number(error.message),
+		headers: new Headers(error.headers ?? {}),
+		text: async () => error.body ?? '',
+		json: async () => ({}),
+	};
+}
+const answer = (status, fields = {}) => Object.assign(new Error(status), fields);
+
 /** A fake GitHub whose answers change with each read, and a clock that sleeping advances. */
 function harness(reads, { pushReads = [[]], jobs = {} } = {}) {
 	let clock = 0;
@@ -162,13 +181,13 @@ function harness(reads, { pushReads = [[]], jobs = {} } = {}) {
 				const jobMatch = /\/actions\/runs\/(\d+)\/jobs\b/.exec(url);
 				if (jobMatch) {
 					const answer = jobs[Number(jobMatch[1])] ?? { total_count: 0, jobs: [] };
-					if (answer instanceof Error) return { ok: false, status: 502, json: async () => ({}) };
+					if (answer instanceof Error) return failedAnswer(answer);
 					return { ok: true, json: async () => answer };
 				}
 				const isPush = /[?&]event=push(&|$)/.test(url);
 				const list = isPush ? pushReads : reads;
 				const answer = list[Math.min(isPush ? pushIndex++ : index++, list.length - 1)];
-				if (answer instanceof Error) return { ok: false, status: 502, json: async () => ({}) };
+				if (answer instanceof Error) return failedAnswer(answer);
 				return { ok: true, json: async () => ({ workflow_runs: answer }) };
 			},
 		},
@@ -266,9 +285,88 @@ describe('waitForVerdict', () => {
 		assert.equal((await waitForVerdict(h.options)).code, 1);
 	});
 
-	it('treats a failed read as an error, never a verdict', async () => {
-		const h = harness([new Error('502')]);
-		await assert.rejects(waitForVerdict(h.options), /GitHub returned 502/);
+	it('fails at once on an answer that will not change, never a verdict', async () => {
+		const forbidden = answer('403', {
+			headers: { 'x-ratelimit-remaining': '7' },
+			body: '{"message":"Resource not accessible by integration"}',
+		});
+		for (const failed of [answer('401'), forbidden, answer('404')]) {
+			const h = harness([failed, [run(1, CI)]]);
+			await assert.rejects(
+				waitForVerdict(h.options),
+				/GitHub returned 40[134] for the workflow runs/
+			);
+			assert.equal(h.urls.length, 1);
+		}
+	});
+
+	it('reads again after a 503, then passes on two good reads settleMs apart (#3987)', async () => {
+		const lines = [];
+		const h = harness([answer('503'), [run(1, CI)], [run(1, CI)], [run(1, CI)]]);
+		const { code } = await waitForVerdict({ ...h.options, log: (line) => lines.push(line) });
+		assert.equal(code, 0);
+		assert.ok(lines.includes('GitHub returned 503 for the workflow runs; reading again'));
+		// The failed read at t60 is not a good read: the pass needs reads at t90 and t150.
+		assert.equal(h.urls.filter((url) => /event=pull_request/.test(url)).length, 4);
+	});
+
+	it('does not count a failed read toward success', async () => {
+		// One good read, then failures that span far beyond settleMs, then one good read: a pass
+		// still needs a second good read settleMs after the first.
+		const passed = [run(1, CI)];
+		const reads = [passed, new Error('500'), new Error('429'), new Error('503'), passed, passed];
+		const h = harness(reads);
+		const { code } = await waitForVerdict(h.options);
+		assert.equal(code, 0);
+		const pullRequestReads = h.urls.filter((url) => /event=pull_request/.test(url)).length;
+		assert.equal(pullRequestReads, 5, 'passes on the first good read settleMs after the first');
+	});
+
+	it('reads again after a rate-limited 403, a failed fetch or a body that is not JSON', async () => {
+		const h = harness([
+			answer('403', { headers: { 'x-ratelimit-remaining': '0' } }),
+			answer('403', { headers: { 'retry-after': '60' } }),
+			answer('403', { body: '{"message":"You have exceeded a secondary rate limit."}' }),
+			new TypeError('fetch failed'),
+			new SyntaxError('Unexpected end of JSON input'),
+			[run(1, CI)],
+		]);
+		assert.equal((await waitForVerdict(h.options)).code, 0);
+	});
+
+	it('reads again after a 503 on the push runs or the jobs of a pull request', async () => {
+		const failedPush = run(10, '.github/workflows/umbel.yml', 'completed', 'failure');
+		for (const extra of [
+			{ pushReads: [answer('503'), []] },
+			{ pushReads: [[failedPush]], jobs: { 10: answer('503') } },
+		]) {
+			const lines = [];
+			const h = harness([[run(1, CI)]], extra);
+			const { code } = await waitForVerdict({ ...h.options, log: (l) => lines.push(l) });
+			assert.ok(lines.some((l) => /^GitHub returned 503 for the .+; reading again$/.test(l)));
+			// The jobs read keeps answering 503, so that run never counts and the poll times out.
+			assert.equal(code, extra.jobs ? 1 : 0);
+		}
+	});
+
+	it('does not keep an earlier success when a read after a new pending run fails', async () => {
+		// t60 passes; t90 shows a new pending run and its push read fails; t120 passes. A pass
+		// needs a fresh settle window from t120, not from t60.
+		const h = harness(
+			[[run(1, CI)], [run(1, CI), run(2, RUST, 'queued')], [run(1, CI), run(2, RUST)]],
+			{ pushReads: [[], answer('503'), []] }
+		);
+		assert.equal((await waitForVerdict(h.options)).code, 0);
+		assert.equal(h.urls.filter((url) => /event=pull_request/.test(url)).length, 5);
+	});
+
+	it('times out when a 503 lasts to the deadline', async () => {
+		const lines = [];
+		const h = harness([new Error('503')]);
+		const { code, result } = await waitForVerdict({ ...h.options, log: (l) => lines.push(l) });
+		assert.equal(code, 1);
+		assert.equal(result, null);
+		assert.equal(lines.at(-1), `Timed out waiting for the workflows on ${'a'.repeat(40)}.`);
 	});
 
 	it('fails a pull request when a push run on the same commit failed with 0 jobs (#3330)', async () => {
@@ -355,7 +453,7 @@ describe('waitForVerdict', () => {
 		);
 	});
 
-	it('collects failure and startup_failure push runs and fails on push/jobs API errors', async () => {
+	it('collects failure and startup_failure push runs and fails on lasting push/jobs API errors', async () => {
 		const olderFailed = run(10, '.github/workflows/umbel.yml', 'completed', 'failure');
 		const newerPassed = run(20, '.github/workflows/umbel.yml', 'completed', 'success');
 		assert.deepEqual(
@@ -370,16 +468,16 @@ describe('waitForVerdict', () => {
 			[30, 31]
 		);
 
-		const pushErr = harness([[run(1, CI)]], { pushReads: [new Error('502')] });
-		await assert.rejects(waitForVerdict(pushErr.options), /GitHub returned 502/);
+		const pushErr = harness([[run(1, CI)]], { pushReads: [new Error('404')] });
+		await assert.rejects(waitForVerdict(pushErr.options), /GitHub returned 404/);
 
 		const jobsErr = harness([[run(1, CI)]], {
 			pushReads: [[olderFailed]],
-			jobs: { 10: new Error('502') },
+			jobs: { 10: new Error('404') },
 		});
 		await assert.rejects(
 			waitForVerdict(jobsErr.options),
-			/GitHub returned 502 for the jobs of workflow run 10/
+			/GitHub returned 404 for the jobs of workflow run 10/
 		);
 	});
 });
