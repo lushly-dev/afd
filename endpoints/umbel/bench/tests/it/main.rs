@@ -9,6 +9,7 @@ mod loader;
 mod mapping;
 mod no_store;
 mod pair_loaders;
+mod probes;
 mod readme;
 mod refusals;
 mod run_checks;

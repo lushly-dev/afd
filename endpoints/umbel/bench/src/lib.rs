@@ -11,6 +11,8 @@
 //!   `ideas-match` calls, one workspace per split side, and their report.
 //! - [`mapping`]: how a question becomes `memory-capture` and `memory-recall` calls, and how hits
 //!   become ranked sessions.
+//! - [`probes`]: labelled pairs to a `store-records-eval` probes file, shared with a deployer's
+//!   run over their own pairs (issue #3698).
 //! - [`driver`]: a throwaway Umbel instance per question, reached over MCP stdio.
 //! - [`score`]: recall at 1, 5 and 10, and what the host did to the text.
 //! - [`run`] and [`heldout`]: the `run` command's checks, its report and the held-out record.
@@ -29,6 +31,7 @@ pub mod mapping;
 pub mod pairs;
 pub mod paws;
 pub mod pins;
+pub mod probes;
 pub mod run;
 pub mod score;
 pub mod split;

@@ -18,6 +18,7 @@ use umbel_bench::driver::{self, run_question};
 use umbel_bench::heldout::{self, HeldOutRun, RUN_FORMAT};
 use umbel_bench::ideas_run::{self, IdeasTally};
 use umbel_bench::pins::{DatasetPin, Pins, default_cache_dir, sha256_file, verify_file};
+use umbel_bench::probes::{self, Target};
 use umbel_bench::run::{self, Row, RunOptions, Side, Stamp, Tally};
 use umbel_bench::score::HostCounts;
 use umbel_bench::split::{self, SplitFile, SplitSpec};
@@ -70,6 +71,32 @@ enum Command {
         /// Dev only: run the first this many dev questions, or pairs, for a quick look.
         #[arg(long, visible_alias = "max-pairs")]
         max_questions: Option<usize>,
+    },
+    /// Write a store-records-eval probes file from labelled pairs in the format of phase 0 of the
+    /// Ideas plan and a map from each statement's own id to its stored record. Every path lies
+    /// outside a git checkout; prints counts only.
+    ProbesWrite {
+        /// The labelled pairs, one JSON object a line (`pair`, `a`, `label`, `stratum`).
+        #[arg(long)]
+        pairs: PathBuf,
+        /// One JSON object from each statement's own id to its stored record id.
+        #[arg(long)]
+        records: PathBuf,
+        /// Where to write the probes file.
+        #[arg(long)]
+        out: PathBuf,
+        /// Read only the pairs of this stratum, such as `cross-source`.
+        #[arg(long)]
+        stratum: Option<String>,
+        /// The space the probes are scored in.
+        #[arg(long)]
+        space: String,
+        /// The plugin instance whose kind is scored.
+        #[arg(long, default_value = "ideas")]
+        plugin: String,
+        /// The declared record kind scored.
+        #[arg(long, default_value = "wording")]
+        kind: String,
     },
 }
 
@@ -140,6 +167,22 @@ fn main() -> ExitCode {
 fn run(command: Command) -> Result<Value, BenchError> {
     let pins = Pins::builtin()?;
     match command {
+        Command::ProbesWrite {
+            pairs,
+            records,
+            out,
+            stratum,
+            space,
+            plugin,
+            kind,
+        } => {
+            let target = Target {
+                space,
+                plugin,
+                kind,
+            };
+            probes::write_phase0(&pairs, &records, &out, &target, stratum.as_deref())
+        }
         Command::DatasetList => Ok(dataset_list(&pins)),
         Command::DatasetVerify(args) => {
             let (dataset, paths) = resolve(&pins, &args)?;

@@ -27,5 +27,9 @@ sha2 = "0.11"
 tempfile = "3"
 toml = "1"
 
+[dev-dependencies]
+# Validates probes-write's output against `schemas/record-probes.v1.json`; already in the lock.
+jsonschema = { version = "0.63", default-features = false }
+
 [lints]
 workspace = true
