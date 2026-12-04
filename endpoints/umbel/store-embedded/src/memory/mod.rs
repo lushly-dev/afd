@@ -256,12 +256,30 @@ impl SqliteMemoryStore {
 
     /// The key file's settings, read back on a **new** connection.
     ///
+    /// It crosses the same incarnation check as every memory read (`#3936`): under the space's
+    /// shared `move.lock`, `move_gate` checks the database against this handle's bound
+    /// incarnation, and the key file must belong to that database.
+    ///
     /// # Errors
-    /// `KeysMissing` when it does not exist; `KeysMismatch` when it is not a key file.
+    /// `KeysMissing` when neither the key file nor the database exists; `KeysMismatch` when it is
+    /// not a key file, belongs to another store, or has no database; whatever a memory read's
+    /// gate answers (`Retired`, `Corrupt`, `Busy`, …).
     pub fn keys_info(&self) -> Result<MemoryKeysInfo, StoreError> {
         umbel_store::blocking::check()?;
-        self.pool.check_reader_gate()?;
-        self.pool.key_file().info().map_err(StoreError::from)
+        let read = self.pool.read(|_| {
+            let info = self.pool.key_file().info()?;
+            let store_id = self.pool.store_id().ok_or(StoreError::NotProvisioned)?;
+            if info.store_id != store_id {
+                return Err(StoreError::KeysMismatch.into());
+            }
+            Ok(info)
+        });
+        match read {
+            Err(StoreError::NotProvisioned) if !self.pool.key_file().exists() => {
+                Err(StoreError::KeysMissing)
+            }
+            other => other,
+        }
     }
 
     /// The space this store serves.

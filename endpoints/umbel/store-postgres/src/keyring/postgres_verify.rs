@@ -643,11 +643,7 @@ impl PostgresKeyring {
                 }
                 continue;
             }
-            self.ensure_not_active_root(&handle)?;
-            let outcome = self
-                .key_service()
-                .destroy(&handle)
-                .map_err(|e| e.to_store_error())?;
+            let outcome = self.destroy_root_if_unreferenced(&handle)?;
             if outcome.state == KeyState::Destroyed {
                 self.mark_pending_destruction_done(&handle, outcome.destroyed_at_ms)?;
                 finished += 1;

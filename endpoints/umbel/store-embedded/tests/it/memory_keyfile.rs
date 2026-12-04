@@ -545,8 +545,14 @@ fn provisioning_adopts_a_key_file_left_before_the_store_id_was_committed() {
         matches!(get(&*m, 1), Err(StoreError::NotProvisioned)),
         "not provisioned"
     );
+    // `keys_info` answers as that read does (#3936): the key file is not yet the database's.
+    assert!(
+        matches!(m.keys_info(), Err(StoreError::NotProvisioned)),
+        "keys_info before adoption"
+    );
     write(&*m, vec![entry(1, 1)]);
     assert_eq!(m.info().expect("info").store_id, left, "adopted");
+    assert_eq!(m.keys_info().expect("keys info").store_id, left);
     assert_eq!(
         get(&*m, 1).expect("get").as_deref(),
         Some("keyed words number 1")
@@ -993,5 +999,34 @@ fn orphans_are_counted_and_kept_unless_removal_is_asked() {
     assert_eq!(
         get(&*m, 4).expect("get").as_deref(),
         Some("keyed words number 4")
+    );
+}
+
+/// `keys_info` crosses the same incarnation check as a memory read: once memory is removed and
+/// started again under another store id, a handle bound to the old database reads no metadata of
+/// the new key file (#3936).
+#[cfg(not(windows))]
+#[test]
+fn keys_info_refuses_a_key_file_of_another_incarnation() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let old = open(dir.path());
+    write(&*old, vec![entry(1, 1)]);
+    let old_id = old.keys_info().expect("keys info").store_id;
+    for name in [
+        "memory.sqlite3",
+        "memory.sqlite3-wal",
+        "memory.sqlite3-shm",
+        "memory.keys",
+    ] {
+        let _ = std::fs::remove_file(store_dir(dir.path()).join(name));
+    }
+    let fresh = open(dir.path());
+    write(&*fresh, vec![entry(2, 1)]);
+    let new_id = fresh.keys_info().expect("keys info").store_id;
+    assert_ne!(old_id, new_id);
+    let stale = old.keys_info();
+    assert!(
+        matches!(stale, Err(StoreError::Retired { .. })),
+        "a handle of the old incarnation must be refused as retired, got {stale:?}"
     );
 }

@@ -64,12 +64,26 @@ pub(crate) fn check_change_log_consistency(
     })
 }
 
+/// Whether `error` says something about the call rather than the stored data: a lock wait past
+/// the timeout, an unreachable backend, or a space that froze or retired while the check ran.
+/// `check` returns such an error for the caller to retry or act on, instead of a finding that
+/// says to restore from a backup (`#3934`).
+pub(crate) fn not_a_finding(error: &StoreError) -> bool {
+    matches!(
+        error,
+        StoreError::Busy
+            | StoreError::Unavailable { .. }
+            | StoreError::Frozen
+            | StoreError::Retired { .. }
+    )
+}
+
 pub(crate) fn check_memory(memory: &SqliteMemoryStore) -> Result<Vec<CheckFinding>, StoreError> {
     let mut out = Vec::new();
     let checkpoint = memory.checkpoint();
     let check = match memory.check_for_admin() {
         Ok(check) => check,
-        Err(StoreError::Busy) => return Err(StoreError::Busy),
+        Err(error) if not_a_finding(&error) => return Err(error),
         Err(StoreError::NotProvisioned) => {
             out.push(finding_pass(
                 "store.memory",
@@ -240,5 +254,35 @@ pub(crate) fn finding_fail(id: &str, message: impl Into<String>, suggestion: &st
         severity: CheckSeverity::Fail,
         message: message.into(),
         suggestion: Some(suggestion.to_owned()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::not_a_finding;
+    use umbel_store::StoreError;
+
+    /// A lock wait, an unreachable backend or a space that froze or retired mid-check is returned
+    /// to the caller; damage or an unreadable file stays a finding (#3934).
+    #[test]
+    fn only_damage_becomes_a_finding() {
+        for error in [
+            StoreError::Busy,
+            StoreError::Unavailable { retryable: true },
+            StoreError::Unavailable { retryable: false },
+            StoreError::Frozen,
+            StoreError::Retired { to: None },
+        ] {
+            assert!(not_a_finding(&error), "{error:?}");
+        }
+        for error in [
+            StoreError::Corrupt("bad page".to_owned()),
+            StoreError::Io("short read".to_owned()),
+            StoreError::KeysMissing,
+            StoreError::KeysMismatch,
+            StoreError::NotProvisioned,
+        ] {
+            assert!(!not_a_finding(&error), "{error:?}");
+        }
     }
 }

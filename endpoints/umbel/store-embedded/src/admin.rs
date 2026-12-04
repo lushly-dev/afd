@@ -16,6 +16,7 @@ use umbel_store::{
 
 use crate::admin_check::{
     check_change_log_consistency, check_memory, finding_fail, finding_pass, finding_warn,
+    not_a_finding,
 };
 use crate::archive::{
     EmbeddedSpaceSnapshot, import_items, import_items_with_keys, is_memory_empty_for_move,
@@ -335,6 +336,7 @@ impl EmbeddedSpaceAdmin {
                     problem,
                     "Restore the store from a store-backup.",
                 )),
+                Err(error) if not_a_finding(&error) => return Err(error),
                 Err(error) => findings.push(finding_fail(
                     "store.sqlite",
                     format!("SQLite's change log check failed: {error}"),
@@ -346,6 +348,7 @@ impl EmbeddedSpaceAdmin {
                 format!("SQLite reports: {}", issues.join("; ")),
                 "Restore the store from a store-backup.",
             )),
+            Err(error) if not_a_finding(&error) => return Err(error),
             Err(error) => findings.push(finding_fail(
                 "store.sqlite",
                 format!("SQLite's integrity check could not run: {error}"),
@@ -367,6 +370,7 @@ impl EmbeddedSpaceAdmin {
                 ),
                 "The index is derived data: run knowledge-index rebuild=true.",
             )),
+            Err(error) if not_a_finding(&error) => return Err(error),
             Err(error) => findings.push(finding_fail(
                 "store.index",
                 format!("the index cannot be checked: {error}"),
@@ -385,6 +389,7 @@ impl EmbeddedSpaceAdmin {
                 format!("rows without an access token: {}", problems.join(", ")),
                 "Restore the store from a store-backup.",
             )),
+            Err(error) if not_a_finding(&error) => return Err(error),
             Err(error) => findings.push(finding_fail(
                 "store.access",
                 format!("the access tables cannot be read: {error}"),
@@ -393,11 +398,19 @@ impl EmbeddedSpaceAdmin {
         }
 
         // 4. Applied revisions vs head.
-        match (
+        let revisions = (
             self.sqlite.head_for_admin(),
             self.tantivy.applied_for_admin(),
             self.sqlite.graph_applied_for_admin(),
-        ) {
+        );
+        for result in [&revisions.0, &revisions.1, &revisions.2] {
+            if let Err(error) = result
+                && not_a_finding(error)
+            {
+                return Err(error.clone());
+            }
+        }
+        match revisions {
             (Ok(head), Ok(index), Ok(graph)) if index > head || graph > head => {
                 findings.push(finding_fail(
                     "store.revisions",
@@ -436,8 +449,8 @@ impl EmbeddedSpaceAdmin {
             ));
         }
 
-        // 6. Memory store checks (propagate retryable `Busy` contention rather than turning it
-        // into a false corruption finding).
+        // 6. Memory store checks (a transient error is returned, not turned into a false
+        // corruption finding).
         findings.extend(check_memory(&self.memory)?);
 
         Ok(CheckReport { findings })
@@ -524,12 +537,13 @@ impl StoreAdmin for EmbeddedSpaceAdmin {
     fn freeze(&self, mark: FreezeMark) -> Result<(), StoreError> {
         umbel_store::blocking::check()?;
         validate_freeze_mark(&mark)?;
-        // Before the lock: the roll-forward is a memory write, which takes it shared.
-        self.memory.finish_interrupted()?;
         let timeout = Duration::from_millis(self.options.lock_timeout_ms);
         let _move_lock = lock_space_exclusive(&self.space_dir, timeout)?;
         // Canonical lock order: move.lock -> ConnectionLimit -> SQLite.
         let _turn = crate::limit::enter(self.sqlite.pool().limit(), timeout)?;
+        // Under the exclusive lock, so no writer can interrupt another erasure between this
+        // roll-forward and the freeze mark (`#3935`).
+        self.memory.finish_interrupted_move_locked()?;
         let space_dir = self.space_dir.clone();
         let store_path = space_store_path(&space_dir);
         let mem_path = space_dir.join(STORE_DIR).join(MEMORY_FILE);

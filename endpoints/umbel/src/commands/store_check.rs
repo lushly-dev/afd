@@ -170,6 +170,34 @@ pub(crate) fn run(
     run_opened(workspace, &opened, space, now_ms)
 }
 
+/// The check for a `StoreAdmin::check` that answered an error. It always fails, since nothing
+/// was checked, but a lock wait, an unreachable backend, or a space frozen or moved while it ran
+/// says nothing about the stored data, so its suggestion never says to restore from a backup
+/// (#3934); any other error's does.
+fn check_error(space: &str, error: &umbel_store::StoreError) -> Check {
+    use umbel_store::StoreError;
+    let suggestion = match error {
+        StoreError::Busy | StoreError::Unavailable { retryable: true } => {
+            "Retry store-check: another process held the space's lock, or the backend could not be reached for a moment."
+        }
+        StoreError::Unavailable { retryable: false } => {
+            "The backend could not be reached: check its connection settings and credentials, then run store-check again."
+        }
+        StoreError::Frozen => {
+            "The space is frozen for a move: run store-check again once store-move finishes, or run store-move-abort."
+        }
+        StoreError::Retired { .. } => {
+            "The space has moved to another backend: run store-check where it is configured now."
+        }
+        _ => STORE_OPEN_SUGGESTION,
+    };
+    Check::fail(
+        "store.open",
+        format!("the stores of `{space}` cannot be checked: {error}"),
+        suggestion,
+    )
+}
+
 /// Run `store-check` against an already-opened [`crate::store::SpaceStores`] handle without
 /// re-entering `Stores::space` move reconciliation.
 pub(crate) fn run_opened(
@@ -183,11 +211,7 @@ pub(crate) fn run_opened(
     let report = match opened.admin.check() {
         Ok(report) => report,
         Err(error) => {
-            checks.push(Check::fail(
-                "store.open",
-                format!("the stores of `{space}` cannot be checked: {error}"),
-                STORE_OPEN_SUGGESTION,
-            ));
+            checks.push(check_error(space, &error));
             return Ok(checks);
         }
     };
@@ -339,5 +363,36 @@ pub(crate) fn store_check(workspace: Arc<Workspace>, stores: Hub) -> Builtin {
             "properties": { "space": space_property() },
             "additionalProperties": false,
         }),
+    }
+}
+
+#[cfg(test)]
+mod check_error_tests {
+    use super::{STORE_OPEN_SUGGESTION, check_error};
+    use crate::doctor::CheckStatus;
+    use umbel_store::StoreError;
+
+    /// A check that could not run always fails, so no caller reads it as healthy; only damage's
+    /// suggestion says to restore (#3934).
+    #[test]
+    fn only_damage_says_to_restore() {
+        for error in [
+            StoreError::Busy,
+            StoreError::Unavailable { retryable: true },
+            StoreError::Unavailable { retryable: false },
+            StoreError::Frozen,
+            StoreError::Retired { to: None },
+        ] {
+            let check = check_error("main", &error);
+            assert_eq!(check.status, CheckStatus::Fail, "{error:?}");
+            assert_ne!(
+                check.suggestion.as_deref(),
+                Some(STORE_OPEN_SUGGESTION),
+                "{error:?}"
+            );
+        }
+        let check = check_error("main", &StoreError::Corrupt("x".into()));
+        assert_eq!(check.status, CheckStatus::Fail);
+        assert_eq!(check.suggestion.as_deref(), Some(STORE_OPEN_SUGGESTION));
     }
 }

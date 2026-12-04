@@ -366,13 +366,14 @@ fn unsettled_gone(conn: &Connection, kc: &Connection) -> Result<Vec<String>, Fai
 
 impl SqliteMemoryStore {
     /// Finish any forget or purge a crash interrupted, as the next writer would, without
-    /// provisioning a store that has none. A freeze runs it first, so a frozen space holds no
-    /// record whose key is gone but whose rows remain, and its digest can be taken.
-    pub(crate) fn finish_interrupted(&self) -> Result<(), StoreError> {
+    /// provisioning a store that has none. A freeze runs it under its exclusive `move.lock`, so a
+    /// frozen space holds no record whose key is gone but whose rows remain, and its digest can
+    /// be taken. The caller MUST hold `move.lock` exclusively.
+    pub(crate) fn finish_interrupted_move_locked(&self) -> Result<(), StoreError> {
         if !self.pool.path().exists() {
             return Ok(());
         }
-        self.roll_forward()
+        self.roll_forward_with(true)
     }
 
     /// Roll forward every unsettled marker (section 5.4), at the start of each writer: remove the
@@ -381,11 +382,19 @@ impl SqliteMemoryStore {
     /// compact the index and truncate the WAL, and settle the markers only when both succeeded.
     /// A `Busy` anywhere is left for the next writer.
     pub(super) fn roll_forward(&self) -> Result<(), StoreError> {
-        if self.pool.is_frozen_side_effect_free()? {
+        self.roll_forward_with(false)
+    }
+
+    /// [`Self::roll_forward`], with `move_locked` when the caller already holds `move.lock`
+    /// exclusively.
+    fn roll_forward_with(&self, move_locked: bool) -> Result<(), StoreError> {
+        // The side-effect-free probe takes `move.lock` shared, so under the exclusive lock the
+        // write's own gate answers for a frozen space instead (`Frozen`, returned).
+        if !move_locked && self.pool.is_frozen_side_effect_free()? {
             return Ok(());
         }
         let timeout = self.pool.timeout();
-        let result = self.pool.write(|conn| {
+        let roll = |conn: &mut rusqlite::Connection| {
             self.pool.keys(|kc| {
                 let markers = keys::unsettled(kc)?;
                 if markers.is_empty() {
@@ -407,8 +416,14 @@ impl SqliteMemoryStore {
                 }
                 Ok(())
             })
-        });
-        match result {
+        };
+        if move_locked {
+            // A freeze must not mark a space whose erasures it could not finish (#3935): every
+            // error, `Busy` and `Frozen` included, stops it. The rows are gone once the removal
+            // commits; a marker left unsettled by a WAL that would not settle holds no row.
+            return self.pool.write_move_locked(roll);
+        }
+        match self.pool.write(roll) {
             Ok(()) | Err(StoreError::Busy) => Ok(()),
             Err(other) => Err(other),
         }

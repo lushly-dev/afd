@@ -17,6 +17,7 @@ pub mod postgres;
 mod postgres_admin;
 mod postgres_ops;
 mod postgres_verify;
+mod root_destroy;
 mod types;
 pub mod verify;
 

@@ -442,6 +442,84 @@ fn postgres_keyring_with_softhsm_root_rotation_generation_eviction_and_period_de
             assert_eq!(resumed, 1);
             assert_eq!(ks.state(&stray_root).unwrap(), KeyState::Destroyed);
 
+            // The reference check and the destruction hold the keyring root lock (#3938): while
+            // another session holds it, as a root rotation or a long-lived key write does until it
+            // commits, a pending root destruction waits instead of destroying the key.
+            let held_root = ks
+                .create("umbel-root-crash-sim2")
+                .expect("create second stray root");
+            let held_str = held_root.as_str().to_owned();
+            keyring_cluster
+                .run_sql_tcp(
+                    keyring_cluster.admin(),
+                    &format!(
+                        "SET umbel.mode = 'admin'; \
+                         INSERT INTO umbel_keyring.pending_key_destructions \
+                         (key_handle, kind, created_at) VALUES ('{held_str}', 'root', 1000)"
+                    ),
+                )
+                .expect("seed second pending root destruction");
+            let (rk1, rk2) = umbel_store_postgres::advisory_lock_key(
+                umbel_store_postgres::AdvisoryNamespace::Migration,
+                "umbel_keyring:root",
+            );
+            let holder = keyring_pool
+                .connect_dedicated()
+                .expect("dedicated root lock holder");
+            holder
+                .with_client(move |cm| async move {
+                    let c = cm.lock().await;
+                    c.query_one("SELECT pg_catalog.pg_advisory_lock($1, $2)", &[&rk1, &rk2])
+                        .await
+                        .expect("lock keyring root");
+                    Ok(())
+                })
+                .expect("hold keyring root lock");
+            let resuming = {
+                let pg_kr = Arc::clone(&pg_kr);
+                std::thread::spawn(move || pg_kr.resume_pending_destructions())
+            };
+            // Wait until the resume is observed waiting on the root lock, then hold a while.
+            let waiters = || -> i64 {
+                let inner = keyring_pool.inner().clone();
+                keyring_pool
+                    .runtime()
+                    .block_on(async move {
+                        let client = inner.get().await.unwrap();
+                        let row = client
+                            .query_one(
+                                "SELECT pg_catalog.count(*) FROM pg_catalog.pg_locks \
+                                 WHERE locktype = 'advisory' AND NOT granted",
+                                &[],
+                            )
+                            .await
+                            .unwrap();
+                        Ok(row.get(0))
+                    })
+                    .expect("count lock waiters")
+            };
+            let started = std::time::Instant::now();
+            while waiters() == 0 {
+                assert!(
+                    started.elapsed() < Duration::from_secs(20),
+                    "the resume never waited on the root lock"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            std::thread::sleep(Duration::from_millis(200));
+            assert_eq!(
+                ks.state(&held_root).unwrap(),
+                KeyState::Active,
+                "a root destruction must wait for the keyring root lock"
+            );
+            drop(holder);
+            let resumed = resuming
+                .join()
+                .expect("resume thread")
+                .expect("resume after the lock is released");
+            assert_eq!(resumed, 1);
+            assert_eq!(ks.state(&held_root).unwrap(), KeyState::Destroyed);
+
             let horizon = inst_a.erasure_horizon(24, 30);
             assert_eq!(horizon.keyring_kind, KeyringKind::Postgres);
             assert!(!horizon.unbounded_file_copies);
