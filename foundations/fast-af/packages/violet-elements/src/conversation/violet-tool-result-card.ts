@@ -218,7 +218,7 @@ const template = html<VioletToolResultCard>`
                     ? html`<violet-icon icon="system/dismiss" decorative></violet-icon>`
                     : x.state === "output-available"
                       ? html`<violet-icon icon="system/checkmark" decorative></violet-icon>`
-                      : html`<span class="spinner" aria-label="In progress"></span>`}
+                      : html`<span class="spinner" aria-hidden="true"></span>`}
             </span>
             <span class="summary-text">
                 <slot name="summary">

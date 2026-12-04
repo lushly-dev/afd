@@ -10,12 +10,12 @@
 			{
 				"basis": "authored",
 				"id": "tool-result-card.toggle",
-				"text": "The summary row is a button with aria-expanded showing the summary text; while pending or executing its spinner, labelled \"In progress\", may join the name. It has no aria-controls, and nothing announces a state change."
+				"text": "The summary row is a button with aria-expanded named by the summary text alone in every state: the spinner shown while pending or executing is hidden from assistive technology. It has no aria-controls, and nothing announces a state change."
 			},
 			{
 				"basis": "authored",
 				"id": "tool-result-card.icon",
-				"text": "The success and failure icons are decorative, so the summary text must say whether the tool failed. Keep \"failed\" or similar in a custom summary for output-error."
+				"text": "The success and failure icons and the spinner are decorative, so the summary text must say whether the tool failed or is still running. Keep \"failed\" or similar in a custom summary for output-error."
 			}
 		]
 	},

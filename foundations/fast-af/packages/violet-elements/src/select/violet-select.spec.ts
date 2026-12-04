@@ -135,6 +135,32 @@ describe("violet-select", () => {
     expect(panel.hidden).toBe(true);
   });
 
+  // #3768: the open frame focused the listbox even when the select closed before it ran.
+  it("leaves focus on the trigger when it closes before the open frame", async () => {
+    const select = await renderSelect();
+    const trigger = select.shadowRoot?.querySelector(".trigger") as HTMLElement;
+    const listbox = select.shadowRoot?.querySelector('[role="listbox"]') as HTMLElement;
+    trigger.focus();
+    // The closed panel is hidden, so this browser ignores the stray focus(); watch the call itself.
+    const focusListbox = vi.spyOn(listbox, "focus");
+
+    const panel = select.shadowRoot?.querySelector(".panel") as HTMLElement;
+
+    select.show();
+    select.hide();
+    // show() placed the panel and queued #positionPanel's frame; neither that frame nor the open
+    // frame may place the closed panel.
+    panel.style.left = "123px";
+    await nextFrame();
+    await nextFrame();
+    await nextFrame();
+
+    expect(select.open).toBe(false);
+    expect(focusListbox).not.toHaveBeenCalled();
+    expect(panel.style.left).toBe("123px");
+    expect(select.shadowRoot?.activeElement).toBe(trigger);
+  });
+
   // #712: show() did not resync the options, so a reopened list kept the row last made active.
   it("makes the chosen option active again when the list reopens", async () => {
     const select = await renderSelect();

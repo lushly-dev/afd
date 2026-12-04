@@ -1,5 +1,6 @@
 import { Observable } from "@lushly-dev/fast-element";
 import { afterEach, describe, expect, it } from "vitest";
+import { page } from "vitest/browser";
 
 import "./violet-tool-result-card.define";
 import type { VioletToolResultCard } from "./violet-tool-result-card";
@@ -146,6 +147,23 @@ describe("violet-tool-result-card", () => {
         expect(statusIcon.querySelector("violet-icon")).toBeNull();
       },
     );
+
+    // #3537: the spinner carried aria-label="In progress", which could join the button's name.
+    it.each([
+      ["pending", "Waiting for output"],
+      ["executing", "Tool running"],
+      ["output-available", "Tool completed"],
+      ["output-error", "Tool failed"],
+    ])("names the summary button by its summary text alone while %s", async (state, name) => {
+      const card = await renderCard(`state="${state}"`);
+      const spinner = partOf(card, "status-icon").querySelector(".spinner");
+
+      if (spinner) {
+        expect(spinner.getAttribute("aria-hidden")).toBe("true");
+        expect(spinner.hasAttribute("aria-label")).toBe(false);
+      }
+      await expect.element(page.getByRole("button", { name, exact: true })).toBeInTheDocument();
+    });
   });
 
   describe("expand and collapse", () => {
