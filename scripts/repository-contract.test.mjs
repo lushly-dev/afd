@@ -162,6 +162,53 @@ test('npm publication requires durable ownership before upload and completion af
 	assert.match(workflow, /registry versions exist without verified finalization/);
 });
 
+test('a publishing job outlasts npm and keeps its evidence when it is cancelled', async () => {
+	const { parseWorkflow } = await import('./ci/parse-workflow.mjs');
+	const workflow = read('.github/workflows/release.yml');
+	const { jobs } = parseWorkflow(workflow);
+	// A job at its time limit is cancelled, so a step under !cancelled() or success() never runs:
+	// run 47423749420 published 14 packages and kept no plan, receipt or claim.
+	for (const [name, step, condition, kept] of [
+		[
+			'release',
+			'Retain npm publication evidence',
+			"${{ always() && steps.intent.outputs.publishable == 'true' }}",
+			[
+				'npm-plan.json',
+				'npm-publication.json',
+				'npm-claim.json',
+				'npm-claim-result.json',
+				'npm-plan.json.artifacts/',
+			],
+		],
+		[
+			'recover',
+			'Retain recovery evidence',
+			'${{ always() }}',
+			['npm-recovery/', 'npm-recovery-original/', 'npm-plan.json.artifacts/'],
+		],
+	]) {
+		// Five waves of npm's thirty-minute readback deadline, with the gate before them.
+		assert.ok(jobs[name].timeoutMinutes >= 165, `${name} must outlast npm's readback`);
+		const retain = jobs[name].steps.find((entry) => entry.name === step);
+		assert.equal(retain?.if, condition, `${name} keeps its evidence when cancelled`);
+		const text = workflow.slice(workflow.indexOf(`- name: ${step}`)).split('\n      - ')[0];
+		for (const file of kept)
+			assert.ok(text.includes(`\${{ runner.temp }}/${file}\n`), `${name} keeps ${file}`);
+	}
+});
+
+test('the merge queue checks a landing npm intent against the tip of main, before anything builds', () => {
+	const ci = read('.github/workflows/ci.yml');
+	const start = ci.indexOf('- name: Refuse a stale npm release intent');
+	assert.ok(start > ci.indexOf('uses: ./.github/actions/setup-node-pnpm'));
+	assert.ok(start >= 0 && start < ci.indexOf('run: pnpm check'));
+	const step = ci.slice(start, ci.indexOf('\n\n', start));
+	assert.doesNotMatch(step, /\bif:/, 'every event, so a merge group cannot miss it');
+	assert.match(step, /git fetch --no-tags origin main\n/);
+	assert.match(step, /release-control\.mjs intent-landing --main FETCH_HEAD/);
+});
+
 test('both npm publishing jobs run in the protected npm environment', () => {
 	const workflow = read('.github/workflows/release.yml');
 	// Trusted publishers match repository, workflow and environment, not the ref, so the publishing

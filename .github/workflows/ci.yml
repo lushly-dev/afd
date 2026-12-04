@@ -79,6 +79,15 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
 
+      # Before anything builds, as release.yml reads it. A stale intent on main holds every release
+      # (#4095), so the queue refuses a version pull request whose source changed ahead of it, and a
+      # change queued behind one that moves that source. It compares with main's tip, not AFD_BASE,
+      # which may already hold the intent.
+      - name: Refuse a stale npm release intent
+        run: |
+          git fetch --no-tags origin main
+          node scripts/release-control.mjs intent-landing --main FETCH_HEAD
+
       # The tooling tests read failing tests through Botcore's CLI (`uv run --project
       # endpoints/botcore`); with AFD_REQUIRE_TOOLS they fail without it (lushly-dev/afd#3260).
       - name: Install uv

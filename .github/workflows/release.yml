@@ -107,7 +107,10 @@ jobs:
       contains(fromJSON('["success", "skipped"]'), needs.specimen-hosts.result)
     name: Version or Publish
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Packages upload in dependency waves, and each waits for npm to serve it before the next, up to
+    # thirty minutes (platform-releases.md, "Holds and recovery"). Run 47423749420 spent 36 minutes on
+    # five waves and was cancelled at 45, after its last tag and before it could complete its claim.
+    timeout-minutes: 180
     # npm trusted publishers name this environment, which deploys only from main (platform-releases.md).
     environment: npm
     permissions:
@@ -240,8 +243,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # always(): a job that reaches its time limit is cancelled, and what it published still has to
+      # be checked against these files.
       - name: Retain npm publication evidence
-        if: ${{ !cancelled() && steps.intent.outputs.publishable == 'true' }}
+        if: ${{ always() && steps.intent.outputs.publishable == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: npm-publication-${{ github.run_id }}-${{ github.run_attempt }}
@@ -310,7 +315,9 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     name: Reconcile held npm publication
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # As the release job's. The tag token below lasts one hour, so a slower recovery uploads
+    # everything and then holds at its tags, for a finalization-only recovery to finish.
+    timeout-minutes: 180
     # npm trusted publishers name this environment, which deploys only from main (platform-releases.md).
     environment: npm
     permissions:
@@ -364,7 +371,7 @@ jobs:
           NPM_CONFIG_PROVENANCE: true
           RECOVERY_APPROVAL: ${{ inputs.recovery_approval }}
       - name: Retain recovery evidence
-        if: ${{ !cancelled() }}
+        if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: npm-recovery-${{ github.run_id }}-${{ github.run_attempt }}
