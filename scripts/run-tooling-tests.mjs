@@ -66,6 +66,7 @@ export const testFiles = [
 	'scripts/release-readback.test.mjs',
 	'scripts/registry-readback.test.mjs',
 	'scripts/release-recovery-approval.test.mjs',
+	'scripts/release-stranded.test.mjs',
 	'scripts/run-tooling-tests.test.mjs',
 	'scripts/affected.test.mjs',
 	'scripts/factory-units.test.mjs',

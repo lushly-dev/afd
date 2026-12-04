@@ -263,3 +263,392 @@ test('manual recovery rejects malformed intent supersedes before querying GitHub
 		'release-recover must not invoke gh on invalid supersedes'
 	);
 });
+
+// A run cancelled after its uploads (release.yml's job timeout, run 47423749420, #4161) leaves its
+// claim pending and retains no evidence; this approval names that claim instead of a plan binding.
+const stranded = {
+	schemaVersion: 1,
+	mode: 'stranded-pending',
+	runId: '47423749420',
+	attempt: '1',
+	sourceRevision: 'a'.repeat(40),
+	intentDigest: 'c'.repeat(64),
+	pendingStatusId: 60708296203,
+};
+const strandedRun = {
+	...original,
+	id: 47423749420,
+	head_branch: 'main',
+	conclusion: 'cancelled',
+};
+const signed = (record) => {
+	const recordBytes = `${JSON.stringify(record, null, '\t')}\n`;
+	return [record, recordBytes, { ...environment, RECOVERY_APPROVAL: hash(recordBytes) }];
+};
+test('a stranded-pending approval is accepted only with every field exact', async () => {
+	const { STRANDED_MODE } = await import('./release-operations/recovery-approval.mjs');
+	assert.equal(STRANDED_MODE, 'stranded-pending');
+	validateRecoveryApproval(...signed(stranded), stranded.intentDigest);
+	const refusals = [
+		{ planBinding: 'b'.repeat(64) },
+		{ failedStatusId: 12345 },
+		{ failure: { runId: '1', attempt: '1', sourceRevision: 'd'.repeat(40) } },
+		{ mode: 'stranded' },
+		{ schemaVersion: 2 },
+		{ runId: 47423749420 },
+		{ runId: '0' },
+		{ attempt: 1 },
+		{ attempt: '' },
+		{ sourceRevision: 'A'.repeat(40) },
+		{ sourceRevision: 'a'.repeat(39) },
+		{ intentDigest: 'c'.repeat(63) },
+		{ pendingStatusId: '60708296203' },
+		{ pendingStatusId: 0 },
+		{ pendingStatusId: 1.5 },
+	];
+	for (const delta of refusals)
+		assert.throws(
+			() => validateRecoveryApproval(...signed({ ...stranded, ...delta }), stranded.intentDigest),
+			/reviewed main/,
+			JSON.stringify(delta)
+		);
+	for (const field of Object.keys(stranded)) {
+		const { [field]: _, ...missing } = stranded;
+		assert.throws(
+			() => validateRecoveryApproval(...signed(missing), stranded.intentDigest),
+			/reviewed main/,
+			field
+		);
+	}
+	const [record, recordBytes, signedEnvironment] = signed(stranded);
+	assert.throws(
+		() => validateRecoveryApproval(record, recordBytes, signedEnvironment, 'f'.repeat(64)),
+		/reviewed main/
+	);
+	assert.throws(
+		() =>
+			validateRecoveryApproval(
+				record,
+				recordBytes,
+				{ ...signedEnvironment, RECOVERY_APPROVAL: hash(bytes) },
+				stranded.intentDigest
+			),
+		/reviewed main/
+	);
+	for (const delta of [{ GITHUB_EVENT_NAME: 'push' }, { GITHUB_REF: 'refs/heads/other' }])
+		assert.throws(
+			() =>
+				validateRecoveryApproval(
+					record,
+					recordBytes,
+					{ ...signedEnvironment, ...delta },
+					stranded.intentDigest
+				),
+			/reviewed main/
+		);
+});
+test('an evidence approval that names a mode is refused, and one without stays as it was', () => {
+	validateRecoveryApproval(...signed(approval), approval.intentDigest);
+	assert.throws(
+		() =>
+			validateRecoveryApproval(...signed({ ...approval, mode: 'retained' }), approval.intentDigest),
+		/reviewed main/
+	);
+});
+test('a stranded recovery takes only a push attempt on main that was cancelled', async () => {
+	const { validateStrandedAttempt } = await import('./release-operations/recovery-approval.mjs');
+	validateStrandedAttempt(stranded, strandedRun);
+	for (const delta of [
+		{ conclusion: 'failure' },
+		{ conclusion: 'success' },
+		{ conclusion: null },
+		{ status: 'in_progress' },
+		{ head_sha: 'b'.repeat(40) },
+		{ head_branch: 'release' },
+		{ event: 'workflow_dispatch' },
+		{ path: '.github/workflows/ci.yml' },
+		{ id: 47423749421 },
+		{ run_attempt: 2 },
+		{ repository: { full_name: 'foreign/repo' } },
+	])
+		assert.throws(
+			() => validateStrandedAttempt(stranded, { ...strandedRun, ...delta }),
+			/Stranded workflow attempt/,
+			JSON.stringify(delta)
+		);
+});
+// A job timeout cancels the run; since #4161 a cancelled run holds its claim and keeps its evidence,
+// so the evidence path takes a cancelled original or recovery attempt as it takes a failed one.
+test('the evidence path takes a cancelled original or recovery attempt as a failed one', async () => {
+	const { validateFailureAttempt } = await import('./release-operations/recovery-approval.mjs');
+	validateOriginalAttempt(approval, { ...original, conclusion: 'cancelled' });
+	for (const conclusion of ['success', 'skipped', 'timed_out', null])
+		assert.throws(
+			() => validateOriginalAttempt(approval, { ...original, conclusion }),
+			/Original workflow/
+		);
+	const next = {
+		...approval,
+		failure: { runId: '456', attempt: '2', sourceRevision: 'd'.repeat(40) },
+	};
+	const recoveryRun = {
+		...original,
+		id: 456,
+		run_attempt: 2,
+		head_sha: next.failure.sourceRevision,
+		event: 'workflow_dispatch',
+	};
+	validateFailureAttempt(next, { ...recoveryRun, conclusion: 'cancelled' });
+	assert.throws(
+		() => validateFailureAttempt(next, { ...recoveryRun, conclusion: 'success' }),
+		/Failed recovery/
+	);
+});
+test('a run that wrote no receipt is held with the reason, not a missing-file error', async (t) => {
+	const { retainedReceipt } = await import('./release-operations/recovery-approval.mjs');
+	const directory = mkdtempSync(join(tmpdir(), 'afd-retained-receipt-'));
+	t.after(() => rmSync(directory, { recursive: true, force: true }));
+	assert.throws(
+		() => retainedReceipt(directory),
+		/recorded no publication receipt.*uploaded nothing/s
+	);
+	writeFileSync(join(directory, 'npm-publication.json'), '{"state":"held"}\n');
+	assert.deepEqual(retainedReceipt(directory), { state: 'held' });
+});
+test('a stranded approval may name the failed or cancelled recovery that adopted its claim', async () => {
+	const { validateStrandedFailureAttempt } = await import(
+		'./release-operations/recovery-approval.mjs'
+	);
+	const retry = { ...stranded, failure: { runId: '456', attempt: '1', statusId: 60708296300 } };
+	validateRecoveryApproval(...signed(retry), retry.intentDigest);
+	for (const failure of [
+		{ runId: '456', attempt: '1' },
+		{ runId: '456', attempt: '1', statusId: '60708296300' },
+		{ runId: 456, attempt: '1', statusId: 1 },
+		{ runId: '456', attempt: '0', statusId: 1 },
+		{ runId: '456', attempt: '1', statusId: 1, sourceRevision: 'a'.repeat(40) },
+		null,
+		[],
+	])
+		assert.throws(
+			() => validateRecoveryApproval(...signed({ ...stranded, failure }), stranded.intentDigest),
+			/reviewed main/,
+			JSON.stringify(failure)
+		);
+	const recoveryRun = {
+		...strandedRun,
+		id: 456,
+		run_attempt: 1,
+		head_sha: 'e'.repeat(40),
+		event: 'workflow_dispatch',
+	};
+	for (const conclusion of ['failure', 'cancelled'])
+		validateStrandedFailureAttempt(retry, { ...recoveryRun, conclusion });
+	for (const delta of [
+		{ conclusion: 'success' },
+		{ status: 'in_progress' },
+		{ event: 'push' },
+		{ head_branch: 'other' },
+		{ path: '.github/workflows/ci.yml' },
+		{ id: 457 },
+		{ run_attempt: 2 },
+		{ repository: { full_name: 'foreign/repo' } },
+	])
+		assert.throws(
+			() => validateStrandedFailureAttempt(retry, { ...recoveryRun, ...delta }),
+			/Failed stranded recovery/,
+			JSON.stringify(delta)
+		);
+	assert.throws(() => validateStrandedFailureAttempt(stranded, recoveryRun), /Failed stranded/);
+});
+test('a stranded recovery refuses a run that retained its publication evidence', async () => {
+	const { validateNoRetainedEvidence } = await import('./release-operations/recovery-approval.mjs');
+	const hosts = ['linux-x64-gnu', 'win32-x64'].map((platform) => ({
+		name: `specimen-host-binary-${platform}`,
+		expired: false,
+	}));
+	validateNoRetainedEvidence(stranded, { total_count: hosts.length, artifacts: hosts });
+	for (const response of [
+		{
+			total_count: 3,
+			artifacts: [...hosts, { name: 'npm-publication-47423749420-1', expired: false }],
+		},
+		{
+			total_count: 3,
+			artifacts: [...hosts, { name: 'npm-publication-47423749420-1', expired: true }],
+		},
+		{ total_count: 101, artifacts: hosts },
+		{ total_count: 2 },
+		null,
+		{ total_count: 1, artifacts: [{}] },
+	])
+		assert.throws(
+			() => validateNoRetainedEvidence(stranded, response),
+			/retained|artifact listing/,
+			JSON.stringify(response)
+		);
+	// Evidence any attempt of the run retained is refused too: the evidence path, or an operator, reads it.
+	assert.throws(
+		() =>
+			validateNoRetainedEvidence(stranded, {
+				total_count: 1,
+				artifacts: [{ name: 'npm-publication-47423749420-2', expired: false }],
+			}),
+		/retained/
+	);
+});
+
+/** A committed fixture checkout with fake `gh` and `pnpm` that answer from a table and log calls. */
+function entryFixture(t, { nvmrc = process.versions.node.split('.')[0], approvalRecord } = {}) {
+	const base = realpathSync(mkdtempSync(join(tmpdir(), 'afd-recover-entry-')));
+	t.after(() => rmSync(base, { recursive: true, force: true }));
+	const root = join(base, 'repo');
+	mkdirSync(join(root, '.release'), { recursive: true });
+	const intentBytes = `${JSON.stringify({ schemaVersion: 1, selectedUnits: ['afd-npm'] })}\n`;
+	writeFileSync(join(root, '.release/npm-intent.json'), intentBytes);
+	writeFileSync(join(root, '.nvmrc'), `${nvmrc}\n`);
+	writeFileSync(join(root, 'package.json'), '{"packageManager":"pnpm@12.22.0"}\n');
+	const git = (args) =>
+		execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+	git(['init', '-b', 'main']);
+	git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'add', '.']);
+	git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'f']);
+	const head = git(['rev-parse', 'HEAD']).trim();
+	const record = approvalRecord?.(head, hash(intentBytes)) ?? {
+		...stranded,
+		sourceRevision: head,
+		intentDigest: hash(intentBytes),
+	};
+	const recordBytes = `${JSON.stringify(record, null, '\t')}\n`;
+	writeFileSync(join(root, '.release/npm-recovery.json'), recordBytes);
+	git(['add', '.']);
+	git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'a']);
+	const bin = join(base, 'bin');
+	mkdirSync(bin);
+	const log = join(base, 'calls.jsonl');
+	const responses = join(base, 'responses.json');
+	const tool = (name) => {
+		const body = `const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ tool: ${JSON.stringify(name)}, args, cwd: process.cwd(), token: Boolean(process.env.GH_TOKEN || process.env.TAG_TOKEN || process.env.GIT_CONFIG_COUNT) }) + '\\n');
+if (${JSON.stringify(name)} === 'pnpm') { if (args[0] === '--version') console.log('12.22.0'); process.exit(0); }
+const table = JSON.parse(fs.readFileSync(${JSON.stringify(responses)}, 'utf8'));
+const endpoint = args[0] === 'api' ? args[1].replace('repos/lushly-dev/afd/', '') : args.join(' ');
+const answer = Object.entries(table).find(([prefix]) => endpoint.startsWith(prefix));
+if (!answer) { console.error('unexpected gh ' + endpoint); process.exit(97); }
+console.log(JSON.stringify(answer[1]));
+`;
+		if (process.platform === 'win32') {
+			writeFileSync(join(bin, `${name}.js`), body);
+			writeFileSync(
+				join(bin, `${name}.cmd`),
+				`@"${process.execPath}" "${join(bin, `${name}.js`)}" %*\r\n`
+			);
+		} else {
+			writeFileSync(join(bin, name), `#!${process.execPath}\n${body}`);
+			chmodSync(join(bin, name), 0o755);
+		}
+	};
+	tool('gh');
+	tool('pnpm');
+	const temporary = join(base, 'runner');
+	mkdirSync(temporary);
+	const attempt = {
+		...strandedRun,
+		id: Number(record.runId),
+		run_attempt: Number(record.attempt),
+		head_sha: head,
+	};
+	const respond = (table) => writeFileSync(responses, JSON.stringify(table));
+	respond({
+		[`actions/runs/${record.runId}/attempts/${record.attempt}`]: attempt,
+		[`actions/runs/${record.runId}/artifacts`]: { total_count: 0, artifacts: [] },
+	});
+	const invoke = (args = [], environment = {}) =>
+		spawnSync(
+			process.execPath,
+			[fileURLToPath(new URL('./release-recover.mjs', import.meta.url)), ...args],
+			{
+				cwd: root,
+				encoding: 'utf8',
+				env: {
+					...process.env,
+					PATH: `${bin}${delimiter}${process.env.PATH ?? ''}`,
+					GITHUB_EVENT_NAME: 'workflow_dispatch',
+					GITHUB_REF: 'refs/heads/main',
+					RECOVERY_APPROVAL: hash(recordBytes),
+					RUNNER_TEMP: temporary,
+					RUNNER_ENVIRONMENT: 'github-hosted',
+					RUNNER_OS: 'Linux',
+					GH_TOKEN: 'fixture-token',
+					...environment,
+				},
+			}
+		);
+	const calls = () =>
+		existsSync(log)
+			? readFileSync(log, 'utf8')
+					.trim()
+					.split('\n')
+					.map((line) => JSON.parse(line))
+			: [];
+	const worktrees = () => git(['worktree', 'list', '--porcelain']).match(/^worktree /gm).length;
+	return { root, temporary, record, attempt, respond, invoke, calls, worktrees, head };
+}
+test('the stranded entry point refuses in order before it creates any worktree', (t) => {
+	const f = entryFixture(t);
+	const attemptPath = `actions/runs/${f.record.runId}/attempts/${f.record.attempt}`;
+	const artifactsPath = `actions/runs/${f.record.runId}/artifacts`;
+	const gh = () =>
+		f
+			.calls()
+			.filter((call) => call.tool === 'gh')
+			.map((call) => call.args[1]);
+	// A run that did not end cancelled is refused before its artifacts are listed.
+	f.respond({ [attemptPath]: { ...f.attempt, conclusion: 'failure' }, [artifactsPath]: {} });
+	let result = f.invoke(['prepare']);
+	assert.notEqual(result.status, 0);
+	assert.match(result.stderr, /Stranded workflow attempt/);
+	assert.deepEqual(gh(), [`repos/lushly-dev/afd/${attemptPath}`]);
+	// Retained evidence is refused before the runner is checked.
+	f.respond({
+		[attemptPath]: f.attempt,
+		[artifactsPath]: {
+			total_count: 1,
+			artifacts: [{ name: `npm-publication-${f.record.runId}-1` }],
+		},
+	});
+	result = f.invoke(['prepare'], { RUNNER_TEMP: '' });
+	assert.match(result.stderr, /retained publication evidence/);
+	f.respond({ [attemptPath]: f.attempt, [artifactsPath]: { total_count: 0, artifacts: [] } });
+	result = f.invoke(['prepare'], { RUNNER_TEMP: '' });
+	assert.match(result.stderr, /GitHub hosted runner/);
+	// The finish step needs the prepare step's plan, and touches no claim without it.
+	result = f.invoke([]);
+	assert.match(result.stderr, /prepare step/);
+	assert.equal(f.calls().filter((call) => call.tool === 'pnpm').length, 0);
+	assert.equal(f.worktrees(), 1);
+	assert.equal(existsSync(join(f.temporary, 'npm-recovery-source')), false);
+	result = f.invoke(['unknown']);
+	assert.match(result.stderr, /Usage/);
+});
+test('the stranded entry point refuses another toolchain before it installs anything', (t) => {
+	const f = entryFixture(t, { nvmrc: '1' });
+	const result = f.invoke(['prepare']);
+	assert.notEqual(result.status, 0);
+	assert.match(result.stderr, /toolchain differs/);
+	assert.equal(f.worktrees(), 2, 'the frozen worktree exists');
+	assert.deepEqual(
+		f.calls().filter((call) => call.tool === 'pnpm'),
+		[]
+	);
+});
+test('an evidence approval has nothing to prepare', (t) => {
+	const f = entryFixture(t, {
+		approvalRecord: (head, intentDigest) => ({ ...approval, sourceRevision: head, intentDigest }),
+	});
+	const result = f.invoke(['prepare']);
+	assert.equal(result.status, 0, result.stderr);
+	assert.match(result.stdout, /nothing to prepare/);
+	assert.deepEqual(f.calls(), []);
+});

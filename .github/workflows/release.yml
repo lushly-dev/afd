@@ -120,10 +120,14 @@ jobs:
       contains(fromJSON('["success", "skipped"]'), needs.specimen-hosts.result)
     name: Publish
     runs-on: ubuntu-latest
-    # Packages upload in dependency waves, and each waits for npm to serve it before the next, up to
-    # thirty minutes (platform-releases.md, "Holds and recovery"). Run 47423749420 spent 36 minutes on
-    # five waves and was cancelled at 45, after its last tag and before it could complete its claim.
-    timeout-minutes: 180
+    # An operational cap, not a proof: readback may wait READBACK_DEADLINE_MS (thirty minutes) for
+    # each dependency wave of uploads, so the bound is (deepest dependency chain + 1) waves of thirty
+    # minutes plus the gate and plan. All admitted npm units make five waves: 150 minutes of readback
+    # (repository-contract.test.mjs checks the cap covers it with an hour to spare). At 45 minutes,
+    # run 47423749420 was cancelled while pushing its tags, and its claim stranded pending without
+    # evidence (#4161). A run that exceeds the cap is cancelled, and the hold and retention steps
+    # below now run on cancellation too, so it is held with its evidence for the recovery job.
+    timeout-minutes: 240
     # npm trusted publishers name this environment, which deploys only from main (platform-releases.md).
     environment: npm
     permissions:
@@ -250,9 +254,18 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # A cancelled run (a timeout cancels the job) holds its claim and keeps its evidence too, so the
+      # next run stops at a failed claim the evidence recovery can take, not at a pending one with
+      # nothing retained (#4161). Its result is npm-claim-result.json, the outcome the evidence
+      # recovery reads from the bundle. A step stopped mid-way recorded no outcome in its receipt, so the
+      # receipt is marked held first; the claim is held even if that fails. The claim is the one
+      # GitHub shows this attempt owning, since a cancel can land between its POST and the claim
+      # file; a success is never overwritten, and a receipt that finished finalizing completes.
       - name: Hold failed publication claim
-        if: ${{ failure() && steps.claim.outcome == 'success' && steps.complete.outcome != 'success' }}
-        run: node scripts/release-claim.mjs fail --claim "$RUNNER_TEMP/npm-claim.json" --output "$RUNNER_TEMP/npm-claim-result.json"
+        if: ${{ (failure() || cancelled()) && steps.intent.outputs.publishable == 'true' && contains(fromJSON('["success", "failure", "cancelled"]'), steps.claim.outcome) && steps.complete.outcome != 'success' }}
+        run: |
+          node scripts/release-control.mjs hold --receipt "$RUNNER_TEMP/npm-publication.json" || echo "::warning::The publication receipt could not be marked held"
+          node scripts/release-claim.mjs hold --plan "$RUNNER_TEMP/npm-plan.json" --receipt "$RUNNER_TEMP/npm-publication.json" --output "$RUNNER_TEMP/npm-claim-result.json"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -356,9 +369,12 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     name: Reconcile held npm publication
     runs-on: ubuntu-latest
-    # As the release job's. The tag token below lasts one hour, so a slower recovery uploads
-    # everything and then holds at its tags, for a finalization-only recovery to finish.
-    timeout-minutes: 180
+    # The release job's cap and for the same reason (readback waits per wave of uploads); a stranded
+    # claim's recovery also installs and gates the frozen source, then reads every artifact back in
+    # turn before finalization reads them again. Exceeding it cancels the job, which holds its claim.
+    # The tag token below lasts one hour, so a slower recovery uploads everything and then holds at
+    # its tags, for a finalization-only recovery to finish.
+    timeout-minutes: 240
     # npm trusted publishers name this environment, which deploys only from main (platform-releases.md).
     environment: npm
     permissions:
@@ -379,6 +395,15 @@ jobs:
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+      # A stranded claim (#4161) is recovered by repacking its frozen source: a worktree at the
+      # approved revision is installed, gated and packed here, before the tag token exists. GH_TOKEN
+      # reaches only the API checks and the download of the stranded run's Specimen hosts, which
+      # come first; the install, gate and pack run without it. An evidence recovery skips this.
+      - name: Prepare the frozen source
+        run: node scripts/release-recover.mjs prepare
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RECOVERY_APPROVAL: ${{ inputs.recovery_approval }}
       # GITHUB_TOKEN cannot create a ref at a commit whose workflow files differ from main's, which a
       # workflow change merged during the release causes (#952). This token is created late and
       # reaches only the next step. Without the App, or if the token cannot be created, the push
@@ -411,6 +436,25 @@ jobs:
           TAG_TOKEN: ${{ steps.tag-token.outputs.token }}
           NPM_CONFIG_PROVENANCE: true
           RECOVERY_APPROVAL: ${{ inputs.recovery_approval }}
+      # The recovery script holds its own claim when it fails; a cancelled or killed run cannot, so
+      # this holds whatever claim GitHub shows this attempt owning (none, if it took none), from the
+      # frozen checkout when there is one, as the release job's hold does.
+      - name: Hold the recovery claim
+        if: ${{ failure() || cancelled() }}
+        run: |
+          output="$RUNNER_TEMP/npm-recovery"
+          checkout="$RUNNER_TEMP/npm-recovery-source"
+          if [ ! -d "$checkout" ]; then checkout="$GITHUB_WORKSPACE"; fi
+          mkdir -p "$output"
+          # The recovery's own catch records its outcome as npm-claim-result.json, which a retry
+          # reads; this hold writes that file whenever the catch did not: a cancel, or a catch
+          # whose own hold failed. A retry depends on one of the two writing it.
+          result="$output/npm-claim-result.json"
+          if [ -e "$result" ]; then result="$output/npm-claim-hold.json"; fi
+          node scripts/release-control.mjs hold --receipt "$output/npm-publication.json" || echo "::warning::The recovery receipt could not be marked held"
+          node scripts/release-claim.mjs hold --root "$checkout" --plan "$output/npm-plan.json" --receipt "$output/npm-publication.json" --output "$result"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Retain recovery evidence
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

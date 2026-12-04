@@ -265,7 +265,8 @@ test('the release tag token is narrow, late and reaches only the tag push', () =
 	const recover = workflow.slice(workflow.indexOf('\n  recover:'));
 	for (const [job, before, pusher] of [
 		[release, 'run: pnpm publish:npm', 'node scripts/release-finalize.mjs'],
-		[recover, 'run: pnpm check:all', 'node scripts/release-recover.mjs'],
+		// The finish step pushes; the prepare step before the token only repacks (#4161).
+		[recover, 'run: pnpm check:all', 'node scripts/release-recover.mjs\n'],
 	]) {
 		const start = job.indexOf('- name: Create release tag token');
 		const push = job.indexOf(pusher);
@@ -1401,4 +1402,87 @@ test('C++ files using AFD_HAS_EXCEPTIONS include detail/exceptions.hpp first (#3
 	);
 	assert.ok(result.checked > 0, 'expected C++ files using AFD_HAS_EXCEPTIONS');
 	assert.deepEqual(result.violations, []);
+});
+
+// Run 47423749420 was cancelled by its 45-minute timeout while pushing tags, which left its claim
+// pending with no evidence (#4161). The bound covers readback, a cancel still holds the claim and
+// keeps the evidence, and the frozen rebuild never sees the tag credential.
+test('npm publishing jobs outlast readback, hold on cancellation, and rebuild without credentials', async () => {
+	const workflow = read('.github/workflows/release.yml');
+	const release = workflow.slice(
+		workflow.indexOf('\n  release:'),
+		workflow.indexOf('\n  recover:')
+	);
+	const recover = workflow.slice(workflow.indexOf('\n  recover:'));
+	const { discoverDistributions, loadInventory } = await import('./release/control.mjs');
+	const { dependencyWaves, READBACK_DEADLINE_MS } = await import(
+		'./release-operations/prerequisites.mjs'
+	);
+	const inventory = loadInventory(repoRoot);
+	const admitted = new Set(
+		inventory.units
+			.filter((unit) => unit.state === 'admitted' && unit.protocol === 'npm-changesets')
+			.map((unit) => unit.id)
+	);
+	const artifacts = discoverDistributions(repoRoot, inventory)
+		.filter((entry) => entry.registry === 'npm' && admitted.has(entry.unit))
+		.map((entry) => ({ ...entry, file: join(repoRoot, entry.manifest) }));
+	assert.ok(artifacts.length > 0);
+	// Every wave of uploads may wait the whole readback deadline; the gate, plan and a recovery's
+	// second gate fit in the hour beyond that.
+	const waves = dependencyWaves(repoRoot, artifacts, (file) =>
+		JSON.parse(readFileSync(file, 'utf8'))
+	).length;
+	const readback = (waves * READBACK_DEADLINE_MS) / 60_000;
+	for (const [name, job] of [
+		['release', release],
+		['recover', recover],
+	]) {
+		const minutes = Number(job.match(/^ {4}timeout-minutes: (\d+)$/m)?.[1]);
+		assert.ok(minutes >= readback + 60, `${name}: ${minutes} minutes < ${readback} + 60`);
+	}
+	const step = (job, name) => {
+		const start = job.indexOf(`- name: ${name}`);
+		assert.ok(start >= 0, `missing step ${name}`);
+		const end = job.indexOf('\n      - ', start + 1);
+		return job.slice(start, end < 0 ? undefined : end);
+	};
+	// A cancelled run holds the claim it owns, read from GitHub, and keeps its evidence.
+	const hold = step(release, 'Hold failed publication claim');
+	assert.match(hold, /if: \$\{\{ \(failure\(\) \|\| cancelled\(\)\)/);
+	assert.match(hold, /release-control\.mjs hold --receipt/);
+	assert.match(hold, /release-claim\.mjs hold /);
+	assert.doesNotMatch(hold, /steps\.claim\.outcome == 'success'/);
+	const retain = step(release, 'Retain npm publication evidence');
+	assert.match(retain, /if: \$\{\{ always\(\)/);
+	const recoverHold = step(recover, 'Hold the recovery claim');
+	assert.match(recoverHold, /if: \$\{\{ failure\(\) \|\| cancelled\(\) \}\}/);
+	assert.match(recoverHold, /release-claim\.mjs hold /);
+	// The evidence recovery reads a held run's claim from npm-claim-result.json in its bundle, so
+	// each hold writes that file (the recovery's own catch may have written it first) and it is kept.
+	assert.match(
+		read('scripts/release-recover.mjs'),
+		/json\(join\(priorRoot, 'npm-claim-result\.json'\)\)/
+	);
+	assert.match(
+		hold,
+		/release-claim\.mjs hold [^\n]*--output "\$RUNNER_TEMP\/npm-claim-result\.json"/
+	);
+	assert.match(retain, /\$\{\{ runner\.temp \}\}\/npm-claim-result\.json/);
+	assert.match(recoverHold, /result="\$output\/npm-claim-result\.json"/);
+	assert.match(recoverHold, /release-claim\.mjs hold [^\n]*--output "\$result"/);
+	assert.match(
+		step(recover, 'Retain recovery evidence'),
+		/\$\{\{ runner\.temp \}\}\/npm-recovery\//
+	);
+	assert.match(step(recover, 'Retain recovery evidence'), /if: \$\{\{ always\(\) \}\}/);
+	// The frozen install, gate and pack run in a step of their own, before the tag token exists.
+	const prepare = step(recover, 'Prepare the frozen source');
+	assert.match(prepare, /run: node scripts\/release-recover\.mjs prepare\n/);
+	assert.ok(recover.indexOf(prepare) < recover.indexOf('- name: Create release tag token'));
+	assert.doesNotMatch(prepare, /TAG_TOKEN|GIT_CONFIG|tag-token/);
+	assert.match(
+		step(recover, 'Reconcile original artifacts and complete publication'),
+		/node scripts\/release-recover\.mjs\n/
+	);
 });
