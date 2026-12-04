@@ -86,3 +86,25 @@ name = "tapaco_v1.0.zip"
 size = 32213126
 sha256 = "b8463e8087df02ad1a077a12b8316a29fb1e2f3a8dac328841044611e75c67ff"
 how = "the archive's tapaco_v1.0/en.txt, extracted unchanged"
+
+[[dataset]]
+id = "perspectrum"
+title = "Perspectrum 1.0: claims and the perspectives that bear on them"
+homepage = "https://github.com/CogComp/perspectrum"
+licence = "CC BY-SA 4.0"
+licence_source = "https://github.com/CogComp/perspectrum/blob/b42c27b85f20f2a35c0a0895698fa242ccf160ab/data/dataset/license.txt"
+unit = "claim"
+units = 907
+
+# The repository has no release, so the commit is part of each URL.
+[[dataset.file]]
+name = "perspectrum_with_answers_v1.0.json"
+url = "https://raw.githubusercontent.com/CogComp/perspectrum/b42c27b85f20f2a35c0a0895698fa242ccf160ab/data/dataset/perspectrum_with_answers_v1.0.json"
+size = 896802
+sha256 = "39d0391d26ebe21efb1cc3162abcc3c4212d2eadfb07514129c3015d6f6ae1f1"
+
+[[dataset.file]]
+name = "perspective_pool_v1.0.json"
+url = "https://raw.githubusercontent.com/CogComp/perspectrum/b42c27b85f20f2a35c0a0895698fa242ccf160ab/data/dataset/perspective_pool_v1.0.json"
+size = 1297468
+sha256 = "d4d4e78c4777ea971d26546a8819aa9e02c5a68ffff45e10b40ca0cb91b43ae4"

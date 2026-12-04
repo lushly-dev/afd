@@ -5,13 +5,13 @@
 //! side A is the sentence with the smallest sentence id, captured, and side B the next, matched.
 //! A pair's id is its set id, which is also the split unit.
 //!
-//! Sets that share a sentence ([`sentence_digest`]) form one split group, so a sentence never
+//! Sets that share a sentence ([`crate::pairs::sentence_digest`]) form one split group, so a sentence never
 //! lies on both sides of the split.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::BenchError;
-use crate::pairs::{Kind, Pair, sentence_digest};
+use crate::pairs::{Kind, Pair, groups_by_sentence};
 
 /// One paraphrase set: its id and its sentences, in ascending sentence id.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,42 +89,14 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Set>, BenchError> {
 /// with, directly or through others, so that sets sharing a sentence land on one side. The
 /// groups do not depend on the order of `sets`.
 pub fn groups(sets: &[Set]) -> HashMap<String, String> {
-    // Union-find over set positions, joined through every sentence digest.
-    let mut parent: Vec<usize> = (0..sets.len()).collect();
-    fn root(parent: &mut [usize], mut node: usize) -> usize {
-        while parent[node] != node {
-            parent[node] = parent[parent[node]];
-            node = parent[node];
-        }
-        node
-    }
-    let mut first: HashMap<[u8; 32], usize> = HashMap::new();
-    for (position, set) in sets.iter().enumerate() {
-        for (_, text) in &set.sentences {
-            let other = *first.entry(sentence_digest(text)).or_insert(position);
-            let (a, b) = (root(&mut parent, position), root(&mut parent, other));
-            if a != b {
-                parent[a.max(b)] = a.min(b);
-            }
-        }
-    }
-    // Each root's name: the smallest id among its sets, compared as numbers, so that the groups
-    // do not depend on the order `sets` is given in.
-    let key = |set: &Set| (set.id.parse::<u64>().unwrap_or(u64::MAX), set.id.clone());
-    let mut name: HashMap<usize, usize> = HashMap::new();
-    for position in 0..sets.len() {
-        let top = root(&mut parent, position);
-        let smallest = name.entry(top).or_insert(position);
-        if key(&sets[position]) < key(&sets[*smallest]) {
-            *smallest = position;
-        }
-    }
-    (0..sets.len())
-        .map(|position| {
-            let top = root(&mut parent, position);
-            (sets[position].id.clone(), sets[name[&top]].id.clone())
+    let units: Vec<(&str, Vec<&str>)> = sets
+        .iter()
+        .map(|set| {
+            let texts = set.sentences.iter().map(|(_, text)| text.as_str());
+            (set.id.as_str(), texts.collect())
         })
-        .collect()
+        .collect();
+    groups_by_sentence(&units)
 }
 
 fn shape(message: String) -> BenchError {

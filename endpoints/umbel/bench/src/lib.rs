@@ -3,12 +3,14 @@
 //! - [`pins`]: the public datasets in `datasets.toml`, each pinned by size and SHA-256, and the
 //!   checks that refuse a file whose digest differs from its pin or that lies inside a git
 //!   checkout.
-//! - [`longmemeval`], [`paws`] and [`tapaco`]: the loaders for LongMemEval's `longmemeval_s`,
-//!   PAWS-Wiki and TaPaCo English, and [`dataset`], which loads any pinned dataset.
+//! - [`longmemeval`], [`paws`], [`tapaco`] and [`perspectrum`]: the loaders for LongMemEval's
+//!   `longmemeval_s`, PAWS-Wiki, TaPaCo English and Perspectrum, and [`dataset`], which loads any
+//!   pinned dataset.
 //! - [`split`]: the dev and held-out split, cut once (by hash, or by the authors' files) and
 //!   committed under `splits/`.
 //! - [`pairs`], [`ideas`] and [`ideas_run`]: how sentence pairs become `ideas-capture` and
 //!   `ideas-match` calls, one workspace per split side, and their report.
+//! - [`ask_run`]: how Perspectrum's claims become `ideas-ask` calls, and their report.
 //! - [`models`], [`dev_probes`] and [`gate`]: the pinned embedding models `fused` is measured with,
 //!   the probes made from dev pairs alone, and the gate that decides whether `fused` is served.
 //! - [`mapping`]: how a question becomes `memory-capture` and `memory-recall` calls, and how hits
@@ -22,6 +24,7 @@
 //! The benchmark is a client of Umbel's served commands. It links no `umbel` crate, and a test
 //! reads `cargo metadata` to hold that.
 
+pub mod ask_run;
 pub mod dataset;
 pub mod dev_probes;
 pub mod driver;
@@ -35,6 +38,7 @@ pub mod mapping;
 pub mod models;
 pub mod pairs;
 pub mod paws;
+pub mod perspectrum;
 pub mod pins;
 pub mod probes;
 pub mod run;

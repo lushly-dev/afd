@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use crate::BenchError;
 use crate::longmemeval::{self, Question};
 use crate::pairs::Pair;
+use crate::perspectrum::{self, Perspectrum};
 use crate::pins::{DatasetPin, VerifiedFile, dataset_digest, read_verified};
 use crate::split::{self, SplitFile, SplitSpec, Unit};
 use crate::tapaco::{self, Set};
@@ -25,6 +26,8 @@ pub enum Units {
     },
     /// TaPaCo: paraphrase sets.
     Tapaco(Vec<Set>),
+    /// Perspectrum: claims and the pool of perspectives they are labelled with.
+    Perspectrum(Perspectrum),
 }
 
 /// A loaded dataset: its files, its digest and its units.
@@ -76,11 +79,12 @@ pub fn load(dataset: &DatasetPin, paths: &[PathBuf]) -> Result<Loaded, BenchErro
             test: paws::parse(test, paws::FILES[1].1)?,
         },
         ("tapaco-en", [file]) => Units::Tapaco(tapaco::parse(file)?),
+        ("perspectrum", [claims, pool]) => Units::Perspectrum(perspectrum::parse(claims, pool)?),
         (other, _) => {
             return Err(BenchError::new(
                 "DATASET_NO_LOADER",
                 format!("dataset `{other}` is pinned but has no loader"),
-                "Use longmemeval-s, paws-wiki or tapaco-en",
+                "Use longmemeval-s, paws-wiki, tapaco-en or perspectrum",
             ));
         }
     };
@@ -110,7 +114,7 @@ pub fn load(dataset: &DatasetPin, paths: &[PathBuf]) -> Result<Loaded, BenchErro
 }
 
 impl Loaded {
-    /// Every unit's id: a question's, a PAWS pair's or a TaPaCo set's.
+    /// Every unit's id: a question's, a PAWS pair's, a TaPaCo set's or a Perspectrum claim's.
     pub fn ids(&self) -> Vec<&str> {
         match &self.units {
             Units::LongMemEval(questions) => questions
@@ -119,6 +123,7 @@ impl Loaded {
                 .collect(),
             Units::Paws { dev, test } => dev.iter().chain(test).map(|p| p.id.as_str()).collect(),
             Units::Tapaco(sets) => sets.iter().map(|set| set.id.as_str()).collect(),
+            Units::Perspectrum(data) => data.claims.iter().map(|c| c.id.as_str()).collect(),
         }
     }
 
@@ -155,6 +160,19 @@ impl Loaded {
                     .collect();
                 split::cut(spec, &self.digest, &units)?
             }
+            Units::Perspectrum(data) => {
+                let groups = data.groups();
+                let units: Vec<Unit> = data
+                    .claims
+                    .iter()
+                    .map(|claim| Unit {
+                        group: groups[&claim.id].clone(),
+                        id: claim.id.clone(),
+                        stratum: "all".to_owned(),
+                    })
+                    .collect();
+                split::cut(spec, &self.digest, &units)?
+            }
         };
         self.check_no_leak(&split)?;
         Ok(split)
@@ -168,7 +186,8 @@ impl Loaded {
     }
 
     /// Refuses `split` when a sentence of a dev unit is also a sentence of a held-out unit. A
-    /// LongMemEval question's haystack is its own, so only the pair datasets are checked.
+    /// LongMemEval question's haystack is its own, so the others are checked:
+    /// a pair's two sides, a set's sentences, and a claim with its perspectives.
     pub fn check_no_leak(&self, split: &SplitFile) -> Result<(), BenchError> {
         let dev: HashSet<&str> = split.dev.iter().map(String::as_str).collect();
         let held_out: HashSet<&str> = split.held_out.iter().map(String::as_str).collect();
@@ -186,13 +205,18 @@ impl Loaded {
                     .filter(|set| side.contains(set.id.as_str()))
                     .flat_map(|set| set.sentences.iter().map(|(_, text)| text.as_str()))
                     .collect(),
+                Units::Perspectrum(data) => data
+                    .side(side)
+                    .into_iter()
+                    .flat_map(|claim| data.texts(claim))
+                    .collect(),
             }
         };
         split::check_no_shared_sentence(sentences(&dev), sentences(&held_out))
     }
 
     /// The pairs of `side` for the pair datasets, in file order (PAWS-Wiki's dev file, then its
-    /// test file; TaPaCo's sets in ascending id); `None` for LongMemEval.
+    /// test file; TaPaCo's sets in ascending id); `None` for the others.
     pub fn pairs(&self, split: &SplitFile, side: Side) -> Option<Vec<Pair>> {
         let chosen: HashSet<&str> = match side {
             Side::Dev => &split.dev,
@@ -202,7 +226,7 @@ impl Loaded {
         .map(String::as_str)
         .collect();
         match &self.units {
-            Units::LongMemEval(_) => None,
+            Units::LongMemEval(_) | Units::Perspectrum(_) => None,
             Units::Paws { dev, test } => Some(
                 dev.iter()
                     .chain(test)

@@ -7,8 +7,8 @@ use sha2::{Digest, Sha256};
 use umbel_bench::longmemeval::split_group;
 use umbel_bench::pins::Pins;
 use umbel_bench::split::{
-    self, LONGMEMEVAL_S_V1, PAWS_WIKI_V1, SPLITS, SplitFile, SplitSpec, TAPACO_EN_V1, TAPACO_EN_V2,
-    Unit, Within, assignment_key,
+    self, LONGMEMEVAL_S_V1, PAWS_WIKI_V1, PERSPECTRUM_V1, SPLITS, SplitFile, SplitSpec,
+    TAPACO_EN_V1, TAPACO_EN_V2, Unit, Within, assignment_key,
 };
 
 /// The SHA-256 of `splits/longmemeval-s.v1.json`. A split is never edited: a changed split is a
@@ -31,6 +31,10 @@ const TAPACO_EN_V1_SHA256: &str =
 const TAPACO_EN_V2_SHA256: &str =
     "a89fbe5df2377267f4edda2c933b3fedd1cce8559b8a7f9aa38834cc861de7bf";
 
+/// The SHA-256 of `splits/perspectrum.v1.json`: Perspectrum's claims in halves, by claim.
+const PERSPECTRUM_V1_SHA256: &str =
+    "a2deeec5d6da09fb53b64c431ab0bdeb4d6e53f4900b5e2b7c89af2705df6e96";
+
 fn crate_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
@@ -49,6 +53,7 @@ fn the_committed_split_file_has_its_recorded_sha256() {
         (PAWS_WIKI_V1, PAWS_WIKI_V1_SHA256),
         (TAPACO_EN_V1, TAPACO_EN_V1_SHA256),
         (TAPACO_EN_V2, TAPACO_EN_V2_SHA256),
+        (PERSPECTRUM_V1, PERSPECTRUM_V1_SHA256),
     ] {
         let on_disk = std::fs::read(crate_dir().join(spec.path)).unwrap();
         assert_eq!(sha256_hex(&on_disk), sha256, "{}", spec.path);
@@ -58,7 +63,7 @@ fn the_committed_split_file_has_its_recorded_sha256() {
             "the binary carries the file on disk"
         );
     }
-    assert_eq!(SPLITS.len(), 4, "every split has its SHA-256 here");
+    assert_eq!(SPLITS.len(), 5, "every split has its SHA-256 here");
 }
 
 #[test]
@@ -104,6 +109,8 @@ fn dev_and_held_out_are_disjoint_and_cover_the_pinned_dataset() {
     let tapaco = SplitFile::parse(TAPACO_EN_V2.committed).unwrap();
     assert_eq!((tapaco.dev.len(), tapaco.held_out.len()), (8000, 8000));
     assert_eq!(tapaco.method.left_out, Some(62_045 - 16_000));
+    let claims = SplitFile::parse(PERSPECTRUM_V1.committed).unwrap();
+    assert_eq!((claims.dev.len(), claims.held_out.len()), (453, 454));
 }
 
 /// TaPaCo's v2 is cut inside v1: every v2 dev set is a v1 dev set and every v2 held-out set a v1

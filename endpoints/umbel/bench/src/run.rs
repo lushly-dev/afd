@@ -298,13 +298,14 @@ pub fn report(tally: &Tally<'_>) -> Value {
     report
 }
 
-/// The summary printed on stdout: the report less its per-question or per-pair rows and its
-/// `mapping`, with the report's path as `report`.
+/// The summary printed on stdout: the report less its per-question, per-pair or per-claim rows and
+/// its `mapping`, with the report's path as `report`.
 pub fn summary(report: &Value, path: &Path) -> Value {
     let mut summary = report.clone();
     if let Some(map) = summary.as_object_mut() {
         map.remove("perQuestion");
         map.remove("perPair");
+        map.remove("perClaim");
         map.remove("mapping");
     }
     summary["report"] = json!(path);

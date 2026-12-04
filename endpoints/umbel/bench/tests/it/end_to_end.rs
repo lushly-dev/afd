@@ -1,6 +1,7 @@
 //! One invented question through a real `umbel-first-party`: a fresh workspace, every session
 //! captured over MCP stdio, one recall, and the evidence session's rank. Then invented pairs
-//! through `ideas-capture` and `ideas-match` in one workspace. Ignored by default, like
+//! through `ideas-capture` and `ideas-match` in one workspace, and invented claims through
+//! `ideas-ask`. Ignored by default, like
 //! Umbel's `tests/it/records_scale.rs`, because it needs a built binary. Build one, then run:
 //!
 //! ```sh
@@ -16,12 +17,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::json;
+use umbel_bench::ask_run;
 use umbel_bench::driver::run_question;
 use umbel_bench::gate::{GATE_FORMAT, GateRecord, GateSource, Meaning};
 use umbel_bench::ideas_run::{Excluded, check_meaning, lane_served, run_side, run_side_with};
 use umbel_bench::longmemeval::parse;
 use umbel_bench::models::ModelPins;
 use umbel_bench::pairs::{Kind, Pair};
+use umbel_bench::perspectrum::Claim;
 use umbel_bench::split;
 
 fn binary() -> PathBuf {
@@ -406,4 +409,56 @@ fn a_gate_measured_on_dev_is_served_when_copied() {
         check_meaning(&binary, &refused).unwrap_err().code,
         "MEANING_NOT_SERVED"
     );
+}
+
+/// Invented claims through a real binary: the perspectives captured once, each claim asked, and the
+/// rank of the first that is its own, through a sighting too.
+#[test]
+#[ignore = "needs a built umbel-first-party; see the module's comment"]
+fn claims_run_through_a_real_binary() {
+    let data = crate::ask::dataset(
+        &[
+            (1, "Harbour ferries should be free", &[10, 11]),
+            (2, "Every orchard needs beehives", &[12, 13]),
+            (3, "Quiet zeppelins beat noisy kites", &[14]),
+            (4, "Lighthouses ought to stay lit", &[15]),
+            // Found only through the sighting: its one perspective is 13.
+            (5, "Free ferries would fill the harbour quay", &[13]),
+        ],
+        &[
+            (
+                10,
+                "Free harbour ferries would fill the quay with visitors.",
+            ),
+            (11, "Someone has to pay for the boats."),
+            (12, "Beehives help an orchard set more fruit."),
+            // Perspective 10's text in other case and spacing: a sighting of its idea.
+            (
+                13,
+                "free harbour ferries would  fill the quay with visitors.",
+            ),
+            (14, "Chess clocks need new batteries."),
+            (15, &"lantern ".repeat(80)),
+        ],
+    );
+    let claims: Vec<&Claim> = data.claims.iter().collect();
+    let outcome = ask_run::run_side(&binary(), &data, &claims, &mut |_| {}).unwrap();
+    println!("{outcome:?}");
+    let ranks: Vec<Option<usize>> = outcome.rows.iter().map(|row| row.rank).collect();
+    assert_eq!(ranks, [Some(1), Some(1), None, None, Some(1)]);
+    let labelled: Vec<usize> = outcome.rows.iter().map(|row| row.labelled).collect();
+    assert_eq!(
+        labelled,
+        [2, 2, 1, 0, 1],
+        "the fourth is over the pack's limit"
+    );
+    assert_eq!(
+        (outcome.haystack, outcome.sightings, outcome.unfit),
+        (4, 1, 1)
+    );
+    assert_eq!(
+        (outcome.counts.capture_calls, outcome.counts.ask_calls),
+        (1, 4)
+    );
+    assert_eq!(outcome.counts.results_limited, 0);
 }

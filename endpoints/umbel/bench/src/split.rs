@@ -21,7 +21,8 @@
 //! new held-out side. TaPaCo's version 2 is cut this way inside version 1.
 //!
 //! No sentence lies on both sides ([`check_no_shared_sentence`]): PAWS reuses source sentences
-//! across pairs, and TaPaCo's sets that share a sentence form one group.
+//! across pairs, and TaPaCo's sets that share a sentence form one group, as Perspectrum's claims
+//! that share a text do.
 //!
 //! A split file holds unit ids, the SHA-256 of the dataset it was cut from and the method, and
 //! nothing of the dataset's text. Changing it means a new version, never an edit: a test holds
@@ -140,8 +141,31 @@ pub const TAPACO_EN_V2: SplitSpec = SplitSpec {
     committed: include_str!("../splits/tapaco-en.v2.json"),
 };
 
+/// Perspectrum 1.0, version 1: its 907 claims in two halves. The authors' own split is not used:
+/// 851 of the perspectives their test claims are labelled with are labelled on a train or dev claim
+/// too (issue #4039).
+pub const PERSPECTRUM_V1: SplitSpec = SplitSpec {
+    dataset: "perspectrum",
+    version: 1,
+    dev: 453,
+    stratify_by: "none",
+    group_rule: "a claim's group is the smallest claim id among the claims it shares a text with, \
+                 its own or a labelled perspective's, directly or through others (a text's \
+                 letters and digits, lowercased), so no text lies on both sides",
+    by_files: None,
+    within: None,
+    path: "splits/perspectrum.v1.json",
+    committed: include_str!("../splits/perspectrum.v1.json"),
+};
+
 /// Every committed split.
-pub const SPLITS: &[SplitSpec] = &[LONGMEMEVAL_S_V1, PAWS_WIKI_V1, TAPACO_EN_V1, TAPACO_EN_V2];
+pub const SPLITS: &[SplitSpec] = &[
+    LONGMEMEVAL_S_V1,
+    PAWS_WIKI_V1,
+    TAPACO_EN_V1,
+    TAPACO_EN_V2,
+    PERSPECTRUM_V1,
+];
 
 /// The current split of `dataset`: its highest version.
 pub fn current(dataset: &str) -> Result<&'static SplitSpec, BenchError> {

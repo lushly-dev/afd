@@ -320,6 +320,18 @@ fn the_cli_refuses_flags_that_do_not_go_together_before_reading_anything() {
             vec![
                 "run",
                 "--dataset",
+                "perspectrum",
+                "--umbel",
+                "/invented/u",
+                "--model",
+                "potion-base-8m",
+            ],
+            "FLAG_NOT_APPLICABLE",
+        ),
+        (
+            vec![
+                "run",
+                "--dataset",
                 "tapaco-en",
                 "--umbel",
                 "/invented/u",

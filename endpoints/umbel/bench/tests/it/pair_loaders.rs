@@ -315,7 +315,12 @@ fn tapaco_groups_do_not_depend_on_the_order_of_the_sets() {
 #[test]
 fn loading_refuses_a_number_of_paths_other_than_the_pinned_files() {
     let pins = umbel_bench::pins::Pins::builtin().unwrap();
-    for (id, given) in [("paws-wiki", 1), ("tapaco-en", 2), ("longmemeval-s", 0)] {
+    for (id, given) in [
+        ("paws-wiki", 1),
+        ("tapaco-en", 2),
+        ("longmemeval-s", 0),
+        ("perspectrum", 1),
+    ] {
         let paths = vec![PathBuf::from("absent"); given];
         let error = dataset::load(pins.dataset(id).unwrap(), &paths).unwrap_err();
         assert_eq!(error.code, "DATASET_FILES_MISMATCH", "{id} with {given}");
