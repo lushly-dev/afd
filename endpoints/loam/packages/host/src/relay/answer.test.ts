@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { mediaTypeOf, type ReadAnswer, readAnswer, StreamCut } from './answer.js';
+import { withoutApprovals } from './rewrite.js';
 
 const MAX = 64 * 1024;
 const answer = (body: ConstructorParameters<typeof Response>[0], init: ResponseInit) =>
-	readAnswer(new Response(body, init), { id: 7, max: MAX });
+	readAnswer(new Response(body, init), { id: 7, max: MAX, rewrite: withoutApprovals() });
 const json = (value: unknown, status = 200, type = 'application/json') =>
 	answer(JSON.stringify(value), { status, headers: { 'content-type': type } });
 
@@ -193,5 +194,58 @@ describe("P6-E5: the answer's allow-list (8.1 step 15)", () => {
 			headers: { 'content-type': 'text/event-stream' },
 		});
 		expect(await events(read)).toEqual(['data: {"jsonrpc":"2.0","id":7,"result":{}}\n\n']);
+	});
+
+	describe('#3571: what passes back of an answer that holds an approval token', () => {
+		const TOKEN = 'afdap1.secret.token';
+		const held = {
+			jsonrpc: '2.0',
+			id: 7,
+			result: {
+				structuredContent: {
+					success: false,
+					error: { code: 'APPROVAL_REQUIRED', details: { approvalToken: TOKEN } },
+				},
+			},
+		};
+		const progress = {
+			jsonrpc: '2.0',
+			method: 'notifications/progress',
+			params: { p: 1, approvalToken: TOKEN },
+		};
+		const stream = (messages: unknown[], options: Partial<Parameters<typeof readAnswer>[1]> = {}) =>
+			readAnswer(
+				new Response(messages.map((each) => `data: ${JSON.stringify(each)}\n\n`).join(''), {
+					headers: { 'content-type': 'text/event-stream' },
+				}),
+				{ id: 7, max: MAX, rewrite: withoutApprovals({ hold: () => 'HANDLE' }), ...options }
+			);
+
+		it("a notification's token is removed, and a held answer on a stream carries the handle", async () => {
+			const [first, second] = await events(await stream([progress, held]));
+			expect(JSON.parse(first?.slice(6) ?? '').params).toEqual({ p: 1 });
+			expect(second).toContain('HANDLE');
+			expect(second).not.toContain(TOKEN);
+		});
+
+		it('no notification passes back when the call may be released', async () => {
+			const texts = await events(await stream([progress, held], { notifications: false }));
+			expect(texts).toHaveLength(1);
+			expect(texts[0]).toContain('HANDLE');
+		});
+
+		it('a stream whose response the rewrite refuses is cut', async () => {
+			await expect(
+				events(await stream([held], { rewrite: () => undefined }))
+			).rejects.toMatchObject({ reason: 'content' });
+		});
+
+		it('an answer nested past the stack is invalid, not an exception', async () => {
+			const deep = `${'['.repeat(20_000)}{"approvalToken":"${TOKEN}"}${']'.repeat(20_000)}`;
+			const body = `{"jsonrpc":"2.0","id":7,"result":${deep}}`;
+			expect(
+				await answer(body, { status: 200, headers: { 'content-type': 'application/json' } })
+			).toEqual({ kind: 'invalid' });
+		});
 	});
 });

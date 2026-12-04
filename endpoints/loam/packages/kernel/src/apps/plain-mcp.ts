@@ -33,8 +33,8 @@ export const PLAIN_MCP_DISCOVERY_LIMITS = Object.freeze({
 });
 
 /** A `ui://` URI matching `shell-open.ts`: 1 to 256 printable ASCII chars with the `ui://` scheme. */
-const UI_VIEW_URI = /^ui:\/\/[!-~]{1,251}$/;
-const MOUNTED_VIEWS_MAX = 50;
+export const UI_VIEW_URI = /^ui:\/\/[!-~]{1,251}$/;
+export const MOUNTED_VIEWS_MAX = 50;
 const WARNING_NAME_MAX = 256;
 const PLAIN_ERROR_TEXT_MAX = 2_000;
 const RESULT_DEPTH_MAX = 256;

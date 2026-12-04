@@ -29,7 +29,8 @@ export async function readOrNotice(
 			read.projection.sandbox_origin,
 			loadView,
 			loadMount,
-			read.projection.host?.kind === 'desktop'
+			read.projection.host?.kind === 'desktop',
+			read.projection.host?.kind === 'hosted'
 		);
 		return { deployment: read.projection, ports };
 	}

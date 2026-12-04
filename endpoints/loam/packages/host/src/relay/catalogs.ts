@@ -66,6 +66,20 @@ export function serverTransport(
 		...(bearer !== undefined ? { headers: { authorization: `Bearer ${bearer}` } } : {}),
 	});
 	let id = 0;
+	/** One request; a transport failure is `MOUNT_UNREACHABLE`, and a JSON-RPC error `MOUNT_RESULT_INVALID`. */
+	const request = async (method: string, params: unknown, signal?: AbortSignal) => {
+		let response: Awaited<ReturnType<StreamableHttpTransport['send']>>;
+		try {
+			response = await transport.send(
+				{ jsonrpc: '2.0', id: ++id, method, params } as never,
+				signal
+			);
+		} catch {
+			throw failed('MOUNT_UNREACHABLE');
+		}
+		if (response.error) throw failed('MOUNT_RESULT_INVALID');
+		return response.result;
+	};
 	const failed = (code: string) => Object.assign(new Error(code), { code });
 	return {
 		async connect(signal) {
@@ -80,22 +94,21 @@ export function serverTransport(
 		},
 		listTools: async (): Promise<McpTool[]> => [],
 		async callTool(name, args, signal) {
-			let response: Awaited<ReturnType<StreamableHttpTransport['send']>>;
-			try {
-				response = await transport.send(
-					{
-						jsonrpc: '2.0',
-						id: ++id,
-						method: 'tools/call',
-						params: { name, arguments: args ?? {} },
-					},
-					signal
-				);
-			} catch {
-				throw failed('MOUNT_UNREACHABLE');
-			}
-			if (response.error) throw failed('MOUNT_RESULT_INVALID');
-			return response.result as McpToolCallResult;
+			return (await request(
+				'tools/call',
+				{ name, arguments: args ?? {} },
+				signal
+			)) as McpToolCallResult;
+		},
+		/** What `discoverInstance` asks of an instance whose entry says `views = true` alone: the views a page may read. */
+		async listResources(signal) {
+			const listed = (await request('resources/list', {}, signal)) as {
+				resources?: unknown;
+			} | null;
+			return (Array.isArray(listed?.resources) ? listed.resources : []) as Array<{
+				uri: string;
+				mimeType?: string;
+			}>;
 		},
 		async close() {
 			// The negotiated version, read before `disconnect()` drops the client that holds it.
@@ -162,13 +175,26 @@ export function createCatalogs(options: {
 		const transport = serverTransport(instance.url, instance.bearer, options.fetch);
 		const signal = AbortSignal.any([AbortSignal.timeout(DISCOVERY_DEADLINE_MS), stopping.signal]);
 		try {
+			// The kernel reads a failed `resources/list` as no views, so its commands still mount: here the last good list stays.
+			let unlisted = false;
 			const catalog = await discoverInstance(
 				instance.entry,
 				await instance.manifest(),
-				transport,
+				{
+					...transport,
+					listResources: async (within) => {
+						try {
+							return (await transport.listResources?.(within)) ?? [];
+						} catch (cause) {
+							unlisted = true;
+							throw cause;
+						}
+					},
+				},
 				signal
 			);
-			if (!closed) held.set(name, catalog);
+			const views = unlisted ? held.get(name)?.views : undefined;
+			if (!closed) held.set(name, views ? { ...catalog, views } : catalog);
 		} catch {
 			// The last good catalog stays: a failed discovery never widens nor empties what was decided.
 		} finally {

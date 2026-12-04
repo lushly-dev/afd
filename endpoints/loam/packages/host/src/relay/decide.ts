@@ -62,7 +62,7 @@ export type ToolDecision =
 	| {
 			kind: 'command';
 			command: CatalogCommandV1;
-			/** The decided input: the pin applied (step 11.4). */
+			/** The decided input, exactly what is forwarded: the pin applied (step 11.4), a first-class `confirm` dropped (12). */
 			input: Readonly<Record<string, unknown>>;
 			/** How the page named it: by its bare first-class name, or through `afd-call`. */
 			via: 'first-class' | 'afd-call';
@@ -83,11 +83,12 @@ const AFD_HELP_FORMATS: ReadonlySet<unknown> = new Set(['brief', 'full']);
 /** `afd-detail`'s most names in one call, as discovery batches them (`mounted.ts`'s `DETAIL_BATCH`). */
 const DETAIL_MAX = 10;
 
-const notExposed = (missing = false): DecideRefusal => {
-	const refused: DecideRefusal = refusal(
-		'MOUNT_COMMAND_NOT_EXPOSED',
-		'This command is not exposed to the shell'
-	);
+const notExposed = (
+	missing = false,
+	message = 'This command is not exposed to the shell',
+	suggestion?: string
+): DecideRefusal => {
+	const refused: DecideRefusal = refusal('MOUNT_COMMAND_NOT_EXPOSED', message, suggestion);
 	if (missing) refused.missing = true;
 	return refused;
 };
@@ -313,6 +314,23 @@ const commandOf = (catalog: InstanceCatalogV1 | undefined, tool: string) =>
 	catalog?.commands.find((command) => command.tool === tool);
 
 /**
+ * A first-class call's input without its top-level `confirm`, unless the command declares one: AFD would read it there as
+ * the acknowledgement of a `confirmPrompt` (step 12). Dropped here, so the input decided is the input sent.
+ */
+function withoutConfirm(
+	command: CatalogCommandV1,
+	input: Readonly<Record<string, unknown>>
+): Readonly<Record<string, unknown>> {
+	const declared =
+		isRecord(command.inputSchema) &&
+		isRecord(command.inputSchema.properties) &&
+		Object.hasOwn(command.inputSchema.properties, 'confirm');
+	if (declared || !Object.hasOwn(input, 'confirm')) return input;
+	const { confirm: _dropped, ...rest } = input;
+	return rest;
+}
+
+/**
  * Steps 9 to 11 for a `tools/call`: the effective command (the meta-tools and the `grouped` strategy closed), its
  * exposure from the catalog, access, the instance's projects and the pinned space, each on the server's records.
  */
@@ -410,7 +428,7 @@ function decideToolCall(
 	return {
 		kind: 'command',
 		command,
-		input: decided as Readonly<Record<string, unknown>>,
+		input: via === 'first-class' ? withoutConfirm(command, decided) : decided,
 		via,
 		...(scope ? { scope } : {}),
 		...(slug ? { slug } : {}),
@@ -435,5 +453,15 @@ export function decideMessage(
 	if (refused) return refused;
 	if (message.method === 'notifications/cancelled')
 		return { kind: 'cancel', requestId: message.cancelled as RpcId };
+	// A view the relay's own discovery listed (phase 5, 9.3), discovered again once when it did not.
+	if (
+		message.method === 'resources/read' &&
+		!context.catalog?.views?.some((view) => view.uri === message.uri)
+	)
+		return notExposed(
+			true,
+			'This instance lists no such view',
+			'Open a `ui://` resource this instance lists'
+		);
 	return { kind: 'workspace' };
 }

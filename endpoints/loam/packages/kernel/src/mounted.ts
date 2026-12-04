@@ -2,7 +2,7 @@
  * @fileoverview `@lushly-dev/loam-kernel/mounted` (phase 6 specification, 8.2): the parts of the mounted kind the hosted
  * relay runs in Node, so it decides exactly as the browser's kernel does, without the kernel root's other modules, which
  * assume a page. Each is the kernel's own, never a copy: discovery, the meta-tool filter, the projects and the pinned
- * space, the scope's schema, discovery's limits, and the access decision.
+ * space, the scope's schema, discovery's limits, the access decision, and what a released approval and a mounted view are.
  */
 
 export {
@@ -12,6 +12,7 @@ export {
 	type InstanceCatalogV1,
 	isMetaTool,
 	MOUNT_FAILURE_CODES,
+	MOUNTED_VIEW_LIMITS,
 	type MountFailureCode,
 	type MountWarningV1,
 	type PinnedInput,
@@ -19,6 +20,17 @@ export {
 	pinMountedInput,
 	unlistedProject,
 } from './apps/mounted.js';
+export {
+	APPROVAL_META_KEY,
+	APPROVER_PROTOCOL,
+	HOLD_MS,
+	holdsApprovalKey,
+	previewReady,
+	previewSpecOf,
+	takeToken,
+	withoutTokens,
+} from './apps/mounted-release.js';
+export { MOUNTED_VIEWS_MAX, UI_VIEW_URI } from './apps/plain-mcp.js';
 export { appCallGranted, type CalleeV1, type CallsV1 } from './call-grant.js';
 export {
 	type AccessActorV1,
@@ -29,4 +41,5 @@ export {
 } from './scope/access.js';
 export { SCOPE_V1 } from './scope/field.js';
 export type { ProjectV1, ScopeV1, WorkspaceAppV1 } from './scope/records.js';
+export { canonicalJson } from './trust-records.js';
 export type { McpTool, McpToolCallResult, McpToolList, MountTransport } from './types.js';

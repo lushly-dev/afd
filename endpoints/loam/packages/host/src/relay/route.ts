@@ -19,10 +19,14 @@ import { createHash } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { JournalRecord } from '@lushly-dev/afd-core';
 import {
+	APPROVER_PROTOCOL,
 	type CallsV1,
 	DISCOVERY_LIMITS,
 	type MembershipV1,
+	MOUNTED_VIEW_LIMITS,
 	type ProjectV1,
+	previewReady,
+	previewSpecOf,
 	type ScopeV1,
 	type WorkspaceAppV1,
 } from '@lushly-dev/loam-kernel/mounted';
@@ -33,10 +37,12 @@ import { readBody, tooLarge } from '../body.js';
 import { INERT_POLICY } from '../headers.js';
 import { recordRequestActor } from '../log.js';
 import { type ReadAnswer, readAnswer, StreamCut } from './answer.js';
+import { type ApprovedCall, createApprovals } from './approvals.js';
 import type { CatalogInstance, Catalogs } from './catalogs.js';
 import { createCatalogs } from './catalogs.js';
 import {
 	type DecideContext,
+	type DecideRefusal,
 	type Decision,
 	decideMessage,
 	decideWorkspaceLevel,
@@ -50,6 +56,7 @@ import {
 	type RelayRefusal,
 	refusal,
 } from './refusals.js';
+import { type Rewrite, viewList, viewRead, withoutApprovals } from './rewrite.js';
 import { type Binding, createRelayState, type RelayState } from './sessions.js';
 
 /** The relay's route below `<base>`: one instance's name, as the CLI writes `mounts/<instance>/mcp`. */
@@ -214,6 +221,15 @@ export function drained(outgoing: ServerResponse, signal: AbortSignal): Promise<
 	});
 }
 
+/** Waits for `work`, at most `ms`: whether it ended in that time. */
+async function within(work: Promise<void>, ms: number): Promise<boolean> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const late = new Promise<false>((done) => {
+		timer = setTimeout(() => done(false), Math.max(0, ms));
+	});
+	return Promise.race([work.then(() => true), late]).finally(() => clearTimeout(timer));
+}
+
 /** One request's record (8.4): never an argument, a result, a header or a token. */
 interface Outcome {
 	instance: string;
@@ -223,7 +239,9 @@ interface Outcome {
 	claimedCaller?: string;
 	status: number;
 	code?: RelayCode | string;
-	/** A `tools/call`, journaled when forwarded. */
+	/** The call carried a person's approval to the instance: that it did, never the handle or the token (7.2). */
+	approved?: boolean;
+	/** A `tools/call` or a `resources/read`, journaled when forwarded. */
 	call?: boolean;
 }
 
@@ -308,12 +326,52 @@ export function createRelay(options: RelayOptions): Relay {
 		const response = await deleteUpstream(binding);
 		await response?.body?.cancel().catch(() => {});
 	}
+	const approvals = createApprovals(clock);
 	const state = createRelayState({
 		concurrency: limits.relay_concurrency_per_person,
 		idleMs: limits.relay_session_idle_ms,
 		end: endUpstream,
 		clock,
 	});
+
+	/**
+	 * The call a person's approval would be for, when the shell may release it (phase 5, 7.2): a command whose entry says
+	 * `approvals = "shell"` and previews it by a read the relay's own catalog holds, on the one era AFD takes an approval.
+	 */
+	function approvable(
+		instance: RelayInstance,
+		person: string,
+		message: ParsedMessage,
+		decision: Decision
+	): ApprovedCall | undefined {
+		if (decision.kind !== 'command' || message.modern?.protocolVersion !== APPROVER_PROTOCOL)
+			return undefined;
+		const { command, input, scope, claimedCaller } = decision;
+		const { entry } = instance;
+		if (!previewReady(entry, catalogs.get(entry.instance)?.commands ?? [], command.name))
+			return undefined;
+		return { person, instance: entry.instance, command: command.tool, input, scope, claimedCaller };
+	}
+
+	/**
+	 * Whether the catalog may be behind the instance for this message, so it is discovered again once (8.2): it lacks the
+	 * command or the view, or the entry previews the command by a read or a key the catalog does not hold (phase 5, 7.2).
+	 */
+	function stale(
+		instance: RelayInstance,
+		message: ParsedMessage,
+		decision: Decision | DecideRefusal
+	): boolean {
+		if ('missing' in decision) return decision.missing === true;
+		if (!('kind' in decision) || decision.kind !== 'command') return false;
+		const { entry } = instance;
+		const { name } = decision.command;
+		return (
+			message.modern?.protocolVersion === APPROVER_PROTOCOL &&
+			previewSpecOf(entry, name) !== undefined &&
+			!previewReady(entry, catalogs.get(entry.instance)?.commands ?? [], name)
+		);
+	}
 
 	function record(person: string, started: number, outcome: Outcome): void {
 		const actor = { kind: 'human' as const, id: person };
@@ -340,6 +398,7 @@ export function createRelay(options: RelayOptions): Relay {
 					command: outcome.command,
 					...(outcome.scope ? { scope: outcome.scope } : {}),
 					...(outcome.claimedCaller ? { claimedCaller: outcome.claimedCaller } : {}),
+					...(outcome.approved ? { approved: true } : {}),
 				},
 				actor,
 				contextDigest: { hash: `sha256:${hash}`, interface: 'relay' },
@@ -360,6 +419,14 @@ export function createRelay(options: RelayOptions): Relay {
 		message: ParsedMessage;
 		decision: Decision;
 		binding: Binding | undefined;
+		/** The server's own token, for the call a person approved (phase 5, 7.2). */
+		approval?: string;
+		/** What passes back of the instance's response (step 15). */
+		rewrite: Rewrite;
+		/** False for a call the shell may release: no notification passes back before its answer is known. */
+		notifications: boolean;
+		/** What is left of the request's deadline. */
+		timeoutMs: number;
 		/** An `initialize`'s reserved place, given up once the answer binds a session or does not. */
 		reservation?: () => void;
 	}): Promise<{ status: number; code?: RelayCode }> {
@@ -370,7 +437,7 @@ export function createRelay(options: RelayOptions): Relay {
 			writeRefusal(outgoing, refused);
 			return { status: refused.status, code };
 		};
-		const rebuilt = rebuildMessage(message, decision);
+		const rebuilt = rebuildMessage(message, decision, request.approval);
 		const pageVersion = single(incoming, 'mcp-protocol-version');
 		const headers = requestHeaders({
 			rebuilt,
@@ -395,7 +462,7 @@ export function createRelay(options: RelayOptions): Relay {
 		const timer = setTimeout(() => {
 			timedOut = true;
 			controller.abort(new Error('The instance did not answer in time'));
-		}, limits.relay_timeout_ms);
+		}, request.timeoutMs);
 		// An aborted page request aborts its upstream request and frees its slot (step 15).
 		const pageGone = () => {
 			if (!outgoing.writableFinished) controller.abort(new Error('The page went away'));
@@ -431,7 +498,12 @@ export function createRelay(options: RelayOptions): Relay {
 				message.method === 'initialize' ? response.headers.get('mcp-session-id') : null;
 			let answer: ReadAnswer;
 			try {
-				answer = await readAnswer(response, { id: message.id, max: limits.relay_response_bytes });
+				answer = await readAnswer(response, {
+					id: message.id,
+					max: limits.relay_response_bytes,
+					rewrite: request.rewrite,
+					notifications: request.notifications,
+				});
 			} catch {
 				if (outgoing.destroyed) return { status: 499 };
 				return fail(
@@ -654,6 +726,7 @@ export function createRelay(options: RelayOptions): Relay {
 						answer = await readAnswer(response, {
 							id: undefined,
 							max: limits.relay_response_bytes,
+							rewrite: withoutApprovals(),
 						});
 					} catch {
 						// The same deadline as a `POST`'s: no answer in `relay_timeout_ms` is `504`.
@@ -694,20 +767,35 @@ export function createRelay(options: RelayOptions): Relay {
 			const body = await readText(incoming, maxBodyBytes);
 			if (body === undefined)
 				return refuse(refusal('REQUEST_TOO_LARGE', 'The message is over the body limit'));
-			const message = parseMessage(body, { depth: DISCOVERY_LIMITS.depth, workspace });
+			const message = parseMessage(body, {
+				depth: DISCOVERY_LIMITS.depth,
+				workspace,
+				views: (instance.entry as { views?: unknown }).views === true,
+			});
 			if (isRefusal(message)) return refuse(message);
 			// The page's own name, bounded, until the decision names the catalog's (8.4): a refusal records no more.
 			outcome.command =
 				message.method === 'tools/call'
 					? (message.name as string).slice(0, RECORDED_NAME_MAX)
 					: message.method;
-			outcome.call = message.method === 'tools/call';
+			outcome.call = message.method === 'tools/call' || message.method === 'resources/read';
 			if (message.scope) outcome.scope = message.scope;
 			// Steps 9 to 11; a command the catalog does not hold is discovered again once (8.2).
 			if (!(await enabled(name))) return refuse(refusal('INSTANCE_UNKNOWN', 'No such instance'));
 			let decision = decideMessage(message, await contextNow(message.caller));
-			if ('missing' in decision && decision.missing) {
-				await catalogs.rediscover(name);
+			// A view has the kernel's own deadline (phase 5, 9.3), and a rediscovery for it is within that.
+			const view = message.method.startsWith('resources/');
+			const began = performance.now();
+			const left = () =>
+				view
+					? Math.min(limits.relay_timeout_ms, MOUNTED_VIEW_LIMITS.ms) - (performance.now() - began)
+					: limits.relay_timeout_ms;
+			if (stale(instance, message, decision)) {
+				const rediscovered = catalogs.rediscover(name);
+				const ended = view ? await within(rediscovered, left()) : await rediscovered;
+				if (ended === false)
+					return refuse(refusal('MOUNT_TIMEOUT', 'The instance did not answer in time'));
+				if (!(await enabled(name))) return refuse(refusal('INSTANCE_UNKNOWN', 'No such instance'));
 				decision = decideMessage(message, await contextNow(message.caller));
 			}
 			if (isRefusal(decision)) return refuse(decision);
@@ -731,6 +819,9 @@ export function createRelay(options: RelayOptions): Relay {
 				outcome.status = 202;
 				return writeEmpty(outgoing, 202);
 			}
+			// A view's deadline may have passed while the records were read again.
+			if (left() <= 0)
+				return refuse(refusal('MOUNT_TIMEOUT', 'The instance did not answer in time'));
 			// The relay closed while this request's body or records were read: nothing more leaves for the instance.
 			if (closed) return refuse(refusal('SERVER_UNAVAILABLE', 'The hosted server is stopping'));
 			const release = state.acquire(person);
@@ -751,6 +842,32 @@ export function createRelay(options: RelayOptions): Relay {
 			}
 			const using = binding ? state.use(binding) : () => {};
 			try {
+				// A person's approval (phase 5, 7.2), read last, so no refusal above spends it: the token the handle stands for
+				// goes to the instance on this call alone, or nothing does.
+				const released = approvable(instance, person, message, decision);
+				let approval: string | undefined;
+				if (message.approval !== undefined && released) {
+					approval = approvals.take(released, message.approval);
+					if (approval === undefined)
+						return refuse(
+							refusal(
+								'REQUEST_INVALID',
+								'This approval is spent, has expired or was for another call',
+								'Run the command again and confirm it'
+							)
+						);
+					outcome.approved = true;
+				}
+				const modern = message.modern?.protocolVersion === APPROVER_PROTOCOL;
+				const rewrite =
+					message.method === 'resources/list'
+						? viewList(modern)
+						: message.method === 'resources/read'
+							? viewRead(message.uri as string, modern)
+							: withoutApprovals({
+									...(released ? { hold: (token) => approvals.hold(released, token) } : {}),
+									carried: approval,
+								});
 				const forwarded = await forward({
 					incoming,
 					outgoing,
@@ -759,6 +876,10 @@ export function createRelay(options: RelayOptions): Relay {
 					message,
 					decision,
 					binding,
+					...(approval !== undefined ? { approval } : {}),
+					rewrite,
+					notifications: released === undefined,
+					timeoutMs: Math.max(1, left()),
 					...(reservation ? { reservation } : {}),
 				});
 				outcome.status = forwarded.status;
@@ -786,6 +907,7 @@ export function createRelay(options: RelayOptions): Relay {
 		async close() {
 			closed = true;
 			catalogs.close();
+			approvals.clear();
 			for (const controller of controllers) controller.abort(new Error('The relay closed'));
 			await state.close();
 			await Promise.allSettled([...writes]);

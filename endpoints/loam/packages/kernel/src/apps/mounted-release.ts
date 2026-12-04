@@ -12,7 +12,8 @@
  *
  * **Released.** A command is released when its instance entry says `approvals = "shell"`, the entry gives the command a
  * `preview` that names a read the instance reported, and the instance's lane carries an approval by its transport's own
- * word (the desktop's `stdio` and `http` lanes opened on MCP 2026-07-28, the only era on which AFD accepts the key). Anything else held by its server answers `MOUNT_APPROVAL_UNAVAILABLE`.
+ * word (the desktop's `stdio` and `http` lanes, and the hosted relay's, opened on MCP 2026-07-28, the only era on which
+ * AFD accepts the key). Anything else held by its server answers `MOUNT_APPROVAL_UNAVAILABLE`.
  *
  * **The hold.** From a person's confirm until its outcome is stored, every other call to the instance waits; the
  * confirmation's own run and its preview reads pass, known by the confirmation's id on the call, never by a trace. A hold
@@ -63,7 +64,7 @@ export interface MountReleaseV1 {
 	/**
 	 * Why it cannot be released now, or undefined when it can: `preview`, the preview names no read the instance
 	 * reported that is callable on its own; `era`, the instance's lane does not carry an approval (only the desktop's
-	 * `stdio` and `http` lanes opened on MCP 2026-07-28 do, by the transport's own word, never the server's).
+	 * `stdio` and `http` lanes and the hosted relay's, opened on MCP 2026-07-28 do, by the transport's own word, never the server's).
 	 */
 	blocked(): 'preview' | 'era' | undefined;
 	/**
@@ -295,6 +296,29 @@ export function releasableRead(
 }
 
 /**
+ * Whether the shell may release `name` (7.2): its entry's preview names a read among `commands` that is callable on its
+ * own, and every key the preview reads by is one the held command's own input names. The browser's kernel and the hosted
+ * relay both ask it, each of the catalog it discovered itself.
+ */
+export function previewReady(
+	entry: ProjectionAppV1,
+	commands: ReadonlyArray<{
+		name: string;
+		mutation: boolean;
+		destructive: boolean;
+		approval?: 'required';
+		inputSchema?: unknown;
+	}>,
+	name: string
+): boolean {
+	const spec = previewSpecOf(entry, name);
+	if (!spec || !releasableRead(commands.find((each) => each.name === spec.command))) return false;
+	const held = commands.find((each) => each.name === name);
+	const properties = (held?.inputSchema as { properties?: unknown } | undefined)?.properties;
+	return isRecord(properties) && spec.input.every((key) => Object.hasOwn(properties, key));
+}
+
+/**
  * The version a server answered, in the kernel's words only when it is a version's shape (`YYYY-MM-DD`): a server
  * chooses the string, so any other is never quoted (#2137's re-review).
  */
@@ -355,9 +379,9 @@ export function releaseWarnings(
 	if (!carries) {
 		found.push({
 			code: 'INSTANCE_APPROVALS_UNAVAILABLE',
-			message: `This instance's lane (${laneVersion(protocolVersion)}) carries no person's approval: only the desktop's \`stdio\` and \`http\` lanes on ${APPROVER_PROTOCOL} do, so no command is released.`,
+			message: `This instance's lane (${laneVersion(protocolVersion)}) carries no person's approval: only the desktop's \`stdio\` and \`http\` lanes and a hosted deployment's relay, on ${APPROVER_PROTOCOL}, do, so no command is released.`,
 			suggestion:
-				'Mount it on the desktop, whose `stdio` and `http` lanes speak MCP 2026-07-28 for an `approvals = "shell"` instance, or set `approvals = "none"`.',
+				'Mount it on the desktop or in a hosted deployment, at a server that speaks MCP 2026-07-28, or set `approvals = "none"`.',
 		});
 	}
 	return found;

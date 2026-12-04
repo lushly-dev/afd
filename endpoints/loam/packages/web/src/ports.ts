@@ -31,6 +31,24 @@ export interface MountChunk {
 	createDesktopMountTransport(instance: string, options?: { era?: 'modern' }): MountTransport;
 }
 
+/** The era on which AFD accepts an approver's `_meta` key (the kernel's `APPROVER_PROTOCOL`, held equal by a unit). */
+export const RELAY_APPROVER_PROTOCOL = '2026-07-28';
+
+/**
+ * The hosted relay's lane for an `approvals = "shell"` instance (phase 5 specification, 7.2; phase 6, 8.1): on MCP
+ * 2026-07-28 it says that it carries a person's approval. The lane's own word, for a deployment `loam-host` serves: of
+ * what the instance answered it reads the era alone.
+ */
+const relayedApprovals = (transport: MountTransport): MountTransport => ({
+	...transport,
+	async connect(signal) {
+		const connected = await transport.connect(signal);
+		return connected.protocolVersion === RELAY_APPROVER_PROTOCOL
+			? { ...connected, approvals: true }
+			: connected;
+	},
+});
+
 async function ok(url: string, signal?: AbortSignal): Promise<Response> {
 	const response = await fetch(url, signal ? { signal } : undefined);
 	if (!response.ok) throw new Error(`${url} answered ${response.status}`);
@@ -88,7 +106,9 @@ export function webPorts(
 	sandboxOrigin: string | null,
 	loadView: () => Promise<ViewChunk>,
 	loadMount: () => Promise<MountChunk>,
-	desktop = false
+	desktop = false,
+	/** `loam-host` serves this deployment, so its mounts are the relay's, which carries an approval (phase 5, 7.2). */
+	relayed = false
 ): KernelPorts {
 	return {
 		baseUrl: base,
@@ -124,14 +144,17 @@ export function webPorts(
 		},
 		async mountTransport(entry, url) {
 			const chunk = await loadMount();
-			return desktop
-				? chunk.createDesktopMountTransport(
-						entry.instance,
-						// The era that carries a person's approval, for an instance that releases commands, over `stdio` or `http`: the
-						// Rust host sends the era's headers on `http` (phase 5, 7.2; #2137).
-						(entry as { approvals?: unknown }).approvals === 'shell' ? { era: 'modern' } : {}
-					)
-				: chunk.createMountTransport(url);
+			const approvals = (entry as { approvals?: unknown }).approvals === 'shell';
+			if (!desktop) {
+				const transport = chunk.createMountTransport(url);
+				return relayed && approvals ? relayedApprovals(transport) : transport;
+			}
+			return chunk.createDesktopMountTransport(
+				entry.instance,
+				// The era that carries a person's approval, for an instance that releases commands, over `stdio` or `http`: the
+				// Rust host sends the era's headers on `http` (phase 5, 7.2; #2137).
+				approvals ? { era: 'modern' } : {}
+			);
 		},
 	};
 }

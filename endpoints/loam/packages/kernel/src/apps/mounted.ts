@@ -29,6 +29,7 @@ import {
 	type MountReleaseV1,
 	pastLabelWalk,
 	previewInput,
+	previewReady,
 	previewSpecOf,
 	RELEASING,
 	type ReleasingV1,
@@ -905,7 +906,7 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 				'its entry does not say `approvals = "shell"` and give the command a preview, so Loam does not present it',
 			preview:
 				"its entry's preview names no read of this instance callable on its own, or reads by a key the command's input does not name",
-			era: "this instance's lane carries no person's approval: only the desktop's `stdio` and `http` lanes on MCP 2026-07-28 do",
+			era: "this instance's lane carries no person's approval: only the desktop's `stdio` and `http` lanes and a hosted deployment's relay, on MCP 2026-07-28, do",
 			approver: 'the server does not accept Loam as an approver, so it sent no approval to present',
 			refused: 'the server refused the approval Loam presented',
 			unconfirmed: 'no person confirmed this call in the shell, so Loam presents nothing',
@@ -928,12 +929,8 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 		return {
 			preview,
 			blocked() {
-				if (!releasableRead(target())) return 'preview';
-				// Every key the preview reads by is one the held command's own input names (the re-check's I2).
-				const held = catalogCommands.find((each) => each.name === name);
-				const properties = (held?.inputSchema as { properties?: unknown } | undefined)?.properties;
-				if (!isRecord(properties) || !preview.input.every((key) => Object.hasOwn(properties, key)))
-					return 'preview';
+				// Its read, and every key it reads by one the held command's own input names (the re-check's I2).
+				if (!previewReady(entry, catalogCommands, name)) return 'preview';
 				// The transport's own word, never the version the server answered (the trust review's B4).
 				return reading.approvals === true ? undefined : 'era';
 			},
