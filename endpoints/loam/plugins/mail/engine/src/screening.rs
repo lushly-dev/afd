@@ -224,7 +224,29 @@ fn address_input(
     }
 }
 
-fn decided_json(address: &str, decision: Option<Decision>, decided: &Decided) -> Value {
+/// Whether `decision` is in or out on an address that is the person's own by
+/// their account or their sent mail, which is never a sender to screen in or
+/// out (the specification's 7.3).
+pub(crate) fn own_by_mail(
+    store: &Store,
+    address: &str,
+    decision: Option<Decision>,
+) -> Result<bool, StoreError> {
+    Ok(matches!(decision, Some(Decision::In | Decision::Out)) && store.is_own_by_mail(address)?)
+}
+
+/// The refusal of in or out on an address that is the person's own.
+pub(crate) fn own_address() -> CommandError {
+    CommandError::new(
+        "INVALID_INPUT",
+        "that address is the person's own: an account's, or one their sent mail comes from",
+    )
+    .with_suggestion("Screen a stranger's address; your own mail is never screened.")
+}
+
+/// A decision's result: the sender, the decision, the one before (which
+/// undoes it) and how many held messages changed class.
+pub(crate) fn decided_json(address: &str, decision: Option<Decision>, decided: &Decided) -> Value {
     json!({
         "sender": sender_id(address),
         "decision": decision.map_or("undecided", Decision::as_str),
@@ -265,16 +287,8 @@ impl CommandHandler for Screen {
             };
             // The person's own address by their account or their sent mail
             // is never a sender to screen in or out.
-            if matches!(decision, Some(Decision::In | Decision::Out))
-                && store.is_own_by_mail(&address)?
-            {
-                return Ok(Err(Box::new(
-                    CommandError::new(
-                        "INVALID_INPUT",
-                        "that address is the person's own: an account's, or one their sent mail comes from",
-                    )
-                    .with_suggestion("Screen a stranger's address; your own mail is never screened."),
-                )));
+            if own_by_mail(store, &address, decision)? {
+                return Ok(Err(Box::new(own_address())));
             }
             let decided = store.decide(&address, decision, now)?;
             Ok(Ok(decided_json(&address, decision, &decided)))

@@ -185,6 +185,21 @@ fn decision_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DecisionRow> {
 
 const DECISION_COLUMNS: &str = "address, id, decision, decided_at, suggestion";
 
+/// How many of an address's held messages would change class if the
+/// person took its decision back: the class its mail has with no decision
+/// against the class it has now. In [`super::classes::every_query`], so its
+/// plan is checked to read an index.
+pub(super) fn would_change_undecided_sql() -> String {
+    format!(
+        "SELECT count(*) FROM screening
+         JOIN envelope ON envelope.message_id = screening.message_id
+         LEFT JOIN sender ON sender.address = envelope.sender_address
+         LEFT JOIN template ON template.key = envelope.template_key
+         WHERE screening.sender_address = ?1 AND screening.class IS NOT {}",
+        classes::undecided_class_expression()
+    )
+}
+
 /// How many of a sender's messages are not in a class (`?2`, or any class
 /// for null).
 pub(super) const WOULD_CHANGE: &str =
@@ -351,6 +366,26 @@ impl Store {
         Ok(decided)
     }
 
+    /// Records each of `decisions` in order, as [`Store::decide`] does one,
+    /// in one transaction: all of them, or none when the database refuses
+    /// any. Returns what each changed, in the same order.
+    ///
+    /// # Errors
+    /// When the database refuses.
+    pub fn decide_all(
+        &mut self,
+        decisions: &[(String, Option<Decision>)],
+        now: i64,
+    ) -> Result<Vec<Decided>, StoreError> {
+        let transaction = self.connection.transaction()?;
+        let mut decided = Vec::with_capacity(decisions.len());
+        for (address, decision) in decisions {
+            decided.push(decide_in(&transaction, address, *decision, None, now)?);
+        }
+        transaction.commit()?;
+        Ok(decided)
+    }
+
     /// Accepts suggestion `id`: its decision becomes the person's. `None`
     /// when it is not open.
     ///
@@ -511,6 +546,27 @@ impl Store {
         let changed: i64 =
             self.connection
                 .query_row(WOULD_CHANGE, params![address, class], |row| row.get(0))?;
+        Ok(count(changed))
+    }
+
+    /// How many of `address`'s held messages would change class if the
+    /// person screened it `decision`, or took the decision back (`None`):
+    /// [`Store::would_change`], and for `None` the class its mail has with
+    /// no decision.
+    ///
+    /// # Errors
+    /// When the database refuses.
+    pub fn would_change_to(
+        &self,
+        address: &str,
+        decision: Option<Decision>,
+    ) -> Result<u64, StoreError> {
+        if let Some(decision) = decision {
+            return self.would_change(address, decision);
+        }
+        let changed: i64 =
+            self.connection
+                .query_row(&would_change_undecided_sql(), [address], |row| row.get(0))?;
         Ok(count(changed))
     }
 

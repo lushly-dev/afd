@@ -50,8 +50,8 @@ pub(crate) fn command_line_only() -> ExposeOptions {
 }
 
 /// Exposed to the command line and MCP, not the in-app agent or the palette:
-/// for the four person-approved commands released over MCP (plugin.spec.md,
-/// section 5.1; M18).
+/// for the five person-approved commands released over MCP (plugin.spec.md,
+/// section 5.1; M18, M31).
 pub(crate) fn released_exposure() -> ExposeOptions {
     ExposeOptions::new()
         .with_cli(true)
@@ -709,6 +709,7 @@ pub fn approval_summary(
             ))
         }
         crate::screening::ACCEPT => crate::screening::approval_summary(engine, input),
+        crate::screen_batch::BATCH => crate::screen_batch::approval_summary(engine, input),
         crate::policy::SET => crate::policy::approval_summary(engine, input),
         crate::operations::APPROVE => crate::operations::approval_summary(engine, input, now),
         crate::drafts::SEND => crate::drafts::approval_summary(engine, input),

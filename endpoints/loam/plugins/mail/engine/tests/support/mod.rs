@@ -26,3 +26,6 @@ pub mod smtp;
 
 #[allow(unreachable_pub)]
 pub mod synced;
+
+#[allow(unreachable_pub)]
+pub mod batch;

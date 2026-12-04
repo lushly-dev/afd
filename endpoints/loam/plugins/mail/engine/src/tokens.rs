@@ -153,7 +153,7 @@ pub fn approval_summary(command: &str, input: &serde_json::Value) -> Option<Stri
                     "Make a token named \"{name}\", for an agent to reach your mail over MCP while `loam-mail serve` runs"
                 )),
                 TokenRole::Approver => Some(format!(
-                    "Make an approver token named \"{name}\". Whoever holds it can send mail, unsubscribe and approve agents' proposals from this computer, with no limit, while `loam-mail serve` runs and until you revoke it. The engine cannot check that you were asked: give it only to Loam, which asks you before each one."
+                    "Make an approver token named \"{name}\". Whoever holds it can send mail, unsubscribe, approve agents' proposals and decide on senders from this computer, with no limit, while `loam-mail serve` runs and until you revoke it. The engine cannot check that you were asked: give it only to Loam, which asks you before each one."
                 )),
             }
         }

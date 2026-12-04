@@ -517,6 +517,7 @@ fn every_screening_query_reads_an_index() {
                 "COVERING INDEX screening_sender (sender_address=? AND class=? AND listed=?)"
             }
             "blocked since" => "INDEX sender_decision_at (decision=? AND decided_at>?)",
+            "would change, undecided" => "INDEX screening_sender (sender_address=?)",
             other => panic!("no plan expected for {other}"),
         };
         assert!(plan.contains(expected), "{name}:\n{plan}");

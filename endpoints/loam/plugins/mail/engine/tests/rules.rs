@@ -166,10 +166,10 @@ fn a_command_outside_the_domain_or_on_no_surface_is_refused() {
     );
 }
 
-/// F-T5: Amended M18 allows only the four released commands on MCP beside `cli`,
+/// F-T5: Amended M18 allows only the five released commands on MCP beside `cli`,
 /// with `ApprovalPolicy::Required` and neither `agent` nor `palette`.
 #[test]
-fn released_commands_on_mcp_keep_amended_m18_and_fifth_is_refused() {
+fn released_commands_on_mcp_keep_amended_m18_and_another_is_refused() {
     let released_expose = cli_only().with_mcp(true);
     let registry = registry_of(vec![
         command("mail-draft-send")
@@ -191,22 +191,26 @@ fn released_commands_on_mcp_keep_amended_m18_and_fifth_is_refused() {
             .as_mutation()
             .with_approval(ApprovalPolicy::Required)
             .with_expose(released_expose.clone()),
+        command("mail-sender-screen-batch")
+            .as_mutation()
+            .with_approval(ApprovalPolicy::Required)
+            .with_expose(released_expose.clone()),
     ]);
     assert_eq!(check(&registry), Vec::<String>::new());
 
-    // A fifth held command on MCP is refused.
-    let fifth = registry_of(vec![
+    // Any other held command on MCP is refused.
+    let another = registry_of(vec![
         command("mail-sender-accept")
             .as_mutation()
             .with_approval(ApprovalPolicy::Required)
             .with_expose(released_expose.clone()),
     ]);
     assert_eq!(
-        check(&fifth),
+        check(&another),
         ["mail-sender-accept: a command with an approval policy is exposed to `cli` only (M18)"]
     );
 
-    // One of the four with Conditional approval, or with `agent`/`palette` on, is refused.
+    // One of the five with Conditional approval, or with `agent`/`palette` on, is refused.
     for broken in [
         command("mail-operation-approve")
             .as_mutation()
@@ -396,6 +400,7 @@ fn mutation_declarations_match_expected_store_writers() {
         "mail-sender-accept",
         "mail-sender-dismiss",
         "mail-sender-screen",
+        "mail-sender-screen-batch",
         "mail-sender-suggest",
         "mail-story-dismiss",
         "mail-story-propose",
@@ -425,6 +430,7 @@ fn mutation_declarations_match_expected_store_writers() {
         "mail-replyset-show",
         "mail-search",
         "mail-sender-list",
+        "mail-sender-screen-batch-show",
         "mail-sender-show",
         "mail-status",
         "mail-story-changes",

@@ -96,6 +96,10 @@ tool = "mail-unsubscribe-show"
 effects = ["inspect"]
 
 [[mount.tools]]
+tool = "mail-sender-screen-batch-show"
+effects = ["inspect"]
+
+[[mount.tools]]
 tool = "mail-record-list"
 effects = ["inspect"]
 
@@ -195,6 +199,11 @@ effects = ["store-write"]
 
 [[mount.tools]]
 tool = "mail-sender-dismiss"
+effects = ["store-write"]
+
+# Held for the person every time and released over MCP (the app's amendment, E3).
+[[mount.tools]]
+tool = "mail-sender-screen-batch"
 effects = ["store-write"]
 
 [[mount.tools]]

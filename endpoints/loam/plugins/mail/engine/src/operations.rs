@@ -948,7 +948,8 @@ fn is_valid_digest(text: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
-fn digest_parameter(description: &str, required: bool) -> afd::CommandParameter {
+/// A preview's `digest` input: 43 characters of base64url, as `afd::input_digest` gives.
+pub(crate) fn digest_parameter(description: &str, required: bool) -> afd::CommandParameter {
     let mut param = parameter("digest", JsonSchemaType::String, description, required);
     param.schema = Some(afd::JsonSchema {
         schema_type: Some(JsonSchemaType::String),

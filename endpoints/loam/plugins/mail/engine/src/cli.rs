@@ -441,40 +441,16 @@ fn run_command(
             DraftSendPrep::Stop => return Ok(EXIT_FAILED),
         }
     }
-    if let Caller::Terminal(_) = &mut caller
-        && name == crate::unsubscribe::UNSUBSCRIBE
-    {
-        match prepare_unsubscribe(&mut input, runner, &runtime, err)? {
-            DraftSendPrep::Ready(lines) => preloaded_preview = Some(lines),
-            DraftSendPrep::Reject(error) => {
-                let result: afd::CommandResult<serde_json::Value> = failure(error);
-                let rendered =
-                    serde_json::to_string_pretty(&result).map_err(std::io::Error::other)?;
-                writeln!(out, "{rendered}")?;
-                return Ok(EXIT_FAILED);
-            }
-            DraftSendPrep::Stop => return Ok(EXIT_FAILED),
-        }
-    }
-    if let Caller::Terminal(_) = &mut caller
-        && name == crate::replysets::SEND
-    {
-        match prepare_replyset_send(&mut input, runner, &runtime, err)? {
-            DraftSendPrep::Ready(lines) => preloaded_preview = Some(lines),
-            DraftSendPrep::Reject(error) => {
-                let result: afd::CommandResult<serde_json::Value> = failure(error);
-                let rendered =
-                    serde_json::to_string_pretty(&result).map_err(std::io::Error::other)?;
-                writeln!(out, "{rendered}")?;
-                return Ok(EXIT_FAILED);
-            }
-            DraftSendPrep::Stop => return Ok(EXIT_FAILED),
-        }
-    }
-    if let Caller::Terminal(_) = &mut caller
-        && name == crate::operations::APPROVE
-    {
-        match prepare_operation_approve(&mut input, runner, &runtime, err)? {
+    // The other held commands' previews, read before the person is asked.
+    let prepare: Option<PreparePreview> = match name {
+        crate::unsubscribe::UNSUBSCRIBE => Some(prepare_unsubscribe),
+        crate::replysets::SEND => Some(prepare_replyset_send),
+        crate::operations::APPROVE => Some(prepare_operation_approve),
+        crate::screen_batch::BATCH => Some(crate::cli_screen_batch::prepare_screen_batch),
+        _ => None,
+    };
+    if let (Caller::Terminal(_), Some(prepare)) = (&caller, prepare) {
+        match prepare(&mut input, runner, &runtime, err)? {
             DraftSendPrep::Ready(lines) => preloaded_preview = Some(lines),
             DraftSendPrep::Reject(error) => {
                 let result: afd::CommandResult<serde_json::Value> = failure(error);
@@ -522,6 +498,8 @@ fn run_command(
                         "`mail-replyset-show` with the reply set"
                     } else if name == crate::unsubscribe::UNSUBSCRIBE {
                         "`mail-unsubscribe-show` with the message"
+                    } else if name == crate::screen_batch::BATCH {
+                        "`mail-sender-screen-batch-show` with the decisions"
                     } else {
                         "`mail-sender-show` with the suggestion"
                     };
@@ -1251,7 +1229,7 @@ fn large_change(
 /// Text from mail made safe to write to a terminal: control characters
 /// and the marks that reorder text are shown as U+FFFD, so the text cannot
 /// move the cursor, clear the screen or hide what follows.
-fn printable(text: &str) -> String {
+pub(crate) fn printable(text: &str) -> String {
     text.chars()
         .map(|c| {
             // Unicode's Bidi_Control set, and the line and paragraph
@@ -1338,7 +1316,17 @@ impl Person for Tty {
     }
 }
 
-enum DraftSendPrep {
+/// Reads a held command's preview at the terminal before the person is asked.
+type PreparePreview = fn(
+    &mut serde_json::Value,
+    &(dyn Runner + Sync),
+    &tokio::runtime::Runtime,
+    &mut dyn Write,
+) -> std::io::Result<DraftSendPrep>;
+
+/// What a terminal held call's preview read gives: the lines to show, a
+/// refusal to return as the call's result, or a stop already reported.
+pub(crate) enum DraftSendPrep {
     Ready(Vec<String>),
     Reject(CommandError),
     Stop,
