@@ -59,6 +59,15 @@
 						"text": "---\n%YAML 1.2\n--- \nname: lint-rules\ndescription: Team lint rules. Use before committing.\nupdated: 2026-11-01\nseverity:\terror\nscope: {?\tpaths: [src,\ttests -]}\nnote: fix\tevery error\nwhen: {?ci: always}\nchecks: [? format, lint]\nsteps: run the linter\n  - then fix\nowners:\n  \tlint-team\nexample:\n  \t|2\n   keep this line indented\n---\n\nRun the linter, then fix every error.\n"
 					}
 				]
+			},
+			{
+				"path": "unmarked",
+				"files": [
+					{
+						"path": "SKILL.md",
+						"text": "---\n# A byte order mark may start a line outside the document.\n\uFEFFname: unmarked\ndescription: Notes whose frontmatter has byte order marks. Use to check a reader.\n...\n\uFEFF# end\n---\n\nNotes.\n"
+					}
+				]
 			}
 		],
 		"skillsList": {
@@ -111,6 +120,20 @@
 							"size": 366
 						}
 					]
+				},
+				{
+					"uri": "skill://unmarked/SKILL.md",
+					"frontmatter": {
+						"name": "unmarked",
+						"description": "Notes whose frontmatter has byte order marks. Use to check a reader."
+					},
+					"resources": [
+						{
+							"uri": "skill://unmarked/SKILL.md",
+							"digest": "sha256:0c8b10d275dd05775d84db1ab32bf6d1fbb1e4fac7d14ba33a5e9a3c4e29291a",
+							"size": 188
+						}
+					]
 				}
 			]
 		},
@@ -152,6 +175,16 @@
 					"size": 366,
 					"_meta": {
 						"dev.afd/digest": "sha256:b214419d51af699fa3511f6db00dc304b918101683cd320d0c9b293a7f73b6f5"
+					}
+				},
+				{
+					"uri": "skill://unmarked/SKILL.md",
+					"name": "unmarked",
+					"description": "Notes whose frontmatter has byte order marks. Use to check a reader.",
+					"mimeType": "text/markdown",
+					"size": 188,
+					"_meta": {
+						"dev.afd/digest": "sha256:0c8b10d275dd05775d84db1ab32bf6d1fbb1e4fac7d14ba33a5e9a3c4e29291a"
 					}
 				}
 			]

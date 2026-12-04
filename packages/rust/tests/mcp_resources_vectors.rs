@@ -614,7 +614,7 @@ async fn the_list_does_not_vary_by_context_or_request() {
     params["_meta"] = json!({ "dev.afd/context": "work" });
     let scoped = client.call("resources/list", params).await["result"]["resources"].clone();
     assert_eq!(plain, scoped);
-    assert_eq!(plain.as_array().unwrap().len(), 4);
+    assert_eq!(plain.as_array().unwrap().len(), 5);
 }
 
 /// A provider with a dynamic entry, a static one and a view.
@@ -818,6 +818,7 @@ async fn provider_entries_come_before_skill_files() {
             "skill://hello-greeting/assets/dot.bin",
             "skill://hello-greeting/references/STYLE.md",
             "skill://acme/lint-rules/SKILL.md",
+            "skill://unmarked/SKILL.md",
         ]
     );
     // Both are readable.

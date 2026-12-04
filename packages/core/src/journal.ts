@@ -265,8 +265,8 @@ export interface JournalContextFields {
  * The {@link JournalContextDigest} of `context`.
  *
  * The hash covers the actor (its four fields), the interface, the trace ID and the sorted
- * names of every other key whose value is not `undefined`. Values outside the allowlist are
- * only checked for `undefined`; they never enter the hash or the digest. With `journaled`, the
+ * names of every other key whose value is not `undefined` or `null`. Values outside the allowlist
+ * are only checked for that; they never enter the hash or the digest. With `journaled`, the
  * values the entry keeps for declared context fields, the hash also covers those values and
  * omitted names, and their names leave the key list; without it the hash is unchanged.
  */
@@ -292,8 +292,9 @@ export async function createContextDigest(
 		...(outputBudget !== undefined ? ['outputBudget'] : []),
 		...(idempotencyKey !== undefined ? ['idempotencyKey'] : []),
 	]);
+	// A key holding `null` has no value, as a declared context field's does (`spec/journal.md`).
 	const keys = Object.keys(context)
-		.filter((key) => !ALLOWLISTED_KEYS.has(key) && !recorded.has(key) && context[key] !== undefined)
+		.filter((key) => !ALLOWLISTED_KEYS.has(key) && !recorded.has(key) && context[key] != null)
 		.sort();
 	const hash = await sha256Hex(
 		canonicalJson({

@@ -1279,6 +1279,13 @@ fn context_digest_cases() {
             let value: Value = serde_json::from_str(text.as_str().expect("JSON text")).unwrap();
             context.extra.insert(name.clone(), value);
         }
+        // The context's own members, by their own names here.
+        if let Some(timeout) = case["members"]["timeout"].as_u64() {
+            context.timeout_ms = Some(timeout);
+        }
+        if let Some(approval) = case["members"]["approval"].as_str() {
+            context.approval = Some(approval.to_string());
+        }
         let names: Vec<&str> = case["journal"]
             .as_array()
             .expect("journal")

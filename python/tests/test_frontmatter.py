@@ -287,6 +287,38 @@ def test_refuses_what_yaml_12_refuses(yaml_text: str):
         parse_frontmatter(f"---\n{yaml_text}\n---\n")
 
 
+@pytest.mark.parametrize(
+    "yaml_text",
+    [
+        "\ufeffa: b",
+        "# c\n\ufeffa: b",
+        "\n\ufeff# c\n\ufeffa: b",
+        "\ufeff--- \na: b",
+        "a: b\n...\n\ufeff# c",
+        "a: b\n...\n\ufeff",
+        "# c\r\n\ufeffa: b\r\n...\r\n\ufeff# d",
+    ],
+)
+def test_drops_a_byte_order_mark_outside_the_document(yaml_text: str):
+    # YAML 1.2 (section 5.2) allows one before a document or a comment outside it (#4046).
+    assert parse_frontmatter(f"---\n{yaml_text}\n---\n") == {"a": "b"}
+
+
+def test_keeps_a_byte_order_mark_inside_the_document():
+    # After the first content a line's mark is text, as it is in the other three languages.
+    assert parse_frontmatter("---\na: b\nc: |\n  \ufeffd\n---\n") == {"a": "b", "c": "\ufeffd\n"}
+
+
+def test_drops_only_one_byte_order_mark_from_a_line():
+    # The second mark is text, as in TypeScript: the key is not `name`.
+    assert parse_frontmatter("---\n\ufeff\ufeffname: x\n---\n") == {"\ufeffname": "x"}
+
+
+def test_a_bare_carriage_return_ends_a_line_for_the_byte_order_mark_too():
+    # `a: 1` starts the document, so the mark before the second `a` is text, not dropped.
+    assert parse_frontmatter("---\n# c\ra: 1\n\ufeffa: 2\n---\n") == {"a": 1, "\ufeffa": 2}
+
+
 @pytest.mark.parametrize("ch", ["\x85", "\u2028", "\u2029"])
 def test_reads_yaml_11_line_breaks_as_characters(ch: str):
     # YAML 1.2 breaks lines only at LF and CR. The private-use character checks that the one these

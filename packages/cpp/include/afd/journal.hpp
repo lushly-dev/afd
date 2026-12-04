@@ -141,7 +141,8 @@ std::optional<Actor> journal_actor(const Json& value);
 
 /// The digest of `context`. The hash covers the actor, the surface, the trace ID and the sorted
 /// names of the other members that are set: `activeContext`, `approval`, `clock`, `random` and
-/// `timeoutMs`, and each key of `extra`. Their values never enter the hash or the digest. The
+/// `timeout`, and each key of `extra` that is not `null`. Their values never enter the hash or the
+/// digest. The
 /// cancellation token is not a key: an unset token cannot be told from a set one.
 ///
 /// `journaled` and `omitted` are an entry's `context` and `context_omitted`: when either is set,

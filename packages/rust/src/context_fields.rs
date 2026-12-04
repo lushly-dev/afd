@@ -114,7 +114,7 @@ impl ContextField {
 
 /// Context names a declared field cannot take: the names TypeScript's command context uses
 /// (`spec/context-fields.md`), [`CommandContext`]'s own fields and accessors, `timeoutMs`,
-/// the name the journal's context digest gives `timeout_ms`, and the two names of the dispatch id
+/// the name the journal's context digest once gave `timeout_ms`, and the two names of the dispatch id
 /// and of the idempotency key.
 const RESERVED_NAMES: &[&str] = &[
     "actor",

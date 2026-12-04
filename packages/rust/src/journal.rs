@@ -420,11 +420,15 @@ fn sort_keys(value: Value) -> Value {
 }
 
 /// The names of the context keys that have a value, besides the allowlisted actor, interface
-/// and trace ID, as TypeScript names them (`clock`, `random`, `timeoutMs` and each `extra` key).
+/// and trace ID, as TypeScript names them (`approval`, `clock`, `random`, `timeout` and each
+/// `extra` key that is not `null`).
 fn context_key_names(context: &CommandContext) -> Vec<String> {
     let mut names = BTreeSet::new();
     if context.timeout_ms.is_some() {
-        names.insert("timeoutMs".to_string());
+        names.insert("timeout".to_string());
+    }
+    if context.approval.is_some() {
+        names.insert("approval".to_string());
     }
     if context.clock.is_some() {
         names.insert("clock".to_string());
@@ -432,9 +436,9 @@ fn context_key_names(context: &CommandContext) -> Vec<String> {
     if context.random.is_some() {
         names.insert("random".to_string());
     }
-    // Every `extra` key has a value (`null` is one, as in TypeScript).
-    for key in context.extra.keys() {
-        if !matches!(key.as_str(), "actor" | "interface" | "traceId") {
+    // A `null` is no value (`spec/journal.md`, "Context digest").
+    for (key, value) in &context.extra {
+        if !value.is_null() && !matches!(key.as_str(), "actor" | "interface" | "traceId") {
             names.insert(key.clone());
         }
     }
