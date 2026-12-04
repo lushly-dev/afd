@@ -16,7 +16,8 @@
  *     request from its merge group (the event's name, the pull request's own fields) is listed
  *     in PULL_REQUEST_ONLY with its reason, except SAVE_IF in a rust-cache step and UV_SAVE_CACHE
  *     in a setup-uv step;
- *   - every `Swatinem/rust-cache` step saves only from main (SAVE_IF);
+ *   - every `Swatinem/rust-cache` step saves only from main (SAVE_IF), and in a job with several,
+ *     each after the first leaves `cargo` in place for the cleanup of the one before it (#902);
  *   - every `astral-sh/setup-uv` step either disables caching (`enable-cache: false`) or saves
  *     only from main (UV_SAVE_CACHE);
  *   - its paths use only the pattern syntax the queue job implements, and read the same two ways;
@@ -167,8 +168,8 @@ function lineAtOffset(source, offset) {
  * Checks every step in a job that invokes `rule.action` (reading resolved YAML AST steps so
  * case-varied action refs, YAML aliases, commented `with:` lines and block scalars cannot fool it),
  * returning missing-guard steps, the block-relative line indexes of genuine single-line
- * `save-if`/`save-cache` entries allowed past `settingApart`, and the count of raw action
- * references outside a standard block `uses:` line.
+ * `save-if`/`save-cache` entries allowed past `settingApart`, a reader of each step's inputs, in
+ * order, and the count of raw action references outside a standard block `uses:` line.
  */
 function actionCaches(
 	block,
@@ -178,6 +179,7 @@ function actionCaches(
 	const lines = block.split('\n');
 	const missing = [];
 	const allowed = new Set();
+	const withs = [];
 	let seen = 0;
 	for (const step of steps(lines)) {
 		if (step.some((index) => rule.usesPattern.test(lines[index]))) seen++;
@@ -206,6 +208,7 @@ function actionCaches(
 
 			const withPair = mapPair(stepMap, 'with', doc);
 			const withMap = withPair ? resolveYamlNode(withPair.value, doc) : null;
+			withs.push((key) => scalarValue(mapPair(withMap, key, doc)?.value, doc));
 			const savePair = mapPair(withMap, rule.inputKey, doc);
 			const saveVal = savePair ? scalarValue(savePair.value, doc) : undefined;
 			const hasSave = saveVal === MAIN_ONLY_EXPR;
@@ -260,7 +263,7 @@ function actionCaches(
 			}
 		}
 	}
-	return { missing, allowed, unplaced: Math.max(0, written - seen) };
+	return { missing, allowed, withs, unplaced: Math.max(0, written - seen) };
 }
 
 /** The lines of a job that can tell a pull request from its merge group. */
@@ -616,6 +619,15 @@ export function mergeGroupProblems(workflows) {
 			for (const uses of rust.missing)
 				say(
 					`job ${id} has a rust-cache step without \`${SAVE_IF}\` under its \`with:\`: "${uses}". A pull request or merge group would save a cache only it can restore`
+				);
+			// Cleanups run last step first, and each deletes the runner's `cargo` unless `cache-bin` is off. The next
+			// one's `cargo metadata` then fails, so it empties its target directory and saves that as its entry.
+			const deleting = rust.withs
+				.slice(1)
+				.filter((input) => String(input('cache-bin')).toLowerCase() !== 'false').length;
+			if (deleting > 0)
+				say(
+					`job ${id} has ${rust.withs.length} rust-cache steps, and ${deleting} after the first without \`cache-bin: 'false'\`: its cleanup deletes \`cargo\`, and the step before it then saves an empty cache`
 				);
 			if (rust.unplaced > 0)
 				say(

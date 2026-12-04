@@ -2043,7 +2043,7 @@ Milestone A is reached when P5-A1 to P5-A9 pass on `main` in their places. `node
 | Web units | `loam.yml`, `Build, unit and Chromium`, the `endpoints/loam/packages/web` package's titles alone | `Unit suites with coverage` |
 | Host units | `loam.yml`, `Hosted development profile` | `The hosted server's unit suites with coverage` |
 | Hosted | `loam.yml`, `Hosted development profile` | `Hosted criterion against the development profile` |
-| Chromium | `loam.yml`, `Build, unit and Chromium` | `Chromium suite against the built shell (phase 0's E1 to E10, phase 1's so far, A1 to A3; the walk is its own job)` |
+| Chromium | `loam.yml`, `Build, unit and Chromium`; and since 2026-12-04 ([#902](https://github.com/lushly-dev/afd/issues/902), the suite split in four shards), `Chromium suite, shard 2 of 4` to `4 of 4`, a title counting in any | `Chromium suite against the built shell (phase 0's E1 to E10, phase 1's so far, A1 to A3; the walk is its own job)`; `Chromium suite against the built shell, one shard` |
 | Desktop on Linux | `loam-desktop.yml`, `Desktop on Linux` (WebKitGTK) | `Desktop suite under tauri-driver` |
 | Desktop on Windows | `loam-desktop.yml`, `Desktop on Windows` (WebView2) | `Desktop suite under tauri-driver` |
 | Health plugin units | `loam-plugins.yml`, `Health native app (build, parity, axe, pack)` | `Unit, parity, and manifest tests` |

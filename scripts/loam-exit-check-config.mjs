@@ -17,9 +17,13 @@ export const WORKFLOWS = {
 			'Merge queue paths',
 			'Affected units',
 			'Build, unit and Chromium',
-			// #3996: the Chromium suite's second half, beside the first in "Build, unit and Chromium".
-			'Chromium suite, shard 2 of 2',
-			'Editor walk',
+			// #902: the Chromium suite's other three shards, beside the first in "Build, unit and Chromium", and the walk's.
+			'Chromium suite, shard 2 of 4',
+			'Chromium suite, shard 3 of 4',
+			'Chromium suite, shard 4 of 4',
+			'Editor walk, shard 1 of 3',
+			'Editor walk, shard 2 of 3',
+			'Editor walk, shard 3 of 3',
 			// #706: the mount, the view and phase 4's I8 chord in Firefox and in WebKit.
 			'Firefox suites',
 			'WebKit suites',
@@ -29,9 +33,11 @@ export const WORKFLOWS = {
 			// Phase 6's step 9: the hosted server OCI image (P6-I1).
 			'OCI image',
 		],
-		// The jobs before #3996 split the Chromium suite (2026-12-03), with the whole suite in "Build, unit and
-		// Chromium": the runs every phase's exit was recorded on. Accepted for any phase.
-		beforeChromiumSplitJobs: [
+		// The jobs before the Chromium suite and the walk were split, with the whole suite in "Build, unit and Chromium"
+		// and every seed in "Editor walk": the runs phase 6's exit was recorded on. Accepted for any phase, though the runs
+		// recorded for phases 3 to 5 and for phase 6's M1 have fewer jobs still and were refused before this list too. No
+		// split run can be read as one, since none has an "Editor walk". #3996's two shards of 2026-12-03 had no manual run.
+		beforeShardsJobs: [
 			'Merge queue paths',
 			'Affected units',
 			'Build, unit and Chromium',
@@ -90,6 +96,8 @@ export const WORKFLOWS = {
 };
 
 const LOAM_JOB = 'Build, unit and Chromium';
+const WALK_STEP =
+	"The editor area's seeded walk, one shard of the seeds, thirteen invariants after each step";
 
 /**
  * Where an exit row's tests run: a job of `loam.yml` and its step, by the names `gh run view --log` prints.
@@ -99,26 +107,31 @@ const LOAM_JOB = 'Build, unit and Chromium';
 export const LOCATIONS = {
 	units: { label: 'Units', job: LOAM_JOB, step: 'Unit suites with coverage' },
 	lean: { label: "AFD's lean path", job: LOAM_JOB, step: "AFD's lean path" },
-	// One place in two jobs since #3996: the suite's first half and conformance in the `loam` job, its second half in
-	// its own. A title counts in either; each half's step must pass and print a Vitest result line, so a half that
-	// ran nothing is not hidden by the other's titles. A run from before the split has no second job.
+	// One place in four jobs since #902: the suite's first shard and conformance in the `loam` job, the others in their
+	// own. A title counts in any; each shard's step must pass and print a Vitest result line, so a shard that ran
+	// nothing is not hidden by the others' titles. A run from before the split has the first job alone.
 	chromium: {
 		label: 'Chromium',
 		job: LOAM_JOB,
 		step: "Chromium suite against the built shell (phase 0's E1 to E10, phase 1's so far, A1 to A3; the walk is its own job)",
-		silent: 'that half of the Chromium suite printed no result the check can read',
-		also: [
-			{
-				job: 'Chromium suite, shard 2 of 2',
-				step: 'Chromium suite against the built shell, shard 2 of 2',
-			},
-		],
+		silent: 'that shard of the Chromium suite printed no result the check can read',
+		also: [2, 3, 4].map((shard) => ({
+			job: `Chromium suite, shard ${shard} of 4`,
+			step: 'Chromium suite against the built shell, one shard',
+		})),
 	},
 	budget: { label: 'Bundle budget', job: LOAM_JOB, step: 'Bundle budget', evidence: 'budget' },
+	// As the Chromium suite's, in three jobs since #902. `before` is where a run from before the split walked every seed.
 	walk: {
 		label: 'Editor walk',
-		job: 'Editor walk',
-		step: "The editor area's seeded walk, every seed, thirteen invariants after each step",
+		job: 'Editor walk, shard 1 of 3',
+		step: WALK_STEP,
+		silent: 'that shard of the walk printed no result the check can read',
+		also: [2, 3].map((shard) => ({ job: `Editor walk, shard ${shard} of 3`, step: WALK_STEP })),
+		before: {
+			job: 'Editor walk',
+			step: "The editor area's seeded walk, every seed, thirteen invariants after each step",
+		},
 	},
 	mounted: {
 		label: 'Mounted',

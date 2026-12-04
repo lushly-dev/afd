@@ -6,7 +6,8 @@
  * which a hidden tab tears down, and have an agent embed one document in a note; every seed checks a
  * fourteenth invariant, for a kept view editor. Since step 13 one seed of its own walks a deployment that also
  * holds `checklist`, the second type, whose editors it opens, adds to and ticks in their sandboxed frames.
- * Its own CI job, `loam.yml`'s "Editor walk", runs it beside the Chromium suite.
+ * `loam.yml`'s "Editor walk" jobs run it beside the Chromium suite, each the seeds `LOAM_WALK_SHARD` gives it
+ * (`walks.ts`, #902); a run that names no shard walks them all.
  */
 
 import { type Browser, chromium } from 'playwright';
@@ -22,8 +23,10 @@ import {
 	packApp,
 	serveDeployment,
 } from '../harness';
+import { readWalkShard } from '../shards';
 import { sheetPackage } from './sheet';
 import { createNote, editorIdle, frameViolations, marksOf, open, type Walk } from './support';
+import { walksOf } from './walks';
 
 let browser: Browser;
 let site: DeploymentSite;
@@ -61,29 +64,7 @@ afterAll(async () => {
 const REOPEN_FLOOR = 1;
 
 describe('P2-D5: the editor area, a seeded walk', () => {
-	// The eleven seeds walk as they always have; the last two also take step 12's view steps, from a stream of
-	// their own, since any added step moves a seed's path and the eleven's paths are what found their bugs. Kept
-	// to these two dedicated seeds, so the eleven keep their paths and their reopens, as the coordinator accepted
-	// on 2026-11-09.
-	it.each([
-		[0x5eed10, 200, 0],
-		[9, 200, 0],
-		[12, 200, 0],
-		[20, 200, 0],
-		[32, 300, 0],
-		[43, 300, 0],
-		[100, 200, 0],
-		[1, 200, 0],
-		[2, 200, 0],
-		[0xdeadbeef, 200, 0],
-		[42, 200, 0],
-		[5, 200, 0.17],
-		[77, 200, 0.17],
-		// And one that also has an agent move view editors' tabs, with `moveBefore` (the re-check's N-B1).
-		[7, 200, 0.17, true],
-		// And one, step 13's, whose view steps also open, add to and tick checklists, the second type.
-		[13, 200, 0.17, false, true],
-	])(
+	it.each(walksOf(readWalkShard(process.env.LOAM_WALK_SHARD)))(
 		'P2-D5: a seeded walk, seed %i, of %i steps with view steps at %d, keeps the fifteen invariants after each and reaches reopens',
 		async (start, length, views, moves = false, checklists = false) => {
 			const opened = await openShell(browser, (checklists ? typesSite : site).root);

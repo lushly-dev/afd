@@ -198,18 +198,15 @@ const SUITE_CONFIG = [
 			]) {
 				steps.push(local(find('loam', pred), { gate: 'run' }));
 			}
-			// CI splits the Chromium suite between the `loam` job (shard 1 and conformance) and the `chromium` job
-			// (shard 2, #3996); a local run takes it whole, as `test:browser`, so the step is its own, with no origin.
-			requireStepRun(wf, 'loam', 'test:browser:shard --shard=1/2');
+			// CI splits the Chromium suite between the `loam` job (shard 1 and conformance) and the `chromium` jobs, and the
+			// walk's seeds between the `walk` jobs (#902); a local run takes each whole, so the steps are its own, with no
+			// origin. The shards' order and count are held by scripts/repository-contract.test.mjs.
+			requireStepRun(wf, 'loam', 'test:browser:shard --shard=');
 			requireStepRun(wf, 'loam', 'test:conformance');
-			requireStepRun(wf, 'chromium', 'test:browser:shard --shard=2/2');
+			requireStepRun(wf, 'chromium', 'test:browser:shard --shard=');
 			steps.push({ gate: 'run', run: 'pnpm -F @lushly-dev/loam-web test:browser' });
-			steps.push(
-				local(
-					find('walk', (s) => s.run.includes('test:walk')),
-					{ gate: 'run' }
-				)
-			);
+			requireStepRun(wf, 'walk', 'test:walk');
+			steps.push({ gate: 'run', run: 'pnpm -F @lushly-dev/loam-web test:walk' });
 			steps.push(
 				local(
 					find('firefox', (s) => s.run.includes('test:firefox')),

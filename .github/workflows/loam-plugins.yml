@@ -258,7 +258,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: foundations/specimen/host
-          shared-key: specimen-host-release
+          shared-key: specimen-host-linux
       - name: Specimen fixtures
         run: pnpm -F @lushly-dev/loam-app-violet test:specimen
       - name: Pack app

@@ -1009,6 +1009,18 @@ describe('rust-cache saves only from main (#1683)', () => {
 		);
 	});
 
+	it("names a job's second rust-cache step that would delete the first's cargo (#902)", () => {
+		const second = (inputs = '') =>
+			edit(cached(), step, cache(`          ${SAVE_IF}\n          workspaces: other${inputs}`));
+		const named = [
+			"unit.yml: job suite has 2 rust-cache steps, and 1 after the first without `cache-bin: 'false'`: its cleanup deletes `cargo`, and the step before it then saves an empty cache",
+		];
+		assert.deepEqual(problems(second()), named);
+		assert.deepEqual(problems(second("\n          cache-bin: 'true'")), named);
+		assert.deepEqual(problems(second("\n          cache-bin: 'false'")), []);
+		assert.deepEqual(problems(second('\n          cache-bin: false')), []);
+	});
+
 	it("holds in this repository's workflows, every one of whose rust-cache steps is counted", () => {
 		const workflows = readWorkflows(root);
 		let caches = 0;

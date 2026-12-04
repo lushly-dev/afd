@@ -244,9 +244,14 @@ export function readTitles(log, prefix = 'P2') {
 	return titles;
 }
 
-/** A place's job and step, and the other halves it runs in (`also`, the Chromium suite's second shard since #3996). */
-function partsOf(location) {
+/** A place's job and step, and the other shards it runs in (`also`, #902): where a run of today's workflow has it. */
+function shardsOf(location) {
 	return [{ job: location.job, step: location.step }, ...(location.also ?? [])];
+}
+
+/** Every step a place is read in: its shards, and where a run from before they were split had it (`before`). */
+function partsOf(location) {
+	return [...shardsOf(location), ...(location.before ? [location.before] : [])];
 }
 
 /** The text a place's steps printed, without the log's prefix or colour. */
@@ -670,7 +675,7 @@ function checkPhase(
 			const floor = minimums[row]?.[key];
 			if (passed === 0)
 				problems.push(
-					`${rowPrefix}-${row}: no passing title in ${location.label} (${partsOf(location)
+					`${rowPrefix}-${row}: no passing title in ${location.label} (${shardsOf(location)
 						.map((part) => `"${part.job}", step "${part.step}"`)
 						.join('; or ')})`
 				);
@@ -732,15 +737,12 @@ export function checkExit({
 	const fileOf = (id) => minimumsFiles[id] ?? PHASES[id].minimumsFile;
 	const minimumsOf = (id) => given[id] ?? fileMinimums(id, fileOf(id));
 	const resolvedLog = resolveLogSteps(log, loam);
-	// A run from before the Chromium split (#3996) is accepted for any phase, phase 2's older list for its own; a run
-	// whose Chromium step ran a shard is after the split, and must have the second shard's job.
-	const firstChromium = { job: LOCATIONS.chromium.job, step: LOCATIONS.chromium.step };
-	const splitRun = stepText(resolvedLog, firstChromium).some((text) => text.includes('--shard='));
 	const problems = [
 		...checkRun(loam, WORKFLOWS.loam, {
 			allowRerun,
+			// A run from before the shards (#902) is accepted for any phase, phase 2's older list for its own.
 			historicalJobs: [
-				...(splitRun ? [] : [WORKFLOWS.loam.beforeChromiumSplitJobs]),
+				WORKFLOWS.loam.beforeShardsJobs,
 				...(phase === 2 ? [WORKFLOWS.loam.phase2HistoricalJobs] : []),
 			],
 		}),

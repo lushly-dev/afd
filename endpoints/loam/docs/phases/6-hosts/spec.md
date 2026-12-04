@@ -1315,7 +1315,7 @@ The phase exits when every test below passes on `main` in the place its row name
 | Place | Workflow and job | Step |
 | --- | --- | --- |
 | Units | `loam.yml`, `Build, unit and Chromium`, for every package but `loam-host`; and since 2026-11-23 ([D162](../../decisions.md), the frozen lane), `loam.yml`, `Hosted development profile`, for `loam-host`'s | `Unit suites with coverage`; `The hosted server's unit suites with coverage` |
-| Chromium | `loam.yml`, `Build, unit and Chromium`; and since 2026-12-03 ([#3996](https://github.com/lushly-dev/afd/issues/3996), the suite split in two shards), `loam.yml`, `Chromium suite, shard 2 of 2`, a title counting in either | `Chromium suite against the built shell (phase 0's E1 to E10, phase 1's so far, A1 to A3; the walk is its own job)`; `Chromium suite against the built shell, shard 2 of 2` |
+| Chromium | `loam.yml`, `Build, unit and Chromium`; and since 2026-12-04 ([#902](https://github.com/lushly-dev/afd/issues/902), the suite split in four shards; two on 2026-12-03, [#3996](https://github.com/lushly-dev/afd/issues/3996)), `loam.yml`, `Chromium suite, shard 2 of 4` to `4 of 4`, a title counting in any | `Chromium suite against the built shell (phase 0's E1 to E10, phase 1's so far, A1 to A3; the walk is its own job)`; `Chromium suite against the built shell, one shard` |
 | Host path | `loam.yml`, `Hosted development profile` (moved from `Build, unit and Chromium` on 2026-11-23, D162) | `AFD's host path` (new in step 0a: `local-db`'s SQLite contract, verbose) |
 | Budget | `loam.yml`, `Build, unit and Chromium` | `Bundle budget` |
 | Hosted | `loam.yml`, `Hosted development profile` (new in step 2) | `Hosted criterion against the development profile` |
