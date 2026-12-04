@@ -7,6 +7,7 @@
 //! and PostgreSQL `clock_timestamp()` for shared time comparisons.
 
 pub mod authority;
+mod authority_verify;
 pub mod cursors;
 mod deployment_registry;
 pub mod events;
@@ -45,7 +46,7 @@ use crate::seal::{
 };
 
 pub use authority::AuthorityPinnedConn;
-pub(crate) use authority::{acquire_move_authority_fence_tx, commit_move_fenced_tx};
+pub(crate) use authority::{commit_move_fenced_tx, run_with_move_authority_fence};
 pub use cursors::PgCursorStore;
 pub use events::{EventConsistencyReport, PgEventLog};
 pub use keys::PgKeyStore;

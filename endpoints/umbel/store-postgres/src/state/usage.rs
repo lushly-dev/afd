@@ -178,52 +178,49 @@ impl PgUsageStore {
             super::assert_active_move_for_replace_tx(&tx, &ctx_bg).await?;
             // Acquire and verify the keyring authority fence BEFORE non-transactional `setval`
             // and hold it through commit (B2: rollback cannot undo `setval`).
-            let mut kr_client = None;
-            let kr_tx = super::acquire_move_authority_fence_tx(&tx, &ctx_bg, &mut kr_client).await?;
-            let qualified = format!("{s}.{EVENTS_TABLE}");
-            let max_seq: Option<i64> = tx
-                .query_one(
-                    &format!("SELECT pg_catalog.max(seq) FROM {s}.{EVENTS_TABLE}"),
-                    &[],
-                )
-                .await
-                .map_err(|e| map_pg_error(&e))?
-                .get(0);
-            let seq_name: String = tx
-                .query_one(
-                    "SELECT pg_catalog.pg_get_serial_sequence($1, 'seq')",
-                    &[&qualified],
-                )
-                .await
-                .map_err(|e| map_pg_error(&e))?
-                .get(0);
-            let seq_row = tx
-                .query_one(
-                    &format!("SELECT last_value, is_called FROM {seq_name}"),
-                    &[],
-                )
-                .await
-                .map_err(|e| map_pg_error(&e))?;
-            let cur_last: i64 = seq_row.get(0);
-            let cur_called: bool = seq_row.get(1);
-            let cur_hwm = if cur_called { cur_last } else { 0 };
-            let target = [cur_hwm, max_seq.unwrap_or(0), min_high_water.unwrap_or(0)]
-                .into_iter()
-                .max()
-                .unwrap_or(0);
-            if target > cur_hwm {
-                tx.query_one(
-                    "SELECT pg_catalog.setval(pg_catalog.pg_get_serial_sequence($1, 'seq'), $2, true)",
-                    &[&qualified, &target],
-                )
-                .await
-                .map_err(|e| map_pg_error(&e))?;
-            }
-            tx.commit().await.map_err(|e| map_pg_error(&e))?;
-            if let Some(kr_tx) = kr_tx {
-                let _ = kr_tx.commit().await;
-            }
-            Ok(())
+            super::run_with_move_authority_fence(tx, &ctx_bg, |tx| async move {
+                let qualified = format!("{s}.{EVENTS_TABLE}");
+                let max_seq: Option<i64> = tx
+                    .query_one(
+                        &format!("SELECT pg_catalog.max(seq) FROM {s}.{EVENTS_TABLE}"),
+                        &[],
+                    )
+                    .await
+                    .map_err(|e| map_pg_error(&e))?
+                    .get(0);
+                let seq_name: String = tx
+                    .query_one(
+                        "SELECT pg_catalog.pg_get_serial_sequence($1, 'seq')",
+                        &[&qualified],
+                    )
+                    .await
+                    .map_err(|e| map_pg_error(&e))?
+                    .get(0);
+                let seq_row = tx
+                    .query_one(
+                        &format!("SELECT last_value, is_called FROM {seq_name}"),
+                        &[],
+                    )
+                    .await
+                    .map_err(|e| map_pg_error(&e))?;
+                let cur_last: i64 = seq_row.get(0);
+                let cur_called: bool = seq_row.get(1);
+                let cur_hwm = if cur_called { cur_last } else { 0 };
+                let target = [cur_hwm, max_seq.unwrap_or(0), min_high_water.unwrap_or(0)]
+                    .into_iter()
+                    .max()
+                    .unwrap_or(0);
+                if target > cur_hwm {
+                    tx.query_one(
+                        "SELECT pg_catalog.setval(pg_catalog.pg_get_serial_sequence($1, 'seq'), $2, true)",
+                        &[&qualified, &target],
+                    )
+                    .await
+                    .map_err(|e| map_pg_error(&e))?;
+                }
+                Ok((tx, ()))
+            })
+            .await
         });
         res.map_err(|e| map_store_to_state(STORE, e))
     }

@@ -50,8 +50,10 @@ pub use pg_state_authority::{
     VerifiedReceiptReleaseProof,
 };
 pub(crate) use pg_state_authority::{
-    VerifiedTargetMoveState, bind_state_database_admin_pg, canonical_endpoint_with_ip,
-    verify_state_authority_fence_tx,
+    VerifiedTargetMoveState, advance_state_authority_fence_pg_bounded,
+    apply_deadline_lock_timeout_tx, bind_state_database_admin_pg, canonical_endpoint_with_ip,
+    checkout_pool_before, parse_fence_mismatch_seqs, verify_state_authority_fence_pg_bounded,
+    verify_state_authority_fence_tx, with_keyring_deadline,
 };
 pub use postgres::PostgresKeyring;
 pub use postgres_admin::{PgHostRotateError, RootRotatePartialError, RootRotateReport};

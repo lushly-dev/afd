@@ -630,3 +630,871 @@ fn failover_heartbeat_bootstrap_lock_and_pinned_append_enforce_primary_binding()
         "pinned append must NOT have touched underlying pool c2: {c2_seqs:?}"
     );
 }
+
+#[allow(clippy::type_complexity)]
+fn setup_single_content_cluster() -> (
+    PgCluster,
+    PgCluster,
+    PgPool,
+    PgAdminConnection,
+    PgAdminConnection,
+    Arc<TestKeyService>,
+    Arc<PostgresKeyring>,
+    PgStateContext,
+) {
+    let c1 = PgCluster::start().expect("content cluster");
+    let kr_cluster = PgCluster::start().expect("keyring cluster");
+
+    let (p1, a1) = open_runtime_and_admin(&c1);
+    let (kr_pool, kr_admin) = open_runtime_and_admin(&kr_cluster);
+
+    migrate_meta(&a1, c1.runtime().user()).expect("migrate_meta");
+    migrate_keyring(&kr_admin, kr_cluster.runtime().user()).expect("migrate_keyring");
+
+    let ks = Arc::new(TestKeyService::new());
+    let pg_kr = Arc::new(
+        PostgresKeyring::open_verified(
+            &p1,
+            kr_pool.clone(),
+            Arc::clone(&ks) as Arc<dyn umbel_store_postgres::KeyService>,
+        )
+        .expect("open verified PostgresKeyring"),
+    );
+    pg_kr
+        .bootstrap_root_and_core_keys()
+        .expect("bootstrap core keys");
+    let keyring = Arc::new(Keyring::new(Arc::clone(&pg_kr) as Arc<dyn KeyringBackend>));
+    let naming_key = keyring.long_lived_key(NAMING_KEY).expect("naming key");
+    let schema = SchemaName::for_space(&naming_key, STATE_SPACE_NAME);
+
+    migrate_state(&a1, &schema, c1.runtime().user(), "st-auth-c1").expect("migrate_state");
+
+    let ctx1 = PgStateContext::new(
+        p1,
+        keyring,
+        "pg-main".to_owned(),
+        schema,
+        DEFAULT_ROTATE_HOURS,
+    );
+
+    (c1, kr_cluster, kr_pool, a1, kr_admin, ks, pg_kr, ctx1)
+}
+
+fn read_keyring_state_binding_seq(kr_cluster: &PgCluster) -> (i64, String) {
+    let raw = kr_cluster
+        .run_sql_socket(
+            kr_cluster.admin(),
+            kr_cluster.database(),
+            "BEGIN; \
+             SELECT pg_catalog.set_config('umbel.mode', 'admin', true); \
+             SELECT fence_seq, fence_nonce FROM umbel_keyring.state_binding WHERE id = 1; \
+             COMMIT;",
+        )
+        .expect("read umbel_keyring.state_binding");
+    let (seq_str, nonce) = raw
+        .lines()
+        .rfind(|l| l.contains('|'))
+        .expect("find fence_seq|fence_nonce row")
+        .split_once('|')
+        .expect("parse fence_seq|fence_nonce");
+    (seq_str.parse().expect("parse fence_seq"), nonce.to_owned())
+}
+
+fn wait_for_advisory_waiter(cluster: &PgCluster, k1: i32, k2: i32, label: &str) {
+    use std::time::{Duration, Instant};
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let waiting = cluster
+            .run_sql_socket(
+                cluster.superuser(),
+                cluster.database(),
+                &format!(
+                    "SELECT count(*) FROM pg_catalog.pg_locks \
+                     WHERE locktype = 'advisory' \
+                       AND classid = {}::oid \
+                       AND objid = {}::oid \
+                       AND NOT granted",
+                    k1 as u32, k2 as u32
+                ),
+            )
+            .expect("query pg_locks");
+        if waiting.trim().parse::<u64>().unwrap_or(0) >= 1 {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for backend to block on advisory lock ({label})"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+type KeyringHookFn = Box<dyn Fn() + Send + Sync>;
+
+struct FenceHookKeyring {
+    inner: Arc<PostgresKeyring>,
+    expose_pg_pool: bool,
+    on_advance: std::sync::Mutex<Option<KeyringHookFn>>,
+    on_verify: std::sync::Mutex<Option<KeyringHookFn>>,
+    on_verify_after: std::sync::Mutex<Option<KeyringHookFn>>,
+    advance_calls: std::sync::atomic::AtomicUsize,
+    verify_calls: std::sync::atomic::AtomicUsize,
+}
+
+impl FenceHookKeyring {
+    fn new(inner: Arc<PostgresKeyring>, expose_pg_pool: bool) -> Arc<Self> {
+        Arc::new(Self {
+            inner,
+            expose_pg_pool,
+            on_advance: std::sync::Mutex::new(None),
+            on_verify: std::sync::Mutex::new(None),
+            on_verify_after: std::sync::Mutex::new(None),
+            advance_calls: std::sync::atomic::AtomicUsize::new(0),
+            verify_calls: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+}
+
+impl KeyringBackend for FenceHookKeyring {
+    fn kind(&self) -> umbel_store_postgres::KeyringKind {
+        self.inner.kind()
+    }
+    fn key_service_delay_days(&self) -> Option<u64> {
+        self.inner.key_service_delay_days()
+    }
+    fn generation(&self) -> Result<u64, StoreError> {
+        self.inner.generation()
+    }
+    fn ensure_epoch_key_in_allocation_detailed(
+        &self,
+        b: &str,
+        s: &str,
+        e: u64,
+        a: umbel_store_postgres::keyring::PeriodAllocation,
+    ) -> Result<umbel_store_postgres::EpochAllocOutcome, umbel_store_postgres::EpochAllocError>
+    {
+        self.inner
+            .ensure_epoch_key_in_allocation_detailed(b, s, e, a)
+    }
+    fn ensure_epoch_key_in_allocation(
+        &self,
+        b: &str,
+        s: &str,
+        e: u64,
+        a: umbel_store_postgres::keyring::PeriodAllocation,
+    ) -> Result<(umbel_store_postgres::seal::EpochKey, u64), StoreError> {
+        self.inner.ensure_epoch_key_in_allocation(b, s, e, a)
+    }
+    fn ensure_epoch_key(
+        &self,
+        b: &str,
+        s: &str,
+        e: u64,
+        p: u64,
+    ) -> Result<umbel_store_postgres::seal::EpochKey, StoreError> {
+        self.inner.ensure_epoch_key(b, s, e, p)
+    }
+    fn load_epoch_key(
+        &self,
+        b: &str,
+        s: &str,
+        e: u64,
+    ) -> Result<umbel_store_postgres::seal::EpochKey, StoreError> {
+        self.inner.load_epoch_key(b, s, e)
+    }
+    fn mark_epoch_current(&self, b: &str, s: &str, e: u64) -> Result<(), StoreError> {
+        self.inner.mark_epoch_current(b, s, e)
+    }
+    fn mark_epoch_retired(&self, b: &str, s: &str, e: u64) -> Result<(), StoreError> {
+        self.inner.mark_epoch_retired(b, s, e)
+    }
+    fn destroy_epoch_key(&self, b: &str, s: &str, e: u64) -> Result<u64, StoreError> {
+        self.inner.destroy_epoch_key(b, s, e)
+    }
+    fn resume_pending_destructions(&self) -> Result<usize, StoreError> {
+        self.inner.resume_pending_destructions()
+    }
+    fn list_epochs(
+        &self,
+        b: &str,
+        s: &str,
+    ) -> Result<Vec<umbel_store_postgres::EpochEntryMeta>, StoreError> {
+        self.inner.list_epochs(b, s)
+    }
+    fn list_all_live_epoch_keys(
+        &self,
+    ) -> Result<std::collections::HashSet<(String, String, u64)>, StoreError> {
+        self.inner.list_all_live_epoch_keys()
+    }
+    fn max_period_id(&self, b: &str) -> Result<u64, StoreError> {
+        self.inner.max_period_id(b)
+    }
+    fn get_or_create_long_lived(
+        &self,
+        n: &str,
+    ) -> Result<zeroize::Zeroizing<[u8; 32]>, StoreError> {
+        self.inner.get_or_create_long_lived(n)
+    }
+    fn load_long_lived(&self, n: &str) -> Result<Option<zeroize::Zeroizing<[u8; 32]>>, StoreError> {
+        self.inner.load_long_lived(n)
+    }
+    fn import_long_lived(&self, n: &str, k: &[u8; 32]) -> Result<(), StoreError> {
+        self.inner.import_long_lived(n, k)
+    }
+    fn import_extended_long_lived(
+        &self,
+        n: &str,
+        bytes: &[u8],
+        rm: Option<(
+            &str,
+            &str,
+            Option<&umbel_store_postgres::StateAuthorityProof>,
+        )>,
+    ) -> Result<(), StoreError> {
+        self.inner.import_extended_long_lived(n, bytes, rm)
+    }
+    fn get_or_create_extended_long_lived(
+        &self,
+        n: &str,
+    ) -> Result<zeroize::Zeroizing<Vec<u8>>, StoreError> {
+        self.inner.get_or_create_extended_long_lived(n)
+    }
+    fn load_extended_long_lived(
+        &self,
+        n: &str,
+    ) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, StoreError> {
+        self.inner.load_extended_long_lived(n)
+    }
+    fn root_key_info(&self) -> Result<umbel_store_postgres::RootKeyInfo, StoreError> {
+        self.inner.root_key_info()
+    }
+    fn record_backup_verified(&self, verified_at_ms: i64) -> Result<(), StoreError> {
+        self.inner.record_backup_verified(verified_at_ms)
+    }
+    fn copy_epoch_keys(&self, b: &str, f: &str, t: &str, e: &[u64]) -> Result<(), StoreError> {
+        self.inner.copy_epoch_keys(b, f, t, e)
+    }
+    fn pg_naming_key_fingerprint(
+        &self,
+    ) -> Result<Option<umbel_store_postgres::PgKeyringIdentity>, StoreError> {
+        self.inner.pg_naming_key_fingerprint()
+    }
+    fn pg_pool(&self) -> Option<&PgPool> {
+        if self.expose_pg_pool {
+            self.inner.pg_pool()
+        } else {
+            None
+        }
+    }
+    fn claim_state_binding(
+        &self,
+        p: &umbel_store_postgres::StatePrimaryIdentity,
+        n: &str,
+    ) -> Result<(), StoreError> {
+        self.inner.claim_state_binding(p, n)
+    }
+    fn advance_state_authority_fence(
+        &self,
+        p: &umbel_store_postgres::StatePrimaryIdentity,
+        cur_seq: u64,
+        cur_nonce: &str,
+        pending_nonce: &str,
+    ) -> Result<umbel_store_postgres::StateAuthorityProof, StoreError> {
+        self.advance_calls
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        if let Some(cb) = self.on_advance.lock().unwrap().as_ref() {
+            cb();
+        }
+        self.inner
+            .advance_state_authority_fence(p, cur_seq, cur_nonce, pending_nonce)
+    }
+    fn verify_state_authority_fence(
+        &self,
+        p: &umbel_store_postgres::StatePrimaryIdentity,
+        cur_seq: u64,
+        cur_nonce: &str,
+        pending_nonce: Option<&str>,
+    ) -> Result<umbel_store_postgres::StateAuthorityProof, StoreError> {
+        self.verify_calls
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        if let Some(cb) = self.on_verify.lock().unwrap().as_ref() {
+            cb();
+        }
+        let res = self
+            .inner
+            .verify_state_authority_fence(p, cur_seq, cur_nonce, pending_nonce);
+        if let Some(cb) = self.on_verify_after.lock().unwrap().as_ref() {
+            cb();
+        }
+        res
+    }
+}
+
+/// Deterministic baseline regression test for #4101 (fails on `main` with `keyring fence_seq=2 vs
+/// content fence_seq=1`): runs full Phase 1+2+3 first (from clean settled seq 1 -> 2), then
+/// in-flight Phase 1+2 (from clean settled seq 2 -> 3), plus `inspect_state_move_ownership`.
+#[test]
+fn startup_key_load_fence_succeeds_when_peer_advances_fence_after_begin_tx() {
+    use umbel_store_postgres::tx::{AdvisoryNamespace, advisory_lock_key};
+
+    let (c1, kr_cluster, _kr_pool, _a1, _kr_admin, _ks, _pg_kr, ctx1) =
+        setup_single_content_cluster();
+    ctx1.key_admin()
+        .initialize_epoch()
+        .expect("initialize c1 epoch 1");
+
+    let (k1, k2) = advisory_lock_key(
+        AdvisoryNamespace::StateOp,
+        &format!("{}:deployment-instances", ctx1.schema().as_str()),
+    );
+
+    // Run full Phase 1+2+3 FIRST from a clean settled fence (seq 1 -> 2), then in-flight
+    // Phase 1+2 from the clean settled seq 2 -> 3, verifying the keyring seq advances each time.
+    for complete_phase3 in [true, false] {
+        let (seq_before, _) = read_keyring_state_binding_seq(&kr_cluster);
+        let adv_conn = ctx1
+            .pool()
+            .connect_dedicated()
+            .expect("dedicated advancer connection");
+        adv_conn
+            .with_client(move |client_mutex| async move {
+                let client = client_mutex.lock().await;
+                client
+                    .query_one("SELECT pg_catalog.pg_advisory_lock($1, $2)", &[&k1, &k2])
+                    .await
+                    .expect("acquire session advisory lock");
+                Ok::<_, StoreError>(())
+            })
+            .expect("lock deployment-instances");
+
+        let ctx_opener = ctx1.clone();
+        let opener = std::thread::spawn(move || {
+            ctx_opener.deployment_registry().acquire_startup_key_fence()
+        });
+
+        wait_for_advisory_waiter(
+            &c1,
+            k1,
+            k2,
+            &format!("startup complete_phase3={complete_phase3}"),
+        );
+
+        if complete_phase3 {
+            ctx1.key_admin()
+                .advance_authority_fence_on_for_test(&adv_conn)
+                .expect("full 3-phase fence advance on adv_conn");
+        } else {
+            ctx1.key_admin()
+                .advance_fence_through_phase2_on_for_test(&adv_conn)
+                .expect("Phase 1+2 in-flight fence advance on adv_conn");
+        }
+        let (seq_after, _) = read_keyring_state_binding_seq(&kr_cluster);
+        assert_eq!(
+            seq_after,
+            seq_before + 1,
+            "peer advance must increment keyring fence_seq from settled state (complete_phase3={complete_phase3})"
+        );
+
+        adv_conn
+            .with_client(move |client_mutex| async move {
+                let client = client_mutex.lock().await;
+                client
+                    .query_one("SELECT pg_catalog.pg_advisory_unlock($1, $2)", &[&k1, &k2])
+                    .await
+                    .expect("release session advisory lock");
+                Ok::<_, StoreError>(())
+            })
+            .expect("unlock deployment-instances");
+
+        let fence = opener
+            .join()
+            .expect("join opener thread")
+            .unwrap_or_else(|err| {
+                panic!(
+                    "StartupKeyLoadFence::acquire must tolerate concurrent fence advance \
+                     (complete_phase3={complete_phase3}), got: {err:?}"
+                )
+            });
+        fence.release();
+    }
+
+    // With Phase 1+2 still in-flight (seq 3 in keyring, pending_fence_nonce in @state),
+    // `inspect_state_move_ownership` must also read live state cleanly under READ COMMITTED.
+    let ownership = ctx1
+        .key_admin()
+        .inspect_state_move_ownership("no-such-move")
+        .expect("inspect_state_move_ownership succeeds during in-flight Phase 1+2 advance");
+    assert!(!ownership.state_reserved_by_us && !ownership.keyring_reserved_by_us);
+}
+
+#[test]
+fn opener_rereads_content_fence_on_concurrent_advance_and_refuses_real_stale_restore() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let (_c1, kr_cluster, _kr_pool, _a1, _kr_admin, _ks, pg_kr, ctx1) =
+        setup_single_content_cluster();
+    ctx1.key_admin()
+        .initialize_epoch()
+        .expect("initialize c1 epoch 1");
+
+    let peer_conn = Arc::new(
+        ctx1.pool()
+            .connect_dedicated()
+            .expect("peer dedicated connection"),
+    );
+    let hook = FenceHookKeyring::new(Arc::clone(&pg_kr), false);
+    let opener_ctx = PgStateContext::new(
+        ctx1.pool().clone(),
+        Arc::new(Keyring::new(Arc::clone(&hook) as Arc<dyn KeyringBackend>)),
+        ctx1.backend_id().to_owned(),
+        ctx1.schema().clone(),
+        DEFAULT_ROTATE_HOURS,
+    );
+    let opener_conn = opener_ctx
+        .pool()
+        .connect_dedicated()
+        .expect("opener dedicated connection");
+
+    // 1. Concurrent full + in-flight Phase 1+2 advance between Phase 1 and Phase 2:
+    //    Phase 2 sees keyring ahead by 2, re-reads @state, retries, and succeeds in 2 calls.
+    hook.advance_calls.store(0, Ordering::Release);
+    let fired = Arc::new(AtomicBool::new(false));
+    {
+        let peer_ctx = ctx1.clone();
+        let peer_conn_cb = Arc::clone(&peer_conn);
+        let fired_cb = Arc::clone(&fired);
+        *hook.on_advance.lock().unwrap() = Some(Box::new(move || {
+            if !fired_cb.swap(true, Ordering::AcqRel) {
+                peer_ctx
+                    .key_admin()
+                    .advance_authority_fence_on_for_test(&peer_conn_cb)
+                    .expect("peer full advance");
+                peer_ctx
+                    .key_admin()
+                    .advance_fence_through_phase2_on_for_test(&peer_conn_cb)
+                    .expect("peer in-flight Phase 1+2 advance");
+            }
+        }));
+    }
+    opener_ctx
+        .key_admin()
+        .advance_authority_fence_on_for_test(&opener_conn)
+        .expect("advance_and_verify retries on concurrent Phase 1+2 advance");
+    *hook.on_advance.lock().unwrap() = None;
+    assert_eq!(hook.advance_calls.load(Ordering::Acquire), 2);
+
+    // 2. Concurrent just-finished full advances between Phase 1 and Phase 2: retries and succeeds.
+    hook.advance_calls.store(0, Ordering::Release);
+    let fired2 = Arc::new(AtomicBool::new(false));
+    {
+        let peer_ctx = ctx1.clone();
+        let peer_conn_cb = Arc::clone(&peer_conn);
+        let fired_cb = Arc::clone(&fired2);
+        *hook.on_advance.lock().unwrap() = Some(Box::new(move || {
+            if !fired_cb.swap(true, Ordering::AcqRel) {
+                peer_ctx
+                    .key_admin()
+                    .advance_authority_fence_on_for_test(&peer_conn_cb)
+                    .expect("peer full advance 1");
+                peer_ctx
+                    .key_admin()
+                    .advance_authority_fence_on_for_test(&peer_conn_cb)
+                    .expect("peer full advance 2");
+            }
+        }));
+    }
+    opener_ctx
+        .key_admin()
+        .advance_authority_fence_on_for_test(&opener_conn)
+        .expect("advance_and_verify retries on concurrent finished advances");
+    *hook.on_advance.lock().unwrap() = None;
+    assert_eq!(hook.advance_calls.load(Ordering::Acquire), 2);
+
+    // 3. Sustained concurrent advances on every call: bounded retries stop with retryable `Busy`.
+    hook.advance_calls.store(0, Ordering::Release);
+    {
+        let peer_ctx = ctx1.clone();
+        let peer_conn_cb = Arc::clone(&peer_conn);
+        *hook.on_advance.lock().unwrap() = Some(Box::new(move || {
+            peer_ctx
+                .key_admin()
+                .advance_authority_fence_on_for_test(&peer_conn_cb)
+                .expect("peer sustained advance 1");
+            peer_ctx
+                .key_admin()
+                .advance_authority_fence_on_for_test(&peer_conn_cb)
+                .expect("peer sustained advance 2");
+        }));
+    }
+    let busy_err = opener_ctx
+        .key_admin()
+        .advance_authority_fence_on_for_test(&opener_conn)
+        .expect_err("sustained concurrent advances must stop with bounded Busy");
+    *hook.on_advance.lock().unwrap() = None;
+    assert_eq!(busy_err, StoreError::Busy);
+    let busy_calls = hook.advance_calls.load(Ordering::Acquire);
+    assert!(
+        (1..=8).contains(&busy_calls),
+        "expected bounded retry attempts in 1..=8, got {busy_calls}"
+    );
+
+    // 4. Read-only opener (`with_authority_verified_pool`) succeeds during an in-flight advance.
+    ctx1.key_admin()
+        .advance_fence_through_phase2_on_for_test(&peer_conn)
+        .expect("leave in-flight Phase 1+2 advance");
+    let verified_ctx = opener_ctx
+        .clone()
+        .with_authority_verified_pool()
+        .expect("with_authority_verified_pool succeeds with in-flight pending advance");
+    drop(verified_ctx);
+    ctx1.key_admin()
+        .advance_authority_fence_on_for_test(&peer_conn)
+        .expect("settle fence");
+
+    let (saved_seq, saved_nonce) = read_keyring_state_binding_seq(&kr_cluster);
+    assert!(saved_seq >= 2, "expected fence_seq >= 2, got {saved_seq}");
+
+    let set_binding = |seq: i64, nonce: &str| {
+        kr_cluster
+            .run_sql_socket(
+                kr_cluster.admin(),
+                kr_cluster.database(),
+                &format!(
+                    "BEGIN; SELECT pg_catalog.set_config('umbel.mode', 'admin', true); \
+                     UPDATE umbel_keyring.state_binding SET fence_seq = {seq}, fence_nonce = '{nonce}' WHERE id = 1; \
+                     COMMIT;"
+                ),
+            )
+            .expect("update umbel_keyring.state_binding");
+    };
+
+    // 5a. Real stale physical restore (keyring ahead with no content advance) -> immediate Conflict.
+    set_binding(saved_seq + 1, "stale-kr");
+    hook.verify_calls.store(0, Ordering::Release);
+    let stale_err = opener_ctx
+        .key_admin()
+        .verify_authoritative_state_database()
+        .expect_err("real stale physical restore must be refused");
+    assert_eq!(hook.verify_calls.load(Ordering::Acquire), 1);
+    match &stale_err {
+        StoreError::Conflict { current: Some(msg) } => assert!(
+            msg.contains("authoritative @state writer fence mismatch")
+                && msg.contains("umbel store rebind --state"),
+            "unexpected stale restore message: {msg}"
+        ),
+        other => panic!("expected Conflict with stale-restore message, got {other:?}"),
+    }
+
+    // 5b. Same seq, wrong nonce -> immediate Conflict.
+    set_binding(saved_seq, "wrong-n");
+    hook.verify_calls.store(0, Ordering::Release);
+    let nonce_err = opener_ctx
+        .key_admin()
+        .verify_authoritative_state_database()
+        .expect_err("same-seq wrong-nonce must be refused");
+    assert_eq!(hook.verify_calls.load(Ordering::Acquire), 1);
+    assert!(matches!(nonce_err, StoreError::Conflict { .. }));
+
+    // 5c. Content ahead of keyring -> immediate Conflict.
+    set_binding(saved_seq - 1, "old-kr");
+    hook.verify_calls.store(0, Ordering::Release);
+    let ahead_err = opener_ctx
+        .key_admin()
+        .verify_authoritative_state_database()
+        .expect_err("content ahead of keyring must be refused");
+    assert_eq!(hook.verify_calls.load(Ordering::Acquire), 1);
+    assert!(matches!(ahead_err, StoreError::Conflict { .. }));
+
+    // Restore healthy binding and verify opener succeeds again.
+    set_binding(saved_seq, &saved_nonce);
+    opener_ctx
+        .key_admin()
+        .verify_authoritative_state_database()
+        .expect("opener succeeds once healthy binding is restored");
+}
+
+/// Regression test for Astra B1: a lease commit (`register_instance` / `heartbeat_instance`) on a
+/// 1-slot keyring `PgPool` with a cold epoch-key cache must authenticate `authority:fence` BEFORE
+/// checking out the guarding keyring slot instead of deadlocking on itself.
+#[test]
+fn lease_commit_succeeds_with_one_slot_keyring_pool_and_cold_epoch_cache() {
+    let (c1, kr_cluster, _kr_pool, _a1, _kr_admin, ks, _pg_kr, ctx1) =
+        setup_single_content_cluster();
+    ctx1.key_admin()
+        .initialize_epoch()
+        .expect("initialize c1 epoch 1");
+
+    let kr_pool_1slot = PgPool::connect_runtime(
+        runtime_tcp_config(&kr_cluster)
+            .with_pool_size(1)
+            .with_lock_timeout_ms(1_000),
+    )
+    .expect("1-slot keyring pool");
+    let content_pool_fresh =
+        PgPool::connect_runtime(runtime_tcp_config(&c1)).expect("content pool");
+    let pg_kr_1slot = Arc::new(
+        PostgresKeyring::open_verified(&content_pool_fresh, kr_pool_1slot, ks)
+            .expect("open 1-slot PostgresKeyring"),
+    );
+    let ctx_1slot = PgStateContext::new(
+        content_pool_fresh,
+        Arc::new(Keyring::new(pg_kr_1slot as Arc<dyn KeyringBackend>)),
+        ctx1.backend_id().to_owned(),
+        ctx1.schema().clone(),
+        DEFAULT_ROTATE_HOURS,
+    );
+    let reg = ctx_1slot.deployment_registry();
+    reg.register_instance(
+        "inst-1slot",
+        "0.2.0",
+        "cfg-digest-1slot",
+        DEFAULT_INSTANCE_LIVE_TTL_MS,
+    )
+    .expect("register_instance must succeed with 1-slot keyring pool and cold epoch cache");
+    reg.heartbeat_instance(
+        "inst-1slot",
+        "0.2.0",
+        "cfg-digest-1slot",
+        DEFAULT_INSTANCE_LIVE_TTL_MS,
+    )
+    .expect("heartbeat_instance must succeed with 1-slot keyring pool");
+}
+
+/// Regression test for Astra B2: when a retry re-read blocks on `{s}:deployment-instances` held
+/// past the 2-second retry budget under the default 5-second `lock_timeout_ms`, the retry MUST
+/// return `StoreError::Busy` at the 2-second budget instead of waiting 4-5 seconds.
+#[test]
+fn fence_retry_bounds_lock_wait_to_verify_deadline() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+    use umbel_store_postgres::tx::{AdvisoryNamespace, advisory_lock_key};
+
+    let (_c1, _kr_cluster, _kr_pool, _a1, _kr_admin, _ks, pg_kr, ctx1) =
+        setup_single_content_cluster();
+    ctx1.key_admin()
+        .initialize_epoch()
+        .expect("initialize c1 epoch 1");
+
+    let (k1, k2) = advisory_lock_key(
+        AdvisoryNamespace::StateOp,
+        &format!("{}:deployment-instances", ctx1.schema().as_str()),
+    );
+    let hook = FenceHookKeyring::new(Arc::clone(&pg_kr), true);
+    let opener_ctx = PgStateContext::new(
+        ctx1.pool().clone(),
+        Arc::new(Keyring::new(Arc::clone(&hook) as Arc<dyn KeyringBackend>)),
+        ctx1.backend_id().to_owned(),
+        ctx1.schema().clone(),
+        DEFAULT_ROTATE_HOURS,
+    );
+    let opener_conn = opener_ctx
+        .pool()
+        .connect_dedicated()
+        .expect("opener dedicated conn");
+
+    let locker_handle: Arc<std::sync::Mutex<Option<std::thread::JoinHandle<()>>>> =
+        Arc::new(std::sync::Mutex::new(None));
+    let fired = Arc::new(AtomicBool::new(false));
+    {
+        let peer_ctx = ctx1.clone();
+        let fired_cb = Arc::clone(&fired);
+        let handle_slot = Arc::clone(&locker_handle);
+        *hook.on_advance.lock().unwrap() = Some(Box::new(move || {
+            if !fired_cb.swap(true, Ordering::AcqRel) {
+                let peer_conn = peer_ctx
+                    .pool()
+                    .connect_dedicated()
+                    .expect("peer dedicated conn");
+                peer_ctx
+                    .key_admin()
+                    .advance_authority_fence_on_for_test(&peer_conn)
+                    .expect("peer advance 1");
+                peer_ctx
+                    .key_admin()
+                    .advance_authority_fence_on_for_test(&peer_conn)
+                    .expect("peer advance 2");
+                let (tx, rx) = mpsc::channel();
+                let lock_pool = peer_ctx.pool().clone();
+                let jh = std::thread::spawn(move || {
+                    let hold_conn = lock_pool.connect_dedicated().expect("hold lock conn");
+                    hold_conn
+                        .with_client(move |cm| async move {
+                            let client = cm.lock().await;
+                            client
+                                .query_one(
+                                    "SELECT pg_catalog.pg_advisory_lock($1, $2)",
+                                    &[&k1, &k2],
+                                )
+                                .await
+                                .expect("hold deployment-instances EXCLUSIVE");
+                            let _ = tx.send(());
+                            tokio::time::sleep(Duration::from_secs(4)).await;
+                            let _ = client
+                                .query_one(
+                                    "SELECT pg_catalog.pg_advisory_unlock($1, $2)",
+                                    &[&k1, &k2],
+                                )
+                                .await;
+                            Ok::<_, StoreError>(())
+                        })
+                        .expect("hold lock task");
+                });
+                rx.recv_timeout(Duration::from_secs(5))
+                    .expect("wait for holder to acquire EXCLUSIVE lock");
+                *handle_slot.lock().unwrap() = Some(jh);
+            }
+        }));
+    }
+
+    let started = Instant::now();
+    let err = opener_ctx
+        .key_admin()
+        .advance_authority_fence_on_for_test(&opener_conn)
+        .expect_err("retry blocked on lock past 2s deadline must return Busy");
+    let elapsed = started.elapsed();
+    *hook.on_advance.lock().unwrap() = None;
+    if let Some(jh) = locker_handle.lock().unwrap().take() {
+        jh.join().expect("join lock holder");
+    }
+
+    assert_eq!(err, StoreError::Busy, "expected Busy, got {err:?}");
+    assert!(
+        elapsed < Duration::from_millis(3_300),
+        "retry lock wait must be bounded by 2s verify deadline, not 4-5s lock_timeout (elapsed={elapsed:?})"
+    );
+}
+
+/// Regression test for Astra B3: when a peer advances `@state`'s fence right before the held
+/// keyring guard transaction verifies a move-bound write, the move guard must retry and fail
+/// closed with superseded-move `Conflict` (never transient `Timeout`/`Busy`).
+#[test]
+fn move_bound_write_returns_conflict_not_busy_when_fence_advances_before_keyring_tx() {
+    use umbel_store_postgres::tx::{AdvisoryNamespace, advisory_lock_key};
+
+    let (_c1, kr_cluster, kr_pool, _a1, _kr_admin, _ks, pg_kr, ctx1) =
+        setup_single_content_cluster();
+    ctx1.key_admin()
+        .initialize_epoch()
+        .expect("initialize c1 epoch 1");
+
+    let move_id = "move-astra-b3";
+    let (resumed, tok) = ctx1
+        .key_admin()
+        .reserve_for_state_move(move_id)
+        .expect("reserve state move");
+    assert!(!resumed);
+
+    let hook = FenceHookKeyring::new(Arc::clone(&pg_kr), true);
+    let move_ctx = PgStateContext::new(
+        ctx1.pool().clone(),
+        Arc::new(Keyring::new(Arc::clone(&hook) as Arc<dyn KeyringBackend>)),
+        ctx1.backend_id().to_owned(),
+        ctx1.schema().clone(),
+        DEFAULT_ROTATE_HOURS,
+    );
+    let pinned = move_ctx
+        .key_admin()
+        .pin_authority_connection()
+        .expect("pin authority connection");
+
+    let (rk1, rk2) = advisory_lock_key(
+        AdvisoryNamespace::Migration,
+        "umbel_keyring:authority-rebind",
+    );
+    let kr_lock_conn = Arc::new(kr_pool.connect_dedicated().expect("keyring lock conn"));
+    kr_lock_conn
+        .with_client(move |cm| async move {
+            let client = cm.lock().await;
+            client
+                .query_one("SELECT pg_catalog.pg_advisory_lock($1, $2)", &[&rk1, &rk2])
+                .await
+                .expect("lock authority-rebind EXCLUSIVE");
+            Ok::<_, StoreError>(())
+        })
+        .expect("lock authority-rebind");
+
+    // If an older build runs a pre-check via `verify_state_authority_fence` before opening `kr_tx`,
+    // temporarily release the lock for that pre-check and re-acquire it so `kr_tx` itself blocks.
+    {
+        let lc1 = Arc::clone(&kr_lock_conn);
+        *hook.on_verify.lock().unwrap() = Some(Box::new(move || {
+            lc1.with_client(move |cm| async move {
+                let client = cm.lock().await;
+                let _ = client
+                    .query_one(
+                        "SELECT pg_catalog.pg_advisory_unlock($1, $2)",
+                        &[&rk1, &rk2],
+                    )
+                    .await;
+                Ok::<_, StoreError>(())
+            })
+            .expect("unlock for pre-check");
+        }));
+        let lc2 = Arc::clone(&kr_lock_conn);
+        *hook.on_verify_after.lock().unwrap() = Some(Box::new(move || {
+            lc2.with_client(move |cm| async move {
+                let client = cm.lock().await;
+                client
+                    .query_one("SELECT pg_catalog.pg_advisory_lock($1, $2)", &[&rk1, &rk2])
+                    .await
+                    .expect("relock before kr_tx");
+                Ok::<_, StoreError>(())
+            })
+            .expect("relock after pre-check");
+        }));
+    }
+
+    let writer = std::thread::spawn(move || {
+        use umbel_store::state::{CursorActor, CursorRecord, CursorStore as _};
+
+        let stores = pinned.state_stores(move_id, &tok, suite_projection());
+        stores.cursors.write(
+            "main",
+            &"a".repeat(64),
+            &CursorRecord {
+                version: 0,
+                actor: CursorActor {
+                    kind: "human".to_owned(),
+                    id: "ada".to_owned(),
+                },
+                consumer: "sync".to_owned(),
+                cursor: "v0:main:1".to_owned(),
+                updated_at: "2026-12-04T12:00:00.000Z".to_owned(),
+            },
+        )
+    });
+
+    wait_for_advisory_waiter(&kr_cluster, rk1, rk2, "move kr_tx authority-rebind");
+
+    let peer_conn = ctx1.pool().connect_dedicated().expect("peer advance conn");
+    ctx1.key_admin()
+        .advance_authority_fence_on_for_test(&peer_conn)
+        .expect("advance fence while move kr_tx waits on authority-rebind");
+
+    kr_lock_conn
+        .with_client(move |cm| async move {
+            let client = cm.lock().await;
+            client
+                .query_one(
+                    "SELECT pg_catalog.pg_advisory_unlock($1, $2)",
+                    &[&rk1, &rk2],
+                )
+                .await
+                .expect("unlock authority-rebind");
+            Ok::<_, StoreError>(())
+        })
+        .expect("unlock authority-rebind");
+
+    let res = writer.join().expect("join move writer thread");
+    match res {
+        Err(StateError::Conflict(msg)) => {
+            assert!(
+                msg.contains("advanced during move-bound write"),
+                "expected superseded-move conflict message, got: {msg}"
+            );
+        }
+        other => panic!("expected superseded-move StateError::Conflict, got {other:?}"),
+    }
+}

@@ -601,10 +601,20 @@ impl KeyringBackend for PostgresKeyring {
     }
 
     fn generation(&self) -> Result<u64, StoreError> {
-        let pool = self.pool.inner().clone();
+        let pool = self.pool.clone();
+        let deadline = super::pg_state_authority::current_keyring_deadline();
+        let configured_ms = self.pool.config().lock_timeout_ms();
         self.pool.runtime().block_on(async move {
-            let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
+            let mut client = if let Some(dl) = deadline {
+                super::pg_state_authority::checkout_pool_before(&pool, dl).await?
+            } else {
+                pool.inner().get().await.map_err(|e| map_pool_error(&e))?
+            };
             let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
+            if let Some(dl) = deadline {
+                super::pg_state_authority::apply_deadline_lock_timeout_tx(&tx, configured_ms, dl)
+                    .await?;
+            }
             let row = tx
                 .query_opt(
                     "SELECT generation FROM umbel_keyring.state WHERE id OPERATOR(pg_catalog.=) 1",
@@ -709,15 +719,25 @@ impl KeyringBackend for PostgresKeyring {
         schema_name: &str,
         epoch: u64,
     ) -> Result<EpochKey, StoreError> {
-        let pool = self.pool.inner().clone();
+        let pool = self.pool.clone();
+        let deadline = super::pg_state_authority::current_keyring_deadline();
+        let configured_ms = self.pool.config().lock_timeout_ms();
         let ks = Arc::clone(&self.key_service);
         let backend_id = backend_id.to_owned();
         let schema_name = schema_name.to_owned();
         let epoch_i64 = i64::try_from(epoch).map_err(|_| StoreError::EpochMissing { epoch })?;
 
         self.pool.runtime().block_on(async move {
-            let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
+            let mut client = if let Some(dl) = deadline {
+                super::pg_state_authority::checkout_pool_before(&pool, dl).await?
+            } else {
+                pool.inner().get().await.map_err(|e| map_pool_error(&e))?
+            };
             let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
+            if let Some(dl) = deadline {
+                super::pg_state_authority::apply_deadline_lock_timeout_tx(&tx, configured_ms, dl)
+                    .await?;
+            }
             let row = tx
                 .query_opt(
                     "SELECT e.period_id, e.wrapped_key, p.key_handle, p.state \
@@ -930,10 +950,20 @@ impl KeyringBackend for PostgresKeyring {
     }
 
     fn list_all_live_epoch_keys(&self) -> Result<HashSet<(String, String, u64)>, StoreError> {
-        let pool = self.pool.inner().clone();
+        let pool = self.pool.clone();
+        let deadline = super::pg_state_authority::current_keyring_deadline();
+        let configured_ms = self.pool.config().lock_timeout_ms();
         self.pool.runtime().block_on(async move {
-            let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
+            let mut client = if let Some(dl) = deadline {
+                super::pg_state_authority::checkout_pool_before(&pool, dl).await?
+            } else {
+                pool.inner().get().await.map_err(|e| map_pool_error(&e))?
+            };
             let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
+            if let Some(dl) = deadline {
+                super::pg_state_authority::apply_deadline_lock_timeout_tx(&tx, configured_ms, dl)
+                    .await?;
+            }
             let rows = tx
                 .query(
                     "SELECT backend_id, schema_name, epoch FROM umbel_keyring.epoch_keys",

@@ -340,6 +340,25 @@ impl PgStateKeyAdmin {
         )
     }
 
+    /// Test-only helper running a full 3-phase authority fence advance on `conn`.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn advance_authority_fence_on_for_test(
+        &self,
+        conn: &PgDedicatedConnection,
+    ) -> Result<crate::keyring::StateAuthorityProof, StoreError> {
+        super::authority::advance_and_verify_authority_fence_on(&self.ctx, conn)
+    }
+
+    /// Test-only helper running Phase 1 (`pending_fence_nonce` reservation) and Phase 2 (keyring
+    /// advance) on `conn` without Phase 3 promotion, leaving an in-flight advance observable.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn advance_fence_through_phase2_on_for_test(
+        &self,
+        conn: &PgDedicatedConnection,
+    ) -> Result<crate::keyring::StateAuthorityProof, StoreError> {
+        super::authority::advance_fence_through_phase2_for_test_on(&self.ctx, conn)
+    }
+
     /// Inspect whether `move_id` holds the `@state` reservation, keyring reservation, or a
     /// verified `move-receipt:<move_id>` on an authority-verified dedicated connection (Astra #2).
     /// # Errors

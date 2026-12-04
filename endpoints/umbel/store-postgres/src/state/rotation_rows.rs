@@ -1037,7 +1037,8 @@ impl StartupKeyLoadFence {
                 .await
                 .map_err(|e| map_pg_error(&e))?;
             let check_res: Result<(), StoreError> = async {
-                let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
+                // READ COMMITTED: avoid pinning snapshot before `{s}:deployment-instances` (#4101).
+                let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
                 if check_authority {
                     let (dk1, dk2) = advisory_lock_key(
                         AdvisoryNamespace::StateOp,
@@ -1208,7 +1209,8 @@ pub(crate) fn inspect_state_move_ownership_impl(
     let (state_reserved_by_us, receipt_exists_for_us) =
         pinned.conn().with_client(move |client_mutex| async move {
             let mut client = client_mutex.lock().await;
-            let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
+            // READ COMMITTED: avoid pinning snapshot before `{s}:deployment-instances` (#4101).
+            let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
             let (dk1, dk2) = advisory_lock_key(
                 AdvisoryNamespace::StateOp,
                 &format!("{s}:deployment-instances"),
