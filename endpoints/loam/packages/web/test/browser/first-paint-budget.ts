@@ -1,8 +1,8 @@
 /**
  * First contentful paint's ceiling (Loam's D161, #1929; phase 2 specification, 2.5): the time a person waits for the
  * first frame of hello and tally, under P2-E1's 4x CPU and 8 Mbit/s, 70 ms network. Asserted in `loam.yml`'s
- * `Build, unit and Chromium` job (`CI=true`), the runner the samples come from, or since #3996 in its second shard's job,
- * `Chromium suite, shard 2 of 2`, on the same runner; elsewhere recorded with its reason.
+ * `Build, unit and Chromium` job (`CI=true`), the runner the samples come from, or since #3996 in whichever of the suite's
+ * shard jobs takes `scope/first-paint.test.ts`, on the same runner; elsewhere recorded with its reason.
  *
  * Set on 2026-11-23 from the 20 most recent successful `main` runs of that job (2026-11-23, 00:34 to 06:57 UTC, runs
  * `45089596176` to `45127714416`): 932 to 1,024 ms, 95th percentile 1,020 ms (19th of 20), plus 25%, rounded up,

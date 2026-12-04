@@ -1244,12 +1244,12 @@ The phase exits when every test below passes on `main` in the place its row name
 | Place | Job | Step |
 | --- | --- | --- |
 | Units | `Build, unit and Chromium` | `Unit suites with coverage` |
-| Chromium | `Build, unit and Chromium` | `Chromium suite against the built shell (phase 0's E1 to E10, phase 1's so far, A1 to A3; the walk is its own job)` |
+| Chromium | `Build, unit and Chromium`; and since 2026-12-04 ([#902](https://github.com/lushly-dev/afd/issues/902), the suite split in four shards), `Chromium suite, shard 2 of 4` to `4 of 4`, a title counting in any | `Chromium suite against the built shell (phase 0's E1 to E10, phase 1's so far, A1 to A3; the walk is its own job)`; `Chromium suite against the built shell, one shard` |
 | Identity path | `Build, unit and Chromium` | `AFD's identity path` (new) |
 | Budget | `Build, unit and Chromium` | `Bundle budget` |
 | Mounted | `Mounted against Umbel` | `E3, E4 and E9's mounted part, through a test-only relay` |
 | Hosted | `Hosted development profile` (phase 6) | `Hosted criterion against the development profile` |
-| Editor walk | `Editor walk` | `The editor area's seeded walk, every seed, thirteen invariants after each step` (phase 2's, for E12 only) |
+| Editor walk | `Editor walk`; since 2026-12-04 ([#902](https://github.com/lushly-dev/afd/issues/902)), `Editor walk, shard 1 of 3` to `3 of 3`, a title counting in any | `The editor area's seeded walk, every seed, thirteen invariants after each step`; `The editor area's seeded walk, one shard of the seeds, thirteen invariants after each step` (phase 2's, for E12 only) |
 
 | # | Criterion | Place | Test |
 | --- | --- | --- | --- |

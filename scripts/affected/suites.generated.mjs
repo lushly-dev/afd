@@ -370,12 +370,7 @@ export const SUITES = [
 			},
 			{
 				"gate": "run",
-				"run": "pnpm -F @lushly-dev/loam-web test:walk",
-				"origin": {
-					"job": "Editor walk",
-					"leg": "Editor walk",
-					"step": "The editor area's seeded walk, every seed, thirteen invariants after each step"
-				}
+				"run": "pnpm -F @lushly-dev/loam-web test:walk"
 			},
 			{
 				"gate": "run",

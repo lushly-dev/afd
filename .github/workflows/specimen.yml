@@ -66,7 +66,7 @@ permissions:
 
 env:
   # Match loam-plugins.yml / loam.yml so Swatinem/rust-cache hashes the same CARGO_* env for
-  # shared-key entries like specimen-host-release (#1683).
+  # shared-key entries like specimen-host-linux (#1683).
   CARGO_TERM_COLOR: always
 
 # A newer push to a pull request supersedes the checks still running on it; pushes to main all run.
@@ -283,7 +283,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: foundations/specimen/host
-          shared-key: specimen-host-release
+          shared-key: specimen-host-linux
       - name: Native host release build
         run: pnpm -F @lushly-dev/specimen build:host
       - name: Story typecheck, every story, the story contract, the review page's budgets and the component pack
@@ -375,7 +375,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: foundations/specimen/host
-          shared-key: specimen-host-release
+          shared-key: specimen-host-linux
       - name: Native host release build
         run: pnpm -F @lushly-dev/specimen build:host
       - name: Full native suite (unit, resource, process-worker and Chromium)
@@ -452,7 +452,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: foundations/specimen/host
-          shared-key: specimen-host-release
+          shared-key: specimen-host-linux
       - name: Native host release build
         run: pnpm -F @lushly-dev/specimen build:host
       - name: Install Umbel's Rust toolchain
@@ -464,6 +464,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: endpoints/umbel
           key: patterns
+          # The job's second rust-cache. Its cleanup runs first and would delete the runner's own `cargo`, which the
+          # host's then needs: without it, the host's empties its target directory and saves 1 KB as the entry every
+          # other job shares, and each of them builds the host from nothing (#902).
+          cache-bin: 'false'
       - name: Build umbel-first-party
         working-directory: endpoints/umbel
         env:

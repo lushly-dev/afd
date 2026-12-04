@@ -15,7 +15,7 @@
 		"typecheck:hosted": "tsc -p tsconfig.hosted.json",
 		"test": "vitest run --config vitest.config.ts",
 		"test:browser": "pnpm -F @lushly-dev/specimen build:host && vitest run --config vitest.browser.config.ts && vitest run --config vitest.conformance.config.ts",
-		"test:browser:shard": "pnpm -F @lushly-dev/specimen build:host && vitest run --config vitest.browser.config.ts",
+		"test:browser:shard": "vitest run --config vitest.browser.config.ts",
 		"test:conformance": "vitest run --config vitest.conformance.config.ts",
 		"test:firefox": "vitest run --config vitest.engines.config.ts --project firefox",
 		"test:webkit": "vitest run --config vitest.engines.config.ts --project webkit",

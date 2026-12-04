@@ -704,6 +704,43 @@ test("loam.yml shows the titles Loam phase 2's exit check reads, and manual and 
 	assert.match(read('scripts/plugin-manifest.test.mjs'), /test\("P2-E11: /);
 });
 
+test("loam.yml runs every shard of the Chromium suite and of the walk once, and builds Specimen's host in its shard", () => {
+	// #902: a shard no job runs is a share of the suite nobody ran, with every job green.
+	const loam = read('.github/workflows/loam.yml');
+	const block = (job) =>
+		new RegExp(`^ {2}${job}:\\n[\\s\\S]*?(?=^ {2}[\\w-]+:\\n|$(?![\\s\\S]))`, 'm').exec(
+			loam
+		)?.[0] ?? '';
+	/** Each `<index>/<count>` a job's command runs, over its matrix. */
+	const shards = (job, command) => {
+		const text = block(job);
+		const [, index, count] = command.exec(text) ?? [];
+		assert.ok(count, `${job} runs a shard`);
+		const matrix = /^ {8}shard: \[([\d, ]+)\]$/m.exec(text)?.[1].split(', ');
+		return (index.includes('matrix.shard') ? matrix : [index]).map((each) => `${each}/${count}`);
+	};
+	const SHARD = String.raw`(\d+|\$\{\{ matrix\.shard \}\})\/(\d+)`;
+	const browser = new RegExp(`test:browser:shard --shard=${SHARD}$`, 'm');
+	assert.deepEqual(
+		[...shards('loam', browser), ...shards('chromium', browser)],
+		['1/4', '2/4', '3/4', '4/4']
+	);
+	assert.deepEqual(shards('walk', new RegExp(`^ {10}LOAM_WALK_SHARD: ${SHARD}$`, 'm')), [
+		'1/3',
+		'2/3',
+		'3/3',
+	]);
+	const specimen = /^export const SPECIMEN_SHARD = (\d);$/m.exec(
+		read('endpoints/loam/packages/web/test/browser/shards.ts')
+	)?.[1];
+	const chromium = block('chromium');
+	for (const step of ['Install Rust toolchain', 'Cache cargo', "Build Specimen's native host"])
+		assert.ok(
+			chromium.includes(`- name: ${step}\n        if: matrix.shard == ${specimen}\n`),
+			`${step} runs in shard ${specimen}`
+		);
+});
+
 test("Loam's exit tests cannot pass by retry, expected failure, skip, todo or only", () => {
 	// Vitest prints a test that passed on a retry, or an `it.fails` that failed, as a plain pass, so the
 	// exit check (scripts/loam-exit-check.mjs) cannot see them in a log: the tests its rows read hold none.
