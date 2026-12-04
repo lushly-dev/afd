@@ -436,9 +436,11 @@ impl Serialize for Envelope {
 }
 
 impl Envelope {
-    /// The envelope of the journal entry `entry`, a mutation in `space`, in `version` (0, 1 or
-    /// 2; a newer one is written as the newest this host knows).
+    /// The envelope of the journal entry `entry`, a mutation in `space`, in `version` (0 to 3, or
+    /// 4 only for a `declared` memory confirmation under D237; a newer one is written as the
+    /// newest this host knows).
     pub fn from_entry(entry: &JournalEntry, space: &str, version: u32) -> Self {
+        let requested_version = version;
         let version = version.min(PROVENANCE_VERSION);
         let metadata = entry.result.metadata.as_ref();
         // The gate has already reduced what a plugin supplied, but the journal is a file: read
@@ -495,7 +497,10 @@ impl Envelope {
         if access.is_empty() {
             access.push("space".to_owned());
         }
-        Self {
+        // D237: a `declared` memory confirmation is carried at envelope version 4 (valid only in
+        // event version 4+, and never beside an `erasure` notice which v4 forbids), while every
+        // other envelope stays at version 3 (`PROVENANCE_VERSION`) and `local` stays excluded.
+        let mut envelope = Self {
             version,
             origin: Origin::from_value(field("origin")),
             space: space.to_owned(),
@@ -566,7 +571,19 @@ impl Envelope {
                 .flatten()
                 .filter(|value| is_erasure(value))
                 .cloned(),
+        };
+        if requested_version >= umbel_store::DECLARED_ASSURANCE_ENVELOPE_VERSION
+            && envelope.confirmation.is_none()
+            && envelope.erasure.is_none()
+            && let Some(confirmation) = host_owned
+                .and_then(|host| host.get("confirmation"))
+                .filter(|value| is_declared_confirmation(value))
+                .cloned()
+        {
+            envelope.version = umbel_store::DECLARED_ASSURANCE_ENVELOPE_VERSION;
+            envelope.confirmation = Some(confirmation);
         }
+        envelope
     }
 }
 
@@ -604,11 +621,9 @@ fn is_erasure(value: &Value) -> bool {
 }
 
 /// `{ by, at, priorAuthority }`, each a string, the prior authority of the closed set; in
-/// version 3 also a valid `assurance` (phase 5 sections 2.4 and 7.1). An event is written in at
-/// most [`PROVENANCE_VERSION`], 3, so a confirmation whose assurance is `local` (valid only from
-/// version 4) is left out of it. None reaches the journal: the memory store, the only writer of a
-/// confirmation, refuses a `local` one (`MEMORY_ENVELOPE_VERSION`, the Ideas host-review
-/// specification, step H3), and `tests/person_local.rs` pins that.
+/// version 3 also a valid `assurance` (phase 5 sections 2.4 and 7.1). A `local` assurance is
+/// never carried in an event (the memory store refuses it, H3); a `declared` confirmation is
+/// admitted at envelope version 4 through [`is_declared_confirmation`] (D237).
 fn is_confirmation(value: &Value, version: u32) -> bool {
     let assured = |map: &serde_json::Map<String, Value>| {
         map.get("assurance")
@@ -623,6 +638,44 @@ fn is_confirmation(value: &Value, version: u32) -> bool {
             && (version < 3 || assured(map))
             && map.get("by").is_some_and(Value::is_string)
             && map.get("at").is_some_and(Value::is_string)
+            && map
+                .get("priorAuthority")
+                .and_then(Value::as_str)
+                .is_some_and(|prior| AUTHORITIES.contains(&prior))
+    })
+}
+
+/// Whether `text` matches `provenance-envelope.v4.json`'s ISO-8601 `confirmation.at` pattern.
+fn is_confirmation_instant(text: &str) -> bool {
+    text.as_bytes().get(10) == Some(&b'T')
+        && !text.ends_with('z')
+        && chrono::DateTime::parse_from_rfc3339(text).is_ok()
+}
+
+/// A version 4 confirmation whose assurance is `declared` with valid evidence (D237). Never
+/// admits `local`.
+fn is_declared_confirmation(value: &Value) -> bool {
+    let assured = |map: &serde_json::Map<String, Value>| {
+        map.get("assurance")
+            .and_then(|assurance| {
+                serde_json::from_value::<umbel_store::Assurance>(assurance.clone()).ok()
+            })
+            .is_some_and(|assurance| {
+                assurance.level == "declared"
+                    && assurance.is_valid(umbel_store::DECLARED_ASSURANCE_ENVELOPE_VERSION)
+            })
+    };
+    value.as_object().is_some_and(|map| {
+        map.len() == 4
+            && assured(map)
+            && map
+                .get("by")
+                .and_then(Value::as_str)
+                .is_some_and(|by| parse_principal(by).is_ok())
+            && map
+                .get("at")
+                .and_then(Value::as_str)
+                .is_some_and(is_confirmation_instant)
             && map
                 .get("priorAuthority")
                 .and_then(Value::as_str)
@@ -779,5 +832,129 @@ mod tests {
             effective(&actor(ActorKind::Test, Some("t"), Some("ada"))).as_deref(),
             Some("human:ada")
         );
+    }
+
+    #[test]
+    fn a_declared_confirmation_is_kept_in_event_v4_at_envelope_v4_while_local_is_dropped() {
+        let entry_with = |confirmation: Value, erasure: Option<Value>| {
+            let mut authority = serde_json::Map::new();
+            authority.insert("authority".to_owned(), json!("person"));
+            authority.insert("confirmation".to_owned(), confirmation);
+            if let Some(erasure) = erasure {
+                authority.insert("erasure".to_owned(), erasure);
+            }
+            let mut result = afd::success(json!({}));
+            let mut meta = afd::ResultMetadata::default();
+            meta.extra.insert(
+                PROVENANCE_KEY.to_owned(),
+                json!({ "origin": "user-stated", "access": ["space"], "sensitivity": "internal" }),
+            );
+            meta.extra
+                .insert(AUTHORITY_KEY.to_owned(), Value::Object(authority));
+            result.metadata = Some(meta);
+            JournalEntry {
+                seq: 1,
+                timestamp: "2026-12-03T08:00:00.000Z".to_owned(),
+                trace_id: Some("tr-1".to_owned()),
+                idempotency_key: None,
+                command: "memory-confirm".to_owned(),
+                input: json!({}),
+                actor: Some(Actor::new(ActorKind::Human).with_id("work/ada")),
+                context_digest: afd::JournalContextDigest {
+                    hash: "sha256:00".to_owned(),
+                    interface: None,
+                },
+                context: None,
+                context_omitted: None,
+                output_budget: None,
+                result,
+                duration_ms: 1.0,
+                tape: None,
+            }
+        };
+        let declared = json!({
+            "by": "human:work/ada",
+            "at": "2026-12-03T08:00:00.000Z",
+            "priorAuthority": "agent",
+            "assurance": {
+                "level": "declared",
+                "method": "person-page",
+                "namespace": "work",
+                "authTime": "2026-12-03T07:59:00.000Z",
+                "acr": "c1",
+                "evidence": {
+                    "rule": "entra-passkey",
+                    "acrClaim": "acrs",
+                    "amr": ["fido", "mfa"]
+                }
+            }
+        });
+        // Event version 4 keeps a valid declared confirmation at envelope version 4 (D237).
+        let env = Envelope::from_entry(&entry_with(declared.clone(), None), "main", 4);
+        assert_eq!(env.version, 4);
+        assert_eq!(env.confirmation, Some(declared.clone()));
+        // Event version 3 stays at envelope version 3 and drops it.
+        let v3 = Envelope::from_entry(&entry_with(declared.clone(), None), "main", 3);
+        assert_eq!(v3.version, 3);
+        assert_eq!(v3.confirmation, None);
+        // Declared without evidence is dropped.
+        let mut bare = declared.clone();
+        bare["assurance"]
+            .as_object_mut()
+            .unwrap()
+            .remove("evidence");
+        let dropped_bare = Envelope::from_entry(&entry_with(bare, None), "main", 4);
+        assert_eq!(dropped_bare.version, 3);
+        assert_eq!(dropped_bare.confirmation, None);
+        // Local is never carried in an event (H3).
+        let local = json!({
+            "by": "human:ada",
+            "at": "2026-12-03T08:00:00.000Z",
+            "priorAuthority": "agent",
+            "assurance": { "level": "local", "method": "local-page" }
+        });
+        let dropped_local = Envelope::from_entry(&entry_with(local, None), "main", 4);
+        assert_eq!(dropped_local.version, 3);
+        assert_eq!(dropped_local.confirmation, None);
+        // Verified stays at envelope version 3.
+        let verified = json!({
+            "by": "human:work/ada",
+            "at": "2026-12-03T08:00:00.000Z",
+            "priorAuthority": "agent",
+            "assurance": {
+                "level": "verified",
+                "method": "person-page",
+                "namespace": "work",
+                "authTime": "2026-12-03T07:59:00.000Z",
+                "acr": "phr"
+            }
+        });
+        let kept_verified = Envelope::from_entry(&entry_with(verified.clone(), None), "main", 4);
+        assert_eq!(kept_verified.version, 3);
+        assert_eq!(kept_verified.confirmation, Some(verified));
+        // Declared with empty/invalid `by` or `at` is dropped rather than emitted as a
+        // schema-invalid v4 event.
+        for (field, bad) in [
+            ("by", ""),
+            ("by", "not-a-principal"),
+            ("at", ""),
+            ("at", "yesterday"),
+        ] {
+            let mut malformed = declared.clone();
+            malformed[field] = json!(bad);
+            let dropped = Envelope::from_entry(&entry_with(malformed, None), "main", 4);
+            assert_eq!(dropped.version, 3, "{field}={bad}");
+            assert_eq!(dropped.confirmation, None, "{field}={bad}");
+        }
+        // Declared beside an erasure notice is dropped so v4 never carries `erasure`.
+        let erasure = json!({
+            "erasers": ["human:work/ada"],
+            "count": 1,
+            "request": null,
+            "plan": format!("sha256:{}", "a".repeat(64))
+        });
+        let with_erasure = Envelope::from_entry(&entry_with(declared, Some(erasure)), "main", 4);
+        assert_eq!(with_erasure.version, 3);
+        assert_eq!(with_erasure.confirmation, None);
     }
 }

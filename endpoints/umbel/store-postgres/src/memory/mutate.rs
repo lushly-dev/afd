@@ -262,11 +262,11 @@ impl PgMemoryStore {
                             "memory-confirm: flagged, transcript and person records are not confirmed",
                         ));
                     }
-                    let Some(assurance) = req_c
-                        .assurance
-                        .clone()
-                        .filter(|a| a.is_valid(umbel_store::MEMORY_ENVELOPE_VERSION))
-                    else {
+                    let Some(assurance) = req_c.assurance.clone().filter(|a| {
+                        a.is_valid(umbel_store::MEMORY_ENVELOPE_VERSION)
+                            || (a.level == "declared"
+                                && a.is_valid(umbel_store::DECLARED_ASSURANCE_ENVELOPE_VERSION))
+                    }) else {
                         return Err(StoreError::invalid(
                             "memory-confirm: the host records how the person was proven (assurance)",
                         ));
@@ -292,7 +292,11 @@ impl PgMemoryStore {
                         req_c.trace_id.clone(),
                         |v| {
                             v.envelope.authority = Some(Authority::Person.as_str().to_owned());
-                            v.envelope.version = umbel_store::MEMORY_ENVELOPE_VERSION;
+                            v.envelope.version = if assurance.level == "declared" {
+                                umbel_store::DECLARED_ASSURANCE_ENVELOPE_VERSION
+                            } else {
+                                umbel_store::MEMORY_ENVELOPE_VERSION
+                            };
                             if v.envelope.delegation_chain.is_none() {
                                 v.envelope.delegation_chain = Some(Vec::new());
                             }

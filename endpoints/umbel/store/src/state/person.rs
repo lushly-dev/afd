@@ -23,6 +23,8 @@ pub const LOGIN_START_TTL_MS: i64 = 600_000;
 pub const LOCAL_NAMESPACE: &str = "local";
 /// Assurance level recorded for local person-page decisions (`local`).
 pub const LOCAL_LEVEL: &str = "local";
+/// Assurance level recorded for hosted person-page decisions proven by a declared rule (`declared`).
+pub const DECLARED_LEVEL: &str = "declared";
 
 /// Actor summary bound to a person decision (`for.actor`, matching `person-decision.v2.json` and
 /// AFD's actor without `label`).
@@ -173,6 +175,11 @@ pub struct Decision {
     pub auth_time_ms: Option<i64>,
     /// Authentication context class reference, when hosted.
     pub acr: Option<String>,
+    /// Recorded hosted assurance level (`"verified"` or `"declared"`), when decided on a hosted
+    /// page; `None` while pending, on the local page, or on rows migrated from schema version 3.
+    pub level: Option<String>,
+    /// How a declared assurance rule proved the person; `Some` only when `level` is `"declared"`.
+    pub evidence: Option<crate::Evidence>,
     /// Preview hash shown to the person, when decided.
     pub preview_hash: Option<String>,
     /// Total pages reported by rendered preview pages.
@@ -214,15 +221,17 @@ impl Decision {
             && self.for_.client_id.is_none()
             && self.auth_time_ms.is_none()
             && self.acr.is_none()
+            && self.level.is_none()
+            && self.evidence.is_none()
     }
 
-    /// Assurance level recorded for this decision (`"local"` or `"verified"`).
+    /// Assurance level recorded for this decision (`"local"`, `"verified"`, or `"declared"`).
     #[must_use]
-    pub fn level(&self) -> &'static str {
+    pub fn level(&self) -> &str {
         if self.is_local() {
             LOCAL_LEVEL
         } else {
-            "verified"
+            self.level.as_deref().unwrap_or("verified")
         }
     }
 }
@@ -339,8 +348,12 @@ impl std::fmt::Debug for Login {
 pub struct VerifiedLogin {
     /// Provider `auth_time` (epoch ms).
     pub auth_time_ms: i64,
-    /// Provider `acr`.
+    /// Provider `acr` (or matched `acrs` value for a declared rule).
     pub acr: String,
+    /// Hosted assurance level (`"verified"` or `"declared"`).
+    pub level: String,
+    /// How a declared rule proved the person; `Some` only when `level == "declared"`.
+    pub evidence: Option<crate::Evidence>,
     /// `sha256:<hex>` of the rendered first page.
     pub preview_hash: String,
     /// Whether the first page rendered cleanly.

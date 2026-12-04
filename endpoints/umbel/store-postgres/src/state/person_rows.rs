@@ -3,11 +3,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tokio_postgres::Transaction;
-use umbel_store::StoreError;
 use umbel_store::state::{
-    Decision, DecisionStatus, KEEP_AFTER_EXPIRY_MS, LoginStatus, MAX_EXCLUDED, PersonChainEntry,
-    PersonDecisionFor, SeenPage,
+    DECLARED_LEVEL, Decision, DecisionStatus, KEEP_AFTER_EXPIRY_MS, LoginStatus, MAX_EXCLUDED,
+    PersonChainEntry, PersonDecisionFor, SeenPage,
 };
+use umbel_store::{Evidence, StoreError};
 
 use crate::error::map_pg_error;
 use crate::seal::{LookupDomain, PaddingBucket, encode_hex, lookup_value};
@@ -48,6 +48,11 @@ struct DecisionBody {
     pages: Vec<SeenPage>,
     excluded: Vec<String>,
     binding: Option<String>,
+    /// Absent on rows written before step U3, and while unset, so those bodies stay unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    evidence: Option<Evidence>,
 }
 
 impl From<&Decision> for DecisionBody {
@@ -72,6 +77,8 @@ impl From<&Decision> for DecisionBody {
             pages: d.pages.clone(),
             excluded: d.excluded.clone(),
             binding: d.binding.clone(),
+            level: d.level.clone(),
+            evidence: d.evidence.clone(),
         }
     }
 }
@@ -93,6 +100,8 @@ impl From<DecisionBody> for Decision {
             decided_ms: b.decided_ms,
             auth_time_ms: b.auth_time_ms,
             acr: b.acr,
+            level: b.level,
+            evidence: b.evidence,
             preview_hash: b.preview_hash,
             pages_total: b.pages_total,
             pages: b.pages,
@@ -142,7 +151,26 @@ pub struct StoredLoginRecord {
     pub preview_hash: Option<String>,
     /// Whether the first page rendered cleanly.
     pub preview_ok: bool,
+    /// Assurance level once verified (`"verified"` or `"declared"`); absent before step U3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
+    /// How a declared rule proved the person; `Some` only when `level` is `"declared"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<Evidence>,
 }
+
+/// Whether a login's `level` and `evidence` agree: `verified` (or a row from before step U3, with
+/// no level) carries none, and `declared` carries valid evidence.
+pub(super) fn level_agrees(level: Option<&str>, evidence: Option<&Evidence>) -> bool {
+    match (level, evidence) {
+        (None | Some("verified"), None) => true,
+        (Some(DECLARED_LEVEL), Some(evidence)) => evidence.is_valid(),
+        _ => false,
+    }
+}
+
+/// A usable login's proof: `auth_time`, `acr`, first-page hash, level and evidence.
+pub(super) type LoginProof = (i64, String, String, Option<String>, Option<Evidence>);
 
 impl StoredLoginRecord {
     pub(super) fn status_enum(&self) -> Option<LoginStatus> {
@@ -379,6 +407,11 @@ pub(super) fn open_decision_row(
     let raw = open_state_value(&dk, DECISIONS_TABLE, &mirror.id, "sealed_body", &sb)?;
     let body: DecisionBody = serde_json::from_slice(&raw)
         .map_err(|e| StoreError::Corrupt(format!("malformed person decision body: {e}")))?;
+    if !level_agrees(body.level.as_deref(), body.evidence.as_ref()) {
+        return Err(StoreError::Corrupt(
+            "a person decision's level and evidence disagree".to_owned(),
+        ));
+    }
     if body.id != mirror.id
         || body.status.as_str() != status
         || body.created_ms != created_ms
@@ -442,6 +475,11 @@ pub(super) fn open_login_row(
     let raw = open_state_value(&dk, LOGINS_TABLE, &mirror.id, "sealed_body", &sb)?;
     let body: StoredLoginRecord = serde_json::from_slice(&raw)
         .map_err(|e| StoreError::Corrupt(format!("malformed person login body: {e}")))?;
+    if !level_agrees(body.level.as_deref(), body.evidence.as_ref()) {
+        return Err(StoreError::Corrupt(
+            "a person login's level and evidence disagree".to_owned(),
+        ));
+    }
     let expected_kind = lookup_value(
         &ctx.epoch_lookup_key(epoch)?,
         LookupDomain::PersonLoginKind,
@@ -783,7 +821,7 @@ pub(super) fn usable_login_proof(
     decision: &str,
     browser_hash: &str,
     now_ms: i64,
-) -> Option<(i64, String, String)> {
+) -> Option<LoginProof> {
     let (Some(auth_time_ms), Some(acr), Some(preview_hash)) = (
         login.auth_time_ms,
         login.acr.as_ref(),
@@ -795,6 +833,45 @@ pub(super) fn usable_login_proof(
         && login.decision == decision
         && same_digest(&login.browser_hash, browser_hash)
         && now_ms < login.expires_ms
-        && login.status_enum() == Some(LoginStatus::Verified);
-    usable.then(|| (auth_time_ms, acr.clone(), preview_hash.clone()))
+        && login.status_enum() == Some(LoginStatus::Verified)
+        && level_agrees(login.level.as_deref(), login.evidence.as_ref());
+    usable.then(|| {
+        (
+            auth_time_ms,
+            acr.clone(),
+            preview_hash.clone(),
+            login.level.clone(),
+            login.evidence.clone(),
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn evidence(rule: &str) -> Evidence {
+        Evidence {
+            rule: rule.to_owned(),
+            acr_claim: "acrs".to_owned(),
+            amr: vec!["fido".to_owned()],
+        }
+    }
+
+    #[test]
+    fn level_and_evidence_agree_only_as_the_embedded_store_reads_them() {
+        let valid = evidence("entra-passkey");
+        let empty = evidence("");
+        // A row from before step U3, a verified row and a declared row with valid evidence.
+        assert!(level_agrees(None, None));
+        assert!(level_agrees(Some("verified"), None));
+        assert!(level_agrees(Some(DECLARED_LEVEL), Some(&valid)));
+        // Evidence without a declared level, a declared level without valid evidence, and
+        // an unknown level are refused.
+        assert!(!level_agrees(None, Some(&valid)));
+        assert!(!level_agrees(Some("verified"), Some(&valid)));
+        assert!(!level_agrees(Some(DECLARED_LEVEL), None));
+        assert!(!level_agrees(Some(DECLARED_LEVEL), Some(&empty)));
+        assert!(!level_agrees(Some("trusted"), None));
+    }
 }

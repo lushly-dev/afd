@@ -177,12 +177,18 @@ impl CallServices {
         self.shared.memory_policy.clone().unwrap_or_default()
     }
 
-    /// Only a verified person-page decision grants phase 5 memory authority; the local page
-    /// proves no identity and remains available to the record-review services alone.
+    /// A hosted person-page decision (`verified` or `declared` with valid evidence, D187/D237)
+    /// grants phase 5 memory authority; the local page proves no identity and remains available
+    /// to the record-review services alone.
     fn verified_decision(&self) -> Option<&umbel_sdk::PersonDecision> {
-        self.person_decision
-            .as_ref()
-            .filter(|decision| decision.level == "verified")
+        self.person_decision.as_ref().filter(|decision| {
+            (decision.level == "verified" && decision.evidence.is_none())
+                || (decision.level == crate::person::DECLARED_LEVEL
+                    && decision
+                        .evidence
+                        .as_deref()
+                        .is_some_and(umbel_store::Evidence::is_valid))
+        })
     }
 
     /// How this call's caller is a person, if it is: a decision on the person page for this very
@@ -695,11 +701,32 @@ impl CallServices {
         // library, the embedding application's own word, recorded as `embedder` and admitted only
         // for the operator's person (step 10's settlement). Nothing else confirms.
         let assurance = match self.person_as(&principal) {
-            Some(Proof::Verified(decided)) => umbel_store::Assurance::verified(
-                &decided.namespace,
-                &decided.auth_time,
-                &decided.acr,
-            ),
+            Some(Proof::Verified(decided)) => {
+                if decided.level == crate::person::DECLARED_LEVEL {
+                    let Some(evidence) = decided
+                        .evidence
+                        .map(|ev| *ev)
+                        .filter(umbel_store::Evidence::is_valid)
+                    else {
+                        return Err(refused(
+                            "MEMORY_CONFIRM_NOT_ALLOWED",
+                            "a declared person-page decision must carry its assurance evidence",
+                        ));
+                    };
+                    umbel_store::Assurance::declared(
+                        &decided.namespace,
+                        &decided.auth_time,
+                        &decided.acr,
+                        evidence,
+                    )
+                } else {
+                    umbel_store::Assurance::verified(
+                        &decided.namespace,
+                        &decided.auth_time,
+                        &decided.acr,
+                    )
+                }
+            }
             Some(Proof::Terminal) => umbel_store::Assurance::terminal(),
             Some(Proof::Embedder) => umbel_store::Assurance::embedder(),
             None => {

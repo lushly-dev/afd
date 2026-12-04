@@ -164,11 +164,16 @@ pub struct PersonDecision {
     pub auth_time: String,
     /// The login's `acr`.
     pub acr: String,
-    /// How the person was proven: `verified` (the person page, after a login with user
-    /// verification) or `local` (the local person page, with no login; the Ideas host-review
-    /// specification, section 6.5). A `local` decision has an empty `namespace`, `auth_time` and
-    /// `acr`.
+    /// How the person was proven: `verified` (the person page, after a login under the standard
+    /// rule), `declared` (the person page, after a login a deployer's declared assurance rule
+    /// proved; the auth profiles specification, section 6.3), or `local` (the local person page,
+    /// with no login; the Ideas host-review specification, section 6.5). A `local` decision has
+    /// an empty `namespace`, `auth_time` and `acr`.
     pub level: String,
+    /// How a declared assurance rule proved the person (the auth profiles specification, section
+    /// 6.3): `Some` only when `level` is `declared`, `None` for `verified` and `local`. Boxed so
+    /// `PersonDecision` stays compact inside plugin enums (`clippy::large_enum_variant`).
+    pub evidence: Option<Box<umbel_store::Evidence>>,
     /// The ids of the preview's items the person pulled out on the page before confirming (the
     /// Ideas host-review specification, section 3); empty when the preview had none. The command's
     /// input and its digest are unchanged: this is how the run learns what was pulled out, and a

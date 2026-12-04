@@ -283,10 +283,36 @@
 			"const": "content"
 		},
 		"provenance": {
-			"description": "Envelope version 3 of the write that made this version; authority is never null, and erasure, an erase event's notice, is never held by a record (step 10). A confirmation's assurance is terminal, verified, or embedder for the operator's person through the library (step 10).",
+			"description": "Envelope version 3 of the write that made this version, or version 4 for a memory confirmation proven by a deployer's declared assurance rule (D237, auth profiles 6.3); authority is never null, and erasure, an erase event's notice, is never held by a record (step 10). A confirmation's assurance is terminal, verified, embedder (version 3) or declared with its evidence (version 4), never local (H3).",
 			"allOf": [
 				{
-					"$ref": "provenance-envelope.v3.json"
+					"oneOf": [
+						{
+							"$ref": "provenance-envelope.v3.json"
+						},
+						{
+							"allOf": [
+								{
+									"$ref": "provenance-envelope.v4.json"
+								},
+								{
+									"properties": {
+										"confirmation": {
+											"properties": {
+												"assurance": {
+													"properties": {
+														"level": {
+															"const": "declared"
+														}
+													}
+												}
+											}
+										}
+									}
+								}
+							]
+						}
+					]
 				},
 				{
 					"properties": {

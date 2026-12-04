@@ -102,7 +102,33 @@
 			]
 		},
 		"provenance": {
-			"$ref": "provenance-envelope.v3.json"
+			"oneOf": [
+				{
+					"$ref": "provenance-envelope.v3.json"
+				},
+				{
+					"allOf": [
+						{
+							"$ref": "provenance-envelope.v4.json"
+						},
+						{
+							"properties": {
+								"confirmation": {
+									"properties": {
+										"assurance": {
+											"properties": {
+												"level": {
+													"const": "declared"
+												}
+											}
+										}
+									}
+								}
+							}
+						}
+					]
+				}
+			]
 		},
 		"changes": {
 			"description": "The store revisions this call wrote. Other processes may write between fromRev and toRev, so toRev - fromRev + 1 can exceed count. store names the store when it is not the document store.",

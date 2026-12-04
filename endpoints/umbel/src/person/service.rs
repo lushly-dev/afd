@@ -727,6 +727,8 @@ impl PersonService {
             decided_ms: None,
             auth_time_ms: None,
             acr: None,
+            level: None,
+            evidence: None,
             preview_hash: None,
             pages_total: None,
             pages: Vec::new(),
@@ -898,9 +900,17 @@ impl PersonService {
         surface: Surface,
         principal: Option<Principal>,
     ) -> Option<Map<String, Value>> {
-        if decision.status != crate::shared::person::Status::Approved {
+        if decision.status != crate::shared::person::Status::Approved || decision.is_local() {
             return None;
         }
+        let level = decision.level().to_owned();
+        let evidence = match (level.as_str(), decision.evidence.as_ref()) {
+            ("verified", None) => None,
+            (super::DECLARED_LEVEL, Some(evidence)) if evidence.is_valid() => {
+                Some(evidence.clone())
+            }
+            _ => return None,
+        };
         let at = super::iso(decision.decided_ms?);
         let auth_time = super::iso(decision.auth_time_ms?);
         let acr = decision.acr.clone()?;
@@ -909,17 +919,18 @@ impl PersonService {
             command: decision.command.clone(),
             input_digest: decision.input_digest.clone(),
             surface,
-            level: "verified".to_owned(),
+            level: level.clone(),
             method: "person-page".to_owned(),
             namespace: decision.for_.namespace.clone(),
             auth_time: auth_time.clone(),
             acr: acr.clone(),
+            evidence,
             at: at.clone(),
             excluded: decision.excluded.clone(),
         };
         let mut principal = principal?;
         principal.human_present = Some(HumanPresent {
-            level: "verified".to_owned(),
+            level,
             method: "person-page".to_owned(),
             at,
             auth_time: Some(auth_time),
@@ -1204,6 +1215,7 @@ impl PersonService {
                         namespace: super::LOCAL_NAMESPACE.to_owned(),
                         auth_time: String::new(),
                         acr: String::new(),
+                        evidence: None,
                         at,
                         excluded: decision.excluded,
                     });
@@ -1343,7 +1355,9 @@ impl super::DecisionLedger for Ledger {
             && decision.preview_hash.is_some()
             && decision.for_ == *who
             && decision.command == command
-            && decision.input_digest == input_digest;
+            && decision.input_digest == input_digest
+            && decision.level() == mark.level
+            && decision.evidence == mark.evidence;
         if !covers {
             return Err(refuse());
         }

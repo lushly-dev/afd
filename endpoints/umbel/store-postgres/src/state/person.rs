@@ -21,8 +21,8 @@ pub use super::person_rows::StoredLoginRecord;
 pub(crate) use super::person_rows::pair_bytes;
 use super::person_rows::{
     DECISIONS_TABLE, LOGINS_TABLE, decisions_equal, epoch_login_kind_lookups, excluded_after,
-    lock_person_op, open_decision_row, open_login_row, purge_tx, read_decision_tx, read_login_tx,
-    same_digest, usable_login_proof, write_decision_tx, write_login_tx,
+    level_agrees, lock_person_op, open_decision_row, open_login_row, purge_tx, read_decision_tx,
+    read_login_tx, same_digest, usable_login_proof, write_decision_tx, write_login_tx,
 };
 use super::{
     PgStateContext, effective_now_tx, map_store_to_state, read_state_head, share_state_head,
@@ -51,6 +51,11 @@ impl PgPersonStore {
     /// [`StateError`] on duplicate id or database failure.
     pub fn import_decision(&self, decision: &Decision) -> StateResult<()> {
         umbel_store::blocking::check().map_err(|e| map_store_to_state(STORE, e))?;
+        if !level_agrees(decision.level.as_deref(), decision.evidence.as_ref()) {
+            return Err(umbel_store::state::StateError::Invalid(
+                "an imported person decision's level and evidence disagree".to_owned(),
+            ));
+        }
         let d = decision.clone();
         let ctx_bg = self.ctx.clone();
 
@@ -91,6 +96,11 @@ impl PgPersonStore {
     /// [`StateError`] on duplicate id or database failure.
     pub fn import_login(&self, login: &StoredLoginRecord) -> StateResult<()> {
         umbel_store::blocking::check().map_err(|e| map_store_to_state(STORE, e))?;
+        if !level_agrees(login.level.as_deref(), login.evidence.as_ref()) {
+            return Err(umbel_store::state::StateError::Invalid(
+                "an imported person login's level and evidence disagree".to_owned(),
+            ));
+        }
         let l = login.clone();
         let ctx_bg = self.ctx.clone();
 
@@ -287,7 +297,7 @@ impl PgPersonStore {
                     return Ok(DecidedPage::Moved(target));
                 }
                 PageAction::Approve => {
-                    if let Some((_, _, (auth_time_ms, _, _))) = &login_row
+                    if let Some((_, _, (auth_time_ms, _, _, _, _))) = &login_row
                         && now_ms.saturating_sub(*auth_time_ms) > choice_owned.max_age_ms
                     {
                         return Ok(DecidedPage::Stale);
@@ -306,9 +316,10 @@ impl PgPersonStore {
                     (DecisionStatus::Approved, excluded, seen.hash.clone())
                 }
                 PageAction::Decline => {
-                    let first = login_row
-                        .as_ref()
-                        .map_or_else(|| choice_owned.hash.clone(), |(_, _, (_, _, f))| f.clone());
+                    let first = login_row.as_ref().map_or_else(
+                        || choice_owned.hash.clone(),
+                        |(_, _, (_, _, f, _, _))| f.clone(),
+                    );
                     let hash = row
                         .seen(choice_owned.page)
                         .map_or(first, |seen| seen.hash.clone());
@@ -316,22 +327,30 @@ impl PgPersonStore {
                 }
             };
 
-            let (auth_time_ms, acr) = match login_row {
-                Some((l_pk, mut l_rec, (at, acr, _))) => {
+            let (auth_time_ms, acr, level, evidence) = match login_row {
+                Some((l_pk, mut l_rec, (at, acr, _, level, evidence))) => {
                     if l_rec.status_enum() != Some(LoginStatus::Verified) {
                         return Ok(DecidedPage::Refused);
                     }
                     l_rec.status = LoginStatus::Used.as_str().to_owned();
                     write_login_tx(&tx, &ctx_bg, head.current_epoch, &l_pk, &l_rec, false).await?;
-                    (Some(at), Some(acr))
+                    // A login from before step U3 records no level: it proved `verified`.
+                    (
+                        Some(at),
+                        Some(acr),
+                        Some(level.unwrap_or_else(|| "verified".to_owned())),
+                        evidence,
+                    )
                 }
-                None => (None, None),
+                None => (None, None, None, None),
             };
 
             row.status = status;
             row.decided_ms = Some(now_ms);
             row.auth_time_ms = auth_time_ms;
             row.acr = acr;
+            row.level = level;
+            row.evidence = evidence;
             row.preview_hash = Some(preview_hash);
             row.excluded = excluded;
             write_decision_tx(&tx, &ctx_bg, head.current_epoch, &d_pk, &row, false).await?;
@@ -385,6 +404,8 @@ impl PersonStore for PgPersonStore {
                 decided_ms: None,
                 auth_time_ms: None,
                 acr: None,
+                level: None,
+                evidence: None,
                 preview_hash: None,
                 pages_total: None,
                 pages: Vec::new(),
@@ -494,6 +515,8 @@ impl PersonStore for PgPersonStore {
                 status: LoginStatus::Started.as_str().to_owned(),
                 auth_time_ms: None,
                 acr: None,
+                level: None,
+                evidence: None,
                 preview_hash: None,
                 preview_ok: false,
             };
@@ -559,6 +582,14 @@ impl PersonStore for PgPersonStore {
     fn finish_login(&self, id: &str, verified: Option<&VerifiedLogin>) -> StateResult<bool> {
         umbel_store::blocking::check().map_err(|e| map_store_to_state(STORE, e))?;
         let id_owned = id.to_owned();
+        if let Some(v) = verified
+            && !level_agrees(Some(&v.level), v.evidence.as_ref())
+        {
+            return Err(umbel_store::state::StateError::Failed {
+                store: STORE,
+                message: "a verified login's level and evidence disagree".to_owned(),
+            });
+        }
         let verified_owned = verified.cloned();
         let ctx_bg = self.ctx.clone();
 
@@ -578,6 +609,8 @@ impl PersonStore for PgPersonStore {
                     rec.status = LoginStatus::Verified.as_str().to_owned();
                     rec.auth_time_ms = Some(v.auth_time_ms);
                     rec.acr = Some(v.acr);
+                    rec.level = Some(v.level);
+                    rec.evidence = v.evidence;
                     rec.preview_hash = Some(v.preview_hash);
                     rec.preview_ok = v.preview_ok;
                     if !rec.decision.is_empty()
@@ -661,6 +694,8 @@ impl PersonStore for PgPersonStore {
                 status: LoginStatus::Started.as_str().to_owned(),
                 auth_time_ms: None,
                 acr: None,
+                level: None,
+                evidence: None,
                 preview_hash: None,
                 preview_ok: false,
             };

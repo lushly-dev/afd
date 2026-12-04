@@ -866,17 +866,36 @@ impl MemoryStore for FakeMemory {
                 "flagged, transcript and person records are not confirmed",
             ));
         }
+        // As the stores do: terminal, verified or embedder at envelope version 3, or declared
+        // with its evidence at version 4 (D237); never local (H3).
+        let Some(assurance) = req.assurance.clone().filter(|assurance| {
+            assurance.is_valid(umbel_store::MEMORY_ENVELOPE_VERSION)
+                || (assurance.level == "declared"
+                    && assurance.is_valid(umbel_store::DECLARED_ASSURANCE_ENVELOPE_VERSION))
+        }) else {
+            return Err(StoreError::invalid(
+                "memory-confirm: the host records how the person was proven (assurance)",
+            ));
+        };
         if !content_hash_prefix_matches(&rec.content_hash, &req.content_hash) {
             return Err(StoreError::Conflict { current: None });
         }
         let recorded = req.at.max(current.recorded_at);
         rec.close(recorded, req.trace_id.clone(), |v| {
             v.envelope.authority = Some(Authority::Person.as_str().to_owned());
+            v.envelope.version = if assurance.level == "declared" {
+                umbel_store::DECLARED_ASSURANCE_ENVELOPE_VERSION
+            } else {
+                umbel_store::MEMORY_ENVELOPE_VERSION
+            };
+            if v.envelope.delegation_chain.is_none() {
+                v.envelope.delegation_chain = Some(Vec::new());
+            }
             v.envelope.confirmation = Some(Confirmation {
                 by: req.by.clone(),
                 at: format_instant(recorded),
                 prior_authority: prior,
-                assurance: None,
+                assurance: Some(assurance.clone()),
             });
         });
         let rec = rec.clone();

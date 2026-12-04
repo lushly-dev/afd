@@ -135,6 +135,8 @@ fn person_store_hosted_and_local_lifecycle() {
                 Some(&VerifiedLogin {
                     auth_time_ms: 2_400,
                     acr: "mfa".into(),
+                    level: "verified".into(),
+                    evidence: None,
                     preview_hash: "sha256:p1".into(),
                     preview_ok: true,
                 })
@@ -469,6 +471,119 @@ fn v0_sqlite_databases_with_unrelated_user_tables_refuse_empty_export() {
         ),
         "SqlitePerson::export_all must fail closed on unknown login status"
     );
+}
+
+/// `SqlitePerson::export_all` reads every schema version the store migrates from, and carries a
+/// version 4 row's `level` and `evidence` (step U3), held to the rule the live readers apply.
+#[test]
+fn person_export_carries_level_and_evidence_across_versions() {
+    let dir = tempdir().unwrap();
+    let new_decision = |id: &str| NewDecision {
+        id: id.into(),
+        for_: PersonDecisionFor {
+            actor: PersonActorRef {
+                kind: ActorKind::Human,
+                id: Some("ada".into()),
+                on_behalf_of: None,
+            },
+            client_id: None,
+            issuer: Some("corp".into()),
+            namespace: "corp".into(),
+            subject: "ada".into(),
+        },
+        command: "docs-delete".into(),
+        input_digest: "sha256:00".into(),
+        properties: Map::new(),
+        spaces: vec!["main".into()],
+        chain: Vec::new(),
+        trace_id: None,
+        created_ms: 1_000,
+        expires_ms: 61_000,
+        binding: None,
+    };
+    let new_login = |id: &str| NewListLogin {
+        id: id.into(),
+        namespace: "corp".into(),
+        verifier: "v".into(),
+        nonce: "n".into(),
+        browser_hash: "abcd".into(),
+        created_ms: 1_000,
+        expires_ms: 61_000,
+    };
+    let evidence = json!({"rule": "entra-passkey", "acrClaim": "acrs", "amr": ["fido", "mfa"]});
+
+    // Version 4: a declared decision and login export their level and evidence.
+    let v4 = dir.path().join("person_v4.sqlite3");
+    {
+        let store = SqlitePerson::new(&v4, 1_000);
+        store.create(&new_decision("dec-declared"), 1_000).unwrap();
+        store
+            .start_list_login(&new_login("login-declared"), 1_000)
+            .unwrap();
+        let conn = rusqlite::Connection::open(&v4).unwrap();
+        for table in ["decisions", "logins"] {
+            conn.execute(
+                &format!("UPDATE {table} SET level = 'declared', evidence = ?1"),
+                [evidence.to_string()],
+            )
+            .unwrap();
+        }
+    }
+    let (decisions, logins) = SqlitePerson::new(&v4, 1_000).export_all().unwrap();
+    assert_eq!(decisions[0].level.as_deref(), Some("declared"));
+    assert_eq!(
+        decisions[0].evidence.as_ref().map(|e| e.rule.as_str()),
+        Some("entra-passkey")
+    );
+    assert_eq!(logins[0].level.as_deref(), Some("declared"));
+    assert_eq!(
+        logins[0].evidence.as_ref().map(|e| e.amr.clone()),
+        Some(vec!["fido".to_owned(), "mfa".to_owned()])
+    );
+
+    // A level that disagrees with its evidence fails closed, on a decision and on a login.
+    for (table, column) in [("decisions", "level"), ("logins", "evidence")] {
+        let bad = dir.path().join(format!("person_bad_{table}.sqlite3"));
+        std::fs::copy(&v4, &bad).unwrap();
+        let conn = rusqlite::Connection::open(&bad).unwrap();
+        let value = if column == "level" { "verified" } else { "{}" };
+        conn.execute(&format!("UPDATE {table} SET {column} = ?1"), [value])
+            .unwrap();
+        drop(conn);
+        assert!(
+            matches!(
+                SqlitePerson::new(&bad, 1_000).export_all(),
+                Err(StateError::Corrupt { .. })
+            ),
+            "a {table} row whose {column} disagrees must fail closed"
+        );
+    }
+
+    // Version 3, before step U3: no level or evidence columns, so none is exported.
+    let v3 = dir.path().join("person_v3.sqlite3");
+    {
+        let store = SqlitePerson::new(&v3, 1_000);
+        store.create(&new_decision("dec-v3"), 1_000).unwrap();
+        store
+            .start_list_login(&new_login("login-v3"), 1_000)
+            .unwrap();
+        let conn = rusqlite::Connection::open(&v3).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE decisions DROP COLUMN level;
+             ALTER TABLE decisions DROP COLUMN evidence;
+             ALTER TABLE logins DROP COLUMN level;
+             ALTER TABLE logins DROP COLUMN evidence;
+             PRAGMA user_version = 3;",
+        )
+        .unwrap();
+    }
+    let (decisions, logins) = SqlitePerson::new(&v3, 1_000).export_all().unwrap();
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0].level, None);
+    assert_eq!(decisions[0].evidence, None);
+    assert_eq!(logins.len(), 1);
+    assert_eq!(logins[0].level, None);
+    assert_eq!(logins[0].evidence, None);
 }
 
 /// Separate-process regression test for Astra #1 & #2: `SqliteWriteFreeze::lock_under_state_dir`

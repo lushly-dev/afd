@@ -117,6 +117,8 @@ fn from_store_decision(d: umbel_store::state::Decision) -> Decision {
         decided_ms: d.decided_ms,
         auth_time_ms: d.auth_time_ms,
         acr: d.acr,
+        level: d.level,
+        evidence: d.evidence,
         preview_hash: d.preview_hash,
         pages_total: d.pages_total,
         pages: d
@@ -250,6 +252,8 @@ impl PersonStore for SqlitePerson {
         let converted = verified.map(|v| umbel_store::state::VerifiedLogin {
             auth_time_ms: v.auth_time_ms,
             acr: v.acr.clone(),
+            level: v.level.clone(),
+            evidence: v.evidence.clone(),
             preview_hash: v.preview_hash.clone(),
             preview_ok: v.preview_ok,
         });

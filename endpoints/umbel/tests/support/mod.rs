@@ -439,6 +439,7 @@ pub fn schema_validator(stem: &str) -> Validator {
         "cursor-file.v0",
         "principal.v1",
         "provenance-envelope.v3",
+        "provenance-envelope.v4",
         "event.v3",
         "event.v4",
         "cursor.v1",

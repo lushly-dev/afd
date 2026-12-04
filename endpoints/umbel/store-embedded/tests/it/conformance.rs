@@ -54,7 +54,7 @@ fn the_suite_certifies_the_embedded_backend() {
         ("state_cursors", 4),
         ("state_nonces", 3),
         ("state_limits", 4),
-        ("state_person", 4),
+        ("state_person", 5),
         ("state_tasks", 5),
         ("state_usage", 4),
         ("state_keys", 4),
