@@ -480,6 +480,72 @@ export async function openDesktop(options: OpenOptions = {}): Promise<Desktop> {
 	};
 }
 
+/** What `reloadLeaving` needs of a browser: one synchronous `execute` with a JSON argument. */
+export interface ReloadExecutor {
+	execute(script: (delay: number | null) => void, delay: number | null): Promise<unknown>;
+}
+
+/** What `untilPageLeft` needs of a browser: one synchronous `execute`. */
+export interface LeftExecutor {
+	execute(script: () => boolean): Promise<unknown>;
+}
+
+/**
+ * Marks the current page as leaving and reloads it, at once or after `delayMs`. `location.reload()` only schedules
+ * the navigation: until it commits, the departing page still carries `data-loam-host` and its finished ready
+ * signal, so `ready()` could pass on it (#3983). Pair with `untilPageLeft` before `ready()`.
+ */
+export async function reloadLeaving(browser: ReloadExecutor, delayMs?: number): Promise<void> {
+	await browser.execute((delay: number | null) => {
+		(window as unknown as { loamLeaving?: true }).loamLeaving = true;
+		if (delay === null) location.reload();
+		else setTimeout(() => location.reload(), delay);
+	}, delayMs ?? null);
+}
+
+/**
+ * Waits until the page `reloadLeaving` marked is gone. An `execute` refused mid-navigation counts as still leaving;
+ * if the bound runs out, the last refusal is the error's cause, so a session that died is told apart from a slow one.
+ */
+export async function untilPageLeft(
+	browser: LeftExecutor,
+	options: { timeoutMs?: number; pollMs?: number } = {}
+): Promise<void> {
+	const deadline = Date.now() + (options.timeoutMs ?? 30_000);
+	let refused: unknown;
+	for (;;) {
+		const leaving = await browser
+			.execute(() => (window as unknown as { loamLeaving?: true }).loamLeaving === true)
+			.then(
+				(marked) => {
+					// A later answer from the old page means it is slow, not gone: an earlier refusal is not the cause.
+					refused = undefined;
+					return marked === true;
+				},
+				(cause: unknown) => {
+					refused = cause;
+					return true;
+				}
+			);
+		if (!leaving) return;
+		if (Date.now() >= deadline) break;
+		await new Promise((resolve) => setTimeout(resolve, options.pollMs ?? 50));
+	}
+	throw new Error('the reload never committed: the old page is still there', {
+		cause: refused,
+	});
+}
+
+/** Reloads the page and waits for the new page's shell, never the departing one's. */
+export async function reloadPage(desktop: {
+	browser: ReloadExecutor & LeftExecutor;
+	ready(): Promise<void>;
+}): Promise<void> {
+	await reloadLeaving(desktop.browser);
+	await untilPageLeft(desktop.browser);
+	await desktop.ready();
+}
+
 /** Every text the page holds: the document and each shadow root, with attributes. */
 export function pageText(browser: Browser): Promise<string> {
 	return browser.execute(() => {

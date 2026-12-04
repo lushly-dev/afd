@@ -27,7 +27,7 @@ import { replayKernel } from '@lushly-dev/loam-kernel/testing';
 import { SqliteAdapter } from '@lushly-dev/local-db/sqlite';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { bundlePage } from './bundle';
-import { binary, type Desktop, openDesktop, pageText, writeData } from './harness';
+import { binary, type Desktop, openDesktop, pageText, reloadPage, writeData } from './harness';
 import { connectionFile } from './inbound';
 
 const RESULTS = fileURLToPath(new URL('../test-results/', import.meta.url));
@@ -497,9 +497,8 @@ async function untilLogged(desktop: Desktop, text: string, times = 1): Promise<v
 }
 
 /** Reloads the page at once, ending its lease mid-move as a crash ends it, and waits for the next shell. */
-async function interrupt(desktop: Desktop): Promise<void> {
-	await desktop.browser.execute(() => location.reload());
-	await desktop.ready();
+function interrupt(desktop: Desktop): Promise<void> {
+	return reloadPage(desktop);
 }
 
 /** Expects the A4 tables in the file equal to what the seed page wrote, and IndexedDB gone. */

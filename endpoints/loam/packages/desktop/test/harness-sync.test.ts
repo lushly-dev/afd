@@ -4,8 +4,17 @@
  * key, surface page failures and navigations cleanly, bound stalled start/poll WebDriver requests,
  * and keep `__loamJobs` clean even when a job completes after timeout or abort (#2656, #2811).
  */
-import { describe, expect, it } from 'vitest';
-import { type PageJobState, pollPageJob, type ScriptExecutor } from './harness';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+	type LeftExecutor,
+	type PageJobState,
+	pollPageJob,
+	type ReloadExecutor,
+	reloadLeaving,
+	reloadPage,
+	type ScriptExecutor,
+	untilPageLeft,
+} from './harness';
 
 interface FakeWindow {
 	__loamJobs: Map<number, PageJobState>;
@@ -196,5 +205,139 @@ describe('pollPageJob (sync WebDriver polling)', () => {
 				{ label: 'copilot-session-get', timeoutMs: 40, pollMs: 5 }
 			)
 		).rejects.toThrow(/timed out waiting on WebDriver poll after 40 ms/);
+	});
+});
+
+/**
+ * A page the reload helpers drive in Node: `window` and `location` stand in for the webview's, and `commit()` is the
+ * navigation committing, which replaces the marked window with a fresh one (#3983).
+ */
+function createFakePage(options: { refusals?: number } = {}) {
+	const page = {
+		window: {} as { loamLeaving?: true },
+		reloads: 0,
+		refusals: options.refusals ?? 0,
+	};
+	// `location` stays until the test ends (`afterEach` below), so a delayed reload still finds it.
+	(globalThis as { location?: unknown }).location = {
+		reload: () => {
+			page.reloads += 1;
+		},
+	};
+	const inPage = <T>(run: () => T): T => {
+		const globals = globalThis as { window?: unknown };
+		const previous = globals.window;
+		globals.window = page.window;
+		try {
+			return run();
+		} finally {
+			if (previous === undefined) delete globals.window;
+			else globals.window = previous;
+		}
+	};
+	const browser: ReloadExecutor & LeftExecutor = {
+		async execute(script: (delay: number | null) => unknown, delay?: number | null) {
+			// A navigation in flight refuses scripts, as WebDriver does between the old page and the new.
+			if (page.refusals > 0) {
+				page.refusals -= 1;
+				throw new Error('no such window: the page is navigating');
+			}
+			return inPage(() => script(delay ?? null));
+		},
+	};
+	const commit = () => {
+		page.window = {};
+	};
+	return { page, browser, commit };
+}
+
+describe('reload helpers (#3983)', () => {
+	afterEach(() => {
+		delete (globalThis as { location?: unknown }).location;
+	});
+
+	it('marks the page and reloads at once', async () => {
+		const { page, browser } = createFakePage();
+		await reloadLeaving(browser);
+		expect(page.window.loamLeaving).toBe(true);
+		expect(page.reloads).toBe(1);
+	});
+
+	it('marks the page at once and reloads after the delay', async () => {
+		const { page, browser } = createFakePage();
+		await reloadLeaving(browser, 20);
+		expect(page.window.loamLeaving).toBe(true);
+		expect(page.reloads).toBe(0);
+		await new Promise((resolve) => setTimeout(resolve, 60));
+		expect(page.reloads).toBe(1);
+	});
+
+	it('waits while the old page is there and while scripts are refused, then returns once it is gone', async () => {
+		const { page, browser, commit } = createFakePage();
+		await reloadLeaving(browser);
+		let left = false;
+		const waiting = untilPageLeft(browser, { timeoutMs: 2_000, pollMs: 5 }).then(() => {
+			left = true;
+		});
+		await new Promise((resolve) => setTimeout(resolve, 30));
+		expect(left).toBe(false);
+		// The navigation starts: scripts are refused for a while, and the refusals count as still leaving.
+		page.refusals = 3;
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		expect(left).toBe(false);
+		commit();
+		await waiting;
+		expect(left).toBe(true);
+	});
+
+	it('throws when the reload never commits', async () => {
+		const { browser } = createFakePage();
+		await reloadLeaving(browser);
+		await expect(untilPageLeft(browser, { timeoutMs: 40, pollMs: 5 })).rejects.toThrow(
+			'the reload never committed: the old page is still there'
+		);
+	});
+
+	it('names the refusal as the cause when every script is refused until the bound', async () => {
+		const { browser } = createFakePage({ refusals: Number.POSITIVE_INFINITY });
+		const failure = await untilPageLeft(browser, { timeoutMs: 40, pollMs: 5 }).catch(
+			(error: unknown) => error
+		);
+		expect(failure).toBeInstanceOf(Error);
+		expect((failure as Error).message).toBe(
+			'the reload never committed: the old page is still there'
+		);
+		expect(String((failure as Error).cause)).toContain('no such window');
+	});
+
+	it('names no cause when the old page answered after a refusal', async () => {
+		const { page, browser } = createFakePage();
+		await reloadLeaving(browser);
+		// One refusal, then the old page answers again until the bound: slow, not a dead session.
+		page.refusals = 1;
+		const failure = await untilPageLeft(browser, { timeoutMs: 60, pollMs: 5 }).catch(
+			(error: unknown) => error
+		);
+		expect(page.refusals).toBe(0);
+		expect((failure as Error).message).toBe(
+			'the reload never committed: the old page is still there'
+		);
+		expect((failure as Error).cause).toBeUndefined();
+	});
+
+	it('calls ready() only after the old page is gone', async () => {
+		const { browser, commit } = createFakePage();
+		const order: string[] = [];
+		setTimeout(() => {
+			order.push('committed');
+			commit();
+		}, 30);
+		await reloadPage({
+			browser,
+			ready: async () => {
+				order.push('ready');
+			},
+		});
+		expect(order).toEqual(['committed', 'ready']);
 	});
 });
