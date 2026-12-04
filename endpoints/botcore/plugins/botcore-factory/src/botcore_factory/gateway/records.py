@@ -27,10 +27,12 @@ WRITE_COMMANDS = {
     "issue-release",
     "issue-label",
     "issue-set",
+    "issue-state",
     "issue-comment",
     "issue-create",
     "branch-push",
     "ref-publish",
+    "evidence-publish",
     "ref-delete",
     "pr-open",
     "verification-record",
@@ -99,6 +101,8 @@ _AUDIT_INPUT: dict[str, Callable[[Any], bool]] = {
     "head": _text,
     "ref": _text,
     "cancel": lambda value: isinstance(value, bool),
+    # issue-state's direction, so the audit tells a close from a reopen (#4043).
+    "state": lambda value: value in ("open", "closed"),
 }
 
 
@@ -107,9 +111,9 @@ def audit_record(record: JournalRecord) -> JournalRecord:
 
     The gateway journals refused writes too, such as an `issue-create` refused with
     `SECRET_IN_BODY`, so an input is never kept whole: only the audit's fields of the right type
-    (`repo`, `number`, `numbers`, `head`, `ref`, `cancel`), and of the result only `success`, an
-    error's `code`, a pull request `number` and whether a cancel `dequeued` it (#2809). The
-    actor, timestamp and trace ID stay; the tape goes.
+    (`repo`, `number`, `numbers`, `head`, `ref`, `cancel`, `state`), and of the result only
+    `success`, an error's `code`, a pull request `number` and whether a cancel `dequeued` it
+    (#2809). The actor, timestamp and trace ID stay; the tape goes.
     """
     data = record.input if isinstance(record.input, dict) else {}
     kept_input = {
@@ -178,6 +182,14 @@ def journal_rows(
                 "target": targets[0] if targets else None,
                 "targets": targets,
                 "success": bool(_result(entry).get("success")),
+                # issue-state's direction: a close and a reopen read apart (#4043).
+                **(
+                    {"state": entry.input["state"]}
+                    if entry.command == "issue-state"
+                    and isinstance(entry.input, dict)
+                    and entry.input.get("state") in ("open", "closed")
+                    else {}
+                ),
             }
         )
     rows.sort(key=lambda row: row["timestamp"])

@@ -1935,17 +1935,60 @@ def test_queue_ref_retirement_is_idempotent_and_bound_to_the_enqueued_head(tmp_p
         CliGit(run, str(tmp_path / "repo"), repository="o/r").delete_queue_ref("fix/a", head)
 
 
-def test_a_host_record_under_an_old_name_is_deleted_once():
-    ref = "refs/factory/hosts/old-name"
-    run = FakeRun({"git ls-remote origin": f"abc\t{ref}\n"})
-    CliGit(run).delete_host_record("old-name")
-    assert [args for args, _ in run.calls[-2:]] == [
-        ["git", "push", "--quiet", "origin", f":{ref}"],
-        ["git", "update-ref", "-d", ref],
-    ]
-    absent = FakeRun()
-    CliGit(absent).delete_host_record("old-name")
-    assert [args[:2] for args, _ in absent.calls] == [["git", "ls-remote"], ["git", "update-ref"]]
+def test_a_host_record_is_written_through_the_gateway_and_never_pushed(tmp_path, monkeypatch):
+    """#3851: publish and delete go through ref-publish and ref-delete, with no git push, and
+    with no gateway configured both fail closed."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    from botcore_factory.world import GatewayUnavailable
+
+    for var in (
+        "FACTORY_GATEWAY_URL",
+        "FACTORY_GATEWAY_ROUTE",
+        "FACTORY_GATEWAY_TOKEN",
+        "FACTORY_GATEWAY_TOKEN_FILE",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    ref = "refs/factory/hosts/host-1a2b3c4d"
+    gw = FakeGatewayHarness(tmp_path / "gw", repo="o/r")
+    run = FakeRun()
+    git = CliGit(run, str(tmp_path / "repo"), gateway=gw.client("session"), repository="o/r")
+    git.publish_host_record(HostRecord(id="host-1a2b3c4d", cores=16))
+    assert gw.calls[-1][:2] == ("session", "ref-publish")
+    assert json.loads(gw.calls[-1][2]["files"]["host.json"])["cores"] == 16
+    assert gw.raw_github.ref("o/r", ref) is not None
+    git.delete_host_record("host-1a2b3c4d")
+    assert gw.calls[-1][:2] == ("session", "ref-delete")
+    assert gw.raw_github.ref("o/r", ref) is None
+    git.delete_host_record("host-1a2b3c4d")  # Already gone: nothing to do, no error.
+    assert ["git", "update-ref", "-d", ref] in [args for args, _ in run.calls]
+    assert not any("push" in args for args, _ in run.calls)
+
+    unconfigured = CliGit(FakeRun(), str(tmp_path / "repo"), repository="o/r")
+    with pytest.raises(GatewayUnavailable):
+        unconfigured.publish_host_record(HostRecord(id="host-1a2b3c4d"))
+    with pytest.raises(GatewayUnavailable):
+        unconfigured.delete_host_record("host-1a2b3c4d")
+
+
+def test_another_machine_s_host_record_is_refused_through_the_client(tmp_path):
+    from gateway_test_helper import FakeGatewayHarness
+
+    from botcore_factory.world import GatewayError
+
+    gw = FakeGatewayHarness(tmp_path / "gw", repo="o/r")
+    mine = CliGit(FakeRun(), str(tmp_path / "repo"), gateway=gw.client("lane"), repository="o/r")
+    mine.publish_host_record(HostRecord(id="host-1a2b3c4d"))
+    # The foreman's test token names another machine.
+    other = CliGit(
+        FakeRun(), str(tmp_path / "repo"), gateway=gw.client("foreman"), repository="o/r"
+    )
+    with pytest.raises(GatewayError) as refused:
+        other.publish_host_record(HostRecord(id="host-1a2b3c4d", cores=1))
+    assert refused.value.code == "FORBIDDEN"
+    with pytest.raises(GatewayError):
+        other.delete_host_record("host-1a2b3c4d")
+    assert gw.raw_github.ref("o/r", "refs/factory/hosts/host-1a2b3c4d") is not None
 
 
 def test_the_validated_head_is_pushed_from_its_checkout_by_commit_with_a_lease(tmp_path):
@@ -2079,35 +2122,18 @@ def test_a_merge_that_did_not_happen_is_an_error_not_a_clean_merge():
     ]
 
 
-def test_git_lists_queue_refs_and_publishes_a_host_record_without_the_checkout():
+def test_git_lists_queue_refs():
     run = FakeRun(
         {
             "git ls-remote origin": (
                 "abc\trefs/factory/queue/fix/a\ndef\trefs/factory/queue/fix/b\n"
             ),
-            "git hash-object -w": "blob1\n",
-            "git mktree": "tree1\n",
-            "git -c user.name=botcore-factory": "commit1\n",
         }
     )
     git = CliGit(run)
     assert git.queue_refs() == [
         {"branch": "fix/a", "head": "abc"},
         {"branch": "fix/b", "head": "def"},
-    ]
-    from botcore_factory.world import HostRecord
-
-    git.publish_host_record(HostRecord(id="workstation", cores=16))
-    calls = run.calls
-    assert json.loads(calls[1][1])["id"] == "workstation"
-    assert calls[2][1] == "100644 blob blob1\thost.json\n"
-    assert calls[-1][0] == [
-        "git",
-        "push",
-        "--force",
-        "--quiet",
-        "origin",
-        "commit1:refs/factory/hosts/workstation",
     ]
 
 
@@ -2682,13 +2708,24 @@ def test_clean_slot_paths_with_real_git_enforces_gitignore_and_index(tmp_path):
 
 
 def test_a_host_record_deleted_on_origin_leaves_every_machine_s_list(tmp_path):
-    """Real git: the record one clone deletes is gone from the other clone's next list."""
+    """Real git: the record one clone deletes through the gateway is gone from the other
+    clone's next list."""
+    from gateway_test_helper import FakeGatewayHarness
+
     origin = tmp_path / "origin.git"
     make_runner(str(tmp_path))(["git", "init", "--bare", "-q", str(origin)])
+    gw = FakeGatewayHarness(tmp_path / "gw", repo="o/r", origin=origin)
     clones = []
     for name in ("one", "two"):
         make_runner(str(tmp_path))(["git", "clone", "-q", str(origin), str(tmp_path / name)])
-        clones.append(CliGit(make_runner(str(tmp_path / name)), str(tmp_path / name)))
+        clones.append(
+            CliGit(
+                make_runner(str(tmp_path / name)),
+                str(tmp_path / name),
+                gateway=gw.client("session"),
+                repository="o/r",
+            )
+        )
     one, two = clones
     one.publish_host_record(HostRecord(id="old-name"))
     one.publish_host_record(HostRecord(id="host-1a2b3c4d"))

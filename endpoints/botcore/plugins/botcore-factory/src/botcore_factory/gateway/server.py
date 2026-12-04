@@ -28,7 +28,7 @@ from botcore_factory.gateway.github import GitHub
 from botcore_factory.gateway.hosts import build_gateway_host
 from botcore_factory.gateway.service import Gateway
 from botcore_factory.gateway.state import GatewayState
-from botcore_factory.gateway.uploads import BundleUploads, mirror_contains
+from botcore_factory.gateway.uploads import BundleUploads, mirror_commit, mirror_contains
 
 #: The largest bundle the gateway accepts. A branch's own commits are far smaller; a bundle
 #: carrying a repository's whole history is the reason to raise it.
@@ -59,6 +59,9 @@ def build_gateway_app(
     def contains(repo: str, head: str, commit: str) -> bool:
         return mirror_contains(data_dir, repo, head, commit)
 
+    def inspect(repo: str, head: str, max_read: int, max_total: int) -> dict[str, Any] | None:
+        return mirror_commit(data_dir, repo, head, max_read, max_total)
+
     hosts = {
         route: build_gateway_host(
             route,
@@ -68,6 +71,7 @@ def build_gateway_app(
             state=state,
             clock=clock,
             contains=contains,
+            inspect=inspect,
         )
         for route in ROUTES
     }

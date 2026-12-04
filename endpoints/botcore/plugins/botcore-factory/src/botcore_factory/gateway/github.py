@@ -95,6 +95,10 @@ class GitHub(Protocol):
         """Set the issue's type by name, or clear it with None."""
         ...
 
+    def set_issue_state(self, repo: str, number: int, state: str, reason: str | None) -> None:
+        """Close the issue with ``reason`` (completed, not_planned, duplicate) or reopen it."""
+        ...
+
     def add_sub_issue(self, repo: str, parent: int, child: int) -> None:
         """Make ``child`` a sub-issue of ``parent``, replacing any parent it has."""
         ...
@@ -534,6 +538,14 @@ class FakeGitHub:
         with self._write(repo) as data:
             self._type_offered(data, type)
             self._require_issue(data, number)["type"] = type
+
+    def set_issue_state(self, repo: str, number: int, state: str, reason: str | None) -> None:
+        with self._write(repo) as data:
+            issue = self._require_issue(data, number)
+            issue["state"] = state
+            issue["stateReason"] = reason if state == "closed" else "reopened"
+            if state == "closed":
+                issue["lastClosedAt"] = data.get("now")
 
     def add_sub_issue(self, repo: str, parent: int, child: int) -> None:
         """As GitHub does: an issue cannot be its own parent or its ancestor's; 100 at most."""

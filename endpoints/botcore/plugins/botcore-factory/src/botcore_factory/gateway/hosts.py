@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime
+from typing import Any
 
 from afd import Actor
 from afd.server.journal import create_journal_middleware
@@ -25,7 +26,7 @@ from botcore_factory.gateway.service import Gateway
 from botcore_factory.gateway.state import GatewayState
 
 
-def build_gateway_host(
+def build_gateway_host(  # noqa: PLR0913 - the host and the mirror reads it shares
     route: str,
     context: ExecutionContext,
     *,
@@ -35,6 +36,7 @@ def build_gateway_host(
     actor: Actor | None = None,
     clock: Callable[[], datetime] | None = None,
     contains: Callable[[str, str, str], bool] | None = None,
+    inspect: Callable[[str, str, int, int], dict[str, Any] | None] | None = None,
 ) -> CommandHost:
     """Build ``gateway-<route>``. ``context`` must use the ``remote-caller`` profile, whose
     target is the gateway's data directory; ``actor`` is who a call without its own
@@ -45,7 +47,7 @@ def build_gateway_host(
     if context.profile != "remote-caller":
         raise ValueError("A gateway host runs on the remote-caller profile")
     name = f"gateway-{route}"
-    gateway = Gateway(github, config, state, route, clock, contains)
+    gateway = Gateway(github, config, state, route, clock, contains, inspect)
     host = CommandHost(name, context, actor=actor)
     for command, handler in make_commands(route, lambda: gateway, name).items():
         host.register(command, handler, POLICIES[command])

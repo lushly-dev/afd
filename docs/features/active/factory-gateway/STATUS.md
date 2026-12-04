@@ -908,7 +908,8 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
     its own record~~ (done 2026-11-29, below). ~~On the lane host, restart the lane on that
     build first~~ (done, below): a lane still running older code compares `FACTORY_LANE_HOST`
     with its host name and stops once the probe rewrites it. A retired machine that will not probe again keeps its record until someone
-    deletes it (`git push origin :refs/factory/hosts/<name>`), and GitHub may keep the deleted
+    deletes it (since 2026-12-04, the owner route's `ref-delete` of `refs/factory/hosts/<name>`,
+    [#3851](https://github.com/lushly-dev/afd/issues/3851)), and GitHub may keep the deleted
     refs' commits reachable for a while. A drain set to a machine's host name before it
     probed writes that name to `FACTORY_LANE_HOST` when it completes; that machine's next
     probe moves it to the alias.
@@ -1005,8 +1006,10 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   Removed `real_world.py` from `door.allow` in `process.json`. Fixed `GitHubApp.check_runs`
   sorting so a newly queued re-run with `started_at: None` is not shadowed by an older cancelled
   run (`#3292`). Follow-ups filed under `#1550`: queue-ref deletion and handoff inbox/ejection
-  refs ([#3608](https://github.com/lushly-dev/afd/issues/3608); host-record refs move to
-  `lane-heartbeat` in [#3467](https://github.com/lushly-dev/afd/issues/3467)) and Actions
+  refs ([#3608](https://github.com/lushly-dev/afd/issues/3608); host-record refs were expected
+  to move to `lane-heartbeat` in [#3467](https://github.com/lushly-dev/afd/issues/3467), which
+  did not move them; superseded 2026-12-04: they go through `ref-publish` and `ref-delete`,
+  [#3851](https://github.com/lushly-dev/afd/issues/3851)) and Actions
   workflow reruns ([#3609](https://github.com/lushly-dev/afd/issues/3609), `needs:decision` on
   `actions: write` App permission). Note: deploy the updated gateway code to the gateway host
   before running the live factory lane on this port.
@@ -1239,6 +1242,34 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
     `~/factory-gateway-data.tar`, `~/gateway.json`, `/var/lib/factory-gateway.before-import-*` and
     `~/.config/factory-gateway/owner.token.before-import-*` on the Linux lane host, and remove the
     always-on Mac's old install (keeping `~/.config/factory-gateway` while it calls the gateway).
+- 2026-12-04: Three route gaps from AFD's measured run and Lushly's exit run, closed in one
+  pull request (built and tested against the fake GitHub and real git; not yet deployed to the
+  gateway host, so none has run live).
+  - **Follow-ups and closing ([#4043](https://github.com/lushly-dev/afd/issues/4043)).** The cell
+    route gains `issue-create`, limited to a keyed follow-up: a `dedupe_key`, and a `parent` or
+    the `needs:repro` label (`NOT_A_FOLLOW_UP` otherwise). The foreman and owner gain
+    `issue-state`, which closes an issue with a reason (`completed`, `not_planned`, `duplicate`)
+    or reopens it; the journal keeps its direction (`state`) for the audit.
+  - **Host records ([#3851](https://github.com/lushly-dev/afd/issues/3851)).** `ref-publish` and
+    `ref-delete` take `refs/factory/hosts/<alias>` (`host.json` only, its `id` the alias, at most
+    16 KiB) on `session`, `foreman`, `lane` and `owner`; the session route gains `ref-delete` and
+    the foreman `ref-publish` for them. Each record is bound in the gateway's state to the
+    machine the first writer's token names (the actor after `@`), so another machine's record
+    is `FORBIDDEN`, except to the owner; a record pushed before this change is taken by the
+    first machine that writes it. `CliGit.publish_host_record` and `delete_host_record` call the
+    gateway and fail closed with `GATEWAY_UNAVAILABLE`; no `git push` remains for factory refs.
+    #3467 never moved them, as the 2026-11-30 entry expected.
+  - **UX captures ([#3963](https://github.com/lushly-dev/afd/issues/3963), the gateway's half).**
+    `evidence-publish` on `cell`, `session` and `owner` publishes an uploaded capture commit to
+    `refs/evidence/issue-<n>` for the holder of that issue's claim, after reading it from the
+    mirror (flat PNG, JPEG, WebP and GIF matching their type, 5 MiB each and 20 MiB in all, an
+    optional secret-scanned `README.md`, its only parent the ref's tip). Open: Lushly's
+    `pr-evidence.mjs` and the lane's `refs/notes/lushly-web-bundle` push, in Lushly.
+  - **Owner steps:** deploy the gateway at this change before a cell files a follow-up or a
+    machine probes on a build with it: a probe against the running gateway is refused
+    (`REF_NOT_ALLOWED`) and fails closed. Each machine's token must name its machine
+    (`<role>@<machine>`) for the lane and a session on one machine to share its record's
+    binding.
 
 ## Follow-ups not yet issues
 

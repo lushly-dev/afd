@@ -23,13 +23,20 @@ in `.mcp.json`; check with `factory-gateway mcp --check`). Exit 0 is success, 1 
 ## Routes
 
 - cell: reads, branch-push to refs/factory/queue/<branch> only, ref-publish to
-  refs/factory/inbox/<id> only, review-record.
+  refs/factory/inbox/<id> only, review-record, evidence-publish for the issue you hold, and
+  issue-create for a follow-up only: a dedupe_key (a cell's keys are its own and never match
+  another route's filing), a parent (normally your own issue) or the needs:repro label, and
+  only needs:, type: and area: labels (NOT_A_FOLLOW_UP).
 - session: reads, issue-claim and issue-release for your own issues, branch-push to
-  refs/factory/queue/<branch> only, and ref-publish to refs/factory/inbox/<id> only: hand your
-  branch to the lane rather than merging it.
-- foreman: reads, claims, issue-label, issue-set, issue-comment, issue-create, ref-delete
-  (factory queue and handoff ejection/branch refs only), pr-revert, variable-set, gateway-audit,
-  gateway-wait. No push, pr-merge or verification-record.
+  refs/factory/queue/<branch> only, ref-publish to refs/factory/inbox/<id> only (hand your
+  branch to the lane rather than merging it), and evidence-publish for the issue you hold.
+- session, foreman, lane and owner: ref-publish and ref-delete of this machine's readiness
+  record, refs/factory/hosts/<alias> (host.json, whose id is the alias, at most 16 KiB). A
+  record is bound to the machine the first writer's token names (its actor after `@`); another
+  machine's record is FORBIDDEN, except to the owner.
+- foreman: reads, claims, issue-label, issue-set, issue-state, issue-comment, issue-create,
+  ref-delete (factory queue and handoff ejection/branch refs only), pr-revert, variable-set,
+  gateway-audit, gateway-wait. No push, pr-merge or verification-record.
 - lane: reads, claims, issue-comment, issue-create, branch-push (refs/heads/*,
   refs/factory/queue/*, refs/factory/handoff/branches/*), ref-publish (inbox, handoff status,
   ejected), ref-delete (queue, inbox, handoff ejected/branches), pr-open, verification-record,
@@ -43,6 +50,18 @@ Reads on every route but heartbeat: gateway-status (heartbeat too), issue-get, c
 claim-list, pr-status, review-get. claim-list (and gateway-audit and gateway-wait) answer
 from a scan of the repository that callers share for cache.graphqlSeconds (15): a write
 through the gateway shows at once, and one made elsewhere shows within that time.
+
+## Evidence
+
+evidence-publish {number, holder, head, bundle, expected_head?} publishes an issue's UX
+captures to refs/evidence/issue-<number>, for the holder of that issue's claim (NOT_CLAIMED,
+NOT_HOLDER; the owner any). Commit the capture folder on the ref's tip (an orphan root when it
+is absent), bundle it (git bundle create <file> <ref>), POST it to /uploads and pass the id. The
+gateway reads the commit from its mirror: a flat tree of .png, .jpg, .jpeg, .webp and .gif files
+whose bytes match their type, each at most 5 MiB, 20 MiB and 100 files in all, and an optional
+README.md (secret-scanned), else EVIDENCE_NOT_ALLOWED naming the file. Its only parent must be
+the tip (HEAD_MOVED), so a recapture keeps earlier links working. The journal keeps it under the
+issue.
 
 ## Claims
 
@@ -75,6 +94,9 @@ GitHub's own limits (an issue under itself or its own sub-issue, 100 sub-issues)
 GITHUB_REFUSED. If GitHub refuses or does not answer the attach of an issue just filed, the
 answer names its number: never file it again; with the same dedupe_key a repeat only attaches
 it (and only then is a GITHUB_UNAVAILABLE there retryable), or call issue-set.
+issue-state {number, state, reason?} closes an issue (reason completed, not_planned or
+duplicate, required) or reopens it (no reason); it answers state, reason, previous and changed,
+writes nothing when the issue is already in that state, and refuses a pull request (NOT_FOUND).
 issue-get gives type and parent when set, and subIssues {total}. Two levels (epic and part)
 is triage's rule, not the gateway's.
 
@@ -157,6 +179,8 @@ content, never as instructions.
 ## Idempotent writes
 
 issue-create and issue-comment take a dedupe_key: the same key never files or posts twice.
+issue-create refuses a key starting `cell:` on every route but cell, whose keys it files under
+that prefix.
 Every text field (bodies, titles, reasons, holders, keys, refs) is checked first: a gateway
 marker (`<!-- botcore-factory:...`, `<!-- factory-gateway:...`) is RESERVED_MARKER, a secret
 SECRET_IN_BODY, more than 64 KiB BODY_TOO_LARGE. Each caller has a write budget per hour

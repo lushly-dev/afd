@@ -139,6 +139,7 @@ class Gateway:
         route: str,
         clock: Callable[[], datetime] | None = None,
         contains: Callable[[str, str, str], bool] | None = None,
+        inspect: Callable[[str, str, int, int], dict[str, Any] | None] | None = None,
     ) -> None:
         #: One cache per process: the server wraps its port once and every route shares it.
         self.scans = (
@@ -156,6 +157,10 @@ class Gateway:
         #: repository's mirror. Without it (the fake GitHub's fixtures) an upload's
         #: ``ancestors`` list stands in; an upload the server reads never carries one.
         self._contains = contains
+        #: ``inspect(repo, head, max_read_bytes, max_total_bytes)``: a commit's parents and
+        #: top-level tree, read from the repository's mirror (``uploads.mirror_commit``); None
+        #: without a mirror.
+        self.inspect = inspect
 
     # ── shared rules ──────────────────────────────────────────────────────
 
@@ -911,29 +916,8 @@ class Gateway:
                 f"{service_refs.HANDOFF_BRANCH_PREFIX}<branch>",
                 ref=ref,
             )
-        upload = self.state.get("uploads", {}).get(bundle)
-        expires = parse_time(upload.get("expiresAt")) if upload else None
-        if upload is None or (expires and expires <= self.now()):
-            raise refuse(
-                "UPLOAD_NOT_FOUND",
-                f"No live upload {bundle}; an upload lasts an hour",
-                "Upload the bundle to POST /uploads on this route and pass the id it returns",
-            )
-        if upload.get("repo", repo) != repo:
-            raise refuse(
-                "UPLOAD_NOT_FOUND",
-                f"Upload {bundle} is for {upload['repo']}, not {repo}",
-                f"Upload the bundle to /uploads?repo={repo} and pass that id",
-            )
-        self._owns_upload(bundle, upload)
-        if head not in upload.get("heads", []):
-            raise refuse(
-                "HEAD_NOT_IN_BUNDLE",
-                f"Bundle {bundle} does not contain {head}; nothing was pushed",
-                "Create the bundle from the head you push (git bundle create <file> <branch>), "
-                "upload it and call again",
-            )
-        self._credit(repo, bundle, upload, head)
+        upload = self.upload_or_refuse(repo, bundle, head)
+        self.credit(repo, bundle, upload, head)
         current = self.github.ref(repo, ref)
         ref_key = f"{repo}:{ref}"
         pushed_refs = dict(self.state.get("pushedRefs", {}))
@@ -1023,12 +1007,7 @@ class Gateway:
                 self.state.put("pushedRefs", pushed_refs)
             # Reconcile any recorded review check whose publication failed on an earlier try.
             published = self._publish_review(repo, head, reconcile=True)
-        # Mark the upload consumed so completed pushes do not exhaust MAX_LIVE_UPLOADS while
-        # keeping the upload record readable for idempotent retries until expiry.
-        uploads_map = dict(self.state.get("uploads", {}))
-        if bundle in uploads_map and not uploads_map[bundle].get("consumed"):
-            uploads_map[bundle] = {**uploads_map[bundle], "consumed": True}
-            self.state.put("uploads", uploads_map)
+        self.consume_upload(bundle)
         return success(
             {
                 "ref": ref,
@@ -1285,6 +1264,40 @@ class Gateway:
             return self._contains(repo, head, current)
         return current in set(upload.get("ancestors", []))
 
+    def consume_upload(self, bundle: str) -> None:
+        """Mark the upload consumed so completed pushes do not exhaust MAX_LIVE_UPLOADS while
+        keeping the upload record readable for idempotent retries until expiry."""
+        uploads_map = dict(self.state.get("uploads", {}))
+        if bundle in uploads_map and not uploads_map[bundle].get("consumed"):
+            uploads_map[bundle] = {**uploads_map[bundle], "consumed": True}
+            self.state.put("uploads", uploads_map)
+
+    def upload_or_refuse(self, repo: str, bundle: str, head: str) -> dict[str, Any]:
+        """The caller's own live upload ``bundle`` for ``repo``, which carries ``head``."""
+        upload: dict[str, Any] | None = self.state.get("uploads", {}).get(bundle)
+        expires = parse_time(upload.get("expiresAt")) if upload else None
+        if upload is None or (expires and expires <= self.now()):
+            raise refuse(
+                "UPLOAD_NOT_FOUND",
+                f"No live upload {bundle}; an upload lasts an hour",
+                "Upload the bundle to POST /uploads on this route and pass the id it returns",
+            )
+        if upload.get("repo", repo) != repo:
+            raise refuse(
+                "UPLOAD_NOT_FOUND",
+                f"Upload {bundle} is for {upload['repo']}, not {repo}",
+                f"Upload the bundle to /uploads?repo={repo} and pass that id",
+            )
+        self._owns_upload(bundle, upload)
+        if head not in upload.get("heads", []):
+            raise refuse(
+                "HEAD_NOT_IN_BUNDLE",
+                f"Bundle {bundle} does not contain {head}; nothing was pushed",
+                "Create the bundle from the head you push (git bundle create <file> <branch>), "
+                "upload it and call again",
+            )
+        return upload
+
     def _owns_upload(self, bundle: str, upload: dict[str, Any]) -> None:
         """An upload is pushed by the route and caller that made it; the owner may push any."""
         if self.route == "owner":
@@ -1298,7 +1311,7 @@ class Gateway:
                 "Upload your own bundle on your route and push with the id it returns",
             )
 
-    def _credit(self, repo: str, bundle: str, upload: dict[str, Any], head: str) -> None:
+    def credit(self, repo: str, bundle: str, upload: dict[str, Any], head: str) -> None:
         """Refuse a push that would add a commit someone other than the owner authored.
 
         The upload route reads the bundle's commits and their authors from the bundle itself,

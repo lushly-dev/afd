@@ -442,7 +442,8 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
 - `lane_run(steps?)` -> the loop in the foreground, for debugging the lane itself. Refuses as
   `lane_start` does.
 - `lane_host_probe()` -> `record {id, name, cores, memoryGb, freeDiskGb, missing[], measured,
-  suggestedSlots, probedAt}`, published to `refs/factory/hosts/<id>` on origin; `id` is the
+  suggestedSlots, probedAt}`, published to `refs/factory/hosts/<id>` on origin through the
+  gateway's `ref-publish` (GATEWAY_UNAVAILABLE without one; no `git push`); `id` is the
   machine's alias (FACTORY_MACHINE_ALIAS, else ~/.config/factory/machine-alias), never its host
   name. `measured` and `suggestedSlots` are computed from local solo validation memory
   measurements (`hostMeasurement`, with a 4-cores-per-slot floor) when present, falling back to

@@ -1,4 +1,5 @@
-"""Issue types and parents: ``issue-create`` and ``issue-set`` (G1, #2729).
+"""Issue types, parents and state: ``issue-create``, ``issue-set`` (G1, #2729) and
+``issue-state`` (#4043).
 
 ``type`` is a type's name as the organization lists it (``Epic``), matched without regard to
 case; ``parent`` is an issue's number in the same repository, open or closed. Both are checked
@@ -6,6 +7,9 @@ before anything is written, so a refusal leaves nothing behind. Filing with a ``
 GitHub writes, so a retry its ``dedupe_key`` matches sets whichever of the two the issue still
 lacks. GitHub's own limits (an issue as its own parent, a cycle, 100 sub-issues) come back as
 ``GITHUB_REFUSED``; triage's two levels stay the skill's rule.
+
+A cell files only follow-ups to its own work: a flake it could not reproduce (``needs:repro``)
+or a sub-issue, always under a ``dedupe_key`` so a retried cell never files twice.
 """
 
 from __future__ import annotations
@@ -20,6 +24,40 @@ from botcore_factory.gateway.service import DEDUPE, Gateway, Refusal, refuse, un
 
 #: An ``issue-set`` input left out, which leaves that field as it is (``None`` clears it).
 KEEP: Any = object()
+#: The label that marks a cell's filing as a follow-up without a parent.
+FOLLOW_UP_LABEL = "needs:repro"
+#: The labels a cell's follow-up may carry.
+FOLLOW_UP_LABEL_PREFIXES = ("needs:", "type:", "area:")
+#: The prefix a cell's dedupe_key is filed under.
+CELL_KEY_PREFIX = "cell:"
+
+
+def follow_up_or_refuse(labels: list[str], parent: int | None, dedupe_key: str | None) -> None:
+    """A cell's filing must be a keyed follow-up: a sub-issue or a ``needs:repro`` issue, with
+    only the labels triage reads before it plans (never a status or an execution profile, which
+    dispatch would act on)."""
+    other = [label for label in labels if not label.startswith(FOLLOW_UP_LABEL_PREFIXES)]
+    if other:
+        raise refuse(
+            "NOT_A_FOLLOW_UP",
+            f"A cell files follow-ups without {', '.join(other)}",
+            "Leave status, execution and priority to triage: pass only needs:, type: and area: "
+            f"labels, with a dedupe_key and a parent or {FOLLOW_UP_LABEL}",
+            labels=labels,
+            parent=parent,
+        )
+    if dedupe_key and (parent is not None or FOLLOW_UP_LABEL in labels):
+        return
+    raise refuse(
+        "NOT_A_FOLLOW_UP",
+        "A cell files only follow-ups: a sub-issue (parent) or a needs:repro issue, with a "
+        "dedupe_key",
+        "Pass a dedupe_key (for example the branch and the failing step), and either parent "
+        f"(your own issue) or the {FOLLOW_UP_LABEL} label; anything else is the foreman's to "
+        "file",
+        labels=labels,
+        parent=parent,
+    )
 
 
 def known_type(gateway: Gateway, repo: str, name: str) -> str:
@@ -63,8 +101,22 @@ def issue_create(  # noqa: PLR0913 - the command's inputs
     dedupe_key: str | None,
     type: str | None = None,
     parent: int | None = None,
+    *,
+    follow_up_only: bool = False,
 ) -> CommandResult[Any]:
     gateway.repo(repo)
+    if follow_up_only:
+        follow_up_or_refuse(labels, parent, dedupe_key)
+        # Its own namespace: a cell's retry finds only a cell's filing, never completing the
+        # type or parent of an issue another route filed under the same key.
+        dedupe_key = f"{CELL_KEY_PREFIX}{dedupe_key}"
+    elif dedupe_key and dedupe_key.startswith(CELL_KEY_PREFIX):
+        raise refuse(
+            "VALIDATION_ERROR",
+            f"A dedupe_key starting {CELL_KEY_PREFIX!r} is a cell's",
+            "Choose a key without that prefix; cells' follow-ups are filed under it",
+            dedupe_key=dedupe_key,
+        )
     gateway.text(title=title, body=body, dedupe_key=dedupe_key)
     gateway.labels_known(repo, labels)
     kind = known_type(gateway, repo, type) if type is not None else None
@@ -288,5 +340,43 @@ def issue_set(  # noqa: PLR0913 - the command's inputs
             if (assignees is not KEEP or add_assignees is not KEEP)
             else ""
         )
+        + ("" if changed else ", as it was"),
+    )
+
+
+def issue_state(
+    gateway: Gateway, repo: str, number: int, state: str, reason: str | None
+) -> CommandResult[Any]:
+    """Close (with a reason) or reopen an issue; an issue already in ``state`` is left as it is."""
+    gateway.repo(repo)
+    if state == "closed" and reason is None:
+        raise refuse(
+            "VALIDATION_ERROR",
+            "issue-state closing an issue needs a reason",
+            "Pass reason: completed, not_planned or duplicate",
+        )
+    if state == "open" and reason is not None:
+        raise refuse(
+            "VALIDATION_ERROR",
+            "issue-state takes a reason only to close an issue",
+            "Leave reason out to reopen it",
+        )
+    issue = gateway.issue_or_refuse(repo, number)
+    previous = issue.get("state")
+    changed = previous != state
+    if changed:
+        gateway.spend("issue-state")
+        gateway.github.set_issue_state(repo, number, state, reason)
+    verb = "closed" if state == "closed" else "open"
+    # An issue already in that state keeps the reason GitHub has, which no read here returns.
+    return success(
+        {
+            "state": state,
+            "reason": reason if changed else None,
+            "previous": previous,
+            "changed": changed,
+        },
+        reasoning=f"Issue {number} is {verb}"
+        + (f" as {reason}" if changed and reason else "")
         + ("" if changed else ", as it was"),
     )

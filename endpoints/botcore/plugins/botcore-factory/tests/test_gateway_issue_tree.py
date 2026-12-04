@@ -215,3 +215,156 @@ def test_issue_set_counts_each_write_and_is_journaled(run, tmp_path):
     ]
     audit = gateway("owner", "gateway-audit", repo=REPO, issue=102).data["entries"]
     assert [row["command"] for row in audit] == ["issue-set"]
+
+
+# ── #4043: a cell files its follow-up, the foreman closes an issue ──────
+
+
+def _with_repro(run):
+    labels = [*fixture()["labels"], "needs:repro"]
+    return run(labels=labels)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"labels": ["needs:repro"]},
+        {"parent": 101},
+    ],
+)
+def test_a_cell_files_a_keyed_follow_up_and_the_journal_shows_it(run, extra):
+    gateway = _with_repro(run)
+    filing = {"repo": REPO, "title": "Flaky step", "body": "B", "dedupe_key": "cell-921-flake"}
+    result = gateway("cell", "issue-create", **filing, **extra)
+    assert result.success and result.data["created"] is True, result.error
+    number = result.data["number"]
+    again = gateway("cell", "issue-create", **filing, **extra)
+    assert again.data == {**result.data, "created": False}
+    entry = [
+        e
+        for e in read_journal(gateway.directory / "state" / "journal")
+        if e.command == "issue-create"
+    ][-1]
+    assert entry.actor.id.startswith("cell")
+    assert issue(gateway, number)["title"] == "Flaky step"
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"labels": ["needs:repro"]},  # No dedupe_key.
+        {"dedupe_key": "k", "labels": ["status:triage"]},  # Neither parent nor needs:repro.
+        {"dedupe_key": "k"},
+    ],
+)
+def test_a_cell_files_nothing_but_a_keyed_follow_up(run, extra):
+    gateway = _with_repro(run)
+    before = len(gateway.github()["issues"])
+    result = gateway("cell", "issue-create", repo=REPO, title="T", body="B", **extra)
+    assert result.error.code == "NOT_A_FOLLOW_UP"
+    assert "dedupe_key" in result.error.suggestion and "needs:repro" in result.error.suggestion
+    assert len(gateway.github()["issues"]) == before
+    # The foreman's filing keeps no such rule.
+    assert gateway("foreman", "issue-create", repo=REPO, title="T", body="B").success
+
+
+def test_issue_state_is_the_foreman_s_and_the_owner_s_only(run):
+    gateway = run()
+    for route in ("lane", "cell", "session", "heartbeat"):
+        result = gateway(route, "issue-state", repo=REPO, number=101, state="closed")
+        assert result.error.code == "COMMAND_NOT_FOUND", route
+    assert gateway("owner", "issue-state", repo=REPO, number=101, state="open").success
+
+
+def test_the_foreman_closes_and_reopens_an_issue_and_the_journal_shows_it(run):
+    gateway = run()
+    closed = gateway(
+        "foreman", "issue-state", repo=REPO, number=104, state="closed", reason="completed"
+    )
+    assert closed.data == {
+        "state": "closed",
+        "reason": "completed",
+        "previous": "open",
+        "changed": True,
+    }
+    assert (issue(gateway, 104)["state"], issue(gateway, 104)["stateReason"]) == (
+        "closed",
+        "completed",
+    )
+    again = gateway(
+        "foreman", "issue-state", repo=REPO, number=104, state="closed", reason="completed"
+    )
+    assert again.data["changed"] is False and "as it was" in again.reasoning
+    reopened = gateway("foreman", "issue-state", repo=REPO, number=104, state="open")
+    assert reopened.data["previous"] == "closed" and issue(gateway, 104)["state"] == "open"
+    writes = [
+        e
+        for e in read_journal(gateway.directory / "state" / "journal")
+        if e.command == "issue-state"
+    ]
+    assert [e.input["state"] for e in writes] == ["closed", "closed", "open"]
+    assert "issue-state" in gateway("foreman", "gateway-status").data["writes"]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "code"),
+    [
+        ({"number": 101, "state": "closed"}, "VALIDATION_ERROR"),
+        ({"number": 101, "state": "open", "reason": "completed"}, "VALIDATION_ERROR"),
+        ({"number": 999, "state": "closed", "reason": "not_planned"}, "NOT_FOUND"),
+        ({"number": 47, "state": "closed", "reason": "completed"}, "NOT_FOUND"),  # A PR.
+    ],
+)
+def test_issue_state_refuses_before_it_writes(run, arguments, code):
+    gateway = run()
+    before = gateway.github()
+    result = gateway("foreman", "issue-state", repo=REPO, **arguments)
+    assert result.error.code == code
+    assert gateway.github() == before
+
+
+def test_a_cell_s_key_never_completes_another_route_s_filing(run):
+    gateway = _with_repro(run)
+    foreman = gateway("foreman", "issue-create", repo=REPO, title="T", body="B", dedupe_key="k")
+    filed = foreman.data["number"]
+    cell = gateway(
+        "cell", "issue-create", repo=REPO, title="T", body="B", dedupe_key="k", parent=101
+    )
+    assert cell.data["created"] is True and cell.data["number"] != filed
+    assert issue(gateway, filed)["parent"] is None
+
+
+def test_an_issue_already_closed_answers_no_reason_and_the_audit_tells_close_from_reopen(run):
+    gateway = run()
+    arguments = {"repo": REPO, "number": 104}
+    assert gateway("foreman", "issue-state", **arguments, state="closed", reason="completed")
+    again = gateway("foreman", "issue-state", **arguments, state="closed", reason="duplicate")
+    assert again.data["changed"] is False and again.data["reason"] is None
+    assert gateway("foreman", "issue-state", **arguments, state="open").success
+    audit = gateway("foreman", "gateway-audit", repo=REPO, issue=104)
+    rows = [row for row in audit.data["entries"] if row["command"] == "issue-state"]
+    assert [row.get("state") for row in rows] == ["closed", "closed", "open"]
+
+
+@pytest.mark.parametrize("label", ["status:planned", "priority:1"])
+def test_a_cell_s_follow_up_carries_no_label_dispatch_acts_on(run, label):
+    gateway = _with_repro(run)
+    before = len(gateway.github()["issues"])
+    result = gateway(
+        "cell",
+        "issue-create",
+        repo=REPO,
+        title="T",
+        body="B",
+        dedupe_key="k",
+        labels=["needs:repro", label],
+    )
+    assert result.error.code == "NOT_A_FOLLOW_UP" and label in result.error.message
+    assert len(gateway.github()["issues"]) == before
+
+
+def test_no_other_route_files_under_a_cell_s_key(run):
+    gateway = run()
+    for route in ("foreman", "lane", "owner"):
+        result = gateway(route, "issue-create", repo=REPO, title="T", body="B", dedupe_key="cell:k")
+        assert result.error.code == "VALIDATION_ERROR", route

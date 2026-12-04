@@ -184,7 +184,13 @@ sudo -u $SVC $GW/factory-gateway-admin token issue \
 ```
 
 `--kind` is `human`, `agent` or `service`; `--actor` is the name the journal records for every
-write the token makes. Move a token to another machine over SSH, never through chat or a pull
+write the token makes. Name every `session`, `foreman` and `lane` token on one machine
+`<role>@<machine>`, with the same `<machine>` (as above, `$(hostname -s)`): the gateway binds a
+machine's host record (`refs/factory/hosts/<alias>`) to the part after `@` of the first token that
+writes it, so a token naming another machine, or none, is refused that record (`FORBIDDEN`) and
+the probe or the lane's capacity measurement stops there. The owner route writes any record and
+binds none; delete a wrongly bound record on it (`ref-delete`) and the machine's next probe binds
+it again ([#3851](https://github.com/lushly-dev/afd/issues/3851)). Move a token to another machine over SSH, never through chat or a pull
 request.
 
 When `lane-start` launches the detached `botcore_factory.lane_main` process from a foreman shell,
