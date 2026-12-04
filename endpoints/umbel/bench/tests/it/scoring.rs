@@ -191,6 +191,15 @@ fn the_report_is_written_under_the_cache_directory() {
     let read: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(read, report);
+
+    // Two models' runs that start in one second are two files.
+    let mut with_model = report;
+    with_model["model"] = serde_json::json!({ "id": "potion-base-8m" });
+    assert_eq!(
+        run::write_report(dir.path(), Side::Dev, &with_model).unwrap(),
+        dir.path()
+            .join("reports/dev-20010203T040506Z-potion-base-8m.json")
+    );
 }
 
 #[test]

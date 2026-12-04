@@ -311,7 +311,8 @@ pub fn summary(report: &Value, path: &Path) -> Value {
     summary
 }
 
-/// Writes `report` under `cache/reports/` and returns its path.
+/// Writes `report` under `cache/reports/` and returns its path, which names the side, the start and
+/// the model of a run that had one.
 pub fn write_report(cache: &Path, side: Side, report: &Value) -> Result<PathBuf, BenchError> {
     let dir = cache.join("reports");
     let unwritable = |error: std::io::Error| {
@@ -330,7 +331,11 @@ pub fn write_report(cache: &Path, side: Side, report: &Value) -> Result<PathBuf,
         .and_then(Value::as_str)
         .unwrap_or("unknown")
         .replace([':', '-'], "");
-    let path = dir.join(format!("{}-{stamp}.json", side.as_str()));
+    let model = report
+        .pointer("/model/id")
+        .and_then(Value::as_str)
+        .map_or_else(String::new, |id| format!("-{id}"));
+    let path = dir.join(format!("{}-{stamp}{model}.json", side.as_str()));
     let text = serde_json::to_string_pretty(report)
         .map_err(|error| BenchError::new("REPORT_UNWRITABLE", error.to_string(), "Report this"))?;
     std::fs::write(&path, text + "\n").map_err(unwritable)?;

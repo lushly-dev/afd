@@ -15,8 +15,10 @@ use serde_json::{Value, json};
 use umbel_bench::BenchError;
 use umbel_bench::dataset::{self, Loaded, Units};
 use umbel_bench::driver::{self, run_question};
+use umbel_bench::gate::{self, GateRecord, GateSource, Meaning};
 use umbel_bench::heldout::{self, HeldOutRun, RUN_FORMAT};
 use umbel_bench::ideas_run::{self, IdeasTally};
+use umbel_bench::models::{CheckedModel, ModelPin, ModelPins};
 use umbel_bench::pins::{DatasetPin, Pins, default_cache_dir, sha256_file, verify_file};
 use umbel_bench::probes::{self, Target};
 use umbel_bench::run::{self, Row, RunOptions, Side, Stamp, Tally};
@@ -71,6 +73,11 @@ enum Command {
         /// Dev only: run the first this many dev questions, or pairs, for a quick look.
         #[arg(long, visible_alias = "max-pairs")]
         max_questions: Option<usize>,
+        /// ideas-match only: measure `fused` with this model of models.toml. Dev measures the
+        /// model's gate and keeps it; held-out is served by dev's gate. --umbel must be built with
+        /// `--features embed-static`.
+        #[arg(long)]
+        model: Option<String>,
     },
     /// Write a store-records-eval probes file from labelled pairs in the format of phase 0 of the
     /// Ideas plan and a map from each statement's own id to its stored record. Every path lies
@@ -247,6 +254,7 @@ fn run(command: Command) -> Result<Value, BenchError> {
             split,
             show_failures,
             max_questions,
+            model,
         } => {
             let options = RunOptions {
                 side: match split {
@@ -256,7 +264,7 @@ fn run(command: Command) -> Result<Value, BenchError> {
                 show_failures,
                 max_questions,
             };
-            run_benchmark(&pins, &data, &umbel, options)
+            run_benchmark(&pins, &data, &umbel, options, model.as_deref())
         }
     }
 }
@@ -267,8 +275,10 @@ fn run_benchmark(
     args: &DataArgs,
     umbel: &Path,
     options: RunOptions,
+    model: Option<&str>,
 ) -> Result<Value, BenchError> {
     run::check_options(&options)?;
+    let pin = model.map(|id| model_pin(id, &args.dataset)).transpose()?;
     let binary = driver::check_binary(umbel)?;
     let (dataset, paths) = resolve(pins, args)?;
     let spec = split::current(&dataset.id)?;
@@ -303,6 +313,7 @@ fn run_benchmark(
             "Pass the built umbel-first-party binary with --umbel",
         )
     })?;
+    let model = pin.as_ref().map(checked_model).transpose()?;
     let mut stamp = Stamp {
         commit: checkout.as_ref().map(|checkout| checkout.commit.clone()),
         dirty: checkout.as_ref().map(|checkout| checkout.dirty),
@@ -314,12 +325,30 @@ fn run_benchmark(
         show_failures: options.show_failures,
         after_failures_read: false,
     };
+    let dev_gate = match (&model, options.side) {
+        (Some(model), Side::HeldOut) => {
+            let record = gate::read(&gate::gate_path(&cache, spec.version, &model.pin))?;
+            record.check(spec, &loaded.digest, &model.pin, &stamp.binary_sha256)?;
+            Some(record)
+        }
+        _ => None,
+    };
+    let meaning = model
+        .as_ref()
+        .map(|model| {
+            GateSource::for_side(options.side, &committed, dev_gate.as_ref())
+                .map(|gate| Meaning { model, gate })
+        })
+        .transpose()?;
+    if let Some(meaning) = &meaning {
+        ideas_run::check_meaning(&binary, meaning)?;
+    }
     let recorded = match options.side {
         Side::HeldOut => Some(begin_held_out(
             &cache,
             spec,
-            &dataset.id,
             command,
+            model.as_ref().map(|model| model.pin.id.clone()),
             &mut stamp,
         )?),
         Side::Dev => None,
@@ -328,7 +357,22 @@ fn run_benchmark(
     let report = match &loaded.units {
         Units::LongMemEval(_) => recall_run(&binary, &loaded, &committed, options, stamp, dataset)?,
         Units::Paws { .. } | Units::Tapaco(_) => {
-            match_run(&binary, &loaded, &committed, options, stamp, dataset)?
+            let (report, gate) = match_run(
+                &binary,
+                &loaded,
+                &committed,
+                options,
+                stamp,
+                meaning.as_ref(),
+            )?;
+            // A part of dev is a quick look, and not what held-out is gated on.
+            if let (Some(model), Some(gate), None) = (&model, gate, options.max_questions)
+                && options.side == Side::Dev
+            {
+                let path = gate::gate_path(&cache, spec.version, &model.pin);
+                gate::write(&path, &gate)?;
+            }
+            report
         }
     };
     let written = run::write_report(&cache, options.side, &report)?;
@@ -345,8 +389,8 @@ fn run_benchmark(
 fn begin_held_out(
     cache: &Path,
     spec: &SplitSpec,
-    dataset: &str,
     command: &str,
+    model: Option<String>,
     stamp: &mut Stamp,
 ) -> Result<Value, BenchError> {
     let runs_path = heldout::runs_path();
@@ -359,12 +403,13 @@ fn begin_held_out(
     })?;
     let record = HeldOutRun {
         format: RUN_FORMAT.to_owned(),
-        dataset: dataset.to_owned(),
+        dataset: spec.dataset.to_owned(),
         split_version: spec.version,
         command: command.to_owned(),
         commit: stamp.commit.clone().unwrap_or_default(),
         binary_sha256: stamp.binary_sha256.clone(),
         dataset_sha256: stamp.dataset_sha256.clone(),
+        model,
         show_failures: stamp.show_failures,
         started_at: stamp.started_at.clone(),
     };
@@ -446,33 +491,70 @@ fn recall_run(
     }))
 }
 
-/// The `ideas-match` run: one fresh workspace for the side, whose haystack is every side A.
+/// The pinned model `id`, for a dataset of pairs. Reads no file, so a wrong flag is refused first.
+fn model_pin(id: &str, dataset: &str) -> Result<ModelPin, BenchError> {
+    if dataset == "longmemeval-s" {
+        return Err(BenchError::new(
+            "FLAG_NOT_APPLICABLE",
+            "--model applies to ideas-match: memory-recall has no meaning lane",
+            "Leave out --model with longmemeval-s",
+        ));
+    }
+    ModelPins::builtin()?.model(id).cloned()
+}
+
+/// The model, its files checked.
+fn checked_model(pin: &ModelPin) -> Result<CheckedModel, BenchError> {
+    let dir = pin.default_dir().ok_or_else(|| {
+        BenchError::new(
+            "DATASET_PATH_UNKNOWN",
+            "neither XDG_CACHE_HOME nor HOME gives an absolute cache directory",
+            "Set XDG_CACHE_HOME to an absolute directory",
+        )
+    })?;
+    pin.check(&dir)
+}
+
+/// The `ideas-match` run: one fresh workspace for the side, whose haystack is every side A. With a
+/// model on dev, the gate it measured comes back too.
 fn match_run(
     binary: &Path,
     loaded: &Loaded,
     committed: &SplitFile,
     options: RunOptions,
     mut stamp: Stamp,
-    dataset: &DatasetPin,
-) -> Result<Value, BenchError> {
+    meaning: Option<&Meaning<'_>>,
+) -> Result<(Value, Option<GateRecord>), BenchError> {
     let pairs = loaded.pairs(committed, options.side).unwrap_or_default();
     let keep = options
         .max_questions
         .unwrap_or(pairs.len())
         .min(pairs.len());
     let chosen: Vec<&umbel_bench::pairs::Pair> = pairs[..keep].iter().collect();
-    let outcome = ideas_run::run_side(binary, &chosen, &mut |done| {
+    let outcome = ideas_run::run_side_with(binary, &chosen, meaning, &mut |done| {
         eprintln!("umbel-bench: {done}");
     })?;
     stamp.finished_at = run::rfc3339(SystemTime::now());
-    Ok(ideas_run::report(&IdeasTally {
-        dataset: &dataset.id,
+    let model = meaning.map(|meaning| &meaning.model.pin);
+    let gate = match (&outcome.gate, model) {
+        (Some(gate), Some(model)) if gate.measured_here => Some(GateRecord::new(
+            split::current(&committed.dataset)?,
+            model,
+            &stamp,
+            gate.report.clone(),
+        )),
+        _ => None,
+    };
+    let report = ideas_run::report(&IdeasTally {
+        dataset: &committed.dataset,
         side: options.side,
         stamp,
         on_side: pairs.len(),
         not_run: pairs.len() - keep,
+        model,
         outcome,
-    }))
+    });
+    Ok((report, gate))
 }
 
 fn dataset_list(pins: &Pins) -> Value {

@@ -4,21 +4,25 @@
 //! Umbel's `tests/it/records_scale.rs`, because it needs a built binary. Build one, then run:
 //!
 //! ```sh
-//! cargo build --release --locked -p umbel-first-party
+//! cargo build --release --locked -p umbel-first-party --features embed-static
 //! cargo test --locked -p umbel-bench --test it end_to_end -- --ignored --nocapture
 //! ```
 //!
 //! It looks for the binary at `BENCH_UMBEL_BIN`, then `target/release/umbel-first-party`, then
-//! `target/debug/umbel-first-party`. No dataset is read: every session is invented.
+//! `target/debug/umbel-first-party`. No dataset is read: every session is invented. The test with a
+//! model needs that feature and `potion-base-8m` downloaded, as the README's Models section says.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::json;
 use umbel_bench::driver::run_question;
-use umbel_bench::ideas_run::{Excluded, run_side};
+use umbel_bench::gate::{GATE_FORMAT, GateRecord, GateSource, Meaning};
+use umbel_bench::ideas_run::{Excluded, check_meaning, lane_served, run_side, run_side_with};
 use umbel_bench::longmemeval::parse;
+use umbel_bench::models::ModelPins;
 use umbel_bench::pairs::{Kind, Pair};
+use umbel_bench::split;
 
 fn binary() -> PathBuf {
     if let Some(path) = std::env::var_os("BENCH_UMBEL_BIN") {
@@ -320,5 +324,86 @@ fn pairs_run_through_a_real_binary() {
         pairs
             .iter()
             .all(|pair| pair.a.chars().count() <= 600 || pair.id == "p5")
+    );
+}
+
+/// Invented pairs through a real binary with a model: the gate is measured on them as dev pairs,
+/// and the host serves what its rule says. Then the same report with counts that pass, copied into
+/// a fresh workspace as a held-out run does it: the host's binding checks accept it and serve
+/// `fused`. One bound to another k is refused before anything runs.
+#[test]
+#[ignore = "needs an umbel-first-party built with embed-static, and potion-base-8m downloaded"]
+fn a_gate_measured_on_dev_is_served_when_copied() {
+    let binary = binary();
+    let pins = ModelPins::builtin().unwrap();
+    let pin = pins.model("potion-base-8m").unwrap();
+    let model = pin.check(&pin.default_dir().unwrap()).unwrap();
+    let spec = split::current("tapaco-en").unwrap();
+    let committed = split::committed(spec).unwrap();
+    let pairs: Vec<Pair> = committed
+        .dev
+        .iter()
+        .take(60)
+        .enumerate()
+        .map(|(n, id)| {
+            invented_pair(
+                id,
+                &format!("Garden bed {n} needs mulch before the frost."),
+                &format!("Before the frost, cover bed {n} with mulch."),
+                Kind::Paraphrase,
+            )
+        })
+        .collect();
+    let chosen: Vec<&Pair> = pairs.iter().collect();
+    let dev = Meaning {
+        model: &model,
+        gate: GateSource::Measure(&committed),
+    };
+    check_meaning(&binary, &dev).unwrap();
+    let outcome = run_side_with(&binary, &chosen, Some(&dev), &mut |_| {}).unwrap();
+    let measured = outcome.gate.unwrap();
+    assert!(measured.measured_here);
+    assert_eq!(measured.report["n"], 60);
+    assert_eq!(measured.report["leaks"], 0);
+    let found = measured.report["hits"]["words"]["20"].as_u64().unwrap();
+    assert!(found > 0, "the reader reads the captured ideas");
+    let lane = if measured.report["passed"] == true {
+        "fused"
+    } else {
+        "words"
+    };
+    assert_eq!(lane_served(&outcome.counts), lane);
+
+    let mut record = GateRecord {
+        format: GATE_FORMAT.into(),
+        dataset: spec.dataset.into(),
+        dataset_sha256: "0".repeat(64),
+        split_version: spec.version,
+        model: pin.id.clone(),
+        model_sha256: pin.digest(),
+        commit: None,
+        binary_sha256: "1".repeat(64),
+        report: measured.report,
+    };
+    record.report["hits"]["words"]["k"] = json!(0);
+    record.report["hits"]["fused"]["k"] = json!(60);
+    let held_out = Meaning {
+        model: &model,
+        gate: GateSource::Copied(&record),
+    };
+    check_meaning(&binary, &held_out).unwrap();
+    let outcome = run_side_with(&binary, &chosen, Some(&held_out), &mut |_| {}).unwrap();
+    assert_eq!(lane_served(&outcome.counts), "fused");
+    assert!(!outcome.gate.unwrap().measured_here);
+
+    let mut unbound = record.clone();
+    unbound.report["k"] = json!(6);
+    let refused = Meaning {
+        model: &model,
+        gate: GateSource::Copied(&unbound),
+    };
+    assert_eq!(
+        check_meaning(&binary, &refused).unwrap_err().code,
+        "MEANING_NOT_SERVED"
     );
 }

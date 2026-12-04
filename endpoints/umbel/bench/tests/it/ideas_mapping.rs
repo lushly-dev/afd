@@ -8,7 +8,10 @@ use umbel_bench::ideas::{
     CAPTURE_K, Candidate, Captured, MATCH_K, STATEMENT_CHARS, Unfit, capture_input,
     capture_outcomes, match_input, match_results, place, too_large, unfit,
 };
-use umbel_bench::ideas_run::{Excluded, IdeasCounts, IdeasTally, PairRow, SideOutcome, report};
+use umbel_bench::ideas_run::{
+    Excluded, GateOutcome, IdeasCounts, IdeasTally, PairRow, SideOutcome, report,
+};
+use umbel_bench::models::ModelPins;
 use umbel_bench::run::{Side, Stamp, summary};
 
 #[test]
@@ -230,6 +233,7 @@ fn outcome() -> SideOutcome {
         ],
         haystack: 6,
         counts,
+        gate: None,
     }
 }
 
@@ -241,6 +245,7 @@ fn the_report_scores_paraphrases_and_counts_where_distinct_partners_appear() {
         stamp: stamp(false),
         on_side: 10,
         not_run: 2,
+        model: None,
         outcome: outcome(),
     };
     let report = report(&tally);
@@ -259,7 +264,7 @@ fn the_report_scores_paraphrases_and_counts_where_distinct_partners_appear() {
         report["pairs"]["sightingsScored"], 1,
         "a sighting counted as an identical pair is not scored"
     );
-    assert_eq!(report["format"], "umbel-bench/report/ideas-match/2");
+    assert_eq!(report["format"], "umbel-bench/report/ideas-match/3");
     let recall = &report["paraphrase"]["recall"];
     assert_eq!(recall["at1"], json!({ "hits": 1, "n": 4, "rate": 0.25 }));
     assert_eq!(recall["at5"]["hits"], 2);
@@ -295,9 +300,43 @@ fn held_out_lists_pairs_only_when_failures_are_shown() {
             stamp: stamp(show_failures),
             on_side: 8,
             not_run: 0,
+            model: None,
             outcome: outcome(),
         })
     };
     assert_eq!(held_out(false).get("perPair"), None::<&Value>);
     assert_eq!(held_out(true)["perPair"].as_array().unwrap().len(), 9);
+}
+
+#[test]
+fn a_report_with_a_model_names_it_and_where_its_gate_was_measured() {
+    let pins = ModelPins::builtin().unwrap();
+    let model = pins.model("potion-base-8m").unwrap();
+    for (side, measured_here, from) in [
+        (Side::Dev, true, "this run's dev pairs"),
+        (Side::HeldOut, false, "the dev run"),
+    ] {
+        let gate = json!({ "passed": true, "k": 5 });
+        let mut outcome = outcome();
+        outcome.counts.meaning = BTreeMap::from([("potion-base-8m@edc50cdc14ae741a".into(), 6)]);
+        outcome.gate = Some(GateOutcome {
+            report: gate.clone(),
+            measured_here,
+        });
+        let report = report(&IdeasTally {
+            dataset: "paws-wiki",
+            side,
+            stamp: stamp(false),
+            on_side: 8,
+            not_run: 0,
+            model: Some(model),
+            outcome,
+        });
+        assert_eq!(report["lane"], "fused");
+        assert_eq!(
+            report["model"],
+            json!({ "id": "potion-base-8m", "provider": "static", "sha256": model.digest() })
+        );
+        assert_eq!(report["gate"], json!({ "from": from, "report": gate }));
+    }
 }

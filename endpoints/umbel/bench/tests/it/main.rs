@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod end_to_end;
+mod fused;
 mod held_out_record;
 mod ideas_mapping;
 mod loader;

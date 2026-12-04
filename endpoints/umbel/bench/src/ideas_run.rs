@@ -10,22 +10,32 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::BenchError;
-use crate::driver::{Instance, Plugin, command_failed};
+use crate::dev_probes::dev_probes;
+use crate::driver::{Instance, Plugin, SPACE, command_failed};
+use crate::gate::{GateSource, Meaning};
 use crate::ideas::{
     self, CAPTURE_BATCH, Captured, MATCH_BATCH, MATCH_BUDGET_BYTES, MATCH_K, STATEMENT_CHARS,
     Unfit, capture_input, capture_outcomes, match_input, match_results, place, too_large, unfit,
 };
+use crate::models::ModelPin;
 use crate::pairs::{Kind, Pair};
+use crate::probes::Target;
 use crate::run::{Side, Stamp};
-use crate::score::Recall;
+use crate::score::{Recall, has_warning};
 
 /// The `format` of an `ideas-match` report.
 /// Version 2 scores a pair whose side A was a sighting (version 1 counted it and did not score it).
-pub const REPORT_FORMAT: &str = "umbel-bench/report/ideas-match/2";
+/// Version 3 names the lane the host served rather than the one asked for, and the model.
+pub const REPORT_FORMAT: &str = "umbel-bench/report/ideas-match/3";
 /// The command this run measures.
 pub const COMMAND: &str = "ideas-match";
-/// The lane this run asks for: words alone, since `umbel-first-party` serves no meaning lane.
-pub const LANE: &str = "words";
+/// The plugin instance a run enables, and the record kind its matches are scored on.
+const PLUGIN: &str = "ideas";
+const KIND: &str = "wording";
+/// Where a probes file is written in the throwaway workspace.
+const PROBES: &str = "evals/probes.json";
+/// Where the host reads the lane's gate report (records host specification, section 10).
+const GATE_REPORT: &str = "evals/records/main/ideas.wording.json";
 
 /// Why a pair was counted and not scored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -109,7 +119,7 @@ impl IdeasCounts {
 }
 
 /// What one side's run gave.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SideOutcome {
     /// One row per pair, in the order given.
     pub rows: Vec<PairRow>,
@@ -117,16 +127,142 @@ pub struct SideOutcome {
     pub haystack: usize,
     /// What the host did.
     pub counts: IdeasCounts,
+    /// The gate, in a run with a model.
+    pub gate: Option<GateOutcome>,
 }
 
-/// Runs `pairs` through a fresh instance: every fit side A captured, then every scorable side B
-/// matched. `progress` is told what is done.
+/// The gate a run with a model was served by, or not.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GateOutcome {
+    /// The host's report: this run's own on dev, dev's on held-out.
+    pub report: Value,
+    /// Whether it was measured in this run's workspace.
+    pub measured_here: bool,
+}
+
+/// The lane the host served over a run's matches, from how each answered `meaning`: `words`,
+/// `fused`, or `mixed` when a match was served without the meaning others were served with.
+pub fn lane_served(counts: &IdeasCounts) -> &'static str {
+    // A served match answers with the model's id, `<id>@<16 hex>`.
+    let served = counts
+        .meaning
+        .keys()
+        .filter(|key| key.contains('@'))
+        .count();
+    match (served, counts.meaning.len()) {
+        (0, _) => "words",
+        (1, 1) => "fused",
+        _ => "mixed",
+    }
+}
+
+/// Puts the gate in `instance`, restarts its server on it and returns it: measured here from dev
+/// pairs, or dev's copied in. The host decides from it whether the matches that follow are served
+/// meaning.
+fn pass_gate(
+    instance: &mut Instance,
+    source: GateSource<'_>,
+    captured: &[(&Pair, &str)],
+    progress: &mut dyn FnMut(&str),
+) -> Result<GateOutcome, BenchError> {
+    let outcome = match source {
+        GateSource::Copied(record) => {
+            instance.stop();
+            instance.write_json(GATE_REPORT, &record.report)?;
+            GateOutcome {
+                report: record.report.clone(),
+                measured_here: false,
+            }
+        }
+        GateSource::Measure(split) => {
+            let target = Target {
+                space: SPACE.to_owned(),
+                plugin: PLUGIN.to_owned(),
+                kind: KIND.to_owned(),
+            };
+            let probes = dev_probes(split, captured, &target, instance.reader())?;
+            instance.stop();
+            instance.write_json(PROBES, &probes.file)?;
+            progress(&format!(
+                "measuring the gate with {} probes",
+                probes.counts.probes
+            ));
+            let result = instance.cli(&[
+                "store",
+                "records-eval",
+                &format!("space={SPACE}"),
+                &format!("plugin={PLUGIN}"),
+                &format!("kind={KIND}"),
+                &format!("probes={PROBES}"),
+            ])?;
+            if result.get("success") != Some(&Value::Bool(true)) {
+                return Err(command_failed("store-records-eval", &result));
+            }
+            if has_warning(&result, "RECORD_MODEL_UNAVAILABLE") {
+                return Err(BenchError::new(
+                    "GATE_INCOMPLETE",
+                    "store-records-eval scored some probes by words alone, so its counts are not \
+                     the model's",
+                    "Run again on a machine with less load",
+                ));
+            }
+            GateOutcome {
+                report: result.get("data").cloned().unwrap_or(Value::Null),
+                measured_here: true,
+            }
+        }
+    };
+    instance.start()?;
+    Ok(outcome)
+}
+
+/// Checks, in a workspace of its own, that `binary` loads the run's model and, for a copied gate,
+/// that the host accepts the gate. A held-out run is recorded before it starts, so this comes
+/// before the record.
+pub fn check_meaning(binary: &Path, meaning: &Meaning<'_>) -> Result<(), BenchError> {
+    let mut instance = Instance::create_with(binary, Plugin::Ideas, Some(meaning.model))?;
+    instance.stop();
+    if let GateSource::Copied(record) = meaning.gate {
+        instance.write_json(GATE_REPORT, &record.report)?;
+    }
+    let (status, message) = instance.meaning_check()?;
+    match (meaning.gate, status.as_str()) {
+        (_, "fail") => Err(BenchError::new(
+            "MODEL_NOT_LOADED",
+            format!("the host did not load the model: {message}"),
+            "Build the binary with the model's provider: cargo build --release --locked -p \
+             umbel-first-party --features embed-static",
+        )),
+        (GateSource::Measure(_), _) | (GateSource::Copied(_), "pass") => Ok(()),
+        (GateSource::Copied(_), _) => Err(BenchError::new(
+            "MEANING_NOT_SERVED",
+            format!("the host does not serve meaning on dev's gate: {message}"),
+            "Held-out would run on words alone, which a run without --model records. When the \
+             gate is bound to another build, run dev again with this one",
+        )),
+    }
+}
+
+/// [`run_side_with`] on words alone.
 pub fn run_side(
     binary: &Path,
     pairs: &[&Pair],
     progress: &mut dyn FnMut(&str),
 ) -> Result<SideOutcome, BenchError> {
-    let mut instance = Instance::create(binary, Plugin::Ideas)?;
+    run_side_with(binary, pairs, None, progress)
+}
+
+/// Runs `pairs` through a fresh instance: every fit side A captured, then every scorable side B
+/// matched. With `meaning`, its gate comes between the two, so every capture is the same as in a
+/// run on words alone. `progress` is told what is done.
+pub fn run_side_with(
+    binary: &Path,
+    pairs: &[&Pair],
+    meaning: Option<&Meaning<'_>>,
+    progress: &mut dyn FnMut(&str),
+) -> Result<SideOutcome, BenchError> {
+    let mut instance =
+        Instance::create_with(binary, Plugin::Ideas, meaning.map(|meaning| meaning.model))?;
     let mut counts = IdeasCounts::default();
     let mut rows: Vec<PairRow> = pairs
         .iter()
@@ -180,6 +316,17 @@ pub fn run_side(
             fit.len()
         ));
     }
+
+    let gate = match meaning {
+        None => None,
+        Some(meaning) => {
+            let captured: Vec<(&Pair, &str)> = partner
+                .iter()
+                .map(|(index, idea)| (pairs[*index], idea.as_str()))
+                .collect();
+            Some(pass_gate(&mut instance, meaning.gate, &captured, progress)?)
+        }
+    };
 
     // Side B, in batches that fit the output budget.
     let scorable: Vec<usize> = partner.keys().copied().collect();
@@ -242,6 +389,7 @@ pub fn run_side(
         rows,
         haystack,
         counts,
+        gate,
     })
 }
 
@@ -285,6 +433,8 @@ pub struct IdeasTally<'a> {
     pub on_side: usize,
     /// The pairs `--max-questions` left out.
     pub not_run: usize,
+    /// The model asked for, if one was.
+    pub model: Option<&'a ModelPin>,
     /// The run.
     pub outcome: SideOutcome,
 }
@@ -316,7 +466,7 @@ pub fn report(tally: &IdeasTally<'_>) -> Value {
         "split": tally.side.as_str(),
         "splitVersion": tally.stamp.split_version,
         "command": COMMAND,
-        "lane": LANE,
+        "lane": lane_served(&tally.outcome.counts),
         "stamp": tally.stamp,
         "mapping": {
             "workspace": "one fresh workspace per split side; every captured side A is the haystack",
@@ -357,6 +507,19 @@ pub fn report(tally: &IdeasTally<'_>) -> Value {
         },
         "host": tally.outcome.counts,
     });
+    if let Some(model) = tally.model {
+        report["model"] = json!({
+            "id": model.id,
+            "provider": model.provider,
+            "sha256": model.digest(),
+        });
+    }
+    if let Some(gate) = &tally.outcome.gate {
+        report["gate"] = json!({
+            "from": if gate.measured_here { "this run's dev pairs" } else { "the dev run" },
+            "report": gate.report,
+        });
+    }
     if tally.side == Side::Dev || tally.stamp.show_failures {
         report["perPair"] = json!(tally.outcome.rows);
     }
