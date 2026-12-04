@@ -34,6 +34,7 @@ import {
 	openDesktop,
 	pageText,
 	redactInvokeKey,
+	reloadPage,
 	storedText,
 } from './harness';
 
@@ -388,21 +389,9 @@ describe('P5-A3: the model transport on the desktop', () => {
 			throw new Error('the provider was never asked');
 		})();
 		expect(request.closed).toBe(false);
-		// No `model_cancel`: only the page load's `Started` branch can end it. The old page is marked, so the wait
-		// below cannot pass on it before the navigation commits.
-		await desktop.browser.execute(() => {
-			(window as unknown as { loamLeaving?: true }).loamLeaving = true;
-			location.reload();
-		});
-		const leaving = () =>
-			desktop.browser
-				.execute(() => (window as unknown as { loamLeaving?: true }).loamLeaving === true)
-				.catch(() => true);
-		const left = Date.now() + 30_000;
-		while ((await leaving()) && Date.now() < left)
-			await new Promise((resolve) => setTimeout(resolve, 50));
-		if (await leaving()) throw new Error('the reload never committed: the old page is still there');
-		await desktop.ready();
+		// No `model_cancel`: only the page load's `Started` branch can end it. The helper waits for the old page to
+		// go, so `ready()` cannot pass on it before the navigation commits.
+		await reloadPage(desktop);
 		await listen();
 		const until = Date.now() + 10_000;
 		while (!request.closed && Date.now() < until)

@@ -15,7 +15,14 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { DESKTOP_MCP_COMMANDS } from '@lushly-dev/loam-kernel/inbound';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { type Desktop, openDesktop, pageText, storedText } from './harness';
+import {
+	type Desktop,
+	openDesktop,
+	pageText,
+	reloadLeaving,
+	storedText,
+	untilPageLeft,
+} from './harness';
 import {
 	assertWindowsOwnerOnlyDacl,
 	type Connection,
@@ -287,11 +294,10 @@ describe('P6-D6: inbound MCP', () => {
 				if (!reloaded) await new Promise((resolve) => setTimeout(resolve, 1));
 			}
 		})();
-		await desktop.browser.execute(() => {
-			setTimeout(() => location.reload(), 50);
-		});
+		await reloadLeaving(desktop.browser, 50);
 		reloaded = true;
 		await polling;
+		await untilPageLeft(desktop.browser);
 		await desktop.ready();
 		await untilReady(connection);
 		process.stderr.write(`P6-D6 reload on ${process.platform}: ${statuses.join(',')}\n`);
