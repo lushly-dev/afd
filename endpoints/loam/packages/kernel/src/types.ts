@@ -266,7 +266,7 @@ export interface MountTransport {
 	/**
 	 * The handshake. `approvals: true` is the transport's own word, never the server's, that this
 	 * lane carries a person's approval to the server: only the desktop's `stdio` and `http` lanes
-	 * opened on MCP 2026-07-28 say it.
+	 * and the hosted relay's, opened on MCP 2026-07-28, say it.
 	 */
 	connect(signal?: AbortSignal): Promise<{ protocolVersion: string; approvals?: true }>;
 	listTools(signal?: AbortSignal): Promise<McpToolList>;
@@ -279,7 +279,7 @@ export interface MountTransport {
 	close(): Promise<void>;
 	/** Kernel interface 6's (`MountTransportV3`, phase 5 specification, 9.3): the server's resources, `resources/list`. */
 	listResources?(signal?: AbortSignal): Promise<Array<{ uri: string; mimeType?: string }>>;
-	/** And one resource's contents, `resources/read`. Absent on a lane that reads none, as the hosted relay's. */
+	/** And one resource's contents, `resources/read`. Absent on a lane that reads none. */
 	readResource?(
 		uri: string,
 		signal?: AbortSignal

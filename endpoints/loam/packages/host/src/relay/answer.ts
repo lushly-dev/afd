@@ -5,7 +5,9 @@
  * `initialize`'s answer, `Mcp-Session-Id`.
  */
 
+import { withoutTokens } from '@lushly-dev/loam-kernel/mounted';
 import { isRecord, type RpcId } from './message.js';
+import type { Rewrite } from './rewrite.js';
 
 /** One JSON-RPC response, as the relay re-serializes it. */
 export interface RpcResponse {
@@ -29,7 +31,7 @@ export interface StreamEvent {
 
 /** Thrown inside a stream: the relay aborts the stream after its status, as phase 1's own bound does. */
 export class StreamCut extends Error {
-	constructor(readonly reason: 'size' | 'id') {
+	constructor(readonly reason: 'size' | 'id' | 'content') {
 		super(`The relay cut the stream (${reason})`);
 	}
 }
@@ -61,6 +63,22 @@ export function responseOf(value: unknown): RpcResponse | undefined {
 	};
 }
 
+/**
+ * The response as it passes back, serialized, or none when the rewrite refuses it or cannot walk it: an answer nested past
+ * the stack is the instance's answer outside the protocol, never an instance that did not answer.
+ */
+function rewritten(
+	response: RpcResponse,
+	rewrite: Rewrite
+): { response: RpcResponse; text: string } | undefined {
+	try {
+		const passes = rewrite(response);
+		return passes && { response: passes, text: JSON.stringify(passes) };
+	} catch {
+		return undefined;
+	}
+}
+
 /** One JSON-RPC notification re-serialized, or none. */
 function notificationOf(value: unknown): Record<string, unknown> | undefined {
 	if (!isRecord(value) || value.jsonrpc !== '2.0' || 'id' in value) return undefined;
@@ -69,7 +87,8 @@ function notificationOf(value: unknown): Record<string, unknown> | undefined {
 	return {
 		jsonrpc: '2.0',
 		method: value.method,
-		...(value.params !== undefined ? { params: value.params } : {}),
+		// No approval token leaves the relay, in a notification neither (phase 5, 7.2).
+		...(value.params !== undefined ? { params: withoutTokens(value.params) } : {}),
 	};
 }
 
@@ -189,7 +208,9 @@ async function* sseData(
 async function* streamEvents(
 	body: ReadableStream<Uint8Array>,
 	id: RpcId | undefined,
-	max: number
+	max: number,
+	rewrite: Rewrite,
+	notifications: boolean
 ): AsyncGenerator<StreamEvent, void, void> {
 	for await (const data of sseData(body, max)) {
 		let value: unknown;
@@ -201,13 +222,15 @@ async function* streamEvents(
 		if (Array.isArray(value)) continue;
 		const notification = notificationOf(value);
 		if (notification) {
-			yield { text: `data: ${JSON.stringify(notification)}\n\n` };
+			if (notifications) yield { text: `data: ${JSON.stringify(notification)}\n\n` };
 			continue;
 		}
 		const response = responseOf(value);
 		if (!response) continue;
 		if (!sameId(response.id, id)) throw new StreamCut('id');
-		yield { text: `data: ${JSON.stringify(response)}\n\n`, response };
+		const passes = rewritten(response, rewrite);
+		if (!passes) throw new StreamCut('content');
+		yield { text: `data: ${passes.text}\n\n`, response: passes.response };
 		return;
 	}
 }
@@ -218,14 +241,30 @@ async function* streamEvents(
  */
 export async function readAnswer(
 	response: Response,
-	options: { id: RpcId | undefined; max: number }
+	options: {
+		id: RpcId | undefined;
+		max: number;
+		/** What passes back of the response, before it is serialized; none is an answer outside the protocol. */
+		rewrite: Rewrite;
+		/** False drops a stream's notifications, which go before the token of a held answer is known. */
+		notifications?: boolean;
+	}
 ): Promise<ReadAnswer> {
 	const { status } = response;
 	if (status >= 300 && status < 400) return { kind: 'invalid' };
 	const type = mediaTypeOf(response.headers.get('content-type'));
 	if (status === 200 && type === 'text/event-stream') {
 		if (!response.body) return { kind: 'empty', status };
-		return { kind: 'stream', events: streamEvents(response.body, options.id, options.max) };
+		return {
+			kind: 'stream',
+			events: streamEvents(
+				response.body,
+				options.id,
+				options.max,
+				options.rewrite,
+				options.notifications !== false
+			),
+		};
 	}
 	const text = await readWhole(response.body, options.max);
 	if (text === undefined) return { kind: 'invalid' };
@@ -239,15 +278,14 @@ export async function readAnswer(
 	if (status === 200) {
 		// A `200` with a body: one JSON-RPC response for this request, as JSON in UTF-8, and nothing else.
 		if (type !== 'application/json') return { kind: 'invalid' };
-		const message = responseOf(value);
-		if (!message || !sameId(message.id, options.id)) return { kind: 'invalid' };
-		return { kind: 'body', status, text: JSON.stringify(message), response: message };
+		const read = responseOf(value);
+		if (!read || !sameId(read.id, options.id)) return { kind: 'invalid' };
+		const message = rewritten(read, options.rewrite);
+		return message ? { kind: 'body', status, ...message } : { kind: 'invalid' };
 	}
 	// Any other status passes with at most one JSON-RPC error, bound to this request or to none, re-serialized.
-	const message = responseOf(value);
-	const passes =
-		message?.error !== undefined && (message.id === null || sameId(message.id, options.id));
-	return passes
-		? { kind: 'body', status, text: JSON.stringify(message), response: message }
-		: { kind: 'body', status };
+	const read = responseOf(value);
+	const passes = read?.error !== undefined && (read.id === null || sameId(read.id, options.id));
+	const message = passes ? rewritten(read, options.rewrite) : undefined;
+	return message ? { kind: 'body', status, ...message } : { kind: 'body', status };
 }

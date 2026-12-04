@@ -4,11 +4,11 @@
  * request headers it sets. No field, `_meta` key or header of the page's passes unless a rule here names it.
  */
 
+import { APPROVAL_META_KEY } from '@lushly-dev/loam-kernel/mounted';
 import type { Decision } from './decide.js';
 import {
 	CLIENT_CAPABILITIES_KEY,
 	CLIENT_INFO_KEY,
-	isRecord,
 	type ParsedMessage,
 	PROTOCOL_VERSION_KEY,
 	SCOPE_KEY,
@@ -18,7 +18,7 @@ export interface RebuiltMessage {
 	method: string;
 	/** The message as JSON, the relay's own serialization. */
 	body: string;
-	/** `params.name` of a forwarded `tools/call`, for `Mcp-Name`. */
+	/** `params.name` of a forwarded `tools/call`, or `params.uri` of a `resources/read`, for `Mcp-Name`. */
 	name?: string;
 	/** The `MCP-Protocol-Version` of a modern-era request, from its rebuilt `_meta`. */
 	modernVersion?: string;
@@ -27,10 +27,12 @@ export interface RebuiltMessage {
 /** Step 13: `_meta` rebuilt from what step 7 read and the scope the relay decided, or none when it holds nothing. */
 function metaOf(
 	message: ParsedMessage,
-	scope: object | undefined
+	scope: object | undefined,
+	approval?: string
 ): Record<string, unknown> | undefined {
 	const meta: Record<string, unknown> = {};
 	if (scope) meta[SCOPE_KEY] = scope;
+	if (approval !== undefined) meta[APPROVAL_META_KEY] = approval;
 	if (message.progressToken !== undefined) meta.progressToken = message.progressToken;
 	if (message.modern) {
 		meta[PROTOCOL_VERSION_KEY] = message.modern.protocolVersion;
@@ -61,23 +63,24 @@ function toolParams(
 			name: decision.tool,
 			params: withMeta({ name: decision.tool, arguments: decision.arguments }),
 		};
-	const { command, input, via } = decision;
-	const declaresConfirm =
-		isRecord(command.inputSchema) &&
-		isRecord(command.inputSchema.properties) &&
-		Object.hasOwn(command.inputSchema.properties, 'confirm');
-	const { confirm: _dropped, ...rest } = input;
-	const kept = via === 'first-class' && !declaresConfirm ? rest : { ...input };
+	const { command, input } = decision;
 	return {
 		name: 'afd-call',
-		params: withMeta({ name: 'afd-call', arguments: { command: command.tool, input: kept } }),
+		params: withMeta({ name: 'afd-call', arguments: { command: command.tool, input } }),
 	};
 }
 
-/** Step 12: the message the relay sends for `message`, which the relay decided as `decision`. */
-export function rebuildMessage(message: ParsedMessage, decision: Decision): RebuiltMessage {
+/**
+ * Step 12: the message the relay sends for `message`, which the relay decided as `decision`. `approval` is the server's
+ * own token, which the relay held and the person's handle named (phase 5, 7.2): never anything the page sent.
+ */
+export function rebuildMessage(
+	message: ParsedMessage,
+	decision: Decision,
+	approval?: string
+): RebuiltMessage {
 	const scope = decision.kind === 'command' ? decision.scope : undefined;
-	const meta = metaOf(message, scope);
+	const meta = metaOf(message, scope, decision.kind === 'command' ? approval : undefined);
 	const envelope = (params: Record<string, unknown> | undefined): string =>
 		JSON.stringify({
 			jsonrpc: '2.0',
@@ -107,6 +110,18 @@ export function rebuildMessage(message: ParsedMessage, decision: Decision): Rebu
 		}
 		case 'server/discover':
 			return { method: message.method, body: envelope(meta ? { _meta: meta } : {}), ...shared };
+		case 'resources/list':
+			// The relay's one page: the page's cursor is not read.
+			return { method: message.method, body: envelope(meta ? { _meta: meta } : {}), ...shared };
+		case 'resources/read': {
+			const uri = message.uri as string;
+			return {
+				method: message.method,
+				body: envelope({ uri, ...(meta ? { _meta: meta } : {}) }),
+				name: uri,
+				...shared,
+			};
+		}
 		case 'ping':
 			return {
 				method: message.method,

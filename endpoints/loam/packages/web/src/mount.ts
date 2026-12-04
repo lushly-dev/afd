@@ -470,7 +470,7 @@ export function createMountTransport(
 		},
 		/**
 		 * `MountTransportV3` (phase 5 specification, 9.3): the server's resources, for `shell-open`'s mounted view, which the
-		 * kernel bounds; a lane that refuses them (the hosted relay's) refuses the view.
+		 * kernel bounds. The hosted relay forwards both only for an instance whose entry says `views = true` (phase 6's 8.1).
 		 */
 		async listResources(signal) {
 			const listed = (await request('resources/list', {}, signal)) as {

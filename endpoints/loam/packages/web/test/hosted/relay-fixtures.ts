@@ -19,7 +19,7 @@ import {
 } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { success } from '@lushly-dev/afd-core';
-import { createMcpHandler, defineCommand } from '@lushly-dev/afd-server';
+import { createApprovalMiddleware, createMcpHandler, defineCommand } from '@lushly-dev/afd-server';
 import { McpServer, WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 
@@ -118,6 +118,73 @@ export async function startAfdFixture(strategy: 'hybrid' | 'grouped' = 'hybrid')
 			? { toolStrategy: 'hybrid' as const, firstClassTools: ['notes-get'] }
 			: { toolStrategy: 'grouped' as const }),
 	});
+	const { url, server } = await listen(
+		(incoming, outgoing, logged) => handler(incoming, outgoing, logged.body),
+		fixture
+	);
+	return Object.assign(fixture, {
+		url,
+		async close() {
+			handler.dispose();
+			await stop(server);
+		},
+	});
+}
+
+/** The views {@link startReleasedFixture} serves: one HTML page that says it ran, and a resource that is no view. */
+export const BOARD = {
+	uri: 'ui://notes/board',
+	html: '<!doctype html><title>Board</title><h1>Mounted board</h1><script>document.body.dataset.ran = "yes";</script>',
+};
+
+/**
+ * #3571's instance: an AFD server whose approval middleware holds `notes-send` for a person and which names every caller
+ * with its bearer an approver (phase 5 specification, 7.2), with `notes-get` as the send's preview and one `ui://` view.
+ */
+export async function startReleasedFixture(): Promise<Fixture> {
+	const fixture: Omit<Fixture, 'url' | 'close'> = { log: [], ran: [], answer: undefined };
+	const command = (name: string, held: boolean) =>
+		defineCommand({
+			name,
+			description: name,
+			mutation: held,
+			...(held ? { approval: 'required' as const } : {}),
+			expose: { mcp: true, palette: true, agent: true },
+			input: z.object({ note: z.string() }),
+			async handler(input, context) {
+				const scope = (context as { scope?: unknown }).scope ?? null;
+				fixture.ran.push({ command: name, scope, input });
+				return success({ note: input.note, text: 'Lunch on Friday' });
+			},
+		});
+	const commands = [command('notes-get', false), command('notes-send', true)] as never;
+	const handler = createMcpHandler({
+		name: 'relay-released-fixture',
+		version: '0.0.0',
+		commands,
+		contextFields: [{ name: 'scope', meta: 'dev.loam/scope', schema: SCOPE }],
+		host: '127.0.0.1',
+		bootstrap: true,
+		toolStrategy: 'hybrid',
+		firstClassTools: ['notes-get'],
+		createContext: () => ({
+			credentials: { issuer: 'https://notes.example', subject: 'loam', clientId: 'loam-host' },
+			actor: { kind: 'human', id: 'loam' },
+		}),
+		approver: () => true,
+		middleware: [createApprovalMiddleware({ secret: randomUUID().repeat(2), commands })],
+		resources: {
+			list: () => [
+				{
+					uri: BOARD.uri,
+					name: 'Board',
+					mimeType: 'text/html;profile=mcp-app',
+					content: BOARD.html,
+				},
+				{ uri: 'notes://private', name: 'Private', mimeType: 'text/plain', content: 'private' },
+			],
+		},
+	} as never);
 	const { url, server } = await listen(
 		(incoming, outgoing, logged) => handler(incoming, outgoing, logged.body),
 		fixture

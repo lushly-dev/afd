@@ -226,4 +226,44 @@ describe('P6-E5: the parse (8.1 steps 5 to 8)', () => {
 			);
 		}
 	});
+
+	it('#3571: `resources/list` and `resources/read` accepted only for an instance with views, and a read only of a `ui://` one', () => {
+		const views = (method: string, params?: unknown) =>
+			parseMessage(JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }), {
+				depth: DISCOVERY_LIMITS.depth,
+				workspace: WORKSPACE,
+				views: true,
+			});
+		expect(views('resources/list', { cursor: 'x' })).toEqual({ method: 'resources/list', id: 1 });
+		expect(views('resources/read', { uri: 'ui://a/b' })).toMatchObject({ uri: 'ui://a/b' });
+		for (const uri of [undefined, 7, 'file:///etc/passwd', 'ui://', 'ui://a b', 'ui://a\r\nx: y'])
+			expect((views('resources/read', { uri }) as RelayRefusal).code).toBe('REQUEST_INVALID');
+		expect((views('resources/templates/list') as RelayRefusal).code).toBe('MOUNT_METHOD_REFUSED');
+		expect(codeOf({ jsonrpc: '2.0', id: 1, method: 'resources/list' })).toBe(
+			'MOUNT_METHOD_REFUSED'
+		);
+	});
+
+	it("#3571: an approval is read from a call's `_meta` alone, and is a handle of the relay's shape or REQUEST_INVALID", () => {
+		const handle = 'h'.repeat(43);
+		const key = 'dev.afd/approval';
+		expect(parse(call({ name: 'x', _meta: { [key]: handle } }))).toMatchObject({
+			approval: handle,
+		});
+		for (const bad of ['afdap1.a.b', '', null, { token: handle }, `${handle}h`])
+			expect(codeOf(call({ name: 'x', _meta: { [key]: bad } }))).toBe('REQUEST_INVALID');
+		expect(
+			parse({ jsonrpc: '2.0', id: 1, method: 'ping', params: { _meta: { [key]: handle } } })
+		).not.toHaveProperty('approval');
+	});
+
+	it('#3571: an approval key anywhere in the arguments is REQUEST_INVALID, in the parts the rebuild drops too', () => {
+		const held = { 'dev.afd/approval': 'h'.repeat(43) };
+		for (const args of [
+			{ command: 'x', meta: held },
+			{ command: 'x', input: { deep: [held] } },
+			held,
+		])
+			expect(codeOf(call({ name: 'afd-call', arguments: args }))).toBe('REQUEST_INVALID');
+	});
 });

@@ -4,7 +4,14 @@
  * on what this reads, and `rebuild.ts` builds the one message that leaves.
  */
 
-import { SCOPE_V1, type ScopeV1 } from '@lushly-dev/loam-kernel/mounted';
+import {
+	APPROVAL_META_KEY,
+	holdsApprovalKey,
+	SCOPE_V1,
+	type ScopeV1,
+	UI_VIEW_URI,
+} from '@lushly-dev/loam-kernel/mounted';
+import { APPROVAL_HANDLE } from './approvals.js';
 import { isRefusal, type RelayRefusal, refusal } from './refusals.js';
 
 /** The six methods the relay accepts; `notifications/cancelled` is its own and never forwarded (step 17). */
@@ -17,9 +24,13 @@ export const ACCEPTED_METHODS = Object.freeze([
 	'tools/call',
 ] as const);
 
-export type AcceptedMethod = (typeof ACCEPTED_METHODS)[number];
+/** The two more it accepts for an instance whose entry says `views = true` (phase 5 specification, 9.3; #3571). */
+export const VIEW_METHODS = Object.freeze(['resources/list', 'resources/read'] as const);
+
+export type AcceptedMethod = (typeof ACCEPTED_METHODS)[number] | (typeof VIEW_METHODS)[number];
 
 const ACCEPTED: ReadonlySet<string> = new Set(ACCEPTED_METHODS);
+const VIEWS: ReadonlySet<string> = new Set(VIEW_METHODS);
 
 /** A JSON-RPC id the relay takes: a string, or a safe integer. */
 export type RpcId = string | number;
@@ -52,6 +63,10 @@ export interface ParsedMessage {
 	name?: string;
 	/** `tools/call`'s `params.arguments`, an object; `{}` when absent. */
 	arguments?: Readonly<Record<string, unknown>>;
+	/** `resources/read`'s `params.uri`, a `ui://` view's. */
+	uri?: string;
+	/** The handle of a person's approval, from `tools/call`'s `params._meta` (phase 5, 7.2). */
+	approval?: string;
 	/** `initialize`'s `params.protocolVersion` and `params.clientInfo`. */
 	initialize?: { protocolVersion: string; clientInfo: ClientInfo };
 	/** A modern-era request's protocol version and client, from `params._meta`. */
@@ -121,7 +136,12 @@ function callerOf(value: unknown): string | undefined | RelayRefusal {
  */
 export function parseMessage(
 	body: string,
-	options: { depth: number; workspace: string }
+	options: {
+		depth: number;
+		workspace: string;
+		/** The instance's entry says `views = true`: the relay takes its resources' two methods too. */
+		views?: boolean;
+	}
 ): ParsedMessage | RelayRefusal {
 	let value: unknown;
 	try {
@@ -139,7 +159,7 @@ export function parseMessage(
 		return refusal('MOUNT_METHOD_REFUSED', 'The relay takes no JSON-RPC response from the page');
 	const { method } = value;
 	if (typeof method !== 'string') return invalid('The method is not a string');
-	if (!ACCEPTED.has(method))
+	if (!ACCEPTED.has(method) && !(options.views === true && VIEWS.has(method)))
 		return refusal('MOUNT_METHOD_REFUSED', 'The relay does not forward this method');
 	const accepted = method as AcceptedMethod;
 	const notification = accepted.startsWith('notifications/');
@@ -176,8 +196,25 @@ export function parseMessage(
 			if (typeof name !== 'string') return invalid('`params.name` is not a string');
 			if (args !== undefined && !isRecord(args))
 				return invalid('`params.arguments` is not an object');
+			// Approval evidence is never input (phase 5, 7.2): refused anywhere in the arguments, as AFD's rule 5 refuses it,
+			// the parts of them the rebuild would drop too.
+			if (holdsApprovalKey(args)) return invalid('The arguments hold no approval');
 			message.name = name;
 			message.arguments = args ?? {};
+			// A person's approval is read on a call alone, and is the handle the relay gave: nothing else is one.
+			if (meta && APPROVAL_META_KEY in meta) {
+				const approval = meta[APPROVAL_META_KEY];
+				if (typeof approval !== 'string' || !APPROVAL_HANDLE.test(approval))
+					return invalid('The approval is not one this server gave');
+				message.approval = approval;
+			}
+			break;
+		}
+		case 'resources/read': {
+			const uri = params?.uri;
+			if (typeof uri !== 'string' || !UI_VIEW_URI.test(uri))
+				return invalid('`params.uri` is not a `ui://` view');
+			message.uri = uri;
 			break;
 		}
 		case 'initialize': {
