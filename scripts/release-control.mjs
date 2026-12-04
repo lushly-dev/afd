@@ -21,6 +21,7 @@ import { versionSelected } from './release-operations/version.mjs';
 export { createPublishPlan, publishPlan, versionSelected };
 
 import {
+	assertLandingIntent,
 	formatIntent,
 	intentFile,
 	intentStatus,
@@ -29,6 +30,7 @@ import {
 } from './release-operations/intent.mjs';
 
 export {
+	assertLandingIntent,
 	formatIntent,
 	intentStatus,
 	readIntent,
@@ -131,6 +133,7 @@ function options(args) {
 				'--intent',
 				'--receipt',
 				'--output',
+				'--main',
 			].includes(argument) ||
 			!args[index + 1]
 		)
@@ -156,6 +159,9 @@ export function main(args = process.argv.slice(2)) {
 				? (name) => supplied.find((entry) => entry.registry === 'npm' && entry.name === name)
 				: readRegistry,
 		});
+	} else if (command === 'intent-landing') {
+		if (!opts.main) throw new Error('intent-landing requires --main, the tip of main');
+		result = assertLandingIntent({ root, main: opts.main });
 	} else if (command === 'admission') {
 		if (!selectedUnits?.length) throw new Error('admission requires --units');
 		const inventory = loadInventory(root);
@@ -224,7 +230,9 @@ export function main(args = process.argv.slice(2)) {
 			receiptFile: resolve(opts.receipt ?? `${opts.plan}.receipt.json`),
 		});
 	} else
-		throw new Error('Expected select, status, intent-status, version, plan, publish, or admission');
+		throw new Error(
+			'Expected select, status, intent-status, intent-landing, version, plan, publish, or admission'
+		);
 	const output = `${JSON.stringify(result, null, '\t')}\n`;
 	if (opts.output) writeFileSync(resolve(opts.output), output);
 	else process.stdout.write(output);

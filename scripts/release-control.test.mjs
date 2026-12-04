@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { loadInventory } from './release/control.mjs';
 import { execTool, tarCommand } from './release/exec-tool.mjs';
 import {
+	assertLandingIntent,
 	createPublishPlan,
 	formatIntent,
 	intentStatus,
@@ -660,6 +661,66 @@ test('partially fulfilled intent requires unchanged source and holds after drift
 		() => intentStatus({ root: f.root, registry: registry(f) }),
 		/Publication held: Release intent source changed/
 	);
+});
+/** A version PR sealed on the fixture's first commit, as a commit of its own on `version`. */
+function versionBranch(f) {
+	shell(f.root, 'git', ['checkout', '-q', '-b', 'version']);
+	approve(f);
+	shell(f.root, 'git', ['checkout', '-q', 'main']);
+}
+/** The merge queue's group: `branch`'s commit rebased onto `base`. */
+function queued(f, branch, base) {
+	shell(f.root, 'git', ['checkout', '-q', '--detach', base]);
+	shell(f.root, 'git', [
+		'-c',
+		'user.name=Fixture',
+		'-c',
+		'user.email=fixture@example.invalid',
+		'cherry-pick',
+		'--allow-empty',
+		branch,
+	]);
+}
+test('the merge queue refuses a version PR whose source changed ahead of it (#3047)', (t) => {
+	const f = fixture(t);
+	const check = () => assertLandingIntent({ root: f.root, main: 'main' });
+	assert.deepEqual(check(), { landing: false }, 'no intent');
+	versionBranch(f);
+	queued(f, 'version', 'main');
+	assert.deepEqual(check(), { landing: true });
+	shell(f.root, 'git', ['checkout', '-q', 'main']);
+	write(f.root, 'packages/a/README.md', 'docs that landed ahead of the version PR');
+	commit(f.root);
+	queued(f, 'version', 'main');
+	assert.throws(check, /Release intent source changed.*holds every release/);
+	assert.throws(
+		() => main(['intent-landing', '--root', f.root, '--main', 'main']),
+		/Release intent source changed/
+	);
+	assert.throws(() => main(['intent-landing', '--root', f.root]), /intent-landing requires --main/);
+	// A refresh reseals the version PR over what landed.
+	approve(f);
+	assert.deepEqual(check(), { landing: true });
+});
+test('the merge queue refuses a change behind a version PR that moves its sealed source (#2219)', (t) => {
+	const f = fixture(t);
+	versionBranch(f);
+	queued(f, 'version', 'main');
+	write(f.root, 'packages/b/index.js', 'another unit');
+	commit(f.root);
+	const check = (tip) => assertLandingIntent({ root: f.root, main: tip });
+	assert.deepEqual(check('main'), { landing: true });
+	write(f.root, 'packages/a/index.js', 'sealed source');
+	commit(f.root);
+	assert.throws(() => check('main'), /Release intent source changed/);
+	// Once the version PR is on main, development goes on.
+	assert.deepEqual(check('HEAD~2'), { landing: false });
+	// So does a push run, and a branch that left main before a reseal and never touched the intent.
+	assert.deepEqual(check('HEAD'), { landing: false });
+	shell(f.root, 'git', ['checkout', '-q', '-b', 'resealed']);
+	approve(f);
+	shell(f.root, 'git', ['checkout', '-q', '--detach', 'HEAD~1']);
+	assert.deepEqual(check('resealed'), { landing: false });
 });
 test('intent status holds unknown registry outcomes and never treats them as fulfillment', (t) => {
 	const f = fixture(t);

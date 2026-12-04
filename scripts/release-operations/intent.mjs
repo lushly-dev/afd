@@ -183,3 +183,32 @@ export function intentStatus({ root, path = intentFile, registry = readRegistry 
 		missing: missing.map(({ name, version }) => ({ name, version })),
 	};
 }
+/**
+ * Refuses a commit that would land a stale npm intent (#4095). The version PR seals its source when
+ * it is refreshed, and the queue then rebases it onto whatever lands first, so the intent can be
+ * stale by the time it reaches `main`, where it holds every release until it is resealed.
+ *
+ * The intent is landing when this commit's bytes differ from those where it left `main`. `main` is
+ * the branch's tip, not a merge group's base: a change queued behind the version PR has that PR in
+ * its base, and must not move the sealed source either. Once the intent is on `main`, later changes
+ * to its source pass. What npm already has excuses nothing: a claim belongs to the intent's exact
+ * bytes, so bytes without a succeeded claim hold every release even when their versions exist.
+ */
+export function assertLandingIntent({ root, main, path = intentFile }) {
+	const bytesAt = (revision) =>
+		run('git', ['ls-tree', revision, '--', path], root).trim()
+			? run('git', ['show', `${revision}:${path}`], root)
+			: null;
+	const current = bytesAt('HEAD');
+	const left = run('git', ['merge-base', 'HEAD', main], root).trim();
+	if (current === null || current === bytesAt(left)) return { landing: false };
+	try {
+		readIntent(root, path);
+	} catch (stale) {
+		throw new Error(
+			`${stale.message}: this commit would land an npm release intent that no longer matches its source, which holds every release. Enqueue a version PR again once release.yml has refreshed it, a reseal once it is resealed on the new main, and a change queued behind either once that has landed and its release run has started. To withdraw a release, delete ${path} instead of restoring an older one`,
+			{ cause: stale }
+		);
+	}
+	return { landing: true };
+}
