@@ -57,7 +57,7 @@ What else the measurements fix for this document:
 | iCloud marks only its sent and trash mailboxes with a special-use flag | [5.1](#51-the-provider-interface): a mailbox's role cannot be read from flags alone |
 | The header pass read 197 messages a second on iCloud and 219 on Gmail's IMAP | A first sync of headers takes minutes for a normal account and about half an hour for the largest one. Body rates were not measured |
 | Gmail's mail rose from 1 536 messages in 2024 to 4 964 in 2025 | A record the burst rule can be tried on ([7.4](#74-bursts)) |
-| Gmail's API was not probed | Step B0 probed it read-only before any Gmail code was written ([5.5](#55-gmail)); the probes that change the mailbox wait for the owner |
+| Gmail's API was not probed | Step B0 probed it read-only before any Gmail code was written ([5.5](#55-gmail)), and its write probe ran on 2026-12-04 with the owner's approval; a check of the token's life in production remains |
 
 The owner has also said that around 2024 or 2025 his mail was flooded to bury the alerts of a
 card fraud, and that he has had more spam since. He did not say which account. The behaviours
@@ -886,11 +886,27 @@ at a time:
 - **Labels.** The account has 14 system labels (among them `INBOX`, `SENT`, `TRASH`, `SPAM` and
   the five categories) and 2 of the owner's.
 
-Not yet observed live, though approved by the owner on 2026-12-03 UTC and implemented offline in
-`gmail_probe.py write-probe`: which scope a label change and a send each need (`gmail.modify` and
-`gmail.send` are expected; not verified), whether a batch label change can move messages to trash,
-and whether a sent message is kept in the sent mailbox without an append. They wait for the live
-write-probe run on the machine holding the OAuth client file.
+The write probe (`gmail_probe.py write-probe`, approved by the owner on 2026-12-03 UTC) ran on
+2026-12-04 at 20:20 UTC on the owner's account, after a new sign-in that Google granted
+`gmail.modify` and `gmail.send` together, with the client in production by then.
+[The record](../../../../../docs/features/active/mail/prototype/gmail-write-probe.results.json)
+is complete, with no errors, 14 calls, about 247 units by Google's published costs and no request
+refused for the rate.
+
+- **A label change.** Adding one of the person's own labels to a message with
+  `messages.modify` answered `200`, a read back showed it, and removing it left the message as it
+  started. The token held both scopes; by Google's scope documentation `gmail.send` grants no
+  label access, so this rests on `gmail.modify`, though the run did not hold it alone.
+- **Trash by a batch label change.** `messages.batchModify` adding `TRASH` to one message answered
+  `204`: Gmail added `TRASH`, removed `INBOX` and kept `CATEGORY_UPDATES`, its only other label;
+  the message had none of the person's own labels, so whether those survive was not seen. One more
+  `batchModify`, removing `TRASH` and adding `INBOX` back, answered `204` and left the message as
+  it started, so `messages.trash` and `messages.untrash` were not needed. Since the probe added
+  `INBOX` back itself, whether removing `TRASH` alone restores it was not observed.
+- **A send.** `messages.send` to the account's own address answered `200` with the labels
+  `SENT`, `INBOX` and `UNREAD`, and the message was listed under `SENT` with no append. So Gmail
+  keeps the sent copy itself; a send to oneself also lands unread in the inbox. Which of the two
+  scopes the send relied on is not told apart, since the token held both.
 
 The design:
 
@@ -904,9 +920,10 @@ The design:
   `PROVIDER_UNAVAILABLE`, so an outage never reads as an expired token. By Google's
   documentation, which the second run is consistent with, a client in testing status needs a
   sign-in at least weekly. On 2026-12-03 UTC the owner decided to move the personal OAuth client to
-  production (unverified, within Google's 100-user cap) to avoid weekly expiry; whether a client in
-  production avoids that in practice remains not verified until observed on a live run
-  ([16](#16-for-the-owner)).
+  production (unverified, within Google's 100-user cap) to avoid weekly expiry, and it was published
+  on 2026-12-04; whether a client in production avoids that in practice remains not verified until
+  a run with no new sign-in more than 183 hours after the sign-in at 20:13 UTC that day, when
+  testing status's token had been refused ([16](#16-for-the-owner)).
 - **Identity in a mailbox.** Gmail's message id and thread id. Labels are mailboxes; a message
   has one observation per label.
 - **First sync.** List message ids, newest first, then fetch each in raw form. The rate is
@@ -2093,8 +2110,9 @@ later command that deletes mail for good joins them.
   known, because the connection dropped after the message was handed over, is marked `unknown`
   and is never retried by the engine. The person sees it in `mail-status` and decides, and
   since step F7h settles it with `mail-outbound-settle` (below).
-- iCloud sends over SMTP and the engine appends a copy to the sent mailbox. Whether Gmail's API
-  keeps the copy itself is for step B0.
+- iCloud sends over SMTP and the engine appends a copy to the sent mailbox. Gmail's API keeps
+  the copy itself under `SENT` (step B0's write probe, [5.5](#55-gmail)), so a Gmail send appends
+  nothing.
 - `mail-unsubscribe` is a person's command. It uses only the message's `List-Unsubscribe`
   headers: a one-click HTTPS post where the message declares one, or else a mail to the address
   given. Its preview shows the target, and it never opens a link in a browser.
@@ -2794,8 +2812,10 @@ Still needed from the owner: the account and period of the flood for step C3. Th
 for step B0 was created in Google's console on 2026-11-22 in testing status, whose refresh token
 Google refused after 183 hours; on 2026-12-03 UTC the owner decided to move the personal client to
 production (unverified, within Google's 100-user cap) and approved widening step B0's probe to
-`gmail.modify` and `gmail.send` so the live write-probe run and step B7's Gmail sync can proceed
-(with >7-day token persistence in production still to be verified live). Loam's L8 came in step B1.
+`gmail.modify` and `gmail.send`. The client was published to production on 2026-12-04 and the
+write probe ran that day ([5.5](#55-gmail)); still needed is a run with no new sign-in on or
+after 2026-12-13, past the 183 hours at which testing status's token was refused, to see whether
+the token now outlives that limit. Loam's L8 came in step B1.
 
 ## 17. Out of scope
 

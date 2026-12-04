@@ -1,0 +1,92 @@
+{
+	"tool_version": 2,
+	"mode": "write_probe",
+	"observed_at": "2026-12-04T20:20:30.892714+00:00",
+	"scopes_stored": [
+		"https://www.googleapis.com/auth/gmail.modify",
+		"https://www.googleapis.com/auth/gmail.send"
+	],
+	"complete": true,
+	"errors": [],
+	"refresh_token": {
+		"issued_at": "2026-12-04T20:13:03.761561+00:00",
+		"age_hours": 0.12,
+		"outcome": "ok",
+		"scope": [
+			"https://www.googleapis.com/auth/gmail.modify",
+			"https://www.googleapis.com/auth/gmail.send"
+		]
+	},
+	"label_change": {
+		"attempted": true,
+		"label_kind": "user",
+		"initial_had_label": false,
+		"modify": {
+			"http": 200,
+			"ok": true
+		},
+		"toggled_observed": true,
+		"restore": {
+			"http": 200,
+			"ok": true
+		},
+		"ended_as_started": true
+	},
+	"batch_modify_trash": {
+		"attempted": true,
+		"initial_system_labels": ["CATEGORY_UPDATES", "INBOX"],
+		"initial_user_label_count": 0,
+		"batch_modify_add_trash": {
+			"http": 204,
+			"ok": true
+		},
+		"trash_observed": true,
+		"system_labels_added": ["TRASH"],
+		"system_labels_removed": ["INBOX"],
+		"user_labels_preserved": true,
+		"batch_modify_remove_trash": {
+			"http": 204,
+			"ok": true
+		},
+		"restore_method": "batchModify",
+		"ended_as_started": true
+	},
+	"send": {
+		"attempted": true,
+		"send": {
+			"http": 200,
+			"ok": true
+		},
+		"returned_id": true,
+		"returned_thread_id": true,
+		"system_labels_in_response": ["INBOX", "SENT", "UNREAD"],
+		"sent_in_response": true,
+		"verify_get": {
+			"http": 200,
+			"ok": true
+		},
+		"system_labels_after_get": ["INBOX", "SENT", "UNREAD"],
+		"in_sent_after_get": true,
+		"verify_sent_list": {
+			"http": 200,
+			"ok": true
+		},
+		"listed_in_sent": true,
+		"sent_copy_without_append": true
+	},
+	"quota": {
+		"units_are": "Google's published cost per method multiplied by the calls counted; not reported by Gmail",
+		"calls": {
+			"labels.list": 1,
+			"messages.get.minimal": 6,
+			"messages.modify": 2,
+			"messages.batchModify": 2,
+			"profile": 1,
+			"messages.send": 1,
+			"messages.list": 1
+		},
+		"units": 247,
+		"seconds_in_calls": 4.02,
+		"retries": {}
+	}
+}

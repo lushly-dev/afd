@@ -7,7 +7,7 @@ asks for before any specification is written. They are not the engine.
 | --- | --- | --- |
 | [`census.py`](census.py) | 0.1 and 0.2: counts from a real mailbox, and what the provider offers | Run on the owner's iCloud account 2026-11-10 and Gmail account 2026-11-11 |
 | [`store-bench/`](store-bench/src/main.rs) | 0.3: a local store at mailbox size | Run with a default shape and with the iCloud census's shape; every threshold met |
-| [`gmail_probe.py`](gmail_probe.py) | The engine's step B0: what Gmail's API does (read-only by default, plus opt-in `write-probe`) | Read-only run on the owner's Gmail account 2026-11-24 and 2026-12-01 (refresh token refused after 183 hours); opt-in `write-probe` ready offline, awaiting live run on the machine holding the OAuth client file |
+| [`gmail_probe.py`](gmail_probe.py) | The engine's step B0: what Gmail's API does (read-only by default, plus opt-in `write-probe`) | Read-only run on the owner's Gmail account 2026-11-24 and 2026-12-01 (refresh token refused after 183 hours); opt-in `write-probe` run 2026-12-04, every probe answered and the mailbox left as it started but for the one message it sent itself |
 
 ## The census
 
@@ -162,8 +162,11 @@ python3 gmail_probe.py write-probe --client-file ~/.config/loam-mail/gmail-clien
 
 **The client.** A Desktop app client from Google's console. On 2026-12-03 UTC the owner decided to
 move the personal client from testing status to production (unverified, within Google's 100-user
-cap) to avoid the seven-day refresh-token expiry; whether tokens outlive seven days there remains to
-be verified on a live run. The client file and token files (`gmail-probe-token.json` for read-only,
+cap) to avoid the seven-day refresh-token expiry. Publishing needs the console's Branding page to
+name an app, a support address, a home page and a privacy policy on an authorized domain; the
+owner gave `afd.dev` for both and published the client on 2026-12-04. Whether tokens outlive
+testing status's limit there remains to be verified (below). The
+client file and token files (`gmail-probe-token.json` for read-only,
 `gmail-probe-write-token.json` for write scopes, readable by the user alone) are read from disk,
 never from arguments. Signing in again over a kept token needs `--replace`, because it restarts the
 clock the second run measures. The probe makes its own folder private; a folder named with
@@ -215,10 +218,13 @@ record and exit 4. An outage, a rate limit or an answer that cannot be read at t
 says nothing about the token: it exits 5 and records nothing. A failure after a good refresh
 writes what was learned, with `complete: false`, and exits 5.
 
-**What still awaits the live run.** Running `write-probe` on the owner's account (on the machine
-holding `~/.config/loam-mail/gmail-client.json`) to record live answers for label-change scope,
-`batchModify` to `TRASH`, and `messages.send` landing in `SENT`, plus checking >7-day refresh-token
-persistence once the OAuth client is switched to production in Google Cloud Console.
+**What still awaits a live run.** A run with no new sign-in on or after 2026-12-13, past the 183
+hours at which testing status's token was refused (the write token was issued at 20:13 UTC on
+2026-12-04): it shows whether the token outlives that limit now that the client is in production.
+`probe --token-file ~/.config/loam-mail/gmail-probe-write-token.json --out <file>` refreshes that
+token and only reads (its record's `scope_asked` still names `gmail.readonly`; the token's scopes
+are under `refresh_token.scope`); `write-probe` would change the mailbox again. The token is kept on the machine that
+ran the first write probe.
 
 **What it writes.** Counts, timings, status codes and error reasons. No address, subject, label
 name, message id, thread id or token.
@@ -254,6 +260,25 @@ say whether the token expired or was revoked; it matches
 for a client in testing status. The engine reports such a refusal as `SIGN_IN_REQUIRED`
 (section 5.5); on 2026-12-03 UTC the owner decided to move the personal client to production
 (unverified) to avoid weekly expiry.
+
+## The write probe's run
+
+Run 2026-12-04 at 20:20 UTC on the owner's Gmail account with version 2 of the probe, 0.12 hours
+after a sign-in that Google granted `gmail.modify` and `gmail.send`, with the client in production.
+The record is [`gmail-write-probe.results.json`](gmail-write-probe.results.json): complete, no
+errors, 14 calls, about 247 units by Google's published costs, no request refused for the rate.
+
+| Probe | Result |
+| --- | --- |
+| One of the owner's labels added with `messages.modify`, then removed | `200` both ways; the change read back; the message ended as it started |
+| `TRASH` added with `messages.batchModify` | `204`; Gmail added `TRASH`, removed `INBOX` and kept `CATEGORY_UPDATES`; the message had none of the owner's labels |
+| `TRASH` removed and `INBOX` added back with `messages.batchModify` | `204`; the message ended as it started, so `trash` and `untrash` were not needed |
+| `messages.send` to the account's own address | `200`; labelled `SENT`, `INBOX` and `UNREAD`, and listed under `SENT` with no append |
+
+What follows for the engine is in [section 5.5 of its specification](../../../../../endpoints/loam/plugins/mail/docs/engine.spec.md#55-gmail):
+a label change and trash work with `gmail.modify` held (the token also held `gmail.send`, which
+grants no label access by Google's documentation), and Gmail keeps a sent copy itself.
+The probe's one lasting change is the message it sent, by design.
 
 ## The store measurement
 
