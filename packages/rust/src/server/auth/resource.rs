@@ -130,7 +130,7 @@ pub struct ProtectedResource {
     /// takes the verifier's.
     bound_tokens_required: Option<bool>,
     /// What a caller obtains to gain a scope, in the step-up suggestion; `None` for "a token for
-    /// <resource>".
+    /// `<resource>`".
     scope_source: Option<String>,
 }
 

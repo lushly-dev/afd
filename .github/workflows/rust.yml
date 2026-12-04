@@ -85,6 +85,14 @@ jobs:
       - name: Clippy (no default features)
         run: cargo clippy --locked --all-targets --no-default-features -- -D warnings
 
+      # Stable rustdoc with warnings denied, so broken doc markup and ambiguous
+      # intra-doc links fail the pull request (#3979). The docs-rs job below
+      # builds the docs.rs way and leaves warnings allowed. The flags go through
+      # --config rather than RUSTDOCFLAGS, so `pnpm verify` runs the same command
+      # in any shell.
+      - name: Docs (all features, warnings denied)
+        run: cargo doc --locked --all-features --no-deps --config "build.rustdocflags=['-D', 'warnings']"
+
       - name: Test (default features)
         run: cargo test --locked --no-fail-fast
 

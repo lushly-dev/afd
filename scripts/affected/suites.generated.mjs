@@ -940,6 +940,15 @@ export const SUITES = [
 			},
 			{
 				"cwd": "packages/rust",
+				"run": "cargo doc --locked --all-features --no-deps --config \"build.rustdocflags=['-D', 'warnings']\"",
+				"origin": {
+					"job": "Rust (fmt, clippy, test)",
+					"leg": "Rust (fmt, clippy, test)",
+					"step": "Docs (all features, warnings denied)"
+				}
+			},
+			{
+				"cwd": "packages/rust",
 				"run": "cargo test --locked --no-fail-fast",
 				"origin": {
 					"job": "Rust (fmt, clippy, test)",
