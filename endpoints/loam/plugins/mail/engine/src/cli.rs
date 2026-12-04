@@ -1307,6 +1307,21 @@ pub(crate) enum DraftSendPrep {
     Stop,
 }
 
+/// A draft or set left `unknown` goes on to the engine, which refuses it
+/// before any hold and names the send for the person to settle. It is bound
+/// to the revision the preview showed, whatever was asked: settling raises
+/// the revision, so if it is settled meanwhile the engine refuses
+/// `PREVIEW_CHANGED` and never holds a send whose preview was not shown.
+fn refused_by_the_engine(
+    input: &mut serde_json::Value,
+    shown: &serde_json::Value,
+) -> DraftSendPrep {
+    if let Some(obj) = input.as_object_mut() {
+        obj.insert("revision".to_string(), shown["revision"].clone());
+    }
+    DraftSendPrep::Ready(Vec::new())
+}
+
 /// Reads the draft preview before a terminal send: strips any pre-supplied
 /// `typedRecipients`, fills in `revision` only when omitted, refuses drafts
 /// that cannot be sent or changed since the asked revision with structured
@@ -1356,18 +1371,11 @@ fn prepare_draft_send(
         .get("state")
         .and_then(serde_json::Value::as_str)
         .unwrap_or("unknown");
+    if state == "unknown" {
+        return Ok(refused_by_the_engine(input, &data));
+    }
     if state != "open" {
         let error = match state {
-            "unknown" => CommandError::new(
-                "SEND_OUTCOME_UNKNOWN",
-                format!(
-                    "a previous send of draft {draft_id} ended with an unknown outcome and is never retried"
-                ),
-            )
-            .with_retryable(false)
-            .with_suggestion(
-                "Check your Sent mailbox and mail-status before deciding whether to write a new draft.",
-            ),
             "sending" => CommandError::new(
                 "WORK_RUNNING",
                 format!("draft {draft_id} is already being sent"),
@@ -1693,18 +1701,11 @@ fn prepare_replyset_send(
         .get("state")
         .and_then(serde_json::Value::as_str)
         .unwrap_or("unknown");
+    if state == "unknown" {
+        return Ok(refused_by_the_engine(input, set));
+    }
     if state != "open" && state != "partial" {
         let error = match state {
-            "unknown" => CommandError::new(
-                "SEND_OUTCOME_UNKNOWN",
-                format!(
-                    "a previous send of reply set {set_id} ended with an unknown outcome and is never retried"
-                ),
-            )
-            .with_retryable(false)
-            .with_suggestion(
-                "Check your Sent mailbox and mail-status before deciding how to proceed.",
-            ),
             "sending" => CommandError::new(
                 "WORK_RUNNING",
                 format!("reply set {set_id} is already being sent"),

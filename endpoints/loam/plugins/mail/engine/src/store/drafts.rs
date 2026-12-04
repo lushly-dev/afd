@@ -159,6 +159,9 @@ pub struct DraftRow {
     /// Fixed recipient bases stored when the draft was created or its
     /// recipients were last replaced (step F2b; `None` on pre-migration-23 rows).
     pub recipient_bases: Option<RecipientBases>,
+    /// While its send is `unknown`, that attempt's id, read with the row so
+    /// a refusal names the attempt the same read found (step F7h).
+    pub unknown_outbound: Option<i64>,
 }
 
 impl DraftRow {
@@ -222,8 +225,9 @@ pub enum DraftRefusal {
     Sending,
     /// It has already been sent.
     Sent,
-    /// Its previous send had an unknown outcome.
-    Unknown,
+    /// Its previous send had an unknown outcome: that attempt's id, read
+    /// with the draft.
+    Unknown(Option<i64>),
     /// The rendered preview would exceed the whole-preview caps (`PREVIEW_TOO_LARGE`).
     PreviewTooLarge,
 }
@@ -239,8 +243,9 @@ pub enum SendRefusal {
     Sending,
     /// The draft has already been sent.
     Sent,
-    /// A previous send of this draft had an unknown outcome and is never retried.
-    Unknown,
+    /// A previous send of this draft had an unknown outcome and is never
+    /// retried: that attempt's id, read with the draft.
+    Unknown(Option<i64>),
     /// The draft's revision changed since its preview was read (`PREVIEW_CHANGED`).
     Changed {
         /// Its revision now.
@@ -349,7 +354,10 @@ fn addresses(text: &str) -> Vec<String> {
 
 const DRAFT_COLUMNS: &str = "id, account_id, answers_message_id, to_addresses, cc_addresses,
     bcc_addresses, subject, body, authors, revision, creator_kind, creator_id, created_at,
-    updated_at, discarded_at, send_state, recipient_bases";
+    updated_at, discarded_at, send_state, recipient_bases,
+    CASE WHEN send_state = 'unknown' THEN (SELECT outbound.id FROM outbound
+        WHERE outbound.draft_id = draft.id AND outbound.kind = 'draft'
+        AND outbound.state = 'unknown' ORDER BY outbound.id DESC LIMIT 1) END";
 
 fn draft_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DraftRow> {
     let authors: Value = serde_json::from_str(&row.get::<_, String>(8)?).unwrap_or(Value::Null);
@@ -385,6 +393,7 @@ fn draft_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DraftRow> {
         discarded_at: row.get(14)?,
         send_state: SendState::parse(&send_state),
         recipient_bases,
+        unknown_outbound: row.get(17)?,
     })
 }
 
@@ -490,6 +499,7 @@ impl Store {
             discarded_at: None,
             send_state: SendState::None,
             recipient_bases: None,
+            unknown_outbound: None,
         };
         let bases = compute_recipient_bases(&transaction, &self.log, &preview_row)?;
         let bases_json = recipient_bases_json(&bases);
@@ -611,7 +621,7 @@ impl Store {
         match row.send_state {
             SendState::Sending => return Ok(Err(DraftRefusal::Sending)),
             SendState::Sent => return Ok(Err(DraftRefusal::Sent)),
-            SendState::Unknown => return Ok(Err(DraftRefusal::Unknown)),
+            SendState::Unknown => return Ok(Err(DraftRefusal::Unknown(row.unknown_outbound))),
             SendState::None => {}
         }
         if row.revision != revision {
@@ -715,7 +725,7 @@ impl Store {
             }
             (_, Some(cur)) if cur.send_state == SendState::Sent => Ok(Err(DraftRefusal::Sent)),
             (_, Some(cur)) if cur.send_state == SendState::Unknown => {
-                Ok(Err(DraftRefusal::Unknown))
+                Ok(Err(DraftRefusal::Unknown(cur.unknown_outbound)))
             }
             (_, Some(cur)) => Ok(Err(DraftRefusal::Changed {
                 revision: cur.revision,
@@ -740,7 +750,7 @@ impl Store {
         match row.send_state {
             SendState::Sending => return Ok(Err(DraftRefusal::Sending)),
             SendState::Sent => return Ok(Err(DraftRefusal::Sent)),
-            SendState::Unknown => return Ok(Err(DraftRefusal::Unknown)),
+            SendState::Unknown => return Ok(Err(DraftRefusal::Unknown(row.unknown_outbound))),
             SendState::None => {}
         }
         match (discard, row.discarded_at.is_some()) {
@@ -767,7 +777,9 @@ impl Store {
             (_, Some(row)) if row.discarded_at.is_some() => Err(DraftRefusal::Discarded),
             (_, Some(row)) if row.send_state == SendState::Sending => Err(DraftRefusal::Sending),
             (_, Some(row)) if row.send_state == SendState::Sent => Err(DraftRefusal::Sent),
-            (_, Some(row)) if row.send_state == SendState::Unknown => Err(DraftRefusal::Unknown),
+            (_, Some(row)) if row.send_state == SendState::Unknown => {
+                Err(DraftRefusal::Unknown(row.unknown_outbound))
+            }
             (_, Some(row)) => Err(DraftRefusal::Changed {
                 revision: row.revision,
             }),
@@ -875,7 +887,7 @@ impl Store {
         match row.send_state {
             SendState::Sending => return Ok(Err(SendRefusal::Sending)),
             SendState::Sent => return Ok(Err(SendRefusal::Sent)),
-            SendState::Unknown => return Ok(Err(SendRefusal::Unknown)),
+            SendState::Unknown => return Ok(Err(SendRefusal::Unknown(row.unknown_outbound))),
             SendState::None => {}
         }
         if row.revision != expected_revision {
@@ -945,7 +957,9 @@ impl Store {
                 Some(cur) if cur.discarded_at.is_some() => SendRefusal::Discarded,
                 Some(cur) if cur.send_state == SendState::Sending => SendRefusal::Sending,
                 Some(cur) if cur.send_state == SendState::Sent => SendRefusal::Sent,
-                Some(cur) if cur.send_state == SendState::Unknown => SendRefusal::Unknown,
+                Some(cur) if cur.send_state == SendState::Unknown => {
+                    SendRefusal::Unknown(cur.unknown_outbound)
+                }
                 Some(cur) => SendRefusal::Changed {
                     revision: cur.revision,
                 },

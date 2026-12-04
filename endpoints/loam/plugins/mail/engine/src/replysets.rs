@@ -241,14 +241,10 @@ pub(super) fn refusal(id: i64, why: ReplySetRefusal) -> CommandError {
             format!("reply set {id} has already been sent"),
         )
         .with_suggestion("Create a new reply set with mail-replyset-create."),
-        ReplySetRefusal::Unknown => CommandError::new(
-            "SEND_OUTCOME_UNKNOWN",
+        ReplySetRefusal::Unknown(outbound) => crate::outbound::unknown_refusal(
             format!("a send of reply set {id} ended with an unknown outcome"),
-        )
-        .with_suggestion(
-            "Check your Sent mailbox and mail-status before deciding whether to create a new reply set.",
-        )
-        .with_retryable(false),
+            outbound,
+        ),
         ReplySetRefusal::QuestionNotFound(q_id) => CommandError::new(
             "INVALID_INPUT",
             format!("reply set {id} has no question with id {q_id}"),
@@ -290,16 +286,12 @@ pub(super) fn send_refusal(id: i64, why: ReplySetSendRefusal) -> CommandError {
             format!("reply set {id} has already been sent"),
         )
         .with_suggestion("Create a new reply set with mail-replyset-create."),
-        ReplySetSendRefusal::Unknown => CommandError::new(
-            "SEND_OUTCOME_UNKNOWN",
+        ReplySetSendRefusal::Unknown(outbound) => crate::outbound::unknown_refusal(
             format!(
                 "a previous send of reply set {id} ended with an unknown outcome and is never retried"
             ),
-        )
-        .with_suggestion(
-            "Check your Sent mailbox and mail-status before deciding how to proceed.",
-        )
-        .with_retryable(false),
+            outbound,
+        ),
         ReplySetSendRefusal::Changed { revision } => preview_changed(revision),
         ReplySetSendRefusal::Incomplete { missing } => replyset_incomplete(id, missing),
         ReplySetSendRefusal::AccountNotFound => CommandError::new(

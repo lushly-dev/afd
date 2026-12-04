@@ -394,7 +394,10 @@ impl CommandHandler for Submit {
                     return Ok(Err(Box::new(refusal(set_id, ReplySetRefusal::Sent))));
                 }
                 ReplySetState::Unknown => {
-                    return Ok(Err(Box::new(refusal(set_id, ReplySetRefusal::Unknown))));
+                    return Ok(Err(Box::new(refusal(
+                        set_id,
+                        ReplySetRefusal::Unknown(detail.unknown_attempt()),
+                    ))));
                 }
                 ReplySetState::Open | ReplySetState::Partial => {}
             }

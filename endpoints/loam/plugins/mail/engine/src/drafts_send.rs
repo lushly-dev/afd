@@ -55,7 +55,7 @@ pub fn pre_approval_check(engine: &Engine, input: &Value, now: i64) -> Option<Co
         match row.send_state {
             SendState::Sending => return Ok(Some(SendRefusal::Sending)),
             SendState::Sent => return Ok(Some(SendRefusal::Sent)),
-            SendState::Unknown => return Ok(Some(SendRefusal::Unknown)),
+            SendState::Unknown => return Ok(Some(SendRefusal::Unknown(row.unknown_outbound))),
             SendState::None => {}
         }
         if row.revision != revision {
@@ -123,16 +123,12 @@ fn send_refusal(id: i64, why: SendRefusal) -> CommandError {
             format!("draft {id} has already been sent"),
         )
         .with_suggestion("Write a new draft with mail-draft-create."),
-        SendRefusal::Unknown => CommandError::new(
-            "SEND_OUTCOME_UNKNOWN",
+        SendRefusal::Unknown(outbound) => crate::outbound::unknown_refusal(
             format!(
                 "a previous send of draft {id} ended with an unknown outcome and is never retried"
             ),
-        )
-        .with_suggestion(
-            "Check your Sent mailbox and mail-status before deciding whether to write a new draft.",
-        )
-        .with_retryable(false),
+            outbound,
+        ),
         SendRefusal::Changed { revision } => CommandError::new(
             "PREVIEW_CHANGED",
             format!(
@@ -472,7 +468,12 @@ impl CommandHandler for SendDraft {
                 let saved = self.engine.with_store(|store| {
                     store.finish_draft_send_unknown(outbound_id, draft.id, why, finished_at)
                 });
-                guard.disarm();
+                // Unsaved, the guard writes it again as it drops, as a reply
+                // set's send does, so the attempt the suggestion names is
+                // left `unknown` for settling rather than `sending`.
+                if saved.is_ok() {
+                    guard.disarm();
+                }
                 let (new_revision, record_saved) = match saved {
                     Ok(rev) => (json!(rev), true),
                     Err(_) => (Value::Null, false),
@@ -486,9 +487,10 @@ impl CommandHandler for SendDraft {
                             ("revision".to_string(), new_revision),
                             ("recordSaved".to_string(), json!(record_saved)),
                         ]))
-                        .with_suggestion(
-                            "Check your Sent mailbox and mail-status before deciding whether to write a new draft; this send is never retried.",
-                        ),
+                        .with_suggestion(crate::outbound::settle_suggestion(
+                            crate::outbound::CHECK_SENT,
+                            Some(outbound_id),
+                        )),
                 )
             }
         }

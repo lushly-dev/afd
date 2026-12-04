@@ -2091,7 +2091,8 @@ later command that deletes mail for good joins them.
   with `RECIPIENT_NOT_ALLOWED`.
 - A send is recorded in `outbound` before it is attempted and after. A send whose outcome is not
   known, because the connection dropped after the message was handed over, is marked `unknown`
-  and is never retried by the engine. The person sees it in `mail-status` and decides.
+  and is never retried by the engine. The person sees it in `mail-status` and decides, and
+  since step F7h settles it with `mail-outbound-settle` (below).
 - iCloud sends over SMTP and the engine appends a copy to the sent mailbox. Whether Gmail's API
   keeps the copy itself is for step B0.
 - `mail-unsubscribe` is a person's command. It uses only the message's `List-Unsubscribe`
@@ -2255,6 +2256,64 @@ terminal, tested on scripted HTTPS and SMTP doubles.
   `MOST_BUDGET` and the 3.5 MiB MCP reply cap before committing (`PREVIEW_TOO_LARGE`); both
   `mail-draft-show` and `mail-unsubscribe-show` return `PREVIEW_TOO_LARGE` when a preview exceeds
   either cap. Scenarios 1, 2 and 4 run alongside Scenario 3 in `loam-plugins.yml`.
+
+**As step F7h built it** (the app's amendment, E7; [#4125](https://github.com/lushly-dev/afd/issues/4125);
+no migration):
+
+- **`mail-outbound-settle`** takes `{ outbound, went }` for an attempt `mail-status` lists under
+  `outbound.unknownSends`. It is a local mutation listed for `cli` and `mcp`, never held and never
+  destructive: it sends nothing, and the journal keeps it as it keeps every mutation
+  ([13.1](#131-the-journal)). Its result is the attempt's `outbound`, `account`, `kind` and new
+  `state`, with `draft` (`draft`, `state`, `revision`) or `replyset` (`replyset`, `reply`,
+  `replyState`, `state`, `revision`), or neither for an unsubscribe: ids and states, nothing from
+  mail.
+- **`went: true`** marks the attempt `sent`, and its draft `sent` at a new revision; a reply set's
+  reply is settled as [10.3](#103-reply-sets) says. A wrong "it went" cannot be undone by any
+  command, and suppresses that send: a draft or a reply marked `sent` is never sent again. While
+  unsure, the person leaves the attempt unsettled; the command's `went` says so.
+- **`went: false`** marks the attempt `failed`, its `error` the engine's words ("the person said
+  this send did not go"), and returns its draft to open (`send_state = 'none'`) at a new revision.
+  A send naming the revision approved before is then `PREVIEW_CHANGED` before any hold, so a new
+  send needs a new approval.
+- **An unsubscribe attempt** (`kind = 'unsubscribe'`) is marked `sent` or `failed` and nothing is
+  reopened or sent again: unsubscribing again is a new confirmation from `mail-unsubscribe-show`.
+- **Only the person settles:** at a terminal, or through an approver's token over HTTP
+  (`is_approver`), as `mail-operation-dismiss` and `mail-sender-dismiss` take them since step F7d.
+  At the command line the boundary is a terminal on standard input, all the command line can tell
+  ([3.5](#35-commands-only-a-person-may-run)): a program run with the terminal's input is taken
+  for the person. An agent's token, stdio's one caller and the command line with no terminal on
+  standard input are refused `FORBIDDEN` ("Only the person settles a send of unknown outcome.")
+  before anything is read, so an id no attempt has is refused the same way. The command line
+  refuses the last before it opens the store, whose opening marks an interrupted send `unknown`,
+  so a refused settle leaves the store as it was. Loam reaches the engine with an approver's
+  token, whose summary at `mail-token-create` names this power (`plugin.spec.md` 4.1), so only
+  Loam's entry keeps its copilot from this command (`plugin.spec.md` 8.3): the mount package lists
+  it as a `store-write` tool, and Loam gives an unnamed mutation neither to its copilot nor to its
+  palette (M49). The entry naming it for apps alone comes with step F7i.
+- **Only an attempt of unknown outcome:** one not `unknown`, or an id no attempt has, is
+  `INVALID_INPUT` ("Run mail-status to see the sends of unknown outcome."), since no code names a
+  missing attempt. The attempt and its draft or reply change in one transaction, and only while
+  the attempt is still `unknown`; its `finished_at` stays the time the engine recorded the outcome
+  as unknown: when the hand-over ended, or, for a send a stopped process left `sending`, when the
+  store was next opened.
+- **Its suggestions.** Every `SEND_OUTCOME_UNKNOWN` (a send or an unsubscribe whose outcome is lost,
+  and a later send, update or preview of what it left `unknown`) hands the send to the person:
+  "Whether it went is for the person: they check their Sent mailbox for it, then settle it with
+  `mail-outbound-settle {"outbound": <id>, "went": true or false}`. While they are unsure, leave it
+  unsettled; it is never sent again by itself." A one-click unsubscribe says to watch whether the
+  list still writes to them instead. It tells an agent or a script, which cannot settle, what the
+  person does, not to settle, and names no address, subject or text. It names the attempt, also in
+  `details.outbound`: the failure's own, or, for a refusal of a draft or a set left `unknown`, the
+  attempt read with the draft (a column of its row) or with the set (its first reply of unknown
+  outcome) by the same read that found it `unknown`, never by a later lookup, which could find a
+  newer attempt or none. At the terminal, `mail-draft-send` and `mail-replyset-send` pass a draft
+  or set left `unknown` on to that refusal, bound to the revision their preview showed whatever
+  was asked: settling raises the revision, so one settled meanwhile is `PREVIEW_CHANGED` and no
+  approval is asked for a preview not shown. A draft's lost send that could not record its
+  outcome (`recordSaved: false`) leaves its guard armed, which records `unknown` as it drops, as a
+  reply set's send does, so the id it names can be settled. `mail-status`'s
+  `outbound.unknownSends` rows gain `replyset` and `reply` for a reply set's attempt (null for
+  others, which skip the lookup), so no attempt is told apart by its recipients.
 
 ## 10. Records, proposed stories and reply sets
 
@@ -2428,6 +2487,16 @@ from the shared text.
     an HTTP MCP approver token. Pre-approval middleware also verifies account existence and
     `PREVIEW_TOO_LARGE` before any hold.
 
+- **As step F7h settled it** (the app's amendment, E7; [9.5](#95-drafts-and-sending)): a reply of
+  unknown outcome is settled by the person with `mail-outbound-settle`. With `went: true` the reply
+  and its attempt are `sent`; with `went: false` the attempt is `failed` and the reply `failed`,
+  which the set's next send sends again, as after a failure before the hand-over. Either way the
+  set's state follows its replies as after an interrupted send (`unknown` while another reply is,
+  else `sent`, `partial` or `open`) and its revision rises. While the set can still be sent
+  (`open` or `partial`), a send approved before is `PREVIEW_CHANGED` and a new send needs a new
+  approval; a set every reply of which went is `sent`, and a send of it is `INVALID_INPUT` and
+  sends nothing. A wrong "it went" cannot be undone and suppresses that reply's send.
+
 ### 10.4 Extractors, deferred
 
 Not built. What is kept so they can come later without a change of design: the template
@@ -2444,7 +2513,7 @@ says otherwise.
 
 | Command | Phase | Class | Exposed to | Notes |
 | --- | --- | --- | --- | --- |
-| `mail-status` | B | Read | cli, mcp | Sync state per mailbox ([5.7](#57-what-synced-means)), bursts, recent blocks, sends of unknown outcome (`outbound`, step D3). Step B5: and the server's work ([3.2](#32-modes)). Step D1: the operations running and stopped, and the proposals waiting for the person ([9.4](#94-the-policy)). Step F0: `build: { testDoubles: true }` in `test-doubles` builds. Step F1: `tokens: { agents, approvers }` |
+| `mail-status` | B | Read | cli, mcp | Sync state per mailbox ([5.7](#57-what-synced-means)), bursts, recent blocks, sends of unknown outcome (`outbound`, step D3). Step B5: and the server's work ([3.2](#32-modes)). Step D1: the operations running and stopped, and the proposals waiting for the person ([9.4](#94-the-policy)). Step F0: `build: { testDoubles: true }` in `test-doubles` builds. Step F1: `tokens: { agents, approvers }`. Step F7h: each `outbound.unknownSends` row's `replyset` and `reply` (null but for a reply set's attempt) |
 | `mail-account-list` | B | Read | cli, mcp | |
 | `mail-account-add`, `mail-account-remove` | B | Local; a person; removing is destructive | cli | Removing an account deletes its mail from the store, not from the provider, and its preview says so. Adding is step B3's; removing is step B5's ([3.5](#35-commands-only-a-person-may-run)) |
 | `mail-token-create`, `mail-token-revoke` | B | Local; a person; revoking is destructive | cli | The new token is shown once (or written to a new owner-only file via `--out`). Its result is removed from the journal ([13.1](#131-the-journal)). Step B5: creating asks for approval and refuses a name another token has; revoking an id that is not there is `TOKEN_NOT_FOUND`. Step F1: `role` (`agent` or `approver`, `lmail_approver_` prefix) |
@@ -2476,6 +2545,7 @@ says otherwise.
 | `mail-draft-send` | D, F2b | Remote, destructive; a person (released) | cli, mcp | Step D3's second part ([9.5](#95-drafts-and-sending)): names the previewed `revision`, enforces the recipient rule, submits over SMTP, appends a sent copy with `Bcc:` and records `outbound`. Released over MCP in step F2b (`ApprovalPolicy::Required`, pre-hold + transactional check, Q2 (a) allows `new` recipients on approver-released sends) |
 | `mail-unsubscribe-show` | D, F2b | Read | cli, mcp | Step D3's third part ([9.5](#95-drafts-and-sending)): previews the exact `List-Unsubscribe` target labelled as content with its `digest`; contacts nothing; step F2b enforces `PREVIEW_TOO_LARGE` over budget / 3.5 MiB MCP cap |
 | `mail-unsubscribe` | D, F2b | Remote, destructive; a person (released) | cli, mcp | Step D3's third part ([9.5](#95-drafts-and-sending)): names the previewed `digest`, sends RFC 8058 one-click HTTPS POST (no redirects) or RFC 2369 `mailto:` over SMTP, and records `outbound`. Released over MCP in step F2b (`ApprovalPolicy::Required`, pre-hold + handler digest check) |
+| `mail-outbound-settle` | F7h | Local; the person or an approver | cli, mcp | The app's amendment, E7 ([9.5](#95-drafts-and-sending), [10.3](#103-reply-sets)): `{ outbound, went }` for a send of unknown outcome; the attempt `sent`, or `failed` with its draft or reply open again at a new revision; an unsubscribe reopens nothing. Not held; `FORBIDDEN` for any caller but the person at a terminal or an approver over HTTP, before anything is read; `INVALID_INPUT` for an attempt not `unknown` |
 | `mail-policy-show` | D, F4 | Read | cli, mcp | Step D1 ([9.4](#94-the-policy)); step F4 adds `accounts` overrides list and optional `account` filter |
 | `mail-policy-set` | D, F4 | Local; a person | cli | Step D1: held for approval, its summary in numbers alone; returns the numbers before. Step F4: optional `account` and `reset: true` for per-account overrides (M36) |
 | `mail-record-list` | E | Read | cli, mcp | Step E1 ([10.1](#101-records)): newest first, cursor-paged (`proposedAt.record`), filters by `message`, `thread`, `type`, `proposer` and `includeEnded`; `fields` and `passages` labelled as content |
@@ -2581,7 +2651,7 @@ Beside the crate's own codes:
 | `SELECTION_MISMATCH` | The count stated is not the selection's count, or the selection has expired |
 | `SELECTION_SPANS_ACCOUNTS` | A non-human change, resume or undo spans more than one account (step F4, M36; not retryable) |
 | `RECIPIENT_NOT_ALLOWED` | A recipient the rule does not allow |
-| `SEND_OUTCOME_UNKNOWN` | The send may or may not have gone |
+| `SEND_OUTCOME_UNKNOWN` | The send may or may not have gone; the person settles it with `mail-outbound-settle` (step F7h) |
 | `UNDO_NOT_POSSIBLE` | The provider no longer holds what an undo needs |
 | `PASSAGE_NOT_FOUND` | A proposed record's or proposed story member's passage is not in the message's visible text or subject (steps E1, E2) |
 | `RECORD_NOT_FOUND` | No record has the id named (step E1) |

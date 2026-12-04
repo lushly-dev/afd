@@ -31,3 +31,6 @@ pub mod synced;
 
 #[allow(unreachable_pub)]
 pub mod batch;
+
+#[allow(unreachable_pub)]
+pub mod settle;

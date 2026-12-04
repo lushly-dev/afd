@@ -206,8 +206,11 @@ run as separate walks.
   "Make an approver token named "<name>". Whoever holds it can send mail, unsubscribe, approve
   agents' proposals and decide on senders from this computer, with no limit, while
   `loam-mail serve` runs and until you revoke it. The engine cannot check that you were asked:
-  give it only to Loam, which asks you before each one." An agent's token keeps its summary. Step
-  F7f added "decide on senders", for `mail-sender-screen-batch`.
+  give it only to Loam, which asks you before each one. Its holder can also say whether a send of
+  unknown outcome went, which cannot be undone." An agent's token keeps its summary. Step F7f
+  added "decide on senders", for `mail-sender-screen-batch`; step F7h added the last sentence, for
+  `mail-outbound-settle`, which is never held, so Loam does not ask before it, and which no
+  command undoes.
 - **A token gains each command released after it was made.** The engine checks a token's role, not
   what its summary said when it was made, so an approver token made before step F7f can release
   `mail-sender-screen-batch` too, with no new question to the person. Each such release is local
@@ -248,10 +251,11 @@ run as separate walks.
   other's token. Setting `Credentials` would claim an OAuth issuer the engine does not have. Test
   F-T4 holds the engine to this.
 - An approver's token is also an agent's token for every other call: Loam's copilot, its apps and
-  the person's own gestures in Loam all reach the engine with it (section 8.3). One exception
-  since step F7d (the app's amendment, E4): `mail-operation-dismiss` and `mail-sender-dismiss`
-  take an approver as they take the person at the terminal, for any caller's open proposal or
-  suggestion.
+  the person's own gestures in Loam all reach the engine with it (section 8.3). Two exceptions,
+  each taking an approver as it takes the person at the terminal: since step F7d (the app's
+  amendment, E4), `mail-operation-dismiss` and `mail-sender-dismiss`, for any caller's open
+  proposal or suggestion; and since step F7h (its E7), `mail-outbound-settle`, which settles a
+  send of unknown outcome and refuses every other caller `FORBIDDEN`.
 
 ### 4.3 Listed and revoked
 
@@ -630,6 +634,14 @@ therefore reach the engine as one agent, the approver token's actor. That means:
   the entry names neither dismissal with `agent = true` (it names them for the app alone, or not
   at all), so Loam gives neither to the copilot (M49). This cost was accepted with that
   amendment's Q3 (b) on 2026-11-30, not with Q4 below;
+- since step F7h (the app's amendment, E7), whatever reaches the engine through Loam may settle a
+  send of unknown outcome with `mail-outbound-settle`, saying it went or did not, so again only
+  Loam's entry keeps the copilot from it: the mount package lists it as a `store-write` tool that
+  the entry does not name, which Loam gives neither the copilot nor the palette, and the entry
+  step F7i adds names it for the app alone (M49). A wrong answer sends nothing by itself:
+  `went: false` reopens a draft or a reply, whose send needs a new approval; but a wrong
+  `went: true` cannot be undone by any command, and suppresses that send, since a draft or a reply
+  marked `sent` is never sent again. The approver token's summary says so (section 4.1);
 - **a draft's "who wrote each part"** (the engine's 9.5) records the token for every part written
   through Loam, so the engine cannot tell the person's words from the copilot's. Loam's journal
   records which of them called.

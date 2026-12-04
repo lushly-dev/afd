@@ -1097,9 +1097,10 @@ impl Unsubscribe {
                             ("message".to_string(), json!(derived.message.0)),
                             ("recordSaved".to_string(), json!(record_saved)),
                         ]))
-                        .with_suggestion(
-                            "Check mail-status before deciding whether to try again; this request is not retried automatically.",
-                        ),
+                        .with_suggestion(crate::outbound::settle_suggestion(
+                            "watch whether the list still writes to them",
+                            Some(outbound_id),
+                        )),
                 )
             }
         }
@@ -1248,9 +1249,10 @@ impl Unsubscribe {
                             ("message".to_string(), json!(derived.message.0)),
                             ("recordSaved".to_string(), json!(record_saved)),
                         ]))
-                        .with_suggestion(
-                            "Check your Sent mailbox and mail-status before deciding whether to try again; this send is never retried.",
-                        ),
+                        .with_suggestion(crate::outbound::settle_suggestion(
+                            crate::outbound::CHECK_SENT,
+                            Some(outbound_id),
+                        )),
                 )
             }
         }

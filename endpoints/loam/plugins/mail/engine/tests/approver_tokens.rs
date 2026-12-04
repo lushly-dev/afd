@@ -301,7 +301,9 @@ fn ft1_approver_tokens_are_made_only_at_the_terminal() {
                  unsubscribe, approve agents' proposals and decide on senders from this \
                  computer, with no limit, \
                  while `loam-mail serve` runs and until you revoke it. The engine cannot check \
-                 that you were asked: give it only to Loam, which asks you before each one."
+                 that you were asked: give it only to Loam, which asks you before each one. \
+                 Its holder can also say whether a send of unknown outcome went, which cannot \
+                 be undone."
             ),
             "unexpected summary: {err_text}"
         );

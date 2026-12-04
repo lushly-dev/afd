@@ -388,6 +388,7 @@ fn mutation_declarations_match_expected_store_writers() {
         "mail-operation-dismiss",
         "mail-operation-resume",
         "mail-operation-undo",
+        "mail-outbound-settle",
         "mail-policy-set",
         "mail-rebuild",
         "mail-record-propose",
