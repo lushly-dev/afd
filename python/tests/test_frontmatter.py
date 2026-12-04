@@ -309,6 +309,23 @@ def test_keeps_a_byte_order_mark_inside_the_document():
     assert parse_frontmatter("---\na: b\nc: |\n  \ufeffd\n---\n") == {"a": "b", "c": "\ufeffd\n"}
 
 
+@pytest.mark.parametrize(
+    "yaml_text",
+    [
+        "--- \n﻿a: b",
+        "--- \n# c\n﻿a: b",
+        "--- \n\n﻿# c\na: b",
+        "%YAML 1.2\n﻿--- \na: b",
+        "%YAML 1.2\n﻿# c\n--- \na: b",
+        "--- \r\n﻿a: b",
+    ],
+)
+def test_refuses_a_byte_order_mark_inside_the_document_before_its_content(yaml_text: str):
+    # YAML 1.2 forbids one there; Rust and C++ refuse it too (#4082).
+    with pytest.raises(FrontmatterError, match="byte order mark is not allowed inside"):
+        parse_frontmatter(f"---\n{yaml_text}\n---\n")
+
+
 def test_drops_only_one_byte_order_mark_from_a_line():
     # The second mark is text, as in TypeScript: the key is not `name`.
     assert parse_frontmatter("---\n\ufeff\ufeffname: x\n---\n") == {"\ufeffname": "x"}

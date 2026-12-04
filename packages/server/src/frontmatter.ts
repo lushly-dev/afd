@@ -19,7 +19,57 @@ const MAX_DEPTH = 64;
  * @throws An error naming the rule the frontmatter breaks.
  */
 export function parseFrontmatter(text: string): Record<string, unknown> {
-	return readMapping(extract(text));
+	const yaml = extract(text);
+	refuseInnerByteOrderMark(yaml);
+	return readMapping(yaml);
+}
+
+const BOM = String.fromCharCode(0xfeff);
+
+/** A document marker (`---` or `...`) at a line's start, before its end, a space or a tab. */
+function isMarker(line: string, marker: string): boolean {
+	return line.startsWith(marker) && ['', ' ', '\t'].includes(line.slice(3, 4));
+}
+
+function isBlankOrComment(line: string): boolean {
+	const rest = line.replace(/^[ \t]+/, '');
+	return rest === '' || rest.startsWith('#');
+}
+
+/**
+ * Refuse a byte order mark that starts a line inside the document before its first content:
+ * after a `--- ` line or a directive (YAML 1.2, section 5.2; #4082), as the Rust, C++ and
+ * Python readers do. One before the document or after a `...` line is the library's to drop,
+ * and one after the first content is kept as text.
+ */
+function refuseInnerByteOrderMark(yaml: string): void {
+	if (!yaml.includes(BOM)) return;
+	let started = false;
+	let ended = false;
+	let directiveSeen = false;
+	let contentSeen = false;
+	// Lines end at LF or CRLF, where the `yaml` library's do: a bare CR ends none.
+	for (const raw of yaml.split(/\r?\n/)) {
+		let line = raw;
+		if (line.startsWith(BOM)) {
+			if ((started || directiveSeen) && !ended && !contentSeen) {
+				throw new Error('a byte order mark is not allowed inside a YAML document');
+			}
+			line = line.slice(1);
+		}
+		if (!started && !ended && line.startsWith('%')) {
+			directiveSeen = true;
+		} else if (isMarker(line, '---')) {
+			started = true;
+			// A flow mapping may follow the marker on its line (`--- {a: b}`).
+			contentSeen ||= !isBlankOrComment(line.slice(3));
+		} else if (isMarker(line, '...')) {
+			ended = true;
+		} else if (!isBlankOrComment(line)) {
+			started = true;
+			contentSeen = true;
+		}
+	}
 }
 
 /** The YAML between the opening and the closing `---` line. */
