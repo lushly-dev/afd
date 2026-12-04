@@ -57,6 +57,8 @@ jobs:
           src="$work/afd-cpp-${VERSION}"
           test -f "$src/CMakeLists.txt"
           test -f "$src/LICENSE"
+          # The release track's Changesets stub is not part of the library.
+          test ! -e "$src/package.json"
           cmake -S "$src" -B "$work/build" \
             -DCMAKE_BUILD_TYPE=Release \
             -DAFD_BUILD_TESTS=OFF \

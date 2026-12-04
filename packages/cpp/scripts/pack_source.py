@@ -28,6 +28,8 @@ EXCLUDED_DIRS = {
     ".pytest_cache",
     "CMakeFiles",
 }
+# The Changesets stub of the release track (scripts/release/tracks.mjs), not part of the library.
+EXCLUDED_FILES = {PurePosixPath("package.json")}
 EXCLUDED_SUFFIXES = {".pyc", ".pyo", ".o", ".obj", ".a", ".lib", ".exe", ".pdb"}
 
 
@@ -67,6 +69,8 @@ def collect_files(
                 except ValueError:
                     pass
             rel = PurePosixPath(full_path.relative_to(cpp_dir).as_posix())
+            if rel in EXCLUDED_FILES:
+                continue
             entries.append((rel, full_path))
 
     license_path = repo_root / "LICENSE"

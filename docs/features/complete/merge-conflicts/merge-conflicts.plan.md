@@ -42,6 +42,10 @@ feature branch into another are left out. The headline is not checked against th
 parents, and not every merge resolved a conflict: the count is the base-syncs a branch needed
 before it could merge.
 
+**Do not count merges by headline again:** since [#1901](https://github.com/lushly-dev/afd/pull/1901)
+(2026-11-21) a branch is folded into one commit before every push, so the count reads 0 for any later
+window. [measuring.md](measuring.md) has the method that replaced it, with its exact reads.
+
 ## Ruled out
 
 `merge=union` in `.gitattributes`. GitHub ignores it when it computes a pull request's

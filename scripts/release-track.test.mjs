@@ -93,6 +93,17 @@ const RUST_CHANGELOG = `# Changelog
 [Unreleased]: https://github.com/lushly-dev/afd/compare/rust-v0.3.0...HEAD
 [0.3.0]: https://github.com/lushly-dev/afd/compare/rust-v0.2.1...rust-v0.3.0
 `;
+const CPP_CHANGELOG = RUST_CHANGELOG.replaceAll('rust-v', 'cpp-v');
+/** CMake's own `VERSION`s around the project's: only `project()` states the package's version. */
+const CMAKE = `cmake_minimum_required(VERSION 3.25)
+
+project(
+    afd
+    VERSION 0.3.0 # semver
+    LANGUAGES CXX)
+
+set_target_properties(afd PROPERTIES VERSION 9.9.9)
+`;
 /** A Cargo.lock entry: built from its path when `source` is null. */
 const cargoPackage = (name, version, source = null) =>
 	`[[package]]\nname = "${name}"\nversion = "${version}"\n${source ? `source = "${source}"\n` : ''}`;
@@ -224,6 +235,9 @@ function fixture(t, { fragments = {} } = {}) {
 		'endpoints/elsewhere/Cargo.lock',
 		`version = 4\n\n${cargoPackage('afd', '0.1.0', REGISTRY)}\n${cargoPackage('elsewhere', '0.1.0')}`
 	);
+	write('packages/cpp/package.json', { name: 'afd-cpp', version: '0.3.0', private: true });
+	write('packages/cpp/CMakeLists.txt', CMAKE);
+	write('packages/cpp/CHANGELOG.md', CPP_CHANGELOG);
 	write('spec/VERSION', '1.0-rc\n');
 	write('spec/CHANGELOG.md', SPEC_CHANGELOG);
 	write('spec/package.json', {
@@ -258,6 +272,7 @@ function fixture(t, { fragments = {} } = {}) {
 			stubUnit('afd-python-changes', 'afd-python', 'python/package.json', '0.11.0'),
 			stubUnit('botcore-changes', 'lushly-botcore', 'endpoints/botcore/package.json', '0.7.0'),
 			stubUnit('afd-rust-changes', 'afd-rust', 'packages/rust/package.json', '0.3.0'),
+			stubUnit('afd-cpp-changes', 'afd-cpp', 'packages/cpp/package.json', '0.3.0'),
 			stubUnit('afd-spec-changes', 'afd-spec', 'spec/package.json', '0.0.0'),
 		],
 	});
@@ -698,7 +713,101 @@ test('a Cargo version is read and set where Cargo states it, and nowhere else', 
 	);
 	assert.equal(readVersion('[package]\nname = "afd"\n\n[[bin]]\nversion = "9"\n', 'cargo'), null);
 	assert.equal(readVersion('[package.metadata]\nversion = "9"\n', 'cargo'), null);
-	assert.throws(() => readVersion('', 'cmake'), /Unknown version file kind: cmake/);
+	assert.throws(() => readVersion('', 'gradle'), /Unknown version file kind: gradle/);
+});
+
+test('version cpp: project() in CMakeLists.txt follows the stub, and the section names the contract', (t) => {
+	const f = fixture(t, {
+		fragments: {
+			'cpp-one': fragment('afd-cpp', 'minor', '### Added\n\n- A capability.'),
+			'rust-one': fragment('afd-rust', 'minor', '### Added\n\n- A Rust capability.'),
+		},
+	});
+	const ran = [];
+	const result = versionTrack({
+		pendingUnreleased: {},
+		root: f.root,
+		name: 'cpp',
+		date: '2026-12-04',
+		invoke: changesets,
+		execute: (command, args, cwd) =>
+			ran.push([command === process.execPath ? 'node' : command, ...args, cwd]),
+	});
+	assert.equal(result.tag, 'cpp-v0.4.0');
+	assert.deepEqual(result.consumed, ['.changeset/cpp-one.md']);
+	assert.deepEqual(result.changed, [
+		'packages/cpp/CHANGELOG.md',
+		'packages/cpp/CMakeLists.txt',
+		'packages/cpp/package.json',
+	]);
+	assert.equal(
+		f.read('packages/cpp/CMakeLists.txt'),
+		CMAKE.replace('VERSION 0.3.0 #', 'VERSION 0.4.0 #')
+	);
+	assert.equal(
+		f.read('packages/cpp/CHANGELOG.md'),
+		CPP_CHANGELOG.replace(
+			'## [Unreleased]\n',
+			'## [Unreleased]\n\n## [0.4.0] - 2026-12-04\n\nImplements AFD contract `1.0-rc`.\n\n### Added\n\n- A capability.\n'
+		).replace(
+			'[Unreleased]: https://github.com/lushly-dev/afd/compare/cpp-v0.3.0...HEAD\n',
+			'[Unreleased]: https://github.com/lushly-dev/afd/compare/cpp-v0.4.0...HEAD\n[0.4.0]: https://github.com/lushly-dev/afd/compare/cpp-v0.3.0...cpp-v0.4.0\n'
+		)
+	);
+	assert.equal(existsSync(join(f.root, '.changeset/rust-one.md')), true);
+	assert.equal(JSON.parse(f.read('packages/rust/package.json')).version, '0.3.0');
+	assert.deepEqual(ran, [['node', 'scripts/check-versions.mjs', '--write', f.root]]);
+	assert.deepEqual(messages(f.root), []);
+});
+
+test('a CMake version is read and set in project(), and nowhere else', () => {
+	assert.equal(readVersion(CMAKE, 'cmake'), '0.3.0');
+	const crlf = CMAKE.replaceAll('\n', '\r\n');
+	assert.equal(
+		setVersion(crlf, 'cmake', '0.4.0', 'CMakeLists.txt'),
+		crlf.replace('VERSION 0.3.0 #', 'VERSION 0.4.0 #')
+	);
+	assert.equal(readVersion('project(afd VERSION 1.2.3)\n', 'cmake'), '1.2.3');
+	assert.equal(
+		setVersion('project(afd VERSION 1.2.3)\n', 'cmake', '1.3.0', 'CMakeLists.txt'),
+		'project(afd VERSION 1.3.0)\n'
+	);
+	// A project that states none does not take the version of the call after it, or of a comment.
+	assert.equal(readVersion('project(afd)\nfind_package(x VERSION 9)\n', 'cmake'), null);
+	assert.equal(readVersion('project(\n  afd\n  # VERSION 9\n)\n', 'cmake'), null);
+	assert.equal(readVersion('cmake_minimum_required(VERSION 3.25)\n', 'cmake'), null);
+	assert.throws(() => setVersion('project(afd)\n', 'cmake', '1.0.0', 'C.txt'), /C\.txt states no/);
+});
+
+test('a parenthesis, a hash or a VERSION in quoted text or a comment is not a CMake version', () => {
+	// A parenthesis or a VERSION in a quoted argument is text, on either side of the project's own.
+	const described = (version) =>
+		`project(afd DESCRIPTION "AFD (x) VERSION 8" VERSION ${version} HOMEPAGE_URL "a#b VERSION 9") # VERSION 7)\n`;
+	assert.equal(readVersion(described('1.2.3'), 'cmake'), '1.2.3');
+	assert.equal(setVersion(described('1.2.3'), 'cmake', '1.3.0', 'C.txt'), described('1.3.0'));
+	assert.equal(readVersion('project(afd) find_package(x VERSION 9.9.9)\n', 'cmake'), null);
+	assert.equal(
+		readVersion('# project(x VERSION 9)\nproject(afd VERSION 1.0.0)\n', 'cmake'),
+		'1.0.0'
+	);
+});
+
+test('the C++ track refuses a hand entry and a CMakeLists.txt that disagrees with its stub', (t) => {
+	const f = fixture(t);
+	f.write(
+		'packages/cpp/CHANGELOG.md',
+		CPP_CHANGELOG.replace('## [Unreleased]\n', '## [Unreleased]\n\n### Fixed\n\n- By hand.\n')
+	);
+	f.write('packages/cpp/CMakeLists.txt', CMAKE.replace('0.3.0', '0.2.0'));
+	const problems = check(f.root);
+	assert.deepEqual(
+		problems.map((problem) => problem.message),
+		[
+			'packages/cpp/CMakeLists.txt has version 0.2.0, but packages/cpp/package.json has 0.3.0',
+			'packages/cpp/CHANGELOG.md:5 has an entry under "## [Unreleased]"',
+		]
+	);
+	assert.match(problems[1].suggestion, /\.changeset\/.*"afd-cpp"/);
 });
 
 test('the Rust track refuses a hand entry and a path lockfile that disagrees with its stub', (t) => {
@@ -875,8 +984,8 @@ test('a refused version step writes nothing', (t) => {
 		/No fragment in \.changeset\/ names afd-python/
 	);
 	assert.throws(
-		() => versionTrack({ pendingUnreleased: {}, root: f.root, name: 'cpp' }),
-		/Unknown track cpp/
+		() => versionTrack({ pendingUnreleased: {}, root: f.root, name: 'swift' }),
+		/Unknown track swift/
 	);
 	f.write('.changeset/py.md', fragment('afd-python', 'patch', '### Fixed\n\n- A fix.'));
 	f.write(
