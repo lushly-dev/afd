@@ -500,7 +500,11 @@ fn state_lookup_pair_cache_rejects_unverified_individual_entries_and_clears_on_r
         .expect("refresh gen 2");
     assert_eq!(g2, 2);
     let epoch_g2 = cache.reconcile_epoch();
-    assert!(!cache.store_state_lookup_pair(g1, epoch_g2, &cur, Some(&prev)));
+    assert!(
+        cache
+            .store_state_lookup_pair(g1, epoch_g2, &cur, Some(&prev))
+            .is_none()
+    );
     assert!(cache.load_state_lookup_pair_cached(g1).is_none());
     assert!(cache.load_state_lookup_pair_cached(g2).is_none());
 
@@ -516,15 +520,21 @@ fn state_lookup_pair_cache_rejects_unverified_individual_entries_and_clears_on_r
     assert_eq!(*prev2, old_key);
     cache.clear_long_lived();
     assert!(
-        !cache.store_state_lookup_pair(g2, epoch_g2, &cur2, Some(&prev2)),
+        cache
+            .store_state_lookup_pair(g2, epoch_g2, &cur2, Some(&prev2))
+            .is_none(),
         "delayed reader spanning same-generation invalidation must not republish old pair"
     );
     assert!(cache.load_state_lookup_pair_cached(g2).is_none());
     let epoch_after_clear = cache.reconcile_epoch();
-    assert!(cache.store_state_lookup_pair(g2, epoch_after_clear, &cur2, Some(&prev2)));
-    let (cached_cur, cached_prev) = cache
+    let published_stamp = cache
+        .store_state_lookup_pair(g2, epoch_after_clear, &cur2, Some(&prev2))
+        .expect("publish verified gen-2 pair");
+    assert_eq!(published_stamp, (g2, epoch_after_clear));
+    let (cached_stamp, (cached_cur, cached_prev)) = cache
         .load_state_lookup_pair_cached(g2)
         .expect("verified pair cached at gen 2");
+    assert_eq!(cached_stamp, published_stamp);
     assert_eq!(*cached_cur, new_key);
     assert_eq!(cached_prev.as_deref(), Some(&old_key));
     cache.clear_long_lived();
@@ -851,18 +861,18 @@ fn load_state_lookup_pair_fresh_retries_across_same_generation_invalidation() {
     let kr_worker = Arc::clone(&keyring);
     let (done_tx, done_rx) = std::sync::mpsc::sync_channel(1);
     let worker = std::thread::spawn(move || {
-        let _ = done_tx.send(kr_worker.load_state_lookup_pair_fresh());
+        let _ = done_tx.send(kr_worker.load_state_lookup_pair_fresh_with_stamp());
     });
 
-    // Pause right after `load_state_lookup_pair_fresh` reads `STATE_LOOKUP_KEY`, replace both keys
-    // and invalidate via `clear_long_lived()` WITHOUT bumping generation, then resume.
+    // Pause right after `load_state_lookup_pair_fresh_with_stamp` reads `STATE_LOOKUP_KEY`, replace
+    // both keys and invalidate via `clear_long_lived()` WITHOUT bumping generation, then resume.
     enter.wait();
     backend.set_key(STATE_LOOKUP_KEY, new_cur);
     backend.set_key(STATE_LOOKUP_PREV_KEY, new_prev);
     keyring.cache.clear_long_lived();
     release.wait();
 
-    let (cur, prev) = done_rx
+    let (_, _, cur, prev) = done_rx
         .recv_timeout(Duration::from_secs(5))
         .expect("pair load must finish")
         .expect("pair load must retry and succeed");

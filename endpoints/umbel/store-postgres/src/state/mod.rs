@@ -15,6 +15,7 @@ mod events_rows;
 mod fs_cleanup;
 pub mod keys;
 pub mod limits;
+mod limits_cache;
 pub mod mirrors;
 mod move_reserve;
 pub mod nonces;
@@ -531,12 +532,32 @@ impl PgStateContext {
     pub(crate) fn state_lookup_keys_consistent(
         &self,
     ) -> Result<(LookupKey, Option<LookupKey>), StoreError> {
+        let (_, _, cur, prev) = self.state_lookup_keys_consistent_with_stamp()?;
+        Ok((cur, prev))
+    }
+
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn state_lookup_keys_consistent_with_stamp(
+        &self,
+    ) -> Result<(u64, (u64, u64), LookupKey, Option<LookupKey>), StoreError> {
         self.keyring_call(|| {
-            let (cur, prev) = self.keyring.load_state_lookup_pair_fresh()?;
+            let (generation, stamp, cur, prev) =
+                self.keyring.load_state_lookup_pair_fresh_with_stamp()?;
             Ok((
+                generation,
+                stamp,
                 LookupKey::from_zeroizing(cur),
                 prev.map(LookupKey::from_zeroizing),
             ))
+        })
+    }
+
+    pub(crate) fn force_refresh_keyring_gen_and_stamp(
+        &self,
+    ) -> Result<(u64, (u64, u64)), StoreError> {
+        self.keyring_call(|| {
+            let generation = self.keyring.force_refresh()?;
+            Ok((generation, self.keyring.cache_stamp()))
         })
     }
 
