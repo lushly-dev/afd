@@ -72,6 +72,31 @@ export function fingerprintOf(status: StatusShape | undefined): string {
 
 const codeOf = (error: unknown): string | undefined => (error as { code?: string } | null)?.code;
 
+/** What the view on screen holds whose outcome is still to learn (5.3), each part as the element has it. */
+export interface Outstanding {
+	waiting?: { outstanding: boolean } | null;
+	screening?: { outstanding: boolean } | null;
+	stories?: { outstanding: boolean } | null;
+	sends?: { outstanding: boolean } | null;
+	unknown?: { outstanding: boolean } | null;
+	lists?: { due(now: number): boolean } | null;
+}
+
+/**
+ * Whether the view on screen holds an answer or an outcome still to learn, so focus and the tick read it again with
+ * the status unchanged: V1's lists also once a snoozed thread they hold comes back, or a settle's answer was lost.
+ */
+export function outstandingOn(view: string, parts: Outstanding, now: number): boolean {
+	if (view === 'waiting') return parts.waiting?.outstanding === true;
+	if (view === 'screening') return parts.screening?.outstanding === true;
+	if (view === 'stories' || view === 'story') return parts.stories?.outstanding === true;
+	if (view === 'drafts' || view === 'draft' || view === 'thread')
+		return parts.sends?.outstanding === true;
+	if (view === 'inbox' || view === 'mailbox')
+		return parts.unknown?.outstanding === true || parts.lists?.due(now) === true;
+	return false;
+}
+
 export class Updates {
 	readonly #client: MailClient;
 	readonly #events: EventsV1 | undefined;

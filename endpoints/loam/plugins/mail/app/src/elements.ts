@@ -1,9 +1,10 @@
 /**
  * @fileoverview Mail's main surface (the app's amendment, section 4): its routes and navigation, V1 (home and lists),
  * V2 (a thread, read and replied to, F6's slice kept), V3 (search), V4 (screening), V5 (stories), V6 (waiting for
- * you), V7 (one operation), the changes of 4.1 from V1, V2, V3 and V5, and the update loop of M45. Each view's logic
- * lives apart from this element (`changes.ts`, `lists.ts`, `operation.ts`, `reading.ts`, `reply.ts`, `screening.ts`,
- * `search.ts`, `stories.ts`, `updates.ts`, `waiting.ts`) so a test drives it with a scripted client;
+ * you), V7 (one operation), V8 (drafts), the changes of 4.1 from V1, V2, V3 and V5, V1's sends of unknown outcome,
+ * V2's snooze, and the update loop of M45. Each view's logic lives apart from this element (`changes.ts`, `drafts.ts`,
+ * `lists.ts`, `operation.ts`, `outbound.ts`, `reading.ts`, `reply.ts`, `screening.ts`, `search.ts`, `snooze.ts`,
+ * `stories.ts`, `updates.ts`, `waiting.ts`) so a test drives it with a scripted client;
  * this element routes, binds and forwards. The element keeps F6's name, `mail-reply`, and
  * F6's thread field, reply fields and `phase`, `to` and `noticeText`, which Loam's desktop suite (P5-A9) drives.
  */
@@ -23,10 +24,19 @@ import {
 } from './changes.js';
 import { storedCursor } from './cursor.js';
 import { MOST_DECISIONS, type SenderDecision } from './decisions.js';
+import { Sends } from './draft-send.js';
+import {
+	type DraftRow,
+	type DraftsMode,
+	DraftsView,
+	type RecipientLine,
+	type SendingAccount,
+} from './drafts.js';
 import type { Explained } from './errors.js';
 import { Lists, type MailboxItem, type ThreadRow } from './lists.js';
 import { openRoute } from './opening.js';
 import { type Action, OperationView, POLL_RUNNING_MS } from './operation.js';
+import { settledInto, type UnknownSendRow, UnknownSends } from './outbound.js';
 import { type MessageView, Reading } from './reading.js';
 import { type Notice, type Phase, Reply, type ThreadMessage, threadOfRoute } from './reply.js';
 import { pathOf, type Route, routeOf } from './routes.js';
@@ -37,9 +47,10 @@ import {
 	type UnknownRow,
 } from './screening.js';
 import { type HitRow, Search } from './search.js';
+import { Snoozing } from './snooze.js';
 import { type MemberRow, StoriesView, type StoryCard, type StoryRow } from './stories.js';
 import { oneLine } from './text.js';
-import { Updates } from './updates.js';
+import { outstandingOn, Updates } from './updates.js';
 import { mainStyles, mainTemplate } from './views.js';
 import type { ScreeningSuggestion } from './views-screening.js';
 import {
@@ -61,6 +72,8 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	declare subject: string;
 	declare body: string;
 	declare draftLine: string;
+	/** A send of the reply's draft holds it, from V2 or V8: its fields, Save and Send are locked (5.3). */
+	declare replyHeld: boolean;
 	declare cc: string;
 	declare bcc: string;
 	declare threadText: string;
@@ -134,6 +147,39 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	declare storiesOutcome: string;
 	declare storiesLoading: boolean;
 	declare storiesBusy: boolean;
+	// V8: Drafts (F7i).
+	declare draftsMode: DraftsMode;
+	declare draftRows: DraftRow[];
+	declare discardedRows: DraftRow[];
+	declare draftsMore: boolean;
+	declare discardedMore: boolean;
+	declare draftTitle: string;
+	declare draftTo: string;
+	declare draftCc: string;
+	declare draftBcc: string;
+	declare draftSubject: string;
+	declare draftBody: string;
+	declare draftRecipients: RecipientLine[];
+	declare draftFrom: string;
+	declare draftSaveLine: string;
+	declare draftState: string;
+	declare draftEditable: boolean;
+	declare draftOutcome: string;
+	declare draftCeiling: string;
+	declare draftReplyTo: string;
+	declare draftAccounts: SendingAccount[];
+	declare draftsLoading: boolean;
+	declare draftsBusy: boolean;
+	// V1's sends of unknown outcome, and V2's snooze (F7i).
+	declare unknownRows: UnknownSendRow[];
+	declare unknownMore: string;
+	declare unknownOutcome: string;
+	declare unknownBusy: boolean;
+	declare snoozeDay: string;
+	declare snoozeNote: string;
+	declare snoozeBusy: boolean;
+	declare snoozeMin: string;
+	declare snoozeMax: string;
 
 	#reply: Reply | undefined;
 	#reading: Reading | undefined;
@@ -145,6 +191,10 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	#waiting: WaitingView | undefined;
 	#screening: ScreeningView | undefined;
 	#stories: StoriesView | undefined;
+	#drafts: DraftsView | undefined;
+	#unknown: UnknownSends | undefined;
+	#sends: Sends | undefined;
+	#snooze: Snoozing | undefined;
 	/** The timer that reads a running operation's progress again. */
 	#poll: ReturnType<typeof setTimeout> | undefined;
 	/** The path last shown, so a route the shell echoes back is not read twice. */
@@ -161,6 +211,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		this.subject = '';
 		this.body = '';
 		this.draftLine = '';
+		this.replyHeld = false;
 		this.cc = '';
 		this.bcc = '';
 		this.threadText = '';
@@ -226,6 +277,37 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		this.storiesOutcome = '';
 		this.storiesLoading = false;
 		this.storiesBusy = false;
+		this.draftsMode = 'list';
+		this.draftRows = [];
+		this.discardedRows = [];
+		this.draftsMore = false;
+		this.discardedMore = false;
+		this.draftTitle = '';
+		this.draftTo = '';
+		this.draftCc = '';
+		this.draftBcc = '';
+		this.draftSubject = '';
+		this.draftBody = '';
+		this.draftRecipients = [];
+		this.draftFrom = '';
+		this.draftSaveLine = '';
+		this.draftState = '';
+		this.draftEditable = false;
+		this.draftOutcome = '';
+		this.draftCeiling = '';
+		this.draftReplyTo = '';
+		this.draftAccounts = [];
+		this.draftsLoading = false;
+		this.draftsBusy = false;
+		this.unknownRows = [];
+		this.unknownMore = '';
+		this.unknownOutcome = '';
+		this.unknownBusy = false;
+		this.snoozeDay = '';
+		this.snoozeNote = '';
+		this.snoozeBusy = false;
+		this.snoozeMin = '';
+		this.snoozeMax = '';
 	}
 
 	get waitingNavLabel(): string {
@@ -238,10 +320,12 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 
 	/**
 	 * The reply's fields are read-only, and Save and Send off, while Loam asks the person to send it, once it is sent,
-	 * and when the thread or its draft could not be read.
+	 * while a send of its draft holds it (from here or V8), and when the thread or its draft could not be read.
 	 */
 	get locked(): boolean {
-		return this.phase === 'sending' || this.phase === 'sent' || this.phase === 'failed';
+		return (
+			this.phase === 'sending' || this.phase === 'sent' || this.phase === 'failed' || this.replyHeld
+		);
 	}
 
 	/** The reply's notice, its tone said in words as well as color (state never rests on color alone). */
@@ -260,7 +344,13 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		const context = this.context;
 		const client = context?.client;
 		if (client && !this.#reply) {
-			this.#reply = new Reply(client, () => this.#syncReply());
+			// One record of each draft's send, shared by V2's reply and V8 (F7i).
+			const sends = new Sends(client, () => {
+				this.#syncReply();
+				this.#syncDrafts();
+			});
+			this.#sends = sends;
+			this.#reply = new Reply(client, () => this.#syncReply(), sends);
 			this.#reading = new Reading(client, () => this.#syncReading());
 			this.#lists = new Lists(client, () => this.#syncLists());
 			this.#search = new Search(client, () => this.#syncSearch());
@@ -269,6 +359,19 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 			this.#waiting = new WaitingView(client, this.#changes, () => this.#syncWaiting());
 			this.#screening = new ScreeningView(client, () => this.#syncScreening());
 			this.#stories = new StoriesView(client, storedCursor(), () => this.#syncStories());
+			this.#drafts = new DraftsView(
+				client,
+				() => this.#syncDrafts(),
+				(draft) => this.#name(`draft/${draft}`),
+				sends
+			);
+			this.#unknown = new UnknownSends(client, () => this.#syncUnknown());
+			this.#snooze = new Snoozing(
+				client,
+				() => this.#syncSnooze(),
+				Date.now,
+				(until) => this.#lists?.noteReturn(until)
+			);
 			// Neither view's action overlaps a change of 4.1 (V6 registers its own guard).
 			this.#changes.guardWith(
 				() => this.#screening?.acting === true || this.#stories?.acting === true
@@ -306,6 +409,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		this.#waiting?.close();
 		this.#screening?.close();
 		this.#stories?.close();
+		this.#drafts?.close();
 		this.#shown = null;
 	}
 
@@ -339,6 +443,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		if (route.view !== 'waiting') this.#waiting?.close();
 		if (route.view !== 'screening') this.#screening?.close();
 		if (route.view !== 'stories' && route.view !== 'story') this.#stories?.close();
+		if (route.view !== 'drafts' && route.view !== 'draft') this.#drafts?.close();
 		if (route.view !== 'operation') {
 			clearTimeout(this.#poll);
 			this.#poll = undefined;
@@ -354,26 +459,45 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 			waiting: this.#waiting,
 			screening: this.#screening,
 			stories: this.#stories,
+			drafts: this.#drafts,
 			lists: this.#lists,
 		});
+	}
+
+	/**
+	 * Names `path` as the route without opening it again: a new message that became a draft on its first save goes on
+	 * being written where it is, now at `draft/<id>`, so a reload reopens it.
+	 */
+	#name(path: string): void {
+		this.#shown = path;
+		this.view = routeOf(path);
+		this.context?.navigate?.(path)?.catch(() => undefined);
 	}
 
 	async #openThread(thread: number): Promise<void> {
 		const reply = this.#reply;
 		if (!reply) return;
 		this.threadText = String(thread);
-		if (reply.thread !== thread || reply.phase === 'failed') await reply.open(thread);
+		this.#snooze?.show(thread);
+		await reply.enter(thread);
 		if (this.view.view === 'thread' && this.view.thread === thread && reply.thread === thread)
 			await this.#reading?.open(thread, reply.messages);
 	}
 
 	/** Whether the view on screen holds an answer or an outcome still to learn (5.3). */
 	#outstanding(): boolean {
-		const view = this.view.view;
-		if (view === 'waiting') return this.#waiting?.outstanding === true;
-		if (view === 'screening') return this.#screening?.outstanding === true;
-		if (view === 'stories' || view === 'story') return this.#stories?.outstanding === true;
-		return false;
+		return outstandingOn(
+			this.view.view,
+			{
+				waiting: this.#waiting,
+				screening: this.#screening,
+				stories: this.#stories,
+				sends: this.#sends,
+				unknown: this.#unknown,
+				lists: this.#lists,
+			},
+			Date.now()
+		);
 	}
 
 	/** Reads what is on screen again, as M45's paths ask. The reply is not read again: it would overwrite typing. */
@@ -397,15 +521,24 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 			await this.#stories?.refresh();
 			return;
 		}
+		if (route.view === 'drafts' || route.view === 'draft') {
+			await this.#drafts?.refresh();
+			return;
+		}
 		if (route.view === 'thread') {
-			// The thread's messages again, for mail that arrived in it; the reply's fields stay as typed.
+			// How a send of the reply stands, then the thread's messages again; the reply's fields stay as typed.
+			await this.#sends?.reconcile();
+			await this.#reply?.recheck();
 			const reply = this.#reply;
 			if (reply?.thread !== route.thread || !(await reply.refreshMessages())) return;
 			// The person may have left the thread while it was read.
 			if (this.view.view === 'thread' && this.view.thread === route.thread)
 				await this.#reading?.update(route.thread, reply.messages);
 		} else if (route.view === 'search') await this.#search?.refresh();
-		else await this.#lists?.refresh();
+		else {
+			await this.#unknown?.recheck();
+			await this.#lists?.refresh();
+		}
 	}
 
 	#syncReply(): void {
@@ -423,6 +556,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		if (this.body !== reply.body) this.body = reply.body;
 		this.cc = reply.draft?.cc.join(', ') ?? '';
 		this.bcc = reply.draft?.bcc.join(', ') ?? '';
+		this.replyHeld = reply.held !== null;
 		this.draftLine = !reply.draft
 			? 'Not saved yet'
 			: reply.saved
@@ -451,6 +585,8 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		this.listLoading = lists.loading;
 		this.listMore = lists.more;
 		this.moveTargets = this.#targets();
+		this.#unknown?.take(lists.status, lists.addresses);
+		this.#syncUnknown();
 		if (this.view.view === 'inbox' || this.view.view === 'mailbox') this.#say(lists.notice);
 	}
 
@@ -475,6 +611,8 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		else if (this.view.view === 'screening') void this.#screening?.refresh();
 		else if (this.view.view === 'stories') void this.#stories?.openList();
 		else if (this.view.view === 'story') void this.#stories?.openStory(this.view.story);
+		else if (this.view.view === 'drafts' || this.view.view === 'draft')
+			void this.#drafts?.retry(this.view.view === 'draft' ? this.view.draft : undefined);
 		else if (this.view.view !== 'thread') void this.#lists?.open(this.view);
 	}
 
@@ -813,6 +951,152 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		if (this.view.view === 'stories' || this.view.view === 'story') this.#say(view.notice);
 	}
 
+	// V8: Drafts (F7i).
+
+	/** A new message, written in V8 at `drafts` until its first save makes it a draft. */
+	newMessage(): void {
+		// "All drafts" opens the list again from the message being written.
+		this.#shown = null;
+		void this.#drafts?.compose();
+	}
+
+	typeDraft(field: 'to' | 'cc' | 'bcc' | 'subject' | 'body', value: string): void {
+		const names = {
+			to: 'draftTo',
+			cc: 'draftCc',
+			bcc: 'draftBcc',
+			subject: 'draftSubject',
+			body: 'draftBody',
+		} as const;
+		this[names[field]] = value;
+		this.#drafts?.edit(field, value);
+	}
+
+	chooseDraftAccount(value: string): void {
+		const account = Number(value);
+		if (Number.isInteger(account) && account > 0) this.#drafts?.chooseAccount(account);
+	}
+
+	saveDraft(): void {
+		void this.#drafts?.save();
+	}
+
+	sendDraft(): void {
+		void this.#drafts?.send();
+	}
+
+	discardDraft(draft: number): void {
+		void this.#drafts?.discard(draft);
+	}
+
+	restoreDraft(draft: number): void {
+		void this.#drafts?.restore(draft);
+	}
+
+	discardOpenDraft(): void {
+		if (this.view.view === 'draft') void this.#drafts?.discard(this.view.draft);
+	}
+
+	restoreOpenDraft(): void {
+		if (this.view.view === 'draft') void this.#drafts?.restore(this.view.draft);
+	}
+
+	moreDrafts(discarded: boolean): void {
+		void this.#drafts?.more(discarded);
+	}
+
+	#syncDrafts(): void {
+		const view = this.#drafts;
+		if (!view) return;
+		this.draftsMode = view.mode;
+		this.draftRows = view.drafts;
+		this.discardedRows = view.discarded;
+		this.draftsMore = view.draftsMore;
+		this.discardedMore = view.discardedMore;
+		// Assigned only when they differ, so what the person is typing is never written back under the caret.
+		if (this.draftTo !== view.to) this.draftTo = view.to;
+		if (this.draftCc !== view.cc) this.draftCc = view.cc;
+		if (this.draftBcc !== view.bcc) this.draftBcc = view.bcc;
+		if (this.draftSubject !== view.subject) this.draftSubject = view.subject;
+		if (this.draftBody !== view.body) this.draftBody = view.body;
+		this.draftRecipients = view.recipients;
+		this.draftReplyTo = view.replyTo;
+		const shown = view.draft;
+		const [only, ...others] = view.accounts;
+		this.draftTitle =
+			view.mode === 'new' ? 'New message' : shown ? `Draft ${shown.draft}` : 'Draft';
+		this.draftFrom =
+			view.mode === 'new'
+				? only && others.length === 0
+					? `From ${only.address}`
+					: ''
+				: shown?.from
+					? `From ${oneLine(shown.from)}`
+					: '';
+		this.draftSaveLine =
+			view.mode === 'new'
+				? 'Not saved yet'
+				: !shown
+					? ''
+					: view.saved
+						? `Saved, at revision ${shown.revision}`
+						: 'Changed since it was saved';
+		this.draftState = view.mode === 'new' ? 'new' : (shown?.state ?? '');
+		this.draftEditable = view.editable;
+		this.draftOutcome = view.outcome;
+		this.draftCeiling = view.ceiling?.text ?? '';
+		this.draftAccounts = view.accounts;
+		this.draftsLoading = view.loading;
+		this.draftsBusy = view.acting;
+		if (this.view.view === 'drafts' || this.view.view === 'draft') this.#say(view.notice);
+	}
+
+	// V1's sends of unknown outcome (F7i).
+
+	/**
+	 * Settles a send of unknown outcome (`mail-outbound-settle`, E7), then reads again what it affects: the status, and
+	 * the draft wherever V8 or V2's reply shows it.
+	 */
+	async settleSend(outbound: number, went: boolean): Promise<void> {
+		const settled = await this.#unknown?.settle(outbound, went);
+		if (settled)
+			settledInto(settled, went, { sends: this.#sends, drafts: this.#drafts, reply: this.#reply });
+		if (await this.#lists?.readStatus()) this.#syncLists();
+	}
+
+	#syncUnknown(): void {
+		const view = this.#unknown;
+		if (!view) return;
+		this.unknownRows = view.rows;
+		this.unknownMore = view.more;
+		this.unknownOutcome = view.outcome;
+		this.unknownBusy = view.acting;
+	}
+
+	// V2's snooze (F7i).
+
+	typeSnoozeDay(value: string): void {
+		this.snoozeDay = value;
+	}
+
+	snoozeThread(): void {
+		void this.#snooze?.snooze(this.snoozeDay);
+	}
+
+	endSnooze(): void {
+		void this.#snooze?.end();
+	}
+
+	#syncSnooze(): void {
+		const view = this.#snooze;
+		if (!view) return;
+		this.snoozeNote = view.notice ? `Not done: ${view.notice.text}` : view.note;
+		this.snoozeBusy = view.acting;
+		const { min, max } = view.range;
+		this.snoozeMin = min;
+		this.snoozeMax = max;
+	}
+
 	#syncWaiting(): void {
 		const waiting = this.#waiting;
 		if (!waiting) return;
@@ -868,6 +1152,7 @@ for (const name of [
 	'subject',
 	'body',
 	'draftLine',
+	'replyHeld',
 	'cc',
 	'bcc',
 	'threadText',
@@ -933,6 +1218,37 @@ for (const name of [
 	'storiesOutcome',
 	'storiesLoading',
 	'storiesBusy',
+	'draftsMode',
+	'draftRows',
+	'discardedRows',
+	'draftsMore',
+	'discardedMore',
+	'draftTitle',
+	'draftTo',
+	'draftCc',
+	'draftBcc',
+	'draftSubject',
+	'draftBody',
+	'draftRecipients',
+	'draftFrom',
+	'draftSaveLine',
+	'draftState',
+	'draftEditable',
+	'draftOutcome',
+	'draftCeiling',
+	'draftReplyTo',
+	'draftAccounts',
+	'draftsLoading',
+	'draftsBusy',
+	'unknownRows',
+	'unknownMore',
+	'unknownOutcome',
+	'unknownBusy',
+	'snoozeDay',
+	'snoozeNote',
+	'snoozeBusy',
+	'snoozeMin',
+	'snoozeMax',
 ])
 	observable(MailReply.prototype, name);
 

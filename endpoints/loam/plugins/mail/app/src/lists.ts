@@ -9,6 +9,7 @@
 
 import type { CommandResult } from '@lushly-dev/loam-sdk';
 import { type Explained, explain } from './errors.js';
+import type { UnknownSend } from './outbound.js';
 import type { MailClient } from './reply.js';
 import type { Route } from './routes.js';
 import { dateOf, oneLine, whoListed } from './text.js';
@@ -62,7 +63,7 @@ export interface Status {
 		sending?: number;
 		unknown?: number;
 		/** Each send or unsubscribe whose outcome is not known, by kind and account (the engine's 9.5). */
-		unknownSends?: Array<{ outbound?: number; kind?: string; account?: number }>;
+		unknownSends?: UnknownSend[];
 	};
 	work?: unknown;
 }
@@ -269,6 +270,13 @@ export class Lists {
 	/** Counts readers: the latest owns `loading`, and an earlier one's pages are dropped. */
 	#token = 0;
 	#sources: Source[] = [];
+	/**
+	 * When snoozed threads come back, as far as V1 knows them: the snoozes made in the app and the threads a snoozed
+	 * list holds. A thread back from its snooze changes nothing `mail-status` shows, so the lists are read again once
+	 * the earliest has passed (F7i), and only then. Learned from each page read, and let go only by a read of every
+	 * list that began after them, so a read that failed keeps them.
+	 */
+	readonly #returns = new Set<number>();
 
 	route: Route = { view: 'inbox' };
 	loading = false;
@@ -313,6 +321,29 @@ export class Lists {
 		return this.route.snoozed ? `${name}: snoozed` : name;
 	}
 
+	/** A thread snoozed in the app until `until` comes back then: the lists are read again once it has passed. */
+	noteReturn(until: number): void {
+		if (Number.isFinite(until)) this.#returns.add(until);
+	}
+
+	/** Whether a snoozed thread has come back since the lists were read, so M45's tick reads them again. */
+	due(now: number): boolean {
+		for (const until of this.#returns) if (until <= now) return true;
+		return false;
+	}
+
+	/** The returns a page read holds: a snoozed list's threads, each back at its `snoozedUntil`. */
+	#learn(threads: ListedThread[], started: number): void {
+		for (const thread of threads)
+			if (typeof thread.snoozedUntil === 'number' && thread.snoozedUntil > started)
+				this.#returns.add(thread.snoozedUntil);
+	}
+
+	/** After every list was read whole from a read begun at `started`: the returns that passed before it are let go. */
+	#forget(started: number): void {
+		for (const until of [...this.#returns]) if (until <= started) this.#returns.delete(until);
+	}
+
 	/** Reads the status, accounts and policy (job 10's facts), without the list. */
 	async readStatus(): Promise<boolean> {
 		const epoch = this.#epoch;
@@ -340,6 +371,7 @@ export class Lists {
 
 	/** Opens a V1 route: the status, then its list's first page. */
 	async open(route: Route): Promise<void> {
+		const started = Date.now();
 		const epoch = ++this.#epoch;
 		const token = this.#take();
 		this.route = route;
@@ -359,7 +391,8 @@ export class Lists {
 					offer: 'none',
 					tone: 'info',
 				};
-			await this.#readMore(epoch, token);
+			if ((await this.#readMore(epoch, token, started)) && this.#current(epoch, token))
+				this.#forget(started);
 		} finally {
 			this.#release(token);
 		}
@@ -378,6 +411,7 @@ export class Lists {
 			await this.open(this.route);
 			return;
 		}
+		const started = Date.now();
 		const epoch = ++this.#epoch;
 		const token = this.#take();
 		try {
@@ -397,17 +431,21 @@ export class Lists {
 			);
 			if (!this.#current(epoch, token)) return;
 			this.notice = null;
+			let whole = true;
 			// New sources, so nothing an earlier reader still holds can write into them.
 			this.#sources = before.map((source, index) => {
 				const result = reread[index];
 				if (!result || 'failure' in result) {
+					whole = false;
 					if (result) this.notice = explain(result.failure);
 					return { ...source, threads: [...source.threads] };
 				}
+				this.#learn(result.threads, started);
 				return { ...source, threads: result.threads, cursor: result.cursor };
 			});
 			this.rows = merge(this.#sources).rows;
 			this.more = this.#sources.some((source) => source.cursor !== null);
+			if (whole) this.#forget(started);
 		} finally {
 			this.#release(token);
 		}
@@ -443,7 +481,7 @@ export class Lists {
 		if (this.loading || !this.more) return;
 		const token = this.#take();
 		try {
-			await this.#readMore(this.#epoch, token);
+			await this.#readMore(this.#epoch, token, Date.now());
 		} finally {
 			this.#release(token);
 		}
@@ -490,7 +528,8 @@ export class Lists {
 		);
 	}
 
-	async #readMore(epoch: number, token: number): Promise<void> {
+	/** Reads the next pages; true when every page asked was read. */
+	async #readMore(epoch: number, token: number, started: number): Promise<boolean> {
 		const sources = this.#sources;
 		const snoozed = this.route.view === 'mailbox' && this.route.snoozed;
 		const frontier = Math.max(
@@ -518,12 +557,17 @@ export class Lists {
 			})
 		);
 		// A page read for lists another reader has replaced, or from a cursor that has moved since, is dropped.
-		if (!this.#current(epoch, token) || this.#sources !== sources) return;
+		if (!this.#current(epoch, token) || this.#sources !== sources) return false;
+		let whole = true;
 		pages.forEach((page, index) => {
 			const entry = due[index];
-			if (!entry || entry.source.cursor !== entry.cursor) return;
+			if (!entry || entry.source.cursor !== entry.cursor) {
+				whole = false;
+				return;
+			}
 			const { source } = entry;
 			if (!page.success || !page.data) {
+				whole = false;
 				// One account's list failing leaves the others shown, and is said. Only a failure worth trying again
 				// keeps "Show more" for it; a list that is gone, say, has nothing more to show.
 				this.notice = explain(page);
@@ -534,6 +578,7 @@ export class Lists {
 				return;
 			}
 			source.threads.push(...page.data.threads);
+			this.#learn(page.data.threads, started);
 			// A page that adds nothing ends the list, so "Show more" never asks for it forever.
 			source.cursor = page.data.threads.length > 0 ? page.data.nextCursor : null;
 			source.read = true;
@@ -541,5 +586,6 @@ export class Lists {
 		this.rows = merge(sources).rows;
 		this.more = sources.some((source) => source.cursor !== null || !source.read);
 		this.#changed();
+		return whole;
 	}
 }

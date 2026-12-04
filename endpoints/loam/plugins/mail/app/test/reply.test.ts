@@ -2,6 +2,8 @@
 
 import type { CommandResult } from '@lushly-dev/loam-sdk';
 import { describe, expect, it } from 'vitest';
+import { Sends, WAITING_TEXT } from '../src/draft-send.js';
+import { DraftsView } from '../src/drafts.js';
 import {
 	addressesOf,
 	type MailClient,
@@ -11,6 +13,7 @@ import {
 	type ThreadMessage,
 	threadOfRoute,
 } from '../src/reply.js';
+import { draftData } from './draft-fixtures.js';
 
 type Answer = CommandResult<unknown> | ((input: Record<string, unknown>) => CommandResult<unknown>);
 
@@ -481,7 +484,8 @@ describe('sending the draft', () => {
 	it('says why when a refused send cannot read the draft again', async () => {
 		const { reply } = await saved({
 			'mail-draft-show': [draft(1), failed('MOUNT_UNREACHABLE', 'Mail is not answering')],
-			'mail-draft-send': [failed('MOUNT_UNREACHABLE', 'Mail is not answering')],
+			// A refusal, not a send lost on the way: `MOUNT_UNREACHABLE` on the send itself is not known (F7i).
+			'mail-draft-send': [failed('PROVIDER_UNAVAILABLE', 'Mail is not answering')],
 		});
 		await reply.send();
 		expect(reply.notice).toEqual({ tone: 'danger', text: 'Mail is not answering' });
@@ -493,7 +497,10 @@ describe('sending the draft', () => {
 	])('on %s keeps the draft and says %j', async (code, text) => {
 		const { reply } = await saved({
 			'mail-draft-show': [draft(1)],
-			'mail-draft-send': [failed(code)],
+			// An inbox question carries its notification; without one it is the shell's (F7i).
+			'mail-draft-send': [
+				{ success: false, error: { code, message: 'No', details: { notification: 'n_1' } } },
+			],
 		});
 		await reply.send();
 		expect(reply).toMatchObject({ phase: 'ready', notice: { tone: 'info', text } });
@@ -564,5 +571,453 @@ describe('its helpers', () => {
 		expect(replySubject('Lunch')).toBe('Re: Lunch');
 		expect(replySubject('RE: Lunch')).toBe('RE: Lunch');
 		expect(replySubject(null)).toBe('Re:');
+	});
+});
+
+describe('one record of each send, shared with V8 (F7i review)', () => {
+	async function both(answers: Record<string, Answer[]>) {
+		const made = scripted({
+			'mail-thread-open': [thread()],
+			'mail-draft-create': [draft(1)],
+			'mail-draft-show': [draft(1)],
+			...answers,
+		});
+		const sends = new Sends(made.client);
+		const reply = new Reply(made.client, () => {}, sends);
+		const drafts = new DraftsView(
+			made.client,
+			() => {},
+			() => {},
+			sends
+		);
+		await reply.open(7);
+		expect(await reply.save()).toBe(true);
+		return { ...made, reply, drafts, sends };
+	}
+	const pending: CommandResult<unknown> = {
+		success: false,
+		error: { code: 'CONFIRMATION_PENDING', message: 'waits', details: { notification: 'n_2' } },
+	};
+
+	it('a reply sent from V8 is known to V2, which asks no second send', async () => {
+		const { reply, drafts, named } = await both({ 'mail-draft-send': [pending] });
+		await drafts.openDraft(3);
+		await drafts.send();
+		expect(named('mail-draft-send')).toHaveLength(1);
+		await reply.send();
+		expect(named('mail-draft-send')).toHaveLength(1);
+		expect(reply.notice).toEqual({ tone: 'info', text: WAITING_TEXT });
+	});
+
+	it('a reply sent from V2 is known to V8, which asks no second send', async () => {
+		const { reply, drafts, named } = await both({
+			'mail-draft-send': [pending],
+			'confirmation-get': [ok({ state: 'pending' })],
+		});
+		await reply.send();
+		await drafts.openDraft(3);
+		expect(drafts.waiting).toBe(true);
+		expect(drafts.outcome).toBe('Waiting for your answer in the inbox');
+		await drafts.send();
+		expect(named('mail-draft-send')).toHaveLength(1);
+	});
+
+	it("V2's reply refuses a draft past the ceiling before the held call", async () => {
+		const many = Array.from({ length: 80 }, (_, index) => `p${index}@example.com`);
+		const { reply, named } = await both({
+			'mail-draft-show': [ok(draftData(3, 1, { to: many }))],
+			'mail-draft-send': [ok({ draft: 3 })],
+		});
+		await reply.send();
+		expect(named('mail-draft-send')).toEqual([]);
+		expect(reply.notice?.tone).toBe('danger');
+		expect(reply.notice?.text).toMatch(/^Loam can show a send to at most 79 recipients/);
+	});
+
+	it("a reply's send lost on the way is not known, and V2 never sends it again", async () => {
+		const { reply, named } = await both({
+			'mail-draft-send': [failed('MOUNT_UNREACHABLE', 'gone')],
+		});
+		await reply.send();
+		expect(reply.phase).toBe('sent');
+		expect(reply.notice?.text).toMatch(/^Whether it went is not known/);
+		await reply.send();
+		expect(named('mail-draft-send')).toHaveLength(1);
+	});
+
+	it('a settle in V1 shows a saved reply as it stands at its new revision', async () => {
+		const { reply, sends, named } = await both({
+			'mail-draft-send': [
+				{ success: false, error: { code: 'SEND_OUTCOME_UNKNOWN', message: 'dropped' } },
+			],
+			'mail-draft-show': [draft(1), draft(4)],
+		});
+		await reply.send();
+		expect(reply.phase).toBe('sent');
+		sends.settled(3, 4, false);
+		await reply.settled(3, 4);
+		expect(reply.draft?.revision).toBe(4);
+		expect(reply.phase).toBe('ready');
+		expect(reply.notice?.text).toBe(
+			'You said it did not go: it is open again at a new revision, and Send asks you again'
+		);
+		expect(named('mail-draft-send')).toHaveLength(1);
+	});
+
+	it('a settle in V1 leaves unsaved typing in the reply as it is', async () => {
+		const { reply, named } = await both({});
+		reply.edit('body', 'Still typing');
+		const reads = named('mail-draft-show').length;
+		await reply.settled(3, 4);
+		expect(reply.body).toBe('Still typing');
+		expect(reply.saved).toBe(false);
+		expect(named('mail-draft-show')).toHaveLength(reads);
+	});
+
+	it("V2 neither saves nor sends again while its draft's inbox question waits", async () => {
+		const { reply, sends, named } = await both({
+			'mail-draft-send': [pending],
+			'mail-draft-update': [draft(2)],
+		});
+		await reply.send();
+		expect(sends.get(3)?.kind).toBe('inbox');
+		const typed = reply.body;
+		reply.edit('body', 'Changed while it waits');
+		expect(reply.body).toBe(typed);
+		await reply.send();
+		expect(await reply.save()).toBe(false);
+		expect(named('mail-draft-update')).toEqual([]);
+		expect(named('mail-draft-send')).toHaveLength(1);
+		expect(reply.notice).toEqual({ tone: 'info', text: WAITING_TEXT });
+	});
+
+	it('a reply shows its inbox answer once a read finds it sent, without its copy, and is locked', async () => {
+		const { reply, sends } = await both({
+			'mail-draft-send': [pending],
+			'confirmation-get': [
+				ok({ state: 'confirmed', result: ok({ draft: 3, state: 'sent', sentCopy: false }) }),
+			],
+		});
+		await reply.send();
+		expect(reply.notice?.text).toBe('Waiting for your answer in the inbox');
+		const typed = reply.body;
+		await sends.reconcile();
+		expect(reply.phase).toBe('sent');
+		expect(reply.notice).toEqual({
+			tone: 'success',
+			text: 'Sent. Its copy could not be saved in your sent mail',
+		});
+		expect(reply.body).toBe(typed);
+	});
+
+	it('a reply whose lost send is found not to have gone is open again, its fields as typed', async () => {
+		const { reply, sends, named } = await both({
+			'mail-draft-send': [failed('MOUNT_UNREACHABLE', 'gone')],
+			'mail-status': [ok({ accounts: [], outbound: { sending: 0, unknown: 0, unknownSends: [] } })],
+		});
+		await reply.send();
+		expect(reply.phase).toBe('sent');
+		const typed = reply.body;
+		await sends.reconcile();
+		expect(reply.phase).toBe('ready');
+		expect(reply.held).toBeNull();
+		expect(reply.notice?.text).toBe('Mail holds no send of it: it did not go. Send asks you again');
+		expect(reply.body).toBe(typed);
+		reply.edit('body', 'Now it can change');
+		expect(reply.body).toBe('Now it can change');
+		expect(named('mail-draft-send')).toHaveLength(1);
+	});
+
+	it("a settle's read that comes after a newer save never rolls the reply back", async () => {
+		const base = scripted({
+			'mail-thread-open': [thread()],
+			'mail-draft-create': [draft(1)],
+			'mail-draft-update': [draft(5, { body: 'Newer' })],
+		});
+		const late = holding(base.client, 'mail-draft-show');
+		const reply = new Reply(late.client, () => {}, new Sends(late.client));
+		await reply.open(7);
+		expect(await reply.save()).toBe(true);
+		const settling = reply.settled(3, 4);
+		reply.edit('body', 'Newer');
+		expect(await reply.save()).toBe(true);
+		late.answer(draft(4));
+		await settling;
+		expect(reply.draft?.revision).toBe(5);
+		expect(reply.body).toBe('Newer');
+		expect(reply.saved).toBe(true);
+	});
+
+	it('a reply held as not known is released only once its draft reads open at a newer revision', async () => {
+		const { reply } = await both({
+			'mail-draft-send': [failed('SEND_OUTCOME_UNKNOWN', 'dropped')],
+			'mail-draft-show': [draft(1), draft(1), draft(4)],
+		});
+		await reply.send();
+		expect(reply.phase).toBe('sent');
+		// Read at the same revision: still not known, and held.
+		await reply.recheck();
+		expect(reply.phase).toBe('sent');
+		expect(reply.held?.kind).toBe('unknown');
+		// A settle reopened it at revision 4 (its answer lost on the way to V1): released.
+		await reply.recheck();
+		expect(reply.draft?.revision).toBe(4);
+		expect(reply.held).toBeNull();
+		expect(reply.phase).toBe('ready');
+		reply.edit('body', 'Now it can change');
+		expect(reply.body).toBe('Now it can change');
+	});
+
+	it('a send result that comes after a newer question shows that question, not its own outcome', async () => {
+		const base = scripted({
+			'mail-thread-open': [thread()],
+			'mail-draft-create': [draft(1)],
+			'mail-draft-show': [draft(1)],
+		});
+		const late = holding(base.client, 'mail-draft-send');
+		const sends = new Sends(late.client);
+		const reply = new Reply(late.client, () => {}, sends);
+		await reply.open(7);
+		expect(await reply.save()).toBe(true);
+		const sending = reply.send();
+		for (let i = 0; i < 5; i++) await tick();
+		// Settled in V1 at revision 4, and asked again from V8 at that revision, before revision 1's result comes.
+		sends.settled(3, 4, false);
+		const call = sends.begin(3, 4);
+		sends.took(3, 4, pending, call ?? undefined);
+		late.answer(failed('SEND_OUTCOME_UNKNOWN', 'dropped'));
+		await sending;
+		expect(sends.get(3)?.kind).toBe('inbox');
+		expect(reply.held?.kind).toBe('inbox');
+		expect(reply.notice).toEqual({ tone: 'info', text: WAITING_TEXT });
+	});
+
+	it("a record moving for another draft leaves the reply as its own draft's state shows", async () => {
+		const { reply, sends } = await both({
+			'mail-draft-send': [failed('CONFIRMATION_DECLINED', 'No')],
+			'mail-draft-show': [draft(1), draft(1, {}, 'sending')],
+		});
+		await reply.send();
+		expect(reply.notice?.text).toBe('Not sent');
+		// Opened again while a send started elsewhere is under way at the same revision.
+		await reply.open(7);
+		expect(reply.phase).toBe('sent');
+		sends.begin(9, 1);
+		expect(reply.phase).toBe('sent');
+		expect(reply.notice?.text).not.toBe('Not sent');
+		const typed = reply.body;
+		reply.edit('body', 'Typed while it sends');
+		expect(reply.body).toBe(typed);
+	});
+
+	it('a waiting notice goes once its record is removed', async () => {
+		const { reply, sends } = await both({});
+		// V8 asks a send of the reply's draft, which the provider refuses.
+		const call = sends.begin(3, 1);
+		expect(reply.notice).toEqual({ tone: 'info', text: WAITING_TEXT });
+		sends.took(3, 1, failed('PROVIDER_UNAVAILABLE', 'down'), call ?? undefined);
+		expect(sends.get(3)).toBeNull();
+		expect(reply.held).toBeNull();
+		expect(reply.phase).toBe('ready');
+		expect(reply.notice).toBeNull();
+	});
+
+	it("a settle that went before the send's late answer shows the draft sent at its new revision", async () => {
+		const base = scripted({
+			'mail-thread-open': [thread()],
+			'mail-draft-create': [draft(1)],
+			'mail-draft-show': [draft(1), draft(3, {}, 'sent')],
+		});
+		const late = holding(base.client, 'mail-draft-send');
+		const sends = new Sends(late.client);
+		const reply = new Reply(late.client, () => {}, sends);
+		await reply.open(7);
+		expect(await reply.save()).toBe(true);
+		const sending = reply.send();
+		for (let i = 0; i < 5; i++) await tick();
+		// "It went" settled in V1 at revision 3 while the held call still runs; its read is skipped while sending.
+		sends.settled(3, 3, true);
+		await reply.settled(3, 3);
+		late.answer(failed('SEND_OUTCOME_UNKNOWN', 'dropped'));
+		await sending;
+		expect(reply.draft?.revision).toBe(3);
+		expect(reply.phase).toBe('sent');
+		expect(reply.notice?.text).toBe(
+			'You said it went: it is marked sent, and Mail never sends it again'
+		);
+		const typed = reply.body;
+		reply.edit('body', 'Not at an old revision');
+		expect(reply.body).toBe(typed);
+	});
+
+	it('a refresh reads a reply a settle moved past, and never leaves its old revision editable', async () => {
+		const { reply, sends } = await both({ 'mail-draft-show': [draft(3, {}, 'sent')] });
+		expect(reply.phase).toBe('ready');
+		// The settle's own read never reached V2 (its answer was lost, or V2 was busy).
+		sends.settled(3, 3, true);
+		await reply.recheck();
+		expect(reply.draft?.revision).toBe(3);
+		expect(reply.phase).toBe('sent');
+	});
+
+	it('a read of the draft into the reply keeps unsaved typing and its dirty flag', async () => {
+		const { reply, sends } = await both({ 'mail-draft-show': [draft(4)] });
+		reply.edit('body', 'A new paragraph, not saved yet');
+		// V8 sends the saved revision; its outcome is not known.
+		const call = sends.begin(3, 1);
+		sends.took(3, 1, failed('SEND_OUTCOME_UNKNOWN', 'dropped'), call ?? undefined);
+		expect(reply.phase).toBe('sent');
+		// A settle reopened it at revision 4, and returning to the thread reads it.
+		await reply.recheck();
+		expect(reply.draft?.revision).toBe(4);
+		expect(reply.phase).toBe('ready');
+		expect(reply.body).toBe('A new paragraph, not saved yet');
+		expect(reply.saved).toBe(false);
+	});
+
+	it('opening the thread again after a settle that did not go keeps unsaved typing', async () => {
+		const { reply, sends } = await both({ 'mail-draft-show': [draft(4)] });
+		reply.edit('body', 'A paragraph not saved yet');
+		// V8 sends the saved revision, its outcome not known; V1 settles it as not gone, at revision 4.
+		const call = sends.begin(3, 1);
+		sends.took(3, 1, failed('SEND_OUTCOME_UNKNOWN', 'dropped'), call ?? undefined);
+		sends.settled(3, 4, false);
+		await reply.open(7);
+		expect(reply.draft?.revision).toBe(4);
+		expect(reply.phase).toBe('ready');
+		expect(reply.body).toBe('A paragraph not saved yet');
+		expect(reply.saved).toBe(false);
+	});
+
+	async function lateSend(shows: CommandResult<unknown>[]) {
+		const base = scripted({
+			'mail-thread-open': [thread()],
+			'mail-draft-create': [draft(1)],
+			'mail-draft-show': [draft(1), ...shows],
+		});
+		const late = holding(base.client, 'mail-draft-send');
+		let gated = false;
+		let release: (() => void) | undefined;
+		const client: MailClient = {
+			async call<T>(name: string, input?: unknown) {
+				if (name === 'mail-draft-show' && gated) {
+					gated = false;
+					await new Promise<void>((resolve) => {
+						release = resolve;
+					});
+				}
+				return late.client.call<T>(name, input);
+			},
+		};
+		const sends = new Sends(client);
+		const reply = new Reply(client, () => {}, sends);
+		await reply.open(7);
+		expect(await reply.save()).toBe(true);
+		const sending = reply.send();
+		for (let i = 0; i < 5; i++) await tick();
+		return {
+			reply,
+			sends,
+			sending,
+			answer: late.answer,
+			gate: () => {
+				gated = true;
+			},
+			release: () => release?.(),
+		};
+	}
+
+	it('a recovery read that failed shows the settlement when the thread is opened again', async () => {
+		const { reply, sends, sending, answer } = await lateSend([
+			failed('MOUNT_UNREACHABLE', 'Mail is not answering'),
+			draft(3, {}, 'sent'),
+		]);
+		sends.settled(3, 3, true);
+		answer(failed('SEND_OUTCOME_UNKNOWN', 'dropped'));
+		await sending;
+		expect(reply.phase).toBe('failed');
+		expect(reply.draft?.id).toBe(3);
+		await reply.open(7);
+		expect(reply.draft?.revision).toBe(3);
+		expect(reply.phase).toBe('sent');
+		expect(reply.notice?.text).toBe(
+			'You said it went: it is marked sent, and Mail never sends it again'
+		);
+	});
+
+	it('a recovery read overtaken by a newer settle reads again and shows the newest', async () => {
+		const { reply, sends, sending, answer, gate, release } = await lateSend([
+			draft(3, {}, 'sent'),
+			draft(5, {}, 'sent'),
+		]);
+		sends.settled(3, 3, true);
+		gate();
+		answer(failed('SEND_OUTCOME_UNKNOWN', 'dropped'));
+		for (let i = 0; i < 5; i++) await tick();
+		// Another send of the draft was settled as sent at revision 5 while revision 3 was read.
+		sends.settled(3, 5, true);
+		release();
+		await sending;
+		expect(reply.draft?.revision).toBe(5);
+		expect(reply.phase).toBe('sent');
+		expect(reply.notice?.text).toBe(
+			'You said it went: it is marked sent, and Mail never sends it again'
+		);
+	});
+
+	it('after a send that went, leaving the thread and coming back starts a new reply', async () => {
+		const { reply, named } = await both({
+			'mail-draft-send': [ok({ draft: 3, state: 'sent' })],
+			'mail-draft-show': [draft(1), draft(2, {}, 'sent')],
+		});
+		await reply.send();
+		expect(reply.phase).toBe('sent');
+		await reply.open(8);
+		await reply.open(7);
+		expect(reply).toMatchObject({ phase: 'ready', draft: null, notice: null, body: '' });
+		reply.edit('body', 'A second reply');
+		expect(reply.body).toBe('A second reply');
+		expect(await reply.save()).toBe(true);
+		expect(named('mail-draft-create')).toHaveLength(2);
+	});
+
+	it('a refresh that finds a send of unknown outcome settled as sent says the draft was sent', async () => {
+		const { reply } = await both({
+			'mail-draft-send': [failed('SEND_OUTCOME_UNKNOWN', 'dropped')],
+			'mail-draft-show': [draft(1), draft(3, {}, 'sent')],
+		});
+		await reply.send();
+		expect(reply.phase).toBe('sent');
+		await reply.recheck();
+		expect(reply.draft?.revision).toBe(3);
+		expect(reply.phase).toBe('sent');
+		expect(reply.notice?.text).toBe('This draft was sent');
+	});
+
+	it('a refresh after the thread failed to open again reads the thread, not only its draft', async () => {
+		const { reply } = await both({
+			'mail-thread-open': [thread(), thread(), failed('MOUNT_UNREACHABLE', 'gone'), thread()],
+			'mail-draft-show': [failed('MOUNT_UNREACHABLE', 'Mail is not answering'), draft(1)],
+		});
+		await reply.open(7);
+		expect(reply.phase).toBe('failed');
+		await reply.open(7);
+		expect(reply.messages).toEqual([]);
+		// Mail is back: the refresh opens the thread again.
+		await reply.recheck();
+		expect(reply.messages.length).toBeGreaterThan(0);
+		expect(reply.phase).toBe('ready');
+		expect(reply.draft?.revision).toBe(1);
+	});
+
+	it('returning from the Inbox to the same thread after a send that went starts a new reply', async () => {
+		const { reply } = await both({ 'mail-draft-send': [ok({ draft: 3, state: 'sent' })] });
+		await reply.send();
+		expect(reply.phase).toBe('sent');
+		// The route enters the same thread again, as the element does on coming back from the Inbox.
+		await reply.enter(7);
+		expect(reply).toMatchObject({ phase: 'ready', draft: null, notice: null, body: '' });
+		reply.edit('body', 'A second reply');
+		expect(reply.body).toBe('A second reply');
 	});
 });

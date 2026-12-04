@@ -11,6 +11,7 @@ import type { CommandResult } from '@lushly-dev/loam-sdk';
 import { describe, expect, it } from 'vitest';
 import type { CursorStore } from '../src/cursor.js';
 import { openRoute } from '../src/opening.js';
+import { UnknownSends } from '../src/outbound.js';
 import { routeOf } from '../src/routes.js';
 import { StoriesView, unsubscribeLinesOf } from '../src/stories.js';
 import { type Answer, failed, ok, scripted, statusOf } from './scripted.js';
@@ -316,6 +317,45 @@ describe('V5: an unsubscribe whose outcome is not known, and reads that overlap'
 			await view.refresh();
 			expect(view.members[0]?.unresolved, path).toBe(false);
 			expect(named('mail-unsubscribe'), path).toHaveLength(1);
+		}
+	});
+
+	it('settling an unknown unsubscribe in V1, either way, calls only the settle, and the next unsubscribe asks again', async () => {
+		for (const went of [true, false]) {
+			const unknownResult = failed('SEND_OUTCOME_UNKNOWN', 'No reply from the list', {
+				details: { outbound: 41, message: 1 },
+			});
+			const { client, named, calls } = world({
+				'mail-unsubscribe': [unknownResult, failed('CONFIRMATION_DECLINED', 'No')],
+				'mail-outbound-settle': [
+					ok({ outbound: 41, kind: 'unsubscribe', state: went ? 'sent' : 'failed', draft: null }),
+				],
+				'mail-status': [statusWith([])],
+			});
+			const view = new StoriesView(client, memory());
+			await view.openStory(1);
+			await view.unsubscribe(1);
+			expect(view.members[0]?.unresolved, String(went)).toBe(true);
+			const v1 = new UnknownSends(client);
+			v1.take(
+				{
+					accounts: [],
+					outbound: { sending: 0, unknown: 1, unknownSends: [unknownSend(41)] },
+				} as never,
+				new Map()
+			);
+			const before = calls.length;
+			await v1.settle(41, went);
+			expect(
+				calls.slice(before).map((call) => call.name),
+				String(went)
+			).toEqual(['mail-outbound-settle']);
+			// The settled status no longer lists it: the member is let go, and a fresh preview asks again.
+			await view.refresh();
+			expect(view.members[0]?.unresolved, String(went)).toBe(false);
+			await view.unsubscribe(1);
+			expect(named('mail-unsubscribe-show'), String(went)).toHaveLength(2);
+			expect(named('mail-unsubscribe'), String(went)).toHaveLength(2);
 		}
 	});
 

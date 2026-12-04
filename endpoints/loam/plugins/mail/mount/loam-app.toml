@@ -173,8 +173,8 @@ effects = ["store-write"]
 tool = "mail-operation-dismiss"
 effects = ["store-write"]
 
-# The person settles a send of unknown outcome (the app's amendment, E7). Unnamed in Loam's
-# entry until F7i, so neither the copilot nor the palette is given it (M49).
+# The person settles a send of unknown outcome (the app's amendment, E7). Named in Loam's
+# entry for apps alone since F7i, so neither the copilot nor the palette is given it (M49).
 [[mount.tools]]
 tool = "mail-outbound-settle"
 effects = ["store-write"]

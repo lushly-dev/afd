@@ -7,7 +7,7 @@
 import type { EventsListOptionsV1, EventsV1, EventV1 } from '@lushly-dev/loam-sdk';
 import { describe, expect, it } from 'vitest';
 import { Lists } from '../src/lists.js';
-import { fingerprintOf, KINDS, POLL_MS, Updates, type Why } from '../src/updates.js';
+import { fingerprintOf, KINDS, outstandingOn, POLL_MS, Updates, type Why } from '../src/updates.js';
 import { failed, listed, ok, scripted, statusOf } from './scripted.js';
 
 /** A fake `event-list`: a stream of events the test appends to, and a cursor it can expire. */
@@ -325,5 +325,28 @@ describe('A-T9: updates', () => {
 		await tick();
 		await tick();
 		expect(why).toEqual(['sync', 'sync']);
+	});
+
+	it('an open inbox or mailbox is outstanding once a snoozed thread it holds comes back, and not before', () => {
+		const lists = new Lists(engine().client);
+		const back = 1_000_000;
+		lists.noteReturn(back);
+		for (const view of ['inbox', 'mailbox']) {
+			expect(outstandingOn(view, { lists }, back - 1), view).toBe(false);
+			expect(outstandingOn(view, { lists }, back), view).toBe(true);
+		}
+		// Another view is not read again for it.
+		expect(outstandingOn('search', { lists }, back)).toBe(false);
+	});
+
+	it('an open inbox is outstanding while a settle answer in V1 is unconfirmed', () => {
+		expect(outstandingOn('inbox', { unknown: { outstanding: true } }, 0)).toBe(true);
+		expect(outstandingOn('inbox', { unknown: { outstanding: false } }, 0)).toBe(false);
+	});
+
+	it("V8's and the reply's views are outstanding while a draft's send waits", () => {
+		for (const view of ['drafts', 'draft', 'thread'])
+			expect(outstandingOn(view, { sends: { outstanding: true } }, 0), view).toBe(true);
+		expect(outstandingOn('inbox', { sends: { outstanding: true } }, 0)).toBe(false);
 	});
 });

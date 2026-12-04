@@ -183,10 +183,10 @@ jobs:
           endpoints/loam/plugins/mail/docs/scenarios/compose-replies-apart.scenario.yaml
       # The mail app's jobs (app.amendment.md, section 3): each file runs from the pull request its tag
       # names, so each of F7c, F7e, F7g, F7i, F7k and F7m adds its `--tag` here.
-      - name: App scenarios tagged slice, f7c, f7e and f7g (find-a-message, no-agent-approves, what-needs-me, change-and-undo, decide-a-proposal, remove-agent-claim, act-on-a-stream, screen-senders)
+      - name: App scenarios tagged slice, f7c, f7e, f7g and f7i (find-a-message, no-agent-approves, what-needs-me, change-and-undo, decide-a-proposal, remove-agent-claim, act-on-a-stream, screen-senders, send-new-mail, snooze-a-thread)
         working-directory: .
         run: >-
-          node endpoints/loam/plugins/mail/scripts/run-scenarios.mjs --tag slice --tag f7c --tag f7e --tag f7g
+          node endpoints/loam/plugins/mail/scripts/run-scenarios.mjs --tag slice --tag f7c --tag f7e --tag f7g --tag f7i
           endpoints/loam/plugins/mail/docs/scenarios/app
       - name: Release build (no test-doubles)
         run: |
