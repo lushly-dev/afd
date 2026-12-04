@@ -95,11 +95,11 @@ pub use umbel_sdk::{
 };
 
 /// The newest manifest version this host reads (`manifest_version`).
-pub const MANIFEST_VERSION: u32 = 7;
-/// Every manifest version this host reads: versions 2 to 7 are additions within protocol 1
+pub const MANIFEST_VERSION: u32 = 8;
+/// Every manifest version this host reads: versions 2 to 8 are additions within protocol 1
 /// (D54, phase 3 section 2.3, phase 4 section 2.2, phase 5 section 2.3, the records host
-/// specification section 2, phase 1 section 8.7).
-pub const MANIFEST_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7];
+/// specification section 2, phase 1 section 8.7, D241).
+pub const MANIFEST_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8];
 /// The plugin protocol version this host serves (`protocol`).
 pub const PLUGIN_PROTOCOL_VERSION: u32 = 1;
 /// The WIT world a component is built against.

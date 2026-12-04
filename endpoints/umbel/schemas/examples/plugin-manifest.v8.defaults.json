@@ -1,0 +1,31 @@
+{
+	"manifest_version": 8,
+	"protocol": 1,
+	"plugin": {
+		"id": "orders",
+		"title": "Orders",
+		"version": "0.1.0",
+		"description": "A version 8 manifest using none of its additions: its confirmed command is never a task, as in version 7.",
+		"kind": "compiled",
+		"domains": ["orders"]
+	},
+	"commands": [
+		{
+			"name": "orders-cancel",
+			"description": "Cancel an order once the person confirms.",
+			"effects": ["plugin-state"],
+			"input_schema": {
+				"type": "object",
+				"properties": {
+					"order": {
+						"type": "string",
+						"minLength": 1
+					}
+				},
+				"required": ["order"],
+				"additionalProperties": false
+			},
+			"confirm_prompt": "Cancel this order?"
+		}
+	]
+}

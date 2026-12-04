@@ -31,7 +31,7 @@ use umbel::plugins::{Manifest, PackManifest};
 use umbel::provenance::Envelope;
 use umbel::workspace::ConfigFile;
 
-const STEMS: [&str; 61] = [
+const STEMS: [&str; 62] = [
     "workspace-config.v1",
     "workspace-config.v2",
     "workspace-config.v3",
@@ -93,6 +93,7 @@ const STEMS: [&str; 61] = [
     "archive-item.v1",
     "store-move.v1",
     "certification.v1",
+    "plugin-manifest.v8",
 ];
 
 fn schemas_dir() -> PathBuf {

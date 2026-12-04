@@ -672,6 +672,9 @@ on any of these:
 - a mounted tool or a component command;
 - a command whose effects include `inspect` alone, since read results carry content.
 
+Manifest version 8 (D241) admits `task = "optional"` beside `confirm_prompt` or `approval`, and its task asks
+its person ([amendments from D231](#amendments-from-d231-asking-a-person-in-a-task), item 4).
+
 **`person = { cli = "terminal" | "verified", mcp = "verified" }`** on a `confirm = "require-human"` command. It
 names the least person assurance per surface (7.1).
 
@@ -3276,10 +3279,21 @@ changes which PostgreSQL primary the keyring trusts, never a running server's ta
    (a gate's refusal, a stored approval refusal among them) says the command did not run, with advice to
    match, and keeps its code, whether it is retryable and a fixed `details.reason` (`unanswered`,
    `declined` and AFD's other fixed values), never the summary or the command names the gate gave.
-4. **Which commands ask.** Manifest version 5 still refuses `task` beside a confirmation, an approval or
-   `authority_prompt` on a plugin's command, so only an embedder's command asks. A hosted mode holds
-   `mcp.approvals` at `enforce`, so an approval's task is refused at once with a stored `APPROVAL_REQUIRED`
-   refusal rather than asked; a `confirmPrompt` and a host-verified command ask.
+4. **Which commands ask.** An embedder's gated command, and, from manifest version 8 (D241), a plugin's:
+   version 8 admits `task = "optional"` beside `confirm_prompt` or `approval = "required" | "non-human"`
+   (section 2.3's refusal stays for versions 5 to 7, which now name version 8). Beside a gate `task` may
+   not be `required`. When the host seals, it asks the task store its hosted surfaces serve whether it
+   keeps input (`TaskStore::keeps_input`); where it does not, as a shared deployment's PostgreSQL
+   `@state` does not, it registers such a command with `task` `never` on every surface, so it runs
+   inline and AFD does not refuse the server. A store supplied later to one server (a test's stdio
+   store, or one set on `Host::mcp_server()`) is not consulted, and AFD refuses that server: it
+   fails closed, and serving inline there is [#4050](https://github.com/lushly-dev/afd/issues/4050).
+   A compiled plugin's definition may not carry its own confirmation mode: the host sets
+   `host-verified` from the manifest alone. `confirm = "require-human"`,
+   `person` and `authority_prompt` stay refused beside `task`, as do a mounted tool and a component
+   command, and a gated step counts as never a task in a pipeline, so no pipeline becomes a task through
+   one. A hosted mode holds `mcp.approvals` at `enforce`, so an approval's task is refused at once with a
+   stored `APPROVAL_REQUIRED` refusal rather than asked; a `confirmPrompt` and a host-verified command ask.
 5. **Tests.** `store-embedded/tests/it/state_tasks.rs` covers the fields across two handles, concurrent
    answers and the barrier against a cancel from two handles, an answer held up by another connection's
    write lock past its deadline, a lost lease while asking, the input purged and evicted from the database

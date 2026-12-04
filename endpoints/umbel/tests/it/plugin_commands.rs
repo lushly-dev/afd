@@ -132,7 +132,10 @@ async fn workspace_show_lists_the_plugins_and_the_versions() {
         shown["versions"]["config"],
         json!([1, 2, 3, 4, 5, 6, 7, 8, 9])
     );
-    assert_eq!(shown["versions"]["manifest"], json!([1, 2, 3, 4, 5, 6, 7]));
+    assert_eq!(
+        shown["versions"]["manifest"],
+        json!([1, 2, 3, 4, 5, 6, 7, 8])
+    );
     assert_eq!(shown["versions"]["provenance"], 3);
     // Phase 6 step 2 (D170): store traits version 4.
     assert_eq!(shown["versions"]["store"], 4);

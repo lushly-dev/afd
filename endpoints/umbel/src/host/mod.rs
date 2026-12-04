@@ -648,6 +648,14 @@ impl HostBuilder {
             }
             register(&registry, &workspace, pending)?;
         }
+        // A gated plugin task is served inline where the hosted surfaces' task store keeps no
+        // input, as a shared deployment's PostgreSQL `@state` does (D241): AFD would refuse it.
+        #[cfg(feature = "auth")]
+        let tasks_keep_input = state_overrides
+            .tasks()
+            .is_none_or(|store| store.keeps_input());
+        #[cfg(not(feature = "auth"))]
+        let tasks_keep_input = true;
         let loaded = Arc::new(plugins::load(&plugins::Inputs {
             workspace: &workspace,
             projector: &projector,
@@ -660,6 +668,7 @@ impl HostBuilder {
             prompts: &prompts,
             local_marks: &local_marks,
             meaning: &meaning,
+            tasks_keep_input,
         })?);
         #[cfg(feature = "store-postgres")]
         crate::backends::state::finalize_for_seal(

@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use afd::{
-    ApprovalPolicy, CommandContext, CommandDefinition, CommandExample, CommandRegistry,
-    ContextConfig, ExecutionTime, ExposeOptions, JsonSchema, JsonSchemaType, is_afd_builtin_name,
+    CommandDefinition, CommandExample, CommandRegistry, ContextConfig, ExecutionTime,
+    ExposeOptions, JsonSchema, JsonSchemaType, is_afd_builtin_name,
 };
 use serde_json::Value;
 
@@ -40,6 +40,9 @@ use super::source::{CompiledCatalog, ResolvedSource, resolve_source};
 use super::{HOST_DOMAINS, PluginError};
 use crate::events::Projector;
 use crate::workspace::{PluginInstance, SpaceId, Workspace};
+
+mod mismatch;
+use mismatch::mismatch;
 
 /// Printed beside a compiled plugin's grants (owner decision 1 of 2026-11-01).
 pub const TRUST_NOTE: &str = "trusted, not sandboxed";
@@ -275,6 +278,9 @@ pub(crate) struct Inputs<'a> {
     pub local_marks: &'a Arc<crate::person::LocalMarks>,
     /// Loaded embedding models and per-kind eval gate states (sections 9 and 10).
     pub meaning: &'a Arc<crate::meaning::MeaningHub>,
+    /// Whether the task store the hosted surfaces serve keeps a task's input (AFD's
+    /// `TaskStore::keeps_input`): where it does not, a gated plugin task is served inline (D241).
+    pub tasks_keep_input: bool,
 }
 
 /// An instance past steps 1 and 2.
@@ -559,6 +565,7 @@ fn known_commands(inputs: &Inputs<'_>, slots: &[Slot]) -> BTreeMap<String, Known
                     authority_prompt: None,
                     expose: command.expose.clone(),
                     task: TaskMode::Never,
+                    gated_task: false,
                     person: None,
                 },
             )
@@ -609,7 +616,8 @@ fn known_commands(inputs: &Inputs<'_>, slots: &[Slot]) -> BTreeMap<String, Known
                         .then(|| prepared.report.id.clone()),
                     authority_prompt: decl.and_then(|command| command.authority_prompt.clone()),
                     expose: definition.expose.clone(),
-                    task: decl.map_or(TaskMode::Never, |command| command.task),
+                    task: decl.map_or(TaskMode::Never, CommandDecl::step_task),
+                    gated_task: decl.is_some_and(CommandDecl::is_gated_task),
                     person: decl.and_then(|command| command.person),
                 },
             );
@@ -631,6 +639,7 @@ fn known_commands(inputs: &Inputs<'_>, slots: &[Slot]) -> BTreeMap<String, Known
                         .with_agent(pipeline.expose.agent)
                         .with_cli(pipeline.expose.cli),
                     task: pipeline.task,
+                    gated_task: false,
                     person: pipeline.person,
                 },
             );
@@ -1070,6 +1079,7 @@ fn prepare(
         Registration {
             served,
             hosted,
+            tasks_keep_input: inputs.tasks_keep_input,
             local_marks: local_page_served(workspace.config())
                 .then(|| Arc::clone(inputs.local_marks)),
             gate: (manifest.plugin.kind == PluginKind::Compiled)
@@ -1365,6 +1375,7 @@ pub(super) fn check_name(
 struct Registration {
     served: bool,
     hosted: bool,
+    tasks_keep_input: bool,
     local_marks: Option<Arc<crate::person::LocalMarks>>,
     gate: Option<Arc<super::CompiledGate>>,
 }
@@ -1459,6 +1470,7 @@ fn definitions(
     let Registration {
         served,
         hosted,
+        tasks_keep_input,
         local_marks,
         gate,
     } = registration;
@@ -1583,11 +1595,9 @@ fn definitions(
             definition =
                 definition.with_confirmation_mode(afd::CommandConfirmationMode::HostVerified);
         }
-        // `task` (manifest version 5, section 12.2), with step 1's refusals applied at parse: AFD
-        // runs the command as a task only for a request that declares the extension, from a
-        // caller the server can tell apart (step 8).
-        // The manifest decides, whatever a compiled plugin's own definition said.
-        definition = definition.with_task(command.task.support());
+        // `task` (manifest version 5, section 12.2; a gated one is inline where tasks keep no
+        // input, version 8): the manifest decides, whatever a compiled plugin's definition said.
+        definition = definition.with_task(command.served_task(tasks_keep_input).support());
         // The budget the manifest declares (version 2; a component's must export world 1.1.0,
         // checked at load): AFD checks it in
         // the innermost link of the middleware chain and the handler fits its result to it.
@@ -1597,101 +1607,6 @@ fn definitions(
         built.push((definition, schema.clone()));
     }
     Ok(built)
-}
-
-/// How a finished definition differs from its manifest entry, if it does.
-fn mismatch(
-    command: &CommandDecl,
-    definition: &CommandDefinition,
-    given: &Value,
-    declared: &Value,
-) -> Option<String> {
-    let name = &command.name;
-    if definition.description != command.description {
-        return Some(format!(
-            "`{name}`: the definition's description differs from the manifest's"
-        ));
-    }
-    if given != declared {
-        return Some(format!(
-            "`{name}`: the definition's input schema differs from the manifest's"
-        ));
-    }
-    if definition.is_mutation() != command.mutation() {
-        return Some(format!(
-            "`{name}`: the definition's `mutation` ({}) disagrees with the manifest's effects",
-            definition.is_mutation()
-        ));
-    }
-    if definition.confirm_prompt != command.confirm_prompt {
-        return Some(format!(
-            "`{name}`: the definition's confirm_prompt differs from the manifest's"
-        ));
-    }
-    if !approval_matches(command.approval, definition.approval.as_ref()) {
-        return Some(format!(
-            "`{name}`: the definition's approval differs from the manifest's"
-        ));
-    }
-    let contexts = definition.contexts.clone().unwrap_or_default();
-    if contexts != command.contexts {
-        return Some(format!(
-            "`{name}`: the definition's contexts differ from the manifest's"
-        ));
-    }
-    None
-}
-
-/// Whether `actual` equals the manifest's `declared` approval policy (D202).
-///
-/// For `non-human`, `actual` must be a synchronous conditional policy that returns `NotRequired`
-/// for `ActorKind::Human` and `Required` for every other [`afd::ActorKind`] (including an agent
-/// acting `on_behalf_of` a human) and for an absent actor. A policy that yields `Pending` or
-/// panics during probing is refused.
-fn approval_matches(
-    declared: super::manifest::ApprovalDecl,
-    actual: Option<&ApprovalPolicy>,
-) -> bool {
-    use super::manifest::ApprovalDecl;
-    match declared {
-        ApprovalDecl::None => matches!(actual, None | Some(ApprovalPolicy::NotRequired)),
-        ApprovalDecl::Required => matches!(actual, Some(ApprovalPolicy::Required)),
-        ApprovalDecl::NonHuman => {
-            let Some(policy @ ApprovalPolicy::Conditional(_)) = actual else {
-                return false;
-            };
-            let input = Value::Object(serde_json::Map::new());
-            let probe = |actor: Option<afd::Actor>, expected: afd::ApprovalDecision| -> bool {
-                let mut context = CommandContext::new();
-                context.actor = actor;
-                let decision = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let mut future = Box::pin(policy.decide(&input, &context));
-                    let waker = std::task::Waker::noop();
-                    let mut cx = std::task::Context::from_waker(waker);
-                    match future.as_mut().poll(&mut cx) {
-                        std::task::Poll::Ready(decision) => Some(decision),
-                        std::task::Poll::Pending => None,
-                    }
-                }));
-                matches!(decision, Ok(Some(actual)) if actual == expected)
-            };
-            afd::ACTOR_KINDS.into_iter().all(|kind| {
-                let expected = if kind == afd::ActorKind::Human {
-                    afd::ApprovalDecision::NotRequired
-                } else {
-                    afd::ApprovalDecision::Required
-                };
-                probe(Some(afd::Actor::new(kind).with_id("probe")), expected)
-            }) && probe(
-                Some(
-                    afd::Actor::new(afd::ActorKind::Agent)
-                        .with_id("probe")
-                        .with_on_behalf_of("human"),
-                ),
-                afd::ApprovalDecision::Required,
-            ) && probe(None, afd::ApprovalDecision::Required)
-        }
-    }
 }
 
 #[cfg(test)]

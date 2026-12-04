@@ -3022,6 +3022,58 @@ path = "packs/voice"
     );
 }
 
+/// A plugin's gated task (manifest version 8, D241) in a shared deployment: the hosted surfaces
+/// serve tasks from PostgreSQL's `@state`, whose `PgTaskStore` keeps no input, so the host seals
+/// with the plugin's confirmation-gated `task = "optional"` command registered as never a task
+/// (it runs inline there), and its ungated task keeps the task its manifest declares.
+#[test]
+fn shared_deployment_serves_a_plugin_s_gated_task_inline() {
+    run_with_isolated_softhsm(
+        "deployment::shared_deployment_serves_a_plugin_s_gated_task_inline",
+        |hsm| {
+            let content = PgCluster::start().expect("start content PG cluster");
+            let keyring = PgCluster::start().expect("start keyring PG cluster");
+            let shared_toml = format!(
+                "{}\n[plugins]\nenabled = [\"asker\"]\n",
+                render_shared_toml(&content, &keyring, &hsm, "shared", 24, false)
+            );
+            let ws = write_workspace(&shared_toml);
+            let (init_out, init_json) = run_umbel_json(ws.path(), &["call", "store-init"]);
+            assert!(
+                init_out.status.success() && init_json["success"] == json!(true),
+                "shared store-init failed: {init_json}"
+            );
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            seed_signed_certification(&content, &keyring, &hsm, CertificationScope::Full, now_ms);
+
+            const ASKER: &str = "manifest_version = 8\nprotocol = 1\n\n[plugin]\nid = \"asker\"\ntitle = \"Asker\"\nversion = \"0.1.0\"\ndescription = \"Gated tasks.\"\nkind = \"compiled\"\ndomains = [\"asker\"]\n\n[[commands]]\nname = \"asker-confirm\"\ndescription = \"Echo once confirmed.\"\neffects = [\"plugin-state\"]\ninput_schema = { type = \"object\" }\nconfirm_prompt = \"Run it?\"\ntask = \"optional\"\n\n[[commands]]\nname = \"asker-plain\"\ndescription = \"Echo.\"\neffects = [\"plugin-state\"]\ninput_schema = { type = \"object\" }\ntask = \"optional\"\n";
+            let plugin = support::plugins::Raw::new(ASKER.to_owned(), |_| {
+                Ok(["asker-confirm", "asker-plain"]
+                    .into_iter()
+                    .map(|name| support::plugins::closure(name, |input, _| afd::success(input)))
+                    .collect())
+            });
+            let host = HostBuilder::open(ws.path())
+                .expect("open workspace")
+                .with_compiled(plugin)
+                .seal()
+                .expect("a shared host with a gated plugin task seals");
+            let registry = host.registry();
+            let gated = registry.get("asker-confirm").expect("asker-confirm");
+            assert_eq!(gated.task_support(), afd::TaskSupport::Never);
+            assert_eq!(gated.confirm_prompt.as_deref(), Some("Run it?"));
+            assert_eq!(
+                registry
+                    .get("asker-plain")
+                    .expect("asker-plain")
+                    .task_support(),
+                afd::TaskSupport::Optional
+            );
+            host.deregister_shared_instance().unwrap();
+        },
+    );
+}
+
 /// End-to-end `umbel store move --state --to pg` test: populates all 8 local state stores, verifies
 /// zero secret leakage on stdout/stderr, confirms post-cutover `store-move-abort --state` refusal
 /// under `JournalPolicy::Required`, deletes local state copies, and verifies two shared hosts read

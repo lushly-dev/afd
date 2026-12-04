@@ -1,0 +1,72 @@
+{
+	"manifest_version": 8,
+	"protocol": 1,
+	"plugin": {
+		"id": "orders",
+		"title": "Orders",
+		"version": "0.1.0",
+		"description": "Orders that a person confirms or an approver approves, each of which may run as an MCP task that asks its person.",
+		"kind": "compiled",
+		"domains": ["orders"]
+	},
+	"commands": [
+		{
+			"name": "orders-cancel",
+			"description": "Cancel an order once the person confirms.",
+			"effects": ["plugin-state"],
+			"input_schema": {
+				"type": "object",
+				"properties": {
+					"space": {
+						"type": "string"
+					},
+					"order": {
+						"type": "string",
+						"minLength": 1
+					}
+				},
+				"required": ["order"],
+				"additionalProperties": false
+			},
+			"confirm_prompt": "Cancel this order?",
+			"destructive": true,
+			"task": "optional"
+		},
+		{
+			"name": "orders-refund",
+			"description": "Refund an order once an approver approves.",
+			"effects": ["plugin-state"],
+			"input_schema": {
+				"type": "object",
+				"properties": {
+					"space": {
+						"type": "string"
+					},
+					"order": {
+						"type": "string",
+						"minLength": 1
+					}
+				},
+				"required": ["order"],
+				"additionalProperties": false
+			},
+			"approval": "required",
+			"task": "optional"
+		},
+		{
+			"name": "orders-archive",
+			"description": "Archive old orders; a long job with no gate.",
+			"effects": ["plugin-state"],
+			"input_schema": {
+				"type": "object",
+				"properties": {
+					"space": {
+						"type": "string"
+					}
+				},
+				"additionalProperties": false
+			},
+			"task": "required"
+		}
+	]
+}
