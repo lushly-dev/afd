@@ -680,11 +680,17 @@ describe('what the contract cannot read, or reads two ways', () => {
 			assert.ok(taken(head, path), `${path} is not in ci-ok.yml's checkout of the commit`);
 		const run = [
 			'scripts/ci-verdict.mjs',
+			'scripts/check-pr-author.mjs',
 			'scripts/commit-credit.mjs',
 			'scripts/found-by.mjs',
 			'scripts/findings.mjs',
 		];
-		for (const path of [...run, 'scripts/findings-lists.mjs']) {
+		// The author check's list is the base's too, so a pull request cannot list its own author.
+		for (const path of [
+			...run,
+			'scripts/findings-lists.mjs',
+			'scripts/policy/trusted-authors.json',
+		]) {
 			assert.ok(taken(base, path), `${path} is not in ci-ok.yml's checkout of the base`);
 			assert.ok(!taken(head, path), `${path} must come from the base, not the commit under test`);
 		}
@@ -759,6 +765,11 @@ describe('what the contract cannot read, or reads two ways', () => {
 			verdict,
 			/^ {10}PR_NUMBER: \$\{\{ github\.event\.pull_request\.number \}\}\n {10}HEAD_REF: \$\{\{ github\.event\.merge_group\.head_ref \}\}\n {8}run: node \.verdict\/scripts\/findings\.mjs check-body \$\{\{ github\.event_name == 'merge_group' && '--merge-group "\$HEAD_REF"' \|\| '--pull-request "\$PR_NUMBER"' \}\}$/m,
 			'the findings step reads the merge group by its branch and the pull request by its number'
+		);
+		assert.match(
+			verdict,
+			/^ {10}GITHUB_TOKEN: \$\{\{ github\.token \}\}\n {10}PR_NUMBER: \$\{\{ github\.event\.pull_request\.number \}\}\n {10}HEAD_REF: \$\{\{ github\.event\.merge_group\.head_ref \}\}\n {10}BASE_SHA: \$\{\{ github\.event\.pull_request\.base\.sha \|\| github\.event\.merge_group\.base_sha \}\}\n {10}HEAD_SHA: \$\{\{ github\.event\.pull_request\.head\.sha \|\| github\.event\.merge_group\.head_sha \}\}\n {8}run: node \.verdict\/scripts\/check-pr-author\.mjs \$\{\{ github\.event_name == 'merge_group' && '--merge-group "\$HEAD_REF"' \|\| '--pull-request "\$PR_NUMBER"' \}\} --base "\$BASE_SHA" --head "\$HEAD_SHA"$/m,
+			'the author step reads the pull request or the merge group, and the two commits of the event, with the job token'
 		);
 		// The verdict's code is main's: the base of the pull request, or of the merge group.
 		assert.match(
