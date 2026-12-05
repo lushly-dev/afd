@@ -487,6 +487,60 @@ async fn a_second_collection_and_a_second_space_are_independent() {
 }
 
 #[tokio::test]
+async fn neighbouring_collections_keep_their_own_state() {
+    // `hand-b` sorts before `hand/`, `handa` after `hand/ff`: each collection's sync state is the
+    // run of shard ids after `<collection>/`, and a load that stopped early would forget a file
+    // (it is never deleted) while one that read on would take another collection's files for
+    // its own and delete them (#4109).
+    let config = CONFIG.replacen(
+        "[spaces.main.collections.code]",
+        "[spaces.main.collections.hand]\nroot = \"spaces/main/hand\"\n\
+         [spaces.main.collections.hand-b]\nroot = \"spaces/main/hand-b\"\n\
+         [spaces.main.collections.handa]\nroot = \"spaces/main/handa\"\n\
+         [spaces.main.collections.code]",
+        1,
+    );
+    let fx = Fx::with(&config);
+    let names = ["hand", "hand-b", "handa"];
+    // `hand-gone462.md` hashes to shard `ff`, the last one a load reads before it stops, so a load
+    // that stopped before reading it would never see it deleted.
+    let gone = "gone462";
+    for name in names {
+        for file in ["keep", gone] {
+            fx.write(
+                &format!("spaces/main/{name}/{name}-{file}.md"),
+                format!("# {name} {file}\n").as_bytes(),
+            );
+        }
+    }
+    let first = fx.sync(json!({})).await;
+    for name in names {
+        assert_eq!(collection(&first, name)["added"], 2, "{name}: {first}");
+    }
+
+    let quiet = fx.sync(json!({})).await;
+    for name in names {
+        let report = collection(&quiet, name);
+        assert_eq!(report["unchanged"], 2, "{name}: {quiet}");
+        assert_eq!(report["deleted"], 0, "{name}: {quiet}");
+    }
+
+    for name in names {
+        fx.remove(&format!("spaces/main/{name}/{name}-{gone}.md"));
+    }
+    let after = fx.sync(json!({})).await;
+    for name in names {
+        let report = collection(&after, name);
+        assert_eq!(report["deleted"], 1, "{name}: {after}");
+        assert_eq!(report["unchanged"], 1, "{name}: {after}");
+    }
+    assert_eq!(
+        fx.ids("main"),
+        ["hand-b/hand-b-keep", "hand/hand-keep", "handa/handa-keep"]
+    );
+}
+
+#[tokio::test]
 async fn an_unknown_collection_is_a_failure_that_says_how_to_fix_it() {
     let fx = Fx::new();
     let result = fx
