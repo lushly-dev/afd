@@ -1,5 +1,12 @@
 # @lushly-dev/afd-auth
 
+## 3.1.1
+
+### Patch Changes
+
+- Updated dependencies [[`da7f53f`](https://github.com/lushly-dev/afd/commit/da7f53ff69b1a5ac9564a81743535688500a7d05)]:
+  - @lushly-dev/afd-core@3.1.1
+
 ## 3.1.0
 
 ### Minor Changes

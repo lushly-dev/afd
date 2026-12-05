@@ -1,5 +1,15 @@
 # @lushly-dev/afd-server
 
+## 3.1.1
+
+### Patch Changes
+
+- [#4090](https://github.com/lushly-dev/afd/pull/4090) [`da7f53f`](https://github.com/lushly-dev/afd/commit/da7f53ff69b1a5ac9564a81743535688500a7d05) Thanks [@Falkicon](https://github.com/Falkicon)! - The journal's context digest leaves a key holding `null` out of `keys`, and `journalContextFields` no longer keeps a declared context field holding `null`: `null` is no value (`spec/journal.md`, `spec/context-fields.md`, [#3169](https://github.com/lushly-dev/afd/issues/3169)). The hash changes for contexts with such a key; replay never compares hashes.
+
+- [#4119](https://github.com/lushly-dev/afd/pull/4119) [`3a2a3ea`](https://github.com/lushly-dev/afd/commit/3a2a3ea829b6b759dd6ff0e61ddad62f3b0d5dbb) Thanks [@Falkicon](https://github.com/Falkicon)! - Skill frontmatter refuses a byte order mark that starts a line inside the document before its first content, after a `--- ` line or a `%` directive (`spec/mcp-resources.md`, S2, [#4082](https://github.com/lushly-dev/afd/issues/4082)). TypeScript read the first into the next key and accepted the second; Rust, C++ and Python refuse both.
+- Updated dependencies [[`da7f53f`](https://github.com/lushly-dev/afd/commit/da7f53ff69b1a5ac9564a81743535688500a7d05)]:
+  - @lushly-dev/afd-core@3.1.1
+
 ## 3.1.0
 
 ### Minor Changes
