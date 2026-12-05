@@ -250,6 +250,8 @@ export interface HostedMcp {
 	route(incoming: IncomingMessage, outgoing: ServerResponse, search: string): void;
 	/** RFC 9728's metadata, at one of the two paths the handler serves it from (`metadataPaths`). */
 	metadata(incoming: IncomingMessage, outgoing: ServerResponse): void;
+	/** `[mcp] client_origins` (3.6), which `<base>mcp`, its metadata and the authorization server's admit with CORS. */
+	readonly clientOrigins: ReadonlySet<string>;
 	/** The request paths of RFC 9728's metadata for `<origin><base>mcp`: the path-inserted form, then the root's. */
 	readonly metadataPaths: readonly string[];
 	/** Closes the relay, drains in-flight commands within optional absolute `deadlineMs`, and closes the store. */
@@ -385,6 +387,11 @@ export async function openHostedMcp(options: {
 	data: string;
 	/** `origin` of `loam.server.toml`. */
 	origin: string;
+	/**
+	 * `[mcp] client_origins` (3.6): browser MCP clients' origins, admitted to `<base>mcp` and its metadata with CORS, the
+	 * preflight included, and never cookie credentials. Empty, the default, serves no CORS.
+	 */
+	clientOrigins?: readonly string[];
 	/** The deployment's `base_path`, with its trailing slash. */
 	basePath: string;
 	/** The written site's directory, `<data>/public/site`. */
@@ -401,6 +408,9 @@ export async function openHostedMcp(options: {
 	log?: HostLogWriter;
 }): Promise<HostedMcp> {
 	const { data, origin, basePath, provider } = options;
+	const clientOrigins = options.clientOrigins ?? [];
+	// The configured origin and each listed client's: no other `Origin` reaches the handler (3.2, 3.6).
+	const admitted: ReadonlySet<string> = new Set([origin, ...clientOrigins]);
 	const resource = `${origin}${basePath}mcp`;
 	await privateFile(join(data, KERNEL_DATABASE));
 	await privateFile(join(data, KERNEL_JOURNAL));
@@ -471,7 +481,9 @@ export async function openHostedMcp(options: {
 			toolStrategy: 'individual',
 			allowedHosts: [new URL(origin).hostname],
 			// Behind a TLS proxy AFD reads the scheme as `http`, so the browser's `https` origin is named (3.6).
-			allowedOrigins: [origin],
+			allowedOrigins: [...admitted],
+			// AFD echoes only an origin `allowedOrigins` admitted, never `*`, and sends no `Access-Control-Allow-Credentials`.
+			cors: clientOrigins.length > 0,
 			maxBodyBytes: options.limits.request_body_bytes,
 		});
 		const mounted = handler;
@@ -567,6 +579,7 @@ export async function openHostedMcp(options: {
 			kernel: held,
 			commands,
 			metadataPaths,
+			clientOrigins: new Set(clientOrigins),
 			mountRelay: relay,
 			modules,
 			serveModule(handler, incoming, outgoing, subpath) {
@@ -598,8 +611,10 @@ export async function openHostedMcp(options: {
 			},
 			route(incoming, outgoing, search) {
 				if (closing) return refuse(outgoing, 503, 'Service Unavailable', 'no-store');
-				if (!originAllowed(incoming, origin))
+				if (!originAllowed(incoming, admitted))
 					return refuse(outgoing, 403, FOREIGN_ORIGIN, 'no-store');
+				// AFD names `Vary: Origin` only when an `Origin` is sent; a cache must not hand a listed client another answer.
+				if (clientOrigins.length > 0) outgoing.setHeader('vary', 'Origin');
 				holdMcpHeaders(outgoing);
 				// The handler's own path; `<base>` is the host's (3.6).
 				incoming.url = `/mcp${search}`;
@@ -607,8 +622,10 @@ export async function openHostedMcp(options: {
 			},
 			metadata(incoming, outgoing) {
 				if (closing) return refuse(outgoing, 503, 'Service Unavailable', 'no-cache');
-				if (!originAllowed(incoming, origin))
+				if (!originAllowed(incoming, admitted))
 					return refuse(outgoing, 403, FOREIGN_ORIGIN, 'no-cache');
+				// AFD names `Vary: Origin` only when an `Origin` is sent; a cache must not hand a listed client another answer.
+				if (clientOrigins.length > 0) outgoing.setHeader('vary', 'Origin');
 				holdMcpHeaders(outgoing, 'no-cache');
 				serve(incoming, outgoing);
 			},

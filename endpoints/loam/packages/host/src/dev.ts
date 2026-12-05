@@ -77,6 +77,11 @@ export interface DevOptions {
 	 * documents (`server_card`, `ai_catalog`, `agent_guide`). Checked as `loam.server.toml`'s are. The bin passes none.
 	 */
 	discovery?: ServerConfigV1['discovery'];
+	/**
+	 * Tests only: `[mcp]` (3.6), such as `client_origins` for a browser MCP client on another origin. Checked as
+	 * `loam.server.toml`'s are. The bin passes none.
+	 */
+	mcp?: ServerConfigV1['mcp'];
 }
 
 export interface DevProfile {
@@ -160,6 +165,8 @@ export function devServerConfig(options: {
 	copilot?: ServerConfigV1['copilot'];
 	/** Tests only: `[discovery]`, from `runDev`'s option. */
 	discovery?: ServerConfigV1['discovery'];
+	/** Tests only: `[mcp]`, from `runDev`'s option. */
+	mcp?: ServerConfigV1['mcp'];
 }): { server: ServerConfigV1; origin: string; sandboxOrigin: string | null } {
 	const { data, ports } = options;
 	const origin = `https://localhost:${ports.port}`;
@@ -175,6 +182,7 @@ export function devServerConfig(options: {
 		...(options.limits ? { limits: options.limits } : {}),
 		...(options.copilot ? { copilot: options.copilot } : {}),
 		...(options.discovery ? { discovery: options.discovery } : {}),
+		...(options.mcp ? { mcp: options.mcp } : {}),
 		...(sandboxOrigin
 			? { sandbox: { origin: sandboxOrigin, listen: `127.0.0.1:${ports.sandboxPort}` } }
 			: {}),
@@ -280,6 +288,7 @@ export async function runDev(options: DevOptions): Promise<DevProfile> {
 			...(options.limits ? { limits: options.limits } : {}),
 			...(options.copilot ? { copilot: options.copilot } : {}),
 			...(options.discovery ? { discovery: options.discovery } : {}),
+			...(options.mcp ? { mcp: options.mcp } : {}),
 		});
 		const modules = options.modules?.length ? await loadModules(options.modules) : undefined;
 		handedOver = true;

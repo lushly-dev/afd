@@ -245,10 +245,46 @@ async function providerAnswer(
 	});
 }
 
+/**
+ * CORS on the authorization server's metadata at the root once `[mcp] client_origins` lists any (3.6), as AFD's handler
+ * gives the protected-resource metadata: `Vary: Origin` on every answer, and an admitted `Origin` (the configured one or
+ * a listed one) echoed, never `*`, with no `Access-Control-Allow-Credentials`. Undefined when none is listed.
+ */
+function rootMetadataCors(
+	incoming: IncomingMessage,
+	mcp: HostedMcp | undefined,
+	origin: string
+): Headers | undefined {
+	if (!mcp || mcp.clientOrigins.size === 0) return undefined;
+	const headers = new Headers({ vary: 'Origin' });
+	const sent = incoming.headers.origin;
+	if (sent !== undefined && (sent === origin || mcp.clientOrigins.has(sent))) {
+		headers.set('access-control-allow-origin', sent);
+		headers.set('access-control-allow-methods', 'GET, OPTIONS');
+		headers.set('access-control-allow-headers', 'MCP-Protocol-Version');
+	}
+	return headers;
+}
+
+/** `request` without its `Origin`, for a `GET` whose body is empty. */
+function withoutOrigin(request: Request): Request {
+	const headers = new Headers(request.headers);
+	headers.delete('origin');
+	return new Request(request.url, { method: request.method, headers });
+}
+
 /** A2's answer: the provider's metadata, with the inert policy every non-page answer on the shell's origin carries. */
-async function rootMetadataAnswer(provider: HostProvider, request: Request): Promise<Response> {
-	const answer = await provider.metadata(request);
+async function rootMetadataAnswer(
+	provider: HostProvider,
+	request: Request,
+	cors: Headers | undefined,
+	listed: boolean
+): Promise<Response> {
+	// The host checked a listed client's `Origin` itself; Better Auth trusts only the shell's, so it is not shown it.
+	const asked = listed ? withoutOrigin(request) : request;
+	const answer = await provider.metadata(asked);
 	const headers = new Headers(answer.headers);
+	for (const [name, value] of cors ?? []) headers.set(name, value);
 	headers.set('content-security-policy', INERT_POLICY);
 	// 3.5's "anything else": `no-cache`, never Better Auth's public caching, so a changed issuer is read at once.
 	headers.set('cache-control', 'no-cache');
@@ -290,21 +326,33 @@ function shellApp(options: {
 		const path = rawPath(c.env.incoming);
 		const method = c.req.method;
 		// The well-known documents first, most specific (3.4's order).
+		// A listed client's preflight reaches the handler, which answers it as CORS asks (3.6).
+		const preflight = method === 'OPTIONS' && mcp !== undefined && mcp.clientOrigins.size > 0;
 		if (mcp && protectedResource.has(path)) {
-			if (method !== 'GET') return mcpNotFound('no-cache');
+			if (method !== 'GET' && !preflight) return mcpNotFound('no-cache');
 			mcp.metadata(c.env.incoming, c.env.outgoing);
 			return RESPONSE_ALREADY_SENT;
 		}
 		if (provider && path === rootMetadata) {
-			if (method !== 'GET') return mcpNotFound('no-cache');
-			// Only the configured origin, as on the MCP route (3.2), whatever AFD or Better Auth would derive.
-			if (!originAllowed(c.env.incoming, origin))
+			if (method !== 'GET' && !preflight) return mcpNotFound('no-cache');
+			// Only the configured origin and the listed clients', as on the MCP route (3.2, 3.6), whatever AFD or Better
+			// Auth would derive.
+			const cors = rootMetadataCors(c.env.incoming, mcp, origin);
+			const sent = c.env.incoming.headers.origin;
+			const listed = sent !== undefined && mcp?.clientOrigins.has(sent) === true;
+			if (!originAllowed(c.env.incoming, origin) && !listed)
 				return mcpAnswer(
 					403,
 					'Forbidden: this server answers only its configured origin.',
 					'no-cache'
 				);
-			return rootMetadataAnswer(provider, c.req.raw);
+			if (method === 'OPTIONS') {
+				const headers = new Headers(cors);
+				headers.set('content-security-policy', INERT_POLICY);
+				headers.set('cache-control', 'no-cache');
+				return new Response(null, { status: 204, headers });
+			}
+			return rootMetadataAnswer(provider, c.req.raw, cors, listed);
 		}
 		if (path === '/.well-known/ai-catalog.json') {
 			return (
@@ -334,7 +382,11 @@ function shellApp(options: {
 			);
 		}
 		// `<base>mcp` (3.6): `POST`, and `GET` and `DELETE` as AFD's handler answers them; nothing reads the body first.
-		if (rest === 'mcp' && mcp && (method === 'POST' || method === 'GET' || method === 'DELETE')) {
+		if (
+			rest === 'mcp' &&
+			mcp &&
+			(method === 'POST' || method === 'GET' || method === 'DELETE' || preflight)
+		) {
 			mcp.route(c.env.incoming, c.env.outgoing, rawSearch(c.env.incoming));
 			return RESPONSE_ALREADY_SENT;
 		}
@@ -741,6 +793,7 @@ async function construct(
 			mcp = await openHostedMcp({
 				data: server.data,
 				origin: server.origin,
+				clientOrigins: server.mcp?.client_origins ?? [],
 				basePath: base,
 				site,
 				projection: written.projection,

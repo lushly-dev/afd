@@ -9,7 +9,7 @@
  * - `<base>mcp/agents.md` (`text/markdown; charset=utf-8`): off by default (`[discovery] agent_guide`),
  *   generated from the hosted MCP registry (`HOSTED_MCP_COMMANDS`) and OAuth discovery metadata.
  *
- * These are the only routes on the hosted server that send CORS headers (`Access-Control-Allow-Origin: *`,
+ * These are the only routes on the hosted server that send CORS headers to any origin (`Access-Control-Allow-Origin: *`,
  * `Access-Control-Allow-Methods: GET`). Disabled documents return 404 without CORS headers.
  */
 

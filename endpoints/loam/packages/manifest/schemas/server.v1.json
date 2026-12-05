@@ -183,6 +183,22 @@
 			},
 			"additionalProperties": false
 		},
+		"mcp": {
+			"description": "<base>mcp for browser MCP clients on other origins (phase 6 specification, 3.6).",
+			"type": "object",
+			"properties": {
+				"client_origins": {
+					"type": "array",
+					"items": {
+						"type": "string",
+						"minLength": 1
+					},
+					"maxItems": 16,
+					"uniqueItems": true
+				}
+			},
+			"additionalProperties": false
+		},
 		"discovery": {
 			"type": "object",
 			"properties": {
