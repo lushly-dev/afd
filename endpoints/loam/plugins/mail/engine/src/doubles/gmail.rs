@@ -38,11 +38,11 @@ use tokio::net::TcpListener;
 #[cfg(feature = "test-doubles")]
 use crate::derive_metadata::{MetadataHeader, extract_header_block};
 #[cfg(feature = "test-doubles")]
-use crate::provider::gmail::{GMAIL_READONLY_SCOPE, base64url_encode};
+use crate::provider::gmail::{GMAIL_MODIFY_SCOPE, GMAIL_READONLY_SCOPE, base64url_encode};
 #[cfg(not(feature = "test-doubles"))]
 use loam_mail::derive_metadata::{MetadataHeader, extract_header_block};
 #[cfg(not(feature = "test-doubles"))]
-use loam_mail::provider::gmail::{GMAIL_READONLY_SCOPE, base64url_encode};
+use loam_mail::provider::gmail::{GMAIL_MODIFY_SCOPE, GMAIL_READONLY_SCOPE, base64url_encode};
 
 pub const CLIENT_ID: &str = "test-gmail-client-id.apps.googleusercontent.com";
 pub const CLIENT_SECRET: &str = "test-gmail-client-secret";
@@ -201,6 +201,13 @@ pub struct GmailWorld {
     /// A message deleted just before the next `messages.batchModify` that
     /// names it, as if another client emptied it from the trash in between.
     pub delete_before_modify: Option<String>,
+    /// When true, `messages.batchModify` answers `403` as Google does for
+    /// an access token without `gmail.modify`: a grant taken back to
+    /// read-only.
+    pub refuse_modify_scope: bool,
+    /// When true, `history.list` leaves each message's `labelIds` out, as
+    /// Gmail often does: a history message may carry only its id and thread.
+    pub history_without_labels: bool,
 }
 
 /// One `messages.batchModify` the scripted server carried out.
@@ -264,6 +271,8 @@ impl Default for GmailWorld {
             modifies: Vec::new(),
             lose_modify_answers: 0,
             delete_before_modify: None,
+            refuse_modify_scope: false,
+            history_without_labels: false,
         }
     }
 }
@@ -658,7 +667,7 @@ async fn handle_token(
                     StatusCode::OK,
                     json!({
                         "access_token": access,
-                        "scope": GMAIL_READONLY_SCOPE,
+                        "scope": GMAIL_MODIFY_SCOPE,
                         "token_type": "Bearer",
                         "expires_in": 3600
                     }),
@@ -956,6 +965,18 @@ async fn handle_batch_modify(
     if let Some(resp) = check_auth_and_fault(&mut world, &headers) {
         return resp;
     }
+    if world.refuse_modify_scope {
+        return json_response(
+            StatusCode::FORBIDDEN,
+            json!({ "error": {
+                "code": 403,
+                "message": "Request had insufficient authentication scopes.",
+                "errors": [{ "domain": "global", "reason": "insufficientPermissions" }],
+                "status": "PERMISSION_DENIED",
+                "details": [{ "reason": "ACCESS_TOKEN_SCOPE_INSUFFICIENT" }]
+            } }),
+        );
+    }
     let Ok(parsed) = serde_json::from_slice::<Value>(&body) else {
         return json_response(
             StatusCode::BAD_REQUEST,
@@ -1162,6 +1183,25 @@ async fn handle_history_list(
             Some(record_json)
         })
         .collect();
+    let matching: Vec<Value> = if world.history_without_labels {
+        matching
+            .into_iter()
+            .map(|mut record| {
+                for key in ["messagesAdded", "labelsAdded", "labelsRemoved"] {
+                    if let Some(events) = record.get_mut(key).and_then(Value::as_array_mut) {
+                        for event in events {
+                            if let Some(message) = event["message"].as_object_mut() {
+                                message.remove("labelIds");
+                            }
+                        }
+                    }
+                }
+                record
+            })
+            .collect()
+    } else {
+        matching
+    };
 
     let offset = params
         .get("pageToken")

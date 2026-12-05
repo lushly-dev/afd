@@ -508,7 +508,14 @@ impl Worker {
 
 /// A failure as a piece of work's outcome.
 fn failed(error: &afd::CommandError) -> Value {
-    json!({ "error": { "code": error.code, "message": error.message } })
+    // The suggestion goes with it: a stopped operation's says what to do
+    // before it is resumed, such as signing in again.
+    match &error.suggestion {
+        Some(suggestion) => json!({ "error": {
+            "code": error.code, "message": error.message, "suggestion": suggestion,
+        } }),
+        None => json!({ "error": { "code": error.code, "message": error.message } }),
+    }
 }
 
 /// Runs `work` to its end, and a panic in it as a failure, so that one
@@ -607,6 +614,19 @@ mod tests {
     use super::*;
 
     const EVERY: Duration = Duration::from_secs(300);
+
+    /// A stopped operation's suggestion, such as signing in again before
+    /// resuming it, is kept in the work's outcome (#4235).
+    #[test]
+    fn a_failure_keeps_its_suggestion() {
+        let error = crate::commands::provider_failure(&crate::provider::ProviderError::ReadOnly);
+        let outcome = failed(&error);
+        assert_eq!(outcome["error"]["code"], "SIGN_IN_REQUIRED");
+        let suggestion = outcome["error"]["suggestion"].as_str().unwrap_or_default();
+        assert!(suggestion.contains("mail-account-add"), "{outcome}");
+        let bare = failed(&afd::CommandError::new("STORE_FAILED", "no"));
+        assert!(bare["error"].get("suggestion").is_none(), "{bare}");
+    }
 
     #[test]
     fn requests_merge_and_a_rebuild_goes_first() {

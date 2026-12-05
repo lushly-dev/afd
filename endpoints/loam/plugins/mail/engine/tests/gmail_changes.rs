@@ -16,7 +16,8 @@ use loam_mail::engine::Engine;
 use loam_mail::home::Home;
 use loam_mail::operate::ChangeOptions;
 use loam_mail::provider::gmail::{
-    BackoffConfig, GMAIL_READONLY_SCOPE, GmailConnector, GmailCredential, GmailEndpoint,
+    BackoffConfig, GMAIL_MODIFY_SCOPE, GMAIL_READONLY_SCOPE, GmailConnector, GmailCredential,
+    GmailEndpoint,
 };
 use loam_mail::provider::{ProviderError, RouterConnector};
 use loam_mail::store::{AccountRow, Policy};
@@ -75,6 +76,11 @@ impl Fixture {
     }
 
     fn with_changes(change: ChangeOptions) -> Self {
+        Self::with(change, GMAIL_MODIFY_SCOPE)
+    }
+
+    /// A fixture whose sign-in holds `scope`.
+    fn with(change: ChangeOptions, scope: &str) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let server = GmailServer::start();
         world(&mut server.world());
@@ -82,7 +88,7 @@ impl Fixture {
             client_id: CLIENT_ID.to_string(),
             client_secret: CLIENT_SECRET.to_string(),
             refresh_token: REFRESH_TOKEN.to_string(),
-            scope: GMAIL_READONLY_SCOPE.to_string(),
+            scope: scope.to_string(),
         };
         let gmail = GmailConnector::new(GmailEndpoint::loopback(server.address), move |_| {
             Ok::<_, ProviderError>(credential.clone())
@@ -965,6 +971,90 @@ fn sent_mail_moved_onto_a_label_it_has_is_unchanged() {
     assert!(fixture.server.world().modifies.is_empty());
     assert_eq!(fixture.labels("m9"), strings(&["Label_1", "SENT"]));
     assert_eq!(fixture.shown(), start);
+}
+
+/// Step D2 (#4235): a Gmail account signed in before phase D, with
+/// `gmail.readonly` alone, still syncs, and refuses a change before asking
+/// Gmail, suggesting the sign-in that allows it.
+#[test]
+fn a_read_only_sign_in_refuses_a_change_and_suggests_signing_in_again() {
+    let fixture = Fixture::with(ChangeOptions::default(), GMAIL_READONLY_SCOPE);
+    let start = fixture.shown();
+    let message = fixture.message("n0");
+    let archived = fixture.person("mail-archive", json!({ "messages": [message] }));
+    assert_refused_as_read_only(&archived);
+    assert!(fixture.server.world().modifies.is_empty());
+    assert_eq!(
+        fixture.labels("m0"),
+        strings(&["CATEGORY_UPDATES", "INBOX", "Label_1"])
+    );
+    fixture.shown_as_synced();
+    assert_eq!(fixture.shown(), start, "nothing changed");
+}
+
+/// Step D2 (#4235): a sign-in whose grant Google has taken back to
+/// read-only is refused the same way when Gmail answers `403` for the scope.
+#[test]
+fn a_grant_taken_back_to_read_only_is_refused_as_read_only() {
+    let fixture = Fixture::new();
+    fixture.server.world().refuse_modify_scope = true;
+    let message = fixture.message("n0");
+    let archived = fixture.person("mail-archive", json!({ "messages": [message] }));
+    assert_refused_as_read_only(&archived);
+    assert_eq!(
+        fixture.labels("m0"),
+        strings(&["CATEGORY_UPDATES", "INBOX", "Label_1"])
+    );
+}
+
+fn assert_refused_as_read_only(result: &Value) {
+    let error = if result["success"] == false {
+        &result["error"]
+    } else {
+        &result["data"]["error"]
+    };
+    assert_eq!(error["code"], "SIGN_IN_REQUIRED", "{result}");
+    let suggestion = error["suggestion"].as_str().unwrap_or_default();
+    assert!(suggestion.contains("mail-account-add"), "{result}");
+    assert!(suggestion.contains("mail-operation-resume"), "{result}");
+}
+
+/// Gmail's history often names a message by its id and thread alone, with
+/// no `labelIds` (#4235): a mark is still synced back with its flags, read
+/// for the message, not taken as no labels at all.
+#[test]
+fn a_mark_syncs_back_when_gmails_history_leaves_the_labels_out() {
+    let fixture = Fixture::new();
+    fixture.server.world().history_without_labels = true;
+    let message = fixture.message("n2");
+    let marked = fixture.changed(
+        "mail-mark",
+        json!({ "messages": [message], "flagged": true }),
+    );
+    assert_eq!(marked["changed"], 1, "{marked}");
+    fixture.shown_as_synced();
+    let shown = fixture.flags_shown("About n2");
+    assert!(shown.iter().any(|(key, _)| key == "INBOX"), "{shown:?}");
+    assert!(
+        shown.iter().all(|(_, flags)| flags == r#"["\\Flagged"]"#),
+        "starred and still unread in every place: {shown:?}"
+    );
+}
+
+/// A message Gmail's history names without labels, and that is gone when
+/// its labels are read (`404`), is gone from the store, not shown read and
+/// unstarred (#4235).
+#[test]
+fn a_message_gone_when_its_history_labels_are_read_is_removed() {
+    let fixture = Fixture::new();
+    fixture.server.world().history_without_labels = true;
+    let message = fixture.message("n1");
+    fixture.changed("mail-mark", json!({ "messages": [message], "read": false }));
+    // Gone at Gmail before its deletion reaches the history.
+    fixture.server.world().messages.remove("m1");
+    fixture.sync();
+    let shown = fixture.flags_shown("About n1");
+    assert!(shown.is_empty(), "{shown:?}");
 }
 
 /// Step B7's review: a category leaves spam and the trash out for a change

@@ -940,8 +940,16 @@ refused for the rate.
 The design:
 
 - **Sign-in.** OAuth with the person's own client, through the system browser and a loopback
-  redirect that the command line runs. The refresh token goes to the keychain. Phase B asks for
-  read access only; phase D adds the scopes to modify and to send. When Google's token
+  redirect that the command line runs. The refresh token goes to the keychain. Phase B asked for
+  read access only; from step D2 the sign-in asks for `gmail.modify`, alone, and accepts a grant
+  of it alone or beside `gmail.readonly` (the owner's decision of 2026-12-05: every sign-in from
+  then on, not a second one at the first change); a grant of `gmail.readonly` alone, a person who
+  left changing mail unticked, is refused as below. A sign-in kept from phase B, with
+  `gmail.readonly` alone, still syncs; a change on it is refused before Gmail is asked, and a
+  `403` for the scope (`insufficientPermissions`, a grant taken back) is refused the same way:
+  `SIGN_IN_REQUIRED`, whose suggestion is to run `mail-account-add` for the account again and then
+  resume the stopped operation, which the server's work keeps too. `gmail.send` comes with Gmail
+  sending. When Google's token
   endpoint refuses (`400` or `401` with `invalid_grant`, `invalid_client` or
   `unauthorized_client`), the sync reports `SIGN_IN_REQUIRED`: the token or the client is no
   longer good, and the person signs in again or fixes the client. A `429` is `PROVIDER_LIMIT`.
@@ -993,7 +1001,10 @@ The design:
   move into the trash or spam takes the message out of its categories in the store, as its move
   back out returns it to them; a message's category does not hold it whole, and a label the person gave it does.
 - **Later syncs.** The history from the stored history id. If Gmail answers `404` for it, the
-  id is too old: the engine lists ids again and compares, fetching only what it lacks.
+  id is too old: the engine lists ids again and compares, fetching only what it lacks. A history
+  message may come with its id and thread alone, no labels (Google's documentation of
+  `history.list`): the engine then reads the labels it has now, once per message in a pass, rather
+  than take it for a message with none (found by step D2's review).
 - **Threads** are Gmail's own.
 
 ### 5.6 Threads on IMAP
@@ -2849,7 +2860,7 @@ Beside the crate's own codes:
 | `STORE_FAILED` | The data directory, the log or the database refused; the message is the engine's own |
 | `INDEX_STALE` | The search index is older than the tables, or gone; `mail-rebuild` makes it again |
 | `ACCOUNT_NOT_FOUND`, `MAILBOX_NOT_FOUND`, `MESSAGE_NOT_FOUND`, `THREAD_NOT_FOUND`, `SENDER_NOT_FOUND`, `STORY_NOT_FOUND`, `OPERATION_NOT_FOUND` | A named thing does not exist. `SENDER_NOT_FOUND` also when a suggestion's address has become one of the person's own, and for a batch's sender with no sender row (step F7f) |
-| `SIGN_IN_REQUIRED` | The provider refused the stored credential |
+| `SIGN_IN_REQUIRED` | The provider refused the stored credential, or the credential may read the account but not change it |
 | `PROVIDER_UNAVAILABLE` | The provider could not be reached; retryable |
 | `PROVIDER_REFUSED` | The provider permanently refused a send (5xx); not retryable (step D3) |
 | `PROVIDER_LIMIT` | The provider's rate or quota limit; retryable after the time given |
@@ -2982,7 +2993,7 @@ file.
 | C2 | In two pull requests. First: screening classes, the person's decisions (an address the person adds as theirs among them) and agents' suggestions, and screening that waits until no message waits to be derived again ([7.2](#72-the-screening-class), [7.3](#73-the-persons-decisions)), with `mail-message-list`. Second: stream stories, by list id or else sender, with their exceptions and `mail-story-*` ([section 8](#8-stories)) |
 | C3 | Bursts, tried on the period the owner names. Built ([7.4](#74-bursts)): first contacts and bursts (migration 10), each burst a story in place of its queue entries and stream stories, flagged in `mail-status` with the known senders that wrote during it. Tried on the owner's iCloud mail ([the counts](live-icloud-c3.results.json)): one burst, in February 2022, of 75 messages from 4 new senders through 16 lists, one service's first day rather than a flood of strangers; so a burst also needs 10 new senders, which the owner agreed to, and finds none there ([the counts](live-icloud-c3-senders.results.json)); the flood the owner remembers from 2024 and 2025 was deleted, and the owner reports none on Gmail. Tested on made-up floods. Then rule 3 (migration 11): a junk or trash mailbox's history starts no later than when the engine first listed it |
 | D1 | Selections, the policy, proposals and their approval, operations and undo, on the doubles. In three pull requests. First: selections and the policy (migration 12), `mail-selection-create`, `mail-policy-show` and `mail-policy-set`. Second: the change commands at the provider within the policy, on the scripted IMAP server: operations and their batches (migration 13), `mail-operation-list`, `-show`, `-resume`, `-cancel` and `-undo`. Third: a change over the policy as a proposal (M28), `mail-operation-approve` and `-dismiss` (migration 14). Its scripted Gmail API's half ([#4177](https://github.com/lushly-dev/afd/issues/4177)): the same commands by label changes ([9.2](#92-the-commands)), and Gmail's 30 days of trash for undo ([9.3](#93-undo)). `mail-thread-snooze`, local like the drafts, moves to D3 |
-| D2 | The four remote commands on iCloud and Gmail. iCloud: the run on a 19-message mailbox the owner named ([9.3](#93-undo), [the counts](live-icloud-d2.results.json)), and a large run on the account's largest mailbox ([the counts](live-icloud-d2-large.results.json)), with what it found fixed: presence read by search or `FETCH`, an original confirmed by `FETCH` before its copy goes ([9.3](#93-undo)), and mail that leaves unreported found by the mailbox's count ([5.2](#52-imap)). Gmail's half after B0 and B6 |
+| D2 | The four remote commands on iCloud and Gmail. iCloud: the run on a 19-message mailbox the owner named ([9.3](#93-undo), [the counts](live-icloud-d2.results.json)), and a large run on the account's largest mailbox ([the counts](live-icloud-d2-large.results.json)), with what it found fixed: presence read by search or `FETCH`, an original confirmed by `FETCH` before its copy goes ([9.3](#93-undo)), and mail that leaves unreported found by the mailbox's count ([5.2](#52-imap)). Gmail: the sign-in asks for `gmail.modify` ([5.5](#55-gmail)), and the run on a label of 1 to 20 messages the owner names (`tests/live_gmail_changes.rs`), which checks the label and counts its messages by id before reading any, fixes the run's messages then, reads headers alone (`format=metadata`), compares every label of each message at the end, and checks that Gmail keeps the person's own labels on a message it trashes ([9.2](#92-the-commands)); not run yet. Its review found that Gmail's history may name a message without its labels: sync now reads them for such a message ([5.5](#55-gmail)) |
 | D3 | Drafts, send and unsubscribe at the terminal, and `mail-thread-snooze` |
 | E1 to E3 | Records; proposed stories; reply sets |
 

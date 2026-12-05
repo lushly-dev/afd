@@ -373,6 +373,7 @@ impl From<ProviderError> for Failure {
     fn from(error: ProviderError) -> Self {
         match error {
             ProviderError::SignIn
+            | ProviderError::ReadOnly
             | ProviderError::NoCredential
             | ProviderError::Keychain
             | ProviderError::RateLimitExhausted(_) => Self::Stop(SyncError::Provider(error)),

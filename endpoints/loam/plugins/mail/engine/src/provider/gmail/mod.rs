@@ -7,9 +7,10 @@ mod oauth;
 
 pub use oauth::{
     BackoffConfig, DEFAULT_BACKOFF_CEILING, DEFAULT_BACKOFF_INITIAL, DEFAULT_BACKOFF_MAX_TOTAL,
-    GMAIL_API_HOST, GMAIL_READONLY_SCOPE, GOOGLE_AUTH_PREFIX, GOOGLE_TOKEN_URI, GmailCredential,
-    GmailEndpoint, OAuthClientConfig, base64url_decode, base64url_encode, build_auth_url,
-    oauth_state, parse_stored_credential, pkce_pair, refresh_access_token, run_loopback_sign_in,
+    GMAIL_API_HOST, GMAIL_MODIFY_SCOPE, GMAIL_READONLY_SCOPE, GOOGLE_AUTH_PREFIX, GOOGLE_TOKEN_URI,
+    GmailCredential, GmailEndpoint, OAuthClientConfig, base64url_decode, base64url_encode,
+    build_auth_url, oauth_state, parse_stored_credential, pkce_pair, refresh_access_token,
+    run_loopback_sign_in,
 };
 
 use std::collections::{BTreeMap, HashSet};
@@ -51,6 +52,9 @@ struct GmailProvider {
     access_token: String,
     open_label: Option<String>,
     header_only_labels: HashSet<String>,
+    /// Every label is read as headers alone, by `format=metadata`: no
+    /// message is fetched whole ([`GmailConnector::reading_headers_only`]).
+    headers_only: bool,
     /// The connection kept open between this session's requests.
     http: ApiConnection,
     /// The labels each message had when they were last read for a change,
@@ -64,6 +68,7 @@ pub struct GmailConnector {
     endpoint: GmailEndpoint,
     backoff: BackoffConfig,
     credentials: GmailCredentialLookup,
+    headers_only: bool,
 }
 
 impl fmt::Debug for GmailConnector {
@@ -88,7 +93,17 @@ impl GmailConnector {
             endpoint,
             backoff: BackoffConfig::default(),
             credentials: Arc::new(credentials),
+            headers_only: false,
         }
+    }
+
+    /// Reads every label's messages as headers alone, by `format=metadata`,
+    /// so that no message is fetched whole: for a run on the owner's account
+    /// that keeps no message's text (step D2's live Gmail run).
+    #[must_use]
+    pub fn reading_headers_only(mut self) -> Self {
+        self.headers_only = true;
+        self
     }
 
     /// Overrides the rate-limit backoff parameters (for fast tests).
@@ -114,6 +129,7 @@ impl Connector for GmailConnector {
             access_token,
             open_label: None,
             labels_read: None,
+            headers_only: self.headers_only,
             header_only_labels: HashSet::from(["SPAM".to_string(), "TRASH".to_string()]),
             http: ApiConnection::new(&self.endpoint).await?,
         };
@@ -336,6 +352,41 @@ impl GmailProvider {
         Ok(Some(parsed))
     }
 
+    /// Fills in the labels Gmail left out of history messages, read with
+    /// `format=minimal` once each per pass (`read`): the labels a message
+    /// has now, which is what the last of its events would say. A message
+    /// Gmail no longer has is `None` in `read`: it is gone, not a message
+    /// with no labels, whose flags would read as read and unstarred.
+    async fn fill_history_labels(
+        &mut self,
+        history: &mut [HistoryRecord],
+        read: &mut BTreeMap<String, Option<Vec<String>>>,
+    ) -> Result<(), ProviderError> {
+        for record in history.iter_mut() {
+            let refs = record
+                .messages_added
+                .iter_mut()
+                .map(|ev| &mut ev.message)
+                .chain(record.labels_added.iter_mut().map(|ev| &mut ev.message))
+                .chain(record.labels_removed.iter_mut().map(|ev| &mut ev.message));
+            for message in refs {
+                if message.label_ids.is_some() {
+                    continue;
+                }
+                if !read.contains_key(&message.id) {
+                    let labels = self
+                        .fetch_minimal_message(&message.id)
+                        .await?
+                        .map(|msg| msg.label_ids);
+                    read.insert(message.id.clone(), labels);
+                }
+                message.label_ids =
+                    Some(read.get(&message.id).cloned().flatten().unwrap_or_default());
+            }
+        }
+        Ok(())
+    }
+
     /// The labels of each of `ids` that Gmail returns and that the open
     /// mailbox holds now, by id. All Mail holds every message not in spam or
     /// trash.
@@ -403,6 +454,9 @@ impl GmailProvider {
         if ids.is_empty() || (add.is_empty() && remove.is_empty()) {
             return Ok(());
         }
+        if !self.credential.may_change() {
+            return Err(ProviderError::ReadOnly);
+        }
         for chunk in ids.chunks(BATCH_MODIFY_MOST) {
             let body = serde_json::json!({
                 "ids": chunk,
@@ -410,9 +464,12 @@ impl GmailProvider {
                 "removeLabelIds": remove,
             })
             .to_string();
-            let (status, _) = self
+            let (status, answer) = self
                 .api_request("messages/batchModify", Some(body.as_bytes()))
                 .await?;
+            if status == 403 && lacks_scope(&answer) {
+                return Err(ProviderError::ReadOnly);
+            }
             if !matches!(status, 200 | 204) {
                 return Err(map_api_status(status));
             }
@@ -448,6 +505,16 @@ fn label_of_flag(flag: &str) -> Option<(&'static str, bool)> {
         "\\Flagged" => Some(("STARRED", true)),
         _ => None,
     }
+}
+
+/// Whether a `403` says the access token lacks the scope the request needs:
+/// Google's `insufficientPermissions`, or `ACCESS_TOKEN_SCOPE_INSUFFICIENT`.
+/// A grant taken back to read-only answers so.
+fn lacks_scope(answer: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(answer) else {
+        return false;
+    };
+    text.contains("insufficientPermissions") || text.contains("ACCESS_TOKEN_SCOPE_INSUFFICIENT")
 }
 
 fn map_api_status(status: u16) -> ProviderError {
@@ -633,8 +700,21 @@ struct HistoryLabelEvent {
 #[derive(Deserialize)]
 struct HistoryMessageRef {
     id: String,
-    #[serde(rename = "labelIds", default)]
-    label_ids: Vec<String>,
+    /// The message's labels after the event. Gmail often leaves them out
+    /// (a history message may carry only its id and thread): they are then
+    /// read before the event is used ([`GmailProvider::fill_history_labels`]).
+    #[serde(rename = "labelIds")]
+    label_ids: Option<Vec<String>>,
+}
+
+impl HistoryMessageRef {
+    fn labels(&self) -> &[String] {
+        self.label_ids.as_deref().unwrap_or_default()
+    }
+
+    fn take_labels(&mut self) -> Vec<String> {
+        self.label_ids.take().unwrap_or_default()
+    }
 }
 
 #[async_trait]
@@ -772,6 +852,8 @@ impl Provider for GmailProvider {
         let mut order: Vec<String> = Vec::new();
         let has_spam_or_trash =
             |labels: &[String]| labels.iter().any(|l| l == "SPAM" || l == "TRASH");
+        // The labels read for history messages that came without them.
+        let mut read_labels: BTreeMap<String, Option<Vec<String>>> = BTreeMap::new();
         // For a category: whether the message is in it after a change that
         // touched the category, spam or the trash; `None` for any other
         // change. The category holds a message that carries it and is
@@ -800,31 +882,34 @@ impl Provider for GmailProvider {
             if status != 200 {
                 return Err(map_api_status(status));
             }
-            let page: HistoryListResponse = serde_json::from_slice(&body)
+            let mut page: HistoryListResponse = serde_json::from_slice(&body)
                 .map_err(|_| ProviderError::Protocol("history.list response could not be read"))?;
+            self.fill_history_labels(&mut page.history, &mut read_labels)
+                .await?;
             if let Some(hid) = page.history_id.filter(|h| !h.is_empty()) {
                 latest_history_id = hid;
             }
             for record in page.history {
-                for ev in record.messages_added {
-                    if leaves_out_spam_and_trash(&label) && has_spam_or_trash(&ev.message.label_ids)
-                    {
+                for mut ev in record.messages_added {
+                    if leaves_out_spam_and_trash(&label) && has_spam_or_trash(ev.message.labels()) {
                         continue;
                     }
+                    let labels = ev.message.take_labels();
                     let id = ev.message.id;
                     if !net.contains_key(&id) {
                         order.push(id.clone());
                     }
-                    net.insert(id, (Net::Added, Some(ev.message.label_ids)));
+                    net.insert(id, (Net::Added, Some(labels)));
                 }
-                for ev in record.labels_added {
+                for mut ev in record.labels_added {
+                    let labels = ev.message.take_labels();
                     let id = ev.message.id;
-                    if let Some(member) = in_category(&ev.label_ids, &ev.message.label_ids) {
+                    if let Some(member) = in_category(&ev.label_ids, &labels) {
                         if !net.contains_key(&id) {
                             order.push(id.clone());
                         }
                         if member {
-                            net.insert(id, (Net::Added, Some(ev.message.label_ids)));
+                            net.insert(id, (Net::Added, Some(labels)));
                         } else {
                             net.insert(id, (Net::Removed, None));
                         }
@@ -836,14 +921,14 @@ impl Provider for GmailProvider {
                         }
                         if has_spam_or_trash(&ev.label_ids) {
                             net.insert(id, (Net::Removed, None));
-                        } else if !has_spam_or_trash(&ev.message.label_ids) {
+                        } else if !has_spam_or_trash(&labels) {
                             let prev = net.get(&id).map(|(state, _)| *state);
                             let state = match prev {
                                 Some(Net::Added) => Net::Added,
                                 Some(Net::Removed) => Net::Removed,
                                 _ => Net::FlagChanged,
                             };
-                            net.insert(id, (state, Some(ev.message.label_ids)));
+                            net.insert(id, (state, Some(labels)));
                         }
                         continue;
                     }
@@ -851,7 +936,7 @@ impl Provider for GmailProvider {
                         order.push(id.clone());
                     }
                     if ev.label_ids.iter().any(|l| l == &label) {
-                        net.insert(id, (Net::Added, Some(ev.message.label_ids)));
+                        net.insert(id, (Net::Added, Some(labels)));
                     } else {
                         let prev = net.get(&id).map(|(state, _)| *state);
                         let state = match prev {
@@ -859,17 +944,18 @@ impl Provider for GmailProvider {
                             Some(Net::Removed) => Net::Removed,
                             _ => Net::FlagChanged,
                         };
-                        net.insert(id, (state, Some(ev.message.label_ids)));
+                        net.insert(id, (state, Some(labels)));
                     }
                 }
-                for ev in record.labels_removed {
+                for mut ev in record.labels_removed {
+                    let labels = ev.message.take_labels();
                     let id = ev.message.id;
-                    if let Some(member) = in_category(&ev.label_ids, &ev.message.label_ids) {
+                    if let Some(member) = in_category(&ev.label_ids, &labels) {
                         if !net.contains_key(&id) {
                             order.push(id.clone());
                         }
                         if member {
-                            net.insert(id, (Net::Added, Some(ev.message.label_ids)));
+                            net.insert(id, (Net::Added, Some(labels)));
                         } else {
                             net.insert(id, (Net::Removed, None));
                         }
@@ -879,13 +965,13 @@ impl Provider for GmailProvider {
                         if !net.contains_key(&id) {
                             order.push(id.clone());
                         }
-                        if has_spam_or_trash(&ev.message.label_ids) {
+                        if has_spam_or_trash(&labels) {
                             // Still in spam or trash, so not in All Mail
                             // whatever label left (a trash takes the inbox
                             // label off after adding `TRASH`).
                             net.insert(id, (Net::Removed, None));
                         } else if has_spam_or_trash(&ev.label_ids) {
-                            net.insert(id, (Net::Added, Some(ev.message.label_ids)));
+                            net.insert(id, (Net::Added, Some(labels)));
                         } else {
                             let prev = net.get(&id).map(|(state, _)| *state);
                             let state = match prev {
@@ -893,7 +979,7 @@ impl Provider for GmailProvider {
                                 Some(Net::Removed) => Net::Removed,
                                 _ => Net::FlagChanged,
                             };
-                            net.insert(id, (state, Some(ev.message.label_ids)));
+                            net.insert(id, (state, Some(labels)));
                         }
                         continue;
                     }
@@ -909,7 +995,7 @@ impl Provider for GmailProvider {
                             Some(Net::Removed) => Net::Removed,
                             _ => Net::FlagChanged,
                         };
-                        net.insert(id, (state, Some(ev.message.label_ids)));
+                        net.insert(id, (state, Some(labels)));
                     }
                 }
                 for ev in record.messages_deleted {
@@ -946,6 +1032,12 @@ impl Provider for GmailProvider {
         let mut flags = Vec::new();
         // Newest-first for added messages (history is chronological, so reverse).
         for id in order.into_iter().rev() {
+            // Gmail answered `404` for its labels: gone since the history
+            // named it, whatever the history said last.
+            if matches!(read_labels.get(&id), Some(None)) {
+                removed.push(id);
+                continue;
+            }
             if let Some((state, labels)) = net.get(&id) {
                 match state {
                     Net::Added => {
@@ -1023,7 +1115,7 @@ impl Provider for GmailProvider {
         already_held: &HashSet<String>,
     ) -> Result<Vec<HeaderSeen>, ProviderError> {
         let open_label = self.current_label()?.to_string();
-        let header_only = self.is_open_header_only();
+        let header_only = self.headers_only || self.is_open_header_only();
         let belongs = |label_ids: &[String]| holds(&open_label, label_ids);
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
@@ -1059,7 +1151,9 @@ impl Provider for GmailProvider {
                 }
                 // Section 5.5: a message in SPAM/TRASH that also carries a
                 // non-header-only label is held whole.
-                if carries_non_header_only_label(&meta.label_ids, &self.header_only_labels) {
+                if !self.headers_only
+                    && carries_non_header_only_label(&meta.label_ids, &self.header_only_labels)
+                {
                     if let Some(raw_msg) = self.fetch_raw_message(id).await?
                         && belongs(&raw_msg.label_ids)
                     {
@@ -1097,6 +1191,10 @@ impl Provider for GmailProvider {
     }
 
     async fn messages(&mut self, ids: &[String]) -> Result<Vec<Fetched>, ProviderError> {
+        if self.headers_only {
+            // Nothing whole: sync takes nothing returned as "not now".
+            return Ok(Vec::new());
+        }
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
             let Some(raw_msg) = self.fetch_raw_message(id).await? else {
@@ -1156,6 +1254,21 @@ impl Provider for GmailProvider {
 
     fn keeps_ids(&self) -> bool {
         true
+    }
+
+    async fn labels_of(
+        &mut self,
+        ids: &[String],
+    ) -> Result<Vec<(String, Vec<String>)>, ProviderError> {
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(message) = self.fetch_minimal_message(id).await? {
+                let mut labels = message.label_ids;
+                labels.sort();
+                out.push((id.clone(), labels));
+            }
+        }
+        Ok(out)
     }
 
     async fn present(&mut self, ids: &[String]) -> Result<Vec<String>, ProviderError> {
