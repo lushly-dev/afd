@@ -1,0 +1,32 @@
+{
+	"$comment": "Read from CI logs and artifacts of loam-desktop.yml; the probes are phase 6's P6-D3 (a view) and phase 5's P5-A2 S2 (the copilot frame and its worker).",
+	"WebView2 157.0.4341.60": {
+		"run": 47363554773,
+		"event": "schedule",
+		"date": "2026-12-04",
+		"head": "5a8f47aa0fa64a973e98968116691d3e8509f29a",
+		"view (webrtc-win32.json)": "offer",
+		"copilot frame (P5-A2 win32 S2 probes)": "RTCPeerConnection function",
+		"copilot worker (P5-A2 win32 S2 probes)": "RTCPeerConnection undefined"
+	},
+	"WebKitGTK 2.52.6": {
+		"run": 47503745876,
+		"event": "merge_group",
+		"date": "2026-12-05",
+		"head": "3e069d520bb07a0e928a4874923c3ba625ef37b9",
+		"view (webrtc-linux.json)": "refused: ReferenceError: Can't find variable: RTCPeerConnection",
+		"copilot frame (P5-A2 linux S2 probes)": "RTCPeerConnection undefined",
+		"copilot worker (P5-A2 linux S2 probes)": "RTCPeerConnection undefined"
+	},
+	"WKWebView, WebKit.framework 21624.5.1.11.3, macOS 26.7.2 (25G332)": {
+		"run": 47524308322,
+		"event": "pull_request",
+		"date": "2026-12-05",
+		"head": "057d79813c5499feda59ea12cd566b22f9f48ca6",
+		"source": "desktop/test/macos/barrier.test.ts, its 'M1 WebRTC on WKWebView (D189)' line",
+		"proxy": "offer",
+		"view": "offer",
+		"copilot frame": "offer",
+		"copilot worker": "RTCPeerConnection undefined, RTCDataChannel function"
+	}
+}

@@ -125,8 +125,8 @@ another?
     and live sessions revalidate authorization when membership changes.
 20. **The shell builds its own apps.** A draft app is a workspace artifact;
     the console is its first stage; the builder agent works only through
-    `app-*` commands and the store, never a terminal; drafts run
-    sandboxed; publication is a versioned lifecycle with an owner's
+    `app-*` commands and the store, never a terminal; drafts run as
+    worker apps, sandboxed; publication is a versioned lifecycle with an owner's
     approval for the team; a repository is optional.
 
 ## 3. System shape
@@ -154,7 +154,7 @@ flowchart LR
         J["Journal and events"]
         COL["Collaboration: sync, presence, sharing, threads"]
         RUN["Runs, automations, autonomy policy"]
-        BU["Builder: drafts, check, publish"]
+        BU["Builder: worker-app drafts, check, publish"]
         L["App loader: native, sandboxed view, mounted server"]
         ST["Stores: projects, documents, settings, experiments, notifications, view-state, journal"]
     end
@@ -203,7 +203,7 @@ hosted server runs it in a Node process and serves the chrome, MCP and REST.
 | Scope | The active workspace and project on every command; the project store; the projects section with `project-summary` contributions; the URL scheme | Granting access; that is membership and the provider |
 | Documents | The document type registry, the instance store, the editor area (tabs, splits, pinned and preview tabs, dirty state, restore), the New menu, the documents section, the references index with backlinks, trash with undo | Reading a document's content; only the type's editor and commands do that |
 | Collaboration | The sync endpoint on the hosted server; the presence channel per document and run; CRDT merge for bound models, carried as `document-apply-update`; per-property last-writer-wins for unbound fields; the share store with link generations; the threads store; authorization revalidation on membership change | Deciding a type's conflict semantics for it; that is the type's binding |
-| Builder | The in-shell development environment: draft apps as workspace artifacts, the console as a draft's first stage, the builder agent with the SDK and design skills, `app-check` in the shell, sandboxed preview with the kit delivered inside, the publish lifecycle with versions, changelogs and review, the usage view (`app-usage-get`), export to a package | A terminal or file system for the agent; running an unreviewed draft as a native app |
+| Builder | The in-shell development environment: draft apps as workspace artifacts that run as worker apps (D190), the console as a draft's first stage, the builder agent as the copilot's `builder` profile with the SDK and design skills (D195), `app-check` in the shell, preview through the renderer frame with the kit delivered inside (D191), the publish lifecycle with versions, changelogs and owner approval (D196), the usage view (`app-usage-get`), export to a package and import (D197) | A terminal or file system for the agent; running a draft as a native app or in a frame: promotion is export, review and a deployment entry (D197) |
 | Identity | Sign-in, account, persona, sessions and memberships on `@lushly-dev/afd-auth`; agent members with human sponsors, installed by owners and scoped to projects (D40); the actor on every command; Better Auth, Convex and Mock adapters; the TypeScript token-verification layer on the hosted server | Owning an identity provider; using persona as authorization |
 | Overlay manager | Toasts, popovers, dialogs, modals, prompts and global overlays as owned resources with lifetimes; the top layer, inert and focus rules; the toast region and the inbox hand-off | Letting an app render its own overlay region |
 | Settings | Sections with schemas at three levels, `person` ("You, everywhere"), `project` and `workspace`, resolved in that order and then the schema's default (a person's own value, then the project's, then the workspace's; D116, the [phase 4 specification](phases/4-settings/spec.md)'s 3.3); `setting-*` commands; search; the autonomy section (D41); persistence through the kernel store | Business configuration inside apps |
@@ -409,8 +409,13 @@ sequenceDiagram
   `run-stop`, `run-share`; `automation-create`, `automation-list`,
   `automation-delete`; `autonomy-get`, `autonomy-list`, `autonomy-set`,
   `approval-metrics-get`; `pack-install`, `pack-list`, `pack-remove`;
-  `app-create`, `app-draft-write`, `app-check`, `app-preview`,
-  `app-publish`, `app-version-list`, `app-export`, `app-usage-get`.
+  `app-create`, `app-import`, `app-kit-list`, `app-draft-read`,
+  `app-draft-write`, `app-draft-log-list`, `app-check`, `app-preview`,
+  `app-publish`, `app-artifact-get`, `app-artifact-list`,
+  `app-artifact-delete`, `app-version-list`, `app-version-restore`,
+  `app-export`, `app-usage-get`, and on the hosted lane (phase 7's milestone
+  B) `app-publish-team`, `app-publish-approve`, `app-publish-decline`,
+  `app-install`, `app-uninstall`, `app-revoke`.
   Mutations declare `mutation`, `undo` and, where consequential, an approval
   policy.
 - **Scope.** Every command carries the scope: the workspace and, when one is
@@ -510,14 +515,17 @@ sequenceDiagram
   their records land in phase 5. A share link carries a generation; a
   session is bound to a membership epoch or a link generation and is
   revalidated when either changes.
-- **App artifact and lifecycle.** A draft app is a record with id, version,
-  state (draft, checked, published to self, published to the team), the
-  manifest, files, the latest `app-check` result, a changelog, the publisher
-  and the approver. A draft runs as a sandboxed view with the kit delivered
-  inside and tokens as custom properties, under a content security policy
-  the shell sets and the grants the manifest declares; promotion to the
-  native kind is a reviewed state change. `app-export` writes the artifact
-  as a package; `app-usage-get` reports calls per command per interface.
+- **App artifact and lifecycle.** A draft app is a record with id, a
+  revision, two state fields, `draft` (editing, checked) and `publication`
+  (none, self, team, revoked), the manifest, files, the latest `app-check`
+  result, a changelog and immutable versions, each with its digest, audience,
+  approval and revocation (D193). A draft runs as a worker app: its code in a
+  dedicated worker, drawn by the first-party renderer frame from an
+  allow-listed kit, with tokens as custom properties and the grants the
+  manifest declares (D190, D191). No command promotes it to native or to a
+  frame: promotion is `app-export`, review and a deployment entry, and
+  `app-import` brings a package back (D197). `app-usage-get` reports calls per
+  command per interface.
 - **Agent record and delegation.** An agent carries at least id, title,
   instructions, the AFD contexts it may enter, skills, a tools filter, a
   model preference, an owner and budget defaults. `copilot-delegate` hands a
@@ -717,9 +725,11 @@ flowchart TD
 
 - **Building inside the shell.** The builder agent's capability is the
   registry and the grants, never a terminal; every build step is a
-  journaled command under the autonomy policy; drafts run sandboxed until a
-  person promotes them; team publication needs an owner's approval; a
-  published artifact is versioned and revocable.
+  journaled command under the autonomy policy; the builder agent is the
+  copilot's `builder` profile (D195); drafts and every app from the workspace
+  store run as worker apps (D190), and promotion to native or to a frame is
+  export, review and a deployment entry (D197); team publication needs an
+  owner's approval; a published artifact is versioned and revocable.
 - **Where `provider` mode is enforced** (the [phase 3 specification](phases/3-identity/spec.md)'s
   2.5): the provider, the hosted server's MCP handler and its kernel, and the mount relay hold the
   authoritative records and refuse a call. A browser kernel's checks are right answers for honest people
@@ -734,7 +744,9 @@ flowchart TD
 - **Isolation.** Each app renders under its scoped registry and a root that
   resets inherited styles; tokens pass as custom properties. An overlay
   belongs to its owner. The `calls` grant is the only supported path between
-  apps. Isolation is enforced for sandboxed views and mounted apps. Native
+  apps. Isolation is enforced for sandboxed views, worker apps and mounted
+  apps; a worker app's code runs in a dedicated worker with no DOM and reaches
+  the page only through the renderer frame's allow-list (D190, D191). Native
   apps share the shell's page, desktop IPC commands (`mount_*`, `model_*`,
   `inbound_reply`, and under D165 `setup_open`), and `loam:*` DOM events while
   staying excluded from `host-setup` (D165) and raw secrets, so they are
@@ -817,7 +829,7 @@ flowchart LR
 | 4. Settings, experiments, notifications, overlays | Settings sections with schemas at three scopes, the autonomy section (D41), experiments with a lifecycle, the inbox, the overlay manager complete | An app's setting is searchable from the palette and scoped per project; an autonomy level set on a project is inherited by its apps and overridden for one command; an experiment gates a surface until a person opts in and a workspace owner can enable it for all; every overlay kind follows the policy table under test; the exit is local, and waits on phase 3's local exit and nothing of phase 6 (D126) | Settings storage and precedence; the autonomy policy record and inheritance; experiment states and audiences; inbox record; overlay manager state machine |
 | 5. Bus, copilot and mounted servers | In three milestones (D141): **A**, the desktop copilot, which needs nothing hosted; **B**, the rest of the local criterion; **C**, the hosted criterion, after M1 and phase 3's step 10. `calls` grants, `shell-open`, `event-list`; the copilot panel with agent records, delegations, sessions and the runtime adapter (D24, D27); run records (D42); agent members taking delegated work with guidance (D40); autonomy enforcement and approval-health metrics (D41); agent packs (D44); MCP-exposed commands projected as WebMCP tools (D39); shell commands over MCP on the hosted lane of phase 6; the console complete; Violet through the console and Health as a native app | The copilot drives the shell, an app and a document through commands alone; a specialist contributed by an app takes a delegation under a budget; a provider is swapped by configuration; every approval shows its resolved action and its rate is reported; a call from one app to another is refused without a grant and journaled with it; Violet appears through the console with no Loam code of its own and Health as a native app built from the existing dashboard; a role plugin directory loads as an agent pack | The `apps` exposure flag landed in AFD (D30); event shape; the resource-link form, extending phase 2's `ResourceLinkV1` (D81); agent, delegation, run and session record shapes, proposed to the Agent Engine; the runtime adapter interface, starting with the TanStack AI spike (D27); where model keys live per host; console rendering rules; the WebMCP projection's feature detection |
 | 6. Hosts and distribution | The hosted lane: one Node process on Hono serving the SPA, MCP through AFD's `createMcpHandler`, REST, the auth layer and the copilot runtime, reaching a development profile before phases 3 and 5 need it; the desktop lane: Tauri with native integrations; then static deployment, installers, an image, a registry entry and a server card. Four milestones (D100): M1, the development profile, meets phase 3's 10.2 minimum (a Better Auth provider from `createLoamAuthOptions`, the server kernel over `createServerKernel`, a store authoritative for the trust records, and a mount relay that enforces) and unblocks phase 3's hosted criterion and phase 5; M2, the production profile, the collaboration service; M3, the desktop lane, and M4, distribution, gate nothing before phase 7 | The same build runs in the browser, on the desktop and hosted; the hosted server serves the shell's exposed commands over MCP 2026-07-28 and the copilot from one process. The exit waits for phase 5's copilot runtime, served from the same process (D100) | The Hono host and the Node adapter mount (D36); Tauri native integrations and updates; hosted profile; artifact set; the server card and catalog entry, as Umbel plans them |
-| 7. Builder | App from New, the console as the first stage, the builder agent with the SDK and design skills, `app-check` in the shell, sandboxed preview, the publish lifecycle with versions, changelogs and owner approval, the usage view (`app-usage-get`), export to a package, the document type kit, app-declared triggers and actions, affordance tests | A person with no repository describes an app to the copilot; the agent builds a draft that passes `app-check` and runs sandboxed on the console; an owner approves it for the team and a second person installs it; `app-export` yields a package the repository workflow accepts; an affordance test grades the app's commands | The artifact record and states; the sandbox policy and kit delivery into it; the builder agent's tools and skills; the publish approval policy; promotion rules to native; the document type kit's editors; the triggers and actions contract; the affordance test harness |
+| 7. Builder | In three milestones (D198): **A**, the local builder; **B**, team publication on the hosted lane; **C**, the document type kit, automations and affordance tests. App from New, the console as the first stage, the builder agent with the SDK and design skills, `app-check` in the shell, preview as a worker app, the publish lifecycle with versions, changelogs and owner approval, the usage view (`app-usage-get`), export to a package, the document type kit, app-declared triggers and actions, affordance tests | A person with no repository describes an app to the copilot; the agent builds a draft that passes `app-check` and runs sandboxed on the console; an owner approves it for the team and a second person installs it; `app-export` yields a package the repository workflow accepts; an affordance test grades the app's commands | The artifact record and states; the worker app, the renderer frame and the kit it draws from; the builder agent's tools and skills; the publish approval policy; promotion to native by export, review and a deployment entry; the document type kit's editors; the triggers and actions contract; the affordance test harness |
 | 8. Guides and the first consumer | Authoring skills and guides; the local, individual Loam on the desktop as the first consumer, the hosted collaboration Loam following when it starts (D128, D133; until 2026-11-16, the Lushly support application) | A newcomer builds and loads an app from the guide alone and from the builder alone; the local Loam runs with its own apps, mail first (D135), and no change to Loam | Guide structure; which skills the shell emits; the generic needs the first consumer surfaced, recorded in the status |
 
 Sequencing: phases 0 and 1 are the core and come first. Scope and identity
@@ -931,7 +943,9 @@ records any change this document needs as an amendment.
 | Console | The first-party app that renders any mounted AFD server, and every new app's first stage |
 | Builder | The shell section where an app is created, built by the copilot, checked, previewed, published and exported |
 | App artifact | A draft or published app stored in the workspace with its manifest, files, check result, versions and approvals |
-| Builder agent | The first-party specialist that builds apps through `app-*` commands with the SDK and design skills, never a terminal |
+| Builder agent | The copilot's `builder` profile (D195), which builds apps through `app-*` commands with the SDK and design skills, never a terminal |
+| Worker app | An app whose code runs in a dedicated worker and draws through the renderer frame; every app from the workspace store is one (D190) |
+| Renderer frame | The first-party frame that draws a worker app's view from Loam's remote-DOM protocol and an allow-listed kit (D191) |
 | Copilot | The shell's chat panel and its TypeScript runtime: agents, delegations, sessions, tools through the registry |
 | Agent record | The shell's description of an agent: instructions, AFD contexts, skills, tools filter, model preference, owner, budgets |
 | Delegation | A journaled command, `copilot-delegate`, that hands a turn to a named agent with typed input, a budget and a timeout; unrelated to AFD's handoff pattern for realtime sessions |

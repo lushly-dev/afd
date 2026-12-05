@@ -2706,6 +2706,7 @@ The manifest is untrusted input, and trust comes from the kind (the proposal's S
 | `native` | **None: trusted code, not sandboxed** (D54). Its grants, its scoped registry and its reset are a contract. `app check`, `app-get` and the app's `README` say so | Only what a page can: the shell's CSP. A deployer lists a native app knowingly |
 | `view` | The sandbox: an opaque-origin iframe inside a proxy on a second origin, under a CSP with no `connect-src` | The grants, in the broker. A view reaches only what the broker answers, and sees only what is pushed to it |
 | Handler frame | The same | The same, and it has no surface |
+| Worker app (phase 7, D190 to D192) | A dedicated worker with no DOM, drawn by a first-party renderer frame from an allow-listed kit | Phase 7's [section 3](../7-builder/spec.md#3-who-wrote-a-view-and-where-its-code-runs-d190-to-d192) |
 | `mounted`, `http` | The network: the kernel holds no credential, and results are data | Untrusted labels; no server content rendered as markup; annotations as display only; hidden mutations |
 | `mounted`, `stdio` | **None: trusted code** (D56) | A browser host refuses it. No command, app or agent can write `command` |
 

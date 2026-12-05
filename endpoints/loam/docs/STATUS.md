@@ -10,7 +10,7 @@ This file is the index: the phases, the steps not merged yet, the open follow-up
 
 ## Overview
 
-Where Loam stands, on one screen, as of 2026-12-02. It sums up the sections below; the [Phases](#phases) table, the step lines and the [decision log](decisions.md) win where they differ.
+Where Loam stands, on one screen, as of 2026-12-05. It sums up the sections below; the [Phases](#phases) table, the step lines and the [decision log](decisions.md) win where they differ.
 
 | Phase | State | Waits for |
 | --- | --- | --- |
@@ -19,7 +19,8 @@ Where Loam stands, on one screen, as of 2026-12-02. It sums up the sections belo
 | [4. Settings, experiments, notifications, overlays](STATUS.archive-2026-11-phases-3-6-1.md#4-settings-experiments-notifications-overlays) | Exited 2026-11-23; the exit is local (D126) | Nothing |
 | [5. Bus, copilot and mounted servers](#5-bus-copilot-and-mounted-servers) | Exited 2026-11-30 (Milestones A 2026-11-26, B 2026-11-29, C 2026-11-30); `--phase 5` exits 0 | Nothing |
 | [6. Hosts and distribution](#6-hosts-and-distribution) | Exited 2026-12-02 (M1 2026-11-23; M2, M3, M4 and full exit 2026-12-02); `--phase 6` exits 0 on attempt 1 | Nothing |
-| 7, 8 and the collaboration service | Not started | Phase 7: its specification (phases 4, 5 and 6 exited; [#3323](https://github.com/lushly-dev/afd/issues/3323) answered 2026-12-05 as D189). Phase 8: phase 7's exit. The service: its own specification (D46; phases 2 and 6 exited) |
+| [7. Builder](#7-builder) | **Specification approved 2026-12-05** ([#4298](https://github.com/lushly-dev/afd/pull/4298)), D190 to D199 decided and Q1 to Q6 answered as recommended; its 13 jobs are checked scenarios; D189's measurements complete; epic [#4314](https://github.com/lushly-dev/afd/issues/4314) | Nothing |
+| 8 and the collaboration service | Not started | Phase 8: phase 7's exit. The service: its own specification (D46; phases 2 and 6 exited) |
 
 - **Open now:** no open phase steps remain in phases 0 to 6 (phase 5 exited 2026-11-30, optional step 15 off exit per D149; phase 6 exited 2026-12-02); the [AFD prerequisites](#afd-prerequisites), where phase 5's records for the Agent Engine remain; the [open follow-ups](#follow-ups-not-yet-issues); and the lane boundary in [the frozen hosted lane](#the-frozen-hosted-lane) (D173's hold lifted 2026-11-29 when phase 5's milestone B was reached).
 - **Owner decisions waiting:** none on the hosted lane: D173's hold lifted on 2026-11-29 when phase 5's milestone B was reached, unblocking phase 6's steps 8 to 10. Phase 2's questions [open with the owner and not depended on](#2-scope-projects-and-documents): D65's reach and whether an agent may ever cause a person's unsaved edits to be lost. Phase 6's Q7 and Q8 on 10.5's store file ([#1928](https://github.com/lushly-dev/afd/issues/1928)) were answered 2026-11-29 (D182, D183): the desktop backs its store up at each start, from step 11d, and keeps no IndexedDB copy after the move. The decision log's [open decisions](decisions.md#open-decisions) are all closed.
@@ -119,7 +120,7 @@ The owner froze the hosted lane on 2026-11-21 (D162, D164; [#1930](https://githu
 | 4. Settings, experiments, notifications, overlays | **Exited 2026-11-23**: P4-E1 to E17 (E11 withdrawn) pass in `loam.yml` and `ci.yml` on `main` at `b1f08138` ([local exit run](STATUS.archive-2026-11-phases-3-6-1.md#local-exit-run-2026-11-23)); the exit is local (D126). Specification approved 2026-11-13 ([#1139](https://github.com/lushly-dev/afd/pull/1139)); the owner's Q1 to Q5 answered 2026-11-18 (D154 to D158). Each step's state is its line under [phase detail](STATUS.archive-2026-11-phases-3-6-1.md#4-settings-experiments-notifications-overlays) | The phase 4 owning agent | [Phase 4 specification](phases/4-settings/spec.md) | None: phase 4 has exited (D125, D126) |
 | 5. Bus, copilot and mounted servers | **Exited 2026-11-30**: Milestones A (2026-11-26), B (2026-11-29), and C (2026-11-30) reached; `P5-A1`–`P5-A9`, `P5-B1`–`P5-B10`, `P5-C1`–`P5-C6`, and `P6-X1` pass on `main` at `8d30b54a` ([exit run](phases/5-copilot/spec.md#phase-5-exit-milestone-c-2026-11-30); D141 to D153, D169 to D171, D176 to D181; `P5-B-opt` off exit per D149). Each step's state is its line under [phase detail](#5-bus-copilot-and-mounted-servers) | The phase 5 owning agent | [Phase 5 specification](phases/5-copilot/spec.md); open follow-ups filed as #3571–#3586, #3592 | None: phase 5 has exited, unblocking phase 6's step 13 and phase 7 |
 | 6. Hosts and distribution | **Exited 2026-12-02**: M1 (2026-11-23), M2, M3, M4 and all 31 Phase 6 rows (`P6-E1`–`E9`, `P6-H1`–`H11`, `P6-M1`, `P6-I1`, `P6-D1`–`D8`, `P6-X1`) plus reused Phases 0–3 pass on `main` at `6da6dc4a`, attempt 1 ([exit run](phases/6-hosts/spec.md#phase-6-exit-2026-12-02)). Each step's state is under [phase detail](#6-hosts-and-distribution) | The phase 6 owning agent | [Phase 6 specification](phases/6-hosts/spec.md); open follow-ups filed as #3825–#3842, #3859, #3860, #3862–#3864 (plus existing #3580) | None: phase 6 has exited, unblocking phase 7 and the collaboration service |
-| 7. Builder | Not started | None | None | Phases 4, 5 and 6 exited; its specification's approval. WebRTC from a view by outside developers ([#3323](https://github.com/lushly-dev/afd/issues/3323)) was answered 2026-12-05 as D189: a view whose author is not the deployer runs its code in a worker, rendered through a first-party frame; the specification's design re-measures WebRTC in each engine and webview, the copilot frame included, and measures the renderer's size and kit coverage |
+| 7. Builder | **Specification approved 2026-12-05** on [#4298](https://github.com/lushly-dev/afd/pull/4298) by the coordinator, relaying the owner through Focus, after two reviews, seven re-checks and the pull request's two-model review ([review record](phases/7-builder/spec.md#review-2026-12-05)); its 13 jobs are checked scenarios ([phase 7 specification](phases/7-builder/spec.md)); nothing built. D189's three measurements are its [section 0](phases/7-builder/spec.md#0-measurements-before-approval-d189): no engine or webview gives a dedicated worker `RTCPeerConnection`, while in the three local engines a view's frame and the copilot frame sent packets to a host of the code's choosing; a prototype renderer is 1.7 KB gzip beside a 33 KB kit; all 11 Violet kit elements ran end to end from a worker in three engines. D190 to D199 decided; Q1 to Q6 answered as recommended. Epic [#4314](https://github.com/lushly-dev/afd/issues/4314) | The phase 7 owning agent | [Phase 7 specification](phases/7-builder/spec.md) | Nothing |
 | 8. Guides and the first consumer | Not started | None | None | Phase 7 exit criterion met |
 | Collaboration service (unnumbered) | Not started | None | None | Phases 2 and 6 exited; its own specification (D46) |
 
@@ -286,7 +287,14 @@ The design review and phases 0, 1, 2 and 4 are done or exited: their detail is a
   - 13, the exit ([#3843](https://github.com/lushly-dev/afd/issues/3843)): **Phase 6 exited 2026-12-02** ([exit run](phases/6-hosts/spec.md#phase-6-exit-2026-12-02)); exit check wired in [#3853](https://github.com/lushly-dev/afd/pull/3853), real exit minimums recorded from `main` at `6da6dc4a` (`loam.yml` `46966910664`, `ci.yml` `46966917226`, `loam-desktop.yml` `46966924344`, attempt 1), open follow-ups filed as #3825–#3842, #3859, #3860, #3862–#3864 (plus existing #3580); unblocks phase 7 and the collaboration service ([session](sessions/2026-12-02-t3-loam-p6-step13-exit-record.md)).
 - **Follow-ups:** in the [specification](phases/6-hosts/spec.md#follow-ups).
 
-Phases 7 and 8 have no detail yet; add a heading in this shape when one
+### 7. Builder
+
+- **Epic:** [#4314](https://github.com/lushly-dev/afd/issues/4314).
+- **State:** specification approved 2026-12-05 ([phase 7 specification](phases/7-builder/spec.md), [#4298](https://github.com/lushly-dev/afd/pull/4298)) after the [review of 2026-12-05](phases/7-builder/spec.md#review-2026-12-05), with D190 to D199 decided and the owner's six questions answered as recommended: drafts run in a worker, JavaScript with JSDoc, team publication on the hosted lane only, owners may approve their own versions, milestone C gates the exit, and the kit starts with the 11 Violet elements and plain text tags. D189's measurements are in its [section 0](phases/7-builder/spec.md#0-measurements-before-approval-d189) with their scripts in [measurements/](phases/7-builder/measurements/).
+- **Steps:** none started ([plan](phases/7-builder/spec.md#20-implementation-plan)).
+- **Follow-ups:** in the [specification](phases/7-builder/spec.md#follow-ups).
+
+Phase 8 has no detail yet; add a heading in this shape when it
 starts.
 
 ## Follow-ups not yet issues
@@ -414,6 +422,7 @@ merge queue's rebase can conflict on the log, as two rows at the end of one tabl
   - `phase 4, settings, experiments, notifications, overlays`
   - `phase 5, bus, copilot and mounted servers`
   - `phase 6, hosts and distribution`
+  - `phase 7, builder`
   - `every other area`
 - **Lines:** each within the limit, as every line here is: `scripts/check-doc-lines.mjs` checks
   every `.md` file in the folder. A record is prose and takes as many lines as it needs.

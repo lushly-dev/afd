@@ -1,0 +1,116 @@
+{
+	"violet-badge": {
+		"attrs": ["appearance", "color", "decorative", "icon", "label", "size"],
+		"events": ["click"]
+	},
+	"violet-button": {
+		"attrs": [
+			"appearance",
+			"aria-controls",
+			"aria-describedby",
+			"aria-description",
+			"aria-errormessage",
+			"aria-expanded",
+			"aria-haspopup",
+			"aria-keyshortcuts",
+			"aria-labelledby",
+			"aria-pressed",
+			"disabled",
+			"type"
+		],
+		"events": ["click"]
+	},
+	"violet-checkbox": {
+		"attrs": [
+			"checked",
+			"disabled",
+			"error-text",
+			"indeterminate",
+			"inline",
+			"invalid",
+			"name",
+			"required",
+			"value"
+		],
+		"events": ["change", "click"]
+	},
+	"violet-divider": { "attrs": ["appearance", "decorative", "orientation"], "events": ["click"] },
+	"violet-empty-state": {
+		"attrs": ["appearance", "heading", "message", "orientation"],
+		"events": ["click"]
+	},
+	"violet-icon": { "attrs": ["decorative", "icon", "label"], "events": ["click"] },
+	"violet-option": {
+		"attrs": ["active", "disabled", "label", "selected", "value"],
+		"events": ["click", "request-select"]
+	},
+	"violet-select": {
+		"attrs": [
+			"disabled",
+			"error-text",
+			"invalid",
+			"label",
+			"name",
+			"open",
+			"placeholder",
+			"required",
+			"supporting-text",
+			"value"
+		],
+		"events": ["change", "click", "input"]
+	},
+	"violet-switch": {
+		"attrs": [
+			"checked",
+			"disabled",
+			"error-text",
+			"inline",
+			"invalid",
+			"name",
+			"required",
+			"value"
+		],
+		"events": ["change", "click"]
+	},
+	"violet-text-area": {
+		"attrs": [
+			"disabled",
+			"error-text",
+			"invalid",
+			"label",
+			"maxlength",
+			"name",
+			"placeholder",
+			"readonly",
+			"required",
+			"rows",
+			"supporting-text",
+			"value"
+		],
+		"events": ["change", "click", "input"]
+	},
+	"violet-text-field": {
+		"attrs": [
+			"autocomplete",
+			"disabled",
+			"error-text",
+			"inputmode",
+			"invalid",
+			"label",
+			"max",
+			"maxlength",
+			"min",
+			"minlength",
+			"name",
+			"pattern",
+			"placeholder",
+			"readonly",
+			"required",
+			"step",
+			"supporting-text",
+			"type",
+			"value"
+		],
+		"events": ["change", "click", "input"]
+	}
+}

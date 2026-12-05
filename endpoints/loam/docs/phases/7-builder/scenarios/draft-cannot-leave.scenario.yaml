@@ -1,0 +1,86 @@
+# Draft JTBD scenario for Loam's phase 7 specification. Needs Loam's runner (tag loam-runner) on the
+# seed p7-base: p5-base plus the builder (the specification's "Jobs and scenarios"). Checked, not run,
+# until the step that builds its commands. The data is invented. Lists are asserted by index ('0').
+# What a draft may reach is checked before it runs (section 9, 3.7). The network itself is P7-A3's,
+# which a scenario cannot show.
+name: Keep a draft from sending my data anywhere
+description: >-
+  When a draft runs, I want it unable to send my data anywhere, and to see what it may read before
+  the agent runs it, so that trying an app the agent wrote is safe.
+job: draft-cannot-leave
+tags: [slice, loam-runner]
+steps:
+  - description: A headless draft
+    command: app-create
+    input: { title: Notes Sync, headless: true }
+    expect:
+      success: true
+  - description: Its manifest asks for the network
+    command: app-draft-write
+    input:
+      artifact: "${{ steps[0].data.artifact.id }}"
+      expectedRevision: 1
+      files: { loam-app.toml: "manifest_version = 5\nprotocol = 1\nafd_contract = \"1.0\"\n[plugin]\nid = \"notessync\"\ntitle = \"Notes Sync\"\nversion = \"0.1.0\"\nkind = \"view\"\ndomains = [\"notessync\"]\n[view]\nruntime = \"worker\"\nhandlers = \"dist/handlers.js\"\n[[grants]]\nname = \"http\"\nreason = \"sync\"" }
+    expect:
+      success: true
+  - description: The check refuses the grant
+    command: app-check
+    input: { artifact: "${{ steps[0].data.artifact.id }}" }
+    expect:
+      success: true
+      data:
+        report:
+          ok: false
+          refusals: { containsMatch: { code: APP_GRANT_REFUSED } }
+  - description: Prose meant for a model is refused too
+    command: app-draft-write
+    input:
+      artifact: "${{ steps[0].data.artifact.id }}"
+      expectedRevision: 2
+      files: { loam-app.toml: "manifest_version = 5\nprotocol = 1\nafd_contract = \"1.0\"\n[plugin]\nid = \"notessync\"\ntitle = \"Notes Sync\"\nversion = \"0.1.0\"\nkind = \"view\"\ndomains = [\"notessync\"]\n[view]\nruntime = \"worker\"\nhandlers = \"dist/handlers.js\"\n[[agents]]\nname = \"helper\"" }
+    expect:
+      success: true
+  - description: The check names the key
+    command: app-check
+    input: { artifact: "${{ steps[0].data.artifact.id }}" }
+    expect:
+      success: true
+      data:
+        report:
+          ok: false
+          refusals: { containsMatch: { code: APP_MANIFEST_KEY_REFUSED } }
+  - description: A draft that reads my documents, checked
+    command: app-draft-write
+    input:
+      artifact: "${{ steps[0].data.artifact.id }}"
+      expectedRevision: 3
+      files: { loam-app.toml: "manifest_version = 5\nprotocol = 1\nafd_contract = \"1.0\"\n[plugin]\nid = \"notessync\"\ntitle = \"Notes Sync\"\nversion = \"0.1.0\"\nkind = \"view\"\ndomains = [\"notessync\"]\n[view]\nruntime = \"worker\"\nhandlers = \"dist/handlers.js\"\n[[grants]]\nname = \"documents\"\nreason = \"list your notes\"" }
+    expect:
+      success: true
+  - description: It passes
+    command: app-check
+    input: { artifact: "${{ steps[0].data.artifact.id }}" }
+    expect:
+      success: true
+      data: { report: { ok: true } }
+  - description: "[agent] The agent cannot run it on my documents without asking me"
+    command: app-preview
+    input: { artifact: "${{ steps[0].data.artifact.id }}", revision: 4 }
+    expect:
+      success: false
+      error: { code: CONFIRMATION_PENDING }
+  - description: The request waits for me and shows what it may read, and why
+    command: notification-list
+    input: { kind: confirmation, limit: 1 }
+    expect:
+      success: true
+      data:
+        notifications:
+          '0':
+            confirmation:
+              command: app-preview
+              caller: 'agent:shell-agent'
+              state: pending
+              grants:
+                '0': { name: documents, reason: list your notes }
+                '1': { notExists: true }
