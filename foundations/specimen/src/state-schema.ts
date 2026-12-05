@@ -10,6 +10,9 @@ export const stateRecordSchema = z.discriminatedUnion('kind', [
 		before: z.unknown(),
 		after: z.unknown(),
 		assigned: z.unknown().optional(),
+		siblings: z
+			.record(z.string(), z.strictObject({ before: z.unknown(), after: z.unknown() }))
+			.optional(),
 		events: z.array(z.strictObject({ type: z.string(), detail: z.unknown() })),
 		form: z.strictObject({ before: z.array(z.unknown()), after: z.array(z.unknown()) }).optional(),
 	}),

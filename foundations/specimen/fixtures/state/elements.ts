@@ -170,6 +170,8 @@ class FormChoice extends Choice {
 	}
 }
 define('s-form-good', class extends FormChoice {});
+/** Held by a story that replaces `FormData` as its module loads (`s-form-patched.stories.ts`). */
+define('s-form-patched', class extends FormChoice {});
 /** Submits its value under another name than its own, as a control holding several values may. */
 define(
 	's-form-entries',
@@ -332,6 +334,71 @@ define(
 		protected override echo(): void {
 			super.echo();
 			emit(this, 'dismiss');
+		}
+	}
+);
+
+/**
+ * Its child's `select-request` leaks out of the host beside its own `change`, as a segment's did
+ * from `violet-segmented-control`. The manifest lists that event on the child's tag only.
+ */
+define(
+	's-leaks-child',
+	class extends Choice {
+		protected override announce(): void {
+			const root = this.shadowRoot as ShadowRoot;
+			const child =
+				root.querySelector('s-option') ?? root.appendChild(document.createElement('s-option'));
+			emit(child as HTMLElement, 'select-request', { value: this.current });
+			super.announce();
+		}
+	}
+);
+
+/**
+ * A range whose `start` and `end` share `change`: one button moves both and names only `start` in
+ * the detail, so `end`'s change goes unannounced (spec section 2, one emission holds each).
+ */
+define(
+	's-range',
+	class extends HTMLElement {
+		#start = 1;
+		#end = 5;
+		connectedCallback(): void {
+			if (this.shadowRoot) return;
+			const root = this.attachShadow({ mode: 'open' });
+			root.innerHTML =
+				'<button data-move>Move</button><button data-end>End</button><output></output>';
+			root.querySelector('[data-move]')?.addEventListener('click', () => {
+				this.#start += 1;
+				this.#end += 1;
+				this.#render();
+				emit(this, 'change', { start: this.#start });
+			});
+			root.querySelector('[data-end]')?.addEventListener('click', () => {
+				this.#end += 1;
+				this.#render();
+				emit(this, 'change', { end: this.#end });
+			});
+			this.#render();
+		}
+		get start(): number {
+			return this.#start;
+		}
+		set start(next: number) {
+			this.#start = Number(next);
+			this.#render();
+		}
+		get end(): number {
+			return this.#end;
+		}
+		set end(next: number) {
+			this.#end = Number(next);
+			this.#render();
+		}
+		#render(): void {
+			const output = this.shadowRoot?.querySelector('output');
+			if (output) output.textContent = `${this.#start}-${this.#end}`;
 		}
 	}
 );

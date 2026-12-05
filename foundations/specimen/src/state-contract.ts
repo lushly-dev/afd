@@ -60,18 +60,24 @@ export function needsStateDeclaration(schema: ComponentSchema): boolean {
 	);
 }
 
-/** What a page records for a tag's declared state: the watched event types and its control. */
+/**
+ * What a page records for a tag's declared state: the watched event types, its declared properties
+ * and its controls. `events` is every event the manifest lists on any tag, since a child's (a
+ * segment's `select-request`) can leak out of the host and announce the property a second time.
+ */
 export function stateWatch(
 	schema: ComponentSchema,
-	entries: readonly GuideStateEntry[]
+	entries: readonly GuideStateEntry[],
+	events: readonly string[] = schema.events.map((item) => item.name)
 ): StateWatch {
-	const watched = new Set<string>([...schema.events.map((item) => item.name), 'input', 'change']);
+	const watched = new Set<string>([...events, 'input', 'change']);
 	for (const entry of entries) {
 		watched.add(entry.event);
 		for (const event of entry.also ?? []) watched.add(event);
 	}
 	return {
 		watched: [...watched].sort(),
+		properties: entries.map((entry) => entry.property),
 		controls: entries.filter((entry) => entry.binds === 'control').map((entry) => entry.property),
 	};
 }
@@ -138,18 +144,39 @@ export function checkComponentState(
 		];
 	}
 	const findings: Finding[] = [];
-	for (const entry of guide.state ?? [])
-		findings.push(...checkEntry(component, entry, cases, where));
+	for (const entry of guide.state ?? []) {
+		// The tag's other entries, whose announcements are theirs to check, not this one's.
+		const others = (guide.state ?? []).filter((item) => item !== entry);
+		findings.push(...checkEntry(component, entry, others, cases, where));
+	}
 	return findings;
 }
 
 function checkEntry(
 	component: string,
 	entry: GuideStateEntry,
+	others: readonly GuideStateEntry[],
 	cases: readonly StateCase[],
 	where: { file?: string }
 ): Finding[] {
 	const { property, event } = entry;
+	/**
+	 * Another entry's announcement: of a type that entry declares, with a detail that names its
+	 * property and not this one. An event that names neither, such as a native `input` with no
+	 * detail, stays this one's to answer for.
+	 */
+	const theirs = (item: StateEventRecord) => {
+		const detail = detailOf(item) ?? {};
+		return (
+			!Object.hasOwn(detail, property) &&
+			others.some(
+				(other) =>
+					(other.event === item.type ||
+						(other.also ?? []).includes(item.type as 'input' | 'change')) &&
+					Object.hasOwn(detail, other.property)
+			)
+		);
+	};
 	const also = entry.also ?? [];
 	const lifecycle = entry.binds === 'view' && entry.lifecycle === true;
 	const reasons = entry.binds === 'view' ? (entry.reasons ?? []) : [];
@@ -193,13 +220,45 @@ function checkEntry(
 		const pendingClaim = new Set<number>();
 		/** Per element: an `input` announced since the last `change`, so a commit `change` may follow. */
 		const pendingInput = new Set<number>();
-		for (const record of records) {
-			if (record.tag !== component || record.property !== property) continue;
-			if (record.kind === 'claim') {
-				if (record.checked && pendingClaim.has(record.element)) scriptClaimed = true;
+		for (const recorded of records) {
+			if (recorded.tag !== component) continue;
+			// Another property's person window holds this one too when the same action changed it.
+			const sibling =
+				recorded.kind === 'person' && recorded.property !== property
+					? recorded.siblings?.[property]
+					: undefined;
+			if (sibling && same(sibling.before, sibling.after)) {
+				// An action that left it as it was can still commit its edits, as a range's commit does.
+				if (
+					recorded.kind === 'person' &&
+					recorded.events.some(
+						(item) => item.type === 'change' && Object.hasOwn(detailOf(item) ?? {}, property)
+					)
+				)
+					pendingInput.delete(recorded.element);
 				continue;
 			}
-			const changed = !same(record.before, record.after);
+			if (!sibling && recorded.property !== property) continue;
+			const whole: StateRecord = sibling
+				? {
+						...(recorded as StateWindowRecord),
+						property,
+						before: sibling.before,
+						after: sibling.after,
+					}
+				: recorded;
+			if (whole.kind === 'claim') {
+				if (whole.checked && pendingClaim.has(whole.element)) scriptClaimed = true;
+				continue;
+			}
+			const changed = !same(whole.before, whole.after);
+			// A person's window as this property's: what another entry announced is that entry's to
+			// check, except that an event of this one's type is held to its detail when this one changed.
+			// A script's write is quiet whatever it emits.
+			const record: StateWindowRecord =
+				whole.kind === 'person'
+					? { ...whole, events: whole.events.filter((item) => !theirs(item)) }
+					: whole;
 			const announcing = record.events.filter(
 				(item) =>
 					item.type === event ||
@@ -207,11 +266,13 @@ function checkEntry(
 					announces(item, property)
 			);
 			const declared = record.events.filter((item) => item.type === event);
+			/** Every event of this one's type, another entry's included. */
+			const typed = whole.events.filter((item) => item.type === event);
 			if (record.kind === 'person') {
 				// A claim counts for the `script` window just before it, not one a person's action followed.
 				pendingClaim.delete(record.element);
 				if (changed) personChanged = true;
-				if (changed && !declared.length)
+				if (changed && !typed.length)
 					flag(
 						'STATE_NOT_ANNOUNCED',
 						story,
@@ -224,11 +285,24 @@ function checkEntry(
 						story,
 						`One person's action on ${name} emitted ${extra.join(', ')}.`
 					);
-				if (mismatched(record))
+				if (mismatched(changed ? whole : record))
 					flag(
 						'STATE_DETAIL_MISMATCH',
 						story,
 						`An event announcing a person's change of ${name} does not hold ${property} as it reads after.`
+					);
+				else if (
+					declared[0] &&
+					record.events.some(
+						(item) =>
+							also.includes(item.type as 'input' | 'change') &&
+							!same(item.detail, declared[0]?.detail)
+					)
+				)
+					flag(
+						'STATE_DETAIL_MISMATCH',
+						story,
+						`For one person's action on ${name}, the ${also.map((type) => `'${type}'`).join(', ')} detail differs from '${event}''s; the pair carries one detail.`
 					);
 				else if (
 					lifecycle &&

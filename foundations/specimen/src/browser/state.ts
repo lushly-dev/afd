@@ -117,6 +117,11 @@ export function recordState(
 	const hook = {
 		async person(element: Element, property: string, act: () => unknown): Promise<void> {
 			const before = read(element, property);
+			// The same action can change another declared property, which the contract then checks.
+			const others = (declared[element.localName]?.properties ?? []).filter(
+				(name) => name !== property
+			);
+			const othersBefore = others.map((name) => read(element, name));
 			const events = await watch(element, act);
 			records.push({
 				kind: 'person',
@@ -125,6 +130,16 @@ export function recordState(
 				property,
 				before,
 				after: read(element, property),
+				...(others.length
+					? {
+							siblings: Object.fromEntries(
+								others.map((name, index) => [
+									name,
+									{ before: othersBefore[index], after: read(element, name) },
+								])
+							),
+						}
+					: {}),
 				events,
 			} satisfies StateWindowRecord);
 		},

@@ -109,6 +109,14 @@ export async function runContract(
 	const all = Object.values(config.schemas);
 	if (request.component && !config.schemas[request.component])
 		throw new Error(`The manifest does not describe ${request.component}.`);
+	// A tag held at error that the manifest does not describe would stay a warning unseen (section 4.2).
+	const unknownHeld = (config.config.contract?.state?.error ?? []).filter(
+		(tag) => !Object.hasOwn(config.schemas, tag)
+	);
+	if (unknownHeld.length)
+		throw new Error(
+			`contract.state.error names ${unknownHeld.map((tag) => `<${tag}>`).join(', ')}, which the manifest does not describe; correct the tag or remove it.`
+		);
 
 	// One component's own story file, or those a filter selects, or everything.
 	const own = request.component
@@ -134,14 +142,17 @@ export async function runContract(
 	const observe = Object.fromEntries(
 		components.map((schema) => [schema.tag, stateMembers(schema).map((member) => member.property)])
 	);
-	// Components declare their state in guide files, so a project without guides has no state rules.
-	const guides = config.config.guides || config.config.guideSources ? config.guides : undefined;
+	// Components declare their state in their own guide files (`guides`); a guide source gives shared
+	// rules only, never a component's guide, so it does not turn the state rules on.
+	const guides = config.config.guides ? config.guides : undefined;
 	const guideOf = new Map(guides?.components.map((guide) => [guide.tag, guide]));
+	// Every tag's events: a child's can leak out of the host and announce its state a second time.
+	const events = [...new Set(all.flatMap((schema) => schema.events.map((item) => item.name)))];
 	const state = guides
 		? Object.fromEntries(
 				components.flatMap((schema) => {
 					const entries = guideOf.get(schema.tag)?.state;
-					return entries ? [[schema.tag, stateWatch(schema, entries)]] : [];
+					return entries ? [[schema.tag, stateWatch(schema, entries, events)]] : [];
 				})
 			)
 		: undefined;

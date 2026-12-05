@@ -1,8 +1,13 @@
 /** The records of a play's declared state, which `component-state@1` checks. */
 /** What a page watches of one tag's declared state (`component-state@1`). */
 export interface StateWatch {
-	/** The event types a window records from the host: the manifest's, the declared, `input` and `change`. */
+	/**
+	 * The event types a window records from the host: every event the manifest lists on any tag (a
+	 * child's can leak out of the host), the declared ones, `input` and `change`.
+	 */
 	watched: string[];
+	/** Every property the tag declares, which a `person` window reads before and after. */
+	properties?: string[];
 	/** The properties declared `binds: "control"`, whose form entries a `script` window reads. */
 	controls: string[];
 }
@@ -26,6 +31,11 @@ export interface StateWindowRecord {
 	after: unknown;
 	/** A `script` window's assigned value. */
 	assigned?: unknown;
+	/**
+	 * A `person` window: the tag's other declared properties before and after the same action, so
+	 * that one it changed is held to the rules too (a range's `end` moved with its `start`).
+	 */
+	siblings?: Record<string, { before: unknown; after: unknown }>;
 	events: StateEventRecord[];
 	/**
 	 * A `script` window on a declared control of a named, form-associated element in a form: the

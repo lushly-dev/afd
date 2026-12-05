@@ -1,0 +1,11 @@
+{
+	"tag": "s-form-patched",
+	"state": [
+		{
+			"binds": "control",
+			"property": "value",
+			"event": "change",
+			"kind": "text"
+		}
+	]
+}
