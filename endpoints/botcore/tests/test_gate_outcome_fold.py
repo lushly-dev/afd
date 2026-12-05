@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from botcore.commands.disk import steps
 from botcore.commands.gate_outcome import fold, record, report
 from botcore.commands.gate_outcome import gate_outcome_collect as collect_cmd
 from botcore.commands.gate_outcome import gate_outcome_report as report_cmd
@@ -156,6 +157,27 @@ def test_a_fold_at_180_days_leaves_every_reports_figures_as_they_were(
     written = (bench.folder() / record.RECORD_FILE).read_bytes()
     assert "folded" not in ok(collect_cmd(since_days=1))
     assert (bench.folder() / record.RECORD_FILE).read_bytes().startswith(written)
+
+
+def test_a_fold_says_it_is_working_as_it_goes(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4199: a fold reads and rewrites the whole record, a stretch that grows with it and asks
+    GitHub nothing, so it says it is working as it goes."""
+    collect_unfolded(bench, monkeypatch)
+    said: list[tuple[str, str]] = []
+    monkeypatch.setattr(steps, "SAID", said)
+    ticks = iter(range(0, 10**9, 60))  # a minute of work between any two words
+    monkeypatch.setattr(steps, "clock", lambda: next(ticks))
+    assert ok(collect_cmd(since_days=1))["folded"]["folded"]
+    words = [what for what, _path in said]
+    for word in (
+        "finding the days of the gate outcome record to fold",
+        "folding the gate outcome record",
+    ):
+        assert word in words, f"{word!r} is never said: {sorted(set(words))}"
+    # the word before the fold, and one for each line it reads and keeps
+    assert words.count("folding the gate outcome record in") > 2  # noqa: PLR2004
 
 
 def test_the_fold_keeps_what_it_cannot_read_and_what_it_does_not_fold(

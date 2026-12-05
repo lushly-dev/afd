@@ -3821,10 +3821,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "7145ec8e022089cf4bf3f093d9995968ea8c43d454124d172e6f5d8fc63b7c56",
+      "current_import_sha256": "309f59a42857125e6899775b417c113770b11f8414b837720bdc7ed7318c1934",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "disk-setup, disk-status, disk-run and the disk-hygiene skill (lushly-dev/afd#1690, #1691); disk-report review fixes: verify folders, protect before ready, nested checkouts (lushly-dev/afd#1688); disk-reclaim and setup review fixes: kernel lock, rechecks, handle-based deletion (lushly-dev/afd#1689, #1690); disk hygiene verification fixes: lasting tool paths, git timeouts (lushly-dev/afd#1690); disk hygiene: anchored session folders, case-folded copies (lushly-dev/afd#1690); disk hygiene: permission errors on Python 3.11 (lushly-dev/afd#1688); disk hygiene: case probe past numbered folders, broad temp folders (lushly-dev/afd#1688); disk hygiene: last review nits (lushly-dev/afd#1688, #1689); disk-reclaim tier 2, disk-keep, disk-unkeep, disk-restore (lushly-dev/afd#1694); Disk hygiene prevention: idle-worktree warning, Cargo arrangement check, Factory slots managed (#1695); Skill usage on every machine: the hourly job collects, a machine names itself and a shared folder, and the reports read every machine's record (lushly-dev/afd#1818); The hourly job always ends and says what it waited for (#1902, #1903); Fix botcore bug batch: check free disk before coverage (#1660), clear status:in-progress on merged gateway claims (#1810), keep usable [tools] entries on disk-setup rerun (#1934), and isolate host ~/.cargo/config.toml in tests (#1954); Fix botcore bug batch: check free disk before coverage (#1660), clear status:in-progress on merged gateway claims and retries (#1810), keep usable [tools] entries on disk-setup rerun and report changed_tools (#1934), and isolate host ~/.cargo/config.toml in tests (#1954); Fix botcore bug batch: refuse lane-drop when GitHub holds merging PR (#1628), strip build info before output and align file activity (#1939), collapse/mark truncated unclassified folders with plain-text summary (#1955), and report SQLite/transcript progress so busy hourly collections finish (#2160); Fix Botcore bugs #1628, #1939, #1955, #2160 and review findings; Count step words monotonically for Windows clock ticks; handle read-only git objects and JSON-escaped Windows paths in tests (#2258, #2176); Use APFSVolumeGroupID for macOS APFS boot snapshots and migrate / on disk-setup (lushly-dev/afd#2267); Upgrade skill-usage remote projects (#2052), offload sync command bodies and kill subprocess groups (#1794), expose and fix CDP commands (#778); Fix Cargo build-dir aged cleanup defaults, bucket leaf handling, scoped busy check, and low-space aged pressure escalation (lushly-dev/afd#2373); Format Botcore, add mypy type checking and py.typed marker (#1757); Format and type-check botcore after base sync (#1757); Track skill sizes, aliases and quiet list for skills outside default project folders (lushly-dev/afd#1830); Track external skill directories, sizes, aliases, and quiet list for skill usage (#1830); Gate outcome collection in the hourly job, the record's fold at 180 days and the lower report limit (lushly-dev/afd#2484); Retry a check.json replace or read that a Windows handle holds up, so no update is lost and no reader sees an empty record (#2538); disk-reclaim keeps a git checkout inside an aged folder as a warning, not a failure (#2625)"
+      "import_reason": "disk-setup, disk-status, disk-run and the disk-hygiene skill (lushly-dev/afd#1690, #1691); disk-report review fixes: verify folders, protect before ready, nested checkouts (lushly-dev/afd#1688); disk-reclaim and setup review fixes: kernel lock, rechecks, handle-based deletion (lushly-dev/afd#1689, #1690); disk hygiene verification fixes: lasting tool paths, git timeouts (lushly-dev/afd#1690); disk hygiene: anchored session folders, case-folded copies (lushly-dev/afd#1690); disk hygiene: permission errors on Python 3.11 (lushly-dev/afd#1688); disk hygiene: case probe past numbered folders, broad temp folders (lushly-dev/afd#1688); disk hygiene: last review nits (lushly-dev/afd#1688, #1689); disk-reclaim tier 2, disk-keep, disk-unkeep, disk-restore (lushly-dev/afd#1694); Disk hygiene prevention: idle-worktree warning, Cargo arrangement check, Factory slots managed (#1695); Skill usage on every machine: the hourly job collects, a machine names itself and a shared folder, and the reports read every machine's record (lushly-dev/afd#1818); The hourly job always ends and says what it waited for (#1902, #1903); Fix botcore bug batch: check free disk before coverage (#1660), clear status:in-progress on merged gateway claims (#1810), keep usable [tools] entries on disk-setup rerun (#1934), and isolate host ~/.cargo/config.toml in tests (#1954); Fix botcore bug batch: check free disk before coverage (#1660), clear status:in-progress on merged gateway claims and retries (#1810), keep usable [tools] entries on disk-setup rerun and report changed_tools (#1934), and isolate host ~/.cargo/config.toml in tests (#1954); Fix botcore bug batch: refuse lane-drop when GitHub holds merging PR (#1628), strip build info before output and align file activity (#1939), collapse/mark truncated unclassified folders with plain-text summary (#1955), and report SQLite/transcript progress so busy hourly collections finish (#2160); Fix Botcore bugs #1628, #1939, #1955, #2160 and review findings; Count step words monotonically for Windows clock ticks; handle read-only git objects and JSON-escaped Windows paths in tests (#2258, #2176); Use APFSVolumeGroupID for macOS APFS boot snapshots and migrate / on disk-setup (lushly-dev/afd#2267); Upgrade skill-usage remote projects (#2052), offload sync command bodies and kill subprocess groups (#1794), expose and fix CDP commands (#778); Fix Cargo build-dir aged cleanup defaults, bucket leaf handling, scoped busy check, and low-space aged pressure escalation (lushly-dev/afd#2373); Format Botcore, add mypy type checking and py.typed marker (#1757); Format and type-check botcore after base sync (#1757); Track skill sizes, aliases and quiet list for skills outside default project folders (lushly-dev/afd#1830); Track external skill directories, sizes, aliases, and quiet list for skill usage (#1830); Gate outcome collection in the hourly job, the record's fold at 180 days and the lower report limit (lushly-dev/afd#2484); Retry a check.json replace or read that a Windows handle holds up, so no update is lost and no reader sees an empty record (#2538); disk-reclaim keeps a git checkout inside an aged folder as a warning, not a failure (#2625); Say the gate outcome collection is working while it reads its record and builds pairs (#4199)"
     },
     {
       "path": "src/botcore/commands/disk/steps.py",
@@ -3832,10 +3832,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "7c9513feef15185671f05dd74fba771e2480cd6cad8a6920dff6f28accfa4e1c",
+      "current_import_sha256": "ac826b2dbc142ccab84723afd3e5d87949aef90ef85c9e622f69bcc837ea8059",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "The hourly job always ends and says what it waited for (#1902, #1903); Count step words monotonically for Windows clock ticks; handle read-only git objects and JSON-escaped Windows paths in tests (#2258, #2176); Upgrade skill-usage remote projects (#2052), offload sync command bodies and kill subprocess groups (#1794), expose and fix CDP commands (#778); Format Botcore, add mypy type checking and py.typed marker (#1757)"
+      "import_reason": "The hourly job always ends and says what it waited for (#1902, #1903); Count step words monotonically for Windows clock ticks; handle read-only git objects and JSON-escaped Windows paths in tests (#2258, #2176); Upgrade skill-usage remote projects (#2052), offload sync command bodies and kill subprocess groups (#1794), expose and fix CDP commands (#778); Format Botcore, add mypy type checking and py.typed marker (#1757); Say the gate outcome collection is working while it reads its record and builds pairs (#4199); Say the gate outcome collection is working while it reads its record, builds pairs and folds (#4199)"
     },
     {
       "path": "src/botcore/commands/disk/unclassified.py",
@@ -3963,10 +3963,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "d566f0b2ec488e6466028a2d9853eba0bb343b98246584cfe3804d0408c0b54d",
+      "current_import_sha256": "7098b9302bf3c24c4ce8608339b4bef83b07bcc62daf0759ec9e6adc8d591ab8",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Gate outcome collection in the hourly job, the record's fold at 180 days and the lower report limit (lushly-dev/afd#2484); Phase 3B CI failing tests, streak pairing, and pair labels (#3488); Fix Pass 1 & Pass 2 review findings on Phase 3B CI failing-test extraction, streak pairing, and diff classification (#3488); Add two-period comparison, work mix, authoring-model attribution, and per-check catches_per_100_changes (#3493); Address Pass 3 & Pass 4 review findings for #3491; Address Pass 3 & Pass 4 review findings and extract replay_draft (#3491); Format botcore files with ruff format (#3491); Phase 4B (#3491): gate-outcome-replay and decision outcome tracking"
+      "import_reason": "Gate outcome collection in the hourly job, the record's fold at 180 days and the lower report limit (lushly-dev/afd#2484); Phase 3B CI failing tests, streak pairing, and pair labels (#3488); Fix Pass 1 & Pass 2 review findings on Phase 3B CI failing-test extraction, streak pairing, and diff classification (#3488); Add two-period comparison, work mix, authoring-model attribution, and per-check catches_per_100_changes (#3493); Address Pass 3 & Pass 4 review findings for #3491; Address Pass 3 & Pass 4 review findings and extract replay_draft (#3491); Format botcore files with ruff format (#3491); Phase 4B (#3491): gate-outcome-replay and decision outcome tracking; Say the gate outcome collection is working while it reads its record, builds pairs and folds (#4199)"
     },
     {
       "path": "src/botcore/commands/gate_outcome/github.py",
@@ -4007,10 +4007,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "8f83e9429c3ab0ca1f7f8c9b610a5d958c163ea97cd7ad65267d82f5959de997",
+      "current_import_sha256": "60e741e2c5d2ab6e7bd079be2567324ddd02abb150110ce19d5bd135fc57d253",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Phase 3B CI failing tests, streak pairing, and pair labels (#3488); Fix Pass 1 & Pass 2 review findings on Phase 3B CI failing-test extraction, streak pairing, and diff classification (#3488); Split schema/log hygiene into pairs_schema.py and fix Pass 1 & Pass 2 review findings (#3488); Fix Pass 3 review findings on Phase 3B (#3488); Fix Pass 4 review findings on Phase 3B (#3488)"
+      "import_reason": "Phase 3B CI failing tests, streak pairing, and pair labels (#3488); Fix Pass 1 & Pass 2 review findings on Phase 3B CI failing-test extraction, streak pairing, and diff classification (#3488); Split schema/log hygiene into pairs_schema.py and fix Pass 1 & Pass 2 review findings (#3488); Fix Pass 3 review findings on Phase 3B (#3488); Fix Pass 4 review findings on Phase 3B (#3488); Say the gate outcome collection is working while it reads its record and builds pairs (#4199)"
     },
     {
       "path": "src/botcore/commands/gate_outcome/pairs_diff.py",
@@ -4018,10 +4018,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "b9bf5b8eecc75baf7e266109817b8b0edc9b6f0a756a71d28f297fa9730d6d1b",
+      "current_import_sha256": "d917e714020b99cfa68acee30f5e69f53874a4c4f69ace816fe4a0e875f1c2b6",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Phase 3B CI failing tests, streak pairing, and pair labels (#3488); Fix Pass 1 & Pass 2 review findings on Phase 3B CI failing-test extraction, streak pairing, and diff classification (#3488); Fix Pass 3 review findings on Phase 3B (#3488); Phase 3C (#3489): report check failure labels, catches, findings_passed, review comparison, and Scenarios 06 & 10; Phase 3C (#3489): report check failure labels, catches, findings_passed, review comparison, Pass 1/2 review fixes, and Scenarios 06 & 10; Phase 3C (#3489): address Pass 3 review findings; Phase 3C (#3489): address Pass 4/5 review findings (local PR linking, fold invariance, quiet, example merge, tests_passed_later); Phase 3C (#3489): apply ruff format"
+      "import_reason": "Phase 3B CI failing tests, streak pairing, and pair labels (#3488); Fix Pass 1 & Pass 2 review findings on Phase 3B CI failing-test extraction, streak pairing, and diff classification (#3488); Fix Pass 3 review findings on Phase 3B (#3488); Phase 3C (#3489): report check failure labels, catches, findings_passed, review comparison, and Scenarios 06 & 10; Phase 3C (#3489): report check failure labels, catches, findings_passed, review comparison, Pass 1/2 review fixes, and Scenarios 06 & 10; Phase 3C (#3489): address Pass 3 review findings; Phase 3C (#3489): address Pass 4/5 review findings (local PR linking, fold invariance, quiet, example merge, tests_passed_later); Phase 3C (#3489): apply ruff format; Say the gate outcome collection is working while it reads its record and builds pairs (#4199)"
     },
     {
       "path": "src/botcore/commands/gate_outcome/pairs_schema.py",
@@ -4051,10 +4051,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "4564012f7ad9290f5bbf2793579c0f34b9bc130dee67807b43825d3eacd8ee0e",
+      "current_import_sha256": "80e99e22bd1a3a16e0dbeca44b91cf05ee1ee3a471fb75ad3779586a5496725e",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Add gate-outcome-collect and gate-outcome-report (lushly-dev/afd#2481); Report gate outcomes by check: the checks known at the default branch's tip, a hook group step's commands from Lefthook's summary, verdict workflows left out of the totals, and scenarios 01 and 03 through the scenario runner (#2482); Add the main source of gate-outcome-collect and gate-outcome-report by area: fix commits and reverts on the default branch with their units, test paths, closed issues, Found-by lines and last-edit age; scenarios 02 and 03 through the scenario runner (#2483); Gate outcome collection in the hourly job, the record's fold at 180 days and the lower report limit (lushly-dev/afd#2484); Integrate #2547 main source with #2484 hourly collection and folding; Count fix commits in every touched unit and separate records from source (#2551); Resolve #2568 merge conflict in record.py and docs.py; gate-outcome-collect reads review findings, proofs, local verify runs and decision files; gate-outcome-report by class and by decision (lushly-dev/afd#3188); Phase 3B CI failing tests, streak pairing, and pair labels (#3488); Fix Pass 1 & Pass 2 review findings on Phase 3B CI failing-test extraction, streak pairing, and diff classification (#3488); Add two-period comparison, work mix, authoring-model attribution, and per-check catches_per_100_changes (#3493); Add gate-outcome-replay, head-path collection, decision outcome tracking, and review fixes (#3491); Address Pass 3 & Pass 4 review findings for #3491; Address Pass 3 & Pass 4 review findings and extract replay_draft (#3491); Format botcore files with ruff format (#3491); Phase 4B (#3491): gate-outcome-replay and decision outcome tracking; lushly-dev/afd#3665: read a proof's timed-out result, a check stopped at prove's step time limit; gate-outcome-collect keeps and finds pull request run numbers (#4186)"
+      "import_reason": "Add gate-outcome-collect and gate-outcome-report (lushly-dev/afd#2481); Report gate outcomes by check: the checks known at the default branch's tip, a hook group step's commands from Lefthook's summary, verdict workflows left out of the totals, and scenarios 01 and 03 through the scenario runner (#2482); Add the main source of gate-outcome-collect and gate-outcome-report by area: fix commits and reverts on the default branch with their units, test paths, closed issues, Found-by lines and last-edit age; scenarios 02 and 03 through the scenario runner (#2483); Gate outcome collection in the hourly job, the record's fold at 180 days and the lower report limit (lushly-dev/afd#2484); Integrate #2547 main source with #2484 hourly collection and folding; Count fix commits in every touched unit and separate records from source (#2551); Resolve #2568 merge conflict in record.py and docs.py; gate-outcome-collect reads review findings, proofs, local verify runs and decision files; gate-outcome-report by class and by decision (lushly-dev/afd#3188); Phase 3B CI failing tests, streak pairing, and pair labels (#3488); Fix Pass 1 & Pass 2 review findings on Phase 3B CI failing-test extraction, streak pairing, and diff classification (#3488); Add two-period comparison, work mix, authoring-model attribution, and per-check catches_per_100_changes (#3493); Add gate-outcome-replay, head-path collection, decision outcome tracking, and review fixes (#3491); Address Pass 3 & Pass 4 review findings for #3491; Address Pass 3 & Pass 4 review findings and extract replay_draft (#3491); Format botcore files with ruff format (#3491); Phase 4B (#3491): gate-outcome-replay and decision outcome tracking; lushly-dev/afd#3665: read a proof's timed-out result, a check stopped at prove's step time limit; gate-outcome-collect keeps and finds pull request run numbers (#4186); Say the gate outcome collection is working while it reads its record and builds pairs (#4199)"
     },
     {
       "path": "src/botcore/commands/gate_outcome/replay.py",
@@ -8493,10 +8493,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "56e56d148f791ee189eec8055fb54e97e669acf16192ec0cf0b9bc76bbdacd12",
+      "current_import_sha256": "4af78e72c8138a691a4fc6c36f75f37aff6596361e48728a903b2cd093c82891",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Gate outcome collection in the hourly job, the record's fold at 180 days and the lower report limit (lushly-dev/afd#2484)"
+      "import_reason": "Gate outcome collection in the hourly job, the record's fold at 180 days and the lower report limit (lushly-dev/afd#2484); Say the gate outcome collection is working while it reads its record, builds pairs and folds (#4199)"
     },
     {
       "path": "tests/test_gate_outcome_github_call.py",
@@ -8515,10 +8515,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "8b49f1cbe952a32c973b9ae74b02da3372d8a8b2c3d601890391d6702e87aaf5",
+      "current_import_sha256": "83831a9868b7b515277d72ae15ea86021937a76b1edf4ae145f2ccf82dd638ce",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Gate outcome collection in the hourly job, the record's fold at 180 days and the lower report limit (lushly-dev/afd#2484); Integrate #2547 main source with #2484 hourly collection and folding; Test hourly main source does not fetch into remote-tracking refs or FETCH_HEAD; Fetch origin remote-tracking branch when OWN_REF is ahead on manual main collection; Assert origin/HEAD or origin/main in manual tip fetch regression test"
+      "import_reason": "Gate outcome collection in the hourly job, the record's fold at 180 days and the lower report limit (lushly-dev/afd#2484); Integrate #2547 main source with #2484 hourly collection and folding; Test hourly main source does not fetch into remote-tracking refs or FETCH_HEAD; Fetch origin remote-tracking branch when OWN_REF is ahead on manual main collection; Assert origin/HEAD or origin/main in manual tip fetch regression test; Say the gate outcome collection is working while it reads its record and builds pairs (#4199)"
     },
     {
       "path": "tests/test_gate_outcome_main.py",
@@ -8537,10 +8537,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "c37c2730c7a2245af1dd2d71d8190d4cc8fd91ad63c2f4a5441936cf757df2a1",
+      "current_import_sha256": "4182fecffe8d5dfb3f56033a69f29c980f1409e3cd3d92e315eea30bf102caa6",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Phase 3B CI failing tests, streak pairing, and pair labels (#3488); Fix Pass 1 & Pass 2 review findings on Phase 3B CI failing-test extraction, streak pairing, and diff classification (#3488); gate-outcome-collect keeps and finds pull request run numbers (#4186)"
+      "import_reason": "Phase 3B CI failing tests, streak pairing, and pair labels (#3488); Fix Pass 1 & Pass 2 review findings on Phase 3B CI failing-test extraction, streak pairing, and diff classification (#3488); gate-outcome-collect keeps and finds pull request run numbers (#4186); Say the gate outcome collection is working while it reads its record and builds pairs (#4199); Say the gate outcome collection is working while it reads its record, builds pairs and folds (#4199)"
     },
     {
       "path": "tests/test_gate_outcome_pairs_regressions.py",

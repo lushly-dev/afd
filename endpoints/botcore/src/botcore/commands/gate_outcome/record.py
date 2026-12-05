@@ -60,7 +60,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from botcore.commands.disk.steps import doing
+from botcore.commands.disk.steps import doing, working
 from botcore.commands.skill_usage.store import Local
 
 STATE_ENV = "BOTCORE_GATE_OUTCOME_STATE"
@@ -472,11 +472,13 @@ RUN_FACTS = (
 )  # fmt: skip
 
 
-def parse_lines(data: bytes) -> tuple[list[dict], int]:
-    """The lines of a record file that can be used, in order, and how many could not."""
+def parse_lines(data: bytes, where: object = "") -> tuple[list[dict], int]:
+    """The lines of a record file that can be used, in order, and how many could not.
+    `where` is the folder it was read from, for what the collection says as it goes."""
     lines: list[dict] = []
     unreadable = 0
     for text in data.decode("utf-8", errors="replace").splitlines():
+        working("reading the gate outcome record in", where)
         if not text.strip():
             continue
         try:
@@ -670,7 +672,7 @@ def _copy(folder: Path) -> tuple[dict, list[dict], int] | None:
         return None
     if state.get("record") != _digest(data):
         return None
-    lines, unreadable = parse_lines(data)
+    lines, unreadable = parse_lines(data, folder)
     return state, lines, unreadable
 
 
@@ -688,7 +690,7 @@ def load_record(base: Path, repo: str, here: Local) -> Record:
                 raise NotADirectoryError(errno.ENOTDIR, "not a folder", str(there))
             break
     try:
-        lines, unreadable = parse_lines((folder / RECORD_FILE).read_bytes())
+        lines, unreadable = parse_lines((folder / RECORD_FILE).read_bytes(), folder)
     except FileNotFoundError:
         lines, unreadable = [], 0
     state = load_state(folder)
@@ -700,6 +702,7 @@ def load_record(base: Path, repo: str, here: Local) -> Record:
     if unreadable:
         record.unreadable[here.machine] = unreadable
     for line in lines:
+        working("reading the gate outcome record in", folder)
         record.add(line, here.machine)
     if here.shared is None:
         record.settle()
@@ -732,6 +735,7 @@ def load_record(base: Path, repo: str, here: Local) -> Record:
         if their_unreadable:
             record.unreadable[machine] = their_unreadable
         for line in their_lines:
+            working("reading the shared folder", theirs)
             record.add(line, machine)
     record.settle()
     return record
@@ -762,9 +766,10 @@ def publish(folder: Path, shared: Path, machine: str, repo: str) -> bool:
         data = (folder / RECORD_FILE).read_bytes()
     except FileNotFoundError:
         data = b""
-    lines, _ = parse_lines(data)
+    lines, _ = parse_lines(data, folder)
     newest = Record()
     for line in lines:
+        working("writing the shared folder", shared)
         newest.add(line, machine)
     kept = [
         *newest.shapes.values(), *newest.runs.values(), *newest.steps.values(),

@@ -55,6 +55,7 @@ def doing(what: str, path: object = "", allow: float = 0.0) -> None:
     In a step the job has left, this raises `Left` instead: the thing is not begun. So it
     is said right before each removal, and before a receipt, a record or a shared copy is
     written, after whatever was read to decide on it."""
+    _HERE.beat = None  # whatever `working` says next is said: this word replaced its own
     step = getattr(_HERE, "step", None)
     if step is not None:
         step.say(what, str(path), allow)
@@ -72,6 +73,26 @@ async def run_blocking(fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
     if getattr(_HERE, "step", None) is not None:
         return fn(*args, **kwargs)
     return await asyncio.to_thread(fn, *args, **kwargs)
+
+
+def working(what: str, path: object = "") -> None:
+    """`doing`, for a long stretch of work on what is already in memory (a record read, pairs
+    built), said on every pass of its loop: it is said when the work changes, and otherwise
+    at most every BEAT_SECONDS, so a loop of a few hundred thousand passes costs little.
+    Without it such a stretch says nothing, and a step that waits only for words is left in
+    the middle of it (lushly-dev/afd#4199)."""
+    now = clock()
+    said = getattr(_HERE, "beat", None)
+    word = (what, str(path))
+    if said is not None and said[0] == word and 0 <= now - said[1] < BEAT_SECONDS:
+        return
+    doing(what, path)
+    _HERE.beat = (word, now)
+
+
+# How often `working` says so in one stretch of work: well inside every step's quiet limit
+BEAT_SECONDS = 5.0
+clock = time.monotonic
 
 
 def each(what: str, path: object, entries: Iterable[T]) -> Iterator[T]:
@@ -94,6 +115,7 @@ def command(what: str, path: object = "", allow: float = 0.0) -> Iterator[None]:
     try:
         yield
     finally:
+        _HERE.beat = None
         step = getattr(_HERE, "step", None)
         if step is not None:
             step.say(f"working after {what}", str(path), 0.0, told=False)

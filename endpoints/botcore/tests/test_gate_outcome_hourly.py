@@ -303,6 +303,42 @@ def test_a_step_that_stops_answering_or_runs_past_its_limit_is_left(
     assert stopped.wait(10), "a step that was left stops at its next word"
 
 
+def test_a_collection_that_keeps_saying_it_is_pairing_is_waited_for(
+    job: Job, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4199: pair building asks GitHub nothing for long stretches. The step waits for a
+    collection that says it is working as it pairs, however long that takes, and still stops
+    counting on one that goes quiet there."""
+    job.bench.github.add(conclusion="failure", created=day(1))
+    job.bench.github.add(created=day(2))
+    monkeypatch.setattr(setup, "GATE_SECONDS", 0.3)
+    monkeypatch.setattr(steps, "BEAT_SECONDS", 0.05)
+    collect_pairs = collect.collect_pairs
+
+    def pairing_slowly(*args: object, **kwargs: object):  # noqa: ANN202
+        for _ in range(40):  # a second of pairing: more than three quiet limits
+            steps.working("pairing the failures and passes of CI runs")
+            threading.Event().wait(0.025)
+        return collect_pairs(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(collect, "collect_pairs", pairing_slowly)
+    data = job.run()
+    assert data["gate_outcome"]["ok"] is True, data["gate_outcome"]
+    assert entry(data)["sources"][0]["status"] == "read"
+
+    release = threading.Event()
+
+    def pairing_quietly(*args: object, **kwargs: object):  # noqa: ANN202
+        release.wait(30)  # pairing with no word, as before #4199
+        return collect_pairs(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(collect, "collect_pairs", pairing_quietly)
+    data = job.run()
+    release.set()
+    assert data["gate_outcome"]["ok"] is False
+    assert "made no progress for 0.3 seconds" in data["gate_outcome"]["error"]
+
+
 # ── The fetch ───────────────────────────────────────────────────────────────
 
 

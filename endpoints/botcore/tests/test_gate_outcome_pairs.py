@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from botcore.commands.disk import steps
 from botcore.commands.gate_outcome import pairs, pairs_diff, record, runs
 from botcore.commands.skill_usage import store
 from tests.test_gate_outcome import (
@@ -294,6 +295,64 @@ def test_ci_pairs_across_pushes_when_github_has_forgotten_the_pull_request(bench
     # the base each push was tested on is not known, so this is no confirmed catch
     assert pair["facts"]["base"] == "unknown"
     assert pair["label"] == "likely-catch"
+
+
+def test_reading_the_record_and_building_pairs_say_they_are_working(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4199: the hourly job stops counting on a collection that says nothing for a while, so
+    the long stretches with no request of their own (reading a record of many lines, finding
+    each run's checks, pairing them, the git each pair asks) say so as they go."""
+    _init_repo(bench)
+    h1, h2, base = sha(10), sha(11), sha(1)
+    _add_pr_run(bench, pr=12, head_sha=h1, base_sha=base, conclusion="failure", created=day(4))
+    _add_pr_run(bench, pr=12, head_sha=h2, base_sha=base, conclusion="success", created=day(3))
+    ok(collect_cmd(since_days=7))
+    said: list[tuple[str, str]] = []
+    monkeypatch.setattr(steps, "SAID", said)
+    ticks = iter(range(0, 10**9, 60))  # a minute of work between any two words
+    monkeypatch.setattr(steps, "clock", lambda: next(ticks))
+    assert ok(collect_cmd(since_days=7, rebuild=True))["pairs"] == 1
+    words = [what for what, _path in said]
+    # a record of many lines read with a minute between lines: a word for each, not one
+    assert words.count("reading the gate outcome record in") > 2  # noqa: PLR2004
+    for word in (
+        "reading the gate outcome record in",
+        "reading the checks of CI runs",
+        "pairing the failures and passes of CI runs",
+        "running git in",
+    ):
+        assert word in words, f"{word!r} is never said: {sorted(set(words))}"
+
+    said.clear()
+    monkeypatch.setattr(steps, "clock", lambda: 0.0)  # no time at all between them
+    monkeypatch.setattr(steps._HERE, "beat", None, raising=False)  # noqa: SLF001 - a new stretch
+    loaded = _load(bench)
+    reading = [what for what, _path in said if what == "reading the gate outcome record in"]
+    # the word before the read, and one for the stretch: not one for every line
+    assert loaded.own_lines > 2 and len(reading) == 2  # noqa: PLR2004
+
+
+def test_working_says_its_word_again_after_any_other_word(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stretch's word is said again once another word (a git command, a request) replaced it,
+    so the step shows what it is doing; and a clock that went back does not silence it."""
+    said: list[tuple[str, str]] = []
+    monkeypatch.setattr(steps, "SAID", said)
+    monkeypatch.setattr(steps._HERE, "beat", None, raising=False)  # noqa: SLF001 - a new stretch
+    monkeypatch.setattr(steps, "clock", lambda: 100.0)
+    steps.working("pairing")
+    steps.working("pairing")
+    assert said == [("pairing", "")]
+    with steps.command("running git in", "/checkout", 15.0):
+        pass
+    steps.working("pairing")
+    assert said[-1] == ("pairing", ""), said
+    steps.doing("reading the shared folder", "/shared")  # a word of another kind
+    steps.working("pairing")
+    assert said[-1] == ("pairing", ""), said
+    monkeypatch.setattr(steps, "clock", lambda: 0.0)  # an earlier time than the last word's
+    steps.working("pairing")
+    assert said.count(("pairing", "")) == 4  # noqa: PLR2004
 
 
 # ── Local runs.jsonl failures ingestion ─────────────────────────────────────

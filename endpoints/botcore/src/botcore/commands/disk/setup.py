@@ -71,7 +71,11 @@ USAGE_STALE_SECONDS = 24 * 3600
 # until it finishes, as the disk work does (lushly-dev/afd#2160).
 USAGE_SECONDS = 300
 # How long a gate outcome collection may say nothing before the job stops counting on it. It
-# says something before every request to GitHub and every git command, each with its timeout
+# says something before every request to GitHub and every git command, each with its timeout,
+# and every few seconds (`steps.working`) while it reads its record, finds each run's checks
+# and builds pairs. Those stretches grow with the record, so the limit does not try to cover
+# them: a collection that keeps working says so, and one that goes quiet is still left
+# (lushly-dev/afd#4199)
 GATE_SECONDS = 300
 # How long the scheduler's run gives the gate outcome step in all. A collection holds itself
 # to its requests and to half the account's allowance; this bounds one whose requests are
