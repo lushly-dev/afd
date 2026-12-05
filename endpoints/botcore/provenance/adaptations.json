@@ -4007,10 +4007,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "60e741e2c5d2ab6e7bd079be2567324ddd02abb150110ce19d5bd135fc57d253",
+      "current_import_sha256": "8e7a60e0567f1791b2bc3e1353cb92688989e2c2766cc9934334fb370e9d7be1",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Phase 3B CI failing tests, streak pairing, and pair labels (#3488); Fix Pass 1 & Pass 2 review findings on Phase 3B CI failing-test extraction, streak pairing, and diff classification (#3488); Split schema/log hygiene into pairs_schema.py and fix Pass 1 & Pass 2 review findings (#3488); Fix Pass 3 review findings on Phase 3B (#3488); Fix Pass 4 review findings on Phase 3B (#3488); Say the gate outcome collection is working while it reads its record and builds pairs (#4199)"
+      "import_reason": "Phase 3B CI failing tests, streak pairing, and pair labels (#3488); Fix Pass 1 & Pass 2 review findings on Phase 3B CI failing-test extraction, streak pairing, and diff classification (#3488); Split schema/log hygiene into pairs_schema.py and fix Pass 1 & Pass 2 review findings (#3488); Fix Pass 3 review findings on Phase 3B (#3488); Fix Pass 4 review findings on Phase 3B (#3488); Say the gate outcome collection is working while it reads its record and builds pairs (#4199); gate-outcome: answer local pairing ancestry from one history walk, so the hourly step finishes"
     },
     {
       "path": "src/botcore/commands/gate_outcome/pairs_diff.py",
@@ -4018,10 +4018,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "d917e714020b99cfa68acee30f5e69f53874a4c4f69ace816fe4a0e875f1c2b6",
+      "current_import_sha256": "4b17b3ecc0d850ab86274f8254ade4c039caba23165b7c01476d6eaa353dafe1",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Phase 3B CI failing tests, streak pairing, and pair labels (#3488); Fix Pass 1 & Pass 2 review findings on Phase 3B CI failing-test extraction, streak pairing, and diff classification (#3488); Fix Pass 3 review findings on Phase 3B (#3488); Phase 3C (#3489): report check failure labels, catches, findings_passed, review comparison, and Scenarios 06 & 10; Phase 3C (#3489): report check failure labels, catches, findings_passed, review comparison, Pass 1/2 review fixes, and Scenarios 06 & 10; Phase 3C (#3489): address Pass 3 review findings; Phase 3C (#3489): address Pass 4/5 review findings (local PR linking, fold invariance, quiet, example merge, tests_passed_later); Phase 3C (#3489): apply ruff format; Say the gate outcome collection is working while it reads its record and builds pairs (#4199)"
+      "import_reason": "Phase 3B CI failing tests, streak pairing, and pair labels (#3488); Fix Pass 1 & Pass 2 review findings on Phase 3B CI failing-test extraction, streak pairing, and diff classification (#3488); Fix Pass 3 review findings on Phase 3B (#3488); Phase 3C (#3489): report check failure labels, catches, findings_passed, review comparison, and Scenarios 06 & 10; Phase 3C (#3489): report check failure labels, catches, findings_passed, review comparison, Pass 1/2 review fixes, and Scenarios 06 & 10; Phase 3C (#3489): address Pass 3 review findings; Phase 3C (#3489): address Pass 4/5 review findings (local PR linking, fold invariance, quiet, example merge, tests_passed_later); Phase 3C (#3489): apply ruff format; Say the gate outcome collection is working while it reads its record and builds pairs (#4199); gate-outcome: answer local pairing ancestry from one history walk, so the hourly step finishes"
     },
     {
       "path": "src/botcore/commands/gate_outcome/pairs_schema.py",
@@ -8541,6 +8541,17 @@
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
       "import_reason": "Phase 3B CI failing tests, streak pairing, and pair labels (#3488); Fix Pass 1 & Pass 2 review findings on Phase 3B CI failing-test extraction, streak pairing, and diff classification (#3488); gate-outcome-collect keeps and finds pull request run numbers (#4186); Say the gate outcome collection is working while it reads its record and builds pairs (#4199); Say the gate outcome collection is working while it reads its record, builds pairs and folds (#4199)"
+    },
+    {
+      "path": "tests/test_gate_outcome_pairs_ancestry.py",
+      "origin": "local-after-import",
+      "upstream_sha256": null,
+      "staged_sha256": null,
+      "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+      "current_import_sha256": "8cdd4ee9f03dacbab9f32b3f0e19197daf67cc8d3640c4cef1741e7668f2095f",
+      "stage_classification": "not-in-staging",
+      "import_classification": "added-after-staging",
+      "import_reason": "gate-outcome: answer local pairing ancestry from one history walk, so the hourly step finishes"
     },
     {
       "path": "tests/test_gate_outcome_pairs_regressions.py",
