@@ -1055,7 +1055,7 @@ fn round3_regressions_destroyed_period_tamper_ambiguous_create_retired_at_crossc
         "umbel_keyring:period_item:main:888",
     );
     let hold_conn = kr_pool.connect_dedicated().expect("dedicated lock holder");
-    hold_conn
+    let holder_pid: i32 = hold_conn
         .with_client(move |cm| async move {
             let c = cm.lock().await;
             c.query_one("SELECT pg_catalog.pg_advisory_lock($1, $2)", &[&rk1, &rk2])
@@ -1064,7 +1064,11 @@ fn round3_regressions_destroyed_period_tamper_ambiguous_create_retired_at_crossc
             c.query_one("SELECT pg_catalog.pg_advisory_lock($1, $2)", &[&pk1, &pk2])
                 .await
                 .expect("lock period item");
-            Ok(())
+            let pid = c
+                .query_one("SELECT pg_catalog.pg_backend_pid()", &[])
+                .await
+                .expect("holder pid");
+            Ok(pid.get(0))
         })
         .expect("acquire inflight locks");
 
@@ -1087,7 +1091,39 @@ fn round3_regressions_destroyed_period_tamper_ambiguous_create_retired_at_crossc
     );
 
     // Drop the dedicated lock holder (releasing session locks) -> resume now cleans up both!
+    // Dropping the client only closes its socket: the server backend releases the session locks
+    // when it exits, a moment later, so wait for it to go before counting what resume cleans
+    // (#4129).
     drop(hold_conn);
+    let started = std::time::Instant::now();
+    loop {
+        let alive: i64 = kr_pool
+            .runtime()
+            .block_on({
+                let inner = kr_pool.inner().clone();
+                async move {
+                    let c = inner.get().await.expect("conn");
+                    let r = c
+                        .query_one(
+                            "SELECT pg_catalog.count(*) FROM pg_catalog.pg_stat_activity \
+                             WHERE pid = $1",
+                            &[&holder_pid],
+                        )
+                        .await
+                        .expect("query pg_stat_activity");
+                    Ok(r.get(0))
+                }
+            })
+            .expect("holder backend");
+        if alive == 0 {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "the lock holder's backend never exited"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let cleaned = pg_kr
         .resume_pending_destructions()
         .expect("resume after lock release");

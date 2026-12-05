@@ -214,14 +214,17 @@ fn postgres_keyring_with_softhsm_root_rotation_generation_eviction_and_period_de
                 .expect("open verified PostgresKeyring"),
             );
 
-            // Simulate two Umbel server instances sharing one keyring cluster.
+            // Simulate two Umbel server instances sharing one keyring cluster. Both intervals are
+            // long enough that the idle reaper never empties a cache during the test (#4137): B
+            // checks eviction on a generation change, which it forces, and A's own eviction on
+            // destroy would pass vacuously if the reaper had emptied it first.
             let inst_a = Keyring::with_reload_interval(
                 Arc::clone(&pg_kr) as Arc<dyn KeyringBackend>,
-                Duration::from_millis(20),
+                Duration::from_secs(600),
             );
             let inst_b = Keyring::with_reload_interval(
                 Arc::clone(&pg_kr) as Arc<dyn KeyringBackend>,
-                Duration::from_millis(20),
+                Duration::from_secs(600),
             );
 
             let schema = test_schema("alpha");
@@ -264,6 +267,7 @@ fn postgres_keyring_with_softhsm_root_rotation_generation_eviction_and_period_de
                 ek2.as_bytes()
             );
             assert!(inst_b.has_cached_epoch("main", schema.as_str(), 1));
+            assert!(inst_b.has_cached_epoch("main", schema.as_str(), 2));
 
             // Capture an "old keyring backup copy" of epoch 1's wrapped bytes and period 1 handle
             // before destruction (proving section 4.7: destroying the period key renders every old
@@ -331,9 +335,14 @@ fn postgres_keyring_with_softhsm_root_rotation_generation_eviction_and_period_de
                 Err(KeyServiceError::KeyDestroyed(_))
             ));
 
-            // Wait past instance B's reload interval: instance B's next lookup sees the bumped
-            // generation, evicts & zeroizes epoch 1, and returns EpochMissing, while epoch 2 stays.
-            std::thread::sleep(Duration::from_millis(30));
+            // Instance B's next generation check sees the bump, evicts & zeroizes epoch 1, and
+            // keeps epoch 2; its next lookup of epoch 1 returns EpochMissing.
+            assert!(inst_b.has_cached_epoch("main", schema.as_str(), 1));
+            inst_b
+                .force_refresh()
+                .expect("refresh after epoch 1 destroy");
+            assert!(!inst_b.has_cached_epoch("main", schema.as_str(), 1));
+            assert!(inst_b.has_cached_epoch("main", schema.as_str(), 2));
             assert!(matches!(
                 inst_b.epoch_key("main", schema.as_str(), 1),
                 Err(StoreError::EpochMissing { epoch: 1 })
