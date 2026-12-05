@@ -2292,6 +2292,82 @@ def test_stopping_a_job_kills_steps_and_descendants_in_their_own_sessions(tmp_pa
     assert wait_for(lambda: all(not processes.alive(pid) for pid in descendants), 10)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX sessions")
+def test_a_step_whose_leader_dies_by_a_signal_leaves_nothing_running(tmp_path):
+    """lushly-dev/afd#4255: a SIGTERM reached only the step's leader, and its tree kept
+    running in the slot the lane had handed to the next branch."""
+    processes = OsProcesses()
+    pids = tmp_path / "step-pids.json"
+    code = "\n".join(
+        [
+            "import json, os, signal, subprocess, sys",
+            "sleep = [sys.executable, '-c', 'import time; time.sleep(60)']",
+            "child = subprocess.Popen(sleep)",
+            "grouped = subprocess.Popen(sleep, process_group=0)",  # Its own group, same session.
+            f"open({str(pids)!r}, 'w').write(json.dumps([os.getpid(), child.pid, grouped.pid]))",
+            "os.kill(os.getpid(), signal.SIGTERM)",
+        ]
+    )
+    steps = [{"label": "validate", "args": python(code), "timeout": 60}]
+    handle = processes.start_job(steps, str(tmp_path), str(tmp_path / "sig.log"), label="v")
+    done = wait_for(lambda: processes.poll(handle))
+    assert done.step == "validate"
+    assert '"code": -15, "timedOut": false' in done.stdout
+    leader, *descendants = json.loads(pids.read_text())
+    assert not processes.alive(leader)
+    assert wait_for(lambda: all(not processes.alive(pid) for pid in descendants), 10)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX sessions")
+def test_a_passed_step_whose_processes_survive_cleanup_fails(monkeypatch, capsys):
+    """A slot the lane cannot clear is not a pass, and the job says why (#4255)."""
+    from botcore_factory import job
+
+    def stuck(leader):
+        raise WorldError(f"Session {leader} still has live processes: [1]")
+
+    monkeypatch.setattr(job, "kill_session", stuck)
+    assert job.run_step({"label": "validate", "args": python("pass")}) == (job.UNCLEARED, False)
+    assert "cannot clear the step's processes" in capsys.readouterr().out
+    assert job.run_step({"label": "validate", "args": python("raise SystemExit(3)")}) == (3, False)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX sessions")
+def test_without_waitid_as_on_macos_a_signalled_step_still_leaves_nothing(tmp_path, monkeypatch):
+    """macOS's Python has no os.waitid, so the step's leader is found exited through ps."""
+    from botcore_factory import job
+
+    monkeypatch.delattr(os, "waitid", raising=False)
+    pids = tmp_path / "pids.json"
+    code = "\n".join(
+        [
+            "import json, os, signal, subprocess, sys",
+            "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])",
+            f"open({str(pids)!r}, 'w').write(json.dumps([child.pid]))",
+            "os.kill(os.getpid(), signal.SIGTERM)",
+        ]
+    )
+    assert job.run_step({"label": "validate", "args": python(code)}) == (-15, False)
+    (grandchild,) = json.loads(pids.read_text())
+    assert wait_for(lambda: not OsProcesses().alive(grandchild), 10)
+    hung = {"label": "v", "args": python("import time; time.sleep(60)"), "timeout": 1}
+    assert job.run_step(hung) == (job.TIMED_OUT, True)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX sessions")
+def test_clearing_a_session_fails_only_while_a_member_lives(monkeypatch):
+    from botcore_factory import real_system
+
+    absent = 2**22 + 12345  # Above pid_max's default, so nothing it signals exists.
+    scans = iter([[absent], []])
+    monkeypatch.setattr(real_system, "_session_members", lambda leader: next(scans))
+    real_system.kill_session(absent)  # The last scan found none: cleared.
+    monkeypatch.setattr(real_system, "_session_members", lambda leader: [absent])
+    monkeypatch.setattr(real_system, "SESSION_SECONDS", 0.2)
+    with pytest.raises(WorldError, match="still has live processes"):
+        real_system.kill_session(absent)
+
+
 def test_terminate_kills_only_a_verified_process_and_its_whole_tree(tmp_path):
     """B3 and S10: the start time must match, and what the lane started dies with it."""
     processes = OsProcesses()
