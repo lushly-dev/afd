@@ -51,8 +51,14 @@ Epic: [#3622](https://github.com/lushly-dev/afd/issues/3622). File new work for 
     again on the release, and item 6's backup inside item 7; item 6's restore and item 8 not run again. On a beta, not a released 1.8 (F5's row), so `better-auth` stays provisional. Found
     [#4217](https://github.com/lushly-dev/afd/issues/4217) (`stores.lag` on an Ideas-only workspace).
 
-  - X, the exit walk: not started ([#3626](https://github.com/lushly-dev/afd/issues/3626),
-    [#3622](https://github.com/lushly-dev/afd/issues/3622)).
+  - X, the exit walk: run 2026-12-05, recorded in [#4258](https://github.com/lushly-dev/afd/pull/4258) ([#3626](https://github.com/lushly-dev/afd/issues/3626),
+    [#3622](https://github.com/lushly-dev/afd/issues/3622); [session](sessions/2026-12-05-lush-umbel-first-install-x.md)).
+    An agent with no checkout and no prior context followed the guide from GitHub on clean containers, with G2's
+    throwaway Better Auth 1.8.0-beta.12 and its own agent, and reached all five points of
+    [the outcome](#the-outcome-and-when-it-is-met), the update to R2's candidate from run 47457449203 included. Its
+    findings are fixed in the guide; the largest: the person-gated apply needs an MCP `2026-07-28` client, which the
+    SDK the guide named is not. Raised [#4251](https://github.com/lushly-dev/afd/issues/4251) (a backup while a server
+    runs). Still on a beta (F5), so `better-auth` stays provisional, and no off-the-shelf harness was run.
 - **Follow-ups:** the [table at the end](#follow-ups).
 
 ## The outcome, and when it is met
@@ -343,3 +349,6 @@ of this plan or D234; the [Follow-ups](#follow-ups) record the issue edits.
 | 2026-12-05 | Step R3's check | The GHCR package `umbel-first-party` refuses an anonymous pull, so a deployer cannot pull the image and R3's image check cannot run | Done 2026-12-05: the owner allowed public packages in the organization's package settings, then made the package public, which its page under the repository shows linked to `lushly-dev/afd` (through the image's `org.opencontainers.image.source` label); the image check ran and R3's line records it. The release specification's section 5.2, item 3 says so for the next first publish |
 | 2026-12-05 | Step G2 | On an Ideas-only workspace `stores.lag` always warns and suggests `knowledge-index`, which that workspace lacks | Open: [#4217](https://github.com/lushly-dev/afd/issues/4217), a sub-issue of this epic |
 | 2026-12-05 | Step G2 | The released binary needs the machine's CA bundle (`ca-certificates`) even when every issuer names a `ca_file`: without it the doctor fails `auth.issuers` with "the platform's certificate verifier cannot be built". The image installs it | Done 2026-12-05: the guide's section 1 says so |
+| 2026-12-05 | Step X | `workspace backup` succeeds while `serve --http` is still writing; the guide's "stop every writer" is not enforced | Open: [#4251](https://github.com/lushly-dev/afd/issues/4251) |
+| 2026-12-05 | Step X | The doctor's `records.standing` suggestion still cites `config_version = 6` on a version 9 workspace | Not filed: the key it names is current; the guide's section 5 says so |
+| 2026-12-05 | Step X | No off-the-shelf harness has been run against a hosted Umbel, and the MCP TypeScript SDK 1.32.2 cannot make the person-gated call (`2026-07-28`) | Not filed: waits on a harness that speaks `2026-07-28`; the guide's section 9 documents the call |
