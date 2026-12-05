@@ -41,13 +41,19 @@ import semver from 'semver';
 import { readDistribution } from './control.mjs';
 import { TRACKS } from './tracks.mjs';
 
-/** The manifests a track's version step writes beside its stub (python/pyproject.toml, ...). */
-const TRACK_FILES = new Set(
-	Object.values(TRACKS).flatMap((track) => (track.versionFiles ?? []).map(({ file }) => file))
-);
-const versionedByTrack = (unit) =>
-	unit.distributions.length > 0 &&
-	unit.distributions.every((entry) => TRACK_FILES.has(entry.manifest));
+/**
+ * Whether a track's version step writes every manifest of `unit` beside its stub
+ * (python/pyproject.toml, ...). `tracks` is the map the track check ties those files to the stub
+ * with, so the two agree on which units the stub stands for.
+ */
+const versionedByTrack = (unit, tracks) => {
+	const files = new Set(
+		Object.values(tracks).flatMap((track) => (track.versionFiles ?? []).map(({ file }) => file))
+	);
+	return (
+		unit.distributions.length > 0 && unit.distributions.every((entry) => files.has(entry.manifest))
+	);
+};
 
 export const WINDOWS_FILE = 'scripts/release/major-windows.json';
 /**
@@ -117,7 +123,13 @@ function baselineOf(unit) {
  * Every way the windows file and the pending fragments disagree, as `{ message, suggestion }`.
  * `fragments` is `parseFragments`' result; `today` is a Date, the caller's clock.
  */
-export function checkMajorWindows({ root, inventory, fragments, today = new Date() }) {
+export function checkMajorWindows({
+	root,
+	inventory,
+	fragments,
+	today = new Date(),
+	tracks = TRACKS,
+}) {
 	const problems = [];
 	const problem = (message, suggestion) => problems.push({ message, suggestion });
 	let windows;
@@ -163,7 +175,7 @@ export function checkMajorWindows({ root, inventory, fragments, today = new Date
 		// runs beside this one fails a file that disagrees with the stub. The stub's unit
 		// (`<track>-changes`) holds the window and its lastMajor; measured here as well, the published
 		// unit would stay at its 0.x baseline after the track's first major.
-		if (versionedByTrack(unit)) return;
+		if (versionedByTrack(unit, tracks)) return;
 		const baseline = baselineOf(unit);
 		// An admitted unit with neither record would pass whatever its version: name it instead.
 		if (!baseline && unit.state === 'admitted')

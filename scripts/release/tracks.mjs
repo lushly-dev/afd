@@ -5,7 +5,8 @@
  * `package.json` that holds its version, so a pull request records its change as one file in `.changeset/`
  * instead of a line every other pull request also inserts in the same changelog. `pnpm
  * version-track <track>` (scripts/release-track.mjs) consumes the fragments. This module is the
- * tracks and the text they are written in; it reads and writes nothing.
+ * tracks and the text they are written in; it reads and writes nothing, and imports nothing: the
+ * merge queue's scope script loads it before any package is installed.
  */
 
 /** Keep a Changelog's headings, in the order a dated section prints them: breaking first. */
@@ -178,7 +179,12 @@ export function assertTrackOwnership(path, packages, tracks = TRACKS) {
  * The rules a track fragment's bump and entry keep. The check and the track's version step apply
  * them; the npm release does not, so a track's prose can never stop an npm release.
  */
-export function assertTrackEntry(path, packages, text, { tracks = TRACKS, stubVersion } = {}) {
+export function assertTrackEntry(
+	path,
+	packages,
+	text,
+	{ tracks = TRACKS, stubVersion, openMajor } = {}
+) {
 	const named = packages.filter(({ name }) => trackOfPackage(name, tracks));
 	if (!named.length) return;
 	const track = tracks[trackOfPackage(named[0].name, tracks)];
@@ -192,12 +198,26 @@ export function assertTrackEntry(path, packages, text, { tracks = TRACKS, stubVe
 		const heading = proseLines(body).find(({ line }) => /^#{1,6}\s/.test(line));
 		if (heading) fail(`${path} has a heading; a contract entry is prose paragraphs`);
 	} else {
-		parseEntries(body, path);
-		// Before 1.0 a breaking change is a minor release; `major` would make the track 1.0.0.
+		const { sections } = parseEntries(body, path);
 		const current = stubVersion?.(stubFile(track));
-		if (named[0].type === 'major' && (!current || /^0\./.test(current)))
+		const type = named[0].type;
+		const breaking = sections.has('Breaking changes');
+		// A break is never a patch, on either side of 1.0 (python-api-break.py holds Python to the same).
+		if (breaking && type === 'patch')
 			fail(
-				`${path} bumps ${track.package} by major, which would release 1.0.0; before 1.0 a breaking change is minor`
+				`${path} records a breaking change for ${track.package} but bumps it by patch; a breaking change is minor before 1.0 and major from it`
+			);
+		if (!(Number(/^(\d+)\.\d+\.\d+/.exec(current ?? '')?.[1]) >= 1)) {
+			// Before 1.0 a breaking change is a minor release; `major` releases 1.0.0, which is a
+			// window for 1 on the track's unit, opened by the owner (scripts/release/major-windows.json).
+			if (type === 'major' && openMajor?.(track.unit) !== 1)
+				fail(
+					`${path} bumps ${track.package} by major, which would release 1.0.0; before 1.0 a breaking change is minor, and 1.0.0 is released only through a window for 1 on ${track.unit}`
+				);
+		} else if (breaking && type !== 'major')
+			// From 1.0 a break is a major, so the major-window hold sees it.
+			fail(
+				`${path} records a breaking change for ${track.package} at ${current} but bumps it by ${type}; at 1.0 and above a breaking change is major, and lands only while ${track.unit}'s major window is open`
 			);
 	}
 }

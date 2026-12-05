@@ -45,8 +45,14 @@ and deterministic checks keep a break from landing as a minor.
 - **Decision, 0.x tracks** ([#4148](https://github.com/lushly-dev/afd/issues/4148)): no window
   below 1.0, chosen by the owner on 2026-12-04. Releases on those tracks are cut one at a time by
   the owner, the version moves by a minor either way, and a window would slow renames that land
-  in four languages together. Holding a track's breaks at 1.0 and above needs more than the
-  hold (see Known gaps).
+  in four languages together.
+
+- **Tracks at 1.0** ([#4292](https://github.com/lushly-dev/afd/issues/4292)): a track reaches
+  1.0.0 through a `major` fragment admitted by the owner's window for 1 on its `<track>-changes`
+  unit, and from 1.0 `pnpm check:tracks` refuses a fragment with a `### Breaking changes` entry
+  unless it is `major`, which the hold then keeps until the window opens; a breaking `patch` is
+  refused at any version. `scripts/release/tracks.mjs`, which holds the rule, is a factory gate
+  path, beside `scripts/release/inventory.json` (#4293).
 
 ## Not done
 
@@ -70,9 +76,6 @@ and deterministic checks keep a break from landing as a minor.
   reads every pending fragment either way.
 - A manifest break on a 0.x prerelease line (`0.3.0-preview.8`) needs a `major`, because a `minor`
   stays inside the caret range; with the hold, that waits for the unit's 1.0 window.
-- The tracks (Python, Botcore, Rust, C++) record a break as a `### Breaking changes` entry, and
-  nothing ties that entry to a `major` bump; a fragment cannot take a track to 1.0 either. No
-  track is at 1.0 today; before one is, a breaking entry there should require `major`.
 - `lastMajor.date` is written by the version step or by hand and is not compared with the release
   tag.
 - `scripts/release-control.mjs`, whose `version` command refuses a held major and closes a spent
