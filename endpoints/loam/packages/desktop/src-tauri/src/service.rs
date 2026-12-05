@@ -417,11 +417,48 @@ pub fn render_xdg_desktop(
 }
 
 /// Test-only service directory, active ONLY when `LOAM_DESKTOP_DATA_DIR` is also set (amendment 6.3).
+#[cfg(not(test))]
 pub fn test_service_dir(custom_data_dir: Option<&Path>) -> Option<PathBuf> {
     custom_data_dir?;
     std::env::var_os(TEST_SERVICE_DIR_ENV)
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
+}
+
+/// In this crate's unit tests every service call is redirected to the directory set by
+/// [`with_test_service_dir`], whatever the environment says. A unit test that reaches a service
+/// call without one panics, so no unit test can register a real login item (a `systemd --user`
+/// unit, a LaunchAgent, an XDG Autostart entry or a `Run` value) on the host running it (#4256).
+#[cfg(test)]
+pub fn test_service_dir(_custom_data_dir: Option<&Path>) -> Option<PathBuf> {
+    let dir = UNIT_TEST_SERVICE_DIR.with(|dir| dir.borrow().clone());
+    Some(dir.unwrap_or_else(|| {
+        panic!(
+            "a unit test reached a plugin service call outside service::with_test_service_dir; \
+             it would register a real login service on this host"
+        )
+    }))
+}
+
+#[cfg(test)]
+thread_local! {
+    static UNIT_TEST_SERVICE_DIR: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` with this thread's service calls writing their descriptors into `dir` (unit tests only).
+#[cfg(test)]
+pub(crate) fn with_test_service_dir<R>(dir: &Path, f: impl FnOnce() -> R) -> R {
+    struct Reset(Option<PathBuf>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            let previous = self.0.take();
+            UNIT_TEST_SERVICE_DIR.with(|dir| *dir.borrow_mut() = previous);
+        }
+    }
+    let previous = UNIT_TEST_SERVICE_DIR.with(|cell| cell.replace(Some(dir.to_path_buf())));
+    let _reset = Reset(previous);
+    f()
 }
 
 /// Parameters required to register, start, stop, or unregister a plugin's login service.

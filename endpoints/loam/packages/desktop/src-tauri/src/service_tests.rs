@@ -193,3 +193,32 @@ fn p5_s9_4_systemd_live_state_parser_distinguishes_offline_from_running() {
     assert!(!is_live_systemd_state(""));
     assert!(!is_live_systemd_state("Failed to connect to bus\n"));
 }
+
+#[test]
+#[should_panic(expected = "outside service::with_test_service_dir")]
+fn a_unit_test_never_reaches_a_real_login_service() {
+    // #4256: a unit test that reaches a service call without a test folder panics before it can
+    // register a `systemd --user` unit, a LaunchAgent or a `Run` value on the host.
+    let _ = test_service_dir(None);
+}
+
+#[test]
+fn with_test_service_dir_redirects_only_inside_its_closure() {
+    let outer = tempfile::tempdir().unwrap();
+    let inner = tempfile::tempdir().unwrap();
+    with_test_service_dir(outer.path(), || {
+        with_test_service_dir(inner.path(), || {
+            assert_eq!(test_service_dir(None).as_deref(), Some(inner.path()));
+        });
+        assert_eq!(test_service_dir(None).as_deref(), Some(outer.path()));
+    });
+    assert!(std::panic::catch_unwind(|| test_service_dir(None)).is_err());
+}
+
+#[test]
+#[should_panic(expected = "outside service::with_test_service_dir")]
+fn a_service_entry_point_without_a_test_folder_panics_before_touching_the_host() {
+    // The guard holds at an entry point too, not only at `test_service_dir` itself (#4256).
+    let data = tempfile::tempdir().unwrap();
+    let _ = stop_service(data.path(), None, "mail");
+}

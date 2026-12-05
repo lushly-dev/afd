@@ -165,7 +165,10 @@ pub trait DocumentStore: Send + Sync {
         reader: &ReaderFilter,
     ) -> Result<Option<Record>>;
 
-    /// Readable records of one namespace and kind ordered by id, after `after`.
+    /// Readable records of one namespace and kind ordered by id, after `after`. The order is the
+    /// ids' bytes (v4 conformance's `exactness::ids_order_by_their_bytes` checks it), which
+    /// callers rely on: the sources plugin reads a collection's sync shards as the run of ids
+    /// after `<collection>/`.
     ///
     /// # Errors
     /// `Invalid` for a bad limit, `Busy`, `Corrupt`, `Io`.

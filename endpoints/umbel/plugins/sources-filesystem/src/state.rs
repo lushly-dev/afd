@@ -20,6 +20,8 @@ const SHARD_KIND: &str = "sync-shard";
 const STATE_KIND: &str = "sync-state";
 /// How many shards a collection's state is split into.
 const SHARDS: usize = 256;
+/// One page of a collection's shards: all of them at once.
+const SHARDS_PER_PAGE: u32 = 256;
 
 /// What was seen of one file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -179,11 +181,41 @@ fn decode(body: &Value, into: &mut BTreeMap<String, Entry>) -> Option<()> {
 impl State {
     /// Read every shard of `collection`. A shard that does not read is treated as empty, which
     /// makes the next sync read its files again.
+    ///
+    /// The shards are listed, not fetched one id at a time: a collection keeps only the shards
+    /// its files hash to, and 256 lookups per collection made a small sync take seconds, past
+    /// the call's deadline on a loaded machine (#4109). Both stores list a kind in byte order of
+    /// id, so `collection`'s shards are the run that follows `"<collection>/"`. A page can still
+    /// carry the next collection's shards, which are read and dropped, so a record of another
+    /// collection that does not read can fail this load too.
     pub(crate) fn load(cx: &Cx, space: &str, collection: &str) -> Result<Self, HostError> {
+        let prefix = format!("{collection}/");
         let mut files = BTreeMap::new();
-        for shard in 0..SHARDS {
-            if let Some(record) = cx.record_get(space, SHARD_KIND, &shard_id(collection, shard))? {
-                let _ = decode(&record.body, &mut files);
+        let mut after = prefix.clone();
+        loop {
+            let page = cx.record_list(space, SHARD_KIND, Some(&after), SHARDS_PER_PAGE)?;
+            let mut past = false;
+            for record in &page.items {
+                let Some(shard) = record.id.strip_prefix(&prefix) else {
+                    past = true;
+                    break;
+                };
+                if shard.len() == 2
+                    && shard
+                        .bytes()
+                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+                {
+                    let _ = decode(&record.body, &mut files);
+                }
+                // `ff` is the last shard id, so nothing after it is this collection's.
+                if shard == "ff" {
+                    past = true;
+                    break;
+                }
+            }
+            match page.next {
+                Some(next) if !past => after = next,
+                _ => break,
             }
         }
         Ok(Self {
