@@ -1166,6 +1166,13 @@ pub(super) const MIGRATIONS: &[&str] = &[
     DROP TABLE refetch;
     ALTER TABLE refetch_metadata RENAME TO refetch;
     ",
+    // 27: the reply an attempt sent, found by its attempt (step F7h's follow-up,
+    // #4135): `mail-status` names the reply beside each reply set's attempt of
+    // unknown outcome, and settling one finds its reply, both by `outbound_id`.
+    "
+    CREATE INDEX replyset_reply_outbound ON replyset_reply (outbound_id)
+        WHERE outbound_id IS NOT NULL;
+    ",
 ];
 
 /// Brings `connection` to the newest schema, one migration and one

@@ -1393,6 +1393,8 @@ mod selections_tests;
 #[cfg(test)]
 mod senders_tests;
 #[cfg(test)]
+mod settle_tests;
+#[cfg(test)]
 mod stories_tests;
 #[cfg(test)]
 mod test_mail;
