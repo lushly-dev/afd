@@ -1,8 +1,8 @@
 //! `knowledge-approve` and `knowledge-reject` over MCP through the approval relay (phase 5 step 6;
 //! sections 7.3 and 7.4, owner decision 7, D116): end to end with the kit, a person decides on the
 //! person page, after a fresh login with user verification, what the preview shows, and the
-//! client's retry runs the decision once. Proposal version 3 records `decision.channel =
-//! "mcp-elicitation"` and the `verified` assurance.
+//! client's retry runs the decision once. Proposal version 4 (version 3's shape for a `verified`
+//! login) records `decision.channel = "mcp-elicitation"` and the `verified` assurance.
 //!
 //! Every check of a terminal decision holds: an area must set `approve_over_mcp`; the person must
 //! be one of its approvers and read the target; self-approval is refused through the person's
@@ -97,7 +97,7 @@ async fn a_person_approves_over_mcp_on_the_page_and_the_proposal_is_applied_once
     let pending = stored(r.dir(), "alpha", &id).body;
     let change_hash = pending["changeHash"].as_str().unwrap();
     assert!(
-        page.contains(&format!("Proposal {id} (version 3), pending")),
+        page.contains(&format!("Proposal {id} (version 4), pending")),
         "{page}"
     );
     assert!(
@@ -127,11 +127,11 @@ async fn a_person_approves_over_mcp_on_the_page_and_the_proposal_is_applied_once
     // What was applied is what the page showed: the proposal's own content, by its hash.
     assert_eq!(r.file("alpha/handbook/runbook.md"), UPDATED);
 
-    // Proposal version 3: the person decided over MCP, verified on the person page.
+    // Proposal version 4: the person decided over MCP, verified on the person page.
     let record = stored(r.dir(), "alpha", &id);
     let body = &record.body;
-    assert_valid("proposal.v3", body);
-    assert_eq!(body["version"], 3);
+    assert_valid("proposal.v4", body);
+    assert_eq!(body["version"], 4);
     assert_eq!(body["state"], "applied");
     assert_eq!(body["changeHash"], change_hash);
     let decision = &body["decision"];
@@ -259,7 +259,7 @@ async fn a_person_rejects_over_mcp_and_a_declined_rejection_changes_nothing() {
     );
     assert_eq!(ran["data"]["rejected"], true, "{ran}");
     let body = stored(r.dir(), "alpha", &id).body;
-    assert_valid("proposal.v3", &body);
+    assert_valid("proposal.v4", &body);
     assert_eq!(body["state"], "rejected");
     assert_eq!(body["decision"]["channel"], "mcp-elicitation");
     assert_eq!(body["decision"]["by"]["id"], "corp/ada");
@@ -454,7 +454,7 @@ async fn an_area_that_allows_self_approval_records_it_over_mcp_too() {
     );
     assert_eq!(ran["data"]["applied"], true, "{ran}");
     let body = stored(r.dir(), "alpha", &legacy).body;
-    assert_valid("proposal.v3", &body);
+    assert_valid("proposal.v4", &body);
     assert_eq!(body["exception"], "self-approval");
     assert_eq!(body["decision"]["channel"], "mcp-elicitation");
 }
@@ -1044,7 +1044,7 @@ async fn through_a_gateway_the_person_decides_on_the_direct_listener_with_a_phis
     );
     assert_eq!(ran["data"]["applied"], true, "{ran}");
     let body = stored(g.dir.path(), "alpha", &id).body;
-    assert_valid("proposal.v3", &body);
+    assert_valid("proposal.v4", &body);
     assert_eq!(body["decision"]["channel"], "mcp-elicitation");
     assert_eq!(body["decision"]["by"]["id"], "corp/ada");
     assert_eq!(body["decision"]["assurance"]["acr"], "phr");
@@ -1382,7 +1382,7 @@ async fn a_draft_of_the_persons_legacy_memory_is_self_approval_over_mcp() {
     );
     assert_eq!(ran["data"]["applied"], true, "{ran}");
     let body = stored(r.dir(), "main", &ids[0]).body;
-    assert_valid("proposal.v3", &body);
+    assert_valid("proposal.v4", &body);
     assert_eq!(body["exception"], Value::Null);
     assert_eq!(body["decision"]["by"]["id"], "corp/cy");
 }

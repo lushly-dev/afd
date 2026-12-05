@@ -5,7 +5,7 @@
 //!   `approve_over_mcp`. ada's client is sent one URL-mode elicitation and no form, and is asked
 //!   again while the decision is pending. ada logs in on the person page with the `acr` and user
 //!   verification (a password alone is refused), sees the preview and approves on one process;
-//!   the retry through the other applies the proposal (version 3, `mcp-elicitation`, `verified`).
+//!   the retry through the other applies the proposal (version 4, `mcp-elicitation`, `verified`).
 //!   cy, the enterprise-managed user, confirms a memory record the same way. Each of the section's
 //!   refusals is checked, and at the command line `idp/ada` approves at a terminal and is refused
 //!   a draft of `human:ada`'s legacy memory as self-approval.
@@ -337,7 +337,7 @@ async fn approval_over_mcp() {
     // process 0.
     let page = decide_on(&deployment, &prompt, "ada", "approve", 0).await;
     assert!(
-        page.contains(&format!("Proposal {id} (version 3), pending")),
+        page.contains(&format!("Proposal {id} (version 4), pending")),
         "{page}"
     );
     assert!(page.contains("<code>knowledge-approve</code>"), "{page}");
@@ -411,9 +411,9 @@ async fn approval_over_mcp() {
         std::fs::read_to_string(deployment.path(FILE)).unwrap(),
         updated(1)
     );
-    // Proposal version 3: decided over MCP, verified on the person page, in the namespace `idp`.
+    // Proposal version 4: decided over MCP, verified on the person page, in the namespace `idp`.
     let applied = proposal(&deployment, &ada, &id).await;
-    assert_eq!(applied["version"], 3, "{applied}");
+    assert_eq!(applied["version"], 4, "{applied}");
     assert_eq!(applied["state"], "applied", "{applied}");
     let decision = &applied["decision"];
     assert_eq!(decision["channel"], "mcp-elicitation", "{applied}");

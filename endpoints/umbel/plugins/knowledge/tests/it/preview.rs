@@ -166,7 +166,7 @@ async fn the_preview_shows_what_is_decided() {
     let id = proposal["id"].as_str().unwrap();
     let text = preview(&fx, id).await;
     for wanted in [
-        format!("Proposal {id} (version 3), pending"),
+        format!("Proposal {id} (version 4), pending"),
         "  op: update".to_owned(),
         "  document: handbook/runbook".to_owned(),
         "  area: handbook".to_owned(),
@@ -408,7 +408,7 @@ async fn the_command_line_shows_the_preview_before_approves_and_rejects_prompts(
     assert_eq!(console.order(), ["show", "ask"]);
     let shown = console.shown().concat();
     assert!(
-        shown.contains(&format!("> Proposal {id} (version 3), pending\n")),
+        shown.contains(&format!("> Proposal {id} (version 4), pending\n")),
         "{shown}"
     );
     assert!(
@@ -471,5 +471,5 @@ async fn the_command_line_shows_the_preview_before_approves_and_rejects_prompts(
         )
         .await;
     assert_eq!(code(&again), "PROPOSAL_STATE_INVALID", "{again}");
-    assert!(console.shown().concat().contains("(version 3), applied"));
+    assert!(console.shown().concat().contains("(version 4), applied"));
 }
