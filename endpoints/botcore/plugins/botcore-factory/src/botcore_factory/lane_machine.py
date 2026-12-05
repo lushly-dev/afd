@@ -129,6 +129,27 @@ def _has_foreign_runs(machine_data: dict[str, Any], lane_runs: list[str]) -> boo
     return bool(isinstance(total, int) and total > len(known))
 
 
+def _seconds_left(step: Step, machine_data: dict[str, Any]) -> float | None:
+    """Seconds until the machine's ``expiresAt``, negative once past; None when it keeps none."""
+    raw = machine_data.get("expiresAt")
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        # The clock now, not the tick's start: a tick's checkout and folds take time (#4321).
+        return (parse_time(raw) - step.world.clock.now()).total_seconds()
+    except ValueError:
+        return None
+
+
+def run_seconds(steps: list[dict[str, Any]], config: Any) -> int | None:
+    """The longest a run of ``steps`` may take: the sum of their Loam OS step timeouts."""
+    try:
+        translated = loam_os.translate_steps(steps, config)
+    except WorldError:
+        return None  # start_run raises the same refusal as lane trouble.
+    return sum(int(item["timeoutSeconds"]) for item in translated)
+
+
 def check_branch_toolchains(
     step: Step, entry: dict[str, Any], path: str, changed: list[str]
 ) -> bool:
@@ -210,9 +231,20 @@ def _destroy_or_hold(
 
 
 def _reuse_existing_machine(
-    step: Step, holder: dict[str, Any], host: LoamOsHost, *, branch: str, existing_id: str
+    step: Step,
+    holder: dict[str, Any],
+    host: LoamOsHost,
+    *,
+    branch: str,
+    existing_id: str,
+    run_seconds: int | None = None,
 ) -> tuple[str | None, bool]:
     """Check whether ``existing_id`` can be reused warm.
+
+    A machine that ran the lane's run is reused only while its ``expiresAt`` is more than
+    ``run_seconds`` ahead, and one still unused (held across a refused start) only while it has
+    not expired: one past it is the reaper's, and ``run-start`` refuses it (``MACHINE_EXPIRED``,
+    lushly-dev/afd#4321), so it is destroyed and a new one made instead.
 
     Returns ``(machine_id, held)``: when ``held`` is True, caller must stop and retry later;
     when ``machine_id`` is non-None, caller reuses it; otherwise caller creates a fresh machine.
@@ -229,13 +261,22 @@ def _reuse_existing_machine(
     state = machine_obj.get("state") if isinstance(machine_obj, dict) else None
     if got.success and state == "ready" and isinstance(machine_obj, dict):
         lane_runs = [str(r) for r in (holder.get("laneRuns") or [])]
-        if not _has_foreign_runs(machine_obj, lane_runs):
+        left = _seconds_left(step, machine_obj)
+        # A machine that ran the lane's run is kept warm only while the next run fits its time;
+        # one held unused across a refused start is kept while it has not expired, so a
+        # retried start does not replace it every tick.
+        margin = (run_seconds or 0) if lane_runs else 0
+        expiring = left is not None and left <= margin
+        if not expiring and not _has_foreign_runs(machine_obj, lane_runs):
             holder.pop("machineHoldSince", None)
             return existing_id, False
-        # A cell or another caller ran in our machine: never judge what they built.
-        if not _destroy_or_hold(step, holder, host, existing_id, "foreign-run"):
+        # A cell or another caller ran in our machine: never judge what they built. And one
+        # that would expire before the run could end is the reaper's to destroy (#4321).
+        why = "machine-expiring" if expiring else "foreign-run"
+        if not _destroy_or_hold(step, holder, host, existing_id, why):
             return None, True
-        step.actions.append(f"replaced machine {existing_id} for {branch} (foreign run)")
+        detail = "expires before the run could end" if expiring else "foreign run"
+        step.actions.append(f"replaced machine {existing_id} for {branch} ({detail})")
     elif (
         got.success
         and state in ("broken", "busy")
@@ -247,16 +288,68 @@ def _reuse_existing_machine(
     return None, False
 
 
+def _release_expired_hold(
+    step: Step, holder: dict[str, Any], host: LoamOsHost, res: HostCallResult
+) -> bool | None:
+    """Answer ``MACHINE_HELD`` on the branch's machine when it is past its ``expiresAt``.
+
+    Such a machine is the reaper's: its container's removal can outlive the reaper's call and
+    leave a stop refused as "marked for removal" held (lushly-dev/afd#4321). An unforced
+    ``machine-destroy``, the release Loam OS documents, releases the hold only once it confirms
+    the container gone. Returns True when it did (create again), False when the branch is held
+    to ask again later (the removal still running), and None when the hold is not this case
+    or the destroy could not confirm it: the caller pauses for an operator.
+    """
+    machine_id = res.error_details.get("machineId")
+    if not isinstance(machine_id, str) or not machine_id:
+        return None
+    try:
+        got = host.machine_get(machine_id)
+    except WorldError as exc:
+        _hold_or_trouble(step, holder, f"machine-get {machine_id}: {exc}")
+        return False
+    machine_obj = got.data.get("machine") if got.success else None
+    left = _seconds_left(step, machine_obj) if isinstance(machine_obj, dict) else None
+    if left is None or left > 0:
+        return None
+    try:
+        destroyed = host.machine_destroy(machine_id, reason="held-expired")
+    except WorldError as exc:
+        _hold_or_trouble(step, holder, f"machine-destroy {machine_id}: {exc}")
+        return False
+    if destroyed.success and destroyed.data.get("destroyed") is not False:
+        step.actions.append(f"released held expired machine {machine_id} (container gone)")
+        return True
+    if not destroyed.success and destroyed.error_code in _HOLD_CODES:
+        _hold_or_trouble(step, holder, f"held machine {machine_id}: {_result_detail(destroyed)}")
+        return False
+    return None
+
+
 def ensure_machine(
-    step: Step, holder: dict[str, Any], *, branch: str, newly_seated: bool
+    step: Step,
+    holder: dict[str, Any],
+    *,
+    branch: str,
+    newly_seated: bool,
+    run_seconds: int | None = None,
 ) -> str | None:
-    """Ensure ``holder`` has a clean Loam OS machine, returning its id or None when held."""
+    """Ensure ``holder`` has a clean Loam OS machine, returning its id or None when held.
+
+    ``run_seconds`` is the longest the coming run may take: a warm machine that expires
+    sooner is replaced, not reused (lushly-dev/afd#4321).
+    """
     host = require_host(step.world)
     repo = _repo_key(step)
     existing_id = holder.get("machineId")
     if isinstance(existing_id, str) and existing_id:
         reused, held = _reuse_existing_machine(
-            step, holder, host, branch=branch, existing_id=existing_id
+            step,
+            holder,
+            host,
+            branch=branch,
+            existing_id=existing_id,
+            run_seconds=run_seconds,
         )
         if held or reused is not None:
             return reused
@@ -310,6 +403,12 @@ def ensure_machine(
                 return None
             step.actions.append(f"destroyed stale machine {stale_id} for {branch} (ALREADY_EXISTS)")
             continue
+        if code == "MACHINE_HELD" and attempt == 0:
+            released = _release_expired_hold(step, holder, host, created)
+            if released is False:
+                return None
+            if released:
+                continue
         if code in _HOLD_CODES:
             _hold_or_trouble(step, holder, _result_detail(created))
             return None
@@ -368,10 +467,13 @@ def start_run(
     if code in _HOLD_CODES:
         _hold_or_trouble(step, holder, _result_detail(started))
         return None
-    if code == "MACHINE_NOT_READY":
-        destroy_machine(step.world, holder, reason="machine-not-ready", force=True)
+    if code in ("MACHINE_NOT_READY", "MACHINE_EXPIRED"):
+        # A machine past its expiresAt is the reaper's (lushly-dev/afd#4321): like one that is
+        # not ready, it is destroyed and the branch validated again in a new one, never a pause.
+        reason = "machine-expired" if code == "MACHINE_EXPIRED" else "machine-not-ready"
+        destroy_machine(step.world, holder, reason=reason, force=True)
         if "branch" in holder:
-            step.requeue(holder, "machine-not-ready", detail=_result_detail(started))
+            step.requeue(holder, reason, detail=_result_detail(started))
         return None
     if code == "HEAD_NOT_FOUND":
         # Key on the immutable queued head + base, never folded.head (which changes on retry).

@@ -719,7 +719,11 @@ class Step(Merging, Coverage):
             )
         raw_steps.append({"label": "validate", "args": list(self.config.validate_command or [])})
         machine_id = lane_machine.ensure_machine(
-            self, entry, branch=branch, newly_seated=not bool(entry.get("machineId"))
+            self,
+            entry,
+            branch=branch,
+            newly_seated=not bool(entry.get("machineId")),
+            run_seconds=lane_machine.run_seconds(raw_steps, self.config),
         )
         if machine_id is None:
             return False

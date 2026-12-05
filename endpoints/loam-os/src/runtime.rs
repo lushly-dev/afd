@@ -55,6 +55,10 @@ const MISSING: [&str; 4] = [
     "no container with name or id",
 ];
 
+/// What the error line says when the container is already being removed: Docker's restart
+/// refusal, and a second removal's ("removal of container ... is already in progress") (#4321).
+const REMOVING: [&str; 2] = ["marked for removal", "is already in progress"];
+
 /// Why the runtime did not do what it was asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeError {
@@ -68,6 +72,8 @@ pub struct RuntimeError {
     /// The warning's code when nothing was stopped because the container is not this
     /// workspace's ([`stop_container`]).
     warning: Option<&'static str>,
+    /// Whether the container is already being removed ([`Self::is_removing`]).
+    removing: bool,
 }
 
 impl RuntimeError {
@@ -78,6 +84,7 @@ impl RuntimeError {
             missing: false,
             foreign: false,
             warning: None,
+            removing: false,
         }
     }
 
@@ -85,10 +92,8 @@ impl RuntimeError {
     /// does not exist ([`Self::is_missing`]).
     pub fn missing(message: impl Into<String>) -> Self {
         Self {
-            message: message.into(),
             missing: true,
-            foreign: false,
-            warning: None,
+            ..Self::new(message)
         }
     }
 
@@ -96,10 +101,8 @@ impl RuntimeError {
     /// not the workspace's, after which nothing it made for it is left ([`Self::is_foreign`]).
     pub fn foreign(message: impl Into<String>) -> Self {
         Self {
-            message: message.into(),
-            missing: false,
             foreign: true,
-            warning: None,
+            ..Self::new(message)
         }
     }
 
@@ -107,10 +110,8 @@ impl RuntimeError {
     /// with the warning's `code` ([`Self::warning`]).
     pub fn not_ours(code: &'static str, message: impl Into<String>) -> Self {
         Self {
-            message: message.into(),
-            missing: false,
-            foreign: false,
             warning: Some(code),
+            ..Self::new(message)
         }
     }
 
@@ -130,6 +131,21 @@ impl RuntimeError {
     /// as opposed to not answering at all.
     pub fn is_missing(&self) -> bool {
         self.missing
+    }
+
+    /// An error saying `message`, the container already being removed ([`Self::is_removing`]).
+    pub fn removing(message: impl Into<String>) -> Self {
+        Self {
+            removing: true,
+            ..Self::new(message)
+        }
+    }
+
+    /// Whether the runtime refused because the container is already being removed (Docker's
+    /// "marked for removal" and "removal of container ... is already in progress"): it is on its
+    /// way out, and an inspection that answers it missing confirms it gone (#4321).
+    pub fn is_removing(&self) -> bool {
+        self.removing
     }
 }
 
@@ -677,6 +693,10 @@ impl CliRuntime {
                 missing: MISSING.iter().any(|phrase| lower.contains(phrase)),
                 foreign: false,
                 warning: None,
+                removing: {
+                    let first = first.to_ascii_lowercase();
+                    first.contains("container") && REMOVING.iter().any(|p| first.contains(p))
+                },
             }
         }
     }

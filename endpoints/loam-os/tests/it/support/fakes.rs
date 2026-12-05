@@ -170,6 +170,9 @@ struct RuntimeState {
     stops_to_drop: usize,
     /// Whether the next stop from outside finds its container gone (removed since it was seen).
     vanish_on_stop: bool,
+    /// Whether the next stop from outside is refused because the container is being removed,
+    /// the removal then finishing (#4321).
+    removed_on_stop: bool,
     /// An object, and the call it is made by, that another host makes just before this host's
     /// first volume create: a name taken between a draw's look and its make.
     planted_volume: Option<(String, String)>,
@@ -873,6 +876,12 @@ impl FakeRuntime {
         locked(&self.state).vanish_on_stop = true;
     }
 
+    /// Refuse the next stop from outside as Docker refuses a restart of a container another call
+    /// is removing ("marked for removal"), the removal finishing as it answers (#4321).
+    pub(crate) fn remove_at_the_next_stop(&self) {
+        locked(&self.state).removed_on_stop = true;
+    }
+
     /// Have another host make the volume `name`, by its call `dispatch`, just before this host's
     /// next volume create.
     pub(crate) fn plant_a_volume_before_the_next_create(&self, name: &str, dispatch: &str) {
@@ -1541,6 +1550,17 @@ impl Runtime for FakeRuntime {
         }
         if let Some(message) = &state.stop_error {
             return Err(RuntimeError::new(message.clone()));
+        }
+        if state.removed_on_stop {
+            state.removed_on_stop = false;
+            state.containers.retain(|_, found| found.id != owned.id());
+            drop(state);
+            self.wake.notify_all();
+            return Err(RuntimeError::removing(format!(
+                "`docker restart -t 0 {}` exited with exit status: 1: Error response from daemon: Cannot restart container {}: container is marked for removal and cannot be started",
+                owned.id(),
+                owned.id()
+            )));
         }
         // By the inspected id, found after any hold above: a container made at the name since
         // the inspection is another, with an id of its own.

@@ -465,6 +465,46 @@ async fn a_retried_run_stop_never_restarts_a_container_from_before_the_workspace
 }
 
 #[tokio::test]
+async fn a_rebuild_whose_stop_finds_the_container_removed_leaves_its_machine_broken() {
+    // #4321, from review: the rebuild stops what a busy machine with no run in flight left. When
+    // that restart is refused for a removal that then finishes, the container is gone: the
+    // machine is broken, never ready with no container.
+    let seeded = fixture::seed(&fixture::read("host"));
+    seeded.started().await;
+    let machine = ok(
+        &seeded.host,
+        "machine-create",
+        json!({ "repository": "example-repo", "for": "fix/rebuild-removing" }),
+    )
+    .await["machine"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut record = seeded.records.machine(&machine).unwrap().unwrap();
+    record.state = MachineState::Busy;
+    seeded.records.put_machine(&record).unwrap();
+    let container = record.container.clone().unwrap();
+    let restarted = fixture::seed_restarted(&left_over(), seeded.records.snapshot(), |runtime| {
+        runtime.hold_container(&container, &record.id, 0);
+        for volume in record.volumes.values() {
+            runtime.hold_volume(volume, &record.id, 0);
+        }
+        runtime.remove_at_the_next_stop();
+    });
+    restarted.started().await;
+    let after = restarted.records.machine(&machine).unwrap().unwrap();
+    assert_eq!(after.state, MachineState::Broken, "{after:?}");
+    assert!(
+        after
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("no longer has its container")),
+        "{after:?}"
+    );
+    assert!(!after.stop_pending, "{after:?}");
+}
+
+#[tokio::test]
 async fn a_rebuild_whose_inspection_fails_keeps_the_run_and_tries_again() {
     // A run left running by a host that restarted, on its own container, which the runtime then
     // cannot inspect while it answers.
@@ -1362,6 +1402,114 @@ async fn a_step_whose_machine_stopped_under_it_is_never_the_branchs_failure() {
     let machine =
         ok(&seeded.host, "machine-get", json!({ "id": machine })).await["machine"].clone();
     assert_eq!(machine["state"], "ready", "{machine}");
+}
+
+#[tokio::test]
+async fn a_stop_refused_because_the_container_is_being_removed_holds_nothing_once_it_is_gone() {
+    // #4321: the reaper's removal of an expired machine's container outlived its call, and a run
+    // started in the machine meanwhile. Its step ended as the container went, and the host's own
+    // stop, which restarts the container, was refused: "marked for removal". Once an inspection
+    // answers the container missing, nothing of the run can run on: the stop is confirmed, not
+    // held for an operator, and the machine can be replaced.
+    let seeded = fixture::seed(&fixture::read("host"));
+    seeded.started().await;
+    let machine = ok(
+        &seeded.host,
+        "machine-create",
+        json!({ "repository": "example-repo", "for": "fix/removing" }),
+    )
+    .await["machine"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    seeded.runtime.script(
+        &format!("loam-os-{machine}"),
+        [StepScript {
+            hangs: true,
+            ..StepScript::default()
+        }],
+    );
+    let run = ok(
+        &seeded.host,
+        "run-start",
+        json!({ "machine": machine, "head": PASSES, "steps": [{ "label": "validate", "args": ["pnpm", "verify"], "network": "none", "timeoutSeconds": 600 }] }),
+    )
+    .await["run"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    seeded.runtime.release_steps_to_hang();
+    assert!(
+        tokio::task::spawn_blocking({
+            let runtime = std::sync::Arc::clone(&seeded.runtime);
+            move || runtime.wait_for_a_hang(Duration::from_secs(10))
+        })
+        .await
+        .unwrap()
+    );
+    // The container stops under the step, and the next restart is refused as the removal ends.
+    seeded.runtime.remove_at_the_next_stop();
+    seeded.runtime.restart_engine();
+    eventually("the run is settled as lost", || {
+        seeded
+            .records
+            .run(&run)
+            .unwrap()
+            .is_some_and(|run| run.state.is_final())
+    })
+    .await;
+    let lost = ok(&seeded.host, "run-get", json!({ "id": run })).await["run"].clone();
+    assert_eq!(lost["state"], "lost", "{lost}");
+    assert_eq!(lost["reason"], LOST_TO_MACHINE, "{lost}");
+    assert!(
+        lost.get("stopUnconfirmed").is_none_or(Value::is_null),
+        "{lost}"
+    );
+    let got = ok(&seeded.host, "machine-get", json!({ "id": machine })).await["machine"].clone();
+    assert_ne!(got["held"], json!(true), "{got}");
+    let record = seeded.records.machine(&machine).unwrap().unwrap();
+    assert!(!record.stop_pending, "{got}");
+    // Its container is gone: broken, never ready with nothing to run in.
+    assert_eq!(record.state, MachineState::Broken, "{got}");
+    // So the branch's machine can be replaced: no MACHINE_HELD.
+    ok(&seeded.host, "machine-destroy", json!({ "id": machine })).await;
+    ok(
+        &seeded.host,
+        "machine-create",
+        json!({ "repository": "example-repo", "for": "fix/removing" }),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_start_whose_restart_finds_the_container_being_removed_starts_nothing() {
+    // #4321, from review: `run-start` restarts a machine's stopped container before a run. When
+    // that restart is refused because the container is being removed, and the removal then
+    // finishes, the container is gone: the start refuses as for any gone container.
+    let seeded = fixture::seed(&fixture::read("host"));
+    seeded.started().await;
+    let machine = ok(
+        &seeded.host,
+        "machine-create",
+        json!({ "repository": "example-repo", "for": "fix/start-removing" }),
+    )
+    .await["machine"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    seeded.runtime.restart_engine();
+    seeded.runtime.remove_at_the_next_stop();
+    let refused = call(
+        &seeded.host,
+        "run-start",
+        json!({ "machine": machine, "head": PASSES, "steps": [{ "label": "validate", "args": ["pnpm", "verify"], "network": "none", "timeoutSeconds": 600 }] }),
+    )
+    .await;
+    let error = refused.error.expect("refused");
+    assert_eq!(error.code, "MACHINE_NOT_READY", "{error:?}");
+    let got = ok(&seeded.host, "machine-get", json!({ "id": machine })).await["machine"].clone();
+    assert_eq!(got["runsTotal"], 0, "{got}");
+    assert_eq!(got["state"], "broken", "{got}");
 }
 
 #[tokio::test]

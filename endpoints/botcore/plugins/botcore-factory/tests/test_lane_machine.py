@@ -908,6 +908,213 @@ def test_warm_machine_reused_for_lane_rerun_but_replaced_on_foreign_run(make_run
     assert entry2["machineId"] == "mach-2"
 
 
+def _now(run) -> datetime:
+    raw = run.world_data().get("now", "2030-01-01T00:00:00Z")
+    return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+
+
+def _iso(at: datetime) -> str:
+    return at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def test_main_moved_rerun_replaces_a_warm_machine_that_expires_before_the_run_could_end(
+    make_run, tmp_path: Path
+):
+    # lushly-dev/afd#4321: the warm machine of a run that passed after its expiresAt was reused
+    # for the main-moved rerun, and the reaper removed its container under the new run.
+    run = make_run("running")
+    host = FakeLoamOsHost(tmp_path)
+    _step_machine(run, host)
+    assert run.state()["queue"][0]["machineId"] == "mach-1"
+    host.machines["mach-1"]["expiresAt"] = _iso(_now(run) - timedelta(hours=1))
+    run.change_world(main={"head": "main-1"}, outcomes={"baseChanged": ["shared.ts"]})
+    _step_machine(run, host, advance=15)
+    assert run.state()["lane"]["paused"] is False
+    assert ("mach-1", "machine-expiring", True) in host.destroyed
+    entry = next(e for e in run.state()["queue"] if e["branch"] == "feat/export-csv")
+    assert entry["machineId"] == "mach-2" and entry["machineRun"] == "run-2"
+
+
+def test_main_moved_rerun_reuses_a_warm_machine_only_while_the_run_fits_its_time(
+    make_run, tmp_path: Path
+):
+    run = make_run("running")
+    host = FakeLoamOsHost(tmp_path)
+    _step_machine(run, host)
+    # Ahead by more than the run may take (the validate step's six hours): reused warm.
+    host.machines["mach-1"]["expiresAt"] = _iso(_now(run) + timedelta(hours=7))
+    run.change_world(main={"head": "main-1"}, outcomes={"baseChanged": ["shared.ts"]})
+    _step_machine(run, host, advance=15)
+    entry = next(e for e in run.state()["queue"] if e["branch"] == "feat/export-csv")
+    assert entry["machineId"] == "mach-1" and entry["machineRun"] == "run-2"
+    assert not host.destroyed
+
+    # Ahead of now, but by less than the run may take: replaced.
+    host.machines["mach-1"]["expiresAt"] = _iso(_now(run) + timedelta(hours=2))
+    run.change_world(main={"head": "main-2"}, outcomes={"baseChanged": ["shared.ts"]})
+    _step_machine(run, host, advance=15)
+    assert ("mach-1", "machine-expiring", True) in host.destroyed
+    entry = next(e for e in run.state()["queue"] if e["branch"] == "feat/export-csv")
+    assert entry["machineId"] == "mach-2"
+
+
+def test_an_unused_machine_is_kept_across_refused_starts_while_within_its_time(
+    make_run, tmp_path: Path
+):
+    # From review of #4321: the run's margin is for a warm machine that already ran. A fresh
+    # machine whose start was refused (a hold) is kept while it has not expired, not replaced on
+    # every tick for a two-hour life shorter than a six-hour run.
+    run = make_run("running")
+    with run.store.update("single branch") as state:
+        state["queue"] = state["queue"][:1]
+    host = FakeLoamOsHost(tmp_path)
+    conflict = HostCallResult(
+        success=False, error_code="POLICY_CONFLICT", error_message="another policy runs"
+    )
+    host.start_queue = [conflict, conflict]
+    _step_machine(run, host)
+    host.machines["mach-1"]["expiresAt"] = _iso(_now(run) + timedelta(hours=2))
+    _step_machine(run, host, advance=15)
+    _step_machine(run, host, advance=15)
+    assert not host.destroyed
+    entry = run.state()["queue"][0]
+    assert entry["state"] == "validating" and entry["machineId"] == "mach-1"
+    assert sum(1 for call in host.calls if call[0] == "machine-create") == 1
+
+
+def test_warm_machine_margin_is_read_on_the_clock_when_judged(make_run, tmp_path: Path):
+    # From review of #4321: a tick's checkout and folds take time, so the margin is judged on the
+    # clock when the machine is read, not at the tick's start.
+    run = make_run("running")
+    host = FakeLoamOsHost(tmp_path)
+    _step_machine(run, host)
+    run.change_world(main={"head": "main-1"}, outcomes={"baseChanged": ["shared.ts"]})
+    _advance_clock(run, 15)
+    # One second more than the six-hour validate step at the tick's start.
+    host.machines["mach-1"]["expiresAt"] = _iso(
+        _now(run) + timedelta(seconds=MAX_MACHINE_TIMEOUT_SECONDS + 1)
+    )
+    factory = _machine_factory(run, host)
+    start = factory.world.clock.now()
+    read: list[bool] = []
+    machine_get = host.machine_get
+
+    def get_later(machine_id: str) -> HostCallResult:
+        read.append(True)  # The tick's work so far took a minute.
+        return machine_get(machine_id)
+
+    host.machine_get = get_later  # type: ignore[method-assign]
+
+    class Later:
+        """The tick's start until the machine is read; a minute on after."""
+
+        def now(self) -> datetime:
+            return start + timedelta(minutes=1) if read else start
+
+    factory.world = dataclasses.replace(factory.world, clock=Later())
+    step(factory)
+    assert ("mach-1", "machine-expiring", True) in host.destroyed
+
+
+def test_machine_expired_from_run_start_makes_a_new_machine_without_pausing(
+    make_run, tmp_path: Path
+):
+    run = make_run("running")
+    with run.store.update("single branch") as state:
+        state["queue"] = state["queue"][:1]
+    host = FakeLoamOsHost(tmp_path)
+    host.start_queue = [
+        HostCallResult(
+            success=False,
+            error_code="MACHINE_EXPIRED",
+            error_message="machine `mach-1` passed its expiresAt",
+            error_details={"machine": "mach-1", "expiresAt": "2029-12-31T22:00:00Z"},
+        )
+    ]
+    _step_machine(run, host)
+    assert run.state()["lane"]["paused"] is False
+    assert ("mach-1", "machine-expired", True) in host.destroyed
+    entry = run.state()["queue"][0]
+    assert entry["state"] == "queued" and "machineId" not in entry
+    _step_machine(run, host, advance=15)
+    entry = run.state()["queue"][0]
+    assert entry["state"] == "validating" and entry["machineId"] == "mach-2"
+
+
+def test_machine_held_on_an_expired_machine_is_released_by_destroy_not_a_pause(
+    make_run, tmp_path: Path
+):
+    # lushly-dev/afd#4321: the reaper's removal of an expired machine's container left a stop
+    # refused as "marked for removal" held, and machine-create refused MACHINE_HELD.
+    run = make_run("running")
+    with run.store.update("single branch") as state:
+        state["queue"] = state["queue"][:1]
+    host = FakeLoamOsHost(tmp_path)
+    host.machines["held-1"] = {
+        "id": "held-1",
+        "repository": "example",
+        "for": "feat/export-csv",
+        "state": "broken",
+        "held": True,
+        "expiresAt": _iso(_now(run) - timedelta(minutes=5)),
+        "runs": [],
+    }
+    held = HostCallResult(
+        success=False,
+        error_code="MACHINE_HELD",
+        error_message="machine `held-1` is held for a stop that was not confirmed",
+        error_details={"machineId": "held-1"},
+    )
+    host.create_queue = [held, held]
+    # The removal is still running at the first destroy, and done at the second.
+    host.destroy_queue = [
+        HostCallResult(
+            success=False,
+            error_code="RUNTIME_UNAVAILABLE",
+            error_message="removal of container loam-os-held-1 is already in progress",
+        )
+    ]
+    _step_machine(run, host)
+    assert run.state()["lane"]["paused"] is False
+    assert run.state()["queue"][0]["state"] == "queued"
+    assert ("machine-destroy", {"id": "held-1", "reason": "held-expired", "force": False}) in (
+        host.calls
+    )
+    _step_machine(run, host, advance=15)
+    assert run.state()["lane"]["paused"] is False
+    assert ("held-1", "held-expired", False) in host.destroyed
+    entry = run.state()["queue"][0]
+    assert entry["state"] == "validating" and entry["machineId"] == "mach-1"
+
+
+def test_machine_held_on_a_machine_within_its_time_still_pauses(make_run, tmp_path: Path):
+    run = make_run("running")
+    with run.store.update("single branch") as state:
+        state["queue"] = state["queue"][:1]
+    host = FakeLoamOsHost(tmp_path)
+    host.machines["held-1"] = {
+        "id": "held-1",
+        "repository": "example",
+        "for": "feat/export-csv",
+        "state": "broken",
+        "held": True,
+        "expiresAt": _iso(_now(run) + timedelta(hours=1)),
+        "runs": [],
+    }
+    host.create_queue = [
+        HostCallResult(
+            success=False,
+            error_code="MACHINE_HELD",
+            error_message="machine `held-1` is held for a stop that was not confirmed",
+            error_details={"machineId": "held-1"},
+        )
+    ]
+    _step_machine(run, host)
+    assert run.state()["lane"]["paused"] is True
+    assert "MACHINE_HELD" in run.state()["lane"]["pauseReason"]
+    assert not any(call[0] == "machine-destroy" for call in host.calls)
+
+
 # ---------------------------------------------------------------------------
 # 6. Slot-free destruction, restart adoption, and coverage-in-machine
 # ---------------------------------------------------------------------------

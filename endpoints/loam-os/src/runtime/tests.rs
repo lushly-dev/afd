@@ -177,6 +177,41 @@ fn a_blank_version_is_refused() {
 }
 
 #[test]
+fn an_error_for_a_removal_in_progress_says_so() {
+    // #4321: Docker refuses a restart of a container another call is removing, and a second
+    // removal of it; those errors, and only those, say the container is on its way out. Every
+    // call's error is read alike, so the version call stands in for the restart.
+    let _spawning = spawning();
+    for (line, removing) in [
+        (
+            "Error response from daemon: Cannot restart container cid-1: container is marked for removal and cannot be started",
+            true,
+        ),
+        (
+            "Error response from daemon: removal of container cid-1 is already in progress",
+            true,
+        ),
+        ("Error response from daemon: connection reset", false),
+        (
+            "Error response from daemon: removal of container cid-1 failed: device or resource busy",
+            false,
+        ),
+        (
+            "Error response from daemon: get cid-1: operation is already in progress",
+            false,
+        ),
+    ] {
+        let script = script(
+            &format!("echo '{line}' >&2; exit 1"),
+            &format!("echo {line} 1>&2\nexit /b 1"),
+        );
+        let error = runtime(&script, 5000).version().unwrap_err();
+        assert_eq!(error.is_removing(), removing, "{error:?}");
+        assert!(!error.is_missing(), "{error:?}");
+    }
+}
+
+#[test]
 fn a_failing_program_gives_its_exit_and_first_error_line() {
     let _spawning = spawning();
     let script = script(

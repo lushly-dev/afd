@@ -191,7 +191,8 @@ fn unfinished(error: &impl std::fmt::Display) -> Outcome {
 enum StopFailed {
     /// The runtime went away: nothing is settled on it, and the rebuild is tried again.
     Gone(RuntimeError),
-    /// The engine refused it twice while it answered.
+    /// The engine refused it twice while it answered, or once because the container is still
+    /// being removed past the wait (#4321).
     Refused(RuntimeError),
     /// The hold its first failed try sets could not be written: the rebuild's answer.
     Unwritten(Outcome),
@@ -199,7 +200,8 @@ enum StopFailed {
 
 impl Recover<'_> {
     /// Stop what is left in `container` from outside. A failure is the engine's refusal only when
-    /// the runtime still answers and a second try fails too: one lost connection, the runtime
+    /// the runtime still answers and a second try fails too, or the first found the container
+    /// still being removed past its wait: one lost connection, the runtime
     /// answering again at once, is no refusal. Nor was the first try confirmed, though: `hold`
     /// writes the hold on the run and its machine as soon as a try fails, before the runtime is
     /// asked whether it went away and before any second try, so a host that stops in between
@@ -239,6 +241,12 @@ impl Recover<'_> {
             Try::Failed(error) => error,
         };
         hold(&first).map_err(StopFailed::Unwritten)?;
+        // A removal that outlasted the first try's wait is not waited on again under the
+        // rebuild's lock (#4321): the stop stays held, for a destroy, or a later rebuild that finds
+        // the container gone, to release.
+        if first.is_removing() {
+            return Err(StopFailed::Refused(first));
+        }
         if self.gone() {
             return Err(StopFailed::Gone(first));
         }
@@ -758,7 +766,19 @@ impl Recover<'_> {
                     }
                     machine.stop_pending = true;
                 } else if !held {
-                    machine.state = MachineState::Ready;
+                    // A stop confirmed by the container's going, its restart refused for a
+                    // removal that then finished (#4321), leaves nothing to run in: broken, as
+                    // any machine whose container is gone.
+                    // Its own container, whether this pass stopped it here or for its run above.
+                    let vanished = machine.container.as_deref().is_some_and(|name| {
+                        matches!(self.runtime.running(name), Err(error) if error.is_missing())
+                    });
+                    if vanished {
+                        machine.state = MachineState::Broken;
+                        machine.reason = Some(CONTAINER_GONE.to_owned());
+                    } else {
+                        machine.state = MachineState::Ready;
+                    }
                     machine.settling = None;
                 }
             }
