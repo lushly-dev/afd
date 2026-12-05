@@ -20,6 +20,7 @@ mod index;
 mod index_suite_detects;
 mod lane_conformance;
 mod lane_delete_bytes;
+mod lane_query_direction;
 mod lane_rebuild;
 mod lane_schema;
 mod lane_standing_rows;

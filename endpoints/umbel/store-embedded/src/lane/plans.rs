@@ -12,7 +12,7 @@ use umbel_store::{ReaderFilter, StoreError};
 use super::charge::{CHARGE_OF_SQL, MOST_USE_SQL, USE_SQL};
 use super::find::{and_filters, select};
 use super::matching::{hits_sql, identical_sql, missing_vector_sql, terms_sql, vectors_sql};
-use super::rank::{Scope, counts_sql};
+use super::rank::{QueryDirectionPlan, Scope, Step4, counts_sql};
 use super::reindex::{CHUNK_SQL, FIRST_PUTS_SQL, MISSING_LANE_SQL, VECTOR_BATCH_SQL};
 use super::standing::{affirmations_sql, sources_sql};
 use super::{RECORD_COLUMNS, and_visible};
@@ -113,6 +113,11 @@ impl SqliteStore {
                 exclude: &exclude,
                 view,
                 reader,
+                step4: Step4 {
+                    plan: QueryDirectionPlan::Chosen,
+                    kind_postings: 0,
+                    tokens: 0,
+                },
             };
 
             let mut out = Vec::new();
@@ -182,6 +187,14 @@ impl SqliteStore {
             // 11. candidate lengths
             let lens = scope.lengths_sql(&sample_lanes);
             out.push(("candidate_lengths".to_owned(), explain(&tx, &lens)?));
+
+            // 11b. candidate frequencies by term (#4022)
+            let set = serde_json::Value::from(sample_lanes.to_vec()).to_string();
+            let by_term = scope.postings_sql(&sample_terms, &set);
+            out.push((
+                "candidate_postings_by_term".to_owned(),
+                explain(&tx, &by_term)?,
+            ));
 
             // 12. identical lookup
             let ident = identical_sql(&scope, &key_filters, &[7u8; 32])?;
@@ -323,7 +336,7 @@ mod tests {
         let plans = store
             .explain_lane_plans("notes", &decl, &view, &reader, "stub@0123456789abcdef")
             .expect("plans");
-        assert_eq!(plans.len(), 26);
+        assert_eq!(plans.len(), 27);
 
         let find_plan = |name: &str| -> String {
             plans
@@ -369,6 +382,18 @@ mod tests {
             find_plan("candidate_lengths").contains("SEARCH l USING INTEGER PRIMARY KEY"),
             "{}",
             find_plan("candidate_lengths")
+        );
+        // By term reads `record_terms` by its primary key, a term at a time, and probes the
+        // candidate set, rather than looking each candidate up (#4022).
+        assert!(
+            find_plan("candidate_postings_by_term").contains("SEARCH t USING PRIMARY KEY"),
+            "{}",
+            find_plan("candidate_postings_by_term")
+        );
+        assert!(
+            !find_plan("candidate_postings_by_term").contains("record_terms_by_lane"),
+            "{}",
+            find_plan("candidate_postings_by_term")
         );
         assert!(
             find_plan("pooled_terms").contains("SEARCH t USING INDEX record_terms_by_lane"),

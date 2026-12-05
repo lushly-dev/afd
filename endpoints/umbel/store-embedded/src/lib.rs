@@ -80,6 +80,8 @@ pub use connection::StoreOptions;
 pub use index::{INDEX_SCHEMA_DIR, IndexCheck, IndexInfo, TantivyIndex};
 #[cfg(feature = "store")]
 pub use inspect::StoreCounts;
+#[cfg(feature = "store")]
+pub use lane::QueryDirectionPlan;
 #[cfg(all(feature = "store", feature = "testkit"))]
 pub use lane::{MatchTimings, RebuildTimings};
 #[cfg(feature = "store")]
@@ -195,6 +197,8 @@ pub struct SqliteStore {
     lane_limits: umbel_store::lane::LaneLimits,
     #[cfg(feature = "testkit")]
     rebuild_hook: Option<RebuildHook>,
+    #[cfg(feature = "testkit")]
+    query_direction: QueryDirectionPlan,
 }
 
 /// A point of a record lane's rebuild at which a test acts ([`SqliteStore::with_rebuild_hook`]).
@@ -346,6 +350,8 @@ impl SqliteStore {
             lane_limits: umbel_store::lane::LaneLimits::default(),
             #[cfg(feature = "testkit")]
             rebuild_hook: None,
+            #[cfg(feature = "testkit")]
+            query_direction: QueryDirectionPlan::Chosen,
         })
     }
 
@@ -357,6 +363,28 @@ impl SqliteStore {
     pub fn with_rebuild_hook(mut self, hook: RebuildHook) -> Self {
         self.rebuild_hook = Some(hook);
         self
+    }
+
+    /// This store with step 4 of every match and ranked find read by `plan` rather than by the
+    /// plan the store chooses (records host specification, section 8.2; #4022), so a test can
+    /// hold the two plans to the same answers. Compiled in only with the `testkit` feature.
+    #[cfg(feature = "testkit")]
+    #[must_use]
+    pub fn with_query_direction(mut self, plan: QueryDirectionPlan) -> Self {
+        self.query_direction = plan;
+        self
+    }
+
+    /// How step 4 reads its candidates: chosen a call, unless a test forced a plan.
+    pub(crate) fn query_direction(&self) -> QueryDirectionPlan {
+        #[cfg(feature = "testkit")]
+        {
+            self.query_direction
+        }
+        #[cfg(not(feature = "testkit"))]
+        {
+            QueryDirectionPlan::Chosen
+        }
     }
 
     #[cfg(feature = "testkit")]

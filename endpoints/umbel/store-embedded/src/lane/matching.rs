@@ -37,7 +37,7 @@ use umbel_store::lane::{
 use umbel_store::{ReaderFilter, StoreError, unit_vector};
 
 use super::find::{records, select};
-use super::rank::{Counts, Scope, candidates, within_bound};
+use super::rank::{Counts, Scope, Step4, candidates, within_bound};
 use super::{RECORD_COLUMNS, and_keys, decode_vector, limit_of, refuse_derivation, require_ready};
 use crate::SqliteStore;
 use crate::error::Fail;
@@ -399,16 +399,16 @@ fn prepare_words<'a>(
             tf: *tf,
         }),
     );
+    let postings: u64 = asked.iter().map(|term| counts.df0(term)).sum();
     let mut pool: Vec<Pooled> = scope
-        .held(&lanes, &asked)?
+        .held(&lanes, &asked, postings)?
         .into_iter()
         .map(|held| {
-            let postings = asked.iter().filter_map(|term| {
-                let tf = held.terms.get(*term).copied()?;
-                Some(Posting {
-                    df: counts.df0(term) + 1,
-                    tf,
-                })
+            // A candidate's terms are asked terms, distinct and in byte order, as the text's
+            // are: the same additions in the same order as over the text's terms.
+            let postings = held.terms.iter().map(|(term, tf)| Posting {
+                df: counts.df0(term) + 1,
+                tf: *tf,
             });
             Pooled {
                 lane: held.lane,
@@ -485,13 +485,11 @@ fn scan_vectors_into_pools(
             }
         }
         if !extra_lanes.is_empty() {
-            for held in scope.held(&extra_lanes, &prep.asked)? {
-                let postings = prep.asked.iter().filter_map(|term| {
-                    let tf = held.terms.get(*term).copied()?;
-                    Some(Posting {
-                        df: counts.df0(term) + 1,
-                        tf,
-                    })
+            let postings: u64 = prep.asked.iter().map(|term| counts.df0(term)).sum();
+            for held in scope.held(&extra_lanes, &prep.asked, postings)? {
+                let postings = held.terms.iter().map(|(term, tf)| Posting {
+                    df: counts.df0(term) + 1,
+                    tf: *tf,
                 });
                 let to_record = if prep.asked.is_empty() {
                     0.0
@@ -672,11 +670,12 @@ fn page(
     view: &StandingView,
     reader: &ReaderFilter,
     limits: umbel_store::lane::LaneLimits,
+    step4: Step4,
     #[cfg(feature = "testkit")] probe: &mut MatchProbe<'_>,
     #[cfg(not(feature = "testkit"))] probe: &mut MatchProbe,
 ) -> Result<MatchPage, Fail> {
     let fields = [plan.field];
-    let scope = Scope {
+    let mut scope = Scope {
         conn,
         ns,
         decl,
@@ -684,10 +683,12 @@ fn page(
         exclude: &plan.exclude,
         view,
         reader,
+        step4,
     };
     // Once a call: the stored part of `N` and `L`, and an empty table of stored counts.
     let t_once = probe.mark();
     let stored = scope.corpus()?;
+    scope.step4.tokens = stored.tokens;
     probe.add_once_a_call(t_once);
     let mut counts = Counts::new();
     let mut preps = Vec::with_capacity(plan.texts.len());
@@ -815,16 +816,22 @@ impl SqliteStore {
             None => None,
         };
         let limits = self.lane_limits();
+        let step4 = self.query_direction();
         self.pool().with(|conn| {
             // One snapshot for the kind's state, its size, the statistics, the vectors and every text.
             let tx = conn.transaction()?;
             let t_once = probe.mark();
             require_ready(&tx, ns, decl)?;
-            within_bound(&tx, ns, &decl.kind, limits.match_postings)?;
+            let kind_postings = within_bound(&tx, ns, &decl.kind, limits.match_postings)?;
             probe.add_once_a_call(t_once);
             let vec_arg = vectors.zip(unit_queries.as_deref());
+            let step4 = Step4 {
+                plan: step4,
+                kind_postings,
+                tokens: 0,
+            };
             page(
-                &tx, ns, decl, query, &plan, vec_arg, view, reader, limits, probe,
+                &tx, ns, decl, query, &plan, vec_arg, view, reader, limits, step4, probe,
             )
         })
     }
@@ -835,7 +842,7 @@ mod tests {
     use rusqlite::Connection;
     use umbel_store::lane::{Pointer, Standing};
 
-    use super::super::rank::counts_sql;
+    use super::super::rank::{QueryDirectionPlan, counts_sql};
     use super::*;
     use crate::schema::{LANE_SCHEMA, POSTINGS_SCHEMA, SCHEMA};
 
@@ -901,6 +908,11 @@ mod tests {
             exclude: &exclude,
             view: &view,
             reader: &reader,
+            step4: Step4 {
+                plan: QueryDirectionPlan::Chosen,
+                kind_postings: 0,
+                tokens: 0,
+            },
         };
         let keys = [(0, vec!["north".to_owned()])];
         let sql = identical_sql(&scope, &keys, &[7; 32]).expect("the statement");
@@ -935,6 +947,11 @@ mod tests {
             exclude: &exclude,
             view: &view,
             reader: &reader,
+            step4: Step4 {
+                plan: QueryDirectionPlan::Chosen,
+                kind_postings: 0,
+                tokens: 0,
+            },
         };
         let lanes = [1, 2, 3];
         let terms = ["mulch", "rose"];
@@ -946,6 +963,10 @@ mod tests {
                 scope.frequencies_sql(&lanes, &terms),
             ),
             ("a candidate's length", scope.lengths_sql(&lanes)),
+            (
+                "a candidate's frequencies by term",
+                scope.postings_sql(&terms, "[1,2,3]"),
+            ),
             ("a pooled record's terms", terms_sql(&scope, &lanes)),
             ("the hits' records", hits_sql(&scope, &lanes)),
         ] {

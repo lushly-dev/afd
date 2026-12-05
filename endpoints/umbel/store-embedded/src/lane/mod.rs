@@ -30,6 +30,7 @@ pub(crate) use write::import_lane_row;
 
 #[cfg(feature = "testkit")]
 pub use matching::MatchTimings;
+pub use rank::QueryDirectionPlan;
 #[cfg(feature = "testkit")]
 pub use reindex::RebuildTimings;
 

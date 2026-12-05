@@ -86,6 +86,10 @@ Code paths are relative to `endpoints/umbel/`.
     [Ideas status](../../../../../docs/features/complete/ideas/STATUS.md#phase-0s-labelled-pairs-through-the-hosts-lane).
     No lane is served on the owner's instance. On these counts the owner confirmed the pack's bands unchanged on
     2026-12-04 (the Ideas status's Q6).
+  - **Step 4 of a match reads by term when that is cheaper** (2026-12-05, branch `t3/umbel-4022-capture-scale`,
+    [#4022](https://github.com/lushly-dev/afd/issues/4022)), amended below ([#4022](#amendments-from-4022-capture-at-scale),
+    A65 to A67): capture's 64-text match went from 4.8 s to 2.0 s at 25 000 ideas and from 7.4 s to 3.4 s at
+    100 000, words alone, on an idle Apple M4, with the same answers and the same bounds.
   - **Revised 2026-11-11 after an independent review** by one reviewer, whose verdict was "approve after the
     blockers": four blockers and nine improvements, about sixty citations sampled and found correct. All thirteen
     are taken, two of them in a different way from the one proposed.
@@ -839,6 +843,55 @@ Match sub-part breakdown (100% reader vs 1% reader; the two readers pool differe
 | 1% / 1 text (1 rare term) | 158.0 ms (vec 134.1 ms) | 2 081.8 ms (vec 1 870.0 ms) |
 
 At 100 000 records, the exact streaming vector scan takes 1.9–4.9 s per call (vs 134–477 ms at 10 000 records), 64-text query-direction candidate scoring takes 10.2–20.7 s for a 100% reader, and a concurrent writer on another kind lands in 83.6 ms during a 25.5 s chunked rebuild (inside the 120 ms inter-chunk pause); single-text words-only matching stays at 409 ms (100% reader) / 293 ms (1% reader) and single-record puts stay at 4.0 ms (words) / 6.3 ms (with vector).
+
+### Amendments from #4022, capture at scale
+
+[#4022](https://github.com/lushly-dev/afd/issues/4022): a TaPaCo dev run's `ideas-capture` of 64 statements passed the
+host's 25-second compiled-call deadline after 23 680 ideas and was answered `OUTCOME_UNKNOWN`; the load of that
+run was not recorded. The owner's diagnosis named step 4 of section [8.2](#82-words), the query direction, whose cost
+follows the candidates gathered (up to 20 000 a text, 64 texts) rather than the 64 pooled. This amendment measured it
+first, then changed how step 4 reads, and nothing else: `GATHER_POSTINGS` and `MAX_MATCH_TEXTS` are unchanged, so a
+capture sees the same matches.
+
+| # | Point | Decision |
+| --- | --- | --- |
+| A65 | Step 4 read each candidate's frequencies and length by lane, two lookups a candidate in batches of 500 (`Scope::frequencies_sql`, `Scope::lengths_sql`): 6 to 10 µs a candidate measured below, 84% of a 64-text capture's match at 25 000 records | A second plan, by term (`Scope::postings_sql`): each asked term's postings as one range of `record_terms`' primary key, with the lane's id, first revision and length from the `record_lane` row it joins, probed against the candidates passed as one JSON array (`+t.lane IN (SELECT value FROM json_each(?))`), under the same three clauses. A lane that holds none of the asked terms, which only the meaning pool adds (8.3), is read by lane. Both plans give the same numbers; scores are added over a candidate's own terms, which are asked terms in the same byte order, so the sums are the same |
+| A66 | Which plan a call uses | `Step4::by_term` (`store-embedded/src/lane/rank.rs`): by term when the asked terms' `df0`, times the kind's postings (`record_postings`, which the bound check reads) over the reader's tokens `L`, sum to at most `BY_TERM_RATIO` = 32 a candidate. The scaling stands for every reader's postings the statement reads, which `df0` does not count: about 1 for a reader of everything, about 100 for a reader of 1%, who then keeps the plan by lane. It reads only numbers the call already has, so the same call over the same store makes the same choice. The ratio comes from per-text timings of both plans at 100 000 records in an instrumented run: by lane about 9 µs a candidate, by term 0.15 µs a posting read and 2 µs a candidate, equal near 50; a text of one rare and one common term read by term cost 15 times by lane. The ratio sits below that break-even, and `L` counts the searched field's tokens while the kind's postings count every text field, so the choice leans to by lane: for a reader of 1% it kept by lane (153.6 and 566.7 ms) where by term took 93.2 and 366.9 ms, about a third of step 4 left for narrow readers, which tuning could take (a follow-up). Answers are the same whichever plan reads. A ranked find (section 7) uses the same choice |
+| A67 | Tests | `store-embedded/tests/it/lane_query_direction.rs` forces each plan (`SqliteStore::with_query_direction`, `testkit` only) and the chosen one, and holds them to one answer: the conformance suite's `lane` and `matching` groups under each forced plan, and a seeded store of 240 records over two text fields with two readers, two standing views, a key filter, exclusions, vectors and the gather's bound at 20 000 and at 12, for matches and ranked finds, and a match of 600 distinct terms, more than one statement by term takes (`STAT_TERMS`). Removing the by-lane fallback, changing one frequency, or reading only the first statement's terms fails them. The unit tests add `postings_sql` to the statements that must carry the three clauses, its query plan (a primary-key search of `record_terms`, never `record_terms_by_lane`) to the lane's plans, and the choice's boundaries. `tests/it/records_scale.rs` gains `ideas_capture_at_25k` and `ideas_capture_at_100k`, ignored release cases that also assert the two plans agree at scale and keep two bounds: the chosen step 4 at most half of step 4 by lane in the same run, a regression target for comparable quiet runs rather than a ratio every machine is sure to show, and the capture match's median under 12.5 s, half the deadline |
+
+**The cases.** An Ideas-shaped kind (`wording`, standing, matched on `/statement`, key `/role`) of invented sentences:
+3 to 13 words each (8 on average), the words drawn by Zipf's law with exponent 1.1 over 30 000 invented words, so
+the commonest is in about two thirds of the records, as short conversational sentences lean on a few words. No
+sentence is anyone's. The match is capture's: 64 new sentences of the same kind, `k` 2, keys `/role` in `held` or
+`declined` (95% of the wordings), the reader of everything, words alone and with 256-dimension vectors from a stub.
+Run with `cargo test --release --locked -p umbel --test it -- records_scale::ideas_capture_at_25k --ignored
+--nocapture` and the same for `_100k`, one size a run.
+
+**Machine.** `random`, a Mac mini: Apple M4, 10 cores (4 performance, 6 efficiency), 24 GB, macOS 27.2.1, Rust
+1.100.0, release build, on 2026-12-05. The owner asked for the load beside every timing; it is the 1-minute load
+average just before each set of runs, from `uptime` (the 5-minute one was higher, from the build). The total and
+step 4 are each the median of three runs of the same call. *Before* is `main` at `90cf30c7a`; *after* is this
+change.
+
+| Records (postings) | Call | Load before | Before: total (step 4) | Load after | After: total (step 4) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 25 000 (182 324) | 64 texts, words alone, 639 011 candidates | 2.43 | 4 817.9 ms (4 039.0 ms, 84%) | 3.00 | 1 972.9 ms (1 102.1 ms, 56%) |
+| 25 000 (182 324) | 64 texts, words and vectors | 2.58 | 5 557.0 ms (4 095.3 ms) | 4.26 | 2 660.6 ms (1 074.9 ms) |
+| 100 000 (726 655) | 64 texts, words alone, 623 376 candidates | 2.38 | 7 382.0 ms (5 620.2 ms, 76%) | 2.32 | 3 427.0 ms (1 841.2 ms, 54%) |
+| 100 000 (726 655) | 64 texts, words and vectors | 2.20 | 10 393.3 ms (5 712.4 ms) | 2.54 | 6 350.2 ms (1 854.9 ms) |
+
+Each plan forced once in the after runs, step 4 alone: at 25 000 records by lane 5 111.1 ms, by term 1 310.2 ms,
+chosen 1 073.5 ms for the reader of everything, and 145.4, 93.2 and 153.6 ms for the reader of 1%, who keeps the
+plan by lane; at 100 000, 5 429.6, 1 771.5 and 1 821.6 ms, and 561.4, 366.9 and 566.7 ms. Every forced plan gave
+the same page.
+
+**What this says about #4022.** On an idle M4 the capture match took 4.8 s at 25 000 ideas and 7.4 s at 100 000
+before the change, well inside 25 s; the load of the run that failed was not recorded, and later dev runs on a host
+at a load of 36 to 57 (2026-12-04) failed the same way after 6 080 and 1 600 ideas. After it, 2.0 s and
+3.4 s, words alone. Capture's remaining cost is the gather (0.6 to 0.8 s), the counts (0.2 to 0.7 s) and, with a
+model, the vector scan (0.7 s at 25 000, 2.8 s at 100 000), each a follow-up of its own if a loaded host still
+passes the deadline. No size was found at which capture cannot fit, so no supported size and no new refusal was
+needed.
 
 ### Amendments from the write quota (D212)
 
@@ -2061,7 +2114,13 @@ replaces [A47](#amendments-from-step-b4) and the per-call work cap this section 
    bound's purpose, and it is the same effect a stop list has.
 4. **Query direction.** For every candidate, `directed(q, d)`, using its frequencies for all of the text's terms
    (one statement over `record_terms` for the candidates' lanes) and its length (`record_lane`'s `n` column of the
-   match field).
+   match field). The embedded store reads them by one of two plans, which give the same numbers
+   ([#4022](https://github.com/lushly-dev/afd/issues/4022)): *by lane*, a lookup per candidate in batches of 500,
+   or *by term*, each asked term's postings as one range of `record_terms`' primary key, joined to the candidate
+   set. It reads by term when the asked terms' `df0`, scaled by the kind's postings to the reader's tokens (the
+   statement reads every reader's postings), sum to at most 32 a candidate. The choice reads only the call's own
+   counts, so a call makes the same choice every time; the measurements are in
+   [Amendments from #4022](#amendments-from-4022-capture-at-scale).
 5. **Pool.** The 64 candidates with the highest `directed(q, d)` at four places, ties by id ascending.
 6. **Both directions.** For each pooled record: its full term list (one statement), counts for those terms from
    `df0`, `directed(d, q)`, and `words`.
