@@ -14,10 +14,14 @@
  */
 
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { CommandResult } from '@lushly-dev/afd-core';
 import type { ApprovalRequest } from '@lushly-dev/afd-server';
 import { afterEach, describe, expect, it } from 'vitest';
+import { writeMailfixPackages } from '../scenarios/host-seed.js';
 import {
 	createMailfixServer,
 	MAILFIX_COMMANDS,
@@ -25,8 +29,25 @@ import {
 	STRANGER_TEXT,
 	UNIT_TEXT_MAX,
 } from '../scenarios/mailfix.js';
+import { MAILFIXAPP_DEFINITION, MAILFIXAPP_MANIFEST } from '../scenarios/mailfix-mount.js';
 
 type Data = Record<string, unknown>;
+
+describe('the module a host serves for mailfixapp', () => {
+	it('handles each command of the manifest, as the definition the kernel’s units run does', async () => {
+		const directory = await mkdtemp(join(tmpdir(), 'mailfixapp-'));
+		try {
+			const { mailfixapp } = await writeMailfixPackages(directory, 'http');
+			const url = pathToFileURL(join(mailfixapp, 'dist', 'native.js')).href;
+			const served = (await import(/* @vite-ignore */ url)).default as { handlers: Data };
+			const names = (MAILFIXAPP_MANIFEST.commands ?? []).map((command) => command.name).sort();
+			expect(Object.keys(served.handlers).sort()).toEqual(names);
+			expect(Object.keys(MAILFIXAPP_DEFINITION.handlers).sort()).toEqual(names);
+		} finally {
+			await rm(directory, { recursive: true, force: true });
+		}
+	});
+});
 
 /** Every object labelled `"trust": "content"`, outermost first. */
 function contentParts(value: unknown): Data[] {

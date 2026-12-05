@@ -629,6 +629,12 @@ export async function replayKernel(
 	}
 	const nested = nestedReplay(ordered, [...REPLAY_IGNORE, ...(options.ignore ?? [])]);
 	const byTrace = new Map(ordered.map((entry) => [entry.traceId, entry]));
+	const childrenOf = new Map<unknown, JournalEntry[]>();
+	for (const entry of ordered) {
+		const parent = entry.context?.parent;
+		if (typeof parent !== 'string' || parent === entry.traceId) continue;
+		childrenOf.set(parent, [...(childrenOf.get(parent) ?? []), entry]);
+	}
 	/**
 	 * The calls whose run, journaled as its own entry with `origin` (phase 4's 7.1, 7.2), the replay answers from its
 	 * record: that call answers from its own record too, as it could not run its child again (step 6's second round, 7).
@@ -775,6 +781,23 @@ export async function replayKernel(
 	let kept = false;
 	try {
 		const recorded: number[] = [];
+		/**
+		 * What an app received from a mount in this call or one nested in it (phase 5's 5.3, T20): a replay answers those
+		 * from the record, outside the gate that keeps it live.
+		 */
+		const keepReceived = async (entry: JournalEntry): Promise<void> => {
+			if (typeof entry.context?.caller === 'string')
+				await internals.recordTaint?.(
+					entry.command,
+					entry.input,
+					{
+						caller: entry.context.caller,
+						clock: { now: () => Date.parse(entry.timestamp) || 0 },
+					} as CommandContext,
+					entry.result
+				);
+			for (const child of childrenOf.get(entry.traceId) ?? []) await keepReceived(child);
+		};
 		/** The entry `replayJournal` replays next, from its `context` option, which it reads first for each entry. */
 		let replaying: JournalEntry | undefined;
 		const target: JournalReplayTarget & { readonly interface?: string } = {
@@ -790,6 +813,7 @@ export async function replayKernel(
 					await parts.resetSession();
 				}
 				const entry = byTrace.get(context.traceId);
+				if (entry) await keepReceived(entry);
 				const fromRecord =
 					entry !== undefined &&
 					(answeredFromRecord(entry, hasCopilot) ||

@@ -11,7 +11,10 @@
  * - on the session's record, `taint`, each source once with when it first entered (3.4), for the session's life;
  * - by trace, until the agent port's half reads it, the labels of a top-level call and of every call nested in it;
  * - by confirmation, the labels of a confirmed run (`copilot-outcome-labels`), so reading its outcome back taints as
- *   that run did (5.1's row for a stored outcome).
+ *   that run did (5.1's row for a stored outcome);
+ * - by app instance, the mounts whose content it received on any call, the copilot's or not (`copilot-app-taint`, T20):
+ *   its answer to a traced call is that content whole, since it may return what it read by its activation client or
+ *   keeps in a cache, its own store included, which outlives the page.
  *
  * In the `late-copilot` chunk; it imports types alone.
  */
@@ -20,9 +23,11 @@ import type { CommandContext, CommandMiddleware, CommandResult } from '@lushly-d
 import type { DataAdapter } from '@lushly-dev/local-db';
 import type { KernelFieldContext } from '../context-fields.js';
 import {
+	APP_ANSWERED,
 	type LabelledCommandV1,
 	labelResult,
 	mergeLabels,
+	mountOf,
 	type ResultLabelsV1,
 	STORED,
 } from './labels.js';
@@ -36,6 +41,18 @@ import { marksUnit } from './units.js';
 
 /** A confirmed run's labels, by its confirmation's id (5.1, 6.2). */
 export const OUTCOME_LABELS_TABLE = 'copilot-outcome-labels';
+
+/** The mounts whose content an app instance received (T20), one row for each pair, kept for the store's life. */
+export const APP_TAINT_TABLE = 'copilot-app-taint';
+
+/** One mount's content received by one app instance. No person's: an app's own store is the workspace's too. */
+export interface AppTaintV1 {
+	/** `<instance>~<source>`: one row a pair, so two tabs writing at once lose none. */
+	id: string;
+	instance: string;
+	source: string;
+	at: number;
+}
 
 /** Specialist delegation records table (9.5). */
 export const COPILOT_DELEGATION_TABLE = 'copilot-delegation';
@@ -83,6 +100,8 @@ export interface Taint {
 	record: CommandMiddleware;
 	/** The sources a session is tainted from, in the order they entered. */
 	sourcesOf(session: string): Promise<string[]>;
+	/** The mounts whose content an app instance has received (T20). */
+	heldBy(instance: string): Promise<string[]>;
 	/**
 	 * Atomically commit a new turn row, optional initial run row, and any attachment taint sources on the session row,
 	 * serialized on the session's taint queue (3.5, 5.1, 5.3, 9.8).
@@ -129,6 +148,15 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 const mergeSources = (a: readonly string[], b: readonly string[]) => [...new Set([...a, ...b])];
 
+/** An app's result as the content, whole, of the mounts it may carry: which of its fields do, the kernel cannot tell. */
+const givenWhole = (labels: ResultLabelsV1, from: readonly string[]): ResultLabelsV1 => ({
+	...labels,
+	mode: 'whole',
+	source: from[0] as string,
+	counts: { content: Math.max(1, labels.counts.content), server: 0, trusted: 0 },
+	sources: mergeSources(labels.sources, from),
+});
+
 const putOp = (table: string, id: string, body: unknown) => ({
 	method: 'PUT' as const,
 	path: `/${table}/${encodeURIComponent(id)}`,
@@ -148,6 +176,89 @@ export function createTaint(deps: TaintDeps): Taint {
 	async function sourcesOf(session: string): Promise<string[]> {
 		const row = await store.get<CopilotSessionV1>(deps.sessionTable, session);
 		return (row?.taint ?? []).map((each) => each.source);
+	}
+
+	/** The mounts whose content `instance` has received (T20). */
+	async function heldBy(instance: string): Promise<string[]> {
+		const rows = (await store.list<AppTaintV1>(APP_TAINT_TABLE, { instance } as never)).data;
+		return rows.filter((row) => row.instance === instance).map((row) => row.source);
+	}
+
+	/** What an app's own answer may carry: nothing for a mounted command's, or for the kernel's refusal of it. */
+	const heldIn = async (command: LabelledCommandV1, context: CommandContext): Promise<string[]> =>
+		command.instance !== undefined &&
+		!command.mounted &&
+		(context as unknown as Record<symbol, unknown>)[APP_ANSWERED] === true
+			? heldBy(command.instance)
+			: [];
+
+	/**
+	 * Keep the mounts whose content `caller` is about to be given (T20). Written before it has the result, so no answer it
+	 * makes from it comes first; a write that fails fails the call.
+	 */
+	async function keep(
+		caller: unknown,
+		sources: readonly string[],
+		context: CommandContext
+	): Promise<void> {
+		if (typeof caller !== 'string' || sources.length === 0) return;
+		const known = await heldBy(caller);
+		const added = sources.filter((source) => !known.includes(source));
+		if (added.length === 0) return;
+		const { summary } = await store.batch(
+			added.map((source) => {
+				const id = `${caller}~${source}`;
+				return putOp(APP_TAINT_TABLE, id, {
+					id,
+					instance: caller,
+					source,
+					at: deps.now(context),
+				});
+			})
+		);
+		if (summary.failed > 0) throw new Error(`The store could not keep what '${caller}' received`);
+	}
+
+	/**
+	 * Run a call, keeping what its caller receives: a mount's result, whatever its labels, or an answer of another app
+	 * that holds some. A confirmed run's outcome is stored, for its caller to read back, before the call returns, so what
+	 * it may carry is kept before it runs.
+	 */
+	async function receiving(
+		context: CommandContext & KernelFieldContext & { confirmation?: string },
+		command: LabelledCommandV1,
+		next: () => Promise<CommandResult>
+	): Promise<CommandResult> {
+		const { caller } = context;
+		// An app's call to its own command gives it nothing it did not hold: no read, whose failure would fail it.
+		if (caller === undefined || command.instance === caller) return next();
+		if (context.confirmation !== undefined && command.instance !== undefined)
+			await keep(
+				caller,
+				command.mounted ? [command.instance] : await heldBy(command.instance),
+				context
+			);
+		const result = await next();
+		const mount = mountOf(result, command);
+		await keep(caller, mount ? [mount] : await heldIn(command, context), context);
+		return result;
+	}
+
+	/** What a shell read gives back of an app's own words: a notice it pushed, or the selection it set (T20). */
+	async function heldInWords(
+		name: string,
+		input: unknown,
+		result: CommandResult
+	): Promise<string[]> {
+		const data = (result as { data?: unknown }).data;
+		if (!isRecord(data)) return [];
+		const apps =
+			name === 'notification-list' && Array.isArray(data.notifications)
+				? data.notifications.map((row: { source: string }) => row.source)
+				: name === 'app-selection-get' && data.id !== null
+					? [(input as { instance: string }).instance]
+					: [];
+		return (await Promise.all([...new Set(apps)].map(heldBy))).flat();
 	}
 
 	function serialize<T>(session: string, run: () => Promise<T>): Promise<T> {
@@ -319,7 +430,10 @@ export function createTaint(deps: TaintDeps): Taint {
 		const call = context as CommandContext &
 			KernelFieldContext & { trace?: CopilotTraceV1; confirmation?: string };
 		const trace = call.trace;
-		if (trace === undefined) return next();
+		if (trace === undefined) {
+			// An app's call outside any copilot call taints no session, but the app holds what it gave it (T20).
+			return call.caller === undefined ? next() : receiving(call, deps.commandOf(name), next);
+		}
 		const key = keyOf(trace);
 		const top = call.parent === undefined;
 		if (top) nested.set(key, new Set());
@@ -327,7 +441,7 @@ export function createTaint(deps: TaintDeps): Taint {
 		const command = deps.commandOf(name);
 		let result: CommandResult;
 		try {
-			result = await next();
+			result = await receiving(call, command, next);
 		} catch (cause) {
 			if (top) nested.delete(key);
 			throw cause;
@@ -399,6 +513,9 @@ export function createTaint(deps: TaintDeps): Taint {
 						: { ...stored, sources: mergeSources(labels.sources, stored.sources) };
 			}
 		}
+		// An app that received a mount's content, in this call or long before it, gives it whole (T20).
+		const held = [...(await heldIn(command, context)), ...(await heldInWords(name, input, result))];
+		if (held.length > 0) labels = givenWhole(labels, held);
 		if (!top) {
 			const into = nested.get(key);
 			for (const source of labels.sources) into?.add(source);
@@ -407,14 +524,10 @@ export function createTaint(deps: TaintDeps): Taint {
 			nested.delete(key);
 			// A native app that returns its mount's text, labelled or not, is given as that content whole (5.3, T17): the
 			// kernel cannot tell which of its fields came from the mount (the review's B11).
-			if (added.length > 0 && labels.mode === 'trusted') {
-				labels = {
-					mode: 'whole',
-					source: added[0] as string,
-					counts: { content: Math.max(1, labels.counts.content), server: 0, trusted: 0 },
-					sources: mergeSources(labels.sources, added),
-				};
-			} else labels = mergeLabels(labels, added);
+			labels =
+				added.length > 0 && labels.mode === 'trusted'
+					? givenWhole(labels, added)
+					: mergeLabels(labels, added);
 			taken.set(key, labels);
 			if (taken.size > 256) taken.delete(taken.keys().next().value as string);
 			// A run a person confirmed: its outcome keeps the labels it ran with, nested calls included (5.1, 6.2).
@@ -513,6 +626,7 @@ export function createTaint(deps: TaintDeps): Taint {
 
 	return {
 		record,
+		heldBy,
 		sourcesOf,
 		commitTurn,
 		writeDelegation,

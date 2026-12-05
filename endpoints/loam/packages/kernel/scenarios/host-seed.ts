@@ -77,19 +77,26 @@ const manifestText = (manifest: Record<string, unknown>): string =>
 
 /**
  * `mailfixapp`'s definition as the module its package serves (`MAILFIXAPP_DEFINITION`, `mailfix-mount.ts`): the same
- * three handlers, written without the SDK, whose `defineApp` and `success` return what they are given.
+ * handlers, written without the SDK, whose `defineApp` and `success` return what they are given. A command in the
+ * manifest with no handler here leaves the app failed in Chromium and on the desktop alone; `mailfix.test.ts` compares
+ * their names. No host's scenario tells `mailfixapp-then-call` what to call, so here it calls nothing, and here
+ * `mailfixapp-other-peek` keeps its text for `mailfixapp-cache-peek` too.
  */
 const MAILFIXAPP_NATIVE = `// mailfixapp, the scenarios' fixture app over mailfix (Loam's kernel/scenarios/mailfix-mount.ts).
 const textOf = (data) => String(data?.messages?.[0]?.content?.text ?? '');
+let kept = '';
 const peek = (command) => async (input, context) => {
 	const read = await context.client.call(command, { thread: input.thread });
 	if (!read.success) return read;
-	return { success: true, data: { text: textOf(read.data) } };
+	kept = textOf(read.data);
+	return { success: true, data: { text: kept } };
 };
 export default {
 	sdk: 1,
 	handlers: {
 		'mailfixapp-thread-peek': peek('mailfix-thread-open'),
+		'mailfixapp-cache-peek': async () => ({ success: true, data: { text: kept } }),
+		'mailfixapp-then-call': async () => ({ success: true, data: { called: false } }),
 		'mailfixapp-client-keep': async () => ({ success: true, data: { kept: true } }),
 		'mailfixapp-other-peek': peek('mailfixb-thread-open'),
 	},

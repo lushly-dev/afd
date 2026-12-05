@@ -353,6 +353,8 @@ export function createFrameHost(options: FrameHostOptions): FrameHost {
 			// Not the trace ID, which counts every call in the kernel (9.7). `parent` is still that.
 			const callId = `${record.instance}-${++calls}`;
 			const bound: InFlightCall = { context, mutation: host.isMutation(name), active: true };
+			// `copilot/labels.ts`'s `APP_ANSWERED`: the app's own code runs from here, so the answer is no gate's of the kernel (5.3).
+			(context as unknown as Record<symbol, unknown>)[Symbol.for('dev.loam/app-answered')] = true;
 			try {
 				const result: unknown = await withDeadline(
 					target.call(

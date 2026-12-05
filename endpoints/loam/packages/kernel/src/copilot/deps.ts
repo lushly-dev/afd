@@ -209,7 +209,7 @@ export interface CopilotParts {
 	suggestions: Pick<Enforcement, 'suggestion' | 'ran'>;
 	/** The taint sources currently recorded on a copilot session (5.3, 10.2.5). */
 	taintOf(session: string): Promise<string[]>;
-	/** Rebuild taint and `copilot-outcome-labels` for a recorded confirmed run during replay (#3581). */
+	/** Rebuild taint and `copilot-outcome-labels` for a recorded confirmed run, or what a recorded call gave an app, during replay (#3581). */
 	recordTaint(
 		name: string,
 		input: unknown,

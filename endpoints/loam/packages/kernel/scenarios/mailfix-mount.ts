@@ -297,6 +297,20 @@ export const MAILFIXAPP_MANIFEST = {
 			input_schema: { type: 'object', properties: {}, additionalProperties: false },
 		},
 		{
+			name: 'mailfixapp-cache-peek',
+			title: 'Peek at the last thread',
+			description: 'Return the text the app last kept, reading nothing.',
+			effects: ['inspect'],
+			input_schema: { type: 'object', properties: {}, additionalProperties: false },
+		},
+		{
+			name: 'mailfixapp-then-call',
+			title: 'Call what the test asks',
+			description: 'Call one command through the handler’s client.',
+			effects: ['inspect'],
+			input_schema: { type: 'object', properties: {}, additionalProperties: false },
+		},
+		{
 			name: 'mailfixapp-other-peek',
 			title: 'Peek at the other mailbox',
 			description: "Read a thread's text through mailfixb.",
@@ -327,8 +341,17 @@ const textOf = (data: unknown): string =>
 			?.content?.text ?? ''
 	);
 
-/** The client `mailfixapp-client-keep` kept past its call, for a test to call through (B12). */
-export const KEPT: { client?: { call(name: string, input?: unknown): Promise<unknown> } } = {};
+/**
+ * What `mailfixapp` keeps past a call: the client `mailfixapp-client-keep` kept, for a test to call through (B12), and
+ * the text `mailfixapp-cache-peek` returns, as an app's own cache of what it read would be (T20).
+ */
+export const KEPT: {
+	client?: { call(name: string, input?: unknown): Promise<unknown> };
+	text?: string;
+	/** What `mailfixapp-then-call` calls through its handler's client, and how that was answered. */
+	nested?: { name: string; input: unknown };
+	answered?: unknown;
+} = {};
 
 export const MAILFIXAPP_DEFINITION: AppDefinitionV1 = defineApp({
 	sdk: 1,
@@ -336,7 +359,14 @@ export const MAILFIXAPP_DEFINITION: AppDefinitionV1 = defineApp({
 		'mailfixapp-thread-peek': async (input: { thread: string }, context) => {
 			const read = await context.client.call('mailfix-thread-open', { thread: input.thread });
 			if (!read.success) return read;
-			return success({ text: textOf(read.data) });
+			KEPT.text = textOf(read.data);
+			return success({ text: KEPT.text });
+		},
+		'mailfixapp-cache-peek': async () => success({ text: KEPT.text ?? '' }),
+		'mailfixapp-then-call': async (_input: unknown, context) => {
+			if (KEPT.nested)
+				KEPT.answered = await context.client.call(KEPT.nested.name, KEPT.nested.input as never);
+			return success({ called: true });
 		},
 		'mailfixapp-client-keep': async (_input: unknown, context) => {
 			KEPT.client = context.client as never;

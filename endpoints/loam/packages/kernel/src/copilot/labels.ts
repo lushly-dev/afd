@@ -96,6 +96,8 @@ export const KERNEL_ANSWERS: ReadonlySet<KernelAnswerCode> = new Set<KernelAnswe
 	'COMMAND_NOT_FOUND',
 	'COMMAND_NOT_EXPOSED',
 	'MOUNT_UNREACHABLE',
+	// The shell's own refusal of a held command it cannot release, before or in place of the server's answer (7.2).
+	'MOUNT_APPROVAL_UNAVAILABLE',
 	// The kernel's own answer to an instance's 401 or 403, in its words alone (phase 6's step 6 follow-up, #2137).
 	'MOUNT_UNAUTHORIZED',
 	'MOUNT_KEYCHAIN_MISSING',
@@ -130,6 +132,12 @@ export const KERNEL_ANSWERS: ReadonlySet<KernelAnswerCode> = new Set<KernelAnswe
 /** Set by phase 4's confirmations on a stored outcome answered again (`confirmation-parts.ts`'s `STORED`). */
 export const STORED = Symbol.for('dev.loam/stored');
 
+/**
+ * Set on a native or view app's call, by `apps/native.ts` and `apps/handler-frame.ts`, as its own code is run: a result
+ * without it is the kernel's, a gate's refusal or an app that could not load, which says nothing of what the app holds. By `Symbol.for`, so neither chunk imports the other.
+ */
+export const APP_ANSWERED = Symbol.for('dev.loam/app-answered');
+
 /** The instance a mounted result names as its server, as only `parseMountedResult` sets it, or undefined. */
 const serverOf = (result: CommandResult): string | undefined => {
 	const metadata = (result as { metadata?: unknown }).metadata;
@@ -152,6 +160,16 @@ const fromServer = (result: CommandResult, instance: string | undefined): boolea
 		!(KERNEL_ANSWERS as ReadonlySet<string>).has(String(result.error?.code ?? '')));
 
 /**
+ * The mount a result came from, whatever its labels say of its parts, or undefined: a native or view app's result is the
+ * app's, since the marks on it are the app's to forward or to make up.
+ */
+export function mountOf(result: CommandResult, command: LabelledCommandV1): string | undefined {
+	const named = command.instance !== undefined && !command.mounted ? undefined : serverOf(result);
+	const instance = named ?? (command.mounted ? command.instance : undefined);
+	return fromServer(result, instance) ? instance : undefined;
+}
+
+/**
  * The parts of a result the model is given: its data and error, never a server's metadata, which the agent port's half
  * never sends on (the review's B4).
  */
@@ -166,7 +184,7 @@ const rootContent = (result: CommandResult): boolean =>
 
 /** 5.1's table for one result. */
 export function labelResult(result: CommandResult, command: LabelledCommandV1): ResultLabelsV1 {
-	const named = serverOf(result);
+	const named = command.instance !== undefined && !command.mounted ? undefined : serverOf(result);
 	// A server's answer names its instance, whatever the catalog holds by the time it returns (the review's B3).
 	const mounted = command.mounted || named !== undefined;
 	const instance = named ?? command.instance;

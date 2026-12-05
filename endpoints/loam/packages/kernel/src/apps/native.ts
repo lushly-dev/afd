@@ -230,6 +230,8 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
 			const signal = context.signal
 				? AbortSignal.any([context.signal, controller.signal])
 				: controller.signal;
+			// `copilot/labels.ts`'s `APP_ANSWERED`: the app's own code runs from here, so the answer is no gate's of the kernel (5.3).
+			(context as unknown as Record<symbol, unknown>)[Symbol.for('dev.loam/app-answered')] = true;
 			let timedOut = false;
 			let timer: ReturnType<typeof setTimeout> | undefined;
 			const call = Promise.resolve().then(() =>

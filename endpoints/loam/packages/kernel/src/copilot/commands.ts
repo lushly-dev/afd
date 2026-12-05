@@ -1170,6 +1170,10 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 				if (!releaseSlot) return runs.activeCapFailure();
 				const read = await readAttachments(validated, context, deps.readAttachment, fail);
 				if (!Array.isArray(read)) return read;
+				// An app that holds a mount's content may give it in what it attaches too (5.3, T20).
+				const attached = read.map((each) => each.source);
+				const held = await Promise.all(attached.map((source) => taint.heldBy(source)));
+				const attachedSources = [...attached, ...held.flat()];
 				if (epoch !== startedAt || deps.person() !== session.person) return changed();
 				attachments = read;
 				await endWaiting(session.id, undefined, 'done');
@@ -1187,10 +1191,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 					usage: { inputTokens: 0, outputTokens: 0 },
 				};
 				const initialTaint = [
-					...new Set([
-						...session.taint.map((each) => each.source),
-						...attachments.map((each) => each.source),
-					]),
+					...new Set([...session.taint.map((each) => each.source), ...attachedSources]),
 				];
 				const initialRun = buildTurnRun({
 					id: runId,
@@ -1219,7 +1220,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 				running.set(session.id, live);
 				const committed = await taint.commitTurn(
 					session.id,
-					attachments.map((each) => each.source),
+					attachedSources,
 					runStartedAt,
 					COPILOT_TURN_TABLE,
 					turnId(session.id, seq),
@@ -1407,9 +1408,8 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 		taintOf: (session) => taint.sourcesOf(session),
 		async recordTaint(name, input, context, result) {
 			const trace = (context as { trace?: CopilotTraceV1 }).trace;
-			if (!trace) return;
 			await taint.record(name, input, context, async () => result);
-			taint.take(trace);
+			if (trace) taint.take(trace);
 		},
 		recheck(rows) {
 			for (const row of rows) {
