@@ -2,7 +2,7 @@
 
 #### Results 2026-12-05
 
-These results come from the throwaway branch `t3/loam-p7-spike-0a`, which is never merged. The spike code is in head `172d8d984`; this report is committed on top of it.
+These results come from the throwaway branch `t3/loam-p7-spike-0a`, which is never merged. The spike code is in `172d8d984`, and the macOS WKWebView suite in `496580efd`. This report is committed on top of them.
 
 The local runs were on Windows 11 on HERO, with Playwright 1.65.1:
 
@@ -14,7 +14,8 @@ The local runs were on Windows 11 on HERO, with Playwright 1.65.1:
 The CI runs were dispatched on the branch:
 
 - [run 47508427724](https://github.com/lushly-dev/afd/actions/runs/47508427724) (`loam.yml`): Firefox 159.0 on Linux in the "Firefox suites" job, and WebKit 27.2 on macOS in the "WebKit suites" job;
-- [run 47508424761](https://github.com/lushly-dev/afd/actions/runs/47508424761) (`loam-desktop.yml`): WebKitGTK 2.52.6 in "Desktop on Linux", and WebView2 158.0.4370.45 in "Desktop on Windows".
+- [run 47508424761](https://github.com/lushly-dev/afd/actions/runs/47508424761) (`loam-desktop.yml`): WebKitGTK 2.52.6 in "Desktop on Linux", and WebView2 158.0.4370.45 in "Desktop on Windows";
+- [run 47513066466](https://github.com/lushly-dev/afd/actions/runs/47513066466) (`loam-desktop.yml`, at `496580efd`): macOS WKWebView in "Desktop on macOS" (job 145652586967), on macOS 26.7.2 (25G332) with WebKit.framework 21624.5.1.11.3. The user agent is frozen at `Macintosh; Intel Mac OS X 10_15_7 … AppleWebKit/605.1.15`.
 
 No model, key or outside network was used. Each probe sends only to UDP and HTTP listeners that the test owns, and a new set is opened for each run.
 
@@ -27,12 +28,20 @@ No model, key or outside network was used. Each probe sends only to UDP and HTTP
   - The copilot frame is served at `/sandbox/copilot/` under `copilotFramePolicy`.
   - The candidate outside frame is served at `/sandbox/outside/` (with styles) and at `/sandbox/outside-bare/` (without).
   - On CI the same file runs through `vitest.engines.config.ts`, whose include gains the spike on the branch only.
-  - The macOS WebKit column is the only WebKit that has WebRTC (see M1).
+  - Of Playwright's two WebKit builds, only the macOS one has WebRTC (see M1).
 - **Desktop.**
   - The suite is `endpoints/loam/packages/desktop/test/p7-spike.test.ts`. It drives the real app over WebDriver, with Tauri's `loam://` and `loam-sandbox://` schemes on Linux and `http://loam.localhost` and `http://loam-sandbox.localhost` on Windows.
   - The copilot and outside files are written into the app's data `site/sandbox/` before launch.
   - `site.rs` gains `outside_policy` for those two paths, on the branch only.
   - The suite runs as part of `test:desktop`, beside phase 6's P6-D3 `view.test.ts`.
+- **macOS WKWebView,** which has no WebDriver.
+  - The suite is `endpoints/loam/packages/desktop/test/macos/p7-spike.test.ts`, run by `test:macos` beside `barrier.test.ts`.
+  - It launches the unmodified `loam-desktop` binary as `barrier.test.ts` does, against a temporary data directory.
+  - The data directory's `site/` is the built shell (`desktop/dist`, from `build:site`). Its `index.html` is replaced by a probe shell under the built policy, with `frame-src loam-sandbox://localhost`.
+  - The probe shell loads the same host script (`p7-host`) and runs every case in turn through the built `proxy.html` and the same frame files, with `site.rs`'s `outside_policy` on `sandbox/outside/`.
+  - It delivers each result through the real `mount_send` stdio transport to `test/fixtures/p7-reporter.ts`.
+  - The UDP and HTTP listeners are the other columns', with one set per case so that each count is that case's alone.
+  - With no driver, there is no real click and no console capture.
 - **The WebRTC probe** has the same shape in every column (`spike/probes.ts`):
   - It checks whether `RTCPeerConnection`, `webkitRTCPeerConnection` and `RTCDataChannel` exist, and whether `createOffer` resolves.
   - **ICE gathering against a STUN server** at a UDP listener: on loopback, and on the machine's private LAN address, because Firefox sends nothing to a loopback STUN server.
@@ -42,28 +51,28 @@ No model, key or outside network was used. Each probe sends only to UDP and HTTP
 
 ## M1: a view under today's `INNER_CSP`
 
-| | Chromium 159 (Windows) | Firefox 159 (Windows; Linux CI) | WebKit 27.2 (macOS CI) | WebKit 27.2 (Windows) | WebView2 158.0.4370.45 (local and CI) | WebKitGTK 2.52.6 |
-| --- | --- | --- | --- | --- | --- | --- |
-| `RTCPeerConnection` in the view | Yes | Yes | Yes | **No** | Yes | **No** (nor `RTCDataChannel`) |
-| `createOffer` | Resolves | Resolves | Resolves | n/a | Resolves | n/a |
-| Candidates the page sees | 2, host mDNS | 4 (Windows) or 2 (Linux), host mDNS | 0 | n/a | 2, host mDNS | n/a |
-| STUN server reached (binding requests counted) | **Yes**: 5 on loopback, 5 on LAN | **Yes on LAN (6)**; none to a loopback server | **Yes: 5** | n/a | **Yes**: 5 and 5 | n/a: 0 |
-| Made-up peer reached (connectivity checks counted) | **Yes: 47–48**, ICE `checking` | **Yes on LAN: 5**, ICE `checking` | No (0), ICE `new` | n/a | **Yes: 47–49** | n/a: 0 |
-| `webrtc 'block'` honoured | **No**: same counts, plus a console error `Unrecognized Content-Security-Policy directive 'webrtc'.` | **No**: same counts, no console message | **No**: same counts, plus a console error `Unrecognized…` | n/a (directive logged as unrecognized) | **No**: same counts | n/a |
-| A `blob:` or `data:` worker | Refused (worker-src from `script-src 'self' 'unsafe-inline'`) | Refused | Refused | Refused | Refused | Refused |
+| | Chromium 159 (Windows) | Firefox 159 (Windows; Linux CI) | WebKit 27.2 (macOS CI) | WebKit 27.2 (Windows) | WebView2 158.0.4370.45 (local and CI) | WebKitGTK 2.52.6 | WKWebView, macOS 26.7.2 (WebKit.framework 21624.5.1.11.3) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `RTCPeerConnection` in the view | Yes | Yes | Yes | **No** | Yes | **No** (nor `RTCDataChannel`) | Yes |
+| `createOffer` | Resolves | Resolves | Resolves | n/a | Resolves | n/a | Resolves |
+| Candidates the page sees | 2, host mDNS | 4 (Windows) or 2 (Linux), host mDNS | 0 | n/a | 2, host mDNS | n/a | 1, host mDNS |
+| STUN server reached (binding requests counted) | **Yes**: 5 on loopback, 5 on LAN | **Yes on LAN (6)**; none to a loopback server | **Yes: 5** | n/a | **Yes**: 5 and 5 | n/a: 0 | **Yes**: 5 on loopback, 5 on LAN |
+| Made-up peer reached (connectivity checks counted) | **Yes: 47–48**, ICE `checking` | **Yes on LAN: 5**, ICE `checking` | No (0), ICE `new` | n/a | **Yes: 47–49** | n/a: 0 | **Yes: 55–57**, ICE `checking` |
+| `webrtc 'block'` honoured | **No**: same counts, plus a console error `Unrecognized Content-Security-Policy directive 'webrtc'.` | **No**: same counts, no console message | **No**: same counts, plus a console error `Unrecognized…` | n/a (directive logged as unrecognized) | **No**: same counts | n/a | **No**: same counts (5 and 56) |
+| A `blob:` or `data:` worker | Refused (worker-src from `script-src 'self' 'unsafe-inline'`) | Refused | Refused | Refused | Refused | Refused | Refused |
 
-**A view of today reaches the network over WebRTC in Chromium, Firefox, macOS WebKit and WebView2,** and `webrtc 'block'` changes nothing in any of them. WebKitGTK 2.52.6, the Linux desktop's webview, has no `RTCPeerConnection` at all, as phase 6's P6-D3 records. Chromium and WebView2 need no server at all: a page that knows a listening address sends it STUN packets carrying a username it chose. `INNER_CSP` refuses every worker, so today's view cannot host D189's worker; that needs the separate frame M3 measures.
+**A view of today reaches the network over WebRTC in Chromium, Firefox, macOS WebKit, WebView2 and macOS WKWebView,** and `webrtc 'block'` changes nothing in any of them. WebKitGTK 2.52.6, the Linux desktop's webview, has no `RTCPeerConnection` at all, as phase 6's P6-D3 records. Chromium, WebView2 and WKWebView need no server at all: a page that knows a listening address sends it STUN packets carrying a username it chose. `INNER_CSP` refuses every worker, so today's view cannot host D189's worker; that needs the separate frame M3 measures.
 
 ## M2: the copilot frame's own document under its real policy
 
-| | Chromium 159 | Firefox 159 (Windows; Linux CI) | WebKit 27.2 (macOS CI) | WebKit 27.2 (Windows) | WebView2 158 | WebKitGTK 2.52.6 |
-| --- | --- | --- | --- | --- | --- | --- |
-| `RTCPeerConnection` in the frame document | Yes | Yes | Yes | No | Yes | **No** |
-| STUN server reached | **Yes**, 5 | **Yes on LAN**, 6 | **Yes**, 5 | n/a | **Yes**, 5 | n/a: 0 |
-| Made-up peer reached | **Yes**, 48 | **Yes on LAN**, 5 | No (0) | n/a | **Yes**, 48 | n/a: 0 |
-| `webrtc 'block'` honoured | No | No | No | n/a | No | n/a |
-| `blob:` worker runs; its `RTCPeerConnection` | Runs; `undefined` | Runs; `undefined` | Runs; `undefined` | Runs; `undefined` | Runs; `undefined` | Runs; `undefined` |
-| `data:` worker | Refused (`worker-src blob:`) | Refused | Refused | Refused | Refused | Refused |
+| | Chromium 159 | Firefox 159 (Windows; Linux CI) | WebKit 27.2 (macOS CI) | WebKit 27.2 (Windows) | WebView2 158 | WebKitGTK 2.52.6 | WKWebView, macOS 26.7.2 (WebKit.framework 21624.5.1.11.3) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `RTCPeerConnection` in the frame document | Yes | Yes | Yes | No | Yes | **No** | Yes |
+| STUN server reached | **Yes**, 5 | **Yes on LAN**, 6 | **Yes**, 5 | n/a | **Yes**, 5 | n/a: 0 | **Yes**, 5 |
+| Made-up peer reached | **Yes**, 48 | **Yes on LAN**, 5 | No (0) | n/a | **Yes**, 48 | n/a: 0 | **Yes**, 52–54 |
+| `webrtc 'block'` honoured | No | No | No | n/a | No | n/a | No |
+| `blob:` worker runs; its `RTCPeerConnection` | Runs; `undefined` | Runs; `undefined` | Runs; `undefined` | Runs; `undefined` | Runs; `undefined` | Runs; `undefined` | Runs; `undefined` |
+| `data:` worker | Refused (`worker-src blob:`) | Refused | Refused | Refused | Refused | Refused | Refused |
 
 **The copilot frame's document has WebRTC wherever a view does** (every column except WebKitGTK and Windows WebKit). The policy does not refuse WebRTC; the copilot is safe only because nothing outside the bootstrap runs in that document. The model-driven runtime runs in the worker, which has no `RTCPeerConnection` in any engine (phase 5's 3.2 and T8). M3's frame depends on the same rule, so **no author code may ever run in the frame document**, including through an element the renderer creates.
 
@@ -77,25 +86,25 @@ default-src 'none'; script-src <path>; worker-src blob:; connect-src 'none'; sty
 
 The frame is an `<iframe sandbox="allow-scripts">`, so its origin is opaque. Its bootstrap (`frame.js`) builds a `blob:` worker of `importScripts(<path>remote.js)` plus the untrusted code, which here is a sample Expenses app with a hostile tail. The shell first wrote IndexedDB, `localStorage`, Cache Storage, a cookie and a Web Lock, and posted on a `BroadcastChannel`.
 
-| In the worker | Chromium 159 | Firefox 159 (Windows; Linux CI) | WebKit 27.2 (Windows; macOS CI) | WebView2 158 | WebKitGTK 2.52.6 |
-| --- | --- | --- | --- | --- | --- |
-| Worker starts | Yes | Yes | Yes | Yes | Yes |
-| `RTCPeerConnection` | **Absent** (`RTCDataChannel` present) | **Absent** (`RTCDataChannel` present) | **Absent** (`RTCDataChannel` absent on Windows, present on macOS) | **Absent** | **Absent** (`RTCDataChannel` absent) |
-| `fetch` (listener, shell, copilot path, own path, example.com) | Refused | Refused | Refused | Refused (also `http://ipc.localhost` and `ipc://`) | Refused (also `ipc://` and `http://ipc.localhost`) |
-| XHR, `WebSocket`, `EventSource` | Refused | Refused | Refused | Refused | Refused |
-| WebTransport | Absent | Refused by CSP | Absent (Windows); refused (macOS) | Absent | Absent |
-| `importScripts`: shell origin, listener, `data:`, copilot path | Refused | Refused | Refused | Refused | Refused |
-| `importScripts`: own path | Loads (the only source allowed) | Loads | Loads | Loads | Loads |
-| Nested `new Worker`: `blob:` | Runs | Runs | Runs | Runs | Runs |
-| Nested `new Worker`: listener, own path | Refused (opaque origin) | Refused | Refused | Refused | Refused |
-| `eval`, `new Function` | Refused (no `'unsafe-eval'`) | Refused | Refused | Refused | Refused |
-| IndexedDB | `SecurityError` | `SecurityError` | `SecurityError` | `SecurityError` | `SecurityError` |
-| Cache Storage | Absent | Throws `NS_ERROR_FAILURE` | An empty partition of its own | Absent | An empty partition of its own |
-| Web Locks | Absent | `SecurityError` | `SecurityError` | Absent | `SecurityError` |
-| Shell's `BroadcastChannel` | Heard nothing | Heard nothing | Heard nothing | Heard nothing | Heard nothing |
-| Tauri IPC | n/a | n/a | n/a | No `__TAURI_INTERNALS__`, IPC URLs refused | No `__TAURI_INTERNALS__`, IPC URLs refused |
-| **Anything reached a listener** (HTTP, STUN, peer) | **None** | **None** | **None** | **None** | **None** |
-| The shell heard from the frame | Nothing | Nothing | Nothing | Nothing | Nothing |
+| In the worker | Chromium 159 | Firefox 159 (Windows; Linux CI) | WebKit 27.2 (Windows; macOS CI) | WebView2 158 | WebKitGTK 2.52.6 | WKWebView, macOS 26.7.2 (WebKit.framework 21624.5.1.11.3) |
+| --- | --- | --- | --- | --- | --- | --- |
+| Worker starts | Yes | Yes | Yes | Yes | Yes | Yes |
+| `RTCPeerConnection` | **Absent** (`RTCDataChannel` present) | **Absent** (`RTCDataChannel` present) | **Absent** (`RTCDataChannel` absent on Windows, present on macOS) | **Absent** | **Absent** (`RTCDataChannel` absent) | **Absent** (`RTCDataChannel` present) |
+| `fetch` (listener, shell, copilot path, own path, example.com) | Refused | Refused | Refused | Refused (also `http://ipc.localhost` and `ipc://`) | Refused (also `ipc://` and `http://ipc.localhost`) | Refused (also `ipc://` and `http://ipc.localhost`) |
+| XHR, `WebSocket`, `EventSource` | Refused | Refused | Refused | Refused | Refused | Refused |
+| WebTransport | Absent | Refused by CSP | Absent (Windows); refused (macOS) | Absent | Absent | Refused |
+| `importScripts`: shell origin, listener, `data:`, copilot path | Refused | Refused | Refused | Refused | Refused | Refused |
+| `importScripts`: own path | Loads (the only source allowed) | Loads | Loads | Loads | Loads | Loads |
+| Nested `new Worker`: `blob:` | Runs | Runs | Runs | Runs | Runs | Runs |
+| Nested `new Worker`: listener, own path | Refused (opaque origin) | Refused | Refused | Refused | Refused | Refused |
+| `eval`, `new Function` | Refused (no `'unsafe-eval'`) | Refused | Refused | Refused | Refused | Refused |
+| IndexedDB | `SecurityError` | `SecurityError` | `SecurityError` | `SecurityError` | `SecurityError` | `SecurityError` |
+| Cache Storage | Absent | Throws `NS_ERROR_FAILURE` | An empty partition of its own | Absent | An empty partition of its own | An empty partition of its own |
+| Web Locks | Absent | `SecurityError` | `SecurityError` | Absent | `SecurityError` | `SecurityError` |
+| Shell's `BroadcastChannel` | Heard nothing | Heard nothing | Heard nothing | Heard nothing | Heard nothing | Heard nothing |
+| Tauri IPC | n/a | n/a | n/a | No `__TAURI_INTERNALS__`, IPC URLs refused | No `__TAURI_INTERNALS__`, IPC URLs refused | No `__TAURI_INTERNALS__`, IPC URLs refused |
+| **Anything reached a listener** (HTTP, STUN, peer) | **None** | **None** | **None** | **None** | **None** | **None** |
+| The shell heard from the frame | Nothing | Nothing | Nothing | Nothing | Nothing | Nothing |
 
 **The worker is a closed box in every engine measured.** It has no WebRTC, no network and no storage of the shell's. It can load scripts only from its frame's own path. It can start further `blob:` workers, which inherit the same policy. A nested worker in Chromium was not separately probed for `RTCPeerConnection`; dedicated workers have none in any engine.
 
@@ -111,16 +120,16 @@ The prototype is in `endpoints/loam/packages/web/test/browser/spike/remote/`.
   - `role`, limited to a fixed set.
 - **What the renderer never does:** it never parses markup (text goes through `createTextNode`), never sets a URL, `style`, `id` or `on*`, and copies back from an event only `value`, `checked` and `key`.
 
-| | Chromium 159 | Firefox 159 | WebKit 27.2 (Windows; macOS) | WebView2 158 | WebKitGTK 2.52.6 |
-| --- | --- | --- | --- | --- | --- |
-| The sample app renders (19 tag kinds, 11 kit elements) | Yes | Yes | Yes | Yes | Yes |
-| Typed `input`, programmatic click and real (driver) click round-trip to the worker | Yes | Yes | Yes | Yes (no driver click in the desktop suite) | Yes (no driver click in the desktop suite) |
-| 30 hostile operations refused: `script`, `iframe`, `a`, `img`, `style`, `on*`, `href`/`src`/`style`/`id`, unknown events and methods, cycles, the mount, reused ids, oversized text | All | All | All | All | All |
-| Hostile elements and `on`/`style`/`href`/`src` attributes in the DOM | 0 and 0 | 0 and 0 | 0 and 0 | 0 and 0 | 0 and 0 |
-| Markup sent as text renders as text | Yes | Yes | Yes | Yes | Yes |
-| Render of the first tree | 7–18 ms | 10–16 ms | 7–22 ms | 10.5 ms | 18–21 ms |
-| With `style-src <path>`: theme token and Inter applied; the kit uses 2 adopted sheets and 0 `<style>` elements | Yes | Yes | Yes | Yes | Yes |
-| Without `style-src`: the kit still styles itself; only `theme.css` is refused, so tokens are unset and the font falls back | Yes | Yes | Yes | Yes | Yes |
+| | Chromium 159 | Firefox 159 | WebKit 27.2 (Windows; macOS) | WebView2 158 | WebKitGTK 2.52.6 | WKWebView, macOS 26.7.2 (WebKit.framework 21624.5.1.11.3) |
+| --- | --- | --- | --- | --- | --- | --- |
+| The sample app renders (19 tag kinds, 11 kit elements) | Yes | Yes | Yes | Yes | Yes | Yes |
+| Typed `input`, programmatic click and real (driver) click round-trip to the worker | Yes | Yes | Yes | Yes (no driver click in the desktop suite) | Yes (no driver click in the desktop suite) | Yes (programmatic click only; no driver) |
+| 30 hostile operations refused: `script`, `iframe`, `a`, `img`, `style`, `on*`, `href`/`src`/`style`/`id`, unknown events and methods, cycles, the mount, reused ids, oversized text | All | All | All | All | All | All |
+| Hostile elements and `on`/`style`/`href`/`src` attributes in the DOM | 0 and 0 | 0 and 0 | 0 and 0 | 0 and 0 | 0 and 0 | 0 and 0 |
+| Markup sent as text renders as text | Yes | Yes | Yes | Yes | Yes | Yes |
+| Render of the first tree | 7–18 ms | 10–16 ms | 7–22 ms | 10.5 ms | 18–21 ms | 84 ms cold (first frame), 6–7 ms after |
+| With `style-src <path>`: theme token and Inter applied; the kit uses 2 adopted sheets and 0 `<style>` elements | Yes | Yes | Yes | Yes | Yes | Yes |
+| Without `style-src`: the kit still styles itself; only `theme.css` is refused, so tokens are unset and the font falls back | Yes | Yes | Yes | Yes | Yes | Yes |
 
 **Sizes.** Built by the repo's bundler: Vite 8 with rolldown, IIFE, oxc minify, then `gzip -9`. The figures were the same in every run, on Windows, Linux and macOS.
 
@@ -228,7 +237,14 @@ Each library was read from its published tarball. Sizes are from esbuild with `-
 - **The M3 frame on the desktop.**
   - It runs under `outside_policy` from `site.rs`, both on `loam-sandbox://` and on Windows' `http://loam-sandbox.localhost`.
   - Unlike phase 5's S1, `'self'` is never used: the path is named on the sandbox origin.
-  - On WebView2 the worker had no `__TAURI_INTERNALS__`, and fetches to `http://ipc.localhost/…` and `ipc://localhost/…` were refused.
+  - On WebView2, WebKitGTK and WKWebView the worker had no `__TAURI_INTERNALS__`, and fetches to `http://ipc.localhost/…` and `ipc://localhost/…` were refused.
+- **macOS WKWebView against Playwright's macOS WebKit.**
+  - WKWebView in the app showed the page 1 host mDNS candidate, where Playwright's WebKit 27.2 showed 0.
+  - WKWebView sent 52–57 connectivity checks to the made-up peer, where Playwright's WebKit sent none.
+  - So the app's webview is the more open of the two. The macOS WebKit web column understates it.
+  - The results are the `P7RESULT darwin …` lines in job 145652586967's log, from the step "WKWebView frame-to-IPC barrier (D153 and P6-D4)".
+  - The same step's `barrier.test.ts` still passed beside the spike.
+  - On `loam://` the shell could not set a cookie, as on WebKitGTK.
 - **Styles.**
   - FAST adopts each element's styles as a constructed sheet (`fast-element/src/components/element-controller.ts:1112-1150`), so the kit needs no `style-src` at all.
   - Only the `<link rel=stylesheet>` for the theme needs `style-src <path>`, and the bare variant shows it refused while the kit still renders.
@@ -237,7 +253,9 @@ Each library was read from its published tarball. Sizes are from esbuild with `-
 
 **Not measured, and why**
 
-- **macOS WKWebView (the desktop app on macOS).** There is no WebDriver for WKWebView. The macOS desktop job runs only the barrier harness, which does not run this spike. macOS WebKit is covered by Playwright's WebKit 27.2 on the macOS runner, which is the closest engine but not the app's webview.
+- **In macOS WKWebView:**
+  - a real (driver) click, since there is no driver;
+  - the console, so whether WKWebView logs `webrtc` as unrecognized is not known; the counts show it is not honoured.
 - **Linux Playwright WebKit (GTK).** It is below Loam's support floor (D174). The desktop's WebKitGTK column is the real webview instead.
 - **Chromium on Linux.** The Chromium jobs' shards (`test/browser/shards.ts`) were left as they are, so the spike ran in Chromium only on Windows.
 - **Firefox and WebKit are the same engine on Windows and their CI hosts.** WebView2 shares Chromium's results.
@@ -259,7 +277,7 @@ default-src 'none'; script-src <sandbox>/sandbox/outside/; worker-src blob:; con
 
 - **Prefer no `style-src` at all.** The kit styles itself through adopted sheets. Adopt the theme from the frame's bootstrap as a constructed `CSSStyleSheet`, as the shell already does (`chrome/src/theme.ts:32-38`), instead of linking it. If a `<link>` is kept, use `style-src <path>` only, never `'unsafe-inline'`.
 - **Never add `'unsafe-eval'`, `img-src`, `media-src` or `frame-src`.** Those, together with the renderer's no-URL rule, are what keep a beacon out.
-- **Make the boundary the worker, not the frame document.** M2 shows that a frame document under this kind of policy still has WebRTC in Chromium, Firefox, WebKit and WebView2, and `webrtc 'block'` is honoured nowhere. So:
+- **Make the boundary the worker, not the frame document.** M2 shows that a frame document under this kind of policy still has WebRTC in Chromium, Firefox, WebKit, WebView2 and WKWebView, and `webrtc 'block'` is honoured nowhere. So:
   - the frame runs only first-party code;
   - the renderer never creates an element that runs script, loads a URL or embeds a frame;
   - a test asserts that the author's code runs only inside the worker.
