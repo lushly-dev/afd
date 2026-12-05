@@ -1,10 +1,12 @@
-//! Unit tests for [`super::cache::LocalIndexCache`] publication mtime refresh.
+//! Unit tests for [`super::cache::LocalIndexCache`]: publication mtime refresh, and the sweep
+//! lock's release.
 
 use std::io::Write;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime};
 
-use crate::index::cache::LocalIndexCache;
+use crate::index::cache::{LocalIndexCache, SWEEP_LOCK_FILE};
+use crate::index::sweep_lock::HeldSweepLock;
 use crate::schema::SchemaName;
 
 #[test]
@@ -54,4 +56,32 @@ fn publish_staging_refreshes_mtime_without_touching_existing_target() {
         after_dup_age >= Duration::from_secs(30),
         "EEXIST publish must not refresh pre-existing target mtime, got age {after_dup_age:?}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_sweep_lock_released_while_another_descriptor_shares_it_lets_the_next_open_sweep() {
+    // A child forked while the lock is held keeps a descriptor of the same open file
+    // description until it execs; a duplicate stands in for it (#4071).
+    let root = tempfile::tempdir().unwrap();
+    let schema = SchemaName::for_space(&[0x22u8; 32], "shared");
+    let cache = LocalIndexCache::open(root.path(), "main", &schema, Arc::default()).unwrap();
+    let held = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(cache.space_dir().join(SWEEP_LOCK_FILE))
+        .unwrap();
+    held.lock_shared().unwrap();
+    let inherited = held.try_clone().unwrap();
+    let orphan = cache.space_dir().join(".tmp-left-by-a-crash");
+    std::fs::write(&orphan, b"stale").unwrap();
+    drop(HeldSweepLock(held));
+    let _reopened = LocalIndexCache::open(root.path(), "main", &schema, Arc::default()).unwrap();
+    assert!(
+        !orphan.exists(),
+        "the sweep must run once the lock is released, whatever still shares its description"
+    );
+    drop(inherited);
 }

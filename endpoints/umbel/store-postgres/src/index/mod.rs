@@ -16,6 +16,7 @@ pub mod instance_cache;
 mod locks;
 mod storage;
 mod storage_gc;
+mod sweep_lock;
 
 use std::collections::{HashMap, HashSet};
 use std::io;

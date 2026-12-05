@@ -25,6 +25,8 @@ use std::fs::File;
 use std::io;
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
+
+use super::sweep_lock::HeldSweepLock;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, SystemTime};
 
@@ -43,7 +45,7 @@ const STAGING_PREFIX: &str = ".tmp-";
 /// Internal lockfile serializing staging file creation (`lock_shared`) against startup `.tmp-*`
 /// sweeping (`try_lock` exclusive) so a concurrent opener can never unlink a staging file between
 /// `openat(O_CREAT)` and `file.lock()`.
-const SWEEP_LOCK_FILE: &str = ".cache-sweep.lock";
+pub(super) const SWEEP_LOCK_FILE: &str = ".cache-sweep.lock";
 
 /// Validate a backend identifier segment used under `state/cache/index/<backend>/`.
 ///
@@ -889,6 +891,7 @@ impl CacheDirHandle {
         sweep_guard
             .lock_shared()
             .map_err(|e| StoreError::Io(format!("shared-lock cache sweep lock: {e}")))?;
+        let sweep_guard = HeldSweepLock(sweep_guard);
 
         let fd = openat(
             &self.fd,
@@ -988,6 +991,7 @@ impl CacheDirHandle {
             // Another opener or stager is mid-create; skip sweeping safely.
             return;
         }
+        let sweep_guard = HeldSweepLock(sweep_guard);
         let Ok(names) = self.list_entry_names() else {
             return;
         };
@@ -1192,6 +1196,7 @@ impl CacheDirHandle {
         sweep_lock
             .lock_shared()
             .map_err(|e| StoreError::Io(format!("shared-lock cache sweep lock: {e}")))?;
+        let sweep_lock = HeldSweepLock(sweep_lock);
         let p = self.path.join(name);
         let file = std::fs::OpenOptions::new()
             .read(true)
@@ -1260,6 +1265,7 @@ impl CacheDirHandle {
         if sweep_lock.try_lock().is_err() {
             return;
         }
+        let sweep_lock = HeldSweepLock(sweep_lock);
         if let Ok(names) = self.list_entry_names() {
             for name in names {
                 if name.starts_with(STAGING_PREFIX)
@@ -1448,6 +1454,9 @@ mod tests {
                 .open(&lock_path)
                 .unwrap();
             sweep_lock.lock_shared().unwrap();
+            // Released explicitly, as `HeldSweepLock` does: a child a concurrent test forks
+            // could otherwise keep it past the drop (#4071).
+            let sweep_lock = HeldSweepLock(sweep_lock);
             let race_tmp = c1.space_dir().join(".tmp-in-flight-race");
             std::fs::write(&race_tmp, b"staging").unwrap();
             let _c1_reopen =

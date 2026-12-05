@@ -556,6 +556,10 @@ async function runOfflineRegistryServer(repository, tarballs) {
 	};
 	let origin = '';
 	const server = createServer((req, res) => {
+		// Every response closes its connection. A caller that fetches, then blocks its thread
+		// on a synchronous `pnpm install` longer than the keep-alive timeout, would otherwise
+		// reuse a socket this worker has since closed and read "other side closed" (#4178).
+		res.setHeader('connection', 'close');
 		try {
 			const pathname = new URL(req.url, origin).pathname;
 			if (pathname.startsWith('/-/tarball/') && pathname.endsWith('.tgz')) {
