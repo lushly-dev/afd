@@ -114,7 +114,7 @@
 		"events": [
 			{
 				"basis": "declared",
-				"description": "Emitted when the selected value changes.",
+				"description": "Emitted when a person selects a different segment. Detail: { value }.",
 				"name": "change"
 			}
 		],

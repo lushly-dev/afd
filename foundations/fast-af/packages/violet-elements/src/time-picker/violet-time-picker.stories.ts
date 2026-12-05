@@ -1,3 +1,4 @@
+import { claim, person, script } from "@lushly-dev/specimen/evidence";
 import { expect } from "@lushly-dev/specimen/test";
 import type { Meta, StoryObj } from "@lushly-dev/specimen/types";
 
@@ -105,5 +106,37 @@ export const Disabled: Story = {
     disabled: true,
     value: "09:30",
     supportingText: "This schedule is inherited from the greenhouse template.",
+  },
+};
+
+/** What a browser does when a person edits the native input: set its value, then fire the events. */
+function editNative(
+  input: HTMLInputElement | HTMLTextAreaElement,
+  value: string,
+  ...types: ("input" | "change")[]
+): void {
+  input.value = value;
+  for (const type of types) {
+    input.dispatchEvent(new Event(type, { bubbles: true, composed: type === "input" }));
+  }
+}
+
+/** The state contract (`component-state@1`): each edit announces on `input`, a commit on `change`, and a script's write is quiet. */
+export const State: Story = {
+  render: () => {
+    const form = document.createElement("form");
+    const picker = document.createElement("violet-time-picker") as VioletTimePicker;
+    picker.label = "Start time";
+    picker.name = "start-time";
+    form.append(picker);
+    return form;
+  },
+  play: async ({ canvasElement }) => {
+    const picker = canvasElement.querySelector("violet-time-picker") as VioletTimePicker;
+    const input = picker.shadowRoot?.querySelector("input") as HTMLInputElement;
+    // A time input fires `input` and `change` together for a whole choice, as a browser's does.
+    await person(picker, "value", () => editNative(input, "09:30", "input", "change"));
+    await script(picker, "value", "14:15");
+    await claim(picker, "state:value", "shows-the-value", () => expect(input.value).toBe("14:15"));
   },
 };

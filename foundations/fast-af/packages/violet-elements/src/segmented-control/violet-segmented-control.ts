@@ -92,7 +92,11 @@ const template = html<VioletSegmentedControl>`
             `,
         )}
         <div class="group" part="group">
-            <slot @slotchange="${(x) => x.handleSlotChange()}"></slot>
+            <slot
+                @slotchange="${(x) => x.handleSlotChange()}"
+                @select-request="${(x, c) => x.handleSelectRequest(c.event as CustomEvent<{ value: string }>)}"
+                @disabled-change="${(x, c) => x.handleSegmentDisabledChange(c.event)}"
+            ></slot>
         </div>
         ${when(
           (x) => Boolean(x.supportingText) && !x.displayErrorText,
@@ -113,7 +117,7 @@ const template = html<VioletSegmentedControl>`
  * Violet segmented control.
  *
  * @summary Token-driven single-selection choice group composed from `violet-segment` items.
- * @fires change - Emitted when the selected value changes.
+ * @fires change - Emitted when a person selects a different segment. Detail: { value }.
  * @slot - `violet-segment` options rendered inside the group.
  * @csspart field - Field wrapper.
  * @csspart label - Group label text element.
@@ -176,8 +180,6 @@ export class VioletSegmentedControl extends FASTElement {
     if (this.name && this.getAttribute("name") !== this.name) {
       this.setAttribute("name", this.name);
     }
-    this.addEventListener("select-request", this.handleSelectRequest as EventListener);
-    this.addEventListener("disabled-change", this.handleSegmentDisabledChange as EventListener);
     this.addEventListener("keydown", this.handleKeydown as EventListener);
     this.handleSlotChange();
     this.#defaultValue = this.value;
@@ -188,8 +190,6 @@ export class VioletSegmentedControl extends FASTElement {
   }
 
   public disconnectedCallback(): void {
-    this.removeEventListener("select-request", this.handleSelectRequest as EventListener);
-    this.removeEventListener("disabled-change", this.handleSegmentDisabledChange as EventListener);
     this.removeEventListener("keydown", this.handleKeydown as EventListener);
     super.disconnectedCallback();
   }
@@ -286,25 +286,40 @@ export class VioletSegmentedControl extends FASTElement {
     this.#syncFormState();
   }
 
-  public handleSelectRequest(event: CustomEvent<{ value: string }>): void {
+  /**
+   * A segment's `select-request` stops at the group's slot, so only the group's `change` leaves the
+   * host; stopped in a listener on the host, it would still reach the host's other listeners.
+   */
+  public handleSelectRequest(event: CustomEvent<{ value: string }>): true {
     const segment = event.target as VioletSegment | null;
+    if (segment?.localName === "violet-segment") {
+      event.stopPropagation();
+    }
     if (!segment || !this.segments.includes(segment)) {
-      return;
+      return true;
     }
 
+    const previousValue = this.value;
     this.value = event.detail?.value ?? segment.value;
     this.#synchronizeSegments();
-    this.$emit("change");
+    if (this.value !== previousValue) {
+      this.$emit("change", { value: this.value });
+    }
+    return true;
   }
 
   /**
    * A segment's own `disabled` changed after render, which can move the group's Tab stop.
    */
-  public handleSegmentDisabledChange(event: Event): void {
+  public handleSegmentDisabledChange(event: Event): true {
     const segment = event.target as VioletSegment | null;
+    if (segment?.localName === "violet-segment") {
+      event.stopPropagation();
+    }
     if (segment && this.segments.includes(segment)) {
       this.#synchronizeSegments();
     }
+    return true;
   }
 
   public handleKeydown(event: KeyboardEvent): void {
@@ -356,7 +371,7 @@ export class VioletSegmentedControl extends FASTElement {
     target.focusButton();
     // Arrow selection is user selection, as in a native radio group.
     if (this.value !== previousValue) {
-      this.$emit("change");
+      this.$emit("change", { value: this.value });
     }
   }
 

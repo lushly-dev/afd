@@ -305,6 +305,7 @@ const template = html<VioletSwitch>`
                 ?disabled="${(x) => x.effectiveDisabled}"
                 ?required="${(x) => x.required}"
                 aria-invalid="${(x) => (x.invalid ? "true" : "false")}"
+                @input="${(x, c) => x.handleInput(c.event)}"
                 @change="${(x, c) => x.handleChange(c.event)}"
             />
             <span class="track" part="control" aria-hidden="true" @click="${(x) => x.handleTrackClick()}">
@@ -342,7 +343,8 @@ const template = html<VioletSwitch>`
  * Violet reusable switch primitive.
  *
  * @summary Token-driven binary switch with label, inline mode, form participation, and field errors.
- * @fires change - Emitted when the checked state changes.
+ * @fires input - Emitted when a person toggles the switch, before `change`, with the same detail.
+ * @fires change - Emitted when a person toggles the switch. Detail: { checked }.
  * @slot - Switch label content.
  * @slot supporting - Optional supporting copy rendered under the label.
  * @csspart root - Root switch wrapper.
@@ -435,6 +437,16 @@ export class VioletSwitch extends FASTElement {
     this.#syncSupportingState();
     this.#syncControlState();
     this.#syncFormState();
+  }
+
+  /**
+   * The inner input's `input` is composed and would leave the host with no detail, so it stops
+   * here and the host emits its own, as a native checkbox emits `input` before `change`.
+   */
+  public handleInput(event: Event): void {
+    event.stopPropagation();
+    this.checked = (event.currentTarget as HTMLInputElement | null)?.checked ?? false;
+    this.$emit("input", { checked: this.checked });
   }
 
   public handleChange(event: Event): void {

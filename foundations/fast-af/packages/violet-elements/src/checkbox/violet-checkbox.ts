@@ -271,6 +271,7 @@ const template = html<VioletCheckbox>`
                 ?required="${(x) => x.required}"
                 aria-label="${(x) => x.explicitAriaLabel}"
                 aria-invalid="${(x) => (x.invalid ? "true" : "false")}"
+                @input="${(x, c) => x.handleInput(c.event)}"
                 @change="${(x, c) => x.handleChange(c.event)}"
             />
             <span class="box" part="control" aria-hidden="true">
@@ -304,7 +305,8 @@ const template = html<VioletCheckbox>`
  * Violet reusable checkbox primitive.
  *
  * @summary Token-driven checkbox with label, inline selection mode, indeterminate support, and field errors.
- * @fires change - Emitted when the checked state changes.
+ * @fires input - Emitted when a person toggles the checkbox, before `change`, with the same detail.
+ * @fires change - Emitted when a person toggles the checkbox. Detail: { checked }.
  * @slot - Checkbox label content.
  * @slot supporting - Optional supporting copy rendered under the label.
  * @csspart root - Root label wrapper.
@@ -444,11 +446,25 @@ export class VioletCheckbox extends FASTElement {
     this.removeEventListener("focusin", this.#handleFocusIn);
   }
 
+  /**
+   * The inner input's `input` is composed and would leave the host with no detail, so it stops
+   * here and the host emits its own, as a native checkbox emits `input` before `change`.
+   */
+  public handleInput(event: Event): void {
+    event.stopPropagation();
+    this.#takeControlState(event);
+    this.$emit("input", { checked: this.checked });
+  }
+
   public handleChange(event: Event): void {
+    this.#takeControlState(event);
+    this.$emit("change", { checked: this.checked });
+  }
+
+  #takeControlState(event: Event): void {
     const control = event.currentTarget as HTMLInputElement | null;
     this.checked = control?.checked ?? false;
     this.indeterminate = false;
-    this.$emit("change", { checked: this.checked });
   }
 
   public handleDefaultSlotChange(): void {

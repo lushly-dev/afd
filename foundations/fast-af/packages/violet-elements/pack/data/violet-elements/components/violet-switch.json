@@ -195,8 +195,13 @@
 		"events": [
 			{
 				"basis": "declared",
-				"description": "Emitted when the checked state changes.",
+				"description": "Emitted when a person toggles the switch. Detail: { checked }.",
 				"name": "change"
+			},
+			{
+				"basis": "declared",
+				"description": "Emitted when a person toggles the switch, before `change`, with the same detail.",
+				"name": "input"
 			}
 		],
 		"form": {

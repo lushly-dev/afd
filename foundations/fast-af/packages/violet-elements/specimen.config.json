@@ -8,6 +8,23 @@
   "patterns": ["specimens/patterns/*/pattern.json"],
   "defaults": "afd-defaults@1.0.0",
   "test": { "settledAccessibility": true, "workers": 4 },
+  "contract": {
+    "state": {
+      "error": [
+        "violet-chat-composer",
+        "violet-checkbox",
+        "violet-radio",
+        "violet-radio-group",
+        "violet-range-slider",
+        "violet-segmented-control",
+        "violet-slider",
+        "violet-switch",
+        "violet-text-area",
+        "violet-text-field",
+        "violet-time-picker"
+      ]
+    }
+  },
   "pack": {
     "library": "violet-elements",
     "title": "Violet elements",

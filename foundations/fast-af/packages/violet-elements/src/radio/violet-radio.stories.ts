@@ -1,3 +1,4 @@
+import { claim, person, script } from "@lushly-dev/specimen/evidence";
 import { expect, userEvent } from "@lushly-dev/specimen/test";
 import type { Meta, StoryObj } from "@lushly-dev/specimen/types";
 
@@ -223,5 +224,25 @@ export const InlineGridDensity: Story = {
     await expect(radio?.inline).toBe(true);
     await expect(radio?.shadowRoot?.querySelector(".content")?.hasAttribute("hidden")).toBe(true);
     await expect(radio?.getAttribute("aria-label")).toBe("Grid direct seed option");
+  },
+};
+
+/** The state contract (`component-state@1`): a person's choice announces on `change`, choosing it again emits nothing, and a script's write is quiet. */
+export const State: Story = {
+  render: () => {
+    const radio = document.createElement("violet-radio") as VioletRadio;
+    radio.value = "north";
+    radio.textContent = "North bed";
+    return radio;
+  },
+  play: async ({ canvasElement }) => {
+    const radio = canvasElement.querySelector("violet-radio") as VioletRadio;
+    const root = radio.shadowRoot?.querySelector(".root") as HTMLElement;
+    await person(radio, "checked", () => userEvent.click(root));
+    await person(radio, "checked", () => userEvent.click(root));
+    await script(radio, "checked", false);
+    await claim(radio, "state:checked", "shows-unchecked", () =>
+      expect(radio.getAttribute("aria-checked")).toBe("false"),
+    );
   },
 };

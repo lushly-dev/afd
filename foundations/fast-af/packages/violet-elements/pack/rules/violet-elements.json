@@ -233,10 +233,12 @@
 			"appliesTo": {
 				"tags": [
 					"violet-checkbox",
+					"violet-color-picker",
 					"violet-combobox",
 					"violet-date-picker",
 					"violet-file-upload",
 					"violet-radio-group",
+					"violet-range-slider",
 					"violet-segmented-control",
 					"violet-select",
 					"violet-slider",
@@ -248,7 +250,7 @@
 			},
 			"basis": "authored",
 			"id": "form.participation",
-			"text": "Form-associated: submits under its name attribute, submits nothing while disabled or inside <fieldset disabled>, restores its initial state on form reset, and exposes checkValidity(), reportValidity() and validity."
+			"text": "Form-associated: submits under its name (range-slider as two entries), submits nothing while disabled or inside <fieldset disabled>, restores its initial state on form reset, and exposes checkValidity(), reportValidity() and validity."
 		},
 		{
 			"appliesTo": {
