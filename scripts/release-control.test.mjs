@@ -153,6 +153,9 @@ function fixture(
 	});
 	write(root, 'pnpm-workspace.yaml', 'packages:\n  - packages/*\n');
 	shell(root, 'git', ['init', '-b', 'main']);
+	// The repository forces LF (.gitattributes); a machine with core.autocrlf would otherwise check
+	// the intent out with CRLF and read it as uncommitted.
+	shell(root, 'git', ['config', 'core.autocrlf', 'false']);
 	shell(root, 'git', ['add', '.']);
 	shell(root, 'git', [
 		'-c',
