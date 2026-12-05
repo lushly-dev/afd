@@ -277,11 +277,20 @@ pub(crate) async fn run(
             let mut details = HashMap::new();
             details.insert("operation".to_string(), json!(id));
             details.insert("state".to_string(), json!("stopped"));
+            let resume = format!(
+                "`mail-operation-resume` with operation {id} carries on from the step each message reached."
+            );
+            // A read-only sign-in stops every change the same way: the
+            // sign-in comes first, then the resume.
+            let suggestion = match (&failure, &error.suggestion) {
+                (Failure::Provider(ProviderError::ReadOnly), Some(first)) => {
+                    format!("{first} Then operation {id} can be resumed: {resume}")
+                }
+                _ => format!("Operation {id} stopped and can be resumed: {resume}"),
+            };
             Err(Box::new(
                 CommandError::new(error.code, error.message)
-                    .with_suggestion(format!(
-                        "Operation {id} stopped and can be resumed: `mail-operation-resume` with operation {id} carries on from the step each message reached."
-                    ))
+                    .with_suggestion(suggestion)
                     .with_retryable(error.retryable.unwrap_or(false))
                     .with_details(details),
             ))

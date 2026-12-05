@@ -1,14 +1,15 @@
 //! Gmail over the Gmail REST API (the specification's section 5.5).
 //!
-//! Phase B is strictly read-only:
+//! Phase B read; phase D changes labels (step D2):
 //! - OAuth Desktop app sign-in through the system browser and a loopback
-//!   redirect on `127.0.0.1` with PKCE (`S256`), requesting `gmail.readonly`
-//!   alone.
+//!   redirect on `127.0.0.1` with PKCE (`S256`), requesting `gmail.modify`
+//!   alone. A sign-in kept from phase B holds `gmail.readonly` and still
+//!   reads; a change on it is refused with [`ProviderError::ReadOnly`].
 //! - Refresh tokens are kept in the keychain (or file-backed test secrets
 //!   under `test-doubles`) as JSON under `gmail:<address>`, never in the data
 //!   directory, logs, errors, or command journal.
-//! - Only `GET` requests go to the Gmail API (`/gmail/v1/users/me/...`) and
-//!   only `POST` requests go to the OAuth token endpoint.
+//! - The Gmail API (`/gmail/v1/users/me/...`) gets `GET` requests and one
+//!   `POST`, `messages.batchModify`; the OAuth token endpoint gets `POST`s.
 //! - Regular mailboxes fetch `format=raw` (whole message regardless of size;
 //!   M20 applies to IMAP alone). Header-only mailboxes (`SPAM` and `TRASH`)
 //!   fetch `format=metadata` (headers by name/value with no raw header block)
@@ -43,8 +44,13 @@ use url::Url;
 use crate::provider::ProviderError;
 use crate::provider::tls::{tls_config_read, tls_with};
 
-/// The Phase B read-only OAuth scope for Gmail (section 5.5).
+/// The Phase B read-only OAuth scope for Gmail (section 5.5). A sign-in
+/// that holds it alone reads the account and changes nothing.
 pub const GMAIL_READONLY_SCOPE: &str = "https://www.googleapis.com/auth/gmail.readonly";
+
+/// The OAuth scope a sign-in asks for from phase D (section 5.5): it reads
+/// and changes labels, and deletes nothing for good.
+pub const GMAIL_MODIFY_SCOPE: &str = "https://www.googleapis.com/auth/gmail.modify";
 
 /// Google's production OAuth 2.0 token endpoint.
 pub const GOOGLE_TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
@@ -117,6 +123,16 @@ pub struct GmailCredential {
     /// Granted space-delimited OAuth scopes.
     #[serde(default)]
     pub scope: String,
+}
+
+impl GmailCredential {
+    /// Whether the sign-in lets the engine change the account's labels.
+    #[must_use]
+    pub fn may_change(&self) -> bool {
+        self.scope
+            .split_whitespace()
+            .any(|scope| scope == GMAIL_MODIFY_SCOPE)
+    }
 }
 
 impl fmt::Debug for GmailCredential {
@@ -367,7 +383,7 @@ pub fn oauth_state() -> Result<String, String> {
 }
 
 /// Builds the Google OAuth 2.0 authorization URL for a Desktop app with PKCE
-/// (`S256`) and `gmail.readonly` scope.
+/// (`S256`) and the `gmail.modify` scope.
 #[must_use]
 pub fn build_auth_url(
     client: &OAuthClientConfig,
@@ -380,7 +396,7 @@ pub fn build_auth_url(
         ("client_id", client.client_id.as_str()),
         ("redirect_uri", redirect_uri),
         ("response_type", "code"),
-        ("scope", GMAIL_READONLY_SCOPE),
+        ("scope", GMAIL_MODIFY_SCOPE),
         ("state", state),
         ("code_challenge", code_challenge),
         ("code_challenge_method", "S256"),
@@ -575,14 +591,25 @@ async fn exchange_authorization_code(
         .unwrap_or_default()
         .split_whitespace()
         .collect();
-    if granted != [GMAIL_READONLY_SCOPE] {
+    // `gmail.modify` was asked for. Google may name `gmail.readonly` beside
+    // it when the person granted that earlier; any other scope, or none to
+    // modify, is not the sign-in asked for. Read access alone is a person
+    // who left changing mail unticked on Google's consent screen.
+    if granted == [GMAIL_READONLY_SCOPE] {
+        return Err(ProviderError::ReadOnly);
+    }
+    if !granted.contains(&GMAIL_MODIFY_SCOPE)
+        || granted
+            .iter()
+            .any(|scope| ![GMAIL_MODIFY_SCOPE, GMAIL_READONLY_SCOPE].contains(scope))
+    {
         return Err(ProviderError::SignIn);
     }
     Ok(GmailCredential {
         client_id: client.client_id.clone(),
         client_secret: client.client_secret.clone(),
         refresh_token,
-        scope: GMAIL_READONLY_SCOPE.to_string(),
+        scope: GMAIL_MODIFY_SCOPE.to_string(),
     })
 }
 

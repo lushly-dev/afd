@@ -170,6 +170,7 @@ fn send_provider_failure(error: &ProviderError) -> CommandError {
     match error {
         ProviderError::SignIn => CommandError::new("SIGN_IN_REQUIRED", error.to_string())
             .with_suggestion("Sign in to the account again."),
+        ProviderError::ReadOnly => crate::commands::provider_failure(error),
         ProviderError::Keychain => CommandError::new("SIGN_IN_REQUIRED", error.to_string())
             .with_suggestion("Unlock the keychain, then try again."),
         ProviderError::NoCredential => CommandError::new("SIGN_IN_REQUIRED", error.to_string())

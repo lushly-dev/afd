@@ -28,6 +28,10 @@ use crate::store::{AccountRow, HeaderSeen, Role};
 pub enum ProviderError {
     /// The provider refused the stored credential (`SIGN_IN_REQUIRED`).
     SignIn,
+    /// The stored sign-in lets the engine read the account but not change
+    /// it: a Gmail account signed in before phase D, with `gmail.readonly`
+    /// alone (`SIGN_IN_REQUIRED`, the specification's 5.5).
+    ReadOnly,
     /// There is no credential for the account.
     NoCredential,
     /// The keychain that holds the credential refused: locked, or access
@@ -69,6 +73,10 @@ impl fmt::Display for ProviderError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::SignIn => write!(f, "the provider refused the stored sign-in"),
+            Self::ReadOnly => write!(
+                f,
+                "the stored sign-in may read the account but not change it"
+            ),
             Self::NoCredential => write!(f, "there is no stored sign-in for the account"),
             Self::Keychain => write!(f, "the keychain refused to give the account's sign-in"),
             Self::Unavailable(what) => write!(f, "the provider could not be reached: {what}"),
@@ -372,6 +380,17 @@ pub trait Provider: Send {
     /// into `to`, and says where each went.
     async fn copy(&mut self, _ids: &[String], _to: &str) -> Result<Copied, ProviderError> {
         Err(ProviderError::Refused("changing mail"))
+    }
+
+    /// Each of `ids` with every label it has now, by id, leaving out a
+    /// message the provider no longer has: at a provider whose mailboxes
+    /// are labels, what a check that nothing else changed compares (step
+    /// D2's live Gmail run). Elsewhere refused.
+    async fn labels_of(
+        &mut self,
+        _ids: &[String],
+    ) -> Result<Vec<(String, Vec<String>)>, ProviderError> {
+        Err(ProviderError::Refused("reading labels"))
     }
 
     /// Whether a message keeps its id when it is copied or moved, as in

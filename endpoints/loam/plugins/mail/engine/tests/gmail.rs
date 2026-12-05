@@ -19,8 +19,8 @@ use loam_mail::derive_metadata::MetadataHeader;
 use loam_mail::engine::Engine;
 use loam_mail::home::Home;
 use loam_mail::provider::gmail::{
-    BackoffConfig, GMAIL_READONLY_SCOPE, GmailConnector, GmailCredential, GmailEndpoint,
-    OAuthClientConfig, parse_stored_credential, run_loopback_sign_in,
+    BackoffConfig, GMAIL_MODIFY_SCOPE, GMAIL_READONLY_SCOPE, GmailConnector, GmailCredential,
+    GmailEndpoint, OAuthClientConfig, parse_stored_credential, run_loopback_sign_in,
 };
 use loam_mail::provider::imap::{Credentials, Endpoint, ICLOUD_NAMES, ImapConnector};
 use loam_mail::provider::{ProviderError, RouterConnector};
@@ -261,7 +261,7 @@ fn oauth_loopback_sign_in_with_pkce_stores_refresh_token_and_rejects_bad_state()
                     parsed.query_pairs().into_owned().collect();
                 assert_eq!(
                     params.get("scope").map(String::as_str),
-                    Some(GMAIL_READONLY_SCOPE)
+                    Some(GMAIL_MODIFY_SCOPE)
                 );
                 let redirect_uri = params.get("redirect_uri").unwrap().clone();
                 let state = params.get("state").unwrap().clone();
@@ -270,7 +270,7 @@ fn oauth_loopback_sign_in_with_pkce_stores_refresh_token_and_rejects_bad_state()
                     "auth-code-42",
                     &challenge,
                     &redirect_uri,
-                    GMAIL_READONLY_SCOPE,
+                    GMAIL_MODIFY_SCOPE,
                     "1//fresh-pkce-refresh-token",
                 );
                 tokio::spawn(async move {
@@ -291,12 +291,25 @@ fn oauth_loopback_sign_in_with_pkce_stores_refresh_token_and_rejects_bad_state()
         .unwrap();
 
     assert_eq!(cred.refresh_token, "1//fresh-pkce-refresh-token");
-    assert_eq!(cred.scope, GMAIL_READONLY_SCOPE);
+    assert_eq!(cred.scope, GMAIL_MODIFY_SCOPE);
+    assert!(cred.may_change());
 
-    // Wrong scope or missing refresh_token must be refused as SignIn.
-    for fault in [
-        TokenFault::NoRefreshToken,
-        TokenFault::WrongScope("https://www.googleapis.com/auth/gmail.modify".to_string()),
+    // A grant with a scope not asked for, or with no refresh_token, must
+    // be refused as SignIn; one of read access alone, as ReadOnly, whose
+    // suggestion is to sign in again allowing changes (step D2, #4235).
+    for (fault, refused) in [
+        (TokenFault::NoRefreshToken, ProviderError::SignIn),
+        (
+            TokenFault::WrongScope(GMAIL_READONLY_SCOPE.to_string()),
+            ProviderError::ReadOnly,
+        ),
+        (
+            TokenFault::WrongScope(format!(
+                "{GMAIL_MODIFY_SCOPE} https://www.googleapis.com/auth/gmail.send"
+            )),
+            ProviderError::SignIn,
+        ),
+        (TokenFault::WrongScope(String::new()), ProviderError::SignIn),
     ] {
         server.world().token_faults.push_back(fault);
         let world2 = Arc::clone(&server.world);
@@ -325,8 +338,46 @@ fn oauth_loopback_sign_in_with_pkce_stores_refresh_token_and_rejects_bad_state()
                 });
             },
         ));
-        assert_eq!(res, Err(ProviderError::SignIn));
+        assert_eq!(res, Err(refused));
     }
+
+    // Google may name `gmail.readonly` beside `gmail.modify` when the person
+    // granted it to the client before: the sign-in may still change mail.
+    server
+        .world()
+        .token_faults
+        .push_back(TokenFault::WrongScope(format!(
+            "{GMAIL_READONLY_SCOPE} {GMAIL_MODIFY_SCOPE}"
+        )));
+    let world3 = Arc::clone(&server.world);
+    let both = rt
+        .block_on(run_loopback_sign_in(
+            &endpoint,
+            &client,
+            Some(USER_EMAIL),
+            Duration::from_secs(5),
+            move |auth_url| {
+                let parsed = url::Url::parse(auth_url).unwrap();
+                let params: std::collections::HashMap<String, String> =
+                    parsed.query_pairs().into_owned().collect();
+                let redirect_uri = params.get("redirect_uri").unwrap().clone();
+                let state = params.get("state").unwrap().clone();
+                let challenge = params.get("code_challenge").unwrap().clone();
+                world3.lock().unwrap().register_auth_code(
+                    "code-both",
+                    &challenge,
+                    &redirect_uri,
+                    GMAIL_MODIFY_SCOPE,
+                    "1//both",
+                );
+                tokio::spawn(async move {
+                    let _ = send_http_get(&format!("{redirect_uri}/?state={state}&code=code-both"))
+                        .await;
+                });
+            },
+        ))
+        .unwrap();
+    assert_eq!(both.scope, GMAIL_MODIFY_SCOPE);
 }
 
 #[test]
