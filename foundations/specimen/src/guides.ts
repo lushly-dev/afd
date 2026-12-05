@@ -293,9 +293,11 @@ function checkGuides(
 }
 
 /**
- * A `state` declaration against the manifest: each `property` a public property, each `event`
- * and `also` an event, and each of `personMethods` a public method of the tag. A plugin can add
- * properties and events, which defers those, but never methods, which only the manifest lists.
+ * A `state` declaration against the manifest: each `property`, and each of a `control` entry's
+ * `*Property` names and its `label.property`, a public property, each `event` and `also` an
+ * event, and each of `personMethods` a public method of the tag. A plugin can add properties and
+ * events, which defers those, but never methods, which only the manifest lists. Controls' binder
+ * refuses a contract that names a property the element lacks, so the names are checked here.
  */
 function checkState(
 	guide: LoadedComponentGuide,
@@ -312,6 +314,18 @@ function checkState(
 		const at = `state[${index}]`;
 		if (!properties.has(entry.property))
 			unknown(`'${tag}' has no public property '${entry.property}'`, file, `${at}.property`);
+		if (entry.binds === 'control') {
+			const named: [string, unknown][] = Object.entries(entry).filter(
+				([key]) => key.endsWith('Property') && key !== 'property'
+			);
+			if (typeof entry.label === 'object' && 'property' in entry.label)
+				named.push(['label.property', entry.label.property]);
+			if (entry.choices && 'property' in entry.choices)
+				named.push(['choices.property', entry.choices.property]);
+			for (const [key, name] of named)
+				if (typeof name === 'string' && !properties.has(name))
+					unknown(`'${tag}' has no public property '${name}'`, file, `${at}.${key}`);
+		}
 		if (!events.has(entry.event))
 			unknown(`'${tag}' has no event '${entry.event}'`, file, `${at}.event`);
 		entry.also?.forEach((event, position) => {

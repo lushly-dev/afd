@@ -77,7 +77,10 @@ const template = html<VioletRadioGroup>`
             `,
         )}
         <div class="group" part="group">
-            <slot @slotchange="${(x) => x.handleSlotChange()}"></slot>
+            <slot
+                @slotchange="${(x) => x.handleSlotChange()}"
+                @change="${(x, c) => x.handleRadioChange(c.event)}"
+            ></slot>
         </div>
         ${when(
           (x) => Boolean(x.supportingText) && !x.displayErrorText,
@@ -98,7 +101,7 @@ const template = html<VioletRadioGroup>`
  * Violet reusable radio group primitive.
  *
  * @summary Token-driven form-associated radio group with roving focus and optional label/supporting text.
- * @fires change - Emitted when the selected value changes.
+ * @fires change - Emitted when a person selects a different radio. Detail: { value }.
  * @slot - Radio options rendered inside the group.
  * @csspart field - Field wrapper.
  * @csspart label - Group label text element.
@@ -195,7 +198,6 @@ export class VioletRadioGroup extends FASTElement {
 
   public connectedCallback(): void {
     super.connectedCallback();
-    this.addEventListener("change", this.handleRadioChange as EventListener);
     this.addEventListener("keydown", this.handleKeydown as EventListener);
     this.handleSlotChange();
     this.#defaultValue = this.value;
@@ -204,7 +206,6 @@ export class VioletRadioGroup extends FASTElement {
   }
 
   public disconnectedCallback(): void {
-    this.removeEventListener("change", this.handleRadioChange as EventListener);
     this.removeEventListener("keydown", this.handleKeydown as EventListener);
     super.disconnectedCallback();
   }
@@ -246,11 +247,11 @@ export class VioletRadioGroup extends FASTElement {
 
   public handleSlotChange(): void {
     this.radios = this.#ownedRadios();
-    this.#synchronizeRadios();
+    this.#synchronizeRadios({ adoptChecked: true });
   }
 
   public radiosChanged(): void {
-    this.#synchronizeRadios();
+    this.#synchronizeRadios({ adoptChecked: true });
   }
 
   public labelChanged(): void {
@@ -301,7 +302,11 @@ export class VioletRadioGroup extends FASTElement {
     );
   }
 
-  #selectedRadio(): VioletRadio | null {
+  /**
+   * The radio the value names. Only when the radios change does a radio already checked, as in
+   * markup, give the value; a value a script writes, `""` included, is taken as written.
+   */
+  #selectedRadio(adoptChecked: boolean): VioletRadio | null {
     if (this.value) {
       const matchingValue = this.radios.find((radio) => radio.value === this.value);
       if (matchingValue) {
@@ -309,19 +314,21 @@ export class VioletRadioGroup extends FASTElement {
       }
     }
 
-    return this.radios.find((radio) => radio.checked) ?? null;
+    return adoptChecked ? (this.radios.find((radio) => radio.checked) ?? null) : null;
   }
 
   #enabledRadios(): VioletRadio[] {
     return this.radios.filter((radio) => !radio.effectiveDisabled);
   }
 
-  #synchronizeRadios(options: { focusTarget?: VioletRadio | null } = {}): void {
+  #synchronizeRadios(
+    options: { focusTarget?: VioletRadio | null; adoptChecked?: boolean } = {},
+  ): void {
     if (!this.$fastController.isConnected) {
       return;
     }
 
-    const selectedRadio = this.#selectedRadio();
+    const selectedRadio = this.#selectedRadio(options.adoptChecked === true);
     const nextValue = selectedRadio?.value ?? "";
     const enabledRadios = this.#enabledRadios();
     const focusTarget =
@@ -468,17 +475,23 @@ export class VioletRadioGroup extends FASTElement {
     this.#scheduleAccessibilitySync();
   }
 
-  handleRadioChange = (event: Event): void => {
+  /**
+   * A radio's own `change` stops at the group's slot, so only the group's `change` leaves the
+   * host. Stopped in a listener on the host, it would still reach the host's other listeners.
+   */
+  handleRadioChange = (event: Event): true => {
+    if ((event.target as Element | null)?.localName === "violet-radio") {
+      event.stopPropagation();
+    }
     const radio = this.#radioFromEvent(event);
     if (!radio) {
-      return;
+      return true;
     }
 
-    if (this.#synchronizing) {
-      return;
+    if (!this.#synchronizing) {
+      this.#selectRadio(radio, { emitChange: true, focus: false });
     }
-
-    this.#selectRadio(radio, { emitChange: true, focus: false });
+    return true;
   };
 
   handleKeydown = (event: KeyboardEvent): void => {

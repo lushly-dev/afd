@@ -584,6 +584,43 @@ describe('guide state declarations', () => {
 		).toEqual([{ code: 'GUIDE_UNKNOWN_MEMBER', field: `state[0].${key}`, message }]);
 	});
 
+	it("refuses a control entry's property names and label property the tag does not have", async () => {
+		expect(
+			await problemsWith('s-good', (guide) => {
+				Object.assign(entry(guide), {
+					readOnlyProperty: 'readonly',
+					disabledProperty: 'value',
+					label: { property: 'caption' },
+				});
+			})
+		).toEqual([
+			{
+				code: 'GUIDE_UNKNOWN_MEMBER',
+				field: 'state[0].readOnlyProperty',
+				message: "'s-good' has no public property 'readonly'",
+			},
+			{
+				code: 'GUIDE_UNKNOWN_MEMBER',
+				field: 'state[0].label.property',
+				message: "'s-good' has no public property 'caption'",
+			},
+		]);
+	});
+
+	it("refuses a choice entry's choices property the tag does not have", async () => {
+		expect(
+			await problemsWith('s-good', (guide) => {
+				Object.assign(entry(guide), { kind: 'choice', choices: { property: 'options' } });
+			})
+		).toEqual([
+			{
+				code: 'GUIDE_UNKNOWN_MEMBER',
+				field: 'state[0].choices.property',
+				message: "'s-good' has no public property 'options'",
+			},
+		]);
+	});
+
 	it('refuses an also event or a person method the tag does not have', async () => {
 		expect(
 			await problemsWith('s-good', (guide) => {

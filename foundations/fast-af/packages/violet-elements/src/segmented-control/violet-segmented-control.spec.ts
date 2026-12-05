@@ -319,4 +319,21 @@ describe("violet-segmented-control", () => {
       }
     });
   });
+
+  it("announces a person's choice with its value, and lets no segment's own event leave the control", async () => {
+    const control = await renderControl();
+    const heard: string[] = [];
+    for (const type of ["change", "select-request", "disabled-change"]) {
+      control.addEventListener(type, (event) =>
+        heard.push(`${type}:${JSON.stringify((event as CustomEvent).detail ?? null)}`),
+      );
+    }
+    const planting = control.querySelector('violet-segment[value="planting"]') as VioletSegment;
+
+    await userEvent.click(planting.shadowRoot?.querySelector(".button") as HTMLElement);
+    planting.disabled = true;
+    await nextFrame();
+
+    expect(heard).toEqual(['change:{"value":"planting"}']);
+  });
 });

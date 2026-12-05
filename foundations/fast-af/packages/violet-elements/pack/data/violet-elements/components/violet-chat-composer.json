@@ -113,6 +113,11 @@
 		"events": [
 			{
 				"basis": "declared",
+				"description": "When a person edits the message, and when submitting clears it. Detail: { value }.",
+				"name": "input"
+			},
+			{
+				"basis": "declared",
 				"description": "When the user clicks stop during streaming.",
 				"name": "stop"
 			},
@@ -158,9 +163,6 @@
 	"format": 2,
 	"gaps": [
 		{
-			"kind": "summary"
-		},
-		{
 			"kind": "usage"
 		},
 		{
@@ -189,6 +191,7 @@
 		"theme.install"
 	],
 	"status": "stable",
+	"summary": "Prompt input with an auto-growing text area, a submit or stop button and optional action and footer slots.",
 	"tag": "violet-chat-composer",
 	"usage": []
 }

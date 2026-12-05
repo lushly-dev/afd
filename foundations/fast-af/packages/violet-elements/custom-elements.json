@@ -3259,6 +3259,24 @@
               }
             },
             {
+              "kind": "method",
+              "name": "#takeControlState",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "event",
+                  "type": {
+                    "text": "Event"
+                  }
+                }
+              ]
+            },
+            {
               "kind": "field",
               "name": "checked",
               "type": {
@@ -3459,6 +3477,25 @@
             },
             {
               "kind": "method",
+              "name": "handleInput",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "event",
+                  "type": {
+                    "text": "Event"
+                  }
+                }
+              ],
+              "description": "The inner input's `input` is composed and would leave the host with no detail, so it stops\nhere and the host emits its own, as a native checkbox emits `input` before `change`."
+            },
+            {
+              "kind": "method",
               "name": "handleSupportingSlotChange",
               "privacy": "public",
               "return": {
@@ -3647,7 +3684,11 @@
           ],
           "events": [
             {
-              "description": "Emitted when the checked state changes.",
+              "description": "Emitted when a person toggles the checkbox, before `change`, with the same detail.",
+              "name": "input"
+            },
+            {
+              "description": "Emitted when a person toggles the checkbox. Detail: { checked }.",
               "name": "change"
             }
           ],
@@ -7507,6 +7548,25 @@
             },
             {
               "kind": "method",
+              "name": "handleFieldChange",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "true"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "event",
+                  "type": {
+                    "text": "Event"
+                  }
+                }
+              ],
+              "description": "The composer announces each edit on `input` and has no commit, so the field's `change` stops here."
+            },
+            {
+              "kind": "method",
               "name": "handleFooterSlotChange",
               "privacy": "public",
               "return": {
@@ -7526,12 +7586,13 @@
               },
               "parameters": [
                 {
-                  "name": "_event",
+                  "name": "event",
                   "type": {
                     "text": "Event"
                   }
                 }
-              ]
+              ],
+              "description": "The inner field's `input` stops here and the composer announces its own, so a listener on the\ncomposer hears its `value`, not the field's."
             },
             {
               "kind": "method",
@@ -7690,6 +7751,10 @@
             }
           ],
           "events": [
+            {
+              "description": "When a person edits the message, and when submitting clears it. Detail: { value }.",
+              "name": "input"
+            },
             {
               "description": "When the user submits a message. Detail: { text }.",
               "name": "submit"
@@ -35932,7 +35997,16 @@
                 "type": {
                   "text": "VioletRadio | null"
                 }
-              }
+              },
+              "parameters": [
+                {
+                  "name": "adoptChecked",
+                  "type": {
+                    "text": "boolean"
+                  }
+                }
+              ],
+              "description": "The radio the value names. Only when the radios change does a radio already checked, as in\nmarkup, give the value; a value a script writes, `\"\"` included, is taken as written."
             },
             {
               "kind": "method",
@@ -35993,7 +36067,7 @@
                   "name": "options",
                   "default": "{}",
                   "type": {
-                    "text": "{ focusTarget?: VioletRadio | null }"
+                    "text": "{ focusTarget?: VioletRadio | null; adoptChecked?: boolean }"
                   }
                 }
               ]
@@ -36143,7 +36217,8 @@
             },
             {
               "kind": "field",
-              "name": "handleRadioChange"
+              "name": "handleRadioChange",
+              "description": "A radio's own `change` stops at the group's slot, so only the group's `change` leaves the\nhost. Stopped in a listener on the host, it would still reach the host's other listeners."
             },
             {
               "kind": "method",
@@ -36385,7 +36460,7 @@
           ],
           "events": [
             {
-              "description": "Emitted when the selected value changes.",
+              "description": "Emitted when a person selects a different radio. Detail: { value }.",
               "name": "change"
             }
           ],
@@ -37677,7 +37752,7 @@
               "privacy": "public",
               "return": {
                 "type": {
-                  "text": "void"
+                  "text": "true"
                 }
               },
               "parameters": [
@@ -37696,7 +37771,7 @@
               "privacy": "public",
               "return": {
                 "type": {
-                  "text": "void"
+                  "text": "true"
                 }
               },
               "parameters": [
@@ -37706,7 +37781,8 @@
                     "text": "CustomEvent<{ value: string }>"
                   }
                 }
-              ]
+              ],
+              "description": "A segment's `select-request` stops at the group's slot, so only the group's `change` leaves the\nhost; stopped in a listener on the host, it would still reach the host's other listeners."
             },
             {
               "kind": "method",
@@ -37910,7 +37986,7 @@
           ],
           "events": [
             {
-              "description": "Emitted when the selected value changes.",
+              "description": "Emitted when a person selects a different segment. Detail: { value }.",
               "name": "change"
             }
           ],
@@ -40062,6 +40138,35 @@
             },
             {
               "kind": "method",
+              "name": "#announce",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "phase",
+                  "type": {
+                    "text": "\"input\" | \"change\""
+                  }
+                }
+              ],
+              "description": "`input` for each edit that changed either end, and `change` only to commit edits an `input`\nannounced, as a native range input does: a press or drag that leaves both ends as they were\nannounces nothing."
+            },
+            {
+              "kind": "field",
+              "name": "#commitPending",
+              "privacy": "private",
+              "type": {
+                "text": "boolean"
+              },
+              "default": "false",
+              "description": "An `input` has announced an edit that no `change` has committed yet."
+            },
+            {
+              "kind": "method",
               "name": "#decimalPlaces",
               "privacy": "private",
               "return": {
@@ -40195,6 +40300,16 @@
             },
             {
               "kind": "method",
+              "name": "#rangeKey",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "string"
+                }
+              }
+            },
+            {
+              "kind": "method",
               "name": "#reflectBooleanAttribute",
               "privacy": "private",
               "return": {
@@ -40252,14 +40367,9 @@
                   "type": {
                     "text": "PointerEvent"
                   }
-                },
-                {
-                  "name": "phase",
-                  "type": {
-                    "text": "\"input\" | \"change\""
-                  }
                 }
-              ]
+              ],
+              "description": "Moves the active thumb to the pointer, announcing `input` if that changed either end."
             },
             {
               "kind": "method",
@@ -41198,6 +41308,35 @@
             },
             {
               "kind": "method",
+              "name": "#announce",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "phase",
+                  "type": {
+                    "text": "\"input\" | \"change\""
+                  }
+                }
+              ],
+              "description": "`input` for each edit that changed the value, and `change` only to commit edits an `input`\nannounced, as a native range input does: a press or drag that leaves the value as it was\nannounces nothing."
+            },
+            {
+              "kind": "field",
+              "name": "#commitPending",
+              "privacy": "private",
+              "type": {
+                "text": "boolean"
+              },
+              "default": "false",
+              "description": "An `input` has announced an edit that no `change` has committed yet."
+            },
+            {
+              "kind": "method",
               "name": "#decimalPlaces",
               "privacy": "private",
               "return": {
@@ -41346,14 +41485,9 @@
                   "type": {
                     "text": "PointerEvent"
                   }
-                },
-                {
-                  "name": "phase",
-                  "type": {
-                    "text": "\"input\" | \"change\""
-                  }
                 }
-              ]
+              ],
+              "description": "Moves the value to the pointer, announcing `input` if that changed it."
             },
             {
               "kind": "method",
@@ -42926,6 +43060,25 @@
             },
             {
               "kind": "method",
+              "name": "handleInput",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "event",
+                  "type": {
+                    "text": "Event"
+                  }
+                }
+              ],
+              "description": "The inner input's `input` is composed and would leave the host with no detail, so it stops\nhere and the host emits its own, as a native checkbox emits `input` before `change`."
+            },
+            {
+              "kind": "method",
               "name": "handleSupportingSlotChange",
               "privacy": "public",
               "return": {
@@ -43107,7 +43260,11 @@
           ],
           "events": [
             {
-              "description": "Emitted when the checked state changes.",
+              "description": "Emitted when a person toggles the switch, before `change`, with the same detail.",
+              "name": "input"
+            },
+            {
+              "description": "Emitted when a person toggles the switch. Detail: { checked }.",
               "name": "change"
             }
           ],

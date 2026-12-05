@@ -1,3 +1,4 @@
+import { claim, person, script } from "@lushly-dev/specimen/evidence";
 import { expect, fn, userEvent } from "@lushly-dev/specimen/test";
 import type { Meta, StoryObj } from "@lushly-dev/specimen/types";
 
@@ -163,5 +164,39 @@ export const SubmitInteraction: Story = {
     await userEvent.keyboard("{Enter}");
 
     await expect(submitHandler).toHaveBeenCalledTimes(1);
+  },
+};
+
+/** What a browser does when a person edits the native input: set its value, then fire the events. */
+function editNative(
+  input: HTMLInputElement | HTMLTextAreaElement,
+  value: string,
+  ...types: ("input" | "change")[]
+): void {
+  input.value = value;
+  for (const type of types) {
+    input.dispatchEvent(new Event(type, { bubbles: true, composed: type === "input" }));
+  }
+}
+
+/** The state contract (`component-state@1`): each edit announces on `input`, submitting announces the cleared value, and a script's write is quiet. */
+export const State: Story = {
+  render: () => document.createElement("violet-chat-composer"),
+  play: async ({ canvasElement }) => {
+    const composer = canvasElement.querySelector("violet-chat-composer") as VioletChatComposer;
+    const field = composer.shadowRoot?.querySelector("violet-text-area");
+    const textarea = field?.shadowRoot?.querySelector("textarea") as HTMLTextAreaElement;
+    await person(composer, "value", () => editNative(textarea, "H", "input"));
+    // The field's commit is not the composer's: it announces each edit and has no change.
+    await person(composer, "value", () =>
+      textarea.dispatchEvent(new Event("change", { bubbles: true })),
+    );
+    await person(composer, "value", () =>
+      userEvent.click(composer.shadowRoot?.querySelector('[part="submit-button"]') as HTMLElement),
+    );
+    await script(composer, "value", "Plan the beds");
+    await claim(composer, "state:value", "shows-the-value", () =>
+      expect(textarea.value).toBe("Plan the beds"),
+    );
   },
 };

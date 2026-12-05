@@ -136,6 +136,7 @@ const template = html<VioletChatComposer>`
                 rows="3"
                 @keydown="${(x, c) => x.handleKeydown(c.event as KeyboardEvent)}"
                 @input="${(x, c) => x.handleInput(c.event)}"
+                @change="${(x, c) => x.handleFieldChange(c.event)}"
             ></violet-text-area>
             ${(x) =>
               x.status === "streaming"
@@ -184,6 +185,7 @@ const template = html<VioletChatComposer>`
  * @csspart stop-button - The stop button (shown during streaming).
  * @csspart actions - The action button row.
  * @csspart footer - The footer area.
+ * @fires input - When a person edits the message, and when submitting clears it. Detail: { value }.
  * @fires submit - When the user submits a message. Detail: { text }.
  * @fires stop - When the user clicks stop during streaming.
  */
@@ -257,11 +259,23 @@ export class VioletChatComposer extends FASTElement {
     return true;
   }
 
-  public handleInput(_event: Event): void {
+  /**
+   * The inner field's `input` stops here and the composer announces its own, so a listener on the
+   * composer hears its `value`, not the field's.
+   */
+  public handleInput(event: Event): void {
+    event.stopPropagation();
     const field = this.textAreaField;
     this.value = field?.value ?? "";
     this.hasInput = Boolean(this.value.trim());
     this.syncTextareaHeight();
+    this.$emit("input", { value: this.value });
+  }
+
+  /** The composer announces each edit on `input` and has no commit, so the field's `change` stops here. */
+  public handleFieldChange(event: Event): true {
+    event.stopPropagation();
+    return true;
   }
 
   public handleSubmit(): void {
@@ -276,9 +290,13 @@ export class VioletChatComposer extends FASTElement {
     if (field) {
       field.value = "";
     }
+    const cleared = this.value !== "";
     this.value = "";
     this.hasInput = false;
     this.syncTextareaHeight();
+    if (cleared) {
+      this.$emit("input", { value: this.value });
+    }
   }
 
   public handleStop(): void {

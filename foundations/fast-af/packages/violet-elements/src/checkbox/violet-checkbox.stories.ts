@@ -1,4 +1,4 @@
-import { claim } from "@lushly-dev/specimen/evidence";
+import { claim, person, script } from "@lushly-dev/specimen/evidence";
 import { expect, userEvent, waitFor } from "@lushly-dev/specimen/test";
 import type { Meta, StoryObj } from "@lushly-dev/specimen/types";
 
@@ -213,5 +213,27 @@ export const IndeterminateInline: Story = {
     await expect(input.indeterminate).toBe(true);
     await expect(input.getAttribute("aria-label")).toBe("Select all plants");
     await expect(checkbox.shadowRoot?.querySelector(".content")?.hasAttribute("hidden")).toBe(true);
+  },
+};
+
+/** The state contract (`component-state@1`): a person's toggle announces on `input` and `change`, and a script's write is quiet. */
+export const State: Story = {
+  render: () => {
+    const form = document.createElement("form");
+    const checkbox = document.createElement("violet-checkbox") as VioletCheckbox;
+    checkbox.name = "mulch";
+    checkbox.value = "yes";
+    checkbox.textContent = "Mulch the beds";
+    form.append(checkbox);
+    return form;
+  },
+  play: async ({ canvasElement }) => {
+    const checkbox = canvasElement.querySelector("violet-checkbox") as VioletCheckbox;
+    const input = checkbox.shadowRoot?.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    await person(checkbox, "checked", () => userEvent.click(input));
+    await script(checkbox, "checked", false);
+    await claim(checkbox, "state:checked", "shows-unchecked", () =>
+      expect(input.checked).toBe(false),
+    );
   },
 };
