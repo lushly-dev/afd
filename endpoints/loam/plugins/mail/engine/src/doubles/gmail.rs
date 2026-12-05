@@ -30,6 +30,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use axum::serve::ListenerExt;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
@@ -187,6 +188,10 @@ pub struct GmailWorld {
     pub always_rate_limit: bool,
     /// Recorded HTTP requests (method, path, query).
     pub log: Vec<RecordedRequest>,
+    /// How many connections the server has accepted.
+    pub connections: u64,
+    /// When true, every response asks the client to close its connection.
+    pub close_connections: bool,
     /// Each `messages.batchModify` made: its ids, the labels it added and
     /// the labels it removed.
     pub modifies: Vec<BatchModify>,
@@ -254,6 +259,8 @@ impl Default for GmailWorld {
             api_faults: VecDeque::new(),
             always_rate_limit: false,
             log: Vec::new(),
+            connections: 0,
+            close_connections: false,
             modifies: Vec::new(),
             lose_modify_answers: 0,
             delete_before_modify: None,
@@ -470,7 +477,10 @@ impl GmailServer {
                 .build()
                 .expect("a runtime");
             runtime.block_on(async move {
-                let listener = TcpListener::from_std(std_listener).expect("a listener");
+                let counted = Arc::clone(&shared);
+                let listener = TcpListener::from_std(std_listener)
+                    .expect("a listener")
+                    .tap_io(move |_| counted.lock().unwrap().connections += 1);
                 let app = Router::new()
                     .route("/oauth2/token", post(handle_token))
                     .route("/gmail/v1/users/me/profile", get(handle_profile))
@@ -482,6 +492,10 @@ impl GmailServer {
                         post(handle_batch_modify),
                     )
                     .route("/gmail/v1/users/me/history", get(handle_history_list))
+                    .layer(axum::middleware::map_response_with_state(
+                        Arc::clone(&shared),
+                        close_if_asked,
+                    ))
                     .with_state(shared);
                 let _ = axum::serve(listener, app).await;
             });
@@ -496,6 +510,21 @@ impl GmailServer {
     pub fn take_log(&self) -> Vec<RecordedRequest> {
         std::mem::take(&mut self.world().log)
     }
+}
+
+/// Asks the client to close its connection after this response, when the
+/// world says so.
+async fn close_if_asked(
+    State(shared): State<Arc<Mutex<GmailWorld>>>,
+    mut response: Response,
+) -> Response {
+    if shared.lock().unwrap().close_connections {
+        response.headers_mut().insert(
+            axum::http::header::CONNECTION,
+            axum::http::HeaderValue::from_static("close"),
+        );
+    }
+    response
 }
 
 fn record(world: &mut GmailWorld, method: &Method, uri: &Uri) {

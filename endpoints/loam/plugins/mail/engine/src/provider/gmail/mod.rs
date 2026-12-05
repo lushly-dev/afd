@@ -31,8 +31,8 @@ use crate::provider::{
 use crate::store::{AccountRow, HeaderSeen};
 
 use oauth::{
-    ALL_MAIL_KEY, GMAIL_HEADER_BATCH, MAX_API_BODY, MAX_DECODED_MESSAGE_BYTES, MAX_PAGES,
-    MAX_RESULTS, SKIPPED_LABELS, form_encode, is_rate_limited, percent_encode_segment, send_http,
+    ALL_MAIL_KEY, ApiConnection, GMAIL_HEADER_BATCH, MAX_API_BODY, MAX_DECODED_MESSAGE_BYTES,
+    MAX_PAGES, MAX_RESULTS, SKIPPED_LABELS, form_encode, is_rate_limited, percent_encode_segment,
 };
 
 /// Credentials lookup function for [`GmailConnector`].
@@ -51,6 +51,8 @@ struct GmailProvider {
     access_token: String,
     open_label: Option<String>,
     header_only_labels: HashSet<String>,
+    /// The connection kept open between this session's requests.
+    http: ApiConnection,
     /// The labels each message had when they were last read for a change,
     /// with the label then open: `present` and `flags_of` ask about the same
     /// ids one after the other, and read them once. A write empties it.
@@ -113,6 +115,7 @@ impl Connector for GmailConnector {
             open_label: None,
             labels_read: None,
             header_only_labels: HashSet::from(["SPAM".to_string(), "TRASH".to_string()]),
+            http: ApiConnection::new(&self.endpoint).await?,
         };
         // Verify the token can reach Gmail's profile endpoint (read-only) and
         // belongs to the requested account address.
@@ -207,7 +210,7 @@ impl GmailProvider {
     }
 
     async fn api_request_once(
-        &self,
+        &mut self,
         path_and_query: &str,
         body: Option<&[u8]>,
     ) -> Result<(u16, Vec<u8>), ProviderError> {
@@ -220,27 +223,34 @@ impl GmailProvider {
             ),
             GmailEndpoint::Loopback(addr) => (addr.to_string(), None, Some(*addr)),
         };
-        let builder = match body {
-            Some(_) => {
-                hyper::Request::post(target).header(hyper::header::CONTENT_TYPE, "application/json")
-            }
-            None => hyper::Request::get(target),
+        let access_token = &self.access_token;
+        let make = || {
+            let builder = match body {
+                Some(_) => hyper::Request::post(target.as_str())
+                    .header(hyper::header::CONTENT_TYPE, "application/json"),
+                None => hyper::Request::get(target.as_str()),
+            };
+            builder
+                .header(hyper::header::HOST, host_header.as_str())
+                .header(
+                    hyper::header::AUTHORIZATION,
+                    format!("Bearer {access_token}"),
+                )
+                .header(hyper::header::ACCEPT, "application/json")
+                .header(
+                    hyper::header::USER_AGENT,
+                    format!("loam-mail/{}", env!("CARGO_PKG_VERSION")),
+                )
+                .body(Full::new(Bytes::copy_from_slice(body.unwrap_or_default())))
+                .map_err(|_| ProviderError::Unavailable("could not construct Gmail API request"))
         };
-        let request = builder
-            .header(hyper::header::HOST, host_header)
-            .header(
-                hyper::header::AUTHORIZATION,
-                format!("Bearer {}", self.access_token),
-            )
-            .header(hyper::header::ACCEPT, "application/json")
-            .header(
-                hyper::header::USER_AGENT,
-                format!("loam-mail/{}", env!("CARGO_PKG_VERSION")),
-            )
-            .header(hyper::header::CONNECTION, "close")
-            .body(Full::new(Bytes::copy_from_slice(body.unwrap_or_default())))
-            .map_err(|_| ProviderError::Unavailable("could not construct Gmail API request"))?;
-        send_http(request, tls_host, loopback, MAX_API_BODY).await
+        // Sent again after a kept connection fails only when sending it twice
+        // is the same as once: a `GET`, or `messages.batchModify`, which sets
+        // labels. Any other `POST` is sent once.
+        let may_repeat = body.is_none() || path_and_query.starts_with("messages/batchModify");
+        self.http
+            .send(make, may_repeat, tls_host, loopback, MAX_API_BODY)
+            .await
     }
 
     async fn get_profile(&mut self) -> Result<ProfileResponse, ProviderError> {
@@ -418,12 +428,15 @@ const FIXED_LABELS: &[&str] = &["SENT", "DRAFT"];
 const BATCH_MODIFY_MOST: usize = 1_000;
 
 /// Whether a message with `label_ids` is in the mailbox `label`: All Mail
-/// holds every message not in spam or trash.
+/// holds every message not in spam or trash, and a category its messages
+/// not in spam or trash. The sync, a change's check of what is there and its
+/// confirmation all ask this one question.
 fn holds(label: &str, label_ids: &[String]) -> bool {
+    let spam_or_trash = label_ids.iter().any(|l| l == "SPAM" || l == "TRASH");
     if label == ALL_MAIL_KEY {
-        !label_ids.iter().any(|l| l == "SPAM" || l == "TRASH")
+        !spam_or_trash
     } else {
-        label_ids.iter().any(|l| l == label)
+        label_ids.iter().any(|l| l == label) && !(is_category(label) && spam_or_trash)
     }
 }
 
@@ -464,13 +477,31 @@ pub fn flags_from_labels(label_ids: &[String]) -> Vec<String> {
 /// Whether `label_ids` includes any mailbox label that is NOT header-only
 /// (section 5.5: a message in `SPAM`/`TRASH` that also carries a non-header-only
 /// label is held whole).
+///
+/// A category does not count: Gmail sorts mail into its categories itself,
+/// and keeps a message's category when the message goes to spam or the
+/// trash, so counting it held every spam message of step B7's account whole.
 fn carries_non_header_only_label(
     label_ids: &[String],
     header_only_labels: &HashSet<String>,
 ) -> bool {
     label_ids.iter().any(|label| {
-        !header_only_labels.contains(label) && !SKIPPED_LABELS.contains(&label.as_str())
+        !header_only_labels.contains(label)
+            && !SKIPPED_LABELS.contains(&label.as_str())
+            && !is_category(label)
     })
+}
+
+/// Whether `label` is one of Gmail's categories (`CATEGORY_UPDATES` and the
+/// others).
+fn is_category(label: &str) -> bool {
+    label.starts_with("CATEGORY_")
+}
+
+/// Whether the mailbox for `label` leaves out what is in spam or the trash,
+/// as Gmail's own views of all mail and of a category do (section 5.5).
+fn leaves_out_spam_and_trash(label: &str) -> bool {
+    label == ALL_MAIL_KEY || is_category(label)
 }
 
 fn role_for_gmail_label(id: &str) -> Role {
@@ -677,7 +708,9 @@ impl Provider for GmailProvider {
                 params.push(("includeSpamTrash", "false"));
             } else {
                 params.push(("labelIds", label.as_str()));
-                params.push(("includeSpamTrash", "true"));
+                // A category leaves spam and the trash out, as Gmail shows it.
+                let spam_and_trash = if is_category(&label) { "false" } else { "true" };
+                params.push(("includeSpamTrash", spam_and_trash));
             }
             let token_owned;
             if let Some(token) = &page_token {
@@ -739,6 +772,14 @@ impl Provider for GmailProvider {
         let mut order: Vec<String> = Vec::new();
         let has_spam_or_trash =
             |labels: &[String]| labels.iter().any(|l| l == "SPAM" || l == "TRASH");
+        // For a category: whether the message is in it after a change that
+        // touched the category, spam or the trash; `None` for any other
+        // change. The category holds a message that carries it and is
+        // neither spam nor in the trash.
+        let in_category = |changed: &[String], labels: &[String]| -> Option<bool> {
+            let touched = changed.iter().any(|l| l == &label) || has_spam_or_trash(changed);
+            (is_category(&label) && touched).then(|| holds(&label, labels))
+        };
 
         for _ in 0..MAX_PAGES {
             let max_str = MAX_RESULTS.to_string();
@@ -766,7 +807,8 @@ impl Provider for GmailProvider {
             }
             for record in page.history {
                 for ev in record.messages_added {
-                    if is_all && has_spam_or_trash(&ev.message.label_ids) {
+                    if leaves_out_spam_and_trash(&label) && has_spam_or_trash(&ev.message.label_ids)
+                    {
                         continue;
                     }
                     let id = ev.message.id;
@@ -777,6 +819,17 @@ impl Provider for GmailProvider {
                 }
                 for ev in record.labels_added {
                     let id = ev.message.id;
+                    if let Some(member) = in_category(&ev.label_ids, &ev.message.label_ids) {
+                        if !net.contains_key(&id) {
+                            order.push(id.clone());
+                        }
+                        if member {
+                            net.insert(id, (Net::Added, Some(ev.message.label_ids)));
+                        } else {
+                            net.insert(id, (Net::Removed, None));
+                        }
+                        continue;
+                    }
                     if is_all {
                         if !net.contains_key(&id) {
                             order.push(id.clone());
@@ -811,6 +864,17 @@ impl Provider for GmailProvider {
                 }
                 for ev in record.labels_removed {
                     let id = ev.message.id;
+                    if let Some(member) = in_category(&ev.label_ids, &ev.message.label_ids) {
+                        if !net.contains_key(&id) {
+                            order.push(id.clone());
+                        }
+                        if member {
+                            net.insert(id, (Net::Added, Some(ev.message.label_ids)));
+                        } else {
+                            net.insert(id, (Net::Removed, None));
+                        }
+                        continue;
+                    }
                     if is_all {
                         if !net.contains_key(&id) {
                             order.push(id.clone());
@@ -960,13 +1024,7 @@ impl Provider for GmailProvider {
     ) -> Result<Vec<HeaderSeen>, ProviderError> {
         let open_label = self.current_label()?.to_string();
         let header_only = self.is_open_header_only();
-        let belongs = |label_ids: &[String]| -> bool {
-            if open_label == ALL_MAIL_KEY {
-                !label_ids.iter().any(|l| l == "SPAM" || l == "TRASH")
-            } else {
-                label_ids.iter().any(|l| l == &open_label)
-            }
-        };
+        let belongs = |label_ids: &[String]| holds(&open_label, label_ids);
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
             if already_held.contains(id) {

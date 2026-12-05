@@ -112,8 +112,10 @@ pub(super) fn show_moved(
 
 /// At a labels account with an All Mail (Gmail's, where a mailbox is a label and a
 /// message keeps one id in all of them), All Mail holds every message not
-/// in spam or trash. A move into trash or junk takes the message out of it,
-/// and a move out of them puts it back, as the next pass would find.
+/// in spam or trash, and so does a category (`CATEGORY_*`), though Gmail
+/// keeps the label. A move into trash or junk takes the message out of
+/// them, and a move out of them puts it back, as the next pass would find:
+/// into All Mail always, and into each category it left while it was away.
 fn follow(
     transaction: &Transaction<'_>,
     item: &OperationItem,
@@ -128,34 +130,65 @@ fn follow(
     if away(from_role.as_deref()) == away(to_role.as_deref()) || !labelled(transaction, to)? {
         return Ok(());
     }
-    let all: Option<(i64, String)> = transaction
-        .one(
-            "SELECT id, validity FROM mailbox
-             WHERE role = 'all' AND gone_at IS NULL
-               AND account_id = (SELECT account_id FROM mailbox WHERE id = ?1)",
-            [to],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?;
-    let Some((all, validity)) = all else {
-        return Ok(());
-    };
     let Some(provider_id) = item.to_provider_id.clone() else {
         return Ok(());
     };
-    let in_all = OperationItem {
-        mailbox: all,
-        validity: validity.clone(),
-        provider_id: provider_id.clone(),
-        to_mailbox: Some(all),
-        to_validity: Some(validity),
-        to_provider_id: Some(provider_id),
-        ..item.clone()
-    };
-    if away(to_role.as_deref()) {
-        end_shown(transaction, &in_all, now, touched)?;
+    let going = away(to_role.as_deref());
+    // When it went away: when the store took it out of All Mail, which a
+    // move into trash or junk, or a pass that found it there, does at once
+    // with its categories. A mark or a move between trash and junk while
+    // it is away leaves that moment as it was.
+    let away_since: Option<i64> = if going {
+        None
     } else {
-        show_copy(transaction, &in_all, internal_date, now, touched)?;
+        transaction
+            .one(
+                "SELECT observation.ended_at FROM observation
+                 JOIN mailbox ON mailbox.id = observation.mailbox_id
+                 WHERE mailbox.role = 'all' AND mailbox.gone_at IS NULL
+                   AND mailbox.account_id = (SELECT account_id FROM mailbox WHERE id = ?1)
+                   AND observation.validity = mailbox.validity
+                   AND observation.provider_id = ?2
+                 ORDER BY observation.id DESC LIMIT 1",
+                params![to, provider_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten()
+    };
+    let mut statement = transaction.prepare_cached(
+        "SELECT mailbox.id, mailbox.validity, mailbox.role = 'all',
+                (SELECT ended_by = 'removed' AND ended_at >= ?3 FROM observation
+                 WHERE observation.mailbox_id = mailbox.id
+                   AND observation.validity = mailbox.validity
+                   AND observation.provider_id = ?2
+                 ORDER BY observation.id DESC LIMIT 1)
+         FROM mailbox
+         WHERE gone_at IS NULL
+           AND account_id = (SELECT account_id FROM mailbox WHERE id = ?1)
+           AND (role = 'all' OR provider_key LIKE 'CATEGORY\\_%' ESCAPE '\\')",
+    )?;
+    let places: Vec<(i64, String, bool, Option<bool>)> = statement
+        .query_map(
+            params![to, provider_id, away_since.unwrap_or(i64::MAX)],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?
+        .collect::<Result<_, _>>()?;
+    for (mailbox, validity, all, left_while_away) in places {
+        let there = OperationItem {
+            mailbox,
+            validity: validity.clone(),
+            provider_id: provider_id.clone(),
+            to_mailbox: Some(mailbox),
+            to_validity: Some(validity),
+            to_provider_id: Some(provider_id.clone()),
+            ..item.clone()
+        };
+        if going {
+            end_shown(transaction, &there, now, touched)?;
+        } else if all || left_while_away == Some(true) {
+            show_copy(transaction, &there, internal_date, now, touched)?;
+        }
     }
     Ok(())
 }

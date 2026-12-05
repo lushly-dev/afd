@@ -678,6 +678,34 @@ over MCP, 100 calls each ([the results](live-icloud-b7.results.json)):
 The largest table is `link`, 1.11 GB of the database's 1.52 GB: 7.2 million links in 289 000
 messages, most of them in the largest mailbox.
 
+**Measured by step B7** on 2026-12-05 on the owner's Gmail account, synced from empty by the
+release build's `serve` in 4 hours 21 minutes: 18 939 messages in 12 mailboxes (36 928 counted
+once in each mailbox that shows one), 2.0 GB held, with an agent's token over MCP, 100 calls
+each ([the results](live-gmail-b7.results.json)):
+
+| Measure | Limit | Measured |
+| --- | --- | --- |
+| List 50 threads, 95th percentile | 50 ms | 0.53 ms |
+| Search and read back 50, 95th percentile | 200 ms | 1.13 ms |
+| Import, store side | 500 a second | Not measured: a first sync waits on Gmail, one request at a time |
+| The tables and the index, against the messages' bytes without attachments | 3 times | 0.13 times |
+| Open one message, 95th percentile | 50 ms | 5.2 ms |
+| The whole data directory on the disk, against the bytes held | 1.5 times | 0.56 times |
+
+**Reads during a first sync**, which 4.4 sets no limit for, were sampled on the same run: a list,
+a search and an open every 2 seconds from the first header to synced, 7 278 of each. Opening
+stayed under the limit (11.4 ms at the 95th percentile); listing (88.6 ms) and search (154.6 ms)
+did not stay near their synced times, and from 11:02 to 11:07 searches took up to 4.1 s. The
+cause of most of it was not the store: a request that never opens it had the same tail, and each
+Gmail request read the system's root certificates (73 to 117 ms on that Mac) on one of the
+server's threads. They are now read off those threads, once a pass for its API requests and once for each token refresh (5.5). A search also commits
+the index under the store, so during a sync each search writes a small segment; the slow spell
+fits a merge of the large one, not verified. Gmail stores at most 10 messages a batch; IMAP's body
+batch of 400, which the iCloud half could not time, was timed with the harness on the same Mac
+(100 000 made-up messages): a batch of 400 holds the store 147 ms at the median and 490 ms at the
+95th percentile, against 33 ms and 110 ms for 50, so a read during an iCloud first sync can wait
+about half a second behind one.
+
 ## 5. Sync
 
 ### 5.1 The provider interface
@@ -936,7 +964,12 @@ The design:
   step B6; resets on any non-rate-limit reply). At the first run's rate, one request at a time,
   a first sync of the owner's account takes about two hours: 18 247 raw requests at 0.23
   seconds is 71 minutes, and the backoff added about half to the time in requests. The inbox and the
-  sent mailbox go first ([5.3](#53-order-and-fairness)).
+  sent mailbox go first ([5.3](#53-order-and-fairness)). Step B7's run took 4 hours 21 minutes on
+  the same account, about 0.42 seconds a request: each request opened a connection of its own and
+  read the system's root certificates again, which on that Mac was a third to a half of the time,
+  and a message already held was asked for again, in minimal form, under each further label. A
+  pass now keeps one connection open for its requests and reads the roots on a thread for
+  blocking work, once for those requests and once for each token refresh ([the results](live-gmail-b7.results.json)).
 - **Large messages.** Gmail's raw form is the whole message or nothing, and the metadata form
   gives headers, not their bytes, so a Gmail message is fetched whole whatever its size, and
   M20 applies to IMAP alone. The census found 143 Gmail messages over 1 MiB.
@@ -952,7 +985,13 @@ The design:
   `body_shape`) waits until the message is fetched whole; fetching whole stores both the real
   `part = 'header'` and `part = 'whole'` on the same message row and re-derives full evidence.
   Within a Gmail account, observations share a message row by Gmail's message id. A message
-  that also carries a label of a mailbox that is not header-only is held whole.
+  that also carries a label of a mailbox that is not header-only is held whole. A category is not
+  such a label: Gmail keeps a message's category when it goes to spam or the trash, and step B7
+  found all 330 of the account's spam and trash in a category, so each was held whole. A
+  category's mailbox leaves spam and the trash out, as Gmail's own view of it and the synthetic
+  All Mail do, for the sync and for a change's check of what is there and its confirmation, and a
+  move into the trash or spam takes the message out of its categories in the store, as its move
+  back out returns it to them; a message's category does not hold it whole, and a label the person gave it does.
 - **Later syncs.** The history from the stored history id. If Gmail answers `404` for it, the
   id is too old: the engine lists ids again and compares, fetching only what it lacks.
 - **Threads** are Gmail's own.
@@ -2938,7 +2977,7 @@ file.
 | B4 | In three pull requests. First: the evidence of [6.1](#61-what-is-read) and [6.3](#63-the-template-fingerprint), the limits of [6.4](#64-parsing-strangers-bytes), the parser's version raised and stale rows derived again, the fuzz targets, and the two decisions on the owner's mail: which authentication header is the provider's, and whether a shared subject joins a thread ([5.6](#56-threads-on-imap)). Second: labels on results ([12.1](#121-content-labels)); the read commands and `mail-search`; cleaning HTML for display; fetching a message's body when it is opened. Third: a message over 1 MiB (M20): its structure, its text parts at sync, and a file of it fetched when it is opened |
 | B5 | In three pull requests. First: `serve`, tokens, the layer and the two routes, stdio, the command line forwarding to a running server, and the journal ([13.1](#131-the-journal)). Second: sync every five minutes in the background, `mail-sync` and `mail-rebuild` as the server's work reported by `mail-status`, the 60 seconds and 4 MiB of a call ([3.2](#32-modes)), and a store that does not hold every command back during a rebuild. Third: where the 174 seconds of a pass with nothing new go, measured on the owner's account (they did not come back; the pass now asks one request a mailbox, [5.2](#52-imap)), and `mail-account-remove` ([3.5](#35-commands-only-a-person-may-run)) |
 | B6 | Gmail sync through the API, with the scripted API |
-| B7 | The acceptance run on the owner's accounts, in two pull requests: iCloud first, then Gmail after B0 and B6. The iCloud half also raised the body batch from 50 to 400, narrowed a failing batch to its own messages, stopped a mailbox for the pass when its opening nests too deep, and made every file the program creates the owner's alone (the index's directory `0700`, the program's mask `077`), all found by the run |
+| B7 | The acceptance run on the owner's accounts, in two pull requests: iCloud first, then Gmail after B0 and B6. The iCloud half also raised the body batch from 50 to 400, narrowed a failing batch to its own messages, stopped a mailbox for the pass when its opening nests too deep, and made every file the program creates the owner's alone (the index's directory `0700`, the program's mask `077`), all found by the run. The Gmail half kept one connection open for a pass's requests and read the system's roots off the server's threads, once a pass for its API requests and once for each token refresh, and left spam and the trash out of a category's mailbox ([5.5](#55-gmail)), all found by its run |
 | C1 | Senders, and the report on Q2 and the two groupings ([6.3](#63-the-template-fingerprint)). Built: `recipient` and `sender` (migration 7, the derivation's version 3), `mail-sender-list` and `mail-sender-show` ([7.1](#71-senders)), and the report, run on a copy of the owner's iCloud store; the Gmail half of the report waits for step B6. An address the person adds as theirs comes with their decisions in C2 |
 | C2 | In two pull requests. First: screening classes, the person's decisions (an address the person adds as theirs among them) and agents' suggestions, and screening that waits until no message waits to be derived again ([7.2](#72-the-screening-class), [7.3](#73-the-persons-decisions)), with `mail-message-list`. Second: stream stories, by list id or else sender, with their exceptions and `mail-story-*` ([section 8](#8-stories)) |
 | C3 | Bursts, tried on the period the owner names. Built ([7.4](#74-bursts)): first contacts and bursts (migration 10), each burst a story in place of its queue entries and stream stories, flagged in `mail-status` with the known senders that wrote during it. Tried on the owner's iCloud mail ([the counts](live-icloud-c3.results.json)): one burst, in February 2022, of 75 messages from 4 new senders through 16 lists, one service's first day rather than a flood of strangers; so a burst also needs 10 new senders, which the owner agreed to, and finds none there ([the counts](live-icloud-c3-senders.results.json)); the flood the owner remembers from 2024 and 2025 was deleted, and the owner reports none on Gmail. Tested on made-up floods. Then rule 3 (migration 11): a junk or trash mailbox's history starts no later than when the engine first listed it |

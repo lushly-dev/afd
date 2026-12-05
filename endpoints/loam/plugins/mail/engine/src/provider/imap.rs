@@ -158,7 +158,7 @@ impl Imap {
         let too_deep = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stream = if endpoint.tls {
             Stream::new(
-                Inner::Tls(Box::new(tls(&endpoint.host, tcp).await?)),
+                Inner::Tls(Box::new(super::tls::tls(&endpoint.host, tcp).await?)),
                 Arc::clone(&too_deep),
             )
         } else {
@@ -1574,40 +1574,6 @@ impl AsyncWrite for Stream {
             Inner::Tls(stream) => Pin::new(stream.as_mut()).poll_shutdown(context),
         }
     }
-}
-
-/// Starts TLS on `tcp`, checking the server's certificate against the
-/// operating system's roots.
-pub(crate) async fn tls(
-    host: &str,
-    tcp: TcpStream,
-) -> Result<tokio_rustls::client::TlsStream<TcpStream>, ProviderError> {
-    let mut roots = rustls::RootCertStore::empty();
-    let found = rustls_native_certs::load_native_certs();
-    for certificate in found.certs {
-        // A root the library cannot read is one fewer to trust.
-        let _ = roots.add(certificate);
-    }
-    if roots.is_empty() {
-        return Err(ProviderError::Unavailable(
-            "the system's certificates could not be read",
-        ));
-    }
-    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(|_| ProviderError::Unavailable("TLS could not be set up"))?
-    .with_root_certificates(roots)
-    .with_no_client_auth();
-    let name = rustls::pki_types::ServerName::try_from(host.to_string())
-        .map_err(|_| ProviderError::Unavailable("the server's name is not valid"))?;
-    within(
-        CONNECT,
-        tokio_rustls::TlsConnector::from(Arc::new(config)).connect(name, tcp),
-    )
-    .await
-    .map_err(|_| ProviderError::Unavailable("TLS with the server failed"))
 }
 
 /// Runs `work` for at most `limit`. `Err(None)` is the limit passing,
