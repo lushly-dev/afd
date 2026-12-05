@@ -330,13 +330,15 @@ function botcoreMajor(t) {
 			`endpoints/botcore/${file}`,
 			f.read(`endpoints/botcore/${file}`).replaceAll('0.7.0', '1.4.0')
 		);
-	commit(f.root, 'botcore 1.4.0');
 	const today = new Date('2027-02-01T12:00:00Z');
 	const windows = (entry) => ({
 		schemaVersion: 1,
 		minimumGapDays: 56,
 		units: { 'botcore-changes': entry },
 	});
+	// Past 1.0, the track's 1.0.0 is on record: without it, 1.4.0 is past the stub's 0.x baseline.
+	f.write(WINDOWS_FILE, windows({ lastMajor: { version: '1.0.0', date: '2026-06-01' } }));
+	commit(f.root, 'botcore 1.4.0');
 	const open = () => {
 		f.write(
 			WINDOWS_FILE,

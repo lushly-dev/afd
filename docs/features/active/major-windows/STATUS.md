@@ -18,7 +18,8 @@ and deterministic checks keep a break from landing as a minor.
 - **Hold** ([#4143](https://github.com/lushly-dev/afd/issues/4143)): `pnpm check:tracks` refuses a
   `major` fragment unless its unit's window in `scripts/release/major-windows.json` is open for
   the next major, refuses a window opened inside the gap without a waiver, and fails a spent
-  window, or a unit whose version is past its `lastMajor` with no window for that major; both version steps apply the same rule before they write, and close a window whose
+  window, or a unit whose version is past its `lastMajor` (or, with none written, the major of its
+  inventory `initialVersion`, #4293) with no window for that major; both version steps apply the same rule before they write, and close a window whose
   major they release; the file, its rules and `scripts/release-track.mjs` are in the factory's
   `gate_paths`. Proven on the repository itself: a planted `major` fragment for
   `@lushly-dev/afd-auth` failed the check by name, a window opened five days after 3.0.0 failed
@@ -54,6 +55,9 @@ and deterministic checks keep a break from landing as a minor.
   window opens. Until it lands, a cell that takes a breaking issue learns of the hold at the gate.
   Its approach (the unit is named by the issue's parent epic, recorded per unit in the window
   file) is agreed on the issue.
+- **Detect, TypeScript preview units** ([#4335](https://github.com/lushly-dev/afd/issues/4335)):
+  the exported-API report covers only the nine `afd-npm` packages; `fast-element` and the
+  Specimen packages are next.
 
 ## Known gaps
 
@@ -69,10 +73,6 @@ and deterministic checks keep a break from landing as a minor.
 - The tracks (Python, Botcore, Rust, C++) record a break as a `### Breaking changes` entry, and
   nothing ties that entry to a `major` bump; a fragment cannot take a track to 1.0 either. No
   track is at 1.0 today; before one is, a breaking entry there should require `major`.
-- A unit with no `lastMajor` has no recorded major to compare its version with, so a version
-  raised past a major by hand is caught only once one is recorded. Today that is every unit except
-  `afd-npm`: the 0.x units, `fast-element` (3.1.4-preview) and the Specimen units (2.2.0-preview).
-  Recording `fast-element`'s 3.0.0 would cover it.
 - `lastMajor.date` is written by the version step or by hand and is not compared with the release
   tag.
 - `scripts/release-control.mjs`, whose `version` command refuses a held major and closes a spent

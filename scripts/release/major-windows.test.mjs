@@ -37,9 +37,10 @@ const AFTER_GAP = day('2027-02-01');
 
 /**
  * A repository with the three units at the given versions, the fragments by file name and, when
- * `windows` is given, the windows file (an object is written as JSON, a string as it is).
+ * `windows` is given, the windows file (an object is written as JSON, a string as it is). `units`
+ * replaces the inventory, whose units here record no initialVersion unless a test gives them one.
  */
-function fixture(t, { versions = {}, fragments = {}, windows } = {}) {
+function fixture(t, { versions = {}, fragments = {}, windows, units = inventory } = {}) {
 	const root = realpathSync(mkdtempSync(join(tmpdir(), 'major-windows-')));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
 	const write = (file, content) => {
@@ -50,14 +51,14 @@ function fixture(t, { versions = {}, fragments = {}, windows } = {}) {
 		);
 	};
 	const all = { group: '3.1.0', preview: '2.2.0-preview.10', young: '0.4.0', ...versions };
-	for (const entry of inventory.units)
+	for (const entry of units.units)
 		for (const { name, manifest } of entry.distributions)
 			write(manifest, { name, version: all[entry.id] });
 	mkdirSync(join(root, '.changeset'), { recursive: true });
 	for (const [file, text] of Object.entries(fragments)) write(`.changeset/${file}`, text);
 	if (windows !== undefined) write(WINDOWS_FILE, windows);
 	const check = (today = AFTER_GAP) =>
-		checkMajorWindows({ root, inventory, fragments: parseFragments(root, inventory), today });
+		checkMajorWindows({ root, inventory: units, fragments: parseFragments(root, units), today });
 	return { root, write, check, messages: (today) => check(today).map((found) => found.message) };
 }
 const fragment = (name, type) => `---\n"${name}": ${type}\n---\n\nA change.\n`;
@@ -276,6 +277,128 @@ test('a version written past the last major with no window for it is refused', (
 			windows: file({ group: { lastMajor: LAST, open: { major: 4, epic: 12 } } }),
 		}).check(),
 		[]
+	);
+});
+
+test('with no lastMajor, the major a unit entered the inventory at holds a hand-raised version', (t) => {
+	// The inventory records where each unit began: fast-element was imported at 3.0.1-preview and
+	// Specimen at 2.2.0-preview, and neither versioned an N.0.0 here to write as lastMajor.
+	const seeded = (id, ...initial) => {
+		const made = unit(
+			id,
+			initial.map((_, index) => `@fixture/${id}${index || ''}`)
+		);
+		made.distributions.forEach((entry, index) => {
+			entry.initialVersion = initial[index];
+		});
+		return made;
+	};
+	const units = {
+		schemaVersion: 1,
+		units: [
+			unit('group', ['@fixture/core', '@fixture/auth'], { fixed: true }),
+			seeded('preview', '2.2.0-preview'),
+			seeded('young', '0.1.0'),
+			seeded('pair', '1.0.0', '2.0.1'),
+		],
+	};
+	const at = (versions, windows = file({ group: { lastMajor: LAST } })) =>
+		fixture(t, { units, versions: { pair: '2.3.0', ...versions }, windows });
+	// Where each began, nothing is past.
+	assert.deepEqual(at({}).check(), []);
+	// A unit the file does not name, raised past its baseline by hand.
+	assert.deepEqual(at({ preview: '3.0.0' }).messages(), [
+		`${WINDOWS_FILE}: preview is at 3.0.0, past its baseline major 2 (initialVersion 2.2.0-preview in scripts/release/inventory.json), and no window is open for 3.0.0`,
+	]);
+	// A 0.x unit raised to 1.0 by hand: 1.0 is a window too.
+	assert.match(
+		at({ young: '1.0.0' }).messages().join('\n'),
+		/young is at 1\.0\.0, past its baseline major 0/
+	);
+	// Of several distributions, the highest initial major is the baseline: 2.x stands, 3.x is past.
+	assert.match(
+		at({ pair: '3.0.0' }).messages().join('\n'),
+		/pair is at 3\.0\.0, past its baseline major 2 \(initialVersion 2\.0\.1/
+	);
+	// Named in the file with only a window, the baseline still holds, and the window admits its major.
+	assert.match(
+		at({ preview: '4.0.0' }, file({ preview: { open: { major: 5, epic: 12, waiver: 'x' } } }))
+			.messages()
+			.join('\n'),
+		/preview is at 4\.0\.0, past its baseline major 2/
+	);
+	assert.deepEqual(
+		at(
+			{ preview: '3.0.0-preview.0' },
+			file({
+				preview: { open: { major: 3, epic: 12, waiver: 'First published at 2.2.0-preview.' } },
+			})
+		).check(day('2026-12-05')),
+		[]
+	);
+	// A lastMajor, once written, is what the version is measured from.
+	assert.deepEqual(at({ preview: '3.1.0' }, file({ preview: { lastMajor: LAST } })).check(), []);
+	// A windows file that cannot be read is named once, not once per unit read against its baseline.
+	assert.equal(at({ preview: '3.0.0' }, '{').messages().length, 1);
+	// A missing file is the closed default: the unit is still held, and the fix named is the file.
+	const [gone, ...more] = fixture(t, {
+		units,
+		versions: { pair: '2.3.0', preview: '3.0.0' },
+	}).check();
+	assert.deepEqual(more, []);
+	assert.match(gone.message, /preview is at 3\.0\.0, past its baseline major 2/);
+	assert.match(gone.suggestion, /^Restore scripts\/release\/major-windows\.json from main/);
+	// An admitted unit with neither record is named, not passed whatever its version.
+	const bare = { ...unit('bare', ['@fixture/bare']), state: 'admitted' };
+	assert.deepEqual(
+		fixture(t, { units: { schemaVersion: 1, units: [bare] }, windows: file({}) }).messages(),
+		[
+			`${WINDOWS_FILE}: bare has no lastMajor and no initialVersion, so no major to hold its version to`,
+		]
+	);
+});
+
+test("a track's published unit is measured through its stub's unit, which holds its window", (t) => {
+	// Botcore's version step writes endpoints/botcore/package.json (the stub, botcore-changes) and
+	// pyproject.toml (the published unit, botcore) together; the window and lastMajor are the stub's.
+	const track = (id, manifest) => ({
+		id,
+		protocol: 'npm-changesets',
+		fixed: false,
+		state: 'admitted',
+		distributions: [
+			{ name: `lushly-botcore`, registry: 'npm', manifest, format: 'npm', initialVersion: '0.5.0' },
+		],
+	});
+	const units = {
+		schemaVersion: 1,
+		units: [
+			track('botcore-changes', 'endpoints/botcore/package.json'),
+			{ ...track('botcore', 'endpoints/botcore/pyproject.toml'), protocol: 'language-tag-v1' },
+		],
+	};
+	const released = file({
+		'botcore-changes': { lastMajor: { version: '2.0.0', date: '2026-06-01' } },
+	});
+	// After the track's 2.0.0, both read 2.x and nothing is past.
+	assert.deepEqual(
+		fixture(t, {
+			units,
+			versions: { 'botcore-changes': '2.0.1', botcore: '2.0.1' },
+			windows: released,
+		}).check(),
+		[]
+	);
+	// A hand edit to 3.0.0 is caught on the stub, the file the track check ties the others to.
+	assert.deepEqual(
+		fixture(t, {
+			units,
+			versions: { 'botcore-changes': '3.0.0', botcore: '3.0.0' },
+			windows: released,
+		}).messages(),
+		[
+			`${WINDOWS_FILE}: botcore-changes is at 3.0.0, past its last major 2.0.0, and no window is open for 3.0.0`,
+		]
 	);
 });
 
