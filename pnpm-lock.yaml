@@ -2069,8 +2069,8 @@ importers:
         specifier: ^2.4.0
         version: 2.4.0
       eventsource:
-        specifier: ^5.1.1
-        version: 5.1.4
+        specifier: ^5.1.5
+        version: 5.1.5
     devDependencies:
       '@modelcontextprotocol/node':
         specifier: ^2.1.2
@@ -5923,8 +5923,8 @@ packages:
     resolution: {integrity: sha512-CRT1WTyuQoD771GW56XEZFQ/ZoSfWid1alKGDYMmkt2yl8UXrVR4pspqWNEcqKvVIzg6PAltWjxcSSPrboA4iA==}
     engines: {node: '>=18.0.0'}
 
-  eventsource@5.1.4:
-    resolution: {integrity: sha512-awkjURTcaMUKjtEqM/78nMtFSfGcgGST6EbXGV2/E7LJXzWwnNaByn1zACiX9VluWzokVeHpjRdzo3nZr9zhMg==}
+  eventsource@5.1.5:
+    resolution: {integrity: sha512-Z41ZPzy7CM1NgAKgrG6pzPdOSimaly20ZY3+6opMQw/VEso+xhPWX4asJT2WAX8zPyFitV3C1+WJMWSLKSlAWg==}
     engines: {node: '>=22.12.0'}
 
   expect-type@1.4.0:
@@ -10824,7 +10824,7 @@ snapshots:
     dependencies:
       eventsource-parser: 3.1.1
 
-  eventsource@5.1.4:
+  eventsource@5.1.5:
     dependencies:
       eventsource-parser: 4.1.3
 
