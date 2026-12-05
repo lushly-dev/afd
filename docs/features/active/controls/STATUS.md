@@ -24,11 +24,13 @@ is not, so an agent never has to scan the code to learn what is current.
 - **Approved scope:** 18 jobs, 14 scenario files, 4 commands and 4 error codes, in the
   [proposal](controls.proposal.md) and [`packages/view-state/scenarios/controls/`](../../../../packages/view-state/scenarios/controls/), with the six decisions of
   the proposal's section 10.
-- **Phase A's contract** is [spec.md](spec.md).
+- **Phase A's contract** is [spec.md](spec.md); **phase C's** is
+  [state-contract.spec.md](state-contract.spec.md), drafted in #4189; the owner's decisions on
+  its five questions are its section 9.
 - **Phases A and B are built:** the registry, the four commands, the change notices (`onChange` /
   `notify`), the native and custom-element binders (`bindControl`, `bindControls`), and the
-  shared view-state binder (`bindViewState`) in `@lushly-dev/afd-view-state`. Phases C and D are
-  not started.
+  shared view-state binder (`bindViewState`) in `@lushly-dev/afd-view-state`. Phase C is
+  specified and not built; phase D is not started.
 
 ## Steps
 
@@ -56,7 +58,14 @@ is not, so an agent never has to scan the code to learn what is current.
   controlled inputs).
 
 - **Phase C, the state contract in Specimen and the library**
-  ([#2489](https://github.com/lushly-dev/afd/issues/2489)). Not started; waits on phase B.
+  ([#2489](https://github.com/lushly-dev/afd/issues/2489)). In progress: deferral lifted
+  2026-12-04 now that phase B has merged. Specified in
+  [state-contract.spec.md](state-contract.spec.md) from a survey of all 50 candidate tags (33
+  declared, 17 stateless); the owner decided its five questions on 2026-12-04 (section 9):
+  values set from script are quiet, overlays keep announcing every open and close with a
+  `reason` on a person's change. The build is six steps, C1 to C6, filed under #3741 as
+  [#4222](https://github.com/lushly-dev/afd/issues/4222) (Specimen, planned) and #4223 to
+  #4227 (the components, deferred until C1 lands).
 
 - **Phase D, in an application, with the measure**
   ([#2490](https://github.com/lushly-dev/afd/issues/2490)). Not started; waits on B and C.
@@ -66,10 +75,10 @@ is not, so an agent never has to scan the code to learn what is current.
 - **The component state contract and application measure are not built.** Native controls,
   contracted custom elements, React 19 controlled inputs, change notices, and `bindViewState`
   are verified in Chromium (phase B); bringing `violet-elements` to the three-rule contract in
-  Specimen (phase C, #2489) and measuring a model on a real application form (phase D, #2490)
-  remain.
-- **The survey of `violet-elements`' components was sampled, not repeated.** The proposal's
-  section 2 marks which lines were read first-hand.
+  Specimen (phase C, #2489, specified and not built) and measuring a model on a real
+  application form (phase D, #2490) remain.
+- **The survey of `violet-elements`' components was sampled** for the proposal; phase C's
+  specification (section 1) repeats it over all 50 candidate tags, on 2026-12-04.
 - **No model has used the commands,** so nothing shows they serve a real form.
 - **The fixtures can be applied only in the package's tests.** The `controls` fixture adapter
   is in `packages/view-state/src/controls/scenarios.test.ts`, so the CLI's `scenario run` has
@@ -266,6 +275,38 @@ is not, so an agent never has to scan the code to learn what is current.
   plus 10 improvements and 2 test-coverage gaps; all fixed and all 13 code findings proved red
   against the reviewed snapshot via `node scripts/findings.mjs prove`.
 
+### Phase C's specification, 2026-12-04, on a branch from `main` at `3c46db49`
+
+- **The survey:** one reader agent read every component under
+  `foundations/fast-af/packages/violet-elements/src/` and cited a line for each claim; the
+  session checked a sample first-hand (checkbox `:274`, combobox `:848`, tabs `:426`, select
+  `:808`, date-picker `:509`, Loam's palette `:70` and `:383`), each within a line of the cite.
+  A script over `custom-elements.json` listed 47 candidate tags and three were added by hand;
+  every one of the 50 is named in the specification's tables.
+- **Independent review:** two fresh read-only reviewers on one brief, Claude Opus 5.5 at `high`
+  and Gemini 4 Neon at `high`. Both said revise, with eight and nine blockers, most shared, all
+  fixed: recording in the capture phase saw events a host stops; the survey missed eleven tags;
+  `also` had no stated criterion; a date picker's two events contradicted the shared-event
+  rule; the helpers' import was the Node-only root; several `control` entries per tag did not
+  fit `bindControls`; the form-entry check fell on `view` properties; and listeners in Loam,
+  the library and the todo examples were missed or misread. The improvements were taken; the
+  findings record is in the pull request.
+- **The owner's decisions:** before answering, the owner asked for industry practice. The
+  platform, web.dev, Lit, Shoelace, Material Web, Fluent and React Aria agree that a value set
+  from script announces nothing; for an overlay, the platform and the web-component libraries
+  announce a script's open and close, and only React's controlled components do not. The
+  recommendation on overlays was reversed to match, which also keeps the five overlay
+  listeners in Loam and the library as they are. The owner took all five revised
+  recommendations. Four focused passes by one reviewer (Claude Opus 5.5 at `high`) covered
+  the changed rules. The first said revise with four blockers: light dismiss bypassed the
+  person's path; confirm-dialog emits no `open-change`; teaching-tip's script close also
+  emits `dismiss`; and `script()` kept no value from before its write. The next two found how
+  C5 marks a script's change: on the property's callback it marked a person's too, a cause
+  left by a call that changed nothing mislabelled the next change, dialog's browser-made close
+  had no reason, and a confirm does not close. All were fixed, and the fourth pass approved
+  with two wording fixes, applied after it.
+- **The gates:** `pnpm verify --list` plans no package suite for the two documents.
+
 ## Follow-ups not yet issues
 
 | Date | Raised by | Follow-up | Status |
@@ -284,3 +325,4 @@ is not, so an agent never has to scan the code to learn what is current.
 | 2026-11-24 | Phase A | Built `ControlRegistry` and the four `control-*` commands to the specification, in two new entries of `@lushly-dev/afd-view-state`, with no DOM. The scenarios moved to `packages/view-state/scenarios/controls/`, and all fourteen pass in the package's tests through a fixture adapter written there; unit tests cover each line of the specification's exit list. The binder is still phase B's |
 | 2026-12-01 | Epic split and phase B scheduling | By owner decision, split Controls phases B–D ([#2488](https://github.com/lushly-dev/afd/issues/2488)–[#2490](https://github.com/lushly-dev/afd/issues/2490)) out of [#1385](https://github.com/lushly-dev/afd/issues/1385) into dedicated Controls epic [#3741](https://github.com/lushly-dev/afd/issues/3741), detached [#2277](https://github.com/lushly-dev/afd/issues/2277), [#3271](https://github.com/lushly-dev/afd/issues/3271) and [#3273](https://github.com/lushly-dev/afd/issues/3273) as standalone issues, and moved phase B ([#2488](https://github.com/lushly-dev/afd/issues/2488)) to `status:planned` (`execution:integrative`, `risk:medium`) in the factory queue; verified via `gh api graphql`, `issue-labels.mjs check`/`dispatch`, and `pnpm verify` |
 | 2026-12-03 | Phase B (#3946) | Built the shared element-binding core (`element-binding.ts`), `bindViewState` + `ViewStateRegistry.notify`, `ControlRegistry.onChange`/`notify`, finite-number state validation, and `bindControl`/`bindControls` for native controls and contracted custom elements in `@lushly-dev/afd-view-state`, with unit tests and real Chromium browser tests (including React 19 controlled inputs) wired into `scripts/run-hosted-local.mjs`; merged in #3946 |
+| 2026-12-04 | Phase C's specification | Lifted #2489's deferral and claimed it. Surveyed the 50 candidate tags, and wrote [state-contract.spec.md](state-contract.spec.md): the rules exactly, a `state` declaration per property in the guide file shaped as phase B's `ControlContract`, nine Specimen codes under `component-state@1` with two play helpers, the shipped `state-contracts.json`, and six steps. Two reviewers' findings fixed. The owner decided the five questions after an industry comparison, reversing the overlay rule to announce every open and close with a `reason` on a person's change; four more review passes on the changed rules. Filed C1 to C6 as #4222 to #4227. Nothing was built |
