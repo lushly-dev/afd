@@ -667,6 +667,101 @@ Review evidence, `prepare-pr`'s lane mode and who a merge credits.
 
 What a run of the fleet found, with its numbers.
 
+#### Phase 1's measured run on the Linux lane host, the baseline for Phase 2, 2026-12-04
+
+[#3279](https://github.com/lushly-dev/afd/issues/3279) (sub-issue of
+[#1549](https://github.com/lushly-dev/afd/issues/1549)), on the Linux lane host
+(`host-0a77e34c`), at `lane.slots` 1. Three cells, #551, #921 and #1085, ran on
+`claudeAgent:seven_day` with Opus 5.5 `medium`. Phase 2's run at two slots
+([#3457](https://github.com/lushly-dev/afd/issues/3457)) is measured against these numbers. The
+[results comment](https://github.com/lushly-dev/afd/issues/3279#issuecomment-7415640076) on #3279
+holds the full record. The same run was the factory gateway's G1 exit run for AFD
+([Factory Gateway status](../factory-gateway/STATUS.md), 2026-12-04).
+
+- **Window:** 2026-12-03T19:28:41Z (run-6 starts) to 2026-12-04T15:08:42Z (the last measured
+  merge). The runId is `run-6`, followed by `run-7` and `run-8` after two lane restarts. The
+  restart gaps were 08:46:10Z–09:08:00Z (run-6 to run-7) and 11:29:15Z–11:29:27Z (run-7 to run-8).
+- **Merged, none dropped:** #551 as PR [#4036](https://github.com/lushly-dev/afd/pull/4036)
+  (run-6), #1085 as PR [#4056](https://github.com/lushly-dev/afd/pull/4056) (run-7) and #921 as PR
+  [#4026](https://github.com/lushly-dev/afd/pull/4026) (run-8).
+- **`lane-report`, run-6 to run-8 combined:**
+
+  | Measure | Value |
+  | --- | --- |
+  | hours | 19.66 |
+  | merged | 3 |
+  | mergedPerHour | 0.15 |
+  | validationsPerMerge | 7.33 (22 validations) |
+  | productiveShare | 0.36 (297.9 of 823.8 validated minutes) |
+  | staleRuns | 1 |
+  | reruns | 10 |
+  | baseAdvances | 5, all at the rerun limit |
+  | flakyValidations | 2 |
+  | flakyRerunsPerMerge | 0.67 |
+  | ejections | 12 |
+  | excusedEjections | 9 |
+  | foreman.wakes | 14 |
+  | foreman.wakesPerMerge | 4.67 |
+  | byPlan | `claudeAgent:seven_day` 3 |
+  | byRoute | Opus 5.5 `medium` 3 |
+
+  The counts are the sums of the three runs' reports. The per-merge figures are recomputed from
+  the sums, and productiveShare from `records.jsonl` over the three runs. Run-7's own report gives
+  #4056 a null plan and route, because its cell was registered in run-6.
+- **Per run:** run-6 13.63 hours and 1 merge, run-7 2.35 hours and 1 merge, run-8 3.68 hours and 1
+  merge. Hours are each run's lane-hours. Run-6's run to its lane end at 09:06:45Z, after the
+  08:46:10Z stop, and run-8's to the report, a minute or two past the last merge. Together they
+  cover the whole window, less about 1.5 minutes between runs (09:06:45Z–09:08:00Z and
+  11:29:15Z–11:29:27Z). They include the non-measured session branches the lane also carried, and
+  the waits below.
+- **Requests per merge:** not given. Direct reads were not attributed per actor: every session on
+  the host draws on the owner's token, and the owner's REST quota ran out from about 09:40Z to
+  10:11:56Z, from a source not identified.
+- **Experience review ([#3278](https://github.com/lushly-dev/afd/issues/3278)):** run-6's digest,
+  `runs/run-6/experiences.html`, showed PR #4036 (`fleet/551-site-live-versions`, a `site/` pull
+  request) with 4 before-and-after pairs (the design and index pages at desktop and phone widths)
+  and 0 held. No accept or reject was recorded, because the pull request had already merged. Run-7's
+  digest had no UI pull request, and run-8 wrote none.
+
+Host conditions. The waits inflate the hours:
+
+- **CPU:** uncapped, boosting to 5.7 GHz, from 19:28Z to 19:43Z. It reached 94 °C with the fans
+  flat out. From 19:43Z, the host's quiet-mode service capped it at 5.0 GHz with EPP
+  `balance_performance`, about 5% more multi-core throughput than the earlier 4.5 GHz cap.
+  Validation timings from the first window are not comparable with the rest.
+- **Lushly:** its merge-queue finals share the host in `lushly-ci.slice` and take the same host
+  validation lock. AFD's lane waited on it (`waitingOnHostLock`) behind Lushly's coverage job,
+  which had held the lock since 18:07:43Z, until about 21:19Z, and again from 23:44:55Z and
+  05:51:21Z. Exact totals were not recorded.
+- **Reboot:** the onboard network card dropped off the PCIe bus at about 05:40 PST on 2026-12-03.
+  After a BIOS fix that turned PCIe ASPM off, the host rebooted at 10:06 PST (18:06Z). The card has
+  been stable since.
+- **Waits:** #551 waited about 2 hours 16 minutes to queue, from about 19:45Z to 22:01:01Z. The
+  cell token was missing on the host at first. Then the cells' read-only token lacked the Variables
+  permission ([#4006](https://github.com/lushly-dev/afd/issues/4006)), which also held #1085 from
+  about 21:25Z. #1085's first attempt was ejected at 21:10:21Z because the host lacked Loam's
+  desktop libraries and Playwright's Firefox
+  ([#4015](https://github.com/lushly-dev/afd/issues/4015)). That ejection was excused, and the
+  host was provisioned at about 21:20Z.
+- **Foreman:** it ran from an interactive session, with the lane event wake task rebound to that
+  session ([#4004](https://github.com/lushly-dev/afd/issues/4004)). Two other sessions took the
+  lane, each leaving the foreman `FOREMAN_STALE`. The first, at 04:34:16Z, left no foreman able to
+  act until 04:42:20Z. The second, at 08:05:44Z, was a quota burn-down session that started a
+  non-measured cell (#3995). No foreman could act from 08:05:44Z to 11:23:48Z.
+- **Restarts:** the Loam OS session made both lane restarts. It was moving validation onto Loam OS
+  machines ([#4063](https://github.com/lushly-dev/afd/pull/4063)). It also moved the primary
+  checkout: forward to `9d7ae8e27` at 09:07Z, and back to `a53ae9238` at 11:29Z. It stopped touching
+  the lane until the run ended.
+- **Checkout moves by other sessions:** the primary checkout also moved to `c84af1775` at 04:34:14Z
+  and to `a53ae9238` at 08:05:16Z, both while another session took the lane. At 14:49:40Z a session
+  not identified pulled it to `0dbd4bb61`, whose `botcore.toml` sets `validate_in = "machine"`.
+  Run-8 kept the config it started with on `a53ae9238` and validated on the host to the end, but
+  any lane restart now loads machine validation.
+
+Defects filed during the run, under #1549: #4006, #4009, #4015, #4021, #4027, #4034, #4035, #4104,
+#4115 and #4121. The results comment on #3279 lists all but #4009 and #4021, the lane's
+two `PATH` findings.
+
 ### Every other area
 
 Anything the areas above do not cover.
@@ -1036,7 +1131,7 @@ for the real output and re-check the fixes before shipping the branch.
 | Phase | State | Evidence / next gate |
 | --- | --- | --- |
 | 0. Prerequisites | Done 2026-11-13 | The proposal's [Phases](software-factory.proposal.md#phases): intake (#1100), `ci-ok` (#1123, #1136), the pre-push `pnpm verify` record (#1127), the Windows workstation (#1115, #1121, #1130, #1134) |
-| 1. The plugin, one slot | In progress | One line per piece under [Phase 1](#phase-1-the-plugin-one-slot) |
+| 1. The plugin, one slot | Done 2026-12-04 | One line per piece under [Phase 1](#phase-1-the-plugin-one-slot); the measured run, [#3279](https://github.com/lushly-dev/afd/issues/3279), is the baseline for Phase 2 |
 | 2. Concurrency | Not started | After Phase 1's measured run |
 | 3. Cells on other machines | In progress | One line per piece under [Phase 3](#phase-3-cells-on-other-machines) |
 | 4. Lushly moves on | Not started | A Lushly adapter at parity with Lushly's `scripts/merge-lane.mjs`. Held by the owner's decision of 2026-12-02 until Lushly's new queue runner has a week of baseline, so that its numbers are measured with nothing else changed ([Local Trunk](../local-trunk/STATUS.md#owner-decisions)) |
@@ -1066,11 +1161,11 @@ conflict when two branches change adjacent lines.
 
 - The webhook wake (#3277): proven live on 2026-12-03. With the `foreman.webhook` dial on, the lane posts each open event after every step to the T3 Code webhook in `webhook.json`, in the lane's state directory and never in the repository. The post is signed with HMAC-SHA256 in `X-Factory-Signature` and carries a compact body (no details or log paths). It is retried with backoff while the event is open, and `lane-status` reports it as `webhook`. `run-fleet` states the switch: with the dial off (the default), the `lane-wait` fallback stays. A woken session reads `lane-status`, takes the lane with a zero-timeout `lane-wait` before acting (stopping on `FOREMAN_BUSY` or `FOREMAN_STALE`) and ends with `foreman-handoff`. Evidence: the plugin's `test_wake.py` against the fixture world, including the lane loop. No scenario job runs the lane loop with a webhook, so none gained a step. Live proof on the new lane host: its first step posted `ev-1` (`queue-empty`) at 2026-12-03T03:05:14Z, and the webhook task started a fresh session in its foreman thread `6f8e040a-5c10-4aff-ae5d-95ceb94be754` the same second, which loaded the gateway settings by hand (#3893), took the lane, left the event open (plans at `plans.ceiling`) and ran `foreman-handoff`. Follow-up, if wanted: re-posting an event that was posted but never answered; the next event's wake reads it today.
 
-- Experience review (`pr-preview`, `experience-accept`, `experience-reject`, `owner-queue`, before-and-after screens and HTML run digest, with AFD `site/` adapter and job 15): merged in #3287 for #3278 (not yet run on a live lane UI PR).
+- Experience review (`pr-preview`, `experience-accept`, `experience-reject`, `owner-queue`, before-and-after screens and HTML run digest, with AFD `site/` adapter and job 15): merged in #3287 for #3278. First run on a live lane UI PR in #3279's run-6: PR #4036 (`fleet/551-site-live-versions`, a `site/` PR), whose digest showed 4 before-and-after pairs and 0 held.
 
 - Revert and park (`lane-revert`, `cell-park`, `owner-queue` parked-question tracking, jobs 11 and 16): pull request #3526 for #3508 (completes all Phase 1 `slice` jobs).
 
-- One measured AFD fleet run on the lane host, with its numbers reported, after the webhook wake and experience review: not done.
+- One measured AFD fleet run on the lane host, with its numbers reported, after the webhook wake and experience review: done 2026-12-04 in [#3279](https://github.com/lushly-dev/afd/issues/3279). Run-6 to run-8 on the Linux lane host merged 3 in 19.66 lane-hours (mergedPerHour 0.15), the baseline Phase 2 is measured against ([Fleet runs](#phase-1s-measured-run-on-the-linux-lane-host-the-baseline-for-phase-2-2026-12-04)).
 
 ## Phase 2. Concurrency
 
