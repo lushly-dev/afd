@@ -100,4 +100,30 @@ export const CEILING_AMENDMENTS = Object.freeze([
 		approval: 'https://github.com/lushly-dev/afd/pull/4289#issuecomment-7442316792',
 		approvedOn: '2026-12-05',
 	},
+	{
+		row: 'inboundMinified',
+		from: 44_700,
+		to: 45_200,
+		measured: 45_038,
+		reason:
+			"#4181: the desktop's inbound dispatcher labels each tools/call result with phase 5's 5.1 labels, failing closed to `unlabelled`, merging a meta-tool's, and cutting each command's result to what its labels cover",
+		amendment:
+			'endpoints/loam/docs/phases/6-hosts/spec.md#146-amended-2026-12-05-labels-on-inbound-results-4181',
+		approvedBy: 'owner',
+		approval: 'https://github.com/lushly-dev/afd/pull/4340#issuecomment-7447775012',
+		approvedOn: '2026-12-05',
+	},
+	{
+		row: 'lateCopilotMinified',
+		from: 131_800,
+		to: 132_200,
+		measured: 132_050,
+		reason:
+			"#4181: the copilot's taint middleware labels an outside agent's top-level call on the desktop's inbound endpoint as it would a copilot call, its nested calls' sources included",
+		amendment:
+			'endpoints/loam/docs/phases/6-hosts/spec.md#146-amended-2026-12-05-labels-on-inbound-results-4181',
+		approvedBy: 'owner',
+		approval: 'https://github.com/lushly-dev/afd/pull/4340#issuecomment-7447775012',
+		approvedOn: '2026-12-05',
+	},
 ]);
