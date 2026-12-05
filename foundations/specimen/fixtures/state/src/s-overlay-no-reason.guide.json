@@ -1,0 +1,12 @@
+{
+	"tag": "s-overlay-no-reason",
+	"state": [
+		{
+			"binds": "view",
+			"property": "open",
+			"event": "open-change",
+			"lifecycle": true,
+			"reasons": ["trigger"]
+		}
+	]
+}

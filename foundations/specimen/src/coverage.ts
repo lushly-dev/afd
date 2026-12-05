@@ -21,6 +21,9 @@ export const COVERAGE_OBLIGATIONS = 'schema-partitions@1';
 /** How a claim names a guide statement: `guide:` and the statement's id. */
 export const GUIDE_PREFIX = 'guide:';
 
+/** How a claim names a declared state property for `component-state@1`: `state:` and its name. */
+export const STATE_PREFIX = 'state:';
+
 /** How a waiver names a `jobs@1` unreached partition: `unreached:<partition>`. */
 export const UNREACHED_PREFIX = 'unreached:';
 
@@ -355,9 +358,13 @@ function applyClaims(
 	for (const { id: specimen, observation } of cases) {
 		const checkpoint = observation.manifest.checkpoint.name;
 		const { claims, expectations } = observation.channels.evidence;
-		// A guide statement is an obligation of its own set, `guides@1`, and never one of these.
+		// A guide statement is an obligation of its own set, `guides@1`, and a state property one of
+		// `component-state@1`, which the contract checks; neither is one of these.
 		const own = claims.filter(
-			(item) => item.checkpoint === checkpoint && !item.obligation.startsWith(GUIDE_PREFIX)
+			(item) =>
+				item.checkpoint === checkpoint &&
+				!item.obligation.startsWith(GUIDE_PREFIX) &&
+				!item.obligation.startsWith(STATE_PREFIX)
 		);
 		for (const claim of own) {
 			const fail = (reason: string) =>

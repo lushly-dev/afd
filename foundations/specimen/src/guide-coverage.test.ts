@@ -247,6 +247,16 @@ describe('guides@1', () => {
 		expect(computeCoverage(schemas, [guided])).toEqual(computeCoverage(schemas, [plain]));
 	});
 
+	it('leaves both sets as they were when a play claims a state property', () => {
+		const plain = capture('same', [], [played]);
+		const stated = capture('same', [{ obligation: 'state:value', checked: true }], [played]);
+		// `component-state@1` checks the claim; neither coverage set owes or rejects it.
+		expect(computeCoverage(schemas, [stated])).toEqual(computeCoverage(schemas, [plain]));
+		expect(computeGuideCoverage(guides, schemas, [stated])).toEqual(
+			computeGuideCoverage(guides, schemas, [plain])
+		);
+	});
+
 	it('takes a capture only a guide claim needs for guides@1 alone, never for the partitions', async () => {
 		const at = (checkpoint: string, claims: Claim[]) => {
 			const { observation } = capture('native', claims, [

@@ -79,7 +79,7 @@ describe('specimen-contract', () => {
 
 	it('reports by severity, and matches its output schema', () => {
 		expect(contractRunSchema.parse(run)).toBeTruthy();
-		expect(run.rules).toBe('fastbot-parity@1');
+		expect(run.rules).toEqual(['fastbot-parity@1']);
 		expect(run.valid).toBe(false);
 		const docs = run.findings.find((item) => item.code === 'MISSING_DOCS_DESCRIPTION');
 		expect(docs?.severity).toBe('warning');

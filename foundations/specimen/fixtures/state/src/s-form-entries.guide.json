@@ -1,0 +1,11 @@
+{
+	"tag": "s-form-entries",
+	"state": [
+		{
+			"binds": "control",
+			"property": "value",
+			"event": "change",
+			"kind": "text"
+		}
+	]
+}

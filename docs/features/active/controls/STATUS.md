@@ -65,7 +65,13 @@ is not, so an agent never has to scan the code to learn what is current.
   values set from script are quiet, overlays keep announcing every open and close with a
   `reason` on a person's change. The build is six steps, C1 to C6, filed under #3741 as
   [#4222](https://github.com/lushly-dev/afd/issues/4222) (Specimen, planned) and #4223 to
-  #4227 (the components, deferred until C1 lands).
+  #4227 (the components, deferred until C1 lands). **C1 (#4222) merged in #4288:** the
+  `state` and `stateless` guide fields and their load checks, `person()` and `script()` in
+  `@lushly-dev/specimen/evidence`, the evidence's `state` channel, the nine `component-state@1`
+  codes at `"warning"` with `contract.state`'s per-tag `"error"` list, and a passing and failing
+  fixture per code under `foundations/specimen/fixtures/state/`; the readings it took where the
+  specification is open are under [Phase C1's build](#phase-c1s-build-2026-12-05-merged-in-4288-base-90cf30c7). C2 to C6
+  stay deferred until it merges.
 
 - **Phase D, in an application, with the measure**
   ([#2490](https://github.com/lushly-dev/afd/issues/2490)). Not started; waits on B and C.
@@ -307,6 +313,61 @@ is not, so an agent never has to scan the code to learn what is current.
   with two wording fixes, applied after it.
 - **The gates:** `pnpm verify --list` plans no package suite for the two documents.
 
+### Phase C1's build, 2026-12-05, merged in #4288 (base `90cf30c7`)
+
+- **The fixtures:** `foundations/specimen/src/state.test.ts` runs the contract over
+  `fixtures/state/` in Chromium: seven passing elements (among them one that stops a child's
+  event inside its shadow tree, an overlay that echoes a write a task later, a field whose
+  commit `change` follows its edits and a control that submits under another name than its
+  own) report no `component-state@1` code, and each of the seventeen failing elements reports
+  only its own. Unit tests in `state-contract.test.ts` run
+  the same rules on recorded windows, and `guides.test.ts` gives each load check a failing
+  guide.
+- **Seen to fail:** with each of the nine codes removed in turn, exactly that code's failing
+  fixtures went red and every other test stayed green; with the guide's member check removed,
+  its three tests went red. Each was restored and passed again.
+- **`violet-elements`' `test:stories`:** green in the final `pnpm verify` on 2026-12-05: "443
+  of 443 stories passed; fastbot-parity@1 and component-state@1: 0 errors, 47 warnings, over
+  81 components and 83 story files". All 47 warnings are `MISSING_STATE_DECLARATION`, one for
+  each tag on section 4.2's list, as no Violet guide declares `state` or `stateless` before
+  C2. The bench shell measured 71,084 bytes against `main`'s 70,771 and the 71,500 budget,
+  with `state` loaded lazily beside `expectations`.
+- **Readings this step took, where the specification leaves it open** (the session's, not the
+  owner's):
+  - A tag on the list that declares neither `state` nor `stateless` is the contract's
+    `MISSING_STATE_DECLARATION`, not also a guide load problem: section 3 lists it among the
+    load checks, but a load problem is an error `contract.state` cannot hold at `"warning"`,
+    and the 15 tags with no guide file have no file for a load check to read. The list is
+    computed from the manifest by section 4.2's rule, not kept.
+  - `component-state@1` runs only in a project with guide files, where a component can
+    declare its state; `ContractRun.rules` lists it then.
+  - A component's windows count from its own story file's plays, as `fastbot-parity@1`'s
+    codes do, and each code is reported once per property, naming the first story by id.
+  - A `state:` claim records whether it carried a check, as a `guide:` claim does, and only a
+    checked one after a `script` window that changed the property counts.
+  - The channel is `channels.evidence.state`, present when a run sends `observe` (contract and
+    coverage runs). A `script` window reads form entries only for a declared `control` of a
+    named, form-associated element in a form. It reads all of the form's entries, since an
+    element may submit under other names than its own and a window changes only its element,
+    with the page's own `FormData`, so the read is not counted as a play's form evidence.
+    Coverage leaves `state:` claims to the contract, as it leaves `guide:` claims to
+    `guides@1`. Settling stops after 5 s of
+    continuous events.
+  - `STATE_ANNOUNCED_TWICE` applies to a window whether or not it changed the property, as
+    section 4.2 words it; the lifecycle `reason` check applies to the declared event.
+  - `personMethods` are checked against the manifest's public, non-static `method` members,
+    always as an error: a plugin can add properties and events, which defers those, but never
+    methods.
+  - A `state:` claim counts for the `script` window just before it on the same element: a
+    `person` window between them takes it away.
+  - The commit exception holds only for an entry whose event and `also` hold both `input` and
+    `change`. An edit waits for its commit when its window changed the property and announced
+    `input` without `change`; a `change` in a window, or a script's write that changes the
+    property, ends the wait.
+  - A tag whose manifest module has no path has no story file, and still owes its state: it
+    is held to the rules with no plays, so it reports `MISSING_STATE_DECLARATION` or the
+    missing evidence, with no file.
+
 ## Follow-ups not yet issues
 
 | Date | Raised by | Follow-up | Status |
@@ -326,3 +387,4 @@ is not, so an agent never has to scan the code to learn what is current.
 | 2026-12-01 | Epic split and phase B scheduling | By owner decision, split Controls phases B–D ([#2488](https://github.com/lushly-dev/afd/issues/2488)–[#2490](https://github.com/lushly-dev/afd/issues/2490)) out of [#1385](https://github.com/lushly-dev/afd/issues/1385) into dedicated Controls epic [#3741](https://github.com/lushly-dev/afd/issues/3741), detached [#2277](https://github.com/lushly-dev/afd/issues/2277), [#3271](https://github.com/lushly-dev/afd/issues/3271) and [#3273](https://github.com/lushly-dev/afd/issues/3273) as standalone issues, and moved phase B ([#2488](https://github.com/lushly-dev/afd/issues/2488)) to `status:planned` (`execution:integrative`, `risk:medium`) in the factory queue; verified via `gh api graphql`, `issue-labels.mjs check`/`dispatch`, and `pnpm verify` |
 | 2026-12-03 | Phase B (#3946) | Built the shared element-binding core (`element-binding.ts`), `bindViewState` + `ViewStateRegistry.notify`, `ControlRegistry.onChange`/`notify`, finite-number state validation, and `bindControl`/`bindControls` for native controls and contracted custom elements in `@lushly-dev/afd-view-state`, with unit tests and real Chromium browser tests (including React 19 controlled inputs) wired into `scripts/run-hosted-local.mjs`; merged in #3946 |
 | 2026-12-04 | Phase C's specification | Lifted #2489's deferral and claimed it. Surveyed the 50 candidate tags, and wrote [state-contract.spec.md](state-contract.spec.md): the rules exactly, a `state` declaration per property in the guide file shaped as phase B's `ControlContract`, nine Specimen codes under `component-state@1` with two play helpers, the shipped `state-contracts.json`, and six steps. Two reviewers' findings fixed. The owner decided the five questions after an industry comparison, reversing the overlay rule to announce every open and close with a `reason` on a person's change; four more review passes on the changed rules. Filed C1 to C6 as #4222 to #4227. Nothing was built |
+| 2026-12-05 | Phase C1 (#4222) | Built Specimen's part of the state contract: the guide fields and their checks, `person()` and `script()`, the `state` channel and the nine codes at `"warning"`, with a fixture per code seen to fail before its code held. No `violet-elements` component changed |

@@ -1,0 +1,12 @@
+{
+	"specimens": [
+		{
+			"id": "state-guides",
+			"title": "State guides",
+			"module": "./elements.ts",
+			"exportName": "default"
+		}
+	],
+	"manifest": "./custom-elements.json",
+	"guides": ["src/*.guide.json"]
+}

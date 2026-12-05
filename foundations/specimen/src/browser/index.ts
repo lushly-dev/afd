@@ -22,6 +22,7 @@ import { installPageErrors, takePageErrors, watchPageErrors } from './page-error
 import { describe, enrichSchema, type InstalledPlugins, installPlugins } from './plugins.js';
 import { untilQuiet } from './quiet.js';
 import { realClearTimeout, realDelay, realSetTimeout } from './real-timers.js';
+import type { StateRecorder } from './state.js';
 import type { MountedStory, PreparedStory, StoryModule } from './story-runtime.js';
 import { needsScenarioSupport, validateSpecimen } from './validate.js';
 
@@ -267,12 +268,16 @@ export function installRuntime(loaders: Record<string, () => Promise<SpecimenMod
 			expectation,
 			...(checked === undefined ? {} : { checked }),
 		});
+		if (obligation.startsWith('state:'))
+			stateRecorder?.claim(element, obligation, checked === true);
 		expectations.push({ id: expectation, kind: 'play', target: element.localName });
 	};
 	/** The properties a coverage run asked to read live, by tag, and attributes set on those tags. */
 	let observed: SpecimenEntry['observe'];
 	let attributesSet: Set<string> | undefined;
 	let formEvidence: { formData: Set<string>; validity: Set<string> } | undefined;
+	/** A play's `person` and `script` windows and `state:` claims, in a contract or coverage run. */
+	let stateRecorder: StateRecorder | undefined;
 	/** The region `specimen-pattern-save` asked the next capture to extract. */
 	let extract: SpecimenEntry['extract'];
 	/** Loaded only when a render asks for a region, so an ordinary page carries none of it. */
@@ -295,7 +300,12 @@ export function installRuntime(loaders: Record<string, () => Promise<SpecimenMod
 		await ensureLedger(entry);
 		// Only when asked, before the story's modules, so that an ordinary capture runs nothing extra.
 		if (!observed || formEvidence) return;
-		const { observeAttributes, observeFormEvidence } = await import('./expectations.js');
+		const [{ observeAttributes, observeFormEvidence }, { recordState }] = await Promise.all([
+			import('./expectations.js'),
+			import('./state.js'),
+		]);
+		// The page's own `FormData`, before form evidence wraps it: a window's read is not a play's.
+		stateRecorder = recordState(entry.state ?? {}, FormData);
 		formEvidence = observeFormEvidence();
 		attributesSet = observeAttributes(new Set(Object.keys(observed)));
 	};
@@ -716,6 +726,7 @@ export function installRuntime(loaders: Record<string, () => Promise<SpecimenMod
 					formData: [...(formEvidence?.formData ?? [])].sort(),
 					validity: [...(formEvidence?.validity ?? [])].sort(),
 					attributesSet: [...(attributesSet ?? [])].sort(),
+					...(stateRecorder ? { state: [...stateRecorder.records] } : {}),
 				},
 			};
 			if (eventRecorder) observation.events = eventRecorder.read();

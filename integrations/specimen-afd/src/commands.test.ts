@@ -243,7 +243,7 @@ function bench(): SpecimenCommandBench {
 			elapsedMs: 1,
 		})),
 		contract: vi.fn(async () => ({
-			rules: 'fastbot-parity@1',
+			rules: ['fastbot-parity@1'],
 			valid: true,
 			findings: [],
 			counts: { errors: 0, warnings: 0 },

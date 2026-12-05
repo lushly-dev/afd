@@ -138,3 +138,30 @@ export function readManifest(value: unknown): Map<string, ComponentSchema> {
 		}
 	return schemas;
 }
+
+/**
+ * Each tag's public instance methods, as the manifest lists them: what a guide's `personMethods`
+ * may name. Kept apart from the schema, which describes what a capture can observe.
+ */
+export function readManifestMethods(value: unknown): Map<string, string[]> {
+	const manifest = value as Manifest;
+	const methods = new Map<string, string[]>();
+	for (const module of manifest?.modules ?? [])
+		for (const declaration of module.declarations ?? []) {
+			if (!declaration.tagName) continue;
+			methods.set(
+				declaration.tagName,
+				(declaration.members ?? [])
+					.filter(
+						(member) =>
+							member.kind === 'method' &&
+							member.name &&
+							!member.static &&
+							!member.name.startsWith('#') &&
+							(member.privacy === undefined || member.privacy === 'public')
+					)
+					.map((member) => member.name as string)
+			);
+		}
+	return methods;
+}

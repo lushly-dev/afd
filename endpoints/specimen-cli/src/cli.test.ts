@@ -85,7 +85,7 @@ function harness() {
 			elapsedMs: 1,
 		})),
 		contract: vi.fn(async () => ({
-			rules: 'fastbot-parity@1',
+			rules: ['fastbot-parity@1'],
 			valid: true,
 			findings: [],
 			counts: { errors: 0, warnings: 0 },
@@ -1078,7 +1078,7 @@ describe('specimen CLI', () => {
 		expect(await runCli(['--root', root, 'contract', '--file', './a.stories.ts'], h.io)).toBe(0);
 		expect(h.bench.contract).toHaveBeenLastCalledWith({ filter: { file: './a.stories.ts' } });
 		vi.mocked(h.bench.contract).mockResolvedValueOnce({
-			rules: 'fastbot-parity@1',
+			rules: ['fastbot-parity@1'],
 			valid: false,
 			findings: [{ code: 'MISSING_STORY', severity: 'error', message: 'a', suggestion: 'b' }],
 			counts: { errors: 1, warnings: 0 },

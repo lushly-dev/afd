@@ -1,0 +1,10 @@
+{
+	"tag": "s-stops-child",
+	"state": [
+		{
+			"binds": "view",
+			"property": "value",
+			"event": "change"
+		}
+	]
+}

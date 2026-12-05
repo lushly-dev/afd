@@ -1,0 +1,10 @@
+{
+	"tag": "s-not-announced",
+	"state": [
+		{
+			"binds": "view",
+			"property": "value",
+			"event": "change"
+		}
+	]
+}

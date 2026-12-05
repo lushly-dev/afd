@@ -1,6 +1,13 @@
 type Hook = (target: Element, obligation: string, expectation: string, checked?: boolean) => void;
 const hook = () => (globalThis as { __specimenClaim?: Hook }).__specimenClaim;
 
+/** What Specimen's page installs to record a play's state windows. */
+interface StateHook {
+	person(element: Element, property: string, act: () => unknown): Promise<void>;
+	script(element: Element, property: string, value: unknown): Promise<void>;
+}
+const stateHook = () => (globalThis as { __specimenState?: StateHook }).__specimenState;
+
 /**
  * For a retained story's play: link an assertion to the obligation it proves, so coverage can
  * count it. Call this after the assertion, since a failed assertion throws first and never
@@ -34,7 +41,8 @@ export function claim(
 	expectation: string,
 	check?: () => unknown
 ): void | Promise<void> {
-	const guide = obligation.startsWith('guide:');
+	// A guide statement and a declared state are verified only by the check a claim carries.
+	const guide = obligation.startsWith('guide:') || obligation.startsWith('state:');
 	if (check === undefined) {
 		hook()?.(target, obligation, expectation, ...(guide ? [false] : []));
 		return;
@@ -45,4 +53,48 @@ export function claim(
 			throw new Error(`The check for '${obligation}' (${expectation}) returned false.`);
 		hook()?.(target, obligation, expectation, ...(guide ? [true] : []));
 	})();
+}
+
+/**
+ * For a play: change a declared property as a person would, and let Specimen record what the
+ * component announced (`component-state@1`). It runs `act`, such as a click or typing, and
+ * records the property before and after, and every watched event from the host from the start
+ * of `act` until the page has settled. `act` may wait for the component's own timer.
+ *
+ *     await person(select, 'value', () => userEvent.click(secondOption));
+ *
+ * Outside Specimen it only runs `act`, so a story that uses it still runs under Storybook.
+ */
+export async function person(
+	element: Element,
+	property: string,
+	act: () => unknown
+): Promise<void> {
+	const recorder = stateHook();
+	if (!recorder) {
+		await act();
+		return;
+	}
+	await recorder.person(element, property, act);
+}
+
+/**
+ * For a play: assign a declared property from script, and let Specimen record that the component
+ * applied it and stayed quiet, or, for a lifecycle entry, echoed it once (`component-state@1`).
+ * It reads the property, assigns `value`, records every watched event from the host until the
+ * page has settled, then reads the property back, with the form entries of a declared control.
+ * Link the assertion on what is shown with `claim(element, 'state:<property>', …, check)`.
+ *
+ *     await script(select, 'value', 'b');
+ *     await claim(select, 'state:value', 'shows-b', () => expect(trigger).toHaveTextContent('B'));
+ *
+ * Outside Specimen it only assigns the value.
+ */
+export async function script(element: Element, property: string, value: unknown): Promise<void> {
+	const recorder = stateHook();
+	if (!recorder) {
+		Reflect.set(element, property, value);
+		return;
+	}
+	await recorder.script(element, property, value);
 }

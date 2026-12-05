@@ -146,6 +146,19 @@ const configSchema = z
 				settledAccessibility: z.boolean().optional(),
 			})
 			.optional(),
+		contract: z
+			.strictObject({
+				state: z
+					.strictObject({
+						default: z.enum(['warning', 'error']).optional(),
+						error: z
+							.array(z.string().min(1))
+							.refine((tags) => new Set(tags).size === tags.length)
+							.optional(),
+					})
+					.optional(),
+			})
+			.optional(),
 		coverage: z
 			.strictObject({
 				waivers: z
@@ -408,6 +421,15 @@ describe('bench validation matches the Zod schemas', () => {
 			{ specimens: [entry], test: {} },
 			{ specimens: [entry], plugins: ['./plugins.ts'], manifest: 'custom-elements.json' },
 			{ specimens: [entry], staticDirs: ['./public', { from: './site', to: '/site' }] },
+			{ specimens: [entry], contract: {} },
+			{ specimens: [entry], contract: { state: {} } },
+			{ specimens: [entry], contract: { state: { default: 'error', error: ['x-a'] } } },
+			{ specimens: [entry], contract: { state: { default: 'info' } } },
+			{ specimens: [entry], contract: { state: { error: 'x-a' } } },
+			{ specimens: [entry], contract: { state: { error: ['x-a', 'x-a'] } } },
+			{ specimens: [entry], contract: { state: { error: [''] } } },
+			{ specimens: [entry], contract: { state: { warning: [] } } },
+			{ specimens: [entry], contract: { other: 1 } },
 			{ specimens: [entry], coverage: {} },
 			{ specimens: [entry], coverage: { waivers: { version: '1', entries: [] } } },
 			{

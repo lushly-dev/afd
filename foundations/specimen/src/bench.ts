@@ -290,7 +290,8 @@ export interface SpecimenBench {
 	/**
 	 * Run a story file's cases and report what FAST-AF's Fastbot would, on evidence from the run
 	 * instead of source text: co-located stories, the accessibility policy, plays, baseline and
-	 * state stories, and form evidence.
+	 * state stories, and form evidence. With guide files, also `component-state@1`: each declared
+	 * state settable, announced once by a person's change and quiet on a script's write.
 	 */
 	contract(request?: ContractRequest): Promise<ContractRun>;
 	/**
