@@ -19,13 +19,18 @@ import {
 	truncateName,
 } from '@lushly-dev/afd-core';
 import { traceIdEntropyError, tryCreateTraceId } from '@lushly-dev/afd-core/internal/dispatch-id';
-import { type AdmissionLane, createAdmission, type DecodedCall } from './admission.js';
+import {
+	type AdmissionLane,
+	AdmissionRefusal,
+	createAdmission,
+	type DecodedCall,
+} from './admission.js';
 import type { ApproverPredicate } from './approver.js';
 import type { ContextState } from './bootstrap/afd-context.js';
 import { httpConfirmationChannel } from './confirmation-gate.js';
 import { bindConfirmationChannel } from './confirmations.js';
 import type { ContextField } from './context-fields.js';
-import { bindContextState } from './context-scope.js';
+import { bindContextState, createContextState, readMetaContext } from './context-scope.js';
 import {
 	assertAllowedOrigins,
 	HttpRequestError,
@@ -94,6 +99,11 @@ export interface HttpHandlerDeps extends HttpSecurityOptions {
 	isMutation?: (name: string) => boolean;
 	/** Per-session context state. Without it every request is stateless and `Mcp-Session-Id` is ignored. */
 	sessions?: SessionStore;
+	/**
+	 * The configured contexts' names. A `/rpc`, `/batch` or `/stream` request without a session takes
+	 * its active context from `_meta["dev.afd/context"]`, for that request only (`spec/contexts.md`).
+	 */
+	contextNames?: readonly string[];
 	/** Per-request values merged into the `CommandContext` of every remotely executed command. */
 	createContext?: CreateRequestContext;
 	/** Declared context fields, read from each request's `_meta`. */
@@ -270,6 +280,8 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
 			state: ContextState | null | undefined;
 			controller?: AbortController;
 			channels?: DecodedCall['channels'];
+			/** Without a session, take the active context from `_meta` (the HTTP routes). */
+			metaContext?: boolean;
 		}
 	): DecodedCall {
 		const controller = call.controller ?? new AbortController();
@@ -281,13 +293,40 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
 			tool: call.tool,
 			args: call.args,
 			meta: call.meta,
-			state: () => call.state,
+			state: (meta) => (call.metaContext ? restState(call.state, meta) : call.state),
 			values: () => requestContextValues(createContext, req, auth?.credentialsFor(req)),
 			view: auth?.viewFor(req),
 			signal: controller.signal,
 			channels: call.channels,
 			transport: { kind: 'http' },
 		};
+	}
+
+	const contextNames = new Set(deps.contextNames ?? []);
+
+	/**
+	 * The context state of an HTTP route's call. A session's stack wins, as on the 2025 lanes. A
+	 * request without one takes `_meta["dev.afd/context"]` for itself only, as the stateless `/mcp`
+	 * does, and an unknown name fails with `CONTEXT_NOT_FOUND` before command lookup.
+	 */
+	function restState(
+		state: ContextState | null | undefined,
+		meta: unknown
+	): ContextState | null | undefined {
+		if (state !== null) return state;
+		const requested = readMetaContext(meta, contextNames);
+		if (requested.kind === 'absent') return state;
+		if (requested.kind === 'unknown') {
+			throw new AdmissionRefusal({
+				code: 'CONTEXT_NOT_FOUND',
+				message: requested.message,
+				suggestion: requested.suggestion,
+				retryable: false,
+			});
+		}
+		const scoped = createContextState({ persistent: false, sessionless: true });
+		scoped.enter(requested.name);
+		return scoped;
 	}
 
 	/** A call to `/rpc`, `/batch` or `/stream`: acknowledged by `Afd-Confirm`, never elicited. */
@@ -307,6 +346,7 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
 			meta,
 			state,
 			controller,
+			metaContext: true,
 			channels: (context) => bindConfirmationChannel(context, httpConfirmationChannel(req)),
 		});
 	}

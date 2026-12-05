@@ -154,7 +154,7 @@
 		},
 		"single.active-context": {
 			"status": "yes",
-			"note": "a stack per session, depth 16",
+			"note": "a stack per session, depth 16; without a session, `/rpc`, `/batch` and `/stream` take `_meta[\"dev.afd/context\"]` per request (#4184)",
 			"evidence": [
 				"packages/server/src/context-scope.ts",
 				"packages/server/src/context-scope.test.ts"

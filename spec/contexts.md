@@ -21,6 +21,10 @@ and are gathered here, so the profile has one page.
 - **MCP 2025 sessions.** A session keeps a context stack, 16 levels deep by default, changed by the context
   tools. Each session's stack is its own
   ([protocol conformance](./protocol-conformance.md#acceptance-index)).
+- **AFD's HTTP routes.** `/rpc`, `/batch` and `/stream` ([HTTP](./http.md#afds-own-http-routes))
+  run in the stack of the MCP session named by `Mcp-Session-Id`, and the session's stack wins over
+  `_meta`. A request without a session takes `_meta["dev.afd/context"]`, read where the routes read
+  [context fields](./context-fields.md#values), for that request only.
 - **In process.** A TypeScript direct registry with a tool surface takes an `activeContext` call
   option in place of `_meta`.
 
@@ -30,7 +34,8 @@ and are gathered here, so the profile has one page.
 commands (category `bootstrap`) when the server configures contexts
 ([tool strategies, Terms](./tool-strategies.md#terms)). They appear among the commands wherever
 the server registers them. `afd-context-enter` and `afd-context-exit` change a 2025 session's
-stack; over HTTP without an MCP session to hold it, they fail with `SESSION_REQUIRED`.
+stack; over HTTP without an MCP session to hold it, they fail with `SESSION_REQUIRED`, on AFD's HTTP
+routes whether or not the request sends `_meta["dev.afd/context"]`.
 
 ## Dispatch
 

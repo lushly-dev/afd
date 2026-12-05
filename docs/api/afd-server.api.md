@@ -103,6 +103,7 @@ export interface ContextState {
 	stack: string[];
 	maxDepth?: number;
 	persistent?: boolean;
+	sessionless?: boolean;
 	getActive(): string | null;
 	enter(name: string): void;
 	exit(): string | null;
@@ -1029,6 +1030,7 @@ export function createApprovalMiddleware(options: ApprovalMiddlewareOptions): Co
 export function createAutoTraceIdMiddleware(options?: TraceIdOptions): CommandMiddleware;
 export function createClaimProfile(options?: ClaimProfileOptions): ClaimProfile;
 export function createContextState(options?: { maxDepth?: number; persistent?: boolean; }): ContextState;
+export function createContextState(options?: { maxDepth?: number; persistent?: boolean; sessionless?: boolean; }): ContextState;
 export function createDirectRegistry(commands: AnyZodCommandDefinition[], options?: DirectRegistryOptions): DirectCommandRegistry;
 export function createDirectToolSurface(options?: DirectToolSurfaceOptions): DirectToolSurface;
 export function createHandoff(options: CreateHandoffOptions): HandoffResult;

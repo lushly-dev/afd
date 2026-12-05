@@ -9,8 +9,9 @@
  * 1. `spec/protocol-conformance.json` over stdio in both MCP eras (`legacy` 2025-11-25 and
  *    `modern` 2026-07-28), with every tool result validated against
  *    `spec/schema/{result,batch,pipeline}.json`.
- * 2. HTTP SSE streaming (`POST /stream/todo-list`), with every emitted `StreamChunk` validated
- *    against `spec/schema/stream.json`.
+ * 2. The `streamCases` over HTTP SSE `/stream` (a plain stream, the `_meta` context and a declared
+ *    field, `Afd-Confirm`), with every emitted `StreamChunk` validated against
+ *    `spec/schema/stream.json` and the terminal chunk's error code checked.
  *
  * Usage:
  *   pnpm -F @lushly-dev/afd-core -F @lushly-dev/afd-server build
@@ -106,7 +107,7 @@ async function verifyHttpStreaming(serverScript) {
 		for (const streamCase of streamCases) {
 			const response = await fetch(`http://127.0.0.1:${port}${streamCase.path}`, {
 				method: streamCase.method,
-				headers: { 'content-type': 'application/json' },
+				headers: { 'content-type': 'application/json', ...streamCase.headers },
 				body: JSON.stringify(streamCase.input ?? {}),
 			});
 			assert.equal(
@@ -138,6 +139,13 @@ async function verifyHttpStreaming(serverScript) {
 				streamCase.expect.terminalType,
 				`${streamCase.name}: expected terminal '${streamCase.expect.terminalType}' chunk, got ${JSON.stringify(chunks.at(-1))}`
 			);
+			if (streamCase.expect.errorCode !== undefined) {
+				assert.equal(
+					chunks.at(-1)?.error?.code,
+					streamCase.expect.errorCode,
+					`${streamCase.name}: expected error ${streamCase.expect.errorCode}, got ${JSON.stringify(chunks.at(-1))}`
+				);
+			}
 			console.log(
 				`ok - ${streamCase.name} (${chunks.length} chunk(s) match spec/schema/stream.json)`
 			);
@@ -271,6 +279,19 @@ const commands = [
 		},
 	}),
 	defineCommand({
+		name: 'todo-purge',
+		description: 'Delete every todo, after a confirmation',
+		expose: { mcp: true, agent: true },
+		contexts: EDIT_CONTEXTS,
+		confirmPrompt: 'Delete every todo?',
+		input: z.object({}),
+		async handler() {
+			const purged = store.size;
+			store.clear();
+			return success({ purged });
+		},
+	}),
+	defineCommand({
 		name: 'todo-internal-ping',
 		description: 'Private internal probe not exposed to MCP',
 		expose: { mcp: false, agent: true },
@@ -292,6 +313,9 @@ const server = createMcpServer({
 		{ name: 'todo-reading', description: 'Read-only todo commands' },
 		{ name: 'todo-editing', description: 'Read and write todo commands' },
 	],
+	contextFields: [{ name: 'locale', meta: 'dev.example/locale', schema: z.string().max(5) }],
+	confirmations: 'enforce',
+	instances: 'single',
 	bootstrap: true,
 });
 

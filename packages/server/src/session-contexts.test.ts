@@ -323,3 +323,172 @@ describe('McpClient.stream() in the client session', () => {
 		expect((await client.call('afd-context-list')).data).toMatchObject({ activeContext: null });
 	});
 });
+
+describe('_meta["dev.afd/context"] on the HTTP routes without a session (#4184)', () => {
+	const inContext = (context: string | null | number) => ({ 'dev.afd/context': context });
+
+	async function rpc(url: string, command: string, meta?: unknown, headers = {}) {
+		const response = await post(
+			url,
+			'/rpc',
+			{ id: 1, method: command, params: meta === undefined ? {} : { _meta: meta } },
+			headers
+		);
+		return (
+			(await response.json()) as {
+				result: { success: boolean; error?: { code: string; suggestion?: string } };
+			}
+		).result;
+	}
+	async function batch(url: string, command: string, meta?: unknown, headers = {}) {
+		const response = await post(
+			url,
+			'/batch',
+			{ commands: [{ command, input: {} }], ...(meta !== undefined && { _meta: meta }) },
+			headers
+		);
+		return (await response.json()) as {
+			success: boolean;
+			error?: { code: string };
+			results?: [{ result: { success: boolean; error?: { code: string } } }];
+		};
+	}
+	async function stream(url: string, command: string, meta?: unknown, headers = {}) {
+		return (
+			await post(url, `/stream/${command}`, meta === undefined ? {} : { _meta: meta }, headers)
+		).text();
+	}
+
+	it('applies the context on /rpc, /batch and /stream', async () => {
+		const url = await host();
+		expect((await rpc(url, 'print-run', inContext('edit'))).error?.code).toBe(
+			'COMMAND_NOT_IN_CONTEXT'
+		);
+		expect((await rpc(url, 'edit-run', inContext('edit'))).success).toBe(true);
+		expect((await batch(url, 'print-run', inContext('edit'))).results?.[0].result.error?.code).toBe(
+			'COMMAND_NOT_IN_CONTEXT'
+		);
+		expect((await batch(url, 'edit-run', inContext('edit'))).results?.[0].result.success).toBe(
+			true
+		);
+		expect(await stream(url, 'print-run', inContext('edit'))).toContain('COMMAND_NOT_IN_CONTEXT');
+		expect(await stream(url, 'edit-run', inContext('edit'))).toContain('"ran":"edit"');
+	});
+
+	it('scopes the context to one request', async () => {
+		const url = await host();
+		expect((await rpc(url, 'print-run', inContext('edit'))).success).toBe(false);
+		expect((await rpc(url, 'print-run')).success).toBe(true);
+	});
+
+	it.each([['unknown'], [null], [7]])('refuses %j with CONTEXT_NOT_FOUND', async (name) => {
+		const url = await host();
+		const refused = await rpc(url, 'edit-run', inContext(name as string | null | number));
+		expect(refused.error).toMatchObject({
+			code: 'CONTEXT_NOT_FOUND',
+			suggestion: 'Use one of: edit, print',
+		});
+		const batched = await batch(url, 'edit-run', inContext(name as string | null | number));
+		expect(JSON.stringify(batched)).toContain('CONTEXT_NOT_FOUND');
+		expect(await stream(url, 'edit-run', inContext(name as string | null | number))).toContain(
+			'CONTEXT_NOT_FOUND'
+		);
+	});
+
+	it("keeps the session's stack over _meta", async () => {
+		const url = await host();
+		const a = await session(url);
+		await a.call('afd-context-enter', { context: 'edit' });
+		expect((await rpc(url, 'print-run', inContext('print'), a.headers)).error?.code).toBe(
+			'COMMAND_NOT_IN_CONTEXT'
+		);
+		expect(await stream(url, 'print-run', inContext('print'), a.headers)).toContain(
+			'COMMAND_NOT_IN_CONTEXT'
+		);
+	});
+
+	it('fails CONTEXT_NOT_FOUND before command lookup, with a BatchResult on /batch', async () => {
+		const url = await host();
+		expect((await rpc(url, 'no-such-command', inContext('unknown'))).error?.code).toBe(
+			'CONTEXT_NOT_FOUND'
+		);
+		const batched = await batch(url, 'edit-run', inContext('unknown'));
+		expect(batched).toMatchObject({
+			success: false,
+			error: { code: 'CONTEXT_NOT_FOUND', suggestion: 'Use one of: edit, print' },
+		});
+		expect(batched.results ?? []).toEqual([]);
+	});
+
+	it('reads the context from GET /stream?input=', async () => {
+		const url = await host();
+		const get = async (meta: unknown) =>
+			(
+				await fetch(
+					`${url}/stream/print-run?input=${encodeURIComponent(JSON.stringify({ _meta: meta }))}`
+				)
+			).text();
+		expect(await get(inContext('edit'))).toContain('COMMAND_NOT_IN_CONTEXT');
+		expect(await get(inContext('print'))).toContain('"ran":"print"');
+	});
+
+	it('keeps afd-context-enter and afd-context-exit at SESSION_REQUIRED, with or without _meta', async () => {
+		const url = await host();
+		for (const meta of [undefined, inContext('edit')]) {
+			for (const command of ['afd-context-enter', 'afd-context-exit']) {
+				const response = await post(url, '/rpc', {
+					id: 1,
+					method: command,
+					params: {
+						...(command === 'afd-context-enter' && { context: 'print' }),
+						...(meta && { _meta: meta }),
+					},
+				});
+				const { result } = (await response.json()) as {
+					result: { error?: { code: string; suggestion: string } };
+				};
+				expect(result.error?.code).toBe('SESSION_REQUIRED');
+				expect(result.error?.suggestion).toContain('/rpc');
+			}
+		}
+		// afd-context-list reports the request's context.
+		const listed = await post(url, '/rpc', {
+			id: 1,
+			method: 'afd-context-list',
+			params: { _meta: inContext('edit') },
+		});
+		expect(
+			((await listed.json()) as { result: { data: { activeContext: string } } }).result.data
+				.activeContext
+		).toBe('edit');
+	});
+
+	it("keeps a session's stack on /batch, and ignores any _meta name beside a session", async () => {
+		const url = await host();
+		const a = await session(url);
+		await a.call('afd-context-enter', { context: 'edit' });
+		expect(
+			(await batch(url, 'print-run', inContext('print'), a.headers)).results?.[0].result.error?.code
+		).toBe('COMMAND_NOT_IN_CONTEXT');
+		expect((await rpc(url, 'edit-run', inContext('unknown'), a.headers)).success).toBe(true);
+		const empty = await session(url);
+		expect((await rpc(url, 'print-run', inContext('edit'), empty.headers)).success).toBe(true);
+	});
+
+	it('leaves /message without a session unscoped', async () => {
+		const url = await host();
+		const response = await post(url, '/message', {
+			jsonrpc: '2.0',
+			id: 1,
+			method: 'tools/call',
+			params: { name: 'print-run', arguments: {}, _meta: inContext('edit') },
+		});
+		const body = (await response.json()) as { result: { content: [{ text: string }] } };
+		expect(JSON.parse(body.result.content[0].text).success).toBe(true);
+	});
+
+	it('ignores the key on a server without contexts', async () => {
+		const url = await host({ contexts: undefined });
+		expect((await rpc(url, 'print-run', inContext('nothing'))).success).toBe(true);
+	});
+});

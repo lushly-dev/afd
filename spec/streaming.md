@@ -135,7 +135,7 @@ Whichever model an implementation uses, the emitted chunk sequence **MUST** obey
 | --- | --- | --- | --- | --- |
 | Executor | Buffered `AsyncGenerator` | Buffered `AsyncGenerator` ([#1535](https://github.com/lushly-dev/afd/issues/1535)) | Lazy `Stream` ([#1601](https://github.com/lushly-dev/afd/issues/1601)) | Synchronous `std::vector` |
 | `vectors/streaming.json` | `packages/core/src/streaming-vectors.test.ts` | `python/tests/test_streaming_vectors.py` | `packages/rust/tests/streaming_vectors.rs` | `packages/cpp/tests/streaming_vectors_test.cpp` |
-| `streamCases` run on the todo backend | Yes (HTTP SSE `/stream/todo-list`) | Not exposed on the stdio todo backend | Not exposed on the stdio todo backend | Not exposed on the stdio todo backend |
+| `streamCases` run on the todo backend | Yes (HTTP SSE `/stream`: a plain stream, `_meta` context and declared field, `Afd-Confirm`) | Not exposed on the stdio todo backend | Not exposed on the stdio todo backend | Not exposed on the stdio todo backend |
 
 The [language parity matrix](../docs/language-parity.md#batch-pipeline-and-stream) holds the
 evidence for each row.
