@@ -3,6 +3,7 @@ import {
   css,
   FASTElement,
   html,
+  observable,
   type PartialFASTElementDefinition,
   when,
 } from "@lushly-dev/fast-element";
@@ -47,6 +48,7 @@ const template = html<VioletConfirmDialog>`
         part="dialog"
         type="alert"
         no-close-button
+        :returnFocusTo="${(x) => x.returnFocusTo}"
         ?open="${(x) => x.open}"
         @open-change="${(x, c) => x.handleOpenChange(c.event as CustomEvent<{ open: boolean }>)}"
         @request-close="${(x, c) => x.handleRequestClose(c.event)}"
@@ -111,6 +113,9 @@ export class VioletConfirmDialog extends FASTElement {
   declare public busy: boolean;
   declare public errorMessage: string;
 
+  /** Passed to the inner violet-dialog: where focus goes on close. Set it before opening. */
+  declare public returnFocusTo: HTMLElement | null;
+
   public constructor() {
     super();
     this.open = false;
@@ -121,6 +126,7 @@ export class VioletConfirmDialog extends FASTElement {
     this.destructive = false;
     this.busy = false;
     this.errorMessage = "";
+    this.returnFocusTo = null;
   }
 
   public show(): void {
@@ -239,3 +245,4 @@ export const violetConfirmDialogDefinition = {
   template,
   styles,
 } satisfies PartialFASTElementDefinition;
+observable(VioletConfirmDialog.prototype, "returnFocusTo");

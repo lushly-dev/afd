@@ -29,6 +29,11 @@
 				"basis": "authored",
 				"id": "dialog.focus",
 				"text": "On close, focus returns to the element focused when it opened, even across shadow roots. An overflowing body becomes a tab stop so keyboard users can scroll it."
+			},
+			{
+				"basis": "authored",
+				"id": "dialog.return-focus",
+				"text": "If focus may move before it shows (an async open), set returnFocusTo to the invoking control before opening: focus returns there on close, with no stop on the control that had focus."
 			}
 		]
 	},

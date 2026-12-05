@@ -7123,6 +7123,16 @@
               "reflects": true
             },
             {
+              "kind": "field",
+              "name": "returnFocusTo",
+              "type": {
+                "text": "HTMLElement | null"
+              },
+              "privacy": "public",
+              "description": "Passed to the inner violet-dialog: where focus goes on close. Set it before opening.",
+              "default": "null"
+            },
+            {
               "kind": "method",
               "name": "show",
               "privacy": "public",
@@ -25812,6 +25822,34 @@
               "readonly": true
             },
             {
+              "kind": "method",
+              "name": "#focusMovedAway",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "boolean"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "afterBrowserClose",
+                  "type": {
+                    "text": "boolean"
+                  }
+                }
+              ],
+              "description": "True when focus already sits on another control outside the dialog, such as the one whose\nclick dismissed a non-modal dialog: closing then leaves it there. After the browser closed the\ndialog, focus on the recorded element may be the browser's own restore, so it does not count."
+            },
+            {
+              "kind": "field",
+              "name": "#focusPending",
+              "privacy": "private",
+              "type": {
+                "text": "boolean"
+              },
+              "default": "false"
+            },
+            {
               "kind": "field",
               "name": "#initialOpenFrame",
               "privacy": "private",
@@ -25846,6 +25884,23 @@
                   "default": "false"
                 }
               ]
+            },
+            {
+              "kind": "method",
+              "name": "#restoreFocus",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "move",
+                  "default": "true"
+                }
+              ],
+              "description": "Moves focus out of the closed dialog once per opening: to returnFocusTo, else the recorded element."
             },
             {
               "kind": "method",
@@ -26080,6 +26135,16 @@
                   }
                 }
               ]
+            },
+            {
+              "kind": "field",
+              "name": "returnFocusTo",
+              "type": {
+                "text": "HTMLElement | null"
+              },
+              "privacy": "public",
+              "default": "null",
+              "description": "Where focus goes when the dialog closes, in place of the element that had focus when it\nopened. Set it when the control that opened the dialog may have lost focus before the dialog\nshowed, for example after an asynchronous read. A disconnected element falls back to the\nrecorded one.\n\nSet it before opening. The dialog then focuses it for a moment just before it shows, so the\nelement receives focus and blur events on open, and every close returns straight to it. Set\nafter opening, it still wins: a close made by `hide()`, `open`, Escape or the close button\nmoves focus in the same task with nothing painted in between, while a close the browser makes\non its own (light dismiss, a script calling the native dialog's `close()`) reaches it a task\nafter the browser's own restore."
             },
             {
               "kind": "field",
