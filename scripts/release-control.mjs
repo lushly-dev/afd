@@ -134,6 +134,7 @@ function options(args) {
 				'--tag',
 				'--intent',
 				'--receipt',
+				'--since',
 				'--output',
 				'--main',
 			].includes(argument) ||
@@ -157,6 +158,7 @@ export function main(args = process.argv.slice(2)) {
 		result = intentStatus({
 			root,
 			path: opts.intent,
+			since: opts.since,
 			registry: supplied
 				? (name) => supplied.find((entry) => entry.registry === 'npm' && entry.name === name)
 				: readRegistry,

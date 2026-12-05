@@ -726,6 +726,55 @@ test('the merge queue refuses a change behind a version PR that moves its sealed
 	shell(f.root, 'git', ['checkout', '-q', '--detach', 'HEAD~1']);
 	assert.deepEqual(check('resealed'), { landing: false });
 });
+test('with the version PR on main, only its own run publishes, whatever lands after it (#4162)', (t) => {
+	// #2219 again, after the version PR has landed: a push that moved the sealed source used to
+	// replace the version commit's pending run, and its own run held the release. Now the run of the
+	// push that brought the version commit alone publishes it; every later run leaves it there.
+	const f = fixture(t);
+	approve(f);
+	writeFileSync(join(f.base, 'evidence.json'), JSON.stringify(f.evidence));
+	const version = shell(f.root, 'git', ['rev-parse', 'HEAD']).trim();
+	const status = () => intentStatus({ root: f.root, registry: registry(f) });
+	assert.equal(status().publishable, true);
+	const before = shell(f.root, 'git', ['rev-parse', 'HEAD~1']).trim();
+	const elsewhere = {
+		publishable: false,
+		state: 'elsewhere',
+		selectedUnits: ['a'],
+		introduced: version,
+		missing: [{ name: '@fixture/a', version: '1.0.0' }],
+	};
+	write(f.root, 'packages/b/index.js', 'another unit');
+	commit(f.root);
+	assert.deepEqual(status(), elsewhere);
+	// The merge queue landed the version commit and this one in one push, whose run is on this
+	// one: that run is the version commit's and publishes.
+	const batch = intentStatus({ root: f.root, registry: registry(f), since: before });
+	assert.equal(batch.publishable, true);
+	assert.equal(
+		main([
+			'intent-status',
+			'--root',
+			f.root,
+			'--since',
+			version,
+			'--registry-evidence',
+			join(f.base, 'evidence.json'),
+		]).state,
+		'elsewhere',
+		'a push after the version commit leaves it'
+	);
+	write(f.root, 'packages/a/index.js', 'landed just after the version PR');
+	commit(f.root);
+	assert.deepEqual(status(), elsewhere, 'a moved sealed source holds nothing');
+	// The version commit's run, rerun after the push, still reads its own source as sealed.
+	shell(f.root, 'git', ['checkout', '-q', '--detach', version]);
+	assert.equal(status().publishable, true);
+	shell(f.root, 'git', ['checkout', '-q', 'main']);
+	// Once it has published, later runs read the intent as fulfilled.
+	f.evidence[0].versions = ['1.0.0'];
+	assert.equal(status().state, 'fulfilled');
+});
 test('intent status holds unknown registry outcomes and never treats them as fulfillment', (t) => {
 	const f = fixture(t);
 	saveIntent(f.root, ['a']);
