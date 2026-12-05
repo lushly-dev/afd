@@ -334,7 +334,111 @@ describe('V5: an unsubscribe whose outcome is not known, and reads that overlap'
 		await view.unsubscribe(1);
 		await view.refresh();
 		expect(view.members[0]?.unresolved).toBe(true);
-		expect(view.members[0]?.note).toMatch(/^Whether it went is not known/);
+		expect(view.members[0]?.note).toMatch(/^Whether it went is still not known/);
+	});
+
+	it('#4111: an outbound list cut short says the outcome is still unknown, not that Mail holds it', async () => {
+		const others = Array.from({ length: 20 }, (_, index) => ({
+			outbound: index + 100,
+			kind: 'unsubscribe',
+			account: 1,
+		}));
+		const { client } = world({
+			'mail-unsubscribe': [
+				failed('SEND_OUTCOME_UNKNOWN', 'No reply', { details: { outbound: 41, message: 1 } }),
+			],
+			'mail-status': [statusWith(others, 21)],
+		});
+		const view = new StoriesView(client, memory());
+		await view.openStory(1);
+		await view.unsubscribe(1);
+		await view.refresh();
+		expect(view.members[0]?.unresolved).toBe(true);
+		expect(view.members[0]?.note).toBe(
+			'Whether it went is still not known: Mail has more sends of unknown outcome than it listed'
+		);
+	});
+
+	it('#4111: an older inbox read never overwrites a newer unsubscribe of the same message', async () => {
+		const slowInbox = held();
+		const unknown41 = failed('SEND_OUTCOME_UNKNOWN', 'No reply', {
+			details: { outbound: 41, message: 1 },
+		});
+		const { client, named } = world({
+			'mail-unsubscribe-show': [shown],
+			'mail-unsubscribe': [
+				failed('CONFIRMATION_PENDING', 'Waiting', { details: { notification: 'n-41' } }),
+				failed('CONFIRMATION_PENDING', 'Waiting', { details: { notification: 'n-42' } }),
+			],
+			// Two reads of n-41: the first is slow; the second settles it, then n-42 waits.
+			'confirmation-get': [
+				slowInbox.answer,
+				ok({ state: 'confirmed', result: unknown41 }),
+				ok({ state: 'pending' }),
+			],
+			// The second read finds no attempt of unknown outcome: 41 settled, so its member is free again.
+			'mail-status': [statusWith([])],
+		});
+		const view = new StoriesView(client, memory());
+		await view.openStory(1);
+		await view.unsubscribe(1);
+		const slowRead = view.refresh();
+		await tick();
+		await tick();
+		await view.refresh();
+		expect(view.members[0]?.unresolved).toBe(false);
+		await view.unsubscribe(1);
+		expect(named('mail-unsubscribe')).toHaveLength(2);
+		// The first read's late answer is about n-41, not the n-42 now waiting.
+		slowInbox.release(ok({ state: 'confirmed', result: unknown41 }));
+		await slowRead;
+		expect(view.members[0]?.notification).toBe('n-42');
+		await view.unsubscribe(1);
+		expect(named('mail-unsubscribe')).toHaveLength(2);
+	});
+
+	it('#4111: an older mail-status read never clears an unsubscribe asked while it was out', async () => {
+		const slow = held();
+		const twoMembers = ok({
+			story: story(1),
+			messages: [member(1), member(2)],
+			nextCursor: null,
+		});
+		const shownFor = (message: number) =>
+			ok({
+				unsubscribe: {
+					message,
+					method: 'one-click',
+					digest: UNSUB,
+					content: { target: 'https://x.org/u' },
+				},
+			});
+		const { client, named } = world({
+			'mail-story-open': [twoMembers],
+			'mail-unsubscribe-show': [shownFor(1), shownFor(2)],
+			'mail-unsubscribe': [
+				failed('SEND_OUTCOME_UNKNOWN', 'No reply', { details: { outbound: 41, message: 1 } }),
+				failed('SEND_OUTCOME_UNKNOWN', 'No reply', { details: { outbound: 42, message: 2 } }),
+			],
+			// The read begun before the second unsubscribe lists only the first's attempt.
+			'mail-status': [slow.answer, statusWith([unknownSend(41), unknownSend(42)])],
+		});
+		const view = new StoriesView(client, memory());
+		await view.openStory(1);
+		await view.unsubscribe(1);
+		const reading = view.refresh();
+		await tick();
+		await tick();
+		expect(named('mail-status')).toHaveLength(1);
+		await view.unsubscribe(2);
+		expect(named('mail-unsubscribe')).toHaveLength(2);
+		slow.release(statusWith([unknownSend(41)]));
+		await reading;
+		const second = view.members.find((each) => each.message === 2);
+		expect(second?.unresolved).toBe(true);
+		// Still unresolved, so a second press asks nothing.
+		await view.unsubscribe(2);
+		expect(named('mail-unsubscribe')).toHaveLength(2);
 	});
 
 	it('an older list read never replaces the rows of a newer one', async () => {
