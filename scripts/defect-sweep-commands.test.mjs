@@ -309,15 +309,16 @@ describe('defect-sweep command binding', () => {
 	it('refuses an interpreter option that loads other code before the test', (t) => {
 		const { ctx, test } = scratchRepo(t);
 		refusedFor(ctx, [
-			[['node', '--import', '/tmp/evil.mjs', '--test', test], /`--import` loads a file/],
+			[['node', '--import', './evil.mjs', '--test', test], /`--import` loads a file/],
+			[['node', '--import', 'C:/tmp/evil.mjs', '--test', test], /`--import` loads a file/],
 			[['node', '--require=./evil.cjs', test], /`--require=\.\/evil\.cjs` loads a file/],
-			[['node', '-r', '/tmp/evil.cjs', test], /`-r` loads a file/],
+			[['node', '-r', './evil.cjs', test], /`-r` loads a file/],
 			[['node', '--loader', 'file:///tmp/x.mjs', test], /`--loader` loads a file/],
 			[['node', '--env-file=.env', '--test', test], /loads code or variables/],
 			[['perl', '-MEvil', test], /`-MEvil` loads a module/],
 			[['ruby', '-r', './evil', test], /`-r` loads a file/],
-			[['ruby', '-C', '/tmp', test], /`-C` runs the script from another/],
-			[['pwsh', '-wd', '/tmp', '-File', test], /`-wd` runs the script from another/],
+			[['ruby', '-C', 'elsewhere', test], /`-C` runs the script from another/],
+			[['pwsh', '-wd', 'elsewhere', '-File', test], /`-wd` runs the script from another/],
 		]);
 	});
 
