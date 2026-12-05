@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use crate::support::{call_as, supervise, workspace};
 
-fn git(dir: &Path, args: &[&str]) -> String {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .arg("-C")
         .arg(dir)

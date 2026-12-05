@@ -10,6 +10,7 @@ mod journal;
 mod limits;
 mod machines;
 mod network;
+mod real_exit;
 mod real_runtime;
 mod recover;
 mod runs;
