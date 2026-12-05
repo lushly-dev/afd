@@ -1,0 +1,479 @@
+{
+  "cells": [
+    {
+      "bodyFile": ".factory/pr-body.md",
+      "branch": "fleet/3995-qualified-tool-scopes",
+      "checkFailed": {
+        "attempt": 2,
+        "cause": "final-failed",
+        "head": "741fe0aaf5f4abe936c81a3e8a1b5f1bb0a0732d"
+      },
+      "countedEjections": 0,
+      "ejections": 2,
+      "excused": 2,
+      "issue": 3995,
+      "issues": [
+        3995
+      ],
+      "lastEjection": {
+        "at": "2026-12-05T09:11:06.297184Z",
+        "attempt": 2,
+        "cause": "final-failed",
+        "excused": "Host contention on the lane host during a ~4 h validation, not the branch: Umbel `it` failures (journal_required move lock WouldBlock; moves::pass11 store-init STORE_UNAVAILABLE) in code the branch does not touch, and 1 of 15 todo session tests failing at backend startup ('backend exited before ready') while 14 others started the same backend. Several epic sessions were running full pnpm verify on the host (ops raised with the owner).",
+        "excusedAt": "2026-12-05T09:54:02.906347Z"
+      },
+      "machine": "host-0a77e34c",
+      "route": "Opus 5.5 medium",
+      "state": "held",
+      "title": "feat: qualify tool metadata scopes under a scope qualifier"
+    },
+    {
+      "bodyFile": ".factory/pr-body.md",
+      "branch": "t3/fix-botcore-factory-sweep",
+      "countedEjections": 0,
+      "ejections": 1,
+      "excused": 1,
+      "issue": null,
+      "issues": [],
+      "lastEjection": {
+        "at": "2026-12-04T14:53:01.302074Z",
+        "attempt": 1,
+        "cause": "conflict",
+        "excused": "main moved under it"
+      },
+      "machine": "host-0a77e34c",
+      "route": "session",
+      "session": true,
+      "state": "ejected",
+      "title": "fix(botcore): sweep factory lane, foreman, intake and audit bugs"
+    },
+    {
+      "bodyFile": ".factory/pr-body.md",
+      "branch": "t3/umbel-tasks-init-space-versions",
+      "countedEjections": 0,
+      "ejections": 1,
+      "excused": 1,
+      "issue": null,
+      "issues": [],
+      "lastEjection": {
+        "at": "2026-12-04T14:53:34.134986Z",
+        "attempt": 1,
+        "cause": "conflict",
+        "excused": "main moved under it"
+      },
+      "machine": "host-0a77e34c",
+      "route": "session",
+      "session": true,
+      "state": "ejected",
+      "title": "docs: keep Umbel asking-task cases skipped by D241"
+    },
+    {
+      "bodyFile": ".factory/pr-body.md",
+      "branch": "t3/umbel-init-options",
+      "checkFailed": {
+        "attempt": 1,
+        "cause": "final-failed",
+        "head": "7653e8f89519fc914428b205e6390d22481b3061"
+      },
+      "countedEjections": 0,
+      "ejections": 1,
+      "excused": 1,
+      "issue": null,
+      "issues": [],
+      "lastEjection": {
+        "at": "2026-12-04T14:54:07.950126Z",
+        "attempt": 1,
+        "cause": "final-failed",
+        "excused": "#4121",
+        "excusedAt": "2026-12-04T14:56:57.745067Z"
+      },
+      "machine": "host-0a77e34c",
+      "route": "session",
+      "session": true,
+      "state": "ejected",
+      "title": "feat: add general init options so the setup skill appends no TOML"
+    },
+    {
+      "bodyFile": ".factory/pr-body.md",
+      "branch": "fleet/1597-journal-range-last",
+      "checkFailed": {
+        "attempt": 5,
+        "cause": "final-failed",
+        "head": "40709ba3f0481400a88100cda9ff3b497312ee1d"
+      },
+      "countedEjections": 0,
+      "ejections": 5,
+      "excused": 5,
+      "issue": 1597,
+      "issues": [
+        1597
+      ],
+      "lastEjection": {
+        "at": "2026-12-05T12:04:23.030663Z",
+        "attempt": 5,
+        "cause": "final-failed",
+        "excused": "#4109",
+        "excusedAt": "2026-12-05T12:06:44.804829Z"
+      },
+      "machine": "host-0a77e34c",
+      "route": "Opus 5.5 medium",
+      "state": "queued",
+      "title": "feat(core): add JournalRange.last to Python, Rust and C++"
+    },
+    {
+      "bodyFile": ".factory/pr-body.md",
+      "branch": "fleet/1745-canonical-json",
+      "checkFailed": {
+        "attempt": 4,
+        "cause": "final-failed",
+        "head": "ca32a33bfcb07f732154464fba158f2825d12344"
+      },
+      "countedEjections": 1,
+      "ejections": 2,
+      "excused": 1,
+      "issue": 1745,
+      "issues": [
+        1745
+      ],
+      "lastEjection": {
+        "at": "2026-12-04T15:37:37.179349Z",
+        "attempt": 4,
+        "cause": "final-failed",
+        "excused": "#4121",
+        "excusedAt": "2026-12-04T15:38:44.388000Z"
+      },
+      "machine": "host-0a77e34c",
+      "route": "Opus 5.5 medium",
+      "state": "queued",
+      "title": "refactor(core): use one canonical JSON for every digest and binding"
+    },
+    {
+      "bodyFile": ".factory/pr-body.md",
+      "branch": "t3/umbel-ideas-readme-init",
+      "checkFailed": {
+        "attempt": 1,
+        "cause": "final-failed",
+        "head": "ea90b82c6404e5b5f8ea52890517e36a6135a169"
+      },
+      "countedEjections": 0,
+      "ejections": 1,
+      "excused": 1,
+      "issue": null,
+      "issues": [],
+      "lastEjection": {
+        "at": "2026-12-04T18:40:48.857843Z",
+        "attempt": 1,
+        "cause": "final-failed",
+        "excused": "#4121",
+        "excusedAt": "2026-12-04T18:42:21.148506Z"
+      },
+      "machine": "host-0a77e34c",
+      "route": "session",
+      "session": true,
+      "state": "ejected",
+      "title": "docs: describe the setup skill's single init in the Ideas README"
+    },
+    {
+      "bodyFile": ".factory/pr-body.md",
+      "branch": "lush/intake-author-rule",
+      "countedEjections": 0,
+      "ejections": 0,
+      "excused": 0,
+      "issue": 4149,
+      "issues": [
+        4149
+      ],
+      "machine": "host-0a77e34c",
+      "route": "session",
+      "session": true,
+      "state": "queued",
+      "title": "feat: hold outside accounts' issues until the owner accepts them"
+    },
+    {
+      "bodyFile": ".factory/pr-body.md",
+      "branch": "t3/resume-core-issues",
+      "countedEjections": 0,
+      "ejections": 0,
+      "excused": 0,
+      "issue": null,
+      "issues": [],
+      "machine": "host-e76f5e2a",
+      "route": "session",
+      "session": true,
+      "state": "queued",
+      "title": "feat(client): auth provider, fetch and stream meta in client and CLI"
+    },
+    {
+      "bodyFile": ".factory/pr-body.md",
+      "branch": "t3/loam-desktop-umask-4051",
+      "countedEjections": 0,
+      "ejections": 0,
+      "excused": 0,
+      "issue": null,
+      "issues": [],
+      "machine": "host-0a77e34c",
+      "route": "session",
+      "session": true,
+      "state": "queued",
+      "title": "fix: make loam-desktop Rust test directories 0755 under any umask"
+    },
+    {
+      "bodyFile": ".factory/pr-body.md",
+      "branch": "t3/stream-context-4184",
+      "countedEjections": 0,
+      "ejections": 0,
+      "excused": 0,
+      "issue": null,
+      "issues": [],
+      "machine": "host-e76f5e2a",
+      "route": "session",
+      "session": true,
+      "state": "queued",
+      "title": "feat(server): take the context from _meta on /rpc, /batch and /stream"
+    },
+    {
+      "bodyFile": ".factory/pr-body.md",
+      "branch": "t3/fix-violet-bug-sweep",
+      "countedEjections": 0,
+      "ejections": 0,
+      "excused": 0,
+      "issue": null,
+      "issues": [],
+      "machine": "host-0a77e34c",
+      "route": "session",
+      "session": true,
+      "state": "queued",
+      "title": "fix(violet): sort grid numbers by value, read trends clock, free --from"
+    },
+    {
+      "bodyFile": ".factory/pr-body.md",
+      "branch": "t3/registry-vector-loading",
+      "countedEjections": 0,
+      "ejections": 0,
+      "excused": 0,
+      "issue": null,
+      "issues": [],
+      "machine": "host-0a77e34c",
+      "route": "session",
+      "session": true,
+      "state": "queued",
+      "title": "feat: load the contract's vectors by what each language claims"
+    },
+    {
+      "bodyFile": ".factory/pr-body.md",
+      "branch": "t3/cli-agents-1751",
+      "countedEjections": 0,
+      "ejections": 0,
+      "excused": 0,
+      "issue": null,
+      "issues": [],
+      "machine": "host-e76f5e2a",
+      "route": "session",
+      "session": true,
+      "state": "held",
+      "title": "feat(cli): output, errors and exit codes made for agents"
+    },
+    {
+      "bodyFile": ".factory/pr-body.md",
+      "branch": "t3/seeded-check-quarantine-fixes",
+      "countedEjections": 0,
+      "ejections": 0,
+      "excused": 0,
+      "issue": null,
+      "issues": [],
+      "machine": "host-0a77e34c",
+      "route": "session",
+      "session": true,
+      "state": "queued",
+      "title": "fix(botcore): close the seeded checks' gaps that keep Lushly local"
+    },
+    {
+      "bodyFile": ".factory/pr-body.md",
+      "branch": "t3/umbel-bug-sweep",
+      "countedEjections": 0,
+      "ejections": 0,
+      "excused": 0,
+      "issue": null,
+      "issues": [],
+      "machine": "host-7099f6e4",
+      "route": "session",
+      "session": true,
+      "state": "held",
+      "title": "fix: keep Umbel memory WAL marked, warn on live backups"
+    },
+    {
+      "bodyFile": ".factory/pr-body.md",
+      "branch": "lush/loam-os-m2-followups",
+      "countedEjections": 0,
+      "ejections": 0,
+      "excused": 0,
+      "issue": null,
+      "issues": [],
+      "machine": "host-e76f5e2a",
+      "route": "session",
+      "session": true,
+      "state": "held",
+      "title": "docs: plan Loam OS M1's deferred follow-ups for M2 and M3"
+    },
+    {
+      "bodyFile": ".factory/pr-body.md",
+      "branch": "t3/umbel-4022-capture-scale",
+      "countedEjections": 0,
+      "ejections": 0,
+      "excused": 0,
+      "issue": null,
+      "issues": [],
+      "machine": "host-8312d7a8",
+      "route": "session",
+      "session": true,
+      "state": "held",
+      "title": "fix: read Umbel's match query direction by term when cheaper"
+    },
+    {
+      "bodyFile": ".factory/pr-body.md",
+      "branch": "t3/loam-os-planted-credential",
+      "countedEjections": 0,
+      "ejections": 0,
+      "excused": 0,
+      "issue": null,
+      "issues": [],
+      "machine": "host-7099f6e4",
+      "route": "session",
+      "session": true,
+      "state": "queued",
+      "title": "test: do not merge: planted credential probe for #2925"
+    },
+    {
+      "bodyFile": ".factory/pr-body.md",
+      "branch": "t3/hosted-violet-key-namespaces",
+      "countedEjections": 0,
+      "ejections": 0,
+      "excused": 0,
+      "issue": null,
+      "issues": [],
+      "machine": "host-0a77e34c",
+      "route": "session",
+      "session": true,
+      "state": "held",
+      "title": "fix(violet): keep a bound key's new node ids under its prefix"
+    }
+  ],
+  "cellsActive": 3,
+  "draining": false,
+  "events": [],
+  "held": [
+    {
+      "attempt": 1,
+      "branch": "t3/umbel-bug-sweep",
+      "head": "607b1b87b2f415e41b3743d0d83a5b4b2b0e4e6c",
+      "holdReason": "queue-full"
+    },
+    {
+      "attempt": 3,
+      "branch": "t3/cli-agents-1751",
+      "head": "41f8aa44dbe9d22ad8c14bc5662e31ea36d6e9e4",
+      "holdReason": "queue-full"
+    },
+    {
+      "attempt": 4,
+      "branch": "fleet/3995-qualified-tool-scopes",
+      "head": "dbe8645aa23a0369fe8fb9bdf462c849edebd4b4",
+      "holdReason": "queue-full"
+    },
+    {
+      "attempt": 1,
+      "branch": "lush/loam-os-m2-followups",
+      "head": "5c24fdd6e9c1d8c0320eec92fed362df3d226f77",
+      "holdReason": "queue-full"
+    },
+    {
+      "attempt": 1,
+      "branch": "t3/umbel-4022-capture-scale",
+      "head": "13d25e95c35a0743c4485eb0113ae1a9c9de219a",
+      "holdReason": "queue-full"
+    },
+    {
+      "attempt": 2,
+      "branch": "t3/hosted-violet-key-namespaces",
+      "head": "1f92a63529980d94d17a95af97edc17ab54ad9ff",
+      "holdReason": "queue-full"
+    }
+  ],
+  "laneHost": "host-0a77e34c",
+  "pauseReason": null,
+  "paused": false,
+  "publishedAt": "2026-12-05T23:36:27.011274Z",
+  "queue": [
+    {
+      "attempt": 6,
+      "branch": "fleet/1597-journal-range-last",
+      "head": "a437e91bfd0644956ff5407779656ced71bd8f3b",
+      "position": 1,
+      "state": "validating"
+    },
+    {
+      "attempt": 5,
+      "branch": "fleet/1745-canonical-json",
+      "head": "bceaed27cd5704fa2602ac73e4f3f549a23d0dd7",
+      "position": 2,
+      "state": "validated"
+    },
+    {
+      "attempt": 1,
+      "branch": "t3/loam-os-planted-credential",
+      "head": "33a4807af8d78bf07b8385cfbc0ea8a8c8e0e575",
+      "position": 3,
+      "state": "queued"
+    },
+    {
+      "attempt": 3,
+      "branch": "lush/intake-author-rule",
+      "head": "0ad3fecb512bec15796dd43b615f670fcb93a9c2",
+      "position": 4,
+      "state": "queued"
+    },
+    {
+      "attempt": 1,
+      "branch": "t3/loam-desktop-umask-4051",
+      "head": "f4202328d211c4ab9f5c8ae8344d3a2f353c1f90",
+      "position": 5,
+      "state": "queued"
+    },
+    {
+      "attempt": 1,
+      "branch": "t3/fix-violet-bug-sweep",
+      "head": "f02d7d1fb1793fa73bb53a3c5be64fd7364d5ff5",
+      "position": 6,
+      "state": "queued"
+    },
+    {
+      "attempt": 2,
+      "branch": "t3/resume-core-issues",
+      "head": "5b5b1288ec5e3b461e115b0f60b7a6e41809173c",
+      "position": 7,
+      "state": "queued"
+    },
+    {
+      "attempt": 2,
+      "branch": "t3/stream-context-4184",
+      "head": "060e9b4f9a003e945c2e4bd122c1d7f687ff73c8",
+      "position": 8,
+      "state": "queued"
+    },
+    {
+      "attempt": 1,
+      "branch": "t3/registry-vector-loading",
+      "head": "ebeb5f2a3d632afe5c89948606c8451c57fe47f8",
+      "position": 9,
+      "state": "queued"
+    },
+    {
+      "attempt": 1,
+      "branch": "t3/seeded-check-quarantine-fixes",
+      "head": "618a9fb345b70d09995f0635746544eeaedb05f1",
+      "position": 10,
+      "state": "queued"
+    }
+  ],
+  "running": true
+}
