@@ -210,6 +210,10 @@ that hits a usage limit stalls while holding its claim. Dials (`dial-get`, `dial
   [Loam OS operator runbook](../../../../docs/operations/loam-os.md) for health checks,
   configuration and incident recovery.
 
+- **A drain runs on the lane host.** `lane-host-set <id>` with `drain` marks the lane on the
+  machine that calls it, and only that machine's lane moves the host at queue-empty, so
+  elsewhere it refuses `NOT_LANE_HOST` (#3937).
+
 - **The workstation and the laptop** are not lane hosts or cell machines (owner, 2026-11-30).
   A lane drained to the workstation's host record waits there unstarted until `lane-host-set`
   moves it to the Linux lane host.

@@ -284,7 +284,8 @@ def checked_bytes(path: Path, name: str) -> bytes:
 
 
 def encode(value) -> bytes:
-    return (json.dumps(value, indent=2) + "\n").encode()
+    """The bytes `scripts/provenance-merge.mjs` writes for the same value: raw UTF-8 (#3503)."""
+    return (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 
 def git(repository: Path, *arguments: str) -> bytes:

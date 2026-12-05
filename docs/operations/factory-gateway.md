@@ -823,7 +823,9 @@ merge queue remains the only writer to `main`.
    toward `cells.max`), validates it, folds/rebases with owner authorship, pushes the branch and
    opens/updates the pull request, and calls `pr-merge` with `enqueue_only=True` into GitHub's
    merge queue.
-4. Watch progress with `lane_handoff_status` / `lane_handoff_watch`; if ejected, fetch the lane's
+4. Watch progress with `lane_handoff_status` / `lane_handoff_watch`. Until the lane publishes
+   its status, the hand-off answers `state: "sent"` with no position, `lane_handoff_status`
+   answers `statusPublished: false`, and the watch waits. If ejected, fetch the lane's
    copy and redacted attempt log with `lane_handoff_sync`, fix, re-review, and call
    `lane_handoff(..., session=True)` again.
 

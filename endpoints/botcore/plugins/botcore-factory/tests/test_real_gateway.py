@@ -914,7 +914,8 @@ def test_lane_enqueue_and_handoff_preserve_gateway_unavailable(tmp_path, monkeyp
         FixtureWorld(fixture_file).world(), git=down_git, processes=OsProcesses()
     )
     remote_host = build_factory_host("factory", ctx, world=remote_world, state_base=state_base)
-    hoff = _run_cmd(remote_host, "lane_handoff", {"worktree": str(repo)})
+    # A session hand-off: with no published status a fleet cell's refuses first (#3966).
+    hoff = _run_cmd(remote_host, "lane_handoff", {"worktree": str(repo), "session": True})
     assert not hoff.success and hoff.error is not None
     assert hoff.error.code == "GATEWAY_UNAVAILABLE" and hoff.error.retryable is True
 

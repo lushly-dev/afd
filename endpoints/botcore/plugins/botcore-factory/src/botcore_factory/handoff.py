@@ -15,9 +15,9 @@ A cell running on a machine that is not the lane host communicates with the lane
   remote ejection's metadata, redacted bounded attempt log and lane commit for
   ``lane-handoff-sync``, deleted when the branch merges or is dropped.
 
-When no published status snapshot exists on ``origin`` (for example in single-process scenario
-fixtures), the commands fall back to the shared state store while still exercising the git inbox
-transport.
+When no published status snapshot exists on ``origin`` (the lane has published nothing yet),
+``lane-handoff`` leaves its inbox request for the lane host to ingest and ``lane-handoff-status``
+says no status is published: this machine's store is not the lane's (#3966).
 """
 
 from __future__ import annotations
@@ -719,6 +719,19 @@ def lane_handoff_status(
     my_names = world.machine.names()
     is_lane_host = lane_host in my_names
     snap = None if is_lane_host else _read_snapshot_or_none(factory)
+    if snap is None and not is_lane_host:
+        # This machine's store is not the lane's (#3966): report that nothing is published
+        # rather than showing local state as the lane's.
+        return {
+            "host": {"id": me, "isLaneHost": False, "laneHost": lane_host},
+            "statusPublished": False,
+            "running": None,
+            "paused": None,
+            "pauseReason": None,
+            "draining": None,
+            "cellsActive": None,
+            **paginate({"queue": [], "cells": []}, limit, cursor),
+        }
     if snap is not None:
         queue_list = list(snap.get("queue", []))
         all_cells = list(snap.get("cells", []))
@@ -748,6 +761,7 @@ def lane_handoff_status(
         }
     return {
         "host": {"id": me, "isLaneHost": is_lane_host, "laneHost": lane_host},
+        "statusPublished": True,
         **lane_meta,
         "cellsActive": cells_active,
         **paginate({"queue": queue_list, "cells": my_cells}, limit, cursor),
@@ -831,92 +845,6 @@ def _push_remote_handoff(
     return result
 
 
-def _push_shared_handoff(
-    factory: Factory,
-    item: _Admission,
-    *,
-    req_id: str,
-    lane_host: str,
-    stages: list[dict[str, Any]],
-    payload: dict[str, Any],
-) -> dict[str, Any]:
-    worktree = item.worktree or ""
-    world = factory.world
-    with factory.store.update(f"lane-handoff {item.branch}") as state:
-        if item.session:
-            existing_locked = next(
-                (c for c in state["cells"] if c.get("branch") == item.branch), None
-            )
-            queue.check_session_branch(factory, item.branch, existing_locked)
-            if existing_locked is None:
-                cell = queue.make_session_cell(
-                    item.branch,
-                    machine=item.machine,
-                    issues=list(item.issues),
-                    at=item.now,
-                    title=item.title,
-                    body_file=item.body_file,
-                )
-                state["cells"].append(cell)
-            else:
-                cell = existing_locked
-                cell["issues"] = list(item.issues)
-        else:
-            cell = queue._find_cell(state, item.branch)
-        if world.git.head(worktree) != item.head or world.git.uncommitted(worktree):
-            raise Refusal(
-                "HEAD_MOVED",
-                f"{worktree} changed while its checks ran (they checked {item.head})",
-                "Commit everything, then lane-handoff again: the checks run on the new head",
-                recovery=EXTERNAL,
-            )
-        waiting = next((e for e in state["queue"] if e.get("branch") == item.branch), None)
-        if waiting is not None and waiting.get("state") == MERGE_QUEUED:
-            raise Refusal(
-                "MERGE_QUEUED",
-                f"{item.branch} is in GitHub's merge queue as PR {waiting.get('pr')}, which locks "
-                "the branch: nothing can be pushed to it",
-                "Wait: the lane lands it when it merges, and ejects it when it leaves the queue, "
-                "after which lane-handoff takes the new head",
-                recovery=EXTERNAL,
-            )
-        try:
-            world.git.push_handoff_inbox(worktree, req_id, item.branch, item.head, payload)
-        except GatewayUnavailable:
-            raise
-        except WorldError as exc:
-            raise Refusal(
-                "WRITE_FAILED",
-                f"Handing off {item.branch} ({item.head}) to origin failed: {exc}",
-                "Nothing was handed off. Check the network and origin, then lane-handoff again",
-                recovery=EXTERNAL,
-            ) from exc
-        admitted = _admit_handoff_into_state(factory, state, cell, item)
-        _drop_inbox_ref(factory, req_id)
-    result: dict[str, Any] = {
-        "state": admitted["state"],
-        "position": admitted["position"],
-        "head": item.head,
-        "branch": item.branch,
-        "attempt": admitted["attempt"],
-        "handedOff": True,
-        "machine": item.machine,
-        "laneHost": lane_host,
-        "prequeue": {"stages": stages},
-        "answered": admitted["answered"],
-        **({"session": True} if item.session else {}),
-    }
-    if admitted["holdReason"] is not None:
-        result["holdReason"] = admitted["holdReason"]
-    if admitted["holdReasons"]:
-        detail, lines = change_report.summarize_hold(admitted["holdReasons"])
-        result["holdReasons"] = lines
-        result["holdDetail"] = detail
-    if item.report is not None:
-        result["testChanges"] = item.report
-    return result
-
-
 def lane_handoff(
     factory: Factory,
     worktree: str,
@@ -942,7 +870,19 @@ def lane_handoff(
     branch, head = queue._worktree(factory, worktree)
     queue._check_inputs(factory, branch, body_file)
     snap = _read_snapshot_or_none(factory)
-    view_state = snap if snap is not None else factory.store.read()
+    if snap is None and not session:
+        # A fleet cell is registered on the lane host, and this machine's store is not the
+        # lane's (#3966): with nothing published there is no cell to check the branch against.
+        raise Refusal(
+            "STATUS_NOT_PUBLISHED",
+            f"The lane on {lane_host} has published no status (refs/factory/handoff/status), "
+            f"so {branch}'s cell cannot be read from here",
+            f"Wait until lane-handoff-status shows statusPublished true (the lane on {lane_host} "
+            "publishes once it runs), then lane-handoff again",
+            recovery=EXTERNAL,
+        )
+    # Nothing published: the lane holds no cells or events this machine can read (#3966).
+    view_state = snap if snap is not None else {"cells": [], "events": []}
     me = world.machine.alias()
     session_issues: list[int] = []
     send_session_issues = False
@@ -979,7 +919,7 @@ def lane_handoff(
     queue._check_review(factory, worktree, head)
     resolved_body_file = body_file or cell.get("bodyFile")
     queue._check_body(factory, worktree, resolved_body_file, list(cell.get("issues") or []))
-    gate_state = {"events": snap.get("events", [])} if snap is not None else factory.store.read()
+    gate_state = {"events": view_state.get("events", [])}
     queue._check_gate(factory, worktree, branch, head, cell, gate_state)
     stages = queue._prequeue(factory, worktree)
     issue_rows = [world.github.get_issue(number) for number in cell.get("issues", [])]
@@ -1087,14 +1027,21 @@ def lane_handoff(
             stages=stages,
             payload=payload,
         )
-    return _push_shared_handoff(
+    # No published status (#3966): this machine's store is not the lane's, so admitting the
+    # branch here and dropping the inbox ref would lose it. Leave the request on origin for
+    # the lane host to ingest; its queue position is unknown until it publishes a status.
+    result = _push_remote_handoff(
         factory,
+        {"queue": [], "cells": []},
+        cell,
         item,
         req_id=req_id,
         lane_host=lane_host,
         stages=stages,
         payload=payload,
     )
+    result.update(state="sent", position=None, statusPublished=False)
+    return result
 
 
 def _event_matches_machine(
@@ -1205,19 +1152,23 @@ def lane_handoff_watch(
     remote_interval = REMOTE_POLL_SECONDS
     while True:
         snap = None if is_lane_host else _read_snapshot_or_none(factory)
-        found = (
-            _deliver_remote_events(factory, snap, consumer, my_names)
-            if snap is not None
-            else _deliver_shared_events(factory, consumer, my_names)
-        )
+        if snap is not None:
+            found = _deliver_remote_events(factory, snap, consumer, my_names)
+        elif is_lane_host:
+            found = _deliver_shared_events(factory, consumer, my_names)
+        else:
+            # Nothing published yet: this machine's store is not the lane's (#3966), so its
+            # events are not the lane's either. Wait for the lane to publish.
+            found = None
         if found is not None:
             return found
         remaining = None if deadline is None else deadline - time.monotonic()
         if remaining is not None and remaining <= 0:
             return {"events": [], "timedOut": True}
-        interval = remote_interval if snap is not None else POLL_SECONDS
+        # Off the lane host every poll reads origin, published or not: back off.
+        interval = remote_interval if not is_lane_host else POLL_SECONDS
         time.sleep(interval if remaining is None else min(interval, remaining))
-        if snap is not None:
+        if not is_lane_host:
             remote_interval = min(MAX_REMOTE_POLL_SECONDS, remote_interval * 1.5)
 
 

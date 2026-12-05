@@ -360,22 +360,24 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
   GitHub's merge queue, which locks the branch), `HEAD_MOVED` (the worktree changed while the checks
   ran; they run outside the state lock), `WRITE_FAILED`. A refusal writes nothing.
 - `lane_handoff(worktree, title?, body_file?, session?, issues?)` -> as `lane_enqueue`, from a
-  machine that is not the lane host (on the lane host it delegates to `lane_enqueue`). Runs the
-  same local checks, pushes the head to `refs/factory/queue/<branch>` (via gateway `branch-push`)
-  and the request (with bounded PR body text) to `refs/factory/inbox/<id>` (via gateway
-  `ref-publish`) so the lane host ingests it without SSH. Pass `session=True` from an interactive
-  `/session` without a registered fleet cell (optional `issues` list; otherwise standalone
-  `Closes #N` lines in `body_file` are inferred); the lane ingests it as an unseated session
-  entry (not counted toward `cells.max`), validates it, folds the commit with the owner as author,
-  opens the PR through the gateway App, and enqueues it via `pr-merge(enqueue_only=True)` behind
-  GitHub's merge queue (never direct-merging a session branch). Refuses `HOST_NOT_SET` when no
-  lane host is configured, `FORBIDDEN` when `session=True` is called from a `/cell` route
-  (ordinary fleet hand-offs still use `/cell`), `VALIDATION_ERROR` /
-  `ALREADY_EXISTS` when a session targets the base branch or a fleet cell's branch, plus the
-  `lane_enqueue` refusals (`NOT_FOUND`, `IGNORED_BRANCH`, `BODY_FILE_OUTSIDE`, `DIRTY_WORKTREE`,
-  `REVIEW_MISSING`, `BODY_INVALID`, `BODY_CHECK_FAILED`, `GATE_EDIT_IN_REPAIR`,
-  `GATE_CHECK_FAILED`, `PREQUEUE_FAILED`, `TEST_CHANGES_FAILED`, `MERGE_QUEUED`, `HEAD_MOVED`,
-  `WRITE_FAILED`).
+  machine that is not the lane host (on the lane host it delegates to `lane_enqueue`). Runs the same
+  local checks, pushes the head to `refs/factory/queue/<branch>` (via gateway `branch-push`) and the
+  request (with bounded PR body text) to `refs/factory/inbox/<id>` (via gateway `ref-publish`) so
+  the lane host ingests it without SSH. When the lane has published no status, a `session=True`
+  hand-off leaves the request for the lane host and answers `state: "sent"`, `position: null`,
+  `statusPublished: false`, never admitting the branch into this machine's store, and a fleet cell's
+  refuses `STATUS_NOT_PUBLISHED`, since its cell is on the lane host. Pass `session=True` from an
+  interactive `/session` without a registered fleet cell (optional `issues` list; otherwise
+  standalone `Closes #N` lines in `body_file` are inferred); the lane ingests it as an unseated
+  session entry (not counted toward `cells.max`), validates it, folds the commit with the owner as
+  author, opens the PR through the gateway App, and enqueues it via `pr-merge(enqueue_only=True)`
+  behind GitHub's merge queue (never direct-merging a session branch). Refuses `HOST_NOT_SET` when
+  no lane host is configured, `FORBIDDEN` when `session=True` is called from a `/cell` route
+  (ordinary fleet hand-offs still use `/cell`), `VALIDATION_ERROR` / `ALREADY_EXISTS` when a session
+  targets the base branch or a fleet cell's branch, plus the `lane_enqueue` refusals (`NOT_FOUND`,
+  `IGNORED_BRANCH`, `BODY_FILE_OUTSIDE`, `DIRTY_WORKTREE`, `REVIEW_MISSING`, `BODY_INVALID`,
+  `BODY_CHECK_FAILED`, `GATE_EDIT_IN_REPAIR`, `GATE_CHECK_FAILED`, `PREQUEUE_FAILED`,
+  `TEST_CHANGES_FAILED`, `MERGE_QUEUED`, `HEAD_MOVED`, `WRITE_FAILED`).
 - Lane heartbeat reporting: `run_loop` and `lane_stop` report `lane-heartbeat` on the gateway's
   `/heartbeat` route using `FACTORY_GATEWAY_HEARTBEAT_TOKEN_FILE` (or
   `~/.config/factory-gateway/heartbeat.token`) alongside `FACTORY_GATEWAY_URL` (optional
@@ -383,10 +385,13 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
   alias). Unconfigured or failing heartbeats never pause or stop the lane.
 - `lane_handoff_status(limit?, cursor?)` -> `host {id, isLaneHost, laneHost}`, `running`, `paused`,
   `pauseReason`, `draining`, `cellsActive`, `queue[]` and this machine's `cells[]`, read from
-  `refs/factory/handoff/status` on origin (or the shared store when no snapshot ref is published).
+  `refs/factory/handoff/status` on origin (from the lane's own store on the lane host), and
+  `statusPublished`. Off the lane host with no status published, `statusPublished` is false, the
+  lane fields are null and the lists empty: this machine's store is not the lane's.
   Refuses `READ_FAILED`.
 - `lane_handoff_watch(consumer, timeout_ms?)` -> as `lane_wait`, filtered to open events for this
-  machine's cells (and marked delivered per consumer). Refuses `VALIDATION_ERROR` and `READ_FAILED`.
+  machine's cells (and marked delivered per consumer); off the lane host it waits until the lane
+  publishes a status. Refuses `VALIDATION_ERROR` and `READ_FAILED`.
 - `lane_handoff_sync(worktree)` -> `branch`, `head`, `logPath`, optional `laneRef`, `cause`,
   `detail`: fetches the lane's copy of an ejected branch (`refs/factory/lane/<branch>`) and writes
   its bounded attempt log into `attempts/`. Refuses `NOT_FOUND` and `READ_FAILED`.
@@ -493,7 +498,8 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
   hours, and `ready`: reachable and missing nothing).
 - `lane_host_set(id, drain?, recover?)` -> `host`, `previous`; with `drain`, `draining` and
   `moveTo`; with `recover`, `rebuilt {queue, claims}` from origin's queue refs and GitHub's
-  claims (a person confirms recovery). Refuses `NOT_FOUND`, `HOST_NOT_READY`, `LANE_BUSY`.
+  claims (a person confirms recovery). Refuses `NOT_FOUND`, `HOST_NOT_READY`, `LANE_BUSY`, and
+  `NOT_LANE_HOST` for a drain run on another machine than the lane host.
 - `lane_report(run?, compare?)` -> `run`, `mergedPerHour`, `validationsPerMerge`,
   `productiveShare`, `staleRuns`, `reruns`, `baseAdvances`, `rerunLimitAdvances` (those whose
   required check stood in), `provenanceRerecorded` (generated-file merges resolved by
