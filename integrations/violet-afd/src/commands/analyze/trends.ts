@@ -2,6 +2,7 @@ import type { AuditEventType, CheckIssue, CheckSnapshot } from '@lushly-dev/viol
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { parseAuditTime } from '../audit/list.js';
+import { contextMillis } from '../context-sources.js';
 import { selectSubtree } from '../node/scope.js';
 import {
 	type ResolvedBoundScope,
@@ -265,7 +266,8 @@ export const analyzeTrendsCommand = defineVioletCommand<typeof InputSchema, Outp
 		const bound = await resolveBoundScope(context);
 		const effectiveRootId = boundRootOrInput(bound, input.rootId);
 
-		const now = Date.now();
+		// The host's clock, the one analyze.snapshot stamps checks with (#3932)
+		const now = contextMillis(context);
 		const since = parseAuditTime(input.since, now);
 		const until = input.until ? parseAuditTime(input.until, now) : new Date(now).toISOString();
 		if (!since || !until) {
