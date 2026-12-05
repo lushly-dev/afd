@@ -27,6 +27,11 @@
  * published above 1.0 has no `N.0.0` to measure from, so with no `lastMajor` its first window takes
  * a waiver too. Opening a window is the owner's decision.
  *
+ * A version raised past a major by hand, with no window for it, is refused as well: against
+ * `lastMajor` where it is written, and otherwise against the major of the unit's `initialVersion` in
+ * `scripts/release/inventory.json`, so every unit is covered without a record of its own. That
+ * makes the inventory part of the rule, and it is a gate path for that reason.
+ *
  * `pnpm check:tracks` applies the rules (`checkMajorWindows`, from scripts/release-track.mjs), and
  * so do both version steps before they write anything.
  */
@@ -34,6 +39,15 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import semver from 'semver';
 import { readDistribution } from './control.mjs';
+import { TRACKS } from './tracks.mjs';
+
+/** The manifests a track's version step writes beside its stub (python/pyproject.toml, ...). */
+const TRACK_FILES = new Set(
+	Object.values(TRACKS).flatMap((track) => (track.versionFiles ?? []).map(({ file }) => file))
+);
+const versionedByTrack = (unit) =>
+	unit.distributions.length > 0 &&
+	unit.distributions.every((entry) => TRACK_FILES.has(entry.manifest));
 
 export const WINDOWS_FILE = 'scripts/release/major-windows.json';
 /**
@@ -85,6 +99,21 @@ function unitVersion(root, unit) {
 }
 
 /**
+ * The major a unit with no `lastMajor` is held to: the highest major among its distributions'
+ * `initialVersion`s in the inventory, the version each entered it at (fast-element 3.0.1-preview
+ * gives 3, a 0.x track 0). It has no date, so it never measures a gap. Null when none is written.
+ */
+function baselineOf(unit) {
+	return (
+		unit.distributions
+			.map((entry) => entry.initialVersion)
+			.filter((version) => semver.valid(version))
+			.sort(semver.rcompare)
+			.map((version) => ({ version, major: semver.major(version) }))[0] ?? null
+	);
+}
+
+/**
  * Every way the windows file and the pending fragments disagree, as `{ message, suggestion }`.
  * `fragments` is `parseFragments`' result; `today` is a Date, the caller's clock.
  */
@@ -115,6 +144,41 @@ export function checkMajorWindows({ root, inventory, fragments, today = new Date
 	// A file that cannot be read opens nothing: every major below is refused.
 	const units = shape ? windows.units : {};
 	const open = new Map();
+	const missing = !existsSync(join(root, WINDOWS_FILE));
+	const pastMajor = (unit, major, named, entry) => {
+		const current = unitVersion(root, unit);
+		const reached = current ? semver.major(current) : 0;
+		const admitted = isRecord(entry?.open) ? entry.open.major : undefined;
+		if (reached > major && admitted !== reached)
+			problem(
+				`${WINDOWS_FILE}: ${unit.id} is at ${current}, past ${named}, and no window is open for ${reached}.0.0`,
+				missing
+					? `Restore ${WINDOWS_FILE} from main: with no file, no unit has a lastMajor, and each is held to its baseline`
+					: `Put the version back: a major is versioned only by the version step, through a window the owner opens in ${WINDOWS_FILE}`
+			);
+	};
+	const pastBaseline = (unit, entry) => {
+		// Python afd, Botcore, the Rust crate and afd-cpp are versioned by their track's version step,
+		// which writes the private stub's package.json and these files together, and the check that
+		// runs beside this one fails a file that disagrees with the stub. The stub's unit
+		// (`<track>-changes`) holds the window and its lastMajor; measured here as well, the published
+		// unit would stay at its 0.x baseline after the track's first major.
+		if (versionedByTrack(unit)) return;
+		const baseline = baselineOf(unit);
+		// An admitted unit with neither record would pass whatever its version: name it instead.
+		if (!baseline && unit.state === 'admitted')
+			problem(
+				`${WINDOWS_FILE}: ${unit.id} has no lastMajor and no initialVersion, so no major to hold its version to`,
+				`Record each distribution's "initialVersion" in scripts/release/inventory.json, the version it entered at`
+			);
+		else if (baseline)
+			pastMajor(
+				unit,
+				baseline.major,
+				`its baseline major ${baseline.major} (initialVersion ${baseline.version} in scripts/release/inventory.json)`,
+				entry
+			);
+	};
 
 	for (const [id, entry] of Object.entries(units)) {
 		const where = `${WINDOWS_FILE}: ${id}`;
@@ -160,17 +224,10 @@ export function checkMajorWindows({ root, inventory, fragments, today = new Date
 		}
 		// The fragment is not the only way to a major: a version written by hand reaches one too, and
 		// manifest-breaks accepts a version already out of the caret range as the breaking bump. A
-		// unit past its recorded last major is there through its open window, or not at all.
-		if (last) {
-			const current = unitVersion(root, unit);
-			const reached = current ? semver.major(current) : 0;
-			const admitted = isRecord(entry.open) ? entry.open.major : undefined;
-			if (reached > semver.major(last.version) && admitted !== reached)
-				problem(
-					`${where} is at ${current}, past its last major ${last.version}, and no window is open for ${reached}.0.0`,
-					`Put the version back: a major is versioned only by the version step, through a window the owner opens in ${WINDOWS_FILE}`
-				);
-		}
+		// unit past its recorded last major is there through its open window, or not at all. With no
+		// lastMajor written, the major it entered the inventory at stands in (`baselineOf`).
+		if (last) pastMajor(unit, semver.major(last.version), `its last major ${last.version}`, entry);
+		else if (lastMajor === undefined) pastBaseline(unit, entry);
 		if (entry.open === undefined) continue;
 		const window = entry.open;
 		if (
@@ -242,6 +299,12 @@ export function checkMajorWindows({ root, inventory, fragments, today = new Date
 		}
 		open.set(id, target);
 	}
+	// A unit the file does not name is held to its baseline too. A file that cannot be read is
+	// already refused, and against it every unit would read as unrecorded, afd-npm included. A
+	// missing file is the closed default and is read: a unit past its baseline then fails, and the
+	// suggestion says to restore the file.
+	if (shape)
+		for (const unit of inventory.units) if (!Object.hasOwn(units, unit.id)) pastBaseline(unit);
 
 	for (const fragment of fragments) {
 		for (const { name, type } of fragment.packages) {

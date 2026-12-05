@@ -290,6 +290,8 @@ gate_paths = [
     "scripts/release/major-windows.json",
     "scripts/release/major-windows.mjs",
     "scripts/release-track.mjs",
+    # A unit with no lastMajor is held to the major of its initialVersion here (#4293).
+    "scripts/release/inventory.json",
     "docs/features/active/factory-gateway/process.json",
     "biome.json",
     "package.json",
