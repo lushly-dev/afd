@@ -273,6 +273,69 @@ function withoutOrigin(request: Request): Request {
 	return new Request(request.url, { method: request.method, headers });
 }
 
+/** The provider's routes a browser MCP client calls itself (3.6): the token endpoint and client registration. */
+const CLIENT_ROUTES = ['/oauth2/token', '/oauth2/register'];
+
+/**
+ * The listed `[mcp] client_origins` entry a request to the token endpoint or client registration came from (3.6), or
+ * undefined: for the configured origin, an unlisted one, any other provider route, or a deployment that lists none,
+ * which the provider answers as before.
+ */
+function clientCorsOrigin(
+	incoming: IncomingMessage,
+	mcp: HostedMcp | undefined,
+	origin: string,
+	path: string,
+	providerPath: string
+): string | undefined {
+	const sent = incoming.headers.origin;
+	if (sent === undefined || sent === origin || !mcp?.clientOrigins.has(sent)) return undefined;
+	return CLIENT_ROUTES.some((route) => path === `${providerPath}${route}`) ? sent : undefined;
+}
+
+/** CORS for a listed client on the token endpoint and registration: its origin echoed, never cookie credentials. */
+function clientCors(client: string): Headers {
+	return new Headers({
+		vary: 'Origin',
+		'access-control-allow-origin': client,
+		'access-control-allow-methods': 'POST, OPTIONS',
+		'access-control-allow-headers': 'Content-Type, Authorization',
+	});
+}
+
+/** A listed client's preflight on the token endpoint or registration: 204 with its CORS. */
+function clientPreflight(client: string): Response {
+	const headers = clientCors(client);
+	headers.set('content-security-policy', INERT_POLICY);
+	headers.set('cache-control', 'no-store');
+	return new Response(null, { status: 204, headers });
+}
+
+/**
+ * A listed client's `POST` to the token endpoint or registration. The host checked its `Origin` itself, and Better Auth
+ * trusts only the shell's, so the provider is shown neither it nor any cookie: the client's token and registration
+ * stand on their own grant and body, never on a session in the browser that calls them.
+ */
+export async function clientAnswer(
+	provider: HostProvider,
+	request: Request,
+	incoming: IncomingMessage,
+	client: string
+): Promise<Response> {
+	const headers = new Headers(request.headers);
+	headers.delete('origin');
+	headers.delete('cookie');
+	const body = await request.arrayBuffer();
+	const answer = await providerAnswer(
+		provider,
+		new Request(request.url, { method: request.method, headers, body }),
+		incoming,
+		false
+	);
+	for (const [name, value] of clientCors(client)) answer.headers.set(name, value);
+	return answer;
+}
+
 /** A2's answer: the provider's metadata, with the inert policy every non-page answer on the shell's origin carries. */
 async function rootMetadataAnswer(
 	provider: HostProvider,
@@ -363,8 +426,18 @@ function shellApp(options: {
 		// The provider's routes, `GET` and `POST` as Better Auth serves them (3.4, 3.7); nothing else under its path
 		// reaches the site.
 		if (provider && providerPrefix && (path === provider.path || path.startsWith(providerPrefix))) {
-			if ((method !== 'GET' && method !== 'POST') || AMBIGUOUS_PATH.test(path))
-				return notFound('no-store');
+			if (AMBIGUOUS_PATH.test(path)) return notFound('no-store');
+			const client = clientCorsOrigin(c.env.incoming, mcp, origin, path, provider.path);
+			// A listed client's preflight for its `POST`; one for any other method is answered as that method is.
+			if (
+				client !== undefined &&
+				method === 'OPTIONS' &&
+				c.env.incoming.headers['access-control-request-method'] === 'POST'
+			)
+				return clientPreflight(client);
+			if (method !== 'GET' && method !== 'POST') return notFound('no-store');
+			if (client !== undefined && method === 'POST')
+				return clientAnswer(provider, c.req.raw, c.env.incoming, client);
 			return providerAnswer(provider, c.req.raw, c.env.incoming, logActive);
 		}
 		const rest = path.slice(base.length);
