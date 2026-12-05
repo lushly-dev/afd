@@ -1,5 +1,17 @@
 # @lushly-dev/violet-elements
 
+## 0.2.0-preview.9
+
+### Minor Changes
+
+- [#4294](https://github.com/lushly-dev/afd/pull/4294) [`22ffd18`](https://github.com/lushly-dev/afd/commit/22ffd181fc2fcbc2d83b0529da23b7d2427da38b) Thanks [@Falkicon](https://github.com/Falkicon)! - `violet-dialog` and `violet-confirm-dialog` take a `returnFocusTo` property: the element focus goes to on close in place of the one that had focus when it opened ([#3976](https://github.com/lushly-dev/afd/issues/3976)). A host that opens after an asynchronous read, when focus may already have left the control the person pressed, names that control before opening and focus returns straight to it, with no stop on the intermediate control. A disconnected element falls back to the recorded one.
+
+  `violet-dialog` also no longer takes focus back when it closes while focus is already on another control outside it, such as the control whose click dismissed a non-modal dialog, and it ignores a `close` event left over from an opening that `hide()` then `show()` replaced in one task. Focus now moves before `open-change` on every close, so a listener that moves focus elsewhere wins. An opening that `hide()` then `show()` replace in one task reports no `open-change` close, since the dialog is open again when that close would arrive.
+
+- [#4289](https://github.com/lushly-dev/afd/pull/4289) [`c0b1770`](https://github.com/lushly-dev/afd/commit/c0b1770bfe30a4b2bfd7e5722f543a65140a6a07) Thanks [@Falkicon](https://github.com/Falkicon)! - Add `<violet-plan-steps>` and `<violet-task-status>`, thin presentational pieces for multi-step plans and long-running task states (`[#3710](https://github.com/lushly-dev/afd/issues/3710)`). Both take plain properties and pass the `afd-defaults@1.0.0` `progress-and-plan` portable gates: `violet-plan-steps` lists each step (`pending`, `in_progress`, `complete`, `failed`, `skipped`) with its state under a polite status summary; `violet-task-status` shows a task's state (`working`, `input_required`, `completed`, `failed`, `cancelled`), heading and message in a polite status region and fires `respond` and `task-cancel` (not `cancel`, which would close an enclosing dialog), keeping focus when a state change removes the focused button.
+
+  A component defined into a scoped registry with `define<Class>(registry)` now creates its children there too (`[#2437](https://github.com/lushly-dev/afd/issues/2437)`): in a scoped registry the element is defined as a per-registry subclass of its class whose shadow root uses that registry, so the global registry no longer needs the elements it renders. In a scoped registry, `registry.get(tag)` now returns that subclass rather than the class itself, as do an element's `constructor` and `FASTElementDefinition.getForInstance(element).type`, and `fastElementRegistry.whenRegistered(tag, registry)` now resolves for it; `instanceof` the class still holds. The global registry keeps the class itself. A registry passed to `define<Class>` stays in memory for the life of the page, so define into one per application, not per mount.
+
 ## 0.2.0-preview.8
 
 ### Minor Changes
