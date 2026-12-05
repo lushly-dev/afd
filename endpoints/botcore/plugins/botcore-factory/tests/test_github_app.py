@@ -1677,3 +1677,24 @@ def test_uploads_git_sends_binary_utf8_stdin_without_text_crlf_translation(tmp_p
     assert isinstance(captured["input"], bytes)
     assert captured["input"].endswith(b"\trequest.json\n")
     assert b"\r\n" not in captured["input"]
+
+
+def test_one_label_is_added_or_removed_without_writing_the_rest(github):
+    app, mock, _ = github
+    mock.routes[("POST", f"/repos/{REPO}/issues/5/labels")] = httpx.Response(200, json=[])
+    mock.routes[("DELETE", f"/repos/{REPO}/issues/5/labels/status:planned")] = httpx.Response(
+        200, json=[]
+    )
+    app.add_labels(REPO, 5, ["status:in-progress"])
+    app.remove_label(REPO, 5, "status:planned")
+    # A label that is not on the issue answers 404, which is the state the call asks for.
+    app.remove_label(REPO, 5, "status:triage")
+    added, removed, missing = mock.requests[-3:]
+    assert (added.method, json.loads(added.content)) == (
+        "POST",
+        {"labels": ["status:in-progress"]},
+    )
+    assert removed.method == "DELETE"
+    assert removed.url.raw_path.decode().endswith("/labels/status%3Aplanned")
+    assert missing.url.raw_path.decode().endswith("/labels/status%3Atriage")
+    assert not any(request.method == "PUT" for request in mock.requests)

@@ -212,6 +212,8 @@ export function blockFinding(finding) {
 
 const LABEL_START =
 	/^(?:\*\*|__|\[)?(BLOCKER|IMPROVEMENT)(?::(?=\*\*|__|\]))?(?:\*\*|__|\])?(?=[\s:]|$)/;
+/** A PRAISE line is never recorded, so a class at its end is skipped with it rather than refused. */
+const PRAISE_START = /^(?:\*\*|__|\[)?PRAISE(?::(?=\*\*|__|\]))?(?:\*\*|__|\])?(?=[\s:]|$)/;
 const NONE =
 	/^(?:\*\*|__|\[)?(?:BLOCKER|IMPROVEMENT)S?:?(?:\*\*|__|\])?\s*[:\-—–]?\s*(?:none|n\/a)(?:\s+(?:found|raised|reported|identified))?[\s.,;!]*$/i;
 /** A class named anywhere on a line: a line that has one and is not read as a finding is refused. */
@@ -247,7 +249,8 @@ export function repositoryPath(path, roots) {
 
 /**
  * The findings of a report, in order, and the lines that start like a finding but cannot be read.
- * Lines that do not start with BLOCKER or IMPROVEMENT (prose, PRAISE, the verdict) are not findings.
+ * Lines that do not start with BLOCKER or IMPROVEMENT (prose, PRAISE, the verdict) are not findings;
+ * a PRAISE line is skipped even when it ends with a class.
  */
 export function parseReport(report, roots) {
 	const findings = [];
@@ -260,6 +263,7 @@ export function parseReport(report, roots) {
 		const label = LABEL_START.exec(line);
 		const refuse = (reason) => refused.push({ line: at, text: raw.trim(), reason });
 		if (!label) {
+			if (PRAISE_START.test(line)) continue;
 			// A finding written another way (a table row, "Blocker", no label) is refused, not lost.
 			if (CLASS_ANYWHERE.test(line))
 				refuse('the line names a class but does not start with BLOCKER or IMPROVEMENT');

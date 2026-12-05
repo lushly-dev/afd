@@ -61,7 +61,8 @@ and at least one is not `failed-as-expected`.
 
 ## A finding's line in a report
 
-`prepare-pr`'s brief asks each reviewer to end every finding's line with its class:
+`prepare-pr`'s brief asks each reviewer to end every BLOCKER and IMPROVEMENT line with its class (a
+PRAISE line needs none, and `add` skips one that has one):
 
 ```text
 BLOCKER src/store.ts:42 — what is wrong and its impact. Evidence: what was read or run. Fix: the smallest change. Class: logic

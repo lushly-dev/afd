@@ -182,7 +182,11 @@ This is a sweep mode, not a commit gate requiring a failing test before every fi
    relative path such as `pnpm -C <pkg>` or `uv --directory <pkg>`, pytest `path::test`, `:line`,
    or `cargo test --test <stem>` matching `tests/<stem>.rs`; inline-eval invocations like
    `node -e`, `sh -c`, and `python -c` are refused; this is a binding guardrail rather than a
-   sandbox proof). Pass `--test-branch <branch>` alongside `--test-file <path>` when the failing
+   sandbox proof). A shell's script argument must be the test file itself. Also refused: a `..`
+   segment in any argument, an assignment that can run other code (`BASH_ENV=`, `PATH=`,
+   `NODE_OPTIONS=`, `LD_*=` and the like), `env -S` or a wrapper's change of directory, a
+   shell's stdin or startup-file options (`-s`, `-i`, `-l`, `--rcfile`), and on Windows a
+   root-relative path such as `/Users/...`. Pass `--test-branch <branch>` alongside `--test-file <path>` when the failing
    test is committed on a branch (the script verifies the file on disk matches the committed blob
    byte-for-byte and records the commit SHA). The script runs the test command and refuses to
    file if the test passes (exit 0), fails to start, prints a runner-level missing-file/zero-test
