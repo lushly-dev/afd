@@ -5,7 +5,7 @@
 				"hooks": [
 					{
 						"type": "command",
-						"command": "node -e \"const fs=require('fs'),p=require('path'),u=require('url');let d=process.env.CLAUDE_PROJECT_DIR||process.cwd();while(!fs.existsSync(p.join(d,'.git'))){const n=p.dirname(d);if(n===d){d=null;break}d=n}const fail=()=>{const c=process.env.FACTORY_CELL||process.env.FACTORY_CELL_BRANCH||(d&&fs.existsSync(p.join(d,'.factory','cell.json')));process.exit(c?2:0)};if(!d||!fs.existsSync(p.join(d,'scripts','factory-cell-hook.mjs')))fail();import(u.pathToFileURL(p.join(d,'scripts','factory-cell-hook.mjs')).href).then(m=>m.runCli('session-start')).catch(fail)\""
+						"command": "command -v node >/dev/null 2>&1 || { c=${FACTORY_CELL:-}${FACTORY_CELL_BRANCH:-}; cd \"${CLAUDE_PROJECT_DIR:-.}\" 2>/dev/null; while [ ! -e .git ]; do p=$PWD; cd .. || break; [ \"$PWD\" = \"$p\" ] && break; done; [ -f .factory/cell.json ] && c=1; if [ -n \"$c\" ]; then echo 'factory cell hook: node is not on the hook PATH, so the cell hooks cannot run; put the .nvmrc Node on PATH and start the session again' >&2; exit 2; fi; exit 0; }; node -e \"const fs=require('fs'),p=require('path'),u=require('url');let d=process.env.CLAUDE_PROJECT_DIR||process.cwd();while(!fs.existsSync(p.join(d,'.git'))){const n=p.dirname(d);if(n===d){d=null;break}d=n}const fail=()=>{const c=process.env.FACTORY_CELL||process.env.FACTORY_CELL_BRANCH||(d&&fs.existsSync(p.join(d,'.factory','cell.json')));process.exit(c?2:0)};if(!d||!fs.existsSync(p.join(d,'scripts','factory-cell-hook.mjs')))fail();import(u.pathToFileURL(p.join(d,'scripts','factory-cell-hook.mjs')).href).then(m=>m.runCli('session-start')).catch(fail)\""
 					}
 				]
 			}
@@ -15,7 +15,7 @@
 				"hooks": [
 					{
 						"type": "command",
-						"command": "node -e \"const fs=require('fs'),p=require('path'),u=require('url');let d=process.env.CLAUDE_PROJECT_DIR||process.cwd();while(!fs.existsSync(p.join(d,'.git'))){const n=p.dirname(d);if(n===d){d=null;break}d=n}const brief=()=>{try{return/^Factory cell:/m.test(JSON.parse(fs.readFileSync(0,'utf8')).prompt)}catch{return true}};const fail=()=>{const c=process.env.FACTORY_CELL||process.env.FACTORY_CELL_BRANCH||(d&&fs.existsSync(p.join(d,'.factory','cell.json')))||brief();process.exit(c?2:0)};if(!d||!fs.existsSync(p.join(d,'scripts','factory-cell-hook.mjs')))fail();import(u.pathToFileURL(p.join(d,'scripts','factory-cell-hook.mjs')).href).then(m=>m.runCli('user-prompt')).catch(fail)\""
+						"command": "command -v node >/dev/null 2>&1 || { c=${FACTORY_CELL:-}${FACTORY_CELL_BRANCH:-}; cd \"${CLAUDE_PROJECT_DIR:-.}\" 2>/dev/null; while [ ! -e .git ]; do p=$PWD; cd .. || break; [ \"$PWD\" = \"$p\" ] && break; done; [ -f .factory/cell.json ] && c=1; while IFS= read -r l || [ -n \"$l\" ]; do case $l in *'Factory cell:'*) c=1;; esac; done; if [ -n \"$c\" ]; then echo 'factory cell hook: node is not on the hook PATH, so the cell hooks cannot run; put the .nvmrc Node on PATH and start the session again' >&2; exit 2; fi; exit 0; }; node -e \"const fs=require('fs'),p=require('path'),u=require('url');let d=process.env.CLAUDE_PROJECT_DIR||process.cwd();while(!fs.existsSync(p.join(d,'.git'))){const n=p.dirname(d);if(n===d){d=null;break}d=n}const brief=()=>{try{return/^Factory cell:/m.test(JSON.parse(fs.readFileSync(0,'utf8')).prompt)}catch{return true}};const fail=()=>{const c=process.env.FACTORY_CELL||process.env.FACTORY_CELL_BRANCH||(d&&fs.existsSync(p.join(d,'.factory','cell.json')))||brief();process.exit(c?2:0)};if(!d||!fs.existsSync(p.join(d,'scripts','factory-cell-hook.mjs')))fail();import(u.pathToFileURL(p.join(d,'scripts','factory-cell-hook.mjs')).href).then(m=>m.runCli('user-prompt')).catch(fail)\""
 					}
 				]
 			}
@@ -30,7 +30,7 @@
 					},
 					{
 						"type": "command",
-						"command": "node -e \"const fs=require('fs'),p=require('path'),u=require('url');let d=process.env.CLAUDE_PROJECT_DIR||process.cwd();while(!fs.existsSync(p.join(d,'.git'))){const n=p.dirname(d);if(n===d){d=null;break}d=n}const fail=()=>{const c=process.env.FACTORY_CELL||process.env.FACTORY_CELL_BRANCH||(d&&fs.existsSync(p.join(d,'.factory','cell.json')));process.exit(c?2:0)};if(!d||!fs.existsSync(p.join(d,'scripts','factory-cell-hook.mjs')))fail();import(u.pathToFileURL(p.join(d,'scripts','factory-cell-hook.mjs')).href).then(m=>m.runCli('guard-edit')).catch(fail)\""
+						"command": "command -v node >/dev/null 2>&1 || { c=${FACTORY_CELL:-}${FACTORY_CELL_BRANCH:-}; cd \"${CLAUDE_PROJECT_DIR:-.}\" 2>/dev/null; while [ ! -e .git ]; do p=$PWD; cd .. || break; [ \"$PWD\" = \"$p\" ] && break; done; [ -f .factory/cell.json ] && c=1; if [ -n \"$c\" ]; then echo 'factory cell hook: node is not on the hook PATH, so the cell hooks cannot run; put the .nvmrc Node on PATH and start the session again' >&2; exit 2; fi; exit 0; }; node -e \"const fs=require('fs'),p=require('path'),u=require('url');let d=process.env.CLAUDE_PROJECT_DIR||process.cwd();while(!fs.existsSync(p.join(d,'.git'))){const n=p.dirname(d);if(n===d){d=null;break}d=n}const fail=()=>{const c=process.env.FACTORY_CELL||process.env.FACTORY_CELL_BRANCH||(d&&fs.existsSync(p.join(d,'.factory','cell.json')));process.exit(c?2:0)};if(!d||!fs.existsSync(p.join(d,'scripts','factory-cell-hook.mjs')))fail();import(u.pathToFileURL(p.join(d,'scripts','factory-cell-hook.mjs')).href).then(m=>m.runCli('guard-edit')).catch(fail)\""
 					}
 				]
 			},
@@ -39,7 +39,7 @@
 				"hooks": [
 					{
 						"type": "command",
-						"command": "node -e \"const fs=require('fs'),p=require('path'),u=require('url');let d=process.env.CLAUDE_PROJECT_DIR||process.cwd();while(!fs.existsSync(p.join(d,'.git'))){const n=p.dirname(d);if(n===d){d=null;break}d=n}const fail=()=>{const c=process.env.FACTORY_CELL||process.env.FACTORY_CELL_BRANCH||(d&&fs.existsSync(p.join(d,'.factory','cell.json')));process.exit(c?2:0)};if(!d||!fs.existsSync(p.join(d,'scripts','factory-cell-hook.mjs')))fail();import(u.pathToFileURL(p.join(d,'scripts','factory-cell-hook.mjs')).href).then(m=>m.runCli('claude')).catch(fail)\"",
+						"command": "command -v node >/dev/null 2>&1 || { c=${FACTORY_CELL:-}${FACTORY_CELL_BRANCH:-}; cd \"${CLAUDE_PROJECT_DIR:-.}\" 2>/dev/null; while [ ! -e .git ]; do p=$PWD; cd .. || break; [ \"$PWD\" = \"$p\" ] && break; done; [ -f .factory/cell.json ] && c=1; if [ -n \"$c\" ]; then echo 'factory cell hook: node is not on the hook PATH, so the cell hooks cannot run; put the .nvmrc Node on PATH and start the session again' >&2; exit 2; fi; exit 0; }; node -e \"const fs=require('fs'),p=require('path'),u=require('url');let d=process.env.CLAUDE_PROJECT_DIR||process.cwd();while(!fs.existsSync(p.join(d,'.git'))){const n=p.dirname(d);if(n===d){d=null;break}d=n}const fail=()=>{const c=process.env.FACTORY_CELL||process.env.FACTORY_CELL_BRANCH||(d&&fs.existsSync(p.join(d,'.factory','cell.json')));process.exit(c?2:0)};if(!d||!fs.existsSync(p.join(d,'scripts','factory-cell-hook.mjs')))fail();import(u.pathToFileURL(p.join(d,'scripts','factory-cell-hook.mjs')).href).then(m=>m.runCli('claude')).catch(fail)\"",
 						"statusMessage": "Checking cell gh write and git push policy"
 					}
 				]
