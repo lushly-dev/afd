@@ -265,6 +265,37 @@ def test_ci_extracts_failing_test_names_and_never_persists_raw_log_output(bench:
     assert again["pairs"] == 1
 
 
+def test_ci_pairs_across_pushes_when_github_has_forgotten_the_pull_request(bench: Bench) -> None:
+    """#4186: once a merged pull request's branch is gone GitHub lists its runs with no
+    `pull_requests`; the number found from the branch still puts both pushes in one streak."""
+    _init_repo(bench)
+    h1, h2, base = sha(10), sha(11), sha(1)
+    failed = _add_pr_run(
+        bench, pr=12, head_sha=h1, base_sha=base, conclusion="failure", created=day(4)
+    )
+    passed = _add_pr_run(
+        bench, pr=12, head_sha=h2, base_sha=base, conclusion="success", created=day(3)
+    )
+    for run in (failed, passed):
+        bench.github.runs[run]["pull_requests"] = []
+        bench.github.attempts[(run, 1)]["pull_requests"] = []
+    bench.github.branch_pulls[f"bench-org:feature/{CANARY}"] = [
+        {"number": 12, "created_at": iso(day(5)), "closed_at": iso(day(2))}
+    ]
+    bench.github.compares[(h1, h2)] = {
+        "status": "ahead",
+        "files": [{"filename": "packages/beds/src/rows.py", "status": "modified"}],
+    }
+
+    collected = ok(collect_cmd(since_days=7))
+    assert collected["pairs"] == 1
+    pair = next(iter(_load(bench).pairs.values()))
+    assert (pair["pr"], pair["failed_run"], pair["passed_run"]) == (12, failed, passed)
+    # the base each push was tested on is not known, so this is no confirmed catch
+    assert pair["facts"]["base"] == "unknown"
+    assert pair["label"] == "likely-catch"
+
+
 # ── Local runs.jsonl failures ingestion ─────────────────────────────────────
 
 

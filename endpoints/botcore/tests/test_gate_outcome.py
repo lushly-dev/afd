@@ -62,6 +62,7 @@ class FakeGitHub:
         self.logs: dict[int, str] = {}
         self.compares: dict[tuple[str, str], dict] = {}
         self.pulls: dict[int, dict] = {}
+        self.branch_pulls: dict[str, list[dict]] = {}  # `<owner>:<branch>` -> its pull requests
         self.next_job = 5000
 
     def add(  # noqa: PLR0913 - a run's facts
@@ -154,6 +155,8 @@ class FakeGitHub:
             return github.Answer(200, {"resources": {"core": {"remaining": self.remaining,
                                                               "limit": 5000}}})  # fmt: skip
         path, query = urlsplit(endpoint).path, parse_qs(urlsplit(endpoint).query)
+        if path == f"repos/{REPO}/pulls" and "head" in query:  # a branch's pull requests
+            return github.Answer(200, self.branch_pulls.get(query["head"][0], []))
         if path == f"repos/{REPO}/pulls":  # the reviews source: no pull request merged
             return github.Answer(200, [])
         if path.startswith(f"repos/{REPO}/pulls/"):
@@ -569,6 +572,177 @@ def test_the_base_of_a_queue_group_and_a_pull_request_is_kept(bench: Bench) -> N
     runs = {line["run"]: line for line in lines if line["kind"] == "run"}
     assert runs[pull]["base"] == sha(42) and runs[pull]["pr"] == 7  # noqa: PLR2004
     assert runs[queued]["base"] == sha(99) and runs[queued]["pr"] == 7  # noqa: PLR2004
+
+
+def _run_lines(bench: Bench) -> dict[str, dict]:
+    """Each run attempt's latest line in this machine's record."""
+    lines, _ = record.parse_lines((bench.folder() / record.RECORD_FILE).read_bytes())
+    return {line["id"]: line for line in lines if line["kind"] == "run"}
+
+
+def _branch_asks(bench: Bench) -> list[str]:
+    return [c for c in bench.github.calls if "/pulls?" in c and "head=" in c]
+
+
+def _gone(bench: Bench, run: int) -> None:
+    """GitHub no longer ties the run to its pull request: its branch was deleted (#4186)."""
+    for (ident, _), attempt in bench.github.attempts.items():
+        if ident == run:
+            attempt["pull_requests"] = []
+    bench.github.runs[run]["pull_requests"] = []
+
+
+def test_a_run_listed_again_without_its_pull_request_keeps_the_number(bench: Bench) -> None:
+    run = bench.github.add()
+    ok(collect_cmd(since_days=7))
+    _gone(bench, run)
+    ok(collect_cmd(since_days=7, rebuild=True))
+    line = _run_lines(bench)[f"run:{run}:1"]
+    assert (line["pr"], line["base"]) == (7, sha(42))
+    assert _branch_asks(bench) == [], "a number on record is not looked for again"
+
+
+def test_an_earlier_attempt_takes_its_runs_pull_request(bench: Bench) -> None:
+    run = bench.github.add(conclusion="success", earlier=("failure",))
+    bench.github.attempts[(run, 1)]["pull_requests"] = []
+    ok(collect_cmd(since_days=7))
+    lines = _run_lines(bench)
+    assert lines[f"run:{run}:1"]["pr"] == lines[f"run:{run}:2"]["pr"] == 7  # noqa: PLR2004
+    assert lines[f"run:{run}:1"]["base"] is None, "another attempt's base is not its own"
+    assert lines[f"run:{run}:2"]["base"] == sha(42)
+    assert _branch_asks(bench) == []
+
+
+def test_a_pull_request_run_without_a_number_is_found_by_its_branch(bench: Bench) -> None:
+    first = bench.github.add(conclusion="failure", created=day(3, hour=10), head=1)
+    second = bench.github.add(conclusion="success", created=day(3, hour=11), head=2)
+    for run in (first, second):
+        _gone(bench, run)
+    bench.github.branch_pulls[f"bench-org:feature/{CANARY}"] = [
+        # an older pull request of the same branch, closed before either run
+        {"number": 3, "created_at": iso(day(10)), "closed_at": iso(day(5))},
+        {"number": 9, "created_at": iso(day(4)), "closed_at": iso(day(2))},
+    ]
+    data = ok(collect_cmd(since_days=7))
+    assert ci(data)["status"] == "read"
+    lines = _run_lines(bench)
+    for run in (first, second):
+        line = lines[f"run:{run}:1"]
+        assert (line["pr"], line["base"]) == (9, None), "the base then is not known"
+    assert len(_branch_asks(bench)) == 1, "one request for the branch, not one for each run"
+    assert data["requests_used"] == len(bench.github.calls)
+    for path in bench.folder().rglob("*"):
+        if path.is_file():
+            assert CANARY.encode() not in path.read_bytes(), path
+
+
+def test_a_run_whose_branch_gives_no_single_pull_request_stays_without_one(
+    bench: Bench,
+) -> None:
+    lonely, other = bench.github.add(created=day(3)), bench.github.add(created=day(3, hour=14))
+    for run in (lonely, other):
+        _gone(bench, run)
+    data = ok(collect_cmd(since_days=7))
+    assert _run_lines(bench)[f"run:{lonely}:1"]["pr"] is None
+    assert ci(data)["status"] == "read"
+    assert len(_branch_asks(bench)) == 1, "a branch with no pull request is asked once"
+    # two pull requests of one branch open at once: neither is taken
+    bench.github.branch_pulls[f"bench-org:feature/{CANARY}"] = [
+        {"number": 3, "created_at": iso(day(5)), "closed_at": None},
+        {"number": 9, "created_at": iso(day(4)), "closed_at": None},
+    ]
+    ok(collect_cmd(since_days=7, rebuild=True))
+    assert _run_lines(bench)[f"run:{lonely}:1"]["pr"] is None
+    assert len(_branch_asks(bench)) == 2  # noqa: PLR2004 - once in each collection
+
+
+def test_a_limit_reached_while_finding_pull_requests_leaves_the_source_partly_read(
+    bench: Bench,
+) -> None:
+    runs = [bench.github.add(created=day(3, hour=n)) for n in range(3)]
+    for run in runs:
+        _gone(bench, run)
+        bench.github.runs[run]["head_branch"] = f"lane/{run}"
+    bench.on("probe")  # a machine of its own, to count the requests before the first branch
+    ok(collect_cmd(since_days=7))
+    first = bench.github.calls.index(_branch_asks(bench)[0])
+    bench.on("bench")
+    bench.github.calls.clear()
+    data = ok(collect_cmd(since_days=7, requests=first + 2))  # two branches read, not three
+    assert len(_branch_asks(bench)) == 2  # noqa: PLR2004 - the second asked, then stopped
+    assert ci(data)["status"] == "partly"
+    assert ci(data)["reached"]["step"] == "lists", "found while listing, part by part"
+    assert ci(data)["reached"]["prs_left"] >= 1
+    # the branches are not kept, so the spans of the runs left are listed again and found
+    bench.github.branch_pulls.update(
+        {f"bench-org:lane/{run}": [{"number": run, "created_at": iso(day(5)), "closed_at": None}]
+         for run in runs}
+    )  # fmt: skip
+    again = ok(collect_cmd(since_days=7))
+    assert ci(again)["status"] == "read"
+    lines = _run_lines(bench)
+    assert [lines[f"run:{run}:1"]["pr"] for run in runs] == runs
+
+
+def test_collections_stopped_while_listing_go_on_though_branches_are_gone(
+    bench: Bench,
+) -> None:
+    """A part listed whole has its pull requests found before the next is listed, so a stop
+    loses no more than one part's listing (#4186 review)."""
+    for days_ago in range(6):
+        for n in range(30):
+            _gone(bench, bench.github.add(created=day(days_ago + 1, hour=0, minute=n)))
+    listed = []
+    for _ in range(4):
+        data = ok(collect_cmd(since_days=7, requests=3))
+        listed.append(ci(data).get("reached", {}).get("window_listed", 1.0))
+    assert listed == sorted(listed) and listed[-1] > listed[0], listed
+
+
+def test_a_branch_github_will_not_answer_for_does_not_end_the_source(bench: Bench) -> None:
+    run = bench.github.add()
+    _gone(bench, run)
+    bench.github.fail[f"repos/{REPO}/pulls?state=all&head="] = github.Answer(
+        422, None, "Validation Failed (HTTP 422)"
+    )
+    data = ok(collect_cmd(since_days=7))
+    assert ci(data)["status"] == "read", "the jobs and steps are still read"
+    assert _run_lines(bench)[f"run:{run}:1"]["pr"] is None
+
+
+def test_a_branch_never_reaches_a_saved_file_when_github_does_not_answer(bench: Bench) -> None:
+    _gone(bench, bench.github.add())
+    bench.on("bench", shared=True)
+    asked = f"repos/{REPO}/pulls?state=all&head=bench-org%3Afeature%2F{CANARY}"
+    bench.github.fail[f"repos/{REPO}/pulls?state=all&head="] = github.NoAnswer(
+        f"gh api {asked} did not answer in 60s"
+    )
+    data = ok(collect_cmd(since_days=7))
+    assert ci(data)["status"] == "partly" and CANARY not in json.dumps(data)
+    for path in [*bench.folder().rglob("*"), *bench.shared.rglob("*")]:
+        if path.is_file():
+            assert CANARY.encode() not in path.read_bytes(), path
+
+
+def test_a_pull_request_target_run_is_not_looked_up_by_its_branch(bench: Bench) -> None:
+    run = bench.github.add(event="pull_request_target")
+    bench.github.runs[run]["head_branch"] = "main"
+    ok(collect_cmd(since_days=7))
+    assert _branch_asks(bench) == []
+
+
+def test_a_run_line_that_knows_its_pull_request_outranks_a_later_one_that_does_not() -> None:
+    known = {"id": "run:5:1", "kind": "run", "v": 1, "at": iso(day(2)), "run": 5, "attempt": 1,
+             "workflow": ".github/workflows/beds.yml", "name": "Beds", "event": "pull_request",
+             "status": "completed", "conclusion": "failure", "head": sha(5), "base": sha(42),
+             "pr": 7, "created": iso(day(3)), "started": None,
+             "updated": iso(day(3))}  # fmt: skip
+    forgot = {**known, "at": iso(day(1)), "pr": None, "base": None}
+    for order in (((known, "bench"), (forgot, "shed")), ((forgot, "shed"), (known, "bench"))):
+        merged = record.Record()
+        for line, machine in order:
+            merged.add(record.checked(line), machine)  # type: ignore[arg-type]
+        assert (merged.runs["run:5:1"]["pr"], merged.runs["run:5:1"]["base"]) == (7, sha(42))
 
 
 def test_an_unfinished_last_line_does_not_spoil_the_next(bench: Bench) -> None:

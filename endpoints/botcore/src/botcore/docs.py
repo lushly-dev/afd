@@ -387,6 +387,24 @@ first, as the limit permits. Each log read is one counted request.
   the list requests of reading it page by page. Only a one-second span with more runs is read
   page by page, up to the 1,000 GitHub gives for one query. A request that gets no answer (a
   timeout or a dropped connection) is asked once more before the source stops.
+- A pull request run's number. GitHub stops giving a run its pull request once the pull
+  request's branch is gone, so a run listed again keeps the number (and base) the record
+  already has for it, and an earlier attempt takes its run's number (its base stays its
+  own). A `pull_request` run still without one is looked up as soon as the part of the list
+  holding it is listed whole, before the next part, and an earlier attempt's after the
+  attempts: one request for each head branch (`pulls?state=all&head=<owner>:<branch>`), and
+  the pull request opened before the run and not closed before it is taken, its base left
+  unknown; with none, more than one, or an answer GitHub will not give, the run stays without
+  a number. The branch is used during the collection only, never kept, so a collection that
+  stops before looking up every such run drops every span holding one of those left from this
+  machine's listed spans (while listing, at most the part being looked up), and the next
+  collection lists them again; an earlier attempt left so is looked up again by a rebuild
+  only, as a listing reads a run's latest attempt and never an earlier one on record again.
+  Likewise, a run's latest attempt whose branch had no single pull request, or that is on
+  record without a number from before this lookup existed, is looked up when its span is
+  listed again (until it settles) or by a rebuild; an earlier attempt, by a rebuild. The
+  first collection after it also asks GitHub once for each closed pull request a pair needs,
+  as the runs now carry their numbers.
 - It goes on from what every machine's record holds (this machine's, and each copy in the
   shared folder): a span listed within the last hour, or listed two days or more after it ended
   with every run in it finished, is not listed again, and an attempt or its steps on record are
@@ -487,16 +505,18 @@ first, as the limit permits. Each log read is one counted request.
   `source: ci`, `status` `read` or `partly`, `found` (runs in
   the window), `added` (lines written), `still_going` (runs not finished when listed), and when
   `partly`, `why` (begins `requests`, `allowance` or `github`) and `reached`: `step` (`lists`,
-  `attempts`, `jobs` or `logs`), `window_listed` (share of the window listed), `runs`,
-  `attempts_left`, `steps_left`, `failed_summaries_left`, `passed_summaries_left`; a share reads
-  1.0 only when whole), `requests_used`, `allowance` (`remaining`, `limit`, as last seen),
+  `attempts`, `prs`, `jobs` or `logs`), `window_listed` (share of the window listed), `runs`,
+  `attempts_left`, `prs_left`, `steps_left`, `failed_summaries_left`,
+  `passed_summaries_left`; a share reads 1.0 only when whole), `requests_used`, `allowance`
+  (`remaining`, `limit`, as last seen),
   `allowance_graphql` (the GraphQL allowance as last seen), `folded` when the fold did or held
   back anything (below: `folded` (the days folded, as `{first, last}` runs of days),
   `lines_before`, `lines_after`, `bytes_before`, `bytes_after`, `error` when the folded record
   could not be written, and `not_folded`, each `why` with its `days` and a `suggestion`) and,
   with a shared folder, `shared` (`path`, `written`, `error`) and `warnings` (the checks known
-  could not be read, so no summary was). `read` means the window is all listed, every finished
-  attempt that ran has its steps, or is on record as one GitHub no longer gives, every failed
+  could not be read, so no summary was). `read` means the window is all listed, every pull
+  request run listed without its number has been looked up, every finished attempt that ran
+  has its steps, or is on record as one GitHub no longer gives, every failed
   group step's summary was asked for, and the collection did not stop at a limit; a run still
   going does not keep it from `read`. A collection that stops at a limit while reading passed
   group steps' logs is `partly`, though the report's `coverage.sources.ci`, which rests on runs
