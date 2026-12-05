@@ -248,6 +248,29 @@ def open_index(queue: list[dict[str, Any]], exclude: dict[str, Any] | None = Non
     return index
 
 
+def under_way(entry: dict[str, Any]) -> bool:
+    """Whether a queue entry is past waiting its turn: validating, validated, merging or in
+    GitHub's merge queue, or queued again with its pull request open (a repair, or a rerun
+    after the base moved, which ``requeue`` and ``_admit`` already sent to the front)."""
+    return entry.get("state", "queued") != "queued" or bool(entry.get("pr"))
+
+
+def priority_index(queue: list[dict[str, Any]], entry: dict[str, Any] | None = None) -> int:
+    """Where ``lane-prioritize`` puts a branch: ahead of every branch still waiting its turn,
+    behind every branch ahead of it that is under way (``open_index`` and then some), so no
+    validation is disturbed and no validated branch waits behind it to merge. An ``entry``
+    already in the queue only moves forward, so it never passes a branch behind it; the caller
+    refuses an entry that is itself under way (``lane-prioritize``'s ``ENTRY_UNDER_WAY``), since
+    the lane's own rules placed it."""
+    position = next((i for i, item in enumerate(queue) if item is entry), len(queue))
+    ahead = queue[:position]
+    index = open_index(ahead)
+    for i, item in enumerate(ahead):
+        if under_way(item):
+            index = max(index, i + 1)
+    return index
+
+
 class StepBase:
     """One step over the lane's state, under the state lock."""
 

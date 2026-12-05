@@ -62,6 +62,7 @@ from botcore_factory.lane_base import (
     NodeUnavailable,
     first_lines,
     log_path,
+    priority_index,
 )
 from botcore_factory.lane_coverage import NVMRC_BLANK, NVMRC_DELETED, Coverage
 from botcore_factory.lane_merge import Merging
@@ -104,6 +105,7 @@ class Step(Merging, Coverage):
                         handoff.ingest_inbox(self.factory, self.state, self.at, self.actions)
                     self.queue_held()
                     self.advance_front()
+                    self.queue_held(prioritized_only=True)  # Room the front's merge freed.
                     self.sweep_kept()
                     if not self.lane.get("stopRequested"):
                         self.start_validations()
@@ -350,18 +352,29 @@ class Step(Merging, Coverage):
                         )
                 self.eject(entry, "final-failed", output, entry.get("logPath"), done.failures)
 
-    def queue_held(self) -> None:
-        """Promote queue-full held branches as room opens; owner holds stay held."""
+    def queue_held(self, prioritized_only: bool = False) -> None:
+        """Promote queue-full held branches as room opens; owner holds stay held.
+
+        A branch ``lane-prioritize`` marked goes to the front (``priority_index``), several in
+        their held order; ``prioritized_only`` admits only those, as the step does again once
+        the front has merged, so such a branch takes the room before a validation starts."""
         room = self.dial("lane.queueMax") - len(self.state["queue"])
         if room <= 0 or not self.state["held"]:
             return
         remaining: list[dict[str, Any]] = []
+        front: int | None = None
         for held in self.state["held"]:
             reason = held.get("holdReason")
-            if room > 0 and (reason is None or reason == "queue-full"):
+            movable = reason is None or reason == "queue-full"
+            if room > 0 and movable and (held.get("prioritized") or not prioritized_only):
                 held.pop("holdReason", None)
                 held["state"] = "queued"
-                self.state["queue"].append(held)
+                if held.pop("prioritized", None):  # lane-prioritize: next to validate, not last.
+                    front = priority_index(self.state["queue"]) if front is None else front
+                    self.state["queue"].insert(front, held)
+                    front += 1
+                else:
+                    self.state["queue"].append(held)
                 cell = self.cell(held["branch"])
                 if cell is not None:
                     cell["state"] = "queued"

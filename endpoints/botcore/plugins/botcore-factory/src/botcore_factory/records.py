@@ -87,6 +87,10 @@ kind                    required fields                                     writ
                         queueMinutes (how long it waited there),
                         testChanges
 ``dropped``             branch, reason                                      lane-drop
+``prioritized``         branch, by (the foreman's session, or ``owner``),   lane-prioritize
+                        reason, from, to (1-based positions), fromList,
+                        toList (``queue`` or ``held``: a held branch is
+                        admitted, or goes first among the held)
 ``parked``              branch, question; optional issues, leaseUntil       cell-park
 ``reverted``            pr, revertPr, reason                                lane-revert
 ``coverage``            main, outcome (passed | failed), minutes;           the lane loop
@@ -105,7 +109,7 @@ from __future__ import annotations
 
 from typing import Any
 
-SCHEMA = 6
+SCHEMA = 7
 REQUIRED: dict[str, tuple[str, ...]] = {
     "cell-registered": ("branch", "issues", "plan", "route", "profile"),
     "enqueued": (
@@ -140,6 +144,7 @@ REQUIRED: dict[str, tuple[str, ...]] = {
     "slot-released": ("branch", "attempt", "slot", "path"),
     "merged": ("branch", "attempt", "pr"),
     "dropped": ("branch", "reason"),
+    "prioritized": ("branch", "by", "reason", "from", "to", "fromList", "toList"),
     "parked": ("branch", "question"),
     "reverted": ("pr", "revertPr", "reason"),
     "coverage": ("main", "outcome", "minutes"),

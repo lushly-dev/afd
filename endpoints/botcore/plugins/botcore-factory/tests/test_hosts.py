@@ -38,6 +38,7 @@ EVERY = sorted(
         "lane_host_probe",
         "lane_host_set",
         "lane_pause",
+        "lane_prioritize",
         "lane_report",
         "lane_resume",
         "lane_revert",

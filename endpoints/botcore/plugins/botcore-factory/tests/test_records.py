@@ -29,7 +29,7 @@ def test_a_record_carries_schema_kind_time_and_run():
         "branch": "b",
         "reason": "gone",
     }
-    assert records.SCHEMA == 6
+    assert records.SCHEMA == 7
     parked = rec("parked", "t", branch="b", question="Which way?")
     assert parked["kind"] == "parked" and parked["schema"] == records.SCHEMA
     reverted = rec("reverted", "t", pr=512, revertPr=600, reason="broke")

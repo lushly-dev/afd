@@ -42,6 +42,7 @@ JOBS = [
     "15-judge-an-experience",
     "16-see-what-waits-on-me",
     "17-replace-an-offline-host",
+    "25-put-a-decided-branch-first",
 ]
 
 
