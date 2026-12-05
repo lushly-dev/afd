@@ -347,6 +347,12 @@ credential control until G4/G5 removes the owner credential from cell hosts.
 - **Claude Code hooks (`.claude/settings.json`):**
   - Wrapped in a fail-closed `node -e` loader that verifies `.git` beside
     `scripts/factory-cell-hook.mjs` and exits `2` on any load or syntax error.
+  - Need `node` on the PATH Claude Code gives its hooks (#4073). A login shell over SSH has none
+    when Node comes from fnm, and the shell's exit `127` would let the session go on with the
+    host's sign-in. So each command first checks for `node`, using shell builtins alone: without
+    it, it exits `2` for a cell (`FACTORY_CELL`, `FACTORY_CELL_BRANCH`, `.factory/cell.json` at
+    the worktree root, or a prompt containing `Factory cell:` anywhere, since it cannot decode the
+    prompt) and `0` otherwise. Start a cell with the `.nvmrc` Node on `PATH`.
   - `SessionStart` validates both the source token file and the destination `CLAUDE_ENV_FILE`
     descriptor (no symlinks, private permissions/ACL) before writing `GH_TOKEN`, `GITHUB_TOKEN`,
     and `FACTORY_CELL=1` without printing the secret, and records a session-keyed token-hash
@@ -368,7 +374,9 @@ credential control until G4/G5 removes the owner credential from cell hosts.
     Codex has no `CLAUDE_ENV_FILE`, `codex-session-start` cannot inject environment variables:
     launch Codex cells with `build_cell_env` so `GH_TOKEN` carries the configured read-only token,
     and review/trust `.codex/hooks.json` in Codex (`/hooks`) on each host before relying on
-    project hooks.
+    project hooks. These commands have no fallback for a missing `node` (Codex's shell on
+    Windows is not POSIX): without `node` on its PATH the guard does not run, so launch Codex
+    cells with it.
 - **Age reporting:** pass `--read-only-token <path>` (a mode `0600` regular file owned by the
   service account) to `factory-gateway-admin serve` so `gateway-status` reports
   `ages.readOnlyToken` in seconds beside `ages.appKey` and `ages.token`. The gateway reads and
