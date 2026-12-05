@@ -20,7 +20,7 @@
  * lasts at most {@link HOLD_MS}.
  */
 
-import type { CommandContext } from '@lushly-dev/afd-core';
+import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { ProjectionAppV1 } from '@lushly-dev/loam-manifest';
 import { kernelFailure } from '../errors.js';
 
@@ -46,12 +46,17 @@ export interface ReleasingV1 {
 export interface PreviewSpecV1 {
 	command: string;
 	input: readonly string[];
+	/**
+	 * Keys of `input` a held call may leave out (N6): the preview's input then leaves them out too. Absent when the entry
+	 * marks none, so every key of `input` is required.
+	 */
+	optional?: readonly string[];
 }
 
 /** One read of a preview, as the kernel shows it. */
 export interface PreviewReadV1 {
 	command: string;
-	/** The held call's input, narrowed to the keys the entry lists. */
+	/** The held call's input, narrowed to the keys the entry lists that the call gives. */
 	input: Record<string, unknown>;
 	/** The preview's data, as its server returned it, for the person alone. */
 	data: unknown;
@@ -69,14 +74,19 @@ export interface MountReleaseV1 {
 	blocked(): 'preview' | 'era' | undefined;
 	/**
 	 * Read the preview as the call's person, now, passing a hold `holder` holds, within `signal` when given. A held input
-	 * missing one of the preview's keys reads nothing (`preview-input`): the person would see another target.
+	 * missing one of the preview's required keys reads nothing (`preview-input`): the person would see another target.
+	 * For an entry marking keys optional (N6), so does a project's pinned space the preview's read would not receive
+	 * (`preview-pinned`) or that only the preview's read would (`preview-pinned-read`), and a call the pin refuses
+	 * carries that refusal as the send would give it (`result`).
 	 */
 	read(
 		input: unknown,
 		context: CommandContext,
 		holder?: string,
 		signal?: AbortSignal
-	): Promise<{ ok: true; read: PreviewReadV1 } | { ok: false; code: string }>;
+	): Promise<
+		{ ok: true; read: PreviewReadV1 } | { ok: false; code: string; result?: CommandResult<never> }
+	>;
 	/** Hold the instance for `confirmation`, at most {@link HOLD_MS}: every other call waits until `release`. */
 	hold(confirmation: string): Promise<{ release(): void; signal: AbortSignal }>;
 }
@@ -92,17 +102,81 @@ export function previewSpecOf(entry: ProjectionAppV1, command: string): PreviewS
 	if (!isRecord(preview) || typeof preview.command !== 'string' || !Array.isArray(preview.input))
 		return undefined;
 	const input = preview.input.filter((key): key is string => typeof key === 'string');
-	return input.length > 0 ? { command: preview.command, input } : undefined;
+	if (input.length === 0) return undefined;
+	if (preview.optional === undefined) return { command: preview.command, input };
+	// N6's declaration whole or not at all: keys of `input`, each once, leaving one required, as the readers refuse any
+	// other. One they would refuse names no preview, so the command is never released, rather than part of one.
+	const optional = preview.optional;
+	if (
+		!Array.isArray(optional) ||
+		optional.length === 0 ||
+		new Set(optional).size !== optional.length ||
+		!optional.every((key) => typeof key === 'string' && input.includes(key)) ||
+		input.every((key) => optional.includes(key))
+	)
+		return undefined;
+	return { command: preview.command, input, optional: optional as string[] };
 }
 
-/** The held call's input narrowed to the preview's keys, or undefined when it lacks one of them. */
+/**
+ * The input a preview is narrowed from, `pin` giving what the held command is sent in the call's scope (7.5). An entry
+ * that marks no key optional reads the call as given, as before N6. One that marks some (N6's re-check) judges the
+ * required keys on the call as given and takes the values from what the held command is sent, its project's pinned space
+ * set, so an omitted optional key never lets the preview read another target than the send reaches: a call the pin
+ * refuses carries that refusal as the send would give it, and a pin the preview's read would not receive, because
+ * `preview.input` does not list `space` or the read (`readSchema`) does not take it, reads nothing (`preview-pinned`).
+ * Nor does a pin `pinRead` would give the read when the held command is sent none (`preview-pinned-read`): the person
+ * would see the pinned space while the send reaches the server's default.
+ */
+export function previewSource(
+	spec: PreviewSpecV1,
+	readSchema: unknown,
+	input: unknown,
+	pin: (
+		input: unknown
+	) => { ok: true; input: unknown } | { ok: false; result: CommandResult<never> },
+	pinRead: (
+		input: unknown
+	) => { ok: true; input: unknown } | { ok: false; result: CommandResult<never> }
+): { ok: true; input: unknown } | { ok: false; code: string; result?: CommandResult<never> } {
+	if (!spec.optional) return { ok: true, input };
+	if (!previewInput(spec, input)) return { ok: false, code: 'preview-input' };
+	const pinned = pin(input);
+	if (!pinned.ok)
+		return {
+			ok: false,
+			code: pinned.result.error?.code ?? 'MOUNT_SPACE_PINNED',
+			result: pinned.result,
+		};
+	// The pin gives back the input itself when none applies, and a copy with `space` set when one does.
+	if (pinned.input === input) {
+		const probe = {};
+		const read = pinRead(probe);
+		return read.ok && read.input === probe
+			? { ok: true, input }
+			: { ok: false, code: 'preview-pinned-read' };
+	}
+	const properties = isRecord(readSchema) ? readSchema.properties : undefined;
+	const reaches =
+		spec.input.includes('space') && isRecord(properties) && Object.hasOwn(properties, 'space');
+	return reaches ? { ok: true, input: pinned.input } : { ok: false, code: 'preview-pinned' };
+}
+
+/**
+ * The held call's input narrowed to the preview's keys, or undefined when it lacks a required one. A key the entry marks
+ * optional (N6) that the call leaves out is left out of the preview's input too.
+ */
 export function previewInput(
 	spec: PreviewSpecV1,
 	input: unknown
 ): Record<string, unknown> | undefined {
 	const given = isRecord(input) ? input : {};
-	if (!spec.input.every((key) => Object.hasOwn(given, key))) return undefined;
-	return Object.fromEntries(spec.input.map((key) => [key, given[key]]));
+	const optional = spec.optional ?? [];
+	const missing = spec.input.filter((key) => !Object.hasOwn(given, key));
+	if (missing.some((key) => !optional.includes(key))) return undefined;
+	return Object.fromEntries(
+		spec.input.filter((key) => Object.hasOwn(given, key)).map((key) => [key, given[key]])
+	);
 }
 
 /**

@@ -55,7 +55,7 @@ export const PLUGIN_ADMITTED_KEYS_V1: Readonly<Record<string, readonly string[]>
 	'/engine/mount/expose': ['agent', 'palette'],
 	'/engine/mount/commands/*': ['expose', 'effects', 'destructive', 'preview'],
 	'/engine/mount/commands/*/expose': ['agent', 'palette', 'apps'],
-	'/engine/mount/commands/*/preview': ['command', 'input'],
+	'/engine/mount/commands/*/preview': ['command', 'input', 'optional'],
 };
 
 /**

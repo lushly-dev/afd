@@ -6,7 +6,8 @@
  *
  * `deployment check` cannot see which commands a server holds for approval, so its rule is the one a file can show: an
  * `approvals = "shell"` entry that names no command with a preview releases nothing, and a preview on an entry that
- * releases nothing, or naming the command it previews, is a mistake.
+ * releases nothing, or naming the command it previews, is a mistake. A preview's `optional` (N6) names keys of its own
+ * `input`, each once.
  */
 
 import type { DeploymentRefusal } from './types.js';
@@ -14,9 +15,14 @@ import type { DeploymentRefusal } from './types.js';
 /** What the reader reads of an entry here. */
 interface ApprovalsEntry {
 	approvals?: 'none' | 'shell';
-	commands?: Readonly<
-		Record<string, { preview?: { command: string; input: readonly string[] } } | undefined>
-	>;
+	commands?: Readonly<Record<string, { preview?: PreviewEntry } | undefined>>;
+}
+
+/** A command's `preview`, as the file names it. */
+interface PreviewEntry {
+	command: string;
+	input: readonly string[];
+	optional?: readonly string[];
 }
 
 /** The two codes these rules refuse with, which a plugin's manifest shares (phase 5 no-terminal amendment, 4.4). */
@@ -43,8 +49,7 @@ export const PREVIEW_SHAPE =
 export function approvalsRefusals(entry: ApprovalsEntry, refuse: Refuse): void {
 	const shell = entry.approvals === 'shell';
 	const previewed = Object.entries(entry.commands ?? {}).filter(
-		(pair): pair is [string, { preview: { command: string; input: readonly string[] } }] =>
-			pair[1]?.preview !== undefined
+		(pair): pair is [string, { preview: PreviewEntry }] => pair[1]?.preview !== undefined
 	);
 	if (shell && previewed.length === 0) {
 		refuse(
@@ -70,5 +75,44 @@ export function approvalsRefusals(entry: ApprovalsEntry, refuse: Refuse): void {
 				`Name a read of the same instance, such as the one that shows the draft a send sends: ${PREVIEW_SHAPE}.`
 			);
 		}
+		optionalRefusals(name, preview, refuse);
+	}
+}
+
+/**
+ * N6: `optional` lists keys of the preview's own `input`, each once, so a key the call may leave out is still one the
+ * preview reads by; and it leaves at least one key of `input` required, so every preview is tied to something the call
+ * names. Each key out of place is refused at its index, naming it, and a list of every key at the list. The projection's
+ * check (`check-projection.ts`) runs it too, so a projection no reader wrote cannot carry what a reader refuses.
+ */
+export function optionalRefusals(name: string, preview: PreviewEntry, refuse: Refuse): void {
+	const optional = preview.optional ?? [];
+	const seen = new Set<string>();
+	optional.forEach((key, index) => {
+		const pointer = commandPointer(name, `/preview/optional/${index}`);
+		if (seen.has(key)) {
+			refuse(
+				'DEPLOYMENT_PREVIEW_INVALID',
+				pointer,
+				`\`preview.optional\` lists \`${key}\` more than once.`,
+				`List \`${key}\` once under \`preview.optional\`.`
+			);
+		} else if (!preview.input.includes(key)) {
+			refuse(
+				'DEPLOYMENT_PREVIEW_INVALID',
+				pointer,
+				`\`preview.optional\` lists \`${key}\`, which \`preview.input\` does not, so the preview never reads by it.`,
+				`List under \`preview.optional\` only keys of \`preview.input\`, or add \`${key}\` to \`preview.input\`.`
+			);
+		}
+		seen.add(key);
+	});
+	if (optional.length > 0 && preview.input.every((key) => seen.has(key))) {
+		refuse(
+			'DEPLOYMENT_PREVIEW_INVALID',
+			commandPointer(name, '/preview/optional'),
+			'`preview.optional` lists every key of `preview.input`, so a call that gives none of them would read a preview tied to nothing it names.',
+			'Leave out of `preview.optional` at least one key of `preview.input`, such as the one that names what the command acts on.'
+		);
 	}
 }

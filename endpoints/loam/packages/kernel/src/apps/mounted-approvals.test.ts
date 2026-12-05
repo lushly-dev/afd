@@ -30,6 +30,8 @@ import {
 	HOLD_MS,
 	holdsApprovalKey,
 	pastLabelWalk,
+	previewInput,
+	previewSpecOf,
 	RELEASING,
 	releaseWarnings,
 	takeToken,
@@ -484,6 +486,84 @@ describe('P5-A6: a refresh behind a hold, and dispose (#2137)', () => {
 	});
 });
 
+describe("N6: a preview's input that leaves out a key the entry marks optional", () => {
+	const spec = {
+		command: 'mail-replyset-preview',
+		input: ['replyset', 'revision', 'replies'],
+		optional: ['replies'],
+	};
+
+	it('gives the optional key when the call has it, in the order input lists the keys', () => {
+		expect(
+			previewInput(spec, { replies: ['r1'], revision: 3, replyset: 'rs_1', other: true })
+		).toEqual({ replyset: 'rs_1', revision: 3, replies: ['r1'] });
+		expect(
+			Object.keys(previewInput(spec, { replies: [], revision: 3, replyset: 'r' }) ?? {})
+		).toEqual(['replyset', 'revision', 'replies']);
+	});
+
+	it('leaves the optional key out when the call does, rather than reading no preview', () => {
+		const narrowed = previewInput(spec, { replyset: 'rs_1', revision: 3 });
+		expect(narrowed).toEqual({ replyset: 'rs_1', revision: 3 });
+		expect(Object.hasOwn(narrowed ?? {}, 'replies')).toBe(false);
+	});
+
+	it('still reads no preview when the call lacks a required key, with or without the optional one', () => {
+		expect(previewInput(spec, { replyset: 'rs_1', replies: ['r1'] })).toBeUndefined();
+		expect(previewInput(spec, { revision: 3 })).toBeUndefined();
+		expect(previewInput(spec, undefined)).toBeUndefined();
+		// An entry that marks none reads as before: every key is required.
+		const strict = { command: spec.command, input: spec.input };
+		expect(previewInput(strict, { replyset: 'rs_1', revision: 3 })).toBeUndefined();
+		expect(previewInput(strict, { replyset: 'rs_1', revision: 3, replies: [] })).toEqual({
+			replyset: 'rs_1',
+			revision: 3,
+			replies: [],
+		});
+	});
+
+	it("reads an entry's optional keys, and an entry that marks none as before", () => {
+		const entry = (preview: Record<string, unknown>) =>
+			({ approvals: 'shell', commands: { 'mail-replyset-send': { preview } } }) as never;
+		const preview = { command: spec.command, input: spec.input };
+		expect(previewSpecOf(entry(preview), 'mail-replyset-send')).toEqual(preview);
+		expect(
+			previewSpecOf(entry({ ...preview, optional: ['replies'] }), 'mail-replyset-send')
+		).toEqual(spec);
+	});
+
+	it.each([
+		['one key of input and one unknown key', ['replies', 'thread']],
+		['a key that is not a string', ['replies', 7]],
+		['a key listed twice', ['replies', 'replies']],
+		['an empty list', []],
+		['a list that is not an array', 'replies'],
+		['every key of input', ['replyset', 'revision', 'replies']],
+	])('names no preview for %s, rather than reading part of the declaration', (_name, optional) => {
+		const entry = {
+			approvals: 'shell',
+			commands: { 'mail-replyset-send': { preview: { ...spec, optional } } },
+		} as never;
+		expect(previewSpecOf(entry, 'mail-replyset-send')).toBeUndefined();
+	});
+
+	it('names no preview when every distinct key of input is optional, though input lists one of them twice', () => {
+		const entry = {
+			approvals: 'shell',
+			commands: {
+				'mail-replyset-send': {
+					preview: {
+						command: spec.command,
+						input: ['replyset', 'revision', 'revision'],
+						optional: ['replyset', 'revision'],
+					},
+				},
+			},
+		} as never;
+		expect(previewSpecOf(entry, 'mail-replyset-send')).toBeUndefined();
+	});
+});
+
 describe("P5-A6: the preview read as 5.1 reads it (the re-check's I1, I2)", () => {
 	it('labels a preview whose top says trust: content as content whole', async () => {
 		const made = await seed();
@@ -917,6 +997,397 @@ describe('P5-A6: what the shell cannot release', () => {
 			(each) => each.instance === 'mailfix'
 		);
 		expect(listed?.warnings.map((each) => each.code)).toContain('INSTANCE_PREVIEW_INVALID');
+	});
+
+	it('asks with a preview that leaves out an optional key the call omits, releases the call as it was given, and refuses one missing a required key (N6)', async () => {
+		const made = await seed({
+			mailfixEntry: {
+				commands: {
+					'mailfix-draft-create': { expose: { agent: true, apps: true } },
+					'mailfix-draft-send': {
+						expose: { agent: true, apps: true },
+						preview: {
+							command: 'mailfix-draft-show',
+							input: ['draft', 'revision'],
+							optional: ['revision'],
+						},
+					},
+				},
+			},
+		});
+		const { kernel } = made;
+		const server = mailfixOf(made).server;
+		const transport = mailfixOf(made).transport;
+		const through = transport.callTool.bind(transport);
+		// What the shell sends: each preview read's input and each send's, as the kernel gave them. The scenario's read
+		// takes `draft` alone and its send needs `revision`, so this server reads a send without one at the draft's
+		// current revision, as `mail-replyset-send` reads a send without `replies` as the whole set.
+		const asked: unknown[] = [];
+		const sends: unknown[] = [];
+		transport.callTool = async (tool, args, signal, meta) => {
+			const call = args as { command?: string; input?: Record<string, unknown> };
+			if (call.command === 'mailfix-draft-show') {
+				asked.push(structuredClone(call.input));
+				return through(tool, { ...call, input: { draft: call.input?.draft } }, signal, meta);
+			}
+			if (call.command === 'mailfix-draft-send') {
+				sends.push(structuredClone(call.input));
+				const shown = data<{ revision: number }>(
+					await server.execute('mailfix-draft-show', { draft: call.input?.draft })
+				);
+				const input = { revision: shown.revision, ...call.input };
+				return through(tool, { ...call, input }, signal, meta);
+			}
+			return through(tool, args, signal, meta);
+		};
+		data(await server.execute('mailfix-draft-create', { thread: 'thr_1', body: 'Hi.' }));
+
+		// Without the optional key: asked with a preview read by `draft` alone.
+		const held = await kernel.agent.call('mailfix-draft-send', { draft: 'drf_1' });
+		expect(held.error?.code, JSON.stringify(held.error)).toBe('CONFIRMATION_PENDING');
+		expect(asked).toEqual([{ draft: 'drf_1' }]);
+		const [row, ...others] = await confirmations(kernel);
+		expect(others).toEqual([]);
+		expect(row?.confirmation?.preview).toMatchObject({
+			command: 'mailfix-draft-show',
+			data: { draft: 'drf_1', revision: 1 },
+		});
+		expect(sends).toEqual([]);
+		// Confirmed: the preview is read again with the same narrowed input, its digest matches, and the call is sent as
+		// it was given, without `revision`, once and again with the token.
+		expect(
+			data(await kernel.call('notification-act', { notification: row?.id, answer: 'confirm' }))
+		).toEqual({ state: 'confirmed' });
+		expect(asked).toEqual([{ draft: 'drf_1' }, { draft: 'drf_1' }]);
+		expect(sends).toEqual([{ draft: 'drf_1' }, { draft: 'drf_1' }]);
+		expect(carried(made)).toHaveLength(1);
+		expect((await sentOf(kernel)).map((each) => each.recipients)).toHaveLength(1);
+		// The answered row keeps the call as it was given, not the preview's input.
+		const [answered, ...more] = await confirmations(kernel);
+		expect(more).toEqual([]);
+		expect(answered?.id).toBe(row?.id);
+		expect(answered?.confirmation?.answeredAt).toEqual(expect.any(Number));
+		expect(answered?.confirmation?.input).toEqual({ draft: 'drf_1' });
+
+		// With the optional key: the preview reads by both.
+		data(await server.execute('mailfix-draft-create', { thread: 'thr_1', body: 'Again.' }));
+		const both = await kernel.agent.call('mailfix-draft-send', { draft: 'drf_2', revision: 1 });
+		expect(both.error?.code, JSON.stringify(both.error)).toBe('CONFIRMATION_PENDING');
+		expect(asked.at(-1)).toEqual({ draft: 'drf_2', revision: 1 });
+
+		// Without the required `draft`: no preview is read and nothing is asked.
+		const before = asked.length;
+		const refused = await kernel.agent.call('mailfix-draft-send', { revision: 1 });
+		expect(refused.error?.code).toBe('MOUNT_APPROVAL_UNAVAILABLE');
+		expect(refused.error?.message).toContain('lacks a key the preview');
+		expect(refused.error?.suggestion).toContain('preview.optional');
+		expect(asked).toHaveLength(before);
+		expect(await confirmations(kernel)).toHaveLength(2);
+		expect(await sentOf(kernel)).toHaveLength(1);
+	});
+
+	it('keeps its words for a call that lacks a key of a preview marking none optional (N6)', async () => {
+		const made = await seed({
+			mailfixEntry: {
+				commands: {
+					'mailfix-draft-create': { expose: { agent: true, apps: true } },
+					'mailfix-draft-send': {
+						expose: { agent: true, apps: true },
+						preview: { command: 'mailfix-draft-show', input: ['draft', 'revision'] },
+					},
+				},
+			},
+		});
+		const { kernel } = made;
+		data(
+			await mailfixOf(made).server.execute('mailfix-draft-create', { thread: 'thr_1', body: 'Hi.' })
+		);
+		const refused = await kernel.agent.call('mailfix-draft-send', { draft: 'drf_1' });
+		expect(refused.error).toMatchObject({
+			code: 'MOUNT_APPROVAL_UNAVAILABLE',
+			message:
+				'The call does not name every key the preview `mailfix-draft-show` reads by, so the person could see another target; nothing was asked',
+			suggestion:
+				"Give the call every key its entry's `preview.input` lists, or correct that list in the deployment.",
+		});
+		expect(await confirmations(kernel)).toEqual([]);
+	});
+
+	/**
+	 * `mailfix` with a send that also takes a `space` and a preview that may leave it out (N6), over distinct backings: a
+	 * call that names no space reaches the mounted server, `default`, and one that names a space reaches that space's own
+	 * `mailfix`, made on first use, which holds the send and checks its token itself. A preview's data names the backing
+	 * that answered it, and `landed` reads each backing's own sent list after the fact, so a test compares the target the
+	 * person saw with the place the send really landed, not with the space the shell asked for.
+	 */
+	async function spacedSend(
+		options: {
+			entry?: Record<string, unknown>;
+			preview?: Record<string, unknown>;
+			/** Whether the preview's read declares `space` too (default true). */
+			readTakesSpace?: boolean;
+			/** Whether the held send declares `space` (default true). */
+			sendTakesSpace?: boolean;
+		} = {}
+	) {
+		const made = await seed({
+			mailfixEntry: {
+				...options.entry,
+				commands: {
+					'mailfix-draft-create': { expose: { agent: true, apps: true } },
+					'mailfix-draft-send': {
+						expose: { agent: true, apps: true },
+						preview: options.preview ?? {
+							command: 'mailfix-draft-show',
+							input: ['draft', 'space'],
+							optional: ['space'],
+						},
+					},
+				},
+			},
+		});
+		const { kernel } = made;
+		const mounted = mailfixOf(made);
+		type Backing = Pick<ReturnType<typeof mountedMailfix>, 'server' | 'transport'>;
+		const through = mounted.transport.callTool.bind(mounted.transport);
+		const backings = new Map<string, Backing>([
+			[
+				'default',
+				{ server: mounted.server, transport: { ...mounted.transport, callTool: through } },
+			],
+		]);
+		const backing = (space: unknown): [string, Backing] => {
+			const name = typeof space === 'string' ? space : 'default';
+			const found = backings.get(name) ?? mountedMailfix();
+			backings.set(name, found);
+			return [name, found];
+		};
+		/** Each preview read, by the backing that answered it, and each send the shell made, held or not. */
+		const reads: string[] = [];
+		let sendCalls = 0;
+		mounted.transport.callTool = async (tool, args, signal, meta) => {
+			if (tool === 'afd-detail') {
+				const answer = await through(tool, args, signal, meta);
+				const body = structuredClone(answer.structuredContent) as {
+					data: Array<{ name?: string; inputSchema?: { properties?: Record<string, unknown> } }>;
+				};
+				for (const each of body.data) {
+					const properties = each.inputSchema?.properties;
+					const takes =
+						(each.name === 'mailfix-draft-send' && options.sendTakesSpace !== false) ||
+						(each.name === 'mailfix-draft-show' && options.readTakesSpace !== false);
+					if (takes && properties) properties.space = { type: 'string' };
+				}
+				return { ...answer, structuredContent: body };
+			}
+			const call = args as { command?: string; input?: Record<string, unknown> };
+			if (call.command !== 'mailfix-draft-show' && call.command !== 'mailfix-draft-send')
+				return through(tool, args, signal, meta);
+			const { space, ...input } = call.input ?? {};
+			const [name, { transport }] = backing(space);
+			const answer = await transport.callTool(tool, { ...call, input }, signal, meta);
+			if (call.command === 'mailfix-draft-send') {
+				sendCalls += 1;
+				return answer;
+			}
+			reads.push(name);
+			const body = answer.structuredContent as { data?: Record<string, unknown> };
+			return { ...answer, structuredContent: { ...body, data: { ...body.data, space: name } } };
+		};
+		data(await kernel.call('app-instance-refresh', { instance: 'mailfix' }));
+		/** A draft in `space`'s backing, its body naming it. */
+		const draft = async (space: string, body: string) =>
+			data<{ draft: string }>(
+				await backing(space === 'default' ? undefined : space)[1].server.execute(
+					'mailfix-draft-create',
+					{ thread: 'thr_1', body: `${body} (${space})` }
+				)
+			);
+		/** What each backing's own sent list holds: each send's draft and body, where it really landed. */
+		const landed = async () => {
+			const each = await Promise.all(
+				[...backings].map(async ([name, { server }]) => {
+					const { sent } = data<{ sent: Array<{ draft: string; body: string }> }>(
+						await server.execute('mailfix-sent-list', {})
+					);
+					return [name, sent.map(({ draft, body }) => ({ draft, body }))] as const;
+				})
+			);
+			return Object.fromEntries(each.filter(([, sent]) => sent.length > 0));
+		};
+		return { kernel, draft, landed, reads, sends: () => sendCalls };
+	}
+
+	/** The one confirmation not yet answered. */
+	const unanswered = async (kernel: LoamKernel) => {
+		const open = (await confirmations(kernel)).filter(
+			(each) => each.confirmation?.answeredAt === undefined
+		);
+		expect(open).toHaveLength(1);
+		return open[0] as NotificationV1;
+	};
+
+	/** What a confirmation's preview shows: the backing it was read in, and the draft's body there. */
+	const shownOf = (row: NotificationV1) => {
+		const shown = row.confirmation?.preview?.data as {
+			draft: string;
+			space: string;
+			content: { body: string };
+		};
+		return { space: shown.space, draft: shown.draft, body: shown.content.body };
+	};
+
+	it('shows the target each form of the call is sent to, with the optional key and without it (N6)', async () => {
+		const { kernel, draft, landed } = await spacedSend();
+		// The same draft id in two backings, each with its own body, so a preview read or a send in the wrong one shows.
+		await draft('default', 'One.');
+		await draft('spc_b', 'One.');
+		await draft('default', 'Two.');
+		const forms = [
+			{ input: { draft: 'drf_1', revision: 1, space: 'spc_b' }, space: 'spc_b' },
+			{ input: { draft: 'drf_2', revision: 1 }, space: 'default' },
+		];
+		const expected: Record<string, Array<{ draft: string; body: string }>> = {};
+		for (const { input, space } of forms) {
+			const held = await kernel.agent.call('mailfix-draft-send', input);
+			expect(held.error?.code, JSON.stringify(held.error)).toBe('CONFIRMATION_PENDING');
+			const row = await unanswered(kernel);
+			const shown = shownOf(row);
+			expect(shown.space).toBe(space);
+			expect(
+				data(await kernel.call('notification-act', { notification: row.id, answer: 'confirm' }))
+			).toEqual({ state: 'confirmed' });
+			// Landed once, in the backing the person saw, as the draft the person saw there; nowhere else.
+			expected[shown.space] = [
+				...(expected[shown.space] ?? []),
+				{ draft: shown.draft, body: shown.body },
+			];
+			expect(await landed()).toEqual(expected);
+		}
+		expect(expected).toEqual({
+			spc_b: [{ draft: 'drf_1', body: 'One. (spc_b)' }],
+			default: [{ draft: 'drf_2', body: 'Two. (default)' }],
+		});
+	});
+
+	it("reads the preview in the project's pinned space when the call leaves that optional key out, so it shows the space the send reaches (N6)", async () => {
+		const { kernel, draft, landed } = await spacedSend({
+			entry: { projects: ['atlas'], space: { atlas: 'spc_atlas' } },
+		});
+		await draft('default', 'Hi.');
+		await draft('spc_atlas', 'Hi.');
+		const inAtlas = { scope: { workspace: 'personal', project: 'prj_atlas' } };
+		const held = await kernel.agent.call(
+			'mailfix-draft-send',
+			{ draft: 'drf_1', revision: 1 },
+			inAtlas
+		);
+		expect(held.error?.code, JSON.stringify(held.error)).toBe('CONFIRMATION_PENDING');
+		const row = await unanswered(kernel);
+		const shown = shownOf(row);
+		expect(shown).toEqual({ space: 'spc_atlas', draft: 'drf_1', body: 'Hi. (spc_atlas)' });
+		expect(
+			data(await kernel.call('notification-act', { notification: row.id, answer: 'confirm' }))
+		).toEqual({ state: 'confirmed' });
+		expect(await landed()).toEqual({ [shown.space]: [{ draft: shown.draft, body: shown.body }] });
+	});
+
+	/** A pinned-project call to `spacedSend`'s fixture that must be refused before any read, confirmation or send. */
+	async function refusedPinned(
+		options: Parameters<typeof spacedSend>[0],
+		expected: { message: string; suggestion: string }
+	) {
+		const { kernel, draft, landed, reads, sends } = await spacedSend({
+			entry: { projects: ['atlas'], space: { atlas: 'spc_atlas' } },
+			...options,
+		});
+		await draft('default', 'Hi.');
+		await draft('spc_atlas', 'Hi.');
+		const refused = await kernel.agent.call(
+			'mailfix-draft-send',
+			{ draft: 'drf_1' },
+			{ scope: { workspace: 'personal', project: 'prj_atlas' } }
+		);
+		expect(refused.error).toMatchObject({ code: 'MOUNT_APPROVAL_UNAVAILABLE', ...expected });
+		expect(reads).toEqual([]);
+		expect(sends()).toBe(0);
+		expect(await landed()).toEqual({});
+		expect(await confirmations(kernel)).toEqual([]);
+	}
+
+	const sendOnly = {
+		message:
+			"This project's pinned space reaches the command but not its preview `mailfix-draft-show`, so the person could see another target; nothing was asked",
+		suggestion:
+			"List `space` under the entry's `preview.input`, for a preview read that takes `space`.",
+	};
+
+	it("refuses before asking when a project's pinned space would reach the send but a preview whose `input` leaves `space` out (N6)", async () => {
+		await refusedPinned(
+			{
+				preview: {
+					command: 'mailfix-draft-show',
+					input: ['draft', 'revision'],
+					optional: ['revision'],
+				},
+			},
+			sendOnly
+		);
+	});
+
+	it("refuses before asking when a project's pinned space would reach the send but not a preview read that takes no `space` (N6)", async () => {
+		await refusedPinned(
+			{
+				preview: {
+					command: 'mailfix-draft-show',
+					input: ['draft', 'space'],
+					optional: ['space'],
+				},
+				readTakesSpace: false,
+			},
+			sendOnly
+		);
+	});
+
+	it("refuses before asking when a project's pinned space would reach the preview read but not a send that takes no `space` (N6)", async () => {
+		await refusedPinned(
+			{
+				preview: {
+					command: 'mailfix-draft-show',
+					input: ['draft', 'revision'],
+					optional: ['revision'],
+				},
+				sendTakesSpace: false,
+			},
+			{
+				message:
+					"This project's pinned space reaches the preview `mailfix-draft-show` but not its command, so the person could see another target; nothing was asked",
+				suggestion: 'Name a preview read that takes no `space`, as the command takes none.',
+			}
+		);
+	});
+
+	it("refuses a call naming another space than its project's pin as the send would, `MOUNT_SPACE_PINNED`, before asking (N6)", async () => {
+		const { kernel, draft, landed, reads, sends } = await spacedSend({
+			entry: { projects: ['atlas'], space: { atlas: 'spc_atlas' } },
+		});
+		await draft('spc_atlas', 'Hi.');
+		await draft('spc_other', 'Hi.');
+		const refused = await kernel.agent.call(
+			'mailfix-draft-send',
+			{ draft: 'drf_1', revision: 1, space: 'spc_other' },
+			{ scope: { workspace: 'personal', project: 'prj_atlas' } }
+		);
+		expect(refused.success).toBe(false);
+		expect(refused.error).toMatchObject({
+			code: 'MOUNT_SPACE_PINNED',
+			message: 'Project `atlas` is pinned to the space `spc_atlas`',
+			suggestion: 'Switch project, or drop `spaces`.',
+		});
+		expect(reads).toEqual([]);
+		expect(sends()).toBe(0);
+		expect(await landed()).toEqual({});
+		expect(await confirmations(kernel)).toEqual([]);
 	});
 
 	it("never reads a server's own top-level `changed` as the kernel's: the send runs and its confirmation ends (B2)", async () => {

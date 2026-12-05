@@ -530,6 +530,21 @@ fn p5_s9_2_shared_manifest_cases_valid_refused_app_cases_and_bundle_digest() {
             expected_code_keys(entry["refusals"].as_array().unwrap()),
             "manifest case `{name}`"
         );
+        // A `message` the case gives is pinned: the TypeScript reader gives it word for word too.
+        for expected in entry["refusals"].as_array().unwrap() {
+            let Some(message) = expected.get("message").and_then(Value::as_str) else {
+                continue;
+            };
+            let given = err.iter().find(|refusal| {
+                refusal.code == expected["code"].as_str().unwrap()
+                    && refusal.key == expected["key"].as_str().unwrap()
+            });
+            assert_eq!(
+                given.map(|refusal| refusal.message.as_str()),
+                Some(message),
+                "manifest case `{name}`"
+            );
+        }
     }
 
     // 3. Every appCase with exact (code, key) parity.

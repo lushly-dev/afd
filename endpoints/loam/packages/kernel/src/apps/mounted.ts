@@ -30,6 +30,7 @@ import {
 	pastLabelWalk,
 	previewInput,
 	previewReady,
+	previewSource,
 	previewSpecOf,
 	RELEASING,
 	type ReleasingV1,
@@ -937,7 +938,16 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 			async read(input, context, holder, signal) {
 				const read = target();
 				if (!releasableRead(read) || !read) return { ok: false, code: 'preview' };
-				const narrowed = previewInput(preview, input);
+				const held = catalogCommands.find((each) => each.name === name);
+				const source = previewSource(
+					preview,
+					read.inputSchema,
+					input,
+					(given) => (held ? pinnedFor(held, given, context) : { ok: true, input: given }),
+					(given) => pinnedFor(read, given, context)
+				);
+				if (!source.ok) return source;
+				const narrowed = previewInput(preview, source.input);
 				if (!narrowed) return { ok: false, code: 'preview-input' };
 				// A read for this confirmation alone: no release rides on it, and its hold lets it through.
 				const own = { ...context, ...(signal ? { signal } : {}) } as unknown as Record<
@@ -986,6 +996,17 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 		return failure(error);
 	}
 
+	/** The input `command` is sent with in this call's scope: its project's mapped space set on it (7.5). */
+	function pinnedFor(
+		command: CatalogCommandV1,
+		input: unknown,
+		context: CommandContext
+	): PinnedInput {
+		const { scope } = context as KernelFieldContext;
+		const slug = scope?.project && host.scope.projects.get(scope.project)?.slug;
+		return pinMountedInput(entry, slug ? { project: slug } : null, command.inputSchema, input);
+	}
+
 	async function call(
 		command: CatalogCommandV1,
 		input: unknown,
@@ -1018,12 +1039,7 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 				},
 			});
 		}
-		const pinned = pinMountedInput(
-			entry,
-			slug ? { project: slug } : null,
-			command.inputSchema,
-			input
-		);
+		const pinned = pinnedFor(command, input, context);
 		if (!pinned.ok) return pinned.result;
 		const deadline = AbortSignal.timeout(MOUNTED_CALL_DEADLINE_MS);
 		// A confirmed run's hold ends every call of it at the hold's deadline (7.2).

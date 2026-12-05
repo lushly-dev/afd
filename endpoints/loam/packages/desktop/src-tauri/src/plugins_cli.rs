@@ -9,8 +9,8 @@ use crate::keychain;
 use crate::materialize::SHELL_BUILD_ID;
 use crate::plugins::{
     PendingInstallStore, PluginHost, PluginInstallProposalV1, ServiceAction, cancel, command_text,
-    confirm, defaults_text, inspect, list_installed, policy_changes, retry_revocation,
-    rotate_token, service_action, uninstall,
+    confirm, defaults_text, inspect, list_installed, policy_changes, preview_keys,
+    retry_revocation, rotate_token, service_action, uninstall,
 };
 use crate::plugins_error::PluginError;
 use serde_json::json;
@@ -231,7 +231,7 @@ fn proposal_text(proposal: &PluginInstallProposalV1) -> String {
                 "    Approval preview: {} → {} ({})",
                 p.command,
                 p.preview_command,
-                p.input.join(", ")
+                preview_keys(p)
             );
         }
         // 7.2 on an upgrade: each change to the installed version's policy, previous → new (#2965).
@@ -561,6 +561,7 @@ mod tests {
             command: "mail-draft-send".into(),
             preview_command: "mail-draft-show".into(),
             input: vec!["draft".into()],
+            optional: Vec::new(),
         };
         let mut before = policy(false);
         before.commands = vec![ProposalCommandPolicy {

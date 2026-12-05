@@ -567,9 +567,11 @@ export const ADMITTED_KEYS: Record<string, Record<string, readonly string[]>> = 
 		"/apps/*/commands/*/effects": [],
 		"/apps/*/commands/*/preview": [
 			"command",
-			"input"
+			"input",
+			"optional"
 		],
 		"/apps/*/commands/*/preview/input": [],
+		"/apps/*/commands/*/preview/optional": [],
 		"/apps/*/boot": [
 			"title",
 			"kind",

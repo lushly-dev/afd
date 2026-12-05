@@ -1,5 +1,5 @@
 {
-	"description": "Cases for a plugin bundle's manifest (phase 5 no-terminal amendment, 4.4), run by @lushly-dev/loam-manifest's read-plugin.test.ts and meant for loam-desktop's Rust inspect (step 9c). Each case is `base` with its `patch` applied as an RFC 7386 JSON merge patch (null removes a key; an array is replaced whole). `refused` lists every refusal by code and key, in no order; `appCases` add each app's packed manifest, as much of it as the rules read. `bundleDigest` is the amendment's 7.1 digest of a bundle's files, each given by its path and its bytes' SHA-256, computed apart from either implementation. `archives` holds the `.loam-plugin` archive cases (step 9a2), described in its own `description`.",
+	"description": "Cases for a plugin bundle's manifest (phase 5 no-terminal amendment, 4.4), run by @lushly-dev/loam-manifest's read-plugin.test.ts and meant for loam-desktop's Rust inspect (step 9c). Each case is `base` with its `patch` applied as an RFC 7386 JSON merge patch (null removes a key; an array is replaced whole). `refused` lists every refusal by code and key, in no order, and, where it gives one, its `message`, which both readers must give word for word; `appCases` add each app's packed manifest, as much of it as the rules read. `bundleDigest` is the amendment's 7.1 digest of a bundle's files, each given by its path and its bytes' SHA-256, computed apart from either implementation. `archives` holds the `.loam-plugin` archive cases (step 9a2), described in its own `description`.",
 	"base": {
 		"plugin_manifest_version": 1,
 		"plugin": {
@@ -171,6 +171,22 @@
 				"engine": {
 					"mount": {
 						"views": true
+					}
+				}
+			}
+		},
+		{
+			"name": "a preview with a key a call may leave out (N6)",
+			"patch": {
+				"engine": {
+					"mount": {
+						"commands": {
+							"mail-draft-send": {
+								"preview": {
+									"optional": ["revision"]
+								}
+							}
+						}
 					}
 				}
 			}
@@ -792,6 +808,185 @@
 				{
 					"code": "DEPLOYMENT_PREVIEW_INVALID",
 					"key": "engine.mount.commands[\"mail-draft-send\"].preview.command"
+				}
+			]
+		},
+		{
+			"name": "an optional preview key that is not in input (N6)",
+			"patch": {
+				"engine": {
+					"mount": {
+						"commands": {
+							"mail-draft-send": {
+								"preview": {
+									"optional": ["thread"]
+								}
+							}
+						}
+					}
+				}
+			},
+			"refusals": [
+				{
+					"code": "DEPLOYMENT_PREVIEW_INVALID",
+					"key": "engine.mount.commands[\"mail-draft-send\"].preview.optional[0]",
+					"message": "`preview.optional` lists `thread`, which `preview.input` does not, so the preview never reads by it."
+				}
+			]
+		},
+		{
+			"name": "an optional preview key listed twice (N6)",
+			"patch": {
+				"engine": {
+					"mount": {
+						"commands": {
+							"mail-draft-send": {
+								"preview": {
+									"optional": ["revision", "revision"]
+								}
+							}
+						}
+					}
+				}
+			},
+			"refusals": [
+				{
+					"code": "DEPLOYMENT_PREVIEW_INVALID",
+					"key": "engine.mount.commands[\"mail-draft-send\"].preview.optional[1]",
+					"message": "`preview.optional` lists `revision` more than once."
+				}
+			]
+		},
+		{
+			"name": "an empty optional list (N6)",
+			"patch": {
+				"engine": {
+					"mount": {
+						"commands": {
+							"mail-draft-send": {
+								"preview": {
+									"optional": []
+								}
+							}
+						}
+					}
+				}
+			},
+			"refusals": [
+				{
+					"code": "PLUGIN_MANIFEST_INVALID",
+					"key": "engine.mount.commands[\"mail-draft-send\"].preview.optional",
+					"message": "`engine.mount.commands[\"mail-draft-send\"].preview.optional` must NOT have fewer than 1 items."
+				}
+			]
+		},
+		{
+			"name": "an optional preview key that is not a key name (N6)",
+			"patch": {
+				"engine": {
+					"mount": {
+						"commands": {
+							"mail-draft-send": {
+								"preview": {
+									"optional": ["re vision"]
+								}
+							}
+						}
+					}
+				}
+			},
+			"refusals": [
+				{
+					"code": "PLUGIN_MANIFEST_INVALID",
+					"key": "engine.mount.commands[\"mail-draft-send\"].preview.optional[0]",
+					"message": "`engine.mount.commands[\"mail-draft-send\"].preview.optional[0]` must match pattern \"^[A-Za-z_][A-Za-z0-9_]{0,63}$\"."
+				}
+			]
+		},
+		{
+			"name": "an optional preview key that is not a string (N6)",
+			"patch": {
+				"engine": {
+					"mount": {
+						"commands": {
+							"mail-draft-send": {
+								"preview": {
+									"optional": [7]
+								}
+							}
+						}
+					}
+				}
+			},
+			"refusals": [
+				{
+					"code": "PLUGIN_MANIFEST_INVALID",
+					"key": "engine.mount.commands[\"mail-draft-send\"].preview.optional[0]",
+					"message": "`engine.mount.commands[\"mail-draft-send\"].preview.optional[0]` must be string."
+				}
+			]
+		},
+		{
+			"name": "an optional list of 17 keys (N6)",
+			"patch": {
+				"engine": {
+					"mount": {
+						"commands": {
+							"mail-draft-send": {
+								"preview": {
+									"optional": [
+										"k0",
+										"k1",
+										"k2",
+										"k3",
+										"k4",
+										"k5",
+										"k6",
+										"k7",
+										"k8",
+										"k9",
+										"k10",
+										"k11",
+										"k12",
+										"k13",
+										"k14",
+										"k15",
+										"k16"
+									]
+								}
+							}
+						}
+					}
+				}
+			},
+			"refusals": [
+				{
+					"code": "PLUGIN_MANIFEST_INVALID",
+					"key": "engine.mount.commands[\"mail-draft-send\"].preview.optional",
+					"message": "`engine.mount.commands[\"mail-draft-send\"].preview.optional` must NOT have more than 16 items."
+				}
+			]
+		},
+		{
+			"name": "every preview key optional (N6)",
+			"patch": {
+				"engine": {
+					"mount": {
+						"commands": {
+							"mail-draft-send": {
+								"preview": {
+									"optional": ["draft", "revision"]
+								}
+							}
+						}
+					}
+				}
+			},
+			"refusals": [
+				{
+					"code": "DEPLOYMENT_PREVIEW_INVALID",
+					"key": "engine.mount.commands[\"mail-draft-send\"].preview.optional",
+					"message": "`preview.optional` lists every key of `preview.input`, so a call that gives none of them would read a preview tied to nothing it names."
 				}
 			]
 		},

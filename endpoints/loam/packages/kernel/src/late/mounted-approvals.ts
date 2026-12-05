@@ -112,18 +112,32 @@ export function createMountedApprovals(deps: MountedApprovalsDeps) {
 	): Promise<AskedPreviewV1 | CommandResult<never>> {
 		const read = await release.read(input, context, holder, signal);
 		if (!read.ok) {
+			// A call its project's pin refuses (7.5): refused as the send would refuse it, its own code and suggestion.
+			if (read.result) return read.result;
 			return unavailable(
 				read.code === 'preview-input'
-					? `The call does not name every key the preview \`${release.preview.command}\` reads by, so the person could see another target; nothing was asked`
-					: read.code === 'server'
-						? // The server's own code is its choice, so it is never quoted in the shell's words (#2137).
-							`The preview \`${release.preview.command}\` was refused by its server, so nothing was asked`
-						: `The preview \`${release.preview.command}\` could not be read (${read.code}), so nothing was asked`,
+					? release.preview.optional
+						? `The call lacks a key the preview \`${release.preview.command}\` requires, so the person could see another target; nothing was asked`
+						: `The call does not name every key the preview \`${release.preview.command}\` reads by, so the person could see another target; nothing was asked`
+					: read.code === 'preview-pinned'
+						? `This project's pinned space reaches the command but not its preview \`${release.preview.command}\`, so the person could see another target; nothing was asked`
+						: read.code === 'preview-pinned-read'
+							? `This project's pinned space reaches the preview \`${release.preview.command}\` but not its command, so the person could see another target; nothing was asked`
+							: read.code === 'server'
+								? // The server's own code is its choice, so it is never quoted in the shell's words (#2137).
+									`The preview \`${release.preview.command}\` was refused by its server, so nothing was asked`
+								: `The preview \`${release.preview.command}\` could not be read (${read.code}), so nothing was asked`,
 				read.code === 'preview-input'
-					? "Give the call every key its entry's `preview.input` lists, or correct that list in the deployment."
-					: read.code === 'server'
-						? "Check at the server why it refused the preview's read, or name another read as the entry's preview."
-						: 'Check that the instance is running and the preview names a read of it, then call again.'
+					? release.preview.optional
+						? "Give the call every key its entry's `preview.input` lists and `preview.optional` does not, or correct those lists in the deployment."
+						: "Give the call every key its entry's `preview.input` lists, or correct that list in the deployment."
+					: read.code === 'preview-pinned'
+						? "List `space` under the entry's `preview.input`, for a preview read that takes `space`."
+						: read.code === 'preview-pinned-read'
+							? 'Name a preview read that takes no `space`, as the command takes none.'
+							: read.code === 'server'
+								? "Check at the server why it refused the preview's read, or name another read as the entry's preview."
+								: 'Check that the instance is running and the preview names a read of it, then call again.'
 			);
 		}
 		const { data, labels, command } = read.read;

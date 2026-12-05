@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { readDeployment } from './read-deployment.js';
 import { readProjection } from './read-projection.js';
@@ -105,7 +106,9 @@ const withEntry = (id: string, entry: Record<string, unknown>) => ({
 });
 const mounted = { app: 'umbel', package: './apps/umbel', audience: 'person' };
 
-function refusalsOf(json: unknown): { code: string; key: string; suggestion: string }[] {
+function refusalsOf(
+	json: unknown
+): { code: string; key: string; message: string; suggestion: string }[] {
 	const read = readDeployment(json);
 	return read.ok ? [] : read.refusals;
 }
@@ -428,6 +431,80 @@ describe('readDeployment', () => {
 			expect(refusal?.suggestion).toMatch(/\S/);
 		});
 
+		describe("a preview's optional keys (N6)", () => {
+			const withOptional = (optional: unknown, version = 4) => ({
+				...v4({
+					approvals: 'shell',
+					commands: {
+						'work-draft-send': {
+							preview: { command: 'work-draft-show', input: ['draft', 'revision'], optional },
+						},
+					},
+				}),
+				deployment_version: version,
+			});
+
+			it.each([4, 5])('reads keys of input a call may leave out, in version %i', (version) => {
+				const read = readDeployment(withOptional(['revision'], version));
+				expect(read.ok ? [] : read.refusals).toEqual([]);
+				if (read.ok) {
+					expect(read.deployment.apps.work).toMatchObject({
+						commands: {
+							'work-draft-send': {
+								preview: { input: ['draft', 'revision'], optional: ['revision'] },
+							},
+						},
+					});
+				}
+			});
+
+			it.each([
+				[
+					'a key that is not in input',
+					['revision', 'thread'],
+					'DEPLOYMENT_PREVIEW_INVALID',
+					'apps.work.commands["work-draft-send"].preview.optional[1]',
+					'`thread`',
+				],
+				[
+					'a key listed twice',
+					['revision', 'revision'],
+					'DEPLOYMENT_PREVIEW_INVALID',
+					'apps.work.commands["work-draft-send"].preview.optional[1]',
+					'`revision`',
+				],
+				[
+					'every key of input',
+					['revision', 'draft'],
+					'DEPLOYMENT_PREVIEW_INVALID',
+					'apps.work.commands["work-draft-send"].preview.optional',
+					'every key of `preview.input`',
+				],
+				[
+					'an empty list',
+					[],
+					'DEPLOYMENT_INVALID',
+					'apps.work.commands["work-draft-send"].preview.optional',
+					undefined,
+				],
+				[
+					'a key that is not a key name',
+					['re vision'],
+					'DEPLOYMENT_INVALID',
+					'apps.work.commands["work-draft-send"].preview.optional[0]',
+					undefined,
+				],
+			])('refuses %s, naming it, with a suggestion', (_name, optional, code, key, named) => {
+				const refusals = refusalsOf(withOptional(optional));
+				const refusal = refusals.find((candidate) => candidate.key === key);
+				expect(refusal?.code, JSON.stringify(refusals)).toBe(code);
+				expect(refusal?.suggestion).toMatch(/\S/);
+				if (named) expect(refusal?.message).toContain(named);
+				// One refusal for one key out of place: the key in input is not refused with it.
+				expect(refusals.filter((each) => each.key.includes('.optional'))).toHaveLength(1);
+			});
+		});
+
 		it('reads a native entry naming approvals as a mounted one, which says whom it serves', () => {
 			const native = readDeployment({
 				deployment_version: 4,
@@ -568,6 +645,53 @@ describe('readProjection', () => {
 		const read = readProjection({ ...EMPTY, apps: [app, app] });
 		expect(read.ok).toBe(false);
 		if (!read.ok) expect(read.refusals[0]?.key).toBe('apps[1].instance');
+	});
+
+	describe("a preview's optional keys (N6), on the desktop's golden deployment.json", () => {
+		const golden = JSON.parse(
+			readFileSync(
+				new URL('../test/fixtures/desktop-projection-golden.json', import.meta.url),
+				'utf8'
+			)
+		) as {
+			expected: {
+				deployment: {
+					apps: Array<{ instance: string; commands?: Record<string, { preview?: object }> }>;
+				};
+			};
+		};
+		const withOptional = (optional: unknown) => {
+			const deployment = structuredClone(golden.expected.deployment);
+			const send = deployment.apps.find((app) => app.instance === 'mail')?.commands?.[
+				'mail-draft-send'
+			];
+			if (!send?.preview) throw new Error('the golden mail entry previews its send');
+			send.preview = { ...send.preview, optional };
+			return deployment;
+		};
+		const at = 'apps[1].commands["mail-draft-send"].preview.optional';
+
+		it('reads a preview that marks a key of its input optional', () => {
+			const read = readProjection(withOptional(['revision']));
+			expect(read.ok ? [] : read.refusals).toEqual([]);
+		});
+
+		it.each([
+			['one valid key and one unknown key', ['revision', 'thread'], `${at}[1]`],
+			['a key listed twice', ['revision', 'revision'], `${at}[1]`],
+			['every key of input', ['draft', 'revision'], at],
+		])(
+			'refuses the whole declaration for %s, rather than reading part of it',
+			(_name, optional, key) => {
+				const read = readProjection(withOptional(optional));
+				expect(read.ok).toBe(false);
+				if (read.ok) return;
+				expect(read.refusals.map(({ code, key }) => [code, key])).toEqual([
+					['DEPLOYMENT_PREVIEW_INVALID', key],
+				]);
+				expect(read.refusals[0]?.suggestion).toMatch(/\S/);
+			}
+		);
 	});
 });
 
