@@ -1,7 +1,7 @@
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type CliIO, runCli } from './cli.js';
 
@@ -77,7 +77,8 @@ describe('specimen serve', () => {
 		).toBe(0);
 		expect(serve).toHaveBeenCalledWith(
 			expect.objectContaining({
-				root: '/project',
+				// The CLI resolves --root, which on Windows puts a drive before /project (#4237).
+				root: resolve('/project'),
 				configFile: 'bench.json',
 				port: 4100,
 				host: '::1',
