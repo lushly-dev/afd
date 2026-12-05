@@ -371,6 +371,8 @@ export async function serveDeployment(options: {
 	 * carry `Secure`. `config` names `[identity]` itself. Open pages with `launchForDevHost({ spki })`.
 	 */
 	authHost?: Omit<TestAuthHostOptions, 'origin' | 'path'>;
+	/** Phase 7 spike 0a (throwaway): a header policy for a path on the sandbox origin, in place of the default. */
+	sandboxPolicy?: (path: string, sandbox: string, shell: string) => string | undefined;
 }): Promise<DeploymentSite> {
 	const directory = await mkdtemp(join(tmpdir(), 'loam-deployment-'));
 	const tls = options.authHost ? await localhostCertificate(directory) : undefined;
@@ -385,9 +387,11 @@ export async function serveDeployment(options: {
 		? await serveDirectory(out, {
 				only: '/sandbox/',
 				headers: (path) => ({
-					'content-security-policy': isCopilotFramePath(path)
-						? copilotFramePolicy(sandboxOrigin, shellOrigin)
-						: `frame-ancestors ${shellOrigin}`,
+					'content-security-policy':
+						options.sandboxPolicy?.(path, sandboxOrigin, shellOrigin) ??
+						(isCopilotFramePath(path)
+							? copilotFramePolicy(sandboxOrigin, shellOrigin)
+							: `frame-ancestors ${shellOrigin}`),
 				}),
 			})
 		: undefined;

@@ -43,6 +43,24 @@ pub fn copilot_policy() -> String {
     )
 }
 
+/// Phase 7 spike 0a (throwaway, never merged): a candidate outside-view frame's path and policy (D189), modelled on
+/// the copilot's, with styles from its own path and `data:` fonts.
+const OUTSIDE_PATH: &str = "sandbox/outside/";
+const OUTSIDE_BARE_PATH: &str = "sandbox/outside-bare/";
+
+pub fn outside_policy(path: &str, styles: bool) -> String {
+    let origin = sandbox_origin();
+    let styles = if styles {
+        format!("style-src {origin}/{path}; font-src data:; ")
+    } else {
+        String::new()
+    };
+    format!(
+        "default-src 'none'; script-src {origin}/{path}; worker-src blob:; connect-src 'none'; {styles}frame-ancestors {}",
+        shell_origin()
+    )
+}
+
 const FRAME_ANCESTORS_NONE: &str = "frame-ancestors 'none'";
 const INERT_POLICY: &str = "sandbox; default-src 'none'; frame-ancestors 'none'";
 
@@ -793,6 +811,10 @@ pub fn serve(
     let shell_page = !sandbox && (name == "index.html" || name == "404.html");
     let policy = if sandbox && name.starts_with(COPILOT_PATH) {
         copilot_policy()
+    } else if sandbox && name.starts_with(OUTSIDE_PATH) {
+        outside_policy(OUTSIDE_PATH, true)
+    } else if sandbox && name.starts_with(OUTSIDE_BARE_PATH) {
+        outside_policy(OUTSIDE_BARE_PATH, false)
     } else if sandbox {
         // No request of the proxy's own, and so no IPC, whatever its page's <meta> says: a header and a <meta>
         // policy both apply, and a view's srcdoc document inherits it (10.2).
