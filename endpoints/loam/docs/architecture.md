@@ -409,8 +409,9 @@ sequenceDiagram
   `run-stop`, `run-share`; `automation-create`, `automation-list`,
   `automation-delete`; `autonomy-get`, `autonomy-list`, `autonomy-set`,
   `approval-metrics-get`; `pack-install`, `pack-list`, `pack-remove`;
-  `app-create`, `app-draft-write`, `app-check`, `app-preview`,
-  `app-publish`, `app-version-list`, `app-export`, `app-usage-get`.
+  `draft-create`, `draft-file-write`, `draft-check`, `draft-preview`,
+  `draft-publish`, `app-version-list`, `app-export`, `app-usage-get`
+  (D190; the full list is the phase 7 specification's 5.2 and 9).
   Mutations declare `mutation`, `undo` and, where consequential, an approval
   policy.
 - **Scope.** Every command carries the scope: the workspace and, when one is
@@ -717,8 +718,9 @@ flowchart TD
 
 - **Building inside the shell.** The builder agent's capability is the
   registry and the grants, never a terminal; every build step is a
-  journaled command under the autonomy policy; drafts run sandboxed until a
-  person promotes them; team publication needs an owner's approval; a
+  journaled command under the autonomy policy; drafts and workspace apps
+  run sandboxed as the `worker` kind, and native code comes only from a
+  repository and the deployer (D190, D192); team publication needs an owner's approval; a
   published artifact is versioned and revocable.
 - **Where `provider` mode is enforced** (the [phase 3 specification](phases/3-identity/spec.md)'s
   2.5): the provider, the hosted server's MCP handler and its kernel, and the mount relay hold the

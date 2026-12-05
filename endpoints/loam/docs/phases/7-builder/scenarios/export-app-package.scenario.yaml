@@ -1,0 +1,28 @@
+# Draft JTBD scenario for Loam's phase 7 specification, written before the commands. Needs Loam's
+# runner (tag loam-runner) and the seed its seed: tag names (see seeds/). The data is invented.
+# Lists are asserted by index ('0'). Seed p7-self.
+name: Take an app into a repository
+description: >-
+  When an app outgrows the builder, I want to export a version as a package the repository workflow
+  accepts, so that a developer can carry it on with the usual tools.
+job: export-app-package
+tags: [loam-runner, 'seed:p7-self']
+steps:
+  - description: The published version as a package
+    command: app-export
+    input: { app: readinglog, version: 1.0.0 }
+    expect:
+      success: true
+      data:
+        package:
+          name: readinglog-1.0.0.loam-app.zip
+          files: [loam-app.toml, app-manifest.json, app.js, CHANGELOG.md]
+          digest: { matches: '^sha256:' }
+  - description: A version that does not exist is refused, with the way to find one
+    command: app-export
+    input: { app: readinglog, version: 2.0.0 }
+    expect:
+      success: false
+      error:
+        code: APP_VERSION_NOT_FOUND
+        suggestion: { contains: app-version-list }

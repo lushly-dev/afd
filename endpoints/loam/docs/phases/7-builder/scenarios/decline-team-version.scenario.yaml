@@ -1,0 +1,33 @@
+# Draft JTBD scenario for Loam's phase 7 specification, written before the commands. Needs Loam's
+# runner (tag loam-runner) and the seed its seed: tag names (see seeds/). The data is invented.
+# Lists are asserted by index ('0'). Seed p7-pending: Ben's seedswap 1.0.0 offered to the team.
+name: Decline an app, saying why
+description: >-
+  When a colleague offers an app I should not approve, I want to decline it with a reason they see,
+  so that they know what to change, and a decided version cannot be decided again.
+job: decline-team-version
+tags: [loam-runner, 'seed:p7-pending']
+steps:
+  - description: Ada declines it with a reason
+    command: app-version-decline
+    input: { app: seedswap, version: 1.0.0, reason: It stores addresses; keep only first names }
+    expect:
+      success: true
+      data:
+        version: { state: declined, decision: { kind: declined, by: per_ada } }
+  - description: A decided version cannot be approved afterwards
+    command: app-version-approve
+    input: { app: seedswap, version: 1.0.0 }
+    expect:
+      success: false
+      error:
+        code: APP_VERSION_NOT_PENDING
+        suggestion: { contains: app-version-list }
+  - description: "[person: per_ben] Ben sees the reason"
+    command: app-version-list
+    input: { app: seedswap }
+    expect:
+      success: true
+      data:
+        versions:
+          '0': { state: declined, decision: { reason: { contains: first names } } }

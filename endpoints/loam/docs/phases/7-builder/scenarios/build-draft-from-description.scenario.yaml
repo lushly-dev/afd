@@ -1,0 +1,46 @@
+# Draft JTBD scenario for Loam's phase 7 specification, written before the commands. Needs Loam's
+# runner (tag loam-runner) and the seed its seed: tag names (see seeds/). The data is invented.
+# Lists are asserted by index ('0'). The builder's model is the test provider, playing the script a message names
+# (script:<name>); script build-readinglog writes the files through the builder's tools.
+name: Build a small app by describing it
+description: >-
+  When I need a small app and have no repository, I want to describe it to the copilot and get a
+  draft in my workspace that passes the check, so that I have something working to try.
+job: build-draft-from-description
+tags: [slice, loam-runner, 'seed:p7-base']
+steps:
+  - description: I start a session with the builder
+    command: copilot-session-start
+    input: { title: Reading log, agent: 'shell/builder' }
+    expect:
+      success: true
+  - description: I describe the app; the builder creates a draft, writes it and checks it
+    command: copilot-message-send
+    input: { session: "${{ steps[0].data.session.id }}", text: "script:build-readinglog" }
+    expect:
+      success: true
+      data:
+        turn:
+          state: done
+          calls:
+            '0': { command: draft-create, outcome: ok }
+            '1': { command: draft-file-write, outcome: ok }
+            '2': { command: draft-file-write, outcome: ok }
+            '3': { command: draft-check, outcome: ok }
+  - description: The draft is mine, holds its two files and passed its last check
+    command: draft-list
+    input: {}
+    expect:
+      success: true
+      data:
+        drafts:
+          '0': { app: readinglog, state: checked, files: 2, check: { ok: true } }
+          '1': { notExists: true }
+  - description: "[person: per_ben] Nobody else sees it"
+    command: draft-list
+    input: {}
+    expect:
+      success: true
+      data:
+        drafts:
+          '0': { notExists: true }

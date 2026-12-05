@@ -1,0 +1,59 @@
+# Draft JTBD scenario for Loam's phase 7 specification, written before the commands. Needs Loam's
+# runner (tag loam-runner) and the seed its seed: tag names (see seeds/). The data is invented.
+# Lists are asserted by index ('0').
+name: Keep a working version while I change the draft
+description: >-
+  When a draft works, I want to publish it to myself as a version with a changelog, so that it is
+  in my rail and keeps working while the builder changes the draft.
+job: publish-to-self
+tags: [slice, loam-runner, 'seed:p7-base']
+steps:
+  - description: A draft that passes its check
+    command: draft-create
+    input: { title: Reading log }
+    expect:
+      success: true
+  - command: draft-check
+    input: { draft: "${{ steps[0].data.draft.id }}" }
+    expect:
+      success: true
+      data: { ok: true }
+  - description: A file changed after the check
+    command: draft-file-write
+    input: { draft: "${{ steps[0].data.draft.id }}", path: readme.md, content: A list of what I read. }
+    expect:
+      success: true
+  - description: Publishing what was not checked is refused
+    command: draft-publish
+    input: { draft: "${{ steps[0].data.draft.id }}", audience: self, changelog: First version }
+    expect:
+      success: false
+      error:
+        code: DRAFT_CHECK_STALE
+        suggestion: { contains: draft-check }
+  - command: draft-check
+    input: { draft: "${{ steps[0].data.draft.id }}" }
+    expect:
+      success: true
+      data: { ok: true }
+  - description: Published to me alone, as its manifest's version
+    command: draft-publish
+    input: { draft: "${{ steps[0].data.draft.id }}", audience: self, changelog: First version }
+    expect:
+      success: true
+      data:
+        version: { app: readinglog, version: 0.1.0, audience: self, state: published, installed: true }
+  - description: It is installed for me and runs as a sandboxed app
+    command: app-get
+    input: { instance: readinglog }
+    expect:
+      success: true
+      data: { state: ready, kind: worker, trust: sandboxed }
+  - description: The same version cannot be published twice
+    command: draft-publish
+    input: { draft: "${{ steps[0].data.draft.id }}", audience: self, changelog: Again }
+    expect:
+      success: false
+      error:
+        code: APP_VERSION_EXISTS
+        suggestion: { contains: version }

@@ -1,0 +1,38 @@
+# Draft JTBD scenario for Loam's phase 7 specification, written before the commands. Needs Loam's
+# runner (tag loam-runner) and the seed its seed: tag names (see seeds/). The data is invented.
+# Lists are asserted by index ('0'). Seed p7-installed: seedswap 1.0.0 approved and installed by Ada and Ben.
+# A second running browser is P7-B4's.
+name: Revoke an app that turned out to be wrong
+description: >-
+  When an approved app turns out to be wrong, I want to revoke that version, so that it stops
+  running for everyone and nobody can install it again.
+job: revoke-team-version
+tags: [loam-runner, 'seed:p7-installed']
+steps:
+  - description: "[agent] No agent revokes a version"
+    command: app-version-revoke
+    input: { app: seedswap, version: 1.0.0, reason: test }
+    expect:
+      success: false
+      error:
+        code: HUMAN_REQUIRED
+  - description: Ada revokes it with a reason
+    command: app-version-revoke
+    input: { app: seedswap, version: 1.0.0, reason: Shows other people's addresses }
+    expect:
+      success: true
+      data:
+        version: { state: revoked, decision: { kind: revoked, by: per_ada } }
+  - description: "[person: per_ben] It no longer runs for Ben, and says why"
+    command: app-get
+    input: { instance: seedswap }
+    expect:
+      success: true
+      data: { state: refused }
+  - description: Nobody can install it again
+    command: app-install
+    input: { app: seedswap, version: 1.0.0 }
+    expect:
+      success: false
+      error:
+        code: APP_VERSION_REVOKED

@@ -1,0 +1,64 @@
+# Draft JTBD scenario for Loam's phase 7 specification, written before the commands. Needs Loam's
+# runner (tag loam-runner) and the seed its seed: tag names (see seeds/). The data is invented.
+# Lists are asserted by index ('0'). Milestone D. Seed p7-d: readinglog 1.0.0 declares the event
+# readinglog-finished; seedswap 1.0.0, installed, marks seedswap-offer as an action and
+# seedswap-clear not.
+name: Run a command when something happens
+description: >-
+  When one app's event should lead to another app's command, I want to say so once as an
+  automation, so that it runs as me, under my autonomy settings, without my doing it each time.
+job: automate-on-event
+tags: [loam-runner, 'seed:p7-d']
+steps:
+  - description: An automation from one app's event to another app's action
+    command: automation-create
+    input:
+      title: Offer seeds of what I finish
+      trigger: { app: readinglog, event: readinglog-finished }
+      action: { app: seedswap, command: seedswap-offer, input: { seed: "${{ event.title }}" } }
+    expect:
+      success: true
+      data:
+        automation:
+          id: { matches: '^aut_' }
+          creator: per_ada
+          state: active
+  - description: A command not marked as an action is refused
+    command: automation-create
+    input:
+      title: Clear on finish
+      trigger: { app: readinglog, event: readinglog-finished }
+      action: { app: seedswap, command: seedswap-clear, input: {} }
+    expect:
+      success: false
+      error:
+        code: AUTOMATION_ACTION_INVALID
+        suggestion: { contains: action }
+  - description: The event fires
+    command: readinglog-finish
+    input: { title: Sweet peas }
+    expect:
+      success: true
+  - description: The run is recorded once
+    command: automation-list
+    input: {}
+    expect:
+      success: true
+      data:
+        automations:
+          '0': { title: Offer seeds of what I finish, lastRun: { outcome: ok } }
+  - description: "[agent] An agent may not create an automation"
+    command: automation-create
+    input:
+      title: Agent's own
+      trigger: { app: readinglog, event: readinglog-finished }
+      action: { app: seedswap, command: seedswap-offer, input: {} }
+    expect:
+      success: false
+      error:
+        code: HUMAN_REQUIRED
+  - description: I delete it
+    command: automation-delete
+    input: { automation: "${{ steps[0].data.automation.id }}" }
+    expect:
+      success: true

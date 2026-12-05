@@ -1,0 +1,36 @@
+# Draft JTBD scenario for Loam's phase 7 specification, written before the commands. Needs Loam's
+# runner (tag loam-runner) and the seed its seed: tag names (see seeds/). The data is invented.
+# Lists are asserted by index ('0').
+name: Throw a draft away
+description: >-
+  When a draft is not worth keeping, I want to delete it and its preview, so that nothing of it is
+  left in my workspace; and nobody else may delete mine.
+job: discard-draft
+tags: [loam-runner, 'seed:p7-base']
+steps:
+  - description: "[person: per_ben] Ben's draft"
+    command: draft-create
+    input: { title: Scratch }
+    expect:
+      success: true
+  - description: Ada cannot see it, so she cannot delete it
+    command: draft-delete
+    input: { draft: "${{ steps[0].data.draft.id }}" }
+    expect:
+      success: false
+      error:
+        code: DRAFT_NOT_FOUND
+        suggestion: { contains: draft-list }
+  - description: "[person: per_ben] Ben deletes it"
+    command: draft-delete
+    input: { draft: "${{ steps[0].data.draft.id }}" }
+    expect:
+      success: true
+  - description: "[person: per_ben] It is gone"
+    command: draft-list
+    input: {}
+    expect:
+      success: true
+      data:
+        drafts:
+          '0': { notExists: true }

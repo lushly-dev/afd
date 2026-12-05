@@ -1,0 +1,33 @@
+# Draft JTBD scenario for Loam's phase 7 specification, written before the commands. Needs Loam's
+# runner (tag loam-runner) and the seed its seed: tag names (see seeds/). The data is invented.
+# Lists are asserted by index ('0'). Seed p7-base. The files are an exported package's, as the chrome
+# reads them from a .loam-app.zip.
+name: Carry on in the builder from a package
+description: >-
+  When a developer hands me an exported package, I want to open it as a draft, so that I can keep
+  changing it in the builder; and a package of trusted code is refused, since the shell cannot hold it.
+job: import-app-package
+tags: [loam-runner, 'seed:p7-base']
+steps:
+  - description: An exported worker package becomes my draft
+    command: draft-import
+    input:
+      package:
+        files:
+          app-manifest.json: '{"manifest_version":5,"protocol":1,"afd_contract":"1.0","plugin":{"id":"herbs","title":"Herbs","version":"1.2.0","description":"What to sow when.","kind":"worker","domains":["herbs"]},"worker":{"entry":"app.js"},"grants":[{"name":"store","reason":"Keeps the herbs."}],"commands":[],"ui":{"surfaces":{"main":{"render":"remote"}}}}'
+          app.js: 'loam.defineWorkerApp({ handlers: {}, surfaces: { main(view) { view.render(({ el }) => el("p", {}, ["Herbs"])); } } });'
+    expect:
+      success: true
+      data:
+        draft: { app: herbs, state: editing, from: { app: herbs, version: 1.2.0 } }
+  - description: A native app's package is refused
+    command: draft-import
+    input:
+      package:
+        files:
+          app-manifest.json: '{"manifest_version":2,"protocol":1,"plugin":{"id":"garden","title":"Garden","version":"1.0.0","description":"Beds.","kind":"native","domains":["garden"]},"native":{"entry":"dist/native.js"}}'
+    expect:
+      success: false
+      error:
+        code: DRAFT_KIND_INVALID
+        suggestion: { contains: worker }

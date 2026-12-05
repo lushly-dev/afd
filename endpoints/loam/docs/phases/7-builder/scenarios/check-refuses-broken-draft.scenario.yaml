@@ -1,0 +1,58 @@
+# Draft JTBD scenario for Loam's phase 7 specification, written before the commands. Needs Loam's
+# runner (tag loam-runner) and the seed its seed: tag names (see seeds/). The data is invented.
+# Lists are asserted by index ('0').
+name: Be told what is wrong with a draft
+description: >-
+  When a draft has a mistake, I want the check to name it and say how to fix it, and publishing to
+  be refused until it passes, so that a broken app never reaches anyone.
+job: check-refuses-broken-draft
+tags: [slice, loam-runner, 'seed:p7-base']
+steps:
+  - description: A draft may not take the id of an app the deployment already has
+    command: draft-create
+    input: { title: Tally }
+    expect:
+      success: false
+      error:
+        code: APP_ID_TAKEN
+        suggestion: { contains: app }
+  - description: A draft
+    command: draft-create
+    input: { title: Reading log }
+    expect:
+      success: true
+  - description: Its manifest is replaced with a valid one that also asks for network access
+    command: draft-file-write
+    input:
+      draft: "${{ steps[1].data.draft.id }}"
+      path: app-manifest.json
+      content: '{"manifest_version":5,"protocol":1,"afd_contract":"1.0","plugin":{"id":"readinglog","title":"Reading log","version":"0.1.0","description":"Books to read and books read.","kind":"worker","domains":["readinglog"]},"worker":{"entry":"app.js"},"grants":[{"name":"store","reason":"Keeps the list."},{"name":"http","reason":"Looks up covers.","required":false}],"commands":[{"name":"readinglog-hello","title":"Say hello","description":"Say hello from the Reading log app.","category":"readinglog","effects":["inspect"],"input_schema":{"type":"object","properties":{},"additionalProperties":false}}],"ui":{"surfaces":{"main":{"render":"remote"}}}}'
+    expect:
+      success: true
+  - description: The check names the one refusal and the way forward
+    command: draft-check
+    input: { draft: "${{ steps[1].data.draft.id }}" }
+    expect:
+      success: true
+      data:
+        ok: false
+        refusals:
+          '0':
+            code: WORKER_GRANT_REFUSED
+            suggestion: { contains: http }
+          '1': { notExists: true }
+  - description: Publishing is refused while the last check failed
+    command: draft-publish
+    input: { draft: "${{ steps[1].data.draft.id }}", audience: self, changelog: First version }
+    expect:
+      success: false
+      error:
+        code: DRAFT_CHECK_FAILED
+        suggestion: { contains: draft-check }
+  - description: A file outside the draft's own paths is refused before it is written
+    command: draft-file-write
+    input: { draft: "${{ steps[1].data.draft.id }}", path: ../escape.js, content: '' }
+    expect:
+      success: false
+      error:
+        code: DRAFT_PATH_INVALID

@@ -1,0 +1,49 @@
+# Draft JTBD scenario for Loam's phase 7 specification, written before the commands. Needs Loam's
+# runner (tag loam-runner) and the seed its seed: tag names (see seeds/). The data is invented.
+# Lists are asserted by index ('0'). Seed p7-installed: seedswap installed by Ada and Ben. The [scope:]
+# directive runs a step in the project prj_allotment instead of the workspace.
+name: See where an app's commands are used
+description: >-
+  When I decide what UI an app needs next, I want to see which of its commands run and from where,
+  so that UI is built where it is used; and see only my own activity unless I am an owner asking.
+job: see-where-commands-run
+tags: [loam-runner, 'seed:p7-installed']
+steps:
+  - description: A command run from the palette
+    command: seedswap-offer
+    input: { seed: Borlotti }
+    expect:
+      success: true
+  - description: "[agent] The same command run by an agent"
+    command: seedswap-offer
+    input: { seed: Chard }
+    expect:
+      success: true
+  - description: "[scope: prj_allotment] Once in a project"
+    command: seedswap-offer
+    input: { seed: Leek }
+    expect:
+      success: true
+  - description: "[person: per_ben] And once by Ben"
+    command: seedswap-offer
+    input: { seed: Kale }
+    expect:
+      success: true
+  - description: My own use in the workspace, each interface apart
+    command: app-usage-get
+    input: { app: seedswap }
+    expect:
+      success: true
+      data:
+        people: me
+        commands:
+          '0': { command: seedswap-offer, total: 2, interfaces: { palette: 1, agent: 1 } }
+  - description: As an owner, everyone's in the workspace; the project's call is not here
+    command: app-usage-get
+    input: { app: seedswap, people: all }
+    expect:
+      success: true
+      data:
+        people: all
+        commands:
+          '0': { command: seedswap-offer, total: 3 }

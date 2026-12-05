@@ -1091,6 +1091,8 @@ export type ResourceLinkV2 =
 
 ### 9.5 Specialists, delegations under a budget, confirmation groups, agent members and provider swap (step 11)
 
+> **Amended by D193** (owner, 2026-12-05, [#4287](https://github.com/lushly-dev/afd/pull/4287)): beside packs' specialists, phase 7 adds one **shell agent**, `shell/builder`, declared in the kernel's code with a fixed list of shell-command tools, enforced on the trusted host as a specialist's are. It is reachable as a session's primary agent and as `delegate__shell__builder` ([phase 7's 8.1](../7-builder/spec.md#81-what-it-is)). 9.6's pack rules are unchanged for packs.
+
 Step 11 closes four Milestone B items that share the copilot's execution loop and trust boundary: app-contributed specialists delegated under a kernel-enforced budget (D24, D40, D118's limit), confirmation groups for multi-step plan approval, agent members taking delegated work under phase 3's sponsor rules ([#2772](https://github.com/lushly-dev/afd/issues/2772)), and proving provider swap by configuration (4.1).
 
 #### Manifest `agents[]` (`app-manifest.v4.json`, `manifest_version = 4`)

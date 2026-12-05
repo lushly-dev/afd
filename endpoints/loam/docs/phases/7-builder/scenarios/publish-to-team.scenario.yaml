@@ -1,0 +1,65 @@
+# Draft JTBD scenario for Loam's phase 7 specification, written before the commands. Needs Loam's
+# runner (tag loam-runner) and the seed its seed: tag names (see seeds/). The data is invented.
+# Lists are asserted by index ('0'). In local mode both people are owners (phase 3's 7.1); a member's
+# OWNER_REQUIRED is P7-B2's, on a hosted provider deployment.
+name: Share an app with my team once another owner approves it
+description: >-
+  When an app I built would help my team, I want to offer it to them and have another owner approve
+  it before anyone can install it, so that nobody's code reaches others unreviewed.
+job: publish-to-team
+tags: [slice, loam-runner, 'seed:p7-base']
+steps:
+  - description: "[person: per_ben] Ben's draft"
+    command: draft-create
+    input: { title: Seed swap }
+    expect:
+      success: true
+      data:
+        draft: { app: seedswap }
+  - description: "[person: per_ben] Checked"
+    command: draft-check
+    input: { draft: "${{ steps[0].data.draft.id }}" }
+    expect:
+      success: true
+      data: { ok: true }
+  - description: "[person: per_ben] Offered to the team, it waits for an owner"
+    command: draft-publish
+    input: { draft: "${{ steps[0].data.draft.id }}", audience: team, changelog: Swap seeds with neighbours }
+    expect:
+      success: true
+      data:
+        version: { app: seedswap, version: 0.1.0, audience: team, state: pending }
+  - description: "[person: per_ben] Ben may not approve his own, since another owner exists"
+    command: app-version-approve
+    input: { app: seedswap, version: 0.1.0 }
+    expect:
+      success: false
+      error:
+        code: APP_APPROVER_IS_PUBLISHER
+  - description: "[agent] No agent approves a team version"
+    command: app-version-approve
+    input: { app: seedswap, version: 0.1.0 }
+    expect:
+      success: false
+      error:
+        code: HUMAN_REQUIRED
+  - description: Ada sees what it asks for before she approves
+    command: app-version-list
+    input: { app: seedswap }
+    expect:
+      success: true
+      data:
+        versions:
+          '0':
+            version: 0.1.0
+            state: pending
+            publishedBy: per_ben
+            grants: [store]
+            check: { ok: true }
+  - description: Ada approves it
+    command: app-version-approve
+    input: { app: seedswap, version: 0.1.0 }
+    expect:
+      success: true
+      data:
+        version: { state: approved, decision: { kind: approved, by: per_ada } }

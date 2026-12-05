@@ -1,0 +1,46 @@
+# Draft JTBD scenario for Loam's phase 7 specification, written before the commands. Needs Loam's
+# runner (tag loam-runner) and the seed its seed: tag names (see seeds/). The data is invented.
+# Lists are asserted by index ('0'). Seed p7-approved: Ben's seedswap 1.0.0 approved and 1.1.0 pending,
+# installed by nobody.
+name: Install an app a colleague made
+description: >-
+  When an owner has approved an app a colleague made, I want to install it myself, so that I use it
+  without anyone else's setup changing; and uninstall it keeping my data.
+job: install-team-app
+tags: [slice, loam-runner, 'seed:p7-approved']
+steps:
+  - description: A version not yet approved cannot be installed
+    command: app-install
+    input: { app: seedswap, version: 1.1.0 }
+    expect:
+      success: false
+      error:
+        code: APP_VERSION_NOT_APPROVED
+        suggestion: { contains: app-version-list }
+  - description: Ada installs the latest approved version
+    command: app-install
+    input: { app: seedswap }
+    expect:
+      success: true
+      data:
+        install: { app: seedswap, version: 1.0.0 }
+  - description: It runs for her as a sandboxed app
+    command: app-get
+    input: { instance: seedswap }
+    expect:
+      success: true
+      data: { state: ready, kind: worker, trust: sandboxed }
+  - description: Ada uninstalls it; her data stays
+    command: app-uninstall
+    input: { app: seedswap }
+    expect:
+      success: true
+      data:
+        uninstalled: { app: seedswap, dataKept: true }
+  - description: Uninstalling it again names that it is not installed
+    command: app-uninstall
+    input: { app: seedswap }
+    expect:
+      success: false
+      error:
+        code: APP_NOT_INSTALLED

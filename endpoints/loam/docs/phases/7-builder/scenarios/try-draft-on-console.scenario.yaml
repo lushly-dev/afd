@@ -1,0 +1,49 @@
+# Draft JTBD scenario for Loam's phase 7 specification, written before the commands. Needs Loam's
+# runner (tag loam-runner) and the seed its seed: tag names (see seeds/). The data is invented.
+# Lists are asserted by index ('0'). The draft's files are the starter's.
+name: Try a draft before anyone else sees it
+description: >-
+  When a draft exists, I want to open it on the console and run its commands against a store of its
+  own, so that I can try it without touching anything I already use.
+job: try-draft-on-console
+tags: [slice, loam-runner, 'seed:p7-base']
+steps:
+  - description: A draft for a reading log; its id comes from the title
+    command: draft-create
+    input: { title: Reading log }
+    expect:
+      success: true
+      data:
+        draft:
+          id: { matches: '^drf_' }
+          app: readinglog
+          state: editing
+  - description: Its starter files pass the check as they are
+    command: draft-check
+    input: { draft: "${{ steps[0].data.draft.id }}" }
+    expect:
+      success: true
+      data: { ok: true }
+  - description: The preview opens the draft on the console, as an instance of its own
+    command: draft-preview
+    input: { draft: "${{ steps[0].data.draft.id }}" }
+    expect:
+      success: true
+      data:
+        preview:
+          instance: { matches: '^preview~drf_' }
+          surface: console
+  - description: The starter command runs on the preview and answers
+    command: draft-command-run
+    input: { draft: "${{ steps[0].data.draft.id }}", command: readinglog-hello, input: {} }
+    expect:
+      success: true
+      data:
+        message: { contains: Reading log }
+  - description: The preview is not an app I have installed
+    command: app-get
+    input: { instance: readinglog }
+    expect:
+      success: false
+      error:
+        code: APP_NOT_FOUND

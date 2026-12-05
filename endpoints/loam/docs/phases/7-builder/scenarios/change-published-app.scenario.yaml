@@ -1,0 +1,52 @@
+# Draft JTBD scenario for Loam's phase 7 specification, written before the commands. Needs Loam's
+# runner (tag loam-runner) and the seed its seed: tag names (see seeds/). The data is invented.
+# Lists are asserted by index ('0'). Seed p7-self: Ada's readinglog 1.0.0, published to herself.
+name: Change an app I already use
+description: >-
+  When an app I use needs a change, I want a new draft from its version and then the new version in
+  place of the old, so that I change it without breaking the one I use until the new one is ready.
+job: change-published-app
+tags: [loam-runner, 'seed:p7-self']
+steps:
+  - description: "[person: per_ben] Ben cannot see Ada's own version, so cannot start from it"
+    command: draft-create
+    input: { from: { app: readinglog, version: 1.0.0 } }
+    expect:
+      success: false
+      error:
+        code: APP_VERSION_NOT_FOUND
+  - description: A new draft from the version, with its number raised
+    command: draft-create
+    input: { from: { app: readinglog, version: 1.0.0 } }
+    expect:
+      success: true
+      data:
+        draft: { app: readinglog, state: editing, from: { version: 1.0.0 } }
+  - description: The change
+    command: draft-file-write
+    input: { draft: "${{ steps[1].data.draft.id }}", path: readme.md, content: Now with ratings. }
+    expect:
+      success: true
+  - command: draft-check
+    input: { draft: "${{ steps[1].data.draft.id }}" }
+    expect:
+      success: true
+      data: { ok: true }
+  - description: The version I use is untouched until I publish
+    command: app-get
+    input: { instance: readinglog }
+    expect:
+      success: true
+      data: { state: ready, version: 1.0.0 }
+  - command: draft-publish
+    input: { draft: "${{ steps[1].data.draft.id }}", audience: self, changelog: Ratings }
+    expect:
+      success: true
+      data:
+        version: { app: readinglog, version: 1.0.1, state: published }
+  - description: The new version is the one I use
+    command: app-get
+    input: { instance: readinglog }
+    expect:
+      success: true
+      data: { state: ready, version: 1.0.1 }

@@ -1,0 +1,49 @@
+# Draft JTBD scenario for Loam's phase 7 specification, written before the commands. Needs Loam's
+# runner (tag loam-runner) and the seed its seed: tag names (see seeds/). The data is invented.
+# Lists are asserted by index ('0'). Milestone D. Seed p7-d: readinglog 1.0.0 declares the document type
+# readinglog-list with the kit's table editor and no editor code of its own.
+name: Give an app a document type without writing an editor
+description: >-
+  When an app needs a document type, I want to declare it with one of the kit's editors, so that the
+  app needs no editor code and the document opens like any other.
+job: kit-document-editor
+tags: [loam-runner, 'seed:p7-d']
+steps:
+  - description: A document of the app's type
+    command: document-create
+    input: { type: readinglog-list, title: Summer reading }
+    expect:
+      success: true
+      data:
+        id: { matches: '^doc_' }
+        type: readinglog-list
+  - description: Its content is held for the type, checked against its schema
+    command: document-content-set
+    input:
+      document: "${{ steps[0].data.id }}"
+      content: { rows: [{ title: The Overstory, done: false }] }
+      revision: 0
+    expect:
+      success: true
+      data: { revision: 1 }
+  - description: Content that breaks the schema is refused, naming the field
+    command: document-content-set
+    input:
+      document: "${{ steps[0].data.id }}"
+      content: { rows: [{ done: maybe }] }
+      revision: 1
+    expect:
+      success: false
+      error:
+        code: DOCUMENT_CONTENT_INVALID
+        suggestion: { contains: title }
+  - description: A write from a stale revision is refused
+    command: document-content-set
+    input:
+      document: "${{ steps[0].data.id }}"
+      content: { rows: [] }
+      revision: 0
+    expect:
+      success: false
+      error:
+        code: DOCUMENT_CONTENT_CONFLICT
