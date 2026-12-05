@@ -538,11 +538,13 @@ def save_state(folder: Path, state: dict) -> None:
 def _rank(line: dict, machine: str) -> tuple:
     """Which of two lines for one id wins: the newer rules, then the one that knows the
     attempt's steps (a line that could not read them never displaces one that did), then
-    for a run what GitHub last updated, then the later written, then the machine by name."""
+    for a run what GitHub last updated and then one that knows its pull request and base
+    (GitHub forgets them once the branch is gone, #4186), then the later written, then the
+    machine by name."""
     if line["kind"] in EVIDENCE:
         from botcore.commands.gate_outcome.evidence import evidence_rank
 
-        return (line["v"], evidence_rank(line), "", line["at"], machine)
+        return (line["v"], evidence_rank(line), "", (False, False), line["at"], machine)
     if line["kind"] == "commit":  # one that read GitHub outranks one that could not
         known = line["issues"] is not None
     elif line["kind"] == "steps":
@@ -559,8 +561,10 @@ def _rank(line: dict, machine: str) -> tuple:
         known = line.get("status") == "read"
     else:
         known = line.get("status") != "unreadable"
-    updated = line.get("updated") or "" if line["kind"] == "run" else ""
-    return (line["v"], known, updated, line["at"], machine)
+    if line["kind"] == "run":  # of two reads of one update, one that knows its pull request
+        held = (line.get("pr") is not None, line.get("base") is not None)
+        return (line["v"], known, line.get("updated") or "", held, line["at"], machine)
+    return (line["v"], known, "", (False, False), line["at"], machine)
 
 
 @dataclass

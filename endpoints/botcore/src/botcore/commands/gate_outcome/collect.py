@@ -7,7 +7,9 @@ four steps, in order, each going on where the record already holds what GitHub w
 1. The run lists for the window, every event. A span whose count is over one page is split
    in two until one page holds each part (only a span of one second is read page by page, up
    to the 1,000 runs GitHub gives one query), so a page that fails loses only its own part.
-2. The earlier attempts of a run that has more than one.
+   A pull request run GitHub lists with no pull request has it found from its branch as soon
+   as its part is listed (pull_numbers.py).
+2. The earlier attempts of a run that has more than one, then their pull requests likewise.
 3. The jobs and steps of each attempt: those that did not pass first, then the others,
    newest first. An attempt that ended `action_required` or `skipped` ran no step, and its
    jobs are not asked for. Where a hook group step failed, that job's log is read with them,
@@ -24,6 +26,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -47,6 +50,7 @@ from botcore.commands.gate_outcome.pairs_diff import (
     GITHUB_COMPARE_FILE_CAP,
     normalize_repo_path,
 )
+from botcore.commands.gate_outcome.pull_numbers import PullNumbers
 from botcore.commands.gate_outcome.record import (
     LOCK_FILE,
     MAX_HEAD_PATHS,
@@ -247,14 +251,17 @@ def listed_spans(record: Record, now: datetime, rebuild: Rebuild | None) -> list
     return have
 
 
-def _list_span(gh: GitHub, start: datetime, end: datetime, out: list) -> None:
+def _list_span(
+    gh: GitHub, start: datetime, end: datetime, out: list, listed: Callable[[], None]
+) -> None:
     """List the runs created in [start, end), newest part first, appending each part read to
     `out` as (start, end, runs, whole). A part of more than one page of runs is split until one
     page holds it, so a part one page holds is listed whole by that page: when a later page
     does not answer, the parts already listed are kept and the next collection starts after
     them, not from the first page again (#3948). The page that found its part too big keeps its
     runs as a part not listed whole, which its halves then list. Only a part of one second is
-    read page by page, as GitHub gives no smaller one."""
+    read page by page, as GitHub gives no smaller one. `listed` is called after each part
+    listed whole."""
     created = f"{_iso(start)}..{_iso(end - timedelta(seconds=1))}"
     first = gh.get("actions/runs", per_page=PAGE, page=1, created=created)
     total = first.get("total_count")
@@ -264,8 +271,8 @@ def _list_span(gh: GitHub, start: datetime, end: datetime, out: list) -> None:
         # keep the runs this page gave, though the span is not listed whole by it
         out.append((start, end, _runs(first), False))
         middle = start + timedelta(seconds=int((end - start).total_seconds()) // 2)
-        _list_span(gh, middle, end, out)
-        _list_span(gh, start, middle, out)
+        _list_span(gh, middle, end, out, listed)
+        _list_span(gh, start, middle, out, listed)
         return
     runs = {run["id"]: run for run in _runs(first)}
     out.append((start, end, list(runs.values()), False))
@@ -278,6 +285,7 @@ def _list_span(gh: GitHub, start: datetime, end: datetime, out: list) -> None:
         if not more:
             break
     out[-1] = (start, end, list(runs.values()), True)
+    listed()
 
 
 def _runs(body: dict) -> list[dict]:
@@ -468,6 +476,7 @@ class Collection:
         self.step = "lists"
         self.listed_now = 0  # spans listed whole by this collection
         self._log_cache: dict[int, tuple[str | None, str | None]] = {}
+        self.numbers = PullNumbers(gh, record)  # pull request numbers kept and found (#4186)
 
     def get_job_log(self, job_id: int) -> tuple[str | None, str | None]:
         """Fetch a CI job log at most once per collection, caching `(text, err_status)`."""
@@ -512,38 +521,74 @@ class Collection:
         lists = self.state.setdefault("lists", {})
         for begun, ended in reversed(gaps(self.start, self.now, have)):
             out: list = []
+            kept = [0]
+
+            def keep(out: list = out, kept: list = kept) -> None:
+                self._keep_parts(out[kept[0] :], lists)
+                kept[0] = len(out)
+
+            def listed(keep=keep) -> None:  # noqa: ANN001 - this gap's own keep
+                # A part listed whole has its runs' pull requests found before the next part
+                # is listed, so a stop leaves at most one part's runs to look up (#4186)
+                keep()
+                self.numbers.find(self._write, self._at)
+
             try:
-                _list_span(self.gh, begun, ended, out)
+                _list_span(self.gh, begun, ended, out, listed)
             finally:
-                for start, end, runs, whole in out:
-                    self._keep_runs(runs)
-                    if whole:
-                        finished = all(run.get("status") == "completed" for run in runs)
-                        listed_at = record.now()
-                        for begun_at, ended_at, _ in spans({"lists": dict(lists)}):
-                            if start <= begun_at and ended_at <= end:  # this span holds it
-                                lists.pop(_span_key(begun_at, ended_at), None)
-                        lists[_span_key(start, end)] = {
-                            "at": stamp(listed_at),
-                            "settled": finished and listed_at - end >= SETTLE,
-                            "runs": len(runs),
-                            # it reaches the moment this collection began: what came after
-                            # is the next collection's
-                            "to_now": end == self.now,
-                        }
-                        self.listed_now += 1
-                if out:
-                    _drop_covered(lists)
-                    save_state(self.folder, self.state)
+                keep()
+
+    def _keep_parts(self, parts: list, lists: dict) -> None:
+        for start, end, runs, whole in parts:
+            self._keep_runs(runs)
+            if whole:
+                finished = all(run.get("status") == "completed" for run in runs)
+                listed_at = record.now()
+                for begun_at, ended_at, _ in spans({"lists": dict(lists)}):
+                    if start <= begun_at and ended_at <= end:  # this span holds it
+                        lists.pop(_span_key(begun_at, ended_at), None)
+                lists[_span_key(start, end)] = {
+                    "at": stamp(listed_at),
+                    "settled": finished and listed_at - end >= SETTLE,
+                    "runs": len(runs),
+                    # it reaches the moment this collection began: what came after is the
+                    # next collection's
+                    "to_now": end == self.now,
+                }
+                self.listed_now += 1
+        if parts:
+            _drop_covered(lists)
+            save_state(self.folder, self.state)
 
     def _keep_runs(self, runs: list[dict]) -> None:
         at = self._at()
         fresh = []
         for run in runs:
             line = run_line(run, at)
-            if line is not None and not _same(line, self.record.runs.get(line["id"])):
+            if line is None:
+                continue
+            held = self.record.runs.get(line["id"])
+            line = self.numbers.fill(line, run, held)
+            if not _same(line, held):
                 fresh.append(line)
         self._write(fresh)
+
+    def prs(self) -> None:
+        self.step = "prs"
+        self.numbers.find(self._write, self._at)
+
+    def unlist_pending(self) -> None:
+        """Drop from this machine's listed spans each one holding a run whose pull request is
+        still to be found, so the next collection lists it again and finds it: the branch it
+        is found by is never kept between collections."""
+        left = [parse_time(line["created"]) for line, _ in self.numbers.left()]
+        lists = self.state.get("lists")
+        if not left or not isinstance(lists, dict):
+            return
+        for begun, ended, _ in spans({"lists": dict(lists)}):
+            if any(at is not None and begun <= at < ended for at in left):
+                lists.pop(_span_key(begun, ended), None)
+        save_state(self.folder, self.state)
 
     def latest(self) -> dict[int, dict]:
         """Each run's latest attempt in the window."""
@@ -576,6 +621,8 @@ class Collection:
             try:
                 body = self.gh.get(f"actions/runs/{latest['run']}/attempts/{attempt}")
                 line = run_line(body, at, attempt)
+                if line is not None:
+                    line = self.numbers.fill(line, body, self.record.runs.get(identifier), latest)
             except NotFound:
                 line = None
             if line is None:  # GitHub no longer has it
@@ -979,6 +1026,7 @@ class Collection:
             "listed_whole": not missing,
             "runs": len(latest),
             "attempts_left": len(self.attempts_left()),
+            "prs_left": len(self.numbers.left()),
             "steps_left": len(self.steps_left()),
             "failed_summaries_left": sum(job[4] for _, job in summaries),
             "failed_test_logs_left": len(self.failed_test_logs_left()),
@@ -1346,6 +1394,7 @@ def _collect_ci(
     try:
         collection.lists()
         collection.attempts()
+        collection.prs()
         collection.jobs()
         collection.logs()
     except Stop as stop:
@@ -1377,10 +1426,12 @@ def _collect_ci(
                 f"repos/{repo}/actions/runs), then run gate-outcome-collect again",
             )  # fmt: skip
         why = f"github: GitHub stopped answering as expected ({exc})"
+    collection.unlist_pending()
     reached = collection.reached()
     whole = (
         why is None and reached.pop("listed_whole")
-        and not reached["attempts_left"] and not reached["steps_left"]
+        and not reached["attempts_left"] and not reached["prs_left"]
+        and not reached["steps_left"]
         and not reached["failed_summaries_left"]
         and not reached["failed_test_logs_left"]
     )  # fmt: skip
