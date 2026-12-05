@@ -8,6 +8,8 @@ mod curator_drafts;
 mod curator_leaks;
 mod curator_run;
 mod exact_filtering;
+#[cfg(feature = "store-postgres")]
+mod exit_backends;
 mod exit_curator;
 mod exit_hosted;
 mod exit_memory;

@@ -4854,6 +4854,7 @@ version = "0.1.0-preview.0"
 dependencies = [
  "afd",
  "async-trait",
+ "base64 0.23.1",
  "bytes",
  "http",
  "http-body-util",
@@ -4879,8 +4880,11 @@ dependencies = [
  "umbel-sdk",
  "umbel-store",
  "umbel-store-embedded",
+ "umbel-store-postgres",
  "umbel-testkit-idp",
+ "umbel-testkit-pg",
  "url",
+ "zeroize",
 ]
 
 [[package]]

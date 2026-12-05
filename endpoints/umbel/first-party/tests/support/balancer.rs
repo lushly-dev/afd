@@ -69,7 +69,9 @@ impl Balancer {
                     };
                     served[index].fetch_add(1, Ordering::SeqCst);
                     tokio::spawn(async move {
+                        let _ = inbound.set_nodelay(true);
                         if let Ok(mut outbound) = TcpStream::connect(backend).await {
+                            let _ = outbound.set_nodelay(true);
                             let _ =
                                 tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
                         }

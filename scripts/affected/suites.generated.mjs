@@ -1388,6 +1388,7 @@ export const SUITES = [
 			"initdb",
 			"postgres",
 			"psql",
+			"pg_dump",
 			"softhsm2-util"
 		],
 		"remote": "Linux (including PostgreSQL 16, 18 and 19 backends), the per-feature and wasm32-wasip2 clippy legs, plugin isolation, and daily macOS PostgreSQL 18 + SoftHSM, MSRV 1.97 and Windows store and clippy checks",
@@ -1534,6 +1535,23 @@ export const SUITES = [
 					"darwin"
 				],
 				"tools": [
+					"cargo"
+				],
+				"cwd": "endpoints/umbel",
+				"run": "cargo clippy --locked -p umbel-first-party --features store-postgres --all-targets -- -D warnings",
+				"origin": {
+					"job": "Umbel backends (${{ matrix.os }}, PostgreSQL ${{ matrix.pg }})",
+					"leg": null,
+					"step": "Clippy (first-party with store-postgres)"
+				}
+			},
+			{
+				"gate": "host",
+				"platform": [
+					"linux",
+					"darwin"
+				],
+				"tools": [
 					"cargo",
 					"initdb",
 					"postgres",
@@ -1584,6 +1602,45 @@ export const SUITES = [
 					"job": "Umbel backends (${{ matrix.os }}, PostgreSQL ${{ matrix.pg }})",
 					"leg": null,
 					"step": "Test (host backends)"
+				}
+			},
+			{
+				"gate": "host",
+				"platform": [
+					"linux",
+					"darwin"
+				],
+				"tools": [
+					"cargo",
+					"initdb",
+					"postgres",
+					"psql",
+					"pg_dump",
+					"softhsm2-util"
+				],
+				"cwd": "endpoints/umbel",
+				"run": "cargo test --locked --release --no-fail-fast -p umbel-first-party --features store-postgres --test it -- exit_backends:: --test-threads=1 --nocapture",
+				"origin": {
+					"job": "Umbel backends (${{ matrix.os }}, PostgreSQL ${{ matrix.pg }})",
+					"leg": null,
+					"step": "Test (phase 6 backends exit, release)"
+				}
+			},
+			{
+				"gate": "host",
+				"platform": [
+					"linux",
+					"darwin"
+				],
+				"tools": [
+					"cargo"
+				],
+				"cwd": "endpoints/umbel",
+				"run": "cargo test --locked --release --no-fail-fast -p umbel-first-party --features store-postgres --test it -- exit_hosted::",
+				"origin": {
+					"job": "Umbel backends (${{ matrix.os }}, PostgreSQL ${{ matrix.pg }})",
+					"leg": null,
+					"step": "Test (phase 5 hosted exit unchanged, release)"
 				}
 			},
 			{
