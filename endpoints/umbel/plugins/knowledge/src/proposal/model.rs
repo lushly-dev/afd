@@ -1,14 +1,18 @@
 //! The proposal record (phase 2 specification section 9.1, phase 4 section 2.1; D62, D92): a
 //! decision trace kept as a record of kind `proposal` in the knowledge instance's namespace.
 //!
-//! New proposals are version 3 (`schemas/proposal.v3.json`, phase 5 sections 2.4 and 7.3): version
+//! New proposals are version 4 (`schemas/proposal.v4.json`, the auth profiles specification
+//! section 12, #3953): version 3 with a decision over MCP that may record `declared`, a person on
+//! the person page after a login a deployer's declared assurance rule proved, with its evidence.
+//! Version 3 (`schemas/proposal.v3.json`, phase 5 sections 2.4 and 7.3) is version
 //! 2 nesting envelope version 3, with `decision.channel` gaining `mcp-elicitation` (a person on the
 //! person page, reached over MCP) and every person's decision carrying `decision.assurance`, how
 //! that person was proven. Version 2 (`schemas/proposal.v2.json`) added `drafter`, `conflictSet`,
-//! `withdrawal`, `redacted` and `decision.channel` and nests envelope version 2. A version 1 or 2
+//! `withdrawal`, `redacted` and `decision.channel` and nests envelope version 2. A version 1 to 3
 //! record is read and stays in its own version when it is decided, withdrawn or applied: it is
-//! written back without the later versions' fields, and only at a terminal or by a policy, since
-//! neither can record a decision made over MCP.
+//! written back without the later versions' fields. A version 1 or 2 one is decided only at a
+//! terminal or by a policy, since neither can record a decision made over MCP, and a version 3 one
+//! never under a declared rule, since it cannot record `declared`.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -17,9 +21,13 @@ use umbel_store::{ContentHash, canonical_json};
 /// The record kind.
 pub(crate) const KIND: &str = "proposal";
 /// The version a new proposal is written in.
-pub(crate) const VERSION: u32 = 3;
+pub(crate) const VERSION: u32 = 4;
+/// The provenance envelope a new proposal nests, version 3 (phase 5 section 2.4), in proposal
+/// version 3 and 4 alike: a proposal's envelope never carries a confirmation, so never the local
+/// or declared assurance that envelope version 4 holds; its decision records `declared` instead.
+pub(crate) const ENVELOPE_VERSION: u32 = 3;
 /// The versions this plugin reads; each is written back in its own version.
-pub(crate) const VERSIONS: [u32; 3] = [1, 2, VERSION];
+pub(crate) const VERSIONS: [u32; 4] = [1, 2, 3, VERSION];
 /// The top-level keys version 2 adds; a version 1 record never holds them.
 const VERSION_2_KEYS: [&str; 4] = ["drafter", "conflictSet", "withdrawal", "redacted"];
 /// `decision.channel` of a person's decision at a terminal.
@@ -325,7 +333,7 @@ impl Proposal {
 
     /// The record body in the proposal's own version: version 2 and later hold its four keys,
     /// `null` when unset; version 1 holds none of them, and no `decision.channel`; only version 3
-    /// holds `decision.assurance`.
+    /// and later hold `decision.assurance`.
     pub(crate) fn to_value(&self) -> Value {
         let mut value = serde_json::to_value(self).unwrap_or(Value::Null);
         if let Some(map) = value.as_object_mut() {
@@ -356,6 +364,12 @@ impl Proposal {
     /// record a decision made over MCP.
     pub(crate) fn is_v3(&self) -> bool {
         self.version >= 3
+    }
+
+    /// Whether the proposal is version 4 or later, so can record a decision under a declared
+    /// assurance rule.
+    pub(crate) fn holds_declared(&self) -> bool {
+        self.version >= 4
     }
 
     /// The document's collection and the path inside it.

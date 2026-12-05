@@ -27,6 +27,7 @@ mod proposals_v2;
 mod query_syntax;
 mod redaction;
 mod relay;
+mod relay_declared;
 mod search;
 mod security;
 mod smoke;

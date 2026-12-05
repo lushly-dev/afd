@@ -472,12 +472,12 @@ pub(crate) fn submit(
     } else {
         caller.origin()
     };
-    // Envelope version 3, nested in proposal version 3 (phase 5 section 2.4): `authority` null,
+    // Envelope version 3, nested in proposal version 3 and 4 (phase 5 section 2.4): `authority` null,
     // as for every record, and the caller's `delegationChain` as the host gives it. A draft
     // citing memory names its verified sources in `derivedFrom` (D81); the result's
     // `dev.umbel/provenance` never carries it (section 11.2).
     let provenance = json!({
-        "version": super::model::VERSION,
+        "version": super::model::ENVELOPE_VERSION,
         "origin": origin,
         "space": caller.space,
         "plugin": "knowledge",

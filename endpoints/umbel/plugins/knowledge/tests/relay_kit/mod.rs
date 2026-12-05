@@ -48,6 +48,25 @@ pub fn person_login(kit: &TestIdp, acr: &str) -> String {
     )
 }
 
+/// `[auth.namespaces.corp.person]` as [`person_login`] with `phr`, and one declared assurance
+/// rule, `entra-passkey`: `acrs` holding `c1` and `amr` holding `fido` (the auth profiles
+/// specification 6.1). `claims_supported_check = "warn"`, since the kit's metadata lists no `amr`.
+pub fn declared_login(kit: &TestIdp) -> String {
+    format!(
+        "[auth.namespaces.corp.person]\nissuer = \"idp\"\nclient_id = \"umbel-person-page\"\nclient_secret_env = \"{SECRET_ENV}\"\nacr_values = [\"phr\"]\nuv_amr = [\"pin\"]\nclaims_supported_check = \"warn\"\n\n[[auth.namespaces.corp.person.assurance]]\nname = \"entra-passkey\"\nacr_claim = \"acrs\"\nacr_values = [\"c1\"]\namr_all = [\"fido\"]\n\n[auth.issuers.idp]\nissuer = \"{}\"\nnamespace = \"corp\"\naccess_tokens = false\n",
+        kit.identity_provider().issuer()
+    )
+}
+
+/// A login the declared rule of [`declared_login`] proves, and the standard rule does not: no
+/// `acr`, `acrs` holding `c1`, `amr` holding `fido` and `mfa`.
+pub fn declared_script(user: &str) -> ScriptedLogin {
+    ScriptedLogin::user(user)
+        .acr(None)
+        .amr(["fido", "mfa"])
+        .adjust_token(|t| t.claim("acrs", json!(["c1"])))
+}
+
 /// The spaces, groups and plugins of every relay workspace.
 ///
 /// - `alpha` (the default): `handbook`, whose area sets `approve_over_mcp`; `notes`, whose area
@@ -672,6 +691,17 @@ impl Relay {
         Self::serve(kit, &text, false, write_files).await
     }
 
+    /// Start as [`Relay::start`] does, at `config_version = 9` with the person login of
+    /// [`declared_login`], so a login [`declared_script`] scripts is proven `declared`.
+    pub async fn start_declared() -> Self {
+        let kit = TestIdp::start().await.unwrap();
+        let text = oauth_config(&kit, "")
+            .replacen("config_version = 5", "config_version = 9", 1)
+            .replacen(&person_login(&kit, "\"phr\""), &declared_login(&kit), 1);
+        assert!(text.contains("entra-passkey"), "{text}");
+        Self::serve(kit, &text, false, write_files).await
+    }
+
     /// Start the knowledge tests' drafted-path workspace (`support::drafter::config`: `main` and
     /// `beta`, the stand-in drafters, the `curator` listed in `drafters`) in mode `oauth`, its
     /// handbook area approved by `kb-owners` over MCP, the command line's person `corp/local`,
@@ -817,6 +847,19 @@ impl Relay {
     /// Log in as `user` on decision `path` and decide `decision`; the page's answer.
     pub async fn decide(&self, path: &str, user: &str, decision: &str) -> (LoggedIn, Reply) {
         decide(&self.kit, &self.client, path, ORIGIN, user, decision).await
+    }
+
+    /// Log in on decision `path` as `script` says and decide `decision`; the page's answer.
+    pub async fn decide_scripted(
+        &self,
+        path: &str,
+        script: ScriptedLogin,
+        decision: &str,
+    ) -> (LoggedIn, Reply) {
+        let logged = login(&self.kit, &self.client, path, ORIGIN, script).await;
+        assert_eq!(logged.page.status, 200, "{}", logged.page.text);
+        let reply = post(&self.client, path, &logged, decision, ORIGIN).await;
+        (logged, reply)
     }
 
     /// The file `relative` under `spaces/`.

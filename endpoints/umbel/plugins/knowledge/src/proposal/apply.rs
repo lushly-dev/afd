@@ -2,15 +2,17 @@
 //! `knowledge-reject` and `knowledge-verify`, each for a person. Verify is decided at a terminal
 //! only. Approve and reject are decided at a terminal, or (phase 5 section 7.3, owner decision 7,
 //! D116) over MCP through the approval relay in an area that sets `approve_over_mcp`: the person
-//! logs in again on the person page, with user verification, sees the preview and decides, and
-//! the host attests that decision on the call ([`umbel_sdk::CallContext::person_decision`]). Before
-//! the host asks the person, it runs `knowledge-proposal-preview` as the caller with the same
-//! checks ([`check`]), so no person is asked about a call this module would refuse. Every check
-//! of a terminal decision holds over MCP: approvers and readers, self-approval through the
-//! person's equivalents (D62, D102, section 4.6), approve's re-checks of a draft (D102, D103).
-//! Only a version 3 proposal can record a decision over MCP (`decision.channel =
-//! "mcp-elicitation"`, `decision.assurance` `verified`); a version 1 or 2 one is decided at a
-//! terminal.
+//! logs in again on the person page, proven by the standard rule (with user verification) or by a
+//! deployer's declared rule (the auth profiles specification 6.1), sees the preview and decides,
+//! and the host attests that decision on the call ([`umbel_sdk::CallContext::person_decision`]).
+//! Before the host asks the person, it runs `knowledge-proposal-preview` as the caller with the
+//! same checks ([`check`]), so no person is asked about a call this module would refuse, save one
+//! it cannot see before the login: a declared login on a version 3 proposal, refused on the retry.
+//! Every check of a terminal decision holds over MCP: approvers and readers, self-approval through
+//! the person's equivalents (D62, D102, section 4.6), approve's re-checks of a draft (D102, D103).
+//! Only a version 3 or later proposal can record a decision over MCP (`decision.channel =
+//! "mcp-elicitation"`, `decision.assurance` `verified`), and only a version 4 or later one under a
+//! declared rule (`declared`, with its evidence); a version 1 or 2 one is decided at a terminal.
 //!
 //! Approving is a short sequence, each step safe to run again: check the current file against the
 //! proposal's `baseHash`, record the decision (`approved`), write the file through the `content`
@@ -205,8 +207,10 @@ fn caller_wrote(
 pub(crate) enum Proof {
     /// At the command line: the host's terminal check (D71, D86), not an attestation.
     Terminal,
-    /// On the person page, reached over MCP through the approval relay: a fresh login with user
-    /// verification by the person the call is for, as the host attests it.
+    /// On the person page, reached over MCP through the approval relay: a fresh login by the
+    /// person the call is for, as the host attests it, proven by the standard rule (`verified`,
+    /// with user verification) or by a deployer's declared rule (`declared`, with its evidence,
+    /// which may admit a weaker login; the auth profiles specification 6.2 and 6.3).
     Verified(umbel_sdk::PersonDecision),
     /// Not yet decided: the host's check before it asks the person (step 6), over MCP.
     Asking,
@@ -227,6 +231,11 @@ impl Person {
         matches!(self.proof, Proof::Verified(_) | Proof::Asking)
     }
 
+    /// Whether the person was proven by a deployer's declared assurance rule.
+    fn declared(&self) -> bool {
+        matches!(&self.proof, Proof::Verified(decided) if decided.level == "declared")
+    }
+
     /// `decision.channel` in `proposal`'s version.
     fn channel(&self, proposal: &Proposal) -> Option<String> {
         if self.over_mcp() {
@@ -236,7 +245,7 @@ impl Person {
         }
     }
 
-    /// `decision.reasonSource` of a rejection, in a version 3 proposal only: `client` over MCP,
+    /// `decision.reasonSource` of a rejection, in a version 3 proposal and later: `client` over MCP,
     /// where the asking client wrote the reason and the person saw it on the page; `person` at a
     /// terminal.
     fn reason_source(&self, proposal: &Proposal) -> Option<String> {
@@ -249,7 +258,8 @@ impl Person {
         })
     }
 
-    /// `decision.assurance`, in a version 3 proposal only.
+    /// `decision.assurance`, in a version 3 proposal and later; `declared` only in version 4 and
+    /// later, with its evidence.
     fn assurance(&self, proposal: &Proposal) -> Option<umbel_store::Assurance> {
         if !proposal.is_v3() {
             return None;
@@ -262,6 +272,18 @@ impl Person {
                     &decided.auth_time,
                     &decided.acr,
                 ))
+            }
+            Proof::Verified(decided)
+                if decided.level == "declared" && proposal.holds_declared() =>
+            {
+                proven_evidence(decided).map(|evidence| {
+                    umbel_store::Assurance::declared(
+                        &decided.namespace,
+                        &decided.auth_time,
+                        &decided.acr,
+                        evidence.clone(),
+                    )
+                })
             }
             Proof::Verified(_) | Proof::Asking => None,
         }
@@ -309,7 +331,7 @@ pub(crate) fn person_of(caller: &Caller<'_>, checking: bool) -> Result<Person, O
         }),
         ("mcp", Some(decided))
             if decided.surface == "mcp"
-                && decided.level == "verified"
+                && (decided.level == "verified" || proven_evidence(decided).is_some())
                 && !decided.person.is_empty()
                 && caller.actor.on_behalf_of.as_deref() == Some(decided.person.as_str()) =>
         {
@@ -320,6 +342,16 @@ pub(crate) fn person_of(caller: &Caller<'_>, checking: bool) -> Result<Person, O
         }
         _ => Err(refuse()),
     }
+}
+
+/// The evidence of a person-page decision a declared rule proved, well formed (the auth profiles
+/// specification 6.3); `None` for any other level, or a `declared` one without valid evidence,
+/// which decides nothing.
+fn proven_evidence(decided: &umbel_sdk::PersonDecision) -> Option<&umbel_store::Evidence> {
+    decided
+        .evidence
+        .as_deref()
+        .filter(|evidence| decided.level == "declared" && evidence.is_valid())
 }
 
 /// `APPROVAL_RELAY_DISABLED` (phase 5 sections 7.3 and 10.5): a decision over MCP in an area
@@ -364,6 +396,13 @@ fn gate(caller: &Caller<'_>, person: &Person, id: &str) -> Result<Gate, Outcome>
             return Err(common::wrong_state(
                 &proposal,
                 "a version 1 or 2 proposal is decided only at a terminal: its version cannot record a decision made over MCP",
+            )
+            .with_error_details(json!({ "reason": "proposal-version" })));
+        }
+        if person.declared() && !proposal.holds_declared() {
+            return Err(common::wrong_state(
+                &proposal,
+                "a version 3 proposal cannot record a decision under a declared assurance rule: decide it at a terminal or after a login the standard rule proves, or withdraw it and propose it again",
             )
             .with_error_details(json!({ "reason": "proposal-version" })));
         }
@@ -498,7 +537,7 @@ fn approve_checks(
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Decider<'r> {
     /// A person ([`Person`]): `decision.by` is the person, `channel` `terminal` or
-    /// `mcp-elicitation` with the matching `assurance` (version 3), `policy.rule = "person"`.
+    /// `mcp-elicitation` with the matching `assurance` (version 3 and later), `policy.rule = "person"`.
     Person(&'r Person),
     /// The area's auto-approval rule (phase 4 section 8.3; step 1, amendment 8): `decision.by` is
     /// `{ kind: "service", id: "policy:<area>" }`, its `principal` the effective principal of the
@@ -526,7 +565,7 @@ impl Decider<'_> {
         }
     }
 
-    /// `decision.assurance`: a person's, in a version 3 proposal; a policy has none.
+    /// `decision.assurance`: a person's, in a version 3 proposal and later; a policy has none.
     fn assurance(self, proposal: &Proposal) -> Option<umbel_store::Assurance> {
         match self {
             Self::Person(person) => person.assurance(proposal),
@@ -1109,6 +1148,25 @@ mod person_tests {
         }
     }
 
+    /// `person`'s decision on the person page after a login the declared rule `entra-passkey`
+    /// proved.
+    fn declared(person: &str) -> PersonDecision {
+        PersonDecision {
+            level: "declared".into(),
+            acr: "c1".into(),
+            evidence: Some(Box::new(evidence())),
+            ..decided(person, "mcp")
+        }
+    }
+
+    fn evidence() -> umbel_store::Evidence {
+        umbel_store::Evidence {
+            rule: "entra-passkey".into(),
+            acr_claim: "acrs".into(),
+            amr: vec!["fido".into(), "mfa".into()],
+        }
+    }
+
     /// The person deciding on a call through `interface` by an actor of `kind` (`corp/ada` for a
     /// human; `corp/agent` acting for `corp/ada` otherwise), or `None` when refused.
     fn person(
@@ -1179,9 +1237,18 @@ mod person_tests {
             .is_none()
         );
         assert!(person("agent", "mcp", Some(decided("", "mcp")), None, false).is_none());
-        // A decision whose level is not `verified` (such as `declared`, `local`, or unset) is
-        // refused so a proposal never records a weaker or declared login as `verified` (#3953).
-        for level in ["declared", "local", ""] {
+        // A `declared` decision decides with valid evidence, and only with it (#3953); any other
+        // level (`local`, unset) never does, so a weaker login is never recorded as `verified`.
+        let (_, proof) = person("agent", "mcp", Some(declared("corp/ada")), None, false)
+            .unwrap_or_else(|| panic!("a declared decision with its evidence decides"));
+        assert!(matches!(proof, Proof::Verified(d) if d.level == "declared"));
+        let mut standard = declared("corp/ada");
+        standard.evidence.as_mut().unwrap().rule = "standard".into();
+        let mut bare = declared("corp/ada");
+        bare.evidence = None;
+        assert!(person("agent", "mcp", Some(standard), None, false).is_none());
+        assert!(person("agent", "mcp", Some(bare), None, false).is_none());
+        for level in ["local", ""] {
             let mut other = decided("corp/ada", "mcp");
             other.level = level.into();
             assert!(
@@ -1327,8 +1394,37 @@ mod person_tests {
             ))
         );
         assert_eq!(verified.assurance(&body(2)), None);
-        // Defense in depth: even a non-verified level inside `Proof::Verified` yields no assurance.
-        for level in ["declared", "local", ""] {
+        assert_eq!(
+            verified.assurance(&body(4)),
+            verified.assurance(&body(3)),
+            "a verified decision is recorded alike in version 4"
+        );
+        // A declared login is recorded with its evidence in version 4, and never in version 3,
+        // which cannot hold it (the decision itself is refused there, [`super::gate`]).
+        let declared_person = super::Person {
+            proof: Proof::Verified(declared("corp/ada")),
+            ..terminal.clone()
+        };
+        assert_eq!(
+            declared_person.assurance(&body(4)),
+            Some(umbel_store::Assurance::declared(
+                "corp",
+                "2026-11-09T00:00:00.000Z",
+                "c1",
+                evidence()
+            ))
+        );
+        assert_eq!(declared_person.assurance(&body(3)), None);
+        // Defense in depth: no other level inside `Proof::Verified` yields an assurance, nor a
+        // declared one without valid evidence.
+        let mut bare = declared("corp/ada");
+        bare.evidence = None;
+        let bare = super::Person {
+            proof: Proof::Verified(bare),
+            ..terminal.clone()
+        };
+        assert_eq!(bare.assurance(&body(4)), None);
+        for level in ["local", ""] {
             let mut other = decided("corp/ada", "mcp");
             other.level = level.into();
             let non_verified = super::Person {
@@ -1336,7 +1432,7 @@ mod person_tests {
                 ..terminal.clone()
             };
             assert_eq!(
-                non_verified.assurance(&body(3)),
+                non_verified.assurance(&body(4)),
                 None,
                 "level={level:?} must never produce verified assurance"
             );

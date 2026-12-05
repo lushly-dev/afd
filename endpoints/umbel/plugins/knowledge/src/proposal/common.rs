@@ -110,13 +110,13 @@ pub(crate) struct Parts {
 }
 
 /// The store envelope of a new proposal record, in the version its body nests (D36): version 3,
-/// with `authority`, `redactions`, `constraints` and `confirmation` null, for a version 3
+/// with `authority`, `redactions`, `constraints` and `confirmation` null, for a version 3 or 4
 /// proposal. The host overwrites the identity fields (`space`, `plugin`, `agent`, `principal`,
 /// `traceId`, `observedAt`) from the call, and fills version 3's `delegationChain` (phase 5
 /// section 2.4). A later save of a record keeps its envelope's version.
 pub(crate) fn envelope(caller: &Caller<'_>, parts: Parts) -> Envelope {
     Envelope {
-        version: super::model::VERSION,
+        version: super::model::ENVELOPE_VERSION,
         origin: parts.origin,
         space: caller.space.clone(),
         plugin: None,

@@ -1,8 +1,9 @@
-//! Proposal record versions 2 and 3 (phase 4 specification, section 2.1, D92; phase 5 sections
-//! 2.4 and 7.3, D116): every new proposal is version 3 (from phase 5 step 6), with version 2's
-//! `drafter`, `conflictSet`, `withdrawal` and `redacted`, `decision.channel` and, on a person's
-//! decision, `decision.assurance`, and envelope version 3, each stored record valid against
-//! `schemas/proposal.v3.json`; a version 1 record phase 2 stored, or a version 2 one phase 4
+//! Proposal record versions 2 to 4 (phase 4 specification, section 2.1, D92; phase 5 sections
+//! 2.4 and 7.3, D116; the auth profiles specification section 12): every new proposal is version
+//! 4 (from #3953; version 3 from phase 5 step 6), with version 2's `drafter`, `conflictSet`,
+//! `withdrawal` and `redacted`, `decision.channel` and, on a person's decision,
+//! `decision.assurance`, and envelope version 3, each stored record valid against
+//! `schemas/proposal.v4.json`; a version 1 record phase 2 stored, or a version 2 one phase 4
 //! stored, is read, retried by key, decided, withdrawn and applied, and stays in its own version,
 //! valid against its own schema. `knowledge-propose` never takes memory evidence, which needs a
 //! drafter's attestation.
@@ -75,7 +76,7 @@ fn stored(fx: &Fx, id: &str) -> Value {
 }
 
 #[tokio::test]
-async fn a_new_proposal_is_version_3_with_its_fields_null() {
+async fn a_new_proposal_is_version_4_with_its_fields_null() {
     let fx = fixture().await;
     let base = hash_of(&fx, "handbook/runbook").await;
     let ops = [
@@ -87,8 +88,9 @@ async fn a_new_proposal_is_version_3_with_its_fields_null() {
     for (n, change) in ops.into_iter().enumerate() {
         let id = propose(&fx, agent_of("ada"), &format!("k{n}"), change).await;
         let body = stored(&fx, &id);
-        // Version 3 from phase 5 step 6: version 2's fields, envelope version 3.
-        assert_eq!(body["version"], 3, "{body}");
+        // Version 4 from #3953 (version 3's shape from phase 5 step 6): version 2's fields,
+        // envelope version 3.
+        assert_eq!(body["version"], 4, "{body}");
         for key in VERSION_2_KEYS {
             assert_eq!(body[key], Value::Null, "{key}: {body}");
         }
@@ -123,7 +125,7 @@ async fn a_new_proposal_is_version_3_with_its_fields_null() {
                 json!({ "proposal": id }),
             )
             .await;
-        assert_eq!(data(&shown)["proposal"]["version"], 3, "{shown}");
+        assert_eq!(data(&shown)["proposal"]["version"], 4, "{shown}");
         assert_eq!(data(&shown)["proposal"]["drafter"], Value::Null);
     }
 }
@@ -392,7 +394,7 @@ async fn memory_evidence_needs_a_drafter_and_an_unknown_version_is_not_read() {
         promoted_by: None,
         conflict_set: None,
     });
-    future["version"] = json!(4);
+    future["version"] = json!(5);
     future["id"] = json!("p-ffffffffffffffffffff");
     records::seed(&fx, &future);
     let shown = fx
