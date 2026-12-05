@@ -5,8 +5,8 @@ import { generateSecret } from '../../webhooks/signer.js';
 import { validateWebhookUrl } from '../../webhooks/url-policy.js';
 import { contextId, contextNow } from '../context-sources.js';
 import { collectRefs, nodeNotFoundForScope, resolveBoundScope } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { redactWebhook } from './redact.js';
 
 /**
@@ -83,7 +83,7 @@ function generateWebhookId(context: CommandContext): string {
  * The secret is only returned on initial registration and should be
  * stored securely by the caller.
  */
-export const webhooksRegisterCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const webhooksRegisterCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-webhook-register',
 	description: 'Register a new webhook endpoint to receive design system events',
 	category: 'webhook',
@@ -214,4 +214,4 @@ export const webhooksRegisterCommand: CommandDefinition<typeof InputSchema, Outp
 			},
 		},
 	],
-};
+});

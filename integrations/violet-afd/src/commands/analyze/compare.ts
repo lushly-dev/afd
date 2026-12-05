@@ -2,8 +2,8 @@ import { matchesGlob } from '@lushly-dev/violet-core/engine';
 import { z } from 'zod';
 import type { CommandResult } from '../../types/command-result.js';
 import { collectRefs } from '../node-scope.js';
-import type { CommandContext, CommandDefinition, CommandDeprecation } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext, CommandDeprecation } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { tokensResolveCommand } from '../token/resolve.js';
 
 // =============================================================================
@@ -219,7 +219,7 @@ async function handler(rawInput: Input, context: CommandContext): Promise<Comman
 // Command Definition
 // =============================================================================
 
-export const compareNodesCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const compareNodesCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-node-compare',
 	description: `Deprecated: use ${compareNodesDeprecation.replacement}, which compares two to four nodes. Side-by-side diff of two nodes; removed in ${compareNodesDeprecation.removal}.`,
 	deprecated: compareNodesDeprecation,
@@ -243,4 +243,4 @@ export const compareNodesCommand: CommandDefinition<typeof InputSchema, Output> 
 			input: { nodeA: 'xbox-ios', nodeB: 'xbox-android', filter: 'color.*' },
 		},
 	],
-};
+});

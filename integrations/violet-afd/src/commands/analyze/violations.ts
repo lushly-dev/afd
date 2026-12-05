@@ -17,8 +17,8 @@ import {
 	nodeNotFoundForScope,
 	resolveBoundScope,
 } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
 /**
  * Input schema for violet-analyze-violations command
@@ -126,7 +126,7 @@ export async function nodeViolations(
  * set, and who owns the node. Answers "where are the problems?" without
  * checking nodes one at a time.
  */
-export const analyzeViolationsCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const analyzeViolationsCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-analyze-violations',
 	description:
 		'List every constraint violation across a subtree, with the node, rule, values and owner',
@@ -218,4 +218,4 @@ export const analyzeViolationsCommand: CommandDefinition<typeof InputSchema, Out
 			input: { rootId: 'office', severity: 'error' },
 		},
 	],
-};
+});

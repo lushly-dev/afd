@@ -2,8 +2,8 @@ import type { WebhookEventType } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
 import { success } from '../../types/command-result.js';
 import { isWebhookInScope, resolveBoundScope } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
 /**
  * Webhook event types as a Zod schema for validation
@@ -68,7 +68,7 @@ type Output = z.infer<typeof OutputSchema>;
  * Lists registered webhooks with optional filtering.
  * Note: Secrets are never returned in list operations.
  */
-export const webhooksListCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const webhooksListCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-webhook-list',
 	description: 'List registered webhooks with optional filtering',
 	category: 'webhook',
@@ -145,4 +145,4 @@ export const webhooksListCommand: CommandDefinition<typeof InputSchema, Output> 
 			input: { limit: 10, offset: 20 },
 		},
 	],
-};
+});

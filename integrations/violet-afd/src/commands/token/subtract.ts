@@ -9,8 +9,8 @@ import {
 	sanitizeResolutionError,
 	scopedSuggestion,
 } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { previousValue } from './previous-value.js';
 
 /**
@@ -38,7 +38,7 @@ type Output = z.infer<typeof OutputSchema>;
  *
  * Remove a token from a node (and its descendants).
  */
-export const tokenSubtractCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const tokenSubtractCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-token-subtract',
 	description: 'Remove a token from a node',
 	category: 'token',
@@ -160,4 +160,4 @@ export const tokenSubtractCommand: CommandDefinition<typeof InputSchema, Output>
 			},
 		},
 	],
-};
+});

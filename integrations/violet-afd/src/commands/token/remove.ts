@@ -3,8 +3,8 @@ import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
 import { collectRefs, resolveBoundScope } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { operationTarget } from './definitions.js';
 
 /**
@@ -59,7 +59,7 @@ function parseValue(op: OperationRecord): unknown {
  * taken away, and violet-token-reset, which records a return to an ancestor's value, this
  * leaves no operation behind; the audit log keeps the record.
  */
-export const tokenRemoveCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const tokenRemoveCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-token-remove',
 	description:
 		"Remove a node's own operation, by operationId or every one on a tokenId, as if never written (the undo of violet-token-add)",
@@ -186,7 +186,7 @@ export const tokenRemoveCommand: CommandDefinition<typeof InputSchema, Output> =
 			input: { nodeId: 'xbox', tokenId: 'color.xbox.green', reason: 'Added by mistake' },
 		},
 	],
-};
+});
 
 /** Whether a stored value names `tokenId` as a reference, whole or inside a composite */
 function referencesToken(value: unknown, tokenIds: ReadonlySet<string>): boolean {

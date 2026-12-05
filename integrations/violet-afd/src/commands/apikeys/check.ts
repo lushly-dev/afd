@@ -1,8 +1,8 @@
 import { z } from 'zod';
 import type { CommandResult } from '../../types/command-result.js';
 import { success } from '../../types/command-result.js';
-import type { CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { checkApiKeySeeds } from './keys.js';
 
 const ApiKeysCheckInputSchema = z.object({
@@ -43,10 +43,10 @@ type ApiKeysCheckOutput = z.infer<typeof ApiKeysCheckOutputSchema>;
  * Check a VIOLET_API_KEYS_JSON value before it is saved to an environment.
  * Reports problems by entry and key id; never echoes tokens.
  */
-export const apiKeysCheckCommand: CommandDefinition<
+export const apiKeysCheckCommand = defineVioletCommand<
 	typeof ApiKeysCheckInputSchema,
 	ApiKeysCheckOutput
-> = {
+>({
 	name: 'violet-key-check',
 	description:
 		'Check a VIOLET_API_KEYS_JSON value offline for entries that would break key seeding or never work',
@@ -88,4 +88,4 @@ export const apiKeysCheckCommand: CommandDefinition<
 			},
 		},
 	],
-};
+});

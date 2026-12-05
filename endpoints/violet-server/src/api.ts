@@ -24,7 +24,6 @@ import { pathToFileURL } from 'node:url';
 import {
 	type CommandContext,
 	type Database,
-	canonicalCommandName,
 	commandRestPath,
 	createMemoryDatabase,
 	createSQLiteDatabase,
@@ -63,14 +62,14 @@ export const DEFAULT_CORS_ORIGINS = ['http://localhost:3000', 'http://127.0.0.1:
 export const DEFAULT_MAX_BODY_BYTES = 1024 * 1024;
 
 /**
- * Commands that are never exposed over HTTP.
- * - `validate` shells out (`pnpm test`) on the server host.
- * - `doctor` inspects the host environment.
+ * Whether a command is served over HTTP: the same set as MCP, read from the command's
+ * `expose.mcp`, so a host-only command (`violet-system-validate` runs `pnpm test` on the host,
+ * `violet-system-doctor` inspects it) stays out. An old name (#1781) is checked as the command it
+ * now runs, so it cannot reach one left out.
  */
-export const HTTP_EXCLUDED_COMMANDS: ReadonlySet<string> = new Set([
-	'violet-system-validate',
-	'violet-system-doctor',
-]);
+export function isServedOverHttp(name: string): boolean {
+	return registry.isExposed(name, 'mcp');
+}
 
 const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 
@@ -293,7 +292,7 @@ export async function createApiServer(
 			if (path === '/api/commands' && req.method === 'GET') {
 				const commands = registry
 					.list()
-					.filter((cmd) => !HTTP_EXCLUDED_COMMANDS.has(cmd.name))
+					.filter((cmd) => isServedOverHttp(cmd.name))
 					.map((cmd) => {
 						const deprecated = registry.get(cmd.name)?.deprecated;
 						return {
@@ -317,8 +316,8 @@ export async function createApiServer(
 					return;
 				}
 
-				// An old name (#1781) is checked as the command it now runs, so it cannot reach an excluded one
-				if (HTTP_EXCLUDED_COMMANDS.has(canonicalCommandName(command))) {
+				// A known command that HTTP does not serve is refused; an unknown one falls through to 404
+				if (registry.get(command) && !isServedOverHttp(command)) {
 					fail(
 						res,
 						403,
@@ -391,7 +390,9 @@ export async function createApiServer(
 	if (!silent) {
 		const actualPort = (server.address() as AddressInfo).port;
 		console.log(`Violet API Server running at http://${host}:${actualPort}`);
-		console.log(`   Commands: ${registry.list().length - HTTP_EXCLUDED_COMMANDS.size} exposed`);
+		console.log(
+			`   Commands: ${registry.list().filter((cmd) => isServedOverHttp(cmd.name)).length} exposed`,
+		);
 		console.log(`   Database: ${useMemory ? 'memory' : 'sqlite'}`);
 		console.log(`   Auth: ${token ? 'token required' : 'none (loopback only)'}`);
 	}

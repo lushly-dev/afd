@@ -2,8 +2,8 @@ import { z } from 'zod';
 import type { CommandResult } from '../../types/command-result.js';
 import { validateCommand } from '../constraints/validate.js';
 import { collectRefs } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
 // =============================================================================
 // Input/Output Schemas
@@ -194,7 +194,7 @@ async function handler(rawInput: Input, context: CommandContext): Promise<Comman
 // Command Definition
 // =============================================================================
 
-export const analyzeComplianceCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const analyzeComplianceCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-analyze-compliance',
 	description: 'Generate compliance report for a node',
 	category: 'analyze',
@@ -214,4 +214,4 @@ export const analyzeComplianceCommand: CommandDefinition<typeof InputSchema, Out
 			input: { nodeId: 'xbox-ios', filter: 'color.*', format: 'detailed' },
 		},
 	],
-};
+});

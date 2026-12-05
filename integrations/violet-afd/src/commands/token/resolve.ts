@@ -14,8 +14,8 @@ import {
 	resolveBoundScope,
 	sanitizeResolutionError,
 } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
 /**
  * Input schema for violet-token-resolve command
@@ -66,7 +66,7 @@ type Output = z.infer<typeof OutputSchema>;
  *
  * Get all resolved tokens for a node with full inheritance applied.
  */
-export const tokensResolveCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const tokensResolveCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-token-resolve',
 	description: 'Get all resolved tokens for a node with inheritance',
 	category: 'token',
@@ -252,4 +252,4 @@ export const tokensResolveCommand: CommandDefinition<typeof InputSchema, Output>
 			},
 		},
 	],
-};
+});

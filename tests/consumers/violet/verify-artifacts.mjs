@@ -82,6 +82,8 @@ const sources = [
 	'endpoints/violet-server',
 	'endpoints/violet-cli',
 	'packages/core',
+	// violet-afd defines its commands with afd-server's defineCommand (#1781)
+	'packages/server',
 ];
 const CORE = '@lushly-dev/violet-core';
 const RUNTIME = '@lushly-dev/violet-runtime';
@@ -89,6 +91,7 @@ const AFD = '@lushly-dev/violet-afd';
 const SERVER = '@lushly-dev/violet-server';
 const CLI = '@lushly-dev/violet-cli';
 const AFD_CORE = '@lushly-dev/afd-core';
+const AFD_SERVER = '@lushly-dev/afd-server';
 const workspaceManifest = (path) =>
 	JSON.parse(readFileSync(join(repository, path, 'package.json'), 'utf8'));
 // The fixed group's version, so a Changesets version step needs no edit here.
@@ -132,7 +135,7 @@ const packedFiles = (name) =>
 	execFileSync(tarCommand(), ['-tzf', packs[name]], { encoding: 'utf8' }).trim().split(/\r?\n/);
 
 const registry = await startOfflineRegistry(repository, {
-	tarballs: { [AFD_CORE]: packs[AFD_CORE] },
+	tarballs: { [AFD_CORE]: packs[AFD_CORE], [AFD_SERVER]: packs[AFD_SERVER] },
 });
 async function install(
 	name,
@@ -247,6 +250,10 @@ assert(
 	`the integration peer ${CORE_PEER} rejects core ${VERSION}`
 );
 assert.equal(afd.dependencies[AFD_CORE], '^2.2.0 || ^3.0.0');
+assert(
+	semver.satisfies(packedManifest(AFD_SERVER).version, afd.dependencies[AFD_SERVER]),
+	`the integration's afd-server range ${afd.dependencies[AFD_SERVER]} rejects the packed afd-server`
+);
 assert.deepEqual(Object.keys(afd.exports), ['.', './worker', './commands', './css', './types']);
 const cli = packedManifest(CLI);
 assert.deepEqual(cli.bin, { violet: './dist/bin.js' });
@@ -265,7 +272,7 @@ for (const manifest of [core, runtime, afd, cli, server]) {
 	assert(!JSON.stringify(manifest).includes('workspace:'), `${manifest.name} leaks workspace:`);
 }
 passed(
-	`packed manifests: core peers zod and needs only the dependency-free runtime (storage drivers optional), no AFD text in its files; integration peers core ${CORE_PEER} and zod and depends on afd-core ^2.2.0 || ^3.0.0; binaries preserved; all at ${VERSION}`
+	`packed manifests: core peers zod and needs only the dependency-free runtime (storage drivers optional), no AFD text in its files; integration peers core ${CORE_PEER} and zod and depends on afd-core ^2.2.0 || ^3.0.0 and afd-server ${afd.dependencies[AFD_SERVER]}; binaries preserved; all at ${VERSION}`
 );
 
 // ---- Violet only: native core without optional drivers, and runtime ---------------------------

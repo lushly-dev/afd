@@ -7,8 +7,8 @@ import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
 import { collectRefs } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { tokenIdSuggestion, unsafeImportValues, unsafeValueSuggestion } from '../value-checks.js';
 import { type FlatToken, findDuplicateTokenIds, flattenTokenFile } from './flatten.js';
 
@@ -60,7 +60,7 @@ type Output = z.infer<typeof OutputSchema>;
  *
  * Import tokens from Style Dictionary or DTCG JSON.
  */
-export const importJsonCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const importJsonCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-import-json',
 	description: 'Import tokens from Style Dictionary or DTCG JSON',
 	category: 'import',
@@ -299,4 +299,4 @@ export const importJsonCommand: CommandDefinition<typeof InputSchema, Output> = 
 			},
 		},
 	],
-};
+});

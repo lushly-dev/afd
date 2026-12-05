@@ -20,8 +20,8 @@ import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { findDuplicateConstraintIds, validateConstraintSemantics } from '../constraints/set.js';
 import { nodeCreateCommand } from '../node/create.js';
 import { type ResolvedBoundScope, nodeNotFoundForScope, resolveBoundScope } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import {
 	type KnownToken,
 	importedTokenType,
@@ -127,7 +127,7 @@ interface PlannedNode {
  * node and parent under `$extensions["dev.lushly.violet"]`, so a whole tree can
  * live in a repo and be exported in CI without a persistent database.
  */
-export const importTreeCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const importTreeCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-import-tree',
 	description:
 		'Create a node tree from DTCG token files (one node per file, each naming its parent)',
@@ -198,7 +198,7 @@ export const importTreeCommand: CommandDefinition<typeof InputSchema, Output> = 
 			},
 		},
 	],
-};
+});
 
 /**
  * Carries a failure out of the violet-import-tree helpers to the handler

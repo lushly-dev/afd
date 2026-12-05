@@ -2,8 +2,8 @@ import { z } from 'zod';
 import { failure, success } from '../../types/command-result.js';
 import { WebhookDispatcher } from '../../webhooks/dispatcher.js';
 import { isWebhookInScope, resolveBoundScope } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { safeDeliveryResponse } from './redact.js';
 
 /**
@@ -36,7 +36,7 @@ type Output = z.infer<typeof OutputSchema>;
  * Sends a test ping to verify webhook connectivity.
  * Creates a delivery record with event type "test.ping".
  */
-export const webhooksTestCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const webhooksTestCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-webhook-test',
 	description: 'Send a test ping to verify webhook connectivity',
 	category: 'webhook',
@@ -131,4 +131,4 @@ export const webhooksTestCommand: CommandDefinition<typeof InputSchema, Output> 
 			input: { id: 'wh_abc123' },
 		},
 	],
-};
+});

@@ -10,8 +10,8 @@ import {
 	redactNodeForScope,
 	resolveBoundScope,
 } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { checkDeprecationPlan } from './deprecation.js';
 
 /**
@@ -37,7 +37,7 @@ type Output = z.infer<typeof OutputSchema>;
  *
  * Update a node's properties.
  */
-export const nodeUpdateCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const nodeUpdateCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-node-update',
 	description: 'Update a node in the design system tree',
 	category: 'node',
@@ -301,4 +301,4 @@ export const nodeUpdateCommand: CommandDefinition<typeof InputSchema, Output> = 
 			},
 		},
 	],
-};
+});

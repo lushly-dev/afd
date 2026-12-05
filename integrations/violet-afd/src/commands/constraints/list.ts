@@ -5,8 +5,8 @@ import {
 import { z } from 'zod';
 import type { CommandResult } from '../../types/command-result.js';
 import { collectRefs } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
 // =============================================================================
 // Input/Output Schemas
@@ -105,7 +105,7 @@ async function handler(rawInput: Input, context: CommandContext): Promise<Comman
 // Command Definition
 // =============================================================================
 
-export const listCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const listCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-constraint-list',
 	description: 'List constraints for a node (including inherited)',
 	category: 'constraint',
@@ -125,4 +125,4 @@ export const listCommand: CommandDefinition<typeof InputSchema, Output> = {
 			input: { nodeId: 'xbox', includeInherited: false },
 		},
 	],
-};
+});

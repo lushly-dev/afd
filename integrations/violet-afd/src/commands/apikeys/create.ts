@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { type CommandResult, ErrorCodes, failure, success } from '../../types/command-result.js';
-import type { CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import {
 	API_KEY_ID_PATTERN,
 	API_KEY_SCOPES,
@@ -91,10 +91,10 @@ function sqlString(value: string): string {
  * Generate a hosted API key and the material to install it, without touching
  * any database: a seed entry for VIOLET_API_KEYS_JSON plus insert and revoke SQL.
  */
-export const apiKeysCreateCommand: CommandDefinition<
+export const apiKeysCreateCommand = defineVioletCommand<
 	typeof ApiKeysCreateInputSchema,
 	ApiKeysCreateOutput
-> = {
+>({
 	name: 'violet-key-seed',
 	description:
 		'Generate a hosted API key: token, hash, a VIOLET_API_KEYS_JSON seed entry, and insert/revoke SQL (offline)',
@@ -215,4 +215,4 @@ export const apiKeysCreateCommand: CommandDefinition<
 			},
 		},
 	],
-};
+});

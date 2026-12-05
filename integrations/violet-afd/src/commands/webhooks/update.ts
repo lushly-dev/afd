@@ -4,8 +4,8 @@ import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { validateWebhookUrl } from '../../webhooks/url-policy.js';
 import { contextId, contextNow } from '../context-sources.js';
 import { collectRefs, isWebhookInScope, resolveBoundScope } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { redactWebhook } from './redact.js';
 
 /**
@@ -75,7 +75,7 @@ type Output = z.infer<typeof OutputSchema>;
  * Updates a webhook's settings. All fields are optional.
  * Use regenerateSecret to get a new signing secret.
  */
-export const webhooksUpdateCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const webhooksUpdateCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-webhook-update',
 	description: "Update a webhook's settings",
 	category: 'webhook',
@@ -244,4 +244,4 @@ export const webhooksUpdateCommand: CommandDefinition<typeof InputSchema, Output
 			input: { id: 'wh_abc123', regenerateSecret: true },
 		},
 	],
-};
+});

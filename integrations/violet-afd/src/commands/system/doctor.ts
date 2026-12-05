@@ -3,8 +3,8 @@ import type { CommandResult } from '../../types/command-result.js';
 import { PACKAGE_VERSION } from '../../version.js';
 import {
 	type CommandContext,
-	type CommandDefinition,
 	VIOLET_HOST_EXPOSE,
+	defineVioletCommand,
 	registry,
 } from '../registry.js';
 
@@ -241,7 +241,7 @@ async function doctorHandler(
 /**
  * Doctor command definition
  */
-export const doctorCommand: CommandDefinition<typeof DoctorInputSchema, DoctorOutput> = {
+export const doctorCommand = defineVioletCommand<typeof DoctorInputSchema, DoctorOutput>({
 	name: 'violet-system-doctor',
 	description: 'Check system health and configuration',
 	category: 'system',
@@ -261,7 +261,7 @@ export const doctorCommand: CommandDefinition<typeof DoctorInputSchema, DoctorOu
 			input: { verbose: true },
 		},
 	],
-};
+});
 
 /**
  * Register system commands

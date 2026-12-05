@@ -1,8 +1,8 @@
 import { z } from 'zod';
 import { failure, success } from '../../types/command-result.js';
 import { isWebhookInScope, resolveBoundScope } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
 /**
  * Webhook event types as a Zod schema for validation
@@ -66,7 +66,7 @@ type Output = z.infer<typeof OutputSchema>;
  * Gets details of a specific webhook by ID.
  * Note: Secret is never returned.
  */
-export const webhooksGetCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const webhooksGetCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-webhook-get',
 	description: 'Get details of a specific webhook by ID',
 	category: 'webhook',
@@ -154,4 +154,4 @@ export const webhooksGetCommand: CommandDefinition<typeof InputSchema, Output> =
 			input: { id: 'wh_abc123', includeStats: true },
 		},
 	],
-};
+});

@@ -1,5 +1,6 @@
 import { createMemoryDatabase } from '@lushly-dev/violet-core';
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import {
 	CommandRegistry,
 	LEGACY_COMMAND_NAMES,
@@ -8,8 +9,10 @@ import {
 	VIOLET_EXPOSE,
 	VIOLET_HOST_EXPOSE,
 	canonicalCommandName,
+	defineVioletCommand,
 	initializeCore,
 	registry,
+	toJsonSchema,
 } from '../index.js';
 
 describe('CommandRegistry mutation metadata', () => {
@@ -145,5 +148,91 @@ describe('command names (#1781)', () => {
 		const def = registry.get('violet-node-get');
 		expect(def).toBeDefined();
 		expect(() => fresh.register({ ...def!, name: 'node.get' })).toThrow(/violet-node-get/);
+	});
+});
+
+describe('defineVioletCommand and register (#1781)', () => {
+	const ok = async () => ({ success: true as const, data: { ok: true } });
+
+	it('advertises the Violet input schema for every registered command', () => {
+		initializeCore();
+		for (const { name } of registry.list()) {
+			const def = registry.get(name);
+			expect(def?.jsonSchema, name).toEqual(toJsonSchema(def!.inputSchema));
+			expect(registry.getInputJsonSchema(name), name).toEqual(def?.jsonSchema);
+		}
+	});
+
+	it('hands out a copy of the advertised schema', () => {
+		initializeCore();
+		const first = registry.getInputJsonSchema('violet-node-create') as Record<string, unknown>;
+		first.description = 'changed by a caller';
+		expect(registry.getInputJsonSchema('violet-node-create')).not.toHaveProperty(
+			'description',
+			'changed by a caller',
+		);
+	});
+
+	it('keeps the Violet fields, maps examples to { title, input } and offers no AFD conversion', () => {
+		const def = defineVioletCommand({
+			name: 'violet-demo-thing',
+			description: 'Demo',
+			category: 'system',
+			mutation: false,
+			expose: VIOLET_EXPOSE,
+			access: 'root',
+			nodeScope: { mode: 'deny-bound' },
+			deprecated: { replacement: 'violet-demo-other', removal: '0.5.0' },
+			inputSchema: z.object({ id: z.string() }),
+			outputSchema: z.object({ ok: z.boolean() }),
+			handler: ok,
+			examples: [{ description: 'Run it', input: { id: 'a' } }],
+		} as never);
+		expect(def.examples).toEqual([{ title: 'Run it', input: { id: 'a' } }]);
+		expect(def).toMatchObject({
+			access: 'root',
+			nodeScope: { mode: 'deny-bound' },
+			expose: VIOLET_EXPOSE,
+		});
+		expect(def.deprecated?.replacement).toBe('violet-demo-other');
+		expect(def).not.toHaveProperty('toCommandDefinition');
+	});
+
+	it('registers plain options without the defineCommand checks, as before', () => {
+		const fresh = new CommandRegistry();
+		fresh.register({
+			name: 'demo.union',
+			description: 'Union input',
+			category: 'system',
+			expose: VIOLET_EXPOSE,
+			inputSchema: z.union([z.object({ a: z.string() }), z.object({ b: z.boolean() })]),
+			outputSchema: z.object({ at: z.date() }),
+			handler: ok,
+			examples: [{ description: 'Refused by the schema', input: { a: 1 } }],
+		} as never);
+		const def = fresh.get('demo.union');
+		expect(def?.jsonSchema).toEqual(toJsonSchema(def!.inputSchema));
+		expect(def?.examples).toEqual([{ title: 'Refused by the schema', input: { a: 1 } }]);
+	});
+
+	it('reads exposure from expose, through old names, with the AFD defaults for a missing flag', () => {
+		initializeCore();
+		expect(registry.isExposed('violet-node-create', 'mcp')).toBe(true);
+		expect(registry.isExposed('violet-system-doctor', 'mcp')).toBe(false);
+		expect(registry.isExposed('doctor', 'mcp')).toBe(false);
+		expect(registry.isExposed('node.create', 'mcp')).toBe(true);
+		expect(registry.isExposed('violet-nothing-here', 'mcp')).toBe(false);
+		const fresh = new CommandRegistry();
+		fresh.register({
+			name: 'violet-demo-quiet',
+			description: 'No mcp flag',
+			category: 'system',
+			expose: { cli: true },
+			inputSchema: z.object({}),
+			outputSchema: z.object({ ok: z.boolean() }),
+			handler: ok,
+		} as never);
+		expect(fresh.isExposed('violet-demo-quiet', 'mcp')).toBe(false);
+		expect(fresh.isExposed('violet-demo-quiet', 'palette')).toBe(true);
 	});
 });

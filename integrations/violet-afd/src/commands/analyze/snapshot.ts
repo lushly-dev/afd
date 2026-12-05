@@ -15,8 +15,8 @@ import {
 	nodeNotFoundForScope,
 	resolveBoundScope,
 } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { analyzeViolationsCommand } from './violations.js';
 
 /**
@@ -151,7 +151,7 @@ export async function recordCheckSnapshot(
  * on each day, issues fixed since included. Run it on a schedule (for example
  * a daily CI job running `violet snapshot`).
  */
-export const analyzeSnapshotCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const analyzeSnapshotCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-analyze-snapshot',
 	description:
 		'Check the rules on a node and its descendants and store the results, for rule-check history in violet-analyze-trends',
@@ -175,4 +175,4 @@ export const analyzeSnapshotCommand: CommandDefinition<typeof InputSchema, Outpu
 		{ description: 'Record the rule checks across every tree', input: {} },
 		{ description: 'Record the rule checks for the xbox subtree', input: { rootId: 'xbox' } },
 	],
-};
+});

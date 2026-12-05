@@ -9,8 +9,8 @@ import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
 import { collectRefs, resolveBoundScope, sanitizeResolutionError } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { tokenIdSuggestion, unsafeValueSuggestion } from '../value-checks.js';
 
 /**
@@ -41,7 +41,7 @@ type Output = z.infer<typeof OutputSchema>;
  *
  * Add a new token to a node. The token must not exist in ancestors.
  */
-export const tokenAddCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const tokenAddCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-token-add',
 	description: 'Add a new token to a node',
 	category: 'token',
@@ -201,4 +201,4 @@ export const tokenAddCommand: CommandDefinition<typeof InputSchema, Output> = {
 			},
 		},
 	],
-};
+});

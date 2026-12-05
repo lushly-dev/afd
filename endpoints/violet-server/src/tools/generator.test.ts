@@ -1,7 +1,7 @@
 import { initializeCore, registry } from '@lushly-dev/violet-afd';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { HTTP_EXCLUDED_COMMANDS } from '../api.js';
-import { MCP_EXCLUDED_COMMANDS, generateTools, getTool } from './generator.js';
+import { isServedOverHttp } from '../api.js';
+import { generateTools, getTool, isServedOverMcp } from './generator.js';
 
 describe('MCP Tool Generator', () => {
 	beforeAll(() => {
@@ -43,7 +43,7 @@ describe('MCP Tool Generator', () => {
 		});
 
 		it('should generate tools for all registered commands but the host-only ones', () => {
-			const commands = registry.list().filter((cmd) => !MCP_EXCLUDED_COMMANDS.has(cmd.name));
+			const commands = registry.list().filter((cmd) => cmd.expose.mcp === true);
 			const tools = generateTools();
 
 			expect(tools.length).toBe(commands.length);
@@ -64,7 +64,9 @@ describe('MCP Tool Generator', () => {
 			expect(getTool('doctor')).toBeUndefined();
 			expect(getTool('violet-system-validate')).toBeUndefined();
 			expect(getTool('violet-system-doctor')).toBeUndefined();
-			expect([...MCP_EXCLUDED_COMMANDS].sort()).toEqual([...HTTP_EXCLUDED_COMMANDS].sort());
+			for (const cmd of registry.list()) {
+				expect(isServedOverMcp(cmd.name), cmd.name).toBe(isServedOverHttp(cmd.name));
+			}
 		});
 	});
 

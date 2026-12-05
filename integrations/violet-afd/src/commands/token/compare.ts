@@ -3,8 +3,8 @@ import { TokenCategorySchema } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { collectRefs } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import {
 	type MatrixCell,
 	MatrixCellSchema,
@@ -195,7 +195,7 @@ function describeResult(summary: Summary, nodes: MatrixNode[]): string {
  * first node. Answers "why does Xbox dark look different from VS Code dark?"
  * and powers the Specimens compare view.
  */
-export const tokensCompareCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const tokensCompareCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-token-compare',
 	description:
 		'Compare 2–4 nodes token by token: each value, how it got there, and what differs from the first node',
@@ -258,4 +258,4 @@ export const tokensCompareCommand: CommandDefinition<typeof InputSchema, Output>
 			},
 		},
 	],
-};
+});

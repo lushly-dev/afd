@@ -2,8 +2,8 @@ import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
 import { collectRefs, resolveBoundScope } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { resolvePreviousValue } from './previous-value.js';
 
 /**
@@ -33,7 +33,7 @@ type Output = z.infer<typeof OutputSchema>;
  *
  * Reset a token to an ancestor's value, undoing local overrides.
  */
-export const tokenResetCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const tokenResetCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-token-reset',
 	description: "Reset a token to an ancestor's value",
 	category: 'token',
@@ -172,4 +172,4 @@ export const tokenResetCommand: CommandDefinition<typeof InputSchema, Output> = 
 			},
 		},
 	],
-};
+});

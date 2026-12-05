@@ -9,8 +9,8 @@ import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
 import { collectRefs, nodeNotFoundForScope, resolveBoundScope } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { checkDeprecationPlan } from './deprecation.js';
 
 /**
@@ -51,7 +51,7 @@ type Output = z.infer<typeof OutputSchema>;
  *
  * Creates a new node in the design system tree.
  */
-export const nodeCreateCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const nodeCreateCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-node-create',
 	description: 'Create a new node in the design system tree',
 	category: 'node',
@@ -229,7 +229,7 @@ export const nodeCreateCommand: CommandDefinition<typeof InputSchema, Output> = 
 			},
 		},
 	],
-};
+});
 
 /**
  * Generate a URL-safe node ID from name

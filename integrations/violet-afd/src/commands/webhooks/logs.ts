@@ -1,8 +1,8 @@
 import { z } from 'zod';
 import { failure, success } from '../../types/command-result.js';
 import { isWebhookInScope, resolveBoundScope } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { safeDeliveryResponse } from './redact.js';
 
 /**
@@ -73,7 +73,7 @@ type Output = z.infer<typeof OutputSchema>;
  *
  * Returns delivery history for a specific webhook.
  */
-export const webhooksLogsCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const webhooksLogsCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-webhook-logs',
 	description: 'Get delivery logs for a specific webhook',
 	category: 'webhook',
@@ -175,4 +175,4 @@ export const webhooksLogsCommand: CommandDefinition<typeof InputSchema, Output> 
 			input: { id: 'wh_abc123', limit: 10, offset: 0 },
 		},
 	],
-};
+});

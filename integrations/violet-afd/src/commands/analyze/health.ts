@@ -17,8 +17,8 @@ import {
 	resolveBoundScope,
 	sanitizeResolutionError,
 } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { operationTarget } from '../token/definitions.js';
 import { nodeViolations } from './violations.js';
 
@@ -737,7 +737,7 @@ function describeRun(output: Output): string {
  * replacement) and usage, with flags for a date without a replacement, a
  * replacement that is deprecated or gone, and a node kept past its sunset.
  */
-export const analyzeHealthCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const analyzeHealthCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-analyze-health',
 	description:
 		'Health report per node: customizations by category, drift against a baseline, violations, owner, status, deprecation plans, coupling and risk flags',
@@ -846,4 +846,4 @@ export const analyzeHealthCommand: CommandDefinition<typeof InputSchema, Output>
 			input: { baseline: 'office', includeViolations: false },
 		},
 	],
-};
+});
