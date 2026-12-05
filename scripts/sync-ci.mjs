@@ -478,7 +478,7 @@ const SUITE_CONFIG = [
 	},
 	{
 		workflow: 'umbel.yml',
-		tools: ['cargo', 'initdb', 'postgres', 'psql', 'softhsm2-util'],
+		tools: ['cargo', 'initdb', 'postgres', 'psql', 'pg_dump', 'softhsm2-util'],
 		remote:
 			'Linux (including PostgreSQL 16, 18 and 19 backends), the per-feature and wasm32-wasip2 clippy legs, plugin isolation, and daily macOS PostgreSQL 18 + SoftHSM, MSRV 1.97 and Windows store and clippy checks',
 		extract(wf) {
@@ -517,6 +517,9 @@ const SUITE_CONFIG = [
 					'cargo clippy --locked -p umbel --lib --no-default-features --features store-postgres'
 				)
 			);
+			const backendsFirstPartyClippy = findStep(wf, 'backends', (s) =>
+				s.run.startsWith('cargo clippy --locked -p umbel-first-party --features store-postgres')
+			);
 			const backendsTest = findStep(wf, 'backends', (s) =>
 				s.run.startsWith('cargo test --locked --no-fail-fast -p umbel-testkit-pg')
 			);
@@ -528,6 +531,16 @@ const SUITE_CONFIG = [
 			const backendsHostTest = findStep(wf, 'backends', (s) =>
 				s.run.startsWith(
 					'cargo test --locked --no-fail-fast -p umbel --features store-postgres --test it'
+				)
+			);
+			const backendsExitTest = findStep(wf, 'backends', (s) =>
+				s.run.startsWith(
+					'cargo test --locked --release --no-fail-fast -p umbel-first-party --features store-postgres --test it -- exit_backends::'
+				)
+			);
+			const backendsHostedExitTest = findStep(wf, 'backends', (s) =>
+				s.run.startsWith(
+					'cargo test --locked --release --no-fail-fast -p umbel-first-party --features store-postgres --test it -- exit_hosted::'
 				)
 			);
 			const confSteps = wf.jobs.conformance.steps
@@ -603,6 +616,12 @@ const SUITE_CONFIG = [
 					tools: ['cargo'],
 					cwd,
 				}),
+				local(backendsFirstPartyClippy, {
+					gate: 'host',
+					platform: ['linux', 'darwin'],
+					tools: ['cargo'],
+					cwd,
+				}),
 				local(backendsTest, {
 					gate: 'host',
 					platform: ['linux', 'darwin'],
@@ -619,6 +638,18 @@ const SUITE_CONFIG = [
 					gate: 'host',
 					platform: ['linux', 'darwin'],
 					tools: ['cargo', 'initdb', 'postgres', 'psql', 'softhsm2-util'],
+					cwd,
+				}),
+				local(backendsExitTest, {
+					gate: 'host',
+					platform: ['linux', 'darwin'],
+					tools: ['cargo', 'initdb', 'postgres', 'psql', 'pg_dump', 'softhsm2-util'],
+					cwd,
+				}),
+				local(backendsHostedExitTest, {
+					gate: 'host',
+					platform: ['linux', 'darwin'],
+					tools: ['cargo'],
 					cwd,
 				}),
 				...loamOsSteps,

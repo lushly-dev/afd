@@ -21,6 +21,9 @@ code = ["umbel-plugin-knowledge/code"]
 embed-static = ["umbel/embed-static"]
 embed-onnx = ["umbel/embed-onnx"]
 embed-http = ["umbel/embed-http"]
+# Forward the PostgreSQL store backend (phase 6 step 11, exit_backends). Off by default so default
+# builds of `umbel-first-party` link no PostgreSQL or PKCS#11 drivers.
+store-postgres = ["umbel/store-postgres", "dep:umbel-store-postgres"]
 
 # The only crate that depends on the memory and context plugins together (D80), and the curator
 # beside the knowledge plugin (D3): each plugin reads the others' stores only through the host's
@@ -49,6 +52,7 @@ umbel-plugin-ideas = { path = "../plugins/ideas" }
 umbel-plugin-knowledge = { path = "../plugins/knowledge", default-features = false }
 umbel-plugin-memory = { path = "../plugins/memory" }
 umbel-plugin-sources-filesystem = { path = "../plugins/sources-filesystem" }
+umbel-store-postgres = { path = "../store-postgres", optional = true }
 
 [dev-dependencies]
 # The leak and poisoning probes call the commands as library actors (section 12).
@@ -58,6 +62,7 @@ afd = { path = "../../../packages/rust", default-features = false }
 # and logs in at `umbel-testkit-idp`. Only ever dev-dependencies: the host's `no_auth_server.rs`
 # fails otherwise.
 async-trait = "0.1"
+base64 = "0.23"
 bytes = "1"
 http = "1"
 http-body-util = "0.1"
@@ -65,7 +70,9 @@ hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio", "http1"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 umbel-testkit-idp = { path = "../testkit-idp" }
+umbel-testkit-pg = { path = "../testkit-pg" }
 url = "2"
+zeroize = "1"
 # `context-bundle` is validated against `context-bundle.v1.json`.
 jsonschema = { version = "0.63", default-features = false }
 # `forget_bytes.rs` holds a reader open across a forget and reads the key file's markers.
@@ -74,7 +81,7 @@ serde_json = "1"
 tempfile = "3"
 # `ideas_first_use.rs` speaks HTTP to the local person page over a socket, and reads the Ideas
 # README's instance as TOML.
-tokio = { version = "1", features = ["io-util", "net"] }
+tokio = { version = "1", features = ["io-util", "net", "sync", "time"] }
 toml = "1"
 # `cargo test` builds the binary with `testkit`, so the exit test has the frozen clock
 # (`UMBEL_TEST_CLOCK`) and the person at a terminal (`UMBEL_TEST_HUMAN_PRESENT`) of section 12;

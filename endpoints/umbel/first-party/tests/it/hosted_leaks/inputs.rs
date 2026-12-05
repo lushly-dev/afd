@@ -8,7 +8,7 @@ use super::{AS_OF, IDEA, MEMORY, PLANTED, PLUGINS};
 
 /// The read commands a probe covers. A served read command not here, or one here no longer
 /// served, fails [`super::every_served_read_command_has_a_probe`].
-pub(super) const PROBED: [&str; 46] = [
+pub(crate) const PROBED: [&str; 46] = [
     "afd-detail",
     "afd-discover",
     "afd-docs",
@@ -60,7 +60,7 @@ pub(super) const PROBED: [&str; 46] = [
 
 /// One input of a probe, and what bo's first reading of it answers: `None` for a success, or
 /// the error code it must answer.
-pub(super) type Input = (Value, Option<&'static str>);
+pub(crate) type Input = (Value, Option<&'static str>);
 
 /// An input bo's reading of succeeds.
 fn read(input: Value) -> Input {
@@ -74,7 +74,7 @@ fn hidden_doc(input: Value) -> Input {
 }
 
 /// The probes of `command`: its inputs, each read before and after ada's writes.
-pub(super) fn inputs(command: &str) -> Vec<Input> {
+pub(crate) fn inputs(command: &str) -> Vec<Input> {
     match command {
         "afd-detail" => vec![
             read(json!({ "command": "knowledge-search" })),
@@ -196,7 +196,7 @@ pub(super) fn inputs(command: &str) -> Vec<Input> {
 
 /// Whether `answer` (a JSON-RPC answer) is what `expect` says: a success for `None`, the error
 /// code for `Some`. The message for a failure, if not.
-pub(super) fn unexpected(answer: &Value, expect: Option<&str>) -> Option<String> {
+pub(crate) fn unexpected(answer: &Value, expect: Option<&str>) -> Option<String> {
     let result = &answer["result"]["structuredContent"];
     let alike = match expect {
         None => result["success"] == json!(true),

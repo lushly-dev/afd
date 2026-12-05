@@ -31,7 +31,7 @@
 //! differentials mask only that accepted signal, and say where.
 mod absent;
 mod differential;
-mod inputs;
+pub(crate) mod inputs;
 mod legacy;
 mod oracle;
 mod traces;
@@ -46,13 +46,13 @@ use support::leaks::{self, Served};
 use support::net::Client;
 
 /// Terms in ada's hidden writes alone.
-const PLANTED: &str = "qxvplanted";
-const MEMORY: &str = "qxvmemory";
-const IDEA: &str = "qxvidea";
+pub(crate) const PLANTED: &str = "qxvplanted";
+pub(crate) const MEMORY: &str = "qxvmemory";
+pub(crate) const IDEA: &str = "qxvidea";
 /// The instant `context-bundle` reads memory at, after every write: its digest covers it.
-const AS_OF: &str = "2030-01-01T00:00:00Z";
+pub(crate) const AS_OF: &str = "2030-01-01T00:00:00Z";
 /// The plugins enabled, in order.
-const PLUGINS: [&str; 7] = [
+pub(crate) const PLUGINS: [&str; 7] = [
     "sources",
     "knowledge",
     "memory",
@@ -62,7 +62,7 @@ const PLUGINS: [&str; 7] = [
     "hold",
 ];
 /// Their tables, beside the harness's.
-const TABLES: &str = r#"
+pub(crate) const TABLES: &str = r#"
 [plugins.context]
 source = "compiled:context"
 
@@ -76,14 +76,14 @@ allow = ["alpha", "beta"]
 "#;
 
 /// ada's agent may share a memory record with the space (memory section 3.2's sharing writer).
-const SHARING: (&str, &str) = (
+pub(crate) const SHARING: (&str, &str) = (
     "[plugins.memory.grants.memory_write]\nallow = [\"alpha\", \"beta\"]\n",
     "[plugins.memory.grants.memory_write]\nallow = [\"alpha\", \"beta\"]\nwriters = [\"principal:human:idp/ada\"]\nagents_may_share = true\n",
 );
 
 /// The documents written at the start: in `alpha`, one anyone reads, a plan it links to, and
 /// bo's own; in `beta`, a note.
-fn documents() -> Vec<(&'static str, String)> {
+pub(crate) fn documents() -> Vec<(&'static str, String)> {
     vec![
         (
             "spaces/alpha/handbook/everyone.md",
@@ -119,7 +119,7 @@ fn documents() -> Vec<(&'static str, String)> {
 /// ada's hidden documents: her own, the group `eng`'s (which bo is not in), and one whose path
 /// shares the shared document's prefix. Each links to the documents bo reads and holds the
 /// shared words many times over, so statistics, backlinks, paths and prefixes would move.
-fn hidden_documents() -> Vec<(&'static str, String)> {
+pub(crate) fn hidden_documents() -> Vec<(&'static str, String)> {
     let words = format!(
         "{PLANTED} {} See [the glossary](everyone.md) and [the plan](plan.md).",
         "The rollout of the canary, rollout again. ".repeat(6)

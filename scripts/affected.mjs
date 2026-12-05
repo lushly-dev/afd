@@ -373,6 +373,7 @@ const TOOLS = {
 	cmake: 'cmake',
 	initdb: 'initdb',
 	openssl: 'openssl',
+	pg_dump: 'pg_dump',
 	postgres: 'postgres',
 	psql: 'psql',
 	'softhsm2-util': 'softhsm2-util',
@@ -383,6 +384,7 @@ const TOOLS = {
 // replace PATH lookup and fail closed if the named path is not an executable regular file.
 const TOOL_OVERRIDES = {
 	initdb: (env) => env.UMBEL_PG_BIN_DIR && join(env.UMBEL_PG_BIN_DIR, 'initdb'),
+	pg_dump: (env) => env.UMBEL_PG_BIN_DIR && join(env.UMBEL_PG_BIN_DIR, 'pg_dump'),
 	postgres: (env) => env.UMBEL_PG_BIN_DIR && join(env.UMBEL_PG_BIN_DIR, 'postgres'),
 	psql: (env) => env.UMBEL_PG_BIN_DIR && join(env.UMBEL_PG_BIN_DIR, 'psql'),
 	'softhsm2-util': (env) => env.UMBEL_SOFTHSM2_UTIL || undefined,
