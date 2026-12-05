@@ -690,12 +690,55 @@ impl CommandHandler for Undo {
             }
             let done = store.operation_done_items(id)?;
             let (action, mut items) = inverse(&row, &done);
+            // An undo that moves mail out of a trash or spam whose provider
+            // states how long it keeps mail there is refused once that time
+            // has passed for every message: counted from when the operation
+            // last stopped or ended, the latest any of them went there.
+            // Before then it acts on what the provider still holds, and a
+            // message the provider deleted is reported missing, as it is when
+            // an undo made in time is approved or resumed later.
+            let began = row.started_at.unwrap_or(row.created_at);
+            let went = row.ended_at.unwrap_or(began);
+            let mut past = 0u64;
+            let mut days = 0;
+            for account in store.accounts()? {
+                let Some(kept) = crate::provider::trash_kept_for(&account.provider) else {
+                    continue;
+                };
+                if action != Action::Move || now < went.saturating_add(kept) {
+                    continue;
+                }
+                let trash: Vec<i64> = store
+                    .mailboxes(account.id)?
+                    .into_iter()
+                    .filter(|mailbox| matches!(mailbox.role, Role::Trash | Role::Junk))
+                    .map(|mailbox| mailbox.id.0)
+                    .collect();
+                let here = items
+                    .iter()
+                    .filter(|item| trash.contains(&item.mailbox))
+                    .count() as u64;
+                if here > 0 {
+                    past += here;
+                    days = kept / (24 * 60 * 60 * 1000);
+                }
+            }
+            if past > 0 {
+                return Ok(Err(CommandError::new(
+                    "UNDO_NOT_POSSIBLE",
+                    format!(
+                        "operation {id} put {past} messages in a trash or spam the provider empties after {days} days, and that time has passed; they may be deleted for good"
+                    ),
+                )
+                .with_suggestion(
+                    "Search for the messages with mail-search; any the provider still holds can be moved with mail-label.",
+                )));
+            }
             // A message a later change moved away and back has a new id
             // where it was: it is undone from where the store shows it now,
             // at a place first seen after this operation began. A place
             // another item holds already is not taken twice; that item stays
             // where it was recorded, and is found missing.
-            let began = row.started_at.unwrap_or(row.created_at);
             let mut taken: std::collections::HashSet<(i64, String, String)> = items
                 .iter()
                 .map(|item| (item.mailbox, item.validity.clone(), item.provider_id.clone()))

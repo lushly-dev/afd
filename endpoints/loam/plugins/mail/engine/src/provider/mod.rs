@@ -216,6 +216,25 @@ pub struct Copied {
     pub ids: Vec<(String, String)>,
 }
 
+/// Whether a provider's mailboxes are labels: a message has one id in every
+/// mailbox it is in, and is in several at once (Gmail).
+#[must_use]
+pub fn labels_are_mailboxes(provider: &str) -> bool {
+    provider == "gmail"
+}
+
+/// How long, in milliseconds, a provider keeps a message in its trash
+/// before it may empty it, where the provider states it (the
+/// specification's 9.3): Gmail deletes a message 30 days after it went to
+/// the trash. iCloud states none.
+#[must_use]
+pub fn trash_kept_for(provider: &str) -> Option<i64> {
+    match provider {
+        "gmail" => Some(30 * 24 * 60 * 60 * 1000),
+        _ => None,
+    }
+}
+
 /// One connection to an account's provider. A mailbox is opened, and the
 /// operations after it act on that mailbox.
 #[async_trait]
@@ -352,6 +371,14 @@ pub trait Provider: Send {
     /// into `to`, and says where each went.
     async fn copy(&mut self, _ids: &[String], _to: &str) -> Result<Copied, ProviderError> {
         Err(ProviderError::Refused("changing mail"))
+    }
+
+    /// Whether a message keeps its id when it is copied or moved, as in
+    /// Gmail, where a mailbox is a label. A change whose answer was lost is
+    /// then found by that id: copied when the target holds it, and moved when
+    /// the source no longer does.
+    fn keeps_ids(&self) -> bool {
+        false
     }
 
     /// Whether [`Provider::move_to`] moves in one step. Without it, a move

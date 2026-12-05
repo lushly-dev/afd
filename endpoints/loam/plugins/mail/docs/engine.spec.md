@@ -1864,6 +1864,51 @@ empties its trash on its own schedule.
   client carries it into the destination too, where that client's next `EXPUNGE` would remove
   it. Not handled: no such message has been seen.
 
+**As step D1 built it at Gmail** (its scripted Gmail API half, [#4177](https://github.com/lushly-dev/afd/issues/4177)),
+on the scripted API, with what step B0's write probe saw ([5.5](#55-gmail)):
+
+- **Every change is a label change** by `messages.batchModify`, at most 1 000 messages a request.
+  A move adds the target's label and takes the source's off in one request; a copy adds the
+  label; `\Seen` is the absence of `UNREAD` and `\Flagged` is `STARRED`. Gmail has no delete
+  flag: a copy an undo takes back loses its label in one step, and the message keeps its other
+  labels and All Mail, so the last of a message is never removed.
+- **All Mail is no label.** At an account whose mailboxes are labels (Gmail; an IMAP account
+  with a `\All` mailbox still has no archive), `mail-archive` with no archive mailbox moves the
+  inbox's copy into All Mail, which takes the inbox label off and adds nothing; its undo adds the
+  label back and the message stays in All Mail. A move into trash or junk takes the message out of
+  All Mail in the store, and a move out of them puts it back, as a pass finds it.
+- **One place of each message.** Gmail gives a message one id in every label, so a move or a copy
+  acts on one place of each message: its inbox's, or else the first the change would make; the
+  others are reported unchanged. Two places moved into one label would be one place there, and an
+  undo could put the message back in only one of them. The chosen place's label comes off; the
+  others stay. That Gmail keeps the person's own labels on a message it trashes is assumed, not
+  seen: step B0 trashed a message that had none ([5.5](#55-gmail)), and step D2's Gmail run checks
+  it.
+- **A message the target holds already** keeps that label, and its undo never takes it off: a copy
+  onto it, or a trash of mail in the trash, is unchanged in every place, and a move onto it takes
+  only the source's label off, as a move into All Mail, whose undo puts back only that label (from
+  sent, whose label no one can take off, it is unchanged). All
+  Mail is no label: every message out of trash and spam is in it, one with no label left included.
+- **Trash through the inbox.** Gmail takes `INBOX` off when it adds `TRASH`, so a move into trash
+  or junk acts on the message's inbox place whenever the store shows one, even when the change
+  named another place (a selection of a label's mail), and its undo puts `INBOX` back.
+- **A copy into trash, spam or All Mail is refused** with `INVALID_INPUT` before an operation is
+  made, with a suggestion for each: Gmail takes a message out of the inbox when it adds `TRASH`, so
+  the copy would be a move its undo could not take back, and a copy into All Mail, which is no
+  label, adds nothing. A move there is what `mail-trash` and `mail-archive` do.
+- **`SENT` and `DRAFT` are Gmail's.** A request never adds or removes them, and the scripted API
+  refuses one that does: a message moved from the sent mailbox (a selection that named it) gains
+  the target's label and stays sent, and its undo takes that label off again.
+- **What a change did** is read back: after each request the engine reads which messages carry the
+  target's label, and one another client deleted in between is reported `missing`, not changed.
+- **A lost answer.** A message keeps its id when its labels change, so a change whose answer was
+  lost is found by that id: a copy was made when the target holds the message, and a move when
+  the source no longer does, or, from All Mail or the sent mailbox, which a move leaves it in, when
+  the target holds it. A label change asked for twice changes nothing more, so one not found is
+  asked again.
+- **Flags** are the message's, not a label's: a mark acts on one place of each message, and the
+  store shows the flags in every place of it.
+
 **As step D2's large run tried it** on the owner's iCloud account ([the counts](live-icloud-d2-large.results.json)),
 in its largest mailbox, which the owner keeps for tests: 1 000 messages flagged and undone, 1 000
 marked unread (all were already) and undone, 50 copied into junk by an agent within the policy
@@ -1896,8 +1941,15 @@ until those messages are finished, since an original left flagged could be remov
 another client: a resume finishes them in its first batches, and a cancel then stops it. An operation that runs is `WORK_RUNNING` until it stops, after the batch in
 hand once cancelled. iCloud states no date
 after which its trash may be emptied, so none is recorded; a message the provider no longer
-holds is reported `missing` rather than failing the undo. Gmail's date, and
-`UNDO_NOT_POSSIBLE` with it, arrive with step B6.
+holds is reported `missing` rather than failing the undo.
+
+**At Gmail** (step D1's Gmail half): Gmail deletes a message 30 days after it went to its trash,
+and empties its spam after 30 days too. An undo that would move mail out of a Gmail trash or spam
+is refused whole with `UNDO_NOT_POSSIBLE`, changing nothing, once 30 days have passed since the
+operation last stopped or ended, the latest any of its messages went there; the engine keeps no
+date of its own. An undo of a mark made in the trash is not refused. Before then the undo acts on
+what Gmail still holds, and a message Gmail has deleted is reported `missing`, as on iCloud; so
+is one when an undo made in time is approved or resumed after the 30 days.
 
 **As step D2 built it** (its iCloud half): an undo acts on each message where the store shows it
 now. A later change that moved a message away and back (an archive and its undo) leaves it in the
@@ -2784,7 +2836,7 @@ file.
 | C1 | Senders, and the report on Q2 and the two groupings ([6.3](#63-the-template-fingerprint)). Built: `recipient` and `sender` (migration 7, the derivation's version 3), `mail-sender-list` and `mail-sender-show` ([7.1](#71-senders)), and the report, run on a copy of the owner's iCloud store; the Gmail half of the report waits for step B6. An address the person adds as theirs comes with their decisions in C2 |
 | C2 | In two pull requests. First: screening classes, the person's decisions (an address the person adds as theirs among them) and agents' suggestions, and screening that waits until no message waits to be derived again ([7.2](#72-the-screening-class), [7.3](#73-the-persons-decisions)), with `mail-message-list`. Second: stream stories, by list id or else sender, with their exceptions and `mail-story-*` ([section 8](#8-stories)) |
 | C3 | Bursts, tried on the period the owner names. Built ([7.4](#74-bursts)): first contacts and bursts (migration 10), each burst a story in place of its queue entries and stream stories, flagged in `mail-status` with the known senders that wrote during it. Tried on the owner's iCloud mail ([the counts](live-icloud-c3.results.json)): one burst, in February 2022, of 75 messages from 4 new senders through 16 lists, one service's first day rather than a flood of strangers; so a burst also needs 10 new senders, which the owner agreed to, and finds none there ([the counts](live-icloud-c3-senders.results.json)); the flood the owner remembers from 2024 and 2025 was deleted, and the owner reports none on Gmail. Tested on made-up floods. Then rule 3 (migration 11): a junk or trash mailbox's history starts no later than when the engine first listed it |
-| D1 | Selections, the policy, proposals and their approval, operations and undo, on the doubles. In three pull requests. First: selections and the policy (migration 12), `mail-selection-create`, `mail-policy-show` and `mail-policy-set`. Second: the change commands at the provider within the policy, on the scripted IMAP server: operations and their batches (migration 13), `mail-operation-list`, `-show`, `-resume`, `-cancel` and `-undo`. Third: a change over the policy as a proposal (M28), `mail-operation-approve` and `-dismiss` (migration 14). The scripted Gmail API's half waits for step B6. `mail-thread-snooze`, local like the drafts, moves to D3 |
+| D1 | Selections, the policy, proposals and their approval, operations and undo, on the doubles. In three pull requests. First: selections and the policy (migration 12), `mail-selection-create`, `mail-policy-show` and `mail-policy-set`. Second: the change commands at the provider within the policy, on the scripted IMAP server: operations and their batches (migration 13), `mail-operation-list`, `-show`, `-resume`, `-cancel` and `-undo`. Third: a change over the policy as a proposal (M28), `mail-operation-approve` and `-dismiss` (migration 14). Its scripted Gmail API's half ([#4177](https://github.com/lushly-dev/afd/issues/4177)): the same commands by label changes ([9.2](#92-the-commands)), and Gmail's 30 days of trash for undo ([9.3](#93-undo)). `mail-thread-snooze`, local like the drafts, moves to D3 |
 | D2 | The four remote commands on iCloud and Gmail. iCloud: the run on a 19-message mailbox the owner named ([9.3](#93-undo), [the counts](live-icloud-d2.results.json)), and a large run on the account's largest mailbox ([the counts](live-icloud-d2-large.results.json)), with what it found fixed: presence read by search or `FETCH`, an original confirmed by `FETCH` before its copy goes ([9.3](#93-undo)), and mail that leaves unreported found by the mailbox's count ([5.2](#52-imap)). Gmail's half after B0 and B6 |
 | D3 | Drafts, send and unsubscribe at the terminal, and `mail-thread-snooze` |
 | E1 to E3 | Records; proposed stories; reply sets |

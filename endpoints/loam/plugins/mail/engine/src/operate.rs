@@ -39,7 +39,7 @@ use crate::engine::Engine;
 use crate::provider::{Provider, ProviderError};
 use crate::store::{
     AccountId, AccountRow, Action, ItemStep, MailboxRow, OperationItem, OperationRow,
-    OperationState, Step, StepCounts, StoreError, flags_after,
+    OperationState, Role, Step, StepCounts, StoreError, flags_after,
 };
 
 /// How operations size their work.
@@ -611,7 +611,11 @@ impl Batch<'_> {
             .cloned()
             .collect();
         if !lost.is_empty() {
-            let found = self.find_copies(provider, target, &lost).await?;
+            let found = if provider.keeps_ids() {
+                self.find_kept(provider, target, &lost, action).await?
+            } else {
+                self.find_copies(provider, target, &lost).await?
+            };
             let mut steps = Vec::new();
             for item in &lost {
                 let step = match found.get(&item.provider_id) {
@@ -723,13 +727,21 @@ impl Batch<'_> {
                     })
                     .collect();
                 if !moved.is_empty() {
-                    let found = self.find_copies(provider, target, &moved).await?;
+                    let kept = provider.keeps_ids();
+                    let found = if kept {
+                        self.find_kept(provider, target, &moved, action).await?
+                    } else {
+                        self.find_copies(provider, target, &moved).await?
+                    };
                     for step in &mut steps {
                         if moved
                             .iter()
                             .any(|item| item.provider_id == step.provider_id)
                         {
-                            step.step = Step::Done;
+                            // Where a message keeps its id, one in neither
+                            // place is gone: deleted in between.
+                            let gone = kept && !found.contains_key(&step.provider_id);
+                            step.step = if gone { Step::Missing } else { Step::Done };
                             step.to_validity = Some(next.validity.clone());
                             step.to_provider_id = found.get(&step.provider_id).cloned();
                         }
@@ -789,6 +801,37 @@ impl Batch<'_> {
             )?;
         }
         Ok(())
+    }
+
+    /// [`Self::find_copies`] at a provider where a message keeps its id
+    /// ([`Provider::keeps_ids`]): a lost copy was made when the target holds
+    /// the message, and a lost move when the source no longer does too,
+    /// unless the source is one a move leaves it in (All Mail, sent).
+    async fn find_kept(
+        &self,
+        provider: &mut dyn Provider,
+        target: &MailboxRow,
+        lost: &[OperationItem],
+        action: Action,
+    ) -> Result<HashMap<String, String>, Failure> {
+        let ids = sorted_ids(lost.iter().map(|item| &item.provider_id));
+        provider.open(&target.provider_key).await?;
+        let mut there: HashSet<String> = provider.present(&ids).await?.into_iter().collect();
+        // A message stays in Gmail's All Mail unless it went to trash or
+        // spam, and keeps `SENT`: a move from there leaves it where it was.
+        let stays = match self.source.role {
+            Role::All => !matches!(target.role, Role::Trash | Role::Junk),
+            Role::Sent => true,
+            _ => false,
+        };
+        if action == Action::Move && !stays && !there.is_empty() {
+            provider.open(&self.source.provider_key).await?;
+            let held: Vec<String> = sorted_ids(there.iter());
+            for id in provider.present(&held).await? {
+                there.remove(&id);
+            }
+        }
+        Ok(there.into_iter().map(|id| (id.clone(), id)).collect())
     }
 
     /// Where copies asked for, and whose answer was lost, went: by each

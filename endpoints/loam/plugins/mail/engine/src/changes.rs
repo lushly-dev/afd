@@ -25,6 +25,7 @@
 //! two accounts show is changed where the person saw it, and an agent's
 //! change stays within one account (M36).
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -36,6 +37,7 @@ use afd::{
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
+use crate::changes_labels::{copy_refused, labelled, one_place_each};
 use crate::commands::store_failure;
 use crate::engine::Engine;
 use crate::operate::{Ran, Until, operation_now, run};
@@ -358,6 +360,7 @@ fn asked_input(which: Which, input: &Value) -> Result<Asked, Box<CommandError>> 
 /// counts against, and each item's place and target.
 fn plan(
     all: &[(AccountId, MailboxRow)],
+    labelled: &HashSet<AccountId>,
     asked: &Asked,
     items: Vec<SelectionItem>,
     named: Option<i64>,
@@ -405,7 +408,14 @@ fn plan(
                     planned.push(item(place, None, Step::Unchanged, None));
                     continue;
                 }
-                let Some(target) = of_role(all, account, to_role) else {
+                // Gmail has no archive mailbox: its archive takes the inbox
+                // label off, which is a move into All Mail.
+                let target = of_role(all, account, to_role).or_else(|| {
+                    (to_role == Role::Archive && labelled.contains(&account))
+                        .then(|| of_role(all, account, Role::All))
+                        .flatten()
+                });
+                let Some(target) = target else {
                     return Err(Box::new(CommandError::new(
                         "MAILBOX_NOT_FOUND",
                         format!(
@@ -704,10 +714,20 @@ impl CommandHandler for Change {
                 .as_deref()
                 .and_then(|query| serde_json::from_str::<Value>(query).ok())
                 .and_then(|query| query.get("mailbox").and_then(Value::as_i64));
-            let (action, kind, items) = match plan(&all, &asked, items, named) {
+            let labelled = labelled(store)?;
+            let (action, kind, mut items) = match plan(&all, &labelled, &asked, items, named) {
                 Ok(planned) => planned,
                 Err(error) => return Ok(Err(*error)),
             };
+            if let Asked::Label {
+                mailbox,
+                copy: true,
+            } = &asked
+                && let Some(error) = copy_refused(&all, &labelled, *mailbox)
+            {
+                return Ok(Err(error));
+            }
+            one_place_each(store, &all, &labelled, action, &mut items)?;
             // Over the policy, it is a proposal: nothing is asked of the
             // provider until the person approves it (M28).
             let over = beyond_policy(store, &creator, single_account, kind, messages, true, now)?;

@@ -10,6 +10,10 @@
 //!   `messages` listing (newest-first, `labelIds`, `includeSpamTrash`),
 //!   `messages/{id}` (`raw`, `metadata`, `minimal`), and paginated `history`
 //!   listing with history expiry (`404 NOT_FOUND`).
+//! - `POST /gmail/v1/users/me/messages/batchModify` (step D1's change
+//!   commands), with Gmail's rule, seen by step B0's write probe, that adding
+//!   `TRASH` takes `INBOX` off, a refusal of `SENT` and `DRAFT`, which Gmail
+//!   sets itself, and answers that can be lost after the change is made.
 //! - Fault injection: `429`, `403 rateLimitExceeded` / `userRateLimitExceeded`,
 //!   sustained rate-limit refusals, `401` expired access token mid-pass,
 //!   unreturned messages (`404` on `messages.get`), and multi-label / custom
@@ -183,6 +187,23 @@ pub struct GmailWorld {
     pub always_rate_limit: bool,
     /// Recorded HTTP requests (method, path, query).
     pub log: Vec<RecordedRequest>,
+    /// Each `messages.batchModify` made: its ids, the labels it added and
+    /// the labels it removed.
+    pub modifies: Vec<BatchModify>,
+    /// How many of the next `messages.batchModify` requests make their
+    /// change and then answer `503`, as if the answer were lost.
+    pub lose_modify_answers: usize,
+    /// A message deleted just before the next `messages.batchModify` that
+    /// names it, as if another client emptied it from the trash in between.
+    pub delete_before_modify: Option<String>,
+}
+
+/// One `messages.batchModify` the scripted server carried out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchModify {
+    pub ids: Vec<String>,
+    pub add: Vec<String>,
+    pub remove: Vec<String>,
 }
 
 impl std::fmt::Debug for GmailWorld {
@@ -233,6 +254,9 @@ impl Default for GmailWorld {
             api_faults: VecDeque::new(),
             always_rate_limit: false,
             log: Vec::new(),
+            modifies: Vec::new(),
+            lose_modify_answers: 0,
+            delete_before_modify: None,
         }
     }
 }
@@ -453,6 +477,10 @@ impl GmailServer {
                     .route("/gmail/v1/users/me/labels", get(handle_labels))
                     .route("/gmail/v1/users/me/messages", get(handle_messages_list))
                     .route("/gmail/v1/users/me/messages/{id}", get(handle_message_get))
+                    .route(
+                        "/gmail/v1/users/me/messages/batchModify",
+                        post(handle_batch_modify),
+                    )
                     .route("/gmail/v1/users/me/history", get(handle_history_list))
                     .with_state(shared);
                 let _ = axum::serve(listener, app).await;
@@ -882,6 +910,100 @@ async fn handle_message_get(
             json!({ "error": { "code": 400, "message": "unsupported format" } }),
         ),
     }
+}
+
+/// `messages.batchModify`: adds and removes labels on every message named
+/// that exists, and answers `204` with no body. Adding `TRASH` also takes
+/// `INBOX` off, as Gmail did in step B0's write probe.
+async fn handle_batch_modify(
+    State(shared): State<Arc<Mutex<GmailWorld>>>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let mut world = shared.lock().unwrap();
+    record(&mut world, &method, &uri);
+    if let Some(resp) = check_auth_and_fault(&mut world, &headers) {
+        return resp;
+    }
+    let Ok(parsed) = serde_json::from_slice::<Value>(&body) else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({ "error": { "code": 400, "message": "Invalid JSON payload" } }),
+        );
+    };
+    let strings = |field: &str| -> Vec<String> {
+        parsed[field]
+            .as_array()
+            .map(|values| {
+                values
+                    .iter()
+                    .filter_map(|value| value.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let ids = strings("ids");
+    let add = strings("addLabelIds");
+    let mut remove = strings("removeLabelIds");
+    if ids.is_empty() || ids.len() > 1_000 {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({ "error": { "code": 400, "message": "ids must name 1 to 1000 messages" } }),
+        );
+    }
+    let known: HashSet<&str> = world.labels.iter().map(|label| label.id.as_str()).collect();
+    if add
+        .iter()
+        .chain(remove.iter())
+        .any(|label| !known.contains(label.as_str()))
+    {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({ "error": { "code": 400, "message": "Invalid label" } }),
+        );
+    }
+    // Gmail sets `SENT` and `DRAFT` itself; a request may not.
+    if add
+        .iter()
+        .chain(remove.iter())
+        .any(|label| label == "SENT" || label == "DRAFT")
+    {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({ "error": { "code": 400, "message": "Invalid label: SENT and DRAFT cannot be changed" } }),
+        );
+    }
+    if add.iter().any(|label| label == "TRASH") && !remove.iter().any(|label| label == "INBOX") {
+        remove.push("INBOX".to_string());
+    }
+    if let Some(gone) = world.delete_before_modify.take() {
+        if ids.contains(&gone) {
+            world.delete_message(&gone);
+        } else {
+            world.delete_before_modify = Some(gone);
+        }
+    }
+    for id in &ids {
+        let added: Vec<&str> = add.iter().map(String::as_str).collect();
+        let removed: Vec<&str> = remove.iter().map(String::as_str).collect();
+        world.add_labels(id, &added);
+        world.remove_labels(id, &removed);
+    }
+    world.modifies.push(BatchModify {
+        ids,
+        add,
+        remove: strings("removeLabelIds"),
+    });
+    if world.lose_modify_answers > 0 {
+        world.lose_modify_answers -= 1;
+        return json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({ "error": { "code": 503, "message": "The service is currently unavailable." } }),
+        );
+    }
+    StatusCode::NO_CONTENT.into_response()
 }
 
 async fn handle_history_list(

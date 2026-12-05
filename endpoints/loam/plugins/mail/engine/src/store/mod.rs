@@ -7,6 +7,7 @@
 //! its thread, where a thread shows, the search index) is in `derived`, and
 //! is written in the same transaction as the bytes it is read from.
 
+mod all_mail;
 mod bursts;
 mod classes;
 mod decisions;
