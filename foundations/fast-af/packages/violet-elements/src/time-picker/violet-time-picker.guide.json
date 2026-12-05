@@ -29,5 +29,20 @@
       "text": "While invalid, the shown error (error-text or the native validation message) replaces supporting-text and is linked to the native input as its description.",
       "members": ["error-text", "supporting-text"]
     }
+  ],
+  "state": [
+    {
+      "binds": "control",
+      "property": "value",
+      "event": "input",
+      "also": ["change"],
+      "kind": "text",
+      "format": "time",
+      "label": { "property": "label" },
+      "descriptionProperty": "supportingText",
+      "errorProperty": "displayErrorText",
+      "disabledProperty": "effectiveDisabled",
+      "requiredProperty": "required"
+    }
   ]
 }

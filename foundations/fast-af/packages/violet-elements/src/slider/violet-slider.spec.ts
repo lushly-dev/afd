@@ -47,6 +47,25 @@ async function renderSlider(
   return slider;
 }
 
+/** A primary pointer's press or release at a fraction of the input's width. */
+function pointerAt(
+  input: HTMLInputElement,
+  type: "pointerdown" | "pointermove" | "pointerup",
+  fraction: number,
+): void {
+  const rect = input.getBoundingClientRect();
+  const init = {
+    bubbles: true,
+    composed: true,
+    pointerId: 9,
+    pointerType: "mouse",
+    button: 0,
+    clientX: rect.left + rect.width * fraction,
+    clientY: rect.top + rect.height / 2,
+  };
+  (type === "pointerdown" ? input : document).dispatchEvent(new PointerEvent(type, init));
+}
+
 describe("violet-slider", () => {
   afterEach(() => {
     document.body.innerHTML = "";
@@ -159,5 +178,42 @@ describe("violet-slider", () => {
 
       expect(slider.value).toBe("20");
     });
+  });
+
+  it("announces a pointer's change once and nothing for a press where the value already is", async () => {
+    const slider = await renderSlider({ value: "50", step: "5" });
+    const input = slider.shadowRoot?.querySelector("input") as HTMLInputElement;
+    const events: string[] = [];
+    for (const type of ["input", "change"]) {
+      slider.addEventListener(type, (event) =>
+        events.push(`${type}:${(event as CustomEvent).detail?.value}`),
+      );
+    }
+
+    pointerAt(input, "pointerdown", 0.5);
+    pointerAt(input, "pointermove", 0.5);
+    pointerAt(input, "pointerup", 0.5);
+    expect(events).toEqual([]);
+
+    pointerAt(input, "pointerdown", 0.25);
+    pointerAt(input, "pointermove", 0.26);
+    pointerAt(input, "pointerup", 0.26);
+    expect(events).toEqual(["input:25", "change:25"]);
+  });
+
+  it("commits nothing for a drag that removal cut off", async () => {
+    const slider = await renderSlider({ value: "50", step: "5" });
+    const input = slider.shadowRoot?.querySelector("input") as HTMLInputElement;
+    const changes: string[] = [];
+    slider.addEventListener("change", () => changes.push(slider.value));
+
+    pointerAt(input, "pointerdown", 0.25);
+    slider.remove();
+    document.body.append(slider);
+    await nextFrame();
+    pointerAt(input, "pointerdown", 0.25);
+    pointerAt(input, "pointerup", 0.25);
+
+    expect(changes).toEqual([]);
   });
 });

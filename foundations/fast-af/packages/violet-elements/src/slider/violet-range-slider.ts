@@ -431,6 +431,8 @@ export class VioletRangeSlider extends FASTElement {
   #defaultValueEnd: string;
   #activeThumb: "start" | "end" | null;
   #activePointerId: number | null;
+  /** An `input` has announced an edit that no `change` has committed yet. */
+  #commitPending = false;
 
   public readonly inputStartId: string;
   public readonly inputEndId: string;
@@ -706,6 +708,7 @@ export class VioletRangeSlider extends FASTElement {
     const newValue = input.value;
     const numNew = Number.parseFloat(newValue);
     const isStart = input.classList.contains("input-start");
+    const before = this.#rangeKey();
 
     if (isStart) {
       const numEnd = this.valueEndAsNumber;
@@ -725,7 +728,29 @@ export class VioletRangeSlider extends FASTElement {
       }
     }
 
-    this.$emit(phase, { valueStart: this.valueStart, valueEnd: this.valueEnd });
+    // A thumb held at the other moves the native input and not the value: nothing to announce.
+    if (phase === "change" || this.#rangeKey() !== before) {
+      this.#announce(phase);
+    }
+  }
+
+  #rangeKey(): string {
+    return `${this.valueStart}\u0000${this.valueEnd}`;
+  }
+
+  /**
+   * `input` for each edit that changed either end, and `change` only to commit edits an `input`
+   * announced, as a native range input does: a press or drag that leaves both ends as they were
+   * announces nothing.
+   */
+  #announce(phase: "input" | "change"): void {
+    if (phase === "input") {
+      this.#commitPending = true;
+      this.$emit("input", { valueStart: this.valueStart, valueEnd: this.valueEnd });
+    } else if (this.#commitPending) {
+      this.#commitPending = false;
+      this.$emit("change", { valueStart: this.valueStart, valueEnd: this.valueEnd });
+    }
   }
 
   public handlePointerDown(event: PointerEvent, thumb: "start" | "end"): void {
@@ -744,11 +769,13 @@ export class VioletRangeSlider extends FASTElement {
     this.ownerDocument.addEventListener("pointermove", this.#handlePointerMove);
     this.ownerDocument.addEventListener("pointerup", this.#handlePointerEnd);
     this.ownerDocument.addEventListener("pointercancel", this.#handlePointerEnd);
-    this.#syncPointerValue(event, "input");
+    this.#syncPointerValue(event);
   }
 
   public disconnectedCallback(): void {
     this.#teardownPointerListeners();
+    // A drag cut off by removal commits nothing, so no stale `change` follows a later press.
+    this.#commitPending = false;
     super.disconnectedCallback();
   }
 
@@ -848,7 +875,8 @@ export class VioletRangeSlider extends FASTElement {
     return this.shadowRoot?.querySelector(".input-end") ?? null;
   }
 
-  #syncPointerValue(event: PointerEvent, phase: "input" | "change"): void {
+  /** Moves the active thumb to the pointer, announcing `input` if that changed either end. */
+  #syncPointerValue(event: PointerEvent): void {
     const thumb = this.#activeThumb;
     if (!thumb) return;
 
@@ -858,6 +886,7 @@ export class VioletRangeSlider extends FASTElement {
     const nextValue = this.#valueFromPointer(event, input);
     if (nextValue === null) return;
 
+    const before = this.#rangeKey();
     if (thumb === "start") {
       const numEnd = this.valueEndAsNumber;
       const numNext = Number.parseFloat(nextValue);
@@ -880,10 +909,8 @@ export class VioletRangeSlider extends FASTElement {
       }
     }
 
-    if (phase === "input") {
-      this.$emit("input", { valueStart: this.valueStart, valueEnd: this.valueEnd });
-    } else {
-      this.$emit("change", { valueStart: this.valueStart, valueEnd: this.valueEnd });
+    if (this.#rangeKey() !== before) {
+      this.#announce("input");
     }
   }
 
@@ -915,7 +942,7 @@ export class VioletRangeSlider extends FASTElement {
     }
 
     event.preventDefault();
-    this.#syncPointerValue(event, "input");
+    this.#syncPointerValue(event);
   };
 
   #handlePointerEnd = (event: PointerEvent): void => {
@@ -924,7 +951,8 @@ export class VioletRangeSlider extends FASTElement {
     }
 
     event.preventDefault();
-    this.#syncPointerValue(event, "change");
+    this.#syncPointerValue(event);
+    this.#announce("change");
 
     this.#activeThumb = null;
     this.#activePointerId = null;

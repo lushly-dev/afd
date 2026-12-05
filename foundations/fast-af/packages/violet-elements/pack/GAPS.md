@@ -4,12 +4,12 @@ Written by `node scripts/pack-gaps.mjs` from the committed records in this direc
 This is the backlog of guidance and evidence the pack does not have yet. `pnpm test:stories`
 fails when it is not the report the records give.
 
-- **Components:** 83, 57 with a guide.
+- **Components:** 83, 58 with a guide.
 - **Statements:** 288 in component guides, 2 verified by a claim's check.
 
 | Gap | Components |
 | --- | --- |
-| No summary | 26 |
+| No summary | 25 |
 | No usage statement | 26 |
 | No accessibility statement | 26 |
 | No role, observed or authored | 50 |
@@ -31,7 +31,7 @@ fails when it is not the report the records give.
 | `violet-calendar` | summary, usage, a11y-statement, role | - | - |
 | `violet-card` | role | - | - |
 | `violet-carousel` | summary, usage, a11y-statement, role | - | - |
-| `violet-chat-composer` | summary, usage, a11y-statement, role | `label` | - |
+| `violet-chat-composer` | usage, a11y-statement, role | `label` | - |
 | `violet-chat-suggestions` | summary, usage, a11y-statement | - | - |
 | `violet-checkbox` | role | - | - |
 | `violet-collection-state` | role | - | - |

@@ -33,6 +33,25 @@ async function renderRangeSlider(markup: string): Promise<VioletRangeSlider> {
   return document.querySelector("violet-range-slider") as VioletRangeSlider;
 }
 
+/** A primary pointer's press or release at a fraction of the input's width. */
+function pointerAt(
+  input: HTMLInputElement,
+  type: "pointerdown" | "pointermove" | "pointerup",
+  fraction: number,
+): void {
+  const rect = input.getBoundingClientRect();
+  const init = {
+    bubbles: true,
+    composed: true,
+    pointerId: 9,
+    pointerType: "mouse",
+    button: 0,
+    clientX: rect.left + rect.width * fraction,
+    clientY: rect.top + rect.height / 2,
+  };
+  (type === "pointerdown" ? input : document).dispatchEvent(new PointerEvent(type, init));
+}
+
 describe("violet-range-slider", () => {
   afterEach(() => {
     document.body.innerHTML = "";
@@ -126,5 +145,28 @@ describe("violet-range-slider", () => {
 
       expect(slider.valueStart).toBe("10");
     });
+  });
+
+  it("announces a thumb's pointer change once and nothing for a press where it already is", async () => {
+    const slider = await renderRangeSlider(
+      `<violet-range-slider value-start="25" value-end="75" step="5"></violet-range-slider>`,
+    );
+    const start = slider.shadowRoot?.querySelector(".input-start") as HTMLInputElement;
+    const events: string[] = [];
+    for (const type of ["input", "change"]) {
+      slider.addEventListener(type, (event) => {
+        const detail = (event as CustomEvent).detail;
+        events.push(`${type}:${detail?.valueStart}-${detail?.valueEnd}`);
+      });
+    }
+
+    pointerAt(start, "pointerdown", 0.25);
+    pointerAt(start, "pointerup", 0.25);
+    expect(events).toEqual([]);
+
+    pointerAt(start, "pointerdown", 0.4);
+    pointerAt(start, "pointermove", 0.41);
+    pointerAt(start, "pointerup", 0.41);
+    expect(events).toEqual(["input:40-75", "change:40-75"]);
   });
 });

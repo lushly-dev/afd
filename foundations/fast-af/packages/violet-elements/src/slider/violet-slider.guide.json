@@ -44,5 +44,21 @@
       "text": "The error text, shown while invalid, replaces the supporting text and is linked to the input as its description.",
       "members": ["error-text", "invalid"]
     }
+  ],
+  "state": [
+    {
+      "binds": "control",
+      "property": "value",
+      "event": "input",
+      "also": ["change"],
+      "kind": "number",
+      "label": { "property": "label" },
+      "descriptionProperty": "supportingText",
+      "errorProperty": "displayErrorText",
+      "disabledProperty": "effectiveDisabled",
+      "requiredProperty": "required",
+      "minProperty": "min",
+      "maxProperty": "max"
+    }
   ]
 }

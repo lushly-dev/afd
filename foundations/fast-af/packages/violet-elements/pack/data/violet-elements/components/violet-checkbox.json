@@ -188,8 +188,13 @@
 		"events": [
 			{
 				"basis": "declared",
-				"description": "Emitted when the checked state changes.",
+				"description": "Emitted when a person toggles the checkbox. Detail: { checked }.",
 				"name": "change"
+			},
+			{
+				"basis": "declared",
+				"description": "Emitted when a person toggles the checkbox, before `change`, with the same detail.",
+				"name": "input"
 			}
 		],
 		"form": {

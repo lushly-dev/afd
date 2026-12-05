@@ -28,5 +28,12 @@
       "text": "The active error message, or content in the supporting slot when no error is shown, is linked as the radio's description.",
       "members": ["supporting"]
     }
+  ],
+  "state": [
+    {
+      "binds": "view",
+      "property": "checked",
+      "event": "change"
+    }
   ]
 }

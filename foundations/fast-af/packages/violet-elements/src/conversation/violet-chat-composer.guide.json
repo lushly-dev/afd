@@ -1,0 +1,14 @@
+{
+  "tag": "violet-chat-composer",
+  "summary": "Prompt input with an auto-growing text area, a submit or stop button and optional action and footer slots.",
+  "state": [
+    {
+      "binds": "control",
+      "property": "value",
+      "event": "input",
+      "kind": "text",
+      "label": { "property": "label" },
+      "disabledProperty": "disabled"
+    }
+  ]
+}

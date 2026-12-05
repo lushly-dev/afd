@@ -28,5 +28,19 @@
       "text": "While invalid, the rendered error message replaces the supporting text and is linked to the group as both its description and its error message.",
       "members": ["error-text", "supporting-text"]
     }
+  ],
+  "state": [
+    {
+      "binds": "control",
+      "property": "value",
+      "event": "change",
+      "kind": "choice",
+      "label": { "property": "label" },
+      "choices": { "selector": "violet-radio" },
+      "descriptionProperty": "supportingText",
+      "errorProperty": "displayErrorText",
+      "disabledProperty": "effectiveDisabled",
+      "requiredProperty": "required"
+    }
   ]
 }

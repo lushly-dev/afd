@@ -73,8 +73,12 @@ is not, so an agent never has to scan the code to learn what is current.
   specification is open are under [Phase C1's build](#phase-c1s-build-2026-12-05-merged-in-4288-base-90cf30c7).
   [#4333](https://github.com/lushly-dev/afd/issues/4333) closes six gaps review of C1 found
   (the specification's section 4.4): child events that leak, siblings one action changes, the
-  pair's detail, the `guides` gate, unknown held tags and the recorder's install order. C2 to
-  C6 are next.
+  pair's detail, the `guides` gate, unknown held tags and the recorder's install order.
+  **C2 (#4223), fields and toggles,** merged in #4352:
+  text-field, text-area, time-picker, chat-composer, slider, range-slider, radio, checkbox,
+  switch, radio-group and segmented-control declare their state and are held at `"error"`;
+  see [Phase C2's build](#phase-c2s-build-2026-12-05-merged-in-4352-base-75e107af). C3 to C6
+  are next.
 
 - **Phase D, in an application, with the measure**
   ([#2490](https://github.com/lushly-dev/afd/issues/2490)). Not started; waits on B and C.
@@ -371,6 +375,38 @@ is not, so an agent never has to scan the code to learn what is current.
     is held to the rules with no plays, so it reports `MISSING_STATE_DECLARATION` or the
     missing evidence, with no file.
 
+### Phase C2's build, 2026-12-05, merged in #4352 (base `75e107af`)
+
+- **The changes:** checkbox and switch stop their inner input's composed `input` and emit their
+  own with `{ checked }`; radio-group stops a radio's `change` at its slot, and
+  segmented-control a segment's `select-request` and `disabled-change`, in place of listeners on
+  the host; segmented-control's `change` carries `{ value }`; chat-composer stops its text
+  area's `input` and `change` and announces `input` `{ value }` on each edit and when a submit
+  clears it. Slider and range-slider announce `input` only when the value changes and `change`
+  only to commit an announced edit, so a pointer's press where the value already is announces
+  nothing, as a native range input. Radio-group takes a value a script writes as written, `""`
+  included, and adopts an already checked radio only when its radios change. Text-field,
+  text-area, time-picker and radio needed only their declarations. The `control` entries read
+  `displayErrorText` and `effectiveDisabled`, so an authored error text shows only while invalid
+  and a `<fieldset disabled>` counts. Specimen's guide check now refuses a `control` entry whose
+  `*Property` or `label.property` the tag lacks, which phase B's binder would refuse at bind
+  time. Range-slider and color-picker joined `form.participation`. Radio's `checked` and
+  range-slider's `valueStart` and `valueEnd` are `view` entries: a lone radio inside a group
+  would otherwise be bound as a second control.
+- **The stories:** each of the eleven has a `State` story that changes every declared property
+  in `person()`, assigns it in `script()` and claims what is shown. `pnpm test:stories` passes
+  465 of 465 stories with no `component-state@1` error; the other 36 tags stay at
+  `MISSING_STATE_DECLARATION` warnings for C3 to C6.
+- **Red before green:** with the five changed components put back as on `main` and the new
+  stories kept, the contract reported seven errors across checkbox and switch
+  (`STATE_DETAIL_MISMATCH`), radio-group (`STATE_ANNOUNCED_TWICE`), segmented-control
+  (`STATE_DETAIL_MISMATCH`) and chat-composer (`STATE_NOT_ANNOUNCED`, `STATE_ANNOUNCED_TWICE`,
+  `STATE_ANNOUNCED_UNCHANGED`).
+- **The unit specs** of the changed components pass: 13 files, 283 tests.
+- **Listeners checked:** nothing outside the library listens for a segment's `select-request` or
+  `disabled-change` on the control, or for the composer's `input` or `change`; Loam's copilot
+  panel listens only for the composer's `submit` and `stop`.
+
 ## Follow-ups not yet issues
 
 | Date | Raised by | Follow-up | Status |
@@ -392,3 +428,4 @@ is not, so an agent never has to scan the code to learn what is current.
 | 2026-12-04 | Phase C's specification | Lifted #2489's deferral and claimed it. Surveyed the 50 candidate tags, and wrote [state-contract.spec.md](state-contract.spec.md): the rules exactly, a `state` declaration per property in the guide file shaped as phase B's `ControlContract`, nine Specimen codes under `component-state@1` with two play helpers, the shipped `state-contracts.json`, and six steps. Two reviewers' findings fixed. The owner decided the five questions after an industry comparison, reversing the overlay rule to announce every open and close with a `reason` on a person's change; four more review passes on the changed rules. Filed C1 to C6 as #4222 to #4227. Nothing was built |
 | 2026-12-05 | Phase C1 (#4222) | Built Specimen's part of the state contract: the guide fields and their checks, `person()` and `script()`, the `state` channel and the nine codes at `"warning"`, with a fixture per code seen to fail before its code held. No `violet-elements` component changed |
 | 2026-12-05 | C1's review gaps (#4333) | Closed the six gaps review of C1 found, each with a test seen to fail without it: every tag's events watched (fixture `s-leaks-child`), sibling properties read in a `person` window (fixture `s-range`), the `input`/`change` pair's detail compared whole, the state rules gated on the `guides` key, an unknown tag in `contract.state.error` refused, and the recorder installed in `resolve` before a story loads (fixture `s-form-patched`). Review (Astra high, Opus high) added that an event another entry declares is that entry's announcement, a sibling's commit ends its pending edits, an inherited name is no tag, and C3 moves the option's `request-select` stops off the host |
+| 2026-12-05 | Phase C2 (#4223) | Claimed C2 once C1 merged. Declared the state of the eleven fields and toggles, fixed the five that broke a rule (checkbox, switch, radio-group, segmented-control, chat-composer), gave each a `State` story and held all eleven at `"error"` |
