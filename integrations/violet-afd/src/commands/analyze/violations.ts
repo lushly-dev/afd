@@ -18,9 +18,10 @@ import {
 	resolveBoundScope,
 } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
+import { VIOLET_EXPOSE } from '../registry.js';
 
 /**
- * Input schema for analyze.violations command
+ * Input schema for violet-analyze-violations command
  */
 const InputSchema = z.object({
 	rootId: z.string().min(1).optional(), // Subtree to check; defaults to every tree
@@ -46,7 +47,7 @@ export const NodeViolationSchema = z.object({
 });
 
 /**
- * Output schema for analyze.violations command
+ * Output schema for violet-analyze-violations command
  */
 const OutputSchema = z.object({
 	violations: z.array(NodeViolationSchema),
@@ -118,7 +119,7 @@ export async function nodeViolations(
 }
 
 /**
- * analyze.violations command
+ * violet-analyze-violations command
  *
  * Every constraint violation across a subtree in one list: which node, which
  * token and rule, the measured vs. required value, where the failing value is
@@ -126,11 +127,12 @@ export async function nodeViolations(
  * checking nodes one at a time.
  */
 export const analyzeViolationsCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'analyze.violations',
+	name: 'violet-analyze-violations',
 	description:
 		'List every constraint violation across a subtree, with the node, rule, values and owner',
 	category: 'analyze',
 	mutation: false,
+	expose: VIOLET_EXPOSE,
 	nodeScope: {
 		mode: 'custom',
 		refs: (input) => collectRefs(input.rootId as string | undefined),
@@ -154,7 +156,7 @@ export const analyzeViolationsCommand: CommandDefinition<typeof InputSchema, Out
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
 				message: `Node '${effectiveRootId}' not found`,
-				suggestion: `Use 'node.list' to see available nodes`,
+				suggestion: `Use 'violet-node-list' to see available nodes`,
 			});
 		}
 

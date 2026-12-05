@@ -1,5 +1,5 @@
 /**
- * @fileoverview interface.check: every id of a component interface resolves in each theme node (#1323)
+ * @fileoverview violet-interface-check: every id of a component interface resolves in each theme node (#1323)
  */
 
 import { existsSync, readFileSync } from 'node:fs';
@@ -22,7 +22,7 @@ const INTERFACE = {
 	},
 };
 
-describe('interface.check command', () => {
+describe('violet-interface-check command', () => {
 	let context: CommandContext;
 
 	const check = async (input: Record<string, unknown> = {}) => {
@@ -131,7 +131,7 @@ describe('interface.check command', () => {
 		const registry = new CommandRegistry();
 		registry.register(interfaceCheckCommand);
 		const result = await registry.execute(
-			'interface.check',
+			'violet-interface-check',
 			{ interface: { tokens: {} } },
 			context,
 		);

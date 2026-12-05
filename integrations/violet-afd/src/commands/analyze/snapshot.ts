@@ -16,17 +16,18 @@ import {
 	resolveBoundScope,
 } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
+import { VIOLET_EXPOSE } from '../registry.js';
 import { analyzeViolationsCommand } from './violations.js';
 
 /**
- * Input schema for analyze.snapshot command
+ * Input schema for violet-analyze-snapshot command
  */
 const InputSchema = z.object({
 	rootId: z.string().min(1).optional(), // Subtree to check; defaults to every tree
 });
 
 /**
- * Output schema for analyze.snapshot command
+ * Output schema for violet-analyze-snapshot command
  */
 const OutputSchema = z.object({
 	/** The stored snapshot, without its issue list */
@@ -83,7 +84,7 @@ export async function recordCheckSnapshot(
 		return failure({
 			code: ErrorCodes.NODE_NOT_FOUND,
 			message: `Node '${rootId}' not found`,
-			suggestion: `Use 'node.list' to see available nodes`,
+			suggestion: `Use 'violet-node-list' to see available nodes`,
 		});
 	}
 	const checked = await analyzeViolationsCommand.handler({ rootId }, context);
@@ -143,19 +144,20 @@ export async function recordCheckSnapshot(
 }
 
 /**
- * analyze.snapshot command
+ * violet-analyze-snapshot command
  *
  * Check the rules on a node and its descendants (or every tree) and store the
- * results, so `analyze.trends` can show true rule-check history: what was open
+ * results, so `violet-analyze-trends` can show true rule-check history: what was open
  * on each day, issues fixed since included. Run it on a schedule (for example
  * a daily CI job running `violet snapshot`).
  */
 export const analyzeSnapshotCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'analyze.snapshot',
+	name: 'violet-analyze-snapshot',
 	description:
-		'Check the rules on a node and its descendants and store the results, for rule-check history in analyze.trends',
+		'Check the rules on a node and its descendants and store the results, for rule-check history in violet-analyze-trends',
 	category: 'analyze',
 	mutation: true,
+	expose: VIOLET_EXPOSE,
 	nodeScope: {
 		mode: 'custom',
 		refs: (input) => collectRefs(input.rootId as string | undefined),

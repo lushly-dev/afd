@@ -1,5 +1,5 @@
 # Draft JTBD scenario for the Hosted Violet proposal. `violet-change-preview` is today's
-# `changes.impact`, drafted under the name and input shape Loam's Violet app uses for its own
+# `violet-change-impact`, drafted under the name and input shape Loam's Violet app uses for its own
 # preview; its result is today's. What is new is the cut to a bound key's branch. The data is
 # invented. A step's `scope` is what the service derives from the caller's key.
 

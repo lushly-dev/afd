@@ -22,7 +22,7 @@ const byId = (nodes: HealthNode[], id: string) => {
 	return node;
 };
 
-describe('analyze.health command', () => {
+describe('violet-analyze-health command', () => {
 	let context: CommandContext;
 
 	beforeEach(async () => {
@@ -183,7 +183,7 @@ describe('analyze.health command', () => {
 	});
 });
 
-describe('analyze.health on the realistic demo system', () => {
+describe('violet-analyze-health on the realistic demo system', () => {
 	let context: CommandContext;
 	let data: Awaited<ReturnType<typeof health>>;
 
@@ -229,7 +229,7 @@ describe('analyze.health on the realistic demo system', () => {
 		expect(byId(data.nodes, 'azure-classic').status).toBe('deprecated');
 	});
 
-	it('agrees with analyze.violations', async () => {
+	it('agrees with violet-analyze-violations', async () => {
 		const result = await analyzeViolationsCommand.handler({}, context);
 		const summary = result.data?.summary;
 		expect(data.summary.violations).toEqual({
@@ -258,7 +258,7 @@ describe('analyze.health on the realistic demo system', () => {
 	});
 });
 
-describe('analyze.health deprecation plans (#117)', () => {
+describe('violet-analyze-health deprecation plans (#117)', () => {
 	let context: CommandContext;
 	const day = (offset: number) =>
 		new Date(Date.now() + offset * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);

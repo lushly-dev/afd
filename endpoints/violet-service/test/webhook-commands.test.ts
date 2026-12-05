@@ -162,11 +162,11 @@ async function seedTree(): Promise<void> {
 		{ name: 'division-beta', type: 'product', parentId: 'foundation' },
 		{ name: 'borealis-web', type: 'theme', parentId: 'division-beta' },
 	]) {
-		expect((await runCommand('node.create', node)).body.success).toBe(true);
+		expect((await runCommand('violet-node-create', node)).body.success).toBe(true);
 	}
 	expect(
 		(
-			await runCommand('token.add', {
+			await runCommand('violet-token-add', {
 				nodeId: 'foundation',
 				tokenId: 'color.brand',
 				value: '#111111',
@@ -197,7 +197,7 @@ describe('webhook events for writes made through the command route', () => {
 		await db.createWebhook(webhook('wh_foundation', ['token.updated'], 'foundation'));
 		delivered = [];
 
-		const overridden = await runCommand('token.override', {
+		const overridden = await runCommand('violet-token-override', {
 			nodeId: 'division-alpha',
 			tokenId: 'color.brand',
 			value: '#222222',
@@ -230,7 +230,7 @@ describe('webhook events for writes made through the command route', () => {
 		// A change at the shared root reaches both branches, each told only of its own nodes
 		expect(
 			(
-				await runCommand('token.override', {
+				await runCommand('violet-token-override', {
 					nodeId: 'foundation',
 					tokenId: 'color.brand',
 					value: '#333333',
@@ -248,7 +248,7 @@ describe('webhook events for writes made through the command route', () => {
 		delivered = [];
 		expect(
 			(
-				await runCommand('token.override', {
+				await runCommand('violet-token-override', {
 					nodeId: 'division-beta',
 					tokenId: 'color.brand',
 					value: '#BEBEBE',
@@ -266,7 +266,7 @@ describe('webhook events for writes made through the command route', () => {
 		delivered = [];
 
 		// import.tree creates nodes and imports their tokens by calling other commands' handlers
-		const imported = await runCommand('import.tree', {
+		const imported = await runCommand('violet-import-tree', {
 			files: [
 				{
 					name: 'kit.tokens.json',
@@ -321,7 +321,7 @@ describe('webhook events for writes made through the command route', () => {
 				color,
 			}),
 		});
-		const imported = await runCommand('import.tree', {
+		const imported = await runCommand('violet-import-tree', {
 			files: [
 				{
 					name: 'kit.tokens.json',
@@ -357,7 +357,7 @@ describe('webhook events for writes made through the command route', () => {
 		// aurora-web borrows one token from the other branch
 		expect(
 			(
-				await runCommand('token.copy', {
+				await runCommand('violet-token-copy', {
 					nodeId: 'aurora-web',
 					tokenId: 'color.brand',
 					fromNode: 'division-beta',
@@ -368,7 +368,7 @@ describe('webhook events for writes made through the command route', () => {
 		await db.createWebhook(webhook('wh_aurora', TOKEN_EVENTS, 'aurora-web'));
 		delivered = [];
 
-		const imported = await runCommand('import.json', {
+		const imported = await runCommand('violet-import-json', {
 			targetNode: 'division-beta',
 			content: JSON.stringify({
 				secret: {
@@ -383,7 +383,7 @@ describe('webhook events for writes made through the command route', () => {
 		// The token it copies does reach it, under the id it copies it as
 		expect(
 			(
-				await runCommand('token.override', {
+				await runCommand('violet-token-override', {
 					nodeId: 'division-beta',
 					tokenId: 'color.brand',
 					value: '#0A0A0A',
@@ -396,12 +396,12 @@ describe('webhook events for writes made through the command route', () => {
 
 	it("tells a copier's webhook when the node it copies from changes what it includes, and not of its other fields", async () => {
 		await seedTree();
-		expect((await runCommand('node.create', { name: 'palette', type: 'root' })).body.success).toBe(
-			true,
-		);
+		expect(
+			(await runCommand('violet-node-create', { name: 'palette', type: 'root' })).body.success,
+		).toBe(true);
 		expect(
 			(
-				await runCommand('token.copy', {
+				await runCommand('violet-token-copy', {
 					nodeId: 'aurora-web',
 					tokenId: 'color.brand',
 					fromNode: 'division-beta',
@@ -412,7 +412,7 @@ describe('webhook events for writes made through the command route', () => {
 		await db.createWebhook(webhook('wh_aurora', ['node.updated'], 'aurora-web'));
 		delivered = [];
 
-		const deprecated = await runCommand('node.update', {
+		const deprecated = await runCommand('violet-node-update', {
 			id: 'division-beta',
 			updates: { status: 'deprecated' },
 		});
@@ -421,7 +421,7 @@ describe('webhook events for writes made through the command route', () => {
 
 		// A webhook on the updated node's own branch is told the whole change
 		await db.createWebhook(webhook('wh_beta', ['node.updated'], 'division-beta'));
-		const included = await runCommand('node.update', {
+		const included = await runCommand('violet-node-update', {
 			id: 'division-beta',
 			updates: { includes: ['palette'], name: 'Beta Private', tags: ['confidential'] },
 		});
@@ -448,18 +448,28 @@ describe('webhook events for writes made through the command route', () => {
 	it('sends token.updated when token.remove takes away an add that another node still supplies', async () => {
 		await seedTree();
 		expect(
-			(await runCommand('token.add', { nodeId: 'aurora-web', tokenId: 'color.extra', value: '#1' }))
-				.body.success,
+			(
+				await runCommand('violet-token-add', {
+					nodeId: 'aurora-web',
+					tokenId: 'color.extra',
+					value: '#1',
+				})
+			).body.success,
 		).toBe(true);
 		// An ancestor adds the same token later, so the node keeps it without its own add
 		expect(
-			(await runCommand('token.add', { nodeId: 'foundation', tokenId: 'color.extra', value: '#2' }))
-				.body.success,
+			(
+				await runCommand('violet-token-add', {
+					nodeId: 'foundation',
+					tokenId: 'color.extra',
+					value: '#2',
+				})
+			).body.success,
 		).toBe(true);
 		await db.createWebhook(webhook('wh_aurora', TOKEN_EVENTS, 'aurora-web'));
 		delivered = [];
 
-		const removed = await runCommand('token.remove', {
+		const removed = await runCommand('violet-token-remove', {
 			nodeId: 'aurora-web',
 			tokenId: 'color.extra',
 		});
@@ -481,7 +491,7 @@ describe('webhook events for writes made through the command route', () => {
 		await seedTree();
 		expect(
 			(
-				await runCommand('token.copy', {
+				await runCommand('violet-token-copy', {
 					nodeId: 'aurora-web',
 					tokenId: 'color.brand',
 					fromNode: 'foundation',
@@ -491,7 +501,7 @@ describe('webhook events for writes made through the command route', () => {
 		).toBe(true);
 		expect(
 			(
-				await runCommand('token.override', {
+				await runCommand('violet-token-override', {
 					nodeId: 'aurora-web',
 					tokenId: 'color.brand',
 					value: '#777777',
@@ -502,7 +512,7 @@ describe('webhook events for writes made through the command route', () => {
 		delivered = [];
 
 		// The copy brought in a token the node has from nowhere else: removing it takes the token away
-		const removedCopy = await runCommand('token.remove', {
+		const removedCopy = await runCommand('violet-token-remove', {
 			nodeId: 'aurora-web',
 			tokenId: 'color.borrowed',
 		});
@@ -513,7 +523,7 @@ describe('webhook events for writes made through the command route', () => {
 
 		// Removing an override returns the token to its inherited value: an update
 		delivered = [];
-		const removedOverride = await runCommand('token.remove', {
+		const removedOverride = await runCommand('violet-token-remove', {
 			nodeId: 'aurora-web',
 			tokenId: 'color.brand',
 		});
@@ -540,7 +550,7 @@ describe('webhook events for writes made through the command route', () => {
 		delivered = [];
 		expect(
 			(
-				await runCommand('token.override', {
+				await runCommand('violet-token-override', {
 					nodeId: 'division-beta',
 					tokenId: 'color.brand',
 					value: '#555555',
@@ -561,7 +571,7 @@ describe('webhook events for writes made through the command route', () => {
 		await db.createWebhook(webhook('wh_beta', ['node.deleted'], 'division-beta'));
 		delivered = [];
 
-		const deleted = await runCommand('node.delete', { id: 'division-alpha', force: true });
+		const deleted = await runCommand('violet-node-delete', { id: 'division-alpha', force: true });
 		expect(deleted.body.success).toBe(true);
 		expect(delivered.map((d) => d.url)).toEqual(['https://wh-aurora.example.com/hook']);
 		expect(delivered[0]?.body.data).toEqual({ nodeId: 'division-alpha' });
@@ -573,7 +583,7 @@ describe('webhook events for writes made through the command route', () => {
 		await db.createWebhook(webhook('wh_all', ALL_TREE_EVENTS));
 		delivered = [];
 
-		const dryRun = await runCommand('import.json', {
+		const dryRun = await runCommand('violet-import-json', {
 			targetNode: 'foundation',
 			content: JSON.stringify({ color: { dry: { $type: 'color', $value: '#123456' } } }),
 			dryRun: true,
@@ -581,35 +591,35 @@ describe('webhook events for writes made through the command route', () => {
 		expect(dryRun.body.success).toBe(true);
 
 		const noScope = await runCommand(
-			'token.override',
+			'violet-token-override',
 			{ nodeId: 'foundation', tokenId: 'color.brand', value: '#000000' },
 			TOKENS.reader,
 		);
 		expect(noScope.body.error?.code).toBe('INSUFFICIENT_SCOPE');
 
-		const refused = await runCommand('webhooks.register', {
+		const refused = await runCommand('violet-webhook-register', {
 			url: 'https://elsewhere.example.com/hook',
 			events: ['token.updated'],
 		});
 		expect(refused.body.error?.code).toBe('COMMAND_NOT_ALLOWED');
 
-		const invalid = await runCommand('token.override', { nodeId: 'foundation' });
+		const invalid = await runCommand('violet-token-override', { nodeId: 'foundation' });
 		expect(invalid.body.error?.code).toBe('VALIDATION_ERROR');
 
-		const missing = await runCommand('token.override', {
+		const missing = await runCommand('violet-token-override', {
 			nodeId: 'no-such-node',
 			tokenId: 'color.brand',
 			value: '#000000',
 		});
 		expect(missing.body.success).toBe(false);
 
-		const noOp = await runCommand('node.update', {
+		const noOp = await runCommand('violet-node-update', {
 			id: 'foundation',
 			updates: { status: 'active' },
 		});
 		expect(noOp.body.success).toBe(true);
 
-		const read = await runCommand('tokens.resolve', { nodeId: 'aurora-web' });
+		const read = await runCommand('violet-token-resolve', { nodeId: 'aurora-web' });
 		expect(read.body.success).toBe(true);
 
 		expect(delivered).toEqual([]);
@@ -625,7 +635,7 @@ describe('writes by a key bound to a node', () => {
 		delivered = [];
 
 		const byCommand = await runCommand(
-			'token.add',
+			'violet-token-add',
 			{ nodeId: 'aurora-web', tokenId: 'color.intruder', value: '#666666' },
 			TOKENS.betaAuthor,
 		);
@@ -642,7 +652,7 @@ describe('writes by a key bound to a node', () => {
 		expect(JSON.stringify(await byRoute.json())).toContain('NODE_NOT_FOUND');
 
 		const updated = await runCommand(
-			'node.update',
+			'violet-node-update',
 			{ id: 'division-alpha', updates: { includes: ['division-beta'] } },
 			TOKENS.betaAuthor,
 		);
@@ -657,7 +667,7 @@ describe('writes by a key bound to a node', () => {
 		await seedTree();
 		expect(
 			(
-				await runCommand('token.add', {
+				await runCommand('violet-token-add', {
 					nodeId: 'division-beta',
 					tokenId: 'color.beta',
 					value: '#123456',
@@ -666,7 +676,7 @@ describe('writes by a key bound to a node', () => {
 		).toBe(true);
 		expect(
 			(
-				await runCommand('token.copy', {
+				await runCommand('violet-token-copy', {
 					nodeId: 'aurora-web',
 					tokenId: 'color.beta',
 					fromNode: 'division-beta',
@@ -680,7 +690,7 @@ describe('writes by a key bound to a node', () => {
 		delivered = [];
 
 		const overridden = await runCommand(
-			'token.override',
+			'violet-token-override',
 			{ nodeId: 'division-beta', tokenId: 'color.beta', value: '#beef00' },
 			TOKENS.betaAuthor,
 		);
@@ -752,34 +762,36 @@ describe('the change journal', () => {
  * stands for them. A command named here delivers nothing; one not named here must deliver.
  */
 const NO_TREE_CHANGE: Record<string, string> = {
-	'analyze.snapshot': 'records a rule-check snapshot, the history of checks, not a token value',
-	'constraints.set': 'sets rules on token values; no webhook event type stands for a rule change',
-	'specimen.set': "maps component roles to tokens; it changes no token's value",
+	'violet-analyze-snapshot':
+		'records a rule-check snapshot, the history of checks, not a token value',
+	'violet-constraint-set':
+		'sets rules on token values; no webhook event type stands for a rule change',
+	'violet-specimen-set': "maps component roles to tokens; it changes no token's value",
 	'violet-key-create': 'adds an API key to the key store, not the tree',
 	'violet-key-revoke': 'revokes an API key in the key store, not the tree',
 };
 
 /** An input for each mutating command that applies a write to the tree `seedTree` builds. */
 const WRITES: Record<string, Record<string, unknown>> = {
-	'node.create': { name: 'gamma', type: 'product', parentId: 'foundation' },
-	'node.update': { id: 'division-alpha', updates: { status: 'deprecated' } },
-	'node.delete': { id: 'borealis-web' },
-	'token.add': { nodeId: 'foundation', tokenId: 'color.new', value: '#123456' },
-	'token.override': { nodeId: 'aurora-web', tokenId: 'color.brand', value: '#654321' },
-	'token.subtract': { nodeId: 'aurora-web', tokenId: 'color.brand' },
-	'token.reset': { nodeId: 'aurora-web', tokenId: 'color.brand' },
-	'token.copy': {
+	'violet-node-create': { name: 'gamma', type: 'product', parentId: 'foundation' },
+	'violet-node-update': { id: 'division-alpha', updates: { status: 'deprecated' } },
+	'violet-node-delete': { id: 'borealis-web' },
+	'violet-token-add': { nodeId: 'foundation', tokenId: 'color.new', value: '#123456' },
+	'violet-token-override': { nodeId: 'aurora-web', tokenId: 'color.brand', value: '#654321' },
+	'violet-token-subtract': { nodeId: 'aurora-web', tokenId: 'color.brand' },
+	'violet-token-reset': { nodeId: 'aurora-web', tokenId: 'color.brand' },
+	'violet-token-copy': {
 		nodeId: 'division-beta',
 		tokenId: 'color.brand',
 		fromNode: 'foundation',
 		asTokenId: 'color.copied',
 	},
-	'token.remove': { nodeId: 'foundation', tokenId: 'color.brand', force: true },
-	'import.json': {
+	'violet-token-remove': { nodeId: 'foundation', tokenId: 'color.brand', force: true },
+	'violet-import-json': {
 		targetNode: 'division-beta',
 		content: JSON.stringify({ color: { imported: { $type: 'color', $value: '#ABCDEF' } } }),
 	},
-	'import.tree': {
+	'violet-import-tree': {
 		files: [
 			{
 				name: 'walk.tokens.json',

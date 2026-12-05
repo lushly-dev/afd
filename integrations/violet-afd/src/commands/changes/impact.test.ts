@@ -13,7 +13,7 @@ import { tokenOverrideCommand } from '../token/override.js';
 import { tokenSubtractCommand } from '../token/subtract.js';
 import { changesImpactCommand } from './impact.js';
 
-describe('changes.impact command', () => {
+describe('violet-change-impact command', () => {
 	let db: ReturnType<typeof createMemoryDatabase>;
 	let context: CommandContext;
 

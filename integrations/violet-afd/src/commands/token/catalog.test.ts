@@ -9,7 +9,7 @@ import { tokenOverrideCommand } from './override.js';
 import { tokenResetCommand } from './reset.js';
 import { tokenSubtractCommand } from './subtract.js';
 
-describe('tokens.catalog command', () => {
+describe('violet-token-catalog command', () => {
 	let context: CommandContext;
 
 	beforeEach(async () => {
@@ -176,7 +176,7 @@ describe('tokens.catalog command', () => {
 		expect(result.error?.code).toBe('NODE_NOT_FOUND');
 	});
 
-	it('omits sibling tokens subtracted on an included sibling from bound tokens.catalog', async () => {
+	it('omits sibling tokens subtracted on an included sibling from bound violet-token-catalog', async () => {
 		const { initializeCore, registry } = await import('../../index.js');
 		initializeCore();
 		const localDb = createMemoryDatabase();
@@ -185,21 +185,29 @@ describe('tokens.catalog command', () => {
 			actor: 'root',
 			scope: { key: 'root', node: null, scopes: ['*'] },
 		};
-		await registry.execute('node.create', { id: 'base', name: 'Base' }, rootCtx);
-		await registry.execute('node.create', { id: 'client-a', name: 'A', parentId: 'base' }, rootCtx);
-		await registry.execute('node.create', { id: 'client-b', name: 'B', parentId: 'base' }, rootCtx);
+		await registry.execute('violet-node-create', { id: 'base', name: 'Base' }, rootCtx);
 		await registry.execute(
-			'node.create',
+			'violet-node-create',
+			{ id: 'client-a', name: 'A', parentId: 'base' },
+			rootCtx,
+		);
+		await registry.execute(
+			'violet-node-create',
+			{ id: 'client-b', name: 'B', parentId: 'base' },
+			rootCtx,
+		);
+		await registry.execute(
+			'violet-node-create',
 			{ id: 'client-a-web', name: 'A Web', parentId: 'client-a', includes: ['client-b'] },
 			rootCtx,
 		);
 		await registry.execute(
-			'token.add',
+			'violet-token-add',
 			{ nodeId: 'client-b', tokenId: 'color.b.subtracted-secret', value: '#abcdef' },
 			rootCtx,
 		);
 		await registry.execute(
-			'token.subtract',
+			'violet-token-subtract',
 			{ nodeId: 'client-b', tokenId: 'color.b.subtracted-secret' },
 			rootCtx,
 		);
@@ -209,7 +217,7 @@ describe('tokens.catalog command', () => {
 			actor: 'key-a',
 			scope: { key: 'key-a', node: 'client-a', scopes: ['read'] },
 		};
-		const catalog = await registry.execute('tokens.catalog', {}, boundCtx);
+		const catalog = await registry.execute('violet-token-catalog', {}, boundCtx);
 		expect(catalog.success).toBe(true);
 		expect(JSON.stringify(catalog)).not.toContain('color.b.subtracted-secret');
 	});

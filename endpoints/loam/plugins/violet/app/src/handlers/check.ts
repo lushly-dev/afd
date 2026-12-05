@@ -25,7 +25,7 @@ export async function tokenTypeOn(
 ): Promise<string | undefined> {
 	const res = await engine.call<{
 		tokens: Array<{ id: string; metadata?: { type?: string; category?: string } }>;
-	}>('tokens.resolve', { nodeId });
+	}>('violet-token-resolve', { nodeId });
 	const found = res.data?.tokens.find((t) => t.id === tokenId);
 	if (found?.metadata?.type) return found.metadata.type;
 	if (found?.metadata?.category) return found.metadata.category;
@@ -60,7 +60,7 @@ export async function ancestorProvidesToken(
 ): Promise<boolean> {
 	const node = await db.getNode(nodeId);
 	if (!node?.parentId) return false;
-	const lineage = await engine.call<{ tokenId: string }>('token.lineage', {
+	const lineage = await engine.call<{ tokenId: string }>('violet-token-lineage', {
 		nodeId: node.parentId,
 		tokenId,
 	});
@@ -68,8 +68,8 @@ export async function ancestorProvidesToken(
 }
 
 /**
- * Translate app batch changes into `changes.impact`'s input format (spec §6.3, §6.4):
- * a `reset` translates to `subtract` when no ancestor provides the token (avoiding `token.reset`'s
+ * Translate app batch changes into `violet-change-impact`'s input format (spec §6.3, §6.4):
+ * a `reset` translates to `subtract` when no ancestor provides the token (avoiding `violet-token-reset`'s
  * `INVALID_PARENT` on root or subtree-root adds), and to `reset` when an ancestor provides it.
  */
 export async function computeBatchImpact(
@@ -110,7 +110,7 @@ export async function computeBatchImpact(
 			violationsIntroduced: number;
 		};
 		nodes: Array<{ id: string; effect: string; violations: { introduced: unknown[] } }>;
-	}>('changes.impact', { nodeId: node, changes: impactChanges }, { appCommand });
+	}>('violet-change-impact', { nodeId: node, changes: impactChanges }, { appCommand });
 	if (!res.success || !res.data) return res as CommandResult<never>;
 
 	const ordered = orderNodesPreOrder(await db.listNodes());
@@ -140,7 +140,7 @@ export async function computeBatchImpact(
 }
 
 /**
- * Dry-run the exact `violet-change-apply` write sequence (`token.add`, `token.override`, `token.remove`)
+ * Dry-run the exact `violet-change-apply` write sequence (`violet-token-add`, `violet-token-override`, `violet-token-remove`)
  * inside a rolled-back transaction so preview and apply agree on every valid and invalid batch (spec §6.3).
  */
 export async function dryRunBatch(
@@ -164,7 +164,7 @@ export async function dryRunBatch(
 						});
 					} else {
 						stepResult = await engine.call(
-							'token.add',
+							'violet-token-add',
 							{
 								nodeId: node,
 								tokenId: change.token,
@@ -184,14 +184,14 @@ export async function dryRunBatch(
 					} else {
 						const tokenType = await tokenTypeOn(db, engine, node, change.token);
 						stepResult = await engine.call(
-							'token.override',
+							'violet-token-override',
 							{ nodeId: node, tokenId: change.token, value: change.value },
 							{ appCommand, tokenType }
 						);
 					}
 				} else {
 					stepResult = await engine.call(
-						'token.remove',
+						'violet-token-remove',
 						{ nodeId: node, tokenId: change.token },
 						{ appCommand }
 					);
@@ -283,7 +283,7 @@ export function createCheckHandlers(port: VioletPort = defaultPort) {
 						resolvedValue: TokenValue;
 						metadata?: { type?: string; category?: string };
 					}>;
-				}>('tokens.resolve', { nodeId: input.node });
+				}>('violet-token-resolve', { nodeId: input.node });
 				if (!res.success || !res.data) return res as CommandResult<never>;
 
 				const sorted = sortByKey(res.data.tokens, (t) => t.id);
@@ -331,7 +331,7 @@ export function createCheckHandlers(port: VioletPort = defaultPort) {
 						expected?: string;
 					}>;
 					summary: { total: number; errors: number };
-				}>('analyze.violations', input.root ? { rootId: input.root } : {});
+				}>('violet-analyze-violations', input.root ? { rootId: input.root } : {});
 				if (!res.success || !res.data) return res as CommandResult<never>;
 
 				const ordered = orderNodesPreOrder(await db.listNodes());
@@ -381,7 +381,7 @@ export function createCheckHandlers(port: VioletPort = defaultPort) {
 						missing: Array<{ node: string; token: string; reason: string }>;
 						invalid: Array<{ node: string; token: string; type: string; problem: string }>;
 						leaked?: Array<{ token: string; reason: 'private-prefix' | 'global-tier' }>;
-					}>('interface.check', {
+					}>('violet-interface-check', {
 						interface: spec,
 						...(input.nodes ? { nodes: input.nodes } : {}),
 					});

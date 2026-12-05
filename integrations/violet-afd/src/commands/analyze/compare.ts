@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { CommandResult } from '../../types/command-result.js';
 import { collectRefs } from '../node-scope.js';
 import type { CommandContext, CommandDefinition, CommandDeprecation } from '../registry.js';
+import { VIOLET_EXPOSE } from '../registry.js';
 import { tokensResolveCommand } from '../token/resolve.js';
 
 // =============================================================================
@@ -43,13 +44,13 @@ type Output = z.infer<typeof OutputSchema>;
 // Deprecation
 // =============================================================================
 
-/** compare.nodes is superseded by tokens.compare; removal is a later change (#500). */
+/** violet-node-compare is superseded by violet-token-compare; removal is a later change (#500). */
 export const compareNodesDeprecation: CommandDeprecation = {
-	replacement: 'tokens.compare',
+	replacement: 'violet-token-compare',
 	removal: '@lushly-dev/violet-afd 0.5.0',
 };
 
-const DEPRECATION_MESSAGE = `compare.nodes is deprecated: use ${compareNodesDeprecation.replacement} (two to four nodes, also counts absent and subtracted tokens). It will be removed in ${compareNodesDeprecation.removal}.`;
+const DEPRECATION_MESSAGE = `violet-node-compare is deprecated: use ${compareNodesDeprecation.replacement} (two to four nodes, also counts absent and subtracted tokens). It will be removed in ${compareNodesDeprecation.removal}.`;
 
 // =============================================================================
 // Handler
@@ -96,7 +97,7 @@ async function handler(rawInput: Input, context: CommandContext): Promise<Comman
 				message: `Failed to resolve tokens for '${input.nodeA}'`,
 				suggestion:
 					resolveA.error?.suggestion ??
-					`Run 'tokens.resolve' on '${input.nodeA}' to see why it does not resolve`,
+					`Run 'violet-token-resolve' on '${input.nodeA}' to see why it does not resolve`,
 			},
 		};
 	}
@@ -109,7 +110,7 @@ async function handler(rawInput: Input, context: CommandContext): Promise<Comman
 				message: `Failed to resolve tokens for '${input.nodeB}'`,
 				suggestion:
 					resolveB.error?.suggestion ??
-					`Run 'tokens.resolve' on '${input.nodeB}' to see why it does not resolve`,
+					`Run 'violet-token-resolve' on '${input.nodeB}' to see why it does not resolve`,
 			},
 		};
 	}
@@ -219,11 +220,12 @@ async function handler(rawInput: Input, context: CommandContext): Promise<Comman
 // =============================================================================
 
 export const compareNodesCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'compare.nodes',
+	name: 'violet-node-compare',
 	description: `Deprecated: use ${compareNodesDeprecation.replacement}, which compares two to four nodes. Side-by-side diff of two nodes; removed in ${compareNodesDeprecation.removal}.`,
 	deprecated: compareNodesDeprecation,
 	category: 'analyze',
 	mutation: false,
+	expose: VIOLET_EXPOSE,
 	nodeScope: {
 		mode: 'subtree',
 		refs: (input) => collectRefs(input.nodeA as string, input.nodeB as string),

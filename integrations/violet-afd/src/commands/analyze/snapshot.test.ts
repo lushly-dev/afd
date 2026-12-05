@@ -10,7 +10,7 @@ import { analyzeTrendsCommand } from './trends.js';
 
 const at = (day: string) => `2026-10-${day}T12:00:00.000Z`;
 
-describe('rule check history: analyze.snapshot and analyze.trends (#117)', () => {
+describe('rule check history: violet-analyze-snapshot and violet-analyze-trends (#117)', () => {
 	let context: CommandContext;
 
 	const record = async (rootId: string | undefined, day: string) => {
@@ -120,7 +120,7 @@ describe('rule check history: analyze.snapshot and analyze.trends (#117)', () =>
 		expect(await context.db.listCheckSnapshots()).toHaveLength(1);
 	});
 
-	it('shows recorded checks in analyze.trends, fixed issues included', async () => {
+	it('shows recorded checks in violet-analyze-trends, fixed issues included', async () => {
 		await override('azure', 'color.text.primary', '#C8C6C4');
 		await record(undefined, '02');
 		await override('xbox', 'spacing.md', '18px');

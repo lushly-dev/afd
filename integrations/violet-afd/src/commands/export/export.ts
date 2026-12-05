@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { collectRefs, resolveBoundScope, sanitizeResolutionError } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
+import { VIOLET_EXPOSE } from '../registry.js';
 
 /**
  * Input schema for export command
@@ -68,11 +69,12 @@ type Output = z.infer<typeof OutputSchema>;
  * Export resolved tokens to various formats.
  */
 export const exportCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'export',
+	name: 'violet-node-export',
 	description:
 		'Export tokens to various formats (json, css, scss, typescript, swift, kotlin, dart, tailwind, lua)',
 	category: 'export',
 	mutation: false,
+	expose: VIOLET_EXPOSE,
 	nodeScope: { mode: 'subtree', refs: (input) => collectRefs(input.nodeId as string) },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
@@ -87,7 +89,7 @@ export const exportCommand: CommandDefinition<typeof InputSchema, Output> = {
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
 				message: `Node '${input.nodeId}' not found`,
-				suggestion: `Use 'node.list' to see available nodes`,
+				suggestion: `Use 'violet-node-list' to see available nodes`,
 			});
 		}
 
@@ -103,7 +105,7 @@ export const exportCommand: CommandDefinition<typeof InputSchema, Output> = {
 		}
 
 		// Resolve tokens for node
-		// Uses the same resolver as tokens.resolve so exports always match it
+		// Uses the same resolver as violet-token-resolve so exports always match it
 		// (overrides, resets, copies, includes and includePolicy).
 		const ancestryChain = await db.getAncestryChain(input.nodeId);
 		let tokens: ResolvedToken[];
@@ -118,7 +120,7 @@ export const exportCommand: CommandDefinition<typeof InputSchema, Output> = {
 					code: ErrorCodes.CIRCULAR_REFERENCE,
 					message: sanitizeResolutionError(error, bound),
 					suggestion:
-						'Remove the copy or include that creates the loop (see token.lineage / node.get) and export again',
+						'Remove the copy or include that creates the loop (see violet-token-lineage / violet-node-get) and export again',
 				});
 			}
 			throw error;
@@ -156,7 +158,7 @@ export const exportCommand: CommandDefinition<typeof InputSchema, Output> = {
 					code === 'NOT_IMPLEMENTED'
 						? `Replace the transform on '${broken.id}' with a literal value`
 						: code === 'CIRCULAR_REFERENCE'
-							? `Point one of the tokens in the loop at a literal value (see tokens.resolve for '${input.nodeId}')`
+							? `Point one of the tokens in the loop at a literal value (see violet-token-resolve for '${input.nodeId}')`
 							: `Add the referenced token to '${input.nodeId}' or one of its ancestors, or fix the reference on '${broken.id}'`,
 			});
 		}
@@ -174,7 +176,7 @@ export const exportCommand: CommandDefinition<typeof InputSchema, Output> = {
 				return failure({
 					code: ErrorCodes.INVALID_TOKEN_VALUE,
 					message: `${unsafe.length} token(s) cannot be written to ${input.format} safely: ${unsafe.slice(0, 10).join('; ')}${unsafe.length > 10 ? '; …' : ''}`,
-					suggestion: `Fix each value with 'token.override' at the node that sets it (see token.lineage), rename a token whose id is refused, or leave the tokens out with filter`,
+					suggestion: `Fix each value with 'violet-token-override' at the node that sets it (see violet-token-lineage), rename a token whose id is refused, or leave the tokens out with filter`,
 				});
 			}
 		}
@@ -207,7 +209,7 @@ export const exportCommand: CommandDefinition<typeof InputSchema, Output> = {
 				return failure({
 					code: ErrorCodes.INVALID_TOKEN_VALUE,
 					message: error.message,
-					suggestion: `Fix the value of '${error.tokenId}' with 'token.override' at the node that sets it`,
+					suggestion: `Fix the value of '${error.tokenId}' with 'violet-token-override' at the node that sets it`,
 				});
 			}
 			return failure({

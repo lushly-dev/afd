@@ -56,22 +56,24 @@ describe('MCP Tool Generator', () => {
 
 		it('leaves out validate and doctor, as the HTTP API does', () => {
 			const names = generateTools().map((t) => t.name);
-			expect(registry.get('validate')).toBeDefined();
-			expect(registry.get('doctor')).toBeDefined();
+			expect(registry.get('violet-system-validate')).toBeDefined();
+			expect(registry.get('violet-system-doctor')).toBeDefined();
 			expect(names).not.toContain('validate');
 			expect(names).not.toContain('doctor');
 			expect(getTool('validate')).toBeUndefined();
 			expect(getTool('doctor')).toBeUndefined();
+			expect(getTool('violet-system-validate')).toBeUndefined();
+			expect(getTool('violet-system-doctor')).toBeUndefined();
 			expect([...MCP_EXCLUDED_COMMANDS].sort()).toEqual([...HTTP_EXCLUDED_COMMANDS].sort());
 		});
 	});
 
 	describe('getTool', () => {
 		it('should return a tool by name', () => {
-			const tool = getTool('node.create');
+			const tool = getTool('violet-node-create');
 
 			expect(tool).toBeDefined();
-			expect(tool?.name).toBe('node.create');
+			expect(tool?.name).toBe('violet-node-create');
 		});
 
 		it('should return undefined for unknown tool', () => {
@@ -81,8 +83,8 @@ describe('MCP Tool Generator', () => {
 		});
 
 		it('should return tool with correct description', () => {
-			const tool = getTool('node.create');
-			const command = registry.get('node.create');
+			const tool = getTool('violet-node-create');
+			const command = registry.get('violet-node-create');
 
 			expect(tool?.description).toBe(command?.description);
 		});
@@ -90,7 +92,7 @@ describe('MCP Tool Generator', () => {
 
 	describe('tool schema quality', () => {
 		it('should generate node.create with required fields', () => {
-			const tool = getTool('node.create');
+			const tool = getTool('violet-node-create');
 
 			expect(tool).toBeDefined();
 			expect(tool?.inputSchema.properties).toHaveProperty('name');
@@ -98,7 +100,7 @@ describe('MCP Tool Generator', () => {
 		});
 
 		it('should generate token.add with required fields', () => {
-			const tool = getTool('token.add');
+			const tool = getTool('violet-token-add');
 
 			expect(tool).toBeDefined();
 			// Check that tool has properties (the exact field names may vary)

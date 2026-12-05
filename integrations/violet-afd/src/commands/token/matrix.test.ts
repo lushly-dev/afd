@@ -11,7 +11,7 @@ import { tokenOverrideCommand } from './override.js';
 import { tokenResetCommand } from './reset.js';
 import { tokenSubtractCommand } from './subtract.js';
 
-describe('tokens.matrix command', () => {
+describe('violet-token-matrix command', () => {
 	let db: ReturnType<typeof createMemoryDatabase>;
 	let context: CommandContext;
 

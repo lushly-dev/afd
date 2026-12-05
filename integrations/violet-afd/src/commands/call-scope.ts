@@ -16,6 +16,7 @@
 
 import { z } from 'zod';
 import type { CommandResult } from '../types/command-result.js';
+import { canonicalCommandName } from './legacy-names.js';
 
 /** The scope that grants everything; only the root key holds it. */
 export const ROOT_SCOPE = '*';
@@ -66,7 +67,7 @@ export function isRootScope(scope: CallScope): boolean {
  */
 export const THEME_READ_SCOPE = 'theme:read';
 
-/** The scope that covers `tokens.resolve` in full, lineage included. */
+/** The scope that covers `violet-token-resolve` in full, lineage included. */
 const TOKENS_READ_SCOPE = 'tokens:read';
 
 /**
@@ -91,8 +92,8 @@ export function scopesAllow(scopes: readonly string[], required: string): boolea
 }
 
 /**
- * A caller that reaches `tokens.resolve` through `theme:read` alone: a page's key. Such a caller is
- * given the resolved values and no word of where they came from (`tokens.resolve` cuts its result),
+ * A caller that reaches `violet-token-resolve` through `theme:read` alone: a page's key. Such a caller is
+ * given the resolved values and no word of where they came from (`violet-token-resolve` cuts its result),
  * so a key every visitor of a page can read names no ancestor, owner or reason.
  */
 export function isThemeOnlyScope(scope: CallScope | undefined): boolean {
@@ -112,68 +113,68 @@ export type CommandAccess = 'root';
  * Kept in step with the hosted service's `COMMAND_ROUTE_POLICY`: `read` covers every `*:read`
  * scope, `write` covers every `*:write` scope, and `*` covers everything. Commands absent from
  * this map fail closed to `['read']` when explicitly `mutation: false`, and `['write']` otherwise.
- * One entry is narrower here than on the command route: `tokens.resolve` needs `theme:read`, which
+ * One entry is narrower here than on the command route: `violet-token-resolve` needs `theme:read`, which
  * a page's key holds, while the route asks `tokens:read` for it, so a page's key runs nothing there.
  */
 export const COMMAND_REQUIRED_SCOPES: Readonly<Record<string, readonly string[]>> = {
-	'node.create': ['nodes:write'],
-	'node.get': ['nodes:read'],
-	'node.list': ['nodes:read'],
-	'node.update': ['nodes:write'],
-	'node.delete': ['nodes:write'],
-	'nodes.graph': ['tokens:read'],
+	'violet-node-create': ['nodes:write'],
+	'violet-node-get': ['nodes:read'],
+	'violet-node-list': ['nodes:read'],
+	'violet-node-update': ['nodes:write'],
+	'violet-node-delete': ['nodes:write'],
+	'violet-node-graph': ['tokens:read'],
 
-	'token.add': ['tokens:write'],
-	'token.override': ['tokens:write'],
-	'token.subtract': ['tokens:write'],
-	'token.reset': ['tokens:write'],
-	'token.copy': ['tokens:write'],
-	'token.remove': ['tokens:write'],
+	'violet-token-add': ['tokens:write'],
+	'violet-token-override': ['tokens:write'],
+	'violet-token-subtract': ['tokens:write'],
+	'violet-token-reset': ['tokens:write'],
+	'violet-token-copy': ['tokens:write'],
+	'violet-token-remove': ['tokens:write'],
 	// The resolved values alone; asking for lineage needs tokens:read (COMMAND_INPUT_SCOPES)
-	'tokens.resolve': [THEME_READ_SCOPE],
-	'token.lineage': ['tokens:read'],
-	'tokens.matrix': ['tokens:read'],
-	'tokens.compare': ['tokens:read'],
-	'tokens.catalog': ['tokens:read'],
+	'violet-token-resolve': [THEME_READ_SCOPE],
+	'violet-token-lineage': ['tokens:read'],
+	'violet-token-matrix': ['tokens:read'],
+	'violet-token-compare': ['tokens:read'],
+	'violet-token-catalog': ['tokens:read'],
 
-	export: ['export:read'],
-	'export.tree': ['export:read'],
-	'export.record': ['export:read'],
+	'violet-node-export': ['export:read'],
+	'violet-export-tree': ['export:read'],
+	'violet-export-record': ['export:read'],
 
-	'import.json': ['tokens:write'],
-	'import.tree': ['nodes:write', 'tokens:write'],
-	'import.validate': ['tokens:read'],
+	'violet-import-json': ['tokens:write'],
+	'violet-import-tree': ['nodes:write', 'tokens:write'],
+	'violet-import-validate': ['tokens:read'],
 
-	'constraints.set': ['tokens:write'],
-	'constraints.list': ['analyze:read'],
-	'constraints.validate': ['analyze:read'],
+	'violet-constraint-set': ['tokens:write'],
+	'violet-constraint-list': ['analyze:read'],
+	'violet-constraint-validate': ['analyze:read'],
 
-	'analyze.deviations': ['analyze:read'],
-	'analyze.compliance': ['analyze:read'],
-	'compare.nodes': ['analyze:read'],
-	'analyze.violations': ['analyze:read'],
-	'analyze.health': ['analyze:read'],
-	'analyze.trends': ['analyze:read'],
-	'analyze.snapshot': ['analyze:read', 'analyze:write'],
-	'interface.check': ['analyze:read'],
-	'changes.impact': ['analyze:read'],
+	'violet-analyze-deviations': ['analyze:read'],
+	'violet-analyze-compliance': ['analyze:read'],
+	'violet-node-compare': ['analyze:read'],
+	'violet-analyze-violations': ['analyze:read'],
+	'violet-analyze-health': ['analyze:read'],
+	'violet-analyze-trends': ['analyze:read'],
+	'violet-analyze-snapshot': ['analyze:read', 'analyze:write'],
+	'violet-interface-check': ['analyze:read'],
+	'violet-change-impact': ['analyze:read'],
 
-	'audit.list': ['audit:read'],
+	'violet-audit-list': ['audit:read'],
 
-	'specimen.get': ['tokens:read'],
-	'specimen.set': ['tokens:write'],
+	'violet-specimen-get': ['tokens:read'],
+	'violet-specimen-set': ['tokens:write'],
 
-	doctor: ['read'],
-	validate: ['read'],
-	'docs.generate': ['read'],
+	'violet-system-doctor': ['read'],
+	'violet-system-validate': ['read'],
+	'violet-docs-generate': ['read'],
 
-	'webhooks.register': ['write'],
-	'webhooks.list': ['read'],
-	'webhooks.get': ['read'],
-	'webhooks.update': ['write'],
-	'webhooks.delete': ['write'],
-	'webhooks.test': ['write'],
-	'webhooks.logs': ['read'],
+	'violet-webhook-register': ['write'],
+	'violet-webhook-list': ['read'],
+	'violet-webhook-get': ['read'],
+	'violet-webhook-update': ['write'],
+	'violet-webhook-delete': ['write'],
+	'violet-webhook-test': ['write'],
+	'violet-webhook-logs': ['read'],
 };
 
 /**
@@ -183,7 +184,7 @@ export const COMMAND_REQUIRED_SCOPES: Readonly<Record<string, readonly string[]>
  */
 const COMMAND_INPUT_SCOPES: Readonly<Record<string, (input: unknown) => readonly string[]>> = {
 	// Lineage names the nodes a value comes from, which theme:read does not grant
-	'tokens.resolve': (input) =>
+	'violet-token-resolve': (input) =>
 		isRecord(input) && input.includeLineage === true ? [TOKENS_READ_SCOPE] : [],
 };
 
@@ -239,15 +240,15 @@ export function checkCommandAccess(
 		};
 	}
 
+	// An old name (#1781) needs what the command it now names needs
+	const name = canonicalCommandName(command.name);
 	const required = [
-		...(Object.hasOwn(COMMAND_REQUIRED_SCOPES, command.name)
-			? COMMAND_REQUIRED_SCOPES[command.name]
+		...(Object.hasOwn(COMMAND_REQUIRED_SCOPES, name)
+			? COMMAND_REQUIRED_SCOPES[name]
 			: command.mutation === false
 				? ['read']
 				: ['write']),
-		...(Object.hasOwn(COMMAND_INPUT_SCOPES, command.name)
-			? COMMAND_INPUT_SCOPES[command.name](input)
-			: []),
+		...(Object.hasOwn(COMMAND_INPUT_SCOPES, name) ? COMMAND_INPUT_SCOPES[name](input) : []),
 	];
 	const missing = [...new Set(required)].filter((req) => !scopesAllow(parsed.scopes, req));
 	if (missing.length === 0) return null;

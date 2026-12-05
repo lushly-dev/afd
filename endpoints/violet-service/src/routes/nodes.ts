@@ -84,7 +84,7 @@ nodes.post(
 		const requestId = getRequestId(c);
 
 		const context = commandContext(c, db);
-		const result = await registry.execute('node.create', input, context);
+		const result = await registry.execute('violet-node-create', input, context);
 
 		return respond(c, result, requestId, 201);
 	},
@@ -113,7 +113,7 @@ nodes.get('/', requireScope(API_SCOPES.nodesRead), async (c) => {
 	if (Object.keys(filter).length > 0) input.filter = filter;
 
 	const context = commandContext(c, db);
-	const result = await registry.execute('node.list', input, context);
+	const result = await registry.execute('violet-node-list', input, context);
 
 	return respond(c, result, requestId);
 });
@@ -130,7 +130,7 @@ nodes.get('/graph', requireScope(API_SCOPES.tokensRead), async (c) => {
 
 	const context = commandContext(c, db);
 	const result = await registry.execute(
-		'nodes.graph',
+		'violet-node-graph',
 		{
 			rootId: c.req.query('root') || undefined,
 			token: c.req.query('token') || undefined,
@@ -157,7 +157,7 @@ nodes.get('/:id', requireScope(API_SCOPES.nodesRead), async (c) => {
 
 	const context = commandContext(c, db);
 	const result = await registry.execute(
-		'node.get',
+		'violet-node-get',
 		{ id, includeAncestry, includeOperations },
 		context,
 	);
@@ -180,7 +180,7 @@ nodes.patch(
 		const requestId = getRequestId(c);
 
 		const context = commandContext(c, db);
-		const result = await registry.execute('node.update', { id, updates }, context);
+		const result = await registry.execute('violet-node-update', { id, updates }, context);
 
 		return respond(c, result, requestId);
 	},
@@ -199,7 +199,7 @@ nodes.delete('/:id', requireScope(API_SCOPES.nodesWrite), async (c) => {
 	const force = c.req.query('force') === 'true';
 
 	const context = commandContext(c, db);
-	const result = await registry.execute('node.delete', { id, reason, force }, context);
+	const result = await registry.execute('violet-node-delete', { id, reason, force }, context);
 
 	return respond(c, result, requestId);
 });
@@ -217,7 +217,7 @@ nodes.get('/:id/tokens', requireScope(API_SCOPES.themeRead), async (c) => {
 	const filter = c.req.query('filter');
 
 	const context = commandContext(c, db);
-	const result = await registry.execute('tokens.resolve', { nodeId, filter }, context);
+	const result = await registry.execute('violet-token-resolve', { nodeId, filter }, context);
 
 	// On every answer, a refusal too: one key's "not found" for a node outside its branch must not
 	// be cached and given to a key that may read it
@@ -249,7 +249,7 @@ nodes.get('/:id/specimen', requireScope(API_SCOPES.tokensRead), async (c) => {
 	const requestId = getRequestId(c);
 
 	const context = commandContext(c);
-	const result = await registry.execute('specimen.get', { nodeId }, context);
+	const result = await registry.execute('violet-specimen-get', { nodeId }, context);
 
 	return respond(c, result, requestId);
 });
@@ -268,7 +268,7 @@ nodes.put(
 		const requestId = getRequestId(c);
 
 		const context = commandContext(c);
-		const result = await registry.execute('specimen.set', { nodeId, ...input }, context);
+		const result = await registry.execute('violet-specimen-set', { nodeId, ...input }, context);
 
 		return respond(c, result, requestId);
 	},
@@ -300,7 +300,7 @@ nodes.post(
 		const context = commandContext(c, db);
 		// Map API 'token' to command 'tokenId'; description lives in token metadata
 		const result = await registry.execute(
-			'token.add',
+			'violet-token-add',
 			{
 				nodeId,
 				tokenId: input.token,
@@ -340,7 +340,7 @@ nodes.put(
 		const context = commandContext(c, db);
 		// token.override expects 'tokenId' (the URL's :token segment)
 		const result = await registry.execute(
-			'token.override',
+			'violet-token-override',
 			{ nodeId, tokenId: token, value: input.value, reason: input.reason },
 			context,
 		);
@@ -364,7 +364,7 @@ nodes.delete('/:id/tokens/:token', requireScope(API_SCOPES.tokensWrite), async (
 	const context = commandContext(c, db);
 	// token.subtract expects 'tokenId' (the URL's :token segment)
 	const result = await registry.execute(
-		'token.subtract',
+		'violet-token-subtract',
 		{ nodeId, tokenId: token, reason },
 		context,
 	);

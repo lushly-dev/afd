@@ -117,7 +117,7 @@ describe('constraints with a disabled reason', () => {
 		const registry = new CommandRegistry();
 		registry.register(setCommand);
 		const result = await registry.execute(
-			'constraints.set',
+			'violet-constraint-set',
 			{ nodeId: 'root', constraints: [contrastRule({ enabled: false, disabledReason: '' })] },
 			context,
 		);

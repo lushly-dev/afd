@@ -1,6 +1,6 @@
 # Draft JTBD scenario for the Violet app proposal. The commands and their shapes are proposals.
 # The data is invented: DTCG token files, a root and a dark theme that names its parent under
-# `$extensions["dev.lushly.violet"]`, the format Violet's `import.tree` reads.
+# `$extensions["dev.lushly.violet"]`, the format Violet's `violet-import-tree` reads.
 #
 # Not shown: reading the files from, and writing them to, a repository on disk. A native app has
 # no file grant (phase 6 specification, 10.6); the proposal's 4.3 and question 3 place that step

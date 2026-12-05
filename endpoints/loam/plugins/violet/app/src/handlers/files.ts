@@ -16,7 +16,7 @@ export function createFileHandlers(port: VioletPort = defaultPort) {
 					format: string;
 					content: string;
 					tokenCount: number;
-				}>('export', {
+				}>('violet-node-export', {
 					nodeId: input.node,
 					format: input.format,
 					...(input.selector ? { selector: input.selector } : {}),
@@ -24,13 +24,13 @@ export function createFileHandlers(port: VioletPort = defaultPort) {
 				if (!exported.success || !exported.data) return exported as CommandResult<never>;
 
 				const violRes = await engine.call<{ violations: Array<{ nodeId: string }> }>(
-					'analyze.violations',
+					'violet-analyze-violations',
 					{ rootId: input.node }
 				);
 				if (!violRes.success || !violRes.data) return violRes as CommandResult<never>;
 				const violations = violRes.data.violations.filter((v) => v.nodeId === input.node).length;
 
-				const ifaceRes = await engine.call<{ missing: unknown[] }>('interface.check', {
+				const ifaceRes = await engine.call<{ missing: unknown[] }>('violet-interface-check', {
 					interface: resolveInterface(context.config),
 					nodes: [input.node],
 				});
@@ -97,7 +97,7 @@ export function createFileHandlers(port: VioletPort = defaultPort) {
 					const res = await engine.call<{
 						files: Array<{ name: string; content: string }>;
 						dropped: Array<{ node: string; token?: string; fields: string[] }>;
-					}>('export.tree', {});
+					}>('violet-export-tree', {});
 					if (!res.success || !res.data) return res as CommandResult<never>;
 
 					return success({

@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { collectRefs, resolveBoundScope, sanitizeResolutionError } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
+import { VIOLET_EXPOSE } from '../registry.js';
 
 /**
  * A token interface: every token id a component library reads, as
@@ -30,7 +31,7 @@ const TokenInterfaceSchema = z.object({
 });
 
 /**
- * Input schema for interface.check command
+ * Input schema for violet-interface-check command
  */
 const InputSchema = z.object({
 	/** The interface file's content, such as violet-elements' tokens/interface.json */
@@ -42,7 +43,7 @@ const InputSchema = z.object({
 });
 
 /**
- * Output schema for interface.check command
+ * Output schema for violet-interface-check command
  */
 const OutputSchema = z.object({
 	interface: z.object({ version: z.number(), package: z.string().optional() }),
@@ -73,17 +74,18 @@ const OutputSchema = z.object({
 type Output = z.infer<typeof OutputSchema>;
 
 /**
- * interface.check command
+ * violet-interface-check command
  *
  * Check that every token id of a component library's interface resolves in each
  * theme node, to a value its type can hold (#1323).
  */
 export const interfaceCheckCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'interface.check',
+	name: 'violet-interface-check',
 	description:
 		"Check that every token id of a component interface (such as violet-elements' tokens/interface.json) resolves in each theme node",
 	category: 'analyze',
 	mutation: false,
+	expose: VIOLET_EXPOSE,
 	nodeScope: {
 		mode: 'custom',
 		refs: (input) => collectRefs(input.nodes as string[] | undefined),
@@ -106,7 +108,7 @@ export const interfaceCheckCommand: CommandDefinition<typeof InputSchema, Output
 					return failure({
 						code: ErrorCodes.NODE_NOT_FOUND,
 						message: `Node '${nodeId}' not found`,
-						suggestion: `Use 'node.list' to see available nodes`,
+						suggestion: `Use 'violet-node-list' to see available nodes`,
 					});
 				}
 			}
@@ -138,7 +140,7 @@ export const interfaceCheckCommand: CommandDefinition<typeof InputSchema, Output
 					return failure({
 						code: ErrorCodes.CIRCULAR_REFERENCE,
 						message: sanitizeResolutionError(error, bound),
-						suggestion: `Remove the copy or include that creates the loop (see node.get for '${nodeId}')`,
+						suggestion: `Remove the copy or include that creates the loop (see violet-node-get for '${nodeId}')`,
 					});
 				}
 				throw error;
@@ -186,8 +188,8 @@ export const interfaceCheckCommand: CommandDefinition<typeof InputSchema, Output
 					? {}
 					: {
 							suggestions: [
-								"Add each missing id with 'token.add' on the node the themes share, or with 'token.override' in a theme that lacks it",
-								"Fix each invalid value with 'token.override' at the node that sets it (see token.lineage)",
+								"Add each missing id with 'violet-token-add' on the node the themes share, or with 'violet-token-override' in a theme that lacks it",
+								"Fix each invalid value with 'violet-token-override' at the node that sets it (see violet-token-lineage)",
 								...(leaked.length > 0
 									? [
 											'Replace leaked private-prefix or global-tier tokens in interface.json with purpose-named semantic tokens',

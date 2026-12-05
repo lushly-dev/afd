@@ -1,5 +1,5 @@
 /**
- * @fileoverview Unit tests for token.override command
+ * @fileoverview Unit tests for violet-token-override command
  */
 
 import { createMemoryDatabase } from '@lushly-dev/violet-core/engine';
@@ -14,7 +14,7 @@ import { tokensResolveCommand } from './resolve.js';
 // TEST SETUP
 // ═══════════════════════════════════════════════════════════════════════════════
 
-describe('token.override command', () => {
+describe('violet-token-override command', () => {
 	let db: ReturnType<typeof createMemoryDatabase>;
 	let context: CommandContext;
 
@@ -191,7 +191,7 @@ describe('token.override command', () => {
 		},
 	);
 
-	it('omits tokens.resolve from TOKEN_NOT_FOUND suggestion when caller lacks tokens:read', async () => {
+	it('omits violet-token-resolve from TOKEN_NOT_FOUND suggestion when caller lacks tokens:read', async () => {
 		const { initializeCore, registry } = await import('../../index.js');
 		initializeCore();
 		const localDb = createMemoryDatabase();
@@ -200,7 +200,7 @@ describe('token.override command', () => {
 			actor: 'root',
 			scope: { key: 'root', node: null, scopes: ['*'] },
 		};
-		await registry.execute('node.create', { id: 'client-a', name: 'A' }, rootCtx);
+		await registry.execute('violet-node-create', { id: 'client-a', name: 'A' }, rootCtx);
 
 		const writeOnlyCtx: CommandContext = {
 			db: localDb,
@@ -208,12 +208,12 @@ describe('token.override command', () => {
 			scope: { key: 'key-a-write', node: 'client-a', scopes: ['tokens:write'] },
 		};
 		const res = await registry.execute(
-			'token.override',
+			'violet-token-override',
 			{ nodeId: 'client-a', tokenId: 'color.does.not.exist', value: '#123456' },
 			writeOnlyCtx,
 		);
 		expect(res.success).toBe(false);
 		expect(res.error?.code).toBe('TOKEN_NOT_FOUND');
-		expect(res.error?.suggestion).not.toContain('tokens.resolve');
+		expect(res.error?.suggestion).not.toContain('violet-token-resolve');
 	});
 });

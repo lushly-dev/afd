@@ -1,5 +1,5 @@
 /**
- * @fileoverview Unit tests for token.lineage command
+ * @fileoverview Unit tests for violet-token-lineage command
  */
 
 import { createMemoryDatabase } from '@lushly-dev/violet-core/engine';
@@ -17,7 +17,7 @@ import { tokenResetCommand } from './reset.js';
 // TEST SETUP
 // ═══════════════════════════════════════════════════════════════════════════════
 
-describe('token.lineage command', () => {
+describe('violet-token-lineage command', () => {
 	let db: ReturnType<typeof createMemoryDatabase>;
 	let context: CommandContext;
 
@@ -300,21 +300,29 @@ describe('token.lineage command', () => {
 			actor: 'root',
 			scope: { key: 'root', node: null, scopes: ['*'] },
 		};
-		await registry.execute('node.create', { id: 'base', name: 'Base' }, rootCtx);
-		await registry.execute('node.create', { id: 'client-a', name: 'A', parentId: 'base' }, rootCtx);
+		await registry.execute('violet-node-create', { id: 'base', name: 'Base' }, rootCtx);
 		await registry.execute(
-			'node.create',
+			'violet-node-create',
+			{ id: 'client-a', name: 'A', parentId: 'base' },
+			rootCtx,
+		);
+		await registry.execute(
+			'violet-node-create',
 			{ id: 'client-a-web', name: 'A Web', parentId: 'client-a' },
 			rootCtx,
 		);
-		await registry.execute('node.create', { id: 'client-b', name: 'B', parentId: 'base' }, rootCtx);
 		await registry.execute(
-			'token.add',
+			'violet-node-create',
+			{ id: 'client-b', name: 'B', parentId: 'base' },
+			rootCtx,
+		);
+		await registry.execute(
+			'violet-token-add',
 			{ nodeId: 'client-b', tokenId: 'color.b.secret', value: '#dead00' },
 			rootCtx,
 		);
 		await registry.execute(
-			'token.copy',
+			'violet-token-copy',
 			{
 				nodeId: 'client-a',
 				tokenId: 'color.b.secret',
@@ -330,7 +338,7 @@ describe('token.lineage command', () => {
 			scope: { key: 'key-a', node: 'client-a', scopes: ['read'] },
 		};
 		const lineage = await registry.execute(
-			'token.lineage',
+			'violet-token-lineage',
 			{ nodeId: 'client-a-web', tokenId: 'color.a.borrowed' },
 			boundCtx,
 		);

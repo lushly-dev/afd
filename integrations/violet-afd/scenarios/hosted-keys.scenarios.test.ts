@@ -42,7 +42,7 @@ const DRAFTED_NAMES: Record<
 	{ command: string; input: (input: Record<string, unknown>) => Record<string, unknown> }
 > = {
 	'violet-node-create': {
-		command: 'node.create',
+		command: 'violet-node-create',
 		input: ({ parent, id, type, name }) => ({
 			parentId: parent ?? null,
 			id,

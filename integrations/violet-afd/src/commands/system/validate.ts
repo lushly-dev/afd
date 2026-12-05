@@ -2,7 +2,12 @@ import { exec } from 'node:child_process';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import type { CommandResult } from '../../types/command-result.js';
-import { type CommandContext, type CommandDefinition, registry } from '../registry.js';
+import {
+	type CommandContext,
+	type CommandDefinition,
+	VIOLET_HOST_EXPOSE,
+	registry,
+} from '../registry.js';
 
 const execAsync = promisify(exec);
 
@@ -271,10 +276,11 @@ async function validateHandler(
  */
 export const systemValidateCommand: CommandDefinition<typeof ValidateInputSchema, ValidateOutput> =
 	{
-		name: 'validate',
+		name: 'violet-system-validate',
 		description: 'Run test suite and optionally collect coverage',
 		category: 'system',
 		mutation: false,
+		expose: VIOLET_HOST_EXPOSE,
 		nodeScope: { mode: 'deny-bound' },
 		inputSchema: ValidateInputSchema,
 		outputSchema: ValidateOutputSchema,

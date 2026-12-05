@@ -18,15 +18,15 @@ prefix = "violet"
 transport = "http"
 
 [[mount.tools]]
-tool = "node.list"
+tool = "violet-node-list"
 effects = ["inspect"]
 
 [[mount.tools]]
-tool = "tokens.resolve"
+tool = "violet-token-resolve"
 effects = ["inspect"]
 
 [[mount.tools]]
-tool = "export"
+tool = "violet-node-export"
 effects = ["inspect"]
 
 [app]

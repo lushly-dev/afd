@@ -11,6 +11,7 @@ import { z } from 'zod';
 import type { CommandResult } from '../../types/command-result.js';
 import { collectRefs } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
+import { VIOLET_EXPOSE } from '../registry.js';
 
 // =============================================================================
 // Input/Output Schemas
@@ -72,7 +73,7 @@ async function handler(rawInput: Input, context: CommandContext): Promise<Comman
 				error: {
 					code: error.code,
 					message: error.message,
-					suggestion: error.suggestion ?? "Use 'node.list' to see available nodes",
+					suggestion: error.suggestion ?? "Use 'violet-node-list' to see available nodes",
 				},
 			};
 		}
@@ -85,10 +86,11 @@ async function handler(rawInput: Input, context: CommandContext): Promise<Comman
 // =============================================================================
 
 export const validateCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'constraints.validate',
+	name: 'violet-constraint-validate',
 	description: 'Validate tokens against constraints',
 	category: 'constraint',
 	mutation: false,
+	expose: VIOLET_EXPOSE,
 	nodeScope: { mode: 'subtree', refs: (input) => collectRefs(input.nodeId as string) },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,

@@ -40,7 +40,7 @@ describe('API key audit events (#3819)', () => {
 		expect(repeat.data.revokedNow).toBe(false);
 
 		const listed = await registry.execute(
-			'audit.list',
+			'violet-audit-list',
 			{ eventTypes: ['api_key_created', 'api_key_revoked'] },
 			rootCtx,
 		);
@@ -117,7 +117,7 @@ describe('API key audit events (#3819)', () => {
 		expect(created.success).toBe(true);
 
 		const baseAudit = await registry.execute(
-			'audit.list',
+			'violet-audit-list',
 			{ nodeId: 'base', subtree: true },
 			rootCtx,
 		);
@@ -130,7 +130,7 @@ describe('API key audit events (#3819)', () => {
 		).toBe(false);
 
 		const keyAudit = await registry.execute(
-			'audit.list',
+			'violet-audit-list',
 			{ eventTypes: ['api_key_created'] },
 			rootCtx,
 		);
@@ -174,7 +174,7 @@ describe('API key audit events (#3819)', () => {
 		).toBe(false);
 
 		const keyAudit = await registry.execute(
-			'audit.list',
+			'violet-audit-list',
 			{ eventTypes: ['api_key_created'] },
 			rootCtx,
 		);
@@ -203,7 +203,7 @@ describe('API key audit events (#3819)', () => {
 		expect(revoked.success).toBe(true);
 
 		const listed = await registry.execute(
-			'audit.list',
+			'violet-audit-list',
 			{ eventTypes: ['api_key_created', 'api_key_revoked'] },
 			mismatchedCtx,
 		);

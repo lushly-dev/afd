@@ -30,7 +30,7 @@ describe('parseAuditTime', () => {
 	});
 });
 
-describe('audit.list command', () => {
+describe('violet-audit-list command', () => {
 	let context: CommandContext;
 
 	beforeEach(async () => {
@@ -180,16 +180,24 @@ describe('audit.list command', () => {
 			actor: 'root',
 			scope: { key: 'root', node: null, scopes: ['*'] },
 		};
-		await registry.execute('node.create', { id: 'base', name: 'Base' }, rootCtx);
-		await registry.execute('node.create', { id: 'client-a', name: 'A', parentId: 'base' }, rootCtx);
-		await registry.execute('node.create', { id: 'client-b', name: 'B', parentId: 'base' }, rootCtx);
+		await registry.execute('violet-node-create', { id: 'base', name: 'Base' }, rootCtx);
 		await registry.execute(
-			'token.add',
+			'violet-node-create',
+			{ id: 'client-a', name: 'A', parentId: 'base' },
+			rootCtx,
+		);
+		await registry.execute(
+			'violet-node-create',
+			{ id: 'client-b', name: 'B', parentId: 'base' },
+			rootCtx,
+		);
+		await registry.execute(
+			'violet-token-add',
 			{ nodeId: 'client-b', tokenId: 'color.b.only', value: '#ff00ff' },
 			rootCtx,
 		);
 		await registry.execute(
-			'node.create',
+			'violet-node-create',
 			{ id: 'client-a-web', name: 'A Web', parentId: 'client-a', includes: ['client-b'] },
 			rootCtx,
 		);
@@ -200,12 +208,12 @@ describe('audit.list command', () => {
 			scope: { key: 'key-a', node: 'client-a', scopes: ['read', 'write'] },
 		};
 		await registry.execute(
-			'token.override',
+			'violet-token-override',
 			{ nodeId: 'client-a-web', tokenId: 'color.b.only', value: '#998877' },
 			boundCtx,
 		);
 
-		const audit = await registry.execute('audit.list', {}, boundCtx);
+		const audit = await registry.execute('violet-audit-list', {}, boundCtx);
 		expect(audit.success).toBe(true);
 		expect(JSON.stringify(audit)).not.toContain('client-b');
 	});

@@ -8,14 +8,19 @@ import { z } from 'zod';
 import type { CommandResult } from '../../types/command-result.js';
 import { ErrorCodes } from '../../types/command-result.js';
 import { toJsonSchema } from '../json-schema.js';
-import { type CommandContext, type CommandDefinition, registry } from '../registry.js';
+import {
+	type CommandContext,
+	type CommandDefinition,
+	VIOLET_EXPOSE,
+	registry,
+} from '../registry.js';
 
 // Input schema
 export const DocsGenerateInputSchema = z.object({
 	format: z.enum(['markdown', 'json']).default('markdown'),
 	includeExamples: z.boolean().default(true),
 	includeSchemas: z.boolean().default(true),
-	filter: z.string().optional().describe("Filter commands by pattern (e.g., 'node.*')"),
+	filter: z.string().optional().describe("Filter commands by pattern (e.g., 'violet-node-*')"),
 });
 
 export type DocsGenerateInput = z.input<typeof DocsGenerateInputSchema>;
@@ -308,9 +313,10 @@ export async function docsGenerate(
 
 // Command definition
 export const docsGenerateCommand: CommandDefinition<typeof DocsGenerateInputSchema, DocsOutput> = {
-	name: 'docs.generate',
+	name: 'violet-docs-generate',
 	category: 'system',
 	mutation: false,
+	expose: VIOLET_EXPOSE,
 	nodeScope: { mode: 'subtree' },
 	description:
 		'Generate documentation from command registry. Produces command reference with schemas and examples.',
@@ -328,13 +334,13 @@ export const docsGenerateCommand: CommandDefinition<typeof DocsGenerateInputSche
 		},
 		{
 			description: 'Generate docs for node commands only',
-			input: { format: 'markdown', filter: 'node.*' },
+			input: { format: 'markdown', filter: 'violet-node-*' },
 		},
 	],
 };
 
 /**
- * Register the docs.generate command
+ * Register the violet-docs-generate command
  */
 export function registerDocsCommand(): void {
 	registry.register(docsGenerateCommand);

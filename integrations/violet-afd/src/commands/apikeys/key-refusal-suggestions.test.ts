@@ -15,6 +15,6 @@ describe('the key commands name only steps the caller can take', () => {
 		)) as { error?: { code: string; suggestion?: string } };
 		expect(noStore.error?.code).toBe('NOT_IMPLEMENTED');
 		expect(noStore.error?.suggestion).toContain('violet apikeys create');
-		expect(noStore.error?.suggestion).not.toContain('apikeys.create');
+		expect(noStore.error?.suggestion).not.toContain('violet-key-seed');
 	});
 });

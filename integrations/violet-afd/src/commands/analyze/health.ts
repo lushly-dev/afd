@@ -18,11 +18,12 @@ import {
 	sanitizeResolutionError,
 } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
+import { VIOLET_EXPOSE } from '../registry.js';
 import { operationTarget } from '../token/definitions.js';
 import { nodeViolations } from './violations.js';
 
 /**
- * Input schema for analyze.health command
+ * Input schema for violet-analyze-health command
  */
 const InputSchema = z.object({
 	rootId: z.string().min(1).optional(), // Subtree to report; defaults to every tree
@@ -169,7 +170,7 @@ const HealthNodeSchema = z.object({
 });
 
 /**
- * Output schema for analyze.health command
+ * Output schema for violet-analyze-health command
  */
 const OutputSchema = z.object({
 	baseline: z.string(),
@@ -725,7 +726,7 @@ function describeRun(output: Output): string {
 }
 
 /**
- * analyze.health command
+ * violet-analyze-health command
  *
  * One report for "which products drift most, where do violations cluster, who
  * owns what, and which links are risky": per node, its own customizations by
@@ -737,11 +738,12 @@ function describeRun(output: Output): string {
  * replacement that is deprecated or gone, and a node kept past its sunset.
  */
 export const analyzeHealthCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'analyze.health',
+	name: 'violet-analyze-health',
 	description:
 		'Health report per node: customizations by category, drift against a baseline, violations, owner, status, deprecation plans, coupling and risk flags',
 	category: 'analyze',
 	mutation: false,
+	expose: VIOLET_EXPOSE,
 	nodeScope: {
 		mode: 'custom',
 		refs: (input) => {
@@ -771,7 +773,7 @@ export const analyzeHealthCommand: CommandDefinition<typeof InputSchema, Output>
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
 				message: `Node '${effectiveRootId}' not found`,
-				suggestion: `Use 'node.list' to see available nodes`,
+				suggestion: `Use 'violet-node-list' to see available nodes`,
 			});
 		}
 
@@ -782,7 +784,7 @@ export const analyzeHealthCommand: CommandDefinition<typeof InputSchema, Output>
 				return failure({
 					code: ErrorCodes.NODE_NOT_FOUND,
 					message: `Baseline node '${input.baseline}' not found`,
-					suggestion: `Use 'parent', 'root', or a node id from 'node.list'`,
+					suggestion: `Use 'parent', 'root', or a node id from 'violet-node-list'`,
 				});
 			}
 			const baseline = await resolve(input.baseline);

@@ -9,11 +9,12 @@ import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { collectRefs, resolveBoundScope, sanitizeResolutionError } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
+import { VIOLET_EXPOSE } from '../registry.js';
 import { SPECIMEN_INTERFACE, SPECIMEN_INTERFACE_MAP } from './model.js';
 import { treeRootOf } from './shared.js';
 
 /**
- * Input schema for specimen.get command
+ * Input schema for violet-specimen-get command
  */
 const InputSchema = z.object({
 	nodeId: z.string().min(1), // Any node; the map is read from the root of its tree
@@ -40,7 +41,7 @@ const RoleSchema = z.object({
 });
 
 /**
- * Output schema for specimen.get command
+ * Output schema for violet-specimen-get command
  */
 const OutputSchema = z.object({
 	nodeId: z.string(),
@@ -99,7 +100,7 @@ function roleOnNode(
 }
 
 /**
- * specimen.get command
+ * violet-specimen-get command
  *
  * The specimen role map of a node's tree (#118) and, for each component the
  * Specimens view draws, which token draws each role on the node (the stored
@@ -108,11 +109,12 @@ function roleOnNode(
  * validator.
  */
 export const specimenGetCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'specimen.get',
+	name: 'violet-specimen-get',
 	description:
 		"The specimen role map of a node's tree, and which component roles resolve and draw on the node",
 	category: 'specimen',
 	mutation: false,
+	expose: VIOLET_EXPOSE,
 	nodeScope: { mode: 'custom', refs: (input) => collectRefs(input.nodeId as string) },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
@@ -127,7 +129,7 @@ export const specimenGetCommand: CommandDefinition<typeof InputSchema, Output> =
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
 				message: `Node '${input.nodeId}' not found`,
-				suggestion: `Use 'node.list' to see available nodes`,
+				suggestion: `Use 'violet-node-list' to see available nodes`,
 			});
 		}
 

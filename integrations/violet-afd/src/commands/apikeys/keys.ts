@@ -1,6 +1,6 @@
 /**
  * Hosted API key seeds: the scopes the API enforces, token hashing, and the
- * check of `VIOLET_API_KEYS_JSON` that both `apikeys.check` and the API use.
+ * check of `VIOLET_API_KEYS_JSON` that both `violet-key-check` and the API use.
  * The API seeds only the entries this check accepts (`packages/api/src/env.ts`)
  * and upserts them into Neon one at a time (`storage/neon.ts`).
  */
@@ -354,13 +354,13 @@ function checkToken(token: unknown, add: AddIssue): void {
 		add(
 			'error',
 			'DEV_KEY',
-			'Uses the built-in development key, which anyone can read in the source; the API skips this entry. Generate a token with apikeys.create.',
+			'Uses the built-in development key, which anyone can read in the source; the API skips this entry. Generate a token with violet-key-seed.',
 		);
 	} else if (token.length < MIN_API_KEY_TOKEN_LENGTH) {
 		add(
 			'warning',
 			'SHORT_TOKEN',
-			`Token is shorter than ${MIN_API_KEY_TOKEN_LENGTH} characters. Generate one with apikeys.create.`,
+			`Token is shorter than ${MIN_API_KEY_TOKEN_LENGTH} characters. Generate one with violet-key-seed.`,
 		);
 	}
 }

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { failure, success } from '../../types/command-result.js';
 import { isWebhookInScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
+import { VIOLET_EXPOSE } from '../registry.js';
 import { safeDeliveryResponse } from './redact.js';
 
 /**
@@ -20,7 +21,7 @@ const WebhookEventTypeSchema = z.enum([
 ]);
 
 /**
- * Input schema for webhooks.logs command
+ * Input schema for violet-webhook-logs command
  */
 export const WebhookLogsInputSchema = z.object({
 	/** Webhook ID to get logs for */
@@ -39,7 +40,7 @@ export const WebhookLogsInputSchema = z.object({
 const InputSchema = WebhookLogsInputSchema;
 
 /**
- * Output schema for webhooks.logs command
+ * Output schema for violet-webhook-logs command
  */
 const DeliveryLogSchema = z.object({
 	id: z.string(),
@@ -68,15 +69,16 @@ const OutputSchema = z.object({
 type Output = z.infer<typeof OutputSchema>;
 
 /**
- * webhooks.logs command
+ * violet-webhook-logs command
  *
  * Returns delivery history for a specific webhook.
  */
 export const webhooksLogsCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'webhooks.logs',
+	name: 'violet-webhook-logs',
 	description: 'Get delivery logs for a specific webhook',
 	category: 'webhook',
 	mutation: false,
+	expose: VIOLET_EXPOSE,
 	nodeScope: { mode: 'custom' },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
@@ -96,7 +98,7 @@ export const webhooksLogsCommand: CommandDefinition<typeof InputSchema, Output> 
 				code: 'WEBHOOK_NOT_FOUND',
 				message: `Webhook '${input.id}' not found`,
 				suggestion:
-					'Check the webhook ID and try again. Use webhooks.list to see available webhooks.',
+					'Check the webhook ID and try again. Use violet-webhook-list to see available webhooks.',
 			});
 		}
 

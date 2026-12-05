@@ -72,7 +72,7 @@ export interface TokenResolution {
 }
 
 const cycleSuggestion = (action: string) =>
-	`Remove the copy or include that creates the loop (see token.lineage / node.get) and ${action} again`;
+	`Remove the copy or include that creates the loop (see violet-token-lineage / violet-node-get) and ${action} again`;
 
 async function resolveOrThrow(
 	run: () => Promise<ResolvedToken[]>,
@@ -108,7 +108,7 @@ export async function resolveTokens(
 		throw new TokenDomainError(
 			ErrorCodes.NODE_NOT_FOUND,
 			`Node '${nodeId}' not found`,
-			`Use 'node.list' to see available nodes`,
+			`Use 'violet-node-list' to see available nodes`,
 		);
 	if (node.deletedAt)
 		throw new TokenDomainError(ErrorCodes.NODE_NOT_FOUND, `Node '${nodeId}' has been deleted`);
@@ -174,7 +174,7 @@ export async function exportTokens(
 		throw new TokenDomainError(
 			ErrorCodes.NODE_NOT_FOUND,
 			`Node '${nodeId}' not found`,
-			`Use 'node.list' to see available nodes`,
+			`Use 'violet-node-list' to see available nodes`,
 		);
 	initializeExport();
 	const transformer = transformerRegistry.get(format);
@@ -207,7 +207,7 @@ export async function exportTokens(
 			code === 'NOT_IMPLEMENTED'
 				? `Replace the transform on '${broken.id}' with a literal value`
 				: code === 'CIRCULAR_REFERENCE'
-					? `Point one of the tokens in the loop at a literal value (see tokens.resolve for '${nodeId}')`
+					? `Point one of the tokens in the loop at a literal value (see violet-token-resolve for '${nodeId}')`
 					: `Add the referenced token to '${nodeId}' or one of its ancestors, or fix the reference on '${broken.id}'`,
 		);
 	}

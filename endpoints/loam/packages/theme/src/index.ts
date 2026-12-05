@@ -1,7 +1,7 @@
 /**
  * @lushly-dev/loam-theme: Loam's Violet tree, its exports, the token contract and the token-only
  * lint (endpoints/loam/docs/phases/0-kernel-chrome/spec.md, section 2). Node only: the tree is
- * loaded from DTCG token files in `tree/` via `@lushly-dev/violet-afd`'s `import.tree` at build
+ * loaded from DTCG token files in `tree/` via `@lushly-dev/violet-afd`'s `violet-import-tree` at build
  * time. Browsers read the built files, `dist/loam-theme.css` and `dist/loam-theme.json`, through
  * this package's subpaths; the shared components read the committed component export in
  * `violet-elements` (2.4).

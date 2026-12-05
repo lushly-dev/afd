@@ -23,9 +23,9 @@ describe('violet scenario fixture adapter', () => {
 
 	it('registers under app name "violet" and exposes command/error metadata', () => {
 		expect(getAdapter('violet')?.name).toBe('violet');
-		expect(violetAdapter.commands.list()).toContain('constraints.validate');
+		expect(violetAdapter.commands.list()).toContain('violet-constraint-validate');
 		expect(violetAdapter.errors.list()).toContain('TOKEN_REFERENCE_NOT_FOUND');
-		expect(violetAdapter.commands.getDescription?.('token.add')).toBeTruthy();
+		expect(violetAdapter.commands.getDescription?.('violet-token-add')).toBeTruthy();
 	});
 
 	it('validates fixture payloads and reports schema errors', async () => {
@@ -93,17 +93,17 @@ describe('violet scenario fixture adapter', () => {
 
 		expect(applied.success).toBe(true);
 		expect(applied.appliedCommands.map((c) => c.command)).toEqual([
-			'node.create',
-			'node.create',
-			'token.add',
-			'token.add',
-			'token.add',
-			'token.override',
-			'constraints.set',
+			'violet-node-create',
+			'violet-node-create',
+			'violet-token-add',
+			'violet-token-add',
+			'violet-token-add',
+			'violet-token-override',
+			'violet-constraint-set',
 		]);
 
 		const resolved = await registry.execute(
-			'tokens.resolve',
+			'violet-token-resolve',
 			{ nodeId: 'studio/compact', filter: 'space.inline.group' },
 			{ db },
 		);
@@ -146,13 +146,13 @@ describe('violet scenario fixture adapter', () => {
 
 		expect(applied.success).toBe(true);
 		expect(applied.appliedCommands.map((c) => [c.command, c.input?.nodeId])).toEqual([
-			['node.create', undefined],
-			['node.create', undefined],
-			['token.add', 'studio'],
-			['token.override', 'studio/compact'],
+			['violet-node-create', undefined],
+			['violet-node-create', undefined],
+			['violet-token-add', 'studio'],
+			['violet-token-override', 'studio/compact'],
 		]);
 		const resolved = await registry.execute(
-			'tokens.resolve',
+			'violet-token-resolve',
 			{ nodeId: 'studio/compact', filter: 'space.inline.group' },
 			{ db },
 		);
@@ -176,7 +176,7 @@ describe('violet scenario fixture adapter', () => {
 		);
 
 		expect(applied.success).toBe(false);
-		expect(applied.error).toContain('node.create');
+		expect(applied.error).toContain('violet-node-create');
 	});
 
 	it('invokes custom onReset hook when provided', async () => {

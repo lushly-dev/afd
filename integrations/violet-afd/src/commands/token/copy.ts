@@ -4,11 +4,12 @@ import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
 import { collectRefs, formatPathForScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
+import { VIOLET_EXPOSE } from '../registry.js';
 import { tokenIdSuggestion } from '../value-checks.js';
 import { resolvePreviousValue } from './previous-value.js';
 
 /**
- * Input schema for token.copy command
+ * Input schema for violet-token-copy command
  */
 const InputSchema = z.object({
 	nodeId: z.string().min(1),
@@ -19,7 +20,7 @@ const InputSchema = z.object({
 });
 
 /**
- * Output schema for token.copy command
+ * Output schema for violet-token-copy command
  */
 const OutputSchema = z.object({
 	nodeId: z.string(),
@@ -32,15 +33,16 @@ const OutputSchema = z.object({
 type Output = z.infer<typeof OutputSchema>;
 
 /**
- * token.copy command
+ * violet-token-copy command
  *
  * Copy a token's value from another node (not necessarily an ancestor).
  */
 export const tokenCopyCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'token.copy',
+	name: 'violet-token-copy',
 	description: "Copy a token's value from another node",
 	category: 'token',
 	mutation: true,
+	expose: VIOLET_EXPOSE,
 	nodeScope: {
 		mode: 'subtree',
 		refs: (input) => collectRefs(input.nodeId as string, input.fromNode as string),
@@ -71,7 +73,7 @@ export const tokenCopyCommand: CommandDefinition<typeof InputSchema, Output> = {
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
 				message: `Node '${input.nodeId}' not found`,
-				suggestion: `Use 'node.list' to see available nodes`,
+				suggestion: `Use 'violet-node-list' to see available nodes`,
 			});
 		}
 
@@ -79,7 +81,7 @@ export const tokenCopyCommand: CommandDefinition<typeof InputSchema, Output> = {
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
 				message: `Node '${input.nodeId}' has been deleted`,
-				suggestion: `Use 'node.list' to see the nodes that are not deleted`,
+				suggestion: `Use 'violet-node-list' to see the nodes that are not deleted`,
 			});
 		}
 
@@ -89,7 +91,7 @@ export const tokenCopyCommand: CommandDefinition<typeof InputSchema, Output> = {
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
 				message: `Source node '${input.fromNode}' not found`,
-				suggestion: `Use 'node.list' to see available nodes`,
+				suggestion: `Use 'violet-node-list' to see available nodes`,
 			});
 		}
 
@@ -97,7 +99,7 @@ export const tokenCopyCommand: CommandDefinition<typeof InputSchema, Output> = {
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
 				message: `Source node '${input.fromNode}' has been deleted`,
-				suggestion: `Use 'node.list' to see the nodes that are not deleted`,
+				suggestion: `Use 'violet-node-list' to see the nodes that are not deleted`,
 			});
 		}
 
@@ -108,7 +110,8 @@ export const tokenCopyCommand: CommandDefinition<typeof InputSchema, Output> = {
 			return failure({
 				code: ErrorCodes.VALIDATION_ERROR,
 				message: `Cannot copy a token from node '${input.nodeId}' to itself`,
-				suggestion: 'Choose a different source node, or use token.add/token.override on this node',
+				suggestion:
+					'Choose a different source node, or use violet-token-add or violet-token-override on this node',
 			});
 		}
 

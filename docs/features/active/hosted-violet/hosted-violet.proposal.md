@@ -93,8 +93,8 @@ all" in `foundations/violet/packages/core/src/db/audit-sequence.test.ts` and
 
 ### Keys
 
-- `violet-afd` has two key commands, `apikeys.create` and `apikeys.check`. Both are offline:
-  "Neither command connects to a database" (`commands/apikeys/index.ts`). `apikeys.create`
+- `violet-afd` has two key commands, `violet-key-seed` and `violet-key-check`. Both are offline:
+  "Neither command connects to a database" (`commands/apikeys/index.ts`). `violet-key-seed`
   returns a seed entry and SQL for someone to run.
 - The scopes are the eight in `API_KEY_SCOPES` (`nodes:read`, `nodes:write`, `tokens:read`,
   `tokens:write`, `export:read`, `analyze:read`, `analyze:write`, `audit:read`) and the broad
@@ -107,21 +107,21 @@ all" in `foundations/violet/packages/core/src/db/audit-sequence.test.ts` and
 
 ### Parts a review step can be built from
 
-- `changes.impact` takes a node and up to 50 changes (add, override, subtract, reset), applies
+- `violet-change-impact` takes a node and up to 50 changes (add, override, subtract, reset), applies
   them to a read-only overlay of the database, and returns what happens at every affected
   node: `changes`, `added`, `removed`, `shielded`, `unaffected` or `unresolved`, the rule
   violations introduced and resolved, and `apply`, "the commands that would apply the previewed
   changes, in order". It is `mutation: false`. The contract serves it as
   `POST /api/v1/analyze/impact`. It refuses a change that reaches more than 200 nodes
   (`MAX_MATRIX_NODES`): "Preview the change on a node lower in the hierarchy".
-- `audit.list` reads recorded events by node, with its descendants if asked, and by token, type,
+- `violet-audit-list` reads recorded events by node, with its descendants if asked, and by token, type,
   actor and time. *Surveyed.*
-- `export.tree` writes a tree as one file per node and lists what a round trip loses. It
+- `violet-export-tree` writes a tree as one file per node and lists what a round trip loses. It
   refuses a tree that holds a subtract, a reset or a copy: "A file holds adds and overrides
   only".
-- `import.tree` creates a tree from files, all or nothing, and refuses when any node it plans
+- `violet-import-tree` creates a tree from files, all or nothing, and refuses when any node it plans
   already exists: "Import into an empty database, or delete … first". It cannot update a tree.
-- "Snapshots" (`analyze.snapshot`) store the open rule issues of a tree at a time. They are not
+- "Snapshots" (`violet-analyze-snapshot`) store the open rule issues of a tree at a time. They are not
   copies of the tree, and nothing restores one. *Surveyed.*
 - AFD's approval holds (`approval` on a command, `createApprovalMiddleware`,
   `APPROVAL_REQUIRED` with a token the approver sends back) are in `packages/core` and
@@ -138,7 +138,7 @@ whether the outcome in section 1 is reached; [section 6](#6-phases) gives each a
    instance's address. The contract's writes are: create, update and delete a node, add a
    token, set the specimen map and store a rule snapshot. It has no route to override, subtract,
    reset or remove a token, to import a tree, or to manage keys. So step 2 of
-   [#3632](https://github.com/lushly-dev/afd/issues/3632), "a tree imported with `import.tree`",
+   [#3632](https://github.com/lushly-dev/afd/issues/3632), "a tree imported with `violet-import-tree`",
    has no way to run against a deployment except a script that connects to the database itself,
    past every key.
 2. **Keys cannot be listed or revoked by command.** A hosted tree with many consumers needs
@@ -147,7 +147,7 @@ whether the outcome in section 1 is reached; [section 6](#6-phases) gives each a
 3. **Nothing tells a consumer that the tree changed.** `tokens-sync.yml` runs on a manual
    dispatch and on `repository_dispatch` of type `violet_tokens_updated`. No code here sends
    that event. `WebhookDispatcher.dispatch` exists in `violet-afd` and no command calls it; only
-   `webhooks.test` sends anything. The dispatcher's node filter is also not a test of descent:
+   `violet-webhook-test` sends anything. The dispatcher's node filter is also not a test of descent:
    it matches an event whose node id is the filter or starts with the filter and a hyphen
    (`matchesNodeFilter`), so a change on `base` matches no filter for `client-a`. Whether the
    application sends either event is a question for lushly-dev/violet#140.
@@ -271,7 +271,7 @@ Three things are added to what comes in, each as its own change after the import
 - **Authoring by command.** The service gains a command route for the whole `violet-afd`
   surface, as `endpoints/violet-server` already has in `POST /api/command`, under the same keys
   and scopes, so an author or an agent changes a hosted tree with
-  the commands they use locally, and `import.tree` can load a tree through the instance (jobs 3
+  the commands they use locally, and `violet-import-tree` can load a tree through the instance (jobs 3
   and 10). The CLI gains a way to send a command to an instance. This follows AFD's rule that a
   capability is a command before it is anything else; `/api/v1` stays the read contract for
   consumers.
@@ -298,10 +298,10 @@ kind and has not fixed them yet. Today's name is in brackets where there is one.
 
 | Command | Does | Refuses with |
 | --- | --- | --- |
-| `violet-key-create` (`apikeys.create`) | Takes `id`, `name` and `scopes` as today, and `node` and, for a page's key, `origins`. Writes the key to the store and returns the token once, with no hash. The offline seed and SQL stay for a deployment's root key | `NODE_NOT_FOUND` when `node` names no live node; `ALREADY_EXISTS` for an id in use, a revoked key's included; `VALIDATION_ERROR` for a key with the `*` scope, or one that would both write and approve (5.3); `INSUFFICIENT_SCOPE` to any key but the root key |
+| `violet-key-create` (`violet-key-seed`) | Takes `id`, `name` and `scopes` as today, and `node` and, for a page's key, `origins`. Writes the key to the store and returns the token once, with no hash. The offline seed and SQL stay for a deployment's root key | `NODE_NOT_FOUND` when `node` names no live node; `ALREADY_EXISTS` for an id in use, a revoked key's included; `VALIDATION_ERROR` for a key with the `*` scope, or one that would both write and approve (5.3); `INSUFFICIENT_SCOPE` to any key but the root key |
 | `violet-key-list` | Lists keys, all or those bound to `node` or under it, a page at a time: id, name, scopes, bound node, origins, created, revoked. Never a token or its hash | `INSUFFICIENT_SCOPE` to any key but the root key |
 | `violet-key-revoke` | Marks a key revoked and returns the time. A revoked key stays revoked; its replacement is a new key | `NOT_FOUND` for an unknown key id; `INSUFFICIENT_SCOPE` to any key but the root key |
-| `violet-node-delete` (`node.delete`), changed | Also revokes every key bound to the node or to a descendant removed with it, and returns their ids as `revokedKeys` | As today |
+| `violet-node-delete` (`violet-node-delete`), changed | Also revokes every key bound to the node or to a descendant removed with it, and returns their ids as `revokedKeys` | As today |
 
 **The root key** is the unbound key with the `*` scope that a deployment is seeded with. It is
 the only key that makes, lists or revokes keys, and no command makes another: `violet-key-create`
@@ -324,7 +324,7 @@ Rules, each held by a scenario unless marked:
   `NOT_FOUND` as an id that does not exist does (job 12's scenario shows it for a proposal).
   A proposal's stored impact covers the whole tree, which the comparison at apply needs; what a
   bound key is shown of it is cut to its branch like a preview.
-- A record kept on the tree's root belongs to the root. The specimen map is one: `specimen.set`
+- A record kept on the tree's root belongs to the root. The specimen map is one: `violet-specimen-set`
   takes any node of the tree, checks token ids against the whole tree and writes the map on the
   root. For a key bound below the root that is a write outside its branch and is refused, the
   map it reads is cut to tokens its branch resolves, and when the root is protected the write
@@ -351,7 +351,7 @@ Rules, each held by a scenario unless marked:
 a node (one reviewer counted 39), under at least sixteen input names: `nodeId`, `id`,
 `parentId`, `rootId`, `nodeIds`, `nodes`, `baseline`, `fromNode`, `fromAncestor`, `toAncestor`,
 `nodeA`, `nodeB`, `targetNode`, `nodeFilter`, `includes` and `replacedBy`, and the node and
-parent ids inside the files `import.tree` takes. *Surveyed; phase B2's specification lists them
+parent ids inside the files `violet-import-tree` takes. *Surveyed; phase B2's specification lists them
 from the code.* Two ways:
 
 - **Declared inputs.** Each command declares which inputs are node references, and the registry
@@ -398,10 +398,10 @@ with the caching of C2.
 
 ### 5.3 Review before a change applies
 
-Recommendation: **proposals**, built on `changes.impact`, with a scheduled export for the
+Recommendation: **proposals**, built on `violet-change-impact`, with a scheduled export for the
 record as a first step.
 
-The preview half exists. `changes.impact` already answers "what would this do to every
+The preview half exists. `violet-change-impact` already answers "what would this do to every
 descendant" and returns the commands that would apply it. What is missing is a place to keep a
 proposal, a second party's decision on it, and the rule that a protected node takes changes only
 that way.
@@ -418,7 +418,7 @@ history.
 | `violet-proposal-apply` | Recomputes the impact and, if every node's effect is what was stored, applies the steps, marks the proposal `applied` and records the approver, all in one transaction | `INSUFFICIENT_SCOPE` without `changes:approve`; `NOT_FOUND` for an unknown id; `FORBIDDEN` to the key that proposed it, and to a bound key when the change reaches outside its branch; `CONFLICT` when the impact differs (the proposal becomes `stale`) or the proposal is not `open` |
 | `violet-proposal-decline` | Closes an open proposal with a reason and records who declined: a key with `changes:approve`, or the proposing key withdrawing its own | `INSUFFICIENT_SCOPE` to any other key; `NOT_FOUND` for an unknown id; `CONFLICT` when it is not `open` |
 | `violet-proposal-revert` | Proposes the inverse of an applied proposal, pointing at it (job 13). The inverse is applied like any other proposal. Needs the scope `violet-proposal-create` does | `INSUFFICIENT_SCOPE`; `NOT_FOUND` for an unknown id; `CONFLICT` when the proposal never applied |
-| `violet-node-update` (`node.update`), changed | Takes `protected`. A call that sets or clears it and nothing else needs `changes:approve` and no write scope; a call that changes anything else needs `nodes:write` as today | `INSUFFICIENT_SCOPE` |
+| `violet-node-update` (`violet-node-update`), changed | Takes `protected`. A call that sets or clears it and nothing else needs `changes:approve` and no write scope; a call that changes anything else needs `nodes:write` as today | `INSUFFICIENT_SCOPE` |
 | Every command that writes to a node, changed | Refused when the write would change what a protected node resolves, or would remove a protected node, alone or with an ancestor | `OPERATION_NOT_ALLOWED`, with a suggestion naming `violet-proposal-create` or, for a removal, the `changes:approve` scope |
 
 **Who approves.** Access is by key ([section 12](#12-out-of-scope) leaves sign-in out), so the
@@ -445,13 +445,13 @@ decision 3 asks whether a second key is enough.
 Protection covers what the node resolves, not only what is written on it: a direct write is
 refused, with `OPERATION_NOT_ALLOWED` and a suggestion naming `violet-proposal-create`, when it
 is to a protected node or would change a protected node's resolved values from an ancestor, an
-include or the source of a copy. The reach is the one `changes.impact` computes. Setting or
+include or the source of a copy. The reach is the one `violet-change-impact` computes. Setting or
 clearing `protected` needs `changes:approve` and no write scope, so an approving key can do
 it and nothing else to the node. A write that reaches no protected node goes
 straight through, so a team working in its own branch is not slowed, and any change can still
 be proposed.
 
-**What a proposal can carry** is what `changes.impact` previews: add, override, subtract and
+**What a proposal can carry** is what `violet-change-impact` previews: add, override, subtract and
 reset of a token. Removing a protected node, changing its includes or its rules, and copying
 into it have no preview today, so they cannot be proposed. They take two keys all the
 same: an approving key takes the protection off, a writing key makes the change, and the
@@ -464,7 +464,7 @@ itself, and a reset when it had only inherited it; an override with the inherite
 pin the node and stop later changes above from reaching it. The inverses of the other three
 operations are not settled: Loam's Violet app defines one for add and for its own reset
 ([its specification, section 5.7](../../../../endpoints/loam/plugins/violet/docs/spec.md#57-undo)),
-none for subtract, and `token.remove`, the undo of an add, is refused while other nodes read
+none for subtract, and `violet-token-remove`, the undo of an add, is refused while other nodes read
 the token. `violet-proposal-revert` is therefore drafted for proposals of overrides, which the
 scenario shows, and phase E2's specification defines the rest or refuses them.
 
@@ -475,7 +475,7 @@ from `open` to `applied` share one transaction, so no write can land between the
 proposal cannot be applied twice. The way forward is a new proposal by the
 author, whom `violet-proposal-get` names.
 
-**Size.** `changes.impact` refuses a change that reaches more than 200 nodes with
+**Size.** `violet-change-impact` refuses a change that reaches more than 200 nodes with
 `VALIDATION_ERROR` and the suggestion "Preview the change on a node lower in the hierarchy",
 which is no way forward for a change to a shared base. A base under a few dozen clients exceeds
 the limit, and below it the command returns every node's effect at once. Phase E2 therefore
@@ -484,22 +484,22 @@ starts by making the impact computable for a whole tree and readable a page at a
 effects. Until that is done, a proposal on a node that reaches more than 200 is refused as the
 preview is. No scenario shows it; it needs a tree of 201 nodes.
 
-**The scheduled export** has its own first step. `export.tree` refuses a tree that holds a
+**The scheduled export** has its own first step. `violet-export-tree` refuses a tree that holds a
 subtract, a reset or a copy, and proposals carry the first two. Phase E1 either makes the export
 able to write any tree or records something else, such as each node's resolved export beside
 the audit log. Its specification chooses.
 
 Chosen on 2026-12-03 ([#3633](https://github.com/lushly-dev/afd/issues/3633)): another record.
-Writing any tree as files `import.tree` reads back is the restore that
+Writing any tree as files `violet-import-tree` reads back is the restore that
 [section 12](#12-out-of-scope) leaves out, and a record needs none of it. `violet-tree-record`
-(`export.record`) writes one JSON file per node with the node's settings, every operation it
+(`violet-export-record`) writes one JSON file per node with the node's settings, every operation it
 stores in order with its author and time, its constraints and the values it resolves to. It
 refuses no tree and carries no time of export, so an unchanged tree gives the same bytes. A key
 bound to a node records its branch and is told a cross-branch copy's target, never its source.
 `violet cicd setup --templates record` writes the workflow that commits the files daily, and on a
 manual run, to a `violet-record` branch: one commit per run that finds the tree changed, so
 changes between two runs share a commit. The operations are the writes the tree still stores: a
-token removed with `token.remove` loses its operations, and node settings and constraints are
+token removed with `violet-token-remove` loses its operations, and node settings and constraints are
 recorded as they are, so their earlier states and the removals are in the audit log, not the
 record.
 
@@ -516,7 +516,7 @@ raw value of one the branch set itself is in that node's own operation.
 The two other options from [#3633](https://github.com/lushly-dev/afd/issues/3633):
 
 - **Files as the source.** Review stays in pull requests and the instance only serves. It needs
-  an `import.tree` that updates an existing tree, which does not exist, and it ends authoring by
+  an `violet-import-tree` that updates an existing tree, which does not exist, and it ends authoring by
   command on a hosted tree, including by agents.
 - **Export for the record.** A scheduled export committed to a repository. It stops nothing,
   but it gives every hosted tree a history, and it is useful under either other option. Do it
@@ -526,9 +526,9 @@ The two other options from [#3633](https://github.com/lushly-dev/afd/issues/3633
 
 - **Repositories.** `tokens-sync.yml` gets a `schedule` trigger first, so a consumer is at most
   a day behind with nothing else built; that step waits on nothing. Then, when a change applies, the service delivers an
-  event to the webhooks registered for the affected nodes (`webhooks.register` exists), and the
+  event to the webhooks registered for the affected nodes (`violet-webhook-register` exists), and the
   consumer turns that into a run of its workflow. Affected nodes come from the tree, as
-  `changes.impact` computes them, and not from the dispatcher's id-prefix filter. The service
+  `violet-change-impact` computes them, and not from the dispatcher's id-prefix filter. The service
   does not hold a consumer's GitHub credential: sending `repository_dispatch` itself would mean
   keeping a token for every consumer repository.
 - **Pages.** The node-tokens route returns an `ETag` and cache headers, and the runtime
@@ -538,7 +538,7 @@ The two other options from [#3633](https://github.com/lushly-dev/afd/issues/3633
 ### 5.5 A shared base as a package
 
 [#3634](https://github.com/lushly-dev/afd/issues/3634) is the file-driven counterpart: `--from`
-given more than once. `import.tree` already refuses a node id defined twice and names both files
+given more than once. `violet-import-tree` already refuses a node id defined twice and names both files
 (`NODE_ALREADY_EXISTS`), so the work is in the CLI option, file names that stay unique across
 directories, and the `validate` and `release` templates. It depends on nothing else here.
 
@@ -565,7 +565,7 @@ decided the questions it depends on.
 | 0 | The owner's decisions ([section 11](#11-for-the-owner)) | this plan | | Owner | Each decision's row in [STATUS.md](STATUS.md) records the answer |
 | A1 | Import the API application and its migrations as `endpoints/violet-service` | [#3630](https://github.com/lushly-dev/afd/issues/3630) | Nothing (Decision 1 settled in [#3723](https://github.com/lushly-dev/afd/pull/3723)) | Agent | The service builds and starts against `postgres:17` in CI, its provenance record passes, and the two hosted-migration cases run and no longer skip |
 | A2 | The local end-to-end gate | [#3714](https://github.com/lushly-dev/afd/issues/3714) | A1 | Agent | In `violet.yml`, the runtime client loads and switches a node from the running service with no stubbed `fetch`, and the sync workflow's request returns an export; both fail when the service is stopped |
-| A3 | A command route on the service and a CLI path to it | [#3715](https://github.com/lushly-dev/afd/issues/3715) | A1 | Agent | A test runs `import.tree` and a token override against the running service through the CLI, with a key and no database credential |
+| A3 | A command route on the service and a CLI path to it | [#3715](https://github.com/lushly-dev/afd/issues/3715) | A1 | Agent | A test runs `violet-import-tree` and a token override against the running service through the CLI, with a key and no database credential |
 | A4 | The release unit and its route | [#3630](https://github.com/lushly-dev/afd/issues/3630) | A1 (Decision 2 settled in [#3723](https://github.com/lushly-dev/afd/pull/3723)) | Agent, then the maintainer | The unit is in `scripts/release/inventory.json` in the state decision 2 names, and the release checks pass |
 | B1 | Keys in the store, each with the node and origins it was made for recorded, and `violet-key-list` and `violet-key-revoke`. Only the root key runs the key commands | [#3716](https://github.com/lushly-dev/afd/issues/3716) | A1 | Agent | The scenario tagged `b1` passes, and a test of the service shows a revoked key's next request refused |
 | B2 | A key bound to a node, enforced on every command and route | [#3631](https://github.com/lushly-dev/afd/issues/3631) | B1 | Agent | The scenarios tagged `b2` pass, and the registry-wide test of 5.2 passes over every command |
@@ -612,7 +612,7 @@ until the pull request that added this plan. Seven files are tagged `slice`
 ([section 6](#6-phases)).
 
 On 2026-12-03 phase E1 added job 20 as `13-keep-a-record-of-the-tree` (tag `e1`), calling
-`violet-tree-record` and `violet-tree-export` (`export.tree`) besides commands already used:
+`violet-tree-record` and `violet-tree-export` (`violet-export-tree`) besides commands already used:
 13 of 13 valid and every drafted command used, checked the same way. A reviewer who did not
 write it walked it from a consumer's and a bound agent's seat; that walk added the author to the
 scenario's checks, a second record after a change to the base, and the record's fields and its
@@ -667,7 +667,7 @@ against the code before the plan was changed.
   needs `changes:approve`.
 - **A proposal carries four operations, and a protected node has more kinds of write.** 5.3 now
   says which changes can be proposed and how the others are made.
-- **The 200-node limit.** `changes.impact` refuses a change reaching more than 200 nodes, and
+- **The 200-node limit.** `violet-change-impact` refuses a change reaching more than 200 nodes, and
   returns every node's effect at once below that. A shared base is exactly the node that
   exceeds it. E2 now starts there, and proposals page their per-node effects.
 - **The webhook filter is not a test of descent.** The plan said a webhook's node filter
@@ -696,13 +696,13 @@ against the code before the plan was changed.
 
 - **Undo of a direct write to an unprotected node, and restoring a whole tree.** A hosted tree
   has no way back from a direct or bulk write except further writes: snapshots restore nothing
-  and `import.tree` cannot update. That is true of every Violet database today and is larger
+  and `violet-import-tree` cannot update. That is true of every Violet database today and is larger
   than this epic. The scheduled export of phase E1 gives the record a restore would start from;
   the restore itself is listed in [section 12](#12-out-of-scope) and wants its own issue.
 - **Key expiry and last-used times.** Left to phase B1's specification (5.2).
 - **The size of the tool list over MCP** (about 58 tools if each command is listed). This plan
   drafts no MCP surface for the service. If A3 adds one it uses a lazy tool strategy.
-- **A key's token passes through the agent that creates it.** True of `apikeys.create` today.
+- **A key's token passes through the agent that creates it.** True of `violet-key-seed` today.
   It is recorded as a risk in [section 10](#10-risks-and-open-points), with the remedy left to B1.
 
 ### The second walk
@@ -728,7 +728,7 @@ for the same commands and a check of the document against its own files.
   the same counts apart. The proposal stores each node's effect and returns the summary.
 - **Reverting was overclaimed.** The plan said Loam's specification defines every inverse. It
   defines none for subtract. Revert is now drafted for overrides only.
-- **The scheduled export would fail on such a tree.** `export.tree` refuses a subtract, a reset
+- **The scheduled export would fail on such a tree.** `violet-export-tree` refuses a subtract, a reset
   or a copy. Phase E1 now starts there. (E1 chose a record that refuses nothing, 2026-12-03,
   section 5.3.)
 - **Job 7's outcome could not happen.** It spoke of a node made later under a removed node's
@@ -801,7 +801,7 @@ These fixes added no job and no command, so the paths were not walked a third ti
   take protection off and write. The plan relies on a deployment keeping it out of daily use,
   and says so to the deployer; nothing enforces that.
 - **Every direct write is checked against protected nodes.** The check uses the reach
-  `changes.impact` computes, which has the 200-node limit of 5.3. E2's first step has to lift
+  `violet-change-impact` computes, which has the 200-node limit of 5.3. E2's first step has to lift
   that for writes as well as for proposals.
 - **Two refusals and one state tell a bound key one bit about another branch.** When one branch copies or
   includes from another, a change in the source reaches the other. A bound key's preview is cut
@@ -822,7 +822,7 @@ These fixes added no job and no command, so the paths were not walked a third ti
   effect it was not shown. Only the root key, an unbound key, or a key bound to a node above
   both branches can make such a copy or include.
 - **A key's token passes through whoever creates it.** `violet-key-create` returns the token
-  once, as `apikeys.create` does today. When an agent makes the call, the token is in the
+  once, as `violet-key-seed` does today. When an agent makes the call, the token is in the
   agent's context. Phase B1 decides whether the command can hand the token to a secret store
   instead of returning it.
 - **Upstream has moved.** The import in Phase 3 was from `59b4bfa6`. The application may expect
@@ -870,7 +870,7 @@ Each has a recommendation, the reason and how sure it is.
   people signed in puts it in front of the service.
 - Billing, quotas beyond the per-key rate limit, and a managed offering run by Lushly.
 - Putting a tree back after a direct or bulk write: undo of a direct write to an unprotected
-  node, and restoring a tree from an export. It needs an `import.tree` that updates, and is not
+  node, and restoring a tree from an export. It needs an `violet-import-tree` that updates, and is not
   filed yet.
 - Review by a signed-in person through AFD's approval hold (5.3).
 - An MCP surface for the service.

@@ -4,7 +4,7 @@ import { type ResolvedBoundScope, isVisibleSource } from '../node-scope.js';
 import { operationTarget } from '../token/definitions.js';
 
 /**
- * A node's own operation as nodes.graph (`includeOperations`) and node.get
+ * A node's own operation as violet-node-graph (`includeOperations`) and violet-node-get
  * (`includeOperations`) list it: the stored record with its value parsed, and
  * whether a later operation on the node replaced it.
  */
@@ -42,7 +42,7 @@ export type GraphOperation = z.infer<typeof GraphOperationSchema>;
 /**
  * The fields of an operation that name a copy's source, as a bound caller may see them: a copy
  * from a node outside the caller's branch and ancestors keeps only the token it lands as, and
- * is marked `outsideScope`. Shared by node.get, nodes.graph and export.record.
+ * is marked `outsideScope`. Shared by violet-node-get, violet-node-graph and violet-export-record.
  */
 export function scopedSourceFields(
 	op: OperationRecord,

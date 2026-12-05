@@ -5,6 +5,7 @@ import type { CommandResult } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
 import { collectRefs } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
+import { VIOLET_EXPOSE } from '../registry.js';
 
 /** Duplicate constraint IDs in a list, deduplicated in encounter order */
 export function findDuplicateConstraintIds(constraints: readonly Constraint[]): string[] {
@@ -17,7 +18,7 @@ export function findDuplicateConstraintIds(constraints: readonly Constraint[]): 
 	return [...duplicates];
 }
 
-/** Semantic checks beyond ConstraintSchema shared by constraints.set, import.tree, and export.tree */
+/** Semantic checks beyond ConstraintSchema shared by violet-constraint-set, violet-import-tree, and violet-export-tree */
 export function validateConstraintSemantics(
 	constraints: readonly Constraint[],
 ): { message: string; suggestion: string } | null {
@@ -185,7 +186,8 @@ async function handler(rawInput: Input, context: CommandContext): Promise<Comman
 			error: {
 				code: 'INTERNAL_ERROR',
 				message: `Failed to save constraints and audit event on '${input.nodeId}': ${message}`,
-				suggestion: "Check database availability with 'system.doctor' and retry 'constraints.set'",
+				suggestion:
+					"Check database availability with 'system.doctor' and retry 'violet-constraint-set'",
 			},
 		};
 	}
@@ -208,10 +210,11 @@ async function handler(rawInput: Input, context: CommandContext): Promise<Comman
 // =============================================================================
 
 export const setCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'constraints.set',
+	name: 'violet-constraint-set',
 	description: 'Define constraints for a node',
 	category: 'constraint',
 	mutation: true,
+	expose: VIOLET_EXPOSE,
 	nodeScope: { mode: 'subtree', refs: (input) => collectRefs(input.nodeId as string) },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,

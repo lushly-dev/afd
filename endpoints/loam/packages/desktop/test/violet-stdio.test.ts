@@ -1,8 +1,8 @@
 /**
  * P5-B8 desktop stdio proof: mounts stock unmodified `@lushly-dev/violet-server` (`dist/bin.js --memory`)
  * directly over `transport = "stdio"` through Loam's Rust host, discovers its tools via plain-MCP
- * `tools/list` fallback (`plainMcp: true`), and runs `violet-node-list`, `violet-tokens-resolve`,
- * and `violet-export` with zero Loam-specific code in `foundations/violet/` or `endpoints/violet-server/`.
+ * `tools/list` fallback (`plainMcp: true`), and runs `violet-node-list`, `violet-token-resolve`,
+ * and `violet-node-export` with zero Loam-specific code in `foundations/violet/` or `endpoints/violet-server/`.
  */
 
 import { existsSync } from 'node:fs';
@@ -54,7 +54,7 @@ afterAll(async () => {
 });
 
 describe('P5-B8: stock Violet over desktop stdio transport', () => {
-	it('discovers stock violet-server via plain-MCP fallback and runs violet-node-list, violet-tokens-resolve, and violet-export', async () => {
+	it('discovers stock violet-server via plain-MCP fallback and runs violet-node-list, violet-token-resolve, and violet-node-export', async () => {
 		const listed = (await desktop.call('app-instance-list', {})) as {
 			data?: {
 				instances: Array<{
@@ -84,11 +84,11 @@ describe('P5-B8: stock Violet over desktop stdio transport', () => {
 			).success
 		).toBe(true);
 
-		const resolved = await desktop.call('violet-tokens-resolve', { nodeId: 'brand' });
+		const resolved = await desktop.call('violet-token-resolve', { nodeId: 'brand' });
 		expect(resolved.success).toBe(true);
 		expect(JSON.stringify(resolved.data)).toContain('color.brand.primary');
 
-		const exported = await desktop.call('violet-export', { nodeId: 'brand', format: 'css' });
+		const exported = await desktop.call('violet-node-export', { nodeId: 'brand', format: 'css' });
 		expect(exported.success).toBe(true);
 		expect(JSON.stringify(exported.data)).toContain('--color-brand-primary');
 	});

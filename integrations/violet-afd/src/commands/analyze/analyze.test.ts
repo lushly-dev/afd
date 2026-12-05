@@ -65,7 +65,7 @@ describe('analyze commands', () => {
 		);
 	});
 
-	describe('analyze.deviations', () => {
+	describe('violet-analyze-deviations', () => {
 		it('should detect deviations from parent', async () => {
 			const result = await analyzeDeviationsCommand.handler({ nodeId: 'xbox' }, context);
 
@@ -134,7 +134,7 @@ describe('analyze commands', () => {
 		});
 	});
 
-	describe('analyze.compliance', () => {
+	describe('violet-analyze-compliance', () => {
 		beforeEach(async () => {
 			// Set up constraints
 			await constraintsSetCommand.handler(
@@ -245,17 +245,20 @@ describe('analyze commands', () => {
 		});
 	});
 
-	describe('compare.nodes', () => {
-		it('is deprecated in favour of tokens.compare and says so in a result (#500)', async () => {
-			expect(compareNodesCommand.description).toMatch(/^Deprecated: use tokens\.compare/);
-			expect(compareNodesCommand.deprecated?.replacement).toBe('tokens.compare');
+	describe('violet-node-compare', () => {
+		it('is deprecated in favour of violet-token-compare and says so in a result (#500)', async () => {
+			expect(compareNodesCommand.description).toMatch(/^Deprecated: use violet-token-compare/);
+			expect(compareNodesCommand.deprecated?.replacement).toBe('violet-token-compare');
 
 			const result = await compareNodesCommand.handler({ nodeA: 'global', nodeB: 'xbox' }, context);
 
 			expect(result.success).toBe(true);
-			expect(result.reasoning).toContain('tokens.compare');
+			expect(result.reasoning).toContain('violet-token-compare');
 			expect(result.warnings?.[0]?.code).toBe('DEPRECATED_COMMAND');
-			expect(result.metadata).toMatchObject({ deprecated: true, replacement: 'tokens.compare' });
+			expect(result.metadata).toMatchObject({
+				deprecated: true,
+				replacement: 'violet-token-compare',
+			});
 		});
 
 		it('should compare two nodes', async () => {

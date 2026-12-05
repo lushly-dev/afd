@@ -4,9 +4,10 @@ import { revokeKeysForNodes } from '../apikeys/store.js';
 import { contextId, contextNow } from '../context-sources.js';
 import { collectRefs } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
+import { VIOLET_EXPOSE } from '../registry.js';
 
 /**
- * Input schema for node.delete command
+ * Input schema for violet-node-delete command
  */
 const InputSchema = z.object({
 	id: z.string().min(1),
@@ -15,7 +16,7 @@ const InputSchema = z.object({
 });
 
 /**
- * Output schema for node.delete command
+ * Output schema for violet-node-delete command
  */
 const OutputSchema = z.object({
 	id: z.string(),
@@ -29,15 +30,16 @@ const OutputSchema = z.object({
 type Output = z.infer<typeof OutputSchema>;
 
 /**
- * node.delete command
+ * violet-node-delete command
  *
  * Soft-delete a node (marks as deleted, doesn't remove from database).
  */
 export const nodeDeleteCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'node.delete',
+	name: 'violet-node-delete',
 	description: 'Delete a node from the design system tree (soft delete)',
 	category: 'node',
 	mutation: true,
+	expose: VIOLET_EXPOSE,
 	nodeScope: { mode: 'subtree', refs: (input) => collectRefs(input.id as string) },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
@@ -54,7 +56,7 @@ export const nodeDeleteCommand: CommandDefinition<typeof InputSchema, Output> = 
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
 				message: `Node '${input.id}' not found`,
-				suggestion: `Use 'node.list' to see available nodes`,
+				suggestion: `Use 'violet-node-list' to see available nodes`,
 			});
 		}
 

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { failure, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
 import type { CommandDefinition } from '../registry.js';
+import { VIOLET_EXPOSE } from '../registry.js';
 import { auditKeySummary, auditKeyTarget, keyStoreOf } from './key-shared.js';
 import type { StoredApiKey } from './store.js';
 
@@ -29,6 +30,7 @@ export const keyRevokeCommand: CommandDefinition<typeof InputSchema, Output> = {
 		'Revoke an API key so its next request is refused; a revoked key stays revoked (root key only)',
 	category: 'system',
 	mutation: true,
+	expose: VIOLET_EXPOSE,
 	access: 'root',
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,

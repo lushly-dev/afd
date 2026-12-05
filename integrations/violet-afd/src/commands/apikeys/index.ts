@@ -1,8 +1,8 @@
 /**
  * API Key Commands
  *
- * Offline helpers for a deployment's bootstrap root key: `apikeys.create` generates a key with its
- * seed entry and SQL, and `apikeys.check` checks a VIOLET_API_KEYS_JSON value before it is saved.
+ * Offline helpers for a deployment's bootstrap root key: `violet-key-seed` generates a key with its
+ * seed entry and SQL, and `violet-key-check` checks a VIOLET_API_KEYS_JSON value before it is saved.
  * Neither connects to a database.
  *
  * Store-backed key management for a host that keeps keys (the hosted service):

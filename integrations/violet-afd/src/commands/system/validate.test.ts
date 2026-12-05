@@ -12,7 +12,7 @@ import { systemValidateCommand } from './validate.js';
 describe('validate command', () => {
 	describe('command definition', () => {
 		it('has correct name and category', () => {
-			expect(systemValidateCommand.name).toBe('validate');
+			expect(systemValidateCommand.name).toBe('violet-system-validate');
 			expect(systemValidateCommand.category).toBe('system');
 		});
 

@@ -3,13 +3,13 @@
  *
  * One hook serves every write path. `journalTreeChanges` wraps the request's store and keeps each
  * audit record a write commits: every command that changes the tree records one, whether a REST
- * route, the command route or another command's handler (`import.tree` calls `node.create` and
- * `import.json` directly) ran it. After the route answers, `deliverTreeChanges` turns those records
+ * route, the command route or another command's handler (`violet-import-tree` calls `violet-node-create` and
+ * `violet-import-json` directly) ran it. After the route answers, `deliverTreeChanges` turns those records
  * into events (`changeFromAuditEvent`) and delivers them, in the request, before the response is
  * sent (`middleware/webhook-delivery.ts`).
  *
  * Affected nodes are computed from the live token tree (descendants, plus transitive include and
- * copy dependents, matching `changes.impact`), never by id-prefix matching. Each delivery attempt
+ * copy dependents, matching `violet-change-impact`), never by id-prefix matching. Each delivery attempt
  * is recorded in `webhook_deliveries` and protected by SSRF URL validation, no redirects,
  * HMAC-SHA256 signing, a per-request timeout and an overall dispatch deadline. Failures are
  * recorded and never fail the write itself.
@@ -71,7 +71,7 @@ export interface TreeChange {
 	tokenId?: string;
 	data: WebhookEventData;
 	/**
-	 * `token.remove` took away this operation of the node's own. Once the write has applied, the
+	 * `violet-token-remove` took away this operation of the node's own. Once the write has applied, the
 	 * change is a `token.removed` when the node no longer has the token, and otherwise a
 	 * `token.updated`: the token is back to what the node has without the operation.
 	 */
@@ -217,7 +217,7 @@ function asRecord(value: unknown): Record<string, unknown> {
 	return value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : {};
 }
 
-/** The change `token.remove` made, as a removal of the token or as a return to its other value. */
+/** The change `violet-token-remove` made, as a removal of the token or as a return to its other value. */
 function removedOperationChange(
 	nodeId: string,
 	tokenId: string,
@@ -441,8 +441,8 @@ export interface DeliverChangesOptions {
 /**
  * Deliver what one request's writes changed. Each active webhook that subscribes to a change's
  * event type and whose `nodeFilter` is unset or among the nodes the change affects receives one
- * event per event type: a write that changes many nodes or tokens at once (`import.tree`,
- * `import.json`) sends a webhook one event, not one per token. That event's `data` is the first
+ * event per event type: a write that changes many nodes or tokens at once (`violet-import-tree`,
+ * `violet-import-json`) sends a webhook one event, not one per token. That event's `data` is the first
  * such change that reaches the webhook, `changes` lists all of them when there is more than one,
  * and `affectedNodes` is every node they reach, limited to the webhook's own subtree. Each event
  * has its own id, since what one webhook is sent differs from what another is.
@@ -505,7 +505,7 @@ export async function deliverTreeChanges(options: DeliverChangesOptions): Promis
 }
 
 /**
- * A `token.remove` is a `token.removed` when the node no longer has the token (an add, or a copy
+ * A `violet-token-remove` is a `token.removed` when the node no longer has the token (an add, or a copy
  * under a new id, that nothing else stands in for) and a `token.updated` when it still has it (an
  * override, or an add that an ancestor or an included node also supplies).
  */

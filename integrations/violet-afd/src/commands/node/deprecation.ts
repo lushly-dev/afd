@@ -24,7 +24,7 @@ export function daysUntil(date: string, now = Date.now()): number {
  * Check the plan a node will have after a write (#117). The replacement must
  * be another node that exists. A sunset date with no replacement, and a
  * replacement that is itself deprecated, are allowed but warned about: the
- * same cases `analyze.health` flags.
+ * same cases `violet-analyze-health` flags.
  */
 export async function checkDeprecationPlan(
 	db: Database,
@@ -49,7 +49,7 @@ export async function checkDeprecationPlan(
 				error: {
 					code: ErrorCodes.NODE_NOT_FOUND,
 					message: `Replacement node '${plan.replacedBy}' not found`,
-					suggestion: `Use 'node.list' to see available nodes, or create the replacement first`,
+					suggestion: `Use 'violet-node-list' to see available nodes, or create the replacement first`,
 				},
 			};
 		}

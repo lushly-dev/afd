@@ -10,10 +10,11 @@ import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
 import { collectRefs, resolveBoundScope, sanitizeResolutionError } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
+import { VIOLET_EXPOSE } from '../registry.js';
 import { tokenIdSuggestion, unsafeValueSuggestion } from '../value-checks.js';
 
 /**
- * Input schema for token.add command
+ * Input schema for violet-token-add command
  */
 const InputSchema = z.object({
 	nodeId: z.string().min(1),
@@ -24,7 +25,7 @@ const InputSchema = z.object({
 });
 
 /**
- * Output schema for token.add command
+ * Output schema for violet-token-add command
  */
 const OutputSchema = z.object({
 	nodeId: z.string(),
@@ -36,15 +37,16 @@ const OutputSchema = z.object({
 type Output = z.infer<typeof OutputSchema>;
 
 /**
- * token.add command
+ * violet-token-add command
  *
  * Add a new token to a node. The token must not exist in ancestors.
  */
 export const tokenAddCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'token.add',
+	name: 'violet-token-add',
 	description: 'Add a new token to a node',
 	category: 'token',
 	mutation: true,
+	expose: VIOLET_EXPOSE,
 	nodeScope: { mode: 'subtree', refs: (input) => collectRefs(input.nodeId as string) },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
@@ -81,7 +83,7 @@ export const tokenAddCommand: CommandDefinition<typeof InputSchema, Output> = {
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
 				message: `Node '${input.nodeId}' not found`,
-				suggestion: `Use 'node.list' to see available nodes`,
+				suggestion: `Use 'violet-node-list' to see available nodes`,
 			});
 		}
 
@@ -89,7 +91,7 @@ export const tokenAddCommand: CommandDefinition<typeof InputSchema, Output> = {
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
 				message: `Node '${input.nodeId}' has been deleted`,
-				suggestion: `Use 'node.list' to see the nodes that are not deleted`,
+				suggestion: `Use 'violet-node-list' to see the nodes that are not deleted`,
 			});
 		}
 
@@ -100,7 +102,7 @@ export const tokenAddCommand: CommandDefinition<typeof InputSchema, Output> = {
 			return failure({
 				code: ErrorCodes.TOKEN_ALREADY_EXISTS,
 				message: `Token '${input.tokenId}' already exists at node '${input.nodeId}'`,
-				suggestion: `Use 'token.override' to change an existing token's value`,
+				suggestion: `Use 'violet-token-override' to change an existing token's value`,
 			});
 		}
 
@@ -113,7 +115,7 @@ export const tokenAddCommand: CommandDefinition<typeof InputSchema, Output> = {
 				return failure({
 					code: ErrorCodes.TOKEN_ALREADY_EXISTS,
 					message: `Token '${input.tokenId}' already exists in an ancestor of node '${input.nodeId}'`,
-					suggestion: `Use 'token.override' to change an inherited token's value`,
+					suggestion: `Use 'violet-token-override' to change an inherited token's value`,
 				});
 			}
 		} catch (error) {

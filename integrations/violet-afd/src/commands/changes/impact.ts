@@ -12,6 +12,7 @@ import {
 	resolveBoundScope,
 } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
+import { VIOLET_EXPOSE } from '../registry.js';
 import { tokenAddCommand } from '../token/add.js';
 import {
 	MAX_MATRIX_NODES,
@@ -53,7 +54,7 @@ export const ImpactChangeSchema = z.discriminatedUnion('type', [
 export type ImpactChange = z.infer<typeof ImpactChangeSchema>;
 
 /**
- * Input schema for changes.impact command
+ * Input schema for violet-change-impact command
  */
 const InputSchema = z.object({
 	nodeId: z.string().min(1),
@@ -132,7 +133,7 @@ const ApplyStepSchema = z.object({
 });
 
 /**
- * Output schema for changes.impact command
+ * Output schema for violet-change-impact command
  */
 const OutputSchema = z.object({
 	nodeId: z.string(),
@@ -285,12 +286,12 @@ function applyStep(nodeId: string, change: ImpactChange): ApplyStep {
 						...(change.metadata?.category ? ['--category', change.metadata.category] : []),
 						...(change.reason ? ['--reason', change.reason] : []),
 					]
-				: ['violet', 'call', 'token.add', '--input', JSON.stringify(input)];
-			return { command: 'token.add', input, cli: cli.map(shellArg).join(' ') };
+				: ['violet', 'call', 'violet-token-add', '--input', JSON.stringify(input)];
+			return { command: 'violet-token-add', input, cli: cli.map(shellArg).join(' ') };
 		}
 		case 'override':
 			return {
-				command: 'token.override',
+				command: 'violet-token-override',
 				input: {
 					nodeId,
 					tokenId: change.tokenId,
@@ -308,13 +309,13 @@ function applyStep(nodeId: string, change: ImpactChange): ApplyStep {
 			};
 		case 'subtract':
 			return {
-				command: 'token.subtract',
+				command: 'violet-token-subtract',
 				input: { nodeId, tokenId: change.tokenId },
 				cli: base.map(shellArg).join(' '),
 			};
 		case 'reset':
 			return {
-				command: 'token.reset',
+				command: 'violet-token-reset',
 				input: { nodeId, tokenId: change.tokenId, toAncestor: change.toAncestor },
 				cli: [...base, ...(change.toAncestor ? ['--ancestor', change.toAncestor] : [])]
 					.map(shellArg)
@@ -546,7 +547,7 @@ function describeSummary(summary: Output['summary']): string {
 }
 
 /**
- * changes.impact command
+ * violet-change-impact command
  *
  * Dry-run token operations on a node and report the effect across the graph:
  * per affected node, before → after, whether its own customization shields
@@ -555,11 +556,12 @@ function describeSummary(summary: Output['summary']): string {
  * read-only overlay of the database.
  */
 export const changesImpactCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'changes.impact',
+	name: 'violet-change-impact',
 	description:
 		'Preview token changes on a node without writing them: who changes, who is shielded, and which rule violations appear or clear',
 	category: 'analyze',
 	mutation: false,
+	expose: VIOLET_EXPOSE,
 	nodeScope: {
 		mode: 'custom',
 		refs: (input) => {
@@ -586,7 +588,7 @@ export const changesImpactCommand: CommandDefinition<typeof InputSchema, Output>
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
 				message: `Node '${input.nodeId}' not found`,
-				suggestion: `Use 'node.list' to see available nodes`,
+				suggestion: `Use 'violet-node-list' to see available nodes`,
 			});
 		}
 

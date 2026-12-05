@@ -10,6 +10,7 @@ import {
 	resolveBoundScope,
 } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
+import { VIOLET_EXPOSE } from '../registry.js';
 import {
 	type TokenDefinitionSite,
 	collectDefinitions,
@@ -21,11 +22,11 @@ import { GraphOperationSchema, toGraphOperations } from './operations.js';
 import { selectSubtree } from './scope.js';
 
 /**
- * Input schema for nodes.graph command
+ * Input schema for violet-node-graph command
  */
 const InputSchema = z.object({
 	rootId: z.string().min(1).optional(), // Subtree root (inclusive); defaults to every tree
-	includeOperations: z.boolean().optional().default(false), // Each node's own operations (or node.get one node's)
+	includeOperations: z.boolean().optional().default(false), // Each node's own operations (or violet-node-get one node's)
 	token: z.string().min(1).optional(), // Exact token id to trace across the graph
 });
 
@@ -75,7 +76,7 @@ const GraphEdgeSchema = z.object({
 });
 
 /**
- * Output schema for nodes.graph command
+ * Output schema for violet-node-graph command
  */
 const OutputSchema = z.object({
 	roots: z.array(z.string()),
@@ -126,18 +127,19 @@ function countChanges(
 }
 
 /**
- * nodes.graph command
+ * violet-node-graph command
  *
  * The node hierarchy as a graph: parent, include (mixin) and copy edges, how
  * much each node changes relative to what it inherits, optionally each node's
  * own operations, and optionally one token traced across every node.
  */
 export const nodesGraphCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'nodes.graph',
+	name: 'violet-node-graph',
 	description:
 		'Get the node hierarchy as a graph with parent, include and copy edges, change counts, and an optional token trace',
 	category: 'node',
 	mutation: false,
+	expose: VIOLET_EXPOSE,
 	nodeScope: {
 		mode: 'custom',
 		refs: (input) => collectRefs(input.rootId as string | undefined),
@@ -165,7 +167,7 @@ export const nodesGraphCommand: CommandDefinition<typeof InputSchema, Output> = 
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
 				message: `Node '${effectiveRootId}' not found`,
-				suggestion: `Use 'node.list' to see available nodes`,
+				suggestion: `Use 'violet-node-list' to see available nodes`,
 			});
 		}
 		const scopeIds = new Set(scope.map((node) => node.id));

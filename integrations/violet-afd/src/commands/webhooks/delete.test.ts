@@ -6,7 +6,7 @@ import { webhooksGetCommand } from './get.js';
 import { webhooksListCommand } from './list.js';
 import { webhooksRegisterCommand } from './register.js';
 
-describe('webhooks.delete command', () => {
+describe('violet-webhook-delete command', () => {
 	let db: ReturnType<typeof createMemoryDatabase>;
 	let context: CommandContext;
 	let webhookId: string;

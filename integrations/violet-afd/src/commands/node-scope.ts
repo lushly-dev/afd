@@ -42,13 +42,13 @@ export interface CommandNodeScope {
 	/**
 	 * - `'subtree'`: registry verifies every node id from `refs` is in the bound subtree.
 	 * - `'custom'`: registry verifies `refs` (if given), and the handler enforces extra rules
-	 *   (defaulting omitted inputs, webhook filtering, `import.tree` files, `specimen.set` root check).
+	 *   (defaulting omitted inputs, webhook filtering, `violet-import-tree` files, `violet-specimen-set` root check).
 	 * - `'deny-bound'`: refused to any bound key with `INSUFFICIENT_SCOPE` (host/system commands).
 	 */
 	mode: 'subtree' | 'custom' | 'deny-bound';
 	/** Explicit node ids referenced in the validated input that must lie inside the bound subtree. */
 	refs?: (input: Record<string, unknown>) => readonly string[];
-	/** Allow deleted nodes inside the bound branch for `refs` (e.g. `audit.list` on a removed node). */
+	/** Allow deleted nodes inside the bound branch for `refs` (e.g. `violet-audit-list` on a removed node). */
 	allowDeletedRefs?: (input: Record<string, unknown>) => boolean;
 }
 
@@ -100,7 +100,7 @@ export async function resolveBoundScope(
 
 /**
  * Canonical missing-node refusal for a bound caller. Used identically for nodes that do not exist
- * and nodes outside the caller's bound subtree, and never suggests `node.list` when the caller's
+ * and nodes outside the caller's bound subtree, and never suggests `violet-node-list` when the caller's
  * scopes forbid it.
  */
 export function nodeNotFoundForScope(nodeId: string, scope?: CallScope): CommandResult<never> {
@@ -109,7 +109,7 @@ export function nodeNotFoundForScope(nodeId: string, scope?: CallScope): Command
 		code: ErrorCodes.NODE_NOT_FOUND,
 		message: `Node '${nodeId}' not found`,
 		suggestion: canListNodes
-			? `Use 'node.list' to see available nodes`
+			? `Use 'violet-node-list' to see available nodes`
 			: 'Check the node id and try again',
 		retryable: false,
 	});

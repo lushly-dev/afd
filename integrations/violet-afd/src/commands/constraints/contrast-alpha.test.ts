@@ -138,7 +138,7 @@ describe('contrast validator with alpha', () => {
 	});
 });
 
-describe('constraints.validate with translucent colors', () => {
+describe('violet-constraint-validate with translucent colors', () => {
 	let context: CommandContext;
 
 	beforeEach(async () => {

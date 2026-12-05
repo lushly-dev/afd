@@ -3,19 +3,20 @@ import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { collectRefs, redactNodeForScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
+import { VIOLET_EXPOSE } from '../registry.js';
 import { GraphOperationSchema, toGraphOperations } from './operations.js';
 
 /**
- * Input schema for node.get command
+ * Input schema for violet-node-get command
  */
 const InputSchema = z.object({
 	id: z.string().min(1),
 	includeAncestry: z.boolean().optional().default(false),
-	includeOperations: z.boolean().optional().default(false), // The node's own operations, as nodes.graph lists them
+	includeOperations: z.boolean().optional().default(false), // The node's own operations, as violet-node-graph lists them
 });
 
 /**
- * Output schema for node.get command
+ * Output schema for violet-node-get command
  */
 const OutputSchema = z.object({
 	node: NodeSchema,
@@ -28,15 +29,16 @@ const OutputSchema = z.object({
 type Output = z.infer<typeof OutputSchema>;
 
 /**
- * node.get command
+ * violet-node-get command
  *
  * Get a node by ID, optionally with ancestry information.
  */
 export const nodeGetCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'node.get',
+	name: 'violet-node-get',
 	description: 'Get a node by ID',
 	category: 'node',
 	mutation: false,
+	expose: VIOLET_EXPOSE,
 	nodeScope: {
 		mode: 'subtree',
 		refs: (input) => collectRefs(input.id as string),
@@ -70,7 +72,7 @@ export const nodeGetCommand: CommandDefinition<typeof InputSchema, Output> = {
 					suggestion:
 						similar.length > 0
 							? `Did you mean: ${similar.map((n) => `'${n.id}'`).join(', ')}?`
-							: `Use 'node.list' to see available nodes`,
+							: `Use 'violet-node-list' to see available nodes`,
 				},
 				{
 					alternatives: similar.map((n) => ({

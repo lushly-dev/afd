@@ -166,7 +166,7 @@ describe('REST routes build the right command input', () => {
 		expect(body.success).toBe(true);
 		expect(body.data.summary).toMatchObject({ total: expect.any(Number), unresolved: [] });
 		expect(execute).toHaveBeenLastCalledWith(
-			'analyze.violations',
+			'violet-analyze-violations',
 			{ rootId: 'rt-root', severity: 'error' },
 			expect.anything(),
 		);
@@ -186,7 +186,7 @@ describe('REST routes build the right command input', () => {
 		expect(body.data.nodes.map((node: { id: string }) => node.id)).toContain('rt-child');
 		expect(body.data.summary.violations).toBeUndefined();
 		expect(execute).toHaveBeenLastCalledWith(
-			'analyze.health',
+			'violet-analyze-health',
 			{ rootId: 'rt-root', baseline: 'root', sort: 'drift', includeViolations: false },
 			expect.anything(),
 		);
@@ -209,7 +209,7 @@ describe('REST routes build the right command input', () => {
 		expect(body.data.summary.changes).toBeGreaterThan(0);
 		expect(body.data.summary.violations).toBeUndefined();
 		expect(execute).toHaveBeenLastCalledWith(
-			'analyze.trends',
+			'violet-analyze-trends',
 			{
 				rootId: 'rt-root',
 				since: '7d',
@@ -240,7 +240,7 @@ describe('REST routes build the right command input', () => {
 		expect(body.data.page).toMatchObject({ offset: 1, limit: 2, returned: 2 });
 		expect(body.data.days[0]).toMatchObject({ count: body.data.summary.total });
 		expect(execute).toHaveBeenLastCalledWith(
-			'audit.list',
+			'violet-audit-list',
 			{
 				nodeId: 'rt-root',
 				subtree: true,
@@ -278,7 +278,7 @@ describe('REST routes build the right command input', () => {
 			body.data.nodes.map((node: { id: string; effect: string }) => [node.id, node.effect]),
 		);
 		expect(effects).toMatchObject({ 'rt-root': 'changes', 'rt-sibling': 'changes' });
-		expect(body.data.apply[0].command).toBe('token.override');
+		expect(body.data.apply[0].command).toBe('violet-token-override');
 
 		const resolved = await json(await call('GET', '/api/v1/nodes/rt-root/tokens'));
 		const primary = resolved.data.tokens.find((t: { id: string }) => t.id === 'color.primary');
@@ -497,7 +497,7 @@ describe('GET /tokens/matrix', () => {
 		);
 		expect(res.status).toBe(200);
 		expect(execute).toHaveBeenCalledWith(
-			'tokens.matrix',
+			'violet-token-matrix',
 			{
 				rootId: undefined,
 				nodeIds: ['mx-a', 'mx-b'],
@@ -517,7 +517,7 @@ describe('GET /tokens/matrix', () => {
 
 		await get('/api/v1/tokens/matrix?root=mx-root');
 		expect(execute).toHaveBeenLastCalledWith(
-			'tokens.matrix',
+			'violet-token-matrix',
 			{
 				rootId: 'mx-root',
 				nodeIds: undefined,
@@ -537,7 +537,7 @@ describe('GET /tokens/matrix', () => {
 
 		await get('/api/v1/tokens/matrix?group=tier&sort=token-desc&summary=true&limit=50&cursor=abc');
 		expect(execute).toHaveBeenLastCalledWith(
-			'tokens.matrix',
+			'violet-token-matrix',
 			expect.objectContaining({
 				groupBy: 'tier',
 				sort: 'token-desc',
@@ -679,7 +679,7 @@ describe('GET /tokens/matrix', () => {
 		);
 		expect(res.status).toBe(200);
 		expect(execute).toHaveBeenCalledWith(
-			'tokens.compare',
+			'violet-token-compare',
 			{ nodeIds: ['mx-a', 'mx-b'], filter: 'color.*', category: 'color', onlyDifferent: true },
 			expect.anything(),
 		);
@@ -795,14 +795,14 @@ describe('GET /nodes/graph', () => {
 		const res = await get('/api/v1/nodes/graph?root=gr-root&token=color.primary&ops=true');
 		expect(res.status).toBe(200);
 		expect(execute).toHaveBeenCalledWith(
-			'nodes.graph',
+			'violet-node-graph',
 			{ rootId: 'gr-root', token: 'color.primary', includeOperations: true },
 			expect.anything(),
 		);
 
 		await get('/api/v1/nodes/graph');
 		expect(execute).toHaveBeenLastCalledWith(
-			'nodes.graph',
+			'violet-node-graph',
 			{ rootId: undefined, token: undefined, includeOperations: false },
 			expect.anything(),
 		);

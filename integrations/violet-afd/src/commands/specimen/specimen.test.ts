@@ -7,7 +7,7 @@ import { tokenAddCommand } from '../token/add.js';
 import { specimenGetCommand } from './get.js';
 import { specimenSetCommand } from './set.js';
 
-describe('specimen.get and specimen.set (#118)', () => {
+describe('violet-specimen-get and violet-specimen-set (#118)', () => {
 	let context: CommandContext;
 
 	/** Write an operation straight to the store, past the commands' value checks */

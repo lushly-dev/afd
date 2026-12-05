@@ -15,9 +15,10 @@ import {
 	sanitizeResolutionError,
 } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
+import { VIOLET_EXPOSE } from '../registry.js';
 
 /**
- * Input schema for tokens.resolve command
+ * Input schema for violet-token-resolve command
  */
 const InputSchema = z.object({
 	nodeId: z.string().min(1),
@@ -27,7 +28,7 @@ const InputSchema = z.object({
 });
 
 /**
- * Output schema for tokens.resolve command
+ * Output schema for violet-token-resolve command
  */
 const OutputSchema = z.object({
 	nodeId: z.string(),
@@ -61,15 +62,16 @@ const OutputSchema = z.object({
 type Output = z.infer<typeof OutputSchema>;
 
 /**
- * tokens.resolve command
+ * violet-token-resolve command
  *
  * Get all resolved tokens for a node with full inheritance applied.
  */
 export const tokensResolveCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'tokens.resolve',
+	name: 'violet-token-resolve',
 	description: 'Get all resolved tokens for a node with inheritance',
 	category: 'token',
 	mutation: false,
+	expose: VIOLET_EXPOSE,
 	nodeScope: { mode: 'subtree', refs: (input) => collectRefs(input.nodeId as string) },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
@@ -87,7 +89,7 @@ export const tokensResolveCommand: CommandDefinition<typeof InputSchema, Output>
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
 				message: `Node '${input.nodeId}' not found`,
-				suggestion: `Use 'node.list' to see available nodes`,
+				suggestion: `Use 'violet-node-list' to see available nodes`,
 			});
 		}
 
@@ -95,7 +97,7 @@ export const tokensResolveCommand: CommandDefinition<typeof InputSchema, Output>
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
 				message: `Node '${input.nodeId}' has been deleted`,
-				suggestion: `Use 'node.list' to see the nodes that are not deleted`,
+				suggestion: `Use 'violet-node-list' to see the nodes that are not deleted`,
 			});
 		}
 
@@ -124,7 +126,7 @@ export const tokensResolveCommand: CommandDefinition<typeof InputSchema, Output>
 					// A page's key runs neither command, so it is pointed at whoever owns the theme
 					suggestion: isThemeOnlyScope(context.scope)
 						? `Tell whoever maintains the theme that node '${input.nodeId}' does not resolve; a copy or include there makes a loop`
-						: 'Remove the copy or include that creates the loop (see token.lineage / node.get) and resolve again',
+						: 'Remove the copy or include that creates the loop (see violet-token-lineage / violet-node-get) and resolve again',
 				});
 			}
 			throw error;

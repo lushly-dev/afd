@@ -14,6 +14,7 @@ import {
 	type Database,
 	type JsonSchema,
 	createMemoryDatabase,
+	legacyCommandName,
 } from '@lushly-dev/violet-afd';
 import type { Command } from 'commander';
 
@@ -464,7 +465,8 @@ export function resolveCommandCliPath(
 ): string[] {
 	const override = overrides[commandName];
 	if (override?.path) return override.path;
-	return commandName.split('.');
+	// A renamed command keeps the path its old dotted name gave it (`violet node create`).
+	return (legacyCommandName(commandName) ?? commandName).split('.');
 }
 
 function collectRepeatable(value: string, previous: string[]): string[] {

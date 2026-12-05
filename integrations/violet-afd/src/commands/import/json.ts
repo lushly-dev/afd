@@ -8,11 +8,12 @@ import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
 import { collectRefs } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
+import { VIOLET_EXPOSE } from '../registry.js';
 import { tokenIdSuggestion, unsafeImportValues, unsafeValueSuggestion } from '../value-checks.js';
 import { type FlatToken, findDuplicateTokenIds, flattenTokenFile } from './flatten.js';
 
 /**
- * Input schema for import.json command
+ * Input schema for violet-import-json command
  */
 const InputSchema = z.object({
 	/** JSON content or path (CLI resolves path to content) */
@@ -30,7 +31,7 @@ const InputSchema = z.object({
 });
 
 /**
- * Output schema for import.json command
+ * Output schema for violet-import-json command
  */
 const OutputSchema = z.object({
 	targetNode: z.string(),
@@ -55,15 +56,16 @@ const OutputSchema = z.object({
 type Output = z.infer<typeof OutputSchema>;
 
 /**
- * import.json command
+ * violet-import-json command
  *
  * Import tokens from Style Dictionary or DTCG JSON.
  */
 export const importJsonCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'import.json',
+	name: 'violet-import-json',
 	description: 'Import tokens from Style Dictionary or DTCG JSON',
 	category: 'import',
 	mutation: true,
+	expose: VIOLET_EXPOSE,
 	nodeScope: { mode: 'subtree', refs: (input) => collectRefs(input.targetNode as string) },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
@@ -78,7 +80,7 @@ export const importJsonCommand: CommandDefinition<typeof InputSchema, Output> = 
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
 				message: `Target node '${input.targetNode}' not found`,
-				suggestion: `Use 'node.create --name ${input.targetNode}' to create it first`,
+				suggestion: `Use 'violet-node-create --name ${input.targetNode}' to create it first`,
 			});
 		}
 
@@ -238,7 +240,7 @@ export const importJsonCommand: CommandDefinition<typeof InputSchema, Output> = 
 				continue;
 			}
 
-			// Each imported token is in the audit log, as token.add and token.override record theirs
+			// Each imported token is in the audit log, as violet-token-add and violet-token-override record theirs
 			const before = resolvedHere.get(token.id);
 			await db.addAuditEvent({
 				id: contextId(context),
@@ -248,10 +250,11 @@ export const importJsonCommand: CommandDefinition<typeof InputSchema, Output> = 
 				targetNode: input.targetNode,
 				targetToken: token.id,
 				oldValue: before ? JSON.stringify(before.value) : null,
-				// The shapes token.add and token.override record for these event types
+				// The shapes violet-token-add and violet-token-override record for these event types
 				newValue: JSON.stringify(
 					opType === 'add' ? { value: token.value, metadata: token.metadata } : token.value,
 				),
+				// Stored data: the value audit readers already hold, kept across the rename (#1781)
 				metadata: JSON.stringify({ source: 'import.json', reason: token.reason }),
 			});
 		}

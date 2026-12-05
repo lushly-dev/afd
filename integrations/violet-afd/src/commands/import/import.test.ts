@@ -58,7 +58,7 @@ describe('import commands', () => {
 	// IMPORT.VALIDATE
 	// ═══════════════════════════════════════════════════════════════════════════
 
-	describe('import.validate command', () => {
+	describe('violet-import-validate command', () => {
 		it('validates a valid Style Dictionary JSON', async () => {
 			const result = await importValidateCommand.handler(
 				{ content: validStyleDictionaryJson, targetNode: 'test-root' },
@@ -145,7 +145,7 @@ describe('import commands', () => {
 	// IMPORT.JSON
 	// ═══════════════════════════════════════════════════════════════════════════
 
-	describe('import.json command', () => {
+	describe('violet-import-json command', () => {
 		it('refuses the whole file when a token has a reserved path segment, writing nothing (#1957)', async () => {
 			// JSON.parse creates an own '__proto__' property, so this reaches the importer
 			const content =

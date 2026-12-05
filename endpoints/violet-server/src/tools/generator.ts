@@ -5,7 +5,7 @@
  * This ensures all commands are automatically exposed to AI agents.
  */
 
-import { registry, toJsonSchema } from '@lushly-dev/violet-afd';
+import { canonicalCommandName, registry, toJsonSchema } from '@lushly-dev/violet-afd';
 
 /**
  * MCP Tool definition
@@ -27,7 +27,10 @@ export interface McpTool {
  * - `validate` shells out (`pnpm test`) on the server host.
  * - `doctor` inspects the host environment.
  */
-export const MCP_EXCLUDED_COMMANDS: ReadonlySet<string> = new Set(['validate', 'doctor']);
+export const MCP_EXCLUDED_COMMANDS: ReadonlySet<string> = new Set([
+	'violet-system-validate',
+	'violet-system-doctor',
+]);
 
 /**
  * Generate MCP tools from the command registry
@@ -50,7 +53,8 @@ export function generateTools(): McpTool[] {
  * Get a single tool definition by name
  */
 export function getTool(name: string): McpTool | undefined {
-	if (MCP_EXCLUDED_COMMANDS.has(name)) return undefined;
+	// An old name (#1781) is checked as the command it now runs, so it cannot reach an excluded one.
+	if (MCP_EXCLUDED_COMMANDS.has(canonicalCommandName(name))) return undefined;
 	const command = registry.get(name);
 	if (!command) return undefined;
 

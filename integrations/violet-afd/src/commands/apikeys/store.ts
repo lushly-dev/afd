@@ -171,7 +171,7 @@ export async function revokeKeysForNodes(
 	return revoked.sort();
 }
 
-/** A new random token: 32 bytes as 64 hex characters (what `apikeys.create` makes offline). */
+/** A new random token: 32 bytes as 64 hex characters (what `violet-key-seed` makes offline). */
 export function generateKeyToken(): string {
 	const bytes = new Uint8Array(32);
 	crypto.getRandomValues(bytes);

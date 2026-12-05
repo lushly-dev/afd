@@ -16,7 +16,7 @@ describe('API key expiry (#3785)', () => {
 		expect(isApiKeyExpired('not-a-timestamp', now)).toBe(true);
 	});
 
-	it('stores normalized expiresAt on violet-key-create and returns it from violet-key-list and audit.list', async () => {
+	it('stores normalized expiresAt on violet-key-create and returns it from violet-key-list and violet-audit-list', async () => {
 		const ctx = {
 			...harness.context,
 			actor: 'root',
@@ -45,7 +45,11 @@ describe('API key expiry (#3785)', () => {
 			}),
 		]);
 
-		const audit = await registry.execute('audit.list', { eventTypes: ['api_key_created'] }, ctx);
+		const audit = await registry.execute(
+			'violet-audit-list',
+			{ eventTypes: ['api_key_created'] },
+			ctx,
+		);
 		expect(audit.data.events[0]?.metadata).toMatchObject({
 			keyId: 'temp-key',
 			expiresAt: '2027-01-15T00:00:00.000Z',
