@@ -30,17 +30,14 @@ pub use umbel_store::STORE_TRAITS_VERSION as STORE_VERSION;
 pub const DOCUMENT_VERSION: u32 = 1;
 /// The locator, version 1 (`schemas/locator.v1.json`).
 pub const LOCATOR_VERSION: u32 = 1;
-/// The proposal record version the knowledge plugin writes, 3 (`schemas/proposal.v3.json`, phase 5
-/// sections 2.4 and 7.3, from step 6): version 2 with envelope version 3 and a decision that
-/// records how its person was proven. A version 1 or 2 record stays in its own version. It stamps
-/// what is written, so it becomes 4 only with the knowledge plugin's step of #3953, which writes
-/// version 4 (phase 5's amendment on `workspace-show`'s `versions`).
-pub const PROPOSAL_VERSION: u32 = 3;
+/// The proposal record version the knowledge plugin writes, 4 (`schemas/proposal.v4.json`, the auth
+/// profiles specification section 12, #3953): version 3 with a decision over MCP that may record a
+/// `declared` login and its evidence, the envelope still version 3. Version 3
+/// (`schemas/proposal.v3.json`, phase 5 sections 2.4 and 7.3, from step 6) was version 2 with
+/// envelope version 3 and a decision that records how its person was proven. A version 1 to 3
+/// record stays in its own version.
+pub const PROPOSAL_VERSION: u32 = 4;
 /// Every proposal record version a deployment holds, read side by side (phase 5 section 2).
-/// Version 4 (`schemas/proposal.v4.json`, the auth profiles specification section 12, #3953) is
-/// listed from the host step that adds its schema, as a registered surface: nothing reads or
-/// writes it before the knowledge plugin's step, so until then the list names one shape more
-/// than is read (the auth profiles specification, section 12).
 pub const PROPOSAL_VERSIONS: &[u32] = &[1, 2, 3, 4];
 /// The memory record this host writes, version 2 (`schemas/memory-record.v2.json`, phase 5
 /// section 2.4, from step 5): version 1 with envelope version 3. A version written before stays

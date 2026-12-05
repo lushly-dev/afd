@@ -63,13 +63,13 @@ fn every_version_constant_names_a_schema_file() {
     assert_eq!(umbel::CURSOR_VERSIONS, [0, 1]);
     assert_eq!(umbel::LOCATOR_VERSIONS, [1, 2]);
     // The versions this host writes: the envelope, the event and the memory record from step 5,
-    // the proposal from step 6.
+    // the proposal from step 6, version 4 from the auth profiles (#3953).
     assert_eq!(umbel::PRINCIPAL_VERSION, 1);
     assert_eq!(umbel::PROVENANCE_VERSION, 3);
     // #3415: version 4 marks a host that sets a records-lane plugin's event access.
     assert_eq!(umbel::EVENT_VERSION, 4);
     assert_eq!(umbel::MEMORY_VERSION, 2);
-    assert_eq!(umbel::PROPOSAL_VERSION, 3);
+    assert_eq!(umbel::PROPOSAL_VERSION, 4);
     assert_eq!(umbel::CURSOR_VERSION, 0);
 }
 
