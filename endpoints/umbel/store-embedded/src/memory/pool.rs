@@ -731,10 +731,23 @@ pub(crate) fn create_private(path: &Path) -> std::io::Result<()> {
 /// One connection with the memory store's pragmas, set on every connection because
 /// `secure_delete` and `synchronous` reset per connection (section 5.3): `synchronous=FULL`,
 /// `secure_delete=ON`, the lock timeout and, on macOS, full fsync. Never creates the file.
+///
+/// The WAL and shared-memory files persist (`SQLITE_FCNTL_PERSIST_WAL`, #4070): the last
+/// connection to close keeps both files, and with `journal_size_limit = 0` truncates the WAL to
+/// nothing, so no frame that may hold erased text stays in it; the limit also trims the WAL at
+/// the first commit after each WAL reset. The machine-backup exclusion is an attribute of the
+/// file, set by a writer's open; a deleted WAL came back without it when a later reader opened
+/// the store, and the doctor found it unmarked. Every read-write open of `memory.sqlite3` goes
+/// through here, the documents store's freeze-mark sync and the move paths included.
 pub(crate) fn connect(path: &Path, timeout: Duration) -> Result<Connection, Fail> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags)?;
     conn.busy_timeout(timeout)?;
+    conn.file_control(
+        Some(rusqlite::MAIN_DB),
+        rusqlite::FileControl::PersistWal(&mut 1),
+    )?;
+    conn.query_row("PRAGMA journal_size_limit = 0", [], |r| r.get::<_, i64>(0))?;
     conn.pragma_update(None, "synchronous", "FULL")?;
     conn.query_row("PRAGMA secure_delete = ON", [], |r| r.get::<_, i64>(0))?;
     if cfg!(target_os = "macos") {

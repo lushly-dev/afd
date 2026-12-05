@@ -1005,8 +1005,15 @@ impl CommandHandler for Backup {
         let workspace = Arc::clone(&self.workspace);
         let stores = Arc::clone(&self.stores);
         let now = now_text(&context);
-        match blocking(move || backup(&workspace, &stores, &path, &now)).await {
-            Ok(data) => {
+        match blocking(move || {
+            let before = super::backup_files::serving(&workspace);
+            let data = backup(&workspace, &stores, &path, &now)?;
+            let after = super::backup_files::serving(&workspace);
+            Ok((data, super::backup_files::serving_warning(before, after)))
+        })
+        .await
+        {
+            Ok((mut data, serving)) => {
                 let excluded = data["keysExcluded"].as_u64().unwrap_or(0);
                 let warning = Warning::new(
                     codes::MEMORY_KEYS_NOT_BACKED_UP,
@@ -1030,6 +1037,8 @@ impl CommandHandler for Backup {
                         ),
                     ));
                 }
+                data["serving"] = json!(serving.is_some());
+                warnings.extend(serving);
                 let options = ResultOptions {
                     warnings: Some(warnings),
                     ..ResultOptions::default()
@@ -1105,7 +1114,7 @@ pub(crate) fn workspace_backup(workspace: Arc<Workspace>, stores: Hub) -> Builti
     )
     .with_category("workspace")
     .with_returns(returns_object(
-        "path, files, bytes, spaces, memory, keysExcluded, undeclared and manifest",
+        "path, files, bytes, spaces, memory, keysExcluded, undeclared, serving and manifest",
     ))
     .as_mutation()
     .with_expose(expose());

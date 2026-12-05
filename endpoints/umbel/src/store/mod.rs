@@ -679,6 +679,9 @@ pub mod codes {
     /// A space directory with stores that `umbel.toml` no longer declares was left out of a
     /// workspace backup (a warning).
     pub const WORKSPACE_BACKUP_UNDECLARED: &str = "WORKSPACE_BACKUP_UNDECLARED";
+    /// A backup ran while an umbel server was serving the workspace, so its files may come from
+    /// different moments (a warning, #4251).
+    pub const BACKUP_WHILE_SERVING: &str = "BACKUP_WHILE_SERVING";
     /// A memory write met its quota (phase 3 section 8.11).
     pub const MEMORY_QUOTA_EXCEEDED: &str = "MEMORY_QUOTA_EXCEEDED";
     /// The memory key file does not exist (phase 3 section 5.4).

@@ -1105,9 +1105,12 @@ async fn refusing_non_empty_memory_only_embedded_target_creates_no_store_db() {
         !target_store_dir.join("store.sqlite3").exists(),
         "test setup requires memory-only target without store.sqlite3"
     );
+    // SQLite's own sidecars are left out on both sides: memory keeps its WAL and shared-memory
+    // files after its last connection closes (#4070).
     let files_before: std::collections::BTreeSet<String> = std::fs::read_dir(&target_store_dir)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| !name.starts_with("memory.sqlite3-"))
         .collect();
 
     copy_dir_recursive(

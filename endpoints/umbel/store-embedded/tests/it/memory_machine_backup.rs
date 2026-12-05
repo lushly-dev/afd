@@ -55,6 +55,64 @@ fn elsewhere_nothing_is_set_and_nothing_fails() {
     write(&m, 2);
 }
 
+/// The inode of each of `files`.
+#[cfg(unix)]
+fn inodes(files: &[std::path::PathBuf]) -> Vec<u64> {
+    use std::os::unix::fs::MetadataExt;
+    files
+        .iter()
+        .map(|path| {
+            std::fs::metadata(path)
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+                .ino()
+        })
+        .collect()
+}
+
+/// The WAL and shared-memory files outlive the last connection (#4070): the mark is an attribute
+/// of the file, so a file deleted when a writer closes and recreated by a later reader came back
+/// unmarked. Here the reader finds the very files the writer had, and the WAL holds nothing.
+#[cfg(unix)]
+#[test]
+fn the_wal_and_shared_memory_files_outlive_a_writers_close() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let m = store(dir.path(), true);
+    write(&m, 1);
+    let files = m.files();
+    let before = inodes(&files);
+    drop(m);
+    let wal = &files[1];
+    assert_eq!(
+        std::fs::metadata(wal).expect("the WAL is kept").len(),
+        0,
+        "the last close truncates the WAL"
+    );
+    let reader = store(dir.path(), true);
+    let _ = reader.head().expect("head");
+    assert_eq!(before, inodes(&files), "the same files, not new ones");
+}
+
+/// A space's open, as the host's is, opens the memory database too, to keep its freeze mark in
+/// step, and is then the last connection to close it: it keeps the writer's files as well.
+#[cfg(unix)]
+#[test]
+fn a_documents_store_open_keeps_the_writers_wal_and_shared_memory_files() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let m = store(dir.path(), true);
+    write(&m, 1);
+    let files = m.files();
+    let before = inodes(&files);
+    drop(m);
+    drop(
+        umbel_store_embedded::SqliteStore::open(dir.path(), "main", StoreOptions::default())
+            .expect("the store"),
+    );
+    assert!(files[1].exists(), "the WAL is kept");
+    let reader = store(dir.path(), true);
+    let _ = reader.head().expect("head");
+    assert_eq!(before, inodes(&files), "the same files, not new ones");
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
     use std::process::{Command, Stdio};
@@ -130,6 +188,23 @@ mod macos {
         let again = store(dir.path(), true);
         write(&again, 2);
         for path in [&db, &wal, &shm, &keys] {
+            assert!(excluded(path), "{}", path.display());
+        }
+    }
+
+    #[test]
+    fn a_reader_after_the_writer_closes_finds_every_file_marked() {
+        // The doctor's case (#4070): the host's cache drops the writer's store once its id
+        // changes, and the doctor reads through a new one that never writes.
+        let dir = included_dir();
+        let m = store(dir.path(), true);
+        write(&m, 1);
+        let files = m.files();
+        drop(m);
+        let reader = store(dir.path(), true);
+        let _ = reader.head().expect("head");
+        for path in &files {
+            assert!(path.exists(), "{}", path.display());
             assert!(excluded(path), "{}", path.display());
         }
     }
