@@ -55,6 +55,7 @@ mod keyring_round5;
 mod keyring_round9;
 mod lane;
 mod lane_regressions;
+mod limits_window;
 mod memory_lookup;
 mod migrate;
 mod move_core_guards;

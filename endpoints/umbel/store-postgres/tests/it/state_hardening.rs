@@ -249,7 +249,7 @@ fn limit_stores_fail_closed_when_plaintext_at_ms_or_seal_or_expiry_is_tampered()
 
     // 4. Restore `at_ms` and corrupt `limit_bytes.sealed_mirror`: BOTH the warm writing instance
     //    (which cached the row immediately after `bytes_add`) AND a cold peer MUST detect the
-    //    changed SHA-256 digest and fail closed (`Corrupt`)!
+    //    updated row via `write_xid` / `limit_delete_gen` and fail closed (`Corrupt`)!
     let updated = content
         .run_sql_tcp(
             content.runtime(),
@@ -1328,11 +1328,10 @@ fn limits_purge_snapshot_clock_overflow_sqlite_parity_and_epoch_loss_fail_closed
         "Database-clock coalescing must preserve both i64::MAX and 1 bytes: {db_snap:?}"
     );
 
-    // 4b. Warm ordered-digest fast-path proof: SQL `ROW_BYTES_SQL` and `ORDERED_DIGEST_SQL` MUST
-    //     match Rust `encode_row_bytes` / `KeyBucket::ordered_digest` byte-for-byte so warm `hit`
-    //     and warm `bytes_admit` hit the ordered-digest fast path with ZERO reconciliation
-    //     fallbacks and ZERO AEAD opens, and a peer delta row hits the fast path with ZERO
-    //     reconciliation fallbacks and exactly 1 delta AEAD open.
+    // 4b. Warm `write_xid`/snapshot fast-path proof: warm `hit` and warm `bytes_admit` MUST hit
+    //     the O(log n + delta) fast path with ZERO reconciliation fallbacks and ZERO AEAD opens,
+    //     and a peer delta row MUST hit the fast path with ZERO reconciliation fallbacks and
+    //     exactly 1 delta AEAD open.
     let warm_store = umbel_store_postgres::PgLimitStore::new(caller_ctx.clone());
     let peer_delta = umbel_store_postgres::PgLimitStore::new(caller_ctx.clone());
     for i in 0..3_i64 {

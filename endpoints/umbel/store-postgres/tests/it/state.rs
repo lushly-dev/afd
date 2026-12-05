@@ -1,5 +1,5 @@
 //! Focused PostgreSQL `@state` integration tests (phase 6 specification, sections 5.3, 5.4 and
-//! 5.6): forced RLS across all 14 `@state` tables (including `events` per-row access RLS),
+//! 5.6): forced RLS across all 15 `@state` tables (including `events` per-row access RLS),
 //! mirror tamper refusal (`Corrupt`), `@state` 4-step epoch rotation & `EpochInUse` destruction,
 //! `state_lookup` -> `state_lookup_prev` rotation fallback, PostgreSQL `clock_timestamp()`
 //! agreement across +/-10 minute skewed caller clocks, and `PgDeploymentRegistry` split-brain
@@ -226,11 +226,11 @@ fn state_forced_rls_enforces_mode_and_per_row_event_access() {
         .consume("rls-nonce", 10_000, 1_000)
         .expect("consume nonce");
 
-    // 1. `check_state_rls` confirms forced RLS + exact Umbel policies on all 14 @state tables.
+    // 1. `check_state_rls` confirms forced RLS + exact Umbel policies on all 15 @state tables.
     let report = check_state_rls(ctx.pool(), ctx.schema()).expect("check_state_rls");
     assert!(report.is_ok(), "unexpected RLS gaps: {:?}", report.missing);
 
-    // 2. Unset `umbel.mode` admits ZERO rows on EVERY ONE of the 14 @state tables.
+    // 2. Unset `umbel.mode` admits ZERO rows on EVERY ONE of the 15 @state tables.
     let pool = ctx.pool().inner().clone();
     let s = ctx.schema().as_str().to_owned();
     let empty_counts: Vec<(&'static str, i64)> = ctx
