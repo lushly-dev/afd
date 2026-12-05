@@ -80,6 +80,30 @@ const commands = [
 		},
 	}),
 	defineCommand({
+		name: 'slow-write',
+		description: 'A write that outlasts a short client timeout',
+		category: 'slow',
+		mutation: true,
+		input: z.object({}),
+		expose: { mcp: true },
+		async handler() {
+			await new Promise((resolve) => setTimeout(resolve, 2_000));
+			return success({ written: true });
+		},
+	}),
+	defineCommand({
+		name: 'slow-read',
+		description: 'A read that outlasts a short client timeout',
+		category: 'slow',
+		mutation: false,
+		input: z.object({}),
+		expose: { mcp: true },
+		async handler() {
+			await new Promise((resolve) => setTimeout(resolve, 2_000));
+			return success({ read: true });
+		},
+	}),
+	defineCommand({
 		name: 'evil-echo',
 		description: hostile('Echo text back'),
 		category: 'evil',
@@ -464,7 +488,7 @@ describe('afd CLI against a real server', { timeout: 180_000 }, () => {
 				'[{"command":"evil-echo"},{"command":"evil-fail"}]',
 				'--verbose',
 			]);
-			expectExit(batch, 2);
+			expectExit(batch, 1);
 			expectTerminalSafe(batch, 'string-data', '[EVIL] message', 'advice');
 
 			const validate = await runCli(['validate', '--execute', '--verbose', '--category', 'evil']);
@@ -499,7 +523,7 @@ describe('afd CLI against a real server', { timeout: 180_000 }, () => {
 			const header = 'Authorization: Bearer e2e-secret';
 
 			const refused = await runCli(['connect', `${baseUrl}/sse`]);
-			expectExit(refused, 1);
+			expectExit(refused, 3);
 
 			const connect = await runCli(['connect', `${baseUrl}/sse`, '--header', header]);
 			expectExit(connect, 0);
@@ -508,9 +532,9 @@ describe('afd CLI against a real server', { timeout: 180_000 }, () => {
 
 			// The saved connection alone is refused, with a hint on how to authenticate.
 			const bare = await runCli(['call', 'health-ping']);
-			expectExit(bare, 1);
+			expectExit(bare, 3);
 			expect(bare.stderr).toContain(`Could not connect to ${baseUrl}/sse`);
-			expect(bare.stdout).toContain('AFD_HEADERS');
+			expect(bare.stderr).toContain('AFD_HEADERS');
 
 			const fromEnv = await runCli(['call', 'health-ping', 'echo=env'], '', {
 				AFD_HEADERS: header,
@@ -540,13 +564,13 @@ describe('afd CLI against a real server', { timeout: 180_000 }, () => {
 
 		it('rejects a malformed header before connecting', async () => {
 			const run = await runCli(['call', 'health-ping', '--connect', baseUrl, '-H', 'nonsense']);
-			expectExit(run, 1);
+			expectExit(run, 2);
 			expect(run.stderr).toContain('Use "Name: value"');
 
 			const fromEnv = await runCli(['call', 'health-ping', '--connect', baseUrl], '', {
 				AFD_HEADERS: 'nonsense',
 			});
-			expectExit(fromEnv, 1);
+			expectExit(fromEnv, 2);
 			expect(fromEnv.stderr).toContain('AFD_HEADERS line 1: Invalid header');
 
 			// Neither Commander nor the parser repeats a mistyped header, which may be a credential.
@@ -558,7 +582,7 @@ describe('afd CLI against a real server', { timeout: 180_000 }, () => {
 				'-H',
 				'Authorization Bearer sk-e2e-SECRET',
 			]);
-			expectExit(leaky, 1);
+			expectExit(leaky, 2);
 			expect(leaky.stderr).toContain('--header 1: Invalid header');
 			expect(`${leaky.stdout}${leaky.stderr}`).not.toContain('SECRET');
 
@@ -569,7 +593,7 @@ describe('afd CLI against a real server', { timeout: 180_000 }, () => {
 				'-H',
 				'Authorization Bearer sk-e2e-SECRET',
 			]);
-			expectExit(connecting, 1);
+			expectExit(connecting, 2);
 			expect(connecting.stderr).toContain('--header 1: Invalid header');
 			expect(`${connecting.stdout}${connecting.stderr}`).not.toContain('SECRET');
 			expect(calls.ping).toEqual([]);
@@ -719,6 +743,304 @@ describe('afd CLI against a real server', { timeout: 180_000 }, () => {
 			expect(run.stdout).toMatch(/\[2\/2\] health-ping/);
 			expect(run.stdout).toMatch(/\[1\/1\] health-ping/);
 			expect(run.stdout).not.toContain('[0/');
+		});
+	});
+});
+
+describe('exit codes and JSON output for agents (#1751)', { timeout: 60_000 }, () => {
+	/** An agent opts in to the contract with AFD_FORMAT=json (stdout is piped here). */
+	const piped = { AFD_FORMAT: 'json' };
+
+	/** The one JSON document on stdout, and nothing on stderr's JSON side. */
+	function json(run: CliRun): { success: boolean; error?: { code: string; suggestion?: string } } {
+		return JSON.parse(run.stdout) as {
+			success: boolean;
+			error?: { code: string; suggestion?: string };
+		};
+	}
+
+	it('exits 0 with a JSON CommandResult under AFD_FORMAT=json', async () => {
+		const run = await runCli(['call', 'health-ping', '--connect', `${baseUrl}/mcp`], '', piped);
+		expectExit(run, 0);
+		expect(json(run)).toMatchObject({ success: true, data: { pong: true } });
+		// -f text still prints text.
+		const text = await runCli(
+			['call', 'health-ping', '--connect', `${baseUrl}/mcp`, '-f', 'text'],
+			'',
+			piped
+		);
+		expectExit(text, 0);
+		expect(text.stdout).toContain('Success');
+	});
+
+	it('exits 1 for a command failure, and for a batch with a failed command', async () => {
+		const failed = await runCli(['call', 'evil-fail', '--connect', `${baseUrl}/mcp`], '', piped);
+		expectExit(failed, 1);
+		expect(json(failed)).toMatchObject({ success: false, error: { code: 'EVIL' } });
+
+		expectExit(await runCli(['connect', `${baseUrl}/mcp`]), 0);
+		const batch = await runCli(
+			['batch', '[{"command":"health-ping"},{"command":"evil-fail"}]'],
+			'',
+			piped
+		);
+		expectExit(batch, 1);
+		expect(JSON.parse(batch.stdout)).toMatchObject({ summary: { failureCount: 1 } });
+	});
+
+	it.each([
+		['an unknown option', ['call', 'health-ping', '--connect', 'URL', '--no-such-option']],
+		['a missing argument', ['call', '--connect', 'URL']],
+		['a format outside the choices', ['tools', '-f', 'yaml']],
+		['malformed arguments', ['call', 'health-ping', 'echo', '--connect', 'URL']],
+		['a malformed header', ['call', 'health-ping', '--connect', 'URL', '-H', 'nonsense']],
+		['--approve without --module', ['call', 'db-reset', '--connect', 'URL', '--approve']],
+		['an invalid batch', ['batch', 'not json']],
+	])('exits 2 with INVALID_COMMAND_ARGS for %s', async (_label, args) => {
+		const run = await runCli(
+			args.map((arg) => (arg === 'URL' ? `${baseUrl}/mcp` : arg)),
+			'',
+			piped
+		);
+		expectExit(run, 2);
+		expect(json(run)).toMatchObject({
+			success: false,
+			error: { code: 'INVALID_COMMAND_ARGS', suggestion: expect.any(String) },
+		});
+		expect(calls.ping).toEqual([]);
+		expect(calls.reset).toBe(0);
+	});
+
+	it('prints a usage error as text with -f text', async () => {
+		const run = await runCli(['call', 'health-ping', '--no-such-option', '-f', 'text'], '', piped);
+		expectExit(run, 2);
+		expect(run.stdout).toBe('');
+		expect(run.stderr).toContain("unknown option '--no-such-option'");
+	});
+
+	it('exits 3 with NOT_CONNECTED or CONNECTION_ERROR', async () => {
+		const none = await runCli(['call', 'health-ping'], '', piped);
+		expectExit(none, 3);
+		expect(json(none)).toMatchObject({ success: false, error: { code: 'NOT_CONNECTED' } });
+
+		// A port that nothing listens on: the server above closes it again.
+		const closed = createServer();
+		await new Promise<void>((resolve) => closed.listen(0, '127.0.0.1', resolve));
+		const port = (closed.address() as AddressInfo).port;
+		await new Promise<void>((resolve) => closed.close(() => resolve()));
+		const down = await runCli(
+			['call', 'health-ping', '--connect', `http://127.0.0.1:${port}/mcp`],
+			'',
+			piped
+		);
+		expectExit(down, 3);
+		expect(json(down)).toMatchObject({
+			success: false,
+			error: { code: 'CONNECTION_ERROR', suggestion: expect.stringContaining('afd auth login') },
+		});
+	});
+
+	it('exits 4 with OUTCOME_UNKNOWN when a write outlasts the timeout', async () => {
+		const run = await runCli(
+			['call', 'slow-write', '--connect', `${baseUrl}/mcp`, '--timeout', '500'],
+			'',
+			piped
+		);
+		expectExit(run, 4);
+		expect(json(run)).toMatchObject({
+			success: false,
+			error: { code: 'OUTCOME_UNKNOWN', retryable: false },
+		});
+	});
+
+	it('reports a lost read-only result as retryable, not OUTCOME_UNKNOWN', async () => {
+		const run = await runCli(
+			['call', 'slow-read', '--connect', `${baseUrl}/mcp`, '--timeout', '500'],
+			'',
+			piped
+		);
+		expectExit(run, 1);
+		const result = json(run) as { success: boolean; error: Record<string, unknown> };
+		expect(result.success).toBe(false);
+		expect(result.error.code).not.toBe('OUTCOME_UNKNOWN');
+		expect(result.error).toMatchObject({
+			retryable: true,
+			suggestion: expect.stringContaining('read-only'),
+		});
+	});
+
+	it('exits 3 with UNAUTHORIZED as JSON when the server refuses the connection', async () => {
+		requiredAuth = 'Bearer e2e-secret';
+		const run = await runCli(['call', 'health-ping', '--connect', `${baseUrl}/mcp`], '', piped);
+		expectExit(run, 3);
+		expect(json(run)).toMatchObject({
+			success: false,
+			error: { code: 'UNAUTHORIZED', suggestion: expect.any(String) },
+		});
+		const connect = await runCli(['connect', `${baseUrl}/mcp`], '', piped);
+		expectExit(connect, 3);
+		expect(json(connect)).toMatchObject({ success: false, error: { code: 'UNAUTHORIZED' } });
+		// No spinner frames beside the JSON failure.
+		expect(connect.stderr).toBe('');
+	});
+
+	it('never prints the password of a URL it could not connect to', async () => {
+		const closed = createServer();
+		await new Promise<void>((resolve) => closed.listen(0, '127.0.0.1', resolve));
+		const port = (closed.address() as AddressInfo).port;
+		await new Promise<void>((resolve) => closed.close(() => resolve()));
+		const url = `http://user:SECRET@127.0.0.1:${port}/mcp`;
+		for (const args of [
+			['call', 'health-ping', '--connect', url],
+			['connect', url],
+			['call', 'health-ping', '--connect', url, '-f', 'text'],
+		]) {
+			const run = await runCli(args, '', piped);
+			expectExit(run, 3);
+			expect(run.stdout + run.stderr).not.toContain('SECRET');
+		}
+	});
+
+	it.each([
+		['--help', ['--help']],
+		['--version', ['--version']],
+		['a subcommand --help', ['auth', 'login', '--help']],
+	])('exits 0 for %s', async (_label, args) => {
+		expectExit(await runCli(args, '', piped), 0);
+	});
+
+	it.each([
+		['a missing subcommand', ['auth']],
+		['an unknown option on a nested subcommand', ['auth', 'login', '--no-such-option']],
+		['an unknown command', ['no-such-command']],
+	])('exits 2 with one JSON line and a quiet stderr for %s', async (_label, args) => {
+		const run = await runCli(args, '', piped);
+		expectExit(run, 2);
+		expect(run.stdout.trim().split('\n')).toHaveLength(1);
+		expect(json(run)).toMatchObject({
+			success: false,
+			error: { code: 'INVALID_COMMAND_ARGS', suggestion: expect.stringContaining('--help') },
+		});
+		expect(run.stderr).toBe('');
+	});
+
+	it.each([
+		['an unknown command', ['nope'], /unknown command 'nope'/, 'afd --help'],
+		['help for an unknown command', ['help', 'nope'], /unknown command 'nope'/, 'afd --help'],
+		['a nested unknown option', ['auth', 'login', '--bogus'], /--bogus/, 'afd auth login --help'],
+	])('names the right command for %s', async (_label, args, message, help) => {
+		const run = await runCli(args, '', piped);
+		expectExit(run, 2);
+		const result = json(run) as unknown as { error: { message: string; suggestion: string } };
+		expect(result.error.message).toMatch(message);
+		expect(result.error.suggestion).toContain(`"${help}"`);
+	});
+
+	it('prints scenario failures in the format of its own --json flag', async () => {
+		const asJson = await runCli(['scenario', 'validate', '.', '--require-coverage', '--json'], '', {
+			AFD_FORMAT: 'text',
+		});
+		expectExit(asJson, 2);
+		expect(json(asJson)).toMatchObject({ error: { code: 'INVALID_COMMAND_ARGS' } });
+		const asText = await runCli(['scenario', 'validate', '.', '--require-coverage'], '', piped);
+		expectExit(asText, 2);
+		expect(asText.stdout).toBe('');
+		expect(asText.stderr).toContain('--require-coverage');
+	});
+
+	it('prints a text usage error once', async () => {
+		const run = await runCli(['call', '--no-such-option', '-f', 'text'], '', piped);
+		expectExit(run, 2);
+		expect(run.stderr.match(/unknown option/g)).toHaveLength(1);
+	});
+});
+
+describe('without AFD_FORMAT, the earlier output and exit codes (#1751, until #4265)', {
+	timeout: 60_000,
+}, () => {
+	const legacy = { AFD_FORMAT: '' };
+
+	it('prints text to a pipe and exits 1 for a usage error, no connection and an unknown outcome', async () => {
+		const ok = await runCli(['call', 'health-ping', '--connect', `${baseUrl}/mcp`], '', legacy);
+		expectExit(ok, 0);
+		expect(ok.stdout).toContain('Success');
+
+		const usage = await runCli(
+			['call', 'health-ping', '--connect', `${baseUrl}/mcp`, '--no-such-option'],
+			'',
+			legacy
+		);
+		expectExit(usage, 1);
+		expect(usage.stdout).toBe('');
+		expect(usage.stderr).toContain("unknown option '--no-such-option'");
+
+		expectExit(await runCli(['call', 'health-ping'], '', legacy), 1);
+		expectExit(await runCli(['auth'], '', legacy), 1);
+		expectExit(
+			await runCli(
+				['call', 'slow-write', '--connect', `${baseUrl}/mcp`, '--timeout', '500'],
+				'',
+				legacy
+			),
+			1
+		);
+	});
+
+	it('exits 2 for a batch with a failed command, and 1 for a batch that failed', async () => {
+		expectExit(await runCli(['connect', `${baseUrl}/mcp`]), 0);
+		const partial = await runCli(
+			['batch', '[{"command":"health-ping"},{"command":"evil-fail"}]'],
+			'',
+			legacy
+		);
+		expectExit(partial, 2);
+		expectExit(await runCli(['batch', 'not json'], '', legacy), 1);
+	});
+
+	it('exits 1 for every other refusal and failure without AFD_FORMAT', async () => {
+		const closed = createServer();
+		await new Promise<void>((resolve) => closed.listen(0, '127.0.0.1', resolve));
+		const port = (closed.address() as AddressInfo).port;
+		await new Promise<void>((resolve) => closed.close(() => resolve()));
+		const refused = await runCli(['connect', `http://127.0.0.1:${port}/mcp`], '', legacy);
+		expectExit(refused, 1);
+		expect(refused.stderr).toContain('Could not connect');
+
+		expectExit(await runCli(['validate', '--surface', '--execute'], '', legacy), 1);
+		expectExit(await runCli(['scenario', 'validate', '.', '--require-coverage'], '', legacy), 1);
+		expectExit(await runCli(['auth', 'login', `${baseUrl}/mcp`, '--timeout', '-1'], '', legacy), 1);
+		expectExit(
+			await runCli(['replay', 'x.jsonl', '--module', 'm.js', '--max-entries', '0'], '', legacy),
+			1
+		);
+
+		expectExit(await runCli(['connect', `${baseUrl}/message`, '--transport', 'http']), 0);
+		expectExit(await runCli(['stream', 'evil-fail'], '', legacy), 1);
+	});
+
+	it('reads any -f value but json as text, as before', async () => {
+		const run = await runCli(
+			['call', 'health-ping', '--connect', `${baseUrl}/mcp`, '-f', 'table'],
+			'',
+			legacy
+		);
+		expectExit(run, 0);
+		expect(run.stdout).toContain('Success');
+		// With AFD_FORMAT set the value is refused as a usage error.
+		const strict = await runCli(
+			['call', 'health-ping', '--connect', `${baseUrl}/mcp`, '-f', 'table'],
+			'',
+			{ AFD_FORMAT: 'json' }
+		);
+		expectExit(strict, 2);
+	});
+
+	it('still prints a failure as JSON when -f json asks for it', async () => {
+		const run = await runCli(['call', 'health-ping', '-f', 'json'], '', legacy);
+		expectExit(run, 1);
+		expect(JSON.parse(run.stdout)).toMatchObject({
+			success: false,
+			error: { code: 'NOT_CONNECTED' },
 		});
 	});
 });

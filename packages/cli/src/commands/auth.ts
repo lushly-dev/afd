@@ -18,7 +18,16 @@ import {
 	resolveOAuthBearerToken,
 } from '../oauth-client.js';
 import { canonicalResourceUri, EXPIRY_SKEW_SECONDS, isTokenExpiring } from '../oauth-protocol.js';
-import { type OutputFormat, printError, printInfo, printSuccess, printWarning } from '../output.js';
+import {
+	errorFromException,
+	exitCodes,
+	exitWithFailure,
+	exitWithUsageError,
+	type OutputFormat,
+	printInfo,
+	printSuccess,
+	printWarning,
+} from '../output.js';
 import { terminalText } from '../terminal.js';
 import {
 	clearStoredTokens,
@@ -28,6 +37,7 @@ import {
 	type StoredOAuthTokenSummary,
 	TokenStoreError,
 } from '../token-store.js';
+import { formatOption } from './options.js';
 
 interface AuthLoginOptions {
 	clientId?: string;
@@ -55,24 +65,31 @@ interface AuthRefreshOptions {
 	format: OutputFormat;
 }
 
-function resolveTargetUrl(urlArg: string | undefined): string {
+function resolveTargetUrl(urlArg: string | undefined, format?: OutputFormat): string {
 	const url = urlArg ?? getConfig().serverUrl;
 	if (!url) {
-		printError('Server URL required. Pass <url> or run "afd connect <url>" first.');
-		return process.exit(1);
+		return exitWithUsageError(
+			'Server URL required, and no connection is saved',
+			format,
+			'Pass <url>, or run "afd connect <url>" first'
+		);
 	}
 	return url;
 }
 
-function printOAuthFailure(prefix: string, error: unknown): void {
-	if (error instanceof OAuthFlowError || error instanceof TokenStoreError) {
-		printError(`${prefix}: ${error.message}`);
-		if (error.suggestion) {
-			console.error(chalk.dim('Suggestion:'), terminalText(error.suggestion));
-		}
-		return;
-	}
-	printError(prefix, error instanceof Error ? error : new Error(String(error)));
+/** Print an OAuth failure (a `CommandResult` failure with `-f json`) and exit 1. */
+function exitWithOAuthFailure(prefix: string, error: unknown, format?: OutputFormat): never {
+	const known = error instanceof OAuthFlowError || error instanceof TokenStoreError;
+	return exitWithFailure(
+		errorFromException(
+			prefix,
+			error,
+			known && error instanceof TokenStoreError ? 'TOKEN_STORE_ERROR' : 'OAUTH_FAILED',
+			'Run "afd auth status" to inspect stored sessions, or "afd auth login <url>" to sign in again'
+		),
+		exitCodes().failure,
+		format
+	);
 }
 
 function tokenState(
@@ -144,20 +161,24 @@ export function registerAuthCommand(program: Command): void {
 			'Maximum time to wait for browser authorization in milliseconds',
 			String(DEFAULT_LOGIN_TIMEOUT_MS)
 		)
-		.option('-f, --format <format>', 'Output format (json, text)', 'text')
+		.addOption(formatOption())
 		.action(async (urlArg: string | undefined, options: AuthLoginOptions) => {
-			const targetUrl = resolveTargetUrl(urlArg);
+			const targetUrl = resolveTargetUrl(urlArg, options.format);
 			const loginTimeoutMs = Number.parseInt(options.timeout, 10);
 			if (!Number.isFinite(loginTimeoutMs) || loginTimeoutMs <= 0) {
-				printError('Invalid --timeout: must be a positive integer in milliseconds.');
-				return process.exit(1);
+				return exitWithUsageError(
+					'Invalid --timeout: must be a positive integer in milliseconds',
+					options.format
+				);
 			}
 			let redirectPort: number | undefined;
 			if (options.redirectPort !== undefined) {
 				redirectPort = Number.parseInt(options.redirectPort, 10);
 				if (!Number.isInteger(redirectPort) || redirectPort < 1 || redirectPort > 65535) {
-					printError('Invalid --redirect-port: must be an integer between 1 and 65535.');
-					return process.exit(1);
+					return exitWithUsageError(
+						'Invalid --redirect-port: must be an integer between 1 and 65535',
+						options.format
+					);
 				}
 			}
 
@@ -220,8 +241,7 @@ export function registerAuthCommand(program: Command): void {
 				}
 			} catch (error) {
 				spinner?.fail('Authorization failed');
-				printOAuthFailure('OAuth login failed', error);
-				process.exit(1);
+				exitWithOAuthFailure('OAuth login failed', error, options.format);
 			} finally {
 				process.off('SIGINT', onSignal);
 				process.off('SIGTERM', onSignal);
@@ -232,7 +252,7 @@ export function registerAuthCommand(program: Command): void {
 		.command('status')
 		.description('Show stored OAuth sessions (never prints token values)')
 		.argument('[url]', 'Show status for a specific MCP server URL')
-		.option('-f, --format <format>', 'Output format (json, text)', 'text')
+		.addOption(formatOption())
 		.action((urlArg: string | undefined, options: AuthStatusOptions) => {
 			try {
 				const all = listStoredTokens();
@@ -280,8 +300,7 @@ export function registerAuthCommand(program: Command): void {
 					console.log();
 				}
 			} catch (error) {
-				printOAuthFailure('Could not read OAuth status', error);
-				process.exit(1);
+				exitWithOAuthFailure('Could not read OAuth status', error, options.format);
 			}
 		});
 
@@ -297,9 +316,9 @@ export function registerAuthCommand(program: Command): void {
 			'--issuer <url>',
 			`Expected authorization server issuer (required for confidential clients; also read from ${OAUTH_ISSUER_ENV})`
 		)
-		.option('-f, --format <format>', 'Output format (json, text)', 'text')
+		.addOption(formatOption())
 		.action(async (urlArg: string | undefined, options: AuthRefreshOptions) => {
-			const targetUrl = resolveTargetUrl(urlArg);
+			const targetUrl = resolveTargetUrl(urlArg, options.format);
 			const spinner = options.format === 'text' ? ora('Refreshing OAuth token...').start() : null;
 			try {
 				const resolved = await resolveOAuthBearerToken(targetUrl, {
@@ -309,9 +328,15 @@ export function registerAuthCommand(program: Command): void {
 				});
 				if (!resolved) {
 					spinner?.fail('No stored session');
-					printError(`No stored OAuth session for ${redactUrl(targetUrl)}.`);
-					printInfo(`Run "afd auth login ${redactUrl(targetUrl)}" first.`);
-					return process.exit(1);
+					return exitWithFailure(
+						{
+							code: 'NOT_FOUND',
+							message: `No stored OAuth session for ${redactUrl(targetUrl)}`,
+							suggestion: `Run "afd auth login ${redactUrl(targetUrl)}" first`,
+						},
+						exitCodes().failure,
+						options.format
+					);
 				}
 				spinner?.succeed('Token refreshed');
 				const summary: StoredOAuthTokenSummary = {
@@ -334,8 +359,7 @@ export function registerAuthCommand(program: Command): void {
 				}
 			} catch (error) {
 				spinner?.fail('Token refresh failed');
-				printOAuthFailure('Could not refresh OAuth token', error);
-				process.exit(1);
+				exitWithOAuthFailure('Could not refresh OAuth token', error, options.format);
 			}
 		});
 
@@ -363,8 +387,7 @@ export function registerAuthCommand(program: Command): void {
 					printWarning(`No stored OAuth session found for ${redactUrl(targetUrl)}.`);
 				}
 			} catch (error) {
-				printOAuthFailure('Could not remove OAuth session', error);
-				process.exit(1);
+				exitWithOAuthFailure('Could not remove OAuth session', error);
 			}
 		});
 }

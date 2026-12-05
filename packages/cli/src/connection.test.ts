@@ -231,15 +231,40 @@ describe('requireClient', () => {
 		);
 	});
 
+	it('skips tools/list for a one-shot command, and keeps it otherwise', async () => {
+		mocks.createClient.mockReturnValue(makeClient());
+		await requireClient({}, { oneShot: true });
+		expect(mocks.createClient).toHaveBeenLastCalledWith(
+			expect.objectContaining({ refreshToolsOnConnect: false })
+		);
+		await requireClient({}, { url: 'http://other.example/mcp' });
+		expect(mocks.createClient.mock.lastCall?.[0]).not.toHaveProperty('refreshToolsOnConnect');
+	});
+
+	it('prints a failure to connect as a CommandResult with -f json', async () => {
+		const saved = mocks.config.serverUrl;
+		mocks.config.serverUrl = undefined as unknown as string;
+		try {
+			await expect(requireClient({}, { format: 'json' })).rejects.toThrow('exit 3');
+		} finally {
+			mocks.config.serverUrl = saved;
+		}
+		expect(JSON.parse(vi.mocked(console.log).mock.calls.flat().join(''))).toMatchObject({
+			success: false,
+			error: { code: 'NOT_CONNECTED', suggestion: expect.stringContaining('afd connect') },
+		});
+	});
+
 	it('exits with a hint to connect when no server is configured', async () => {
 		const saved = mocks.config.serverUrl;
 		mocks.config.serverUrl = undefined as unknown as string;
 		try {
-			await expect(requireClient({})).rejects.toThrow('exit 1');
+			await expect(requireClient({})).rejects.toThrow('exit 3');
 		} finally {
 			mocks.config.serverUrl = saved;
 		}
-		expect(output()).toContain('Not connected. Run "afd connect <url>" first.');
+		expect(output()).toContain('Not connected: no server URL is saved or given');
+		expect(output()).toContain('Run "afd connect <url>" first');
 	});
 
 	it('exits with the redacted URL, the reason and an authentication hint', async () => {
@@ -249,7 +274,7 @@ describe('requireClient', () => {
 
 		await expect(
 			requireClient({}, { url: 'http://u:pw@down.example/mcp?token=abc' })
-		).rejects.toThrow('exit 1');
+		).rejects.toThrow('exit 3');
 
 		const text = output();
 		expect(text).toContain('Could not connect to http://***@down.example/mcp?token=***');
@@ -262,7 +287,7 @@ describe('requireClient', () => {
 
 	it('exits before connecting when AFD_HEADERS is malformed', async () => {
 		vi.stubEnv('AFD_HEADERS', 'not a header');
-		expect(() => headersOrExit(undefined)).toThrow('exit 1');
+		expect(() => headersOrExit(undefined)).toThrow('exit 2');
 		expect(output()).toContain('AFD_HEADERS line 1: Invalid header');
 		expect(output()).not.toContain('not a header');
 		expect(mocks.createClient).not.toHaveBeenCalled();

@@ -161,6 +161,15 @@ export interface McpClientConfig {
 	autoReconnect?: boolean;
 
 	/**
+	 * Fetch the tools list (`tools/list`) when connecting and reconnecting. `false` skips that
+	 * request, for a one-shot caller that only makes one call: `getTools()` then stays empty until
+	 * `refreshTools()` or `listTools()` is called. Without the list the client knows no tool is
+	 * read-only, so a call whose outcome is unknown always returns `OUTCOME_UNKNOWN`.
+	 * @default true
+	 */
+	refreshToolsOnConnect?: boolean;
+
+	/**
 	 * Maximum reconnection attempts.
 	 * @default 5
 	 */

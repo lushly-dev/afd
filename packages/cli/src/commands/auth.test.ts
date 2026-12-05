@@ -132,11 +132,11 @@ describe('afd auth commands', () => {
 		expect(jsonOut.registrationMode).toBe('cimd');
 
 		// Validation errors
-		expect(await run('auth', 'login', 'https://loam.example.com/mcp', '--timeout', '-1')).toBe(1);
+		expect(await run('auth', 'login', 'https://loam.example.com/mcp', '--timeout', '-1')).toBe(2);
 		expect(
 			await run('auth', 'login', 'https://loam.example.com/mcp', '--redirect-port', '99999')
-		).toBe(1);
-		expect(await run('auth', 'login')).toBe(1);
+		).toBe(2);
+		expect(await run('auth', 'login')).toBe(2);
 
 		// OAuthFlowError reporting
 		mocks.loginWithOAuth.mockRejectedValueOnce(
@@ -536,6 +536,55 @@ describe('afd auth commands', () => {
 		expect(timeoutRes.success).toBe(false);
 		expect(timeoutRes.error?.code).toBe('OUTCOME_UNKNOWN');
 		expect(timeoutRes.error?.retryable).toBe(false);
+		setClient(null);
+	});
+
+	it('keeps a one-shot connection one-shot when a 401 on tools/call reconnects (#1751)', async () => {
+		const rejected = {
+			callTool: vi
+				.fn()
+				.mockRejectedValue(
+					Object.assign(new Error('HTTP error: 401 Unauthorized'), { status: 401 })
+				),
+			call: vi.fn(),
+			disconnect: vi.fn().mockResolvedValue(undefined),
+		} as unknown as McpClient;
+		const reconnected = {
+			connect: vi.fn().mockResolvedValue({ serverInfo: { name: 'ok', version: '1' } }),
+			call: vi.fn().mockResolvedValue({ success: true, data: { ok: true } }),
+			disconnect: vi.fn().mockResolvedValue(undefined),
+		} as unknown as McpClient;
+		mocks.createClient.mockReturnValueOnce(reconnected);
+		mocks.resolveOAuthBearerToken.mockResolvedValueOnce({
+			token: 'refreshed-tok',
+			refreshed: true,
+			entry: {
+				resource: 'https://loam.example.com/mcp',
+				issuer: 'https://auth.example.com',
+				tokenEndpoint: 'https://auth.example.com/token',
+				clientId: 'cli',
+				clientAuthMethod: 'none',
+				accessToken: 'refreshed-tok',
+				refreshToken: 'rt-new',
+				updatedAt: '2026-11-24T00:00:00.000Z',
+			},
+		});
+		setClient(rejected);
+		setActiveClientAuth({
+			url: 'https://loam.example.com/mcp',
+			transport: 'streamable-http',
+			timeout: 5000,
+			autoReconnect: false,
+			storePath: '/tmp/afd-cli/tokens.json',
+			usedOAuth: true,
+			hasRefreshToken: true,
+			refreshToolsOnConnect: false,
+		});
+
+		await callWithOAuthRetry(rejected, 'whoami-get', {});
+		expect(mocks.createClient).toHaveBeenLastCalledWith(
+			expect.objectContaining({ refreshToolsOnConnect: false })
+		);
 		setClient(null);
 	});
 

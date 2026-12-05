@@ -89,6 +89,31 @@ describe('McpClient connect lifecycle', () => {
 		expect(toolsAtConnected).toEqual([['item-get']]);
 	});
 
+	it('skips tools/list with refreshToolsOnConnect: false, and fails an unknown outcome closed', async () => {
+		const fetchMock = mockServer({
+			tools: () => [
+				{ name: 'item-get', inputSchema: { type: 'object' }, _meta: { mutation: false } },
+			],
+			call: async () => {
+				throw new TypeError('fetch failed');
+			},
+		});
+		const client = httpClient({ refreshToolsOnConnect: false });
+
+		await client.connect();
+
+		const methods = () =>
+			fetchMock.mock.calls
+				.map(([, init]) => (init?.body ? (JSON.parse(String(init.body)) as McpRequest).method : ''))
+				.filter(Boolean);
+		expect(methods()).not.toContain('tools/list');
+		expect(client.getTools()).toEqual([]);
+		// Without the list, even a read-only tool's lost call is OUTCOME_UNKNOWN.
+		expect((await client.call('item-get', {})).error?.code).toBe('OUTCOME_UNKNOWN');
+		expect((await client.refreshTools()).map((tool) => tool.name)).toEqual(['item-get']);
+		expect(methods()).toContain('tools/list');
+	});
+
 	it('stays connected when the tools refresh fails', async () => {
 		mockServer({
 			tools: () => {

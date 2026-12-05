@@ -131,6 +131,7 @@ async function run(...args: string[]): Promise<void> {
 
 describe('CLI command workflows', () => {
 	beforeEach(() => {
+		process.exitCode = undefined;
 		vi.clearAllMocks();
 		mocks.executorOptions = [];
 		mocks.tryConnect.mockImplementation(async (options: unknown) => ({
@@ -145,7 +146,11 @@ describe('CLI command workflows', () => {
 		vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
 	});
 
-	afterEach(() => vi.restoreAllMocks());
+	afterEach(() => {
+		vi.restoreAllMocks();
+		// call and batch set exitCode rather than exiting, so it never leaks into the runner.
+		process.exitCode = undefined;
+	});
 
 	it('executes and renders a verbose partial batch with normalized inputs', async () => {
 		const batch = vi.fn().mockResolvedValue({
@@ -185,6 +190,8 @@ describe('CLI command workflows', () => {
 			'--stop-on-error',
 			'--verbose'
 		);
+		// One request, so the connection skips tools/list.
+		expect(mocks.ensureConnected).toHaveBeenCalledWith(expect.objectContaining({ oneShot: true }));
 
 		expect(batch).toHaveBeenCalledWith(
 			[
@@ -193,7 +200,8 @@ describe('CLI command workflows', () => {
 			],
 			{ stopOnError: true, timeout: 30000, parallelism: 2 }
 		);
-		expect(process.exit).toHaveBeenCalledWith(2);
+		// A partly failed batch is a command failure (exit 1); 2 is for usage errors.
+		expect(process.exitCode).toBe(1);
 	});
 
 	it('renders failed and JSON batch envelopes', async () => {
@@ -221,7 +229,7 @@ describe('CLI command workflows', () => {
 		await run('batch', '[]');
 		await run('batch', '[]', '--format', 'json');
 
-		expect(process.exit).toHaveBeenCalledWith(1);
+		expect(process.exitCode).toBe(1);
 		expect(console.log).toHaveBeenCalledWith(expect.stringContaining('"success": true'));
 	});
 
@@ -239,7 +247,7 @@ describe('CLI command workflows', () => {
 		await run('call', 'todo.fail', '{}', '--verbose');
 
 		expect(call).toHaveBeenNthCalledWith(1, 'todo.create', { count: 2, label: 'hello' });
-		expect(process.exit).toHaveBeenCalledWith(1);
+		expect(process.exitCode).toBe(1);
 	});
 
 	it('refreshes, filters by _meta.category or kebab prefix, and prints tools', async () => {
@@ -289,6 +297,8 @@ describe('CLI command workflows', () => {
 		mocks.ensureConnected.mockResolvedValue(client({ stream }));
 
 		await run('stream', 'export.run', 'limit=2 format=csv', '--timeout', '50');
+		// One request, so the connection skips tools/list.
+		expect(mocks.ensureConnected).toHaveBeenCalledWith(expect.objectContaining({ oneShot: true }));
 
 		expect(stream).toHaveBeenCalledWith(
 			'export.run',
@@ -544,7 +554,7 @@ describe('CLI command workflows', () => {
 
 		expect(mocks.ensureConnected).not.toHaveBeenCalled();
 		expect(connected.call).not.toHaveBeenCalled();
-		expect(process.exit).toHaveBeenCalledWith(1);
+		expect(process.exit).toHaveBeenCalledWith(2);
 	});
 
 	it('validates, runs, and initializes scenario files', async () => {
@@ -1012,7 +1022,7 @@ describe('CLI command workflows', () => {
 
 		await run('connect', 'http://test/sse?token=abc123');
 
-		expect(process.exit).toHaveBeenCalledWith(1);
+		expect(process.exit).toHaveBeenCalledWith(3);
 		expect(failing.disconnect).toHaveBeenCalled();
 		const errors = vi.mocked(console.error).mock.calls.flat().join('\n');
 		expect(errors).toContain('Could not connect to http://test/sse?token=***');

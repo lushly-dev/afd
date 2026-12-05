@@ -11,6 +11,9 @@ import type { Command } from 'commander';
 import { describeArgsError, parseToolArgs } from '../args.js';
 import { type ConnectFlags, requireClient } from '../connection.js';
 import {
+	exitCodeFor,
+	exitCodes,
+	exitWithUsageError,
 	formatConfidence,
 	formatErrorSummary,
 	formatValue,
@@ -19,7 +22,7 @@ import {
 	printError,
 } from '../output.js';
 import { terminalText } from '../terminal.js';
-import { headerOption } from './options.js';
+import { formatOption, headerOption } from './options.js';
 
 interface StreamOptions extends ConnectFlags {
 	timeout: string;
@@ -37,7 +40,7 @@ export function registerStreamCommand(program: Command): void {
 		.argument('<name>', 'Command name (e.g., export-run)')
 		.argument('[args]', 'JSON object or key=value pairs (quote values with spaces)')
 		.option('-t, --timeout <ms>', 'Timeout in milliseconds', '60000')
-		.option('-f, --format <format>', 'Output format (json, text)', 'text')
+		.addOption(formatOption())
 		.option('--no-progress', 'Hide progress updates')
 		.addOption(headerOption())
 		.action(async (name: string, args: string | undefined, options: StreamOptions) => {
@@ -45,11 +48,18 @@ export function registerStreamCommand(program: Command): void {
 			try {
 				parsedArgs = parseToolArgs(args);
 			} catch (error) {
-				printError(describeArgsError(error));
-				return process.exit(1);
+				return exitWithUsageError(
+					describeArgsError(error),
+					options.format,
+					'Pass the arguments as a JSON object or as key=value pairs'
+				);
 			}
 
-			const client = await requireClient(options, { derivedRoute: true });
+			const client = await requireClient(options, {
+				derivedRoute: true,
+				oneShot: true,
+				format: options.format,
+			});
 
 			const timeout = Number.parseInt(options.timeout, 10);
 			const format = options.format;
@@ -82,7 +92,7 @@ export function registerStreamCommand(program: Command): void {
 					if (format === 'json') {
 						console.log(JSON.stringify(chunk));
 						if (isErrorChunk(chunk)) {
-							process.exitCode = 1;
+							process.exitCode = exitCodeFor({ success: false, error: chunk.error });
 							break;
 						}
 						continue;
@@ -102,7 +112,9 @@ export function registerStreamCommand(program: Command): void {
 						},
 					});
 					if (failed) {
-						process.exitCode = 1;
+						process.exitCode = isErrorChunk(chunk)
+							? exitCodeFor({ success: false, error: chunk.error })
+							: exitCodes().failure;
 						break;
 					}
 				}
@@ -124,7 +136,7 @@ export function registerStreamCommand(program: Command): void {
 					} else {
 						printError('Stream failed', error instanceof Error ? error : undefined);
 					}
-					process.exitCode = 1;
+					process.exitCode = exitCodes().failure;
 				}
 			} finally {
 				process.off('SIGINT', cleanup);

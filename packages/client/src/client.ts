@@ -208,6 +208,7 @@ export class McpClient extends McpClientEventEmitter {
 			tasks: config.tasks ?? false,
 			timeout: config.timeout ?? 30000,
 			autoReconnect: config.autoReconnect ?? true,
+			refreshToolsOnConnect: config.refreshToolsOnConnect ?? true,
 			maxReconnectAttempts: config.maxReconnectAttempts ?? 5,
 			reconnectDelay: config.reconnectDelay ?? 1000,
 			maxReconnectDelay: config.maxReconnectDelay ?? 30000,
@@ -224,7 +225,8 @@ export class McpClient extends McpClientEventEmitter {
 	/**
 	 * Connect to the MCP server. Resolves, and `connected` is emitted, once the server is
 	 * initialized and the tools list has been fetched (a failed tools refresh leaves the list
-	 * empty but does not fail the connection).
+	 * empty but does not fail the connection). With `refreshToolsOnConnect: false` the list is
+	 * not fetched.
 	 */
 	async connect(): Promise<McpInitializeResult> {
 		if (this.state === 'connected') {
@@ -1282,10 +1284,12 @@ export class McpClient extends McpClientEventEmitter {
 			this.serverContract = parseServerContract(initResult._meta);
 			this.connectedAt = new Date();
 			this.tools = [];
-			try {
-				await this.refreshTools();
-			} catch (error) {
-				this.debug('Tools refresh after connect failed; the tools list stays empty', error);
+			if (this.config.refreshToolsOnConnect) {
+				try {
+					await this.refreshTools();
+				} catch (error) {
+					this.debug('Tools refresh after connect failed; the tools list stays empty', error);
+				}
 			}
 			this.assertCurrent(generation);
 			this.setState('connected');

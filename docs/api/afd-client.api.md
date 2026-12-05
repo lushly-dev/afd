@@ -252,6 +252,7 @@ export interface McpClientConfig {
 	clientVersion?: string;
 	timeout?: number;
 	autoReconnect?: boolean;
+	refreshToolsOnConnect?: boolean;
 	maxReconnectAttempts?: number;
 	reconnectDelay?: number;
 	maxReconnectDelay?: number;

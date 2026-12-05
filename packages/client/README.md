@@ -262,6 +262,7 @@ interface McpClientConfig {
   clientVersion?: string;         // Default: '0.1.0'
   timeout?: number;               // Default: 30000 (30s)
   autoReconnect?: boolean;        // Default: true
+  refreshToolsOnConnect?: boolean; // Default: true; false skips tools/list on connect
   maxReconnectAttempts?: number;  // Default: 5
   reconnectDelay?: number;        // Default: 1000 (1s), doubles per attempt
   maxReconnectDelay?: number;     // Default: 30000 (30s)
@@ -270,6 +271,11 @@ interface McpClientConfig {
   debug?: boolean;                // Default: false
 }
 ```
+
+`refreshToolsOnConnect: false` is for a caller that connects, makes one call and exits, such
+as `afd call`: it saves the `tools/list` request. `getTools()` stays empty until `refreshTools()`,
+and without the list no tool counts as read-only, so a call whose outcome is unknown returns
+`OUTCOME_UNKNOWN` even for a read-only tool.
 
 Other transport names (`'websocket'`, `'stdio'`) are rejected by the type and, for JavaScript
 callers, by the constructor with an error that names the supported ones.
