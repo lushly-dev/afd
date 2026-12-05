@@ -723,7 +723,20 @@ async fn a_required_call_with_file_storage_is_fenced_after_cutover_and_under_mov
         .truncate(false)
         .open(&lock_path)
         .unwrap();
-    move_lock.try_lock().expect("acquire exclusive move lock");
+    // On a loaded machine the lock was once briefly held when the test reached it (#4057), most
+    // likely by the shared write guard of work the sealed host started; which work is not known.
+    // Wait for it, yielding to the runtime, rather than fail: what the test asserts starts once
+    // the move lock is held.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        match move_lock.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            Err(error) => panic!("acquire exclusive move lock: {error:?}"),
+        }
+    }
 
     let refused_locked = support::call(&host, ada(), MAKE, json!({ "id": "m-lock" })).await;
     assert_eq!(

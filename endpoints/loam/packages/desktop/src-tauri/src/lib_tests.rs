@@ -459,14 +459,29 @@ fn p5_s9_6_non_default_profile_reconciles_scoped_mount_keychain_service() {
         sandbox_origin: site::sandbox_origin(),
         mount_keychain: &scoped_service,
     };
-    let startup = startup_prepare(
-        data.path(),
-        &profile,
-        materialize::SHELL_BUILD_ID,
-        test_bundled(),
-    );
+    // Reconciling registers the engine's login service: keep it in a temporary folder, never the
+    // host's `systemd --user`, LaunchAgents or `Run` key (#4256).
+    let services = tempfile::tempdir().unwrap();
+    let startup = service::with_test_service_dir(services.path(), || {
+        startup_prepare(
+            data.path(),
+            &profile,
+            materialize::SHELL_BUILD_ID,
+            test_bundled(),
+        )
+    });
     assert_eq!(startup.mode, StartupMode::Managed);
     assert!(startup.reconciled);
+    if plugin_manifest::Target::current() == Some(plugin_manifest::Target::LinuxX64) {
+        // `loam-plugin-mail.service`, or `loam-plugin-mail-<profile>.service` while another test
+        // has `LOAM_DESKTOP_DATA_DIR` set.
+        let unit = std::fs::read_dir(services.path()).unwrap().any(|entry| {
+            let name = entry.unwrap().file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("loam-plugin-mail") && name.ends_with(".service")
+        });
+        assert!(unit, "no systemd unit in the test's service folder");
+    }
     let mounts_text = std::fs::read_to_string(data.path().join("mounts.json")).unwrap();
     assert!(mounts_text.contains(&format!("\"keychain\": \"{scoped_service}\"")));
     assert!(mounts_text.contains("\"account\": \"mail.tok_p1\""));
