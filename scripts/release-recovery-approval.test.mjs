@@ -595,7 +595,11 @@ console.log(JSON.stringify(answer[1]));
 	const worktrees = () => git(['worktree', 'list', '--porcelain']).match(/^worktree /gm).length;
 	return { root, temporary, record, attempt, respond, invoke, calls, worktrees, head };
 }
-test('the stranded entry point refuses in order before it creates any worktree', (t) => {
+// The entry point starts `gh` with execFileSync, which on Windows finds only an executable such
+// as `.exe`, so the fixture's `gh.cmd` is passed over for a real GitHub CLI. The entry point
+// runs only on a GitHub-hosted Linux runner, so these cases run where it does.
+const ghFake = { skip: process.platform === 'win32' && "Windows starts no .cmd fake for 'gh'" };
+test('the stranded entry point refuses in order before it creates any worktree', ghFake, (t) => {
 	const f = entryFixture(t);
 	const attemptPath = `actions/runs/${f.record.runId}/attempts/${f.record.attempt}`;
 	const artifactsPath = `actions/runs/${f.record.runId}/artifacts`;
@@ -632,17 +636,21 @@ test('the stranded entry point refuses in order before it creates any worktree',
 	result = f.invoke(['unknown']);
 	assert.match(result.stderr, /Usage/);
 });
-test('the stranded entry point refuses another toolchain before it installs anything', (t) => {
-	const f = entryFixture(t, { nvmrc: '1' });
-	const result = f.invoke(['prepare']);
-	assert.notEqual(result.status, 0);
-	assert.match(result.stderr, /toolchain differs/);
-	assert.equal(f.worktrees(), 2, 'the frozen worktree exists');
-	assert.deepEqual(
-		f.calls().filter((call) => call.tool === 'pnpm'),
-		[]
-	);
-});
+test(
+	'the stranded entry point refuses another toolchain before it installs anything',
+	ghFake,
+	(t) => {
+		const f = entryFixture(t, { nvmrc: '1' });
+		const result = f.invoke(['prepare']);
+		assert.notEqual(result.status, 0);
+		assert.match(result.stderr, /toolchain differs/);
+		assert.equal(f.worktrees(), 2, 'the frozen worktree exists');
+		assert.deepEqual(
+			f.calls().filter((call) => call.tool === 'pnpm'),
+			[]
+		);
+	}
+);
 test('an evidence approval has nothing to prepare', (t) => {
 	const f = entryFixture(t, {
 		approvalRecord: (head, intentDigest) => ({ ...approval, sourceRevision: head, intentDigest }),
