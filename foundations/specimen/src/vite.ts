@@ -1,4 +1,6 @@
+import { constants as fsConstants } from 'node:fs';
 import {
+	access,
 	copyFile,
 	lstat,
 	mkdir,
@@ -10,13 +12,25 @@ import {
 	stat,
 	writeFile,
 } from 'node:fs/promises';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
-import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import {
+	basename,
+	dirname,
+	extname,
+	isAbsolute,
+	join,
+	relative,
+	resolve,
+	sep,
+	win32,
+} from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
 	build,
 	createServer,
 	type FSWatcher,
+	isFileLoadingAllowed,
 	normalizePath,
 	type Plugin,
 	type Rolldown,
@@ -126,9 +140,11 @@ const CATALOG = '\0specimen-catalog';
  * The proposal's shell ceiling was 50,000. It moved to 52,000 in #1001 (49,793 bytes on the
  * fixtures), to 68,000 in #2042 (65,222 bytes on fixtures), and to 70,000 in #2037 after #2306's
  * portable gate validators and #2037's real-timer / lazy job-runtime hooks took the packed
- * native consumer shell to 68,248 bytes (67,790 on fixtures), restoring consumer-build margin.
+ * native consumer shell to 68,248 bytes (67,790 on fixtures), restoring consumer-build margin. It
+ * moved to 71,500 in #4035, whose remount wait for changes to settle took the fixtures' shell from
+ * 69,490 to 70,771 bytes; every bench module counts toward the shell however it loads.
  */
-const SHELL_BUDGET = 70_000;
+const SHELL_BUDGET = 71_500;
 /** The index and preview pages' own stylesheet, in minified UTF-8 bytes; a story's CSS is its own. */
 const STYLE_BUDGET = 8_000;
 /**
@@ -459,6 +475,129 @@ async function staticFile(
 	return undefined;
 }
 
+/** The prefix of Vite's URLs for a file by its absolute path. */
+const FS_PREFIX = '/@fs/';
+
+/**
+ * The file a raw `/@fs/` request names when Vite's own handler would look for it on the wrong
+ * drive, or `undefined`. On Windows Vite drops the drive from `/@fs/D:/…` and resolves the rest on
+ * the working directory's drive (#4159), so only a drive other than `cwd`'s needs Specimen's
+ * handler; a request on the same drive, a share or any other platform stays Vite's.
+ */
+export function crossDriveRawFile(
+	url: string,
+	cwd: string,
+	windows: boolean = process.platform === 'win32'
+): string | undefined {
+	if (!windows || !url.startsWith(FS_PREFIX)) return undefined;
+	let pathname: string;
+	try {
+		pathname = decodeURI(new URL(url, 'http://127.0.0.1').pathname);
+	} catch {
+		return undefined;
+	}
+	// The URL's own `..` can climb out of the prefix, as in `/@fs/../xD:/…`.
+	if (!pathname.startsWith(FS_PREFIX)) return undefined;
+	const named = pathname.slice(FS_PREFIX.length);
+	const drive = driveOf(named);
+	if (!drive || !/^[a-z]:\//i.test(named) || drive === driveOf(cwd)) return undefined;
+	// Resolved as Windows reads it, so a decoded `\` cannot climb past what `fs.allow` checks.
+	return win32.resolve(named).replaceAll('\\', '/');
+}
+
+/** A path's drive letter, lowercased, or `undefined` for one with none. */
+function driveOf(path: string): string | undefined {
+	return /^([a-z]):/i.exec(path)?.[1]?.toLowerCase();
+}
+
+/**
+ * Whether a segment of a Windows path ends in a dot or a space. Windows drops them when it opens
+ * the file, so `.env.` reads `.env`, past a deny list that matches names.
+ */
+function windowsAlias(file: string): boolean {
+	return file.split('/').some((segment) => /[. ]$/.test(segment));
+}
+
+type Middleware = (
+	req: IncomingMessage,
+	res: ServerResponse,
+	next: (error?: unknown) => void
+) => void;
+
+export interface RawFsDriveOptions {
+	/** Whether the server runs on Windows; the platform's, by default. */
+	windows?: boolean;
+	/** The working directory, whose drive Vite's own handler looks on. */
+	cwd?: () => string;
+	/** Where a requested file is on disk; the file itself, except in a test away from Windows. */
+	locate?: (file: string) => string;
+}
+
+/**
+ * Put Specimen's handler ahead of Vite's raw `/@fs/` one, for a file on a drive Vite would miss.
+ * It refuses what Vite's would, through Vite's own `fs.allow` and `fs.deny` check, applied to the
+ * path named and to the file a link resolves to, and a Windows alias that ends a name in a dot or
+ * a space: a refused file that exists is a 403. One that does not, or a directory, passes on, as
+ * with Vite's. Returns whether Vite's handler was found.
+ */
+export function keepRawFsDrive(
+	server: Pick<ViteDevServer, 'config' | 'middlewares'>,
+	options: RawFsDriveOptions = {}
+): boolean {
+	const entry = server.middlewares.stack.find(
+		(layer) => (layer.handle as { name?: string }).name === 'viteServeRawFsMiddleware'
+	);
+	if (!entry) return false;
+	const vite = entry.handle as Middleware;
+	const windows = options.windows ?? process.platform === 'win32';
+	const cwd = options.cwd ?? (() => process.cwd());
+	const locate = options.locate ?? ((file: string) => file);
+	const handle: Middleware = (req, res, next) => {
+		const file =
+			req.method === 'GET' || req.method === 'HEAD'
+				? crossDriveRawFile(req.url ?? '', cwd(), windows)
+				: undefined;
+		if (file === undefined) return vite(req, res, next);
+		const refuse = () => {
+			server.config.logger.error(
+				`The request "${file}" is outside the bench's serving allow list.`
+			);
+			res.statusCode = 403;
+			res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+			res.end("The file is outside the bench's serving allow list, or denied.");
+		};
+		void (async () => {
+			const local = locate(file);
+			// Vite's own order: a file it cannot read or a directory passes on, refused or not.
+			try {
+				if (!(await stat(local)).isFile()) return next();
+				await access(local, fsConstants.R_OK);
+			} catch {
+				return next();
+			}
+			if (windowsAlias(file) || !isFileLoadingAllowed(server.config, normalizePath(local)))
+				return refuse();
+			const target = normalizePath(await realpath(local));
+			if (!isFileLoadingAllowed(server.config, target)) return refuse();
+			const data = await readFile(target);
+			res.statusCode = 200;
+			res.setHeader(
+				'Content-Type',
+				STATIC_TYPES[extname(file).toLowerCase()] ?? 'application/octet-stream'
+			);
+			res.setHeader('Cache-Control', 'no-cache');
+			for (const [name, value] of Object.entries(server.config.server.headers ?? {}))
+				if (value !== undefined) res.setHeader(name, value);
+			res.end(req.method === 'HEAD' ? undefined : data);
+		})().catch(() => {
+			if (!res.headersSent) next();
+		});
+	};
+	Object.defineProperty(handle, 'name', { value: 'specimenServeRawFsMiddleware' });
+	entry.handle = handle as typeof entry.handle;
+	return true;
+}
+
 function portInUse(port: number, cause: unknown): SpecimenHostError {
 	const error: SpecimenHostError = new Error(
 		`Port ${port} is already in use`,
@@ -602,6 +741,25 @@ export async function startBenchServer(
 					}
 				);
 			});
+		},
+	};
+	const rawFsDrive: Plugin = {
+		name: 'afd-specimen-raw-fs-drive',
+		apply: 'serve',
+		// After Vite's own middlewares are in place, so its raw `/@fs/` handler can be found.
+		configureServer(devServer) {
+			return () => {
+				if (keepRawFsDrive(devServer) || process.platform !== 'win32') return;
+				// Only a project on another drive than the working directory needs the handler.
+				if (driveOf(resolve(config.root)) === driveOf(process.cwd())) return;
+				const error: SpecimenHostError = new Error(
+					"Vite's raw /@fs/ handler was not found, so a project on another drive than the working directory would not load its raw files"
+				);
+				error.code = 'VALIDATION_ERROR';
+				error.suggestion =
+					"Run from the project's drive, or install a Vite release Specimen supports (8.3)";
+				throw error;
+			};
 		},
 	};
 	const cachedDevMaps: Plugin = {
@@ -834,10 +992,11 @@ export async function startBenchServer(
 		},
 	};
 	const writes = optimizerWrites(root);
+	// A plugin's server hook can refuse the bench, after the project watcher has started.
 	const server = await createServer({
 		configFile: false,
 		root,
-		plugins: [plugin, compareServe, staticServe, cachedDevMaps, followProject],
+		plugins: [plugin, compareServe, staticServe, rawFsDrive, cachedDevMaps, followProject],
 		// The HTML references a virtual entry; scan its actual import roots before
 		// dynamic specimen loading can discover dependencies and reload the page.
 		optimizeDeps: {
@@ -860,6 +1019,10 @@ export async function startBenchServer(
 				deny: [...VITE_FS_DENY, '**/.specimen/**'],
 			},
 		},
+	}).catch(async (error: unknown) => {
+		await projectWatcher?.close();
+		await writes.dispose();
+		throw error;
 	});
 	try {
 		await server.listen();

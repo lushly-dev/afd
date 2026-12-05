@@ -116,7 +116,7 @@ describe('the build accounting', () => {
 		expect(report.categories.accessibility).toEqual({
 			bytes: report.categories.accessibility?.bytes,
 		});
-		expect(report.categories.shell?.budget).toBe(70_000);
+		expect(report.categories.shell?.budget).toBe(71_500);
 		// Nor interaction support's, almost all third-party helpers (#2633).
 		expect(report.categories.interaction).toEqual({ bytes: report.categories.interaction?.bytes });
 		expect(report.total.tripwire).toBe(2_700_000);
