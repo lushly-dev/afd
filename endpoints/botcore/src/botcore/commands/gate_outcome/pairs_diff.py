@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from botcore.commands.disk.steps import command
 from botcore.commands.gate_outcome.block import path_problem
 from botcore.commands.gate_outcome.evidence import digest_text
 from botcore.commands.gate_outcome.github import GitHub, NotFound, SourceUnreadable
@@ -360,16 +361,17 @@ def _rust_test_classification(
 
 def _git_run(root: Path, args: list[str]) -> str | None:
     try:
-        done = subprocess.run(  # noqa: S603 - fixed git executable with repo-local refs
-            ["git", *args],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=_GIT_TIMEOUT,
-            check=False,
-        )
+        with command("running git in", root, _GIT_TIMEOUT):
+            done = subprocess.run(  # noqa: S603 - fixed git executable with repo-local refs
+                ["git", *args],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=_GIT_TIMEOUT,
+                check=False,
+            )
     except (OSError, subprocess.TimeoutExpired):
         return None
     return done.stdout if done.returncode == 0 else None
@@ -488,13 +490,14 @@ def git_is_ancestor(root: Path, earlier: str, later: str) -> bool | None:
     if not (git_has_object(root, earlier) and git_has_object(root, later)):
         return None
     try:
-        done = subprocess.run(  # noqa: S603 - fixed git executable
-            ["git", "merge-base", "--is-ancestor", earlier, later],
-            cwd=root,
-            capture_output=True,
-            timeout=_GIT_TIMEOUT,
-            check=False,
-        )
+        with command("running git in", root, _GIT_TIMEOUT):
+            done = subprocess.run(  # noqa: S603 - fixed git executable
+                ["git", "merge-base", "--is-ancestor", earlier, later],
+                cwd=root,
+                capture_output=True,
+                timeout=_GIT_TIMEOUT,
+                check=False,
+            )
     except (OSError, subprocess.TimeoutExpired):
         return None
     if done.returncode == 0:

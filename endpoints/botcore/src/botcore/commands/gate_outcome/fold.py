@@ -31,7 +31,7 @@ import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from botcore.commands.disk.steps import doing
+from botcore.commands.disk.steps import doing, working
 from botcore.commands.gate_outcome.record import (
     RECORD_FILE,
     RULES,
@@ -216,6 +216,7 @@ def folded_lines(  # noqa: C901 - every line of a day
 
     groups: dict[tuple[str, str, str], list[tuple[int, dict]]] = {}
     for run_id, held in by_run(record).items():
+        working("folding the gate outcome record")
         latest = held[max(held)]
         day = day_of(latest["created"])
         if day in days:
@@ -225,6 +226,7 @@ def folded_lines(  # noqa: C901 - every line of a day
     for (day, workflow, event), runs in sorted(groups.items()):
         scan = Scan()
         for run_id, held in runs:
+            working("folding the gate outcome record")
             scan.add(record, run_id, held, None, None, set())
         tally = Tally(attempts, {}, set(), every=True)
         for latest, held in scan.finished:
@@ -301,6 +303,7 @@ def whole_days(record: Record, days: set[str]) -> dict[str, str]:
         if gaps(begun, begun + timedelta(days=1), listed):
             not_whole[day] = "not every moment of it was listed"
     for _run, held in by_run(record).items():
+        working("finding the days of the gate outcome record to fold")
         latest = held[max(held)]
         of = day_of(latest["created"])
         if of is None or of not in days or of in not_whole:
@@ -436,6 +439,7 @@ def fold_record(  # noqa: C901, PLR0912, PLR0913, PLR0915 - one fold, start to e
     first_kept = cutoff(now)
     latest: dict[int, dict] = {}
     for line in record.runs.values():
+        working("finding the days of the gate outcome record to fold")
         held = latest.get(line["run"])
         if held is None or line["attempt"] > held["attempt"]:
             latest[line["run"]] = line
@@ -495,6 +499,7 @@ def fold_record(  # noqa: C901, PLR0912, PLR0913, PLR0915 - one fold, start to e
     parsed: list[dict | None] = []
     run_day: dict[int, tuple[int, str | None]] = {}
     for text in raw:
+        working("folding the gate outcome record in", folder)
         try:
             read = checked(json.loads(text)) if text.strip() else None
         except ValueError:
@@ -525,6 +530,7 @@ def fold_record(  # noqa: C901, PLR0912, PLR0913, PLR0915 - one fold, start to e
     dropped_days: set[str] = set()
     dropped_paths = False
     for text, own in zip(raw, parsed, strict=True):
+        working("folding the gate outcome record in", folder)
         if own is not None and own["kind"] in RAW:
             day = run_day.get(own["run"], (0, None))[1]
             if day is not None and day in days:

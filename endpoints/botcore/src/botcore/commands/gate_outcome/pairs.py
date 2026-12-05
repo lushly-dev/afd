@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from botcore.commands.disk.steps import working
 from botcore.commands.gate_outcome.checks import HOUSEKEEPING, Known, check_id
 from botcore.commands.gate_outcome.github import (
     GitHub,
@@ -158,6 +159,7 @@ def _ci_observations(record: Record, known: Known | None) -> list[_Obs]:  # noqa
     }
     obs: list[_Obs] = []
     for run in record.runs.values():
+        working("reading the checks of CI runs")
         if run.get("status") != "completed":
             continue
         at_iso = run.get("started") or run.get("created")
@@ -250,6 +252,7 @@ def _local_observations(record: Record, known: Known | None) -> list[_Obs]:
     seen = observed_jobs(record)
     obs: list[_Obs] = []
     for ident, line in record.verifies.items():
+        working("reading the checks of local runs")
         if line.get("status") is None:
             continue
         started = parse_time(line.get("started"))
@@ -723,6 +726,7 @@ def build_ci_pairs(  # noqa: C901, PLR0912, PLR0913 - CI streak pairing entry po
 
     try:
         for idx_g, (gkey, items) in enumerate(ordered_groups):
+            working("pairing the failures and passes of CI runs")
             pr: int | None = gkey[3] if gkey[0] == "pr" else None
             streak: _Streak | None = None
             for obs in items:
@@ -833,6 +837,7 @@ def build_local_pairs(
     for _check, items in sorted(grouped.items()):
         open_streaks: list[_Streak] = []
         for obs in items:
+            working("pairing the failures and passes of local runs")
             matched_idx: int | None = None
             for idx in range(len(open_streaks) - 1, -1, -1):
                 if _same_local_lineage(root, open_streaks[idx], obs):
