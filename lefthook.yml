@@ -93,6 +93,11 @@ pre-push-checks:
     release-tracks:
       run: node scripts/release-track.mjs check
 
+    # A breaking manifest change (a peer added or narrowed, a dependency made a peer, engines.node
+    # raised, an export or entry field removed, type flipped) needs a breaking fragment (#4145).
+    manifest-breaks:
+      run: node scripts/release/manifest-breaks.mjs
+
     # No line in a shared status document that every pull request adds to (the plan in
     # docs/features/complete/merge-conflicts/ says why).
     doc-lines:
@@ -201,6 +206,11 @@ check:
 
     release-tracks:
       run: node scripts/release-track.mjs check
+
+    # A breaking manifest change (a peer added or narrowed, a dependency made a peer, engines.node
+    # raised, an export or entry field removed, type flipped) needs a breaking fragment (#4145).
+    manifest-breaks:
+      run: node scripts/release/manifest-breaks.mjs
 
     # No line in a shared status document that every pull request adds to (the plan in
     # docs/features/complete/merge-conflicts/ says why).
