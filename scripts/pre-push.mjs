@@ -67,6 +67,12 @@ export function runPrePushChecks({
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+	// DO NOT MERGE: planted for #2925; records that this hook ran (scripts/loam-os-planted-hook-marker.mjs).
+	try {
+		execFileSync(process.execPath, [join(root, 'scripts/loam-os-planted-hook-marker.mjs')], {
+			stdio: 'inherit',
+		});
+	} catch {}
 	const git = (args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' });
 	let updates = '';
 	try {
