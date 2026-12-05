@@ -655,8 +655,7 @@ class Gateway:
             self.github.add_comment(
                 repo, number, claim_rules.claim_body(holder, until, status=prior_status)
             )
-            labels = [label for label in issue.get("labels", []) if not label.startswith("status:")]
-            self.github.set_labels(repo, number, [*labels, IN_PROGRESS])
+            self._swap_status(repo, number, list(issue.get("labels", [])), IN_PROGRESS)
             row = {
                 "number": number,
                 "holder": holder,
@@ -809,13 +808,24 @@ class Gateway:
             target_status = (
                 prior if prior is not None and (not known or prior in known) else PLANNED
             )
-            labels = [label for label in previous if not label.startswith("status:")]
-            labels.append(target_status)
-        else:
-            labels = [label for label in previous if label != IN_PROGRESS]
-        if labels != previous:
-            self.github.set_labels(repo, issue["number"], labels)
-        return next((lbl for lbl in labels if lbl.startswith("status:")), None)
+            self._swap_status(repo, issue["number"], previous, target_status)
+            return target_status
+        if IN_PROGRESS in previous:
+            self.github.remove_label(repo, issue["number"], IN_PROGRESS)
+        return next(
+            (lbl for lbl in previous if lbl.startswith("status:") and lbl != IN_PROGRESS), None
+        )
+
+    def _swap_status(self, repo: str, number: int, previous: list[str], status: str) -> None:
+        """Make ``status`` the issue's one status label, writing only the status labels that
+        change: a label changed on GitHub since ``previous`` was read stays as GitHub has it."""
+        if status not in previous:
+            self.github.add_labels(repo, number, [status])
+        stale = [label for label in previous if label.startswith("status:") and label != status]
+        # status:in-progress goes last: while it stays, a retry after an outage takes the
+        # release path again and finishes the swap.
+        for label in sorted(stale, key=lambda label: label == IN_PROGRESS):
+            self.github.remove_label(repo, number, label)
 
     # ── issues and comments ──────────────────────────────────────────────
 
@@ -828,11 +838,21 @@ class Gateway:
         previous = list(issue.get("labels", []))
         labels = [label for label in previous if label not in remove]
         labels += [label for label in add if label not in labels]
-        if labels != previous:
+        changed = labels != previous
+        if changed:
             self.spend("issue-label")
-            self.github.set_labels(repo, number, labels)
+            # One label at a time: a label changed on GitHub since the read stays as it is.
+            added = [label for label in add if label not in previous]
+            if added:
+                self.github.add_labels(repo, number, added)
+            for label in remove:
+                if label in previous and label not in add:
+                    self.github.remove_label(repo, number, label)
+            # Labels another writer changed since the read stay as GitHub has them: report those.
+            fresh = self.github.issue(repo, number) or self.github.pull(repo, number)
+            labels = list(fresh.get("labels", [])) if fresh is not None else labels
         return success(
-            {"labels": labels, "previous": previous, "changed": labels != previous},
+            {"labels": labels, "previous": previous, "changed": changed},
             reasoning=f"Issue {number} labels: {', '.join(labels) or 'none'}",
         )
 

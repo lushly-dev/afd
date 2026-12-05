@@ -185,6 +185,8 @@ describe('parseReport', () => {
 			[
 				'```text',
 				'PRAISE scripts/a.mjs:1 — tidy.',
+				'PRAISE scripts/a.mjs:2 — a class on praise records nothing. Class: other',
+				'- **PRAISE:** scripts/a.mjs:3 — bold praise. Class: logic',
 				'BLOCKERS: none.',
 				'IMPROVEMENT: none',
 				'IMPROVEMENT: none found.',
@@ -231,6 +233,7 @@ describe('parseReport', () => {
 			/names a class but does not start/,
 		],
 		['Blocker scripts/a.mjs:42 — inverted. Class: logic', /names a class but does not start/],
+		['PRAISEWORTHY scripts/a.mjs:42 — inverted. Class: logic', /names a class but does not start/],
 		['BLOCKER scripts/a.mjs:12 — inverted.', /does not end with "Class: <class>"/],
 		[
 			'BLOCKER scripts/a.mjs:12 — inverted. Class: logik',

@@ -18,6 +18,7 @@ from botcore_factory.gateway.state import GatewayState, read_journal
 FIXTURES = REPO_ROOT / "docs/features/active/factory-gateway/scenarios/fixtures"
 REPO = "example-org/example-repo"
 HOLDER = {"branch": "fix/parser", "machine": "workstation"}
+IN_PROGRESS_LABEL = "status:in-progress"
 PR47_HEAD = "6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c"
 PR44_HEAD = "c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6"
 
@@ -55,6 +56,23 @@ def run(tmp_path):
     return make
 
 
+def drop_first_label_write(github, monkeypatch) -> None:
+    """Make the first of ``github``'s label writes fail as an outage that may have been sent."""
+    from botcore_factory.gateway.github import GitHubUnavailable
+
+    failed = {"once": False}
+    for name in ("add_labels", "remove_label"):
+        real = getattr(github, name)
+
+        def drop_once(repo, number, labels, real=real):
+            if not failed["once"]:
+                failed["once"] = True
+                raise GitHubUnavailable("label write dropped", sent=True)
+            return real(repo, number, labels)
+
+        monkeypatch.setattr(github, name, drop_once)
+
+
 # ── Routes ──────────────────────────────────────────────────────────────
 
 
@@ -83,6 +101,134 @@ def test_a_session_claims_and_releases_and_writes_nothing_else(run):
         "session", "issue-release", repo=REPO, number=101, holder=HOLDER, reason="done"
     )
     assert released.success and released.data["changed"] is True
+
+
+def edit_at_first_label_write(monkeypatch, number: int, change) -> None:
+    """Apply ``change`` to issue ``number``'s labels on the fake just before the first label
+    write of any kind lands, after every read the command made."""
+    done = {"once": False}
+    for name in ("set_labels", "add_labels", "remove_label"):
+        real = getattr(FakeGitHub, name)
+
+        def write(self, repo, target, labels, real=real):
+            if not done["once"]:
+                done["once"] = True
+                with self._write(repo) as data:
+                    issue = self._issue(data, number)
+                    issue["labels"] = change(issue["labels"])
+            return real(self, repo, target, labels)
+
+        monkeypatch.setattr(FakeGitHub, name, write)
+
+
+@pytest.mark.parametrize("command", ["issue-claim", "issue-release", "pr-merge", "issue-label"])
+def test_claim_and_release_write_only_the_status_labels_they_change(run, monkeypatch, command):
+    """A label removed or added on GitHub after the command read the issue and before its
+    write stays as GitHub has it: the command writes only the status labels it swaps. A cell's
+    claim at cell-register is the issue-label call."""
+    gateway = run()
+    gateway.edit(
+        lambda d: next(i for i in d["issues"] if i["number"] == 103)["labels"].append(
+            "intake:accepted"
+        )
+    )
+    holder = {"branch": "fix/perf", "machine": "workstation"}
+    if command in ("issue-release", "pr-merge"):
+        assert gateway("lane", "issue-claim", repo=REPO, numbers=[103], holder=holder).success
+    if command == "pr-merge":
+        gateway.edit(
+            lambda d: next(p for p in d["pullRequests"] if p["number"] == 44).update(
+                branch="fix/perf", closes=[103]
+            )
+        )
+        assert gateway(
+            "lane", "verification-record", repo=REPO, head=PR44_HEAD, result="passed", summary="ok"
+        ).success
+
+    edit_at_first_label_write(
+        monkeypatch,
+        103,
+        lambda labels: [x for x in labels if x != "intake:accepted"] + ["priority:p1"],
+    )
+    if command == "issue-label":
+        result = gateway(
+            "foreman",
+            "issue-label",
+            repo=REPO,
+            number=103,
+            add=[IN_PROGRESS_LABEL],
+            remove=["status:triage"],
+        )
+    elif command == "issue-claim":
+        result = gateway("lane", "issue-claim", repo=REPO, numbers=[103], holder=holder)
+    elif command == "issue-release":
+        result = gateway(
+            "lane", "issue-release", repo=REPO, number=103, holder=holder, reason="done"
+        )
+    else:
+        result = gateway("lane", "pr-merge", repo=REPO, number=44, head=PR44_HEAD)
+    assert result.success, result.error
+
+    labels = next(i for i in gateway.github()["issues"] if i["number"] == 103)["labels"]
+    assert "intake:accepted" not in labels
+    assert "priority:p1" in labels
+    assert (IN_PROGRESS_LABEL in labels) is (command in ("issue-claim", "issue-label"))
+    if command == "issue-label":
+        # The answer is the labels as GitHub holds them after the write, the other edit included.
+        assert sorted(result.data["labels"]) == sorted(labels)
+
+
+def test_an_interrupted_claim_or_release_is_finished_by_its_retry(run, monkeypatch):
+    """A claim or release writes its status labels one at a time. An outage after the first
+    write leaves status:in-progress where a retry finds it, and the retry ends with one status."""
+    gateway = run()
+    holder = {"branch": "fix/perf", "machine": "workstation"}
+
+    def statuses() -> list[str]:
+        issue = next(i for i in gateway.github()["issues"] if i["number"] == 103)
+        return sorted(x for x in issue["labels"] if x.startswith("status:"))
+
+    # Claim: status:in-progress is added, then the removal of status:triage is dropped.
+    drop_label_write(FakeGitHub, monkeypatch, "remove_label")
+    claimed = gateway("lane", "issue-claim", repo=REPO, numbers=[103], holder=holder)
+    assert claimed.error.code == "GITHUB_UNAVAILABLE"
+    assert statuses() == [IN_PROGRESS_LABEL, "status:triage"]
+    monkeypatch.undo()
+    assert gateway("lane", "issue-claim", repo=REPO, numbers=[103], holder=holder).success
+    assert statuses() == [IN_PROGRESS_LABEL]
+
+    # Release with a second status added while held: status:triage is restored, the removal of
+    # status:blocked goes through, and the removal of status:in-progress, last, is dropped.
+    gateway.edit(
+        lambda d: next(i for i in d["issues"] if i["number"] == 103)["labels"].append(
+            "status:blocked"
+        )
+    )
+    drop_label_write(FakeGitHub, monkeypatch, "remove_label", skip=1)
+    released = gateway("lane", "issue-release", repo=REPO, number=103, holder=holder, reason="done")
+    assert released.error.code == "GITHUB_UNAVAILABLE"
+    assert IN_PROGRESS_LABEL in statuses()
+    monkeypatch.undo()
+    retried = gateway("lane", "issue-release", repo=REPO, number=103, holder=holder, reason="done")
+    assert retried.success and retried.data["changed"] is True
+    assert statuses() == ["status:triage"]
+    assert retried.data["record"]["label"] == "status:triage"
+
+
+def drop_label_write(target, monkeypatch, name: str, skip: int = 0) -> None:
+    """Make call ``skip + 1`` of ``target.name`` fail as an outage that may have been sent."""
+    from botcore_factory.gateway.github import GitHubUnavailable
+
+    real = getattr(target, name)
+    calls = {"n": 0}
+
+    def drop(self, repo, number, labels):
+        calls["n"] += 1
+        if calls["n"] == skip + 1:
+            raise GitHubUnavailable("label write dropped", sent=True)
+        return real(self, repo, number, labels)
+
+    monkeypatch.setattr(target, name, drop)
 
 
 def test_only_the_owner_may_release_by_force(run):
@@ -405,8 +551,8 @@ def test_enqueue_already_merged_clears_claim_and_in_progress_label(run, monkeypa
 
 
 def test_pr_merge_retry_finishes_label_cleanup_after_transient_label_failure(run, monkeypatch):
-    """If set_labels fails after merge_pull and add_comment succeed, retrying pr-merge clears
-    the leftover status:in-progress label instead of answering changed: false."""
+    """If the label write fails after merge_pull and add_comment succeed, retrying pr-merge
+    clears the leftover status:in-progress label instead of answering changed: false."""
     from botcore_factory.gateway.github import GitHubUnavailable
 
     gateway = run()
@@ -421,19 +567,19 @@ def test_pr_merge_retry_finishes_label_cleanup_after_transient_label_failure(run
         "lane", "verification-record", repo=REPO, head=PR44_HEAD, result="passed", summary="ok"
     ).success
 
-    real_set_labels = FakeGitHub.set_labels
+    real_remove_label = FakeGitHub.remove_label
 
-    def fail_once(self, repo, number, labels):
+    def fail_once(self, repo, number, label):
         raise GitHubUnavailable("503 while clearing labels")
 
-    monkeypatch.setattr(FakeGitHub, "set_labels", fail_once)
+    monkeypatch.setattr(FakeGitHub, "remove_label", fail_once)
     first = gateway("lane", "pr-merge", repo=REPO, number=44, head=PR44_HEAD)
     assert first.error.code == "GITHUB_UNAVAILABLE" and first.error.retryable is True
     # Merge and release comment landed, but status:in-progress is still on the closed issue.
     partial = gateway("lane", "issue-get", repo=REPO, number=103).data
     assert partial["state"] == "closed" and "status:in-progress" in partial["labels"]
 
-    monkeypatch.setattr(FakeGitHub, "set_labels", real_set_labels)
+    monkeypatch.setattr(FakeGitHub, "remove_label", real_remove_label)
     retried = gateway("lane", "pr-merge", repo=REPO, number=44, head=PR44_HEAD)
     assert retried.success and retried.data == {
         "state": "merged",
@@ -3261,7 +3407,6 @@ def test_release_retry_clears_in_progress_when_only_expired_standing_claim_remai
     """Astra Pass 6 B4: if the label write fails after the last live holder posts its release
     comment, retrying the release clears status:in-progress even when an expired standing claim
     remains on the issue."""
-    from botcore_factory.gateway.github import GitHubUnavailable
 
     gw = _two_legacy_claims_harness(tmp_path)
     # Renew fix/a via the gateway with a short lease (1h -> expires 11:00) while legacy fix/b
@@ -3279,17 +3424,8 @@ def test_release_retry_clears_in_progress_when_only_expired_standing_claim_remai
     with gw.raw_github._write(gw.repo) as data:
         data["now"] = "2030-01-01T12:00:00Z"
 
-    # Interrupt set_labels once right after fix/b's release comment is posted.
-    real_set_labels = gw.raw_github.set_labels
-    failed_once = {"done": False}
-
-    def fail_labels_once(repo, number, labels):
-        if not failed_once["done"]:
-            failed_once["done"] = True
-            raise GitHubUnavailable("label write dropped", sent=True)
-        return real_set_labels(repo, number, labels)
-
-    monkeypatch.setattr(gw.raw_github, "set_labels", fail_labels_once)
+    # Interrupt the first label write once right after fix/b's release comment is posted.
+    drop_first_label_write(gw.raw_github, monkeypatch)
     args_b = {
         "repo": gw.repo,
         "number": 850,
@@ -3359,8 +3495,6 @@ def test_release_replay_breaks_same_second_timestamp_ties_by_comment_order(tmp_p
     while same-second release followed by a later claim preserves status:in-progress."""
     from gateway_test_helper import FakeGatewayHarness
 
-    from botcore_factory.gateway.github import GitHubUnavailable
-
     # Case 1: same-second expired claim (earlier comment) THEN release (later comment) with
     # interrupted label write -> retry MUST clear status:in-progress to status:planned.
     gw1 = FakeGatewayHarness(
@@ -3397,16 +3531,7 @@ def test_release_replay_breaks_same_second_timestamp_ties_by_comment_order(tmp_p
             ],
         },
     )
-    real_labels = gw1.raw_github.set_labels
-    failed = {"once": False}
-
-    def drop_labels_once(repo, number, labels):
-        if not failed["once"]:
-            failed["once"] = True
-            raise GitHubUnavailable("label write dropped", sent=True)
-        return real_labels(repo, number, labels)
-
-    monkeypatch.setattr(gw1.raw_github, "set_labels", drop_labels_once)
+    drop_first_label_write(gw1.raw_github, monkeypatch)
     rel_cur = {
         "repo": gw1.repo,
         "number": 891,

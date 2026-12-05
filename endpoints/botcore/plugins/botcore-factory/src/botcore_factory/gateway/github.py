@@ -77,6 +77,9 @@ class GitHub(Protocol):
     def pulls(self, repo: str) -> list[dict[str, Any]]: ...
     def repo_labels(self, repo: str) -> list[str]: ...
     def set_labels(self, repo: str, number: int, labels: list[str]) -> None: ...
+    # One label at a time, so a label changed on GitHub since the last read is left as it is.
+    def add_labels(self, repo: str, number: int, labels: list[str]) -> None: ...
+    def remove_label(self, repo: str, number: int, label: str) -> None: ...
     def set_assignees(self, repo: str, number: int, assignees: list[str]) -> None: ...
     def add_assignees(self, repo: str, number: int, assignees: list[str]) -> list[str]: ...
     def comments(self, repo: str, number: int) -> list[dict[str, Any]]: ...
@@ -467,6 +470,21 @@ class FakeGitHub:
             if target is None:
                 raise KeyError(f"unknown issue or pull request #{number}")
             target["labels"] = list(labels)
+
+    def add_labels(self, repo: str, number: int, labels: list[str]) -> None:
+        with self._write(repo) as data:
+            target = self._issue(data, number) or self._pull(data, number)
+            if target is None:
+                raise KeyError(f"unknown issue or pull request #{number}")
+            current = target.setdefault("labels", [])
+            current.extend(label for label in labels if label not in current)
+
+    def remove_label(self, repo: str, number: int, label: str) -> None:
+        with self._write(repo) as data:
+            target = self._issue(data, number) or self._pull(data, number)
+            if target is None:
+                raise KeyError(f"unknown issue or pull request #{number}")
+            target["labels"] = [lbl for lbl in target.get("labels", []) if lbl != label]
 
     def set_assignees(self, repo: str, number: int, assignees: list[str]) -> None:
         with self._write(repo) as data:

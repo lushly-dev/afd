@@ -524,6 +524,17 @@ class GitHubApp:
     def set_labels(self, repo: str, number: int, labels: list[str]) -> None:
         self._call("PUT", f"/repos/{repo}/issues/{number}/labels", json={"labels": list(labels)})
 
+    def add_labels(self, repo: str, number: int, labels: list[str]) -> None:
+        self._call("POST", f"/repos/{repo}/issues/{number}/labels", json={"labels": list(labels)})
+
+    def remove_label(self, repo: str, number: int, label: str) -> None:
+        # 404: the label is not on the issue (or not defined), which is the state asked for.
+        self._call(
+            "DELETE",
+            f"/repos/{repo}/issues/{number}/labels/{quote(label, safe='')}",
+            none=(404,),
+        )
+
     def set_assignees(self, repo: str, number: int, assignees: list[str]) -> None:
         self._call("PATCH", f"/repos/{repo}/issues/{number}", json={"assignees": list(assignees)})
 

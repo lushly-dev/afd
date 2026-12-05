@@ -426,16 +426,14 @@ def _release_on_merge(gw: Gateway, repo: str, pull: dict[str, Any], *, spend: bo
             gw.github.add_comment(repo, number, claim_rules.release_body(record.holder(), reason))
             issue = gw.github.issue(repo, number)
             if issue is not None and IN_PROGRESS in issue.get("labels", []):
-                labels = [label for label in issue["labels"] if label != IN_PROGRESS]
-                gw.github.set_labels(repo, number, labels)
+                gw.github.remove_label(repo, number, IN_PROGRESS)
         elif isinstance(record, Release) and record.branch == branch:
             issue = gw.github.issue(repo, number)
             if issue is not None and IN_PROGRESS in issue.get("labels", []):
                 if spend and not changed:
                     gw.spend("pr-merge")
                 changed = True
-                labels = [label for label in issue["labels"] if label != IN_PROGRESS]
-                gw.github.set_labels(repo, number, labels)
+                gw.github.remove_label(repo, number, IN_PROGRESS)
     return changed
 
 
