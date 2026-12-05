@@ -27,8 +27,13 @@ CLOSING_KEYWORD = re.compile(
 #: a fragment or an escape.
 _BAD_REF = re.compile(r"(\.\.|//|@\{|[\x00-\x20~^:?*\[\\\x7f#%]|\.lock(?:/|$)|/\.|^\.|/$|\.$)")
 
+#: A stateless GitHub App installation token: ghs_ and a JWT, about 520 characters with two
+#: dots. Asking for the dots keeps a name such as ghp_build-notes from reading as a token, and
+#: the bounds keep Python's backtracking linear on a long run of ghs_- with no dot.
+STATELESS_GITHUB_TOKEN = r"ghs_[A-Za-z0-9_-]{1,255}\.[A-Za-z0-9_-]{1,2048}\.[A-Za-z0-9_-]{1,2048}"
+
 BUILT_IN_RULES: dict[str, str] = {
-    "github-token": r"\bgh[pousr]_[A-Za-z0-9]{36,}\b",
+    "github-token": rf"\b(?:{STATELESS_GITHUB_TOKEN}|gh[pousr]_[A-Za-z0-9]{{36,}}\b)",
     "github-fine-grained-token": r"\bgithub_pat_[A-Za-z0-9_]{22,}\b",
     "aws-access-key": r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b",
     "slack-token": r"\bxox[abprs]-[A-Za-z0-9-]{10,}\b",

@@ -845,7 +845,13 @@ def test_only_allowed_variables_are_set_and_the_old_value_returned(run):
 
 @pytest.mark.parametrize(
     "secret",
-    ["ghp_" + "a" * 36, "AKIA" + "B" * 16, "-----BEGIN RSA PRIVATE KEY-----"],
+    [
+        "ghp_" + "a" * 36,
+        # A stateless installation token: a JWT of about 520 characters with dots and dashes.
+        "ghs_1234567_eyJ" + "A" * 60 + ".eyJ" + "b_" * 150 + "." + "c-d" * 45,
+        "AKIA" + "B" * 16,
+        "-----BEGIN RSA PRIVATE KEY-----",
+    ],
 )
 def test_built_in_secret_rules_refuse_before_any_write(run, secret, tmp_path):
     gateway = run()
@@ -860,6 +866,32 @@ def test_built_in_secret_rules_refuse_before_any_write(run, secret, tmp_path):
     assert entry.result == {"success": False, "error": {"code": "SECRET_IN_BODY"}}
     assert entry.actor.id == "lane@workstation"
     assert secret not in json.dumps(entry.input) + json.dumps(entry.result)
+
+
+def test_the_github_token_rule_stays_fast_on_a_long_run_with_no_dots():
+    # Unbounded ghs_ segments made Python retry the branch from every ghs_ to the end of the
+    # run, so the time grew with the square of the length: 1.5 to 10 s for 64 KiB, the
+    # gateway's default bodyMaxBytes, and 16 times that for this 256 KiB. Bounded, it takes
+    # milliseconds, so a second is a wide margin for a loaded machine and none for a fast one.
+    import re
+    import time
+
+    from botcore_factory.gateway.secrets import BUILT_IN_RULES
+
+    rule = re.compile(BUILT_IN_RULES["github-token"])
+    text = "ghs_-" * 52428
+    started = time.perf_counter()
+    assert rule.search(text) is None
+    assert time.perf_counter() - started < 1.0
+
+
+def test_an_identifier_with_a_token_prefix_and_no_dots_is_not_a_secret(run):
+    # The stateless-token branch asks for a JWT's two dots, so prose naming a ghp_ identifier
+    # with dashes still posts.
+    gateway = run()
+    body = "see ghp_build-and-release-notes-for-the-gateway-example."
+    result = gateway("lane", "issue-create", repo=REPO, title="Notes", body=body)
+    assert result.success, result.error
 
 
 # ── Claims between commands ─────────────────────────────────────────────

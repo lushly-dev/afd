@@ -39,6 +39,7 @@ from botcore_factory.gateway.github import (
     HeadMoved,
     MergeMethodNotAllowed,
 )
+from botcore_factory.gateway.secrets import STATELESS_GITHUB_TOKEN
 from botcore_factory.private_files import (
     read_private_file_mtime as read_private_file_mtime,
 )
@@ -1067,7 +1068,12 @@ def _rate_limited(response: httpx.Response) -> bool:
 
 
 def _redact(text: str) -> str:
-    return re.sub(r"(Authorization: Basic )\S+|ghs_[A-Za-z0-9]+", r"\1[redacted]", text)
+    # A classic token is 36 alphanumerics after its prefix.
+    return re.sub(
+        rf"(Authorization: Basic )\S+|{STATELESS_GITHUB_TOKEN}|gh[pousr]_[A-Za-z0-9]+",
+        r"\1[redacted]",
+        text,
+    )
 
 
 def _epoch(stamp: str) -> float:

@@ -1698,3 +1698,20 @@ def test_one_label_is_added_or_removed_without_writing_the_rest(github):
     assert removed.url.raw_path.decode().endswith("/labels/status%3Aplanned")
     assert missing.url.raw_path.decode().endswith("/labels/status%3Atriage")
     assert not any(request.method == "PUT" for request in mock.requests)
+
+
+STATELESS_TOKEN = "ghs_1234567_eyJ" + "A" * 60 + ".eyJ" + "b_" * 150 + "." + "c-d" * 45
+
+
+@pytest.mark.parametrize(
+    "token",
+    [STATELESS_TOKEN, *(f"gh{kind}_" + "a1" * 18 for kind in "pousr")],
+)
+def test_redact_hides_a_whole_github_token_in_a_remote_url(token):
+    """GitHub's stateless installation tokens are JWTs of about 520 characters with dots and
+    dashes; a pattern that stopped at the first underscore left the rest of the token in the
+    error. Classic tokens of every prefix are hidden too."""
+    from botcore_factory.gateway.github_app import _redact
+
+    text = f"fatal: https://x-access-token:{token}@github.com/o/r.git denied."
+    assert _redact(text) == "fatal: https://x-access-token:[redacted]@github.com/o/r.git denied."
