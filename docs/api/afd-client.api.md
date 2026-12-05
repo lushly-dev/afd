@@ -17,6 +17,10 @@ export interface ClientStatus {
 	reconnectAttempts: number;
 	pendingRequests: number;
 }
+export interface ClientStreamOptions extends StreamOptions {
+	meta?: Record<string, unknown>;
+	confirm?: readonly string[];
+}
 export interface CommandDefinition {
 	name: string;
 	description: string;
@@ -219,6 +223,10 @@ export interface LoadingResultState<T = unknown> {
 	readonly previous?: SettledResultState<T>;
 }
 export const MODERN_PROTOCOL_VERSION: '2026-07-28';
+export interface McpAuthProvider {
+	token(): Promise<string | undefined>;
+	onUnauthorized?(context: McpUnauthorizedContext): Promise<void>;
+}
 export class McpClient extends McpClientEventEmitter {
 	constructor(config: McpClientConfig);
 	connect(): Promise<McpInitializeResult>;
@@ -237,7 +245,9 @@ export class McpClient extends McpClientEventEmitter {
 	batch<T = unknown>(commands: BatchCommand[], options?: BatchOptions): Promise<BatchResult<T>>;
 	pipe<T = unknown>(stepsOrRequest: PipelineStep[] | PipelineRequest, options?: PipelineOptions): Promise<PipelineResult<T>>;
 	stream<T = unknown>(name: string, args?: Record<string, unknown>, options?: StreamOptions): AsyncGenerator<StreamChunk<T>, void, unknown>;
+	stream<T = unknown>(name: string, args?: Record<string, unknown>, options?: ClientStreamOptions): AsyncGenerator<StreamChunk<T>, void, unknown>;
 	streamWithCallbacks<T = unknown>(name: string, args: Record<string, unknown> | undefined, callbacks: StreamCallbacks<T>, options?: StreamOptions): Promise<void>;
+	streamWithCallbacks<T = unknown>(name: string, args: Record<string, unknown> | undefined, callbacks: StreamCallbacks<T>, options?: ClientStreamOptions): Promise<void>;
 	request<T = unknown>(method: string, params?: Record<string, unknown>, options?: RequestOptions): Promise<T>;
 }
 export interface McpClientConfig {
@@ -257,6 +267,8 @@ export interface McpClientConfig {
 	maxReconnectDelay?: number;
 	maxStreamEventSize?: number;
 	headers?: Record<string, string>;
+	authProvider?: McpAuthProvider;
+	fetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 	debug?: boolean;
 }
 export interface McpClientEvents {
@@ -299,6 +311,11 @@ export interface McpToolCallResult {
 	isError?: boolean;
 }
 export type McpTransportType = 'sse' | 'streamable-http' | 'http' | 'direct';
+export interface McpUnauthorizedContext {
+	response: Response;
+	serverUrl: URL;
+	fetchFn: (url: string | URL, init?: RequestInit) => Promise<Response>;
+}
 export interface NormalizeResultOptions<T = unknown> {
 	isEmpty?: (data: T | undefined, result: CommandResult<T>) => boolean;
 	previous?: SettledResultState<T | undefined>;
@@ -416,6 +433,7 @@ export interface StreamableHttpTransportOptions {
 	tasks?: boolean;
 	rawToolsList?: boolean;
 	fetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+	authProvider?: McpAuthProvider;
 }
 export interface TaskInfo {
 	taskId: string;
@@ -659,6 +677,10 @@ export interface ElicitationResponse {
 	content?: Record<string, string | number | boolean | string[]>;
 }
 export const MODERN_PROTOCOL_VERSION: '2026-07-28';
+export interface McpAuthProvider {
+	token(): Promise<string | undefined>;
+	onUnauthorized?(context: McpUnauthorizedContext): Promise<void>;
+}
 export interface McpInitializeResult {
 	protocolVersion: string;
 	capabilities: McpServerCapabilities;
@@ -695,6 +717,11 @@ export interface McpToolCallResult {
 	structuredContent?: unknown;
 	isError?: boolean;
 }
+export interface McpUnauthorizedContext {
+	response: Response;
+	serverUrl: URL;
+	fetchFn: (url: string | URL, init?: RequestInit) => Promise<Response>;
+}
 export interface ServerContract {
 	readonly version: string;
 	readonly profiles: Readonly<Record<string, ServerContractProfile>>;
@@ -726,6 +753,7 @@ export interface StreamableHttpTransportOptions {
 	tasks?: boolean;
 	rawToolsList?: boolean;
 	fetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+	authProvider?: McpAuthProvider;
 }
 export interface Transport {
 	connect(signal?: AbortSignal): Promise<void>;

@@ -31,4 +31,10 @@ export {
 	type StreamableHttpTransportOptions,
 } from './streamable-http-transport.js';
 export type { Transport } from './transport.js';
-export type { ElicitationHandler, ElicitationRequest, ElicitationResponse } from './types.js';
+export type {
+	ElicitationHandler,
+	ElicitationRequest,
+	ElicitationResponse,
+	McpAuthProvider,
+	McpUnauthorizedContext,
+} from './types.js';

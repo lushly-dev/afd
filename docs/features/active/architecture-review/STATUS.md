@@ -51,6 +51,8 @@ These keep their own work; this review only cross-references them.
 
 - [#1927](https://github.com/lushly-dev/afd/issues/1927) mcp: { version, profiles } advertised on server/discover and initialize by all four languages
 
+- [#4184](https://github.com/lushly-dev/afd/issues/4184) spec: the active context on /rpc, /batch and /stream without a session, with /stream conformance cases (from #1749's review)
+
 ### TypeScript core and server
 
 - [#1743](https://github.com/lushly-dev/afd/issues/1743) server: one admission pipeline for every TypeScript lane; merged in #2652
@@ -67,7 +69,7 @@ These keep their own work; this review only cross-references them.
 
 ### TypeScript packages around the core
 
-- [#1749](https://github.com/lushly-dev/afd/issues/1749) client and cli: _meta on calls, an authorization provider, and the session on streams
+- [#1749](https://github.com/lushly-dev/afd/issues/1749) client and cli: _meta on calls, an authorization provider, and the session on streams; in branch t3/resume-core-issues
 
 - [#1750](https://github.com/lushly-dev/afd/issues/1750) client: a single call() with an unknown write outcome returns OUTCOME_UNKNOWN, not retryable; merged in #2308
 
@@ -92,6 +94,8 @@ These keep their own work; this review only cross-references them.
 - [#1759](https://github.com/lushly-dev/afd/issues/1759) python: move the multi-language linter (lushx_ext) out of the runtime wheel
 
 - [#1760](https://github.com/lushly-dev/afd/issues/1760) python: per-call schema work cached, one result rule for raw returns, one telemetry type; merged in #2646
+
+- [#4183](https://github.com/lushly-dev/afd/issues/4183) python: client and CLI request _meta, a token provider, and stream meta and confirm (parity with #1749)
 
 ### Rust
 

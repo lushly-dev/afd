@@ -29,6 +29,7 @@ export type {
 	ServerContractProfile,
 } from '@lushly-dev/afd-core';
 export {
+	type ClientStreamOptions,
 	createClient,
 	McpClient,
 	type RequestOptions,
@@ -120,9 +121,11 @@ export type {
 	ElicitationHandler,
 	ElicitationRequest,
 	ElicitationResponse,
+	McpAuthProvider,
 	McpClientConfig,
 	McpClientEvents,
 	McpTransportType,
+	McpUnauthorizedContext,
 	PendingRequest,
 	ProtocolMode,
 	TaskInfo,

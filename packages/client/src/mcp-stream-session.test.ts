@@ -84,6 +84,7 @@ async function collect(url: string, session: HttpTransport, slot: 'a' | 'b') {
 	const chunks: StreamChunk[] = [];
 	for await (const chunk of streamOverHttp({
 		url: `${url}/stream/item-get`,
+		serverUrl: `${url}/message`,
 		args: { slot },
 		headers: {},
 		session,
