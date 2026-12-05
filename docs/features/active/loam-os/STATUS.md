@@ -722,7 +722,35 @@ The two that failed held three tests, none a network fault:
   (likely `ETXTBSY` under parallel tests).
 
 So no step fails for the image or the network. A run with every step passing still waits on those
-three tests, or on a host with nothing else running.
+three tests, or on a host with nothing else running. (Superseded 2026-12-02: all three passed in
+[the run with a pass line](#2026-12-02-the-run-with-a-pass-line), which failed one other test.)
+
+### 2026-12-02: the run with a pass line
+
+The same machine, host and image as [the rerun](#2026-11-30-the-rerun-on-3483s-image), `real_validate`
+at `main`'s `34d1b0a9d`, which has [#3673](https://github.com/lushly-dev/afd/pull/3673)'s
+`passLine` and [#3745](https://github.com/lushly-dev/afd/pull/3745)'s fix for
+[#3618](https://github.com/lushly-dev/afd/issues/3618). The validate step sent
+`"passLine": "[verify] summary"`, and the run record keeps it. The Loam OS run ran 06:14 to 10:31
+UTC on 2026-12-02.
+
+| | |
+| --- | --- |
+| Install, under `registries` | 65 s, 299 connections, none refused |
+| Validate, under `none` with `UV_OFFLINE=1` | 185 of 186 steps passed in 4 h 15 min; it ended with its summary and exited 1 |
+| Refused under `none` | 30 connections: 1 to `registry.npmjs.org`, the rest to test hosts; no step failed for one |
+| Host load (1 min, 52 samples 5 min apart, the run's own machine and another session's container included) | median 17.1, peak 49.5 |
+
+- **The one failure:** loam-web's `rail.test.ts` P2-E3 "All projects opens the projects
+  section", `expected [ 'loam-shell', 'loam-main' ] to include 'loam-projects-section'`. Alone in
+  the same image at a load of 21 to 28 it failed 1 of 5 runs; filed as
+  [#3797](https://github.com/lushly-dev/afd/issues/3797), fixed by
+  [#3871](https://github.com/lushly-dev/afd/pull/3871) (`2bb54448f`).
+- **The three tests the rerun waited on** passed (`budget.test.ts`, `provider-marks.test.ts` and
+  the keychain test #3618 named), and so did #3745's new keychain test.
+- **The pass line was sent, not used:** the host applies it only to a step that exits 0, so this
+  run judged validate by its exit code as before. As of 2026-12-04, a validate that exits 0 with
+  the pass line set has not run on a real runtime.
 
 ### 2026-12-02: the Linux lane host
 
@@ -1122,3 +1150,4 @@ exception; D208 chose a sink-level write-ahead log for the journal, which M1 bui
 | 2026-12-04 | Lane switch session ([#2925](https://github.com/lushly-dev/afd/issues/2925)) | Restarted the AFD lane onto `main` with #4063, validating in Loam OS machines. Its first machine validation (#4026, 68 min, 8.21 GB peak) failed on a WebRTC test that found no ICE candidates on a machine with only loopback ([#4104](https://github.com/lushly-dev/afd/issues/4104), cause not yet reproduced; superseded 2026-12-04: reproduced, [#4104 reproduced](#2026-12-04-4104-reproduced)). Rolled the lane back to slot validation, its checkout held at `a53ae92` ([2026-12-04](#2026-12-04-the-lanes-first-machine-validation)) |
 | 2026-12-04 | #4104 session ([#4104](https://github.com/lushly-dev/afd/issues/4104)) | Reproduced the WebRTC failure on the lane host: a loopback-only namespace, not the proxy. At the owner's decision, changed the test rather than the machines, and checked it in both engines with only `lo` and on Docker's bridge ([#4104 reproduced](#2026-12-04-4104-reproduced)) |
 | 2026-12-04 | Exit scenarios session ([#2925](https://github.com/lushly-dev/afd/issues/2925)) | Added `real_exit`, which plays scenarios 01, 03, 04, 08 and 16 from their files against a real runtime; all five passed on a Linux workstation with a small trial image ([the run](#2026-12-04-the-exits-five-scenarios-on-a-real-runtime)). The lane was not touched |
+| 2026-12-04 | Pass line run session ([#3475](https://github.com/lushly-dev/afd/issues/3475)) | Recorded the 2026-12-02 `real_validate` run at `main`'s `34d1b0a9d`, with #3673's pass line and #3745's keychain fix: 185 of 186 steps, its one failure a `rail.test.ts` flake under load, filed as #3797 and since fixed by #3871 ([the run](#2026-12-02-the-run-with-a-pass-line)). The pass line was sent and recorded, but validate exited 1, so it did not decide the result |
