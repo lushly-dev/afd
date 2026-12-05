@@ -1,5 +1,11 @@
 # @lushly-dev/afd-core
 
+## 3.1.1
+
+### Patch Changes
+
+- [#4090](https://github.com/lushly-dev/afd/pull/4090) [`da7f53f`](https://github.com/lushly-dev/afd/commit/da7f53ff69b1a5ac9564a81743535688500a7d05) Thanks [@Falkicon](https://github.com/Falkicon)! - The journal's context digest leaves a key holding `null` out of `keys`, and `journalContextFields` no longer keeps a declared context field holding `null`: `null` is no value (`spec/journal.md`, `spec/context-fields.md`, [#3169](https://github.com/lushly-dev/afd/issues/3169)). The hash changes for contexts with such a key; replay never compares hashes.
+
 ## 3.1.0
 
 ### Minor Changes
