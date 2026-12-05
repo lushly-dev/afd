@@ -1,0 +1,39 @@
+{
+  "tag": "violet-task-status",
+  "summary": "Polite status region for a long-running task's state and status message, with respond and cancel actions.",
+  "implements": [{ "library": "afd-defaults", "pattern": "progress-and-plan" }],
+  "usage": [
+    {
+      "id": "task-status.plain-properties",
+      "text": "It takes plain text and knows nothing about commands or tasks. Map a task yourself: its status to state, its status message to message and, optionally, its name to heading.",
+      "members": ["state", "message", "heading"]
+    },
+    {
+      "id": "task-status.state",
+      "text": "state takes working, input_required, completed, failed or cancelled, the values of an MCP task's status. An unknown value shows as working.",
+      "members": ["state"]
+    },
+    {
+      "id": "task-status.respond",
+      "text": "While state is input_required it shows a primary button labelled by respond-label (default \"Provide input\") that fires respond. Collect the input yourself, for example in a dialog.",
+      "members": ["respond-label", "respond"]
+    },
+    {
+      "id": "task-status.cancel",
+      "text": "cancellable shows a button labelled by cancel-label (default \"Cancel\") that fires task-cancel, not cancel, while state is working or input_required. It is hidden once the task has ended. Set state when the cancellation lands.",
+      "members": ["cancellable", "cancel-label", "task-cancel"]
+    }
+  ],
+  "a11y": [
+    {
+      "id": "task-status.announce",
+      "text": "The heading, the state in words and the message sit in a polite role=status region, announced when they change. The buttons sit outside it, and the state marker is decorative.",
+      "members": ["state", "message", "heading"]
+    },
+    {
+      "id": "task-status.focus",
+      "text": "When a state change removes the focused respond or cancel button, focus moves to the button left or to the status region, never to the page.",
+      "members": ["state", "cancellable"]
+    }
+  ]
+}

@@ -303,6 +303,7 @@
 					"violet-option-group",
 					"violet-pagination",
 					"violet-persona",
+					"violet-plan-steps",
 					"violet-popover",
 					"violet-progress",
 					"violet-radio",
@@ -321,6 +322,7 @@
 					"violet-tab",
 					"violet-tab-panel",
 					"violet-tabs",
+					"violet-task-status",
 					"violet-teaching-tip",
 					"violet-text",
 					"violet-text-area",
@@ -754,7 +756,17 @@
 			},
 			"basis": "authored",
 			"id": "taxonomy.cancel-label",
-			"text": "Provides the visible text of a confirmation's cancel button. Not for: dismiss buttons that only hide a surface."
+			"text": "Provides the visible text of the cancel button a component owns, which backs out of a confirmation or stops a running task. Not for: dismiss buttons that only hide a surface."
+		},
+		{
+			"appliesTo": {
+				"attributes": [
+					"cancellable"
+				]
+			},
+			"basis": "authored",
+			"id": "taxonomy.cancellable",
+			"text": "Shows a cancel action for work that is still running and can be stopped; activating it fires task-cancel. Not for: dismissing a surface (use dismissible); confirmation dialogs, which always offer cancel."
 		},
 		{
 			"appliesTo": {
@@ -1539,6 +1551,16 @@
 		{
 			"appliesTo": {
 				"attributes": [
+					"respond-label"
+				]
+			},
+			"basis": "authored",
+			"id": "taxonomy.respond-label",
+			"text": "Provides the visible text, and so the accessible name, of the action that answers a task's request for input. Not for: labels of slotted actions; submit buttons of forms."
+		},
+		{
+			"appliesTo": {
+				"attributes": [
 					"retry-label"
 				]
 			},
@@ -1755,7 +1777,7 @@
 			},
 			"basis": "authored",
 			"id": "taxonomy.state",
-			"text": "Indicates the lifecycle state of a message part, a tool invocation or a collection's read. Not for: visual tone or appearance; validation state."
+			"text": "Indicates the lifecycle state of a message part, a tool invocation, a collection's read or a long-running task. Not for: visual tone or appearance; validation state."
 		},
 		{
 			"appliesTo": {
@@ -2040,6 +2062,7 @@
 					"violet-option-group",
 					"violet-pagination",
 					"violet-persona",
+					"violet-plan-steps",
 					"violet-popover",
 					"violet-radio",
 					"violet-radio-group",
@@ -2056,6 +2079,7 @@
 					"violet-tab",
 					"violet-tab-panel",
 					"violet-tabs",
+					"violet-task-status",
 					"violet-teaching-tip",
 					"violet-text-area",
 					"violet-text-field",

@@ -35154,6 +35154,141 @@
     },
     {
       "kind": "javascript-module",
+      "path": "src/plan-steps/violet-plan-steps.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "description": "The steps of a multi-step plan, each named with its state, under a polite status line that\ncounts what is done and names the step under way or the one that failed. It takes plain\nproperties and knows nothing about commands: an application maps a result's plan onto `steps`,\nassigning a new array whenever a step changes.",
+          "name": "VioletPlanSteps",
+          "cssParts": [
+            {
+              "description": "A step's decorative marker: its number, a spinner, a check or a cross.",
+              "name": "marker"
+            },
+            {
+              "description": "One step; its data-status attribute holds its state.",
+              "name": "step"
+            },
+            {
+              "description": "A step's optional detail line.",
+              "name": "step-detail"
+            },
+            {
+              "description": "A step's name.",
+              "name": "step-label"
+            },
+            {
+              "description": "A step's state, in words.",
+              "name": "step-state"
+            },
+            {
+              "description": "The ordered list of steps, named by label.",
+              "name": "steps"
+            },
+            {
+              "description": "The status line, a polite role=status region.",
+              "name": "summary"
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "privacy": "public",
+              "default": "\"Plan\"",
+              "attribute": "label",
+              "reflects": true
+            },
+            {
+              "kind": "method",
+              "name": "markerFor",
+              "privacy": "public",
+              "parameters": [
+                {
+                  "name": "step",
+                  "type": {
+                    "text": "VioletPlanStep"
+                  }
+                },
+                {
+                  "name": "index",
+                  "type": {
+                    "text": "number"
+                  }
+                }
+              ],
+              "description": "The marker of the step at `index`: a spinner, a check, a cross, a dash or its number."
+            },
+            {
+              "kind": "field",
+              "name": "steps",
+              "type": {
+                "text": "VioletPlanStep[]"
+              },
+              "privacy": "public",
+              "default": "[]"
+            },
+            {
+              "kind": "field",
+              "name": "summary",
+              "type": {
+                "text": "string"
+              },
+              "privacy": "public",
+              "description": "The status line: how many steps are done, then the step that failed or the one under way.",
+              "readonly": true
+            }
+          ],
+          "superclass": {
+            "name": "FASTElement",
+            "package": "@lushly-dev/fast-element"
+          },
+          "summary": "An ordered list of plan steps with their states under a polite status summary.",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "default": "\"Plan\"",
+              "fieldName": "label"
+            }
+          ],
+          "customElement": true,
+          "tagName": "violet-plan-steps",
+          "slots": []
+        },
+        {
+          "kind": "variable",
+          "name": "violetPlanStepsDefinition",
+          "default": "{ name: \"violet-plan-steps\", template, styles, } satisfies PartialFASTElementDefinition",
+          "description": "The FAST definition of `<violet-plan-steps>`; `defineVioletPlanSteps` in `./violet-plan-steps.define` registers it."
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "VioletPlanSteps",
+          "declaration": {
+            "name": "VioletPlanSteps",
+            "module": "src/plan-steps/violet-plan-steps.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "violetPlanStepsDefinition",
+          "declaration": {
+            "name": "violetPlanStepsDefinition",
+            "module": "src/plan-steps/violet-plan-steps.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
       "path": "src/popover/violet-popover.ts",
       "declarations": [
         {
@@ -39001,7 +39136,7 @@
               "description": "FAST extensions applied once per registry before the element is defined."
             }
           ],
-          "description": "Defines a Violet element in `registry`, composing its FAST definition once per class."
+          "description": "Defines a Violet element in `registry`, composing its FAST definition once per class and\nregistry."
         }
       ],
       "exports": [
@@ -43742,6 +43877,297 @@
           "declaration": {
             "name": "violetTabsDefinition",
             "module": "src/tabs/violet-tabs.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
+      "path": "src/task-status/violet-task-status.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "description": "The state of a long-running task in a polite status region: working, needing input, completed,\nfailed or cancelled, with an optional heading and status message. While input is required it\noffers a respond button, and while the task is active and cancellable a cancel button. It takes\nplain properties and knows nothing about commands or tasks: an application maps a task's status\nand status message onto it and acts on its events.",
+          "name": "VioletTaskStatus",
+          "cssParts": [
+            {
+              "description": "The wrapper of the action buttons, present only when one is shown.",
+              "name": "actions"
+            },
+            {
+              "description": "The cancel button.",
+              "name": "cancel-button"
+            },
+            {
+              "description": "The row holding the marker, the status and the actions; its data-state attribute holds the state shown.",
+              "name": "frame"
+            },
+            {
+              "description": "The optional heading, such as the task's name.",
+              "name": "heading"
+            },
+            {
+              "description": "The decorative state marker: a spinner or an icon.",
+              "name": "marker"
+            },
+            {
+              "description": "The optional status message.",
+              "name": "message"
+            },
+            {
+              "description": "The respond button.",
+              "name": "respond-button"
+            },
+            {
+              "description": "The state, in words.",
+              "name": "state"
+            },
+            {
+              "description": "The polite role=status region holding the heading, the state and the message; it takes focus when the focused action button goes away.",
+              "name": "status"
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "canCancel",
+              "type": {
+                "text": "boolean"
+              },
+              "privacy": "public",
+              "description": "Whether the cancel button shows: cancellable, while the task is still active.",
+              "readonly": true
+            },
+            {
+              "kind": "field",
+              "name": "cancelLabel",
+              "type": {
+                "text": "string"
+              },
+              "privacy": "public",
+              "default": "\"Cancel\"",
+              "attribute": "cancel-label",
+              "reflects": true
+            },
+            {
+              "kind": "field",
+              "name": "cancellable",
+              "type": {
+                "text": "boolean"
+              },
+              "privacy": "public",
+              "default": "false",
+              "attribute": "cancellable",
+              "reflects": true
+            },
+            {
+              "kind": "method",
+              "name": "cancellableChanged",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "Keeps focus when cancellable is cleared while the cancel button has it."
+            },
+            {
+              "kind": "field",
+              "name": "current",
+              "type": {
+                "text": "\"working\" | \"input_required\" | \"completed\" | \"failed\" | \"cancelled\""
+              },
+              "privacy": "public",
+              "description": "The state shown: an unknown state value shows as working.",
+              "readonly": true
+            },
+            {
+              "kind": "method",
+              "name": "handleCancel",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "Fires `task-cancel`, while the task can be cancelled. It is not named `cancel`, which would\nreach an enclosing native dialog and close it."
+            },
+            {
+              "kind": "method",
+              "name": "handleRespond",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "Fires `respond`, while input is required."
+            },
+            {
+              "kind": "field",
+              "name": "heading",
+              "type": {
+                "text": "string"
+              },
+              "privacy": "public",
+              "default": "\"\"",
+              "attribute": "heading",
+              "reflects": true
+            },
+            {
+              "kind": "method",
+              "name": "keepFocus",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "After the template has caught up, moves focus from an action button that went away to the\nbutton left, or to the status region, so it does not fall back to the document. Focus the\napplication moved elsewhere in the meantime, such as into a dialog, stays there."
+            },
+            {
+              "kind": "field",
+              "name": "marker",
+              "privacy": "public",
+              "description": "The state's marker: a spinner while working, an icon otherwise.",
+              "readonly": true
+            },
+            {
+              "kind": "field",
+              "name": "message",
+              "type": {
+                "text": "string"
+              },
+              "privacy": "public",
+              "default": "\"\"",
+              "attribute": "message",
+              "reflects": true
+            },
+            {
+              "kind": "field",
+              "name": "respondLabel",
+              "type": {
+                "text": "string"
+              },
+              "privacy": "public",
+              "default": "\"Provide input\"",
+              "attribute": "respond-label",
+              "reflects": true
+            },
+            {
+              "kind": "field",
+              "name": "state",
+              "type": {
+                "text": "\"working\" | \"input_required\" | \"completed\" | \"failed\" | \"cancelled\""
+              },
+              "privacy": "public",
+              "default": "\"working\"",
+              "attribute": "state",
+              "reflects": true
+            },
+            {
+              "kind": "method",
+              "name": "stateChanged",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "Keeps focus when the state removes the focused action button."
+            }
+          ],
+          "events": [
+            {
+              "description": "Emitted when the respond button, shown while state is input_required, is activated.",
+              "name": "respond"
+            },
+            {
+              "description": "Emitted when the cancel button, shown while cancellable and working or input_required, is activated.",
+              "name": "task-cancel"
+            }
+          ],
+          "superclass": {
+            "name": "FASTElement",
+            "package": "@lushly-dev/fast-element"
+          },
+          "summary": "Polite status region for a task's state and message, with respond and cancel actions.",
+          "attributes": [
+            {
+              "name": "state",
+              "type": {
+                "text": "\"working\" | \"input_required\" | \"completed\" | \"failed\" | \"cancelled\""
+              },
+              "default": "\"working\"",
+              "fieldName": "state"
+            },
+            {
+              "name": "heading",
+              "type": {
+                "text": "string"
+              },
+              "default": "\"\"",
+              "fieldName": "heading"
+            },
+            {
+              "name": "message",
+              "type": {
+                "text": "string"
+              },
+              "default": "\"\"",
+              "fieldName": "message"
+            },
+            {
+              "name": "cancellable",
+              "type": {
+                "text": "boolean"
+              },
+              "default": "false",
+              "fieldName": "cancellable"
+            },
+            {
+              "name": "cancel-label",
+              "type": {
+                "text": "string"
+              },
+              "default": "\"Cancel\"",
+              "fieldName": "cancelLabel"
+            },
+            {
+              "name": "respond-label",
+              "type": {
+                "text": "string"
+              },
+              "default": "\"Provide input\"",
+              "fieldName": "respondLabel"
+            }
+          ],
+          "customElement": true,
+          "tagName": "violet-task-status",
+          "slots": []
+        },
+        {
+          "kind": "variable",
+          "name": "violetTaskStatusDefinition",
+          "default": "{ name: \"violet-task-status\", template, styles, } satisfies PartialFASTElementDefinition",
+          "description": "The FAST definition of `<violet-task-status>`; `defineVioletTaskStatus` in `./violet-task-status.define` registers it."
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "VioletTaskStatus",
+          "declaration": {
+            "name": "VioletTaskStatus",
+            "module": "src/task-status/violet-task-status.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "violetTaskStatusDefinition",
+          "declaration": {
+            "name": "violetTaskStatusDefinition",
+            "module": "src/task-status/violet-task-status.ts"
           }
         }
       ]

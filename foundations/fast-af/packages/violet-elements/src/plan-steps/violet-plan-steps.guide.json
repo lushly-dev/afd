@@ -1,0 +1,34 @@
+{
+  "tag": "violet-plan-steps",
+  "summary": "Ordered list of a multi-step plan's steps, each named with its state, under a polite status summary.",
+  "implements": [{ "library": "afd-defaults", "pattern": "progress-and-plan" }],
+  "usage": [
+    {
+      "id": "plan-steps.plain-properties",
+      "text": "It takes plain data and knows nothing about commands. Map each plan step's description (or action) to label, its status to status and its error message to detail. Assign a new steps array on every change; in-place edits do not update.",
+      "members": ["steps"]
+    },
+    {
+      "id": "plan-steps.status",
+      "text": "status takes pending, in_progress, complete, failed or skipped, the values of a plan step's status. An unknown value shows as pending.",
+      "members": ["steps"]
+    },
+    {
+      "id": "plan-steps.label",
+      "text": "label names the list of steps (default \"Plan\"). Give each plan on a page its own label.",
+      "members": ["label"]
+    }
+  ],
+  "a11y": [
+    {
+      "id": "plan-steps.announce",
+      "text": "A polite role=status line counts the steps done and names the step that failed or the one under way, so a change is announced once in a short sentence rather than as the whole list.",
+      "members": ["steps"]
+    },
+    {
+      "id": "plan-steps.step-state",
+      "text": "Each step shows its state in words beside its name, not by colour or icon alone; the marker is decorative and the step under way carries aria-current=step.",
+      "members": ["steps"]
+    }
+  ]
+}

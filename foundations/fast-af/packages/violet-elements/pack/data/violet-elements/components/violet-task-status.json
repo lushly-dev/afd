@@ -1,0 +1,228 @@
+{
+	"a11y": {
+		"axe": {
+			"basis": "observed",
+			"exceptions": [],
+			"violations": 0
+		},
+		"role": [],
+		"statements": [
+			{
+				"basis": "authored",
+				"id": "task-status.announce",
+				"text": "The heading, the state in words and the message sit in a polite role=status region, announced when they change. The buttons sit outside it, and the state marker is decorative."
+			},
+			{
+				"basis": "authored",
+				"id": "task-status.focus",
+				"text": "When a state change removes the focused respond or cancel button, focus moves to the button left or to the status region, never to the page."
+			}
+		]
+	},
+	"api": {
+		"attributes": [
+			{
+				"basis": "observed",
+				"default": "Cancel",
+				"name": "cancel-label",
+				"property": "cancelLabel",
+				"rules": [
+					"taxonomy.cancel-label"
+				],
+				"type": "string"
+			},
+			{
+				"basis": "observed",
+				"default": false,
+				"name": "cancellable",
+				"property": "cancellable",
+				"rules": [
+					"taxonomy.cancellable"
+				],
+				"type": "boolean"
+			},
+			{
+				"basis": "observed",
+				"default": "",
+				"name": "heading",
+				"property": "heading",
+				"rules": [
+					"taxonomy.heading"
+				],
+				"type": "string"
+			},
+			{
+				"basis": "observed",
+				"default": "",
+				"name": "message",
+				"property": "message",
+				"rules": [
+					"taxonomy.message"
+				],
+				"type": "string"
+			},
+			{
+				"basis": "observed",
+				"default": "Provide input",
+				"name": "respond-label",
+				"property": "respondLabel",
+				"rules": [
+					"taxonomy.respond-label"
+				],
+				"type": "string"
+			},
+			{
+				"basis": "observed",
+				"default": "working",
+				"name": "state",
+				"property": "state",
+				"rules": [
+					"taxonomy.state"
+				],
+				"type": "\"working\" | \"input_required\" | \"completed\" | \"failed\" | \"cancelled\"",
+				"values": [
+					{
+						"basis": "observed",
+						"value": "working"
+					},
+					{
+						"basis": "observed",
+						"value": "input_required"
+					},
+					{
+						"basis": "observed",
+						"value": "completed"
+					},
+					{
+						"basis": "observed",
+						"value": "failed"
+					},
+					{
+						"basis": "observed",
+						"value": "cancelled"
+					}
+				]
+			}
+		],
+		"commands": [],
+		"cssProperties": [
+			{
+				"basis": "declared",
+				"default": "var(--violet-color-state-danger-text, #c42a1a)",
+				"name": "--_task-danger"
+			},
+			{
+				"basis": "declared",
+				"default": "20px",
+				"name": "--_task-marker-size"
+			},
+			{
+				"basis": "declared",
+				"default": "var(--violet-color-state-success-text, #2c5e4b)",
+				"name": "--_task-success"
+			},
+			{
+				"basis": "declared",
+				"default": "var(--violet-color-state-warning-text, #92400e)",
+				"name": "--_task-warning"
+			},
+			{
+				"basis": "declared",
+				"default": "16px",
+				"name": "--violet-icon-size"
+			}
+		],
+		"events": [
+			{
+				"basis": "declared",
+				"description": "Emitted when the respond button, shown while state is input_required, is activated.",
+				"name": "respond"
+			},
+			{
+				"basis": "declared",
+				"description": "Emitted when the cancel button, shown while cancellable and working or input_required, is activated.",
+				"name": "task-cancel"
+			}
+		],
+		"slots": []
+	},
+	"examples": [
+		{
+			"basis": "observed",
+			"from": "components-task-status--cancelled",
+			"html": "<div style=\"max-inline-size: 32rem;\"><violet-task-status cancel-label=\"Cancel\" cancellable heading=\"Import contacts\" message=\"Stopped after 300 rows.\" respond-label=\"Provide input\" state=\"cancelled\"></violet-task-status></div>"
+		},
+		{
+			"basis": "observed",
+			"from": "components-task-status--completed",
+			"html": "<div style=\"max-inline-size: 32rem;\"><violet-task-status cancel-label=\"Cancel\" cancellable heading=\"Import contacts\" message=\"Imported 1,240 contacts.\" respond-label=\"Provide input\" state=\"completed\"></violet-task-status></div>"
+		},
+		{
+			"basis": "observed",
+			"from": "components-task-status--custom-cancel",
+			"html": "<div style=\"max-inline-size: 32rem;\"><violet-task-status cancel-label=\"Stop import\" cancellable heading=\"Import contacts\" message=\"Reading 1,240 rows.\" respond-label=\"Provide input\" state=\"working\"></violet-task-status></div>"
+		}
+	],
+	"format": 2,
+	"gaps": [
+		{
+			"kind": "role"
+		}
+	],
+	"import": "@lushly-dev/violet-elements",
+	"patterns": [
+		{
+			"keep": [
+				{
+					"basis": "verified",
+					"id": "progress-and-plan.keep.status-exposed"
+				},
+				{
+					"basis": "verified",
+					"id": "progress-and-plan.keep.fits-narrow"
+				},
+				{
+					"basis": "ungated",
+					"id": "progress-and-plan.keep.show-step-outcome"
+				}
+			],
+			"library": "afd-defaults",
+			"pattern": "progress-and-plan"
+		}
+	],
+	"rules": [
+		"import.root",
+		"taxonomy.cancel-label",
+		"taxonomy.cancellable",
+		"taxonomy.heading",
+		"taxonomy.message",
+		"taxonomy.respond-label",
+		"taxonomy.state",
+		"theme.install"
+	],
+	"status": "stable",
+	"summary": "Polite status region for a long-running task's state and status message, with respond and cancel actions.",
+	"tag": "violet-task-status",
+	"usage": [
+		{
+			"basis": "authored",
+			"id": "task-status.plain-properties",
+			"text": "It takes plain text and knows nothing about commands or tasks. Map a task yourself: its status to state, its status message to message and, optionally, its name to heading."
+		},
+		{
+			"basis": "authored",
+			"id": "task-status.state",
+			"text": "state takes working, input_required, completed, failed or cancelled, the values of an MCP task's status. An unknown value shows as working."
+		},
+		{
+			"basis": "authored",
+			"id": "task-status.respond",
+			"text": "While state is input_required it shows a primary button labelled by respond-label (default \"Provide input\") that fires respond. Collect the input yourself, for example in a dialog."
+		},
+		{
+			"basis": "authored",
+			"id": "task-status.cancel",
+			"text": "cancellable shows a button labelled by cancel-label (default \"Cancel\") that fires task-cancel, not cancel, while state is working or input_required. It is hidden once the task has ended. Set state when the cancellation lands."
+		}
+	]
+}
