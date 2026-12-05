@@ -1,5 +1,7 @@
-//! Gmail API read-only provider and OAuth Desktop app sign-in (the
-//! specification's sections 5.3, 5.4, 5.5, 5.7, 6.1, and 13).
+//! Gmail API provider and OAuth Desktop app sign-in (the specification's
+//! sections 5.3, 5.4, 5.5, 5.7, 6.1, 9.2, 9.3 and 13): sync reads through the
+//! API, and the change commands of step D1 change labels with
+//! `messages.batchModify`.
 
 mod oauth;
 
@@ -23,8 +25,8 @@ use serde::Deserialize;
 use crate::derive_metadata::{MetadataHeader, canonical_metadata_json, extract_header_block};
 use crate::parts::Structure;
 use crate::provider::{
-    Changes, Connector, Fetched, FlagsSeen, Gone, Listing, Opened, PartFetched, Provider,
-    ProviderError, RemoteMailbox, Returned, Role, Since,
+    Changes, Connector, Copied, Fetched, FlagsSeen, Gone, Listing, NextId, Opened, OpenedToChange,
+    PartFetched, Provider, ProviderError, RemoteMailbox, Returned, Role, Since,
 };
 use crate::store::{AccountRow, HeaderSeen};
 
@@ -37,6 +39,10 @@ use oauth::{
 pub type GmailCredentialLookup =
     Arc<dyn Fn(&AccountRow) -> Result<GmailCredential, ProviderError> + Send + Sync>;
 
+/// Each message's labels as last read, by id; `None` where Gmail answered
+/// that the message is gone.
+type LabelsRead = BTreeMap<String, Option<Vec<String>>>;
+
 /// Active Gmail API session implementing [`Provider`].
 struct GmailProvider {
     endpoint: GmailEndpoint,
@@ -45,6 +51,10 @@ struct GmailProvider {
     access_token: String,
     open_label: Option<String>,
     header_only_labels: HashSet<String>,
+    /// The labels each message had when they were last read for a change,
+    /// with the label then open: `present` and `flags_of` ask about the same
+    /// ids one after the other, and read them once. A write empties it.
+    labels_read: Option<(String, LabelsRead)>,
 }
 
 /// Connects to Gmail accounts over the Gmail REST API.
@@ -101,6 +111,7 @@ impl Connector for GmailConnector {
             credential,
             access_token,
             open_label: None,
+            labels_read: None,
             header_only_labels: HashSet::from(["SPAM".to_string(), "TRASH".to_string()]),
         };
         // Verify the token can reach Gmail's profile endpoint (read-only) and
@@ -140,12 +151,23 @@ impl GmailProvider {
     /// `userRateLimitExceeded`) and one automatic access-token refresh on
     /// `401`.
     async fn api_get(&mut self, path_and_query: &str) -> Result<(u16, Vec<u8>), ProviderError> {
+        self.api_request(path_and_query, None).await
+    }
+
+    /// A `GET`, or a `POST` of the JSON `body`, with the backoff and refresh
+    /// of [`Self::api_get`]. Only an idempotent `POST` is sent through it
+    /// (`messages.batchModify`), since a refused one is asked again.
+    async fn api_request(
+        &mut self,
+        path_and_query: &str,
+        body: Option<&[u8]>,
+    ) -> Result<(u16, Vec<u8>), ProviderError> {
         let mut refreshed = false;
         let mut delay = self.backoff.initial;
         let mut total_wait = Duration::ZERO;
 
         loop {
-            let (status, body) = self.api_get_once(path_and_query).await?;
+            let (status, answer) = self.api_request_once(path_and_query, body).await?;
             if status == 401 && !refreshed {
                 refreshed = true;
                 self.access_token = refresh_access_token(&self.endpoint, &self.credential).await?;
@@ -158,7 +180,7 @@ impl GmailProvider {
             if status == 401 {
                 return Err(ProviderError::SignIn);
             }
-            if is_rate_limited(status, &body) {
+            if is_rate_limited(status, &answer) {
                 if total_wait >= self.backoff.max_total {
                     return Err(ProviderError::RateLimitExhausted(
                         "Gmail rate-limited every request past the backoff time bound",
@@ -180,11 +202,15 @@ impl GmailProvider {
                 delay = delay.saturating_mul(2).min(self.backoff.ceiling);
                 continue;
             }
-            return Ok((status, body));
+            return Ok((status, answer));
         }
     }
 
-    async fn api_get_once(&self, path_and_query: &str) -> Result<(u16, Vec<u8>), ProviderError> {
+    async fn api_request_once(
+        &self,
+        path_and_query: &str,
+        body: Option<&[u8]>,
+    ) -> Result<(u16, Vec<u8>), ProviderError> {
         let target = format!("/gmail/v1/users/me/{path_and_query}");
         let (host_header, tls_host, loopback) = match &self.endpoint {
             GmailEndpoint::Google => (
@@ -194,7 +220,13 @@ impl GmailProvider {
             ),
             GmailEndpoint::Loopback(addr) => (addr.to_string(), None, Some(*addr)),
         };
-        let request = hyper::Request::get(target)
+        let builder = match body {
+            Some(_) => {
+                hyper::Request::post(target).header(hyper::header::CONTENT_TYPE, "application/json")
+            }
+            None => hyper::Request::get(target),
+        };
+        let request = builder
             .header(hyper::header::HOST, host_header)
             .header(
                 hyper::header::AUTHORIZATION,
@@ -206,7 +238,7 @@ impl GmailProvider {
                 format!("loam-mail/{}", env!("CARGO_PKG_VERSION")),
             )
             .header(hyper::header::CONNECTION, "close")
-            .body(Full::new(Bytes::new()))
+            .body(Full::new(Bytes::copy_from_slice(body.unwrap_or_default())))
             .map_err(|_| ProviderError::Unavailable("could not construct Gmail API request"))?;
         send_http(request, tls_host, loopback, MAX_API_BODY).await
     }
@@ -292,6 +324,116 @@ impl GmailProvider {
         let parsed: MinimalMessageResponse = serde_json::from_slice(&body)
             .map_err(|_| ProviderError::Protocol("minimal message response could not be read"))?;
         Ok(Some(parsed))
+    }
+
+    /// The labels of each of `ids` that Gmail returns and that the open
+    /// mailbox holds now, by id. All Mail holds every message not in spam or
+    /// trash.
+    async fn labels_in_open(
+        &mut self,
+        ids: &[String],
+    ) -> Result<BTreeMap<String, Vec<String>>, ProviderError> {
+        let label = self.current_label()?.to_string();
+        let mut read = match self.labels_read.take() {
+            Some((open, read)) if open == label => read,
+            _ => BTreeMap::new(),
+        };
+        for id in ids {
+            if read.contains_key(id) {
+                continue;
+            }
+            // `None` when Gmail no longer has it; a message with no label
+            // at all is still in All Mail.
+            let labels = self
+                .fetch_minimal_message(id)
+                .await?
+                .map(|msg| msg.label_ids);
+            read.insert(id.clone(), labels);
+        }
+        let held = ids
+            .iter()
+            .filter_map(|id| match read.get(id) {
+                Some(Some(labels)) if holds(&label, labels) => Some((id.clone(), labels.clone())),
+                _ => None,
+            })
+            .collect();
+        self.labels_read = Some((label, read));
+        Ok(held)
+    }
+
+    /// Which of `ids` carry the label `to` after a change: a message Gmail
+    /// no longer has, or one another client moved in between, is left out,
+    /// and the engine finds it missing rather than changed.
+    async fn confirmed(&mut self, ids: &[String], to: &str) -> Result<Copied, ProviderError> {
+        let mut went = Vec::new();
+        for id in ids {
+            if let Some(msg) = self.fetch_minimal_message(id).await?
+                && holds(to, &msg.label_ids)
+            {
+                went.push((id.clone(), id.clone()));
+            }
+        }
+        Ok(Copied {
+            validity: "1".to_string(),
+            ids: went,
+        })
+    }
+
+    /// Adds `add` to and removes `remove` from every message `ids` names, at
+    /// most 1 000 a request, as `messages.batchModify` takes. Asked again,
+    /// it changes nothing more, so a request whose answer was lost is safe
+    /// to ask again.
+    async fn batch_modify(
+        &mut self,
+        ids: &[String],
+        add: &[&str],
+        remove: &[&str],
+    ) -> Result<(), ProviderError> {
+        self.labels_read = None;
+        if ids.is_empty() || (add.is_empty() && remove.is_empty()) {
+            return Ok(());
+        }
+        for chunk in ids.chunks(BATCH_MODIFY_MOST) {
+            let body = serde_json::json!({
+                "ids": chunk,
+                "addLabelIds": add,
+                "removeLabelIds": remove,
+            })
+            .to_string();
+            let (status, _) = self
+                .api_request("messages/batchModify", Some(body.as_bytes()))
+                .await?;
+            if !matches!(status, 200 | 204) {
+                return Err(map_api_status(status));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Labels only Gmail sets: a request may not add or remove them.
+const FIXED_LABELS: &[&str] = &["SENT", "DRAFT"];
+
+/// The most ids one `messages.batchModify` takes, by Google's documentation.
+const BATCH_MODIFY_MOST: usize = 1_000;
+
+/// Whether a message with `label_ids` is in the mailbox `label`: All Mail
+/// holds every message not in spam or trash.
+fn holds(label: &str, label_ids: &[String]) -> bool {
+    if label == ALL_MAIL_KEY {
+        !label_ids.iter().any(|l| l == "SPAM" || l == "TRASH")
+    } else {
+        label_ids.iter().any(|l| l == label)
+    }
+}
+
+/// The label a flag is, and whether setting the flag adds it: `\Seen` is
+/// the absence of `UNREAD`, `\Flagged` is `STARRED`.
+fn label_of_flag(flag: &str) -> Option<(&'static str, bool)> {
+    match flag {
+        "\\Seen" => Some(("UNREAD", false)),
+        "\\Flagged" => Some(("STARRED", true)),
+        _ => None,
     }
 }
 
@@ -673,9 +815,12 @@ impl Provider for GmailProvider {
                         if !net.contains_key(&id) {
                             order.push(id.clone());
                         }
-                        if has_spam_or_trash(&ev.label_ids)
-                            && !has_spam_or_trash(&ev.message.label_ids)
-                        {
+                        if has_spam_or_trash(&ev.message.label_ids) {
+                            // Still in spam or trash, so not in All Mail
+                            // whatever label left (a trash takes the inbox
+                            // label off after adding `TRASH`).
+                            net.insert(id, (Net::Removed, None));
+                        } else if has_spam_or_trash(&ev.label_ids) {
                             net.insert(id, (Net::Added, Some(ev.message.label_ids)));
                         } else {
                             let prev = net.get(&id).map(|(state, _)| *state);
@@ -932,6 +1077,118 @@ impl Provider for GmailProvider {
         Err(ProviderError::Refused(
             "Gmail fetches messages whole rather than in MIME parts",
         ))
+    }
+
+    async fn open_to_change(&mut self, mailbox: &str) -> Result<OpenedToChange, ProviderError> {
+        self.open_label = Some(mailbox.to_string());
+        Ok(OpenedToChange {
+            validity: "1".to_string(),
+        })
+    }
+
+    /// Gmail has no next id: a message keeps its one id in every label, so
+    /// a change whose answer was lost is found by that id
+    /// ([`Provider::keeps_ids`]).
+    async fn next_id(&mut self, _mailbox: &str) -> Result<NextId, ProviderError> {
+        Ok(NextId {
+            validity: "1".to_string(),
+            next: "0".to_string(),
+        })
+    }
+
+    fn keeps_ids(&self) -> bool {
+        true
+    }
+
+    async fn present(&mut self, ids: &[String]) -> Result<Vec<String>, ProviderError> {
+        Ok(self.labels_in_open(ids).await?.into_keys().collect())
+    }
+
+    async fn flags_of(&mut self, ids: &[String]) -> Result<Vec<FlagsSeen>, ProviderError> {
+        Ok(self
+            .labels_in_open(ids)
+            .await?
+            .into_iter()
+            .map(|(provider_id, labels)| FlagsSeen {
+                provider_id,
+                flags: flags_from_labels(&labels),
+            })
+            .collect())
+    }
+
+    /// A copy adds the label `to`. Into trash or spam it is refused: Gmail
+    /// takes a message out of the inbox when it adds `TRASH`, so the copy
+    /// would be a move its undo could not take back. Into All Mail it is
+    /// refused too: All Mail is no label, and a message in trash or spam
+    /// would have to move out to be in it.
+    async fn copy(&mut self, ids: &[String], to: &str) -> Result<Copied, ProviderError> {
+        if matches!(to, "TRASH" | "SPAM" | ALL_MAIL_KEY) {
+            return Err(ProviderError::Refused(
+                "Gmail cannot copy mail into trash, spam or All Mail",
+            ));
+        }
+        if !FIXED_LABELS.contains(&to) {
+            self.batch_modify(ids, &[to], &[]).await?;
+        }
+        self.confirmed(ids, to).await
+    }
+
+    fn moves(&self) -> bool {
+        true
+    }
+
+    /// A move adds the label `to` and removes the open one in one request,
+    /// then reads which messages carry `to`. All Mail is no label: a move
+    /// into it only removes (an archive), and one out of it only adds.
+    /// `SENT` and `DRAFT` are Gmail's to set, and are never added or
+    /// removed: a sent message moved to the trash stays sent.
+    async fn move_to(&mut self, ids: &[String], to: &str) -> Result<Copied, ProviderError> {
+        let from = self.current_label()?.to_string();
+        if from != to {
+            let changeable = |label: &&str| *label != ALL_MAIL_KEY && !FIXED_LABELS.contains(label);
+            let add: Vec<&str> = [to].into_iter().filter(changeable).collect();
+            let remove: Vec<&str> = [from.as_str()].into_iter().filter(changeable).collect();
+            self.batch_modify(ids, &add, &remove).await?;
+        }
+        self.confirmed(ids, to).await
+    }
+
+    /// `\Seen` and `\Flagged` are labels. Gmail has no delete flag: a copy
+    /// is removed by taking its label off in one step ([`Provider::remove`]),
+    /// so setting or clearing `\Deleted` changes nothing.
+    async fn set_flags(
+        &mut self,
+        ids: &[String],
+        flags: &[&str],
+        on: bool,
+    ) -> Result<(), ProviderError> {
+        let mut add = Vec::new();
+        let mut remove = Vec::new();
+        for flag in flags {
+            if *flag == "\\Deleted" {
+                continue;
+            }
+            let Some((label, adds)) = label_of_flag(flag) else {
+                return Err(ProviderError::Refused("Gmail has no such flag"));
+            };
+            if adds == on {
+                add.push(label);
+            } else {
+                remove.push(label);
+            }
+        }
+        self.batch_modify(ids, &add, &remove).await
+    }
+
+    /// Takes the open label off the messages `ids` names. A message keeps its
+    /// other labels and stays in All Mail, so this never removes the last of
+    /// a message. All Mail is no label, and nothing is taken off it.
+    async fn remove(&mut self, ids: &[String]) -> Result<(), ProviderError> {
+        let label = self.current_label()?.to_string();
+        if label == ALL_MAIL_KEY || FIXED_LABELS.contains(&label.as_str()) {
+            return Ok(());
+        }
+        self.batch_modify(ids, &[], &[label.as_str()]).await
     }
 
     async fn returned(&mut self) -> Result<Returned, ProviderError> {

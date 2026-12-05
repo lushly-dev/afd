@@ -22,6 +22,7 @@ compile_error!(
 );
 
 pub mod changes;
+mod changes_labels;
 pub mod cli;
 mod cli_gmail;
 mod cli_screen_batch;

@@ -1612,13 +1612,13 @@ fn show_done(
 ) -> Result<(), StoreError> {
     match action {
         Action::Move => {
-            let internal_date = end_shown(transaction, item, now, touched)?;
+            let internal_date = super::all_mail::end_moved(transaction, item, now, touched)?;
             transaction.run(
                 "DELETE FROM unreturned
                  WHERE mailbox_id = ?1 AND validity = ?2 AND provider_id = ?3",
                 params![item.mailbox, item.validity, item.provider_id],
             )?;
-            show_copy(transaction, item, internal_date, now, touched)?;
+            super::all_mail::show_moved(transaction, item, internal_date, now, touched)?;
         }
         Action::Copy => {
             let internal_date: Option<i64> = transaction
@@ -1636,54 +1636,14 @@ fn show_done(
         Action::Remove => {
             end_shown(transaction, item, now, touched)?;
         }
-        Action::Flags => {
-            let (Some(before), Some(wanted)) = (&item.flags_before, &item.flags_wanted) else {
-                return Ok(());
-            };
-            let flags = flags_json(&flags_after(before, wanted));
-            let current: Option<(i64, i64, String)> = transaction
-                .one(
-                    "SELECT id, message_id, flags FROM observation
-                     WHERE mailbox_id = ?1 AND validity = ?2 AND provider_id = ?3
-                       AND ended_at IS NULL",
-                    params![item.mailbox, item.validity, item.provider_id],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                )
-                .optional()?;
-            let Some((observation, message, had)) = current else {
-                return Ok(());
-            };
-            if had == flags {
-                return Ok(());
-            }
-            transaction.run(
-                "UPDATE observation SET ended_at = ?2, ended_by = 'superseded' WHERE id = ?1",
-                params![observation, now],
-            )?;
-            transaction.run(
-                "INSERT INTO observation
-                     (message_id, mailbox_id, validity, provider_id, provider_thread, flags,
-                      internal_date, seen_at)
-                 SELECT message_id, mailbox_id, validity, provider_id, provider_thread, ?2,
-                        internal_date, ?3
-                 FROM observation WHERE id = ?1",
-                params![observation, flags, now],
-            )?;
-            note_change(
-                transaction,
-                now,
-                "observation",
-                transaction.last_insert_rowid(),
-            )?;
-            touch_place(transaction, item.mailbox, message, touched)?;
-        }
+        Action::Flags => super::all_mail::show_flags(transaction, item, now, touched)?,
     }
     Ok(())
 }
 
 /// Ends what the item's mailbox showed at its place, as removed, and returns
 /// the date the provider gave the message there.
-fn end_shown(
+pub(super) fn end_shown(
     transaction: &Transaction<'_>,
     item: &OperationItem,
     now: i64,
@@ -1710,7 +1670,7 @@ fn end_shown(
 /// the id the provider gave it there, unless the store knows that mailbox
 /// by another generation now, or shows something there already: the next
 /// pass then finds it.
-fn show_copy(
+pub(super) fn show_copy(
     transaction: &Transaction<'_>,
     item: &OperationItem,
     internal_date: Option<i64>,

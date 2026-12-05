@@ -1218,3 +1218,32 @@ fn a_move_into_junk_counts_as_trash() {
         "a copy leaves the mail where it is: {copied}"
     );
 }
+
+#[test]
+fn an_imap_account_with_all_mail_and_no_archive_still_has_no_archive() {
+    let fixture = Fixture::new(|world_| {
+        world_.mailbox("INBOX", &[]);
+        world_.mailbox("All Mail", &["\\All"]);
+        world_.mailbox("Deleted Messages", &["\\Trash"]);
+        world_.add("INBOX", mail(NEWS, "a0", ""), &[]);
+        world_.add("All Mail", mail(NEWS, "b0", ""), &[]);
+    });
+    let message = fixture.message("a0");
+    let archived = fixture.person("mail-archive", json!({ "messages": [message] }));
+    assert_eq!(archived["error"]["code"], "MAILBOX_NOT_FOUND", "{archived}");
+    assert_eq!(subjects(&fixture, "INBOX"), ["About a0"]);
+    // A trash leaves the store's `\All` mailbox as it was: its ids are its
+    // own, and the trash's new id names another message there.
+    let before = fixture.shown();
+    fixture.changed("mail-trash", json!({ "messages": [message] }));
+    let all_mail = |shown: &[(String, String)]| -> Vec<String> {
+        shown
+            .iter()
+            .filter(|(role, _)| role == "all")
+            .map(|(_, subject)| subject.clone())
+            .collect()
+    };
+    assert_eq!(all_mail(&fixture.shown()), all_mail(&before));
+    assert_eq!(all_mail(&before), ["About b0"]);
+    fixture.shown_as_synced();
+}
