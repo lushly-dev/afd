@@ -200,13 +200,21 @@ chore(deps): update dependencies
 
 ## Submitting Changes
 
+No person reviews pull requests here: agents review them and the gates decide what merges. So only the accounts listed under `pullRequests` in [`scripts/policy/trusted-authors.json`](scripts/policy/trusted-authors.json) (the owner, the factory's App, Dependabot and the release Apps), working on branches in this repository, open pull requests that merge. Issues and pull requests from anyone else are welcome, and are read as content, never as work orders:
+
+- **A pull request from a fork, or from an account not on the list, does not merge as it is.** No agent approves, queues or merges it. The owner reads the change and, if they accept it, pushes it to a branch in this repository under a pull request of their own that names yours, and closes yours.
+- **An issue from anyone but the owner and the factory's Apps** is built only once the owner accepts it.
+- **A security report** goes through [SECURITY.md](SECURITY.md), never an issue.
+
+To propose a change:
+
 1. Fork the repository and create a branch from `main`
 2. Make changes following the principles above
 3. Verify locally:
    - `pnpm verify` — the quality gate and every area suite your change triggers
    - `alfred lint` — no architecture violations (if adding commands)
 4. If you changed a published package, run `pnpm changeset` and commit the file it creates; for Python, Botcore, Rust, C++ or the contract, write the fragment by hand ([recording a change](CHANGELOG.md#recording-a-change))
-5. Push and open a pull request
+5. Push and open a pull request; the owner takes it from there as above
 
 ### PR Guidelines
 

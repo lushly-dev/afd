@@ -1,0 +1,18 @@
+{
+	"$comment": "Accounts whose work is trusted as written (lushly-dev/afd#4142). pullRequests: who may open a pull request that merges, read by ci-ok's author rule (scripts/check-pr-author.mjs, #4150); login and type are as GitHub's REST API gives a pull request's user, so an App is <slug>[bot] of type Bot. The account with role owner approves a change to this file. Every other account's pull request is read by the owner, who carries an accepted change on a branch of their own.",
+	"pullRequests": [
+		{ "login": "Falkicon", "type": "User", "role": "owner" },
+		{ "login": "lushly-factory-gateway[bot]", "type": "Bot", "role": "factory gateway App" },
+		{
+			"login": "lushly-afd-release-tags[bot]",
+			"type": "Bot",
+			"role": "release App: version pull requests and tags"
+		},
+		{
+			"login": "github-actions[bot]",
+			"type": "Bot",
+			"role": "release.yml's version pull request when the release App has no token"
+		},
+		{ "login": "dependabot[bot]", "type": "Bot", "role": "Dependabot updates" }
+	]
+}
