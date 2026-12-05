@@ -329,9 +329,16 @@ client_origins = ["https://client.example.net", "http://localhost:6274"]
   `/.well-known/oauth-authorization-server<base><identity.path>`, with its origin echoed and
   `Vary: Origin`. Never `*`, and never `Access-Control-Allow-Credentials`: the client sends its
   bearer token, not the shell's cookie.
-- **What it does not get:** Better Auth's token endpoint and client registration send no CORS, so the
-  browser client must hold its token already. `DELETE <base>mcp` and a stream's `Last-Event-ID` are
-  not allowed either. See phase 6's 3.6 and its follow-ups.
+- **Its token and registration:** the token endpoint, `<base><identity.path>/oauth2/token`, and
+  client registration, `<base><identity.path>/oauth2/register`, answer a listed origin's preflight
+  and `POST` the same way, allowing `Content-Type` and `Authorization`. The server never shows the
+  provider the browser's cookies on these calls, so a client exchanges its code or refresh token on
+  the grant alone. Registration is still refused, since the provider registers no client without a
+  signed-in session: a browser client is identified by its client metadata document or registered
+  ahead, and CORS only lets it read the refusal. Its user signs in and
+  consents by navigation to the authorization endpoint, which sends no CORS.
+- **What it does not get:** `DELETE <base>mcp` and a stream's `Last-Event-ID` are not allowed, so
+  the client lets its session expire. See phase 6's 3.6.
 - **Rules:** each entry is an origin as a browser sends it, `https:`, or `http:` only on `localhost`,
   a `127.x.x.x` address or `[::1]`; at most 16; never the server's own host and port or the
   sandbox's, by either scheme (`HOST_CONFIG_INVALID`). An unlisted origin is refused with 403, as before.

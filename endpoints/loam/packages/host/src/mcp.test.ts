@@ -456,6 +456,21 @@ describe('Step 4: the route, the metadata and the server kernel (3.4, 3.6, 3.7, 
 				expect(preflight.headers['access-control-allow-origin'], path).toBeUndefined();
 			}
 		}
+		// Nor on the token endpoint or client registration, and a cross-origin `POST` to them gets no CORS (3.6).
+		for (const route of ['oauth2/token', 'oauth2/register']) {
+			const path = `${BASE}api/auth/${route}`;
+			const preflight = await call(path, {
+				method: 'OPTIONS',
+				headers: { origin: 'https://client.example.net', 'access-control-request-method': 'POST' },
+			});
+			expect(preflight.status, path).toBe(404);
+			expect(preflight.headers['access-control-allow-origin'], path).toBeUndefined();
+			const posted = await call(path, {
+				json: {},
+				headers: { origin: 'https://client.example.net' },
+			});
+			expect(posted.headers['access-control-allow-origin'], path).toBeUndefined();
+		}
 		// An absolute-form target naming the origin is the same request as its origin form (the gate's rule): the route,
 		// with its challenge.
 		const absolute = await call(`${profile.origin}${BASE}mcp`, { json: {} });
