@@ -30,7 +30,9 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   [For the owner](factory-gateway.proposal.md#for-the-owner) and the App (G0) are still his.
   Superseded: the App was made on 2026-11-15, and questions 4 (in part), 5 and 6 are answered
   (Owner decisions, below).
-- **Last verified:** 2026-12-03 (dates in this file are Pacific time): the gateway moved to the
+- **Last verified:** 2026-12-04 (dates in this file are Pacific time): AFD's half of G1's exit
+  run, `gateway-audit` and both repositories' `check-process.mjs`, in the 2026-12-04 entry below.
+  2026-12-03: the gateway moved to the
   Linux lane host ([#3892](https://github.com/lushly-dev/afd/issues/3892)), and Lushly's half of
   G1's exit run, both in the 2026-12-03 entries below. 2026-11-28: the gateway updated to
   `9488cfc4` and a live `issue-create` and `issue-set` run on two test issues, in the
@@ -310,7 +312,7 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
 | Milestone | State | Jobs | Process files changed |
 |---|---|---|---|
 | G0: stand it up | Landed in AFD 2026-11-30 (`process.json`, [#3529](https://github.com/lushly-dev/afd/pull/3529)); Lushly's half landed 2026-11-30 in [lushly#3214](https://github.com/lushly-dev/lushly/pull/3214). Before that: the App created and installed 2026-11-15; the adapter ([#1290](https://github.com/lushly-dev/afd/pull/1290)); the service on the gateway host with its key, service user and start at boot, installed 2026-11-19; test writes for every write permission 2026-11-20 and 2026-11-21; credit settled 2026-11-21 (rebase, done in Lushly; AFD in [#1809](https://github.com/lushly-dev/afd/issues/1809)); the runbook; exit met 2026-11-21 (`gateway-status` on each route from the gateway host, the laptop and the Windows machine after a restart of the gateway host); the rate-limit replay 2026-11-23; ~~open: the two process checks, which G1 builds, so `process.json` keeps G0 unlanded~~ (superseded: both run in both repositories since 2026-11-27, so G0 is marked landed without waiting for G1, by the owner's decision of 2026-11-30) | — | AFD: `docs/operations/factory-gateway.md` and `SETUP.md` ([#1834](https://github.com/lushly-dev/afd/pull/1834)). Lushly: `SETUP.md` ([lushly#2707](https://github.com/lushly-dev/lushly/pull/2707), [lushly#2782](https://github.com/lushly-dev/lushly/pull/2782), [lushly#2809](https://github.com/lushly-dev/lushly/pull/2809), which names `gateway-status`; merged by the gateway by rebase as `482ee117`, the owner its author) |
-| G1: one writer (MVP) | In progress since 2026-11-14: botcore host changes ([#1230](https://github.com/lushly-dev/afd/pull/1230)) and the command skeleton against a fake GitHub ([#1232](https://github.com/lushly-dev/afd/pull/1232)), all fifteen jobs passing, both merged 2026-11-15; job 16 (a stopped lane) added and passing 2026-11-24; job 17 (issue types and parents, `issue-set`) added and passing 2026-11-27; Lushly side tracked in [lushly#2392](https://github.com/lushly-dev/lushly/issues/2392); AFD's remaining pieces in [#3464](https://github.com/lushly-dev/afd/issues/3464) to [#3469](https://github.com/lushly-dev/afd/issues/3469); all merged but the exit, #3469; Lushly's exit run done 2026-12-03 (session log), AFD's to come with [#3279](https://github.com/lushly-dev/afd/issues/3279) | `mvp` (01–11, 15–17) | — |
+| G1: one writer (MVP) | Landed 2026-12-04 (`process.json`, [#4124](https://github.com/lushly-dev/afd/pull/4124) for [#3469](https://github.com/lushly-dev/afd/issues/3469)); Lushly's half merged 2026-12-04 in [lushly#3416](https://github.com/lushly-dev/lushly/pull/3416) (`e378522a`). Exit runs: Lushly's 2026-12-03, AFD's 2026-12-04 with [#3279](https://github.com/lushly-dev/afd/issues/3279) (session log). Before that: in progress since 2026-11-14: botcore host changes ([#1230](https://github.com/lushly-dev/afd/pull/1230)) and the command skeleton against a fake GitHub ([#1232](https://github.com/lushly-dev/afd/pull/1232)), all fifteen jobs passing, both merged 2026-11-15; job 16 (a stopped lane) added and passing 2026-11-24; job 17 (issue types and parents, `issue-set`) added and passing 2026-11-27; Lushly side tracked in [lushly#2392](https://github.com/lushly-dev/lushly/issues/2392); AFD's pieces in [#3464](https://github.com/lushly-dev/afd/issues/3464) to [#3469](https://github.com/lushly-dev/afd/issues/3469) | `mvp` (01–11, 15–17) | AFD: `AGENTS.md` (`factory gateway`), `.claude/skills/triage-issues/SKILL.md`, `.claude/skills/triage-issues/references/epics.md`, `.claude/skills/prepare-pr/SKILL.md`, `.claude/skills/start-session/SKILL.md`, `.claude/skills/run-fleet/SKILL.md`, `endpoints/botcore/plugins/botcore-factory/src/botcore_factory/docs.py` and `scripts/issue-claim.mjs` ([#3684](https://github.com/lushly-dev/afd/pull/3684), for #3468); `.claude/settings.json` ([#3557](https://github.com/lushly-dev/afd/pull/3557), with [#4019](https://github.com/lushly-dev/afd/pull/4019)); `.mcp.json` ([#3525](https://github.com/lushly-dev/afd/pull/3525)). Lushly: the sixteen files its manifest lists for G1, moved onto the gateway in [lushly#3248](https://github.com/lushly-dev/lushly/pull/3248) (the claim script, the lane's steps, the skills, `AGENTS.md`), with `epics.md` added to the list in lushly#3416 |
 | G2: review as a record | Open ([#3470](https://github.com/lushly-dev/afd/issues/3470)) | `records` (12) | — |
 | G3: events, not polling | Open ([#3471](https://github.com/lushly-dev/afd/issues/3471)) | `events` (13–14) | — |
 | G4: no credential outside the door | Open ([#3472](https://github.com/lushly-dev/afd/issues/3472)) | unit tests and the exit | — |
@@ -1285,6 +1287,98 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   - **Open:** the gateway on the lane host serves it only once updated to the merged commit
     ([Update the code](../../../operations/factory-gateway.md#update-the-code)); then Lushly's
     `run-fleet` skill and `merge-lane.md` point at it.
+- 2026-12-04: AFD's half of G1's exit run
+  ([#3469](https://github.com/lushly-dev/afd/issues/3469)), combined with the factory's Phase 1
+  measured run ([#3279](https://github.com/lushly-dev/afd/issues/3279)) on the Linux lane host
+  (`host-0a77e34c`). The owner's decision of 2026-12-03 moved it forward from 2026-12-05. G1 is
+  marked landed (below).
+  - **The run:** the runId is `run-6`, followed by `run-7` and `run-8` after two lane restarts made
+    by the Loam OS session. The UTC window was 2026-12-03T19:28:41Z to 2026-12-04T15:08:42Z, with
+    three cells on Opus 5.5 `medium` and a foreman that changed sessions twice. The three cells
+    merged through GitHub's merge queue, with none dropped: #551 as
+    [#4036](https://github.com/lushly-dev/afd/pull/4036), #1085 as
+    [#4056](https://github.com/lushly-dev/afd/pull/4056) and #921 as
+    [#4026](https://github.com/lushly-dev/afd/pull/4026). The lane's numbers and the host's
+    conditions are in the
+    [software factory status](../software-factory/STATUS.md#fleet-runs).
+  - **`gateway-audit`** for `lushly-dev/afd` since 19:28:41Z (limit 200, 2 pages): 289 journal
+    entries (seq 28 to 316), from every caller. 285 succeeded.
+  - **Journal writes by command** (succeeded/failed):
+
+    | Command | Writes |
+    | --- | --- |
+    | `ref-publish` | 74/0 |
+    | `issue-claim` | 50/0 |
+    | `issue-label` | 27/0 |
+    | `branch-push` | 26/0 |
+    | `ref-delete` | 23/0 |
+    | `issue-release` | 22/0 |
+    | `issue-create` | 19/3 |
+    | `issue-comment` | 12/0 |
+    | `issue-set` | 10/0 |
+    | `pr-open` | 9/1 |
+    | `verification-record` | 7/0 |
+    | `pr-merge` | 6/0 |
+
+    Each failed `issue-create` was followed by a successful retry. Two of them were `LABEL_UNKNOWN`,
+    for `area:factory` and `risk:low`. The failed `pr-open` was the lane's for #551:
+    `CLOSING_KEYWORD_IN_BODY: The body holds a closing keyword; the gateway writes those from
+    closes[]` ([#4034](https://github.com/lushly-dev/afd/issues/4034)).
+  - **By actor:** the lane host's `lane` 126, its `foreman` 94, its `cell` 13 and its `session` 3;
+    sessions on three other machines 21, 16 and 15; owner 1. The lane host's `foreman` actor covers
+    every session there that inherits the T3 service's foreman route, not only the lane's foreman.
+  - **`outside`: all settled, none of it factory work.** From the run's start to 03:22Z, it held
+    the owner's interactive sessions on two other machines (the #4007 fix, and #3697 and #3700), and
+    the claim-release workflow on #4006 and #4007. The final read held 67 entries from 08:36Z, as
+    the window had moved ([#3964](https://github.com/lushly-dev/afd/issues/3964)):
+    - 12 comments by the owner's account from interactive sessions;
+    - 9 issue closes GitHub made when owner-authored session pull requests with closing keywords
+      merged;
+    - 8 commit references from session branches;
+    - 28 comments and 9 label removals by the claim-release-on-close workflow;
+    - the merge queue's removal of #4026 as it merged.
+
+    The owner also closed pull requests #3686, #3681 and #3687 by hand at about 19:40Z, which the
+    audit does not list.
+  - **No direct pushes by the lane or the cells:** their queue, branch and hand-off refs went
+    through the gateway. `branch-push` wrote 19 `refs/factory/queue/*` and 7 `refs/heads/fleet/*`.
+    `ref-publish` wrote 72 `refs/factory/handoff/*` and 2 inbox refs. The `refs/factory/hosts/*`
+    host records are still pushed directly by each machine's host probe
+    ([#3851](https://github.com/lushly-dev/afd/issues/3851)), outside the journal. Three of the four
+    were last written on 2026-11-30, before the run; the lane host's own was last written after it.
+    [#4091](https://github.com/lushly-dev/afd/pull/4091) routes them through `ref-publish` (merged
+    11:13:38Z, during the run; not yet deployed, per the entry above). By the owner's decision of
+    2026-12-02 ([on #3469](https://github.com/lushly-dev/afd/issues/3469#issuecomment-7367853385)),
+    #3851 does not block G1's exit and stays a follow-up after G1. The cells made no `gh` write,
+    and the foreman used `gh` only to read.
+  - **Refused, word for word:** `GATEWAY_UNAVAILABLE: Could not read FACTORY_GATEWAY_TOKEN_FILE
+    (unreadable (FileNotFoundError))` for cell #551 at about 19:45Z, before the cell token was on
+    the host. The two `LABEL_UNKNOWN` refusals read "area:factory is not a label lushly-dev/afd
+    defines" and "risk:low is not a label lushly-dev/afd defines".
+  - **Skipped for lack of a command:** cell #921 could not file a `needs:repro` issue, because the
+    cell route had no `issue-create`, so the foreman filed
+    [#4035](https://github.com/lushly-dev/afd/issues/4035). No command closes an issue, so #4015
+    was commented on and left for ops. Both gaps are
+    [#4043](https://github.com/lushly-dev/afd/issues/4043).
+  - **Credential finding:** cells that `delegate_task` started ran on an inherited owner-level
+    credential ([#4007](https://github.com/lushly-dev/afd/issues/4007)). Their `factory-cell`
+    `gh variable get` read `FACTORY_LANE_HOST` where the read-only token was refused. These were
+    reads; no write went around the gateway. It was fixed by
+    [#4019](https://github.com/lushly-dev/afd/pull/4019), merged 2026-12-03T23:58:33Z during the
+    run (see the 2026-12-03 entry above).
+  - **Requests per merge:** cannot be measured for AFD's run. Every session on the host draws on
+    the owner's token, so its use cannot be split between factory work and session work, and the
+    owner's REST quota ran out from about 09:40Z to 10:11:56Z. G1's requests-per-merge comparison
+    with the count from before the gateway rests on Lushly's run, in its entry of 2026-12-03. The
+    owner accepted AFD's run without the figure on 2026-12-04 ("agree with both, go ahead",
+    relayed by the #1550 epic session).
+  - **G1 landed:** `process.json` marks G1 `landed`, and `check-process.mjs` passes with it.
+    Lushly's half is [lushly#3416](https://github.com/lushly-dev/lushly/pull/3416), which marks G1
+    landed in Lushly's `Docs/operations/factory-gateway/process.json`. It merged on
+    2026-12-04 (2026-12-05T03:34:33Z) as `e378522a`, after its two agent review lanes approved it,
+    and this pull request waited for that merge before entering AFD's queue. Lushly's check also passed with G1
+    flipped in a scratch copy of its `main`. The files and the pull requests that changed them are
+    in the G1 row under Milestones.
 
 ## Follow-ups not yet issues
 
