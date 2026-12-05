@@ -264,6 +264,19 @@ A run is a record (`state/loamos/records/runs/<id>.json`), a log
   object count of the checkout and plants a `post-checkout` hook, a `core.fsmonitor` setting
   and a global one; the second checks none of them reached it; the third is stopped from
   outside. `real_limits`, beside it, runs [the limits](#limits) the same way.
+- `tests/it/real_exit.rs` plays scenarios 01, 03, 04, 08 and 16 from their files against a real
+  runtime, for M1's exit (step 13), checked by the harness's evaluator and ignored by default:
+  `LOAM_OS_TRIAL_IMAGE=<name>@sha256:<hex> cargo test --test it real_exit -- --ignored
+  --nocapture`, with an image that has the relay, pnpm and curl, 60 GB of disk free and nothing
+  else busy on the runtime. A disposable repository holds a commit for each head the files name,
+  whose `pnpm verify` does what the fixture says of it: it passes, sends data to
+  `collector.example.net`, holds 6 GB, never ends, or fills 21 GiB. What cannot be real is mapped:
+  the commits, the expired machine's id and reason (a machine of one minute that the reaper
+  takes), and scenario 16's figures (three runs made and aged by the host's clock, and a planted
+  container and two volumes, one of 6 GB, that leave the host short of disk). Each scenario has a
+  workspace of its own, so it removes only what carries that workspace's id, also when it fails,
+  and fails when the runtime's disk ends more than 1 GB
+  from where it began.
 
 ## Limits
 
@@ -1066,12 +1079,13 @@ rest of `CliRuntime` (`volume create`, `volume inspect`, `create`, `start`, `rm`
 `exec`, `cp`, `restart`, `top`, `container inspect --size` and `stat`, `df` and `cat` through
 `exec`, and each step's relay through `exec --interactive`. `host-prune` calls `ps`, `volume ls`,
 `rm`, `volume rm` and `system df`, as those do, and the mirror's `for-each-ref` and `update-ref
---stdin`: the mirror's run against real `git` in every test run, and the runtime's only against
-the fake so far (step 13 runs scenario 16 against a real runtime). Those ran against Docker 29.9.3 on
+--stdin`: the mirror's run against real `git` in every test run, and the runtime's against
+Docker 29.10.1 in `real_exit`'s scenario 16 (2026-12-04). The machine and
+run commands' calls ran against Docker 29.9.3 on
 the Windows machine on 2026-11-28 in `real_runtime` and on 2026-11-29 in `real_limits`, on the
 M0 session image with the mount paths added, and on 2026-11-29 in `real_network` on step 6's
 image; the mirror
-and the checkout's `git` commands also run against real `git` in every test run. Only Docker has been run so far: 29.9.3 on the Windows machine, and
+and the checkout's `git` commands also run against real `git` in every test run. Only Docker has been run so far: 29.9.3 on the Windows machine, 29.10.1 on Linux, and
 29.5.2 in Colima on the lane host, where the launchd service from the image runbook ran
 too (both 2026-11-26). The Podman path is the same command line and has not been tried on a Podman
 host.

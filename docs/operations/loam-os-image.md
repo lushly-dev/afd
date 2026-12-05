@@ -243,6 +243,15 @@ It passes in about a minute: every way around the proxy fails (an address, anoth
 a name lookup, stopping or changing the relay), the proxy refuses and counts an address, another
 port and plain HTTP, reaches `registry.npmjs.org`, and refuses everything under `none`.
 
+`real_exit`, run the same way, plays the five scenarios M1's exit names (01, 03, 04, 08 and 16) on
+a disposable repository. It takes about four minutes and 60 GB of free disk. Run it while nothing
+else uses the runtime: scenario 16 depends on the runtime's whole disk use holding still to within
+3 GB. It makes its own workspaces, so it never touches the running host's machines. It
+prints each workspace's id and removes what carries it, also when a scenario fails; after a run that
+was killed, remove the containers, then the volumes, that
+`docker ps --all --filter label=dev.lushly.loam-os.host=<id>` and
+`docker volume ls --filter label=dev.lushly.loam-os.host=<id>` list for the ids it printed.
+
 To measure whether the install step alone fetches what validation needs, run `real_validate`
 beside it: a cold install under `registries`, then `pnpm verify --all --keep-going` under `none`
 with `UV_OFFLINE=1`, of a commit from a checkout on this computer. It takes as long as a full
