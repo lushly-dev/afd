@@ -58,7 +58,7 @@ describe('unsafe token values (#1325)', () => {
 	};
 
 	describe('on write', () => {
-		it('token.add refuses a value that would leave its declaration', async () => {
+		it('violet-token-add refuses a value that would leave its declaration', async () => {
 			const result = await tokenAddCommand.handler(
 				{ nodeId: 'base', tokenId: 'color.text', value: INJECTION },
 				context,
@@ -76,15 +76,18 @@ describe('unsafe token values (#1325)', () => {
 			' {x</style><script>alert(1)</script>}',
 			' {x;color:red}',
 			{ ref: '</style><script>alert(2)</script>', note: 1 },
-		])('token.add refuses %j, which the resolver would write out as it is', async (value) => {
-			const result = await tokenAddCommand.handler(
-				{ nodeId: 'base', tokenId: 'color.lead', value, metadata: { type: 'color' } },
-				context,
-			);
-			expect(result.error?.code).toBe('INVALID_TOKEN_VALUE');
-		});
+		])(
+			'violet-token-add refuses %j, which the resolver would write out as it is',
+			async (value) => {
+				const result = await tokenAddCommand.handler(
+					{ nodeId: 'base', tokenId: 'color.lead', value, metadata: { type: 'color' } },
+					context,
+				);
+				expect(result.error?.code).toBe('INVALID_TOKEN_VALUE');
+			},
+		);
 
-		it('token.add holds a typed token to its kind', async () => {
+		it('violet-token-add holds a typed token to its kind', async () => {
 			const refused = await tokenAddCommand.handler(
 				{
 					nodeId: 'base',
@@ -104,7 +107,7 @@ describe('unsafe token values (#1325)', () => {
 			expect(accepted.success).toBe(true);
 		});
 
-		it('token.override holds the value to the type of the token it overrides', async () => {
+		it('violet-token-override holds the value to the type of the token it overrides', async () => {
 			const refused = await tokenOverrideCommand.handler(
 				{ nodeId: 'dark', tokenId: 'color.page', value: '12px' },
 				context,
@@ -128,7 +131,7 @@ describe('unsafe token values (#1325)', () => {
 	});
 
 	describe('on import', () => {
-		it('import.json refuses the whole file, writing nothing', async () => {
+		it('violet-import-json refuses the whole file, writing nothing', async () => {
 			const result = await importJsonCommand.handler(
 				{
 					targetNode: 'dark',
@@ -148,7 +151,7 @@ describe('unsafe token values (#1325)', () => {
 			expect(await context.db.getOperations('dark')).toEqual([]);
 		});
 
-		it('import.json holds an untyped override to the inherited type', async () => {
+		it('violet-import-json holds an untyped override to the inherited type', async () => {
 			const result = await importJsonCommand.handler(
 				{
 					targetNode: 'dark',
@@ -160,7 +163,7 @@ describe('unsafe token values (#1325)', () => {
 			expect(result.error?.message).toContain('colour');
 		});
 
-		it('import.tree checks every file before it creates a node', async () => {
+		it('violet-import-tree checks every file before it creates a node', async () => {
 			const db = createMemoryDatabase();
 			const result = await importTreeCommand.handler(
 				{
@@ -188,7 +191,7 @@ describe('unsafe token values (#1325)', () => {
 			expect(await db.listNodes()).toEqual([]);
 		});
 
-		it('import.tree takes the type of a stored parent for a file that names it', async () => {
+		it('violet-import-tree takes the type of a stored parent for a file that names it', async () => {
 			const result = await importTreeCommand.handler(
 				{
 					files: [
@@ -218,7 +221,7 @@ describe('unsafe token values (#1325)', () => {
 			expect(result.success).toBe(false);
 			expect(result.error?.code).toBe('INVALID_TOKEN_VALUE');
 			expect(result.error?.message).toContain("'color.page'");
-			expect(result.error?.suggestion).toContain('token.override');
+			expect(result.error?.suggestion).toContain('violet-token-override');
 		});
 
 		it('still exports formats that escape their strings', async () => {
@@ -238,7 +241,7 @@ describe('unsafe token values (#1325)', () => {
 	});
 
 	describe('the type an import holds a value to', () => {
-		it('import.json holds a merge onto a local typed token to that type', async () => {
+		it('violet-import-json holds a merge onto a local typed token to that type', async () => {
 			const result = await importJsonCommand.handler(
 				{
 					targetNode: 'base',
@@ -251,7 +254,7 @@ describe('unsafe token values (#1325)', () => {
 			expect(result.error?.message).toContain('colour');
 		});
 
-		it('import.tree holds a child that retypes an inherited token to the parent type', async () => {
+		it('violet-import-tree holds a child that retypes an inherited token to the parent type', async () => {
 			const db = createMemoryDatabase();
 			const result = await importTreeCommand.handler(
 				{
@@ -275,7 +278,7 @@ describe('unsafe token values (#1325)', () => {
 			expect(await db.listNodes()).toEqual([]);
 		});
 
-		it('import.tree refuses a node that already exists before it creates any', async () => {
+		it('violet-import-tree refuses a node that already exists before it creates any', async () => {
 			const result = await importTreeCommand.handler(
 				{
 					files: [
@@ -286,7 +289,7 @@ describe('unsafe token values (#1325)', () => {
 				context,
 			);
 			expect(result.error?.code).toBe('NODE_ALREADY_EXISTS');
-			expect(result.error?.suggestion).toContain('node.delete');
+			expect(result.error?.suggestion).toContain('violet-node-delete');
 			expect(await context.db.getNode('fresh')).toBeNull();
 		});
 	});

@@ -13,8 +13,9 @@ import {
 	resolveBoundScope,
 } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
+import { VIOLET_EXPOSE } from '../registry.js';
 
-/** Largest page `audit.list` returns; page through longer histories with `offset` */
+/** Largest page `violet-audit-list` returns; page through longer histories with `offset` */
 export const MAX_AUDIT_PAGE = 500;
 
 /**
@@ -28,7 +29,7 @@ const NON_KEY_AUDIT_EVENT_TYPES: AuditEventType[] = AuditEventTypeSchema.options
 );
 
 /**
- * Input schema for audit.list command
+ * Input schema for violet-audit-list command
  */
 const InputSchema = z.object({
 	nodeId: z.string().min(1).optional(), // Events on this node (deleted nodes keep their history)
@@ -55,7 +56,7 @@ const AuditEntrySchema = z.object({
 });
 
 /**
- * Output schema for audit.list command
+ * Output schema for violet-audit-list command
  */
 const OutputSchema = z.object({
 	events: z.array(AuditEntrySchema),
@@ -238,7 +239,7 @@ function groupDays(counts: AuditDayCount[]): {
 }
 
 /**
- * audit.list command
+ * violet-audit-list command
  *
  * Query the audit log every write command already records: filter by node
  * (optionally with its subtree), token, event type, actor and time range, page
@@ -246,11 +247,12 @@ function groupDays(counts: AuditDayCount[]): {
  * cover every match, not only the page, so they can drive a trend line.
  */
 export const auditListCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'audit.list',
+	name: 'violet-audit-list',
 	description:
 		'Query the audit log by node, token, event type, actor and time range, with counts per day',
 	category: 'audit',
 	mutation: false,
+	expose: VIOLET_EXPOSE,
 	nodeScope: {
 		mode: 'custom',
 		refs: (input) => collectRefs(input.nodeId as string | undefined),
@@ -284,7 +286,7 @@ export const auditListCommand: CommandDefinition<typeof InputSchema, Output> = {
 					return failure({
 						code: ErrorCodes.NODE_NOT_FOUND,
 						message: `Node '${input.nodeId}' not found`,
-						suggestion: `Use 'node.list' to see available nodes, or drop 'subtree' to read a removed node's history`,
+						suggestion: `Use 'violet-node-list' to see available nodes, or drop 'subtree' to read a removed node's history`,
 					});
 				}
 				nodeIds.push(...(await db.getDescendants(input.nodeId)).map((child) => child.id));

@@ -97,7 +97,7 @@ describe('resolution cache on the realistic demo system', () => {
 	);
 
 	it(
-		'makes tokens.matrix read each node once',
+		'makes violet-token-matrix read each node once',
 		async () => {
 			const spy = countingStore(db);
 			const result = await tokensMatrixCommand.handler({}, { db: spy.store });

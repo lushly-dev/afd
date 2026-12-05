@@ -88,20 +88,20 @@ async function seedTree(c: Client, root: string): Promise<void> {
 		['client-a-dark', 'client-a'],
 		['client-b', 'base'],
 	] as const) {
-		const made = await c.command(root, 'node.create', { id, name: `${id} name`, parentId });
+		const made = await c.command(root, 'violet-node-create', { id, name: `${id} name`, parentId });
 		expect(made.status, id).toBe(200);
 	}
 	for (const [nodeId, tokenId, value, command] of [
-		['base', 'color.brand.primary', '#3355ff', 'token.add'],
-		['client-a-dark', 'color.brand.primary', '#99aaff', 'token.override'],
-		['client-b', 'color.b.secret', '#dead00', 'token.add'],
+		['base', 'color.brand.primary', '#3355ff', 'violet-token-add'],
+		['client-a-dark', 'color.brand.primary', '#99aaff', 'violet-token-override'],
+		['client-b', 'color.b.secret', '#dead00', 'violet-token-add'],
 	] as const) {
 		const set = await c.command(root, command, {
 			nodeId,
 			tokenId,
 			value,
 			reason: 'internal reason canary',
-			...(command === 'token.add' ? { metadata: { owner: 'owner-canary' } } : {}),
+			...(command === 'violet-token-add' ? { metadata: { owner: 'owner-canary' } } : {}),
 		});
 		expect(set.status, `${nodeId} ${tokenId}`).toBe(200);
 	}
@@ -339,7 +339,7 @@ describe("a page's key on the service (in-memory)", () => {
 		await seedTree(c, root);
 		const page = await makePageKey(c, root, 'site-walk');
 		const headers = { 'X-API-Key': page, Origin: PAGE };
-		const auditBefore = await c.command(root, 'audit.list', { limit: 1 });
+		const auditBefore = await c.command(root, 'violet-audit-list', { limit: 1 });
 
 		const routes = new Map<string, { method: string; path: string }>();
 		for (const route of c.app.routes) {
@@ -359,7 +359,7 @@ describe("a page's key on the service (in-memory)", () => {
 					.replace(/:[A-Za-z]+/g, 'x');
 				const body = ['POST', 'PUT', 'PATCH'].includes(method)
 					? path === '/api/v1/command'
-						? { command: 'tokens.resolve', input: { nodeId: node } }
+						? { command: 'violet-token-resolve', input: { nodeId: node } }
 						: {}
 					: undefined;
 				const res = await c.send(method, concrete, headers, body);
@@ -408,7 +408,7 @@ describe("a page's key on the service (in-memory)", () => {
 		}
 
 		// No write: the audit log, which every write records, has not moved
-		const auditAfter = await c.command(root, 'audit.list', { limit: 1 });
+		const auditAfter = await c.command(root, 'violet-audit-list', { limit: 1 });
 		expect((auditAfter.body.data as { summary: unknown }).summary).toEqual(
 			(auditBefore.body.data as { summary: unknown }).summary,
 		);

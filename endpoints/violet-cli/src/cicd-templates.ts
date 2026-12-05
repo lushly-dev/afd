@@ -8,7 +8,7 @@
  * - Hosted fetch (sync): curl against a Violet deployment's
  *   `/api/v1/export/:nodeId/<format>` and open a pull request with the result.
  *   No CLI install.
- * - Hosted record (record): POST `export.record` to a Violet deployment's command route and
+ * - Hosted record (record): POST `violet-export-record` to a Violet deployment's command route and
  *   commit the files to a record branch, so each day's changes to a hosted tree have a commit.
  *   No CLI install.
  * - Persistent snapshots: a self-hosted Linux runner's installed CLI writes
@@ -393,7 +393,7 @@ jobs:
 }
 
 /**
- * Writes the files of an export.record result into a directory, replacing what was there. Each
+ * Writes the files of a violet-export-record result into a directory, replacing what was there. Each
  * name must be a plain `<node>.record.json`, so a response can never write outside the directory.
  */
 const RECORD_WRITER = `const fs = require('node:fs');
@@ -419,7 +419,7 @@ function recordWorkflow({ node }: CicdTemplateOptions): string {
 # one commit, so changes made between two runs share a commit, and a setting changed and changed
 # back between them is not seen. The operations list the writes the tree still stores: a removed
 # token's operations, and node settings and constraints as they were, are in the service's audit
-# log, not here. It is a record for review and history; import.tree does not read it.
+# log, not here. It is a record for review and history; violet-import-tree does not read it.
 # It runs daily at ${RECORD_SCHEDULE_UTC} and on a manual run, and commits to the ${RECORD_BRANCH}
 # branch (made on the first run), never to the default branch. It does not install the Violet CLI.
 #
@@ -480,7 +480,7 @@ jobs:
             exit 1
           fi
           response="$RUNNER_TEMP/violet-record.json"
-          if ! jq --null-input --arg node "$VIOLET_NODE" '{command: "export.record", input: {rootId: $node}}' |
+          if ! jq --null-input --arg node "$VIOLET_NODE" '{command: "violet-export-record", input: {rootId: $node}}' |
             curl --silent --show-error --retry 3 --retry-max-time 600 --connect-timeout 30 --max-time 120 \\
               -H "X-API-Key: $VIOLET_API_KEY" \\
               -H "Content-Type: application/json" \\
@@ -494,7 +494,7 @@ jobs:
           if ! jq --exit-status '.success == true' "$response" > /dev/null 2>&1; then
             message=$(jq --raw-output '.error.message // "The service did not return a command result"' "$response" 2> /dev/null || echo "The service did not return a command result")
             suggestion=$(jq --raw-output '.error.suggestion // empty' "$response" 2> /dev/null || true)
-            echo "::error::export.record failed: $message\${suggestion:+ ($suggestion)}"
+            echo "::error::violet-export-record failed: $message\${suggestion:+ ($suggestion)}"
             exit 1
           fi
           node --eval "$(cat << 'WRITER'

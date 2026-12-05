@@ -96,7 +96,7 @@ describe('REST API server', () => {
 	describe('authentication', () => {
 		it('returns 401 without a token when one is configured', async () => {
 			const server = await start({ token: 's3cret' });
-			const res = await post(server, { command: 'node.list', input: {} });
+			const res = await post(server, { command: 'violet-node-list', input: {} });
 			expect(res.status).toBe(401);
 			expect(res.json().error.code).toBe('UNAUTHORIZED');
 			expect((await call(server, 'GET', '/api/commands')).status).toBe(401);
@@ -104,7 +104,11 @@ describe('REST API server', () => {
 
 		it('returns 401 for a wrong token', async () => {
 			const server = await start({ token: 's3cret' });
-			const res = await post(server, { command: 'node.list' }, { Authorization: 'Bearer nope' });
+			const res = await post(
+				server,
+				{ command: 'violet-node-list' },
+				{ Authorization: 'Bearer nope' },
+			);
 			expect(res.status).toBe(401);
 		});
 
@@ -112,13 +116,13 @@ describe('REST API server', () => {
 			const server = await start({ token: 's3cret' });
 			const bearer = await post(
 				server,
-				{ command: 'node.list', input: {} },
+				{ command: 'violet-node-list', input: {} },
 				{ Authorization: 'Bearer s3cret' },
 			);
 			expect(bearer.status).toBe(200);
 			const key = await post(
 				server,
-				{ command: 'node.list', input: {} },
+				{ command: 'violet-node-list', input: {} },
 				{ 'X-API-Key': 's3cret' },
 			);
 			expect(key.status).toBe(200);
@@ -128,7 +132,7 @@ describe('REST API server', () => {
 			const server = await start({ token: 's3cret' });
 			expect((await call(server, 'GET', '/api/health')).status).toBe(200);
 			const open = await start();
-			expect((await post(open, { command: 'node.list', input: {} })).status).toBe(200);
+			expect((await post(open, { command: 'violet-node-list', input: {} })).status).toBe(200);
 		});
 	});
 
@@ -156,7 +160,7 @@ describe('REST API server', () => {
 
 			const res = await post(
 				server,
-				{ command: 'node.list', input: {} },
+				{ command: 'violet-node-list', input: {} },
 				{ Origin: 'https://evil.example', 'Content-Type': 'text/plain' },
 			);
 			expect(res.status).toBe(403);
@@ -185,7 +189,7 @@ describe('REST API server', () => {
 		it('returns 413 for oversized bodies', async () => {
 			const server = await start({ maxBodyBytes: 256 });
 			const res = await post(server, {
-				command: 'node.create',
+				command: 'violet-node-create',
 				input: { name: 'x'.repeat(1000) },
 			});
 			expect(res.status).toBe(413);
@@ -226,24 +230,24 @@ describe('REST API server', () => {
 
 		it('marks a deprecated command with a Deprecation header and a successor link (#500)', async () => {
 			const server = await start();
-			await post(server, { command: 'node.create', input: { name: 'a', parentId: null } });
-			await post(server, { command: 'node.create', input: { name: 'b', parentId: null } });
+			await post(server, { command: 'violet-node-create', input: { name: 'a', parentId: null } });
+			await post(server, { command: 'violet-node-create', input: { name: 'b', parentId: null } });
 			const old = await post(server, {
-				command: 'compare.nodes',
+				command: 'violet-node-compare',
 				input: { nodeA: 'a', nodeB: 'b' },
 			});
 			expect(old.headers.deprecation).toBe('true');
 			expect(old.headers.link).toBe('</api/v1/tokens/compare>; rel="successor-version"');
 
 			const current = await post(server, {
-				command: 'tokens.compare',
+				command: 'violet-token-compare',
 				input: { nodeIds: ['a', 'b'] },
 			});
 			expect(current.headers.deprecation).toBeUndefined();
 
 			const list = await call(server, 'GET', '/api/commands');
-			const entry = list.json().data.commands.find((c) => c.name === 'compare.nodes');
-			expect(entry).toMatchObject({ deprecated: true, replacement: 'tokens.compare' });
+			const entry = list.json().data.commands.find((c) => c.name === 'violet-node-compare');
+			expect(entry).toMatchObject({ deprecated: true, replacement: 'violet-token-compare' });
 		});
 
 		it('returns 404 for unknown commands', async () => {
@@ -260,22 +264,45 @@ describe('REST API server', () => {
 				expect(res.status).toBe(403);
 				expect(res.json().error.code).toBe('COMMAND_NOT_ALLOWED');
 			}
-			expect(HTTP_EXCLUDED_COMMANDS.has('validate')).toBe(true);
-			expect(HTTP_EXCLUDED_COMMANDS.has('doctor')).toBe(true);
+			expect(HTTP_EXCLUDED_COMMANDS.has('violet-system-validate')).toBe(true);
+			expect(HTTP_EXCLUDED_COMMANDS.has('violet-system-doctor')).toBe(true);
 		});
 
 		it('excludes validate and doctor from the command listing', async () => {
 			const server = await start();
 			const res = await call(server, 'GET', '/api/commands');
 			const names = res.json().data.commands.map((c: { name: string }) => c.name);
-			expect(names).toContain('node.create');
-			expect(names).not.toContain('validate');
-			expect(names).not.toContain('doctor');
+			expect(names).toContain('violet-node-create');
+			expect(names).not.toContain('violet-system-validate');
+			expect(names).not.toContain('violet-system-doctor');
+			expect(names).not.toContain('node.create');
+			const create = res
+				.json()
+				.data.commands.find((c: { name: string }) => c.name === 'violet-node-create');
+			expect(create.category).toBe('node');
+		});
+
+		it('refuses the old names of excluded commands too (#1781)', async () => {
+			const server = await start();
+			for (const command of ['validate', 'doctor']) {
+				const res = await post(server, { command, input: {} });
+				expect(res.status, command).toBe(403);
+				expect(res.json().error.code).toBe('COMMAND_NOT_ALLOWED');
+			}
+		});
+
+		it('runs an old name as the renamed command and warns (#1781)', async () => {
+			const server = await start();
+			const res = await post(server, { command: 'node.list', input: {} });
+			expect(res.status).toBe(200);
+			expect(res.json().warnings).toContainEqual(
+				expect.objectContaining({ code: 'COMMAND_RENAMED' }),
+			);
 		});
 
 		it('refuses the root-only key commands: an HTTP caller is never the local root', async () => {
 			const server = await start();
-			for (const command of ['apikeys.create', 'apikeys.check']) {
+			for (const command of ['violet-key-seed', 'violet-key-check']) {
 				const res = await post(server, {
 					command,
 					input: { id: 'http-test', name: 'HTTP test', scopes: ['tokens:read'] },
@@ -288,7 +315,7 @@ describe('REST API server', () => {
 		it('still executes normal commands', async () => {
 			const server = await start();
 			const created = await post(server, {
-				command: 'node.create',
+				command: 'violet-node-create',
 				input: { name: 'brand', type: 'root' },
 			});
 			expect(created.status).toBe(200);
@@ -297,18 +324,23 @@ describe('REST API server', () => {
 
 		it('serves analyze.health and audit.list', async () => {
 			const server = await start();
-			await post(server, { command: 'node.create', input: { name: 'brand', type: 'root' } });
+			await post(server, { command: 'violet-node-create', input: { name: 'brand', type: 'root' } });
 			await post(server, {
-				command: 'node.create',
+				command: 'violet-node-create',
 				input: { name: 'brand-dark', parentId: 'brand', type: 'theme' },
 			});
 
 			const listed = (await call(server, 'GET', '/api/commands'))
 				.json()
 				.data.commands.map((c: { name: string }) => c.name);
-			expect(listed).toEqual(expect.arrayContaining(['analyze.health', 'audit.list']));
+			expect(listed).toEqual(
+				expect.arrayContaining(['violet-analyze-health', 'violet-audit-list']),
+			);
 
-			const health = await post(server, { command: 'analyze.health', input: { rootId: 'brand' } });
+			const health = await post(server, {
+				command: 'violet-analyze-health',
+				input: { rootId: 'brand' },
+			});
 			expect(health.status).toBe(200);
 			const healthData = JSON.parse(health.body).data;
 			expect(healthData.nodes.map((node: { id: string }) => node.id)).toEqual([
@@ -317,7 +349,7 @@ describe('REST API server', () => {
 			]);
 
 			const audit = await post(server, {
-				command: 'audit.list',
+				command: 'violet-audit-list',
 				input: { nodeId: 'brand', subtree: true, eventTypes: ['node_created'] },
 			});
 			expect(audit.status).toBe(200);

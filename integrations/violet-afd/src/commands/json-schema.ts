@@ -2,7 +2,7 @@
  * @module commands/json-schema
  * The one Zod-to-JSON-Schema conversion for command schemas. MCP tool
  * definitions, `violet call --schema`, `violet commands --json` and
- * `docs.generate` all use it, so they always describe a command the same way.
+ * `violet-docs-generate` all use it, so they always describe a command the same way.
  */
 
 import { z } from 'zod';

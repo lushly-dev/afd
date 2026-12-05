@@ -20,6 +20,7 @@ import {
 	sanitizeResolutionError,
 } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
+import { VIOLET_EXPOSE } from '../registry.js';
 
 /**
  * Upper bound on matrix columns. A matrix wider than this is not readable and
@@ -65,7 +66,7 @@ export type MatrixCellState = z.infer<typeof MatrixCellStateSchema>;
 const LOCAL_STATES = new Set<MatrixCellState>(['add', 'override', 'copy', 'reset', 'include']);
 
 /**
- * Input schema for tokens.matrix command
+ * Input schema for violet-token-matrix command
  */
 const InputSchema = z.object({
 	rootId: z.string().min(1).optional(), // Subtree root (inclusive); defaults to every root
@@ -74,7 +75,7 @@ const InputSchema = z.object({
 	category: TokenCategorySchema.optional(), // Only tokens of this category (from their metadata)
 	onlyVarying: z.boolean().optional().default(false), // Keep tokens whose value differs (see rowVaries)
 	onlyViolating: z.boolean().optional().default(false), // Keep tokens with a violation (implies includeViolations)
-	includeViolations: z.boolean().optional().default(false), // Run constraints.validate per node
+	includeViolations: z.boolean().optional().default(false), // Run violet-constraint-validate per node
 	groupBy: MatrixGroupBySchema.optional(), // Order rows by group and count each group (`groups`)
 	sort: MatrixSortSchema.optional().default('token-asc'), // Token id order (within each group)
 	summaryOnly: z.boolean().optional().default(false), // No rows: nodes, summary and groups only
@@ -110,7 +111,7 @@ export const MatrixCellSchema = z.object({
 export type MatrixCell = z.infer<typeof MatrixCellSchema>;
 
 /**
- * Output schema for tokens.matrix command
+ * Output schema for violet-token-matrix command
  */
 const OutputSchema = z.object({
 	nodes: z.array(
@@ -346,7 +347,7 @@ function rowVaries(
 }
 
 /**
- * Constraint violations per node, keyed by token id, from constraints.validate.
+ * Constraint violations per node, keyed by token id, from violet-constraint-validate.
  * Nodes that could not be resolved are skipped.
  */
 async function collectViolations(
@@ -424,7 +425,7 @@ export interface TokenMatrix {
 
 /**
  * Walk every column's chain and count each token × node cell. Shared by
- * tokens.matrix and nodes.graph (token trace). Rows are sorted by token id;
+ * violet-token-matrix and violet-node-graph (token trace). Rows are sorted by token id;
  * with `tokenIds`, exactly those tokens get a row.
  *
  * Counting a row needs only its states and whether its values differ, so
@@ -442,7 +443,7 @@ export async function countTokenMatrix(
 	} = {},
 ): Promise<TokenMatrix> {
 	// Every column walks the same ancestors; share reads and resolved chains
-	// across them, and with the constraints.validate calls for violations
+	// across them, and with the violet-constraint-validate calls for violations
 	const scoped = withResolutionCache(context);
 	const { db, resolutionCache: cache } = scoped;
 	const bound = await resolveBoundScope(scoped);
@@ -647,7 +648,7 @@ export async function countTokenMatrix(
 
 /**
  * Every row of a matrix with its cells described, for callers that compare
- * whole matrices (tokens.compare, changes.impact).
+ * whole matrices (violet-token-compare, violet-change-impact).
  */
 export async function computeTokenMatrix(
 	context: CommandContext,
@@ -659,17 +660,18 @@ export async function computeTokenMatrix(
 }
 
 /**
- * tokens.matrix command
+ * violet-token-matrix command
  *
  * Resolve tokens across many nodes at once and report, for every token × node
  * cell, the value and how it got there. Powers the Matrix view and answers
  * "what is this token everywhere?" in one call.
  */
 export const tokensMatrixCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'tokens.matrix',
+	name: 'violet-token-matrix',
 	description: 'Resolve tokens across many nodes and show how each value got there',
 	category: 'token',
 	mutation: false,
+	expose: VIOLET_EXPOSE,
 	nodeScope: {
 		mode: 'custom',
 		refs: (input) =>
@@ -703,7 +705,7 @@ export const tokensMatrixCommand: CommandDefinition<typeof InputSchema, Output> 
 					return failure({
 						code: ErrorCodes.NODE_NOT_FOUND,
 						message: `Node '${nodeId}' not found`,
-						suggestion: `Use 'node.list' to see available nodes`,
+						suggestion: `Use 'violet-node-list' to see available nodes`,
 					});
 				}
 				columns.push(node);
@@ -718,7 +720,7 @@ export const tokensMatrixCommand: CommandDefinition<typeof InputSchema, Output> 
 				return failure({
 					code: ErrorCodes.NODE_NOT_FOUND,
 					message: `Node '${effectiveRootId}' not found`,
-					suggestion: `Use 'node.list' to see available nodes`,
+					suggestion: `Use 'violet-node-list' to see available nodes`,
 				});
 			}
 			columns = scope;

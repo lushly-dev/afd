@@ -61,9 +61,9 @@ function createProbeApp(env: Bindings) {
 
 /** Make a node and a key bound to it as the root key, use the key, revoke it, use it again. */
 async function revokeAndRetry(probe: ReturnType<typeof createProbeApp>, rootToken: string) {
-	const base = await probe.call(rootToken, 'node.create', { id: 'base', name: 'Base' });
+	const base = await probe.call(rootToken, 'violet-node-create', { id: 'base', name: 'Base' });
 	expect(base.status).toBe(200);
-	const branch = await probe.call(rootToken, 'node.create', {
+	const branch = await probe.call(rootToken, 'violet-node-create', {
 		id: 'client-a',
 		name: 'Client A',
 		parentId: 'base',
@@ -113,7 +113,7 @@ async function revokeAndRetry(probe: ReturnType<typeof createProbeApp>, rootToke
 	const after = await probe.get(token, '/api/v1/nodes/client-a');
 	expect(after.status).toBe(401);
 	expect((await after.json()).error.code).toBe('UNAUTHORIZED');
-	expect((await probe.call(token, 'node.get', { id: 'client-a' })).status).toBe(401);
+	expect((await probe.call(token, 'violet-node-get', { id: 'client-a' })).status).toBe(401);
 
 	// The root key still works, and the id cannot be used again
 	const again = await probe.call(rootToken, 'violet-key-create', {
@@ -126,7 +126,7 @@ async function revokeAndRetry(probe: ReturnType<typeof createProbeApp>, rootToke
 	expect(again.body.error.code).toBe('ALREADY_EXISTS');
 
 	// Both creation and revocation are in audit.list under the root key's id, never with token or hash (#3819)
-	const auditResult = await probe.call(rootToken, 'audit.list', {
+	const auditResult = await probe.call(rootToken, 'violet-audit-list', {
 		eventTypes: ['api_key_created', 'api_key_revoked'],
 	});
 	expect(auditResult.status).toBe(200);

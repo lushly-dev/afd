@@ -32,7 +32,7 @@ interface DraftedAdapter {
 /** Drafted names (#1781) the scenarios use for commands that exist today under another name. */
 const DRAFTED_NAMES: Record<string, DraftedAdapter> = {
 	'violet-node-create': {
-		command: 'node.create',
+		command: 'violet-node-create',
 		input: ({ parent, id, type, name }) => ({
 			parentId: parent ?? null,
 			id,
@@ -41,15 +41,15 @@ const DRAFTED_NAMES: Record<string, DraftedAdapter> = {
 		}),
 	},
 	'violet-node-get': {
-		command: 'node.get',
+		command: 'violet-node-get',
 		input: ({ node }) => ({ id: node }),
 	},
 	'violet-node-list': {
-		command: 'node.list',
+		command: 'violet-node-list',
 		input: (input) => input,
 	},
 	'violet-node-delete': {
-		command: 'node.delete',
+		command: 'violet-node-delete',
 		input: ({ node, force, reason }) => ({
 			id: node,
 			...(force !== undefined ? { force } : {}),
@@ -57,7 +57,7 @@ const DRAFTED_NAMES: Record<string, DraftedAdapter> = {
 		}),
 	},
 	'violet-token-add': {
-		command: 'token.add',
+		command: 'violet-token-add',
 		input: ({ node, token, value, metadata, reason }) => ({
 			nodeId: node,
 			tokenId: token,
@@ -67,7 +67,7 @@ const DRAFTED_NAMES: Record<string, DraftedAdapter> = {
 		}),
 	},
 	'violet-token-override': {
-		command: 'token.override',
+		command: 'violet-token-override',
 		input: ({ node, token, value, reason }) => ({
 			nodeId: node,
 			tokenId: token,
@@ -76,7 +76,7 @@ const DRAFTED_NAMES: Record<string, DraftedAdapter> = {
 		}),
 	},
 	'violet-token-copy': {
-		command: 'token.copy',
+		command: 'violet-token-copy',
 		input: ({ node, token, from, asTokenId, reason }) => ({
 			nodeId: node,
 			tokenId: token,
@@ -86,7 +86,7 @@ const DRAFTED_NAMES: Record<string, DraftedAdapter> = {
 		}),
 	},
 	'violet-token-lineage': {
-		command: 'token.lineage',
+		command: 'violet-token-lineage',
 		input: ({ node, token }) => ({ nodeId: node, tokenId: token }),
 		output: (data) => ({
 			value: data.currentValue,
@@ -94,11 +94,11 @@ const DRAFTED_NAMES: Record<string, DraftedAdapter> = {
 		}),
 	},
 	'violet-token-resolve': {
-		command: 'tokens.resolve',
+		command: 'violet-token-resolve',
 		input: ({ node }) => ({ nodeId: node }),
 	},
 	'violet-change-list': {
-		command: 'audit.list',
+		command: 'violet-audit-list',
 		input: ({ node, ...rest }) => ({
 			...(node !== undefined ? { nodeId: node } : {}),
 			...rest,
@@ -112,7 +112,7 @@ const DRAFTED_NAMES: Record<string, DraftedAdapter> = {
 		},
 	},
 	'violet-change-preview': {
-		command: 'changes.impact',
+		command: 'violet-change-impact',
 		input: ({ node, changes }) => ({
 			nodeId: node,
 			changes: (changes as Array<Record<string, unknown>>).map((change) => ({
@@ -156,18 +156,6 @@ export function summarizeFailures(result: ScenarioResult) {
 		}));
 }
 
-/** Map today's `node.list` name in error suggestions to the drafted `violet-node-list` name. */
-function adaptErrorForDraftedNames(result: CommandResult<unknown>): CommandResult<unknown> {
-	if (result.success || !result.error?.suggestion) return result;
-	return {
-		...result,
-		error: {
-			...result.error,
-			suggestion: result.error.suggestion.replace(/\bnode\.list\b/g, 'violet-node-list'),
-		},
-	};
-}
-
 /** Run one step as its call scope, under today's name, and check the result's shape. */
 export async function runStep(
 	stores: Pick<CommandContext, 'db' | 'keys'>,
@@ -189,7 +177,7 @@ export async function runStep(
 		throw new Error(`${name} returned data its outputSchema rejects: ${parsed.error.message}`);
 	}
 	if (!result.success) {
-		return adaptErrorForDraftedNames(result);
+		return result;
 	}
 	if (drafted?.output && result.data && typeof result.data === 'object') {
 		return {

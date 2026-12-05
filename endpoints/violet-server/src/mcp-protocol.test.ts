@@ -1,4 +1,4 @@
-import { initializeCore, registry } from '@lushly-dev/violet-afd';
+import { LEGACY_COMMAND_NAMES, initializeCore, registry } from '@lushly-dev/violet-afd';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -46,7 +46,7 @@ describe('MCP protocol (in-memory client)', () => {
 		expect(tools.map((t) => t.name)).not.toEqual(expect.arrayContaining(['validate']));
 		expect(tools.map((t) => t.name)).not.toEqual(expect.arrayContaining(['doctor']));
 
-		const nodeCreate = tools.find((t) => t.name === 'node.create');
+		const nodeCreate = tools.find((t) => t.name === 'violet-node-create');
 		expect(nodeCreate).toBeDefined();
 		expect(nodeCreate?.inputSchema.type).toBe('object');
 		expect(Object.keys(nodeCreate?.inputSchema.properties ?? {})).toEqual(
@@ -59,7 +59,7 @@ describe('MCP protocol (in-memory client)', () => {
 		const client = await connect();
 
 		const created = await client.callTool({
-			name: 'node.create',
+			name: 'violet-node-create',
 			arguments: { name: 'Brand', type: 'product' },
 		});
 		expect(created.isError).toBeFalsy();
@@ -69,14 +69,14 @@ describe('MCP protocol (in-memory client)', () => {
 		expect(node.name).toBe('Brand');
 		expect(node.type).toBe('product');
 
-		const fetched = await client.callTool({ name: 'node.get', arguments: { id: node.id } });
+		const fetched = await client.callTool({ name: 'violet-node-get', arguments: { id: node.id } });
 		expect(fetched.isError).toBeFalsy();
 		expect(parseText(fetched).success).toBe(true);
 	});
 
 	it('reports validation errors for missing arguments', async () => {
 		const client = await connect();
-		const result = await client.callTool({ name: 'node.create', arguments: {} });
+		const result = await client.callTool({ name: 'violet-node-create', arguments: {} });
 
 		expect(result.isError).toBe(true);
 		expect(parseText(result).error?.code).toBe('VALIDATION_ERROR');
@@ -84,11 +84,43 @@ describe('MCP protocol (in-memory client)', () => {
 
 	it('refuses validate and doctor, which run or inspect the server host', async () => {
 		const client = await connect();
-		for (const name of ['validate', 'doctor']) {
+		for (const name of ['validate', 'doctor', 'violet-system-validate', 'violet-system-doctor']) {
 			const result = await client.callTool({ name, arguments: {} });
 			expect(result.isError).toBe(true);
 			expect(parseText(result).error?.code).toBe('COMMAND_NOT_FOUND');
 		}
+	});
+
+	it('runs an old name as the renamed tool and names the new one, even on a failure (#1781)', async () => {
+		const client = await connect();
+		const ok = await client.callTool({ name: 'node.list', arguments: {} });
+		expect(ok.isError).toBeFalsy();
+		const failed = await client.callTool({ name: 'node.create', arguments: {} });
+		expect(failed.isError).toBe(true);
+		const body = parseText(failed) as {
+			error?: { code: string };
+			warnings?: Array<{ code: string; message: string }>;
+		};
+		expect(body.error?.code).toBe('VALIDATION_ERROR');
+		expect(body.warnings).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					code: 'COMMAND_RENAMED',
+					message: expect.stringContaining('violet-node-create'),
+				}),
+			]),
+		);
+	});
+
+	it('names only tools that tools/list shows in its instructions (#1781)', async () => {
+		const client = await connect();
+		const instructions = client.getInstructions() ?? '';
+		// The one sentence that explains the rename names an old name on purpose
+		const body = instructions.replace(/Commands renamed in [^\n]*/, '');
+		const names = Object.keys(LEGACY_COMMAND_NAMES).filter((name) => name.includes('.'));
+		const stale = names.filter((name) => body.includes(name));
+		expect(stale).toEqual([]);
+		expect(body).toContain('violet-token-resolve');
 	});
 
 	it('reports unknown tools as errors', async () => {

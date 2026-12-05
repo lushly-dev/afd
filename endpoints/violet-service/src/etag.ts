@@ -32,7 +32,7 @@ function canonicalize(value: unknown): unknown {
 
 /**
  * Compute a deterministic RFC 9110 weak ETag (`W/"<sha256-hex>"`) from a
- * successful `tokens.resolve` result. Uses a weak validator because
+ * successful `violet-token-resolve` result. Uses a weak validator because
  * `meta.requestId` varies on every response while the resolved token payload,
  * warnings, and sources are semantically equivalent.
  */

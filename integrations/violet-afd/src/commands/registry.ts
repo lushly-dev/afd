@@ -1,3 +1,4 @@
+import type { ExposeOptions } from '@lushly-dev/afd-core';
 import type { Database, ResolutionCache } from '@lushly-dev/violet-core';
 import { InheritanceResolutionError } from '@lushly-dev/violet-core/engine';
 import type { z } from 'zod';
@@ -10,6 +11,11 @@ import {
 	parseCallScope,
 } from './call-scope.js';
 import { type JsonSchema, toJsonSchema } from './json-schema.js';
+import {
+	LEGACY_COMMAND_NAMES,
+	LEGACY_NAMES_REMOVAL,
+	canonicalCommandName,
+} from './legacy-names.js';
 import {
 	type CommandNodeScope,
 	type ResolvedBoundScope,
@@ -31,14 +37,14 @@ import {
  */
 /** What a deprecated command points to and when it goes away. */
 export interface CommandDeprecation {
-	/** The command that replaces it (e.g., 'tokens.compare') */
+	/** The command that replaces it (e.g., 'violet-token-compare') */
 	replacement: string;
 	/** The release that removes it, as a sentence fragment (e.g., '@lushly-dev/violet-afd 0.5.0') */
 	removal: string;
 }
 
 export interface CommandDefinition<TSchema extends z.ZodType, TOutput> {
-	/** Unique command name (e.g., 'node.create') */
+	/** Unique command name, `violet-<domain>-<action>` (e.g., 'violet-node-create') */
 	name: string;
 
 	/** Human-readable description */
@@ -69,6 +75,12 @@ export interface CommandDefinition<TSchema extends z.ZodType, TOutput> {
 	 * commands that are not explicitly declared read-only.
 	 */
 	mutation?: boolean;
+
+	/**
+	 * The surfaces that offer it (afd-core's `ExposeOptions`). Every Violet command declares it;
+	 * `VIOLET_EXPOSE` is what the CLI, the MCP server and the in-app agent all offer.
+	 */
+	expose: ExposeOptions;
 
 	/**
 	 * Who may call it. `'root'`: only the root key (unbound, with the `*` scope). The registry
@@ -156,6 +168,25 @@ export interface CommandContext {
 	boundScope?: ResolvedBoundScope;
 }
 
+/** Offered on every surface: the CLI, MCP, the command palette and the in-app agent. */
+export const VIOLET_EXPOSE: Readonly<ExposeOptions> = Object.freeze({
+	palette: true,
+	agent: true,
+	mcp: true,
+	cli: true,
+});
+
+/**
+ * Where a host-only command is offered: the CLI and palette, never MCP or an agent, since it runs
+ * or inspects the host (violet-server keeps both out of MCP and HTTP by name as well).
+ */
+export const VIOLET_HOST_EXPOSE: Readonly<ExposeOptions> = Object.freeze({
+	palette: true,
+	agent: false,
+	mcp: false,
+	cli: true,
+});
+
 /**
  * Database interface (implemented by storage layer). Native: @lushly-dev/violet-core.
  */
@@ -179,27 +210,41 @@ export class CommandRegistry {
 		if (this.commands.has(command.name)) {
 			throw new Error(`Command '${command.name}' is already registered`);
 		}
+		if (Object.hasOwn(LEGACY_COMMAND_NAMES, command.name)) {
+			throw new Error(
+				`Command '${command.name}' uses an old name; register it as '${LEGACY_COMMAND_NAMES[command.name]}'`,
+			);
+		}
 		this.commands.set(command.name, command as unknown as CommandDefinition<z.ZodType, unknown>);
 	}
 
 	/**
-	 * Get a command by name
+	 * Get a command by name. An old name (legacy-names.ts) finds the command it was renamed to.
 	 */
 	get<TSchema extends z.ZodType, TOutput>(
 		name: string,
 	): CommandDefinition<TSchema, TOutput> | undefined {
-		return this.commands.get(name) as CommandDefinition<TSchema, TOutput> | undefined;
+		return this.commands.get(canonicalCommandName(name)) as
+			| CommandDefinition<TSchema, TOutput>
+			| undefined;
 	}
 
 	/**
 	 * List all registered commands
 	 */
-	list(): Array<{ name: string; description: string; category: string; mutation?: boolean }> {
+	list(): Array<{
+		name: string;
+		description: string;
+		category: string;
+		mutation?: boolean;
+		expose: ExposeOptions;
+	}> {
 		return Array.from(this.commands.values()).map((cmd) => ({
 			name: cmd.name,
 			description: cmd.description,
 			category: cmd.category,
 			...(cmd.mutation !== undefined ? { mutation: cmd.mutation } : {}),
+			expose: { ...cmd.expose },
 		}));
 	}
 
@@ -219,7 +264,7 @@ export class CommandRegistry {
 	 * Get input schema for a command (for documentation/validation)
 	 */
 	getInputSchema(name: string): z.ZodType | undefined {
-		return this.commands.get(name)?.inputSchema;
+		return this.get(name)?.inputSchema;
 	}
 
 	/**
@@ -227,7 +272,7 @@ export class CommandRegistry {
 	 * the generated docs show), or undefined for an unknown command
 	 */
 	getInputJsonSchema(name: string): JsonSchema | undefined {
-		const schema = this.commands.get(name)?.inputSchema;
+		const schema = this.get(name)?.inputSchema;
 		return schema ? toJsonSchema(schema) : undefined;
 	}
 
@@ -235,10 +280,25 @@ export class CommandRegistry {
 	 * Execute a command with validation
 	 */
 	async execute<TInput, TOutput>(
-		name: string,
+		requestedName: string,
 		input: TInput,
 		context: CommandContext,
 	): Promise<CommandResult<TOutput>> {
+		const name = canonicalCommandName(requestedName);
+		if (name !== requestedName && this.commands.has(name)) {
+			const result = await this.execute<TInput, TOutput>(name, input, context);
+			return {
+				...result,
+				warnings: [
+					...(result.warnings ?? []),
+					{
+						code: 'COMMAND_RENAMED',
+						message: `'${requestedName}' is now '${name}'; the old name stops working in ${LEGACY_NAMES_REMOVAL}`,
+						severity: 'info',
+					},
+				],
+			};
+		}
 		const command = this.commands.get(name);
 
 		if (!command) {

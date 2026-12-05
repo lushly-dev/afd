@@ -31,7 +31,7 @@ audit.get('/', async (c) => {
 	const types = c.req.query('type');
 	const context = commandContext(c, db);
 	const result = await registry.execute(
-		'audit.list',
+		'violet-audit-list',
 		{
 			nodeId: c.req.query('node') || undefined,
 			subtree: c.req.query('subtree') === 'true',

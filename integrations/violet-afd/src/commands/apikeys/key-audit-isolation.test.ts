@@ -14,7 +14,7 @@ describe('API key audit isolation from node-filtered queries (#3819)', () => {
 		const rootCtx = { ...harness.context, actor: 'root', scope: ROOT };
 
 		const collidingNode = await registry.execute(
-			'node.create',
+			'violet-node-create',
 			{ id: 'key:client-a', name: 'Colliding Node', parentId: 'base' },
 			rootCtx,
 		);
@@ -29,7 +29,11 @@ describe('API key audit isolation from node-filtered queries (#3819)', () => {
 		const revoked = await registry.execute('violet-key-revoke', { id: 'client-a' }, rootCtx);
 		expect(revoked.success).toBe(true);
 
-		const nodeAudit = await registry.execute('audit.list', { nodeId: 'key:client-a' }, rootCtx);
+		const nodeAudit = await registry.execute(
+			'violet-audit-list',
+			{ nodeId: 'key:client-a' },
+			rootCtx,
+		);
 		expect(nodeAudit.success).toBe(true);
 		expect(nodeAudit.data.summary.total).toBe(1);
 		expect(nodeAudit.data.events.map((e: { eventType: string }) => e.eventType)).toEqual([
@@ -38,7 +42,7 @@ describe('API key audit isolation from node-filtered queries (#3819)', () => {
 		expect(nodeAudit.data.summary.byType).toEqual({ node_created: 1 });
 
 		const subtreeAudit = await registry.execute(
-			'audit.list',
+			'violet-audit-list',
 			{ nodeId: 'base', subtree: true },
 			rootCtx,
 		);
@@ -47,7 +51,7 @@ describe('API key audit isolation from node-filtered queries (#3819)', () => {
 		expect(subtreeAudit.data.summary.byType.api_key_revoked).toBeUndefined();
 
 		const explicitKeyOnNode = await registry.execute(
-			'audit.list',
+			'violet-audit-list',
 			{ nodeId: 'key:client-a', eventTypes: ['api_key_created', 'api_key_revoked'] },
 			rootCtx,
 		);

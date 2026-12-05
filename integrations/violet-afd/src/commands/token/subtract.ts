@@ -10,10 +10,11 @@ import {
 	scopedSuggestion,
 } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
+import { VIOLET_EXPOSE } from '../registry.js';
 import { previousValue } from './previous-value.js';
 
 /**
- * Input schema for token.subtract command
+ * Input schema for violet-token-subtract command
  */
 const InputSchema = z.object({
 	nodeId: z.string().min(1),
@@ -22,7 +23,7 @@ const InputSchema = z.object({
 });
 
 /**
- * Output schema for token.subtract command
+ * Output schema for violet-token-subtract command
  */
 const OutputSchema = z.object({
 	nodeId: z.string(),
@@ -33,15 +34,16 @@ const OutputSchema = z.object({
 type Output = z.infer<typeof OutputSchema>;
 
 /**
- * token.subtract command
+ * violet-token-subtract command
  *
  * Remove a token from a node (and its descendants).
  */
 export const tokenSubtractCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'token.subtract',
+	name: 'violet-token-subtract',
 	description: 'Remove a token from a node',
 	category: 'token',
 	mutation: true,
+	expose: VIOLET_EXPOSE,
 	nodeScope: { mode: 'subtree', refs: (input) => collectRefs(input.nodeId as string) },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
@@ -58,7 +60,7 @@ export const tokenSubtractCommand: CommandDefinition<typeof InputSchema, Output>
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
 				message: `Node '${input.nodeId}' not found`,
-				suggestion: `Use 'node.list' to see available nodes`,
+				suggestion: `Use 'violet-node-list' to see available nodes`,
 			});
 		}
 
@@ -66,7 +68,7 @@ export const tokenSubtractCommand: CommandDefinition<typeof InputSchema, Output>
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
 				message: `Node '${input.nodeId}' has been deleted`,
-				suggestion: `Use 'node.list' to see the nodes that are not deleted`,
+				suggestion: `Use 'violet-node-list' to see the nodes that are not deleted`,
 			});
 		}
 
@@ -83,7 +85,7 @@ export const tokenSubtractCommand: CommandDefinition<typeof InputSchema, Output>
 					suggestion: scopedSuggestion(
 						context.scope,
 						'tokens:read',
-						`Use 'tokens.resolve ${input.nodeId}' to see available tokens`,
+						`Use 'violet-token-resolve ${input.nodeId}' to see available tokens`,
 						'Check the token id and try again',
 					),
 				});

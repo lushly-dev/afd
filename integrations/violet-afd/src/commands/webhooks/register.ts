@@ -6,6 +6,7 @@ import { validateWebhookUrl } from '../../webhooks/url-policy.js';
 import { contextId, contextNow } from '../context-sources.js';
 import { collectRefs, nodeNotFoundForScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
+import { VIOLET_EXPOSE } from '../registry.js';
 import { redactWebhook } from './redact.js';
 
 /**
@@ -24,7 +25,7 @@ const WebhookEventTypeSchema = z.enum([
 ]);
 
 /**
- * Input schema for webhooks.register command
+ * Input schema for violet-webhook-register command
  */
 export const RegisterWebhookInputSchema = z.object({
 	/** URL to receive webhook events (must be HTTPS; http only for localhost) */
@@ -49,7 +50,7 @@ export const RegisterWebhookInputSchema = z.object({
 const InputSchema = RegisterWebhookInputSchema;
 
 /**
- * Output schema for webhooks.register command
+ * Output schema for violet-webhook-register command
  */
 const OutputSchema = z.object({
 	webhook: z.object({
@@ -76,17 +77,18 @@ function generateWebhookId(context: CommandContext): string {
 }
 
 /**
- * webhooks.register command
+ * violet-webhook-register command
  *
  * Registers a new webhook endpoint to receive design system events.
  * The secret is only returned on initial registration and should be
  * stored securely by the caller.
  */
 export const webhooksRegisterCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'webhooks.register',
+	name: 'violet-webhook-register',
 	description: 'Register a new webhook endpoint to receive design system events',
 	category: 'webhook',
 	mutation: true,
+	expose: VIOLET_EXPOSE,
 	nodeScope: {
 		mode: 'custom',
 		refs: (input) => collectRefs(input.nodeFilter as string | undefined),

@@ -122,7 +122,7 @@ const TREE = {
 
 describe('POST /api/v1/command', () => {
 	it('imports a tree, previews a change, overrides a token and reads it back (jobs 3 and 10)', async () => {
-		const imported = await call(TOKENS.author, { command: 'import.tree', input: TREE });
+		const imported = await call(TOKENS.author, { command: 'violet-import-tree', input: TREE });
 		expect(imported.status).toBe(200);
 		expect(imported.body).toMatchObject({ success: true, meta: { requestId: expect.any(String) } });
 		expect(imported.body.data?.nodes?.map((node: { id: string }) => node.id)).toEqual([
@@ -131,7 +131,7 @@ describe('POST /api/v1/command', () => {
 		]);
 
 		const preview = await call(TOKENS.author, {
-			command: 'changes.impact',
+			command: 'violet-change-impact',
 			input: {
 				nodeId: 'brand',
 				changes: [{ type: 'override', tokenId: 'color.brand', value: '#000000' }],
@@ -141,14 +141,14 @@ describe('POST /api/v1/command', () => {
 		expect(preview.body.success).toBe(true);
 
 		const override = await call(TOKENS.author, {
-			command: 'token.override',
+			command: 'violet-token-override',
 			input: { nodeId: 'brand-dark', tokenId: 'color.brand', value: '#7C5CFF' },
 		});
 		expect(override.status).toBe(200);
 		expect(override.body.data).toMatchObject({ nodeId: 'brand-dark', newValue: '#7C5CFF' });
 
 		const resolved = await call(TOKENS.reader, {
-			command: 'tokens.resolve',
+			command: 'violet-token-resolve',
 			input: { nodeId: 'brand-dark' },
 		});
 		expect(resolved.status).toBe(200);
@@ -156,7 +156,7 @@ describe('POST /api/v1/command', () => {
 
 		// Every write is in the audit log under the key that made it, the import's tokens included
 		const audited = async (nodeId: string) => {
-			const audit = await call(TOKENS.author, { command: 'audit.list', input: { nodeId } });
+			const audit = await call(TOKENS.author, { command: 'violet-audit-list', input: { nodeId } });
 			expect(audit.status).toBe(200);
 			return (audit.body.data?.events ?? []) as Array<Record<string, unknown>>;
 		};
@@ -179,19 +179,19 @@ describe('POST /api/v1/command', () => {
 	});
 
 	it('records a tree holding a subtract and a reset for a read key, as the record workflow asks (E1, #3633)', async () => {
-		await call(TOKENS.author, { command: 'import.tree', input: TREE });
+		await call(TOKENS.author, { command: 'violet-import-tree', input: TREE });
 		for (const [command, input] of [
-			['token.subtract', { nodeId: 'brand-dark', tokenId: 'color.brand' }],
-			['token.reset', { nodeId: 'brand-dark', tokenId: 'color.surface' }],
+			['violet-token-subtract', { nodeId: 'brand-dark', tokenId: 'color.brand' }],
+			['violet-token-reset', { nodeId: 'brand-dark', tokenId: 'color.surface' }],
 		] as const) {
 			const written = await call(TOKENS.author, { command, input });
 			expect(written.body.success, command).toBe(true);
 		}
-		const refused = await call(TOKENS.reader, { command: 'export.tree', input: {} });
+		const refused = await call(TOKENS.reader, { command: 'violet-export-tree', input: {} });
 		expect(refused.body.error?.code).toBe('OPERATION_NOT_ALLOWED');
 
 		const recorded = await call(TOKENS.reader, {
-			command: 'export.record',
+			command: 'violet-export-record',
 			input: { rootId: 'brand' },
 		});
 		expect(recorded.status).toBe(200);
@@ -207,7 +207,10 @@ describe('POST /api/v1/command', () => {
 		expect(dark.operations.every((op: { author?: string }) => op.author === 'author')).toBe(true);
 		expect(dark.tokens).toEqual({ 'color.surface': '#FFFFFF' });
 
-		const tokensOnly = await call(TOKENS.tokensOnly, { command: 'export.record', input: {} });
+		const tokensOnly = await call(TOKENS.tokensOnly, {
+			command: 'violet-export-record',
+			input: {},
+		});
 		expect(tokensOnly.status).toBe(403);
 		expect(tokensOnly.body.error?.details?.scopes).toEqual(['export:read']);
 	});
@@ -215,7 +218,7 @@ describe('POST /api/v1/command', () => {
 	it('refuses a key without the scopes a command needs, before running it', async () => {
 		const execute = vi.spyOn(registry, 'execute');
 		const refused = await call(TOKENS.reader, {
-			command: 'token.override',
+			command: 'violet-token-override',
 			input: { nodeId: 'brand', tokenId: 'color.brand', value: '#000000' },
 		});
 		expect(refused.status).toBe(403);
@@ -226,13 +229,16 @@ describe('POST /api/v1/command', () => {
 		});
 
 		// A tree import makes nodes as well as tokens
-		const partial = await call(TOKENS.tokensOnly, { command: 'import.tree', input: TREE });
+		const partial = await call(TOKENS.tokensOnly, { command: 'violet-import-tree', input: TREE });
 		expect(partial.status).toBe(403);
 		expect(partial.body.error?.details?.scopes).toEqual(['nodes:write']);
 
 		// A snapshot returns the analysis it records, so it reads as well as writes, as on
 		// POST /api/v1/analyze/snapshots
-		const snapshot = await call(TOKENS.snapshotWriter, { command: 'analyze.snapshot', input: {} });
+		const snapshot = await call(TOKENS.snapshotWriter, {
+			command: 'violet-analyze-snapshot',
+			input: {},
+		});
 		expect(snapshot.status).toBe(403);
 		expect(snapshot.body.error?.details?.scopes).toEqual(['analyze:read']);
 		const rest = await app.request(
@@ -257,7 +263,7 @@ describe('POST /api/v1/command', () => {
 
 	it("runs the command with the caller's whole call scope, its bound node included", async () => {
 		const execute = vi.spyOn(registry, 'execute');
-		await call(TOKENS.bound, { command: 'node.list', input: {} });
+		await call(TOKENS.bound, { command: 'violet-node-list', input: {} });
 		expect(execute).toHaveBeenCalledTimes(1);
 		const context = execute.mock.calls[0][2] as CommandContext;
 		expect(context.scope).toEqual({ key: 'client-a-build', node: 'client-a', scopes: ['read'] });
@@ -274,7 +280,7 @@ describe('POST /api/v1/command', () => {
 
 	it('refuses a command registered without a scope rule, and one that runs on the host', async () => {
 		const handler = vi.fn(async () => ({ success: true as const, data: {} }));
-		for (const name of ['zz-unlisted.probe', 'doctor']) {
+		for (const name of ['zz-unlisted.probe', 'violet-system-doctor']) {
 			if (!registry.get(name)) {
 				registry.register({
 					name,
@@ -292,7 +298,9 @@ describe('POST /api/v1/command', () => {
 				code: 'COMMAND_NOT_ALLOWED',
 				// An unlisted command points at the list; a refused one says why and where to run it
 				suggestion: expect.stringContaining(
-					name === 'doctor' ? 'Violet CLI on your own machine' : 'GET /api/v1/commands',
+					name === 'violet-system-doctor'
+						? 'Violet CLI on your own machine'
+						: 'GET /api/v1/commands',
 				),
 			});
 		}
@@ -310,22 +318,22 @@ describe('POST /api/v1/command', () => {
 
 	it("passes the command's own failure on, with its suggestion", async () => {
 		const res = await call(TOKENS.author, {
-			command: 'token.override',
+			command: 'violet-token-override',
 			input: { nodeId: 'missing-node', tokenId: 'color.brand', value: '#000000' },
 		});
 		expect(res.status).toBe(404);
 		expect(res.body.success).toBe(false);
 		expect(res.body.error?.suggestion).toEqual(expect.any(String));
 
-		await call(TOKENS.author, { command: 'import.tree', input: TREE });
+		await call(TOKENS.author, { command: 'violet-import-tree', input: TREE });
 		const deviations = await call(TOKENS.author, {
-			command: 'analyze.deviations',
+			command: 'violet-analyze-deviations',
 			input: { nodeId: 'brand-dark', fromAncestor: 'no-such-ancestor' },
 		});
 		expect(deviations.status).toBe(404);
 		expect(deviations.body.error).toMatchObject({
 			code: 'NODE_NOT_FOUND',
-			suggestion: expect.stringContaining('node.get'),
+			suggestion: expect.stringContaining('violet-node-get'),
 		});
 	});
 
@@ -335,7 +343,7 @@ describe('POST /api/v1/command', () => {
 		expect(missing.body.error).toMatchObject({ code: 'VALIDATION_ERROR' });
 
 		const huge = await call(TOKENS.root, {
-			command: 'import.tree',
+			command: 'violet-import-tree',
 			input: { files: [{ name: 'big.json', content: 'x'.repeat(COMMAND_BODY_LIMIT_BYTES) }] },
 		});
 		expect(huge.status).toBe(413);
@@ -346,13 +354,15 @@ describe('POST /api/v1/command', () => {
 	});
 
 	it('needs a key, and counts against its rate limit', async () => {
-		const anonymous = await call(undefined, { command: 'node.list', input: {} });
+		const anonymous = await call(undefined, { command: 'violet-node-list', input: {} });
 		expect(anonymous.status).toBe(401);
 		expect(anonymous.body.error?.code).toBe('UNAUTHORIZED');
 
 		resetRateLimit('limited');
-		expect((await call(TOKENS.limited, { command: 'node.list', input: {} })).status).toBe(200);
-		const limited = await call(TOKENS.limited, { command: 'node.list', input: {} });
+		expect((await call(TOKENS.limited, { command: 'violet-node-list', input: {} })).status).toBe(
+			200,
+		);
+		const limited = await call(TOKENS.limited, { command: 'violet-node-list', input: {} });
 		expect(limited.status).toBe(429);
 		expect(limited.body.error?.code).toBe('RATE_LIMITED');
 		expect(limited.headers.get('Retry-After')).toBeTruthy();
@@ -361,11 +371,22 @@ describe('POST /api/v1/command', () => {
 
 	it('flags a deprecated command', async () => {
 		const res = await call(TOKENS.reader, {
-			command: 'compare.nodes',
+			command: 'violet-node-compare',
 			input: { nodeA: 'a', nodeB: 'b' },
 		});
 		expect(res.headers.get('Deprecation')).toBe('true');
 		expect(res.headers.get('Link')).toBe('</api/v1/tokens/compare>; rel="successor-version"');
+	});
+
+	it('runs a command under its old name with a COMMAND_RENAMED warning (#1781)', async () => {
+		const res = await call(TOKENS.reader, { command: 'node.list', input: {} });
+		expect(res.status).toBe(200);
+		expect(res.body.success).toBe(true);
+		expect(JSON.stringify(res.body)).toContain('COMMAND_RENAMED');
+
+		// The old name of a host-only command is refused like the new one
+		const doctor = await call(TOKENS.root, { command: 'doctor', input: {} });
+		expect(doctor.status).toBe(403);
 	});
 });
 
@@ -407,12 +428,13 @@ describe('the dev key on the command route (#3785, point 2)', () => {
 
 	it('still reads and writes the tree', async () => {
 		expect(
-			(await call('violet-dev-key', { command: 'import.tree', input: TREE }, preview)).status,
+			(await call('violet-dev-key', { command: 'violet-import-tree', input: TREE }, preview))
+				.status,
 		).toBe(200);
 		const override = await call(
 			'violet-dev-key',
 			{
-				command: 'token.override',
+				command: 'violet-token-override',
 				input: { nodeId: 'brand-dark', tokenId: 'color.brand', value: '#7C5CFF' },
 			},
 			preview,
@@ -437,7 +459,7 @@ describe('GET /api/v1/commands', () => {
 
 	it("lists each command's scopes and whether this key may run it", async () => {
 		const author = await list(TOKENS.author);
-		expect(author.get('import.tree')).toMatchObject({
+		expect(author.get('violet-import-tree')).toMatchObject({
 			scopes: ['nodes:write', 'tokens:write'],
 			mutation: true,
 			allowed: true,
@@ -445,8 +467,8 @@ describe('GET /api/v1/commands', () => {
 		expect(author.get('violet-key-create')).toMatchObject({ root: true, allowed: false });
 
 		const reader = await list(TOKENS.reader);
-		expect(reader.get('import.tree')).toMatchObject({ allowed: false });
-		expect(reader.get('tokens.resolve')).toMatchObject({ allowed: true });
+		expect(reader.get('violet-import-tree')).toMatchObject({ allowed: false });
+		expect(reader.get('violet-token-resolve')).toMatchObject({ allowed: true });
 
 		const root = await list(TOKENS.root);
 		expect(root.get('violet-key-create')).toMatchObject({ allowed: true });

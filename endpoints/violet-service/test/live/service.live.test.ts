@@ -366,7 +366,7 @@ describe('an author changing the hosted tree with `violet --service` (#3715)', (
 		const imported = await violet(
 			author,
 			'call',
-			'import.tree',
+			'violet-import-tree',
 			'-i',
 			JSON.stringify({ files: LIVE_IMPORT.files }),
 		);
@@ -410,7 +410,7 @@ describe('an author changing the hosted tree with `violet --service` (#3715)', (
 		const refused = await violet(
 			LIVE_KEYS.runtime.token,
 			'call',
-			'token.override',
+			'violet-token-override',
 			'-i',
 			JSON.stringify({ nodeId, tokenId, value: '#000000' }),
 		);

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import type { CommandDefinition } from '../registry.js';
+import { VIOLET_EXPOSE } from '../registry.js';
 import { StoredKeySchema, keyStoreOf } from './key-shared.js';
 
 /** Largest page `violet-key-list` returns; page through more with `offset`. */
@@ -36,6 +37,7 @@ export const keyListCommand: CommandDefinition<typeof InputSchema, Output> = {
 		'List API keys, all or those bound to a node or under it, a page at a time; never a token or hash (root key only)',
 	category: 'system',
 	mutation: false,
+	expose: VIOLET_EXPOSE,
 	access: 'root',
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
@@ -53,7 +55,7 @@ export const keyListCommand: CommandDefinition<typeof InputSchema, Output> = {
 					code: ErrorCodes.NODE_NOT_FOUND,
 					message: `Node '${input.node}' not found`,
 					suggestion:
-						'Use node.list to see node ids, or call violet-key-list without node to see every key',
+						'Use violet-node-list to see node ids, or call violet-key-list without node to see every key',
 					retryable: false,
 				});
 			}

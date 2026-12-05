@@ -10,10 +10,11 @@ import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
 import { collectRefs, nodeNotFoundForScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
+import { VIOLET_EXPOSE } from '../registry.js';
 import { checkDeprecationPlan } from './deprecation.js';
 
 /**
- * Input schema for node.create command
+ * Input schema for violet-node-create command
  *
  * Overrides `parentId` to omit `.default(null)` so the handler can tell an omitted `parentId`
  * (which defaults to the bound node for bound keys, or `null` for unbound callers) apart from
@@ -24,7 +25,7 @@ const InputSchema = CreateNodeInputSchema.extend({
 });
 
 /**
- * Output schema for node.create command
+ * Output schema for violet-node-create command
  */
 const OutputSchema = z.object({
 	node: z.object({
@@ -46,15 +47,16 @@ const OutputSchema = z.object({
 type Output = z.infer<typeof OutputSchema>;
 
 /**
- * node.create command
+ * violet-node-create command
  *
  * Creates a new node in the design system tree.
  */
 export const nodeCreateCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'node.create',
+	name: 'violet-node-create',
 	description: 'Create a new node in the design system tree',
 	category: 'node',
 	mutation: true,
+	expose: VIOLET_EXPOSE,
 	nodeScope: {
 		mode: 'custom',
 		refs: (input) =>
@@ -101,7 +103,7 @@ export const nodeCreateCommand: CommandDefinition<typeof InputSchema, Output> = 
 				code: ErrorCodes.NODE_ALREADY_EXISTS,
 				message: `Node '${nodeId}' already exists`,
 				suggestion: canUpdate
-					? `Use 'node.update' to modify an existing node, or choose a different ID`
+					? `Use 'violet-node-update' to modify an existing node, or choose a different ID`
 					: 'Choose a different node ID',
 			});
 		}

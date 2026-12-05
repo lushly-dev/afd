@@ -48,7 +48,7 @@ tokens.get('/matrix', async (c) => {
 	const context = commandContext(c, db);
 	// tokens.matrix rejects rootId + nodeIds together with VALIDATION_ERROR
 	const result = await registry.execute(
-		'tokens.matrix',
+		'violet-token-matrix',
 		{
 			rootId,
 			nodeIds: nodeIds?.length ? nodeIds : undefined,
@@ -87,7 +87,7 @@ tokens.get('/compare', async (c) => {
 	const context = commandContext(c, db);
 	// tokens.compare rejects fewer than 2 or more than 4 nodes with VALIDATION_ERROR
 	const result = await registry.execute(
-		'tokens.compare',
+		'violet-token-compare',
 		{
 			nodeIds,
 			filter: c.req.query('filter') || undefined,
@@ -127,7 +127,11 @@ tokens.get('/:token/lineage', async (c) => {
 
 	const context = commandContext(c, db);
 	// token.lineage expects 'tokenId'
-	const result = await registry.execute('token.lineage', { nodeId, tokenId: token }, context);
+	const result = await registry.execute(
+		'violet-token-lineage',
+		{ nodeId, tokenId: token },
+		context,
+	);
 
 	return respond(c, result, requestId);
 });
@@ -144,7 +148,7 @@ tokens.get('/catalog', async (c) => {
 
 	const context = commandContext(c, db);
 	const result = await registry.execute(
-		'tokens.catalog',
+		'violet-token-catalog',
 		{
 			rootId: c.req.query('root'),
 			query: c.req.query('q'),
@@ -186,7 +190,7 @@ tokens.post(
 		const context = commandContext(c, db);
 		// token.copy expects { nodeId, tokenId, fromNode, asTokenId?, reason? }
 		const result = await registry.execute(
-			'token.copy',
+			'violet-token-copy',
 			{
 				nodeId: input.nodeId,
 				tokenId: input.token,
@@ -226,7 +230,7 @@ tokens.post(
 		const context = commandContext(c, db);
 		// token.reset expects { nodeId, tokenId, toAncestor?, reason? }
 		const result = await registry.execute(
-			'token.reset',
+			'violet-token-reset',
 			{
 				nodeId: input.nodeId,
 				tokenId: input.token,

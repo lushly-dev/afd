@@ -5,7 +5,7 @@ import { nodeCreateCommand } from './create.js';
 import { daysUntil } from './deprecation.js';
 import { nodeUpdateCommand } from './update.js';
 
-describe('deprecation plans on node.create and node.update (#117)', () => {
+describe('deprecation plans on violet-node-create and violet-node-update (#117)', () => {
 	let context: CommandContext;
 
 	beforeEach(async () => {

@@ -1,6 +1,6 @@
 /**
  * @fileoverview The Hosted Violet scenario of phase E1 (tag `e1`, #3633): a hosted tree recorded
- * with `export.record`, run in-process against `@lushly-dev/violet-afd`.
+ * with `violet-export-record`, run in-process against `@lushly-dev/violet-afd`.
  *
  * The scenario stays in the plan's folder, `docs/features/active/hosted-violet/scenarios/`, and is
  * read from there so the plan and this test cannot drift. It is written against the drafted
@@ -45,7 +45,7 @@ interface DraftedAdapter {
 /** Drafted names (#1781) the scenarios use for commands that exist today under another name. */
 const DRAFTED_NAMES: Record<string, DraftedAdapter> = {
 	'violet-node-create': {
-		command: 'node.create',
+		command: 'violet-node-create',
 		input: ({ parent, id, type, name }) => ({
 			parentId: parent ?? null,
 			id,
@@ -54,19 +54,19 @@ const DRAFTED_NAMES: Record<string, DraftedAdapter> = {
 		}),
 	},
 	'violet-token-add': {
-		command: 'token.add',
+		command: 'violet-token-add',
 		input: ({ node, token, value }) => ({ nodeId: node, tokenId: token, value }),
 	},
 	'violet-token-override': {
-		command: 'token.override',
+		command: 'violet-token-override',
 		input: ({ node, token, value }) => ({ nodeId: node, tokenId: token, value }),
 	},
 	'violet-token-subtract': {
-		command: 'token.subtract',
+		command: 'violet-token-subtract',
 		input: ({ node, token }) => ({ nodeId: node, tokenId: token }),
 	},
 	'violet-token-reset': {
-		command: 'token.reset',
+		command: 'violet-token-reset',
 		input: ({ node, token, toAncestor }) => ({
 			nodeId: node,
 			tokenId: token,
@@ -74,7 +74,7 @@ const DRAFTED_NAMES: Record<string, DraftedAdapter> = {
 		}),
 	},
 	'violet-token-copy': {
-		command: 'token.copy',
+		command: 'violet-token-copy',
 		input: ({ node, token, from, asTokenId }) => ({
 			nodeId: node,
 			tokenId: token,
@@ -83,11 +83,11 @@ const DRAFTED_NAMES: Record<string, DraftedAdapter> = {
 		}),
 	},
 	'violet-tree-export': {
-		command: 'export.tree',
+		command: 'violet-export-tree',
 		input: ({ node }) => (node !== undefined ? { rootId: node } : {}),
 	},
 	'violet-tree-record': {
-		command: 'export.record',
+		command: 'violet-export-record',
 		input: ({ node }) => (node !== undefined ? { rootId: node } : {}),
 	},
 };
@@ -123,18 +123,6 @@ function summarizeFailures(result: ScenarioResult) {
 		}));
 }
 
-/** Map today's `node.list` name in error suggestions to the drafted `violet-node-list` name. */
-function adaptErrorForDraftedNames(result: CommandResult<unknown>): CommandResult<unknown> {
-	if (result.success || !result.error?.suggestion) return result;
-	return {
-		...result,
-		error: {
-			...result.error,
-			suggestion: result.error.suggestion.replace(/\bnode\.list\b/g, 'violet-node-list'),
-		},
-	};
-}
-
 /** Run one step as its call scope, under today's name, and check the result's shape. */
 async function runStep(
 	stores: Pick<CommandContext, 'db' | 'keys'>,
@@ -156,7 +144,7 @@ async function runStep(
 		throw new Error(`${name} returned data its outputSchema rejects: ${parsed.error.message}`);
 	}
 	if (!result.success) {
-		return adaptErrorForDraftedNames(result);
+		return result;
 	}
 	if (drafted?.output && result.data && typeof result.data === 'object') {
 		return {

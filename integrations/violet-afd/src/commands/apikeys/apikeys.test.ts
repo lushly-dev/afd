@@ -33,7 +33,7 @@ function codes(raw: unknown): string[] {
 	return checkApiKeySeeds(text).issues.map((issue) => issue.code);
 }
 
-describe('apikeys.create', () => {
+describe('violet-key-seed', () => {
 	it('generates a 64-hex token, its SHA-256 hash, and a seed the check accepts', async () => {
 		const result = await apiKeysCreateCommand.handler(
 			{
@@ -189,7 +189,7 @@ describe('apikeys.create', () => {
 	});
 });
 
-describe('apikeys.check', () => {
+describe('violet-key-check', () => {
 	it('accepts the array and the object form', () => {
 		expect(codes([seed(TOKEN_A, {})])).toEqual([]);
 		expect(codes({ [TOKEN_A]: seed(TOKEN_A, {}).data })).toEqual([]);

@@ -82,13 +82,22 @@ describe('the command route policy', () => {
 	});
 
 	it('refuses what violet-server refuses over HTTP, and what reaches the host or other addresses', () => {
-		for (const name of ['validate', 'doctor', 'docs.generate', 'webhooks.test', 'apikeys.create']) {
+		for (const name of [
+			'violet-system-validate',
+			'violet-system-doctor',
+			'violet-docs-generate',
+			'violet-webhook-test',
+			'violet-key-seed',
+			// An old name has the rule of the command it now runs (#1781)
+			'doctor',
+			'validate',
+		]) {
 			expect(commandRoutePolicy(name), name).toHaveProperty('refused');
 		}
 	});
 
 	it('needs both node and token writes for a tree import', () => {
-		expect(commandRoutePolicy('import.tree')).toEqual({
+		expect(commandRoutePolicy('violet-import-tree')).toEqual({
 			scopes: [API_SCOPES.nodesWrite, API_SCOPES.tokensWrite],
 		});
 	});

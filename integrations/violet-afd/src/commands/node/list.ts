@@ -8,9 +8,10 @@ import {
 	resolveBoundScope,
 } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
+import { VIOLET_EXPOSE } from '../registry.js';
 
 /**
- * Input schema for node.list command
+ * Input schema for violet-node-list command
  */
 const InputSchema = z.object({
 	parentId: z.string().nullable().optional(),
@@ -26,7 +27,7 @@ const InputSchema = z.object({
 });
 
 /**
- * Output schema for node.list command
+ * Output schema for violet-node-list command
  */
 const OutputSchema = z.object({
 	nodes: z.array(NodeSchema).optional(),
@@ -48,15 +49,16 @@ const OutputSchema = z.object({
 type Output = z.infer<typeof OutputSchema>;
 
 /**
- * node.list command
+ * violet-node-list command
  *
  * List nodes, optionally filtered or as a tree view.
  */
 export const nodeListCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'node.list',
+	name: 'violet-node-list',
 	description: 'List nodes in the design system tree',
 	category: 'node',
 	mutation: false,
+	expose: VIOLET_EXPOSE,
 	nodeScope: {
 		mode: 'custom',
 		refs: (input) => collectRefs(typeof input.parentId === 'string' ? input.parentId : undefined),

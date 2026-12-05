@@ -6,6 +6,7 @@ import { z } from 'zod';
 import type { CommandResult } from '../../types/command-result.js';
 import { collectRefs } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
+import { VIOLET_EXPOSE } from '../registry.js';
 
 // =============================================================================
 // Input/Output Schemas
@@ -105,10 +106,11 @@ async function handler(rawInput: Input, context: CommandContext): Promise<Comman
 // =============================================================================
 
 export const listCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'constraints.list',
+	name: 'violet-constraint-list',
 	description: 'List constraints for a node (including inherited)',
 	category: 'constraint',
 	mutation: false,
+	expose: VIOLET_EXPOSE,
 	nodeScope: { mode: 'subtree', refs: (input) => collectRefs(input.nodeId as string) },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,

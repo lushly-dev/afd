@@ -222,7 +222,7 @@ for (const { name, create, skip } of isolatedStoreAdapters) {
 			expect(health.data?.summary.flags.inertResets).toBe(3);
 		});
 
-		it('refuses token.reset on a root, which has no ancestor (#88)', async () => {
+		it('refuses violet-token-reset on a root, which has no ancestor (#88)', async () => {
 			const result = await tokenResetCommand.handler(
 				{ nodeId: 'root', tokenId: 'color.primary' },
 				context,

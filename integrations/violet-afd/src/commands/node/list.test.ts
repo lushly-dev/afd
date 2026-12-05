@@ -1,5 +1,5 @@
 /**
- * @fileoverview Unit tests for node.list command
+ * @fileoverview Unit tests for violet-node-list command
  */
 
 import { createMemoryDatabase } from '@lushly-dev/violet-core/engine';
@@ -12,7 +12,7 @@ import { nodeListCommand } from './list.js';
 // TEST SETUP
 // ═══════════════════════════════════════════════════════════════════════════════
 
-describe('node.list command', () => {
+describe('violet-node-list command', () => {
 	let db: ReturnType<typeof createMemoryDatabase>;
 	let context: CommandContext;
 

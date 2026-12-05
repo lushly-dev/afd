@@ -267,15 +267,15 @@ async function exerciseBoundRoutes(
 	);
 
 	// 6b. Real POST /api/v1/command route enforces bound keys (including import.tree nested handlers)
-	const cmdOutside = await client.cmd('node.get', { id: 'client-b' }, tokens.keyA);
-	const cmdMissing = await client.cmd('node.get', { id: 'client-z' }, tokens.keyA);
+	const cmdOutside = await client.cmd('violet-node-get', { id: 'client-b' }, tokens.keyA);
+	const cmdMissing = await client.cmd('violet-node-get', { id: 'client-z' }, tokens.keyA);
 	expect(cmdOutside.status).toBe(404);
 	expect(normalizeError(cmdOutside.body, 'client-b')).toEqual(
 		normalizeError(cmdMissing.body, 'client-z'),
 	);
 
 	const importOutside = await client.cmd(
-		'import.tree',
+		'violet-import-tree',
 		{
 			files: [
 				{
@@ -291,7 +291,7 @@ async function exerciseBoundRoutes(
 		tokens.keyA,
 	);
 	const importMissing = await client.cmd(
-		'import.tree',
+		'violet-import-tree',
 		{
 			files: [
 				{
@@ -312,7 +312,7 @@ async function exerciseBoundRoutes(
 	);
 
 	const importInside = await client.cmd(
-		'import.tree',
+		'violet-import-tree',
 		{
 			files: [
 				{

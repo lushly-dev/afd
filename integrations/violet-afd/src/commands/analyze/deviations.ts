@@ -8,6 +8,7 @@ import { z } from 'zod';
 import type { CommandResult } from '../../types/command-result.js';
 import { collectRefs, resolveBoundScope, sanitizeResolutionError } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
+import { VIOLET_EXPOSE } from '../registry.js';
 
 // =============================================================================
 // Input/Output Schemas
@@ -94,7 +95,7 @@ async function handler(rawInput: Input, context: CommandContext): Promise<Comman
 				error: {
 					code: 'NODE_NOT_FOUND',
 					message: `Ancestor node '${input.fromAncestor}' not found`,
-					suggestion: `Use 'node.get' on '${input.nodeId}' to see its ancestors, or leave fromAncestor out to compare with the parent`,
+					suggestion: `Use 'violet-node-get' on '${input.nodeId}' to see its ancestors, or leave fromAncestor out to compare with the parent`,
 				},
 			};
 		}
@@ -226,10 +227,11 @@ async function handler(rawInput: Input, context: CommandContext): Promise<Comman
 // =============================================================================
 
 export const analyzeDeviationsCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'analyze.deviations',
+	name: 'violet-analyze-deviations',
 	description: 'List tokens that deviate from ancestor values',
 	category: 'analyze',
 	mutation: false,
+	expose: VIOLET_EXPOSE,
 	nodeScope: {
 		mode: 'custom',
 		refs: (input) => collectRefs(input.nodeId as string, input.fromAncestor as string | undefined),

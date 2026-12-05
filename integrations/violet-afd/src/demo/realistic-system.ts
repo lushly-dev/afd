@@ -47,7 +47,7 @@ export interface RealisticSystemOptions {
 	history?: boolean;
 	/** The time the dated history ends at; defaults to when the seed runs */
 	now?: number;
-	/** Record rule check snapshots along the history (default), for analyze.trends */
+	/** Record rule check snapshots along the history (default), for violet-analyze-trends */
 	checks?: boolean;
 }
 
@@ -606,7 +606,7 @@ export const REALISTIC_NODES: NodeSpec[] = [
 		replacedBy: 'azure-portal',
 	},
 	{
-		// A sunset date with no replacement: analyze.health flags it
+		// A sunset date with no replacement: violet-analyze-health flags it
 		id: 'azure-classic-dark',
 		parentId: 'azure-classic',
 		type: 'theme',

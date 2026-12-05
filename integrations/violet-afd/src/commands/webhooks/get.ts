@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { failure, success } from '../../types/command-result.js';
 import { isWebhookInScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
+import { VIOLET_EXPOSE } from '../registry.js';
 
 /**
  * Webhook event types as a Zod schema for validation
@@ -19,7 +20,7 @@ const WebhookEventTypeSchema = z.enum([
 ]);
 
 /**
- * Input schema for webhooks.get command
+ * Input schema for violet-webhook-get command
  */
 export const GetWebhookInputSchema = z.object({
 	/** Webhook ID */
@@ -32,7 +33,7 @@ export const GetWebhookInputSchema = z.object({
 const InputSchema = GetWebhookInputSchema;
 
 /**
- * Output schema for webhooks.get command
+ * Output schema for violet-webhook-get command
  */
 const WebhookDetailSchema = z.object({
 	id: z.string(),
@@ -60,16 +61,17 @@ const OutputSchema = WebhookDetailSchema;
 type Output = z.infer<typeof OutputSchema>;
 
 /**
- * webhooks.get command
+ * violet-webhook-get command
  *
  * Gets details of a specific webhook by ID.
  * Note: Secret is never returned.
  */
 export const webhooksGetCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'webhooks.get',
+	name: 'violet-webhook-get',
 	description: 'Get details of a specific webhook by ID',
 	category: 'webhook',
 	mutation: false,
+	expose: VIOLET_EXPOSE,
 	nodeScope: { mode: 'custom' },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
@@ -89,7 +91,7 @@ export const webhooksGetCommand: CommandDefinition<typeof InputSchema, Output> =
 				code: 'WEBHOOK_NOT_FOUND',
 				message: `Webhook '${input.id}' not found`,
 				suggestion:
-					'Check the webhook ID and try again. Use webhooks.list to see available webhooks.',
+					'Check the webhook ID and try again. Use violet-webhook-list to see available webhooks.',
 			});
 		}
 

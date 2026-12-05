@@ -5,7 +5,7 @@ import type { CommandContext } from '../registry.js';
 import { webhooksLogsCommand } from './logs.js';
 import { webhooksRegisterCommand } from './register.js';
 
-describe('webhooks.logs command', () => {
+describe('violet-webhook-logs command', () => {
 	let db: ReturnType<typeof createMemoryDatabase>;
 	let context: CommandContext;
 	let webhookId: string;

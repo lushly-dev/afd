@@ -5,6 +5,7 @@ import { validateWebhookUrl } from '../../webhooks/url-policy.js';
 import { contextId, contextNow } from '../context-sources.js';
 import { collectRefs, isWebhookInScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
+import { VIOLET_EXPOSE } from '../registry.js';
 import { redactWebhook } from './redact.js';
 
 /**
@@ -23,7 +24,7 @@ const WebhookEventTypeSchema = z.enum([
 ]);
 
 /**
- * Input schema for webhooks.update command
+ * Input schema for violet-webhook-update command
  */
 export const UpdateWebhookInputSchema = z.object({
 	/** Webhook ID */
@@ -51,7 +52,7 @@ export const UpdateWebhookInputSchema = z.object({
 const InputSchema = UpdateWebhookInputSchema;
 
 /**
- * Output schema for webhooks.update command
+ * Output schema for violet-webhook-update command
  */
 const OutputSchema = z.object({
 	id: z.string(),
@@ -69,16 +70,17 @@ const OutputSchema = z.object({
 type Output = z.infer<typeof OutputSchema>;
 
 /**
- * webhooks.update command
+ * violet-webhook-update command
  *
  * Updates a webhook's settings. All fields are optional.
  * Use regenerateSecret to get a new signing secret.
  */
 export const webhooksUpdateCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'webhooks.update',
+	name: 'violet-webhook-update',
 	description: "Update a webhook's settings",
 	category: 'webhook',
 	mutation: true,
+	expose: VIOLET_EXPOSE,
 	nodeScope: {
 		mode: 'custom',
 		refs: (input) =>
@@ -102,7 +104,7 @@ export const webhooksUpdateCommand: CommandDefinition<typeof InputSchema, Output
 				code: 'WEBHOOK_NOT_FOUND',
 				message: `Webhook '${input.id}' not found`,
 				suggestion:
-					'Check the webhook ID and try again. Use webhooks.list to see available webhooks.',
+					'Check the webhook ID and try again. Use violet-webhook-list to see available webhooks.',
 			});
 		}
 

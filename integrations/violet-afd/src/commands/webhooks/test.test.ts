@@ -7,7 +7,7 @@ import { webhooksRegisterCommand } from './register.js';
 import { webhooksTestCommand } from './test.js';
 import { webhooksUpdateCommand } from './update.js';
 
-describe('webhooks.test command', () => {
+describe('violet-webhook-test command', () => {
 	let db: ReturnType<typeof createMemoryDatabase>;
 	let context: CommandContext;
 	let webhookId: string;

@@ -4,6 +4,7 @@ import { type CommandResult, ErrorCodes, failure, success } from '../../types/co
 import { ROOT_SCOPE, THEME_READ_SCOPE } from '../call-scope.js';
 import { contextId, contextNow } from '../context-sources.js';
 import type { CommandDefinition } from '../registry.js';
+import { VIOLET_EXPOSE } from '../registry.js';
 import { StoredKeySchema, auditKeySummary, auditKeyTarget, keyStoreOf } from './key-shared.js';
 import { API_KEY_ID_PATTERN, BROAD_API_KEY_SCOPES, KNOWN_API_KEY_SCOPES } from './scopes.js';
 import {
@@ -184,6 +185,7 @@ export const keyCreateCommand: CommandDefinition<typeof InputSchema, Output> = {
 		'Make an API key in the key store, optionally bound to a node, and return its token once (root key only)',
 	category: 'system',
 	mutation: true,
+	expose: VIOLET_EXPOSE,
 	access: 'root',
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
@@ -235,7 +237,7 @@ export const keyCreateCommand: CommandDefinition<typeof InputSchema, Output> = {
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
 				message: `Node '${node}' not found`,
-				suggestion: 'Use node.list to see the node ids a key can be bound to',
+				suggestion: 'Use violet-node-list to see the node ids a key can be bound to',
 				retryable: false,
 			});
 		}
@@ -325,7 +327,7 @@ export const keyCreateCommand: CommandDefinition<typeof InputSchema, Output> = {
 			});
 		}
 
-		// Guard against a concurrent node.delete that committed deletedAt before revoking keys:
+		// Guard against a concurrent violet-node-delete that committed deletedAt before revoking keys:
 		// if the bound node is no longer live after insert, revoke this key immediately and refuse.
 		if (node !== null) {
 			const recheck = await context.db.getNode(node);
@@ -334,7 +336,7 @@ export const keyCreateCommand: CommandDefinition<typeof InputSchema, Output> = {
 				return failure({
 					code: ErrorCodes.NODE_NOT_FOUND,
 					message: `Node '${node}' not found`,
-					suggestion: 'Use node.list to see the node ids a key can be bound to',
+					suggestion: 'Use violet-node-list to see the node ids a key can be bound to',
 					retryable: false,
 				});
 			}

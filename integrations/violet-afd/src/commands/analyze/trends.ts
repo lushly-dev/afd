@@ -11,10 +11,11 @@ import {
 	resolveBoundScope,
 } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
+import { VIOLET_EXPOSE } from '../registry.js';
 import { compareIssues } from './snapshot.js';
 import { type NodeViolation, analyzeViolationsCommand } from './violations.js';
 
-/** Longest range `analyze.trends` reports, in days */
+/** Longest range `violet-analyze-trends` reports, in days */
 export const MAX_TREND_DAYS = 366;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -25,14 +26,14 @@ const TOKEN_EVENTS = new Set<AuditEventType>(['token_created', 'token_updated', 
 const VALUE_EVENTS: AuditEventType[] = ['token_created', 'token_updated'];
 
 /**
- * Input schema for analyze.trends command
+ * Input schema for violet-analyze-trends command
  */
 const InputSchema = z.object({
 	rootId: z.string().min(1).optional(), // The node and its descendants; defaults to every tree
 	since: z.string().min(1).optional().default('90d'), // ISO date or time, or a span back from now
 	until: z.string().min(1).optional(), // Same forms; defaults to now
 	includeViolations: z.boolean().optional().default(true), // Date the open rule issues too
-	includeHistory: z.boolean().optional().default(true), // Recorded rule checks (analyze.snapshot)
+	includeHistory: z.boolean().optional().default(true), // Recorded rule checks (violet-analyze-snapshot)
 });
 
 const SeverityCountsSchema = z.object({
@@ -58,7 +59,7 @@ const TrendDaySchema = z.object({
 });
 
 /**
- * Output schema for analyze.trends command
+ * Output schema for violet-analyze-trends command
  */
 const OutputSchema = z.object({
 	since: z.string(),
@@ -84,7 +85,7 @@ const OutputSchema = z.object({
 			})
 			.optional(),
 		/**
-		 * Recorded rule checks in the range (analyze.snapshot): true history, issues
+		 * Recorded rule checks in the range (violet-analyze-snapshot): true history, issues
 		 * fixed since included. Snapshots of the subtree, an ancestor or every tree
 		 * count, cut to the subtree's nodes. Omitted when not read.
 		 */
@@ -234,20 +235,21 @@ function addHistory(
 }
 
 /**
- * analyze.trends command
+ * violet-analyze-trends command
  *
  * "Is it getting better or worse?" for a node and its descendants: changes per
  * day from the audit log, and the rule issues open now spread over the days
  * their failing values were last set. The audit log records changes, not past
  * check results, so an issue fixed since then is not counted on earlier days;
- * rule checks recorded with `analyze.snapshot` add that true history.
+ * rule checks recorded with `violet-analyze-snapshot` add that true history.
  */
 export const analyzeTrendsCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'analyze.trends',
+	name: 'violet-analyze-trends',
 	description:
 		'Changes per day, open rule issues by the day their value was set, and recorded rule checks, for a node and its descendants',
 	category: 'analyze',
 	mutation: false,
+	expose: VIOLET_EXPOSE,
 	nodeScope: {
 		mode: 'custom',
 		refs: (input) => collectRefs(input.rootId as string | undefined),
@@ -295,7 +297,7 @@ export const analyzeTrendsCommand: CommandDefinition<typeof InputSchema, Output>
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
 				message: `Node '${effectiveRootId}' not found`,
-				suggestion: `Use 'node.list' to see available nodes`,
+				suggestion: `Use 'violet-node-list' to see available nodes`,
 			});
 		}
 

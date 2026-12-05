@@ -39,7 +39,7 @@ function readEntries(): Entry[] {
 			category = heading[1];
 			continue;
 		}
-		const item = line.match(/^- `([a-zA-Z.]+)`: `(violet [^`]+)`/);
+		const item = line.match(/^- `([a-zA-Z.-]+)`: `(violet [^`]+)`/);
 		if (item) entries.push({ name: item[1], category, cli: item[2] });
 	}
 	return entries;

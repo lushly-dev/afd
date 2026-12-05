@@ -16,7 +16,7 @@ fixture:
 
 steps:
   - description: Add one unique off-ramp literal with a reason
-    command: token.add
+    command: violet-token-add
     input:
       nodeId: studio
       tokenId: radius.pill.tab
@@ -29,7 +29,7 @@ steps:
         tokenId: radius.pill.tab
 
   - description: Full node validation reports zero errors, zero warnings and zero infos despite unused ramp steps
-    command: constraints.validate
+    command: violet-constraint-validate
     input:
       nodeId: studio/light
     expect:

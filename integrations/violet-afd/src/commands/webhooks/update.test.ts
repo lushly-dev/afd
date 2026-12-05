@@ -5,7 +5,7 @@ import { webhooksGetCommand } from './get.js';
 import { webhooksRegisterCommand } from './register.js';
 import { webhooksUpdateCommand } from './update.js';
 
-describe('webhooks.update command', () => {
+describe('violet-webhook-update command', () => {
 	let db: ReturnType<typeof createMemoryDatabase>;
 	let context: CommandContext;
 	let webhookId: string;
@@ -206,12 +206,20 @@ describe('webhooks.update command', () => {
 			actor: 'root',
 			scope: { key: 'root', node: null, scopes: ['*'] },
 		};
-		await registry.execute('node.create', { id: 'base', name: 'Base' }, rootCtx);
-		await registry.execute('node.create', { id: 'client-a', name: 'A', parentId: 'base' }, rootCtx);
-		await registry.execute('node.create', { id: 'client-b', name: 'B', parentId: 'base' }, rootCtx);
+		await registry.execute('violet-node-create', { id: 'base', name: 'Base' }, rootCtx);
+		await registry.execute(
+			'violet-node-create',
+			{ id: 'client-a', name: 'A', parentId: 'base' },
+			rootCtx,
+		);
+		await registry.execute(
+			'violet-node-create',
+			{ id: 'client-b', name: 'B', parentId: 'base' },
+			rootCtx,
+		);
 		const whA = (
 			await registry.execute(
-				'webhooks.register',
+				'violet-webhook-register',
 				{
 					name: 'Hook A',
 					url: 'https://client-a.example/hook',
@@ -223,7 +231,7 @@ describe('webhooks.update command', () => {
 		).data as { webhook: { id: string } };
 		const whB = (
 			await registry.execute(
-				'webhooks.register',
+				'violet-webhook-register',
 				{
 					name: 'Hook B',
 					url: 'https://client-b.example/hook',
@@ -241,12 +249,12 @@ describe('webhooks.update command', () => {
 		};
 		// Namespace collision trap: node in branch A shares branch B's webhook ID
 		await registry.execute(
-			'node.create',
+			'violet-node-create',
 			{ id: whB.webhook.id, name: 'Collision Node', parentId: 'client-a' },
 			boundCtx,
 		);
 
-		const audit = await registry.execute('audit.list', {}, boundCtx);
+		const audit = await registry.execute('violet-audit-list', {}, boundCtx);
 		expect(audit.success).toBe(true);
 		const events = (audit.data as { events: Array<{ eventType: string; targetNode: string }> })
 			.events;

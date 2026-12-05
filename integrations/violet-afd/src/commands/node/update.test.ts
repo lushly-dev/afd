@@ -1,5 +1,5 @@
 /**
- * @fileoverview Unit tests for node.update command
+ * @fileoverview Unit tests for violet-node-update command
  */
 
 import { createMemoryDatabase } from '@lushly-dev/violet-core/engine';
@@ -13,7 +13,7 @@ import { nodeUpdateCommand } from './update.js';
 // TEST SETUP
 // ═══════════════════════════════════════════════════════════════════════════════
 
-describe('node.update command', () => {
+describe('violet-node-update command', () => {
 	let db: ReturnType<typeof createMemoryDatabase>;
 	let context: CommandContext;
 
@@ -216,16 +216,24 @@ describe('node.update command', () => {
 			actor: 'root',
 			scope: { key: 'root', node: null, scopes: ['*'] },
 		};
-		await registry.execute('node.create', { id: 'base', name: 'Base' }, rootCtx);
-		await registry.execute('node.create', { id: 'client-a', name: 'A', parentId: 'base' }, rootCtx);
-		await registry.execute('node.create', { id: 'client-b', name: 'B', parentId: 'base' }, rootCtx);
+		await registry.execute('violet-node-create', { id: 'base', name: 'Base' }, rootCtx);
 		await registry.execute(
-			'node.update',
+			'violet-node-create',
+			{ id: 'client-a', name: 'A', parentId: 'base' },
+			rootCtx,
+		);
+		await registry.execute(
+			'violet-node-create',
+			{ id: 'client-b', name: 'B', parentId: 'base' },
+			rootCtx,
+		);
+		await registry.execute(
+			'violet-node-update',
 			{ id: 'client-b', updates: { status: 'deprecated', sunsetAt: '2027-01-01' } },
 			rootCtx,
 		);
 		await registry.execute(
-			'node.update',
+			'violet-node-update',
 			{ id: 'client-a', updates: { status: 'deprecated', replacedBy: 'client-b' } },
 			rootCtx,
 		);
@@ -236,7 +244,7 @@ describe('node.update command', () => {
 			scope: { key: 'key-a', node: 'client-a', scopes: ['read', 'write'] },
 		};
 		const updated = await registry.execute(
-			'node.update',
+			'violet-node-update',
 			{ id: 'client-a', updates: { name: 'Client A Renamed' } },
 			boundCtx,
 		);
@@ -245,9 +253,9 @@ describe('node.update command', () => {
 		expect(JSON.stringify(updated)).not.toContain('2027-01-01');
 
 		// Even if root later deletes client-b, bound caller updating client-a still succeeds without leaking client-b
-		await registry.execute('node.delete', { id: 'client-b', force: true }, rootCtx);
+		await registry.execute('violet-node-delete', { id: 'client-b', force: true }, rootCtx);
 		const updatedAfterDelete = await registry.execute(
-			'node.update',
+			'violet-node-update',
 			{ id: 'client-a', updates: { name: 'Client A Renamed Again' } },
 			boundCtx,
 		);

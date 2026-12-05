@@ -33,7 +33,7 @@ describe('analyze fixes', () => {
 	});
 
 	describe('glob dialect', () => {
-		it('compare.nodes: color.* matches nested ids', async () => {
+		it('violet-node-compare: color.* matches nested ids', async () => {
 			await tokenOverrideCommand.handler(
 				{ nodeId: 'mid', tokenId: 'color.brand.primary', value: '#mid' },
 				context,
@@ -46,7 +46,7 @@ describe('analyze fixes', () => {
 			expect(result.data?.differences.map((d) => d.tokenId)).toEqual(['color.brand.primary']);
 		});
 
-		it('compare.nodes: regex metacharacters in filters do not throw', async () => {
+		it('violet-node-compare: regex metacharacters in filters do not throw', async () => {
 			for (const filter of ['(', '[', 'color.(', '*[a-', '\\']) {
 				const result = await compareNodesCommand.handler(
 					{ nodeA: 'mid', nodeB: 'other', filter },
@@ -57,7 +57,7 @@ describe('analyze fixes', () => {
 			}
 		});
 
-		it('analyze.deviations: color.* matches nested ids and metacharacters do not throw', async () => {
+		it('violet-analyze-deviations: color.* matches nested ids and metacharacters do not throw', async () => {
 			await tokenOverrideCommand.handler(
 				{ nodeId: 'mid', tokenId: 'color.brand.primary', value: '#mid' },
 				context,
@@ -78,7 +78,7 @@ describe('analyze fixes', () => {
 		});
 	});
 
-	describe('analyze.deviations values and baseline', () => {
+	describe('violet-analyze-deviations values and baseline', () => {
 		it('reports parsed values, not JSON-encoded strings', async () => {
 			await tokenOverrideCommand.handler(
 				{ nodeId: 'mid', tokenId: 'color.brand.primary', value: '#mid' },

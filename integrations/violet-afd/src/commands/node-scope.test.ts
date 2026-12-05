@@ -87,44 +87,44 @@ async function seedTwoBranchFixture(): Promise<SeededFixture> {
 	//   base
 	//   ├── client-a (+ client-a-web, client-a-del [deleted])
 	//   └── client-b (+ client-b-web, client-b-del [deleted])
-	await mustSucceed(f, 'node.create', {
+	await mustSucceed(f, 'violet-node-create', {
 		id: 'base',
 		name: 'Base',
 		parentId: null,
 		type: 'shared',
 		owner: 'platform',
 	});
-	await mustSucceed(f, 'node.create', {
+	await mustSucceed(f, 'violet-node-create', {
 		id: 'client-a',
 		name: 'Client A',
 		parentId: 'base',
 		type: 'custom',
 		owner: 'team-a',
 	});
-	await mustSucceed(f, 'node.create', {
+	await mustSucceed(f, 'violet-node-create', {
 		id: 'client-b',
 		name: 'Client B Canary',
 		parentId: 'base',
 		type: 'custom',
 		owner: 'team-canary-b',
 	});
-	await mustSucceed(f, 'node.create', {
+	await mustSucceed(f, 'violet-node-create', {
 		id: 'client-b-web',
 		name: 'Client B Web Canary',
 		parentId: 'client-b',
 		type: 'product',
 		owner: 'team-canary-b-web',
 	});
-	await mustSucceed(f, 'node.create', {
+	await mustSucceed(f, 'violet-node-create', {
 		id: 'client-b-del',
 		name: 'Client B Deleted Canary',
 		parentId: 'client-b',
 		type: 'product',
 	});
-	await mustSucceed(f, 'node.delete', { id: 'client-b-del' });
+	await mustSucceed(f, 'violet-node-delete', { id: 'client-b-del' });
 
 	// client-a-web includes client-b (cross-branch include set up by root)
-	await mustSucceed(f, 'node.create', {
+	await mustSucceed(f, 'violet-node-create', {
 		id: 'client-a-web',
 		name: 'Client A Web',
 		parentId: 'client-a',
@@ -132,16 +132,16 @@ async function seedTwoBranchFixture(): Promise<SeededFixture> {
 		owner: 'team-a-web',
 		includes: ['client-b'],
 	});
-	await mustSucceed(f, 'node.create', {
+	await mustSucceed(f, 'violet-node-create', {
 		id: 'client-a-del',
 		name: 'Client A Deleted',
 		parentId: 'client-a',
 		type: 'product',
 	});
-	await mustSucceed(f, 'node.delete', { id: 'client-a-del' });
+	await mustSucceed(f, 'violet-node-delete', { id: 'client-a-del' });
 
 	// Mark client-b deprecated with replacement client-b-web
-	await mustSucceed(f, 'node.update', {
+	await mustSucceed(f, 'violet-node-update', {
 		id: 'client-b',
 		updates: {
 			status: 'deprecated',
@@ -150,19 +150,19 @@ async function seedTwoBranchFixture(): Promise<SeededFixture> {
 	});
 
 	// Shared tokens on base
-	await mustSucceed(f, 'token.add', {
+	await mustSucceed(f, 'violet-token-add', {
 		nodeId: 'base',
 		tokenId: 'color.brand.primary',
 		value: '#3355ff',
 		metadata: { category: 'color' },
 	});
-	await mustSucceed(f, 'token.add', {
+	await mustSucceed(f, 'violet-token-add', {
 		nodeId: 'base',
 		tokenId: 'color.focus.ring',
 		value: '#ffaa00',
 		metadata: { category: 'color' },
 	});
-	await mustSucceed(f, 'token.add', {
+	await mustSucceed(f, 'violet-token-add', {
 		nodeId: 'base',
 		tokenId: 'spacing.base',
 		value: '8px',
@@ -170,12 +170,12 @@ async function seedTwoBranchFixture(): Promise<SeededFixture> {
 	});
 
 	// Branch A tokens
-	await mustSucceed(f, 'token.override', {
+	await mustSucceed(f, 'violet-token-override', {
 		nodeId: 'client-a',
 		tokenId: 'color.brand.primary',
 		value: '#1144ee',
 	});
-	await mustSucceed(f, 'token.add', {
+	await mustSucceed(f, 'violet-token-add', {
 		nodeId: 'client-a',
 		tokenId: 'color.a.only',
 		value: '#112233',
@@ -183,7 +183,7 @@ async function seedTwoBranchFixture(): Promise<SeededFixture> {
 	});
 
 	// Branch B tokens (canary tokens, including canary owner & deprecatedBy metadata)
-	await mustSucceed(f, 'token.add', {
+	await mustSucceed(f, 'violet-token-add', {
 		nodeId: 'client-b',
 		tokenId: 'color.canary.source',
 		value: '#dead00',
@@ -193,13 +193,13 @@ async function seedTwoBranchFixture(): Promise<SeededFixture> {
 			deprecatedBy: 'color.b.deprecated-canary',
 		},
 	});
-	await mustSucceed(f, 'token.add', {
+	await mustSucceed(f, 'violet-token-add', {
 		nodeId: 'client-b',
 		tokenId: 'color.b.only',
 		value: '#445566',
 		metadata: { category: 'color', owner: 'owner-canary-b' },
 	});
-	await mustSucceed(f, 'token.add', {
+	await mustSucceed(f, 'violet-token-add', {
 		nodeId: 'client-b-web',
 		tokenId: 'color.b.web',
 		value: '#778899',
@@ -208,21 +208,21 @@ async function seedTwoBranchFixture(): Promise<SeededFixture> {
 
 	// Cross-branch copies (created by root):
 	// 1. client-a borrows color.canary.source from client-b under a local alias
-	await mustSucceed(f, 'token.copy', {
+	await mustSucceed(f, 'violet-token-copy', {
 		nodeId: 'client-a',
 		tokenId: 'color.canary.source',
 		fromNode: 'client-b',
 		asTokenId: 'color.a.borrowed',
 	});
 	// 2. client-b-web borrows color.a.only from client-a (cross-branch dependent on A's token, acyclic)
-	await mustSucceed(f, 'token.copy', {
+	await mustSucceed(f, 'violet-token-copy', {
 		nodeId: 'client-b-web',
 		tokenId: 'color.a.only',
 		fromNode: 'client-a',
 	});
 
 	// Constraints on base and client-b
-	await mustSucceed(f, 'constraints.set', {
+	await mustSucceed(f, 'violet-constraint-set', {
 		nodeId: 'base',
 		constraints: [
 			{
@@ -234,7 +234,7 @@ async function seedTwoBranchFixture(): Promise<SeededFixture> {
 			},
 		],
 	});
-	await mustSucceed(f, 'constraints.set', {
+	await mustSucceed(f, 'violet-constraint-set', {
 		nodeId: 'client-b',
 		constraints: [
 			{
@@ -248,7 +248,7 @@ async function seedTwoBranchFixture(): Promise<SeededFixture> {
 	});
 
 	// Root specimen map mentions both a shared token and a client-b-only token
-	await mustSucceed(f, 'specimen.set', {
+	await mustSucceed(f, 'violet-specimen-set', {
 		nodeId: 'base',
 		map: {
 			button: {
@@ -259,12 +259,12 @@ async function seedTwoBranchFixture(): Promise<SeededFixture> {
 	});
 
 	// Snapshots in both branches
-	await mustSucceed(f, 'analyze.snapshot', { rootId: 'client-a' });
-	await mustSucceed(f, 'analyze.snapshot', { rootId: 'client-b' });
+	await mustSucceed(f, 'violet-analyze-snapshot', { rootId: 'client-a' });
+	await mustSucceed(f, 'violet-analyze-snapshot', { rootId: 'client-b' });
 
 	// Webhooks in branch A, branch B, and whole-tree (unfiltered)
 	const whA = (
-		await mustSucceed<{ webhook: { id: string } }>(f, 'webhooks.register', {
+		await mustSucceed<{ webhook: { id: string } }>(f, 'violet-webhook-register', {
 			name: 'Client A Hook',
 			url: 'https://client-a.example/hook',
 			events: ['token.updated'],
@@ -273,7 +273,7 @@ async function seedTwoBranchFixture(): Promise<SeededFixture> {
 		})
 	).webhook;
 	const whB = (
-		await mustSucceed<{ webhook: { id: string } }>(f, 'webhooks.register', {
+		await mustSucceed<{ webhook: { id: string } }>(f, 'violet-webhook-register', {
 			name: 'Client B Canary Hook',
 			url: 'https://canary-b.example/hook',
 			events: ['token.updated'],
@@ -281,7 +281,7 @@ async function seedTwoBranchFixture(): Promise<SeededFixture> {
 		})
 	).webhook;
 	const whGlobal = (
-		await mustSucceed<{ webhook: { id: string } }>(f, 'webhooks.register', {
+		await mustSucceed<{ webhook: { id: string } }>(f, 'violet-webhook-register', {
 			name: 'Global Canary Hook',
 			url: 'https://global-canary.example/hook',
 			events: ['token.updated'],
@@ -400,7 +400,7 @@ interface CommandCase {
 	inBranch?: (f: SeededFixture) => Record<string, unknown>;
 	/**
 	 * When `inBranch` intentionally returns a business refusal (e.g. cross-branch dependent on
-	 * `token.remove`, `specimen.set` below root, inactive hook on `webhooks.test`), record the
+	 * `violet-token-remove`, `violet-specimen-set` below root, inactive hook on `violet-webhook-test`), record the
 	 * expected error code so validation mistakes never slip through untested.
 	 */
 	expectFailureCode?: string;
@@ -419,41 +419,41 @@ interface CommandCase {
 
 const COMMAND_CASES: Record<string, CommandCase> = {
 	// --- Node commands ---
-	'node.create': {
+	'violet-node-create': {
 		mutates: true,
 		inBranch: () => ({ id: 'client-a-mobile', name: 'Client A Mobile', type: 'product' }),
 		targetInput: (target) => ({ id: 'client-a-new', name: 'New', parentId: target }),
 	},
-	'node.get': {
+	'violet-node-get': {
 		inBranch: () => ({ id: 'client-a', includeOperations: true }),
 		targetInput: (target) => ({ id: target }),
 	},
-	'node.list': {
+	'violet-node-list': {
 		inBranch: () => ({ includeDeleted: true, view: 'tree' }),
 		targetInput: (target) => ({ parentId: target }),
 	},
-	'node.update': {
+	'violet-node-update': {
 		mutates: true,
 		inBranch: () => ({ id: 'client-a', updates: { name: 'Client A Updated' } }),
 		targetInput: (target) => ({ id: target, updates: { name: 'Renamed' } }),
 	},
-	'node.delete': {
+	'violet-node-delete': {
 		mutates: true,
 		inBranch: () => ({ id: 'client-a-web' }),
 		targetInput: (target) => ({ id: target }),
 	},
-	'nodes.graph': {
+	'violet-node-graph': {
 		inBranch: () => ({ includeOperations: true, token: 'color.a.borrowed' }),
 		targetInput: (target) => ({ rootId: target }),
 	},
 
 	// --- Token commands ---
-	'token.add': {
+	'violet-token-add': {
 		mutates: true,
 		inBranch: () => ({ nodeId: 'client-a', tokenId: 'color.a.extra', value: '#abcdef' }),
 		targetInput: (target) => ({ nodeId: target, tokenId: 'color.x.new', value: '#abcdef' }),
 	},
-	'token.override': {
+	'violet-token-override': {
 		mutates: true,
 		inBranch: () => ({ nodeId: 'client-a', tokenId: 'color.focus.ring', value: '#ffbb00' }),
 		targetInput: (target) => ({
@@ -462,17 +462,17 @@ const COMMAND_CASES: Record<string, CommandCase> = {
 			value: '#000000',
 		}),
 	},
-	'token.subtract': {
+	'violet-token-subtract': {
 		mutates: true,
 		inBranch: () => ({ nodeId: 'client-a', tokenId: 'spacing.base' }),
 		targetInput: (target) => ({ nodeId: target, tokenId: 'spacing.base' }),
 	},
-	'token.reset': {
+	'violet-token-reset': {
 		mutates: true,
 		inBranch: () => ({ nodeId: 'client-a', tokenId: 'color.brand.primary' }),
 		targetInput: (target) => ({ nodeId: target, tokenId: 'color.brand.primary' }),
 	},
-	'token.copy': {
+	'violet-token-copy': {
 		mutates: true,
 		inBranch: () => ({
 			nodeId: 'client-a-web',
@@ -486,50 +486,50 @@ const COMMAND_CASES: Record<string, CommandCase> = {
 			fromNode: target,
 		}),
 	},
-	'token.remove': {
+	'violet-token-remove': {
 		mutates: true,
 		expectFailureCode: 'OPERATION_NOT_ALLOWED',
 		inBranch: () => ({ nodeId: 'client-a', tokenId: 'color.a.only' }),
 		targetInput: (target) => ({ nodeId: target, tokenId: 'color.brand.primary' }),
 	},
-	'tokens.resolve': {
+	'violet-token-resolve': {
 		inBranch: () => ({ nodeId: 'client-a', includeLineage: true }),
 		targetInput: (target) => ({ nodeId: target }),
 	},
-	'token.lineage': {
+	'violet-token-lineage': {
 		inBranch: () => ({ nodeId: 'client-a', tokenId: 'color.a.borrowed' }),
 		targetInput: (target) => ({ nodeId: target, tokenId: 'color.brand.primary' }),
 	},
-	'tokens.matrix': {
+	'violet-token-matrix': {
 		inBranch: () => ({}),
 		targetInput: (target) => ({ rootId: target }),
 	},
-	'tokens.compare': {
+	'violet-token-compare': {
 		inBranch: () => ({ nodeIds: ['client-a', 'client-a-web'] }),
 		targetInput: (target) => ({ nodeIds: ['client-a', target] }),
 	},
-	'tokens.catalog': {
+	'violet-token-catalog': {
 		inBranch: () => ({}),
 		targetInput: (target) => ({ rootId: target }),
 	},
 
 	// --- Export & import commands ---
-	export: {
+	'violet-node-export': {
 		inBranch: () => ({ nodeId: 'client-a', format: 'json' }),
 		targetInput: (target) => ({ nodeId: target, format: 'json' }),
 	},
-	'export.tree': {
-		// client-a holds a cross-branch copy op, which export.tree refuses — and must NOT name the source token id
+	'violet-export-tree': {
+		// client-a holds a cross-branch copy op, which violet-export-tree refuses — and must NOT name the source token id
 		expectFailureCode: 'OPERATION_NOT_ALLOWED',
 		inBranch: () => ({}),
 		targetInput: (target) => ({ rootId: target }),
 	},
-	'export.record': {
+	'violet-export-record': {
 		// Records client-a's cross-branch copy too, withholding its source node and token
 		inBranch: () => ({}),
 		targetInput: (target) => ({ rootId: target }),
 	},
-	'import.json': {
+	'violet-import-json': {
 		mutates: true,
 		inBranch: () => ({
 			targetNode: 'client-a',
@@ -540,7 +540,7 @@ const COMMAND_CASES: Record<string, CommandCase> = {
 			content: JSON.stringify({ color: { imported: { $value: '#123456', $type: 'color' } } }),
 		}),
 	},
-	'import.validate': {
+	'violet-import-validate': {
 		inBranch: () => ({
 			targetNode: 'client-a',
 			content: JSON.stringify({ color: { imported: { $value: '#123456', $type: 'color' } } }),
@@ -550,7 +550,7 @@ const COMMAND_CASES: Record<string, CommandCase> = {
 			content: JSON.stringify({ color: { imported: { $value: '#123456', $type: 'color' } } }),
 		}),
 	},
-	'import.tree': {
+	'violet-import-tree': {
 		mutates: true,
 		inBranch: () => ({
 			files: [
@@ -588,7 +588,7 @@ const COMMAND_CASES: Record<string, CommandCase> = {
 	},
 
 	// --- Constraints ---
-	'constraints.set': {
+	'violet-constraint-set': {
 		mutates: true,
 		inBranch: () => ({
 			nodeId: 'client-a',
@@ -604,46 +604,46 @@ const COMMAND_CASES: Record<string, CommandCase> = {
 		}),
 		targetInput: (target) => ({ nodeId: target, constraints: [] }),
 	},
-	'constraints.list': {
+	'violet-constraint-list': {
 		inBranch: () => ({ nodeId: 'client-a' }),
 		targetInput: (target) => ({ nodeId: target }),
 	},
-	'constraints.validate': {
+	'violet-constraint-validate': {
 		inBranch: () => ({ nodeId: 'client-a' }),
 		targetInput: (target) => ({ nodeId: target }),
 	},
 
 	// --- Analyze, changes, audit, specimen ---
-	'analyze.deviations': {
+	'violet-analyze-deviations': {
 		inBranch: () => ({ nodeId: 'client-a-web' }),
 		targetInput: (target) => ({ nodeId: target }),
 	},
-	'analyze.compliance': {
+	'violet-analyze-compliance': {
 		inBranch: () => ({ nodeId: 'client-a' }),
 		targetInput: (target) => ({ nodeId: target }),
 	},
-	'compare.nodes': {
+	'violet-node-compare': {
 		inBranch: () => ({ nodeA: 'client-a', nodeB: 'client-a-web' }),
 		targetInput: (target) => ({ nodeA: 'client-a', nodeB: target }),
 	},
-	'analyze.violations': {
+	'violet-analyze-violations': {
 		inBranch: () => ({}),
 		targetInput: (target) => ({ rootId: target }),
 	},
-	'analyze.health': {
+	'violet-analyze-health': {
 		inBranch: () => ({}),
 		targetInput: (target) => ({ rootId: target }),
 	},
-	'analyze.trends': {
+	'violet-analyze-trends': {
 		inBranch: () => ({}),
 		targetInput: (target) => ({ rootId: target }),
 	},
-	'analyze.snapshot': {
+	'violet-analyze-snapshot': {
 		mutates: true,
 		inBranch: () => ({}),
 		targetInput: (target) => ({ rootId: target }),
 	},
-	'interface.check': {
+	'violet-interface-check': {
 		inBranch: () => ({
 			interface: {
 				contractVersion: 5,
@@ -658,7 +658,7 @@ const COMMAND_CASES: Record<string, CommandCase> = {
 			},
 		}),
 	},
-	'changes.impact': {
+	'violet-change-impact': {
 		inBranch: () => ({
 			nodeId: 'client-a',
 			changes: [{ type: 'override', tokenId: 'color.a.only', value: '#223344' }],
@@ -668,15 +668,15 @@ const COMMAND_CASES: Record<string, CommandCase> = {
 			changes: [{ type: 'override', tokenId: 'color.brand.primary', value: '#223344' }],
 		}),
 	},
-	'audit.list': {
+	'violet-audit-list': {
 		inBranch: () => ({}),
 		targetInput: (target) => ({ nodeId: target }),
 	},
-	'specimen.get': {
+	'violet-specimen-get': {
 		inBranch: () => ({ nodeId: 'client-a' }),
 		targetInput: (target) => ({ nodeId: target }),
 	},
-	'specimen.set': {
+	'violet-specimen-set': {
 		mutates: true,
 		expectFailureCode: 'OPERATION_NOT_ALLOWED',
 		inBranch: () => ({
@@ -690,7 +690,7 @@ const COMMAND_CASES: Record<string, CommandCase> = {
 	},
 
 	// --- Webhooks ---
-	'webhooks.register': {
+	'violet-webhook-register': {
 		mutates: true,
 		inBranch: () => ({
 			name: 'New Hook A',
@@ -704,49 +704,49 @@ const COMMAND_CASES: Record<string, CommandCase> = {
 			nodeFilter: target,
 		}),
 	},
-	'webhooks.list': {
+	'violet-webhook-list': {
 		inBranch: () => ({}),
 	},
-	'webhooks.get': {
+	'violet-webhook-get': {
 		inBranch: (f) => ({ id: f.whAId }),
 		targetKind: 'webhook',
 		targetInput: (target) => ({ id: target }),
 	},
-	'webhooks.update': {
+	'violet-webhook-update': {
 		mutates: true,
 		inBranch: (f) => ({ id: f.whAId, name: 'Client A Hook Updated' }),
 		targetKind: 'webhook',
 		targetInput: (target) => ({ id: target, name: 'Probe' }),
 	},
-	'webhooks.delete': {
+	'violet-webhook-delete': {
 		mutates: true,
 		inBranch: (f) => ({ id: f.whAId, confirm: true }),
 		targetKind: 'webhook',
 		targetInput: (target) => ({ id: target, confirm: true }),
 	},
-	'webhooks.test': {
+	'violet-webhook-test': {
 		mutates: true,
 		expectFailureCode: 'WEBHOOK_INACTIVE',
 		inBranch: (f) => ({ id: f.whAId }),
 		targetKind: 'webhook',
 		targetInput: (target) => ({ id: target }),
 	},
-	'webhooks.logs': {
+	'violet-webhook-logs': {
 		inBranch: (f) => ({ id: f.whAId }),
 		targetKind: 'webhook',
 		targetInput: (target) => ({ id: target }),
 	},
 
 	// --- Docs (stateless, no DB) ---
-	'docs.generate': {
+	'violet-docs-generate': {
 		inBranch: () => ({ format: 'json' }),
 	},
 
 	// --- Denied to bound keys (system + root-only key commands) ---
-	doctor: { denied: true },
-	validate: { denied: true },
-	'apikeys.create': { denied: true },
-	'apikeys.check': { denied: true },
+	'violet-system-doctor': { denied: true },
+	'violet-system-validate': { denied: true },
+	'violet-key-seed': { denied: true },
+	'violet-key-check': { denied: true },
 	'violet-key-create': { denied: true },
 	'violet-key-list': { denied: true },
 	'violet-key-revoke': { denied: true },
@@ -895,7 +895,7 @@ describe('node-bound scope enforcement (registry-wide)', () => {
 				}
 
 				// Direction 2: KEY_B probing branch A / base / deleted A vs missing client-z
-				// Commands whose input hardcodes client-a as a second argument (e.g. token.copy) are
+				// Commands whose input hardcodes client-a as a second argument (e.g. violet-token-copy) are
 				// adapted to anchor on client-b for KEY_B's direction.
 				const inputForB = (target: string): Record<string, unknown> => {
 					const placeholder = '__TARGET_NODE__';
@@ -954,15 +954,15 @@ describe('node-bound scope enforcement (registry-wide)', () => {
 
 		// Also verify KEY_B's own in-branch read commands leak zero branch-A canaries
 		for (const [cmd, input] of [
-			['node.list', { includeDeleted: true, view: 'tree' }],
-			['nodes.graph', { includeOperations: true }],
-			['tokens.resolve', { nodeId: 'client-b-web', includeLineage: true }],
-			['tokens.matrix', {}],
-			['tokens.catalog', {}],
-			['audit.list', {}],
-			['analyze.health', {}],
-			['analyze.violations', {}],
-			['webhooks.list', {}],
+			['violet-node-list', { includeDeleted: true, view: 'tree' }],
+			['violet-node-graph', { includeOperations: true }],
+			['violet-token-resolve', { nodeId: 'client-b-web', includeLineage: true }],
+			['violet-token-matrix', {}],
+			['violet-token-catalog', {}],
+			['violet-audit-list', {}],
+			['violet-analyze-health', {}],
+			['violet-analyze-violations', {}],
+			['violet-webhook-list', {}],
 		] as const) {
 			const res = await exec(shared, cmd, input as Record<string, unknown>, KEY_B);
 			expect({ cmd, success: res.success }).toEqual({ cmd, success: true });
@@ -971,19 +971,24 @@ describe('node-bound scope enforcement (registry-wide)', () => {
 	});
 
 	describe('specific bound-key invariants', () => {
-		it('omits node.list from NODE_NOT_FOUND suggestion when caller lacks nodes:read', async () => {
+		it('omits violet-node-list from NODE_NOT_FOUND suggestion when caller lacks nodes:read', async () => {
 			const fixture = await seedTwoBranchFixture();
-			const res = await exec(fixture, 'tokens.resolve', { nodeId: 'client-b' }, KEY_A_TOKENS_ONLY);
+			const res = await exec(
+				fixture,
+				'violet-token-resolve',
+				{ nodeId: 'client-b' },
+				KEY_A_TOKENS_ONLY,
+			);
 			expect(res.success).toBe(false);
 			expect(res.error?.code).toBe('NODE_NOT_FOUND');
-			expect(res.error?.suggestion).not.toContain('node.list');
+			expect(res.error?.suggestion).not.toContain('violet-node-list');
 		});
 
-		it('defaults omitted parentId in node.create and refuses explicit null', async () => {
+		it('defaults omitted parentId in violet-node-create and refuses explicit null', async () => {
 			const fixture = await seedTwoBranchFixture();
 			const created = await exec(
 				fixture,
-				'node.create',
+				'violet-node-create',
 				{ id: 'client-a-app', name: 'App' },
 				KEY_A,
 			);
@@ -992,7 +997,7 @@ describe('node-bound scope enforcement (registry-wide)', () => {
 
 			const rootAttempt = await exec(
 				fixture,
-				'node.create',
+				'violet-node-create',
 				{ id: 'rogue-root', name: 'Rogue', parentId: null },
 				KEY_A,
 			);
@@ -1001,21 +1006,21 @@ describe('node-bound scope enforcement (registry-wide)', () => {
 
 			const collision = await exec(
 				fixture,
-				'node.create',
+				'violet-node-create',
 				{ id: 'client-b', name: 'Collision' },
 				KEY_A,
 			);
 			expect(collision.success).toBe(false);
 			expect(collision.error?.code).toBe('NODE_ALREADY_EXISTS');
-			expect(collision.error?.suggestion).not.toContain('node.update');
+			expect(collision.error?.suggestion).not.toContain('violet-node-update');
 		});
 
-		it('enforces import.tree boundaries before writing any node', async () => {
+		it('enforces violet-import-tree boundaries before writing any node', async () => {
 			const fixture = await seedTwoBranchFixture();
 
 			const rootFile = await exec(
 				fixture,
-				'import.tree',
+				'violet-import-tree',
 				{
 					files: [
 						{
@@ -1033,7 +1038,7 @@ describe('node-bound scope enforcement (registry-wide)', () => {
 
 			const extInclude = await exec(
 				fixture,
-				'import.tree',
+				'violet-import-tree',
 				{
 					files: [
 						{
@@ -1054,7 +1059,7 @@ describe('node-bound scope enforcement (registry-wide)', () => {
 			);
 			const missingInclude = await exec(
 				fixture,
-				'import.tree',
+				'violet-import-tree',
 				{
 					files: [
 						{
@@ -1080,10 +1085,10 @@ describe('node-bound scope enforcement (registry-wide)', () => {
 			expect(await fixture.db.getNode('client-a-sub')).toBeNull();
 		});
 
-		it('cuts root specimen map to in-branch tokens and refuses specimen.set below tree root', async () => {
+		it('cuts root specimen map to in-branch tokens and refuses violet-specimen-set below tree root', async () => {
 			const fixture = await seedTwoBranchFixture();
 
-			const got = await exec(fixture, 'specimen.get', { nodeId: 'client-a' }, KEY_A);
+			const got = await exec(fixture, 'violet-specimen-get', { nodeId: 'client-a' }, KEY_A);
 			expect(got.success).toBe(true);
 			const map = (got.data as { map: Record<string, Record<string, string>> }).map;
 			expect(map).toEqual({ button: { background: 'color.brand.primary' } });
@@ -1091,7 +1096,7 @@ describe('node-bound scope enforcement (registry-wide)', () => {
 
 			const deniedSet = await exec(
 				fixture,
-				'specimen.set',
+				'violet-specimen-set',
 				{ nodeId: 'client-a', map: { button: { background: 'color.brand.primary' } } },
 				KEY_A,
 			);
@@ -1101,31 +1106,31 @@ describe('node-bound scope enforcement (registry-wide)', () => {
 			// A key bound to the tree root (`base`) IS allowed to update the root's specimen map
 			const allowedSet = await exec(
 				fixture,
-				'specimen.set',
+				'violet-specimen-set',
 				{ nodeId: 'base', map: { button: { background: 'color.brand.primary' } } },
 				KEY_BASE,
 			);
 			expect(allowedSet.success).toBe(true);
 		});
 
-		it('hides cross-branch copy dependents in token.remove errors', async () => {
+		it('hides cross-branch copy dependents in violet-token-remove errors', async () => {
 			const fixture = await seedTwoBranchFixture();
 			const res = await exec(
 				fixture,
-				'token.remove',
+				'violet-token-remove',
 				{ nodeId: 'client-a', tokenId: 'color.a.only' },
 				KEY_A,
 			);
 			expect(res.success).toBe(false);
 			expect(res.error?.code).toBe('OPERATION_NOT_ALLOWED');
-			assertNoCanaries('token.remove dependent refusal', res, fixture.canaries);
+			assertNoCanaries('violet-token-remove dependent refusal', res, fixture.canaries);
 		});
 
-		it('defaults webhooks.register nodeFilter to bound root and refuses webhooks.update nodeFilter=null', async () => {
+		it('defaults violet-webhook-register nodeFilter to bound root and refuses violet-webhook-update nodeFilter=null', async () => {
 			const fixture = await seedTwoBranchFixture();
 			const created = await exec(
 				fixture,
-				'webhooks.register',
+				'violet-webhook-register',
 				{
 					name: 'Defaulted Hook',
 					url: 'https://client-a.example/default',
@@ -1140,14 +1145,14 @@ describe('node-bound scope enforcement (registry-wide)', () => {
 
 			const cleared = await exec(
 				fixture,
-				'webhooks.update',
+				'violet-webhook-update',
 				{ id: fixture.whAId, nodeFilter: null },
 				KEY_A,
 			);
 			expect(cleared.success).toBe(false);
 			expect(cleared.error?.code).toBe('OPERATION_NOT_ALLOWED');
 
-			const listed = await exec(fixture, 'webhooks.list', {}, KEY_A);
+			const listed = await exec(fixture, 'violet-webhook-list', {}, KEY_A);
 			expect(listed.success).toBe(true);
 			expect((listed.data as { total: number }).total).toBe(2);
 		});
@@ -1157,7 +1162,7 @@ describe('node-bound scope enforcement (registry-wide)', () => {
 
 			const lineage = await exec(
 				fixture,
-				'token.lineage',
+				'violet-token-lineage',
 				{ nodeId: 'client-a', tokenId: 'color.a.borrowed' },
 				KEY_A,
 			);
@@ -1166,46 +1171,59 @@ describe('node-bound scope enforcement (registry-wide)', () => {
 				currentValue: '#dead00',
 				outsideScope: true,
 			});
-			assertNoCanaries('token.lineage borrowed', lineage, [
+			assertNoCanaries('violet-token-lineage borrowed', lineage, [
 				...fixture.canaries,
 				'color.canary.source',
 			]);
 
-			const audit = await exec(fixture, 'audit.list', {}, KEY_A);
+			const audit = await exec(fixture, 'violet-audit-list', {}, KEY_A);
 			expect(audit.success).toBe(true);
-			assertNoCanaries('audit.list borrowed', audit, [...fixture.canaries, 'color.canary.source']);
+			assertNoCanaries('violet-audit-list borrowed', audit, [
+				...fixture.canaries,
+				'color.canary.source',
+			]);
 
-			const exportTree = await exec(fixture, 'export.tree', {}, KEY_A);
+			const exportTree = await exec(fixture, 'violet-export-tree', {}, KEY_A);
 			expect(exportTree.success).toBe(false);
-			assertNoCanaries('export.tree borrowed', exportTree, [
+			assertNoCanaries('violet-export-tree borrowed', exportTree, [
 				...fixture.canaries,
 				'color.canary.source',
 			]);
 
 			// client-a-web includes client-b, so its resolved values may name client-b's tokens, as
-			// tokens.resolve does; client-a's own file, which holds the copy, must not
-			const record = await exec(fixture, 'export.record', {}, KEY_A);
+			// violet-token-resolve does; client-a's own file, which holds the copy, must not
+			const record = await exec(fixture, 'violet-export-record', {}, KEY_A);
 			expect(record.success).toBe(true);
-			assertNoCanaries('export.record', record, fixture.canaries);
+			assertNoCanaries('violet-export-record', record, fixture.canaries);
 			const files = (record.data as { files: Array<{ node: string; content: string }> }).files;
 			const clientA = files.find((file) => file.node === 'client-a')?.content ?? '';
 			expect(JSON.parse(clientA).operations).toContainEqual(
 				expect.objectContaining({ type: 'copy', tokenId: 'color.a.borrowed', outsideScope: true }),
 			);
-			assertNoCanaries('export.record borrowed', clientA, [
+			assertNoCanaries('violet-export-record borrowed', clientA, [
 				...fixture.canaries,
 				'color.canary.source',
 			]);
 
-			const exportSub = await exec(fixture, 'export.tree', { rootId: 'client-a-web' }, KEY_A);
+			const exportSub = await exec(
+				fixture,
+				'violet-export-tree',
+				{ rootId: 'client-a-web' },
+				KEY_A,
+			);
 			expect(exportSub.success).toBe(true);
-			assertNoCanaries('export.tree clean child', exportSub, fixture.canaries);
+			assertNoCanaries('violet-export-tree clean child', exportSub, fixture.canaries);
 		});
 
 		it('revokes bound keys across deleted subtree and leaves ancestor/sibling keys active', async () => {
 			const fixture = await seedTwoBranchFixture();
 
-			const del = await exec(fixture, 'node.delete', { id: 'client-a', force: true }, ROOT_SCOPE);
+			const del = await exec(
+				fixture,
+				'violet-node-delete',
+				{ id: 'client-a', force: true },
+				ROOT_SCOPE,
+			);
 			expect(del.success).toBe(true);
 			expect((del.data as { revokedKeys?: string[] }).revokedKeys).toEqual(['key-a', 'key-a-web']);
 
@@ -1222,15 +1240,15 @@ describe('node-bound scope enforcement (registry-wide)', () => {
 			expect(byId['key-base']).toBeUndefined();
 
 			// A stale bound scope for the now-deleted node sees nothing and gets NODE_NOT_FOUND
-			const staleList = await exec(fixture, 'node.list', {}, KEY_A);
+			const staleList = await exec(fixture, 'violet-node-list', {}, KEY_A);
 			expect(staleList.success).toBe(true);
 			expect((staleList.data as { total: number }).total).toBe(0);
 
-			const staleAudit = await exec(fixture, 'audit.list', {}, KEY_A);
+			const staleAudit = await exec(fixture, 'violet-audit-list', {}, KEY_A);
 			expect(staleAudit.success).toBe(true);
 			expect((staleAudit.data as { summary: { total: number } }).summary.total).toBe(0);
 
-			const staleGet = await exec(fixture, 'node.get', { id: 'client-a' }, KEY_A);
+			const staleGet = await exec(fixture, 'violet-node-get', { id: 'client-a' }, KEY_A);
 			expect(staleGet.success).toBe(false);
 			expect(staleGet.error?.code).toBe('NODE_NOT_FOUND');
 		});
@@ -1239,7 +1257,7 @@ describe('node-bound scope enforcement (registry-wide)', () => {
 
 /**
  * Phase B3 (#3631): a page's key holds `theme:read` alone. Over the same fixture and every command
- * the registry has, it reaches exactly one read, the resolved values of `tokens.resolve` in its own
+ * the registry has, it reaches exactly one read, the resolved values of `violet-token-resolve` in its own
  * branch, cut to ids and values. Every other command is refused `INSUFFICIENT_SCOPE` before its
  * input is read, so the refusal is word for word the same whichever node, record or input it names.
  */
@@ -1253,12 +1271,12 @@ describe("a page's key (theme:read) across the registry", () => {
 		registerKeyCommands();
 	});
 
-	it('is refused every command but tokens.resolve, with one refusal whatever the input names', async () => {
+	it('is refused every command but violet-token-resolve, with one refusal whatever the input names', async () => {
 		const shared = await seedTwoBranchFixture();
 		const missing = 'node-that-does-not-exist';
 
 		for (const { name } of registry.list()) {
-			if (name === 'tokens.resolve') continue;
+			if (name === 'violet-token-resolve') continue;
 			const spec = COMMAND_CASES[name];
 			const fixture = spec.mutates ? await seedTwoBranchFixture() : shared;
 			const inputs: Record<string, unknown>[] = [{}];
@@ -1288,19 +1306,23 @@ describe("a page's key (theme:read) across the registry", () => {
 		}
 
 		// Nothing was written by any of the refused writes
-		const after = await mustSucceed<{ total: number }>(shared, 'node.list', {
+		const after = await mustSucceed<{ total: number }>(shared, 'violet-node-list', {
 			includeDeleted: true,
 		});
-		const fresh = await mustSucceed<{ total: number }>(await seedTwoBranchFixture(), 'node.list', {
-			includeDeleted: true,
-		});
+		const fresh = await mustSucceed<{ total: number }>(
+			await seedTwoBranchFixture(),
+			'violet-node-list',
+			{
+				includeDeleted: true,
+			},
+		);
 		expect(after.total).toBe(fresh.total);
 	});
 
 	it('reads the resolved values of its node and the nodes under it, and nothing of where they came from', async () => {
 		const fixture = await seedTwoBranchFixture();
 		for (const nodeId of ['client-a', 'client-a-web']) {
-			const res = await exec(fixture, 'tokens.resolve', { nodeId }, PAGE_KEY);
+			const res = await exec(fixture, 'violet-token-resolve', { nodeId }, PAGE_KEY);
 			expect(res.success, nodeId).toBe(true);
 			const data = res.data as Record<string, unknown> & { tokens: Record<string, unknown>[] };
 			expect(Object.keys(data).sort()).toEqual(['nodeId', 'tokens', 'total']);
@@ -1316,14 +1338,14 @@ describe("a page's key (theme:read) across the registry", () => {
 			}
 			expect(res.sources).toBeUndefined();
 			expect(res.warnings).toBeUndefined();
-			assertNoCanaries(`tokens.resolve ${nodeId} (page key)`, res, [
+			assertNoCanaries(`violet-token-resolve ${nodeId} (page key)`, res, [
 				...fixture.canaries,
 				...PAGE_CANARIES,
 			]);
 
 			// The same values a tokens:read key gets, which also gets their lineage, less any whose
 			// reference does not resolve here
-			const full = await exec(fixture, 'tokens.resolve', { nodeId }, KEY_A);
+			const full = await exec(fixture, 'violet-token-resolve', { nodeId }, KEY_A);
 			const fullData = full.data as {
 				ancestryChain: string[];
 				tokens: { id: string; value: unknown; referenceError?: unknown }[];
@@ -1338,30 +1360,30 @@ describe("a page's key (theme:read) across the registry", () => {
 	it("leaves out a value whose reference does not resolve here, which would name another branch's token", async () => {
 		const fixture = await seedTwoBranchFixture();
 		// client-b points one token at another it alone holds, and client-a copies the pointer
-		await mustSucceed(fixture, 'token.add', {
+		await mustSucceed(fixture, 'violet-token-add', {
 			nodeId: 'client-b',
 			tokenId: 'color.b.hidden-target',
 			value: '#123456',
 		});
-		await mustSucceed(fixture, 'token.add', {
+		await mustSucceed(fixture, 'violet-token-add', {
 			nodeId: 'client-b',
 			tokenId: 'color.b.pointer',
 			value: '{color.b.hidden-target}',
 		});
-		await mustSucceed(fixture, 'token.copy', {
+		await mustSucceed(fixture, 'violet-token-copy', {
 			nodeId: 'client-a',
 			tokenId: 'color.b.pointer',
 			fromNode: 'client-b',
 			asTokenId: 'color.a.pointer',
 		});
 		// A tokens:read key bound to client-a sees the broken reference, as it saw before phase B3
-		const full = await exec(fixture, 'tokens.resolve', { nodeId: 'client-a' }, KEY_A);
+		const full = await exec(fixture, 'violet-token-resolve', { nodeId: 'client-a' }, KEY_A);
 		const pointer = (
 			full.data as { tokens: { id: string; referenceError?: unknown }[] }
 		).tokens.find((t) => t.id === 'color.a.pointer');
 		expect(pointer?.referenceError).toBeDefined();
 
-		const res = await exec(fixture, 'tokens.resolve', { nodeId: 'client-a' }, PAGE_KEY);
+		const res = await exec(fixture, 'violet-token-resolve', { nodeId: 'client-a' }, PAGE_KEY);
 		expect(res.success).toBe(true);
 		expect(JSON.stringify(res)).not.toContain('hidden-target');
 		const ids = (res.data as { tokens: { id: string }[] }).tokens.map((t) => t.id);
@@ -1374,7 +1396,7 @@ describe("a page's key (theme:read) across the registry", () => {
 		const missing = 'node-that-does-not-exist';
 		const notFound = new Set<string>();
 		for (const target of ['base', 'client-b', 'client-b-web', 'client-a-del', missing]) {
-			const res = await exec(fixture, 'tokens.resolve', { nodeId: target }, PAGE_KEY);
+			const res = await exec(fixture, 'violet-token-resolve', { nodeId: target }, PAGE_KEY);
 			expect({ target, code: res.error?.code }).toEqual({ target, code: 'NODE_NOT_FOUND' });
 			notFound.add(JSON.stringify(normalizeEnvelope(res, target)));
 		}
@@ -1384,7 +1406,7 @@ describe("a page's key (theme:read) across the registry", () => {
 		for (const target of ['client-a', 'base', 'client-b', missing]) {
 			const res = await exec(
 				fixture,
-				'tokens.resolve',
+				'violet-token-resolve',
 				{ nodeId: target, includeLineage: true },
 				PAGE_KEY,
 			);
@@ -1399,7 +1421,7 @@ describe("a page's key (theme:read) across the registry", () => {
 		const fixture = await seedTwoBranchFixture();
 		for (const scopes of [['tokens:read'], ['read'], ['*']]) {
 			const scope: CallScope = { key: 'k', node: scopes[0] === '*' ? null : 'client-a', scopes };
-			const res = await exec(fixture, 'tokens.resolve', { nodeId: 'client-a' }, scope);
+			const res = await exec(fixture, 'violet-token-resolve', { nodeId: 'client-a' }, scope);
 			expect(res.success, scopes.join()).toBe(true);
 			expect((res.data as { ancestryChain?: string[] }).ancestryChain, scopes.join()).toEqual([
 				'base',

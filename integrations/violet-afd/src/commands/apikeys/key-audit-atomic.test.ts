@@ -56,7 +56,7 @@ describe('API key lifecycle atomic audit rollback (#3819)', () => {
 		expect(retriedRevoke.data.revokedNow).toBe(true);
 
 		const audit = await registry.execute(
-			'audit.list',
+			'violet-audit-list',
 			{ eventTypes: ['api_key_created', 'api_key_revoked'] },
 			rootCtx,
 		);

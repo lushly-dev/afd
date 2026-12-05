@@ -51,7 +51,7 @@ export function parseOperationMetadata(raw: string | null): Partial<TokenMetadat
 
 /**
  * Collapse all removed operations on one token to a single inverse change (spec §5.7).
- * Guarantees 1 change per reset token (<= 50 for any valid batch) and matches `export.tree`'s collapsing rule.
+ * Guarantees 1 change per reset token (<= 50 for any valid batch) and matches `violet-export-tree`'s collapsing rule.
  */
 export function collapseRemovedOperations(
 	token: string,

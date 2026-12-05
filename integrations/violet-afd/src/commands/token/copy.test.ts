@@ -1,5 +1,5 @@
 /**
- * @fileoverview Unit tests for token.copy command
+ * @fileoverview Unit tests for violet-token-copy command
  */
 
 import { createMemoryDatabase } from '@lushly-dev/violet-core/engine';
@@ -14,7 +14,7 @@ import { tokensResolveCommand } from './resolve.js';
 // TEST SETUP
 // ═══════════════════════════════════════════════════════════════════════════════
 
-describe('token.copy command', () => {
+describe('violet-token-copy command', () => {
 	let db: ReturnType<typeof createMemoryDatabase>;
 	let context: CommandContext;
 
@@ -253,31 +253,39 @@ describe('token.copy command', () => {
 			actor: 'root',
 			scope: { key: 'root', node: null, scopes: ['*'] },
 		};
-		await registry.execute('node.create', { id: 'base', name: 'Base' }, rootCtx);
-		await registry.execute('node.create', { id: 'client-a', name: 'A', parentId: 'base' }, rootCtx);
-		await registry.execute('node.create', { id: 'client-b', name: 'B', parentId: 'base' }, rootCtx);
+		await registry.execute('violet-node-create', { id: 'base', name: 'Base' }, rootCtx);
 		await registry.execute(
-			'node.create',
+			'violet-node-create',
+			{ id: 'client-a', name: 'A', parentId: 'base' },
+			rootCtx,
+		);
+		await registry.execute(
+			'violet-node-create',
+			{ id: 'client-b', name: 'B', parentId: 'base' },
+			rootCtx,
+		);
+		await registry.execute(
+			'violet-node-create',
 			{ id: 'client-a-mid', name: 'A Mid', parentId: 'client-a' },
 			rootCtx,
 		);
 		await registry.execute(
-			'node.create',
+			'violet-node-create',
 			{ id: 'client-a-leaf', name: 'A Leaf', parentId: 'client-a' },
 			rootCtx,
 		);
 		await registry.execute(
-			'token.add',
+			'violet-token-add',
 			{ nodeId: 'client-a-leaf', tokenId: 'color.cycle', value: '#123123' },
 			rootCtx,
 		);
 		await registry.execute(
-			'token.copy',
+			'violet-token-copy',
 			{ nodeId: 'client-b', tokenId: 'color.cycle', fromNode: 'client-a-leaf' },
 			rootCtx,
 		);
 		await registry.execute(
-			'token.copy',
+			'violet-token-copy',
 			{ nodeId: 'client-a-mid', tokenId: 'color.cycle', fromNode: 'client-b' },
 			rootCtx,
 		);
@@ -288,7 +296,7 @@ describe('token.copy command', () => {
 			scope: { key: 'key-a', node: 'client-a', scopes: ['read', 'write'] },
 		};
 		const res = await registry.execute(
-			'token.copy',
+			'violet-token-copy',
 			{ nodeId: 'client-a-leaf', tokenId: 'color.cycle', fromNode: 'client-a-mid' },
 			boundCtx,
 		);

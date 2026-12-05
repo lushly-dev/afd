@@ -26,7 +26,7 @@ let memoryDb: Database | null = null;
 
 /**
  * Revocable in-memory key stores created from `API_KEY_BOOTSTRAP` for memory-backed environments,
- * keyed by the `Bindings` object so seeded keys participate in `node.delete` / `violet-key-revoke`
+ * keyed by the `Bindings` object so seeded keys participate in `violet-node-delete` / `violet-key-revoke`
  * just as Postgres-backed seeds do.
  */
 let memorySeededKeyStores = new WeakMap<Bindings, KeyStore>();
@@ -87,7 +87,7 @@ export async function createContext(
 	(c as unknown as { db: Database | null }).db = await getDatabase(c.env);
 
 	// Seed any API_KEY_BOOTSTRAP keys in memory mode before route/dev-key paths execute, so
-	// `node.delete` through a dev key still revokes seeded bound keys.
+	// `violet-node-delete` through a dev key still revokes seeded bound keys.
 	if (c.env && resolveStorageKind(c.env) === 'memory') {
 		await ensureMemoryKeyStore(c.env);
 	}
@@ -147,7 +147,7 @@ export function callScopeOf(apiKey: ApiKeyData): CallScope {
 /**
  * Ensure any `API_KEY_BOOTSTRAP` seeds in a non-Neon environment are loaded into a revocable
  * `KeyStore` (either `env.KEY_STORE` or a per-`env` memory key store), so seeded bound keys
- * can be revoked by `node.delete` and `violet-key-revoke` with parity to Postgres.
+ * can be revoked by `violet-node-delete` and `violet-key-revoke` with parity to Postgres.
  */
 export async function ensureMemoryKeyStore(env?: Bindings): Promise<KeyStore | undefined> {
 	if (!env) return undefined;

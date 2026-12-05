@@ -14,7 +14,13 @@
  */
 
 import { zValidator } from '@hono/zod-validator';
-import { isRootScope, registry, scopesAllow } from '@lushly-dev/violet-afd/worker';
+import {
+	canonicalCommandName,
+	commandRestPath,
+	isRootScope,
+	registry,
+	scopesAllow,
+} from '@lushly-dev/violet-afd/worker';
 import { type Context, Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { HTTPException } from 'hono/http-exception';
@@ -74,7 +80,7 @@ command.get('/commands', (c) => {
 /**
  * POST /api/v1/command
  *
- * Body: `{ "command": "token.override", "input": { ... } }`. Answers with the command's
+ * Body: `{ "command": "violet-token-override", "input": { ... } }`. Answers with the command's
  * CommandResult; a failure carries the HTTP status of its code, as the REST routes do.
  */
 command.post(
@@ -89,8 +95,10 @@ command.post(
 	}),
 	zValidator('json', CommandBodySchema, validationErrorHook),
 	async (c) => {
-		const { command: name, input } = c.req.valid('json');
+		const { command: requested, input } = c.req.valid('json');
 		const requestId = getRequestId(c);
+		// An old name (#1781) is checked as the command it now runs; the registry runs it and warns
+		const name = canonicalCommandName(requested);
 		const policy = commandRoutePolicy(name);
 
 		if (policy && 'refused' in policy) {
@@ -129,14 +137,14 @@ command.post(
 		}
 		// A root-only command is refused by the registry itself (call-scope.ts), from the same scope
 
-		const result = await registry.execute(name, input, commandContext(c, getDb(c)));
+		const result = await registry.execute(requested, input, commandContext(c, getDb(c)));
 		// RFC 9745: a deprecated command still runs, flagged for the caller with its successor, as
 		// violet-server's POST /api/command does
 		if (definition.deprecated) {
 			c.header('Deprecation', 'true');
 			c.header(
 				'Link',
-				`</api/v1/${definition.deprecated.replacement.replaceAll('.', '/')}>; rel="successor-version"`,
+				`</api/v1/${commandRestPath(definition.deprecated.replacement)}>; rel="successor-version"`,
 			);
 		}
 		return respond(c, result, requestId);

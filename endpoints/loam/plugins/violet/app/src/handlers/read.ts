@@ -98,7 +98,7 @@ export function createReadHandlers(port: VioletPort = defaultPort) {
 						value: TokenValue | null;
 						sequence: number;
 					}>;
-				}>('node.get', { id: input.node, includeOperations: true });
+				}>('violet-node-get', { id: input.node, includeOperations: true });
 				if (!res.success || !res.data) return res as CommandResult<never>;
 				const node = await db.getNode(input.node);
 				if (!node || node.deletedAt) {
@@ -134,7 +134,7 @@ export function createReadHandlers(port: VioletPort = defaultPort) {
 		) {
 			return port.read(input.document, context, 'violet-token-resolve', async ({ engine }) => {
 				const res = await engine.call<{ nodeId: string; tokens: ResolvedTokenRow[] }>(
-					'tokens.resolve',
+					'violet-token-resolve',
 					{
 						nodeId: input.node,
 						...(input.filter ? { filter: input.filter } : {}),
@@ -172,7 +172,7 @@ export function createReadHandlers(port: VioletPort = defaultPort) {
 						customizedOn: string[];
 					}>;
 					total: number;
-				}>('tokens.catalog', {
+				}>('violet-token-catalog', {
 					query: input.query,
 					...(input.category ? { category: input.category } : {}),
 				});
@@ -201,7 +201,7 @@ export function createReadHandlers(port: VioletPort = defaultPort) {
 						value?: TokenValue;
 						superseded?: boolean;
 					}>;
-				}>('token.lineage', { nodeId: input.node, tokenId: input.token });
+				}>('violet-token-lineage', { nodeId: input.node, tokenId: input.token });
 				if (!res.success || !res.data) return res as CommandResult<never>;
 				const chain = res.data.chain.map((step) => ({
 					node: step.nodeId,
@@ -235,7 +235,7 @@ export function createReadHandlers(port: VioletPort = defaultPort) {
 				const res = await engine.call<{
 					tokens: Array<{ id: string; cells: Record<string, CompareCellRow> }>;
 					summary: { different: number };
-				}>('tokens.compare', {
+				}>('violet-token-compare', {
 					nodeIds: input.nodes,
 					onlyDifferent: true,
 					...(input.filter ? { filter: input.filter } : {}),
@@ -290,7 +290,7 @@ export function createReadHandlers(port: VioletPort = defaultPort) {
 				context,
 				'violet-tree-compare',
 				async ({ engine }) =>
-					engine.call<{ tokens: ResolvedTokenRow[] }>('tokens.resolve', {
+					engine.call<{ tokens: ResolvedTokenRow[] }>('violet-token-resolve', {
 						nodeId: input.node,
 						...(input.filter ? { filter: input.filter } : {}),
 					})
@@ -303,7 +303,7 @@ export function createReadHandlers(port: VioletPort = defaultPort) {
 				'violet-tree-compare',
 				async ({ engine }) =>
 					engine.call<{ tokens: ResolvedTokenRow[] }>(
-						'tokens.resolve',
+						'violet-token-resolve',
 						{
 							nodeId: input.other.node,
 							...(input.filter ? { filter: input.filter } : {}),
@@ -361,7 +361,7 @@ export function createReadHandlers(port: VioletPort = defaultPort) {
 					}
 				}
 				const res = await engine.call<{ events: AuditEntryRow[]; summary: { total: number } }>(
-					'audit.list',
+					'violet-audit-list',
 					{
 						...(input.node ? { nodeId: input.node } : {}),
 						...(input.token ? { tokenId: input.token } : {}),

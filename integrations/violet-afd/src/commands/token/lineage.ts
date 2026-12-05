@@ -11,9 +11,10 @@ import {
 	scopedSuggestion,
 } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
+import { VIOLET_EXPOSE } from '../registry.js';
 
 /**
- * Input schema for token.lineage command
+ * Input schema for violet-token-lineage command
  */
 const InputSchema = z.object({
 	nodeId: z.string().min(1),
@@ -21,7 +22,7 @@ const InputSchema = z.object({
 });
 
 /**
- * Output schema for token.lineage command
+ * Output schema for violet-token-lineage command
  */
 const OutputSchema = z.object({
 	tokenId: z.string(),
@@ -56,15 +57,16 @@ const OutputSchema = z.object({
 type Output = z.infer<typeof OutputSchema>;
 
 /**
- * token.lineage command
+ * violet-token-lineage command
  *
  * Trace a token's value through the inheritance chain.
  */
 export const tokenLineageCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'token.lineage',
+	name: 'violet-token-lineage',
 	description: "Trace a token's value through the inheritance chain",
 	category: 'token',
 	mutation: false,
+	expose: VIOLET_EXPOSE,
 	nodeScope: { mode: 'subtree', refs: (input) => collectRefs(input.nodeId as string) },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
@@ -82,7 +84,7 @@ export const tokenLineageCommand: CommandDefinition<typeof InputSchema, Output> 
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
 				message: `Node '${input.nodeId}' not found`,
-				suggestion: `Use 'node.list' to see available nodes`,
+				suggestion: `Use 'violet-node-list' to see available nodes`,
 			});
 		}
 
@@ -90,7 +92,7 @@ export const tokenLineageCommand: CommandDefinition<typeof InputSchema, Output> 
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
 				message: `Node '${input.nodeId}' has been deleted`,
-				suggestion: `Use 'node.list' to see the nodes that are not deleted`,
+				suggestion: `Use 'violet-node-list' to see the nodes that are not deleted`,
 			});
 		}
 
@@ -98,7 +100,7 @@ export const tokenLineageCommand: CommandDefinition<typeof InputSchema, Output> 
 		const ancestryChain = await db.getAncestryChain(input.nodeId);
 		const fullChain = [...ancestryChain, input.nodeId];
 
-		// Resolve through the shared resolver (the same one tokens.resolve and export use)
+		// Resolve through the shared resolver (the same one violet-token-resolve and export use)
 		// so lineage always agrees with them about overrides, resets, copies and includes.
 		let resolvedTokens: ResolvedToken[];
 		try {
@@ -109,7 +111,7 @@ export const tokenLineageCommand: CommandDefinition<typeof InputSchema, Output> 
 					code: ErrorCodes.CIRCULAR_REFERENCE,
 					message: sanitizeResolutionError(error, bound),
 					suggestion:
-						'Remove the copy or include that creates the loop (see node.get) and trace again',
+						'Remove the copy or include that creates the loop (see violet-node-get) and trace again',
 				});
 			}
 			throw error;
@@ -124,7 +126,7 @@ export const tokenLineageCommand: CommandDefinition<typeof InputSchema, Output> 
 					suggestion: scopedSuggestion(
 						context.scope,
 						'tokens:read',
-						`Use 'tokens.resolve ${input.nodeId}' to see available tokens`,
+						`Use 'violet-token-resolve ${input.nodeId}' to see available tokens`,
 						'Check the token id and try again',
 					),
 				},

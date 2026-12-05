@@ -387,7 +387,7 @@ export function createVioletPort(): VioletPort {
 			const engine = createEngine(targetDb, context, 'violet-tree-import');
 			const res = await engine.call<{
 				nodes: Array<{ id: string; parentId?: string | null; tokensImported: number }>;
-			}>('import.tree', { files }, { appCommand: 'violet-tree-import' });
+			}>('violet-import-tree', { files }, { appCommand: 'violet-tree-import' });
 			if (!res.success || !res.data) {
 				return res as CommandResult<never>;
 			}

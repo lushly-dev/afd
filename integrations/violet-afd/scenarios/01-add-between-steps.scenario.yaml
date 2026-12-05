@@ -13,7 +13,7 @@ fixture:
 
 steps:
   - description: Add a new type ramp step 250 (13px / 16px) between 200 (12px) and 300 (14px)
-    command: token.add
+    command: violet-token-add
     input:
       nodeId: studio
       tokenId: ref.type.250.size
@@ -26,7 +26,7 @@ steps:
         value: 13px
 
   - description: Add the paired line height for ramp step 250
-    command: token.add
+    command: violet-token-add
     input:
       nodeId: studio
       tokenId: ref.type.250.line
@@ -39,7 +39,7 @@ steps:
         value: 16px
 
   - description: Add purpose-named label size pointing to step 250
-    command: token.add
+    command: violet-token-add
     input:
       nodeId: studio
       tokenId: type.label.size
@@ -51,7 +51,7 @@ steps:
         tokenId: type.label.size
 
   - description: Add paired label line height pointing to step 250
-    command: token.add
+    command: violet-token-add
     input:
       nodeId: studio
       tokenId: type.label.line
@@ -63,7 +63,7 @@ steps:
         tokenId: type.label.line
 
   - description: Validation passes with zero errors across all type tokens
-    command: constraints.validate
+    command: violet-constraint-validate
     input:
       nodeId: studio/light
       filter: type.*
@@ -75,7 +75,7 @@ steps:
         summary.warnings: 0
 
   - description: Resolving the new label size returns 13px with its ramp alias recorded
-    command: tokens.resolve
+    command: violet-token-resolve
     input:
       nodeId: studio/light
       filter: type.label.size
@@ -88,7 +88,7 @@ steps:
         tokens.0.aliasOf: ref.type.250.size
 
   - description: Existing caption size stays unchanged at 12px on step 200 (nothing renamed)
-    command: tokens.resolve
+    command: violet-token-resolve
     input:
       nodeId: studio/light
       filter: type.caption.size
@@ -101,7 +101,7 @@ steps:
         tokens.0.aliasOf: ref.type.200.size
 
   - description: Existing body size stays unchanged at 14px on step 300 (nothing renamed)
-    command: tokens.resolve
+    command: violet-token-resolve
     input:
       nodeId: studio/light
       filter: type.body.size

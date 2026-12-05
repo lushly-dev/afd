@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { CommandContext } from '../registry.js';
 import { nodeCreateCommand } from './create.js';
 
-describe('node.create command', () => {
+describe('violet-node-create command', () => {
 	let db: ReturnType<typeof createMemoryDatabase>;
 	let context: CommandContext;
 
@@ -137,7 +137,7 @@ describe('node.create command', () => {
 		expect(result.error?.code).toBe('NODE_NOT_FOUND');
 	});
 
-	it('rejects empty string node references in bound node.create and webhooks.register/update', async () => {
+	it('rejects empty string node references in bound violet-node-create and violet-webhook-register/update', async () => {
 		const { initializeCore, registry } = await import('../../index.js');
 		initializeCore();
 		const rootCtx: CommandContext = {
@@ -145,9 +145,9 @@ describe('node.create command', () => {
 			actor: 'root',
 			scope: { key: 'root', node: null, scopes: ['*'] },
 		};
-		await registry.execute('node.create', { id: 'client-a', name: 'Client A' }, rootCtx);
+		await registry.execute('violet-node-create', { id: 'client-a', name: 'Client A' }, rootCtx);
 		const wh = await registry.execute(
-			'webhooks.register',
+			'violet-webhook-register',
 			{
 				name: 'Hook A',
 				url: 'https://client-a.example/hook',
@@ -164,7 +164,7 @@ describe('node.create command', () => {
 		};
 
 		const emptyParent = await registry.execute(
-			'node.create',
+			'violet-node-create',
 			{ id: 'escaped-node', name: 'Escaped', parentId: '' },
 			boundCtx,
 		);
@@ -172,7 +172,7 @@ describe('node.create command', () => {
 		expect(await db.getNode('escaped-node')).toBeNull();
 
 		const emptyWh = await registry.execute(
-			'webhooks.register',
+			'violet-webhook-register',
 			{
 				name: 'Escaped Hook',
 				url: 'https://client-a.example/escaped',
@@ -184,7 +184,7 @@ describe('node.create command', () => {
 		expect(emptyWh.success).toBe(false);
 
 		const emptyUpdate = await registry.execute(
-			'webhooks.update',
+			'violet-webhook-update',
 			{ id: whId, nodeFilter: '' },
 			boundCtx,
 		);

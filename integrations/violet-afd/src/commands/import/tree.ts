@@ -21,6 +21,7 @@ import { findDuplicateConstraintIds, validateConstraintSemantics } from '../cons
 import { nodeCreateCommand } from '../node/create.js';
 import { type ResolvedBoundScope, nodeNotFoundForScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
+import { VIOLET_EXPOSE } from '../registry.js';
 import {
 	type KnownToken,
 	importedTokenType,
@@ -66,14 +67,14 @@ const NodeExtensionSchema = z.object({
 	includes: z.array(z.string()).optional(),
 	/** How included tokens meet the node's own: `merge` (default) or `override` */
 	includePolicy: IncludePolicySchema.optional(),
-	/** Read top-level global/semantic/component groups as token tiers (see import.json) */
+	/** Read top-level global/semantic/component groups as token tiers (see violet-import-json) */
 	tiers: z.boolean().optional(),
 	/** Design constraints attached to this node (#2330) */
 	constraints: z.array(StrictConstraintSchema).optional(),
 });
 
 /**
- * Input schema for import.tree command
+ * Input schema for violet-import-tree command
  */
 const InputSchema = z.object({
 	/** Token files, one node per file. CLI reads a directory into this list. */
@@ -90,7 +91,7 @@ const InputSchema = z.object({
 });
 
 /**
- * Output schema for import.tree command
+ * Output schema for violet-import-tree command
  */
 const OutputSchema = z.object({
 	nodes: z.array(
@@ -120,18 +121,19 @@ interface PlannedNode {
 }
 
 /**
- * import.tree command
+ * violet-import-tree command
  *
  * Build a node tree from token files, one node per file. Each file names its
  * node and parent under `$extensions["dev.lushly.violet"]`, so a whole tree can
  * live in a repo and be exported in CI without a persistent database.
  */
 export const importTreeCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'import.tree',
+	name: 'violet-import-tree',
 	description:
 		'Create a node tree from DTCG token files (one node per file, each naming its parent)',
 	category: 'import',
 	mutation: true,
+	expose: VIOLET_EXPOSE,
 	nodeScope: { mode: 'custom' },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
@@ -199,7 +201,7 @@ export const importTreeCommand: CommandDefinition<typeof InputSchema, Output> = 
 };
 
 /**
- * Carries a failure out of the import.tree helpers to the handler
+ * Carries a failure out of the violet-import-tree helpers to the handler
  */
 class TreeImportError extends Error {
 	constructor(readonly details: { code: string; message: string; suggestion?: string }) {
@@ -225,14 +227,14 @@ function planNodes(files: Array<{ name: string; content: string }>): Map<string,
 			});
 		}
 
-		// A record (export.record) holds operations, not tokens; read as tokens it would make a node
+		// A record (violet-export-record) holds operations, not tokens; read as tokens it would make a node
 		// named after the file with its fields as tokens
 		if (/\.record\.json$/i.test(file.name)) {
 			throw new TreeImportError({
 				code: ErrorCodes.VALIDATION_ERROR,
-				message: `'${file.name}' is a record written by export.record, which import.tree does not read`,
+				message: `'${file.name}' is a record written by violet-export-record, which violet-import-tree does not read`,
 				suggestion:
-					"Import the DTCG files export.tree writes (<node>.tokens.json); a record is the tree's history, not a source",
+					"Import the DTCG files violet-export-tree writes (<node>.tokens.json); a record is the tree's history, not a source",
 			});
 		}
 
@@ -373,7 +375,7 @@ function checkPlannedNodesInBoundScope(
 				suggestion: `Set $extensions["${VIOLET_EXTENSION_KEY}"].parent to '${bound.rootId}' or one of its descendants`,
 			});
 		}
-		// Match node.create: an omitted parent defaults to the bound key's root node
+		// Match violet-node-create: an omitted parent defaults to the bound key's root node
 		if (node.parentId === null) {
 			node.parentId = bound.rootId;
 		}
@@ -410,7 +412,7 @@ async function refuseBeforeWriting(
 				code: ErrorCodes.NODE_ALREADY_EXISTS,
 				message: `Node '${node.id}' (from '${node.file}') already exists, so no node was created`,
 				suggestion: inBranch
-					? `Import into an empty database, or delete '${node.id}' with 'node.delete' first`
+					? `Import into an empty database, or delete '${node.id}' with 'violet-node-delete' first`
 					: `Give '${node.file}' a different $extensions["${VIOLET_EXTENSION_KEY}"].node`,
 			});
 		}
@@ -427,7 +429,7 @@ async function refuseBeforeWriting(
 		try {
 			parsed = JSON.parse(node.content);
 		} catch {
-			// import.json reports the file as invalid JSON when it reaches it
+			// violet-import-json reports the file as invalid JSON when it reaches it
 			typesByNode.set(node.id, new Map());
 			continue;
 		}

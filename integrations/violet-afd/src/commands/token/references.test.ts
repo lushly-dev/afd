@@ -71,7 +71,7 @@ describe('token references', () => {
 	});
 
 	it('leaves strings that only contain braces alone', async () => {
-		// token.add now refuses braces inside a value (#1325); a store written before holds it
+		// violet-token-add now refuses braces inside a value (#1325); a store written before holds it
 		await context.db.addOperation({
 			id: 'braces',
 			nodeId: 'base',

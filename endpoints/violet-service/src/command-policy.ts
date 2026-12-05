@@ -8,6 +8,7 @@
  * (call-scope.ts), so a command's own rule, such as `access: 'root'`, applies whatever is listed here.
  */
 
+import { canonicalCommandName } from '@lushly-dev/violet-afd/worker';
 import { API_SCOPES } from './api-keys.js';
 
 export type CommandRoutePolicy =
@@ -37,58 +38,58 @@ const WEBHOOKS =
 
 /**
  * The scope rules follow the REST route that runs the same command, where there is one
- * (`routes/*.ts`): `nodes.graph`, `specimen.*` and the token reads and writes use the token scopes,
- * and `constraints.list` and `changes.impact` the analyze scope.
+ * (`routes/*.ts`): `violet-node-graph`, `specimen.*` and the token reads and writes use the token scopes,
+ * and `violet-constraint-list` and `violet-change-impact` the analyze scope.
  */
 export const COMMAND_ROUTE_POLICY: Readonly<Record<string, CommandRoutePolicy>> = {
-	'node.create': nodesWrite,
-	'node.get': nodesRead,
-	'node.list': nodesRead,
-	'node.update': nodesWrite,
-	'node.delete': nodesWrite,
-	'nodes.graph': tokensRead,
+	'violet-node-create': nodesWrite,
+	'violet-node-get': nodesRead,
+	'violet-node-list': nodesRead,
+	'violet-node-update': nodesWrite,
+	'violet-node-delete': nodesWrite,
+	'violet-node-graph': tokensRead,
 
-	'token.add': tokensWrite,
-	'token.override': tokensWrite,
-	'token.subtract': tokensWrite,
-	'token.reset': tokensWrite,
-	'token.copy': tokensWrite,
-	'token.remove': tokensWrite,
-	'tokens.resolve': tokensRead,
-	'token.lineage': tokensRead,
-	'tokens.matrix': tokensRead,
-	'tokens.compare': tokensRead,
-	'tokens.catalog': tokensRead,
+	'violet-token-add': tokensWrite,
+	'violet-token-override': tokensWrite,
+	'violet-token-subtract': tokensWrite,
+	'violet-token-reset': tokensWrite,
+	'violet-token-copy': tokensWrite,
+	'violet-token-remove': tokensWrite,
+	'violet-token-resolve': tokensRead,
+	'violet-token-lineage': tokensRead,
+	'violet-token-matrix': tokensRead,
+	'violet-token-compare': tokensRead,
+	'violet-token-catalog': tokensRead,
 
-	export: exportRead,
-	'export.tree': exportRead,
-	'export.record': exportRead,
+	'violet-node-export': exportRead,
+	'violet-export-tree': exportRead,
+	'violet-export-record': exportRead,
 
 	// Writes tokens into a node that exists
-	'import.json': tokensWrite,
-	'import.tree': importWrite,
-	'import.validate': tokensRead,
+	'violet-import-json': tokensWrite,
+	'violet-import-tree': importWrite,
+	'violet-import-validate': tokensRead,
 
 	// Constraints are rules on a node's token values
-	'constraints.set': tokensWrite,
-	'constraints.list': analyzeRead,
-	'constraints.validate': analyzeRead,
+	'violet-constraint-set': tokensWrite,
+	'violet-constraint-list': analyzeRead,
+	'violet-constraint-validate': analyzeRead,
 
-	'analyze.deviations': analyzeRead,
-	'analyze.compliance': analyzeRead,
-	'compare.nodes': analyzeRead,
-	'analyze.violations': analyzeRead,
-	'analyze.health': analyzeRead,
-	'analyze.trends': analyzeRead,
+	'violet-analyze-deviations': analyzeRead,
+	'violet-analyze-compliance': analyzeRead,
+	'violet-node-compare': analyzeRead,
+	'violet-analyze-violations': analyzeRead,
+	'violet-analyze-health': analyzeRead,
+	'violet-analyze-trends': analyzeRead,
 	// As POST /analyze/snapshots: it records a snapshot and returns the analysis it recorded
-	'analyze.snapshot': { scopes: [API_SCOPES.analyzeRead, API_SCOPES.analyzeWrite] },
-	'interface.check': analyzeRead,
-	'changes.impact': analyzeRead,
+	'violet-analyze-snapshot': { scopes: [API_SCOPES.analyzeRead, API_SCOPES.analyzeWrite] },
+	'violet-interface-check': analyzeRead,
+	'violet-change-impact': analyzeRead,
 
-	'audit.list': { scopes: [API_SCOPES.auditRead] },
+	'violet-audit-list': { scopes: [API_SCOPES.auditRead] },
 
-	'specimen.get': tokensRead,
-	'specimen.set': tokensWrite,
+	'violet-specimen-get': tokensRead,
+	'violet-specimen-set': tokensWrite,
 
 	'violet-key-create': root,
 	'violet-key-list': root,
@@ -96,21 +97,23 @@ export const COMMAND_ROUTE_POLICY: Readonly<Record<string, CommandRoutePolicy>> 
 
 	// Registered only by the Node entry (`initializeCore`), never by the service; listed so that
 	// registering one in the service's registry cannot expose it without a decision here.
-	doctor: { refused: HOST_ONLY },
-	validate: { refused: HOST_ONLY },
-	'docs.generate': { refused: HOST_ONLY },
-	'apikeys.create': { refused: OFFLINE_KEY },
-	'apikeys.check': { refused: OFFLINE_KEY },
-	'webhooks.register': { refused: WEBHOOKS },
-	'webhooks.list': { refused: WEBHOOKS },
-	'webhooks.get': { refused: WEBHOOKS },
-	'webhooks.update': { refused: WEBHOOKS },
-	'webhooks.delete': { refused: WEBHOOKS },
-	'webhooks.test': { refused: WEBHOOKS },
-	'webhooks.logs': { refused: WEBHOOKS },
+	'violet-system-doctor': { refused: HOST_ONLY },
+	'violet-system-validate': { refused: HOST_ONLY },
+	'violet-docs-generate': { refused: HOST_ONLY },
+	'violet-key-seed': { refused: OFFLINE_KEY },
+	'violet-key-check': { refused: OFFLINE_KEY },
+	'violet-webhook-register': { refused: WEBHOOKS },
+	'violet-webhook-list': { refused: WEBHOOKS },
+	'violet-webhook-get': { refused: WEBHOOKS },
+	'violet-webhook-update': { refused: WEBHOOKS },
+	'violet-webhook-delete': { refused: WEBHOOKS },
+	'violet-webhook-test': { refused: WEBHOOKS },
+	'violet-webhook-logs': { refused: WEBHOOKS },
 };
 
 /** The command's policy, or undefined for a command nobody has decided (which the route refuses). */
 export function commandRoutePolicy(command: string): CommandRoutePolicy | undefined {
-	return Object.hasOwn(COMMAND_ROUTE_POLICY, command) ? COMMAND_ROUTE_POLICY[command] : undefined;
+	// An old name (#1781) has the rule of the command it now runs
+	const name = canonicalCommandName(command);
+	return Object.hasOwn(COMMAND_ROUTE_POLICY, name) ? COMMAND_ROUTE_POLICY[name] : undefined;
 }

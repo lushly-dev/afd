@@ -458,7 +458,7 @@ async function runCicdValidate(
 	const db = await deps.getDatabase(globalOpts, { access: 'read' });
 	if (!db) return;
 	const result = await registry.execute(
-		'constraints.validate',
+		'violet-constraint-validate',
 		{ nodeId: options.node, filter: options.filter },
 		deps.createContext(db),
 	);
@@ -519,7 +519,11 @@ async function runCicdExport(
 	const errors: string[] = [];
 	for (const format of formats) {
 		const outputFile = getExportFilename(format, outputDir);
-		const result = await registry.execute('export', { nodeId: options.node, format }, context);
+		const result = await registry.execute(
+			'violet-node-export',
+			{ nodeId: options.node, format },
+			context,
+		);
 		if (result.success && result.data) {
 			fs.writeFileSync(outputFile, (result.data as { content: string }).content);
 			exportedFiles.push(outputFile);
@@ -561,7 +565,7 @@ async function runCicdDiff(
 	const db = await deps.getDatabase(globalOpts, { access: 'read' });
 	if (!db) return;
 	const currentResult = await registry.execute(
-		'tokens.resolve',
+		'violet-token-resolve',
 		{ nodeId: options.node },
 		deps.createContext(db),
 	);
@@ -698,7 +702,7 @@ function addUtilityCommands(program: Command, deps: HostCommandDeps): void {
 			const db = await deps.getDatabase(globalOpts, { access: 'write', commandName: 'init' });
 			if (!db) return;
 			const result = await registry.execute(
-				'node.create',
+				'violet-node-create',
 				{ name: options.name, type: 'root', parentId: null },
 				deps.createContext(db),
 			);

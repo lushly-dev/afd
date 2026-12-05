@@ -978,78 +978,102 @@ describe('cache isolation, store.put failure, grants, metadata, suggestions, and
 		expect(ok.confidence).toBeUndefined();
 	});
 
-	it('rewrites every Violet error suggestion without leaving dotted names, violet call, --force, force: true, or --schema', () => {
+	it('rewrites every Violet error suggestion without leaving dotted names, Violet names the app lacks (#1781), violet call, --force, force: true, or --schema', () => {
 		const forbidden =
-			/\b(?:node\.(?:list|get|create|delete|update)|token\.(?:add|override|reset|remove|subtract|copy|lineage)|tokens\.(?:resolve|compare|catalog)|changes\.impact|audit\.list|constraints\.set|analyze\.violations|interface\.check|export\.tree|import\.tree|violet\s+call|force:\s*true)\b|--force|--schema/;
+			/\b(?:node\.(?:list|get|create|delete|update)|token\.(?:add|override|reset|remove|subtract|copy|lineage)|tokens\.(?:resolve|compare|catalog)|changes\.impact|audit\.list|constraints\.set|analyze\.violations|interface\.check|export\.tree|import\.tree|violet\s+call|force:\s*true)\b|--force|--schema|(?<![\w-])violet-(?:node-update|node-export|token-catalog|token-remove|token-subtract|token-copy|change-impact|audit-list|analyze-violations|export-tree|import-tree)(?![\w-])/;
 
 		const sampleErrors = [
 			{
 				code: 'NODE_NOT_FOUND',
-				violetCommand: 'node.get',
-				suggestion: "Use 'node.list' to see available nodes",
+				violetCommand: 'violet-node-get',
+				suggestion: "Use 'violet-node-list' to see available nodes",
 			},
 			{
 				code: 'TOKEN_NOT_FOUND',
-				violetCommand: 'token.lineage',
-				suggestion: "Use 'tokens.resolve' or 'tokens.catalog'",
+				violetCommand: 'violet-token-lineage',
+				suggestion: "Use 'violet-token-resolve' or 'violet-token-catalog'",
 			},
 			{
 				code: 'TOKEN_NOT_FOUND',
-				violetCommand: 'token.override',
-				suggestion: "Use 'token.add' to create it",
+				violetCommand: 'violet-token-override',
+				suggestion: "Use 'violet-token-add' to create it",
 			},
-			{ code: 'TOKEN_NOT_FOUND', violetCommand: 'token.remove', suggestion: "Use 'node.get'" },
+			{
+				code: 'TOKEN_NOT_FOUND',
+				violetCommand: 'violet-token-remove',
+				suggestion: "Use 'violet-node-get'",
+			},
 			{
 				code: 'NODE_ALREADY_EXISTS',
-				violetCommand: 'node.create',
+				violetCommand: 'violet-node-create',
 				message: 'Node was deleted',
-				suggestion: "Use 'node.update'",
+				suggestion: "Use 'violet-node-update' or 'node.update'",
 			},
 			{
 				code: 'NODE_HAS_CHILDREN',
-				violetCommand: 'node.delete',
+				violetCommand: 'violet-node-delete',
 				suggestion: 'Pass --force or force: true',
 			},
 			{
 				code: 'INVALID_TOKEN_VALUE',
-				violetCommand: 'token.override',
+				violetCommand: 'violet-token-override',
 				suggestion: 'Avoid unsafe CSS values',
 			},
 			{
 				code: 'INVALID_PARENT',
-				violetCommand: 'node.create',
+				violetCommand: 'violet-node-create',
 				suggestion: "Check 'violet node list'",
 			},
 			{
 				code: 'OPERATION_NOT_ALLOWED',
-				violetCommand: 'token.remove',
+				violetCommand: 'violet-token-remove',
 				suggestion: 'Reset dependents first, or pass force: true',
 			},
 			{
 				code: 'OPERATION_NOT_ALLOWED',
-				violetCommand: 'export.tree',
+				violetCommand: 'violet-export-tree',
 				suggestion: 'Unsupported reset/subtract/copy',
 			},
-			{ code: 'OPERATION_NOT_ALLOWED', violetCommand: 'import.tree', suggestion: 'Export first' },
-			{ code: 'TOKEN_REFERENCE_NOT_FOUND', violetCommand: 'export', suggestion: 'Missing ref' },
-			{ code: 'CIRCULAR_REFERENCE', violetCommand: 'export', suggestion: 'Break cycle' },
-			{ code: 'NOT_IMPLEMENTED', violetCommand: 'export', suggestion: 'Transform unsupported' },
+			{
+				code: 'OPERATION_NOT_ALLOWED',
+				violetCommand: 'violet-import-tree',
+				suggestion: 'Export first',
+			},
+			{
+				code: 'TOKEN_REFERENCE_NOT_FOUND',
+				violetCommand: 'violet-node-export',
+				suggestion: 'Missing ref',
+			},
+			{
+				code: 'CIRCULAR_REFERENCE',
+				violetCommand: 'violet-node-export',
+				suggestion: 'Break cycle',
+			},
+			{
+				code: 'NOT_IMPLEMENTED',
+				violetCommand: 'violet-node-export',
+				suggestion: 'Transform unsupported',
+			},
 			{
 				code: 'DUPLICATE_CONSTRAINT_ID',
-				violetCommand: 'constraints.set',
+				violetCommand: 'violet-constraint-set',
 				suggestion: 'Duplicate id',
 			},
 			{
 				code: 'TOKEN_ALREADY_EXISTS',
-				violetCommand: 'token.add',
-				suggestion: "Use 'token.override'",
+				violetCommand: 'violet-token-add',
+				suggestion: "Use 'violet-token-override'",
 			},
 			{
 				code: 'VALIDATION_ERROR',
-				violetCommand: 'tokens.compare',
-				suggestion: 'Run violet call tokens.compare --schema',
+				violetCommand: 'violet-token-compare',
+				suggestion: 'Run violet call violet-token-compare --schema',
 			},
-			{ code: 'INTERNAL_ERROR', violetCommand: 'export', suggestion: 'Internal failure' },
+			{
+				code: 'INTERNAL_ERROR',
+				violetCommand: 'violet-node-export',
+				suggestion: 'Internal failure',
+			},
 		];
 
 		// Also cover every registered Violet command against every known error code.
@@ -1087,9 +1111,22 @@ describe('cache isolation, store.put failure, grants, metadata, suggestions, and
 				message: 'Unsupported reset/subtract/copy',
 				suggestion: 'Clean up operations then export again',
 			},
-			{ appCommand: 'violet-tree-export', violetCommand: 'export.tree' }
+			{ appCommand: 'violet-tree-export', violetCommand: 'violet-export-tree' }
 		);
 		expect(treeExportErr.suggestion).toContain('violet-tree-export');
+
+		// A hyphenated name ending in export is rewritten whole, never as a bare export (#1781)
+		const hyphenated = rewriteVioletError(
+			{
+				code: 'VALIDATION_ERROR',
+				message: 'Bad format',
+				suggestion: 'Run violet-node-export with format css, or violet-export-tree with a root',
+			},
+			{ appCommand: 'violet-export', violetCommand: 'violet-node-export' }
+		);
+		expect(hyphenated.suggestion).toBe(
+			'Run violet-export with format css, or violet-tree-export with a root'
+		);
 		expect(treeExportErr.suggestion).not.toMatch(/\bviolet-export\b/);
 	});
 

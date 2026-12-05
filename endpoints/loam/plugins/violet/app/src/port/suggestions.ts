@@ -1,5 +1,5 @@
 /**
- * @fileoverview Error suggestion rewriting from Violet's dotted commands to Loam's `violet-*` commands (spec §5.8).
+ * @fileoverview Error suggestion rewriting from Violet's commands (dotted, and violet-* since #1781) to Loam's `violet-*` commands (spec §5.8).
  */
 import type { CommandError } from '@lushly-dev/loam-sdk';
 
@@ -29,7 +29,24 @@ const COMMAND_REWRITES: ReadonlyArray<readonly [RegExp, string]> = [
 	[/\binterface\.check\b/g, 'violet-interface-check'],
 	[/\bexport\.tree\b/g, 'violet-tree-export'],
 	[/\bimport\.tree\b/g, 'violet-tree-import'],
-	[/\bexport\b(?=\s+command|\s+with)/g, 'violet-export'],
+	// Not the end of a hyphenated name such as violet-node-export (#1781)
+	[/(?<![\w-])export\b(?=\s+command|\s+with)/g, 'violet-export'],
+	// Violet's own violet-* names (#1781), where the app's command is another
+	...(
+		[
+			['violet-node-update', 'violet-node-create'],
+			['violet-token-catalog', 'violet-token-find'],
+			['violet-token-remove', 'violet-token-reset'],
+			['violet-token-subtract', 'violet-token-reset'],
+			['violet-token-copy', 'violet-token-override'],
+			['violet-change-impact', 'violet-change-preview'],
+			['violet-audit-list', 'violet-change-list'],
+			['violet-analyze-violations', 'violet-violation-list'],
+			['violet-export-tree', 'violet-tree-export'],
+			['violet-import-tree', 'violet-tree-import'],
+			['violet-node-export', 'violet-export'],
+		] as const
+	).map(([violet, app]) => [new RegExp(`(?<![\\w-])${violet}(?![\\w-])`, 'g'), app] as const),
 ];
 
 /** Rewrite dotted Violet command names and forbidden CLI flags inside any text. */
@@ -79,12 +96,12 @@ export function rewriteVioletError(
 			break;
 		}
 		case 'TOKEN_NOT_FOUND': {
-			if (options.violetCommand === 'token.lineage') {
+			if (options.violetCommand === 'violet-token-lineage') {
 				suggestion = 'Use violet-token-find to search for tokens in this tree';
-			} else if (options.violetCommand === 'token.override') {
+			} else if (options.violetCommand === 'violet-token-override') {
 				suggestion =
 					'Use violet-token-add to define a new token, or violet-token-find to search existing tokens';
-			} else if (options.violetCommand === 'token.remove') {
+			} else if (options.violetCommand === 'violet-token-remove') {
 				suggestion =
 					'Use violet-token-lineage or violet-node-get to see which node defines or overrides this token';
 			} else {
@@ -123,14 +140,14 @@ export function rewriteVioletError(
 			break;
 		}
 		case 'OPERATION_NOT_ALLOWED': {
-			if (options.violetCommand === 'export.tree') {
+			if (options.violetCommand === 'violet-export-tree') {
 				suggestion =
 					'Replace each subtract, reset or copy with violet-token-override or violet-token-reset, then run violet-tree-export again';
-			} else if (options.violetCommand === 'token.remove') {
+			} else if (options.violetCommand === 'violet-token-remove') {
 				suggestion =
 					suggestion ||
 					'Remove or update dependent nodes first with violet-token-reset, then try again';
-			} else if (options.violetCommand === 'import.tree') {
+			} else if (options.violetCommand === 'violet-import-tree') {
 				suggestion =
 					'Export unexported changes first with violet-tree-export, then pass exportedRev to violet-tree-import';
 			} else {

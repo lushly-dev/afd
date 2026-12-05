@@ -40,7 +40,7 @@ describe('registry.getInputJsonSchema', () => {
 	});
 
 	it('describes real commands with their fields', () => {
-		const register = registry.getInputJsonSchema('webhooks.register') as {
+		const register = registry.getInputJsonSchema('violet-webhook-register') as {
 			properties: Record<string, { items?: { enum?: string[] } }>;
 			required: string[];
 		};
@@ -50,7 +50,7 @@ describe('registry.getInputJsonSchema', () => {
 		expect(register.properties.events.items?.enum).toContain('node.created');
 		expect(register.required).toEqual(expect.arrayContaining(['url', 'events']));
 
-		const create = registry.getInputJsonSchema('node.create') as {
+		const create = registry.getInputJsonSchema('violet-node-create') as {
 			properties: Record<string, unknown>;
 		};
 		expect(create.properties).toHaveProperty('name');
@@ -60,9 +60,9 @@ describe('registry.getInputJsonSchema', () => {
 		expect(registry.getInputJsonSchema('no.such.command')).toBeUndefined();
 	});
 
-	it('is what docs.generate reports as each input schema', async () => {
+	it('is what violet-docs-generate reports as each input schema', async () => {
 		const result = await docsGenerate(
-			{ format: 'json', filter: 'webhooks.*' },
+			{ format: 'json', filter: 'violet-webhook-*' },
 			{} as Parameters<typeof docsGenerate>[1],
 		);
 		const commands = result.data?.commands ?? [];

@@ -4,10 +4,11 @@ import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
 import { collectRefs, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
+import { VIOLET_EXPOSE } from '../registry.js';
 import { operationTarget } from './definitions.js';
 
 /**
- * Input schema for token.remove command: one operation by id, or every one
+ * Input schema for violet-token-remove command: one operation by id, or every one
  * the node holds on a token
  */
 const InputSchema = z
@@ -32,7 +33,7 @@ const RemovedOperationSchema = z.object({
 });
 
 /**
- * Output schema for token.remove command
+ * Output schema for violet-token-remove command
  */
 const OutputSchema = z.object({
 	nodeId: z.string(),
@@ -51,19 +52,20 @@ function parseValue(op: OperationRecord): unknown {
 }
 
 /**
- * token.remove command
+ * violet-token-remove command
  *
  * Remove operations a node holds itself, as if they had never been written: the
- * undo of token.add (#1328). Unlike token.subtract, which records that a token is
- * taken away, and token.reset, which records a return to an ancestor's value, this
+ * undo of violet-token-add (#1328). Unlike violet-token-subtract, which records that a token is
+ * taken away, and violet-token-reset, which records a return to an ancestor's value, this
  * leaves no operation behind; the audit log keeps the record.
  */
 export const tokenRemoveCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'token.remove',
+	name: 'violet-token-remove',
 	description:
-		"Remove a node's own operation, by operationId or every one on a tokenId, as if never written (the undo of token.add)",
+		"Remove a node's own operation, by operationId or every one on a tokenId, as if never written (the undo of violet-token-add)",
 	category: 'token',
 	mutation: true,
+	expose: VIOLET_EXPOSE,
 	nodeScope: { mode: 'subtree', refs: (input) => collectRefs(input.nodeId as string) },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
@@ -80,7 +82,7 @@ export const tokenRemoveCommand: CommandDefinition<typeof InputSchema, Output> =
 				message: node
 					? `Node '${input.nodeId}' has been deleted`
 					: `Node '${input.nodeId}' not found`,
-				suggestion: `Use 'node.list' to see available nodes`,
+				suggestion: `Use 'violet-node-list' to see available nodes`,
 			});
 		}
 
@@ -96,7 +98,7 @@ export const tokenRemoveCommand: CommandDefinition<typeof InputSchema, Output> =
 				message: input.operationId
 					? `Node '${input.nodeId}' has no operation '${input.operationId}'`
 					: `Node '${input.nodeId}' has no operations of its own on '${input.tokenId}'`,
-				suggestion: `Use 'node.get' with includeOperations to see the node's own operations`,
+				suggestion: `Use 'violet-node-get' with includeOperations to see the node's own operations`,
 			});
 		}
 
@@ -119,7 +121,7 @@ export const tokenRemoveCommand: CommandDefinition<typeof InputSchema, Output> =
 				const visibleNodes = [...new Set(visible.map((entry) => entry.node))];
 				const suggestion =
 					visibleNodes.length > 0
-						? `Remove or change what each of ${visibleNodes.join(', ')} holds on the token first ('token.remove' there), or pass force: true`
+						? `Remove or change what each of ${visibleNodes.join(', ')} holds on the token first ('violet-token-remove' there), or pass force: true`
 						: 'Pass force: true to remove it anyway, or coordinate with an unbound key holder';
 				return failure({
 					code: ErrorCodes.OPERATION_NOT_ALLOWED,
@@ -176,7 +178,7 @@ export const tokenRemoveCommand: CommandDefinition<typeof InputSchema, Output> =
 
 	examples: [
 		{
-			description: 'Undo a token.add by the operationId it returned',
+			description: 'Undo a violet-token-add by the operationId it returned',
 			input: { nodeId: 'xbox', operationId: 'V1StGXR8_Z5jdHi6B-myT' },
 		},
 		{

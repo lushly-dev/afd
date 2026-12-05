@@ -1,6 +1,6 @@
 /**
  * Loam's Violet tree (2.2), loaded from DTCG token files in `tree/` into a Violet memory database
- * via `@lushly-dev/violet-afd`'s `import.tree` command. Node only, at build time.
+ * via `@lushly-dev/violet-afd`'s `violet-import-tree` command. Node only, at build time.
  *
  *   loam (product)                  every contract id with its light value, and the primitives
  *   ├── loam/light (theme)          nothing more: every theme is a named node
@@ -76,7 +76,7 @@ export const TARGET_IDS: readonly string[] = [
 /** Directory holding Loam's committed DTCG token files (one per node). */
 export const TREE_DIR = new URL('../../tree/', import.meta.url);
 
-/** One DTCG token file as `import.tree` and `export.tree` exchange it. */
+/** One DTCG token file as `violet-import-tree` and `violet-export-tree` exchange it. */
 export interface TreeFile {
 	name: string;
 	content: string;
@@ -273,7 +273,7 @@ export async function attachLoamConstraints(db: Database): Promise<void> {
 }
 
 /**
- * Load Loam's DTCG token files into a fresh Violet memory database via `import.tree`, and attach
+ * Load Loam's DTCG token files into a fresh Violet memory database via `violet-import-tree`, and attach
  * Loam's Scales constraints to the root node. Pass `files` to load an alternate set of files
  * (for tests or previews).
  */

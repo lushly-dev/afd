@@ -32,7 +32,7 @@ export const KNOWN_API_KEY_SCOPES: readonly string[] = [
 /** The literal key the API accepts in development; never a seed. */
 export const DEV_API_KEY_TOKEN = 'violet-dev-key';
 
-/** Tokens shorter than this are easy to guess; `apikeys.create` makes 64 hex characters. */
+/** Tokens shorter than this are easy to guess; `violet-key-seed` makes 64 hex characters. */
 export const MIN_API_KEY_TOKEN_LENGTH = 32;
 
 /** Key ids go into SQL and logs, so keep them to a safe, readable alphabet. */

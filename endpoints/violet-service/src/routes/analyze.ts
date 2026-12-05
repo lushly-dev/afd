@@ -33,7 +33,7 @@ analyze.get('/violations', async (c) => {
 	const requestId = getRequestId(c);
 	const context = commandContext(c, db);
 	const result = await registry.execute(
-		'analyze.violations',
+		'violet-analyze-violations',
 		{ rootId: c.req.query('root') || undefined, severity: c.req.query('severity') || undefined },
 		context,
 	);
@@ -50,7 +50,7 @@ analyze.get('/health', async (c) => {
 	const requestId = getRequestId(c);
 	const context = commandContext(c, db);
 	const result = await registry.execute(
-		'analyze.health',
+		'violet-analyze-health',
 		{
 			rootId: c.req.query('root') || undefined,
 			baseline: c.req.query('baseline') || undefined,
@@ -72,7 +72,7 @@ analyze.get('/trends', async (c) => {
 	const requestId = getRequestId(c);
 	const context = commandContext(c, db);
 	const result = await registry.execute(
-		'analyze.trends',
+		'violet-analyze-trends',
 		{
 			rootId: c.req.query('root') || undefined,
 			since: c.req.query('since') || undefined,
@@ -95,7 +95,7 @@ analyze.post('/snapshots', requireScope(API_SCOPES.analyzeWrite), async (c) => {
 	const requestId = getRequestId(c);
 	const context = commandContext(c);
 	const result = await registry.execute(
-		'analyze.snapshot',
+		'violet-analyze-snapshot',
 		{ rootId: c.req.query('root') || undefined },
 		context,
 	);
@@ -124,7 +124,7 @@ analyze.post('/impact', async (c) => {
 	}
 	const context = commandContext(c);
 	// changes.impact validates the body and stages the changes on a read-only overlay
-	const result = await registry.execute('changes.impact', body, context);
+	const result = await registry.execute('violet-change-impact', body, context);
 	return respond(c, result, requestId);
 });
 
@@ -136,7 +136,7 @@ analyze.get('/:nodeId/compliance', async (c) => {
 	const format = c.req.query('format') || 'summary';
 
 	const context = commandContext(c, db);
-	const result = await registry.execute('analyze.compliance', { nodeId, format }, context);
+	const result = await registry.execute('violet-analyze-compliance', { nodeId, format }, context);
 
 	return respond(c, result, requestId);
 });
@@ -155,7 +155,7 @@ analyze.get('/:nodeId/deviations', async (c) => {
 
 	const context = commandContext(c, db);
 	const result = await registry.execute(
-		'analyze.deviations',
+		'violet-analyze-deviations',
 		{ nodeId, fromAncestor, filter },
 		context,
 	);
@@ -176,7 +176,7 @@ analyze.get('/compare/:nodeA/:nodeB', async (c) => {
 	const filter = c.req.query('filter');
 
 	const context = commandContext(c, db);
-	const result = await registry.execute('compare.nodes', { nodeA, nodeB, filter }, context);
+	const result = await registry.execute('violet-node-compare', { nodeA, nodeB, filter }, context);
 
 	return respond(c, result, requestId);
 });
@@ -193,7 +193,11 @@ analyze.get('/:nodeId/constraints', async (c) => {
 	const includeInherited = c.req.query('includeInherited') !== 'false';
 
 	const context = commandContext(c, db);
-	const result = await registry.execute('constraints.list', { nodeId, includeInherited }, context);
+	const result = await registry.execute(
+		'violet-constraint-list',
+		{ nodeId, includeInherited },
+		context,
+	);
 
 	return respond(c, result, requestId);
 });

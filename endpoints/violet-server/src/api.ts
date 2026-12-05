@@ -24,6 +24,8 @@ import { pathToFileURL } from 'node:url';
 import {
 	type CommandContext,
 	type Database,
+	canonicalCommandName,
+	commandRestPath,
 	createMemoryDatabase,
 	createSQLiteDatabase,
 	initializeCore,
@@ -65,7 +67,10 @@ export const DEFAULT_MAX_BODY_BYTES = 1024 * 1024;
  * - `validate` shells out (`pnpm test`) on the server host.
  * - `doctor` inspects the host environment.
  */
-export const HTTP_EXCLUDED_COMMANDS: ReadonlySet<string> = new Set(['validate', 'doctor']);
+export const HTTP_EXCLUDED_COMMANDS: ReadonlySet<string> = new Set([
+	'violet-system-validate',
+	'violet-system-doctor',
+]);
 
 const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 
@@ -294,7 +299,7 @@ export async function createApiServer(
 						return {
 							name: cmd.name,
 							description: cmd.description,
-							category: cmd.name.split('.')[0],
+							category: cmd.category,
 							...(deprecated ? { deprecated: true, replacement: deprecated.replacement } : {}),
 						};
 					});
@@ -312,7 +317,8 @@ export async function createApiServer(
 					return;
 				}
 
-				if (HTTP_EXCLUDED_COMMANDS.has(command)) {
+				// An old name (#1781) is checked as the command it now runs, so it cannot reach an excluded one
+				if (HTTP_EXCLUDED_COMMANDS.has(canonicalCommandName(command))) {
 					fail(
 						res,
 						403,
@@ -344,12 +350,12 @@ export async function createApiServer(
 				const context = createContext(db);
 				const result = await registry.execute(command, input, context);
 				// RFC 9745: a deprecated command is still served, flagged for the caller. The successor
-				// link is the hosted OpenAPI path (`tokens.compare` -> /api/v1/tokens/compare); here the
+				// link is the hosted OpenAPI path (`violet-token-compare` -> /api/v1/tokens/compare); here the
 				// replacement runs through this same route by name.
 				const deprecation: Record<string, string> = cmd.deprecated
 					? {
 							Deprecation: 'true',
-							Link: `</api/v1/${cmd.deprecated.replacement.replaceAll('.', '/')}>; rel="successor-version"`,
+							Link: `</api/v1/${commandRestPath(cmd.deprecated.replacement)}>; rel="successor-version"`,
 						}
 					: {};
 				send(res, result, 200, { ...corsHeaders, ...deprecation });

@@ -3,6 +3,7 @@ import type { CommandResult } from '../../types/command-result.js';
 import { validateCommand } from '../constraints/validate.js';
 import { collectRefs } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
+import { VIOLET_EXPOSE } from '../registry.js';
 
 // =============================================================================
 // Input/Output Schemas
@@ -77,7 +78,7 @@ async function handler(rawInput: Input, context: CommandContext): Promise<Comman
 				message: 'Failed to validate tokens',
 				suggestion:
 					validationResult.error?.suggestion ??
-					"Run 'constraints.validate' on the node to see why validation failed",
+					"Run 'violet-constraint-validate' on the node to see why validation failed",
 			},
 		};
 	}
@@ -194,10 +195,11 @@ async function handler(rawInput: Input, context: CommandContext): Promise<Comman
 // =============================================================================
 
 export const analyzeComplianceCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'analyze.compliance',
+	name: 'violet-analyze-compliance',
 	description: 'Generate compliance report for a node',
 	category: 'analyze',
 	mutation: false,
+	expose: VIOLET_EXPOSE,
 	nodeScope: { mode: 'subtree', refs: (input) => collectRefs(input.nodeId as string) },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,

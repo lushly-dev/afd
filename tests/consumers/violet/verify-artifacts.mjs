@@ -645,15 +645,15 @@ initializeCore();
 initializeCore();
 const names = registry.list().map((command) => command.name);
 const context = { db: createMemoryDatabase(), actor: 'consumer' };
-assert((await registry.execute('node.create', { id: 'base', name: 'base', type: 'root' }, context)).success);
-assert((await registry.execute('token.add', { nodeId: 'base', tokenId: 'color.bg', value: '#FFFFFF' }, context)).success);
-const exported = await registry.execute('export', { nodeId: 'base', format: 'css' }, context);
+assert((await registry.execute('violet-node-create', { id: 'base', name: 'base', type: 'root' }, context)).success);
+assert((await registry.execute('violet-token-add', { nodeId: 'base', tokenId: 'color.bg', value: '#FFFFFF' }, context)).success);
+const exported = await registry.execute('violet-node-export', { nodeId: 'base', format: 'css' }, context);
 assert.equal(exported.success, true);
 assert.match(exported.reasoning, /Exported 1 tokens/);
 assert.equal(exported.data.content, (await native.exportTokens(context.db, 'base', { format: 'css' })).content);
-const missing = await registry.execute('export', { nodeId: 'nope', format: 'css' }, context);
-assert.deepEqual(missing.error, { code: 'NODE_NOT_FOUND', message: "Node 'nope' not found", suggestion: "Use 'node.list' to see available nodes" });
-assert.equal((await registry.execute('export', { nodeId: 'base', format: 'yaml' }, context)).success, false);
+const missing = await registry.execute('violet-node-export', { nodeId: 'nope', format: 'css' }, context);
+assert.deepEqual(missing.error, { code: 'NODE_NOT_FOUND', message: "Node 'nope' not found", suggestion: "Use 'violet-node-list' to see available nodes" });
+assert.equal((await registry.execute('violet-node-export', { nodeId: 'base', format: 'yaml' }, context)).success, false);
 // pnpm places the integration's own dependencies beside it: .pnpm/<integration>/node_modules/@lushly-dev
 const scope = dirname(dirname(realpathSync(fileURLToPath(import.meta.resolve('@lushly-dev/violet-afd')))));
 const afdCore = JSON.parse(readFileSync(join(scope, '..', 'afd-core', 'package.json'), 'utf8')).version;
@@ -728,7 +728,7 @@ import { initializeCore, registry, createMemoryDatabase, success as violetSucces
 import { success } from '@lushly-dev/afd-core';
 initializeCore();
 const context = { db: createMemoryDatabase() };
-assert((await registry.execute('node.create', { id: 'n', name: 'n', type: 'root' }, context)).success);
+assert((await registry.execute('violet-node-create', { id: 'n', name: 'n', type: 'root' }, context)).success);
 assert.equal(violetSuccess, success);
 assert(isSuccess(success(1)));
 `
@@ -922,11 +922,11 @@ try {
 	// They run on or inspect the server host, so the server leaves them to the CLI.
 	for (const hostOnly of ['validate', 'doctor'])
 		assert(!names.includes(hostOnly), `${hostOnly} is listed`);
-	const called = await request(3, 'tools/call', { name: 'node.list', arguments: {} });
+	const called = await request(3, 'tools/call', { name: 'violet-node-list', arguments: {} });
 	assert(Array.isArray(called.result.content), JSON.stringify(called));
 	assert.notEqual(called.result.isError, true, JSON.stringify(called));
 	passed(
-		`violet-mcp over stdio: initialize (${initialized.result.serverInfo.name}), ${tools.length} tools listed without validate and doctor, node.list called`
+		`violet-mcp over stdio: initialize (${initialized.result.serverInfo.name}), ${tools.length} tools listed without the host-only commands, violet-node-list called`
 	);
 } finally {
 	mcp.kill();

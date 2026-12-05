@@ -1,5 +1,5 @@
 /**
- * @fileoverview Unit tests for node.get command
+ * @fileoverview Unit tests for violet-node-get command
  */
 
 import { createMemoryDatabase } from '@lushly-dev/violet-core/engine';
@@ -14,7 +14,7 @@ import { nodeGetCommand } from './get.js';
 // TEST SETUP
 // ═══════════════════════════════════════════════════════════════════════════════
 
-describe('node.get command', () => {
+describe('violet-node-get command', () => {
 	let db: ReturnType<typeof createMemoryDatabase>;
 	let context: CommandContext;
 
