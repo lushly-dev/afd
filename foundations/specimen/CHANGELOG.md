@@ -1,5 +1,23 @@
 # @lushly-dev/specimen
 
+## 2.2.0-preview.12
+
+### Minor Changes
+
+- [#4288](https://github.com/lushly-dev/afd/pull/4288) [`766a414`](https://github.com/lushly-dev/afd/commit/766a414805b4bfd891031986198b888e58d3c033) Thanks [@Falkicon](https://github.com/Falkicon)! - The story contract gains a second rule set, `component-state@1`, for projects with guide files (Controls phase C1, [#4222](https://github.com/lushly-dev/afd/issues/4222)). A guide file declares a component's `state`, one entry per property (`binds`, `event`, `also`, `personMethods`, and `lifecycle` with `reasons` for an overlay's `open`), or says why it has none in `stateless`, and `specimen-validate` checks each property, event and method against the manifest. `person()` and `script()` join `claim()` in `@lushly-dev/specimen/evidence`: a play changes a declared property as a person would, or assigns it from script, and the evidence's new `state` channel records the events from the host. Nine codes, from `MISSING_STATE_DECLARATION` to `STATE_WRITE_NOT_QUIET`, report at `"warning"` unless `specimen.config.json`'s `contract.state` sets a default or lists tags held at `"error"`. Findings gain `property` and `story`.
+
+  Breaking for a reader of the contract's output: `ContractRun.rules` is now a list of rule sets, `['fastbot-parity@1']` or `['fastbot-parity@1', 'component-state@1']`, where it was the string `'fastbot-parity@1'`.
+
+### Patch Changes
+
+- [#4273](https://github.com/lushly-dev/afd/pull/4273) [`90cf30c`](https://github.com/lushly-dev/afd/commit/90cf30c7a6fe430a6cd8f3d46832d39a69d8f766) Thanks [@Falkicon](https://github.com/Falkicon)! - A pack's remount check now waits for what the remounted markup shows to stop changing (images still loading, and changes to it or its shadow roots over successive frames, up to 2 s) before it captures, so an example whose state changes after an async event, such as violet-image's fallback after its image fails, is no longer left out on a slow machine ([#4035](https://github.com/lushly-dev/afd/issues/4035)).
+
+  The bench shell's budget moves from 70,000 to 71,500 bytes for this wait: the fixtures' shell went from 69,490 to 70,771 bytes.
+
+- [#4273](https://github.com/lushly-dev/afd/pull/4273) [`90cf30c`](https://github.com/lushly-dev/afd/commit/90cf30c7a6fe430a6cd8f3d46832d39a69d8f766) Thanks [@Falkicon](https://github.com/Falkicon)! - On Windows, `serveSpecimens` loads a raw `/@fs/` file, such as a JSON, image or font fetched by URL, when the project is on another drive than the working directory. Vite's own handler drops the drive and looked on the wrong one; Specimen now serves those files itself under the same `fs.allow` and `fs.deny`, applied to the path named and to a link's target, and refuses a name ending in a dot or a space, which Windows would read as the name without it ([#4159](https://github.com/lushly-dev/afd/issues/4159)).
+
+- [#4347](https://github.com/lushly-dev/afd/pull/4347) [`7625db9`](https://github.com/lushly-dev/afd/commit/7625db9c94a4c2647acd47a17e9a8eb458177c58) Thanks [@Falkicon](https://github.com/Falkicon)! - `component-state@1` now sees a child's event that leaks out of the host, holds a sibling property one action changed to the shared event's detail, and requires the `input`/`change` pair to carry one detail. The state rules run only for a project with the `guides` key, a tag in `contract.state.error` that the manifest does not describe is refused, and the recorder is installed before a retained story's modules load.
+
 ## 2.2.0-preview.11
 
 ### Minor Changes
