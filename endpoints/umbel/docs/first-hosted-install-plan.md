@@ -12,7 +12,7 @@ Epic: [#3622](https://github.com/lushly-dev/afd/issues/3622). File new work for 
 ## Status
 
 - **State:** written 2026-11-30. Each step's state is its own line below; the state of phase 5's exit, which
-  the first release waits for, is its line in [STATUS.md](STATUS.md#phase-5-auth-and-hosted).
+  the first release waited for, is its line in [STATUS.md](STATUS.md#phase-5-auth-and-hosted).
 - **Last verified:** 2026-11-30 against `origin/main` at `fe586d3bc`, by reading the six sub-issues and the files
   cited at each claim. No code was built or run.
 - **Steps** (one line each, so parallel pull requests touch different lines; a step edits its own line and no
@@ -22,7 +22,13 @@ Epic: [#3622](https://github.com/lushly-dev/afd/issues/3622). File new work for 
 
   - R2, the build route: implemented 2026-12-02 in [#3789](https://github.com/lushly-dev/afd/pull/3789) (`umbel-first-party` `0.1.0-preview.0` `--version` wiring, `Containerfile`, `scripts/pack-umbel-release.py`, `inventory.json` admission on `github-release-oci`, `control.mjs`, `release-native.py`, `umbel.yml` `workflow_call:`, `.github/workflows/umbel-release-build.yml` and `.github/workflows/publish-umbel.yml`; [#3625](https://github.com/lushly-dev/afd/issues/3625)).
 
-  - R3, the first release: not started ([#3625](https://github.com/lushly-dev/afd/issues/3625)); the owner's step.
+  - R3, the first release: published 2026-12-04 as `umbel-v0.1.0-preview.0` (tag on `b492e241b`, Publish Umbel Preview
+    [run 47436568898](https://github.com/lushly-dev/afd/actions/runs/47436568898) green, [#3625](https://github.com/lushly-dev/afd/issues/3625)).
+    R2's check repeated 2026-12-05 on the published binary: checksum and attestation verified, and in a clean `ubuntu:24.04`
+    container with no Rust toolchain `--version` prints `umbel-first-party 0.1.0-preview.0`, and `init` then `workspace doctor` is healthy
+    (41 checks pass). Not yet done: the same check on the pulled image, since an anonymous pull of
+    `ghcr.io/lushly-dev/umbel-first-party` is refused (the package is not public; the owner's setting, the release
+    specification's [section 5.2, item 3](first-hosted-release.spec.md#52-what-release-approval-needs-checked-against-the-repository)).
 
   - I1, the configuration for several people: merged 2026-12-01 in [#3725](https://github.com/lushly-dev/afd/pull/3725) ([Ideas specification](plugins/ideas/spec.md#amendments-from-step-i1), [#3627](https://github.com/lushly-dev/afd/issues/3627)); owner approved I1-1b on 2026-12-01.
 
@@ -320,3 +326,4 @@ of this plan or D234; the [Follow-ups](#follow-ups) record the issue edits.
 | 2026-11-30 | This plan | The epic's body says it has no plan document of its own and links STATUS.md; [epics.md](../../../.claude/skills/triage-issues/references/epics.md) has the body link the plan | Done 2026-11-30: [#3622](https://github.com/lushly-dev/afd/issues/3622)'s body links this plan |
 | 2026-11-30 | This plan's review | `better-auth`'s confirmation against a real deployment has no step in the auth profiles specification, where `entra`'s is step E | Raised by S0 in the auth profiles specification's follow-ups; operator work shared with [#2007](https://github.com/lushly-dev/afd/issues/2007) |
 | 2026-11-30 | This plan | The six sub-issues are `status:triage`. I1 and G1 need no decision; S0 needs the owner's answer on the configuration version to exit; R1 needs F1 to F3 | F1 to F3 were decided 2026-11-30 (D234), so R1 waits on no decision. Triaged 2026-11-30: #3624, #3625, #3626 and #3627 planned; #3623 deferred as blocked on S0; #3628 deferred for the owner's later decision (F4). S0's version question was answered 2026-11-30 (D236) |
+| 2026-12-05 | Step R3's check | The GHCR package `umbel-first-party` refuses an anonymous pull, so a deployer cannot pull the image and R3's image check cannot run | Open: the owner sets the package public and links it to `lushly-dev/afd`; then the image check runs and R3's line records it |
