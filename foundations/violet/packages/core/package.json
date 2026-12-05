@@ -51,6 +51,10 @@
 			"import": "./dist/engine/index.js",
 			"types": "./dist/engine/index.d.ts"
 		},
+		"./webhooks": {
+			"import": "./dist/webhooks/index.js",
+			"types": "./dist/webhooks/index.d.ts"
+		},
 		"./neon": {
 			"import": "./dist/db/neon.js",
 			"types": "./dist/db/neon.d.ts"

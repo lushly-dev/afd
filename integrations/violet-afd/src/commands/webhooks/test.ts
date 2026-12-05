@@ -1,6 +1,6 @@
+import { WebhookDispatcher } from '@lushly-dev/violet-core/webhooks';
 import { z } from 'zod';
 import { failure, success } from '../../types/command-result.js';
-import { WebhookDispatcher } from '../../webhooks/dispatcher.js';
 import { isWebhookInScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';

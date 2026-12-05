@@ -207,6 +207,7 @@ assert.deepEqual(Object.keys(core.exports), [
 	'./css',
 	'./types',
 	'./engine',
+	'./webhooks',
 	'./neon',
 ]);
 // The runtime holds the one custom property naming rule the CSS exporter shares (#1786); it has no
@@ -299,7 +300,7 @@ registerHooks({
 		return next(specifier, context);
 	},
 });
-for (const path of ['', '/worker', '/css', '/types', '/engine'])
+for (const path of ['', '/worker', '/css', '/types', '/engine', '/webhooks'])
 	assert(Object.keys(await import('@lushly-dev/violet-core' + path)).length > 0, path);
 const runtime = await import('@lushly-dev/violet-runtime');
 assert.equal(typeof runtime.VioletRuntime, 'function');
@@ -307,7 +308,9 @@ assert.equal(typeof runtime.ThemeManager, 'function');
 `
 );
 run(violetRoot, 'cold.mjs');
-passed('cold imports of core root, worker, css, types, engine and runtime load no AFD or driver');
+passed(
+	'cold imports of core root, worker, css, types, engine, webhooks and runtime load no AFD or driver'
+);
 
 await writeFile(
 	join(violetRoot, 'native.mjs'),
@@ -594,12 +597,14 @@ await writeFile(
 	`import * as Native from '@lushly-dev/violet-core';
 import * as Worker from '@lushly-dev/violet-core/worker';
 import * as Css from '@lushly-dev/violet-core/css';
+import { WebhookDispatcher, type DispatcherOptions } from '@lushly-dev/violet-core/webhooks';
 import type * as Types from '@lushly-dev/violet-core/types';
 import * as Engine from '@lushly-dev/violet-core/engine';
 import { VioletRuntime, ThemeManager, type VioletConfig, type VioletHttpConfig, type VioletSourceConfig, type VioletTokenSource, type SourceToken, type Token } from '@lushly-dev/violet-runtime';
 export type NativeTypes = [${nativeTypes.map((name) => `Native.${name}`).join(', ')}];
 export type Contracts = [Types.Node, Types.OperationRecord, Types.ResolvedToken, Types.Constraint, Types.Webhook, Types.CheckSnapshot, Types.ErrorCode, Native.Database, Worker.Database, Engine.ResolutionScope];
 export const api = [Native.resolveTokens, Native.exportTokens, Native.createMemoryDatabase, Native.SQLiteDatabase, Native.PostgresDatabase, Native.transformerRegistry, Native.buildOpenApiSpec, Worker.exportTokens, Css.safeCssColor, Engine.resolveInheritance, Engine.matchesGlob, Engine.OverlayDatabase];
+export const webhooks: [typeof WebhookDispatcher, DispatcherOptions?] = [WebhookDispatcher];
 export const runtime: [typeof VioletRuntime, typeof ThemeManager, VioletConfig?, Token?] = [VioletRuntime, ThemeManager];
 export const preloaded: VioletSourceConfig = { nodeId: 'brand-dark', source: { tokens: [{ id: 'color.text', value: '#fff' }] satisfies SourceToken[] } };
 export const http: VioletHttpConfig = { nodeId: 'brand-dark', apiUrl: 'https://violet.example.com', apiKey: 'key' };
