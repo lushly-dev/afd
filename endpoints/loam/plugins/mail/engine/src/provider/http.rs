@@ -32,7 +32,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use url::{Host, Url};
 
-use super::imap::tls;
+use super::tls::tls;
 
 /// How long to wait in total for DNS + TCP connect (and TLS handshake).
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);

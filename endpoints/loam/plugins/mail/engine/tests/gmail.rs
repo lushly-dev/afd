@@ -2070,3 +2070,175 @@ fn rate_limit_backoff_resets_after_401_token_refresh() {
         "sync must succeed when 401 refresh resets rate-limit backoff: {sync:?}"
     );
 }
+
+/// Step B7's Gmail run: a first sync reads its messages one request at a
+/// time, and opening a connection for each (TCP, TLS, and the system's check
+/// of its roots) was most of the engine's work. A pass keeps one connection
+/// open; a server that closes each connection is still read to the end.
+#[test]
+fn a_sync_pass_keeps_one_api_connection_open() {
+    for close in [false, true] {
+        let fixture = GmailFixture::new();
+        {
+            let mut world = fixture.server.world();
+            world.close_connections = close;
+            for n in 0..30 {
+                world.add_message(
+                    &format!("k{n}"),
+                    &format!("kt{n}"),
+                    &["INBOX"],
+                    1_700_000_000_000 + n,
+                    raw_message(
+                        "alice@example.com",
+                        USER_EMAIL,
+                        &format!("Kept {n}"),
+                        &format!("k{n}@example.com"),
+                        "body",
+                    ),
+                );
+            }
+        }
+        fixture.sync_pass().unwrap();
+        let world = fixture.server.world();
+        let api_requests = world
+            .log
+            .iter()
+            .filter(|request| request.path.starts_with("/gmail/"))
+            .count();
+        assert!(api_requests >= 60, "requests={api_requests}");
+        let status = fixture.call("mail-status", json!({}));
+        assert_eq!(status.data.as_ref().unwrap()["accounts"][0]["synced"], true);
+        if close {
+            // Each API request on a connection of its own, and the token's.
+            assert!(
+                world.connections as usize > api_requests,
+                "connections={} requests={api_requests}",
+                world.connections
+            );
+        } else {
+            // The token's connection, and one for the API.
+            assert_eq!(world.connections, 2, "requests={api_requests}");
+        }
+    }
+}
+
+/// Step B7's Gmail run: Gmail keeps a message's category when it goes to
+/// spam or the trash, and with each category listed with its spam and trash,
+/// every spam message of the owner's account was held whole. A category
+/// leaves them out, as Gmail's own view of it does, so spam with a category
+/// stays header-only; one the person labelled is still held whole.
+#[test]
+fn spam_in_a_category_stays_header_only_and_leaves_the_category() {
+    let fixture = GmailFixture::new();
+    {
+        let mut world = fixture.server.world();
+        world.add_user_label("Label_Keep", "Keep");
+        world.add_message(
+            "promo_spam",
+            "t_promo_spam",
+            &["SPAM", "CATEGORY_PROMOTIONS"],
+            1_700_000_020_000,
+            raw_message(
+                "deals@spam.example",
+                USER_EMAIL,
+                "Deal",
+                "ps@spam.example",
+                "spam body",
+            ),
+        );
+        world.add_message(
+            "kept_spam",
+            "t_kept_spam",
+            &["SPAM", "CATEGORY_UPDATES", "Label_Keep"],
+            1_700_000_021_000,
+            raw_message(
+                "a@spam.example",
+                USER_EMAIL,
+                "Kept",
+                "ks@spam.example",
+                "kept body",
+            ),
+        );
+        world.add_message(
+            "promo",
+            "t_promo",
+            &["INBOX", "CATEGORY_PROMOTIONS"],
+            1_700_000_022_000,
+            raw_message(
+                "shop@example.com",
+                USER_EMAIL,
+                "Sale",
+                "p@example.com",
+                "sale body",
+            ),
+        );
+    }
+    fixture.sync_pass().unwrap();
+
+    let shown_in = |key: &str| -> usize {
+        fixture
+            .engine
+            .with_store(|store| {
+                let mailbox = store
+                    .mailboxes(loam_mail::store::AccountId(1))?
+                    .into_iter()
+                    .find(|m| m.provider_key == key)
+                    .unwrap();
+                Ok(store.list_threads(mailbox.id, None, 100)?.len())
+            })
+            .unwrap()
+    };
+    assert_eq!(shown_in("CATEGORY_PROMOTIONS"), 1, "only the inbox message");
+    assert_eq!(shown_in("CATEGORY_UPDATES"), 0);
+    assert_eq!(shown_in("SPAM"), 2);
+    let log = fixture.server.take_log();
+    let raw = |id: &str| {
+        log.iter()
+            .any(|r| r.path.ends_with(&format!("/messages/{id}")) && r.query.contains("format=raw"))
+    };
+    assert!(
+        !raw("promo_spam"),
+        "spam with only a category is held from its metadata"
+    );
+    assert!(raw("kept_spam"), "spam the person labelled is held whole");
+    assert!(raw("promo"));
+
+    // The inbox message goes to spam: it leaves the category.
+    {
+        let mut world = fixture.server.world();
+        world.add_labels("promo", &["SPAM"]);
+        world.remove_labels("promo", &["INBOX"]);
+    }
+    fixture.sync_pass().unwrap();
+    assert_eq!(shown_in("CATEGORY_PROMOTIONS"), 0);
+    assert_eq!(shown_in("SPAM"), 3);
+
+    // And comes back: it is in the category again.
+    {
+        let mut world = fixture.server.world();
+        world.remove_labels("promo", &["SPAM"]);
+        world.add_labels("promo", &["INBOX"]);
+    }
+    fixture.sync_pass().unwrap();
+    assert_eq!(shown_in("CATEGORY_PROMOTIONS"), 1);
+    assert_eq!(shown_in("SPAM"), 2);
+
+    // The same through the trash, and a star on spam leaves its category
+    // as it was.
+    {
+        let mut world = fixture.server.world();
+        world.add_labels("promo", &["TRASH"]);
+        world.add_labels("promo_spam", &["STARRED"]);
+    }
+    fixture.sync_pass().unwrap();
+    assert_eq!(shown_in("CATEGORY_PROMOTIONS"), 0);
+    assert_eq!(shown_in("TRASH"), 1);
+    {
+        let mut world = fixture.server.world();
+        world.remove_labels("promo", &["TRASH"]);
+    }
+    fixture.sync_pass().unwrap();
+    assert_eq!(shown_in("CATEGORY_PROMOTIONS"), 1);
+    assert_eq!(shown_in("TRASH"), 0);
+    assert_eq!(shown_in("SPAM"), 2);
+}

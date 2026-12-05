@@ -711,6 +711,70 @@ fn a_trash_named_on_a_label_takes_the_inbox_off_and_its_undo_puts_it_back() {
 }
 
 #[test]
+fn a_mark_in_the_trash_still_lets_its_undo_put_the_category_back() {
+    let fixture = Fixture::new();
+    let start = fixture.shown();
+    let message = fixture.message("n0");
+    let trashed = fixture.changed("mail-trash", json!({ "messages": [message] }));
+    fixture.shown_as_synced();
+    // The mark shows the message in the trash anew, later than it went there.
+    fixture.changed(
+        "mail-mark",
+        json!({ "messages": [message], "flagged": true }),
+    );
+    fixture.changed(
+        "mail-mark",
+        json!({ "messages": [message], "flagged": false }),
+    );
+    fixture.shown_as_synced();
+    fixture.changed(
+        "mail-operation-undo",
+        json!({ "operation": trashed["operation"] }),
+    );
+    assert_eq!(
+        fixture.labels("m0"),
+        strings(&["CATEGORY_UPDATES", "INBOX", "Label_1"])
+    );
+    fixture.shown_as_synced();
+    assert_eq!(fixture.shown(), start);
+}
+
+#[test]
+fn trash_then_spam_then_the_inbox_puts_the_category_back() {
+    let fixture = Fixture::new();
+    let message = fixture.message("n0");
+    fixture.changed("mail-trash", json!({ "messages": [message] }));
+    fixture.shown_as_synced();
+    // Each move names the mailbox the message is in: it is in no other.
+    let moved = |from: &str, to: &str| {
+        let made = fixture.person(
+            "mail-selection-create",
+            json!({ "mailbox": fixture.mailbox(from) }),
+        );
+        assert_eq!(made["success"], true, "{made}");
+        fixture.changed(
+            "mail-label",
+            json!({
+                "selection": made["data"]["selection"],
+                "expectedCount": made["data"]["count"],
+                "mailbox": fixture.mailbox(to),
+            }),
+        );
+    };
+    moved("TRASH", "SPAM");
+    assert!(fixture.labels("m0").contains(&"SPAM".to_string()));
+    fixture.shown_as_synced();
+    moved("SPAM", "INBOX");
+    let labels = fixture.labels("m0");
+    assert!(
+        labels.contains(&"CATEGORY_UPDATES".to_string()),
+        "{labels:?}"
+    );
+    assert!(!labels.contains(&"SPAM".to_string()), "{labels:?}");
+    fixture.shown_as_synced();
+}
+
+#[test]
 fn an_undo_out_of_spam_older_than_gmail_keeps_it_is_not_possible() {
     let fixture = Fixture::new();
     let spam = fixture.mailbox("SPAM");
@@ -901,4 +965,52 @@ fn sent_mail_moved_onto_a_label_it_has_is_unchanged() {
     assert!(fixture.server.world().modifies.is_empty());
     assert_eq!(fixture.labels("m9"), strings(&["Label_1", "SENT"]));
     assert_eq!(fixture.shown(), start);
+}
+
+/// Step B7's review: a category leaves spam and the trash out for a change
+/// as it does for the sync. A message that went to spam after the
+/// selection is not present in its category, and is not confirmed there.
+#[test]
+fn a_message_gone_to_spam_is_not_present_in_its_category() {
+    let fixture = Fixture::new();
+    {
+        let mut world = fixture.server.world();
+        world.add_message(
+            "cat1",
+            "t_cat1",
+            &["INBOX", "CATEGORY_UPDATES"],
+            1_700_000_100_000,
+            raw("news@example.com", "cat1"),
+        );
+        world.add_message(
+            "cat2",
+            "t_cat2",
+            &["INBOX", "CATEGORY_UPDATES"],
+            1_700_000_101_000,
+            raw("news@example.com", "cat2"),
+        );
+        world.add_labels("cat2", &["SPAM"]);
+        world.remove_labels("cat2", &["INBOX"]);
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let connector = Arc::clone(fixture.engine.connector().unwrap());
+    let ids = vec!["cat1".to_string(), "cat2".to_string()];
+    let (present, flagged) = runtime.block_on(async {
+        let mut provider = connector.connect(&fixture.account).await.unwrap();
+        provider.open_to_change("CATEGORY_UPDATES").await.unwrap();
+        let present = provider.present(&ids).await.unwrap();
+        let flagged: Vec<String> = provider
+            .flags_of(&ids)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|seen| seen.provider_id)
+            .collect();
+        (present, flagged)
+    });
+    assert_eq!(present, vec!["cat1".to_string()]);
+    assert_eq!(flagged, vec!["cat1".to_string()]);
 }

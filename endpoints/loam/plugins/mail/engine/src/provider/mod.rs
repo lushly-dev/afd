@@ -11,6 +11,7 @@ pub mod gmail;
 pub mod http;
 pub mod imap;
 pub mod smtp;
+pub(crate) mod tls;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;

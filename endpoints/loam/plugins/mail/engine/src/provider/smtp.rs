@@ -22,7 +22,8 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader
 use tokio::net::TcpStream;
 
 use super::ProviderError;
-use super::imap::{Credentials, tls};
+use super::imap::Credentials;
+use super::tls::tls;
 use crate::store::AccountRow;
 
 /// How long the engine waits to connect to the SMTP server.
