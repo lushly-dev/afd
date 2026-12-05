@@ -1,5 +1,5 @@
 /**
- * Section 14's P6-H1 ceilings (phase 6 specification, section 14; #1062, #1125), enforced only in
+ * Section 14's ceilings for P6-H1 (phase 6 specification, section 14; #1062, #1125) and P6-H4's `tools/list` (#3830), enforced only in
  * `loam.yml`'s `Hosted development profile` job (`CI=true`), the place section 14 measures.
  *
  * - Cold start: the median of `COLD_STARTS` (5) `loam-host dev` cold starts, each from its own empty
@@ -18,6 +18,26 @@ export const P6_H1_MAIN_MEDIANS_MS = [
 
 /** Nearest-rank 95th percentile plus 25%, rounded up (section 14); shared with first paint's ceiling, outside the lane. */
 export { p95CeilingMs } from '../p95-ceiling';
+
+/**
+ * `tools/list`'s p95 over `TOOLS_LIST_REQUESTS` requests, as `Hosted development profile` logged it in 404 runs between
+ * 2026-11-29 and 2026-12-04 (`46314669728` to `47301810861`; #3830): the runs read of each event the job gates, not every one
+ * (14.4), and their high end in ms with the run that measured it.
+ */
+export const TOOLS_LIST_SAMPLES = {
+	main: { runs: 146, highMs: 4, run: '46870304631' },
+	mergeGroup: { runs: 203, highMs: 5.3, run: '46896214556' },
+	pullRequest: { runs: 55, highMs: 3.9, run: '47192157441' },
+} as const;
+
+/** Requests per run whose p95 is section 14's `tools/list` sample. */
+export const TOOLS_LIST_REQUESTS = 200;
+
+/**
+ * Section 14's `tools/list` ceiling (14.4): the samples' high end plus 25%, rounded up, where the job measures it. Elsewhere,
+ * on a developer's machine under any load, a bound that only a broken route reaches.
+ */
+export const TOOLS_LIST_P95_MS = { ci: 7, local: 500 } as const;
 
 /** Section 14's CI ceilings for P6-H1 (`CI=true`). */
 export const SECTION_14_CEILINGS = { coldStartMs: 405, residentMb: 117 } as const;
