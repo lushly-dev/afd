@@ -1026,6 +1026,11 @@ lane host set, no machine probed, and `canStartCell` false there (7.1 GB free ag
 
 ### Review evidence and `prepare-pr`'s lane mode, 2026-11-15
 
+Superseded for AFD on 2026-12-05: AFD's adapter reads each head's review from the factory
+gateway (`review_source = "gateway"`), and `prepare-pr`'s lane mode records it with
+`factory-cell call review-record` instead of the worktree record below
+([factory gateway STATUS](../factory-gateway/STATUS.md), G2).
+
 AFD's adapter now names `review_evidence`, so `lane-enqueue` no longer refuses AFD branches with
 `NOT_CONFIGURED`. `prepare-pr lane` runs full mode's base sync, review, docs and commit, then
 records the review with `scripts/review-record.mjs write` and calls `lane-enqueue`; it never runs

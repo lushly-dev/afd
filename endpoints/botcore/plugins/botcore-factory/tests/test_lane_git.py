@@ -97,8 +97,29 @@ def test_push_uses_the_worktree_record_accepted_by_the_real_pre_push_decision(
     assert not run(["git", "--git-dir", str(remote), "for-each-ref", "refs/heads/reused"]).strip()
 
 
-def test_afd_s_review_evidence_accepts_only_the_recorded_head(tmp_path, monkeypatch):
-    """AFD's adapter command, run as lane-enqueue runs it, against the real review-record script."""
+#: AFD's review_evidence before it read reviews from the factory gateway (G2). The script stays,
+#: and the evidence mode stays for other repositories, so these tests keep it from AFD's adapter.
+REVIEW_EVIDENCE = [
+    "node",
+    "scripts/review-record.mjs",
+    "verify",
+    "--head",
+    "{head}",
+    "--worktree",
+    "{worktree}",
+]
+
+
+def _evidence_mode(adapter):
+    """AFD's adapter as it was in evidence mode, everything else as it is."""
+    return adapter.model_copy(
+        update={"review_source": "evidence", "review_evidence": REVIEW_EVIDENCE}
+    )
+
+
+def test_the_review_record_script_accepts_only_the_recorded_head(tmp_path, monkeypatch):
+    """The evidence mode's command, run as lane-enqueue runs it, against the real review-record
+    script, with AFD's adapter otherwise as it is."""
     from types import SimpleNamespace
 
     from botcore.config import load_config
@@ -114,7 +135,7 @@ def test_afd_s_review_evidence_accepts_only_the_recorded_head(tmp_path, monkeypa
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     config = load_config(workspace=ROOT, discovered_plugins={"factory": FactoryPlugin()})
-    adapter = config.plugins["factory"]
+    adapter = _evidence_mode(config.plugins["factory"])
     repo = tmp_path / "cell"
     (repo / "scripts").mkdir(parents=True)
     script = "scripts/review-record.mjs"
@@ -152,8 +173,9 @@ def test_afd_s_review_evidence_accepts_only_the_recorded_head(tmp_path, monkeypa
 
 
 def test_a_branch_that_rewrites_the_verifier_still_needs_its_review(tmp_path, monkeypatch):
-    """lushly-dev/afd#1308: enqueue runs the branch's own verifier, which the branch can make
-    always pass; the lane runs the base's copy from its review slot, which still refuses."""
+    """lushly-dev/afd#1308, in the evidence mode: enqueue runs the branch's own verifier, which the
+    branch can make always pass; the lane runs the base's copy from its review slot, which still
+    refuses. (AFD's adapter reads the gateway instead, where no verifier from the branch runs.)"""
     from types import SimpleNamespace
 
     from botcore.config import load_config
@@ -168,9 +190,11 @@ def test_a_branch_that_rewrites_the_verifier_still_needs_its_review(tmp_path, mo
             monkeypatch.delenv(key)
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    adapter = load_config(workspace=ROOT, discovered_plugins={"factory": FactoryPlugin()}).plugins[
-        "factory"
-    ]
+    adapter = _evidence_mode(
+        load_config(workspace=ROOT, discovered_plugins={"factory": FactoryPlugin()}).plugins[
+            "factory"
+        ]
+    )
     repo, cell = tmp_path / "repo", tmp_path / "cell"
     script = "scripts/review-record.mjs"
     (repo / "scripts").mkdir(parents=True)
