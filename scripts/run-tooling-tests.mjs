@@ -73,6 +73,7 @@ export const testFiles = [
 	'scripts/factory-site-server.test.mjs',
 	'scripts/cargo-target.test.mjs',
 	'scripts/rust-semver-release-type.test.mjs',
+	'scripts/python-api-break.test.mjs',
 	'scripts/rust-sweep.test.mjs',
 	'scripts/umbel-components.test.mjs',
 	'scripts/factory-gateway-mcp.test.mjs',

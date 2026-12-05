@@ -308,7 +308,8 @@ const SUITE_CONFIG = [
 	{
 		workflow: 'python.yml',
 		tools: ['uv'],
-		remote: 'Python 3.11 to 3.14, the wheel install smoke test per extra, and the Windows test job',
+		remote:
+			'Python 3.11 to 3.14, the wheel install smoke test per extra, the Windows test job, and the API break check against the last python-v* tag',
 		extract(wf) {
 			return extractUvSteps(wf, 'test', { includeRuffFormat: true });
 		},

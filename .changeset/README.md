@@ -48,6 +48,10 @@ See [platform release controls](../docs/operations/platform-releases.md).
 - If you changed `python/`, `endpoints/botcore/`, `packages/rust/`, `packages/cpp/` or `spec/` in a
   way a user sees, add a fragment that names its stub. Never add to the `CHANGELOG.md` in any of
   those five by hand: `pnpm check:tracks` fails.
+- If you changed the public API of Python's `afd` incompatibly, put the change under
+  `### Breaking changes` in its `afd-python` fragment (a `minor` before 1.0). `python.yml`'s API
+  break check (`scripts/python-api-break.py`) compares the API with the last `python-v*` tag
+  using griffe and fails, naming each changed object, when no pending fragment has one.
 - If you changed only docs or skills, do not add a no-op changeset.
 - Rust and C++ are each released on their own `rust-v*` or `cpp-v*` tag; the `cut-release` skill
   has the steps.

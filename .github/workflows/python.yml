@@ -10,6 +10,7 @@ on:
       - '!spec/**/*.md'
       - '.github/workflows/publish-python.yml'
       - 'scripts/python-wheel-smoke.py'
+      - 'scripts/python-api-break.py'
       - 'packages/testing/src/surface/skill-limits-vectors.json'
       - '.github/workflows/python.yml'
       - '.github/workflows/queue.yml'
@@ -23,6 +24,7 @@ on:
       - '!spec/**/*.md'
       - '.github/workflows/publish-python.yml'
       - 'scripts/python-wheel-smoke.py'
+      - 'scripts/python-api-break.py'
       - 'packages/testing/src/surface/skill-limits-vectors.json'
       - '.github/workflows/python.yml'
       - '.github/workflows/queue.yml'
@@ -123,6 +125,45 @@ jobs:
             fi
             echo "::endgroup::"
           done
+
+  # Compares the afd package's public API with the newest python-v* release tag (#4147), as
+  # cargo semver-checks does for the crate. griffe reads the source and never imports the package.
+  # A breaking change it reports needs a pending afd-python fragment with a `### Breaking changes`
+  # entry (a minor before 1.0); without one the step fails naming each changed object. No tag
+  # read, no pass: the checkout is shallow, so the tags are fetched first, and the script fails
+  # when it finds none. A pull request that only edits .changeset/ does not run this workflow, so
+  # dropping a fragment's entry fails on the next python/ change or the daily run instead.
+  api-break:
+    name: Python (API break check)
+    needs: queue
+    if: needs.queue.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch the python-v* release tags
+        run: git fetch --no-tags --depth=1 origin '+refs/tags/python-v*:refs/tags/python-v*'
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: '3.14'
+          enable-cache: false
+
+      # griffe 2.4.1 (2026-10-22) is past the three-day dependency age limit, and
+      # --exclude-newer holds its dependencies to what existed when it was pinned.
+      - name: Check the API against the last release
+        run: >-
+          uv run --no-project scripts/python-api-break.py --
+          uvx --exclude-newer 2026-10-23 --from griffe==2.4.1 griffe
 
   # The tests on Windows, on the newest Python only: paths, temporary folders and subprocesses
   # behave differently there, and the Linux matrix cannot see it (#2930). No lint, type check,
