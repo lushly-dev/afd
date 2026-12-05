@@ -10,24 +10,31 @@ on:
         required: true
         type: string
 
-# A group keeps one pending run, and a newer run replaces it. So a recovery dispatch has a group of
-# its own: in the pushes' group, a push to main cancelled a recovery that was waiting behind an
-# earlier push's run (twice on 2026-11-11). The group is not what keeps two runs from publishing.
-# The durable claim is: a push run stops at a failed or pending claim, and a recovery takes over
-# only the exact failed claim its approval names.
-concurrency: ${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && '-recovery' || '' }}
+# A group keeps one pending run, and a newer run replaces it, so the groups are the jobs', not the
+# workflow's. In one workflow group a push that landed just after the version PR replaced the version
+# commit's run while it was pending, and its own run found the sealed source moved: the release was
+# held (#2219, #4162). Now only the run of the push that brought the intent publishes it, and every
+# later push's run reads it as published elsewhere, so only that run enters the publishing group.
+# A recovery dispatch keeps a group of its own: in the pushes' group, a push to main cancelled a
+# recovery that was waiting behind an earlier push's run (twice on 2026-11-11). The groups are not what keeps two runs from publishing. The durable claim is: a push
+# run stops at a failed claim, and a recovery takes over only the exact failed claim its approval names.
 
 # `pnpm install` installs the lefthook git hooks, and the version PR script pushes its release
 # branches: the pre-push hook would run package tests against unbuilt output on the runner.
 env:
   LEFTHOOK: '0'
+  # main before this push: the intent's own push, whose run alone publishes it, may land it in a
+  # batch whose run is on a later commit (#4162). Empty for a recovery dispatch.
+  PUSH_BEFORE: ${{ github.event.before }}
 
 jobs:
   # Reads the durable claim and the committed intent without the npm environment, whose required
   # reviewer would otherwise hold every push run (#4037). It holds the run as the release job does:
-  # a pending or failed claim, or registry versions without a verified finalization, fail here, so
-  # neither the release job nor the version PRs run. Only a run with publishable intent goes on to
-  # the release job and waits for approval; that job reads both again before it publishes.
+  # a failed claim, or registry versions without a verified finalization, fail here, so neither the
+  # release job nor the version PRs run. A pending claim fails the run of the push that brought the
+  # intent; to a later push's run it is that run publishing (`busy`). Only a run with publishable
+  # intent, which only that push's run can have, goes on to the release job and waits for approval;
+  # that job reads both again before it publishes.
   # An approved release of Specimen publishes its prebuilt native hosts with the core, at its
   # version, and each must be built on its own platform, so this also decides whether to build
   # them; the release job decides again and fails if a host it needs is missing.
@@ -49,14 +56,14 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-node-pnpm
       - name: Inspect durable publication claim
-        run: node scripts/release-claim.mjs inspect --output "$RUNNER_TEMP/npm-claim-status.json"
+        run: node scripts/release-claim.mjs inspect --since "$PUSH_BEFORE" --output "$RUNNER_TEMP/npm-claim-status.json"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Inspect approved npm release intent
         id: intent
         run: |
-          node scripts/release-control.mjs intent-status --output "$RUNNER_TEMP/npm-intent-status.json"
-          node --input-type=module -e 'import fs from "node:fs"; const status = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/npm-intent-status.json`)); const claim = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/npm-claim-status.json`)); if (status.state === "fulfilled" && claim.state !== "succeeded") throw new Error("Publication held: registry versions exist without verified finalization"); if (status.publishable && claim.state === "succeeded") throw new Error("Publication held: completed claim disagrees with registry"); fs.appendFileSync(process.env.GITHUB_OUTPUT, `publishable=${status.publishable}\nspecimen=${status.publishable && status.selectedUnits.includes("specimen")}\n`);'
+          node scripts/release-control.mjs intent-status --since "$PUSH_BEFORE" --output "$RUNNER_TEMP/npm-intent-status.json"
+          node --input-type=module -e 'import fs from "node:fs"; const status = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/npm-intent-status.json`)); const claim = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/npm-claim-status.json`)); if (status.state === "fulfilled" && !["succeeded", "busy"].includes(claim.state)) throw new Error("Publication held: registry versions exist without verified finalization"); if (status.state === "elsewhere") console.log(`::warning::The npm intent from ${status.introduced} is not on npm yet. The run of the push that brought it publishes it; if that run failed or never published, rerun its failed jobs.`); if (status.state === "fulfilled" && claim.state === "busy") console.log(`::warning::The npm intent is on npm, but its release claim is still pending. If ${claim.targetUrl} has ended, rerun its failed jobs so it finalizes.`); if (status.publishable && claim.state === "succeeded") throw new Error("Publication held: completed claim disagrees with registry"); fs.appendFileSync(process.env.GITHUB_OUTPUT, `publishable=${status.publishable}\nspecimen=${status.publishable && status.selectedUnits.includes("specimen")}\n`);'
 
   # Built on the images specimen.yml's host-packages job checks them on (Linux links glibc 2.35),
   # with no build cache, and staged through stage.mjs, which reads each binary's header.
@@ -128,6 +135,9 @@ jobs:
     # evidence (#4161). A run that exceeds the cap is cancelled, and the hold and retention steps
     # below now run on cancellation too, so it is held with its evidence for the recovery job.
     timeout-minutes: 240
+    # One publishing run at a time. Only the run of the push that brought an intent comes here for
+    # it, so no later push's run can replace that run while it waits.
+    concurrency: ${{ github.workflow }}-${{ github.ref }}-publish
     # npm trusted publishers name this environment, which deploys only from main (platform-releases.md).
     environment: npm
     permissions:
@@ -149,7 +159,7 @@ jobs:
       - name: Inspect durable publication claim
         id: claim-status
         run: |
-          node scripts/release-claim.mjs inspect --output "$RUNNER_TEMP/npm-claim-status.json"
+          node scripts/release-claim.mjs inspect --since "$PUSH_BEFORE" --output "$RUNNER_TEMP/npm-claim-status.json"
           node --input-type=module -e 'import fs from "node:fs"; const claim = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/npm-claim-status.json`)); fs.appendFileSync(process.env.GITHUB_OUTPUT, `state=${claim.state}\n`);'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -157,7 +167,7 @@ jobs:
       - name: Inspect approved npm release intent
         id: intent
         run: |
-          node scripts/release-control.mjs intent-status --output "$RUNNER_TEMP/npm-intent-status.json"
+          node scripts/release-control.mjs intent-status --since "$PUSH_BEFORE" --output "$RUNNER_TEMP/npm-intent-status.json"
           node --input-type=module -e 'import fs from "node:fs"; const status = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/npm-intent-status.json`)); const claim = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/npm-claim-status.json`)); if (status.state === "fulfilled" && claim.state !== "succeeded") throw new Error("Publication held: registry versions exist without verified finalization"); if (status.publishable && claim.state === "succeeded") throw new Error("Publication held: completed claim disagrees with registry"); fs.appendFileSync(process.env.GITHUB_OUTPUT, `publishable=${status.publishable}\nspecimen=${status.publishable && status.selectedUnits.includes("specimen")}\n`);'
 
       # Publication is irreversible, so run the complete gate over the whole workspace first.
@@ -299,13 +309,20 @@ jobs:
     name: Version PRs
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Runs no longer share a group, so an older run's refresh can start after a newer one's: each
+    # refreshes from main's tip, never from its own push, and they take turns. Its steps are this
+    # push's and its scripts the tip's, so a change to their flags can fail an older run's refresh;
+    # the newer run's refresh, which waits behind it, puts it right.
+    concurrency: ${{ github.workflow }}-${{ github.ref }}-version-prs
     permissions:
       contents: write
       pull-requests: write
+      statuses: read
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: refs/heads/main
           fetch-depth: 0
 
       - name: Setup Node.js and pnpm
@@ -313,8 +330,21 @@ jobs:
         with:
           registry-url: 'https://registry.npmjs.org'
 
+      # main's tip may hold an intent npm does not have yet, whose push's run is still publishing it;
+      # a version PR now would replace that intent before it is published. That run refreshes after
+      # it publishes, so this one leaves it. A held claim or an unreadable intent fails here.
+      - name: Read the release state on main's tip
+        id: tip
+        run: |
+          node scripts/release-claim.mjs inspect --observer --output "$RUNNER_TEMP/npm-tip-claim.json"
+          node scripts/release-control.mjs intent-status --output "$RUNNER_TEMP/npm-tip-intent.json"
+          node --input-type=module -e 'import fs from "node:fs"; const read = (name) => JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/${name}`)); const status = read("npm-tip-intent.json"); const claim = read("npm-tip-claim.json"); if (status.state === "fulfilled" && !["succeeded", "busy"].includes(claim.state)) throw new Error("Publication held: registry versions exist without verified finalization"); const refresh = status.state === "missing" || (status.state === "fulfilled" && claim.state === "succeeded"); if (!refresh) console.log(`::notice::The tip of main holds an npm intent that is ${status.state} (claim ${claim.state}); the run that publishes it refreshes the version PRs once it has.`); fs.appendFileSync(process.env.GITHUB_OUTPUT, `refresh=${refresh}\n`);'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Select pending release batches
         id: selection
+        if: steps.tip.outputs.refresh == 'true'
         run: |
           node scripts/release-control.mjs select --route npm-main --output "$RUNNER_TEMP/npm-selection-main.json"
           node scripts/release-control.mjs select --route npm-prerelease --output "$RUNNER_TEMP/npm-selection-prerelease.json"
@@ -369,6 +399,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     name: Reconcile held npm publication
     runs-on: ubuntu-latest
+    concurrency: ${{ github.workflow }}-${{ github.ref }}-recovery
     # The release job's cap and for the same reason (readback waits per wave of uploads); a stranded
     # claim's recovery also installs and gates the frozen source, then reads every artifact back in
     # turn before finalization reads them again. Exceeding it cancels the job, which holds its claim.

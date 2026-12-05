@@ -5,7 +5,11 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadInventory } from './release/control.mjs';
-import { validateSupersedes } from './release-operations/intent.mjs';
+import {
+	intentOrigin,
+	pushBroughtIntent,
+	validateSupersedes,
+} from './release-operations/intent.mjs';
 import { validatePlan } from './release-operations/publish.mjs';
 import { reconcilePublication } from './release-operations/recovery.mjs';
 import { hash, json, run } from './release-operations/shared.mjs';
@@ -92,33 +96,7 @@ function identity({ root, environment, command }) {
 	}
 	if (hash(command('git', ['show', `HEAD:${intentPath}`], root)) !== intentDigest)
 		throw held('current intent is not committed');
-	const history = command(
-		'git',
-		['log', '--reverse', '--full-history', '--format=%H', '--', intentPath],
-		root
-	)
-		.trim()
-		.split('\n');
-	let commit;
-	for (const candidate of history) {
-		if (!/^[a-f0-9]{40}$/.test(candidate)) throw held('intent history is unknown');
-		let content;
-		try {
-			content = command('git', ['show', `${candidate}:${intentPath}`], root);
-		} catch (error) {
-			if (
-				/fatal: path '\.release\/npm-intent\.json' (?:does not exist in|exists on disk, but not in)/.test(
-					error.stderr?.toString() ?? ''
-				)
-			)
-				continue;
-			throw error;
-		}
-		if (hash(content) === intentDigest) {
-			commit = candidate;
-			break;
-		}
-	}
+	const commit = intentOrigin({ root, digest: intentDigest, command, fail: held });
 	if (!commit) throw held('current intent has no committed origin');
 	return { repository, commit, context: `release/npm/${intentDigest}`, intentDigest };
 }
@@ -262,6 +240,8 @@ export function releaseClaim({
 	plan,
 	receipt,
 	stranded,
+	observer = false,
+	since,
 	environment = process.env,
 	command = run,
 	api = githubApi,
@@ -283,6 +263,13 @@ export function releaseClaim({
 	const holdDeadline = action === 'hold' ? now() + CLAIM_READBACK_DEADLINE_MS : undefined;
 	const current = statuses(options, key, { deadline: holdDeadline })[0];
 	if (action === 'inspect') {
+		// Only the run of the push that brought the intent publishes it (intent.mjs), so to any
+		// other run a pending claim is that run publishing, not a hold. A failed claim holds all.
+		if (
+			current?.state === 'pending' &&
+			(observer || !pushBroughtIntent({ root, path: intentPath, since, command }))
+		)
+			return { ...key, state: 'busy', statusId: current.id, targetUrl: current.target_url };
 		if (current && current.state !== 'success')
 			throw held(`durable release claim is ${current.state}`);
 		return {
@@ -447,13 +434,22 @@ function settle(options, key, targetUrl, first, deadline) {
 export function main(args = process.argv.slice(2)) {
 	const action = args.shift();
 	const usage =
-		'Usage: release-claim.mjs inspect|acquire|complete|fail|reconcile|hold --output <json> [--root <dir> --claim <json> --plan <json> --receipt <json>]';
+		'Usage: release-claim.mjs inspect [--observer] [--since <sha>]|acquire|complete|fail|reconcile|hold --output <json> [--root <dir> --claim <json> --plan <json> --receipt <json>]';
 	// Adoption needs the approval's stranded status and a repacked plan, which only
 	// release-recover.mjs assembles; it is not a command.
 	if (action === 'adopt')
 		throw new Error('adopt is library-only: release-recover.mjs adopts a stranded claim');
 	if (!['inspect', 'acquire', 'complete', 'fail', 'reconcile', 'hold'].includes(action))
 		throw new Error(usage);
+	// `inspect --observer`: this run publishes nothing, so a pending claim is another run's.
+	const observer = action === 'inspect' && args.includes('--observer');
+	if (observer) args.splice(args.indexOf('--observer'), 1);
+	// `inspect --since <sha>`: main before this push, which tells whether the push brought the intent.
+	let since;
+	if (action === 'inspect' && args.includes('--since')) {
+		since = args.splice(args.indexOf('--since'), 2)[1];
+		if (!since) throw new Error(usage);
+	}
 	const options = {};
 	while (args.length) {
 		const option = args.shift();
@@ -477,6 +473,8 @@ export function main(args = process.argv.slice(2)) {
 		claim: read('--claim'),
 		plan: read('--plan'),
 		receipt: read('--receipt'),
+		observer,
+		since,
 	});
 	writeFileSync(resolve(options['--output']), `${JSON.stringify(result, null, '\t')}\n`);
 	process.stdout.write(`${JSON.stringify(result)}\n`);

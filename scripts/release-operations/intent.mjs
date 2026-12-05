@@ -124,8 +124,70 @@ export function readIntent(root, path = intentFile) {
 		throw new Error('Release intent manifest changed');
 	return { ...record, intentDigest };
 }
+/**
+ * The intent's origin: the first commit whose intent has these bytes, which keys the durable claim.
+ * Null when no commit has them. Which run publishes is `pushBroughtIntent`'s rule (#4162).
+ */
+export function intentOrigin({
+	root,
+	path = intentFile,
+	digest,
+	command = run,
+	fail = (message) => new Error(message),
+}) {
+	const history = command(
+		'git',
+		['log', '--reverse', '--full-history', '--format=%H', '--', path],
+		root
+	)
+		.trim()
+		.split('\n');
+	const absent = new RegExp(
+		`fatal: path '${path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}' (?:does not exist in|exists on disk, but not in)`
+	);
+	for (const candidate of history) {
+		if (!/^[a-f0-9]{40}$/.test(candidate)) throw fail('intent history is unknown');
+		let content;
+		try {
+			content = command('git', ['show', `${candidate}:${path}`], root);
+		} catch (error) {
+			if (absent.test(error.stderr?.toString() ?? '')) continue;
+			throw error;
+		}
+		if (hash(content) === digest) return candidate;
+	}
+	return null;
+}
+/**
+ * Whether this push brought the current intent: the last commit that changed it is HEAD or lies
+ * after `since`, the commit main was at before the push. The merge queue lands several pull
+ * requests in one push, whose single run is on the last, so the version commit need not be HEAD.
+ * Only that run publishes the intent (#4162).
+ */
+export function pushBroughtIntent({ root, path = intentFile, since, command = run }) {
+	const head = command('git', ['rev-parse', 'HEAD'], root).trim();
+	const introduced = command(
+		'git',
+		['log', '-1', '--full-history', '--format=%H', '--', path],
+		root
+	).trim();
+	if (!introduced) return false;
+	if (introduced === head) return true;
+	if (!since) return false;
+	if (/^0+$/.test(since)) return true; // A push that created the branch brought all of it.
+	try {
+		command('git', ['merge-base', '--is-ancestor', introduced, since], root);
+		return false; // main already had it before this push.
+	} catch (error) {
+		if (error.status === 1) return true;
+		throw new Error(
+			`Publication held: main before this push (${since}) is not in this checkout's history`,
+			{ cause: error }
+		);
+	}
+}
 /** A fulfilled approval is inert even after later development changes its source. */
-export function intentStatus({ root, path = intentFile, registry = readRegistry }) {
+export function intentStatus({ root, path = intentFile, registry = readRegistry, since }) {
 	if (!existsSync(resolve(root, path)))
 		return { publishable: false, state: 'missing', selectedUnits: [] };
 	const { record } = committedIntent(root, path);
@@ -171,6 +233,18 @@ export function intentStatus({ root, path = intentFile, registry = readRegistry 
 	});
 	if (!missing.length)
 		return { publishable: false, state: 'fulfilled', selectedUnits: record.selectedUnits };
+	// The push that brought the intent publishes it; a later push's run leaves it to that one, whose
+	// release job no later push can replace, and a source moved since is no hold there (#4162).
+	if (!pushBroughtIntent({ root, path, since })) {
+		const introduced = run('git', ['log', '-1', '--format=%H', '--', path], root).trim();
+		return {
+			publishable: false,
+			state: 'elsewhere',
+			selectedUnits: record.selectedUnits,
+			introduced,
+			missing: missing.map(({ name, version }) => ({ name, version })),
+		};
+	}
 	try {
 		readIntent(root, path);
 	} catch (error) {
@@ -206,7 +280,7 @@ export function assertLandingIntent({ root, main, path = intentFile }) {
 		readIntent(root, path);
 	} catch (stale) {
 		throw new Error(
-			`${stale.message}: this commit would land an npm release intent that no longer matches its source, which holds every release. Enqueue a version PR again once release.yml has refreshed it, a reseal once it is resealed on the new main, and a change queued behind either once that has landed and its release run has started. To withdraw a release, delete ${path} instead of restoring an older one`,
+			`${stale.message}: this commit would land an npm release intent that no longer matches its source, which holds every release. Enqueue a version PR again once release.yml has refreshed it, a reseal once it is resealed on the new main, and a change queued behind either once that has landed. To withdraw a release, delete ${path} instead of restoring an older one`,
 			{ cause: stale }
 		);
 	}
