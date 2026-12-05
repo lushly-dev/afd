@@ -431,7 +431,9 @@ export interface TaskStore {
 	 * Apply `change` atomically as {@link applyTaskChange} does. Returning `boolean` reports
 	 * whether the change was applied (`false` when refused, e.g. `handler-started` after
 	 * `cancel-requested` or `input-answered` for a withdrawn/expired key); stores returning `void`
-	 * remain supported and are re-read by the runtime when needed.
+	 * remain supported and are re-read by the runtime when needed. After `handler-started` such a
+	 * store must keep `handlerStarted: true` and answer the re-read, or the task fails with
+	 * JSON-RPC `-32603` before its handler runs.
 	 */
 	update(id: string, owner: string, change: TaskChange): Promise<boolean> | Promise<void>;
 	expire(now: number): Promise<number>;
