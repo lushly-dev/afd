@@ -10,7 +10,10 @@ with one last line naming it::
 
     botcore-factory-job: {"failed": "install", "code": 1, "timedOut": false}
 
-and the job exits with the step's code (124 when it timed out; its process tree is killed).
+and the job exits with the step's code (124 when it timed out). After every step, passed or
+failed, whatever is left of its session is killed, so nothing it started outlives it; a passed
+step whose processes could not all be killed fails with 125. A descendant that started a session
+of its own escapes this once the step's leader has exited (a timeout still kills it by parentage).
 
 A step may report a suite that failed and then passed on its single retry with a line of its own,
 which the lane records on the validation (``flaky``) so a retry is never a silent pass::
@@ -26,14 +29,16 @@ trouble. AFD's ``pnpm verify --retry-failed`` prints both (``scripts/verify-step
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
 import sys
+import time
 from typing import Any
 
-from botcore_factory.real_run import path_env, resolve_program
-from botcore_factory.real_system import kill_tree, new_group
+from botcore_factory.real_run import path_env, resolve_program, run_process
+from botcore_factory.real_system import kill_session, kill_tree, new_group
 from botcore_factory.world import WorldError
 
 MARKER = "botcore-factory-job: "
@@ -41,6 +46,7 @@ FLAKY_MARKER = "botcore-factory-flaky: "
 RETRIES_MARKER = "botcore-factory-retries: "
 TIMED_OUT = 124
 NOT_FOUND = 127
+UNCLEARED = 125  # A passed step whose processes could not all be killed.
 
 
 def run_step(step: dict[str, Any]) -> tuple[int, bool]:
@@ -55,12 +61,60 @@ def run_step(step: dict[str, Any]) -> tuple[int, bool]:
         return NOT_FOUND, False
     argv = [program, *step["args"][1:]]
     child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, env=env, **new_group())  # noqa: S603
+    if sys.platform == "win32":  # No sessions to clear.
+        try:
+            return child.wait(timeout=step.get("timeout")), False
+        except subprocess.TimeoutExpired:
+            kill_tree(child.pid)
+            child.wait()
+            return TIMED_OUT, True
+    timed_out = not exited(child.pid, step.get("timeout"))
+    cleared = True
     try:
-        return child.wait(timeout=step.get("timeout")), False
-    except subprocess.TimeoutExpired:
-        kill_tree(child.pid)
-        child.wait()
+        if timed_out:
+            kill_tree(child.pid)
+    except WorldError as exc:
+        print(f"botcore-factory-job: cannot clear the step's processes: {exc}", flush=True)
+        cleared = False
+    if timed_out:
+        # The leader leads its group; this ends it even without ps. macOS answers EPERM, not
+        # ESRCH, for a group whose only member is a zombie, as after kill_tree.
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(child.pid, 9)
+        exited(child.pid, None)
+    # Whatever the step left behind dies with it, however its leader ended: a leader killed by
+    # a signal otherwise leaves its tree running in the slot the lane hands on (#4255). The
+    # leader is not reaped yet, so its pid, and the session id, cannot name another process.
+    try:
+        kill_session(child.pid)
+    except WorldError as exc:
+        print(f"botcore-factory-job: cannot clear the step's processes: {exc}", flush=True)
+        cleared = False
+    code = child.wait()  # Reaps the leader.
+    if timed_out:
         return TIMED_OUT, True
+    return (code if code or cleared else UNCLEARED), False
+
+
+def exited(pid: int, timeout: float | None) -> bool:
+    """Wait for ``pid`` to exit without reaping it; False if ``timeout`` seconds pass first.
+
+    ``os.waitid`` leaves the child a zombie; macOS's Python has none, so there ``ps`` reads its
+    state instead.
+    """
+    deadline = None if timeout is None else time.monotonic() + timeout
+    while not _zombie(pid):
+        if deadline is not None and time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
+    return True
+
+
+def _zombie(pid: int) -> bool:
+    if hasattr(os, "waitid"):
+        return os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT | os.WNOHANG) is not None
+    state = run_process(["ps", "-o", "stat=", "-p", str(pid)]).stdout.strip()
+    return state.startswith("Z")
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -12,6 +12,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Mapping, Sequence
@@ -558,6 +559,52 @@ def kill_tree(pid: int) -> None:
                 os.killpg(child, 9)
             else:
                 os.kill(child, 9)
+
+
+def kill_session(leader: int) -> None:
+    """Kill whatever is left of the session ``leader`` started, after the leader has exited
+    and before it is reaped, so its pid cannot name another process.
+
+    A step runs as the leader of its own session (``new_group``). When the leader exits, by
+    a signal or otherwise, its descendants are reparented away, so ``kill_tree`` can no
+    longer find them by parentage; they keep the session id, which the kernel does not hand
+    to a new process while any member lives (lushly-dev/afd#4255). Windows has no sessions to
+    scan, so there this does nothing.
+    """
+    if sys.platform == "win32":
+        return
+    # Members may sit in groups of their own, and one can fork between a scan and its kill, so
+    # kill each member's whole group and scan again until a scan finds none, for a bounded time.
+    deadline = time.monotonic() + SESSION_SECONDS
+    while members := _session_members(leader):
+        if time.monotonic() >= deadline:
+            raise WorldError(f"Session {leader} still has live processes: {members}")
+        for pid in members:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                # Checked again: a member that exited since the scan may have handed its pid on.
+                if os.getsid(pid) == leader:
+                    os.killpg(os.getpgid(pid), 9)
+                    os.kill(pid, 9)
+        time.sleep(0.05)
+
+
+SESSION_SECONDS = 10.0
+
+
+def _session_members(leader: int) -> list[int]:
+    """Live processes in session ``leader``, never this one; a zombie has nothing to kill."""
+    table = run_process(["ps", "-A", "-o", "pid=,stat="])
+    if table.returncode:
+        raise WorldError(f"Cannot list processes to clear session {leader}: {table.stderr}")
+    members = []
+    for line in table.stdout.splitlines():
+        parts = line.split()
+        if len(parts) != 2 or parts[1].startswith("Z") or int(parts[0]) == os.getpid():
+            continue
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            if os.getsid(int(parts[0])) == leader:
+                members.append(int(parts[0]))
+    return members
 
 
 def _spawn(
