@@ -68,10 +68,10 @@ await defineVioletButton(new CustomElementRegistry());
   exports the class (`VioletButton`) and its definition (`violetButtonDefinition`) and registers
   nothing; `@lushly-dev/violet-elements/<name>/define` registers it in the global registry when
   imported and exports `define<Class>(registry = customElements)`, which defines it, after the
-  elements it uses, in the registry given. Defining it again does nothing. A scoped
-  registry holds the element, but the elements it creates in its own shadow root are still created
-  in the global registry: full isolation is a follow-up,
-  [#2437](https://github.com/lushly-dev/afd/issues/2437).
+  elements it uses, in the registry given. Defining it again does nothing. In a scoped registry
+  the element is a subclass of its class (one per registry, so `instanceof` still holds) whose
+  shadow root uses that registry, so the elements it creates come from there too and the global
+  registry need not hold them ([#2437](https://github.com/lushly-dev/afd/issues/2437)).
 - `@lushly-dev/violet-elements/theme` is the theme API with `VioletTheme`, registering nothing;
   `@lushly-dev/violet-elements/theme/define` registers `<violet-theme>`.
 - `@lushly-dev/violet-elements/icons/system-<name>` exports one system icon and its register

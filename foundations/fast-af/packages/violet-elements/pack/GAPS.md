@@ -4,16 +4,16 @@ Written by `node scripts/pack-gaps.mjs` from the committed records in this direc
 This is the backlog of guidance and evidence the pack does not have yet. `pnpm test:stories`
 fails when it is not the report the records give.
 
-- **Components:** 81, 55 with a guide.
-- **Statements:** 277 in component guides, 2 verified by a claim's check.
+- **Components:** 83, 57 with a guide.
+- **Statements:** 288 in component guides, 2 verified by a claim's check.
 
 | Gap | Components |
 | --- | --- |
 | No summary | 26 |
 | No usage statement | 26 |
 | No accessibility statement | 26 |
-| No role, observed or authored | 48 |
-| No example that mounts again on its own | 3 |
+| No role, observed or authored | 50 |
+| No example that mounts again on its own | 4 |
 | An attribute no case showed set | 27 |
 | A slot no case showed filled or empty | 0 |
 
@@ -63,6 +63,7 @@ fails when it is not the report the records give.
 | `violet-message` | summary, usage, a11y-statement | - | - |
 | `violet-pagination` | summary, usage, a11y-statement, role | `boundary-count` | - |
 | `violet-persona` | summary, usage, a11y-statement | - | - |
+| `violet-plan-steps` | role, example | - | - |
 | `violet-popover` | role | - | - |
 | `violet-progress` | role | - | - |
 | `violet-radio-group` | role | `error-text` | - |
@@ -75,6 +76,7 @@ fails when it is not the report the records give.
 | `violet-source-citation` | role | `source-id` | - |
 | `violet-switch` | role | - | - |
 | `violet-tabs` | role, example | - | - |
+| `violet-task-status` | role | - | - |
 | `violet-teaching-tip` | summary, usage, a11y-statement, role | - | - |
 | `violet-text-area` | role | `maxlength` | - |
 | `violet-text-field` | role | `autocomplete`, `inputmode`, `max`, `maxlength`, `min`, `minlength`, `pattern`, `step` | - |

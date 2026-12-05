@@ -1,0 +1,117 @@
+{
+	"a11y": {
+		"axe": {
+			"basis": "observed",
+			"exceptions": [],
+			"violations": 0
+		},
+		"role": [],
+		"statements": [
+			{
+				"basis": "authored",
+				"id": "plan-steps.announce",
+				"text": "A polite role=status line counts the steps done and names the step that failed or the one under way, so a change is announced once in a short sentence rather than as the whole list."
+			},
+			{
+				"basis": "authored",
+				"id": "plan-steps.step-state",
+				"text": "Each step shows its state in words beside its name, not by colour or icon alone; the marker is decorative and the step under way carries aria-current=step."
+			}
+		]
+	},
+	"api": {
+		"attributes": [
+			{
+				"basis": "observed",
+				"default": "Plan",
+				"name": "label",
+				"property": "label",
+				"rules": [
+					"taxonomy.label"
+				],
+				"type": "string"
+			}
+		],
+		"commands": [],
+		"cssProperties": [
+			{
+				"basis": "declared",
+				"default": "var(--violet-color-state-danger-text, #c42a1a)",
+				"name": "--_plan-danger"
+			},
+			{
+				"basis": "declared",
+				"default": "20px",
+				"name": "--_plan-marker-size"
+			},
+			{
+				"basis": "declared",
+				"default": "var(--violet-color-state-success-text, #2c5e4b)",
+				"name": "--_plan-success"
+			},
+			{
+				"basis": "declared",
+				"default": "14px",
+				"name": "--violet-icon-size"
+			}
+		],
+		"events": [],
+		"slots": []
+	},
+	"examples": [],
+	"format": 2,
+	"gaps": [
+		{
+			"kind": "role"
+		},
+		{
+			"kind": "example"
+		}
+	],
+	"import": "@lushly-dev/violet-elements",
+	"patterns": [
+		{
+			"keep": [
+				{
+					"basis": "verified",
+					"id": "progress-and-plan.keep.status-exposed"
+				},
+				{
+					"basis": "verified",
+					"id": "progress-and-plan.keep.fits-narrow"
+				},
+				{
+					"basis": "ungated",
+					"id": "progress-and-plan.keep.show-step-outcome"
+				}
+			],
+			"library": "afd-defaults",
+			"pattern": "progress-and-plan"
+		}
+	],
+	"rules": [
+		"import.root",
+		"taxonomy.label",
+		"theme.install"
+	],
+	"status": "stable",
+	"summary": "Ordered list of a multi-step plan's steps, each named with its state, under a polite status summary.",
+	"tag": "violet-plan-steps",
+	"usage": [
+		{
+			"basis": "authored",
+			"id": "plan-steps.plain-properties",
+			"text": "It takes plain data and knows nothing about commands. Map each plan step's description (or action) to label, its status to status and its error message to detail. Assign a new steps array on every change; in-place edits do not update."
+		},
+		{
+			"basis": "authored",
+			"id": "plan-steps.status",
+			"text": "status takes pending, in_progress, complete, failed or skipped, the values of a plan step's status. An unknown value shows as pending."
+		},
+		{
+			"basis": "authored",
+			"id": "plan-steps.label",
+			"text": "label names the list of steps (default \"Plan\"). Give each plan on a page its own label."
+		}
+	]
+}

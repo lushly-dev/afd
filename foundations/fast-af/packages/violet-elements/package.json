@@ -522,6 +522,16 @@
       "import": "./dist/persona/violet-persona.define.js",
       "default": "./dist/persona/violet-persona.define.js"
     },
+    "./plan-steps": {
+      "types": "./dist/plan-steps/violet-plan-steps.d.ts",
+      "import": "./dist/plan-steps/violet-plan-steps.js",
+      "default": "./dist/plan-steps/violet-plan-steps.js"
+    },
+    "./plan-steps/define": {
+      "types": "./dist/plan-steps/violet-plan-steps.define.d.ts",
+      "import": "./dist/plan-steps/violet-plan-steps.define.js",
+      "default": "./dist/plan-steps/violet-plan-steps.define.js"
+    },
     "./popover": {
       "types": "./dist/popover/violet-popover.d.ts",
       "import": "./dist/popover/violet-popover.js",
@@ -701,6 +711,16 @@
       "types": "./dist/tabs/violet-tabs.define.d.ts",
       "import": "./dist/tabs/violet-tabs.define.js",
       "default": "./dist/tabs/violet-tabs.define.js"
+    },
+    "./task-status": {
+      "types": "./dist/task-status/violet-task-status.d.ts",
+      "import": "./dist/task-status/violet-task-status.js",
+      "default": "./dist/task-status/violet-task-status.js"
+    },
+    "./task-status/define": {
+      "types": "./dist/task-status/violet-task-status.define.d.ts",
+      "import": "./dist/task-status/violet-task-status.define.js",
+      "default": "./dist/task-status/violet-task-status.define.js"
     },
     "./teaching-tip": {
       "types": "./dist/teaching-tip/violet-teaching-tip.d.ts",

@@ -87,4 +87,17 @@ export const CEILING_AMENDMENTS = Object.freeze([
 		approval: 'https://github.com/lushly-dev/afd/issues/3833#issuecomment-7371817759',
 		approvedOn: '2026-12-03',
 	},
+	{
+		row: 'jsGzip',
+		from: 109_600,
+		to: 109_700,
+		measured: 109_629,
+		reason:
+			"#2437: Violet's `defineVioletElement`, which first paint runs through Violet's define modules, defines a per-registry subclass in a scoped registry and caches the composing definition per class and registry, so concurrent define calls register one definition for a tag",
+		amendment:
+			'endpoints/loam/docs/phases/6-hosts/spec.md#145-amended-2026-12-05-violets-scoped-definitions-in-first-paint-2437',
+		approvedBy: 'owner',
+		approval: 'https://github.com/lushly-dev/afd/pull/4289#issuecomment-7442316792',
+		approvedOn: '2026-12-05',
+	},
 ]);

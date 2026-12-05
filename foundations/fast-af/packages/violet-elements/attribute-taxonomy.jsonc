@@ -353,7 +353,7 @@
       "definition": "Provides the primary text label or internal accessible name for a control when the component owns its label rendering or accessible naming internally.",
       "useFor": ["field wrappers", "control shells with internal label placement", "icon-only controls that need an explicit accessible name"],
       "doNotUseFor": ["button body content that should come from a slot", "decorative headings"],
-      "usedBy": ["violet-icon", "violet-icon-button", "violet-persona", "violet-progress", "violet-radio-group", "violet-slider", "violet-spinner", "violet-badge", "violet-text-field", "violet-text-area", "violet-range-slider", "violet-reasoning-block", "violet-chat-composer", "violet-listbox", "violet-option", "violet-option-group", "violet-select", "violet-combobox", "violet-segmented-control", "violet-breadcrumb", "violet-pagination", "violet-carousel", "violet-date-picker", "violet-time-picker", "violet-date-range-picker", "violet-file-upload", "violet-color-picker", "violet-color-swatch", "violet-tree", "violet-file-explorer", "violet-tabs", "violet-menu"]
+      "usedBy": ["violet-icon", "violet-icon-button", "violet-persona", "violet-progress", "violet-radio-group", "violet-slider", "violet-spinner", "violet-badge", "violet-text-field", "violet-text-area", "violet-range-slider", "violet-reasoning-block", "violet-chat-composer", "violet-listbox", "violet-option", "violet-option-group", "violet-select", "violet-combobox", "violet-segmented-control", "violet-breadcrumb", "violet-pagination", "violet-carousel", "violet-date-picker", "violet-time-picker", "violet-date-range-picker", "violet-file-upload", "violet-color-picker", "violet-color-swatch", "violet-tree", "violet-file-explorer", "violet-tabs", "violet-menu", "violet-plan-steps"]
     },
     {
       "name": "control-label",
@@ -474,7 +474,7 @@
       "definition": "Provides the primary title text for a component that owns an internal heading treatment.",
       "useFor": ["empty states", "callouts", "other surfaces with a compact owned title slot"],
       "doNotUseFor": ["slotted arbitrary heading markup when the consumer should control semantics directly", "button labels"],
-      "usedBy": ["violet-empty-state", "violet-error-notice", "violet-confirm-dialog", "violet-undo-notice"]
+      "usedBy": ["violet-empty-state", "violet-error-notice", "violet-confirm-dialog", "violet-undo-notice", "violet-task-status"]
     },
     {
       "name": "message",
@@ -484,7 +484,7 @@
       "definition": "Provides the main descriptive copy for a compact message surface that owns its text layout internally.",
       "useFor": ["empty states", "message surfaces", "simple guided placeholders"],
       "doNotUseFor": ["rich multi-slot body content", "ARIA live-region text that should stay separate from visible copy"],
-      "usedBy": ["violet-empty-state", "violet-error-notice", "violet-confirm-dialog", "violet-undo-notice"]
+      "usedBy": ["violet-empty-state", "violet-error-notice", "violet-confirm-dialog", "violet-undo-notice", "violet-task-status"]
     },
     {
       "name": "decorative",
@@ -1261,13 +1261,14 @@
         "violet-tool-call-card": ["pending", "approval-requested", "executing", "output-available", "output-error", "cancelled"],
         "violet-tool-result-card": ["pending", "executing", "output-available", "output-error"],
         "violet-approval-card": ["pending", "approved", "denied"],
-        "violet-collection-state": ["loading", "ready", "empty", "error"]
+        "violet-collection-state": ["loading", "ready", "empty", "error"],
+        "violet-task-status": ["working", "input_required", "completed", "failed", "cancelled"]
       },
       "category": "state",
-      "definition": "Indicates the lifecycle state of a message part, a tool invocation or a collection's read.",
-      "useFor": ["text parts", "reasoning blocks", "tool call cards", "tool result cards", "approval cards", "collection states"],
+      "definition": "Indicates the lifecycle state of a message part, a tool invocation, a collection's read or a long-running task.",
+      "useFor": ["text parts", "reasoning blocks", "tool call cards", "tool result cards", "approval cards", "collection states", "task states"],
       "doNotUseFor": ["visual tone or appearance", "validation state"],
-      "usedBy": ["violet-message-text", "violet-reasoning-block", "violet-tool-call-card", "violet-tool-result-card", "violet-approval-card", "violet-collection-state"],
+      "usedBy": ["violet-message-text", "violet-reasoning-block", "violet-tool-call-card", "violet-tool-result-card", "violet-approval-card", "violet-collection-state", "violet-task-status"],
       "notes": ["Allowed values vary by component and will expand as more conversation primitives are added."]
     },
     {
@@ -1356,6 +1357,26 @@
       "usedBy": ["violet-error-notice", "violet-collection-state"]
     },
     {
+      "name": "cancellable",
+      "property": "cancellable",
+      "valueType": "boolean",
+      "category": "behavior",
+      "definition": "Shows a cancel action for work that is still running and can be stopped; activating it fires task-cancel.",
+      "useFor": ["task states"],
+      "doNotUseFor": ["dismissing a surface (use dismissible)", "confirmation dialogs, which always offer cancel"],
+      "usedBy": ["violet-task-status"]
+    },
+    {
+      "name": "respond-label",
+      "property": "respondLabel",
+      "valueType": "string",
+      "category": "content",
+      "definition": "Provides the visible text, and so the accessible name, of the action that answers a task's request for input.",
+      "useFor": ["task states that need input"],
+      "doNotUseFor": ["labels of slotted actions", "submit buttons of forms"],
+      "usedBy": ["violet-task-status"]
+    },
+    {
       "name": "undo-label",
       "property": "undoLabel",
       "valueType": "string",
@@ -1380,10 +1401,10 @@
       "property": "cancelLabel",
       "valueType": "string",
       "category": "content",
-      "definition": "Provides the visible text of a confirmation's cancel button.",
-      "useFor": ["confirmation dialogs"],
+      "definition": "Provides the visible text of the cancel button a component owns, which backs out of a confirmation or stops a running task.",
+      "useFor": ["confirmation dialogs", "task states"],
       "doNotUseFor": ["dismiss buttons that only hide a surface"],
-      "usedBy": ["violet-confirm-dialog"]
+      "usedBy": ["violet-confirm-dialog", "violet-task-status"]
     },
     {
       "name": "destructive",

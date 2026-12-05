@@ -1271,6 +1271,13 @@ The `budget` script's closures gain `late-hosted` after `late-identity`. P6-E9 h
 
 - **`tools/list` p95 over 200 requests, in `Hosted development profile` (`CI=true`): from 50 to 7 ms.** A run elsewhere keeps its 500 ms bound. The job gates `main`, the merge queue and pull requests, so runs of all three were read, between 2026-11-29 and 2026-12-04 (every one on `main`, a part of the queue's, and pull requests' from 2026-12-03 only): 146 runs on `main`, high end 4 ms; 203 in the merge queue, 5.3 ms (`46896214556`, which passed); 55 on pull requests, 3.9 ms. The ceiling is the high end plus 25%, rounded up. `main` alone would give 5 ms, which that queue run would have failed. Runs on `main` from 2026-11-23 to the morning of 2026-11-29 were slower, with a high end of 6.0 ms in the 170 read, and then dropped for a reason not found; the ceiling is above those too. The figures are in `test/hosted/budget.ts`, and `cold-start-budget.test.ts` derives the ceiling from them.
 
+### 14.5 Amended 2026-12-05: Violet's scoped definitions in first paint (#2437)
+
+**Approved by the owner on 2026-12-05** ([the approval](https://github.com/lushly-dev/afd/pull/4289#issuecomment-7442316792)) for [#2437](https://github.com/lushly-dev/afd/issues/2437), in [#4289](https://github.com/lushly-dev/afd/pull/4289).
+
+- **Violet's `defineVioletElement` defines a per-registry subclass in a scoped registry**, whose shadow root is given that registry, so a component defined only there creates its children there. It caches the composing definition per class and registry, so define calls under way at once register one definition for a tag. First paint runs it through Violet's define modules.
+- **`jsGzip`, first paint's JavaScript gzip: from 109,600 to 109,700** (measured 109,629 with `main` at `db5c75be0`; 109,557 on `main`). First paint grows 184 bytes minified, to 365,916 of its 366,000. A version without the cache fit at 109,599, but concurrent define calls then registered two definitions for one tag.
+
 ## 15. Accessibility
 
 Phase 6 adds no chrome to the browser, so phases 0 to 3's rules and tests stand unchanged. In addition:
