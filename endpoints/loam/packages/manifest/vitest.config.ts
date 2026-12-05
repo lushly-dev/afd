@@ -21,6 +21,8 @@ export default defineConfig({
 	test: {
 		include: ['src/**/*.test.ts'],
 		environment: 'node',
+		// Compiling every validator takes under a second idle and several on a busy machine (#4178).
+		testTimeout: 30_000,
 		coverage: {
 			provider: 'v8',
 			reporter: ['text', 'json-summary'],

@@ -197,6 +197,9 @@ struct RuntimeState {
     /// Whether a hanging step reaches its timeout as soon as it may run, as a fixture's clock,
     /// which cannot move, has it.
     timeouts_at_once: bool,
+    /// Whether a step that waits for its timeout keeps waiting past it until
+    /// [`FakeRuntime::release_timeouts`], so a test decides what happens before it.
+    timeouts_held: bool,
     /// Whether steps were let run only as far as a step that hangs, which then hangs until it is
     /// stopped ([`FakeRuntime::release_steps_to_hang`]).
     to_hang: bool,
@@ -317,6 +320,19 @@ impl FakeRuntime {
     /// Let a hanging step reach its timeout at once when it may run.
     pub(crate) fn reach_timeouts_at_once(&self) {
         locked(&self.state).timeouts_at_once = true;
+    }
+
+    /// Keep every step that waits for its timeout waiting past it until
+    /// [`Self::release_timeouts`]: what the host does meanwhile is settled before the step ends,
+    /// however slowly a loaded machine schedules it (#4196).
+    pub(crate) fn hold_timeouts(&self) {
+        locked(&self.state).timeouts_held = true;
+    }
+
+    /// Let held timeouts, and every later one, pass.
+    pub(crate) fn release_timeouts(&self) {
+        locked(&self.state).timeouts_held = false;
+        self.wake.notify_all();
     }
 
     /// Make the machine's own part of every disk measure fail with `message`, while the data
@@ -1332,13 +1348,13 @@ impl Runtime for FakeRuntime {
             }
             let left = step.timeout.saturating_sub(started.elapsed());
             let at_once = script.hangs && state.timeouts_at_once && !state.to_hang;
-            if waits && !held && (left.is_zero() || at_once) {
+            if waits && !held && !state.timeouts_held && (left.is_zero() || at_once) {
                 break;
             }
             if waits && !held && state.hanging.insert(container.to_owned()) {
                 self.wake.notify_all();
             }
-            let wait = if held {
+            let wait = if held || state.timeouts_held {
                 Duration::from_secs(3600)
             } else {
                 left

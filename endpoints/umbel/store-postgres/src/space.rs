@@ -1366,7 +1366,9 @@ mod tests {
 
     #[test]
     fn sorted_id_cache_hits_evicts_and_expires() {
-        let cache = SortedIdCache::new(Duration::from_millis(50), 2);
+        // A TTL of a second, not milliseconds, so a descheduled test thread does not see the
+        // entries the assertions before the expiry step read expire under it (#4071).
+        let cache = SortedIdCache::new(Duration::from_secs(1), 2);
         let key1 = SortedIdKey {
             scope: ListScope::Documents {
                 collection: None,
@@ -1411,8 +1413,17 @@ mod tests {
         assert!(cache.get_with_gen(&key3).0.is_some());
 
         // Idle-expiry reaper evicts key3 automatically without any get/insert/len call.
-        std::thread::sleep(Duration::from_millis(90));
-        assert_eq!(cache.raw_len(), 0);
+        // `raw_len` reads without pruning. The reaper is due at 1 s, but a loaded runner can
+        // schedule it much later, so wait for it with a deadline, not a fixed sleep (#4071).
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while cache.raw_len() != 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            cache.raw_len(),
+            0,
+            "the reaper did not evict key3 within 10 s"
+        );
         assert!(cache.get_with_gen(&key3).0.is_none());
 
         // `clear()` preserves monotonic `min_doc_rev`, rejecting older rev 2 fills even at the

@@ -511,12 +511,40 @@ test('quarantine: a test parameter binds test, and an optional call still calls 
 	assert.deepEqual(kinds("it.skip?.('t', fn);"), ['1:skip']);
 	assert.deepEqual(kinds("test.describe.skip?.('s', fn);"), ['1:skip']);
 	assert.deepEqual(kinds("it.skipIf?.(true)('a', fn);"), ['1:skip']);
-	// Failing import, declaration and parameter matches stay linear.
-	const started = Date.now();
-	kinds(`import /*${'x'.repeat(20000)}*/ ;\n${'import '.repeat(20000)}`);
-	kinds('const {a '.repeat(20000));
-	kinds(`${'const ['.repeat(20000)}${'(a'.repeat(20000)}`);
-	assert.ok(Date.now() - started < 1500);
+	// Failing import, declaration and parameter matches stay linear: eight times the input
+	// costs about eight times as much, where a quadratic match costs sixty-four. The ratio of
+	// CPU time, taking the cheapest of a few runs, holds on a busy machine where a
+	// wall-clock limit did not (#4078). The bound sits near the two's geometric mean.
+	const failing = [
+		(n) => `import /*${'x'.repeat(n)}*/ ;\n${'import '.repeat(n)}`,
+		(n) => 'const {a '.repeat(n),
+		(n) => `${'const ['.repeat(n)}${'(a'.repeat(n)}`,
+	];
+	// CPU time per scan: each run repeats the scan until it has spent 50 ms, far above a
+	// CPU clock's tick (15.6 ms on Windows), so a small input never reads as no time at all.
+	const cost = (text) => {
+		let least = Number.POSITIVE_INFINITY;
+		for (let run = 0; run < 3; run++) {
+			const before = process.cpuUsage();
+			let scans = 0;
+			let spent = 0;
+			do {
+				kinds(text);
+				scans++;
+				const { user, system } = process.cpuUsage(before);
+				spent = user + system;
+			} while (spent < 50_000);
+			least = Math.min(least, spent / scans);
+		}
+		return least;
+	};
+	for (const [index, input] of failing.entries()) {
+		const [small, large] = [input(5000), input(40000)];
+		kinds(small);
+		kinds(large);
+		const ratio = cost(large) / cost(small);
+		assert.ok(ratio < 22, `input ${index}: 8x the input cost ${ratio.toFixed(1)}x the CPU time`);
+	}
 });
 
 test('quarantine: binds test only by a declaration or a function parameter, and reads a condition in a group', () => {

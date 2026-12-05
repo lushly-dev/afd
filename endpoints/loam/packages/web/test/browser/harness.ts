@@ -844,8 +844,54 @@ export interface AxeViolation {
 	nodes: { target: unknown[] }[];
 }
 
-/** Axe with the Health dashboard's tags (E4), over the whole document of a page or a frame. */
+/**
+ * Wait until no finite animation or transition runs in the document or any open shadow root.
+ * `document.getAnimations()` leaves shadow trees out, so each root is asked. A colour read
+ * mid-fade (a dialog's opacity entering) fails `color-contrast` that the settled page passes (#4115).
+ */
+async function animationsDone(page: Page | Frame): Promise<void> {
+	const unfinished = await page.evaluate(async () => {
+		const until = performance.now() + 5000;
+		let running: Animation[] = [];
+		for (let round = 0; round < 5 && performance.now() < until; round++) {
+			const roots: (Document | ShadowRoot)[] = [document];
+			for (const root of roots)
+				for (const element of root.querySelectorAll('*'))
+					if (element.shadowRoot) roots.push(element.shadowRoot);
+			running = roots
+				.flatMap((root) => root.getAnimations())
+				.filter(
+					(animation) =>
+						animation.playState === 'running' &&
+						animation.playbackRate !== 0 &&
+						Number.isFinite(Number(animation.effect?.getComputedTiming().endTime ?? Number.NaN))
+				);
+			if (running.length === 0) return [];
+			await Promise.race([
+				Promise.all(running.map((animation) => animation.finished.catch(() => undefined))),
+				new Promise((resolve) => setTimeout(resolve, Math.max(0, until - performance.now()))),
+			]);
+		}
+		return running
+			.filter((animation) => animation.playState === 'running')
+			.map((animation) => {
+				const target = (animation.effect as KeyframeEffect | null)?.target;
+				const name =
+					animation instanceof CSSTransition
+						? `transition of ${animation.transitionProperty}`
+						: animation instanceof CSSAnimation
+							? `animation ${animation.animationName}`
+							: animation.id || 'script animation';
+				return `${name} on ${target?.tagName.toLowerCase() ?? 'nothing'}`;
+			});
+	});
+	if (unfinished.length > 0)
+		throw new Error(`axe waited 5 s for animations that still run: ${unfinished.join(', ')}`);
+}
+
+/** Axe with the Health dashboard's tags (E4), over the whole document of a page or a frame, once its animations end. */
 export async function axe(page: Page | Frame, except: string[] = []): Promise<AxeViolation[]> {
+	await animationsDone(page);
 	await page.evaluate(await axeSource);
 	return page.evaluate(async (except) => {
 		const runner = (

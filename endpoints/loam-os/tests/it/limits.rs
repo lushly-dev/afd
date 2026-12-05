@@ -321,6 +321,33 @@ async fn a_limit_stop_refused_while_its_step_runs_holds_the_run_and_machine_at_o
     assert!(held.stop_pending, "the hold was released: {held:?}");
 }
 
+/// Lets held timeouts pass when dropped, so a failed assertion never leaves a step waiting.
+struct ReleaseTimeouts(std::sync::Arc<crate::support::fakes::FakeRuntime>);
+
+impl Drop for ReleaseTimeouts {
+    fn drop(&mut self) {
+        self.0.release_timeouts();
+    }
+}
+
+/// Wait until the run's record keeps a stop that `code` refused, while its step still waits
+/// past its held timeout: the limit's verdict then comes before the timeout however slowly the
+/// supervisor measures on a loaded machine (#4196). The caller lets the timeout pass.
+async fn wait_for_refused_stop(seeded: &Seeded, run: &str, code: &str) {
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        let record = seeded.records.run(run).unwrap().unwrap();
+        if record.stop.as_ref().map(|stop| stop.code.as_str()) == Some(code) {
+            break;
+        }
+        assert!(
+            Instant::now() < until,
+            "the limit's stop never reached the run: {record:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 #[tokio::test]
 async fn a_limit_stop_of_another_workspaces_container_says_so_on_the_run() {
     let seeded = seeded();
@@ -328,6 +355,10 @@ async fn a_limit_stop_of_another_workspaces_container_says_so_on_the_run() {
     seeded
         .runtime
         .label_owner(&container_name(&id), Some("h-ffffffffffffffff"));
+    // The refused stop leaves the step to its timeout of a second, which is held until the
+    // verdict is on the run.
+    seeded.runtime.hold_timeouts();
+    let _release = ReleaseTimeouts(std::sync::Arc::clone(&seeded.runtime));
     let run = start_timed(
         &seeded,
         &id,
@@ -339,6 +370,8 @@ async fn a_limit_stop_of_another_workspaces_container_says_so_on_the_run() {
         1,
     )
     .await;
+    wait_for_refused_stop(&seeded, &run, "CONTAINER_FOREIGN").await;
+    seeded.runtime.release_timeouts();
     let ended = ended(&seeded, &run).await;
     assert_eq!(ended["state"], "over-limit", "{ended}");
     // The verdict is the quota's; why the stop did not go ahead is kept beside it.
@@ -357,6 +390,8 @@ async fn a_limit_stop_of_another_workspaces_container_says_so_on_the_run() {
 async fn a_limit_stop_whose_inspection_keeps_failing_says_why_on_the_run() {
     let seeded = seeded();
     let id = machine(&seeded, "fix/denied", "small").await;
+    seeded.runtime.hold_timeouts();
+    let _release = ReleaseTimeouts(std::sync::Arc::clone(&seeded.runtime));
     let run = start_timed_with(
         &seeded,
         &id,
@@ -369,6 +404,8 @@ async fn a_limit_stop_whose_inspection_keeps_failing_says_why_on_the_run() {
         |runtime| runtime.fail_inspections(Some("permission denied")),
     )
     .await;
+    wait_for_refused_stop(&seeded, &run, "STOP_UNCONFIRMED").await;
+    seeded.runtime.release_timeouts();
     let ended = ended(&seeded, &run).await;
     assert_eq!(ended["state"], "over-limit", "{ended}");
     assert_eq!(ended["stop"]["code"], "STOP_UNCONFIRMED", "{ended}");
@@ -530,6 +567,8 @@ async fn a_steps_refused_stop_holds_though_a_later_stop_of_the_same_step_takes()
     let seeded = seeded();
     let id = machine(&seeded, "fix/refused-then-took", "small").await;
     let container = container_name(&id);
+    seeded.runtime.hold_timeouts();
+    let _release = ReleaseTimeouts(std::sync::Arc::clone(&seeded.runtime));
     let run = start_timed_with(
         &seeded,
         &id,
@@ -542,10 +581,13 @@ async fn a_steps_refused_stop_holds_though_a_later_stop_of_the_same_step_takes()
         |runtime| runtime.label_owner(&container, Some("h-ffffffffffffffff")),
     )
     .await;
-    tokio::time::sleep(Duration::from_millis(900)).await;
+    // The container is given back once the refusal is on the run, not after a fixed wait that a
+    // slow first measure could outlast, and only then may the step reach its timeout (#4196).
+    wait_for_refused_stop(&seeded, &run, "CONTAINER_FOREIGN").await;
     seeded
         .runtime
         .label_owner(&container, Some(crate::support::fixture::HOST_ID));
+    seeded.runtime.release_timeouts();
     let ended = ended(&seeded, &run).await;
     assert_eq!(ended["state"], "over-limit", "{ended}");
     assert_eq!(ended["stop"]["code"], "CONTAINER_FOREIGN", "{ended}");
@@ -666,6 +708,8 @@ async fn a_first_refusal_is_kept_when_a_later_stop_fails_another_way() {
     seeded
         .runtime
         .label_owner(&container_name(&id), Some("h-ffffffffffffffff"));
+    seeded.runtime.hold_timeouts();
+    let _release = ReleaseTimeouts(std::sync::Arc::clone(&seeded.runtime));
     let run = start_timed(
         &seeded,
         &id,
@@ -677,10 +721,13 @@ async fn a_first_refusal_is_kept_when_a_later_stop_fails_another_way() {
         2,
     )
     .await;
-    tokio::time::sleep(Duration::from_millis(900)).await;
+    // Inspections fail once the first refusal is on the run, not after a fixed wait that a slow
+    // first measure could outlast, and only then may the step reach its timeout (#4196).
+    wait_for_refused_stop(&seeded, &run, "CONTAINER_FOREIGN").await;
     seeded
         .runtime
         .fail_inspections(Some("container inspect timed out"));
+    seeded.runtime.release_timeouts();
     let ended = ended(&seeded, &run).await;
     seeded.runtime.fail_inspections(None);
     assert_eq!(ended["state"], "over-limit", "{ended}");
