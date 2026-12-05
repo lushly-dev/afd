@@ -15,6 +15,10 @@
  * view, whose definition sets `expose.mcp: true`, each registered and exposed to the agent interface, as 10.8's "app
  * commands" reads. Never a mounted instance's command, page state, or a human, owner, session or internal command.
  * `SHELL_EXPOSE` does not change.
+ *
+ * **What it labels** (phase 5's 5.1, #4181): every `tools/call` result carries `dev.loam/labels` beside its `data`, as
+ * the copilot's gate reads them, so an outside agent can tell content written by someone else from Loam's own claims.
+ * Taint itself stays a copilot session's: this agent's model is not Loam's to mark.
  */
 
 import { type CommandResult, failure } from '@lushly-dev/afd-core';
@@ -26,6 +30,9 @@ import {
 } from '@lushly-dev/afd-server/direct';
 import { SCOPE_FIELD } from '../scope/field.js';
 import type { CallOptions, LoamKernel, ScopeV1 } from '../types.js';
+
+/** 5.1's labels, as the kernel tells them (`CallOptions.onLabels`). */
+type ResultLabelsV1 = Parameters<NonNullable<CallOptions['onLabels']>>[0];
 
 /** The actor an inbound client with no session runs as (10.8), and the start of every named client's. */
 export const INBOUND_AGENT = 'loam-inbound';
@@ -164,6 +171,46 @@ export function servedCommands(commands: InboundCommandsV1): ZodCommandDefinitio
 	];
 }
 
+/**
+ * A result's labels as an outside agent reads them (phase 5's 5.1, #4181): `mode` `whole` says all of it is content
+ * from `sources`; otherwise only the parts labelled `"trust": "content"` are, and the rest is Loam's own (`trusted`) or a
+ * vouched server's claims (`per-part`).
+ */
+export interface InboundLabelsV1 {
+	mode: ResultLabelsV1['mode'];
+	/** The instances whose content the result holds; empty when it holds none. */
+	sources: string[];
+}
+
+/** The key the labels go under, beside the result's `data`: the one the copilot's model reads. */
+export const INBOUND_LABELS_KEY = 'dev.loam/labels';
+
+/** The modes, widest first. */
+const MODES: readonly InboundLabelsV1['mode'][] = ['whole', 'per-part', 'trusted'];
+
+/** A command the kernel told nothing of: it could not say what the result holds, so it is content whole. */
+const UNTOLD: InboundLabelsV1 = Object.freeze({
+	mode: 'whole',
+	sources: ['unlabelled'],
+}) as InboundLabelsV1;
+
+/**
+ * The labels of one tool call, from those of each command it ran: the widest mode and every source. A meta-tool's
+ * (`afd-batch`, `afd-pipe`, `afd-call`) answer that holds any content is content whole, since a pipe can carry a
+ * labelled part's text into a later step's answer, and the executor's answer holds each step's result whole. A refusal
+ * before any command ran is Loam's own words.
+ */
+export function inboundLabels(told: readonly InboundLabelsV1[], meta = false): InboundLabelsV1 {
+	const sources = [...new Set(told.flatMap((each) => each.sources))];
+	return {
+		mode:
+			meta && sources.length > 0
+				? 'whole'
+				: (MODES.find((mode) => told.some((each) => each.mode === mode)) ?? 'trusted'),
+		sources,
+	};
+}
+
 /** As AFD's server wraps a result as tool content: compact JSON text, and the object as structured content. */
 function toolResult(data: unknown, isError: boolean) {
 	return {
@@ -191,7 +238,12 @@ function errorResponse(
 /**
  * What one call carries to its proxy: its scope, and its actor, which no declared field holds, so no `_meta` sets it.
  */
-type ProxyContext = { scope?: ScopeV1; inboundAgent?: string };
+type ProxyContext = {
+	scope?: ScopeV1;
+	inboundAgent?: string;
+	/** Each command's labels, in the order the commands started (#4181). */
+	inboundLabels?: InboundLabelsV1[];
+};
 
 /** A proxy of `command`: its name, schema and metadata, served over MCP, its handler the kernel's agent interface. */
 function proxy(command: ZodCommandDefinition, source: InboundSourceV1): ZodCommandDefinition {
@@ -205,8 +257,19 @@ function proxy(command: ZodCommandDefinition, source: InboundSourceV1): ZodComma
 				agent: context.inboundAgent ?? INBOUND_AGENT,
 				// No scope in `_meta` is the workspace, as on the hosted server, never what the person has open.
 				scope: context.scope ?? 'workspace',
+				onLabels: (labels: ResultLabelsV1) => {
+					kept = { mode: labels.mode, sources: labels.sources };
+				},
 			};
-			return source.agent.call(command.name, input, options);
+			// Each command's labels, content whole from its start until the call has returned with labels told, so a call
+			// that throws, even after its labels were told, or is told nothing, stays content whole (#4181).
+			let kept: InboundLabelsV1 | undefined;
+			const told = context.inboundLabels;
+			const at = (told?.push(UNTOLD) ?? 0) - 1;
+			const result = await source.agent.call(command.name, input, options);
+			if (told && kept) told[at] = kept;
+			// What its labels cover alone, before a meta-tool's executor copies any other key into its answer.
+			return { success: result.success, data: result.data, error: result.error } as CommandResult;
 		},
 	} as ZodCommandDefinition;
 }
@@ -259,8 +322,13 @@ export function createInboundDispatcher(
 		// The declared field alone (`dev.loam/scope`); the registry checks it against its schema.
 		const scope = meta?.[SCOPE_FIELD.meta];
 		let result: CommandResult;
+		const told: InboundLabelsV1[] = [];
 		try {
-			const context = { inboundAgent: agent, ...(scope === undefined ? {} : { scope }) };
+			const context = {
+				inboundAgent: agent,
+				inboundLabels: told,
+				...(scope === undefined ? {} : { scope }),
+			};
 			result = await registry().registry.execute(params.name, args, context);
 		} catch (cause) {
 			result = failure({
@@ -274,7 +342,22 @@ export function createInboundDispatcher(
 		const isError = Array.isArray(steps)
 			? steps.some((step) => isRecord(step) && step.status === 'failure')
 			: isRecord(result) && result.success === false;
-		return { jsonrpc: '2.0', id, result: toolResult(result, isError) };
+		// Its labels beside it, last, so no key the result holds stands in for them (5.1, #4181).
+		// A command's answer is what its labels cover alone (5.2's `success`, `data` and `error`), never its other keys; a
+		// meta-tool's is its executor's, labelled whole when it holds content. The labels are set last.
+		const metaTool = params.name.startsWith('afd-');
+		const { success, data, error } = result;
+		return {
+			jsonrpc: '2.0',
+			id,
+			result: toolResult(
+				{
+					...(metaTool ? result : { success, data, error }),
+					[INBOUND_LABELS_KEY]: inboundLabels(told, metaTool),
+				},
+				isError
+			),
+		};
 	}
 
 	return {

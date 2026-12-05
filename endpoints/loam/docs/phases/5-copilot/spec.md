@@ -465,6 +465,7 @@ D41 labels a mounted server's whole result untrusted. A server like mail's or Um
 - **A server's label only narrows.** A part a server labels `content` is content whatever the entry says; a server cannot label anything `trusted`.
 - **What `per-part` vouches for.** Setting `labels = "per-part"` also vouches for the server's own `mutation` and `destructive` reports. 6.1's default for its reads, and 5.3's exemption for its non-destructive mutations, rest on them. For a `whole` server they stay display only, as phase 1's 7.4 says. This is an amendment to phase 1's 7.4 (step 4).
 - **Tool descriptions** follow 4.5: a per-part server's are its claims; a whole server's are not given.
+- **An outside agent is told the same labels** (amended 2026-12-05, [#4181](https://github.com/lushly-dev/afd/issues/4181)): the desktop's inbound results carry them under `dev.loam/labels`, as phase 6's 10.8 says. Its model is not Loam's, so they taint no session.
 
 ### 5.2 What the model is given
 

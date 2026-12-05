@@ -47,6 +47,7 @@ import type {
 	ScopeV1,
 } from '@lushly-dev/loam-sdk';
 import type { DataAdapter } from '@lushly-dev/local-db';
+import type { ResultLabelsV1 } from './copilot/labels.js';
 import type { CopilotOptionsV1, CopilotTraceV1 } from './copilot/types.js';
 import type { KeybindingInForceV1 } from './keybindings.js';
 import type { MembershipV1 } from './scope/access.js';
@@ -173,6 +174,12 @@ export interface CallOptions {
 	 * half: on any other call it is ignored, so no caller can claim a session or a turn.
 	 */
 	trace?: CopilotTraceV1;
+	/**
+	 * Told the 5.1 labels of a top-level agent call's result once it has one (phase 5 specification, 5.1; #4181): what of
+	 * it is content and from which sources, as the copilot's gate reads them. The desktop's inbound endpoint gives them
+	 * to an outside agent. Not called when the call ended before the copilot's gate, or the labels could not be read.
+	 */
+	onLabels?(labels: ResultLabelsV1): void;
 }
 
 export interface CommandSummary {
