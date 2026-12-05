@@ -58,7 +58,7 @@ Terms follow the engine's specification and phase 5's.
 | Term | Meaning |
 | --- | --- |
 | Approver | An MCP caller the engine names to the `afd` crate's `with_approver` hook: one holding an approver token (section 4) |
-| Released command | One of the five person's commands listed over MCP and held for every caller (section 5) |
+| Released command | One of the six person's commands listed over MCP and held for every caller (section 5) |
 | Preview | The read whose result a person sees before a released command runs (section 6) |
 | Revision | An integer the engine raises on every change to a draft or a reply set |
 | Digest | The unpadded base64url SHA-256 of a value's canonical JSON, as `afd::input_digest` computes it (43 characters) |
@@ -74,7 +74,7 @@ They continue the engine's M15 to M29. The owner approved M30 to M40 on 2026-11-
 | | Decision | Why |
 | --- | --- | --- |
 | M30 | A token has a role, `agent` or `approver`, chosen by the person when it is made at the terminal. An approver token is an agent's token that the engine also names to the crate as an approver | Phase 5's 7.2 asks for "an approver token, made only at its terminal". A role on the existing tokens reuses their storage, listing and revocation |
-| M31 | Five person's commands are listed over MCP and held by their approval policies for every caller: `mail-draft-send`, `mail-replyset-send`, `mail-unsubscribe`, `mail-operation-approve` and, since step F7f, `mail-sender-screen-batch` (the app's amendment, E3, its Q1 (c)). The others stay at the terminal. This amends M18 | Phase 5's 7.2, item 2, amended by the app's amendment's N2 for the fifth. Only evidence from the terminal or from an approver releases them |
+| M31 | Six person's commands are listed over MCP and held by their approval policies for every caller: `mail-draft-send`, `mail-replyset-send`, `mail-unsubscribe`, `mail-operation-approve`, since step F7f `mail-sender-screen-batch` (the app's amendment, E3, its Q1 (c)) and, since step F7j, `mail-replyset-part-send` (E2, its Q4 (b)). The others stay at the terminal. This amends M18 | Phase 5's 7.2, item 2, amended by the app's amendment's N2 for the fifth and E2 for the sixth. Only evidence from the terminal or from an approver releases them |
 | M32 | Each released command has a preview read that takes the same revision or digest, shows its whole target with no page or window when called as a preview, and changes only when its target changes. A target whose preview would not fit a call is refused when it is built | Loam shows the preview and re-reads it while the instance is held; AFD's display rules say truncating is not showing |
 | M33 | A draft and a reply set carry a revision; an unsubscribe target and a proposal carry a digest. Each released command names it in its input, and so does its preview. It is checked by the preview Loam shows, before the call is held, and again before anything is sent; a mismatch is `PREVIEW_CHANGED` | Phase 5's 7.2, item 4, and the reviews' B1 and N1: what Loam shows is exactly what the token binds |
 | M34 | A held command runs only on evidence from the terminal or from an approver, which the engine treats as the person's | Phase 5's 7.2, item 5. The engine cannot tell a person's approval from an approver that did not ask one (section 17, F8) |
@@ -93,7 +93,7 @@ item, and 7.3's unit:
 | Phase 5 asks | Answered in |
 | --- | --- |
 | An approver token, made only at its terminal | [Section 4](#4-the-approver-token) |
-| Exactly four person-only commands listed over MCP, held for every caller; the others not listed (five since step F7f, the fifth added to phase 5's list by the app's amendment's N2) | [Section 5](#5-the-released-commands) |
+| Exactly four person-only commands listed over MCP, held for every caller; the others not listed (five since step F7f, the fifth added to phase 5's list by the app's amendment's N2; six since step F7j, the sixth by its E2) | [Section 5](#5-the-released-commands) |
 | A preview read for each released command, its target in labelled parts | [Section 6](#6-previews) |
 | Each released command's input names a revision or the preview's digest, checked by the engine | [Section 7](#7-revisions-and-digests) |
 | A call carrying an approver's evidence counts as the person's against the agent limits; "a person's own bulk change through Loam is therefore not counted as an agent's" | [Section 8](#8-a-held-command-acts-as-the-persons). **Partly met (accepted for step F, [Q4](#q4-a-persons-own-changes-through-loam) (a)):** held calls only; a person's own change through Loam that is not held shares Loam's agent budget |
@@ -283,10 +283,12 @@ run as separate walks.
 | `mail-unsubscribe` | `cli`, `mcp` | Every call | `mail-unsubscribe-show` (new) |
 | `mail-operation-approve` | `cli`, `mcp` | Every call | `mail-operation-show` |
 | `mail-sender-screen-batch` | `cli`, `mcp` | Every call | `mail-sender-screen-batch-show` (new) |
+| `mail-replyset-part-send` | `cli`, `mcp` | Every call | `mail-replyset-part-preview` (new) |
 
 `agent` and `palette`, the crate's in-process surfaces, stay false. Each keeps its class: the first
 three remote and destructive, `mail-operation-approve` remote and undoable, as M29 and the engine's
-section 11 have them, and `mail-sender-screen-batch` local and undoable.
+section 11 have them, `mail-sender-screen-batch` local and undoable, and `mail-replyset-part-send`
+remote and destructive, as `mail-replyset-send` is.
 
 **The fifth, since step F7f** ([#4058](https://github.com/lushly-dev/afd/issues/4058); the app's
 amendment, E3, its Q1 (c)): `mail-sender-screen-batch` records the person's decisions on 1 to 19
@@ -294,6 +296,15 @@ known senders, each in, out or undecided, and its preview names a `digest`, as a
 and a proposal's do (M33). The bound is as many decisions as Loam's confirmation shows whole
 (section 6's two ceilings). `mail-sender-screen` stays the terminal's, unchanged, and so does
 `mail-sender-accept`.
+
+**The sixth, since step F7j** ([#4219](https://github.com/lushly-dev/afd/issues/4219); the app's
+amendment, E2, its Q4 (b)): `mail-replyset-part-send` sends the unsent replies of a set that its
+`replies` names, ids from `mail-replyset-show`, and its preview `mail-replyset-part-preview` shows
+those alone, so a set larger than Loam's confirmation shows is sent in several confirmations. They
+are separate commands so that Loam's entry can give them to the mail app alone (M49, A11): which
+replies go now is the person's choice, the copilot sends a set whole, and the engine cannot tell the
+app's call from the copilot's. `mail-replyset-send` and `mail-replyset-preview` take no `replies` and
+are unchanged: their exposure, class, hold and preview are as before.
 
 **Not listed, unchanged:** `mail-token-create`, `mail-token-revoke`, `mail-token-list`,
 `mail-policy-set`, `mail-account-add`, `mail-account-remove`, `mail-sender-screen` and
@@ -303,7 +314,7 @@ command too.
 
 **The registry rule** of `rules.rs` changes from "a command with an approval policy is exposed to
 `cli` only" to: **a command with any approval policy (`Required` or `Conditional`) that is exposed
-to `mcp`, `agent` or `palette` is one of the five, is exposed to `mcp` alone of those three, and
+to `mcp`, `agent` or `palette` is one of the six, is exposed to `mcp` alone of those three, and
 has `ApprovalPolicy::Required`**, which no input can turn off. It is checked when the registry is
 built, as now.
 
@@ -464,7 +475,13 @@ JSON at most 64 KiB:
 - a `partial` set fits while 11·u + s ≤ 189: 17 replies to send with 2 sent are 200 values and fit,
   with 3 sent 201 and do not; a set of M39's 50 replies confirms in Loam only once at most 13 remain;
 - the 64 KiB bound covers the whole canonical JSON, the shared text with it, so no count of replies
-  guarantees a fit: two replies of 32,768 characters do not.
+  guarantees a fit: two replies of 32,768 characters do not;
+- in `mail-replyset-part-preview` (step F7j), u counts the named replies alone and s the replies
+  already sent, and each named reply is 12 values, not 11, since its row carries its id as `reply`
+  so the person sees which replies the send names: 11 + 12·u + s. The set's other unsent replies are
+  not in the preview and cost nothing, so a set of M39's 50 replies is sent in confirmations of at
+  most 15 named replies, fewer as more are sent (15 while at most 9 are sent, 14 while at most 21,
+  13 while at most 33, 12 while at most 45). `mail-replyset-preview`'s rows are as before.
 
 The engine pins these counts against its own output (`tests/replyset_preview.rs`, measured as
 `mounted-approvals.ts` measures), and Loam's kernel pins the shell's side at 200 and 201 values and
@@ -484,6 +501,7 @@ does not cover them (section 7).
 | `mail-draft-show` | `["draft", "revision"]` | Top-level fields as D3 ships them: `draft` (id), `revision`, `state`, `account` (id), `from` (sending address), `answers` (answered message id or null), `recipients` (count), `recipientBasis` (`{ to, cc, bcc }` parallel arrays of `own` / `thread` / `written-to` / `new`, section 8.2), `replyToDiffers`, `authors` (who wrote `recipients`, `subject` and `body`, by kind and token id/name, never a second copy of text), `createdAt`, `updatedAt`, `discardedAt` (when discarded), and `content` (`"trust": "content"`, with `to`, `cc`, `bcc`, `subject` and `body`) |
 | `mail-replyset-show` | `["replyset", "revision"]` | `replyset`: `id`, `revision`, `state`, the account, the shared text in a labelled part, and every reply, each with its id, `recipient` (labelled; stored when the set was made, section 9.4), `text` (labelled), `differs` (whether its text differs from the shared text), `source` (`submitted` or `edited`), the submitter or editor by token id and name, and its `inputs` (section 9.4). The terminal's preview of the send |
 | `mail-replyset-preview` (D175) | `["replyset", "revision"]` | `replyset`: `id`, `revision`, `state`, `from`, a labelled part with the shared text and `alreadySent`, and each reply the send would send with `differs`, `replyToDiffers`, `author`, `authorName` and a labelled part with `to`, `toName`, `subject` and `text`, as "Two ceilings" above gives it; fails as the send would before its hold. The send's preview in Loam |
+| `mail-replyset-part-preview` (step F7j) | `["replyset", "revision", "replies"]` | As `mail-replyset-preview`, for the replies `replies` names alone, each with its id as `reply`; a list that does not name unsent replies of the set is `INVALID_INPUT` ("Name unsent replies of this set, from mail-replyset-show."), and `PREVIEW_TOO_LARGE` carries the list in `details.replies`. `mail-replyset-part-send`'s preview in Loam, for the mail app alone |
 | `mail-unsubscribe-show` (new) | `["message", "digest"]` | `unsubscribe`: `message`, `account`, `method` (`one-click` for an HTTPS post the message declares with `List-Unsubscribe-Post`, or `mail`), the target URL or address in a labelled part, the list's id in a labelled part, and `digest` |
 | `mail-operation-show` | `["operation", "digest"]` | `operation`, `command`, `asked`, `query` (labelled), the proposal (its proposer, generation and times), and `preview` as step D1's third part built it, gaining `digest`; no `items`, `nextCursor` or `refused` |
 | `mail-sender-screen-batch-show` (step F7f) | `["decisions", "digest"]` | `decisions`, in the order asked, each with `sender` (id), `decision`, `current`, `changes` (held messages whose class would change), `written` (as `mail-sender-show` counts it) and a labelled part with the sender's `address` and `name` as written in its mail; and `digest`. At most 19 decisions, as many as Loam's confirmation shows whole (the app's amendment, E3); fails as the batch would before its hold |
@@ -500,7 +518,8 @@ does not cover them (section 7).
 - **Display.** Loam measures each held call's input by AFD's display rules before it shows a
   confirmation. Every released command's input is ids, an integer and a 43-character digest, or,
   for `mail-sender-screen-batch`, at most 19 pairs of a sender's id and a word of at most 9
-  characters and a digest, so it always passes.
+  characters and a digest, or, for `mail-replyset-part-send`'s `replies` (step F7j), at most 50
+  reply ids, so it always passes.
 
 ## 7. Revisions and digests
 
@@ -508,6 +527,7 @@ does not cover them (section 7).
 | --- | --- | --- | --- |
 | `mail-draft-send` | `{ draft, revision }` | The draft's revision | The draft's current `revision` |
 | `mail-replyset-send` | `{ replyset, revision }` | The set's revision | The set's current `revision` |
+| `mail-replyset-part-send` (step F7j) | `{ replyset, revision, replies }` | The set's revision and the unsent replies to send | The set's current `revision`; each named id an unsent reply of the set |
 | `mail-unsubscribe` | `{ message, digest }` | The digest of the target shown | The digest of `{ message, account, method, target }` as `mail-unsubscribe-show` derives it now |
 | `mail-operation-approve` | `{ operation, digest }` | The digest of the proposal | The digest of `{ operation, proposal, proposer, command, asked, query, items }` now, where `items` is the digest of the frozen set's places in order |
 | `mail-sender-screen-batch` (step F7f) | `{ decisions, digest }` | The digest of the batch shown | The digest of `{ decisions }` as `mail-sender-screen-batch-show` derives it now: every decision shown, in order, with its `current`, `changes`, `written` and labelled part. Checked before the hold and again under the same hold of the store as the change, which records all of the decisions or none |
@@ -522,6 +542,14 @@ does not cover them (section 7).
   questions, the person's answers, a reply's text by `mail-replyset-submit` or an edit, a reply
   added or removed), returned by `mail-replyset-show`. Recipients are stored when the set is made,
   so re-deriving a message changes no reply's recipient.
+- **A part send binds its replies** (step F7j; the app's amendment, E2). `replies` is part of
+  `mail-replyset-part-send`'s held input, and the approval token is bound to the command and its
+  whole input, so a send approved for one list cannot send another, the same ids in another order
+  or the whole set, nor a send approved for the whole set a part: each is held again. The list is checked with the revision at each of the
+  three points below, and each send raises the set's revision, so a part send approved before
+  another send, an edit or a settle is `PREVIEW_CHANGED`, and one begun while another send holds
+  the set is `WORK_RUNNING`. A set already sent whole is checked against its revision first, then
+  refused for naming a reply that is not unsent.
 - **Ids are never reused.** A token binds an id with a revision, so a draft or reply set removed and
   another made could otherwise match an old token. Drafts and reply sets take their ids from
   `AUTOINCREMENT` tables, as D3's draft table already does (its migration 15, on
@@ -865,8 +893,8 @@ expose = { agent = true, palette = true, apps = true }
 [apps.mail.commands."mail-sender-screen-batch-show"]
 expose = { agent = true, palette = true, apps = true }
 
-# The five released commands, each with its preview (the fifth, from the app's amendment's E3, for the
-# mail app alone: its `expose` names `apps` and not `agent`).
+# The six released commands, each with its preview (the fifth and sixth, from the app's amendment's E3
+# and E2, for the mail app alone: their `expose` names `apps` and not `agent`).
 [apps.mail.commands."mail-draft-send"]
 expose = { agent = true, apps = true }
 preview = { command = "mail-draft-show", input = ["draft", "revision"] }
@@ -886,6 +914,14 @@ preview = { command = "mail-operation-show", input = ["operation", "digest"] }
 [apps.mail.commands."mail-sender-screen-batch"]
 expose = { apps = true }
 preview = { command = "mail-sender-screen-batch-show", input = ["decisions", "digest"] }
+
+# Part of a reply set, and its preview: which replies go now is the person's choice (E2).
+[apps.mail.commands."mail-replyset-part-send"]
+expose = { apps = true }
+preview = { command = "mail-replyset-part-preview", input = ["replyset", "revision", "replies"] }
+
+[apps.mail.commands."mail-replyset-part-preview"]
+expose = { apps = true }
 
 # The unit's submit, which 7.3 requires the entry to name. Only the composer calls it.
 [apps.mail.commands."mail-replyset-submit"]

@@ -52,7 +52,7 @@ impl ReplySetState {
         }
     }
 
-    fn parse(text: &str) -> Self {
+    pub(super) fn parse(text: &str) -> Self {
         match text {
             "sending" => Self::Sending,
             "partial" => Self::Partial,
@@ -458,6 +458,9 @@ pub enum ReplySetSendRefusal {
     NothingToSend,
     /// Sending account no longer exists.
     AccountNotFound,
+    /// A part send (`replies`) names this id, which is not an unsent reply
+    /// of the set: not one of its replies, or one already sent.
+    NotUnsent(i64),
 }
 
 /// Derives a safe outgoing `Re: ...` subject from a source message's subject.

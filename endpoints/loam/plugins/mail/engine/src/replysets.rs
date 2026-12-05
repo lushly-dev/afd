@@ -1,8 +1,12 @@
 //! Reply sets (steps E3 and F3; the specification's 10.3, section 11, M18
 //! amended and M29; plugin.spec.md sections 6, 7 and 9): `mail-replyset-create`,
 //! `mail-replyset-update`, `mail-replyset-next`, `mail-replyset-submit`,
-//! `mail-replyset-show`, `mail-replyset-preview` (the send's confirmation
-//! preview, D175) and `mail-replyset-send`.
+//! `mail-replyset-show`, `mail-replyset-list` (the app's amendment, E1),
+//! `mail-replyset-preview` (the send's confirmation preview, D175),
+//! `mail-replyset-send`, and the send of part of a set and its preview,
+//! `mail-replyset-part-send` and `mail-replyset-part-preview` (the app's
+//! amendment, E2: commands of their own, which Loam's entry gives the mail
+//! app alone, so the copilot's send is unchanged; M49, A11).
 //!
 //! Each reply's recipient is derived by the engine from its source message's
 //! `From` header at creation and stored with the reply so callers cannot set
@@ -13,6 +17,8 @@
 //! `mail-replyset-send` is destructive and held for approval at the terminal or
 //! through an approver over MCP, bound to the previewed `revision`.
 
+#[path = "replysets_list.rs"]
+mod list;
 #[path = "replysets_preview.rs"]
 mod preview;
 #[path = "replysets_send.rs"]
@@ -20,10 +26,15 @@ mod send;
 #[path = "replysets_units.rs"]
 mod units;
 
+pub use list::list;
 pub use preview::{
-    HEAD_VALUES, REPLY_VALUES, SHELL_MAX_BYTES, SHELL_REPLIES, SHELL_VALUES_MAX, preview,
+    HEAD_VALUES, PART_REPLY_VALUES, REPLY_VALUES, SHELL_MAX_BYTES, SHELL_PART_REPLIES,
+    SHELL_REPLIES, SHELL_VALUES_MAX, part_preview, preview,
 };
-pub use send::{approval_summary, pre_approval_check, send};
+pub use send::{
+    approval_summary, part_approval_summary, part_pre_approval_check, part_send,
+    pre_approval_check, send,
+};
 pub use units::{INSTRUCTIONS_VERSION, UNIT_INSTRUCTIONS, next, submit};
 
 use std::collections::HashSet;
@@ -60,10 +71,18 @@ pub const NEXT: &str = "mail-replyset-next";
 pub const SUBMIT: &str = "mail-replyset-submit";
 /// Command name for previewing a reply set whole.
 pub const SHOW: &str = "mail-replyset-show";
+/// Command name for listing the reply sets (the app's amendment, E1).
+pub const LIST: &str = "mail-replyset-list";
 /// Command name for the send's confirmation preview (D175).
 pub const PREVIEW: &str = "mail-replyset-preview";
 /// Command name for sending a reply set after preview and approval.
 pub const SEND: &str = "mail-replyset-send";
+/// Command name for the confirmation preview of a send of part of a reply
+/// set (the app's amendment, E2).
+pub const PART_PREVIEW: &str = "mail-replyset-part-preview";
+/// Command name for sending part of a reply set, the replies named, after
+/// preview and approval (the app's amendment, E2).
+pub const PART_SEND: &str = "mail-replyset-part-send";
 
 /// Reply-set mutation commands whose results hold content stripped from the
 /// journal (the specification's 13.1).
@@ -103,6 +122,21 @@ pub(super) fn replyset_not_found(id: i64) -> CommandError {
     .with_retryable(false)
 }
 
+/// What a part command suggests (the app's amendment, E2) when its set
+/// changed since the preview: the part preview of the same replies, since the
+/// whole set's preview would show replies the part send does not send, or
+/// refuse for one with no text.
+pub(super) const PART_PREVIEW_AGAIN: &str = "Read it again with mail-replyset-part-preview, naming the same replies, and ask the person again.";
+
+/// `error` as a part command gives it: a `PREVIEW_CHANGED` suggests
+/// [`PART_PREVIEW_AGAIN`]; every other error is unchanged.
+pub(super) fn for_part(mut error: CommandError) -> CommandError {
+    if error.code == "PREVIEW_CHANGED" {
+        error.suggestion = Some(PART_PREVIEW_AGAIN.to_string());
+    }
+    error
+}
+
 pub(super) fn preview_changed(revision: i64) -> CommandError {
     CommandError::new(
         "PREVIEW_CHANGED",
@@ -123,6 +157,20 @@ pub(super) fn preview_too_large() -> CommandError {
     )
     .with_suggestion("Shorten the reply texts or split the replies into smaller reply sets.")
     .with_retryable(false)
+}
+
+/// [`preview_too_large`] for a send of `named` alone (the app's amendment,
+/// E2): the same error, whose `details.replies` echoes the list as the caller
+/// gave it. Without `named` (`mail-replyset-send` and its preview) it is
+/// [`preview_too_large`] unchanged, with no details.
+pub(crate) fn part_preview_too_large(named: Option<&[i64]>) -> CommandError {
+    match named {
+        None => preview_too_large(),
+        Some(named) => preview_too_large().with_details(std::collections::HashMap::from([(
+            "replies".to_string(),
+            json!(named),
+        )])),
+    }
 }
 
 pub(super) fn replyset_incomplete(id: i64, missing: usize) -> CommandError {
@@ -299,6 +347,71 @@ pub(super) fn send_refusal(id: i64, why: ReplySetSendRefusal) -> CommandError {
             "the reply set's account no longer exists",
         )
         .with_suggestion("Run `loam-mail mail-account-list` to see the accounts."),
+        ReplySetSendRefusal::NotUnsent(reply) => *invalid(
+            format!("`replies` names {reply}, which is not an unsent reply of reply set {id}"),
+            NAME_UNSENT,
+        ),
+    }
+}
+
+/// The suggestion for a `replies` that does not name unsent replies of the
+/// set (the app's amendment, E2).
+pub(super) const NAME_UNSENT: &str = "Name unsent replies of this set, from mail-replyset-show.";
+
+/// The replies a part send or its preview names (the app's amendment, E2).
+/// The registry has already refused a call without `replies` or with
+/// anything but a list of whole numbers; an empty list, an id named twice,
+/// or more ids than a set holds is `INVALID_INPUT` here, before the store is
+/// read.
+pub(super) fn named_replies(input: &Value) -> Result<Vec<i64>, Box<CommandError>> {
+    let items = match input.get("replies") {
+        None | Some(Value::Null) => {
+            return Err(invalid("`replies` is required", NAME_UNSENT));
+        }
+        Some(Value::Array(items)) => items,
+        Some(_) => return Err(invalid("`replies` is a list of reply ids", NAME_UNSENT)),
+    };
+    if items.is_empty() {
+        return Err(invalid("`replies` names no reply", NAME_UNSENT));
+    }
+    if items.len() > MOST_REPLIES {
+        return Err(invalid(
+            format!("`replies` names more replies than a reply set holds ({MOST_REPLIES})"),
+            NAME_UNSENT,
+        ));
+    }
+    let mut seen = HashSet::with_capacity(items.len());
+    let mut named = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(id) = item.as_i64() else {
+            return Err(invalid("`replies` is a list of reply ids", NAME_UNSENT));
+        };
+        if !seen.insert(id) {
+            return Err(invalid(
+                format!("`replies` names {id} more than once"),
+                NAME_UNSENT,
+            ));
+        }
+        named.push(id);
+    }
+    Ok(named)
+}
+
+/// The `replies` parameter of the part send and its preview (the app's
+/// amendment, E2), required: a list of whole numbers, so nothing else a
+/// caller writes reaches the journal.
+pub(super) fn replies_parameter(description: &str) -> afd::CommandParameter {
+    afd::CommandParameter {
+        schema: Some(afd::JsonSchema {
+            schema_type: Some(JsonSchemaType::Array),
+            description: Some(description.to_string()),
+            items: Some(Box::new(afd::JsonSchema {
+                schema_type: Some(JsonSchemaType::Integer),
+                ..afd::JsonSchema::default()
+            })),
+            ..afd::JsonSchema::default()
+        }),
+        ..parameter("replies", JsonSchemaType::Array, description, true)
     }
 }
 

@@ -34,3 +34,6 @@ pub mod batch;
 
 #[allow(unreachable_pub)]
 pub mod settle;
+
+#[allow(unreachable_pub)]
+pub mod parts;

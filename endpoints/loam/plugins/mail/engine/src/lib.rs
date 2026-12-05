@@ -25,6 +25,9 @@ pub mod changes;
 mod changes_labels;
 pub mod cli;
 mod cli_gmail;
+mod cli_replyset;
+#[cfg(test)]
+mod cli_replyset_tests;
 mod cli_screen_batch;
 pub mod commands;
 pub mod derive;
@@ -199,8 +202,11 @@ fn register_all(
     registry.register(replysets::next(Arc::clone(engine)))?;
     registry.register(replysets::submit(Arc::clone(engine)))?;
     registry.register(replysets::show(Arc::clone(engine)))?;
+    registry.register(replysets::list(Arc::clone(engine)))?;
     registry.register(replysets::preview(Arc::clone(engine)))?;
     registry.register(replysets::send(Arc::clone(engine)))?;
+    registry.register(replysets::part_preview(Arc::clone(engine)))?;
+    registry.register(replysets::part_send(Arc::clone(engine)))?;
     afd::register_bootstrap_commands(registry)?;
     Ok(())
 }
@@ -292,6 +298,11 @@ fn pre_approval_check(engine: Arc<engine::Engine>) -> afd::CommandMiddleware {
             }
             if name == replysets::SEND
                 && let Some(error) = replysets::pre_approval_check(&engine, &input)
+            {
+                return afd::failure(error);
+            }
+            if name == replysets::PART_SEND
+                && let Some(error) = replysets::part_pre_approval_check(&engine, &input)
             {
                 return afd::failure(error);
             }
