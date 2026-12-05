@@ -197,6 +197,27 @@ describe('rule check history: violet-analyze-snapshot and violet-analyze-trends 
 		},
 	);
 
+	it('reads back a snapshot under an injected clock running ahead of the wall clock (#3932)', async () => {
+		// The host's clock is a day ahead of the wall clock; both commands must read the same now.
+		const injected = Date.parse('2026-10-05T12:00:00.000Z');
+		vi.spyOn(Date, 'now').mockReturnValue(injected - 24 * 60 * 60 * 1000);
+		const clocked: CommandContext = { ...context, now: () => injected };
+		const taken = await analyzeSnapshotCommand.handler({}, clocked);
+		expect(taken.success, JSON.stringify(taken.error)).toBe(true);
+
+		const result = await analyzeTrendsCommand.handler(
+			{ since: '2d', includeViolations: false },
+			clocked,
+		);
+		expect(result.data?.summary.history?.days, JSON.stringify(result.data?.summary)).toBe(1);
+		expect(result.data?.days.map((day) => day.date)).toEqual([
+			'2026-10-03',
+			'2026-10-04',
+			'2026-10-05',
+		]);
+		expect(result.data?.days.at(-1)?.recorded?.takenAt).toBe('2026-10-05T12:00:00.000Z');
+	});
+
 	it('cuts snapshots of a wider scope to the subtree, and skips other subtrees', async () => {
 		await override('azure', 'color.text.primary', '#C8C6C4');
 		await override('xbox', 'spacing.md', '18px');

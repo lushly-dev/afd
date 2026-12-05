@@ -200,7 +200,8 @@ export const VIOLET_COMMAND_OVERRIDES: Record<string, CommandCliOverride> = {
 		fields: {
 			nodeId: { short: '-n', alias: '--node' },
 			tokenId: { short: '-t', alias: '--token' },
-			fromNode: { short: '-f', alias: '--from' },
+			// No --from alias: it is the global option that reads token files (#3820)
+			fromNode: { short: '-f' },
 			asTokenId: { short: '-a', alias: '--as' },
 			reason: { short: '-r' },
 		},
@@ -564,8 +565,33 @@ export function createCLI(skipInit = false): Command {
 		.option('--agent', 'Agent-optimized output (JSON, no colors)');
 
 	// --service sends commands to a service, so a local database option alongside it is a mistake
-	program.hook('preAction', () => {
+	program.hook('preAction', (_program, actionCommand) => {
 		const opts = program.opts<GlobalCliOptions>();
+		// token copy's --from alias was dropped because the global --from captured it (#3820). Its
+		// old users land here with a --from value and no source node: tell them the new flag.
+		if (
+			actionCommand.name() === 'copy' &&
+			actionCommand.parent?.name() === 'token' &&
+			actionCommand.opts().fromNode === undefined &&
+			// Commander keeps the parsed argv as rawArgs but leaves it out of its types
+			fromAfterSubcommand(
+				(program as unknown as { rawArgs?: string[] }).rawArgs ?? [],
+				'token',
+				'copy',
+			)
+		) {
+			outputResult(
+				failure({
+					code: 'INVALID_INPUT',
+					message:
+						"--from is the global option that reads token files from a directory; it does not name token copy's source node",
+					suggestion:
+						'Name the node to copy from with --from-node <node> (or -f <node>) instead of --from',
+				}),
+				opts,
+			);
+			return;
+		}
 		const conflict =
 			opts.service !== undefined
 				? (['memory', 'from', 'db'] as const).find(
@@ -1102,6 +1128,14 @@ function failFromFiles(result: CommandResult<unknown>, options: GlobalCliOptions
 		console.error(formatOutput(result));
 	}
 	process.exit(1);
+}
+
+/** Whether a --from flag follows `<group> <name>` on the command line, where the dropped alias sat */
+function fromAfterSubcommand(rawArgs: readonly string[], group: string, name: string): boolean {
+	const at = rawArgs.findIndex((arg, index) => arg === group && rawArgs[index + 1] === name);
+	return (
+		at >= 0 && rawArgs.slice(at + 2).some((arg) => arg === '--from' || arg.startsWith('--from='))
+	);
 }
 
 function getDefaultDbPath(): string {

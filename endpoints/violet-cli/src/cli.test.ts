@@ -1230,6 +1230,53 @@ describe('CLI behaviour', () => {
 		}, 180_000);
 	});
 
+	describe('token copy (#3820)', () => {
+		it('copies with --from-node and -f', async () => {
+			await run('call', 'node.create', '-i', JSON.stringify({ id: 'n2', name: 'N2' }));
+			await run('--json', 'token', 'copy', '-n', 'n2', '-t', 'color.primary', '--from-node', 'n1');
+			await run('--json', 'token', 'copy', '-n', 'n2', '-t', 'color.secondary', '-f', 'n1');
+			const results = logs.slice(-2).map((line) => JSON.parse(line));
+			expect(results.map((result) => result.success)).toEqual([true, true]);
+		});
+
+		it('tells a user of the dropped --from alias to use --from-node', async () => {
+			await expect(
+				run('--json', 'token', 'copy', '-n', 'n1', '-t', 'color.primary', '--from', tmpDir),
+			).rejects.toThrow('process.exit(1)');
+			expect(JSON.parse(logs.join('\n')).error).toMatchObject({
+				code: 'INVALID_INPUT',
+				suggestion: expect.stringContaining('--from-node'),
+			});
+		});
+
+		it('leaves a global --from before the command to the persistent-database refusal', async () => {
+			await expect(
+				run('--json', '--from', tmpDir, 'token', 'copy', '-n', 'n1', '-t', 'color.primary'),
+			).rejects.toThrow('process.exit(1)');
+			expect(JSON.parse(logs.join('\n')).error.code).toBe('MUTATION_REQUIRES_PERSISTENT_DATABASE');
+		});
+
+		it('names --from-node before the --service conflict', async () => {
+			await expect(
+				run(
+					'--json',
+					'--service',
+					'http://127.0.0.1:9',
+					'token',
+					'copy',
+					'-n',
+					'n1',
+					'-t',
+					'color.primary',
+					'--from',
+					'n2',
+				),
+			).rejects.toThrow('process.exit(1)');
+			expect(logs).toHaveLength(1);
+			expect(JSON.parse(logs[0]).error.suggestion).toContain('--from-node');
+		});
+	});
+
 	describe('audit', () => {
 		it('lists a node’s history with per-day counts and paging', async () => {
 			await run('node', 'create', '--name', 'global');

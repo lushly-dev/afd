@@ -394,13 +394,16 @@ describe('violet --service', () => {
 		expect(requests).toEqual([]);
 	});
 
-	it("gives no command an option of the same name, so a command's own flag never selects the service", () => {
+	it("gives no command an option named like a global one, so a command's own flag is never captured (#3820)", () => {
 		const program = createCLI(true);
+		const globals = new Set(program.options.map((option) => option.long));
+		expect(globals).toContain('--from');
+		expect(globals).toContain('--service');
 		const clashes: string[] = [];
 		const walk = (command: typeof program, path: string[]) => {
 			for (const sub of command.commands) {
 				for (const option of sub.options) {
-					if (option.long === '--service' || option.long === '--api-key-file') {
+					if (option.long && globals.has(option.long)) {
 						clashes.push(`${[...path, sub.name()].join(' ')} ${option.long}`);
 					}
 				}
