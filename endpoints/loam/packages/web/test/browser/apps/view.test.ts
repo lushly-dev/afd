@@ -4,7 +4,7 @@
  */
 import { createSocket } from 'node:dgram';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { McpUiInitializeResultSchema } from '@modelcontextprotocol/ext-apps';
 import type { Browser, Frame, Page } from 'playwright';
@@ -705,6 +705,21 @@ describe('P2-E13: E2: what a hostile view can reach', () => {
 		try {
 			const open = await gathers("default-src 'none'");
 			const blocked = await gathers("default-src 'none'; webrtc 'block'");
+			// A Loam OS machine has only loopback (#4104): there, Chromium 159 and Firefox 159 gather nothing with or
+			// without the directive, so this probe cannot tell them apart. The check below runs wherever a non-loopback
+			// address exists (CI's runners, a developer's machine); Firefox also needs a default route there, as #4104
+			// records. Both runs must still read `none` here: an engine that gathers on loopback alone fails this, so the
+			// branch goes once it is not needed.
+			const onlyLoopback = Object.values(networkInterfaces()).every((addresses) =>
+				(addresses ?? []).every((address) => address.internal)
+			);
+			if (onlyLoopback) {
+				const read = (value: string) =>
+					`${ENGINE} read ${value} with only loopback, expected none; if it gathered, remove this branch (#4104)`;
+				expect(open, read(open)).toBe('none');
+				expect(blocked, read(blocked)).toBe('none');
+				return;
+			}
 			// Without the directive ICE gathers, so an engine that honours it shows as a difference, not as two blanks.
 			expect(open).toBe('gathered');
 			expect(
