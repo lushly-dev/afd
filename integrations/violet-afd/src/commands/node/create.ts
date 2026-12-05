@@ -8,7 +8,13 @@ import {
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
-import { collectRefs, nodeNotFoundForScope, resolveBoundScope } from '../node-scope.js';
+import {
+	boundNodeIdPrefix,
+	collectRefs,
+	nodeNotFoundForScope,
+	refuseOutsideBoundNamespace,
+	resolveBoundScope,
+} from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 import { VIOLET_EXPOSE } from '../registry.js';
 import { checkDeprecationPlan } from './deprecation.js';
@@ -92,8 +98,22 @@ export const nodeCreateCommand: CommandDefinition<typeof InputSchema, Output> = 
 			parentId = input.parentId ?? bound.rootId;
 		}
 
-		// Generate ID if not provided
-		const nodeId = input.id || generateNodeId(input.name);
+		// Generate ID if not provided; a bound key's ids live under its node's prefix (#3858)
+		const generated = input.id ? '' : generateNodeId(input.name);
+		if (bound && !input.id && !generated) {
+			return failure({
+				code: ErrorCodes.VALIDATION_ERROR,
+				message: `No node id can be made from the name '${input.name}'`,
+				suggestion: `Give a name with letters or digits, or an id that starts with '${boundNodeIdPrefix(bound.rootId)}'`,
+				retryable: false,
+			});
+		}
+		const nodeId =
+			input.id || (bound ? `${boundNodeIdPrefix(bound.rootId)}${generated}` : generated);
+		if (bound) {
+			const outside = refuseOutsideBoundNamespace(nodeId, bound);
+			if (outside) return outside;
+		}
 
 		// Check if node already exists
 		const existing = await db.getNode(nodeId);

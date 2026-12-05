@@ -19,7 +19,13 @@ import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { findDuplicateConstraintIds, validateConstraintSemantics } from '../constraints/set.js';
 import { nodeCreateCommand } from '../node/create.js';
-import { type ResolvedBoundScope, nodeNotFoundForScope, resolveBoundScope } from '../node-scope.js';
+import {
+	type ResolvedBoundScope,
+	boundNodeIdPrefix,
+	nodeNotFoundForScope,
+	refuseOutsideBoundNamespace,
+	resolveBoundScope,
+} from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 import { VIOLET_EXPOSE } from '../registry.js';
 import {
@@ -108,6 +114,8 @@ type Output = z.infer<typeof OutputSchema>;
 
 interface PlannedNode {
 	id: string;
+	/** True when the file set its id under `$extensions`, which wins over the file name */
+	idFromExtension: boolean;
 	parentId: string | null;
 	/** True when the file explicitly set `"parent": null` (as opposed to omitting `parent`). */
 	explicitNullParent: boolean;
@@ -286,6 +294,7 @@ function planNodes(files: Array<{ name: string; content: string }>): Map<string,
 
 		planned.set(id, {
 			id,
+			idFromExtension: extension.data.node !== undefined,
 			parentId: extension.data.parent ?? null,
 			explicitNullParent: extension.data.parent === null,
 			type: extension.data.type,
@@ -373,6 +382,20 @@ function checkPlannedNodesInBoundScope(
 				code: ErrorCodes.OPERATION_NOT_ALLOWED,
 				message: `A key bound to node '${bound.rootId}' cannot import root node '${node.id}' outside its branch`,
 				suggestion: `Set $extensions["${VIOLET_EXTENSION_KEY}"].parent to '${bound.rootId}' or one of its descendants`,
+			});
+		}
+		// Before the id is looked up, so the answer never depends on another branch's ids (#3858).
+		// An import takes an omitted id from the file name as it is, so the advice names both places.
+		const outside = refuseOutsideBoundNamespace(node.id, bound)?.error;
+		if (outside) {
+			const prefix = boundNodeIdPrefix(bound.rootId);
+			const local = node.id.startsWith(prefix) ? 'web' : node.id;
+			throw new TreeImportError({
+				code: outside.code,
+				message: `'${node.file}': ${outside.message}`,
+				suggestion: node.idFromExtension
+					? `Set $extensions["${VIOLET_EXTENSION_KEY}"].node in '${node.file}' to '${prefix}${local}'`
+					: `Name the file '${prefix}${local}.tokens.json', or set $extensions["${VIOLET_EXTENSION_KEY}"].node in it to '${prefix}${local}'`,
 			});
 		}
 		// Match violet-node-create: an omitted parent defaults to the bound key's root node

@@ -642,16 +642,16 @@ describe('violet-import-tree command', () => {
 			{
 				files: [
 					file(
-						'client-a-default-parent.json',
+						'client-a.default-parent.json',
 						{ color: { dp: { $value: '#102030', $type: 'color' } } },
-						{ node: 'client-a-default-parent' },
+						{ node: 'client-a.default-parent' },
 					),
 				],
 			},
 			boundCtx,
 		);
 		expect(imported.success).toBe(true);
-		expect((await localDb.getNode('client-a-default-parent'))?.parentId).toBe('client-a');
+		expect((await localDb.getNode('client-a.default-parent'))?.parentId).toBe('client-a');
 
 		const explicitRoot = await registry.execute(
 			'violet-import-tree',
