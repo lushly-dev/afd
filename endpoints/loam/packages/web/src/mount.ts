@@ -7,7 +7,9 @@
  * On the hosted lane the route is the hosted relay (phase 6 specification, 8.1). **A body's code is read only from an
  * answer that carries `Loam-Relay-Refusal: 1`**, which the relay sets on its own refusals and never passes from an
  * instance, so an instance's error can neither trigger a session refresh nor choose the kernel's code: an instance's
- * `401 {"code":"UNAUTHORIZED"}` stays `MOUNT_UNAUTHORIZED`, as phase 1 reads every 401 and 403.
+ * `401 {"code":"UNAUTHORIZED"}` stays `MOUNT_UNAUTHORIZED`, as phase 1 reads every 401 and 403. **The mark is read only
+ * on the hosted lane** (#3837): a static deployment has no relay the page can verify, and behind a deployer's own proxy
+ * an instance could set the mark and choose a code, so there every answer is read as phase 1 reads it.
  */
 
 import {
@@ -21,10 +23,11 @@ import {
 	isJSONRPCResultResponse,
 	parseJSONRPCMessage,
 } from '@modelcontextprotocol/client';
+import type { DesktopInvoke } from './desktop-ipc.js';
+import { createDesktopMountTransport } from './mount-desktop.js';
 import { collectListedTools, PLAIN_MCP_TRANSPORT_LIMITS } from './mount-list-tools.js';
 
-export { createDesktopMountTransport } from './mount-desktop.js';
-export { PLAIN_MCP_TRANSPORT_LIMITS };
+export { createDesktopMountTransport, PLAIN_MCP_TRANSPORT_LIMITS };
 
 /** More than a `CommandResult` needs, and the journal keeps 256 KiB of one (7.6). */
 export const RESPONSE_MAX_BYTES = 4 * 1024 * 1024;
@@ -296,20 +299,39 @@ function cutCode(error: { data?: unknown }): MountFailureCode | undefined {
 }
 
 /**
- * Every request of the transport. A server is untrusted, and the SDK reads each response whole, and after
- * `initialize` holds an event stream open with no deadline: a server could fill the tab's memory with no
- * person or command asking. So nothing reads past the limit, and phase 1, which uses no server push, opens
- * no such stream: 405 is how a server says it has none, and the SDK goes on without it (9.9). An answer the relay
- * marked as its own refusal is thrown as its code (8.1); its `message` and `suggestion` are never read. A
- * call's event stream that ends without its response fails the call at once ({@link watchStream}).
+ * Every request of the transport on a static deployment. A server is untrusted, and the SDK reads each response
+ * whole, and after `initialize` holds an event stream open with no deadline: a server could fill the tab's memory
+ * with no person or command asking. So nothing reads past the limit, and phase 1, which uses no server push, opens
+ * no such stream: 405 is how a server says it has none, and the SDK goes on without it (9.9). A call's event stream
+ * that ends without its response fails the call at once ({@link watchStream}). The relay's mark is not read here: no
+ * relay serves a static deployment, so a marked answer is an instance's or a proxy's, read as phase 1 reads it (#3837).
  */
-export async function boundedFetch(
+export function boundedFetch(
 	input: Parameters<typeof fetch>[0],
 	init?: Parameters<typeof fetch>[1]
 ): Promise<Response> {
+	return fetchBounded(input, init, false);
+}
+
+/**
+ * {@link boundedFetch} on the hosted lane, whose route is `loam-host`'s relay (8.1): an answer the relay marked as its
+ * own refusal is thrown as its code; its `message` and `suggestion` are never read.
+ */
+export function relayFetch(
+	input: Parameters<typeof fetch>[0],
+	init?: Parameters<typeof fetch>[1]
+): Promise<Response> {
+	return fetchBounded(input, init, true);
+}
+
+async function fetchBounded(
+	input: Parameters<typeof fetch>[0],
+	init: Parameters<typeof fetch>[1] | undefined,
+	relay: boolean
+): Promise<Response> {
 	if ((init?.method ?? 'GET').toUpperCase() === 'GET') return new Response(null, { status: 405 });
 	const response = await fetch(input, init);
-	if (response.headers.get(RELAY_REFUSAL) === '1') throw await markedRefusal(response);
+	if (relay && response.headers.get(RELAY_REFUSAL) === '1') throw await markedRefusal(response);
 	if (!response.body) return response;
 	const id = callIdOf(init?.body);
 	const type = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
@@ -339,6 +361,9 @@ const CLIENT = {
 	rawToolsList: true,
 	fetch: boundedFetch,
 } as const;
+
+/** The hosted lane's client: the same, reading the relay's mark. */
+const RELAY_CLIENT = { ...CLIENT, fetch: relayFetch } as const;
 
 /** A refusal that says only its code. */
 class MountRefusal extends Error {
@@ -383,10 +408,12 @@ export function refusalOf(cause: unknown): MountRefusal {
 
 export interface MountTransportOptions {
 	/**
-	 * Phase 3's 4.3 refresh at once, the one `server-call.ts`'s 401 also runs: called when the relay itself refuses the
-	 * session (`401` `UNAUTHORIZED` or `AGENT_CANNOT_SIGN_IN` under its mark), never on an instance's own answer.
+	 * Set only when the deployment is hosted, so the route is `loam-host`'s relay (8.1): its mark is read, and this, phase
+	 * 3's 4.3 refresh at once (the one `server-call.ts`'s 401 also runs), is called when the relay itself refuses the
+	 * session (`401` `UNAUTHORIZED` or `AGENT_CANNOT_SIGN_IN` under its mark), never on an instance's own answer. Unset,
+	 * as on a static deployment, a marked answer is read as an instance's and nothing is refreshed (#3837).
 	 */
-	refreshSession?: () => void;
+	relay?: (() => void) | false | undefined;
 }
 
 type TransportClass = new (
@@ -399,7 +426,7 @@ export function createMountTransport(
 	Transport: TransportClass = StreamableHttpTransport,
 	options: MountTransportOptions = {}
 ): MountTransport {
-	const transport = new Transport(url, CLIENT);
+	const transport = new Transport(url, options.relay ? RELAY_CLIENT : CLIENT);
 	let id = 0;
 	/** The relay ended this session (`MOUNT_SESSION_UNKNOWN`): the next request connects again before it sends (8.1, 16). */
 	let reconnect = false;
@@ -408,7 +435,7 @@ export function createMountTransport(
 	function refused(cause: unknown): MountRefusal {
 		const refusal = refusalOf(cause);
 		if (refusal.code === 'UNAUTHORIZED' || refusal.code === 'AGENT_CANNOT_SIGN_IN') {
-			options.refreshSession?.();
+			if (options.relay) options.relay();
 		} else if (refusal.code === 'MOUNT_SESSION_UNKNOWN') {
 			// The SDK does not start a new session by itself, so the transport is closed and the next call reconnects.
 			transport.disconnect();
@@ -509,5 +536,22 @@ export function createMountTransport(
 			transport.disconnect();
 			return Promise.resolve();
 		},
+	};
+}
+
+/**
+ * The chunk's two transports as stage B's port calls them, built here rather than in first paint: a web transport given
+ * the relay's session refresh only when `loam-host` serves the deployment (#3837), and the desktop's given the captured
+ * IPC, when the page has one.
+ */
+export function mountPorts(refresh: () => void, invoke?: DesktopInvoke | null) {
+	return {
+		createMountTransport: (url: string, relayed?: boolean) =>
+			createMountTransport(url, undefined, { relay: relayed && refresh }),
+		createDesktopMountTransport: (instance: string, options?: { era?: 'modern' }) =>
+			createDesktopMountTransport(
+				instance,
+				invoke === undefined ? options : { ...options, invoke }
+			),
 	};
 }

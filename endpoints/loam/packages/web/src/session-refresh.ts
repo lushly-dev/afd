@@ -18,19 +18,9 @@ export function createSessionRefresh(base: string, desktopInvoke?: DesktopInvoke
 		use(probed: { refreshSession(): void }) {
 			provider = probed;
 		},
-		/** The `mount` chunk, its transport given the refresh: what stage B's reader loads. */
+		/** The `mount` chunk's transports, the relay's given the refresh: what stage B's reader loads. */
 		async mountChunk() {
-			const chunk = await import('./mount.js');
-			return {
-				...chunk,
-				createMountTransport: (url: string) =>
-					chunk.createMountTransport(url, undefined, { refreshSession }),
-				createDesktopMountTransport: (instance: string, options?: { era?: 'modern' }) =>
-					chunk.createDesktopMountTransport(
-						instance,
-						desktopInvoke === undefined ? options : { ...options, invoke: desktopInvoke }
-					),
-			};
+			return (await import('./mount.js')).mountPorts(refreshSession, desktopInvoke);
 		},
 		/**
 		 * The identity ports, and in a hosted deployment the two transports' ports, each chunk loaded on its first call:

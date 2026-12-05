@@ -6,7 +6,12 @@ import { RELAY_APPROVER_PROTOCOL, webPorts } from './ports.js';
 const noMount = () => Promise.reject(new Error('not asked'));
 
 /** What the port's transport says it connected as, for an entry, on a hosted deployment or another web host. */
-async function connected(hosted: boolean, approvals: string | undefined, version = '2026-07-28') {
+async function connected(
+	hosted: boolean,
+	approvals: string | undefined,
+	version = '2026-07-28',
+	relayed: unknown[] = []
+) {
 	const transport = {
 		connect: async () => ({ protocolVersion: version }),
 		callTool: async () => ({ structuredContent: { success: true } }),
@@ -17,7 +22,10 @@ async function connected(hosted: boolean, approvals: string | undefined, version
 		null,
 		noMount,
 		async () => ({
-			createMountTransport: () => transport,
+			createMountTransport: (_url: string, flag?: boolean) => {
+				relayed.push(flag);
+				return transport;
+			},
 			createDesktopMountTransport: noMount as never,
 		}),
 		false,
@@ -45,5 +53,14 @@ describe("#3571: the web lane's word that it carries an approval (phase 5, 7.2)"
 		expect(await connected(true, 'none')).toEqual({ protocolVersion: '2026-07-28' });
 		expect(await connected(true, undefined)).toEqual({ protocolVersion: '2026-07-28' });
 		expect(await connected(true, 'shell', '2025-11-25')).toEqual({ protocolVersion: '2025-11-25' });
+	});
+});
+
+describe("#3837: the mount transport reads the relay's mark only on a hosted deployment", () => {
+	it('tells the mount chunk the route is the relay on a hosted deployment, and not on another web host', async () => {
+		const relayed: unknown[] = [];
+		await connected(true, undefined, '2026-07-28', relayed);
+		await connected(false, undefined, '2026-07-28', relayed);
+		expect(relayed).toEqual([true, false]);
 	});
 });

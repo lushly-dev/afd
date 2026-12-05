@@ -26,6 +26,7 @@ import {
 	type DevPorts,
 	ensureAuthSecret,
 	ensureCertificate,
+	localhostV6Taken,
 	readDevPorts,
 	writeDevPorts,
 	writePrivate,
@@ -94,32 +95,40 @@ export interface DevProfile {
 /** Where a port the profile must have came from: `dev.json`, or `--port`. */
 type PortSource = { recorded: string } | 'flag';
 
-function portTaken(port: number, which: string, source: PortSource): HostError {
+function portTaken(port: number, which: string, source: PortSource, v6 = false): HostError {
+	const where = v6
+		? ` on \`[::1]\`, where a browser may resolve \`localhost\`, by another process`
+		: '';
 	return new HostError([
 		source === 'flag'
 			? {
 					code: 'HOST_PORT_TAKEN',
 					key: '--port',
-					message: `Port ${port}, which \`--port\` names for the ${which}, is in use.`,
+					message: `Port ${port}, which \`--port\` names for the ${which}, is in use${where}.`,
 					suggestion: 'Free the port, or name another with `--port`, or `0` for a free one.',
 				}
 			: {
 					code: 'HOST_PORT_TAKEN',
 					key: source.recorded,
-					message: `Port ${port}, which \`dev.json\` records for the ${which}, is in use.`,
+					message: `Port ${port}, which \`dev.json\` records for the ${which}, is in use${where}.`,
 					suggestion:
 						'Free the port, or remove `dev.json` and accept a new origin, which passkeys and the provider bind to.',
 				},
 	]);
 }
 
+/**
+ * Binds `server` on `127.0.0.1`. `localhost` marks the shell, whose origin is `https://localhost:<port>`: its port
+ * must also be free on `[::1]`, which a browser may resolve `localhost` to, or the profile refuses to start (#3828).
+ */
 async function bindRecorded(
 	server: Server,
 	port: number,
 	source: PortSource | null,
-	which: string
+	which: string,
+	localhost = false
 ): Promise<number> {
-	if (port === 0 && source === null) return bindFreeDevPort(server);
+	if (port === 0 && source === null) return bindFreeDevPort(server, { localhost });
 	try {
 		await bindServer(server, '127.0.0.1', port);
 	} catch (cause) {
@@ -127,7 +136,11 @@ async function bindRecorded(
 			throw portTaken(port, which, source);
 		throw cause;
 	}
-	return (server.address() as AddressInfo).port;
+	const bound = (server.address() as AddressInfo).port;
+	// The caller closes the bound server on a refusal, as it does for every one after a bind.
+	if (localhost && (await localhostV6Taken(bound)))
+		throw portTaken(bound, which, source ?? 'flag', true);
+	return bound;
 }
 
 /**
@@ -235,7 +248,8 @@ export async function runDev(options: DevOptions): Promise<DevProfile> {
 			shell,
 			recorded?.port ?? options.port ?? 0,
 			recorded ? recordedAt : options.port ? 'flag' : null,
-			'shell'
+			'shell',
+			true
 		);
 		let sandboxPort: number | undefined;
 		let sandbox: Server | undefined;
