@@ -92,6 +92,9 @@ import type {
  */
 export type KernelInterface = 'palette' | 'agent' | 'apps' | 'mcp';
 
+/** `CallOptions.onLabels` on the call's context, which `copilot/taint.ts` reads by `Symbol.for` (5.1, #4181). */
+const LABEL_SINK = Symbol.for('dev.loam/label-sink');
+
 /** Suggestion for a refused name (phase 0 specification, 6.1). */
 export const COMMAND_NAME_SUGGESTION = 'Rename it domain-action, e.g. reports-create';
 
@@ -1133,6 +1136,10 @@ export async function createKernelParts(
 				(asked === 'workspace' ? { workspace: workspace.id } : asked) ??
 				scope.active(),
 		};
+		// A call that asks for its result's labels (5.1, #4181): the copilot's gate tells them of an outside agent's
+		// top-level call alone, never of an app's or a nested one.
+		if (callOptions.onLabels)
+			(context as unknown as Record<symbol, unknown>)[LABEL_SINK] = callOptions.onLabels;
 		if (gated) {
 			(context as unknown as Record<symbol, unknown>)[KERNEL_OWN] = own;
 			if (principal) context.principal = principal;
