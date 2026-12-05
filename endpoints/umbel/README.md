@@ -721,8 +721,10 @@ A hosted Umbel (`auth.mode = "oauth"`, configuration version 5 or later) checks 
 access token from the sign-in providers you list under `[auth.issuers.<alias>]`, and proves a
 person on its person page through each namespace's `person` login. The
 [first hosted install guide](docs/first-hosted-install.md) takes one machine from nothing to a
-hosted workspace that passes `umbel workspace doctor`; its live sign-in and team steps wait for
-step G2.
+hosted workspace that passes `umbel workspace doctor`, signs a small team in with a provider preset
+and connects each person's agent; it was run on the first preview release, `0.1.0-preview.0`, with a
+throwaway Better Auth 1.8 beta (so the preset is still provisional) and agents built on the MCP SDK's OAuth
+client rather than an off-the-shelf harness.
 
 Which provider you use is yours to choose. By default an issuer's JWT access tokens must follow
 RFC 9068, and a person login must report one of the `acr` classes you configure with a
