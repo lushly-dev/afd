@@ -26,9 +26,12 @@ Epic: [#3622](https://github.com/lushly-dev/afd/issues/3622). File new work for 
     [run 47436568898](https://github.com/lushly-dev/afd/actions/runs/47436568898) green, [#3625](https://github.com/lushly-dev/afd/issues/3625)).
     R2's check repeated 2026-12-05 on the published binary: checksum and attestation verified, and in a clean `ubuntu:24.04`
     container with no Rust toolchain `--version` prints `umbel-first-party 0.1.0-preview.0`, and `init` then `workspace doctor` is healthy
-    (41 checks pass). Not yet done: the same check on the pulled image, since an anonymous pull of
-    `ghcr.io/lushly-dev/umbel-first-party` is refused (the package is not public; the owner's setting, the release
-    specification's [section 5.2, item 3](first-hosted-release.spec.md#52-what-release-approval-needs-checked-against-the-repository)).
+    (41 checks pass). The same check on the pulled image, 2026-12-05, after the owner made the package public: an
+    anonymous `docker pull ghcr.io/lushly-dev/umbel-first-party:0.1.0-preview.0` (digest
+    `sha256:1ec0b541fa97f4973b139965093a025661103402c7c707382924c5b035bf02e7`), `gh attestation verify` passing for the
+    image and the tarball (signer `publish-umbel.yml` at `refs/tags/umbel-v0.1.0-preview.0`), `--version` printing
+    `umbel-first-party 0.1.0-preview.0`, and `init` then `workspace doctor` healthy on a fresh volume, with and without
+    `--workspace`. [#3625](https://github.com/lushly-dev/afd/issues/3625)'s "done when" holds.
 
   - I1, the configuration for several people: merged 2026-12-01 in [#3725](https://github.com/lushly-dev/afd/pull/3725) ([Ideas specification](plugins/ideas/spec.md#amendments-from-step-i1), [#3627](https://github.com/lushly-dev/afd/issues/3627)); owner approved I1-1b on 2026-12-01.
 
@@ -41,8 +44,12 @@ Epic: [#3622](https://github.com/lushly-dev/afd/issues/3622). File new work for 
 
   - G1, the guide against a build from source: merged 2026-12-01 in [#3725](https://github.com/lushly-dev/afd/pull/3725) ([first-hosted-install.md](first-hosted-install.md), [#3626](https://github.com/lushly-dev/afd/issues/3626)); all non-provider commands for items 1, 2, 5, 6 and 8 executed against a debug build of `umbel-first-party` from `main` (`2213fc75d`) with outputs quoted and live-provider items marked not yet run for G2.
 
-  - G2, the guide against the release and the presets: not started
-    ([#3626](https://github.com/lushly-dev/afd/issues/3626)).
+  - G2, the guide against the release and the presets: run 2026-12-05 against `umbel-v0.1.0-preview.0` and a
+    throwaway Better Auth 1.8.0-beta.12 with two made-up people
+    ([first-hosted-install.md](first-hosted-install.md#verification-status-2026-12-05-step-g2),
+    [#3626](https://github.com/lushly-dev/afd/issues/3626)). Items 3, 4, 7 and 9 written and run; items 1, 2 (in-process TLS) and 5 run
+    again on the release, and item 6's backup inside item 7; item 6's restore and item 8 not run again. On a beta, not a released 1.8 (F5's row), so `better-auth` stays provisional. Found
+    [#4217](https://github.com/lushly-dev/afd/issues/4217) (`stores.lag` on an Ideas-only workspace).
 
   - X, the exit walk: not started ([#3626](https://github.com/lushly-dev/afd/issues/3626),
     [#3622](https://github.com/lushly-dev/afd/issues/3622)).
@@ -277,6 +284,13 @@ and F2 and F5 were found while writing this plan.
 | F4 | A private idea in a shared space now, or two spaces a person for now | Not now: leave [#3628](https://github.com/lushly-dev/afd/issues/3628) deferred and decide after a team has used a shared space | It is not needed for the outcome, it reopens a slice closed as not planned ([#2013](https://github.com/lushly-dev/afd/issues/2013)), and a leak here is a privacy defect, so it wants its own specification | I3 only |
 | F5 | Which provider the first team signs in with, and so which the guide and the exit walk use; and which harnesses the walk connects | Better Auth, if a released version reports `acr` and `amr` by then; otherwise the provider the team already has. The harnesses the team uses daily, one of them shown end to end in the guide | `better-auth` keeps today's standard rule, so logins are `verified` and nothing is loosened; `entra` logins are `declared` and need I1's second answer. Not checked since 2026-11-12: whether Better Auth 1.8 has left beta | G2, X; which preset's confirmation is on the path |
 
+**F5, amended 2026-12-04 by the owner** (relayed from the epic's other session): "We don't use Entra, we should use
+better auth", and a simple test now rather than a real install. Better Auth's released 1.7.29 has no
+`authenticationContext` and sets the ID token's `acr` to `"0"`, so G2 and X run on **Better Auth 1.8.0-beta.12**, a
+throwaway local server with made-up people and passkeys on a virtual authenticator, thrown away afterwards. The
+departure from "a released version" is the owner's; `better-auth` stays provisional until a released 1.8 is seen.
+The harness is the MCP TypeScript SDK's OAuth client driving each person's agent; no off-the-shelf harness was run.
+
 ## What this plan found that the issues did not say
 
 As the issues stood when this plan was written, 2026-11-30. Each finding has since gone into its issue, a step
@@ -326,4 +340,6 @@ of this plan or D234; the [Follow-ups](#follow-ups) record the issue edits.
 | 2026-11-30 | This plan | The epic's body says it has no plan document of its own and links STATUS.md; [epics.md](../../../.claude/skills/triage-issues/references/epics.md) has the body link the plan | Done 2026-11-30: [#3622](https://github.com/lushly-dev/afd/issues/3622)'s body links this plan |
 | 2026-11-30 | This plan's review | `better-auth`'s confirmation against a real deployment has no step in the auth profiles specification, where `entra`'s is step E | Raised by S0 in the auth profiles specification's follow-ups; operator work shared with [#2007](https://github.com/lushly-dev/afd/issues/2007) |
 | 2026-11-30 | This plan | The six sub-issues are `status:triage`. I1 and G1 need no decision; S0 needs the owner's answer on the configuration version to exit; R1 needs F1 to F3 | F1 to F3 were decided 2026-11-30 (D234), so R1 waits on no decision. Triaged 2026-11-30: #3624, #3625, #3626 and #3627 planned; #3623 deferred as blocked on S0; #3628 deferred for the owner's later decision (F4). S0's version question was answered 2026-11-30 (D236) |
-| 2026-12-05 | Step R3's check | The GHCR package `umbel-first-party` refuses an anonymous pull, so a deployer cannot pull the image and R3's image check cannot run | Open: the owner sets the package public and links it to `lushly-dev/afd`; then the image check runs and R3's line records it |
+| 2026-12-05 | Step R3's check | The GHCR package `umbel-first-party` refuses an anonymous pull, so a deployer cannot pull the image and R3's image check cannot run | Done 2026-12-05: the owner allowed public packages in the organization's package settings, then made the package public, which its page under the repository shows linked to `lushly-dev/afd` (through the image's `org.opencontainers.image.source` label); the image check ran and R3's line records it. The release specification's section 5.2, item 3 says so for the next first publish |
+| 2026-12-05 | Step G2 | On an Ideas-only workspace `stores.lag` always warns and suggests `knowledge-index`, which that workspace lacks | Open: [#4217](https://github.com/lushly-dev/afd/issues/4217), a sub-issue of this epic |
+| 2026-12-05 | Step G2 | The released binary needs the machine's CA bundle (`ca-certificates`) even when every issuer names a `ca_file`: without it the doctor fails `auth.issuers` with "the platform's certificate verifier cannot be built". The image installs it | Done 2026-12-05: the guide's section 1 says so |

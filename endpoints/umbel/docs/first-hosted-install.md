@@ -4,8 +4,34 @@
 | --- | --- |
 | Serves | A deployer taking one Linux machine from nothing to a small team signed in to one hosted Umbel instance on the embedded store |
 | Issue | [#3626](https://github.com/lushly-dev/afd/issues/3626) (Track G of the [first hosted install plan](first-hosted-install-plan.md#track-g-the-guide), epic [#3622](https://github.com/lushly-dev/afd/issues/3622)) |
-| Stage | **Step G1 (against a build from source):** items 1, 2, 5, 6 and 8 written and run against `umbel-first-party` built from `main` at `2213fc75d` on `2026-12-01`. Items 3, 4, 7 and 9 — and every live-provider check — are marked **not yet run** and wait for step G2 (after R3, I2 and provider F5; auth profiles step U4 has landed) |
+| Stage | **Step G2 (against the release and a preset):** items 3, 4, 7 and 9 written and run on `2026-12-05` against the released `umbel-first-party` `0.1.0-preview.0` and a throwaway Better Auth 1.8.0-beta.12, and items 1, 2 (option A, in-process TLS) and 5 run again on the release, with item 6's backup (not its restore) inside item 7. **Step G1** ran items 1, 2, 5, 6 and 8 against a build from source on `2026-12-01`; item 6's restore and item 8 were not run again on the release. Step X, a reader's walk on a clean machine, has not run |
 | Read first | [Phase 5 specification](phases/5-auth-hosted/spec.md) (sections 5, 6.1, 6.2), [First hosted install plan](first-hosted-install-plan.md), [First hosted release specification](first-hosted-release.spec.md) (R1), [Ideas plugin specification](plugins/ideas/spec.md) (sections 9 and 11.4, I1) |
+
+## Verification status (2026-12-05, step G2)
+
+Run on one Linux `x86_64` host (Docker 29.10.1), each part in its own container on one private Docker network, with a
+throwaway CA and certificates for `idp.g2.test` and `umbel.g2.test`:
+
+- **Umbel:** the released tarball, checksum-verified, in `debian:trixie-slim` with `ca-certificates` added, run as the
+  workspace's owner. The pulled image was checked separately (section 1).
+- **The provider:** Better Auth 1.8.0-beta.12 (`better-auth`, `@better-auth/oauth-provider`, `@better-auth/passkey`) on
+  Node 24 with a local SQLite file, configured as section 3 shows. Two made-up people, `ada@g2.test` and `bo@g2.test`.
+  **A beta, not a released 1.8** (the owner's choice, F5 in the [plan](first-hosted-install-plan.md#decisions-for-the-owner)):
+  the released 1.7.29 has no `authenticationContext`, so no 1.7 login can prove a person. The preset stays provisional.
+- **The people's browsers and agents:** Playwright 1.65.2's Chromium with a CDP virtual authenticator (user verification
+  on) as each person's passkey, and the MCP TypeScript SDK 1.32.2's OAuth client as each person's agent (section 9).
+
+What ran, all passing: each person enrolled a passkey; each agent discovered the provider from Umbel's metadata, signed
+in with the passkey and received an `at+jwt` EdDSA token for the resource; each person captured two ideas in their own
+space, staged a review affirming one and approved it on the person page with the passkey, recorded at level
+`verified`; each person's `ideas-ask` in the other's space returned both ideas, and with `verifiedOnly: true` only the
+affirmed one; a capture into the other's space was refused `FORBIDDEN`; the update to a later candidate (section 7);
+and the same walk again after the update. `workspace doctor` was healthy before and after, with the warnings section 5
+quotes. The provider, its users and the certificates were thrown away afterwards.
+
+Not run in G2: a real provider deployment, a public address or DNS name, an off-the-shelf harness such as Claude Code
+(section 9), a store migration during an update (none falls between these two builds), and the `entra` preset (the
+team does not use Entra).
 
 ## Verification status (2026-12-01, step G1)
 
@@ -18,8 +44,10 @@ All non-provider commands in sections 1, 2, 5, 6 and 8 were executed on `2026-12
 - Configuring a live sign-in provider preset (`better-auth` or `entra`) and passing `auth.issuers`, `auth.subjects`, `auth.person` and U4's `auth.provider` checks (section 3 and section 5, waits for provider F5).
 - End-to-end two-person team login and review on a hosted Ideas configuration (section 4, waits for I2 and R3).
 - Upgrading an existing hosted workspace to a later release candidate (section 7, waits for R2 and R3).
-- Verifying a previously affirmed local wording under `verifiedOnly` after moving to hosted mode (unit-tested in `src/plugins/record_services.rs:959-970`; live hosted check left to G2).
+- Verifying a previously affirmed local wording under `verifiedOnly` after moving to hosted mode (unit-tested in `src/plugins/record_services.rs:959-970`; live hosted check not run in G1 or G2; step X's).
 - Registering and connecting an MCP harness end to end (section 9, waits for R3 and provider F5).
+
+Step G2 ran each of these on `2026-12-05` (its verification status above) except the move of an affirmed local wording into a hosted instance, which it did not walk.
 
 ---
 
@@ -30,7 +58,39 @@ A single-machine hosted deployment runs one or more `umbel-first-party serve --h
 - **Local filesystem for `state/`.** Place the workspace on a local disk (`ext4`, `xfs`, `btrfs`, `apfs`, etc.). Umbel's shared state stores (`state/shared/*.sqlite3`) run SQLite in WAL mode shared through memory across processes on one machine (D29). `workspace doctor`'s `auth.shared` check inspects the filesystem with `statfs` and **fails** on network or FUSE filesystems (NFS, SMB/CIFS/SMB2, 9P, Ceph, Lustre, GFS2, OCFS2, AFS, Coda, NCP, FUSE).
 - **Private directory permissions.** Create the workspace and key directories owned by the service user with mode `0700` (`chmod 700`). Keys (`state/keys/*`, TLS private keys, `state/spaces/<space>/store/memory.keys`) must be mode `0600`.
 - **An HTTPS address.** Hosted mode (`auth.mode = "oauth"` or `"gateway"`) requires an absolute `https://` `http.public_url` whose host is listed in `http.allowed_hosts` and whose path matches `http.path` (default `/mcp`).
-- **Binary (step G1: build from source).** Until the first preview release ships (step R3, [#3625](https://github.com/lushly-dev/afd/issues/3625)), build and install `umbel-first-party` from a checkout of this repository with the pinned Rust toolchain (`endpoints/umbel/rust-toolchain.toml`):
+- **The machine's CA bundle.** Install `ca-certificates` (Debian and Ubuntu: `apt-get install ca-certificates`) before running the binary, even when every issuer names its own `ca_file`. Without it, the doctor fails `auth.issuers`, `auth.subjects` and `auth.person` with "the platform's certificate verifier cannot be built" (seen in G2 on a bare `debian:trixie-slim`). The image already has it.
+- **The binary or the image, from the release.** Each release is a GitHub Release of this repository, tagged `umbel-v<version>`, and an image in GitHub's container registry. The first is `0.1.0-preview.0`, a preview: read its release note's update block before any update (section 7). Linux `x86_64` only, glibc 2.39 or later.
+
+```sh
+V=0.1.0-preview.0
+T=umbel-first-party-$V-x86_64-unknown-linux-gnu
+curl -fsSLO https://github.com/lushly-dev/afd/releases/download/umbel-v$V/$T.tar.gz
+curl -fsSLO https://github.com/lushly-dev/afd/releases/download/umbel-v$V/$T.tar.gz.sha256
+sha256sum -c $T.tar.gz.sha256
+gh attestation verify $T.tar.gz --repo lushly-dev/afd   # optional: provenance, needs the GitHub CLI
+tar xzf $T.tar.gz
+sudo install -m 0755 $T/umbel-first-party /usr/local/bin/umbel-first-party
+umbel-first-party --version
+```
+
+Observed (`2026-12-05`): `sha256sum` printed `OK`, the attestation's signer was `publish-umbel.yml` at `refs/tags/umbel-v0.1.0-preview.0`, and `--version` printed:
+
+```text
+umbel-first-party 0.1.0-preview.0
+```
+
+Or the image, which runs as user `10001` with its workspace at `/data` (`UMBEL_WORKSPACE=/data`):
+
+```sh
+docker pull ghcr.io/lushly-dev/umbel-first-party:0.1.0-preview.0
+docker volume create umbel-data
+docker run --rm -v umbel-data:/data ghcr.io/lushly-dev/umbel-first-party:0.1.0-preview.0 init /data
+docker run --rm -v umbel-data:/data ghcr.io/lushly-dev/umbel-first-party:0.1.0-preview.0 workspace doctor
+```
+
+Observed (`2026-12-05`, with no registry credentials): the pull resolved to `sha256:1ec0b541fa97f4973b139965093a025661103402c7c707382924c5b035bf02e7`, `gh attestation verify oci://ghcr.io/lushly-dev/umbel-first-party:0.1.0-preview.0 --repo lushly-dev/afd` passed, and the doctor reported `"healthy": true`. The rest of this guide runs the binary; with the image, put the same files in the volume and add `-p 8443:8443` to `serve --http`.
+
+- **Or build from source (step G1).** Build and install `umbel-first-party` from a checkout of this repository with the pinned Rust toolchain (`endpoints/umbel/rust-toolchain.toml`):
 
 ```sh
 cargo install --locked --path endpoints/umbel/first-party
@@ -138,7 +198,7 @@ Start the server once configuration and `workspace doctor` pass:
 umbel-first-party --workspace /srv/umbel serve --http
 ```
 
-Observed `umbel-first-party serve --help` (`2026-12-01`; live HTTPS serving against a real provider is left to step G2):
+Observed `umbel-first-party serve --help` (`2026-12-01`; live HTTPS serving ran in step G2, section 3):
 
 ```text
 Serve MCP over stdio or Streamable HTTP
@@ -159,17 +219,219 @@ Options:
 
 ---
 
-## 3. Sign-in provider and `[auth]` *(not yet run — left to step G2)*
+## 3. Sign-in provider and `[auth]`
 
-This section will show complete `[auth]` configuration using the deployer-chosen provider preset (Better Auth or Microsoft Entra ID per [auth profiles](phases/5-auth-hosted/auth-profiles.spec.md) and owner decision F5 / [D234](decisions.md)). It waits for the first release R3 (`#3625`); auth profiles step U4 (`#3624`), which adds the presets' doctor notes, has landed.
+Umbel is never an authorization server: people sign in at a provider you run or rent, which issues each agent's access
+token and proves a person on Umbel's person page. Name the provider with a preset (the
+[auth profiles specification](phases/5-auth-hosted/auth-profiles.spec.md), section 7): `better-auth`, run here, or
+`entra`. Both are **provisional** until confirmed against a released deployment, and the doctor says so.
 
-Until G2 lands, configure `config_version = 9` per the [phase 5 specification, section 2.2](phases/5-auth-hosted/spec.md#22-workspace-configuration-version-5-d107). Note that `umbel-first-party init` writes `[principal] on_behalf_of = "local"`: hosted validation (`check_hosted`) requires a namespaced `principal.local_id = "<ns>/<id>"` and refuses any unnamespaced `principal.on_behalf_of`, so replace `[principal]` with `local_id = "team/operator"` (removing `on_behalf_of` or namespacing it), then add `[auth] mode = "oauth"`, `[auth.namespaces.<ns>]`, `[auth.issuers.<alias>]` (`issuer`, `namespace`, `access_tokens = true`), `[auth.namespaces.<ns>.person]` (for person-gated commands), and `[mcp] confirmations = "require-human"`.
+### 3.1 Better Auth
+
+Better Auth 1.8 or later, since a login proves a person only through `authenticationContext`, which 1.7 lacks. G2 ran
+**1.8.0-beta.12**; a released 1.8 had not shipped on `2026-12-05`. The parts of its configuration Umbel depends on, as
+run (the issuer is the base URL with Better Auth's default `/api/auth` path):
+
+```js
+import { betterAuth } from "better-auth";
+import { jwt } from "better-auth/plugins";
+import { oauthProvider } from "@better-auth/oauth-provider";
+import { passkey } from "@better-auth/passkey";
+
+const UMBEL = "https://umbel.example.com/mcp"; // http.public_url
+const UMBEL_SCOPES = ["umbel:read", "umbel:write", "umbel:approve"];
+// Sessions a passkey sign-in created. In memory, as G2 ran it: one process, emptied by a restart (which fails
+// closed, to acr "0") and never pruned. A real deployment records the sign-in method on the session row instead.
+const passkeySessions = new Set();
+
+export const auth = betterAuth({
+  baseURL: "https://idp.example.com",
+  databaseHooks: {
+    session: {
+      create: {
+        after: async (session, ctx) => {
+          if (ctx?.path === "/passkey/verify-authentication") passkeySessions.add(session.id);
+        },
+      },
+    },
+  },
+  plugins: [
+    jwt(), // access tokens are EdDSA JWTs, typed at+jwt
+    passkey({
+      rpID: "idp.example.com",
+      origin: "https://idp.example.com",
+      authenticatorSelection: { userVerification: "required", residentKey: "required" },
+    }),
+    oauthProvider({
+      loginPage: "/login", // your page that signs in with a passkey and continues the request
+      consentPage: "/consent",
+      scopes: ["openid", ...UMBEL_SCOPES],
+      resources: [{ identifier: UMBEL, name: "Umbel", allowedScopes: UMBEL_SCOPES }],
+      authenticationContext: {
+        acrValuesSupported: ["0", "phr"],
+        // phr and mfa only for a passkey sign-in; the plugin required user verification
+        resolve: ({ session }) =>
+          passkeySessions.has(session.id) ? { acr: "phr", amr: ["mfa"] } : { acr: "0", amr: ["pwd"] },
+      },
+      advertisedMetadata: { claims_supported: ["sub", "acr", "amr", "auth_time", "iss", "aud", "exp", "iat"] },
+    }),
+  ],
+});
+```
+
+How a session was created is yours to track: Better Auth reports no `amr` for its own sign-in pages, so `resolve`
+must not return `phr` for a password or a social login. The login page posts the passkey assertion to
+`/api/auth/passkey/verify-authentication` with the signed `oauth_query` of the authorize request (the
+`oauthProviderClient()` client plugin adds it), and Better Auth continues to the client's redirect.
+
+Register two kinds of client (G2 used the server-only `auth.api.adminCreateOAuthClient`, which needs a signed-in
+session):
+
+- **Umbel's person page:** confidential (`token_endpoint_auth_method = "client_secret_basic"`), scope `openid`,
+  redirect URI `http.public_url` followed by `/d/return` (here `https://umbel.example.com/mcp/d/return`). Its id goes in
+  `umbel.toml`, its secret in the environment variable `umbel.toml` names.
+- **Each harness's agent:** section 9.
+
+The doctor's `auth.provider` check prints this checklist; work through it at the provider.
+
+### 3.2 `[auth]`
+
+`umbel-first-party init` writes `[principal] on_behalf_of = "local"`, which a hosted mode refuses: replace it with a
+namespaced `local_id`. One issuer can both issue agents' tokens and prove people; say so with `access_tokens = true`,
+since a person login's issuer refuses to accept tokens by omission (`WORKSPACE_CONFIG_INVALID` naming
+`auth.issuers.<alias>.access_tokens`):
+
+```toml
+config_version = 9
+
+[principal]
+local_id = "ba/operator"
+
+[http]
+bind = "0.0.0.0:8443"
+public_url = "https://umbel.example.com/mcp"
+allowed_hosts = ["umbel.example.com"]
+
+[http.tls]
+cert = "tls/cert.pem"
+key = "tls/key.pem"
+
+[auth]
+mode = "oauth"
+
+[auth.namespaces.ba]
+person = { issuer = "ba", client_id = "<the person page's client id>", client_secret_env = "UMBEL_PERSON_CLIENT_SECRET" }
+
+[auth.issuers.ba]
+issuer = "https://idp.example.com/api/auth"
+namespace = "ba"
+preset = "better-auth"
+access_tokens = true
+# ca_file = "tls/provider-ca.pem"  # only for a provider whose certificate is not from a public CA
+
+[mcp]
+confirmations = "require-human"
+```
+
+The preset fills the token and login rules; a key the file sets wins. Export `UMBEL_PERSON_CLIENT_SECRET` in the
+service's environment, never in `umbel.toml`.
+
+Observed (`2026-12-05`), the `auth.*` checks against the live provider (G2's names were `idp.g2.test` and
+`umbel.g2.test`, with a throwaway CA in `ca_file`):
+
+```text
+auth.mode            [pass]: auth.mode is "oauth" with 1 token issuer(s) (ba)
+auth.public_url      [pass]: http.public_url https://umbel.g2.test:8443/mcp is https, its host allowed, its path http.path
+auth.tls             [pass]: [http.tls] on 0.0.0.0:8443: every certificate is valid for more than 14 days, and the files are this user's, the key readable by its owner only (client_auth = "none")
+auth.trusted_proxies [pass]: http.trusted_proxies is not set: ...
+auth.ca_files        [pass]: ba trusts only the 1 root(s) of tls/ca.pem; every other issuer is reached through the platform's roots
+auth.issuers         [pass]: Each issuer's metadata names it and its keys or introspection answer as the verifier needs (ba)
+auth.provider        [warn]: preset better-auth is provisional: passkey acr and amr claims are not yet confirmed against a released Better Auth 1.8+ deployment; issuer `ba`: the better-auth preset filled auth.issuers.ba.subject_claim = "sub", auth.issuers.ba.algorithms = ["EdDSA"], auth.issuers.ba.token_types = ["at+jwt"], auth.issuers.ba.token_id_claim = "jti", auth.issuers.ba.client_id_claim = "client_id", auth.issuers.ba.scope_claims = ["scope"], auth.namespaces.ba.person.subject_claim = "sub", auth.namespaces.ba.person.scopes = ["openid"], auth.namespaces.ba.person.claims_supported_check = "fail", auth.namespaces.ba.person.acr_values = ["phr"], auth.namespaces.ba.person.uv_amr = ["mfa"]; issuer `ba`: confirm at Better Auth what Umbel cannot see: (1) ... (8)
+auth.subjects        [pass]: Every issuer whose subject claim is sub publishes public subjects
+auth.services        [warn]: ba set(s) neither services.clients nor services.claim, so only sub == client_id marks a service token there, and an app-only token marked only by a claim maps to a person
+auth.principals      [pass]: principal.local_id is namespaced and each of the 4 principal entries is one a namespace or [principal.equivalents] produces
+auth.person          [pass]: Each person login asks for a user-verified class its provider supports, and the provider's ID tokens carry acr and amr (ba)
+auth.person_listener [pass]: [http.person] is not set: mode oauth serves the person page beside the MCP path, at http.public_url
+auth.secrets         [pass]: Each secret variable is set: UMBEL_PERSON_CLIENT_SECRET
+auth.shared          [pass]: state/shared/ is writable and on a local file system
+auth.confirmations   [pass]: mcp.confirmations is "require-human": it governs only ordinary confirm_prompt commands, never a person-gated one
+```
+
+`auth.services` warns because no client is a service; a team whose agents all act for a person can leave it.
 
 ---
 
-## 4. Spaces, people, readers and scopes for a team *(not yet run — left to step G2)*
+## 4. Spaces, people, readers and scopes for a team
 
-This section will show the exact multi-person team configuration proven by step I2 (`#3627`) — one space per person with `person` set to them, colleagues in `readers`, `default_access = "space"`, host writer restriction (if I1b is approved), `verified_levels` per provider rule, and per-space OAuth scopes. See the design amendment in [Ideas specification, section 11.4](plugins/ideas/spec.md#several-people-on-one-hosted-instance-step-i1).
+Use the [Ideas README's hosted instance for several people](../plugins/ideas/README.md#a-hosted-instance-for-several-people),
+which step I2's test runs: one space per person with `person` set to them, colleagues as `readers`, and
+`writers = "person"` so only a space's person writes there, whatever scopes the provider grants. Add it to section 3's
+file, with two changes for a single Better Auth issuer: section 3's one `ba` namespace and issuer serve both tokens and
+the person login, where the README has separate `idp` and `as` issuers; and in each `human:ba/<sub>`, Better Auth's
+`sub` is the user's id (the `id` column of its `user` table), not a name or an email. Put `default_space = "team"` at the
+top of the file with `config_version`, add `first_class_tools` to section 3's `[mcp]` table, and append the rest:
+
+```toml
+# At the top, beside config_version = 9:
+default_space = "team"
+
+# In section 3's [mcp] table, beside confirmations = "require-human":
+first_class_tools = ["ideas-capture", "ideas-ask", "ideas-guide"]
+
+# Appended:
+[access.groups.team]
+members = ["human:ba/<ada's user id>", "human:ba/<bo's user id>"]
+
+[spaces.team]
+readers = ["group:team"]
+
+[spaces.ada]
+person = "human:ba/<ada's user id>"
+readers = ["human:ba/<ada's user id>", "group:team"]
+
+[spaces.bo]
+person = "human:ba/<bo's user id>"
+readers = ["human:ba/<bo's user id>", "group:team"]
+
+[plugins]
+enabled = ["ideas"]
+
+[plugins.ideas]
+source = "compiled:ideas"
+
+[plugins.ideas.grants.records_write]
+allow = ["ada", "bo"]
+default_access = "space"
+writers = "person"
+
+[person]
+decision_ttl_s = 3600
+```
+
+With `better-auth`, a passkey login is `verified`, so leave `verified_levels` at its default. The provider's
+`allowedScopes` for the resource are `umbel:read`, `umbel:write` and `umbel:approve`, unqualified; the host's
+`writers = "person"` keeps each person to their own space.
+
+Observed (`2026-12-05`, two made-up people, each with their own passkey and agent):
+
+```text
+PASS ada captures 2 ideas in their space
+PASS ada stages a review affirming one
+PASS ada's apply asks for the person page: https://umbel.g2.test:8443/mcp/d/g2xjjrtnitxb3u2cgv3zirl32q
+  person page after approve: Approved You approved this request. You can close this page; the agent's next try runs it.
+PASS ada's affirmation applies at level verified: level=verified
+PASS bo captures 2 ideas in their space
+PASS bo stages a review affirming one
+PASS bo's apply asks for the person page: https://umbel.g2.test:8443/mcp/d/5arseqeu4atwhnkmvlgoyks6la
+PASS bo's affirmation applies at level verified: level=verified
+PASS bo asks in ada's space: 2 ideas
+PASS bo's verifiedOnly ask in ada's space returns only what ada affirmed: ["idea-bee42aaee52bc3b90dc0aea8"]
+PASS ada's verifiedOnly ask in bo's space returns only what bo affirmed: ["idea-f13f46f888389e4cf4dc2293"]
+PASS bo cannot capture in ada's space: FORBIDDEN
+```
+
+The person page's login at the provider rested on each person's passkey sign-in (the provider above resolves `phr`
+for no other session), and Umbel recorded each decision at `verified`.
 
 ---
 
@@ -225,18 +487,20 @@ auth.confirmations [fail]: mcp.confirmations is "enforce": a caller's own confir
 | `auth.tls` | Non-loopback bind without `[http.tls]`; key readable by group/other; cert/CA writable by group/other; cert expired (fail) or expiring within 14 days (warn) | Use `chmod 600` on keys, `chmod go-w` on certs/CAs, renew certs before 14 days, or bind `127.0.0.1` behind a same-host TLS proxy |
 | `auth.trusted_proxies` | Lists a loopback IP (any local process can spoof peer IP) or a non-loopback IP while bound to loopback (warn) | Leave `http.trusted_proxies` unset on single-host setups; list only dedicated non-loopback PROXY-v2 proxies |
 | `auth.ca_files` | An issuer's `ca_file` is missing, unreadable, invalid PEM, expired, or writable by group/other | Point `ca_file` at a valid root PEM owned by the service user with `chmod go-w` |
-| `auth.issuers` | Provider OIDC/OAuth discovery metadata or JWKS cannot be reached over HTTPS without redirects, returned `issuer` mismatches config, JWKS lacks usable signing keys (`kid`) or matching `algorithms`, or introspection endpoint/credentials fail *(passing run left to G2)* | Verify exact `issuer` URL, outbound HTTPS connectivity, `ca_file`, provider signing `algorithms` / JWKS `kid`s, and introspection client credentials |
-| `auth.provider` | An issuer names a provisional preset (both `better-auth` and `entra` are, until confirmed against a real deployment), reads `scope` while `auth.scope_qualifier` is set, or has an `audience` other than `http.public_url` (each a warning; it never fails). It also notes each value a preset filled and the provider-side settings Umbel cannot see *(live run left to G2)* | Work through the checklist it prints at the provider; see the [auth profiles specification](phases/5-auth-hosted/auth-profiles.spec.md), section 7 |
-| `auth.subjects` | Issuer uses `sub` while provider's `subject_types_supported` omits `public` (or metadata unreachable) *(passing run left to G2)* | Configure provider for public subjects or set `subject_claim` to a stable public claim (such as `oid`) |
+| `auth.issuers` | Provider OIDC/OAuth discovery metadata or JWKS cannot be reached over HTTPS without redirects, returned `issuer` mismatches config, JWKS lacks usable signing keys (`kid`) or matching `algorithms`, or introspection endpoint/credentials fail *(passed in G2, section 3.2)* | Verify exact `issuer` URL, outbound HTTPS connectivity, `ca_file`, provider signing `algorithms` / JWKS `kid`s, and introspection client credentials |
+| `auth.provider` | An issuer names a provisional preset (both `better-auth` and `entra` are, until confirmed against a real deployment), reads `scope` while `auth.scope_qualifier` is set, or has an `audience` other than `http.public_url` (each a warning; it never fails). It also notes each value a preset filled and the provider-side settings Umbel cannot see *(warned as expected in G2, section 3.2)* | Work through the checklist it prints at the provider; see the [auth profiles specification](phases/5-auth-hosted/auth-profiles.spec.md), section 7 |
+| `auth.subjects` | Issuer uses `sub` while provider's `subject_types_supported` omits `public` (or metadata unreachable) *(passed in G2, section 3.2)* | Configure provider for public subjects or set `subject_claim` to a stable public claim (such as `oid`) |
 | `auth.services` | Token issuer declares neither `services.clients` nor `services.claim` (warn) | Set `services = { clients = [...] }` or `services.claim = { name = "...", value = "..." }` so app-only tokens do not map to humans |
 | `auth.principals` | `principal.local_id` is not namespaced (`<ns>/<id>`), or a `readers`/approver/group member entry cannot be produced by any namespace or `[principal.equivalents]` | Namespace `principal.local_id` (`team/operator`) and map legacy local principals via `[principal.equivalents]` |
-| `auth.person` | A namespace's person login without a declared assurance rule lacks valid `acr_values`/`uv_amr`, pairs `mfa` with a non-phishing-resistant `acr`, or provider `claims_supported` omits `acr`/`amr` (a warning where the login sets `claims_supported_check = "warn"`, as `entra` does) *(passing run left to G2); warns once per declared assurance rule (U4), adding that a single factor may pass when the rule requires no multi-factor or user-verification method* | Configure phishing-resistant `acr_values` (`phr`/`phrh`) and RFC 8176 `uv_amr` (or `mfa` with `phr`/`phrh`), or use a preset (`better-auth` fills exactly that) |
+| `auth.person` | A namespace's person login without a declared assurance rule lacks valid `acr_values`/`uv_amr`, pairs `mfa` with a non-phishing-resistant `acr`, or provider `claims_supported` omits `acr`/`amr` (a warning where the login sets `claims_supported_check = "warn"`, as `entra` does) *(passed in G2, section 3.2); warns once per declared assurance rule (U4), adding that a single factor may pass when the rule requires no multi-factor or user-verification method* | Configure phishing-resistant `acr_values` (`phr`/`phrh`) and RFC 8176 `uv_amr` (or `mfa` with `phr`/`phrh`), or use a preset (`better-auth` fills exactly that) |
 | `auth.person_listener` | `[http.person]` applies **only** in `auth.mode = "gateway"` (config parsing refuses it in `oauth` and `none` modes). In `gateway` mode, omitting `[http.person]` is allowed when no verified commands are served, and warns while disabling configured person logins/verified commands; setting it checks its own host, bind and TLS | In `oauth` mode, leave `[http.person]` unset (the person page is served beside `/mcp` at `http.public_url`). In `gateway` mode serving verified commands, configure `[http.person]` on its own HTTPS host with its own TLS certificate and key |
 | `auth.secrets` | A `*_env` environment variable (`client_secret_env`) is unset in the host process environment | Export the named secret variable in the service unit/environment; never put secrets in `umbel.toml` |
 | `auth.shared` | `state/shared/` is not writable or sits on a remote/FUSE filesystem | Move the workspace onto a local disk writable by the Umbel user |
 | `auth.confirmations` | `mcp.confirmations = "enforce"` in a hosted mode | Set `mcp.confirmations = "require-human"` (or `"off"`, though `"require-human"` is recommended for teams) |
 
-*(Auth profiles step U4 added `auth.provider` and `auth.person`'s declared-rule warnings; step G2 records a live run of both.)*
+*(Auth profiles step U4 added `auth.provider` and `auth.person`'s declared-rule warnings. Step G2's live run is in section 3.2; `auth.person`'s declared-rule warning needs a declared rule, such as `entra`'s, which G2 did not run.)*
+
+**`stores.lag` on a team's Ideas-only workspace.** After the first capture the doctor warns `stores.lag` ("behind the head: ada: index 0, graph 0, head 9; ...") and suggests `knowledge-index`, which a workspace without the Knowledge plugin does not have. It does not make the workspace unhealthy; [#4217](https://github.com/lushly-dev/afd/issues/4217) tracks it.
 
 ---
 
@@ -358,9 +622,45 @@ umbel-first-party --workspace /srv/umbel-restored workspace restore path=backups
 
 ---
 
-## 7. Updating to a later release *(not yet run — left to step G2)*
+## 7. Updating to a later release
 
-This section will walk updating from the first preview release (`R3`) to a later build candidate (`R2`), verifying pre-upgrade `workspace backup path=backups/pre-upgrade-<version>`, D214's automatic `<file>.v<old>.pre-migration` (and numbered `<file>.v<old>.<n>.pre-migration`) SQLite copies, `config_version` and store schema checks, and post-upgrade `workspace doctor`. See the [release specification, section 4](first-hosted-release.spec.md#4-what-every-release-note-must-state) for the rules every release note will carry.
+Read the new release's update block first ([release specification, section 4](first-hosted-release.spec.md#4-what-every-release-note-must-state)):
+it names the configuration version, each store's schema version and whether a migration runs at open. A preview
+moves forward only; going back across a migration means restoring the backup below.
+
+1. **Stop every writer:** each `umbel-first-party serve` process and any scheduled CLI job.
+2. **Back up**, and copy what the backup leaves out (`umbel.toml`, `state/keys/`, and each space's
+   `state/spaces/<space>/store/memory.keys`, at the paths `manifest.json`'s `keys` lists):
+
+   ```sh
+   umbel-first-party --workspace /srv/umbel workspace backup path=backups/pre-upgrade-<new version>
+   mkdir -m 700 /srv/umbel-keys-pre-upgrade
+   cp -a /srv/umbel/umbel.toml /srv/umbel/state/keys /srv/umbel-keys-pre-upgrade/
+   # and each space's memory keys, at the paths manifest.json's "keys" lists, for example:
+   # cp -a --parents state/spaces/<space>/store/memory.keys /srv/umbel-keys-pre-upgrade/   (run in /srv/umbel)
+   ```
+
+3. **Install the new binary** (section 1) or pull the new image tag.
+4. **Run the doctor with the new binary** before serving: a store it migrates at open is first copied to
+   `<file>.v<old>.pre-migration` (D214), and the host refuses to open if the copy fails.
+5. **Serve again**, and check one person's agent can still read what was affirmed before.
+
+Observed (`2026-12-05`): from the release to a later candidate the build route made from `main` at `eca3314dd` (run
+[47457449203](https://github.com/lushly-dev/afd/actions/runs/47457449203); not published, and still versioned
+`0.1.0-preview.0`), on the team workspace after section 4's walk. The backup's answer, summarized from its JSON
+(counts in place of lists; an Ideas-only workspace has no `memory.keys`, so only `umbel.toml` and `state/keys/` were
+copied beside it):
+
+```text
+backup success: True {'bytes': 534909, 'files': 12, 'keysExcluded': 5, 'manifest': 'manifest.json', 'memory': 0, 'path': 'backups/pre-upgrade-candidate', 'spaces': 2, 'undeclared': 0}
+```
+
+Each store's `PRAGMA user_version` was the same before and after (`store.sqlite3` 6, `events.vis.sqlite3` 2,
+`person.sqlite3` 4, `limits.sqlite3` 2, `nonces.sqlite3` 1, `usage.sqlite3` 1), so no migration ran and no
+`.pre-migration` copy was made: **this update did not exercise a migration**, which the first release that changes a
+store's version will. The candidate's doctor was healthy, with section 5's warnings. After serving it, both people's
+agents signed in again and section 4's walk passed a second time, and each `verifiedOnly` ask still returned the
+idea affirmed before the update.
 
 ---
 
@@ -396,7 +696,7 @@ Rules enforced by configuration validation (`src/workspace/hosted.rs`) and `pers
 - The left-hand side (`"human:ada"`) must be a legacy principal whose namespace is **not** a declared `[auth.namespaces.*]` namespace.
 - The right-hand side (`"human:team/ada"`) must be a principal that a declared namespace can produce (`human`, `agent` or `service:<namespace>/<subject>`).
 - Chains (`a -> b -> c`) are refused.
-- **Preserving historical affirmations:** `access::identities` lets `human:team/ada` read private records written by `human:ada` either way, **but `person_identities` resolves `[principal.equivalents]` forward only (`equivalents.get(person)`)**. Keeping `spaces.ada.person = "human:ada"` resolves to `["human:ada", "human:team/ada"]`, so `human:team/ada` can decide standing on the hosted page **and** historical affirmations recorded under `human:ada` still count. Setting `spaces.ada.person = "human:team/ada"` resolves to `["human:team/ada"]` only, so old `human:ada` affirmations would no longer count unless re-affirmed (verified by `src/plugins/record_services.rs:959-970`; end-to-end affirmed-wording check in hosted mode is left to G2).
+- **Preserving historical affirmations:** `access::identities` lets `human:team/ada` read private records written by `human:ada` either way, **but `person_identities` resolves `[principal.equivalents]` forward only (`equivalents.get(person)`)**. Keeping `spaces.ada.person = "human:ada"` resolves to `["human:ada", "human:team/ada"]`, so `human:team/ada` can decide standing on the hosted page **and** historical affirmations recorded under `human:ada` still count. Setting `spaces.ada.person = "human:team/ada"` resolves to `["human:team/ada"]` only, so old `human:ada` affirmations would no longer count unless re-affirmed (verified by `src/plugins/record_services.rs:959-970`; end-to-end affirmed-wording check in hosted mode is not run in G1 or G2 (step X's)).
 
 4. **Restore into the hosted workspace:**
 
@@ -520,6 +820,41 @@ If the local workspace wrote plugin events before event version 4 (`#3415` / `#3
 
 ---
 
-## 9. Connecting a harness *(not yet run — left to step G2)*
+## 9. Connecting a harness
 
-Umbel is a resource server and never an authorization server. Each MCP client / harness must be registered (or dynamically registered, where supported) at the deployer's sign-in provider and request Umbel's scopes. This section will document client registration and exact scope lists per preset (`better-auth`, `entra`) and walk one harness end to end once steps U4, I2 and R3 land and provider F5 is confirmed.
+Umbel is a resource server and never an authorization server, so each person's harness signs in at your provider as
+an OAuth client the provider knows. A harness finds the provider itself: Umbel answers an unauthenticated request
+`401` with `WWW-Authenticate: Bearer resource_metadata="https://umbel.example.com/.well-known/oauth-protected-resource/mcp", scope="umbel:read"`,
+and that document names the provider.
+
+**What the harness asks for.** Both the challenge and the protected-resource metadata advertise only `umbel:read`
+(`scopes_supported: ["umbel:read"]`, observed `2026-12-05`), so a harness that takes its scope from there gets a read-only token and must sign in again
+when a write is refused for scope. Configure the harness to ask for `umbel:read umbel:write umbel:approve` where it
+lets you, and send the `resource` parameter (`http.public_url`), which Better Auth needs to issue a JWT for Umbel.
+
+**Registering it at Better Auth.** Register one client per harness: public (`token_endpoint_auth_method = "none"`,
+PKCE), `application_type = "native"` for a desktop harness's loopback redirect (Better Auth refuses an `http`
+loopback redirect on a web client), the harness's redirect URI, scope `umbel:read umbel:write umbel:approve`, and
+**linked to the resource** (`resources: ["https://umbel.example.com/mcp"]`); without the link the authorize request
+fails `invalid_target` ("client ... is not linked to resource(s)"). Dynamic registration stays off. Tell each person
+the client id to put in their harness's server entry.
+
+**Observed end to end (`2026-12-05`).** Each person's agent was a script built on the MCP TypeScript SDK's OAuth
+client (`@modelcontextprotocol/sdk` 1.32.2, `auth()`), the code an SDK-based harness runs: given only the server URL
+`https://umbel.g2.test:8443/mcp` and the client id, it read the metadata, opened the provider's authorize page in the
+person's browser, received the code on its loopback listener (`http://127.0.0.1:33418/callback`) and exchanged it:
+
+```text
+PASS ada's agent is sent to sign in
+PASS ada's agent gets a token
+  token: typ=at+jwt alg=EdDSA aud="https://umbel.g2.test:8443/mcp" scope="umbel:read umbel:write umbel:approve" sub=FOnyyAKNZxpLhv25V8TCQmedrfIsaQzm
+```
+
+Its calls then used MCP protocol version `2026-07-28` with the bearer token. When a call needs the person
+(`ideas-review-apply`), Umbel answers `input_required` with a URL; the harness shows it, the person approves there,
+and the harness retries with `inputResponses` and the `requestState` it was given (section 4).
+
+**Not run:** an off-the-shelf harness such as Claude Code. A harness that supports remote MCP servers with OAuth
+connects the same way: add `https://umbel.example.com/mcp` as an HTTP server, give it the registered client id where
+it asks for one, and sign in when it opens the provider. Whether a given harness lets you set the scope and shows the
+person page's URL is step X's to check.
