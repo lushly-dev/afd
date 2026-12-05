@@ -1,5 +1,9 @@
 # @lushly-dev/afd-core
 
+## 3.2.0
+
+No changes in this release.
+
 ## 3.1.1
 
 ### Patch Changes

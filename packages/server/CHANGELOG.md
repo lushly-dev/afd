@@ -1,5 +1,13 @@
 # @lushly-dev/afd-server
 
+## 3.2.0
+
+### Patch Changes
+
+- [#4272](https://github.com/lushly-dev/afd/pull/4272) [`3e069d5`](https://github.com/lushly-dev/afd/commit/3e069d520bb07a0e928a4874923c3ba625ef37b9) Thanks [@Falkicon](https://github.com/Falkicon)! - A task on a `TaskStore` whose `update` returns nothing now fails with JSON-RPC `-32603` before its handler runs when the record read back after `handler-started` lacks `handlerStarted: true` or the read throws, as Python and Rust do. Before, a store that dropped the change still ran the handler without the cancel-versus-start barrier, and a failed read left the task `working` until its TTL ([#3977](https://github.com/lushly-dev/afd/issues/3977)).
+- Updated dependencies []:
+  - @lushly-dev/afd-core@3.2.0
+
 ## 3.1.1
 
 ### Patch Changes
