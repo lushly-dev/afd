@@ -5944,3 +5944,95 @@ def test_pr_dequeue_spends_the_foreman_s_write_budget(run):
     assert result.error.code == "WRITE_BUDGET_EXCEEDED"
     pull = next(p for p in gateway.github()["pullRequests"] if p["number"] == 44)
     assert pull["mergeQueue"]["queued"] is True
+
+
+# ── The owner's acceptance of an outside issue (#4149) ─────────────────────
+
+ACCEPTED = "intake:accepted"
+#: The fixture's labels, with the acceptance label the repository would define.
+LABELS = [*fixture()["labels"], ACCEPTED]
+
+
+def _gateway(run_dir: Path, route: str):
+    from botcore_factory.gateway.service import Gateway
+
+    config = GatewayConfig.model_validate_json((run_dir / "config.json").read_text("utf-8"))
+    github = FakeGitHub(run_dir / "github.json", bot=config.bot)
+    return Gateway(github, config, GatewayState(run_dir / "state"), route)
+
+
+def test_the_gateway_refuses_intake_accepted_on_the_foreman_lane_cell_and_session_routes(
+    run, tmp_path
+):
+    from botcore_factory.gateway.service import Refusal
+
+    gateway = run(labels=LABELS)
+    # The foreman serves issue-label and is refused the label; the others do not serve it.
+    refused = gateway("foreman", "issue-label", repo=REPO, number=103, add=[ACCEPTED])
+    assert refused.error.code == "FORBIDDEN"
+    assert "owner" in refused.error.suggestion and "needs:decision" in refused.error.suggestion
+    for route in ("lane", "cell", "session"):
+        assert "issue-label" not in ROUTES[route], route
+        result = gateway(route, "issue-label", repo=REPO, number=103, add=[ACCEPTED])
+        assert result.error.code == "COMMAND_NOT_FOUND", route
+    # Were any of them given issue-label, the rule inside the gateway still refuses it.
+    for route in ("foreman", "lane", "cell", "session"):
+        with pytest.raises(Refusal) as caught:
+            _gateway(tmp_path / "run", route).issue_label(REPO, 103, [ACCEPTED], [])
+        assert caught.value.result.error.code == "FORBIDDEN", route
+    assert (
+        ACCEPTED not in next(i for i in gateway.github()["issues"] if i["number"] == 103)["labels"]
+    )
+
+
+def test_the_gateway_applies_intake_accepted_on_the_owner_route(run):
+    gateway = run(labels=LABELS)
+    applied = gateway("owner", "issue-label", repo=REPO, number=103, add=[ACCEPTED])
+    assert applied.success, applied.error
+    assert ACCEPTED in applied.data["labels"]
+    # Any route that labels may take it off again: that only holds the issue back.
+    removed = gateway("foreman", "issue-label", repo=REPO, number=103, remove=[ACCEPTED])
+    assert removed.success, removed.error
+    assert ACCEPTED not in removed.data["labels"]
+
+
+def test_issue_create_refuses_intake_accepted_on_every_route_but_the_owner_s(run):
+    gateway = run(labels=LABELS)
+    filing = {"repo": REPO, "title": "Accepted at birth", "body": "Text.", "labels": [ACCEPTED]}
+    for route in ("foreman", "lane", "cell"):
+        keyed = {**filing, "dedupe_key": f"accepted-{route}", "parent": 101}
+        result = gateway(route, "issue-create", **keyed)
+        assert result.error.code == "FORBIDDEN", (route, result.error)
+    assert "issue-create" not in ROUTES["session"]
+    created = gateway("owner", "issue-create", **filing, dedupe_key="accepted-owner")
+    assert created.success, created.error
+
+
+def test_issue_label_writes_only_its_change_so_an_acceptance_removed_meanwhile_stays_removed(
+    run, tmp_path
+):
+    """#4149: the foreman read the issue while it had intake:accepted and the owner took the
+    label off on GitHub before the foreman's write; the write must not put it back."""
+    from botcore_factory.gateway.service import Gateway
+
+    gateway = run(labels=LABELS)
+    run_dir = tmp_path / "run"
+    config = GatewayConfig.model_validate_json((run_dir / "config.json").read_text("utf-8"))
+    github = FakeGitHub(run_dir / "github.json", bot=config.bot)
+    before = github.issue(REPO, 103)
+    assert before is not None and ACCEPTED not in before["labels"]
+    stale = {**before, "labels": [*before["labels"], ACCEPTED]}
+    github.issue = lambda repo, number: dict(stale)  # type: ignore[method-assign]
+    Gateway(github, config, GatewayState(run_dir / "state"), "foreman").issue_label(
+        REPO, 103, ["needs:decision"], []
+    )
+    after = next(i for i in gateway.github()["issues"] if i["number"] == 103)["labels"]
+    assert "needs:decision" in after and ACCEPTED not in after
+
+
+def test_issue_get_dates_intake_accepted_and_leaves_an_undated_one_undated(run, tmp_path):
+    gateway = run(labels=LABELS)
+    assert "accepted" not in gateway("foreman", "issue-get", repo=REPO, number=103).data
+    gateway("owner", "issue-label", repo=REPO, number=103, add=[ACCEPTED])
+    got = gateway("foreman", "issue-get", repo=REPO, number=103).data
+    assert got["accepted"] == {"at": None, "editedAt": None}  # The fake world dates nothing.

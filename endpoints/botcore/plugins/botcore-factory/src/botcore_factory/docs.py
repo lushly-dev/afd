@@ -248,11 +248,18 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
 
 ## Commands
 
-- `issue_check(numbers?, limit?, cursor?)` -> `untriaged[]`, `violations[] {number, rule}`,
+- `issue_check(numbers?, limit?, cursor?)` -> `untriaged[]`, `accepted[]` (deferred issues the
+  owner has since given `intake:accepted`, for triage to classify again), `violations[] {number,
+  rule}`,
   `dispatchable[]` (priority:0, priority:1, then the rest, oldest first), `related[]` (empty
   until related issues are computed), `staleClaims[] {number, branch, machine, leaseUntil}`
-  (expired leases, or a claim label with no claim comment), `held[] {number, reasons}`.
-  Refuses `READ_FAILED`: a failed GitHub read is never an empty answer.
+  (expired leases, or a claim label with no claim comment), `held[] {number, reasons}`, and
+  `trustedAuthors {problem}` when the adapter's `trusted_authors` list cannot be used, so every
+  author reads as outside. With that key set, an issue from an account off the list, or whose
+  author cannot be read, is a violation while planned or in progress without `intake:accepted`,
+  which only the owner adds. Read by number through the gateway, an accepted outside issue whose
+  title or body was edited after the label, or whose label the gateway cannot date, is held the
+  same way. Refuses `READ_FAILED`: a failed GitHub read is never an empty answer.
 - `cell_register(issues, branch, route, thread?, session?, related_because?)` -> `cell {branch,
   issues, route, thread, plan, planProvider, state, ejections, registeredAt, leaseUntil, machine,
   relatedBecause?}`. More than one issue is a package the foreman names: up to
@@ -276,7 +283,8 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
   `host.minFreeDiskGb`; names that directory),
   `DISK_UNREADABLE` (that free disk could not be read; 0 turns the check off),
   `ALREADY_CLAIMED` (names the holding branch), `NOT_DISPATCHABLE` (triage has not planned it,
-  or a rule holds it),
+  or a rule holds it; when the rule is the author rule, the suggestion leaves the issue to the
+  owner, who alone adds `intake:accepted`),
   `WRITE_FAILED` (a claim write failed; the claims it wrote are put back, and it names any it
   could not). A refusal writes nothing. A stranded branch is taken back rather than refused:
   when exactly one open PR would close an issue and it is one the lane updates for `branch`
@@ -355,10 +363,15 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
   goes to the back of the queue),
   `GATE_CHECK_FAILED` (those edits could not be read; the repair waits), `PREQUEUE_FAILED`
   (names the stage, with its first lines, and the adapter's `install` command for a new or
-  rebased worktree not installed since), `TEST_CHANGES_FAILED` (the adapter's `test_changes`
-  command failed or printed invalid JSON), `MERGE_QUEUED` (the branch's pull request is in
-  GitHub's merge queue, which locks the branch), `HEAD_MOVED` (the worktree changed while the checks
-  ran; they run outside the state lock), `WRITE_FAILED`. A refusal writes nothing.
+  rebased worktree not installed since), `NOT_DISPATCHABLE` (with `trusted_authors` set, an issue
+  the branch closes, whatever its status, is from an account off the list without an
+  `intake:accepted` that stands, or could not be read; names each in `reasons`, and gives
+  `trustedAuthors {problem}` when the list cannot be used; a session's hand-off meets the author
+  rule here, having had no `cell_register`), `TEST_CHANGES_FAILED`
+  (the adapter's `test_changes` command failed or printed invalid JSON), `MERGE_QUEUED` (the
+  branch's pull request is in GitHub's merge queue, which locks the branch), `HEAD_MOVED` (the
+  worktree changed while the checks ran; they run outside the state lock), `WRITE_FAILED`. A
+  refusal writes nothing.
 - `lane_handoff(worktree, title?, body_file?, session?, issues?)` -> as `lane_enqueue`, from a
   machine that is not the lane host (on the lane host it delegates to `lane_enqueue`). Runs the
   same local checks, pushes the head to `refs/factory/queue/<branch>` (via gateway `branch-push`)
@@ -374,8 +387,9 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
   `ALREADY_EXISTS` when a session targets the base branch or a fleet cell's branch, plus the
   `lane_enqueue` refusals (`NOT_FOUND`, `IGNORED_BRANCH`, `BODY_FILE_OUTSIDE`, `DIRTY_WORKTREE`,
   `REVIEW_MISSING`, `BODY_INVALID`, `BODY_CHECK_FAILED`, `GATE_EDIT_IN_REPAIR`,
-  `GATE_CHECK_FAILED`, `PREQUEUE_FAILED`, `TEST_CHANGES_FAILED`, `MERGE_QUEUED`, `HEAD_MOVED`,
-  `WRITE_FAILED`).
+  `GATE_CHECK_FAILED`, `PREQUEUE_FAILED`, `NOT_DISPATCHABLE`, `TEST_CHANGES_FAILED`,
+  `MERGE_QUEUED`, `HEAD_MOVED`, `WRITE_FAILED`). The lane host judges a request's issues by the
+  author rule again when it ingests it, with its own list, and drops one that fails.
 - Lane heartbeat reporting: `run_loop` and `lane_stop` report `lane-heartbeat` on the gateway's
   `/heartbeat` route using `FACTORY_GATEWAY_HEARTBEAT_TOKEN_FILE` (or
   `~/.config/factory-gateway/heartbeat.token`) alongside `FACTORY_GATEWAY_URL` (optional

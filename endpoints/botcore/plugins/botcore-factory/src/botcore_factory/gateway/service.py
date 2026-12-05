@@ -40,6 +40,7 @@ from botcore_factory.gateway.github import (
 from botcore_factory.gateway.reviews import review_key, review_refusal
 from botcore_factory.gateway.secrets import CLOSING_KEYWORD, check_text, ref_is_well_formed
 from botcore_factory.gateway.state import GatewayState, journal_size
+from botcore_factory.labels import ACCEPTED
 
 DEDUPE = "factory-gateway:dedupe"
 VERIFICATION = "factory/verification"
@@ -265,6 +266,20 @@ class Gateway:
                     label=label,
                 )
 
+    def owner_accepts(self, labels: list[str]) -> None:
+        """Refuse ``intake:accepted`` on every route but the owner's: it is the owner's
+        acceptance of an issue from an account outside the trusted-author list (#4149), so no
+        agent may add it. Removing it only holds the issue back, so it is never refused."""
+        if ACCEPTED in labels and self.route != "owner":
+            raise refuse(
+                "FORBIDDEN",
+                f"Only the owner adds {ACCEPTED}; the {self.route} route may not",
+                f"Leave {ACCEPTED} to the owner: defer the issue with needs:decision, assigned "
+                "to the owner, and the owner reads it and adds the label if they accept it",
+                label=ACCEPTED,
+                route=self.route,
+            )
+
     def claim_lost(self, repo: str, closes: list[int], branch: str | None) -> None:
         if branch is None:
             return
@@ -431,6 +446,11 @@ class Gateway:
             "assignees": issue.get("assignees", []),
             "author": issue.get("author"),
             "body": {"trust": "content", "text": issue.get("body", "")},
+            **(
+                {"accepted": {"at": issue.get("acceptedAt"), "editedAt": issue.get("editedAt")}}
+                if ACCEPTED in issue.get("labels", [])
+                else {}
+            ),
             "linkedPrs": pulls,
             "subIssues": {"total": int(issue.get("subIssues") or 0)},
         }
@@ -834,6 +854,7 @@ class Gateway:
         self, repo: str, number: int, add: list[str], remove: list[str]
     ) -> CommandResult[Any]:
         self.repo(repo)
+        self.owner_accepts(add)
         issue = self.github.issue(repo, number) or self.pull_or_refuse(repo, number)
         self.labels_known(repo, [*add, *remove])
         previous = list(issue.get("labels", []))

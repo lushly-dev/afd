@@ -2,7 +2,11 @@
 
 The two implementations share their rules and their messages word for word;
 ``tests/test_labels.py`` carries the JavaScript tests' cases so they keep agreeing. The rules
-read the label definitions the repository adapter names (AFD's ``.github/labels.json``).
+read the label definitions the repository adapter names (AFD's ``.github/labels.json``) and,
+when it names one, the trusted-author list (AFD's ``scripts/policy/trusted-authors.json``): an
+issue from an account not on it may not be planned or in progress without ``intake:accepted``,
+which only the owner adds (#4149). An author is a kind and a login, so a user and an App of the
+same name differ; an author that cannot be read, like a list that cannot be read, is outside.
 """
 
 from __future__ import annotations
@@ -25,11 +29,176 @@ EXPERT = "execution:expert-escalation"
 NEEDS_DECISION = "needs:decision"
 NEEDS_OWNER = (NEEDS_DECISION, "needs:operator")
 NOT_PLANNABLE = (NEEDS_DECISION, "needs:operator", "blocked")
+ACCEPTED = "intake:accepted"
 
 #: Every label a rule names; the tests keep each one defined and current in the file.
-RULE_LABELS = (*STATUSES, P0, P1, "risk:high", "risk:medium", EXPERT, *NOT_PLANNABLE)
+RULE_LABELS = (*STATUSES, P0, P1, "risk:high", "risk:medium", EXPERT, *NOT_PLANNABLE, ACCEPTED)
 
 _COLOR = re.compile(r"[0-9a-fA-F]{6}")
+# GitHub logins and App slugs: letters, digits and hyphens, never a leading hyphen. A user's
+# login cannot hold ``/`` or ``[``, so ``app/<slug>`` and ``<slug>[bot]`` can only name an App.
+_LOGIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,99}")
+_KINDS = ("user", "app")
+# ``$comment`` is prose and ``pullRequests`` is ci-ok's list (scripts/check-pr-author.mjs, #4150).
+_TRUSTED_KEYS = ("$comment", "schemaVersion", "pullRequests", "issues")
+_ENTRY_KEYS = ("kind", "login")
+
+
+@dataclass(frozen=True)
+class Identity:
+    """An issue's author: ``user`` or ``app``, and the login or slug as GitHub reports it."""
+
+    kind: str
+    login: str
+
+    @property
+    def key(self) -> str:
+        return f"{self.kind}:{self.login.lower()}"
+
+
+def _login_identity(login: object) -> Identity | None:
+    if not isinstance(login, str):
+        return None
+    if login.startswith("app/"):
+        kind, name = "app", login[4:]
+    elif login.endswith("[bot]"):
+        kind, name = "app", login[:-5]
+    else:
+        kind, name = "user", login
+    return Identity(kind, name) if _LOGIN.fullmatch(name) else None
+
+
+def author_identity(raw: object) -> Identity | None:
+    """An author from a login string or an author object, or None when it cannot be read.
+
+    ``gh --json author`` spells an App ``app/<slug>`` with ``is_bot: true``; GitHub's REST API
+    (the factory gateway's) spells it ``<slug>[bot]``, with ``type: "Bot"`` on a user object. A
+    flag that disagrees with the spelling, or is not a boolean or a known type, reads as None.
+    """
+    if isinstance(raw, str):
+        return _login_identity(raw)
+    if not isinstance(raw, dict):
+        return None
+    identity = _login_identity(raw.get("login"))
+    if identity is None:
+        return None
+    app = identity.kind == "app"
+    if "is_bot" in raw and raw["is_bot"] is not app:
+        return None
+    if "type" in raw and raw["type"] != ("Bot" if app else "User"):
+        return None
+    return identity
+
+
+@dataclass(frozen=True)
+class Trust:
+    """The trusted authors of issues. ``problem`` says why a list that could not be used trusts
+    no one."""
+
+    keys: frozenset[str]
+    problem: str | None = None
+
+    def trusts(self, author: Identity | None) -> bool:
+        """True only for an author that was read and is on the list."""
+        return author is not None and author.key in self.keys
+
+
+@dataclass(frozen=True)
+class Acceptance:
+    """When ``intake:accepted`` was last added, and when the title or body was last edited, as
+    the factory gateway's one-issue read reports them (ISO 8601, UTC). None for a time it could
+    not give: an acceptance that cannot be dated does not count."""
+
+    at: str | None
+    edited_at: str | None
+
+    @property
+    def stands(self) -> bool:
+        """True when the acceptance is dated and nothing was edited after it. GitHub dates both
+        to the second, so an edit in the label's own second voids it too."""
+        return self.at is not None and (self.edited_at is None or self.edited_at < self.at)
+
+
+def acceptance_from(raw: object) -> Acceptance:
+    """The gateway's ``accepted`` object, ``{at, editedAt}``; anything else cannot be dated."""
+    fields = raw if isinstance(raw, dict) else {}
+    at, edited = fields.get("at"), fields.get("editedAt")
+    return Acceptance(
+        at if isinstance(at, str) and at else None,
+        edited if isinstance(edited, str) and edited else None,
+    )
+
+
+# The list may hold no backslash, so no string in it can hide a quote and every key in it is
+# a literal ``"name":``. Counting those finds a key given twice, which a JSON parser would
+# silently resolve to its last value.
+# JSON's own whitespace only: ``\s`` means different characters in Python and JavaScript.
+_KEY = re.compile(r'"([^"]*)"[ \t\n\r]*:')
+
+
+def _not_json(name: str) -> Any:
+    """``NaN`` and ``Infinity`` are not JSON: JavaScript's parser refuses them, so this one does."""
+    raise ValueError(f"{name} is not JSON")
+
+
+def _count_keys(value: Any) -> int:
+    """Every key of every object in a parsed JSON value."""
+    if isinstance(value, list):
+        return sum(_count_keys(item) for item in value)
+    if isinstance(value, dict):
+        return sum(1 + _count_keys(item) for item in value.values())
+    return 0
+
+
+def parse_trusted_authors(text: str) -> Trust:
+    """Parse and validate the list: ``{"schemaVersion": 1, "issues": [{"kind", "login"}]}``,
+    beside ``$comment`` and ci-ok's ``pullRequests``, and no other key. Raises ValueError on
+    anything else."""
+    if "\\" in text:
+        raise ValueError("the list holds a backslash")
+    data = json.loads(text, parse_constant=_not_json)
+    if not isinstance(data, dict):
+        raise ValueError("the list must be an object")
+    extra = [key for key in data if key not in _TRUSTED_KEYS]
+    if extra:
+        raise ValueError(f"unknown key {extra[0]}")
+    version = data.get("schemaVersion")
+    if isinstance(version, bool) or version != 1:
+        raise ValueError("schemaVersion must be 1")
+    if not isinstance(data.get("issues"), list):
+        raise ValueError("issues must be a list")
+    keys: set[str] = set()
+    for entry in data["issues"]:
+        if not isinstance(entry, dict):
+            raise ValueError("an issues entry is not an object")
+        unknown = [key for key in entry if key not in _ENTRY_KEYS]
+        if unknown:
+            raise ValueError(f"unknown key {unknown[0]} in an issues entry")
+        if entry.get("kind") not in _KINDS:
+            raise ValueError("an issues entry has no kind user or app")
+        login = entry.get("login")
+        if not isinstance(login, str) or not _LOGIN.fullmatch(login):
+            raise ValueError("an issues entry has no valid login")
+        key = Identity(entry["kind"], login).key
+        if key in keys:
+            raise ValueError(f"{entry['kind']} {login} is listed twice")
+        keys.add(key)
+    # json.loads keeps a repeated key's last value, so the parsed keys fall short of the text's.
+    if len(_KEY.findall(text)) != _count_keys(data):
+        raise ValueError("a key is given twice")
+    return Trust(frozenset(keys))
+
+
+def load_trusted_authors(path: Path) -> Trust:
+    """The list at ``path``. Never raises: a list that is missing, unreadable or misshapen
+    trusts no one, and ``problem`` says why."""
+    try:
+        return parse_trusted_authors(path.read_text(encoding="utf-8"))
+    except RecursionError:
+        return Trust(frozenset(), "cannot use the trusted-author list: it is nested too deeply")
+    except (OSError, ValueError) as exc:
+        reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc)
+        return Trust(frozenset(), f"cannot use the trusted-author list: {reason}")
 
 
 class DefinitionsError(ValueError):
@@ -71,6 +240,9 @@ def load_definitions(path: Path) -> list[dict[str, Any]]:
 class _Facts:
     names: frozenset[str]
     assigned: bool
+    author: Identity | None
+    acceptance: Acceptance | None
+    trust: Trust | None
     statuses: tuple[str, ...]
     executions: tuple[str, ...]
     unknown: tuple[str, ...]
@@ -80,12 +252,22 @@ class _Facts:
         return name in self.names
 
 
-def _facts(labels: Iterable[str], assigned: bool, definitions: list[dict[str, Any]]) -> _Facts:
+def _facts(
+    labels: Iterable[str],
+    assigned: bool,
+    definitions: list[dict[str, Any]],
+    author: Identity | None,
+    acceptance: Acceptance | None,
+    trust: Trust | None,
+) -> _Facts:
     ordered = list(dict.fromkeys(labels))  # Insertion order, as a JavaScript Set keeps it.
     defined = {entry["name"]: entry for entry in definitions}
     return _Facts(
         names=frozenset(ordered),
         assigned=assigned,
+        author=author,
+        acceptance=acceptance,
+        trust=trust,
         statuses=tuple(name for name in STATUSES if name in ordered),
         executions=tuple(name for name in ordered if name.startswith("execution:")),
         unknown=tuple(name for name in ordered if name not in defined),
@@ -113,6 +295,44 @@ def _execution_rule(f: _Facts) -> list[str]:
     return []
 
 
+def outside_reason(
+    labels: Iterable[str],
+    *,
+    author: Identity | None,
+    acceptance: Acceptance | None,
+    trust: Trust | None,
+) -> str | None:
+    """Why an issue, whatever its status, is outside work the owner has not accepted, or None.
+
+    ``acceptance`` is None for a read that does not date the label (``gh`` and the issue lists):
+    the label alone then counts. The gateway's one-issue read, which ``cell-register`` and
+    ``lane-enqueue`` use, dates it, and an edit to the title or body after it voids it.
+    """
+    if trust is None or trust.trusts(author):  # No list means no author rule.
+        return None
+    who = (
+        f"outside account {author.kind} {author.login}"
+        if author is not None
+        else "an author that cannot be read"
+    )
+    if ACCEPTED not in set(labels):
+        return f"from {who} without {ACCEPTED}, which only the owner adds"
+    if acceptance is not None and not acceptance.stands:
+        return (
+            f"from {who}, edited after {ACCEPTED} or with an acceptance that cannot be dated: "
+            "the owner reads the edit, then removes the label and adds it again"
+        )
+    return None
+
+
+def _author_rule(f: _Facts) -> list[str]:
+    status = next((name for name in (PLANNED, IN_PROGRESS) if f.has(name)), None)
+    if status is None:
+        return []
+    reason = outside_reason(f.names, author=f.author, acceptance=f.acceptance, trust=f.trust)
+    return [] if reason is None else [f"{status} {reason}"]
+
+
 def _rules(f: _Facts) -> list[str]:
     problems = [f"{name} is not defined in .github/labels.json" for name in f.unknown]
     problems += [f"legacy label {name}: re-evaluate and replace it" for name in f.legacy]
@@ -129,14 +349,27 @@ def _rules(f: _Facts) -> list[str]:
     problems += [f"{name} unassigned" for name in NEEDS_OWNER if f.has(name) and not f.assigned]
     if f.has(PLANNED):
         problems += [f"{PLANNED} with {name}" for name in NOT_PLANNABLE if f.has(name)]
+    problems += _author_rule(f)
     return problems
 
 
 def issue_violations(
-    labels: Iterable[str], assigned: bool, definitions: list[dict[str, Any]]
+    labels: Iterable[str],
+    assigned: bool,
+    definitions: list[dict[str, Any]],
+    *,
+    author: Identity | None,
+    trust: Trust | None,
+    acceptance: Acceptance | None = None,
 ) -> list[str]:
-    """The rules one issue breaks, in the order the JavaScript checker reports them."""
-    return _rules(_facts(labels, assigned, definitions))
+    """The rules one issue breaks, in the order the JavaScript checker reports them.
+
+    ``trust`` is None only for a repository whose adapter names no trusted-author list, which
+    has no author rule; with a list, an ``author`` that is None is outside. ``acceptance``,
+    which only the gateway's one-issue read gives, adds the one rule the JavaScript checker
+    cannot judge: an acceptance older than the issue's last edit does not count.
+    """
+    return _rules(_facts(labels, assigned, definitions, author, acceptance, trust))
 
 
 def is_untriaged(labels: Iterable[str]) -> bool:
@@ -144,6 +377,12 @@ def is_untriaged(labels: Iterable[str]) -> bool:
     names = set(labels)
     statuses = [name for name in STATUSES if name in names]
     return not statuses or statuses == [TRIAGE]
+
+
+def is_accepted_deferral(labels: Iterable[str]) -> bool:
+    """True for a deferred issue the owner has since accepted: triage classifies it again."""
+    names = set(labels)
+    return DEFERRED in names and ACCEPTED in names
 
 
 def priority_rank(labels: Iterable[str]) -> int:
@@ -159,6 +398,8 @@ class Candidate:
     labels: tuple[str, ...]
     assigned: bool
     created_at: str
+    author: Identity | None = None
+    acceptance: Acceptance | None = None
 
 
 def held_reasons(
@@ -166,6 +407,8 @@ def held_reasons(
     definitions: list[dict[str, Any]],
     with_open_pr: frozenset[int] | set[int] = frozenset(),
     claimed: frozenset[int] | set[int] = frozenset(),
+    *,
+    trust: Trust | None,
 ) -> list[str]:
     """Why a planned issue may not be dispatched; empty when a cell may take it.
 
@@ -181,7 +424,14 @@ def held_reasons(
         reasons.append("claimed")
     if issue.number in with_open_pr:
         reasons.append("an open PR would close it")
-    problems = issue_violations(issue.labels, issue.assigned, definitions)
+    problems = issue_violations(
+        issue.labels,
+        issue.assigned,
+        definitions,
+        author=issue.author,
+        trust=trust,
+        acceptance=issue.acceptance,
+    )
     if problems:
         reasons.append(f"breaks a rule: {'; '.join(problems)}")
     return reasons
@@ -192,6 +442,8 @@ def dispatch_order(
     definitions: list[dict[str, Any]],
     with_open_pr: frozenset[int] | set[int] = frozenset(),
     claimed: frozenset[int] | set[int] = frozenset(),
+    *,
+    trust: Trust | None,
 ) -> tuple[list[Candidate], list[dict[str, Any]]]:
     """The issues a cell may take, in dispatch order, and why each other planned issue is held.
 
@@ -203,7 +455,7 @@ def dispatch_order(
     for issue in issues:
         if PLANNED not in issue.labels:
             continue
-        reasons = held_reasons(issue, definitions, with_open_pr, claimed)
+        reasons = held_reasons(issue, definitions, with_open_pr, claimed, trust=trust)
         if reasons:
             held.append({"number": issue.number, "reasons": reasons})
         else:

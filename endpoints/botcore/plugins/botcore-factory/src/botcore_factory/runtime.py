@@ -18,7 +18,7 @@ from afd import CommandError, CommandResult, Recovery, error, failure
 
 from botcore_factory.adapter import FactoryConfig
 from botcore_factory.changes import ChangeStore
-from botcore_factory.labels import DefinitionsError, load_definitions
+from botcore_factory.labels import DefinitionsError, Trust, load_definitions, load_trusted_authors
 from botcore_factory.state import StateError, StateLocked, StateStore
 from botcore_factory.world import GatewayUnavailable, World, WorldError
 
@@ -169,6 +169,13 @@ class Factory:
                 "Fix the label definitions file the adapter names, then retry",
                 recovery=EXTERNAL,
             ) from exc
+
+    def trust(self) -> Trust | None:
+        """The trusted authors of issues, or None when the adapter names no list. A named list
+        that cannot be used trusts no one (its ``problem`` says why); it never raises."""
+        if self.config.trusted_authors is None:
+            return None
+        return load_trusted_authors(self.target / self.config.trusted_authors)
 
 
 def guarded(run: Callable[[], CommandResult[Any]]) -> CommandResult[Any]:

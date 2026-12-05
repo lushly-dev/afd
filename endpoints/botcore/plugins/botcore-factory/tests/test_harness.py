@@ -26,7 +26,11 @@ def cli(tmp_path, monkeypatch, capsys):
 
 
 def test_a_run_applies_its_fixture_then_calls_kebab_case_commands(cli):
-    code, applied = cli("fixture-apply", {"fixture": fixture("backlog")})
+    world = fixture("backlog")
+    # The run reads this repository's trusted-author list (#4149): the factory filed these.
+    for issue in world["issues"]:
+        issue.setdefault("author", "app/lushly-factory-gateway")
+    code, applied = cli("fixture-apply", {"fixture": world})
     assert (
         code == 0 and "issues" in applied["data"]["world"] and "cells" in applied["data"]["state"]
     )
