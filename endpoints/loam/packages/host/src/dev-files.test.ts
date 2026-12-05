@@ -1,5 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { chmod, mkdir, rm, writeFile } from 'node:fs/promises';
+import { type AddressInfo, createServer as createNetServer } from 'node:net';
+import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
@@ -10,6 +12,8 @@ import {
 	DEV_PORT_MIN,
 	ensureAuthSecret,
 	ensureCertificate,
+	localhostV6Answers,
+	localhostV6Taken,
 	MAIL_FILE,
 	readDevPorts,
 	readMail,
@@ -20,6 +24,16 @@ import { HostError } from './errors.js';
 import { createHostServer } from './internal.js';
 import { resolveSecrets } from './secrets.js';
 import { expectMode, loosen, serverConfig, temporaryDirectory } from './test-support.js';
+
+/** Whether this host has an IPv6 loopback to hold a port on: the `[::1]` cases need one (#3828). */
+const V6 = Object.values(networkInterfaces())
+	.flat()
+	.some((address) => address?.address === '::1');
+
+/** On a host with no IPv6 loopback, the `[::1]` cases hold what is left of #3828: nothing there is taken. */
+async function noLoopbackV6(): Promise<void> {
+	expect(await localhostV6Taken(DEV_PORT_MIN)).toBe(false);
+}
 
 describe("the development profile's files (5.1)", () => {
 	it('makes the certificate once, 0600 in a 0700 directory, and reuses it', async () => {
@@ -150,6 +164,66 @@ describe("the development profile's files (5.1)", () => {
 		expectMode(join(data, 'dev.json'), 0o600);
 		await writeDevPorts(data, { port: 8443, sandboxPort: 8444 });
 		expect(readDevPorts(data)).toEqual({ port: 8443, sandboxPort: 8444 });
+	});
+
+	it('finds a listener on [::1] by connecting to it, and none once it is closed (#3828)', async () => {
+		if (!V6) return noLoopbackV6();
+		const listener = createNetServer();
+		await new Promise<void>((done) =>
+			listener.listen({ host: '::1', port: 0, ipv6Only: true }, done)
+		);
+		const port = (listener.address() as AddressInfo).port;
+		try {
+			expect(await localhostV6Answers(port)).toBe(true);
+		} finally {
+			await new Promise<void>((done) => listener.close(() => done()));
+		}
+		expect(await localhostV6Answers(port)).toBe(false);
+	});
+
+	it('finds a wildcard [::] holder as well as one on [::1], and nothing on a free port (#3828)', async () => {
+		if (!V6) return noLoopbackV6();
+		const wildcard = createNetServer();
+		await new Promise<void>((done) =>
+			wildcard.listen({ host: '::', port: 0, ipv6Only: true }, done)
+		);
+		const held = (wildcard.address() as AddressInfo).port;
+		try {
+			expect(await localhostV6Taken(held)).toBe(true);
+		} finally {
+			await new Promise<void>((done) => wildcard.close(() => done()));
+		}
+		expect(await localhostV6Taken(held)).toBe(false);
+	});
+
+	it("skips a candidate held on [::1] only when picking the shell's port (#3828)", async () => {
+		if (!V6) return noLoopbackV6();
+		const blocker = createNetServer();
+		await new Promise<void>((done) =>
+			blocker.listen({ host: '::1', port: 0, ipv6Only: true }, done)
+		);
+		const held = (blocker.address() as AddressInfo).port;
+		const shell = createHostServer();
+		const sandbox = createHostServer();
+		try {
+			expect(await localhostV6Taken(held)).toBe(true);
+			let picks = 0;
+			const port = await bindFreeDevPort(shell, {
+				localhost: true,
+				pick: () => (picks++ === 0 ? held : DEV_PORT_MIN + picks),
+			});
+			expect(port).not.toBe(held);
+			expect(await localhostV6Taken(port)).toBe(false);
+			// The sandbox's origin is `127.0.0.1`, so a port held on `[::1]` alone is still its to take.
+			expect(await bindFreeDevPort(sandbox, { pick: () => held })).toBe(held);
+		} finally {
+			await Promise.all(
+				[blocker, shell, sandbox].map(
+					(server) =>
+						new Promise<void>((done) => (server.listening ? server.close(() => done()) : done()))
+				)
+			);
+		}
 	});
 
 	it('binds new dev ports outside the OS ephemeral range and desktop plugin band, skipping busy ports (#3823)', async () => {

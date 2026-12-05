@@ -9,7 +9,7 @@ import { createHash, createPublicKey, randomBytes, randomInt, X509Certificate } 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { appendFile, chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { type AddressInfo, connect, createServer as createNetServer } from 'node:net';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { restrictAcls } from './acl.js';
@@ -299,6 +299,63 @@ export interface BindFreeDevPortOptions {
 	exclude?: ReadonlySet<number>;
 	/** Candidate generator; tests inject deterministic sequences. */
 	pick?: () => number;
+	/**
+	 * Also skip a candidate whose `[::1]` port is taken (#3828): set for the shell, whose origin is
+	 * `https://localhost:<port>`, which a browser may resolve to `[::1]`. The sandbox's origin is `127.0.0.1`.
+	 */
+	localhost?: boolean;
+}
+
+/**
+ * How long a connection to `[::1]` may take before nothing is taken to listen there: a listener on loopback answers at
+ * once. Windows retries a refused loopback connection for a second or two, so there a free port costs this wait.
+ */
+const LOCALHOST_V6_CONNECT_MS = 500;
+
+/**
+ * Whether another process listens on `[::1]:<port>` (#3828). The profile serves on `127.0.0.1` alone, but a browser may
+ * resolve `https://localhost:<port>` to `[::1]` and reach that process instead, so `dev` refuses such a port rather
+ * than serving on `[::1]` too. Two probes: a bind, which Linux refuses under any holder of `[::1]` or `[::]`, and a
+ * connection, which finds a listener whatever the system's bind rules (macOS and Windows may let a bind to `[::1]`
+ * share a port with a wildcard holder). Neither throws: a host with no IPv6 loopback, or one that refuses the probe for
+ * another reason, has nothing there a browser could reach.
+ */
+export async function localhostV6Taken(port: number): Promise<boolean> {
+	return (await localhostV6BindRefused(port)) || (await localhostV6Answers(port));
+}
+
+async function localhostV6BindRefused(port: number): Promise<boolean> {
+	const probe = createNetServer();
+	try {
+		await new Promise<void>((done, fail) => {
+			probe.once('error', fail);
+			probe.listen({ host: '::1', port, ipv6Only: true }, done);
+		});
+	} catch (cause) {
+		const code = (cause as NodeJS.ErrnoException).code;
+		return code === 'EADDRINUSE' || code === 'EACCES';
+	}
+	await new Promise<void>((done) => probe.close(() => done()));
+	return false;
+}
+
+/** Whether a connection to `[::1]:<port>` is answered; exported for its unit. */
+export function localhostV6Answers(port: number): Promise<boolean> {
+	return new Promise((done) => {
+		const socket = connect({ host: '::1', port });
+		const settle = (taken: boolean) => {
+			clearTimeout(timer);
+			socket.destroy();
+			done(taken);
+		};
+		const timer = setTimeout(() => settle(false), LOCALHOST_V6_CONNECT_MS);
+		socket.once('connect', () => settle(true));
+		socket.once('error', () => settle(false));
+	});
+}
+
+function unbind(server: Server): Promise<void> {
+	return new Promise((done) => server.close(() => done()));
 }
 
 /**
@@ -309,7 +366,7 @@ export async function bindFreeDevPort(
 	server: Server,
 	options: BindFreeDevPortOptions = {}
 ): Promise<number> {
-	const { exclude, pick = () => randomInt(DEV_PORT_MIN, DEV_PORT_MAX + 1) } = options;
+	const { exclude, localhost, pick = () => randomInt(DEV_PORT_MIN, DEV_PORT_MAX + 1) } = options;
 	const tried = new Set<number>();
 	for (
 		let attempt = 0;
@@ -321,13 +378,30 @@ export async function bindFreeDevPort(
 		tried.add(candidate);
 		try {
 			await bindServer(server, '127.0.0.1', candidate);
-			return (server.address() as AddressInfo).port;
 		} catch (cause) {
 			const code = (cause as NodeJS.ErrnoException).code;
 			if (code === 'EADDRINUSE' || code === 'EACCES') continue;
 			throw cause;
 		}
+		if (localhost && (await localhostV6Taken(candidate))) {
+			await unbind(server);
+			continue;
+		}
+		return (server.address() as AddressInfo).port;
 	}
-	await bindServer(server, '127.0.0.1', 0);
-	return (server.address() as AddressInfo).port;
+	for (let attempt = 0; attempt < DEV_PORT_ATTEMPTS; attempt++) {
+		await bindServer(server, '127.0.0.1', 0);
+		const port = (server.address() as AddressInfo).port;
+		if (!exclude?.has(port) && !(localhost && (await localhostV6Taken(port)))) return port;
+		await unbind(server);
+	}
+	throw new HostError([
+		{
+			code: 'HOST_PORT_TAKEN',
+			key: '--port',
+			message:
+				'No free loopback port was found: each was taken on `127.0.0.1` or `[::1]`, or already chosen.',
+			suggestion: 'Free a loopback port, or name one free on both addresses with `--port`.',
+		},
+	]);
 }

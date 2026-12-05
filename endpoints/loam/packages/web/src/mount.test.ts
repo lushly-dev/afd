@@ -6,6 +6,7 @@ import {
 	MOUNT_FAILURE_CODES,
 	RESPONSE_MAX_BYTES,
 	refusalOf,
+	relayFetch,
 } from './mount.js';
 
 /** What the AFD transport does, as far as the port reads it. */
@@ -46,6 +47,13 @@ describe('createMountTransport', () => {
 		expect(seen.options?.mode).toBe('auto');
 		expect(seen.options?.onElicitation).toBeUndefined();
 		expect(seen.options?.fetch).toBe(boundedFetch);
+	});
+
+	it("#3837: reads the relay's mark only when told the route is the hosted relay", () => {
+		const { seen, Fake } = fakeTransport({});
+		createMountTransport('https://shell/mounts/work/mcp', Fake, { relay: () => {} });
+		expect(seen.options?.fetch).toBe(relayFetch);
+		expect(seen.options?.headers).toBeUndefined();
 	});
 
 	it('answers a connection with its negotiated version', async () => {
@@ -313,10 +321,10 @@ describe("P6-E5: `mount.ts`'s mapping of the hosted relay's answers (8.1)", () =
 		vi.stubGlobal('fetch', async () =>
 			marked(403, { code: 'MOUNT_SPACE_PINNED', message: 'relay words', suggestion: 'x' })
 		);
-		const refused = await boundedFetch('u', { method: 'POST' }).catch((error: Error) => error);
+		const refused = await relayFetch('u', { method: 'POST' }).catch((error: Error) => error);
 		expect(refused).toMatchObject({ code: 'MOUNT_SPACE_PINNED', message: 'MOUNT_SPACE_PINNED' });
 		vi.stubGlobal('fetch', async () => marked(403, { code: 'MOUNT_SPACE_PINNED' }, false));
-		const passed = await boundedFetch('u', { method: 'POST' });
+		const passed = await relayFetch('u', { method: 'POST' });
 		expect(passed.status).toBe(403);
 	});
 
@@ -328,7 +336,7 @@ describe("P6-E5: `mount.ts`'s mapping of the hosted relay's answers (8.1)", () =
 			`{"code":"${'x'.repeat(8192)}"}`,
 		]) {
 			vi.stubGlobal('fetch', async () => marked(400, body));
-			await expect(boundedFetch('u', { method: 'POST' })).rejects.toMatchObject({
+			await expect(relayFetch('u', { method: 'POST' })).rejects.toMatchObject({
 				code: 'MOUNT_UNREACHABLE',
 			});
 		}
@@ -336,7 +344,7 @@ describe("P6-E5: `mount.ts`'s mapping of the hosted relay's answers (8.1)", () =
 
 	it('P6-E5: a `MountRefusal` passes through `refusalOf` unchanged from anywhere on its `cause` chain', async () => {
 		vi.stubGlobal('fetch', async () => marked(404, { code: 'MOUNT_SESSION_UNKNOWN' }));
-		const refusal = await boundedFetch('u', { method: 'POST' }).catch((error: Error) => error);
+		const refusal = await relayFetch('u', { method: 'POST' }).catch((error: Error) => error);
 		const wrapped = new Error('HTTP 404', { cause: new Error('again', { cause: refusal }) });
 		Object.assign(wrapped, { data: { status: 404 } });
 		expect(refusalOf(wrapped)).toBe(refusal);
@@ -346,7 +354,9 @@ describe("P6-E5: `mount.ts`'s mapping of the hosted relay's answers (8.1)", () =
 	it('P6-E5: through the real SDK, a relay refusal of the connection arrives as its code', async () => {
 		vi.stubGlobal('fetch', async () => marked(403, { code: 'MOUNT_PROJECT_NOT_LISTED' }));
 		await expect(
-			createMountTransport('https://shell.test/mounts/work/mcp').connect()
+			createMountTransport('https://shell.test/mounts/work/mcp', undefined, {
+				relay: () => {},
+			}).connect()
 		).rejects.toMatchObject({
 			code: 'MOUNT_PROJECT_NOT_LISTED',
 		});
@@ -357,21 +367,21 @@ describe("P6-E5: `mount.ts`'s mapping of the hosted relay's answers (8.1)", () =
 		vi.stubGlobal('fetch', async () => marked(401, { code: 'UNAUTHORIZED' }));
 		await expect(
 			createMountTransport('https://shell.test/mounts/work/mcp', undefined, {
-				refreshSession,
+				relay: refreshSession,
 			}).connect()
 		).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
 		expect(refreshSession).toHaveBeenCalledOnce();
 		vi.stubGlobal('fetch', async () => marked(401, { code: 'AGENT_CANNOT_SIGN_IN' }));
 		await expect(
 			createMountTransport('https://shell.test/mounts/work/mcp', undefined, {
-				refreshSession,
+				relay: refreshSession,
 			}).connect()
 		).rejects.toMatchObject({ code: 'AGENT_CANNOT_SIGN_IN' });
 		expect(refreshSession).toHaveBeenCalledTimes(2);
 		vi.stubGlobal('fetch', async () => marked(401, { code: 'UNAUTHORIZED' }, false));
 		await expect(
 			createMountTransport('https://shell.test/mounts/work/mcp', undefined, {
-				refreshSession,
+				relay: refreshSession,
 			}).connect()
 		).rejects.toMatchObject({ code: 'MOUNT_UNAUTHORIZED' });
 		expect(refreshSession).toHaveBeenCalledTimes(2);
@@ -388,13 +398,13 @@ describe("P6-E5: `mount.ts`'s mapping of the hosted relay's answers (8.1)", () =
 				sends++;
 				if (sends === 1)
 					throw new Error('Error POSTing', {
-						cause: await boundedFetch('u', { method: 'POST' }).catch((error: Error) => error),
+						cause: await relayFetch('u', { method: 'POST' }).catch((error: Error) => error),
 					});
 				return { result: { structuredContent: { success: true } } };
 			},
 		});
 		vi.stubGlobal('fetch', async () => marked(404, { code: 'MOUNT_SESSION_UNKNOWN' }));
-		const port = createMountTransport('u', Fake);
+		const port = createMountTransport('u', Fake, { relay: () => {} });
 		await port.connect();
 		await expect(port.callTool('hello-greet', {})).rejects.toMatchObject({
 			code: 'MOUNT_SESSION_UNKNOWN',
@@ -405,6 +415,54 @@ describe("P6-E5: `mount.ts`'s mapping of the hosted relay's answers (8.1)", () =
 		expect(connects).toBe(2);
 		await port.callTool('hello-greet', {});
 		expect(connects).toBe(2);
+	});
+
+	it('#3837: off the hosted lane a marked MOUNT_SESSION_UNKNOWN closes nothing, and the next call needs no new handshake', async () => {
+		let connects = 0;
+		let sends = 0;
+		const { seen, Fake } = fakeTransport({
+			connect: async () => {
+				connects++;
+			},
+			send: async () => {
+				sends++;
+				if (sends === 1) {
+					// The SDK throws a status error for a non-2xx answer `boundedFetch` passed back unread.
+					const answer = await boundedFetch('u', { method: 'POST' });
+					throw Object.assign(new Error(`HTTP ${answer.status}`), {
+						data: { status: answer.status },
+					});
+				}
+				return { result: { structuredContent: { success: true } } };
+			},
+		});
+		vi.stubGlobal('fetch', async () => marked(404, { code: 'MOUNT_SESSION_UNKNOWN' }));
+		const port = createMountTransport('u', Fake);
+		await port.connect();
+		await expect(port.callTool('hello-greet', {})).rejects.toMatchObject({
+			code: 'MOUNT_UNREACHABLE',
+		});
+		expect(seen.disconnects).toBe(0);
+		await port.callTool('hello-greet', {});
+		expect(connects).toBe(1);
+	});
+
+	it("#3837: off the hosted lane the mark is never read: a marked answer is phase 1's", async () => {
+		vi.stubGlobal('fetch', async () => marked(403, { code: 'MOUNT_SPACE_PINNED' }));
+		const passed = await boundedFetch('u', { method: 'POST' });
+		expect(passed.status).toBe(403);
+		for (const [status, code] of [
+			[401, 'UNAUTHORIZED'],
+			[404, 'MOUNT_SESSION_UNKNOWN'],
+			[403, 'MOUNT_PROJECT_NOT_LISTED'],
+		] as const) {
+			vi.stubGlobal('fetch', async () => marked(status, { code }));
+			await expect(
+				createMountTransport('https://shell.test/mounts/work/mcp').connect()
+			).rejects.toMatchObject({
+				code: status === 404 ? 'MOUNT_UNREACHABLE' : 'MOUNT_UNAUTHORIZED',
+			});
+		}
 	});
 });
 
@@ -520,7 +578,7 @@ describe("P6-E5: an instance's own `UNAUTHORIZED` in a tool result (8.1's last r
 				...createFixturePorts({ 'apps/work/': { manifest: MANIFEST } } as never),
 				async mountTransport() {
 					const port = createMountTransport('https://shell.test/mounts/work/mcp', undefined, {
-						refreshSession,
+						relay: refreshSession,
 					});
 					return {
 						...port,

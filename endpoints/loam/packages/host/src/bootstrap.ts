@@ -68,9 +68,12 @@ export interface BootstrapReport {
 /** A port outside the OS ephemeral range, freed again: `dev` binds it next and keeps it in `dev.json`. */
 async function freePort(exclude?: ReadonlySet<number>): Promise<number> {
 	const server: Server = createHostServer();
-	const port = await bindFreeDevPort(server, exclude ? { exclude } : undefined);
-	await new Promise<void>((done) => server.close(() => done()));
-	return port;
+	// The shell's port (no `exclude`) must also be free on `[::1]`, or `dev` would refuse it (#3828).
+	try {
+		return await bindFreeDevPort(server, exclude ? { exclude } : { localhost: true });
+	} finally {
+		if (server.listening) await new Promise<void>((done) => server.close(() => done()));
+	}
 }
 
 /**

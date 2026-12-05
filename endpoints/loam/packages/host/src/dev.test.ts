@@ -1,12 +1,19 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
+import { networkInterfaces } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runHostCli } from './cli.js';
 import { type DevProfile, runDev } from './dev.js';
-import { bindFreeDevPort, DEV_PORT_MAX, DEV_PORT_MIN, spkiOf } from './dev-files.js';
+import {
+	bindFreeDevPort,
+	DEV_PORT_MAX,
+	DEV_PORT_MIN,
+	localhostV6Taken,
+	spkiOf,
+} from './dev-files.js';
 import type { HostError } from './errors.js';
 import { createHostServer } from './internal.js';
 import {
@@ -23,6 +30,16 @@ const running: DevProfile[] = [];
 afterEach(async () => {
 	await Promise.all(running.splice(0).map((profile) => profile.host.close()));
 });
+
+/** Whether this host has an IPv6 loopback to hold a port on: the `[::1]` cases need one (#3828). */
+const V6 = Object.values(networkInterfaces())
+	.flat()
+	.some((address) => address?.address === '::1');
+
+/** On a host with no IPv6 loopback, the `[::1]` cases hold what is left of #3828: nothing there is taken. */
+async function noLoopbackV6(): Promise<void> {
+	expect(await localhostV6Taken(DEV_PORT_MIN)).toBe(false);
+}
 
 async function setup(body = '') {
 	const root = await temporaryDirectory();
@@ -175,6 +192,47 @@ describe('the development profile, in 5.1 order', () => {
 			expect(refused.message).toContain('`dev.json` records');
 		} finally {
 			await new Promise<void>((done) => again.close(() => done()));
+		}
+	});
+
+	it("refuses the shell's port when another process holds it on [::1], rather than binding [::1] too (#3828)", async () => {
+		if (!V6) return noLoopbackV6();
+		const { deployment, dist } = await setup();
+		const first = await dev({ deployment, dist });
+		const port = portOf(first.origin);
+		await first.host.close();
+		running.splice(running.indexOf(first), 1);
+		const blocker = createServer();
+		await new Promise<void>((done) => blocker.listen({ host: '::1', port, ipv6Only: true }, done));
+		try {
+			const refused = (await dev({ deployment, dist }).catch((cause) => cause)) as HostError;
+			expect(refused.code).toBe('HOST_PORT_TAKEN');
+			expect(refused.refusals[0]?.key).toBe(join(first.data, 'dev.json'));
+			expect(refused.message).toContain('`[::1]`');
+		} finally {
+			await new Promise<void>((done) => blocker.close(() => done()));
+		}
+		// The lock and the IPv4 listener were let go, and the origin is kept.
+		expect((await dev({ deployment, dist })).origin).toBe(first.origin);
+	});
+
+	it('refuses a --port held on [::1] by another process, naming --port (#3828)', async () => {
+		if (!V6) return noLoopbackV6();
+		const { deployment, dist } = await setup();
+		const blocker = createServer();
+		await new Promise<void>((done) =>
+			blocker.listen({ host: '::1', port: 0, ipv6Only: true }, done)
+		);
+		const taken = (blocker.address() as { port: number }).port;
+		try {
+			const refused = (await dev({ deployment, dist, port: taken }).catch(
+				(cause) => cause
+			)) as HostError;
+			expect(refused.code).toBe('HOST_PORT_TAKEN');
+			expect(refused.refusals[0]?.key).toBe('--port');
+			expect(refused.message).toContain('`[::1]`');
+		} finally {
+			await new Promise<void>((done) => blocker.close(() => done()));
 		}
 	});
 

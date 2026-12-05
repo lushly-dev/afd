@@ -32,7 +32,7 @@ describe('P6-E5: one session refresh for the relay and the trust-record transpor
 		// The relay's own 401, through the mount chunk stage B's reader loads.
 		const { createMountTransport } = await session.mountChunk();
 		await expect(
-			createMountTransport('https://shell.test/loam/mounts/work/mcp').connect()
+			createMountTransport('https://shell.test/loam/mounts/work/mcp', true).connect()
 		).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
 		expect(provider.refreshSession).toHaveBeenCalledTimes(1);
 		// The transport's 401, through the port the kernel is given in a hosted deployment.
@@ -54,7 +54,7 @@ describe('P6-E5: one session refresh for the relay and the trust-record transpor
 		const session = createSessionRefresh('https://shell.test/');
 		vi.stubGlobal('fetch', async () => unauthorized(true));
 		const { createMountTransport } = await session.mountChunk();
-		const transport = createMountTransport('https://shell.test/mounts/work/mcp');
+		const transport = createMountTransport('https://shell.test/mounts/work/mcp', true);
 		const earlier = { refreshSession: vi.fn() };
 		// With no provider yet (a `local` deployment has none), the relay's 401 refreshes nothing, and is still its code.
 		await expect(transport.connect()).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
@@ -67,6 +67,18 @@ describe('P6-E5: one session refresh for the relay and the trust-record transpor
 		await expect(transport.connect()).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
 		expect(earlier.refreshSession).toHaveBeenCalledTimes(1);
 		expect(later.refreshSession).toHaveBeenCalledTimes(1);
+	});
+
+	it('#3837: a mount transport the port does not mark as relayed reads no mark, and refreshes nothing', async () => {
+		const session = createSessionRefresh('https://shell.test/');
+		const provider = { refreshSession: vi.fn() };
+		session.use(provider);
+		vi.stubGlobal('fetch', async () => unauthorized(true));
+		const { createMountTransport } = await session.mountChunk();
+		await expect(
+			createMountTransport('https://shell.test/mounts/work/mcp').connect()
+		).rejects.toMatchObject({ code: 'MOUNT_UNAUTHORIZED' });
+		expect(provider.refreshSession).not.toHaveBeenCalled();
 	});
 
 	it('P6-E5: gives the transport port only in a hosted deployment, the identity ports otherwise unchanged', () => {
