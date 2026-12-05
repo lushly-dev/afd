@@ -9,8 +9,8 @@ import type { ResolvedToken } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { collectRefs, resolveBoundScope, sanitizeResolutionError } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
 /**
  * Input schema for export command
@@ -68,7 +68,7 @@ type Output = z.infer<typeof OutputSchema>;
  *
  * Export resolved tokens to various formats.
  */
-export const exportCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const exportCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-node-export',
 	description:
 		'Export tokens to various formats (json, css, scss, typescript, swift, kotlin, dart, tailwind, lua)',
@@ -256,4 +256,4 @@ export const exportCommand: CommandDefinition<typeof InputSchema, Output> = {
 			},
 		},
 	],
-};
+});

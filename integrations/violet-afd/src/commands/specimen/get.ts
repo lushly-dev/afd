@@ -8,8 +8,8 @@ import { type SpecimenMap, SpecimenMapSchema } from '@lushly-dev/violet-core/typ
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { collectRefs, resolveBoundScope, sanitizeResolutionError } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { SPECIMEN_INTERFACE, SPECIMEN_INTERFACE_MAP } from './model.js';
 import { treeRootOf } from './shared.js';
 
@@ -108,7 +108,7 @@ function roleOnNode(
  * whether it resolves there, and whether its value passes the role's CSS
  * validator.
  */
-export const specimenGetCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const specimenGetCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-specimen-get',
 	description:
 		"The specimen role map of a node's tree, and which component roles resolve and draw on the node",
@@ -211,4 +211,4 @@ export const specimenGetCommand: CommandDefinition<typeof InputSchema, Output> =
 	examples: [
 		{ description: 'Which component roles draw on xbox-dark', input: { nodeId: 'xbox-dark' } },
 	],
-};
+});

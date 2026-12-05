@@ -4,8 +4,8 @@ import { z } from 'zod';
 import type { CommandResult } from '../../types/command-result.js';
 import {
 	type CommandContext,
-	type CommandDefinition,
 	VIOLET_HOST_EXPOSE,
+	defineVioletCommand,
 	registry,
 } from '../registry.js';
 
@@ -274,36 +274,38 @@ async function validateHandler(
  * Validate command definition (system.validate - runs test suite)
  * Named systemValidateCommand to avoid conflict with constraints.validateCommand
  */
-export const systemValidateCommand: CommandDefinition<typeof ValidateInputSchema, ValidateOutput> =
-	{
-		name: 'violet-system-validate',
-		description: 'Run test suite and optionally collect coverage',
-		category: 'system',
-		mutation: false,
-		expose: VIOLET_HOST_EXPOSE,
-		nodeScope: { mode: 'deny-bound' },
-		inputSchema: ValidateInputSchema,
-		outputSchema: ValidateOutputSchema,
-		handler: validateHandler,
-		examples: [
-			{
-				description: 'Run all tests',
-				input: {},
-			},
-			{
-				description: 'Run tests with coverage',
-				input: { coverage: true },
-			},
-			{
-				description: 'Run filtered tests',
-				input: { filter: 'node.*' },
-			},
-			{
-				description: 'Stop on first failure',
-				input: { bail: true },
-			},
-		],
-	};
+export const systemValidateCommand = defineVioletCommand<
+	typeof ValidateInputSchema,
+	ValidateOutput
+>({
+	name: 'violet-system-validate',
+	description: 'Run test suite and optionally collect coverage',
+	category: 'system',
+	mutation: false,
+	expose: VIOLET_HOST_EXPOSE,
+	nodeScope: { mode: 'deny-bound' },
+	inputSchema: ValidateInputSchema,
+	outputSchema: ValidateOutputSchema,
+	handler: validateHandler,
+	examples: [
+		{
+			description: 'Run all tests',
+			input: {},
+		},
+		{
+			description: 'Run tests with coverage',
+			input: { coverage: true },
+		},
+		{
+			description: 'Run filtered tests',
+			input: { filter: 'node.*' },
+		},
+		{
+			description: 'Stop on first failure',
+			input: { bail: true },
+		},
+	],
+});
 
 /**
  * Register validate command

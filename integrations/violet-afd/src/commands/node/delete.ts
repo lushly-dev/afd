@@ -3,8 +3,8 @@ import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { revokeKeysForNodes } from '../apikeys/store.js';
 import { contextId, contextNow } from '../context-sources.js';
 import { collectRefs } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
 /**
  * Input schema for violet-node-delete command
@@ -34,7 +34,7 @@ type Output = z.infer<typeof OutputSchema>;
  *
  * Soft-delete a node (marks as deleted, doesn't remove from database).
  */
-export const nodeDeleteCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const nodeDeleteCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-node-delete',
 	description: 'Delete a node from the design system tree (soft delete)',
 	category: 'node',
@@ -199,4 +199,4 @@ export const nodeDeleteCommand: CommandDefinition<typeof InputSchema, Output> = 
 			},
 		},
 	],
-};
+});

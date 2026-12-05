@@ -25,8 +25,8 @@ import {
 	nodeNotFoundForScope,
 	resolveBoundScope,
 } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
 /**
  * Input schema for violet-export-tree command
@@ -332,7 +332,7 @@ function serializeConstraints(
  * Reading the files back with violet-import-tree builds a tree that resolves and
  * validates the same, and exporting that tree again gives the same files.
  */
-export const exportTreeCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const exportTreeCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-export-tree',
 	description:
 		"Write a node tree as DTCG token files, one per node with only that node's own tokens and constraints (the inverse of violet-import-tree)",
@@ -457,4 +457,4 @@ export const exportTreeCommand: CommandDefinition<typeof InputSchema, Output> = 
 			input: { rootId: 'afd-site' },
 		},
 	],
-};
+});

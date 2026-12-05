@@ -10,8 +10,8 @@ import {
 	sanitizeResolutionError,
 	scopedSuggestion,
 } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
 /**
  * Input schema for violet-token-lineage command
@@ -61,7 +61,7 @@ type Output = z.infer<typeof OutputSchema>;
  *
  * Trace a token's value through the inheritance chain.
  */
-export const tokenLineageCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const tokenLineageCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-token-lineage',
 	description: "Trace a token's value through the inheritance chain",
 	category: 'token',
@@ -202,7 +202,7 @@ export const tokenLineageCommand: CommandDefinition<typeof InputSchema, Output> 
 			},
 		},
 	],
-};
+});
 
 type LineageOperation = Output['chain'][number]['operation'];
 type LineageStep = Output['chain'][number];

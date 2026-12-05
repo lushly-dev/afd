@@ -1,7 +1,8 @@
 import { type Server, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { registry } from '@lushly-dev/violet-afd';
 import { afterEach, describe, expect, it } from 'vitest';
-import { HTTP_EXCLUDED_COMMANDS, createApiServer, isLoopbackHost } from './api.js';
+import { createApiServer, isLoopbackHost, isServedOverHttp } from './api.js';
 
 interface ReplyJson {
 	success: boolean;
@@ -259,13 +260,18 @@ describe('REST API server', () => {
 	describe('command exposure', () => {
 		it('excludes validate and doctor from execution', async () => {
 			const server = await start();
-			for (const command of HTTP_EXCLUDED_COMMANDS) {
+			const hidden = registry.list().filter((cmd) => cmd.expose.mcp === false);
+			expect(hidden.map((cmd) => cmd.name).sort()).toEqual([
+				'violet-system-doctor',
+				'violet-system-validate',
+			]);
+			for (const command of [...hidden.map((cmd) => cmd.name), 'validate', 'doctor']) {
 				const res = await post(server, { command, input: {} });
 				expect(res.status).toBe(403);
 				expect(res.json().error.code).toBe('COMMAND_NOT_ALLOWED');
+				expect(isServedOverHttp(command)).toBe(false);
 			}
-			expect(HTTP_EXCLUDED_COMMANDS.has('violet-system-validate')).toBe(true);
-			expect(HTTP_EXCLUDED_COMMANDS.has('violet-system-doctor')).toBe(true);
+			expect(isServedOverHttp('violet-node-create')).toBe(true);
 		});
 
 		it('excludes validate and doctor from the command listing', async () => {

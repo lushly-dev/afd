@@ -3,8 +3,8 @@ import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
 import { collectRefs, formatPathForScope, resolveBoundScope } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { tokenIdSuggestion } from '../value-checks.js';
 import { resolvePreviousValue } from './previous-value.js';
 
@@ -37,7 +37,7 @@ type Output = z.infer<typeof OutputSchema>;
  *
  * Copy a token's value from another node (not necessarily an ancestor).
  */
-export const tokenCopyCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const tokenCopyCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-token-copy',
 	description: "Copy a token's value from another node",
 	category: 'token',
@@ -212,4 +212,4 @@ export const tokenCopyCommand: CommandDefinition<typeof InputSchema, Output> = {
 			},
 		},
 	],
-};
+});

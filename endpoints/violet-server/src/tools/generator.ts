@@ -5,7 +5,7 @@
  * This ensures all commands are automatically exposed to AI agents.
  */
 
-import { canonicalCommandName, registry, toJsonSchema } from '@lushly-dev/violet-afd';
+import { registry } from '@lushly-dev/violet-afd';
 
 /**
  * MCP Tool definition
@@ -22,15 +22,14 @@ export interface McpTool {
 }
 
 /**
- * Commands never exposed as MCP tools, the same ones the HTTP API leaves out
- * (`HTTP_EXCLUDED_COMMANDS` in api.ts). The CLI keeps them.
- * - `validate` shells out (`pnpm test`) on the server host.
- * - `doctor` inspects the host environment.
+ * Whether a command is served as an MCP tool: only when its `expose.mcp` offers it, so a host-only
+ * command (`violet-system-validate` runs `pnpm test` on the host, `violet-system-doctor` inspects
+ * it) stays out. The HTTP API serves the same set. An old name (#1781) is checked as the command it
+ * now runs, so it cannot reach one left out.
  */
-export const MCP_EXCLUDED_COMMANDS: ReadonlySet<string> = new Set([
-	'violet-system-validate',
-	'violet-system-doctor',
-]);
+export function isServedOverMcp(name: string): boolean {
+	return registry.isExposed(name, 'mcp');
+}
 
 /**
  * Generate MCP tools from the command registry
@@ -38,7 +37,7 @@ export const MCP_EXCLUDED_COMMANDS: ReadonlySet<string> = new Set([
  * @returns Array of MCP tool definitions
  */
 export function generateTools(): McpTool[] {
-	const commands = registry.list().filter((cmd) => !MCP_EXCLUDED_COMMANDS.has(cmd.name));
+	const commands = registry.list().filter((cmd) => isServedOverMcp(cmd.name));
 
 	return commands.map((cmd) => {
 		return {
@@ -53,14 +52,13 @@ export function generateTools(): McpTool[] {
  * Get a single tool definition by name
  */
 export function getTool(name: string): McpTool | undefined {
-	// An old name (#1781) is checked as the command it now runs, so it cannot reach an excluded one.
-	if (MCP_EXCLUDED_COMMANDS.has(canonicalCommandName(name))) return undefined;
+	if (!isServedOverMcp(name)) return undefined;
 	const command = registry.get(name);
 	if (!command) return undefined;
 
 	return {
 		name: command.name,
 		description: command.description,
-		inputSchema: toJsonSchema(command.inputSchema),
+		inputSchema: registry.getInputJsonSchema(command.name) ?? { type: 'object', properties: {} },
 	};
 }

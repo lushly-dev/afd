@@ -18,8 +18,8 @@ import {
 	resolveBoundScope,
 	sanitizeResolutionError,
 } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { byCodePoint, fileNames } from './tree.js';
 
 /** The suffix of every record file, so a record never reads as token files violet-import-tree takes */
@@ -134,7 +134,7 @@ async function resolveTokens(
  * constraints and the values it resolves to. It is a record, not a source: violet-import-tree does not
  * read it. The files carry no time of export, so recording an unchanged tree gives the same bytes.
  */
-export const exportRecordCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const exportRecordCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-export-record',
 	description:
 		"Record a node tree as JSON files, one per node with its settings, every operation in order, its constraints and its resolved values, so a repository keeps the tree's history; it refuses no tree, and violet-import-tree does not read it",
@@ -226,4 +226,4 @@ export const exportRecordCommand: CommandDefinition<typeof InputSchema, Output> 
 			input: { rootId: 'afd-site' },
 		},
 	],
-};
+});

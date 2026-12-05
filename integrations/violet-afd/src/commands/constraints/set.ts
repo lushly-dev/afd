@@ -4,8 +4,8 @@ import { z } from 'zod';
 import type { CommandResult } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
 import { collectRefs } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
 /** Duplicate constraint IDs in a list, deduplicated in encounter order */
 export function findDuplicateConstraintIds(constraints: readonly Constraint[]): string[] {
@@ -209,7 +209,7 @@ async function handler(rawInput: Input, context: CommandContext): Promise<Comman
 // Command Definition
 // =============================================================================
 
-export const setCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const setCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-constraint-set',
 	description: 'Define constraints for a node',
 	category: 'constraint',
@@ -272,4 +272,4 @@ export const setCommand: CommandDefinition<typeof InputSchema, Output> = {
 			},
 		},
 	],
-};
+});

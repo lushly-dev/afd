@@ -7,8 +7,8 @@ import {
 import { z } from 'zod';
 import type { CommandResult } from '../../types/command-result.js';
 import { collectRefs, resolveBoundScope, sanitizeResolutionError } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
 // =============================================================================
 // Input/Output Schemas
@@ -226,7 +226,7 @@ async function handler(rawInput: Input, context: CommandContext): Promise<Comman
 // Command Definition
 // =============================================================================
 
-export const analyzeDeviationsCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const analyzeDeviationsCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-analyze-deviations',
 	description: 'List tokens that deviate from ancestor values',
 	category: 'analyze',
@@ -249,4 +249,4 @@ export const analyzeDeviationsCommand: CommandDefinition<typeof InputSchema, Out
 			input: { nodeId: 'xbox-ios', filter: 'color.*', fromAncestor: 'xbox' },
 		},
 	],
-};
+});

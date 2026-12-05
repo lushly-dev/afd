@@ -3,8 +3,8 @@ import { z } from 'zod';
 import { type CommandResult, ErrorCodes, failure, success } from '../../types/command-result.js';
 import { ROOT_SCOPE, THEME_READ_SCOPE } from '../call-scope.js';
 import { contextId, contextNow } from '../context-sources.js';
-import type { CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { StoredKeySchema, auditKeySummary, auditKeyTarget, keyStoreOf } from './key-shared.js';
 import { API_KEY_ID_PATTERN, BROAD_API_KEY_SCOPES, KNOWN_API_KEY_SCOPES } from './scopes.js';
 import {
@@ -179,7 +179,7 @@ function pageKeyRefusal(
  * violet-key-create: make a key in the host's key store and return its token once. Only the root
  * key may call it, and it never makes another root key.
  */
-export const keyCreateCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const keyCreateCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-key-create',
 	description:
 		'Make an API key in the key store, optionally bound to a node, and return its token once (root key only)',
@@ -372,4 +372,4 @@ export const keyCreateCommand: CommandDefinition<typeof InputSchema, Output> = {
 			},
 		},
 	],
-};
+});

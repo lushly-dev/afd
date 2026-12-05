@@ -11,8 +11,8 @@ import {
 	isVisibleSource,
 	resolveBoundScope,
 } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { tokenAddCommand } from '../token/add.js';
 import {
 	MAX_MATRIX_NODES,
@@ -555,7 +555,7 @@ function describeSummary(summary: Output['summary']): string {
  * introduce or resolve. Nothing is written: the changes are staged on a
  * read-only overlay of the database.
  */
-export const changesImpactCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const changesImpactCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-change-impact',
 	description:
 		'Preview token changes on a node without writing them: who changes, who is shielded, and which rule violations appear or clear',
@@ -694,4 +694,4 @@ export const changesImpactCommand: CommandDefinition<typeof InputSchema, Output>
 			},
 		},
 	],
-};
+});

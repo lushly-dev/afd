@@ -1,4 +1,9 @@
-import type { ExposeOptions } from '@lushly-dev/afd-core';
+import { type ExposeOptions, isExposedTo } from '@lushly-dev/afd-core';
+import {
+	type ZodCommandDefinition,
+	type ZodCommandOptions,
+	defineCommand,
+} from '@lushly-dev/afd-server/define';
 import type { Database, ResolutionCache } from '@lushly-dev/violet-core';
 import { InheritanceResolutionError } from '@lushly-dev/violet-core/engine';
 import type { z } from 'zod';
@@ -43,7 +48,11 @@ export interface CommandDeprecation {
 	removal: string;
 }
 
-export interface CommandDefinition<TSchema extends z.ZodType, TOutput> {
+/**
+ * What a Violet command is written as: {@link defineVioletCommand} turns it into a
+ * {@link CommandDefinition} through afd-server's `defineCommand` (#1781).
+ */
+export interface CommandOptions<TSchema extends z.ZodType, TOutput> {
 	/** Unique command name, `violet-<domain>-<action>` (e.g., 'violet-node-create') */
 	name: string;
 
@@ -115,6 +124,98 @@ export interface CommandDefinition<TSchema extends z.ZodType, TOutput> {
 }
 
 /**
+ * A Violet command: afd-server's `ZodCommandDefinition`, made by its `defineCommand`, with
+ * Violet's own fields beside it. The handler takes Violet's {@link CommandContext}, which
+ * {@link CommandRegistry.execute} supplies; `jsonSchema` is the schema every surface shows.
+ * It has no `toCommandDefinition`: an AFD registry would run the handler without Violet's
+ * context and without the registry's scope checks, so only {@link CommandRegistry} runs it.
+ */
+export type CommandDefinition<TSchema extends z.ZodType, TOutput> = Omit<
+	ZodCommandDefinition<TSchema, TOutput>,
+	'handler' | 'category' | 'expose' | 'outputSchema' | 'toCommandDefinition'
+> &
+	Pick<
+		CommandOptions<TSchema, TOutput>,
+		| 'category'
+		| 'deprecated'
+		| 'expose'
+		| 'access'
+		| 'nodeScope'
+		| 'inputSchema'
+		| 'outputSchema'
+		| 'handler'
+	>;
+
+/**
+ * Define a Violet command with afd-server's `defineCommand` (#1781). The advertised input
+ * schema is Violet's own conversion (json-schema.ts), so MCP, the CLI and the docs describe
+ * every command as they did; examples take AFD's `{ title, input }` form.
+ */
+export function defineVioletCommand<TSchema extends z.ZodType, TOutput>(
+	options: CommandOptions<TSchema, TOutput>,
+): CommandDefinition<TSchema, TOutput> {
+	const { inputSchema, outputSchema, handler, examples, deprecated, access, nodeScope } = options;
+	const { toCommandDefinition: _afdOnly, ...defined } = defineCommand<TSchema, TOutput>({
+		name: options.name,
+		description: options.description,
+		category: options.category,
+		...(options.mutation !== undefined ? { mutation: options.mutation } : {}),
+		expose: { ...options.expose },
+		input: inputSchema,
+		output: outputSchema,
+		advertisedInputSchema: toJsonSchema(inputSchema) as unknown as ZodCommandOptions<
+			TSchema,
+			TOutput
+		>['advertisedInputSchema'],
+		...(examples
+			? {
+					examples: examples.map((example) => ({
+						title: example.description,
+						input: example.input,
+					})),
+				}
+			: {}),
+		// Violet's registry runs the handler with Violet's context, never afd-server's
+		handler: handler as unknown as ZodCommandOptions<TSchema, TOutput>['handler'],
+	});
+	return {
+		...defined,
+		category: options.category,
+		expose: options.expose,
+		inputSchema,
+		outputSchema,
+		handler,
+		...(deprecated ? { deprecated } : {}),
+		...(access ? { access } : {}),
+		...(nodeScope ? { nodeScope } : {}),
+	};
+}
+
+/**
+ * Options passed straight to {@link CommandRegistry.register} keep the checks they always had:
+ * they skip `defineCommand`, so an input that is not one object, an output JSON Schema cannot
+ * represent or an example the schema refuses still registers. Only the advertised schema and the
+ * examples' `title` are added.
+ */
+function fromOptions<TSchema extends z.ZodType, TOutput>(
+	options: CommandOptions<TSchema, TOutput>,
+): CommandDefinition<TSchema, TOutput> {
+	const { examples, ...rest } = options;
+	return {
+		...rest,
+		jsonSchema: toJsonSchema(options.inputSchema),
+		...(examples
+			? {
+					examples: examples.map((example) => ({
+						title: example.description,
+						input: example.input,
+					})),
+				}
+			: {}),
+	} as unknown as CommandDefinition<TSchema, TOutput>;
+}
+
+/**
  * Context passed to command handlers
  */
 export interface CommandContext {
@@ -178,7 +279,7 @@ export const VIOLET_EXPOSE: Readonly<ExposeOptions> = Object.freeze({
 
 /**
  * Where a host-only command is offered: the CLI and palette, never MCP or an agent, since it runs
- * or inspects the host (violet-server keeps both out of MCP and HTTP by name as well).
+ * or inspects the host. violet-server serves over MCP and HTTP only what `expose.mcp` offers.
  */
 export const VIOLET_HOST_EXPOSE: Readonly<ExposeOptions> = Object.freeze({
 	palette: true,
@@ -204,9 +305,12 @@ export class CommandRegistry {
 	private commands = new Map<string, CommandDefinition<z.ZodType, unknown>>();
 
 	/**
-	 * Register a command
+	 * Register a command: a `defineVioletCommand` definition, or its options, which are defined here
 	 */
-	register<TSchema extends z.ZodType, TOutput>(command: CommandDefinition<TSchema, TOutput>): void {
+	register<TSchema extends z.ZodType, TOutput>(
+		definition: CommandDefinition<TSchema, TOutput> | CommandOptions<TSchema, TOutput>,
+	): void {
+		const command = 'jsonSchema' in definition ? definition : fromOptions(definition);
 		if (this.commands.has(command.name)) {
 			throw new Error(`Command '${command.name}' is already registered`);
 		}
@@ -249,6 +353,15 @@ export class CommandRegistry {
 	}
 
 	/**
+	 * Whether the command a name runs (an old name included) is offered on a surface, read from its
+	 * `expose` with afd-core's defaults for a flag it leaves out. An unknown name is offered nowhere.
+	 */
+	isExposed(name: string, surface: keyof ExposeOptions): boolean {
+		const command = this.get(name);
+		return command !== undefined && isExposedTo(command, surface);
+	}
+
+	/**
 	 * List commands by category
 	 */
 	listByCategory(category: string): Array<{ name: string; description: string }> {
@@ -272,8 +385,9 @@ export class CommandRegistry {
 	 * the generated docs show), or undefined for an unknown command
 	 */
 	getInputJsonSchema(name: string): JsonSchema | undefined {
-		const schema = this.get(name)?.inputSchema;
-		return schema ? toJsonSchema(schema) : undefined;
+		const schema = this.get(name)?.jsonSchema as JsonSchema | undefined;
+		// A copy, so a caller that annotates it cannot change what the next reader is shown
+		return schema ? structuredClone(schema) : undefined;
 	}
 
 	/**

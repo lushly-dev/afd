@@ -19,8 +19,8 @@ import {
 	resolveBoundScope,
 	sanitizeResolutionError,
 } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
 /**
  * Upper bound on matrix columns. A matrix wider than this is not readable and
@@ -666,7 +666,7 @@ export async function computeTokenMatrix(
  * cell, the value and how it got there. Powers the Matrix view and answers
  * "what is this token everywhere?" in one call.
  */
-export const tokensMatrixCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const tokensMatrixCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-token-matrix',
 	description: 'Resolve tokens across many nodes and show how each value got there',
 	category: 'token',
@@ -855,4 +855,4 @@ export const tokensMatrixCommand: CommandDefinition<typeof InputSchema, Output> 
 			},
 		},
 	],
-};
+});

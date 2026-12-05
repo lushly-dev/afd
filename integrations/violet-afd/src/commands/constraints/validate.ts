@@ -10,8 +10,8 @@ import {
 import { z } from 'zod';
 import type { CommandResult } from '../../types/command-result.js';
 import { collectRefs } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
 // =============================================================================
 // Input/Output Schemas
@@ -85,7 +85,7 @@ async function handler(rawInput: Input, context: CommandContext): Promise<Comman
 // Command Definition
 // =============================================================================
 
-export const validateCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const validateCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-constraint-validate',
 	description: 'Validate tokens against constraints',
 	category: 'constraint',
@@ -105,4 +105,4 @@ export const validateCommand: CommandDefinition<typeof InputSchema, Output> = {
 			input: { nodeId: 'xbox', filter: 'color.*', onlyViolating: true },
 		},
 	],
-};
+});

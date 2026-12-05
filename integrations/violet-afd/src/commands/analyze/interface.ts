@@ -7,8 +7,8 @@ import {
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { collectRefs, resolveBoundScope, sanitizeResolutionError } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
 /**
  * A token interface: every token id a component library reads, as
@@ -79,7 +79,7 @@ type Output = z.infer<typeof OutputSchema>;
  * Check that every token id of a component library's interface resolves in each
  * theme node, to a value its type can hold (#1323).
  */
-export const interfaceCheckCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const interfaceCheckCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-interface-check',
 	description:
 		"Check that every token id of a component interface (such as violet-elements' tokens/interface.json) resolves in each theme node",
@@ -219,4 +219,4 @@ export const interfaceCheckCommand: CommandDefinition<typeof InputSchema, Output
 			},
 		},
 	],
-};
+});

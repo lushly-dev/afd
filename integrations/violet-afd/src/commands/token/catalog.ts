@@ -15,8 +15,8 @@ import {
 	nodeNotFoundForScope,
 	resolveBoundScope,
 } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { collectDefinitions, definitionOrder, operationTarget } from './definitions.js';
 
 /**
@@ -80,7 +80,7 @@ function matchesQuery(token: CatalogToken, words: string[]): boolean {
  * or remove it. Powers token search, browsing by category, and "most
  * customized" lists without needing to know token ids up front.
  */
-export const tokensCatalogCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const tokensCatalogCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-token-catalog',
 	description:
 		'List tokens with metadata, where each is defined, and which nodes customize or remove it',
@@ -240,4 +240,4 @@ export const tokensCatalogCommand: CommandDefinition<typeof InputSchema, Output>
 			input: { rootId: 'xbox', category: 'color', sort: 'customized', limit: 10 },
 		},
 	],
-};
+});

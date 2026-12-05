@@ -10,8 +10,8 @@ import {
 	nodeNotFoundForScope,
 	resolveBoundScope,
 } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { compareIssues } from './snapshot.js';
 import { type NodeViolation, analyzeViolationsCommand } from './violations.js';
 
@@ -243,7 +243,7 @@ function addHistory(
  * check results, so an issue fixed since then is not counted on earlier days;
  * rule checks recorded with `violet-analyze-snapshot` add that true history.
  */
-export const analyzeTrendsCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const analyzeTrendsCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-analyze-trends',
 	description:
 		'Changes per day, open rule issues by the day their value was set, and recorded rule checks, for a node and its descendants',
@@ -376,4 +376,4 @@ export const analyzeTrendsCommand: CommandDefinition<typeof InputSchema, Output>
 			input: { rootId: 'xbox', since: '4w' },
 		},
 	],
-};
+});

@@ -12,8 +12,8 @@ import {
 	isVisibleSource,
 	resolveBoundScope,
 } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
 /** Largest page `violet-audit-list` returns; page through longer histories with `offset` */
 export const MAX_AUDIT_PAGE = 500;
@@ -246,7 +246,7 @@ function groupDays(counts: AuditDayCount[]): {
  * through the matches newest first, and count them per day. The day counts
  * cover every match, not only the page, so they can drive a trend line.
  */
-export const auditListCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const auditListCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-audit-list',
 	description:
 		'Query the audit log by node, token, event type, actor and time range, with counts per day',
@@ -503,4 +503,4 @@ export const auditListCommand: CommandDefinition<typeof InputSchema, Output> = {
 			},
 		},
 	],
-};
+});

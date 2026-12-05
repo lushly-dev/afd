@@ -7,8 +7,8 @@ import {
 	redactNodeForScope,
 	resolveBoundScope,
 } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
 /**
  * Input schema for violet-node-list command
@@ -53,7 +53,7 @@ type Output = z.infer<typeof OutputSchema>;
  *
  * List nodes, optionally filtered or as a tree view.
  */
-export const nodeListCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const nodeListCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-node-list',
 	description: 'List nodes in the design system tree',
 	category: 'node',
@@ -145,7 +145,7 @@ export const nodeListCommand: CommandDefinition<typeof InputSchema, Output> = {
 			},
 		},
 	],
-};
+});
 
 /**
  * Build tree structure from flat node list

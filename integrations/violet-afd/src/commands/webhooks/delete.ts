@@ -2,8 +2,8 @@ import { z } from 'zod';
 import { failure, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
 import { isWebhookInScope, resolveBoundScope } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { redactWebhook } from './redact.js';
 
 /**
@@ -36,7 +36,7 @@ type Output = z.infer<typeof OutputSchema>;
  * Deletes a webhook and all its delivery history.
  * Requires confirm=true for safety.
  */
-export const webhooksDeleteCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const webhooksDeleteCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-webhook-delete',
 	description: 'Delete a webhook and its delivery history',
 	category: 'webhook',
@@ -120,4 +120,4 @@ export const webhooksDeleteCommand: CommandDefinition<typeof InputSchema, Output
 			input: { id: 'wh_abc123', confirm: true },
 		},
 	],
-};
+});

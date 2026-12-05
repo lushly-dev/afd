@@ -12,6 +12,7 @@ import {
 	type CommandContext,
 	type CommandDefinition,
 	VIOLET_EXPOSE,
+	defineVioletCommand,
 	registry,
 } from '../registry.js';
 
@@ -230,9 +231,10 @@ function extractCommandDoc(
 	}
 
 	if (options.includeExamples && cmd.examples && cmd.examples.length > 0) {
-		doc.examples = cmd.examples.map((ex: { input: unknown; description: string }) => ({
+		// Defined commands carry AFD's { title, input } examples; the docs keep their description
+		doc.examples = cmd.examples.map((ex) => ({
 			input: ex.input as Record<string, unknown>,
-			description: ex.description,
+			description: ex.title,
 		}));
 	}
 
@@ -312,7 +314,7 @@ export async function docsGenerate(
 }
 
 // Command definition
-export const docsGenerateCommand: CommandDefinition<typeof DocsGenerateInputSchema, DocsOutput> = {
+export const docsGenerateCommand = defineVioletCommand<typeof DocsGenerateInputSchema, DocsOutput>({
 	name: 'violet-docs-generate',
 	category: 'system',
 	mutation: false,
@@ -337,7 +339,7 @@ export const docsGenerateCommand: CommandDefinition<typeof DocsGenerateInputSche
 			input: { format: 'markdown', filter: 'violet-node-*' },
 		},
 	],
-};
+});
 
 /**
  * Register the violet-docs-generate command

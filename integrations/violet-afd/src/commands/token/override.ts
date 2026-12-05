@@ -14,8 +14,8 @@ import {
 	sanitizeResolutionError,
 	scopedSuggestion,
 } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { tokenIdSuggestion, unsafeValueSuggestion } from '../value-checks.js';
 import { previousValue } from './previous-value.js';
 
@@ -47,7 +47,7 @@ type Output = z.infer<typeof OutputSchema>;
  *
  * Override an inherited token's value at a specific node.
  */
-export const tokenOverrideCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const tokenOverrideCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-token-override',
 	description: "Override an inherited token's value",
 	category: 'token',
@@ -209,4 +209,4 @@ export const tokenOverrideCommand: CommandDefinition<typeof InputSchema, Output>
 			},
 		},
 	],
-};
+});

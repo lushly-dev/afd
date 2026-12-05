@@ -2,8 +2,8 @@ import { NodeSchema } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { collectRefs, redactNodeForScope, resolveBoundScope } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { GraphOperationSchema, toGraphOperations } from './operations.js';
 
 /**
@@ -33,7 +33,7 @@ type Output = z.infer<typeof OutputSchema>;
  *
  * Get a node by ID, optionally with ancestry information.
  */
-export const nodeGetCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const nodeGetCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-node-get',
 	description: 'Get a node by ID',
 	category: 'node',
@@ -135,4 +135,4 @@ export const nodeGetCommand: CommandDefinition<typeof InputSchema, Output> = {
 			},
 		},
 	],
-};
+});

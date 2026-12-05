@@ -5,8 +5,8 @@ import { z } from 'zod';
 import { ErrorCodes, type Warning, failure, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
 import { collectRefs, resolveBoundScope } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { SPECIMEN_INTERFACE_MAP, specimenRolesOf, specimenTakesRole } from './model.js';
 import { KNOWN_COMPONENTS, treeRootOf, treeTokenIds } from './shared.js';
 
@@ -81,7 +81,7 @@ function changedRoles(before: SpecimenMap, after: SpecimenMap): string[] {
  * interface (#118, #1786). The map is kept once per tree, on its root. Components and roles must be ones the
  * Specimens view draws, and every token must be defined in the tree.
  */
-export const specimenSetCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const specimenSetCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-specimen-set',
 	description:
 		"Store which tokens draw each component specimen's roles, on the root of a node's tree",
@@ -241,4 +241,4 @@ export const specimenSetCommand: CommandDefinition<typeof InputSchema, Output> =
 			input: { nodeId: 'global', map: {}, replace: true },
 		},
 	],
-};
+});

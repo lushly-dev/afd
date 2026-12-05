@@ -138,13 +138,13 @@ describe('validate command', () => {
 
 		it('has example for running all tests', () => {
 			const examples = systemValidateCommand.examples || [];
-			const runAll = examples.find((e) => e.description?.includes('all tests'));
+			const runAll = examples.find((e) => e.title?.includes('all tests'));
 			expect(runAll).toBeDefined();
 		});
 
 		it('has example for coverage', () => {
 			const examples = systemValidateCommand.examples || [];
-			const coverage = examples.find((e) => e.description?.includes('coverage'));
+			const coverage = examples.find((e) => e.title?.includes('coverage'));
 			expect(coverage).toBeDefined();
 			expect(coverage?.input.coverage).toBe(true);
 		});

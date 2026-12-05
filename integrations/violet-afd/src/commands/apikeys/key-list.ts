@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
-import type { CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { StoredKeySchema, keyStoreOf } from './key-shared.js';
 
 /** Largest page `violet-key-list` returns; page through more with `offset`. */
@@ -31,7 +31,7 @@ type Output = z.infer<typeof OutputSchema>;
  * violet-key-list: the stored keys, all or those bound to a node or under it, a page at a time.
  * Never returns a token or its hash. Only the root key may call it.
  */
-export const keyListCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const keyListCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-key-list',
 	description:
 		'List API keys, all or those bound to a node or under it, a page at a time; never a token or hash (root key only)',
@@ -88,4 +88,4 @@ export const keyListCommand: CommandDefinition<typeof InputSchema, Output> = {
 		{ description: 'Every key', input: {} },
 		{ description: "The keys on one client's branch", input: { node: 'client-a' } },
 	],
-};
+});

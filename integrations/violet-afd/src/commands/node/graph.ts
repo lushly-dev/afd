@@ -9,8 +9,8 @@ import {
 	nodeNotFoundForScope,
 	resolveBoundScope,
 } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
-import { VIOLET_EXPOSE } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import {
 	type TokenDefinitionSite,
 	collectDefinitions,
@@ -133,7 +133,7 @@ function countChanges(
  * much each node changes relative to what it inherits, optionally each node's
  * own operations, and optionally one token traced across every node.
  */
-export const nodesGraphCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const nodesGraphCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-node-graph',
 	description:
 		'Get the node hierarchy as a graph with parent, include and copy edges, change counts, and an optional token trace',
@@ -342,4 +342,4 @@ export const nodesGraphCommand: CommandDefinition<typeof InputSchema, Output> = 
 			input: { token: 'color.accent.primary' },
 		},
 	],
-};
+});
