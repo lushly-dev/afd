@@ -144,7 +144,7 @@ jobs:
   loam:
     name: Build, unit and Chromium
     needs: scope
-    if: false
+    if: needs.scope.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -208,7 +208,7 @@ jobs:
   chromium:
     name: Chromium suite, shard ${{ matrix.shard }} of 4
     needs: scope
-    if: false
+    if: needs.scope.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -261,7 +261,7 @@ jobs:
   walk:
     name: Editor walk, shard ${{ matrix.shard }} of 3
     needs: scope
-    if: false
+    if: needs.scope.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -315,12 +315,7 @@ jobs:
           browsers: firefox
         timeout-minutes: 10
       - name: The mount, the view and the chord in Firefox
-        run: |
-          pnpm -F @lushly-dev/loam-web exec playwright install --with-deps chromium
-          cd endpoints/loam/packages/web
-          pnpm exec vitest run --config vitest.spike.config.ts
-          LOAM_ENGINE=firefox pnpm exec vitest run --config vitest.spike.config.ts
-          LOAM_ENGINE=firefox pnpm exec vitest run --config vitest.engines.config.ts --project firefox -t "WebRTC|webrtc"
+        run: pnpm -F @lushly-dev/loam-web test:firefox
       - name: The run leaves tracked files unchanged
         run: test -z "$(git status --porcelain)"
       - name: Upload test results
@@ -354,10 +349,7 @@ jobs:
           browsers: webkit
         timeout-minutes: 10
       - name: The mount, the view and the chord in WebKit
-        run: |
-          cd endpoints/loam/packages/web
-          LOAM_ENGINE=webkit pnpm exec vitest run --config vitest.spike.config.ts
-          LOAM_ENGINE=webkit pnpm exec vitest run --config vitest.engines.config.ts --project webkit -t "WebRTC|webrtc"
+        run: pnpm -F @lushly-dev/loam-web test:webkit
       - name: The run leaves tracked files unchanged
         run: test -z "$(git status --porcelain)"
       - name: Upload test results
@@ -377,7 +369,7 @@ jobs:
   mounted:
     name: Mounted against Umbel
     needs: scope
-    if: false
+    if: needs.scope.outputs.mounted == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -429,7 +421,7 @@ jobs:
   hosted:
     name: Hosted development profile
     needs: scope
-    if: false
+    if: needs.scope.outputs.hosted == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -492,7 +484,7 @@ jobs:
   image:
     name: OCI image
     needs: scope
-    if: false
+    if: needs.scope.outputs.hosted == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

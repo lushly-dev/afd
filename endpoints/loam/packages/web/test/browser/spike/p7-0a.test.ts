@@ -355,7 +355,8 @@ describe(`P7 spike 0a in ${ENGINE}`, () => {
 		expect(results['M3 outside frame']).toBeDefined();
 	});
 
-	it.runIf(ENGINE === 'chromium')('M4: sizes', async () => {
+	// Node-side bundling: the same in every engine's run.
+	it('M4: sizes', async () => {
 		const sizes: Record<string, unknown> = {};
 		for (const name of ['p7-remote', 'p7-renderer-entry', 'p7-kit', 'p7-outside'])
 			sizes[name] = await sizeOf(name);

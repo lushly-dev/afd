@@ -20,6 +20,8 @@ export default defineConfig({
 			'test/browser/apps/native.test.ts',
 			'test/browser/apps/view.test.ts',
 			'test/browser/engines/**/*.test.ts',
+			// Phase 7 spike 0a (throwaway branch only): M1 to M4 in Firefox and WebKit.
+			'test/browser/spike/**/*.test.ts',
 		],
 		environment: 'node',
 		testTimeout: 60_000,

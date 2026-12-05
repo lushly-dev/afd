@@ -165,12 +165,69 @@ jobs:
         run: pnpm -F "@lushly-dev/loam-desktop..." -F "@lushly-dev/loam-app-mail..." -F "@lushly-dev/violet-server..." -F "!@lushly-dev/loam-host" build
       - name: Build the bundled empty shell
         run: pnpm -F @lushly-dev/loam-desktop build:site
+      - name: Format
+        working-directory: endpoints/loam/packages/desktop/src-tauri
+        run: cargo fmt --check
+      - name: Clippy
+        working-directory: endpoints/loam/packages/desktop/src-tauri
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Rust tests, with P6-D4's pin on Tauri's ACL exemptions
+        working-directory: endpoints/loam/packages/desktop/src-tauri
+        run: cargo test --locked
+      # #3576: the copilot key through a real Secret Service. A session bus with a gnome-keyring unlocked on a throwaway
+      # password; the Rust round-trip, which would skip with no Secret Service, fails instead under
+      # LOAM_REQUIRE_SECRET_SERVICE, and the CLI's live suite writes with `secret-tool` as `loam copilot key set` does and
+      # reads a key at a real terminal in raw mode.
+      - name: Copilot keys through a real Secret Service and terminal (#3576)
+        working-directory: endpoints/loam/packages/desktop/src-tauri
+        env:
+          LOAM_REQUIRE_SECRET_SERVICE: '1'
+        run: |
+          # A runtime and data folder of its own, so the daemon serves this session's bus rather than joining one
+          # already running, and the keyring it makes is gone before the desktop suite's session below.
+          keyring_home=$(mktemp -d)
+          mkdir -m 700 "$keyring_home/run"
+          trap 'rm -rf "$keyring_home"' EXIT
+          XDG_RUNTIME_DIR="$keyring_home/run" XDG_DATA_HOME="$keyring_home/data" dbus-run-session -- bash -euo pipefail -c '
+            printf "loam-ci" | gnome-keyring-daemon --replace --daemonize --unlock --components=secrets > /dev/null
+            cargo test --locked --lib keychain::
+            pnpm -F @lushly-dev/loam-cli test:live
+          '
+      # P6-D8's contract, differential and journal cases (phase 6 specification, 10.5): the adapter against the real
+      # Rust store through `store_harness`, which the suite builds; no WebDriver.
+      - name: The store file against the Rust store (P6-D8)
+        run: pnpm -F @lushly-dev/loam-desktop test:store
       - name: Build the app
         run: pnpm -F @lushly-dev/loam-desktop build:app
       # P5-A9 mounts the real engine, a test build with its scripted IMAP and SMTP servers (the mail plugin's
       # specification, 12.4); the suite finds it by LOAM_MAIL_BINARY.
+      - name: Build the mail engine with its test doubles
+        working-directory: endpoints/loam/plugins/mail/engine
+        run: |
+          cargo build --locked --features test-doubles --bin loam-mail
+          echo "LOAM_MAIL_BINARY=$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)/debug/loam-mail" >> "$GITHUB_ENV"
+      # P6-D2 (#3859) mounts Umbel's `hello-mcp` directly over stdio; the suite finds it by LOAM_HELLO_MCP_BINARY.
+      - name: Build hello-mcp (P6-D2)
+        working-directory: endpoints/umbel
+        run: |
+          cargo build --locked -p umbel-plugin-hello --features mounted --bin hello-mcp
+          echo "LOAM_HELLO_MCP_BINARY=$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)/debug/hello-mcp" >> "$GITHUB_ENV"
+      # A session bus for single instance, and a display for the webview.
       - name: Desktop suite under tauri-driver
-        run: dbus-run-session -- xvfb-run -a pnpm -F @lushly-dev/loam-desktop test:desktop test/p7-spike.test.ts test/view.test.ts
+        run: dbus-run-session -- xvfb-run -a pnpm -F @lushly-dev/loam-desktop test:desktop
+      - name: Build the installers
+        run: |
+          pnpm -F @lushly-dev/loam-desktop build:installers
+          pnpm -F @lushly-dev/loam-desktop test:installers
+      - name: The run leaves tracked files unchanged
+        run: test -z "$(git status --porcelain)"
+      - name: Upload installers
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: loam-desktop-installers-linux
+          path: endpoints/loam/packages/desktop/dist-installers/
+          if-no-files-found: error
+          retention-days: 30
       - name: Upload test results
         if: ${{ always() }}
         # A diagnostic: an outage of the artifact service must not fail a job whose suites passed.
@@ -262,10 +319,67 @@ jobs:
         run: pnpm -F "@lushly-dev/loam-desktop..." -F "@lushly-dev/loam-app-mail..." -F "@lushly-dev/violet-server..." -F "!@lushly-dev/loam-host" build
       - name: Build the bundled empty shell
         run: pnpm -F @lushly-dev/loam-desktop build:site
+      - name: Format
+        working-directory: endpoints/loam/packages/desktop/src-tauri
+        run: cargo fmt --check
+      - name: Clippy
+        working-directory: endpoints/loam/packages/desktop/src-tauri
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Rust tests, with P6-D4's pin on Tauri's ACL exemptions
+        working-directory: endpoints/loam/packages/desktop/src-tauri
+        run: cargo test --locked
+      # P6-D8's contract, differential and journal cases (phase 6 specification, 10.5): the adapter against the real
+      # Rust store through `store_harness`, which the suite builds; no WebDriver.
+      - name: The store file against the Rust store (P6-D8)
+        run: pnpm -F @lushly-dev/loam-desktop test:store
       - name: Build the app
         run: pnpm -F @lushly-dev/loam-desktop build:app
       # P5-A9 mounts the real engine here too (#3575): its private files, the tokens `test-world` makes among them,
       # are their owner's alone on Windows through `loam_mail_windows`, which only this job compiles and tests.
+      - name: The mail engine's owner-only files
+        working-directory: endpoints/loam/plugins/mail/engine
+        shell: pwsh
+        run: |
+          cargo clippy --locked -p loam_mail_windows --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p loam_mail_windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --features test-doubles --test approver_tokens --test test_doubles --test read --test serve
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # By their whole names and counted: a filter that matches nothing passes.
+          $tests = @(
+            "home::tests::a_directory_of_something_elses_files_is_refused_and_left_open"
+            "index::tests::its_directory_is_the_owners_alone_new_or_found_open"
+            "store::tests::the_directory_and_its_files_are_the_owners_alone"
+            "store::tests::a_directory_that_was_open_to_others_is_closed"
+            "store::tests::files_opened_to_others_in_a_private_directory_are_closed"
+          )
+          cargo test --locked --features test-doubles --lib -- --exact @tests | Tee-Object -Variable ran
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not ($ran -match " $($tests.Count) passed;")) { Write-Error "Not every named test ran."; exit 1 }
+      - name: Build the mail engine with its test doubles
+        working-directory: endpoints/loam/plugins/mail/engine
+        shell: pwsh
+        run: |
+          cargo build --locked --features test-doubles --bin loam-mail
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $target = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).target_directory
+          $bin = Join-Path $target "debug\loam-mail.exe"
+          "LOAM_MAIL_BINARY=$bin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      # P6-D2 (#3859) mounts Umbel's `hello-mcp` directly over stdio; the suite finds it by LOAM_HELLO_MCP_BINARY.
+      - name: Build hello-mcp (P6-D2)
+        working-directory: endpoints/umbel
+        shell: pwsh
+        run: |
+          cargo build --locked -p umbel-plugin-hello --features mounted --bin hello-mcp
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $target = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).target_directory
+          $bin = Join-Path $target "debug\hello-mcp.exe"
+          "LOAM_HELLO_MCP_BINARY=$bin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      # WebView2 Runtime 150+ ignores `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` (which `msedgedriver`
+      # uses to pass `--remote-debugging-port`) when the host process runs elevated as Administrator.
+      # `windows-latest` runs steps elevated, so drop to a Medium Integrity Level token (standard
+      # user, matching how Loam runs on a user's machine) via SaferComputeTokenFromLevel.
       - name: Desktop suite under tauri-driver
         shell: pwsh
         run: |
@@ -408,8 +522,30 @@ jobs:
           Add-Type -TypeDefinition $code -Language CSharp
           $pwsh = (Get-Process -Id $PID).Path
           $whoami = Join-Path $env:SystemRoot "System32\whoami.exe"
-          $rc = [MediumRunner]::Run("`"$pwsh`" -NoProfile -Command `"`$ErrorActionPreference = 'Stop'; & '$whoami' /groups | Select-String Mandatory; `$LASTEXITCODE = 1; pnpm -F @lushly-dev/loam-desktop test:desktop test/p7-spike.test.ts test/view.test.ts; exit `$LASTEXITCODE`"")
+          $rc = [MediumRunner]::Run("`"$pwsh`" -NoProfile -Command `"`$ErrorActionPreference = 'Stop'; & '$whoami' /groups | Select-String Mandatory; `$LASTEXITCODE = 1; pnpm -F @lushly-dev/loam-desktop test:desktop; exit `$LASTEXITCODE`"")
           exit $rc
+      - name: Build the installers
+        shell: pwsh
+        run: |
+          pnpm -F @lushly-dev/loam-desktop build:installers
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm -F @lushly-dev/loam-desktop test:installers
+          exit $LASTEXITCODE
+      - name: The run leaves tracked files unchanged
+        shell: pwsh
+        run: |
+          $dirty = git status --porcelain
+          if ($dirty) {
+            Write-Error "Tracked or untracked files left behind:`n$dirty"
+            exit 1
+          }
+      - name: Upload installers
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: loam-desktop-installers-windows
+          path: endpoints/loam/packages/desktop/dist-installers/
+          if-no-files-found: error
+          retention-days: 30
       - name: Upload test results
         if: ${{ always() }}
         continue-on-error: true
@@ -423,7 +559,7 @@ jobs:
   macos:
     name: Desktop on macOS
     needs: scope
-    if: false
+    if: needs.scope.outputs.run == 'true'
     runs-on: macos-latest
     timeout-minutes: 45
     env:
