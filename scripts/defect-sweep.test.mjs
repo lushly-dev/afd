@@ -852,7 +852,8 @@ describe('defect-sweep', () => {
 						},
 						{ root: dir, exec }
 					),
-				(err) => err instanceof DefectFilingError && /must reference --test-file/.test(err.message)
+				// Since #4243 the `..` segment is refused before the reference is read.
+				(err) => err instanceof DefectFilingError && /has a `\.\.` segment/.test(err.message)
 			);
 			// An extended-length `\\?\` path to the inside test file still names it.
 			assert.equal(
