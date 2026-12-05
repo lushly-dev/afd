@@ -14,12 +14,13 @@
  * such a caller is already past every key. Commands without `access` run as they always have.
  */
 
+import { ROOT_SCOPE } from '@lushly-dev/violet-core/keys';
 import { z } from 'zod';
 import type { CommandResult } from '../types/command-result.js';
 import { canonicalCommandName } from './legacy-names.js';
 
-/** The scope that grants everything; only the root key holds it. */
-export const ROOT_SCOPE = '*';
+/** The scope that grants everything; only the root key holds it (defined with the key scopes). */
+export { ROOT_SCOPE };
 
 export const CallScopeSchema = z.object({
 	/** The id of the caller's key. */
