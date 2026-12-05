@@ -47,6 +47,20 @@ async function until(condition: () => boolean): Promise<void> {
 	while (!condition()) await pause(25);
 }
 
+/**
+ * Wait until the server has sent nothing for 300 ms, then forget what it sent. On macOS, FSEvents can
+ * report the fixture writes made just before the server started after its watcher is up, and Vite
+ * reloads the page for each one. Those echoes are not part of the edit a test counts reloads for.
+ * This drops the echoes that arrive before a 300 ms gap, not every echo there could be.
+ */
+async function settle(sent: unknown[]): Promise<void> {
+	for (let seen = -1; seen !== sent.length; ) {
+		seen = sent.length;
+		await pause(300);
+	}
+	sent.length = 0;
+}
+
 async function serve(options: Parameters<typeof serveSpecimens>[0]): Promise<SpecimenServer> {
 	const server = await serveSpecimens(options);
 	servers.push(server);
@@ -106,6 +120,7 @@ describe('serveSpecimens', { timeout: 60_000 }, () => {
 			}) as typeof server.server.ws.send;
 			const module = `${server.url}${fsUrl(join(root, 'probe.js'))}`;
 			expect(await text(module)).toContain("'first'");
+			await settle(sent);
 			// One atomic save: a truncate and a write more than 50 ms apart is two saves to chokidar.
 			const next = `${root}.probe.js`;
 			await writeFile(next, "export const Probe = { render: () => 'second' };\n");
@@ -136,6 +151,7 @@ describe('serveSpecimens', { timeout: 60_000 }, () => {
 				return (send as (...args: unknown[]) => void)(payload, ...rest);
 			}) as typeof server.server.ws.send;
 			expect(await text(`${server.url}${fsUrl(join(root, 'other.js'))}`)).toContain("'other'");
+			await settle(sent);
 			await rm(join(root, 'other.js'));
 			const reloads = () =>
 				sent.filter((payload) => (payload as { type?: string }).type === 'full-reload').length;
