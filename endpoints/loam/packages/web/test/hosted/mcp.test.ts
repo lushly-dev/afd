@@ -29,6 +29,7 @@ import {
 	packApp,
 	type ShellPage,
 } from '../browser/harness';
+import { assertsSection14Ceilings, TOOLS_LIST_P95_MS, TOOLS_LIST_REQUESTS } from './budget';
 import { hosted, writtenPolicy } from './support';
 
 const BASE = '/loam/';
@@ -37,13 +38,6 @@ const REDIRECT = 'http://127.0.0.1:9/callback';
 const CLIENT = 'P6 agent';
 /** The inert policy the host gives every answer on the shell's origin that is no page, script or style. */
 const INERT = "sandbox; default-src 'none'; frame-ancestors 'none'";
-
-/**
- * Section 14's `tools/list` row: p95 over 200 requests, enforced in `loam.yml`'s `Hosted development profile` job
- * (`CI=true`), the place section 14 measures; elsewhere, on a shared machine under any load, the measurement is logged.
- */
-const TOOLS_LIST_P95_MS = process.env.CI === 'true' ? 50 : 500;
-const TOOLS_LIST_REQUESTS = 200;
 
 let host: DevHost;
 let browser: Browser;
@@ -407,7 +401,9 @@ describe('P6-H4: the MCP route and the well-known documents', () => {
 		console.log(
 			`P6-H4 measurement: tools/list p95 ${p95.toFixed(1)} ms over ${TOOLS_LIST_REQUESTS} requests`
 		);
-		expect(p95).toBeLessThanOrEqual(TOOLS_LIST_P95_MS);
+		expect(p95).toBeLessThanOrEqual(
+			assertsSection14Ceilings() ? TOOLS_LIST_P95_MS.ci : TOOLS_LIST_P95_MS.local
+		);
 	}, 120_000);
 
 	it('P6-H4: scanSecrets finds no token, session cookie or auth secret in the files, the stores, the journal, the logs or the pages', async () => {
