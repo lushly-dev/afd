@@ -232,7 +232,7 @@ Each library was read from its published tarball. Sizes are from esbuild with `-
 - **Styles.**
   - FAST adopts each element's styles as a constructed sheet (`fast-element/src/components/element-controller.ts:1112-1150`), so the kit needs no `style-src` at all.
   - Only the `<link rel=stylesheet>` for the theme needs `style-src <path>`, and the bare variant shows it refused while the kit still renders.
-  - Fonts: `font-src data:` matches D62's amendment. The theme's `@font-face` rules were not exercised by a `data:` font in this spike (Inter rendered from the system).
+  - Fonts: `font-src data:` matches D62's amendment. No `data:` font face was handed to the frame in this spike. The computed `font-family` reads Inter, but which face actually rendered was not checked.
 - **The renderer's attribute lists** come from `foundations/fast-af/packages/violet-elements/src/<name>/violet-<name>.ts`. `KIT_ELEMENT_NAMES_V1` is at `endpoints/loam/packages/sdk/src/index.ts:801-816`.
 
 **Not measured, and why**
