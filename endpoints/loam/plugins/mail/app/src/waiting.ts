@@ -328,6 +328,10 @@ export class WaitingView {
 	#action = 0;
 	/** The V6 opening the running action began in: a V6 opened since reads itself while it runs. */
 	#actionEpoch = -1;
+	/** Whether V6 is open, so an action that settles after it was left says its outcome on the next opening. */
+	#open = false;
+	/** An outcome that settled while V6 was closed, said when it opens next. */
+	#lateOutcome = '';
 
 	loading = false;
 	acting = false;
@@ -355,8 +359,10 @@ export class WaitingView {
 	/** Opens V6 from a clean slate and reads all three waiting lists. */
 	async open(): Promise<void> {
 		this.#epoch++;
+		this.#open = true;
 		this.notice = null;
-		this.outcome = '';
+		this.outcome = this.#lateOutcome;
+		this.#lateOutcome = '';
 		this.storiesNote = '';
 		this.proposals = [];
 		this.suggestions = [];
@@ -370,6 +376,7 @@ export class WaitingView {
 	 */
 	close(): void {
 		this.#epoch++;
+		this.#open = false;
 		this.loading = false;
 		this.notice = null;
 		this.outcome = '';
@@ -405,16 +412,22 @@ export class WaitingView {
 					if (result.success && result.data) {
 						this.#changes?.settle(operation, result.data);
 						this.outcome = `Approved: ${outcomeOf(result.data)}`;
+						// Approved: no longer waiting for anyone, whatever the list read after does.
+						this.proposals = this.proposals.filter((each) => each.operation !== operation);
 					} else {
 						this.outcome = explain(result, 'approve').text;
+						this.#putProposal(operation, { notification: null, note: '' });
 					}
 					this.#pendingNotifications.delete(operation);
 				} else if (state === 'declined' || state === 'withdrawn') {
 					this.outcome = 'Not approved';
 					this.#pendingNotifications.delete(operation);
+					// Whatever the list read after does, the answer no longer waits on the row shown.
+					this.#putProposal(operation, { notification: null, note: '' });
 				} else if (state === 'expired') {
 					this.outcome = 'The question expired before you answered';
 					this.#pendingNotifications.delete(operation);
+					this.#putProposal(operation, { notification: null, note: '' });
 				}
 			}
 
@@ -436,7 +449,13 @@ export class WaitingView {
 
 			let firstError: Explained | null = null;
 			if ('items' in proposalsRes) {
-				this.proposals = proposalsRes.items;
+				// An answer that began waiting while the other lists were read waits on its row too.
+				this.proposals = proposalsRes.items.map((item) => {
+					const notification = this.#pendingNotifications.get(item.operation);
+					return notification && item.notification !== notification
+						? { ...item, notification, note: 'Waiting for your answer in the inbox' }
+						: item;
+				});
 				const openIds = new Set(proposalsRes.items.map((item) => item.operation));
 				for (const id of [...this.#pendingNotifications.keys()]) {
 					if (!openIds.has(id)) this.#pendingNotifications.delete(id);
@@ -585,6 +604,8 @@ export class WaitingView {
 	async approveProposal(operation: number): Promise<void> {
 		const item = this.proposals.find((each) => each.operation === operation);
 		if (!item || item.acting || this.acting || this.#changes?.busy) return;
+		// An answer already waits in the inbox: it is kept until it settles, and nothing is asked twice (5.3).
+		if (item.notification || this.#pendingNotifications.has(operation)) return;
 		const epoch = this.#epoch;
 		const action = ++this.#action;
 		this.#actionEpoch = epoch;
@@ -593,7 +614,6 @@ export class WaitingView {
 		this.loading = false;
 		this.acting = true;
 		this.outcome = '';
-		this.#pendingNotifications.delete(operation);
 		this.#putProposal(operation, {
 			acting: true,
 			notification: null,
@@ -635,8 +655,15 @@ export class WaitingView {
 			}
 			const code = result.error?.code ?? '';
 			const details = result.error?.details as { notification?: string } | undefined;
-			if (code === 'CONFIRMATION_PENDING' && typeof details?.notification === 'string')
+			if (code === 'CONFIRMATION_PENDING' && typeof details?.notification === 'string') {
 				this.#pendingNotifications.set(operation, details.notification);
+				// A V6 opened since shows the answer waiting too, so its Approve asks nothing again.
+				if (this.#epoch !== epoch)
+					this.#putProposal(operation, {
+						notification: details.notification,
+						note: explain(result, 'approve').text,
+					});
+			}
 			if (this.#epoch !== epoch) return;
 			if (code === 'CONFIRMATION_PENDING' && typeof details?.notification === 'string') {
 				this.#putProposal(operation, {
@@ -693,14 +720,15 @@ export class WaitingView {
 		this.loading = false;
 		this.acting = true;
 		this.outcome = '';
-		this.#pendingNotifications.delete(operation);
-		this.#putProposal(operation, { acting: true, notification: null, note: 'Dismissing' });
+		// An answer waiting in the inbox stays kept until the dismissal settles the proposal (5.3).
+		this.#putProposal(operation, { acting: true, note: 'Dismissing' });
 		try {
 			const result = await this.#client.call<OperationData>('mail-operation-dismiss', {
 				operation,
 			});
 			if (this.#epoch !== epoch) return;
 			if (result.success) {
+				this.#pendingNotifications.delete(operation);
 				this.#changes?.settle(
 					operation,
 					result.data ?? { operation, command: '', state: 'dismissed' }
@@ -712,6 +740,7 @@ export class WaitingView {
 			}
 			const said = explain(result, 'dismiss');
 			if (said.offer === 'reread') {
+				this.#pendingNotifications.delete(operation);
 				this.#changes?.settle(operation);
 				this.outcome = said.text;
 				this.proposals = this.proposals.filter((each) => each.operation !== operation);
@@ -754,6 +783,7 @@ export class WaitingView {
 			note: 'Reading what it would change',
 		});
 		const names = new Map([[item.sender, item.senderLine]]);
+		let reread = false;
 		try {
 			const settled = await decideSenders(
 				this.#client,
@@ -770,6 +800,17 @@ export class WaitingView {
 					names,
 					sender: item.sender,
 				});
+			if (settled.kind === 'done' && this.#epoch !== epoch) {
+				// Decided after the person left: a V6 opened since reads its suggestions again once this ends, so the ones
+				// deciding closed leave and any made since stay (E3), and says the outcome; a closed one says it on opening.
+				if (this.#open) {
+					// Shown at once, and the read again restores any suggestion made since.
+					this.suggestions = this.suggestions.filter((each) => each.sender !== item.sender);
+					this.outcome = acceptedText(settled);
+					reread = true;
+				} else this.#lateOutcome = acceptedText(settled);
+				return;
+			}
 			if (this.#epoch !== epoch || settled.kind === 'left') return;
 			if (settled.kind === 'done') {
 				// Deciding closes every open suggestion on the sender, not only this one (E3).
@@ -809,6 +850,13 @@ export class WaitingView {
 				this.#putSuggestion(suggestion, { acting: false });
 			if (action === this.#action) this.acting = false;
 			this.#changed();
+			// A read begun before the decision may list what it closed: this one, begun after, supersedes it.
+			if (reread)
+				try {
+					await this.refresh();
+				} catch {
+					// The decision stands: a read that could not be made is made at the next focus or opening.
+				}
 		}
 	}
 

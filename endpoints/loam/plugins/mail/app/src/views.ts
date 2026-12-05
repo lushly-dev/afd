@@ -246,7 +246,7 @@ const proposalTemplate = html<WaitingProposal, MailReply>`
 				class="proposal-approve"
 				appearance="primary"
 				aria-label="${(p) => `Approve proposed change ${p.operation}`}"
-				?disabled="${(p, c) => !p.approvable || p.acting || c.parent.waitingBusy || c.parent.changing}"
+				?disabled="${(p, c) => !p.approvable || p.acting || !!p.notification || c.parent.waitingBusy || c.parent.changing}"
 				@click="${(p, c) => c.parent.approveProposal(p.operation)}"
 				>Approve</violet-button
 			>

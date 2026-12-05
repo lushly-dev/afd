@@ -12,6 +12,38 @@ import { type Answer, failed, ok, scripted } from './scripted.js';
 const DIGEST = 'S'.repeat(43);
 const NEWS = { trust: 'content', name: 'News Desk', address: 'news@example.com' };
 
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+function heldAnswer() {
+	let release: (result: CommandResult<unknown>) => void = () => {};
+	const promise = new Promise<CommandResult<unknown>>((resolve) => {
+		release = resolve;
+	});
+	return { answer: (() => promise) as unknown as Answer, release };
+}
+
+const showing = (suggestion: number) =>
+	ok({
+		sender: 5,
+		written: 0,
+		classes: { unknown: 4 },
+		content: NEWS,
+		suggestions: [
+			{
+				suggestion,
+				sender: 5,
+				decision: 'in',
+				state: 'open',
+				proposer: { kind: 'agent', name: 'triage-bot' },
+			},
+		],
+	});
+
+const decidedIn = ok({
+	decisions: [{ sender: 5, decision: 'in', previous: 'undecided', changed: 4 }],
+	changed: 4,
+});
+
 function world(decision: string, answers: Record<string, Answer[]> = {}) {
 	return scripted({
 		'mail-operation-list': [ok({ operations: [], nextCursor: null })],
@@ -325,5 +357,81 @@ describe('V6: accepting a sender suggestion (Q1 (c))', () => {
 		expect(named('mail-sender-screen-batch')).toHaveLength(1);
 		await view.refresh();
 		expect(view.suggestions.find((each) => each.suggestion === 22)?.canAccept).toBe(false);
+	});
+
+	it('#4111: an Accept that succeeds after V6 was reopened reads the suggestions again: the closed one leaves, a newer one stays', async () => {
+		const asked = heldAnswer();
+		const { client, named } = world('in', {
+			'mail-sender-screen-batch': [asked.answer],
+			// Opened, reopened, then read again after the decision: the engine closed 21 and an agent suggested 22 since.
+			'mail-sender-show': [showing(21), showing(21), showing(22)],
+		});
+		const view = new WaitingView(client);
+		await view.open();
+		const accepting = view.acceptSuggestion(21);
+		await tick();
+		await tick();
+		expect(named('mail-sender-screen-batch')).toHaveLength(1);
+		view.close();
+		await view.open();
+		expect(view.suggestions.map((each) => each.suggestion)).toEqual([21]);
+		asked.release(decidedIn);
+		await accepting;
+		expect(view.suggestions.map((each) => each.suggestion)).toEqual([22]);
+		expect(view.outcome).toMatch(/^Accepted:/);
+	});
+
+	it('#4111: a read of the suggestions begun before an Accept settled never puts back what it closed', async () => {
+		const asked = heldAnswer();
+		const staleList = heldAnswer();
+		const { client } = world('in', {
+			'mail-sender-screen-batch': [asked.answer],
+			'mail-sender-list': [
+				ok({ senders: [{ sender: 5 }], nextCursor: null }),
+				staleList.answer,
+				ok({ senders: [], nextCursor: null }),
+			],
+		});
+		const view = new WaitingView(client);
+		await view.open();
+		const accepting = view.acceptSuggestion(21);
+		await tick();
+		await tick();
+		view.close();
+		// The reopened V6's read is still out when the decision lands.
+		const reopening = view.open();
+		await tick();
+		asked.release(decidedIn);
+		await accepting;
+		staleList.release(ok({ senders: [{ sender: 5 }], nextCursor: null }));
+		await reopening;
+		expect(view.suggestions).toEqual([]);
+		expect(view.outcome).toMatch(/^Accepted:/);
+	});
+
+	it('#4111: an Accept that succeeds while V6 is closed says its outcome when V6 opens', async () => {
+		let release: (result: CommandResult<unknown>) => void = () => {};
+		const asked = new Promise<CommandResult<unknown>>((resolve) => {
+			release = resolve;
+		});
+		const { client } = world('in', {
+			'mail-sender-screen-batch': [(() => asked) as unknown as Answer],
+		});
+		const view = new WaitingView(client);
+		await view.open();
+		const accepting = view.acceptSuggestion(21);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		view.close();
+		release(
+			ok({
+				decisions: [{ sender: 5, decision: 'in', previous: 'undecided', changed: 4 }],
+				changed: 4,
+			})
+		);
+		await accepting;
+		expect(view.outcome).toBe('');
+		await view.open();
+		expect(view.outcome).toMatch(/^Accepted:/);
 	});
 });

@@ -575,12 +575,15 @@ export class StoriesView {
 	 * outcome until it is settled (E7) and nothing once it went or never began. Nothing is ever sent again from here.
 	 */
 	async #collect(current: () => boolean): Promise<void> {
-		for (const [message, { notification, account }] of [...this.#pendingUnsubscribes]) {
+		for (const [message, pending] of [...this.#pendingUnsubscribes]) {
+			const { notification, account } = pending;
 			const read = await this.#client.call<{
 				state: string;
 				result?: CommandResult<unknown>;
 			}>('confirmation-get', { notification });
 			if (!read.success || !read.data) continue;
+			// Another read settled this one meanwhile, and the person may have asked again: that answer is not this one.
+			if (this.#pendingUnsubscribes.get(message) !== pending) continue;
 			const { state, result } = read.data;
 			if (state === 'pending') continue;
 			this.#pendingUnsubscribes.delete(message);
@@ -607,6 +610,9 @@ export class StoriesView {
 			);
 		}
 		if (this.#unresolved.size === 0 || !current()) return;
+		// Only the unsubscribes unresolved before the read are read against it: one asked while it was out may be newer
+		// than what it lists, and is left for the next read.
+		const before = [...this.#unresolved];
 		const status = await this.#client.call<Status>('mail-status', {});
 		if (!status.success || !status.data) return;
 		const outbound = status.data.outbound ?? {};
@@ -615,14 +621,22 @@ export class StoriesView {
 		// `mail-status` lists only the newest attempts of unknown outcome: past them, none can be shown absent.
 		const whole = rows.length >= (outbound.unknown ?? 0);
 		const sending = outbound.sending ?? 0;
-		for (const [message, held] of [...this.#unresolved]) {
+		for (const [message, held] of before) {
+			if (this.#unresolved.get(message) !== held) continue;
 			const listed =
 				held.outbound !== undefined
 					? unknown.some((each) => each.outbound === held.outbound)
 					: unknown.some((each) => held.account === null || each.account === held.account);
-			if (listed || !whole) {
+			if (listed) {
 				this.#putMember(message, {
 					note: 'Whether it went is not known: Mail holds an unsubscribe of unknown outcome from this account',
+				});
+				continue;
+			}
+			if (!whole) {
+				// Not among the newest it listed: it may still be one Mail holds past them.
+				this.#putMember(message, {
+					note: 'Whether it went is still not known: Mail has more sends of unknown outcome than it listed',
 				});
 				continue;
 			}
