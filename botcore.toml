@@ -282,6 +282,9 @@ gate_paths = [
     "scripts/provenance-merge.mjs",
     "scripts/generated-tables-merge.mjs",
     "scripts/release/provenance.mjs",
+    # The exported-API gate and the fragment reading it shares (#4146).
+    "scripts/release/api-report*.mjs",
+    "scripts/release/fragment-bumps.mjs",
     "docs/features/active/factory-gateway/process.json",
     "biome.json",
     "package.json",

@@ -52,6 +52,7 @@ export const testFiles = [
 	'scripts/release-control.test.mjs',
 	'scripts/release-prerelease.test.mjs',
 	'scripts/release-track.test.mjs',
+	'scripts/release/api-report.test.mjs',
 	'scripts/release/changeset.test.mjs',
 	'scripts/release/control.test.mjs',
 	'scripts/release/fragments.test.mjs',
