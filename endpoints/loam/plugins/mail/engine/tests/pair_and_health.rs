@@ -688,7 +688,8 @@ fn migration_25_upgrades_existing_v24_store_and_preserves_tokens() {
     {
         let conn = rusqlite::Connection::open(home.database()).unwrap();
         conn.execute_batch(
-            "DROP TABLE instance_proof_key;
+            "DROP INDEX replyset_reply_outbound;
+             DROP TABLE instance_proof_key;
              PRAGMA user_version = 24;",
         )
         .unwrap();

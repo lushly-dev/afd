@@ -19,8 +19,9 @@ use async_trait::async_trait;
 use loam_mail::cli::{Caller, EXIT_FAILED, Local, Runner, run_on};
 use loam_mail::engine::Engine;
 use loam_mail::secrets::InMemory;
+use loam_mail::store::OutboundState;
 use serde_json::{Value, json};
-use support::settle::{names_its_attempt, unknown_draft, unknown_reply, world};
+use support::settle::{attempt, names_its_attempt, unknown_draft, unknown_reply, world};
 use support::synced::{Fixture, Scripted};
 
 /// Settles `outbound` as `went` straight in the store.
@@ -62,15 +63,22 @@ fn a_refusal_names_the_attempt_its_own_read_found() {
         json!({ "draft": draft.draft, "revision": draft.revision, "body": "x" }),
     );
     names_its_attempt(&update, draft.outbound);
+    assert_eq!(attempt(&fixture, draft.outbound), OutboundState::Sent);
 
     let fixture = Fixture::new(world);
     let reply = unknown_reply(&fixture);
     settle_on_refusal(&fixture, reply.outbound);
-    let send = fixture.person(
-        "mail-replyset-send",
-        json!({ "replyset": reply.replyset, "revision": reply.revision }),
+    let update = fixture.person(
+        "mail-replyset-update",
+        json!({
+            "replyset": reply.replyset,
+            "revision": reply.revision,
+            "reply": reply.reply,
+            "text": "x",
+        }),
     );
-    names_its_attempt(&send, reply.outbound);
+    names_its_attempt(&update, reply.outbound);
+    assert_eq!(attempt(&fixture, reply.outbound), OutboundState::Sent);
 }
 
 /// The command line's runner, settling `outbound` as not gone right after

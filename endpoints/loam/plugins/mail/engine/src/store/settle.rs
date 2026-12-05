@@ -25,6 +25,22 @@ use super::{AccountId, OutboundState, ReplySendState, ReplySetDetail, Store, Sto
 /// The engine's own words on an attempt the person said did not go.
 const DID_NOT_GO: &str = "the person said this send did not go";
 
+/// The reply set and reply an attempt sent: `mail-status`'s lookup.
+const REPLY_OF_ATTEMPT: &str = "SELECT replyset_id, id FROM replyset_reply WHERE outbound_id = ?1";
+
+/// The reply an attempt left `unknown`, with its set: settling's lookup.
+const UNKNOWN_REPLY_OF_ATTEMPT: &str = "SELECT id, replyset_id FROM replyset_reply
+             WHERE outbound_id = ?1 AND send_state = 'unknown'";
+
+/// Every query by attempt, named, for the store's query-plan test.
+#[cfg(test)]
+pub(super) fn every_query() -> [(&'static str, &'static str); 2] {
+    [
+        ("reply of attempt", REPLY_OF_ATTEMPT),
+        ("unknown reply of attempt", UNKNOWN_REPLY_OF_ATTEMPT),
+    ]
+}
+
 /// A draft an attempt settled, as it stands after.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettledDraft {
@@ -135,11 +151,9 @@ impl Store {
     pub fn reply_of_attempt(&self, outbound: i64) -> Result<Option<(i64, i64)>, StoreError> {
         Ok(self
             .connection
-            .query_row(
-                "SELECT replyset_id, id FROM replyset_reply WHERE outbound_id = ?1",
-                [outbound],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
+            .query_row(REPLY_OF_ATTEMPT, [outbound], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
             .optional()?)
     }
 }
@@ -184,12 +198,9 @@ fn settle_reply(
     now: i64,
 ) -> Result<Option<SettledReply>, StoreError> {
     let found: Option<(i64, i64)> = transaction
-        .query_row(
-            "SELECT id, replyset_id FROM replyset_reply
-             WHERE outbound_id = ?1 AND send_state = 'unknown'",
-            [outbound],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
+        .query_row(UNKNOWN_REPLY_OF_ATTEMPT, [outbound], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
         .optional()?;
     let Some((reply, replyset)) = found else {
         return Ok(None);
