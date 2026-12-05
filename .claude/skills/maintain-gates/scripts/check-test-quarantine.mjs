@@ -18,7 +18,10 @@
  * `test.fixme(cond, reason)`, whose first argument is an expression rather than a title. That
  * form is Playwright's only in a file that binds `test` itself (imports, declares or takes it
  * as a parameter, since Playwright has no globals) and does not import `vitest` or
- * `node:test` without Playwright.
+ * `node:test` without Playwright. Its second argument is a reason unless it names a body: a
+ * member reference (`test.skip(c.title, c.run)`), or a name the file declares as a function,
+ * imports or binds by destructuring, which declares a skipped test; a reason in a member
+ * (`reasons.mobile`) must be a literal or a plain name.
  * Any called `.skip(...)` or `.fixme(...)` on `it`, `describe`, `suite` or `bench`, any chained
  * form (`test.describe.skip(...)`), `test.skip(...)` on a global `test` (Vitest's `globals`,
  * Jest) or in a Vitest or node:test file, `test.skip('title', fn)`, `test.skip()`, and
@@ -33,9 +36,13 @@
  * a root chosen by an expression (`(cond ? it : test).only`), option objects
  * (`{ skip: true }`) and a test's own context (`t.skip()`, `ctx.skip()`). Rare ways to bind
  * `test` (a quoted import name, `import { 'test' as test }`, or an import clause over 4,000
- * characters) read as unbound, so Playwright's conditional form there fails loudly. The scan masks
- * literals without parsing, so a backtick in JSX text starts a template that can hide what
- * follows it in that file. Python, Rust and other languages' skips are outside this scan.
+ * characters) read as unbound, so Playwright's conditional form there fails loudly. A body passed
+ * to Playwright's `test.skip(cond, b)` under a plain parameter's name, a global or a value a call
+ * returns reads as a reason. The scan masks literals without parsing:
+ * outside `.ts`, `.mts` and `.cts` files a `<` where an expression may start is read as JSX when
+ * it closes as an element, and as an operator otherwise. A template literal or block comment
+ * that never closes fails the file, since the scan cannot read what follows it. Python, Rust
+ * and other languages' skips are outside this scan.
  *
  * Needs only Node and git. Usage:
  *   node check-test-quarantine.mjs [--root <dir>] [--register <path>] [<path>...]
@@ -74,8 +81,24 @@ export function listTestFiles(root, paths = []) {
  * literal's contents blanked (delimiters kept), so offsets and lines are unchanged and only
  * code can match.
  */
-export function maskSource(text) {
+export function maskSource(text, options) {
+	return maskCode(text, options).code;
+}
+
+/**
+ * `maskSource`'s work, and where a literal or comment that never closes starts. Such a mask runs
+ * to the end of the file and hides whatever follows it, so the caller fails loudly instead.
+ * With `jsx`, a `<` where an expression may start opens a JSX element whose text is blanked; a
+ * `<` that does not read as a closed element (a TypeScript generic or assertion) is read again
+ * as an operator, and `</` never starts a regular expression, so a misread JSX tag cannot mask
+ * the rest of its line.
+ */
+function maskCode(text, { jsx = false } = {}) {
 	const out = text.split('');
+	let unterminated = null;
+	const openedAt = (from, what) => {
+		unterminated ??= { at: from, what };
+	};
 	const blank = (from, to) => {
 		for (let i = from; i < to; i++) if (out[i] !== '\n') out[i] = ' ';
 	};
@@ -128,6 +151,7 @@ export function maskSource(text) {
 			}
 			i++;
 		}
+		if (i >= text.length) openedAt(start, 'template literal');
 		blank(start + 1, i);
 		i++;
 	}
@@ -151,10 +175,12 @@ export function maskSource(text) {
 		i++;
 	}
 
-	/** Scans code until the unmatched `close` (or the end), consuming it. */
+	/** Scans code until the unmatched `close` (or the end), consuming it; true when it closed. */
 	function scanCode(close) {
 		let depth = 0;
 		while (i < text.length) {
+			// Once the cap is reached, every open attempt fails at once rather than reading on.
+			if (capped && jsxDepth > 0) return false;
 			const c = text[i];
 			const next = text[i + 1];
 			if (c === '/' && next === '/') {
@@ -164,6 +190,7 @@ export function maskSource(text) {
 				i = stop;
 			} else if (c === '/' && next === '*') {
 				const end = text.indexOf('*/', i + 2);
+				if (end === -1) openedAt(i, 'block comment');
 				const stop = end === -1 ? text.length : end + 2;
 				blank(i, stop);
 				i = stop;
@@ -173,15 +200,38 @@ export function maskSource(text) {
 			} else if (c === '`') {
 				skipTemplate();
 				previous = 'x';
-			} else if (c === '/' && regexMayFollow()) {
+			} else if (c === '/' && regexMayFollow() && !(jsx && text[i - 1] === '<')) {
+				// In JSX, `</` closes a tag and never starts a regular expression.
 				skipRegex();
 				previous = 'x';
+			} else if (
+				c === '<' &&
+				jsx &&
+				!capped &&
+				regexMayFollow() &&
+				JSX_START.test(text.slice(i, i + 2)) &&
+				!failedElements.has(i) &&
+				!TYPE_POSITION.test(text.slice(Math.max(0, i - 300), i))
+			) {
+				const start = i;
+				const savedUnterminated = unterminated;
+				if (skipJsxElement()) {
+					previous = 'x';
+				} else {
+					// Not an element after all (`<T,>() => x`, `<T>value`): undo it, read `<` as code.
+					// The attempt only wrote what it passed, so restoring that span restores the rest.
+					const end = Math.min(i, text.length);
+					for (let k = start; k < end; k++) out[k] = text[k];
+					unterminated = savedUnterminated;
+					i = start + 1;
+					previous = '<';
+				}
 			} else {
 				if (c === '{') depth++;
 				if (c === '}') {
 					if (depth === 0 && close === '}') {
 						i++;
-						return;
+						return true;
 					}
 					depth--;
 				}
@@ -204,11 +254,170 @@ export function maskSource(text) {
 				i++;
 			}
 		}
+		return false;
+	}
+
+	/** Blanks the next `n` characters as JSX markup and moves past them. */
+	function markup(n) {
+		blank(i, i + n);
+		i += n;
+	}
+
+	// `<` offsets that read as no element, how many elements are open, and whether the depth
+	// cap was reached: from then on the file reads no JSX, as it did before JSX was read.
+	const failedElements = new Set();
+	let jsxDepth = 0;
+	let capped = false;
+	// Where the last closing tag naming each element starts, found once per name.
+	const closingTags = new Map();
+	const lastClosingTag = (name) => {
+		if (!closingTags.has(name)) {
+			let last = -1;
+			const escaped = name.replace(/[.$]/g, '\\$&');
+			for (const match of text.matchAll(new RegExp(`<\\s*\\/\\s*${escaped}\\s*>`, 'gu')))
+				last = match.index;
+			closingTags.set(name, last);
+		}
+		return closingTags.get(name);
+	};
+
+	/** Masks a JSX expression `{...}` from the `{` at `i`, keeping its braces; false when it never closes. */
+	function jsxExpression() {
+		i++;
+		previous = '{';
+		return scanCode('}');
+	}
+
+	/** Blanks whitespace and comments inside a tag; false on a comment that never closes. */
+	function tagSpace() {
+		for (;;) {
+			if (/\s/.test(text[i] ?? '')) markup(1);
+			else if (text[i] === '/' && text[i + 1] === '/') {
+				const end = text.indexOf('\n', i);
+				markup((end === -1 ? text.length : end) - i);
+			} else if (text[i] === '/' && text[i + 1] === '*') {
+				const end = text.indexOf('*/', i + 2);
+				if (end === -1) return false;
+				markup(end + 2 - i);
+			} else return true;
+		}
+	}
+
+	/**
+	 * A JSX element from the `<` at `i`, blanking its tags and text and masking the code in its
+	 * `{...}` expressions. False when it does not read as one closed element: a tag that is not
+	 * well formed, a closing tag naming another element, nesting past `JSX_DEPTH`, or the end of
+	 * the file first.
+	 */
+	function skipJsxElement() {
+		// Depth counts every element open around this one, through `{...}` expressions too.
+		if (jsxDepth >= JSX_DEPTH) {
+			capped = true;
+			return false;
+		}
+		const start = i;
+		jsxDepth++;
+		let closed = false;
+		try {
+			closed = readJsxElement();
+		} finally {
+			jsxDepth--;
+		}
+		// A failure depends only on the text from `start`, so it is never retried: without this,
+		// an attempt nested in a failed one is read again after each rewind.
+		if (!closed) failedElements.add(start);
+		return closed;
+	}
+
+	/** The element `skipJsxElement` reads, from its `<` at `i`. */
+	function readJsxElement() {
+		markup(1);
+		if (!tagSpace()) return false;
+		const name = /^[\p{L}_$][\p{L}\p{N}_$.:-]*/u.exec(text.slice(i, i + 256))?.[0] ?? '';
+		if (!name && text[i] !== '>') return false;
+		markup(name.length);
+		// Type arguments on a component, `<List<Row>>`.
+		if (name && text[i] === '<') {
+			let angles = 0;
+			let k = i;
+			for (; k < text.length && k < i + 1000; k++) {
+				if (text[k] === '<') angles++;
+				else if (text[k] === '>' && text[k - 1] !== '=' && --angles === 0) break;
+				else if (text[k] === ';' || text[k] === '\n') return false;
+			}
+			if (angles !== 0) return false;
+			markup(k + 1 - i);
+		}
+		if (!tagSpace()) return false;
+		// A generic's constraint, `<T extends U>(x) => x`, is no element.
+		if (name && /^extends\b/.test(text.slice(i, i + 8))) return false;
+		// Attributes, up to `>` or `/>`.
+		for (;;) {
+			if (!tagSpace() || i >= text.length) return false;
+			const c = text[i];
+			if (c === '/' && text[i + 1] === '>') {
+				markup(2);
+				return true;
+			}
+			if (c === '>') {
+				markup(1);
+				break;
+			}
+			if (c === '{') {
+				if (!jsxExpression()) return false;
+			} else if (c === '=') {
+				markup(1);
+				if (!tagSpace()) return false;
+				const value = text[i];
+				if (value === '"' || value === "'") {
+					const end = text.indexOf(value, i + 1);
+					if (end === -1) return false;
+					markup(end + 1 - i);
+				} else if (value === '{') {
+					if (!jsxExpression()) return false;
+				} else if (value === '<') {
+					if (!skipJsxElement()) return false;
+				} else return false;
+			} else if (/[\p{L}\p{N}_$:.-]/u.test(c)) {
+				markup(1);
+			} else return false;
+		}
+		// Children, up to a closing tag that names this element: none after here, no element.
+		if (lastClosingTag(name) < i) return false;
+		while (i < text.length) {
+			const c = text[i];
+			if (c === '{') {
+				if (!jsxExpression()) return false;
+			} else if (c === '<') {
+				const close = /^<\s*\/\s*([\p{L}_$][\p{L}\p{N}_$.:-]*)?\s*>/u.exec(text.slice(i, i + 300));
+				if (close) {
+					if ((close[1] ?? '') !== name) return false;
+					markup(close[0].length);
+					return true;
+				}
+				if (!skipJsxElement()) return false;
+			} else markup(1);
+		}
+		return false;
 	}
 
 	scanCode(null);
-	return out.join('');
+	if (unterminated) {
+		const line = text.slice(0, unterminated.at).split('\n').length;
+		return { code: out.join(''), unterminated: { line, what: unterminated.what } };
+	}
+	return { code: out.join(''), unterminated: null };
 }
+
+// `<` then a tag name or `>`: where an expression may start, a JSX element or fragment.
+const JSX_START = /^<[\s\p{L}_$>]/u;
+// Elements nested deeper than this read as no element, so a run of unclosed tags cannot
+// exhaust the stack.
+const JSX_DEPTH = 256;
+// Code before a `<` that puts it in a type, where it opens type parameters and never JSX:
+// `type F = <T>(x: T) => T`, `const f: <T>(x: T) => T = ...`.
+const TYPE_POSITION =
+	/(?:(?:^|[;{}\n]|\bexport\s|\bdeclare\s)\s*type\s+[\w$]+\s*(?:<[^;]*?>)?\s*=|(?<![\w$.])(?:const|let|var)\s+[\w$]+\s*:)\s*$/;
 
 /** The trimmed top-level arguments of the call whose `(` is at `open` in masked code. */
 function callArguments(code, open) {
@@ -289,12 +498,91 @@ function chainMembers(code, offset, segment, close) {
 const ALWAYS = /^\(*\s*(true|1|!0|!false)\s*\)*$/;
 const NEVER = /^\(*\s*(false|0|!1|!true|null|undefined)\s*\)*$/;
 
-function unconditionalSkip(args) {
+/**
+ * Whether Playwright's `test.skip(a, b)` / `test.fixme(a, b)` skips unconditionally: a call with
+ * no condition, a title, a condition that always holds, or a body (see `namesBody`).
+ */
+function unconditionalSkip(args, code) {
 	if (args.length === 0) return true;
 	if (/^['"`]/.test(args[0])) return true; // a title: `it.skip('title', fn)`
 	if (ALWAYS.test(args[0])) return true; // a condition that always holds
 	// A variable title still declares a test when a function follows.
-	return args.slice(1).some((arg) => /=>|^(async\s+)?function\b/.test(arg));
+	if (args.slice(1).some((arg) => /=>|^(async\s+)?function\b/.test(arg))) return true;
+	return args.length >= 2 && namesBody(args[1], code);
+}
+
+/**
+ * Whether the second argument of `test.skip(a, b)` names a test body rather than a reason: a
+ * member reference (`test.skip(c.title, c.run)`), or a name masked `code` declares as a function,
+ * imports, or binds by destructuring (`for (const { title, run } of cases)`). Any other name, a
+ * plain parameter or a value a call returns, reads as a reason, so a body passed under such a
+ * name is missed.
+ */
+function namesBody(arg, code) {
+	if (/^[A-Za-z_$][\w$]*(?:\s*\??\.\s*[A-Za-z_$][\w$]*)+$/.test(arg)) return true;
+	if (!/^[A-Za-z_$][\w$]*$/.test(arg)) return false;
+	const name = arg.replaceAll('$', '\\$');
+	// A parameter list with one level of nested parentheses (`(a = f()) =>`), and a type
+	// annotation that may itself hold an arrow (`: () => void`).
+	const params = '\\((?:[^()]|\\([^()]{0,200}\\)){0,400}\\)';
+	const annotation = '(?::(?:[^=;]|=>){0,200})?';
+	const declaresFunction = new RegExp(
+		`(?<![\\w$.])(?:(?:async\\s+)?function\\b\\s*\\*?\\s*${name}(?![\\w$])|(?:const|let|var)\\s+${name}\\s*${annotation}=(?![=>])\\s*(?:async\\b\\s*)?(?:function\\b|${params}\\s*${annotation}=>|[A-Za-z_$][\\w$]*\\s*=>))`
+	);
+	if (declaresFunction.test(code)) return true;
+	return importedNames(code).has(arg) || destructuredNames(code).has(arg);
+}
+
+/**
+ * The names masked `code` binds by destructuring, at a binding site only: a declaration or loop
+ * variable (`const { run } = c`, `for (const { title, run } of cases)`) or a pattern anywhere in
+ * a parameter list (`({ title, run }) =>`, `function f(t, { run }) {`, `define({ run }) {`). An
+ * object or array literal passed as an argument binds nothing. Scope is not read: a name
+ * destructured anywhere in the file counts.
+ */
+function destructuredNames(code) {
+	const names = new Set();
+	const patterns = [];
+	for (const match of code.matchAll(
+		/(?<![\w$.])(?:const|let|var)\s*([{[][^;]{0,400}?[}\]])\s*(?:=(?![=>])|of\b|in\b)/g
+	))
+		patterns.push(match[1]);
+	// Parameter lists: an arrow's, a function's, and a method's (`define({ run }) {`); every
+	// pattern in the list counts, not only the first.
+	const lists = [
+		/\(([^()]{0,600})\)\s*(?::[^=;{}()]{0,200})?=>/g,
+		/(?<![\w$.])function\b[^(]{0,200}\(([^()]{0,600})\)/g,
+		/(?<![\w$.])(?!(?:if|for|while|switch|catch|with|return)\b)[A-Za-z_$][\w$]*\s*\(([^()]{0,600})\)\s*(?::[^=;{}()]{0,200})?\{/g,
+	];
+	for (const list of lists)
+		for (const match of code.matchAll(list))
+			for (const pattern of match[1].matchAll(/[{[](?:[^{}[\]]|[{[][^{}[\]]*[}\]]){0,400}[}\]]/g))
+				patterns.push(pattern[0]);
+	for (const pattern of patterns)
+		for (const spec of pattern.replace(/[{}[\]]/g, ',').split(',')) {
+			const local = /^(?:\.\.\.)?(?:[\w$]+\s*:\s*)?([A-Za-z_$][\w$]*)\s*(?:=.*)?$/s.exec(
+				spec.trim()
+			);
+			if (local) names.add(local[1]);
+		}
+	return names;
+}
+
+/** The local names masked `code` imports or requires into a destructuring declaration. */
+function importedNames(code) {
+	const names = new Set();
+	for (const match of code.matchAll(
+		/(?<![\w$.])import\b(?!\s*[.(])([^;'"()]{0,4000}?)\bfrom\s*['"]/g
+	))
+		for (const name of clauseNames(match[1])) names.add(name);
+	for (const match of code.matchAll(
+		/(?<![\w$.])(?:const|let|var)\s*\{([^{}]{0,400})\}\s*=\s*require\s*\(/g
+	))
+		for (const spec of match[1].split(',')) {
+			const name = /([\w$]+)\s*(?:=[^,]*)?$/.exec(spec.trim())?.[1];
+			if (name) names.add(name);
+		}
+	return names;
 }
 
 const TYPE_ONLY_IMPORT =
@@ -433,16 +721,22 @@ function grouped(code, index, closes) {
 	return BEFORE_GROUP.has(code.slice(from, i + 1)) && code[before] !== '.';
 }
 
-/** `{ line, kind }` for each `.only`, and each unconditional `.skip` or `.todo`, in a file. */
-export function findSuppressions(text) {
-	const code = maskSource(text);
+/**
+ * `{ line, kind }` for each `.only`, and each unconditional `.skip` or `.todo`, in a file, and an
+ * `unread` one where a template literal or comment never closes, since the scan cannot see past
+ * it. `jsx` reads JSX elements (on for every file but `.ts`, `.mts` and `.cts`).
+ */
+export function findSuppressions(text, { jsx = true } = {}) {
+	const { code, unterminated } = maskCode(text, { jsx });
 	const modules = importedModules(text, code);
 	const vitestOrNodeTest =
 		(modules.has('vitest') || modules.has('node:test')) &&
 		!modules.has('@playwright/test') &&
 		!modules.has('playwright/test');
 	const playwrightTest = !vitestOrNodeTest && bindsTest(code);
-	const found = [];
+	const found = unterminated
+		? [{ line: unterminated.line, kind: 'unread', what: unterminated.what }]
+		: [];
 	// Only a root starts a match, so a match never swallows the text another would start in.
 	// Its members may be optional (`it?.only`), and the chain may close parentheses opened
 	// before the root, `(test).only(...)` or `(it.concurrent).only(...)`: it reads up to the
@@ -490,7 +784,7 @@ export function findSuppressions(text) {
 			const conditionalForm = root === 'test' && members.length === 1 && playwrightTest;
 			if (
 				call &&
-				(!conditionalForm || unconditionalSkip(callArguments(code, end + call[0].length - 1)))
+				(!conditionalForm || unconditionalSkip(callArguments(code, end + call[0].length - 1), code))
 			)
 				found.push({ line, kind });
 		});
@@ -549,7 +843,22 @@ export function checkTestQuarantine({
 			continue;
 		}
 		read++;
-		for (const { line, kind } of findSuppressions(text)) {
+		let found;
+		try {
+			found = findSuppressions(text, { jsx: !/\.[cm]?ts$/.test(file) });
+		} catch (cause) {
+			issues.push(
+				`${file} could not be scanned (${cause?.message ?? cause}), so it was not checked; report the form the scan cannot read.`
+			);
+			continue;
+		}
+		for (const { line, kind, what } of found) {
+			if (kind === 'unread') {
+				issues.push(
+					`${file}:${line} opens a ${what} that never closes, so the scan cannot read the code after it; close it, or report the form the scan misreads.`
+				);
+				continue;
+			}
 			if (kind === 'only') {
 				issues.push(
 					`${file}:${line} uses .only; remove the focus, which silently shrinks the suite.`
