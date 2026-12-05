@@ -72,6 +72,9 @@ function entryOf(text: string, prefix: string): Map<string, EntryCommand> {
 					.map((key) => key.trim().replace(/^"|"$/g, ''))
 					.filter(Boolean),
 			};
+		// Any other preview, one marking keys `optional` (Loam's N6) among them, is none mail's entry writes.
+		else if (/^\s*preview\s*=/.test(line))
+			expect.fail(`a preview this test cannot read: ${line.trim()}`);
 	}
 	return out;
 }
@@ -257,6 +260,34 @@ describe('mail loam-plugin.toml', () => {
 		expect(plugin.get('mail-draft-send')?.preview).toEqual({
 			command: 'mail-draft-show',
 			input: ['draft', 'revision'],
+		});
+		// A reply set's send is the whole set's, held with the preview it had before F7j, and the copilot may still ask.
+		expect(plugin.get('mail-replyset-send')).toEqual({
+			expose: { agent: true, apps: true },
+			preview: { command: 'mail-replyset-preview', input: ['replyset', 'revision'] },
+		});
+		// Part of a set is the app's alone, with its own preview: which replies go now is the person's choice, so the
+		// copilot is not given either command (E2, M49, A11), and its preview reads by the send's own keys.
+		expect(plugin.get('mail-replyset-part-send')).toEqual({
+			expose: { apps: true },
+			preview: {
+				command: 'mail-replyset-part-preview',
+				input: ['replyset', 'revision', 'replies'],
+			},
+		});
+		expect(plugin.get('mail-replyset-part-preview')).toEqual({ expose: { apps: true } });
+		for (const command of ['mail-replyset-part-send', 'mail-replyset-part-preview'])
+			expect(mountTools.has(command), `${command} missing from mount/loam-app.toml`).toBe(true);
+		// The copilot's reach: no named command gives it either, and the instance's own exposure, which an unnamed
+		// command takes, never reaches them because both are named.
+		const copilot = [...plugin].filter(([, entry]) => entry.expose.agent).map(([name]) => name);
+		expect(copilot).not.toContain('mail-replyset-part-send');
+		expect(copilot).not.toContain('mail-replyset-part-preview');
+		// The list of reply sets is a read the copilot keeps, as the instance gave it unnamed (E1, 5.2, M49).
+		expect(plugin.get('mail-replyset-list')?.expose).toEqual({
+			agent: true,
+			palette: true,
+			apps: true,
 		});
 		// No terminal command, no composer's, no agent's proposal (3.1).
 		for (const command of NEVER) expect(calls, command).not.toContain(command);

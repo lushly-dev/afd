@@ -9,11 +9,13 @@ use afd::{ApprovalPolicy, CommandDefinition, CommandRegistry};
 
 use crate::DOMAIN;
 
-/// The five person-approved commands allowed on MCP beside `cli` (plugin.spec.md,
-/// section 5.1; M18, M31; the fifth from the app's amendment, E3).
+/// The six person-approved commands allowed on MCP beside `cli` (plugin.spec.md,
+/// section 5.1; M18, M31; the fifth from the app's amendment, E3, and the
+/// sixth, the send of part of a reply set, from its E2).
 pub const RELEASED_OVER_MCP: &[&str] = &[
     "mail-draft-send",
     "mail-replyset-send",
+    "mail-replyset-part-send",
     "mail-unsubscribe",
     "mail-operation-approve",
     "mail-sender-screen-batch",
@@ -60,7 +62,7 @@ fn check_command(command: &CommandDefinition) -> Vec<String> {
         broken.push(format!("{name}: a destructive command is a mutation"));
     }
     // M18 (amended, plugin.spec.md sections 5.1 and 5.4): a command with an
-    // approval policy is exposed to `cli` alone, except the five released over
+    // approval policy is exposed to `cli` alone, except the six released over
     // MCP, which must be exposed to `mcp` alone of (`mcp`, `agent`, `palette`)
     // and always hold (`ApprovalPolicy::Required`).
     let expose = &command.expose;

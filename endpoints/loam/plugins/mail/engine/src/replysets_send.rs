@@ -17,8 +17,8 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 
 use super::{
-    SEND, invalid, preview_changed, preview_fits, preview_too_large, replyset_incomplete,
-    replyset_json, replyset_not_found, send_provider_failure, send_refusal,
+    PART_SEND, SEND, invalid, named_replies, part_preview_too_large, preview_changed, preview_fits,
+    replies_parameter, replyset_json, replyset_not_found, send_provider_failure, send_refusal,
 };
 use crate::commands::{released_exposure, store_failure};
 use crate::engine::Engine;
@@ -39,17 +39,41 @@ const SENT_COPY_TIMEOUT: Duration = Duration::from_secs(10);
 /// an approval token (plugin.spec.md sections 6 and 7).
 #[must_use]
 pub fn pre_approval_check(engine: &Engine, input: &Value) -> Option<CommandError> {
+    check_before_hold(engine, input, false)
+}
+
+/// [`pre_approval_check`] for `mail-replyset-part-send` (the app's amendment,
+/// E2): `replies` is checked too, so a token is never issued for a reply that
+/// is not an unsent reply of the set.
+#[must_use]
+pub fn part_pre_approval_check(engine: &Engine, input: &Value) -> Option<CommandError> {
+    check_before_hold(engine, input, true).map(super::for_part)
+}
+
+/// The checks before the hold of the send, of the replies `replies` names
+/// when `part`.
+fn check_before_hold(engine: &Engine, input: &Value, part: bool) -> Option<CommandError> {
     let id = match required(input, "replyset") {
         Ok(id) => id,
         Err(error) => return Some(*error),
     };
+    let named = if part {
+        match named_replies(input) {
+            Ok(named) => Some(named),
+            Err(error) => return Some(*error),
+        }
+    } else {
+        None
+    };
     let expected_revision = match integer(input, "revision") {
         Ok(Some(rev)) => rev,
         Ok(None) => {
-            return Some(*invalid(
-                "`revision` is required",
-                "Pass the revision mail-replyset-preview or mail-replyset-show gave, so only what was previewed is sent.",
-            ));
+            let suggestion = if part {
+                "Pass the revision mail-replyset-part-preview gave, so only what was previewed is sent."
+            } else {
+                "Pass the revision mail-replyset-preview or mail-replyset-show gave, so only what was previewed is sent."
+            };
+            return Some(*invalid("`revision` is required", suggestion));
         }
         Err(error) => return Some(*error),
     };
@@ -65,12 +89,19 @@ pub fn pre_approval_check(engine: &Engine, input: &Value) -> Option<CommandError
         Ok(None) => return Some(replyset_not_found(id)),
         Err(error) => return Some(store_failure(&error)),
     };
-    unsendable(id, &detail, account.as_ref(), Some(expected_revision))
+    unsendable(
+        id,
+        &detail,
+        account.as_ref(),
+        Some(expected_revision),
+        named.as_deref(),
+    )
 }
 
 /// Why `mail-replyset-send` would refuse this set before any hold, or `None`
 /// when it would send: its state, `revision` (when `expected` is given), a
-/// reply of unknown outcome, a reply with no text, nothing left to send, a
+/// reply of unknown outcome, a named reply that is not an unsent reply of the
+/// set (with `named`), a reply to send with no text, nothing left to send, a
 /// removed account, or a preview too large to show. Shared with
 /// `mail-replyset-preview`, so Loam never asks for a send the engine refuses.
 pub(super) fn unsendable(
@@ -78,54 +109,37 @@ pub(super) fn unsendable(
     detail: &ReplySetDetail,
     account: Option<&AccountRow>,
     expected: Option<i64>,
+    named: Option<&[i64]>,
 ) -> Option<CommandError> {
     match detail.set.state {
         ReplySetState::Sending => return Some(send_refusal(id, ReplySetSendRefusal::Sending)),
-        ReplySetState::Sent => return Some(send_refusal(id, ReplySetSendRefusal::Sent)),
+        // A part send of a set sent whole is checked against its revision
+        // first and then refused for naming a reply that is not unsent, as
+        // the transaction refuses it.
+        ReplySetState::Sent if named.is_none() => {
+            return Some(send_refusal(id, ReplySetSendRefusal::Sent));
+        }
         ReplySetState::Unknown => {
             return Some(send_refusal(
                 id,
                 ReplySetSendRefusal::Unknown(detail.unknown_attempt()),
             ));
         }
-        ReplySetState::Open | ReplySetState::Partial => {}
+        ReplySetState::Open | ReplySetState::Partial | ReplySetState::Sent => {}
     }
     if let Some(expected) = expected
         && detail.set.revision != expected
     {
         return Some(preview_changed(detail.set.revision));
     }
-    if detail
-        .replies
-        .iter()
-        .any(|r| r.send_state == ReplySendState::Unknown)
-    {
-        return Some(send_refusal(
-            id,
-            ReplySetSendRefusal::Unknown(detail.unknown_attempt()),
-        ));
-    }
-    let missing = detail
-        .replies
-        .iter()
-        .filter(|r| r.text.as_deref().is_none_or(|t| t.trim().is_empty()))
-        .count();
-    if missing > 0 {
-        return Some(replyset_incomplete(id, missing));
-    }
-    let pending = detail
-        .replies
-        .iter()
-        .filter(|r| r.send_state.will_send())
-        .count();
-    if pending == 0 {
-        return Some(send_refusal(id, ReplySetSendRefusal::NothingToSend));
+    if let Some(why) = detail.send_refusal(named) {
+        return Some(send_refusal(id, why));
     }
     if account.is_none() {
         return Some(send_refusal(id, ReplySetSendRefusal::AccountNotFound));
     }
     if !preview_fits(&replyset_json(detail, account)) {
-        return Some(preview_too_large());
+        return Some(part_preview_too_large(named));
     }
     None
 }
@@ -165,6 +179,36 @@ pub fn approval_summary(engine: &Engine, input: &Value) -> Option<String> {
     }
 }
 
+/// Content-free approval summary for `mail-replyset-part-send` (the app's
+/// amendment, E2): how many of the set's unsent replies it sends, and no
+/// recipient, name, subject or text.
+#[must_use]
+pub fn part_approval_summary(engine: &Engine, input: &Value) -> Option<String> {
+    let id = input.get("replyset")?.as_i64()?;
+    let named = named_replies(input).ok()?;
+    let detail = engine.with_store(|store| store.replyset(id)).ok()??;
+    if !matches!(
+        detail.set.state,
+        ReplySetState::Open | ReplySetState::Partial
+    ) {
+        return None;
+    }
+    let pending = detail
+        .replies
+        .iter()
+        .filter(|r| r.send_state.will_send())
+        .count();
+    if pending == 0 {
+        return None;
+    }
+    let noun = if pending == 1 { "reply" } else { "replies" };
+    Some(format!(
+        "Send reply set {id} from account {}: {} of its {pending} unsent {noun}",
+        detail.set.account.0,
+        named.len()
+    ))
+}
+
 /// Drop guard ensuring an interrupted reply-set send never leaves `replyset`,
 /// `replyset_reply`, or `outbound` stranded in `'sending'`.
 struct InFlightReplySet {
@@ -201,13 +245,31 @@ impl Drop for InFlightReplySet {
     }
 }
 
+/// A send's set, the revision it was previewed at, and the replies a part
+/// send names (`None` for the whole set).
+type SendTarget = (i64, i64, Option<Vec<i64>>);
+
 struct SendReplySet {
     engine: Arc<Engine>,
+    /// `mail-replyset-part-send`: only the replies `replies` names, which it
+    /// requires. Otherwise `mail-replyset-send`, which reads no `replies` and
+    /// sends every unsent reply, as before.
+    part: bool,
 }
 
 #[async_trait]
 impl CommandHandler for SendReplySet {
     async fn execute(&self, input: Value, context: CommandContext) -> CommandResult<Value> {
+        let mut result = self.run(input, context).await;
+        if self.part {
+            result.error = result.error.map(super::for_part);
+        }
+        result
+    }
+}
+
+impl SendReplySet {
+    async fn run(&self, input: Value, context: CommandContext) -> CommandResult<Value> {
         let is_terminal_human = context.interface == Some(CommandInterface::Cli)
             && context
                 .actor
@@ -215,18 +277,21 @@ impl CommandHandler for SendReplySet {
                 .is_some_and(|actor| actor.kind == ActorKind::Human);
         let is_approver_mcp = crate::is_approver(&self.engine, &context);
         if !is_terminal_human && !is_approver_mcp {
+            let name = if self.part { PART_SEND } else { SEND };
             return failure(
                 CommandError::new(
                     "PERSON_REQUIRED",
-                    "`mail-replyset-send` is a person's command and must be run at a terminal or through an approver",
+                    format!(
+                        "`{name}` is a person's command and must be run at a terminal or through an approver"
+                    ),
                 )
-                .with_suggestion(
-                    "Run `loam-mail mail-replyset-send` at a terminal, or approve the preview in Loam.",
-                ),
+                .with_suggestion(format!(
+                    "Run `loam-mail {name}` at a terminal, or approve the preview in Loam."
+                )),
             );
         }
         let sender_proposer = proposer_of(&context);
-        let parsed = (|| -> Result<(i64, i64), Box<CommandError>> {
+        let parsed = (|| -> Result<SendTarget, Box<CommandError>> {
             let id = required(&input, "replyset")?;
             let revision = integer(&input, "revision")?.ok_or_else(|| {
                 invalid(
@@ -234,9 +299,14 @@ impl CommandHandler for SendReplySet {
                     "Pass the revision mail-replyset-preview or mail-replyset-show gave, so only what was previewed is sent.",
                 )
             })?;
-            Ok((id, revision))
+            let named = if self.part {
+                Some(named_replies(&input)?)
+            } else {
+                None
+            };
+            Ok((id, revision, named))
         })();
-        let (set_id, expected_revision) = match parsed {
+        let (set_id, expected_revision, named) = match parsed {
             Ok(parsed) => parsed,
             Err(error) => return failure(*error),
         };
@@ -251,9 +321,9 @@ impl CommandHandler for SendReplySet {
             );
         };
 
-        let begun = self
-            .engine
-            .with_store(|store| store.begin_replyset_send(set_id, expected_revision));
+        let begun = self.engine.with_store(|store| {
+            store.begin_replyset_part_send(set_id, expected_revision, named.as_deref())
+        });
         let (detail, account) = match begun {
             Ok(Ok(begun)) => begun,
             Ok(Err(why)) => return failure(send_refusal(set_id, why)),
@@ -266,12 +336,16 @@ impl CommandHandler for SendReplySet {
             .iter()
             .filter(|r| r.send_state == ReplySendState::Sent)
             .count();
+        // Every unsent reply, or for a part send only those named (E2), which
+        // the store has just checked are unsent replies of this set.
         let pending: Vec<ReplyRow> = detail
-            .replies
-            .iter()
-            .filter(|r| r.send_state.will_send())
+            .to_send(named.as_deref())
+            .into_iter()
             .cloned()
             .collect();
+        // `total` and every failure's `remaining` count the set's replies, not
+        // this send's: `remaining` is how many of the set are not yet sent,
+        // a part send's left-out replies among them.
         let total_replies = detail.replies.len();
 
         let mut sent_this_run = 0usize;
@@ -401,9 +475,13 @@ impl CommandHandler for SendReplySet {
                                 ("remaining".to_string(), json!(remaining)),
                                 ("recordSaved".to_string(), json!(false)),
                             ]))
-                            .with_suggestion(
-                                "Check your Sent mailbox and mail-status before deciding how to proceed; remaining replies were not sent.",
-                            ),
+                            .with_suggestion(if named.is_some() {
+                                // A part send's other replies were never in
+                                // it, so it names only the replies it left.
+                                "Check your Sent mailbox and mail-status before deciding how to proceed: the provider accepted this reply, and no reply after it was attempted."
+                            } else {
+                                "Check your Sent mailbox and mail-status before deciding how to proceed; remaining replies were not sent."
+                            }),
                         );
                     }
                     sent_this_run += 1;
@@ -503,9 +581,16 @@ impl CommandHandler for SendReplySet {
 
         sent_copy_session.close().await;
         let finished_at = context.clock().now();
-        let saved = self.engine.with_store(|store| {
-            store.finish_replyset_send(set_id, ReplySetState::Sent, true, finished_at)
-        });
+        // A part send that leaves a reply unsent leaves the set `partial`; a
+        // send of every unsent reply, as `mail-replyset-send` is, leaves it `sent`.
+        let final_state = if already_sent + sent_this_run == total_replies {
+            ReplySetState::Sent
+        } else {
+            ReplySetState::Partial
+        };
+        let saved = self
+            .engine
+            .with_store(|store| store.finish_replyset_send(set_id, final_state, true, finished_at));
         let (new_revision, set_saved) = match saved {
             Ok(rev) => {
                 guard.disarm();
@@ -518,7 +603,7 @@ impl CommandHandler for SendReplySet {
             "replyset": set_id,
             "revision": new_revision,
             "account": account.id.0,
-            "state": "sent",
+            "state": final_state.as_str(),
             "sent": sent_this_run,
             "total": total_replies,
             "sentCopies": sent_copies,
@@ -527,10 +612,14 @@ impl CommandHandler for SendReplySet {
         }));
         let mut warnings = Vec::new();
         if !set_saved {
-            warnings.push(Warning::new(
-                "OUTBOUND_RECORD_FAILED",
-                "all replies were accepted by the provider, but the local send record could not be fully updated",
-            ));
+            // A part send names only what it sent, never the set's other
+            // replies, which it left unsent.
+            let message = if named.is_some() {
+                "every reply of this send was accepted by the provider, but the local send record could not be fully updated"
+            } else {
+                "all replies were accepted by the provider, but the local send record could not be fully updated"
+            };
+            warnings.push(Warning::new("OUTBOUND_RECORD_FAILED", message));
         }
         if sent_copy_failed {
             warnings.push(Warning::new(
@@ -635,11 +724,50 @@ pub fn send(engine: Arc<Engine>) -> CommandDefinition {
                 true,
             ),
         ],
-        SendReplySet { engine },
+        SendReplySet {
+            engine,
+            part: false,
+        },
     )
     .as_mutation()
     .with_destructive(true)
     .with_confirm_prompt("Send this reply set")
+    .with_approval(ApprovalPolicy::Required)
+    .with_expose(released_exposure())
+}
+
+/// `mail-replyset-part-send`: sends only the unsent replies of a reviewed
+/// reply set that `replies` names, under one approval (the app's amendment,
+/// E2), at the terminal or through an approver over MCP, as
+/// `mail-replyset-send` sends a whole set. Loam's entry gives it to the mail
+/// app alone, so the copilot never chooses which replies go (M49, A11).
+#[must_use]
+pub fn part_send(engine: Arc<Engine>) -> CommandDefinition {
+    CommandDefinition::new(
+        PART_SEND,
+        "Send the named unsent replies of a reviewed reply set; requires person approval at a terminal or through an approver after previewing the revision named",
+        vec![
+            parameter(
+                "replyset",
+                JsonSchemaType::Integer,
+                "The reply set, by id",
+                true,
+            ),
+            parameter(
+                "revision",
+                JsonSchemaType::Integer,
+                "The revision previewed with mail-replyset-part-preview",
+                true,
+            ),
+            replies_parameter(
+                "The unsent replies of the set to send, by id, as mail-replyset-part-preview showed them (1 to 50, each once)",
+            ),
+        ],
+        SendReplySet { engine, part: true },
+    )
+    .as_mutation()
+    .with_destructive(true)
+    .with_confirm_prompt("Send these replies of the reply set")
     .with_approval(ApprovalPolicy::Required)
     .with_expose(released_exposure())
 }

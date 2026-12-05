@@ -74,6 +74,10 @@ pub struct SmtpWorld {
     /// Optional path to a `received.jsonl` file appended on every received message.
     /// Whoever sets it makes the file, private: one that is gone is not made again.
     pub received_log: Option<PathBuf>,
+    /// When set, each message is recorded and then waits for one permit of
+    /// this semaphore before its `250` is written, so a test can hold a send
+    /// mid-handover and act while it is held.
+    pub hold: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 impl Default for SmtpWorld {
@@ -87,6 +91,7 @@ impl Default for SmtpWorld {
             faults: VecDeque::new(),
             connections: 0,
             received_log: None,
+            hold: None,
         }
     }
 }
@@ -404,11 +409,21 @@ async fn serve(stream: TcpStream, world: Arc<Mutex<SmtpWorld>>) {
                     }
                 }
                 _ => {
-                    let recorded = world.lock().unwrap().record(ReceivedMail {
-                        from: from.clone().unwrap_or_default(),
-                        to: to.clone(),
-                        data: body,
-                    });
+                    let (recorded, hold) = {
+                        let mut world = world.lock().unwrap();
+                        let recorded = world.record(ReceivedMail {
+                            from: from.clone().unwrap_or_default(),
+                            to: to.clone(),
+                            data: body,
+                        });
+                        (recorded, world.hold.clone())
+                    };
+                    if let Some(hold) = hold {
+                        match hold.acquire().await {
+                            Ok(permit) => permit.forget(),
+                            Err(_) => return,
+                        }
+                    }
                     let reply: &[u8] = if recorded.is_ok() {
                         b"250 OK queued\r\n"
                     } else {

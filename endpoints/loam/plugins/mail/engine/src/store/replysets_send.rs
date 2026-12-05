@@ -7,9 +7,83 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::replysets::{
-    ReplySendState, ReplySetDetail, ReplySetSendRefusal, ReplySetState, load_replyset_on,
+    ReplyRow, ReplySendState, ReplySetDetail, ReplySetSendRefusal, ReplySetState, load_replyset_on,
 };
 use super::{AccountId, AccountRow, Proposer, Store, StoreError};
+
+/// Whether a reply has text a send can send.
+fn has_text(reply: &ReplyRow) -> bool {
+    reply.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+}
+
+impl ReplySetDetail {
+    /// The replies a send sends, in the set's order: every unsent one
+    /// (never sent, or refused cleanly before the hand-over), or with
+    /// `named` (a part send, the app's amendment, E2) only those of them it
+    /// names.
+    #[must_use]
+    pub fn to_send(&self, named: Option<&[i64]>) -> Vec<&ReplyRow> {
+        self.replies
+            .iter()
+            .filter(|r| r.send_state.will_send())
+            .filter(|r| named.is_none_or(|named| named.contains(&r.id)))
+            .collect()
+    }
+
+    /// The first id in `named` that is not an unsent reply of this set: not
+    /// one of its replies, or one sent, being sent or of unknown outcome.
+    #[must_use]
+    pub fn not_unsent(&self, named: &[i64]) -> Option<i64> {
+        named.iter().copied().find(|id| {
+            !self
+                .replies
+                .iter()
+                .any(|r| r.id == *id && r.send_state.will_send())
+        })
+    }
+
+    /// How many replies a send needs text in and finds none: every reply of
+    /// the set, or with `named` only the replies named.
+    #[must_use]
+    pub fn missing_text(&self, named: Option<&[i64]>) -> usize {
+        match named {
+            None => self.replies.iter().filter(|r| !has_text(r)).count(),
+            Some(_) => self
+                .to_send(named)
+                .into_iter()
+                .filter(|r| !has_text(r))
+                .count(),
+        }
+    }
+
+    /// Why a send of this set, of `named` when given, would be refused
+    /// before anything reaches SMTP, by the set and its replies alone (its
+    /// account and revision aside): its state, a reply of unknown outcome, a
+    /// named id that is not an unsent reply, a reply to send with no text,
+    /// or nothing to send. Shared by the send's transaction and the checks
+    /// before its hold.
+    #[must_use]
+    pub fn send_refusal(&self, named: Option<&[i64]>) -> Option<ReplySetSendRefusal> {
+        if self
+            .replies
+            .iter()
+            .any(|r| r.send_state == ReplySendState::Unknown)
+        {
+            return Some(ReplySetSendRefusal::Unknown(self.unknown_attempt()));
+        }
+        if let Some(id) = named.and_then(|named| self.not_unsent(named)) {
+            return Some(ReplySetSendRefusal::NotUnsent(id));
+        }
+        let missing = self.missing_text(named);
+        if missing > 0 {
+            return Some(ReplySetSendRefusal::Incomplete { missing });
+        }
+        if self.to_send(named).is_empty() {
+            return Some(ReplySetSendRefusal::NothingToSend);
+        }
+        None
+    }
+}
 
 impl Store {
     /// Settles any reply set left in `sending` from a previous process that
@@ -48,45 +122,43 @@ impl Store {
         set_id: i64,
         expected_revision: i64,
     ) -> Result<Result<(ReplySetDetail, AccountRow), ReplySetSendRefusal>, StoreError> {
+        self.begin_replyset_part_send(set_id, expected_revision, None)
+    }
+
+    /// [`Store::begin_replyset_send`] for the replies `named` alone when
+    /// given (the app's amendment, E2): each must be an unsent reply of the
+    /// set and have text, checked in the same transaction that marks the set
+    /// `'sending'`. Without `named`, the same as a send of the whole set.
+    ///
+    /// # Errors
+    /// When the database refuses.
+    pub fn begin_replyset_part_send(
+        &mut self,
+        set_id: i64,
+        expected_revision: i64,
+        named: Option<&[i64]>,
+    ) -> Result<Result<(ReplySetDetail, AccountRow), ReplySetSendRefusal>, StoreError> {
         let transaction = self.connection.transaction()?;
         let Some(mut detail) = load_replyset_on(&transaction, set_id)? else {
             return Ok(Err(ReplySetSendRefusal::NotFound));
         };
         match detail.set.state {
             ReplySetState::Sending => return Ok(Err(ReplySetSendRefusal::Sending)),
-            ReplySetState::Sent => return Ok(Err(ReplySetSendRefusal::Sent)),
+            // A part send names replies, so a set sent whole is refused as
+            // any set whose named replies are not unsent, after its revision.
+            ReplySetState::Sent if named.is_none() => return Ok(Err(ReplySetSendRefusal::Sent)),
             ReplySetState::Unknown => {
                 return Ok(Err(ReplySetSendRefusal::Unknown(detail.unknown_attempt())));
             }
-            ReplySetState::Open | ReplySetState::Partial => {}
+            ReplySetState::Open | ReplySetState::Partial | ReplySetState::Sent => {}
         }
         if detail.set.revision != expected_revision {
             return Ok(Err(ReplySetSendRefusal::Changed {
                 revision: detail.set.revision,
             }));
         }
-        if detail
-            .replies
-            .iter()
-            .any(|r| r.send_state == ReplySendState::Unknown)
-        {
-            return Ok(Err(ReplySetSendRefusal::Unknown(detail.unknown_attempt())));
-        }
-        let missing = detail
-            .replies
-            .iter()
-            .filter(|r| r.text.as_deref().is_none_or(|t| t.trim().is_empty()))
-            .count();
-        if missing > 0 {
-            return Ok(Err(ReplySetSendRefusal::Incomplete { missing }));
-        }
-        let pending = detail
-            .replies
-            .iter()
-            .filter(|r| r.send_state.will_send())
-            .count();
-        if pending == 0 {
-            return Ok(Err(ReplySetSendRefusal::NothingToSend));
+        if let Some(why) = detail.send_refusal(named) {
+            return Ok(Err(why));
         }
         let account: Option<AccountRow> = transaction
             .query_row(

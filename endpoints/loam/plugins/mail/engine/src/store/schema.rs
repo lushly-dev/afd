@@ -1173,6 +1173,14 @@ pub(super) const MIGRATIONS: &[&str] = &[
     CREATE INDEX replyset_reply_outbound ON replyset_reply (outbound_id)
         WHERE outbound_id IS NOT NULL;
     ",
+    // 28: `mail-replyset-list` (the app's amendment, E1) reads the reply sets
+    // newest first, by when each was made and then by id, from a cursor; this
+    // index serves that order and its cursor without reading every set. It
+    // may be there already when a store rewound to an older version replays
+    // the migrations after it, as the migration tests do.
+    "
+    CREATE INDEX IF NOT EXISTS replyset_created ON replyset (created_at, id);
+    ",
 ];
 
 /// Brings `connection` to the newest schema, one migration and one

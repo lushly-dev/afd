@@ -88,7 +88,7 @@ record what he added when he answered [section 16](#16-for-the-owner).
 | M15 | The engine is one program, `loam-mail`, from one crate, `loam_mail`. One process at a time owns the store | One writer keeps SQLite and the search index simple and makes "is it syncing" a question with one answer |
 | M16 | The engine has its own command line, in the same program. It adds no command line to the `afd` crate | The proposal left this open. A person must be able to sync, read and send with nothing else installed, and a terminal is where a person confirms a send until Loam can ([3.5](#35-commands-only-a-person-may-run)). `@lushly-dev/afd-cli` still reaches the engine over MCP like any client |
 | M17 | Agents reach the engine over MCP on a loopback HTTP port, each with its own token. Stdio is offered only when no server is running | Mail must sync with no client attached, so the server is long-lived, and a stdio child would be a second process on the store |
-| M18 | Commands only a person may run are exposed to `cli` alone, except five, which are also listed over MCP: `mail-draft-send`, `mail-replyset-send`, `mail-unsubscribe` and `mail-operation-approve` (released one step at a time from F2a), and `mail-sender-screen-batch` (step F7f; the app's amendment, E3). Each is held by its approval policy (`ApprovalPolicy::Required`) for every caller, and only the person at the terminal or an approver's evidence ([plugin.spec.md](plugin.spec.md#5-the-released-commands)) releases it. A caller that is not an approver gets `APPROVAL_REQUIRED` with no token. The approval's summary holds no content | Amended in step F2a (`plugin.spec.md` §5.4): the route by which a shell's approval reaches a mounted server now exists (AFD's approver carrier and Loam's 7.2) once Loam's desktop transport speaks MCP 2026-07-28. `rules.rs` enforces that only those five held commands may be exposed to `mcp` (never `agent` or `palette`, always `Required`) ([3.5](#35-commands-only-a-person-may-run)) |
+| M18 | Commands only a person may run are exposed to `cli` alone, except six, which are also listed over MCP: `mail-draft-send`, `mail-replyset-send`, `mail-unsubscribe` and `mail-operation-approve` (released one step at a time from F2a), `mail-sender-screen-batch` (step F7f; the app's amendment, E3) and `mail-replyset-part-send` (step F7j; the app's amendment, E2). Each is held by its approval policy (`ApprovalPolicy::Required`) for every caller, and only the person at the terminal or an approver's evidence ([plugin.spec.md](plugin.spec.md#5-the-released-commands)) releases it. A caller that is not an approver gets `APPROVAL_REQUIRED` with no token. The approval's summary holds no content | Amended in step F2a (`plugin.spec.md` §5.4): the route by which a shell's approval reaches a mounted server now exists (AFD's approver carrier and Loam's 7.2) once Loam's desktop transport speaks MCP 2026-07-28. `rules.rs` enforces that only those six held commands may be exposed to `mcp` (never `agent` or `palette`, always `Required`) ([3.5](#35-commands-only-a-person-may-run)) |
 | M19 | The log is a file per message, named by the hash of its bytes. SQLite holds what is derived, and the index holds the text | M3: one copy of the source, and everything else can be rebuilt from it by a command |
 | M20 | On IMAP, a message of 1 MiB or less is fetched whole. A larger one is fetched as its headers and text, and its attachments when someone opens them | In the census 99.8% of iCloud messages and 99.2% of Gmail's are 1 MiB or less, so nearly all mail is held whole, and a few large attachments do not slow a first sync. For Gmail's API see [5.5](#55-gmail) |
 | M21 | The engine does not encrypt its files itself in this version. They are readable only by the person's user account, and credentials are in the operating system's keychain | A key the engine could use unattended would sit beside the files it protects. Disk encryption covers a lost machine. A process running as the person can read the files either way. This is a choice the owner should see ([section 16](#16-for-the-owner)) |
@@ -359,9 +359,10 @@ Sending, unsubscribing, adding or removing an account, creating or revoking a to
 on a sender, changing the policy and approving what an agent proposed (M28) need a person. In
 this version (M18):
 
-- They are exposed to `cli` only (`mcp`, `agent` and `palette` are set false), except the five
+- They are exposed to `cli` only (`mcp`, `agent` and `palette` are set false), except the six
   released commands of [M18](#m18) (`mail-operation-approve` from step F2a; `mail-draft-send`,
-  `mail-unsubscribe` and `mail-replyset-send` in F2b and F3; `mail-sender-screen-batch` in F7f),
+  `mail-unsubscribe` and `mail-replyset-send` in F2b and F3; `mail-sender-screen-batch` in F7f;
+  `mail-replyset-part-send` in F7j),
   which are exposed to `cli` and `mcp` alone (`agent` and `palette` stay false) and always hold
   (`ApprovalPolicy::Required`). An agent that names an unexposed command over MCP gets
   `COMMAND_NOT_FOUND`. For a released command, a pre-approval middleware checks target state and
@@ -2567,6 +2568,108 @@ from the shared text.
   approval; a set every reply of which went is `sent`, and a send of it is `INVALID_INPUT` and
   sends nothing. A wrong "it went" cannot be undone and suppresses that reply's send.
 
+- **As step F7j built it** (the app's amendment, E1 and E2 under its Q4 (b);
+  [#4219](https://github.com/lushly-dev/afd/issues/4219); `engine/src/replysets_list.rs`,
+  `engine/src/store/replysets_list.rs`; migration 28, the index `replyset_created` on
+  `replyset (created_at, id)`, from which a page is read in order without a sort):
+  - **`mail-replyset-list`** (`cli, mcp`, a read) gives `{ replysets, nextCursor }`, the sets the
+    most recently made first (by `createdAt`, then by id), at most `limit` (50 by default, 1 to 200)
+    and as many as fit the list budget, paged by the `nextCursor` of the page before
+    (`<createdAt>.<id>`, as `mail-draft-list`'s cursor is made); a cursor it could not have given is
+    `INVALID_INPUT` with the engine's other lists' suggestion, including one that parses but is not
+    written as the list writes one (`0.-1`, `01.1`, `+1.1`). A cursor so written is a place in the
+    list's order, as `mail-draft-list` takes one, whether or not a set is there now (a set goes with
+    its account, so a cursor the list gave may come to name none): the page is every set after that
+    place, none after it skipped, so `1.1`, before every set, gives an empty page. Each row has `mail-replyset-show`'s
+    names for the same facts: `id`, `revision`, `state`, `account` (the account's id), `story`,
+    `totalReplies`, `readyReplies`, `sentReplies`, `createdAt` and `updatedAt`, counted as
+    `mail-replyset-show` counts them, and no content: no shared text, question, answer, recipient,
+    subject or reply text. It reads every set for every caller that may read, as
+    `mail-replyset-show` does.
+  - **A part send** is its own pair of commands: **`mail-replyset-part-send`** (`cli, mcp`, held
+    for a person and released over MCP as `mail-replyset-send` is, `ApprovalPolicy::Required`,
+    destructive) and its preview **`mail-replyset-part-preview`** (`cli, mcp`, a read with
+    `mail-replyset-preview`'s budget). Each takes `replyset`, `revision` (required by the send, as
+    the whole send's is; optional on the preview, which then reads the set as it is) and `replies`,
+    a required list of reply ids (a list of whole numbers, or the registry's `VALIDATION_ERROR`).
+    Loam's entry gives both to the mail app alone, so the copilot, which sends a set whole, never
+    chooses which replies go (M49, A11); the engine cannot tell the app's call from the copilot's,
+    since Loam sends no caller for a local mount, so the choice rests on the command's name.
+    `mail-replyset-send` and `mail-replyset-preview` take no `replies` and are as before: a caller
+    that passes one anyway is answered for the whole set, since the registry reads no key a
+    command does not declare.
+  - **What the part pair does.** The part preview's `replies` holds only the named replies, in
+    the set's order, each with its id as `reply` (12 JSON values a row, so at most 15 named replies
+    fit Loam's 200 with none sent), and the part send sends only those; `alreadySent` still names
+    every reply already sent, and the set's other unsent replies are not shown, since that send
+    does not send them. Only the named replies need text: a reply not named may still be unwritten
+    (`REPLYSET_INCOMPLETE` counts the named replies alone). A `replies` that is missing, `null` or
+    not a list of whole numbers fails the commands' schema, `VALIDATION_ERROR`, before the command
+    runs. An empty list, an id named twice, a list longer than a set holds (more than 50), or an id that
+    is not an unsent reply of the set (not one of its replies, or one sent) is `INVALID_INPUT` with
+    the suggestion "Name unsent replies of this set, from mail-replyset-show.", from the preview,
+    from the check before the hold (so no approval token is issued for it) and, for the ids, again
+    in the send's transaction. The list's shape is checked first, before the store is read; its
+    ids are checked after the set's state, its revision and any reply of unknown outcome. A set
+    already sent whole is no exception: a part send of it is checked against its revision first
+    (`PREVIEW_CHANGED` when stale) and then refused for naming a reply that is not unsent. A part
+    preview past what one call can show whole is `PREVIEW_TOO_LARGE` with the list it read in
+    `details.replies`; the whole preview's is the error it always was, with no `details`. That
+    budget is the engine's, not Loam's: a part preview within it can still pass Loam's confirmation
+    ceiling (200 JSON values, 64 KiB, plugin 6), say 16 short replies with none sent. It succeeds,
+    and the shell then refuses to confirm the send with `MOUNT_APPROVAL_UNAVAILABLE`, so the app
+    measures a successful part preview against that ceiling before it offers Send (V9, F7k).
+    After a part send the set is `partial` while a reply is unsent, and `sent` once the last
+    goes, by a part send or by `mail-replyset-send` of the rest; every send raises the revision, so
+    a send approved before it is `PREVIEW_CHANGED` (from a part command, with the suggestion "Read it
+    again with mail-replyset-part-preview, naming the same replies, and ask the person again.",
+    since the whole set's preview would show replies the part send does not send), and a send begun while another holds the set
+    `sending` is `WORK_RUNNING`. A send's `total`, and a failure's `sent` and `remaining`, count the
+    set's replies, not the send's, so a part send's left-out replies are among `remaining` in each
+    case. `sent` is the replies the provider accepted whose sending is recorded, from earlier sends
+    and this one. What `remaining` counts differs by error:
+    - after `OUTBOUND_RECORD_FAILED` (the provider accepted the reply named in `reply` but its record
+      could not be saved, `recordSaved: false`), `remaining` is `total` less `sent`, so it counts
+      that accepted reply: it went, though the store does not say so, and when the send ends (or,
+      failing that, when the store is next opened) it is marked of unknown outcome, for the person
+      to settle, never sent again by itself. A part send's suggestion says the provider accepted
+      that reply and no reply after it was attempted; the whole send's keeps its words;
+    - after a provider's refusal or failure (`failedReply`), `remaining` is `total` less `sent`,
+      the failed reply among it, which may be sent again;
+    - after `SEND_OUTCOME_UNKNOWN`, `remaining` is `total` less `sent` less one: the reply of
+      unknown outcome (named in `reply`) is in neither, since whether it went is the person's to
+      settle with `mail-outbound-settle`.
+
+    When the set's record cannot be saved after a part send, its warning says every reply of this
+    send was accepted, never all replies.
+  - **The approval binds the named replies.** The approval token is bound to the command and its
+    whole input, `replies` included, so a token issued for one list does not release another list,
+    the same ids in another order, or the whole set, and a token for the whole set does not release
+    a part; each such call is held again. The approval's summary for a part send says how many of
+    the set's unsent replies it sends ("Send reply set 4 from account 1: 2 of its 5 unsent
+    replies"), still with no content.
+  - **At the terminal.** `mail-replyset-send` reads the whole set before the person is asked, as
+    it always has. `mail-replyset-part-send` asks `mail-replyset-part-preview` first, with the
+    caller's input exactly as given, before the set is read or anything is checked, and passes its
+    refusal through unchanged, so an input the engine refuses (a `revision` or `replies` of `null`,
+    a reply named by anything but its number) gets the engine's own error in the engine's order (a
+    send of unknown outcome before a stale revision, an empty list before either) and the person is
+    never asked. The set is then read at the revision the preview returned; a part preview too large
+    for Loam's ceiling is no refusal at the terminal, which then reads the set at the caller's
+    revision. The person is shown the named replies alone, the replies already sent counted without
+    their recipient, subject or text, and how many of the set's unsent replies are not in the send.
+  - **Across versions.** The terminal may forward to a running server of another version
+    (`src/forward.rs` checks none). A server from before the part pair does not know
+    `mail-replyset-part-preview` and answers `COMMAND_NOT_FOUND`; the terminal then refuses before
+    reading the set or asking, with that code, a message naming the command, and the suggestion
+    "Restart `loam-mail serve` on this version, or send the whole set with mail-replyset-send.". A
+    terminal from before the part pair refuses `mail-replyset-part-send` itself, since its own
+    registry does not have it. A terminal from before it that passes `replies` to
+    `mail-replyset-send` reaches a server that ignores the key, as before, so it shows the whole set
+    and the whole set is sent.
+  - Its tests are `engine/tests/f7j_*.rs` and the scripted runners of
+    `engine/src/cli_replyset_tests.rs`.
+
 ### 10.4 Extractors, deferred
 
 Not built. What is kept so they can come later without a change of design: the template
@@ -2625,8 +2728,11 @@ says otherwise.
 | `mail-replyset-next` | E, F3 | Read | cli, mcp | Step E3/F3 ([10.3](#103-reply-sets)): pure stateless read (not journaled); hands out the next unwritten reply as `dev.loam/unit` with only its own source message visible text (`NOT_HELD` if body missing), linked answers, and a 43-char HMAC-SHA256 `claim` |
 | `mail-replyset-submit` | F3 | Local | cli, mcp | Step F3 ([10.3](#103-reply-sets)): non-destructive mutation, no approval; takes `{ replyset, reply, unit, claim, text }` (1–32 768 chars, no recipient/subject/account), records `instructions_version` and audit event, spends claim (`UNIT_NOT_OPEN`), checks `PREVIEW_TOO_LARGE` |
 | `mail-replyset-show` | E, F3 | Read | cli, mcp | Step E3/F3 ([10.3](#103-reply-sets)): whole deterministic preview (`MOST_BUDGET`), optional `revision` check (`PREVIEW_CHANGED`), marks every reply's `differs` against `sharedText`, exposes `unit`, `source`, `inputs` (including `instructionsVersion`) and submission/edit counts |
+| `mail-replyset-list` | F7j | Read | cli, mcp | The app's amendment, E1 ([10.3](#103-reply-sets)): `{ replysets, nextCursor }`, the most recently made first, by cursor (`INVALID_INPUT` for one it did not give); each set's `id`, `revision`, `state`, `account` (its id), `story`, `totalReplies`, `readyReplies`, `sentReplies`, `createdAt` and `updatedAt`, as `mail-replyset-show` names them, and no content |
 | `mail-replyset-preview` | F3 | Read | cli, mcp | D175 ([#2410](https://github.com/lushly-dev/afd/issues/2410)): the send's confirmation preview, with `mail-replyset-show`'s input and budget; every recipient, subject and text the send would send with `differs`, `replyToDiffers` and author (token id), the shared text and `alreadySent`; fails as the send does before its hold; 11 + 11·u + s JSON values (u to send, s sent), at most 200 for Loam's ceiling: 17 to send with up to 2 sent |
+| `mail-replyset-part-preview` | F7j | Read | cli, mcp | The app's amendment, E2 ([10.3](#103-reply-sets)): `mail-replyset-part-send`'s preview, by `replyset`, `revision` (optional) and `replies` (required); `mail-replyset-preview`'s output for the named unsent replies alone, each row with its id as `reply` (11 + 12·u + s, so 15 named with up to 9 sent); `PREVIEW_TOO_LARGE` carries `details.replies`. The mail app's alone in Loam's entry (M49, A11) |
 | `mail-replyset-send` | E, F3 | Remote, destructive; a person (released) | cli, mcp | Step E3 ([10.3](#103-reply-sets)): names previewed `revision`, refuses incomplete (`REPLYSET_INCOMPLETE`), oversized (`PREVIEW_TOO_LARGE`) or stale (`PREVIEW_CHANGED`) before hold, sends each unsent reply over SMTP with `outbound` (`kind = 'replyset'`) and Sent copy. Released over MCP in step F3 (`ApprovalPolicy::Required`, pre-hold + transactional check) |
+| `mail-replyset-part-send` | F7j | Remote, destructive; a person (released) | cli, mcp | The app's amendment, E2 ([10.3](#103-reply-sets)): `mail-replyset-send` for the unsent replies `replies` names alone, by `replyset`, `revision` and `replies`, all required; the approval is bound to them, and the set is `partial` until the last reply goes. The mail app's alone in Loam's entry (M49, A11) |
 | `afd-help`, `afd-docs`, `afd-schema` | F1 | Read (AFD bootstrap) | mcp | Registered via `afd::register_bootstrap_commands` for discovery (e.g. Loam's `afd-help { format: "full" }`); exempted by name in `rules.rs` |
 
 Differences from the proposal's draft list:
