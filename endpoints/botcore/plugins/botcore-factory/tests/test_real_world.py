@@ -6,6 +6,7 @@ the plugin would run. The clock, this machine's memory and disk, and its process
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
@@ -2354,11 +2355,200 @@ def test_without_waitid_as_on_macos_a_signalled_step_still_leaves_nothing(tmp_pa
     assert job.run_step(hung) == (job.TIMED_OUT, True)
 
 
+def _within(seconds, call):
+    """``call``'s result, or a failure if it has not returned within ``seconds``; what it
+    raises is raised here, so a hang and an error read differently."""
+    import threading
+
+    outcome = []
+
+    def target():
+        try:
+            outcome.append((True, call()))
+        except BaseException as exc:  # noqa: BLE001 - handed to the test's thread
+            outcome.append((False, exc))
+
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    assert outcome, f"still waiting after {seconds} s"
+    returned, value = outcome[0]
+    if not returned:
+        raise value
+    return value
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX sessions")
+@pytest.mark.parametrize(
+    "waitid",
+    [
+        "without",
+        pytest.param(
+            "with", marks=pytest.mark.skipif(not hasattr(os, "waitid"), reason="no os.waitid")
+        ),
+    ],
+)
+def test_a_leader_reaped_elsewhere_fails_the_step(monkeypatch, capsys, waitid):
+    """#4266: ps prints nothing for a reaped pid, which read as running, so the job never
+    returned; read as exited instead, it would report a lost exit status as a pass."""
+    import signal
+
+    from botcore_factory import job
+
+    if waitid == "without":
+        monkeypatch.delattr(os, "waitid", raising=False)
+    gone = subprocess.Popen(python("pass"))
+    gone.wait()
+    with pytest.raises(job.LeaderGone):
+        _within(10, lambda: job.exited(gone.pid, None))
+    previous = signal.signal(signal.SIGCHLD, signal.SIG_IGN)  # The kernel reaps every child.
+    try:
+        for timeout in (60, None):  # Polled, and, with waitid, the blocking wait.
+            step = {"label": "validate", "args": python("raise SystemExit(7)"), "timeout": timeout}
+            assert _within(30, lambda step=step: job.run_step(step)) == (job.UNCLEARED, False)
+    finally:
+        signal.signal(signal.SIGCHLD, previous)
+    assert "was reaped elsewhere; its exit status is lost" in capsys.readouterr().out
+
+
+def _broken_ps(how, ready=None):
+    """A ps that cannot answer, once ``ready`` (a file the step writes) exists."""
+    from botcore_factory.world import Completed
+
+    def ps(args, **kwargs):
+        if ready is not None:
+            wait_for(lambda: ready.exists() and ready.read_text())
+        if how == "raises":
+            raise WorldError("ps could not run: [Errno 11] Resource temporarily unavailable")
+        return Completed(tuple(args), 2, "", "ps could not run: no /proc")
+
+    return ps
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX sessions")
+@pytest.mark.parametrize("how", ["raises", "fails"])
+def test_without_waitid_a_failing_ps_fails_the_step_and_names_it(
+    tmp_path, monkeypatch, capsys, how
+):
+    """#4266: a ps that could not run raised out of the job, with no step named, and one
+    that ran and failed read as the leader having exited."""
+    from botcore_factory import job
+
+    monkeypatch.delattr(os, "waitid", raising=False)
+    pids = tmp_path / "pids.json"
+    monkeypatch.setattr(job, "run_process", _broken_ps(how, pids))
+    code = "\n".join(
+        [
+            "import json, subprocess, sys, time",
+            "sleep = [sys.executable, '-c', 'import time; time.sleep(60)']",
+            "grouped = subprocess.Popen(sleep, process_group=0)",  # Its own group, same session.
+            f"open({str(pids)!r}, 'w').write(json.dumps([grouped.pid]))",
+            "time.sleep(60)",
+        ]
+    )
+    # Unwatched, the step is ended, its session cleared and its leader reaped at once, never
+    # left running or let pass.
+    step = {"label": "validate", "args": python(code), "timeout": 60}
+    assert _within(30, lambda: job.main([json.dumps({"steps": [step]})])) == -9
+    out = capsys.readouterr().out
+    assert "cannot clear the step's processes: " in out and "ps could not run" in out
+    assert job.failure(out) == {"failed": "validate", "code": -9, "timedOut": False}
+    (grandchild,) = json.loads(pids.read_text())
+    assert wait_for(lambda: not OsProcesses().alive(grandchild), 10)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX sessions")
+def test_an_unwatched_leader_that_cannot_be_killed_is_left_not_waited_for(
+    tmp_path, monkeypatch, capsys
+):
+    """#4266: with ps failing and killpg refused, the job waited for the leader with no limit."""
+    from botcore_factory import job
+
+    def refused(pgid, signal):
+        raise PermissionError(1, "Operation not permitted")
+
+    def blind(leader):
+        raise WorldError("ps could not run")
+
+    monkeypatch.delattr(os, "waitid", raising=False)
+    pid_file = tmp_path / "leader.pid"
+    monkeypatch.setattr(job, "run_process", _broken_ps("raises", pid_file))
+    monkeypatch.setattr(job, "kill_session", blind)
+    monkeypatch.setattr(job.os, "killpg", refused)
+    monkeypatch.setattr(job, "REAP_SECONDS", 0.5)
+    code = f"import os, time; open({str(pid_file)!r}, 'w').write(str(os.getpid())); time.sleep(60)"
+    step = {"label": "validate", "args": python(code), "timeout": 60}
+    try:
+        assert _within(30, lambda: job.run_step(step)) == (job.UNCLEARED, False)
+        assert "outlived its kill" in capsys.readouterr().out
+    finally:
+        monkeypatch.undo()
+        if wait_for(lambda: pid_file.exists() and pid_file.read_text(), 10):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(pid_file.read_text()), 9)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX sessions")
+def test_a_timed_out_step_whose_tree_cannot_be_read_still_leaves_nothing(
+    tmp_path, monkeypatch, capsys
+):
+    """#4266: kill_tree raising on a timeout; the session kill still ends the step's tree."""
+    from botcore_factory import job
+
+    def blind(pid):
+        raise WorldError("ps could not run")
+
+    monkeypatch.setattr(job, "kill_tree", blind)
+    pids = tmp_path / "pids.json"
+    code = "\n".join(
+        [
+            "import json, subprocess, sys, time",
+            "sleep = [sys.executable, '-c', 'import time; time.sleep(60)']",
+            "grouped = subprocess.Popen(sleep, process_group=0)",  # Its own group, same session.
+            f"open({str(pids)!r}, 'w').write(json.dumps([grouped.pid]))",
+            "time.sleep(60)",
+        ]
+    )
+    spec = json.dumps({"steps": [{"label": "validate", "args": python(code), "timeout": 5}]})
+    assert _within(60, lambda: job.main([spec])) == job.TIMED_OUT
+    out = capsys.readouterr().out
+    assert "cannot clear the step's processes: ps could not run" in out
+    assert job.failure(out) == {"failed": "validate", "code": 124, "timedOut": True}
+    (grandchild,) = json.loads(pids.read_text())
+    assert wait_for(lambda: not OsProcesses().alive(grandchild), 10)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX sessions")
+def test_a_timed_out_leader_that_cannot_be_killed_is_left_not_waited_for(
+    tmp_path, monkeypatch, capsys
+):
+    """#4266: a real EPERM from killpg, as for a setuid leader, waited for it with no deadline."""
+    from botcore_factory import job
+
+    def refused(pgid, signal):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(job, "kill_tree", lambda pid: None)
+    monkeypatch.setattr(job.os, "killpg", refused)
+    monkeypatch.setattr(job, "REAP_SECONDS", 0.5)
+    pid_file = tmp_path / "leader.pid"
+    code = f"import os, time; open({str(pid_file)!r}, 'w').write(str(os.getpid())); time.sleep(60)"
+    hung = {"label": "validate", "args": python(code), "timeout": 1}
+    try:
+        assert _within(30, lambda: job.run_step(hung)) == (job.TIMED_OUT, True)
+        assert "outlived its kill" in capsys.readouterr().out
+    finally:
+        monkeypatch.undo()
+        if wait_for(lambda: pid_file.exists() and pid_file.read_text(), 10):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(pid_file.read_text()), 9)
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX sessions")
 def test_clearing_a_session_fails_only_while_a_member_lives(monkeypatch):
     from botcore_factory import real_system
 
-    absent = 2**22 + 12345  # Above pid_max's default, so nothing it signals exists.
+    absent = 2**22 + 12345  # Above any possible pid (PID_MAX_LIMIT), so nothing it signals exists.
     scans = iter([[absent], []])
     monkeypatch.setattr(real_system, "_session_members", lambda leader: next(scans))
     real_system.kill_session(absent)  # The last scan found none: cleared.
