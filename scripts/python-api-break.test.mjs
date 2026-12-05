@@ -7,10 +7,21 @@ import test from 'node:test';
 import { python3 } from './release/exec-tool.mjs';
 
 const script = resolve('scripts/python-api-break.py');
-// The pin python.yml runs; a fixture test below runs the real griffe when uvx is installed.
-const GRIFFE = ['uvx', '--exclude-newer', '2026-10-23', '--from', 'griffe==2.4.1', 'griffe'];
-const hasUvx = spawnSync('uvx', ['--version'], { encoding: 'utf8' }).status === 0;
-/** Honor AFD_REQUIRE_TOOLS=1 (ci.yml) so a missing uvx fails rather than silently skips (#3260). */
+// The command python.yml runs: griffe from python/'s locked `api-break` group, which `uv sync`
+// installs, so it runs offline after an install (#4351). A fixture test below runs it when uv is
+// installed.
+const GRIFFE = [
+	'uv',
+	'run',
+	'--project',
+	resolve('python'),
+	'--frozen',
+	'--only-group',
+	'api-break',
+	'griffe',
+];
+const hasUv = spawnSync('uv', ['--version'], { encoding: 'utf8' }).status === 0;
+/** Honor AFD_REQUIRE_TOOLS=1 (ci.yml) so a missing uv fails rather than silently skips (#3260). */
 const required = process.env.AFD_REQUIRE_TOOLS === '1';
 
 const REMOVED = 'python/src/afd/api.py:0: bar: Public object was removed\n';
@@ -281,11 +292,11 @@ test('--against a ref that is not a release tag fails naming the change, not cra
 test(
 	'real griffe: removing a public name fails without the entry and passes with it',
 	{
-		skip: !hasUvx && !required && 'uvx is not installed',
+		skip: !hasUv && !required && 'uv is not installed',
 	},
 	() =>
 		withFixture({}, (dir) => {
-			assert.ok(hasUvx, 'uvx is missing, and AFD_REQUIRE_TOOLS asks for it (ci.yml installs uv)');
+			assert.ok(hasUv, 'uv is missing, and AFD_REQUIRE_TOOLS asks for it (ci.yml installs uv)');
 			writeFileSync(
 				join(dir, 'python/src/afd/__init__.py'),
 				'from afd.api import foo\n\n__all__ = ["foo"]\n'

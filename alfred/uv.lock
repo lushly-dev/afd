@@ -44,6 +44,9 @@ requires-dist = [
 ]
 provides-extras = ["server", "client", "cli", "testing", "all", "dev"]
 
+[package.metadata.requires-dev]
+api-break = [{ name = "griffe", specifier = ">=2.4.1,<3" }]
+
 [[package]]
 name = "alfred"
 version = "0.2.0"

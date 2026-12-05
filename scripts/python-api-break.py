@@ -25,7 +25,7 @@ never a pass.
 
 Usage, from the repository root, with the griffe command after `--`:
 
-    python scripts/python-api-break.py -- uvx --from griffe==2.4.1 griffe
+    python scripts/python-api-break.py -- uv run --project python --frozen --only-group api-break griffe
 """
 
 from __future__ import annotations
@@ -194,7 +194,8 @@ def version_of(text: str) -> tuple[int, int, int]:
 def run(args: argparse.Namespace) -> int:
     if not args.griffe:
         raise CheckError(
-            "give the griffe command after --, such as: -- uvx --from griffe==2.4.1 griffe"
+            "give the griffe command after --, such as: "
+            "-- uv run --project python --frozen --only-group api-break griffe"
         )
     tag = args.against or latest_tag(git_tags(args.root))
     command = [

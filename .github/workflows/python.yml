@@ -158,12 +158,12 @@ jobs:
           python-version: '3.14'
           enable-cache: false
 
-      # griffe 2.4.1 (2026-10-22) is past the three-day dependency age limit, and
-      # --exclude-newer holds its dependencies to what existed when it was pinned.
+      # griffe is pinned in python/'s locked `api-break` group, which `uv sync` installs too, so
+      # an offline validation after an install finds it (#4351). --only-group skips the package.
       - name: Check the API against the last release
         run: >-
           uv run --no-project scripts/python-api-break.py --
-          uvx --exclude-newer 2026-10-23 --from griffe==2.4.1 griffe
+          uv run --project python --frozen --only-group api-break griffe
 
   # The tests on Windows, on the newest Python only: paths, temporary folders and subprocesses
   # behave differently there, and the Linux matrix cannot see it (#2930). No lint, type check,
