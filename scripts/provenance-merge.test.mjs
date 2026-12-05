@@ -36,6 +36,11 @@ describe('the records it writes', () => {
 			}
 	});
 
+	it('writes non-ASCII text raw, as the botcore recorder does (#3503)', () => {
+		// endpoints/botcore/tests/test_provenance.py pins the recorder to these same bytes.
+		assert.equal(encode({ import_reason: '\u2716 \u00e9' }), '{\n  "import_reason": "✖ é"\n}\n');
+	});
+
 	it('knows a record, its mirror, Health pin and nothing else', () => {
 		assert.equal(unitOf(`${MIRROR}/provenance.json`).unit.dir, BOTCORE);
 		assert.equal(unitOf(`${FAST_AF}/adaptations.json`).name, 'adaptations.json');

@@ -170,6 +170,21 @@ def host_set(factory: Factory, host_id: str, drain: bool, recover: bool) -> dict
         # and recover have nothing to do. Never the other way: an old name stays off GitHub.
         world.github.set_variable(LANE_HOST_VARIABLE, host_id)
         return {"host": {"id": host_id}, "previous": current}
+    elsewhere = bool(current) and current not in world.machine.names()
+    gone = current in records_by_id and not view(factory, records_by_id[current])["reachable"]
+    if drain and elsewhere:
+        # Only the lane on the current host acts on a drain, at queue-empty (#3937): here it
+        # would mark this machine draining while that lane keeps starting cells, and this
+        # machine's store cannot tell whether that lane is busy.
+        raise Refusal(
+            "NOT_LANE_HOST",
+            f"The lane runs on {current}, not on this machine, so a drain here would never move it",
+            f"{current} is unreachable: recover the queue and claims here with "
+            f"lane-host-set {host_id} recover (a person confirms)"
+            if gone
+            else f"Run lane-host-set {host_id} with drain on {current}",
+            recovery=EXTERNAL,
+        )
     with factory.store.update(f"lane-host-set {host_id}") as state:
         if recover:
             rebuilt = _recover(factory, state)
@@ -180,18 +195,21 @@ def host_set(factory: Factory, host_id: str, drain: bool, recover: bool) -> dict
             state["lane"].update(draining=True, drainTo=host_id)
             return {"host": {"id": current}, "draining": True, "moveTo": host_id}
         if busy:
-            gone = (
-                current in records_by_id and not view(factory, records_by_id[current])["reachable"]
-            )
             raise Refusal(
                 "LANE_BUSY",
                 f"The lane on {current} is busy: {'; '.join(busy)}",
                 f"{current} is unreachable: recover the queue and claims here with "
                 f"lane-host-set {host_id} recover (a person confirms)"
                 if gone
+                else f"Drain it first: lane-host-set {host_id} with drain, run on {current}, "
+                "moves at queue-empty"
+                if elsewhere
                 else f"Drain it first: lane-host-set {host_id} with drain moves at queue-empty",
-                # Recovering an unreachable host needs a person; draining is a changed input.
-                recovery=EXTERNAL if gone else Recovery(kind="fix-input", input={"drain": True}),
+                # Recovering an unreachable host needs a person, and so does a drain that must
+                # run on another machine (#3937); here, draining is a changed input.
+                recovery=EXTERNAL
+                if gone or elsewhere
+                else Recovery(kind="fix-input", input={"drain": True}),
             )
         world.github.set_variable(LANE_HOST_VARIABLE, host_id)
     return {"host": {"id": host_id}, "previous": current}

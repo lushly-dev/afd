@@ -266,7 +266,11 @@ def _make_handoff_commands(get: Callable[[], Factory]) -> list[Callable[..., Any
             return success(
                 data,
                 reasoning=(
-                    f"{data['branch']} {data['state']} at position {data['position']} via hand-off"
+                    f"{data['branch']} sent to {data['laneHost']}'s inbox; its position is "
+                    "unknown until the lane publishes a status"
+                    if data["position"] is None
+                    else f"{data['branch']} {data['state']} at position {data['position']} "
+                    "via hand-off"
                 ),
             )
 
