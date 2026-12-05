@@ -407,6 +407,119 @@ describe('specimen pack', () => {
 	);
 
 	it(
+		'keeps an example whose fallback shows over frames after its image fails, and one that never settles (#4035)',
+		async () => {
+			const root = await copy();
+			const library = join(root, 'pack-library');
+			// Like violet-image: a lazy image, whose fallback shows only after its error event and settles
+			// over a few frames, so a remount that waits one frame captures it still loading.
+			await writeFile(
+				join(library, 'photo.js'),
+				`class ExamplePhoto extends HTMLElement {
+	failed = false;
+	connectedCallback() {
+		if (this.shadowRoot) return;
+		const root = this.attachShadow({ mode: 'open' });
+		root.innerHTML = '<img alt="" loading="lazy"><span part="fallback" hidden>Image unavailable</span>';
+		const image = root.querySelector('img');
+		const fallback = root.querySelector('[part="fallback"]');
+		image.addEventListener('error', () => {
+			let frames = 4;
+			const step = () => {
+				fallback.dataset.frames = String(frames);
+				if (--frames > 0) return requestAnimationFrame(step);
+				image.hidden = true;
+				fallback.hidden = false;
+				this.failed = true;
+			};
+			requestAnimationFrame(step);
+		});
+		image.src = this.getAttribute('src') ?? '';
+	}
+}
+customElements.define('example-photo', ExamplePhoto);
+// One that never stops changing: a remount takes it as it is at the wait's limit.
+class ExampleTicker extends HTMLElement {
+	connectedCallback() {
+		if (this.shadowRoot) return;
+		const root = this.attachShadow({ mode: 'open' });
+		let ticks = 0;
+		const tick = () => {
+			root.textContent = String(++ticks);
+			if (this.isConnected) requestAnimationFrame(tick);
+		};
+		tick();
+	}
+}
+customElements.define('example-ticker', ExampleTicker);
+export const Ticker = {
+	render: () => document.createElement('example-ticker'),
+};
+export const PhotoBroken = {
+	render: () => {
+		const photo = document.createElement('example-photo');
+		photo.setAttribute('src', 'data:image/png;base64,AAAA');
+		return photo;
+	},
+	ready: () =>
+		new Promise((resolve) => {
+			const check = () =>
+				document.querySelector('example-photo')?.failed ? resolve() : requestAnimationFrame(check);
+			check();
+		}),
+};
+`
+			);
+			const manifestPath = join(library, 'custom-elements.json');
+			const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+			manifest.modules.push({
+				kind: 'javascript-module',
+				path: 'photo.js',
+				declarations: [
+					{
+						kind: 'class',
+						name: 'ExamplePhoto',
+						customElement: true,
+						tagName: 'example-photo',
+						members: [{ kind: 'field', name: 'failed', type: { text: 'boolean' } }],
+						attributes: [{ name: 'src', type: { text: 'string' } }],
+					},
+					{ kind: 'class', name: 'ExampleTicker', customElement: true, tagName: 'example-ticker' },
+				],
+			});
+			await writeFile(manifestPath, JSON.stringify(manifest));
+			const configPath = join(library, 'specimen.config.json');
+			const config = JSON.parse(await readFile(configPath, 'utf8'));
+			config.specimens.push({
+				id: 'example-photo--broken',
+				title: 'Example/PhotoBroken',
+				module: './photo.js',
+				exportName: 'PhotoBroken',
+				component: 'example-photo',
+			});
+			config.specimens.push({
+				id: 'example-ticker--default',
+				title: 'Example/Ticker',
+				module: './photo.js',
+				exportName: 'Ticker',
+				component: 'example-ticker',
+			});
+			await writeFile(configPath, JSON.stringify(config));
+			const photo = await createSpecimenBench({ root: library });
+			try {
+				const run = await photo.packCheck({ workers: 1 });
+				expect(run.cases.failed).toEqual([]);
+				// The ticker's remount ends at the limit, and what it shows of the library is the same.
+				expect(run.examples).toEqual({ kept: 5, leftOut: [] });
+			} finally {
+				await photo.close();
+				await rm(root, { recursive: true, force: true });
+			}
+		},
+		SEVERAL_BUILDS
+	);
+
+	it(
 		'builds a pattern-only format 2 pack with zero components',
 		async () => {
 			const root = await mkdtemp(join(tmpdir(), 'specimen-pack-patterns-only-'));

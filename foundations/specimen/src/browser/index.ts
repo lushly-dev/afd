@@ -20,6 +20,7 @@ import { installInstrumentation } from './instrumentation.js';
 import { locate } from './locate.js';
 import { installPageErrors, takePageErrors, watchPageErrors } from './page-errors.js';
 import { describe, enrichSchema, type InstalledPlugins, installPlugins } from './plugins.js';
+import { untilQuiet } from './quiet.js';
 import { realClearTimeout, realDelay, realSetTimeout } from './real-timers.js';
 import type { MountedStory, PreparedStory, StoryModule } from './story-runtime.js';
 import { needsScenarioSupport, validateSpecimen } from './validate.js';
@@ -55,6 +56,8 @@ function firstContentfulPaint(): Promise<number | null> {
 
 /** How long a retained story waits for its custom elements to be defined before capture. */
 const UNDEFINED_ELEMENT_GRACE_MS = 250;
+/** The longest a remount waits for what it shows to stop changing. */
+const REMOUNT_QUIET_LIMIT_MS = 2000;
 
 export { installPage } from './page.js';
 
@@ -595,14 +598,17 @@ export function installRuntime(loaders: Record<string, () => Promise<SpecimenMod
 				}
 				if (entry.remount) {
 					// Markup taken from a case, mounted again: its module registers the components, and
-					// the markup alone has to reproduce what the case showed. Settling waits for them,
-					// plus one extra frame for deferred writes (matching `mountAndRun` with `settled`).
+					// the markup alone has to reproduce what the case showed. Settling waits for them;
+					// no `play` runs, so the remount then waits until what it shows stops changing, such
+					// as a fallback shown on an image's error event (#4035), and one more frame for
+					// deferred writes (matching `mountAndRun` with `settled`).
 					await load();
 					declaredClaims = [];
 					story = undefined;
 					mountRoot.innerHTML = entry.remount;
 					// A copy can name an element nothing defines; its capture records it as undefined.
 					await settle({ tolerateUndefined: entry.isolated === true });
+					await untilQuiet(mountRoot, REMOUNT_QUIET_LIMIT_MS, quietly);
 					await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 					return unscripted();
 				}
