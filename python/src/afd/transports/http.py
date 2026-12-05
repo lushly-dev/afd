@@ -18,6 +18,7 @@ import contextlib
 
 import httpx
 
+from afd._token_auth import TokenProvider
 from afd.transports._mcp_protocol import _HttpBasedTransport
 from afd.transports.base import (
     TransportError,
@@ -39,6 +40,7 @@ class HttpTransport(_HttpBasedTransport):
         timeout: float = 30.0,
         client_name: str = "afd-python-client",
         client_version: str = "0.2.0",
+        token_provider: TokenProvider | None = None,
     ) -> None:
         super().__init__(
             url,
@@ -46,6 +48,7 @@ class HttpTransport(_HttpBasedTransport):
             timeout=timeout,
             client_name=client_name,
             client_version=client_version,
+            token_provider=token_provider,
         )
 
     async def connect(self) -> None:
@@ -56,7 +59,7 @@ class HttpTransport(_HttpBasedTransport):
         self._state = TransportState.CONNECTING
 
         try:
-            self._client = httpx.AsyncClient()
+            self._client = httpx.AsyncClient(auth=self._auth(httpx.Auth))
 
             # Health check (best-effort)
             health_url = self._derive_health_url(self._message_url)

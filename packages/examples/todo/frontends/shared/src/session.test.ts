@@ -236,16 +236,21 @@ describe('TodoSession', () => {
 		await stopBackend(child);
 		const title = unique('Order seed potatoes');
 		await session.add(title);
+		// The answer was lost, so whether the change was made is unknown: Retry reads the list
+		// rather than adding the todo again (#1750).
 		expect(session.snapshot.error).toMatchObject({
 			command: 'todo-create',
 			code: 'BACKEND_UNREACHABLE',
 		});
+		expect(session.snapshot.error?.suggestion).toContain('check the list');
 		expect(session.snapshot.connected).toBe(false);
 		child = await startBackend(port);
 		extra.push(child);
 		await session.retry();
 		expect(session.snapshot.error).toBeUndefined();
 		expect(session.snapshot.connected).toBe(true);
+		expect(session.snapshot.todos.some((each) => each.title === title)).toBe(false);
+		await session.add(title);
 		expect(session.snapshot.todos.some((each) => each.title === title)).toBe(true);
 	}, 30_000);
 

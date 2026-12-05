@@ -12,6 +12,10 @@
 			"types": "./dist/streamable-http.d.ts",
 			"import": "./dist/streamable-http.js"
 		},
+		"./browser": {
+			"types": "./dist/browser.d.ts",
+			"import": "./dist/browser.js"
+		},
 		"./direct": {
 			"types": "./dist/direct.d.ts",
 			"import": "./dist/direct.js"

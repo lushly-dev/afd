@@ -1,5 +1,5 @@
 /**
- * @fileoverview `@lushly-dev/afd-client/streamable-http` and `/direct` stay browser-safe.
+ * @fileoverview `@lushly-dev/afd-client/streamable-http`, `/browser` and `/direct` stay browser-safe.
  *
  * Bundles an entry that imports only that subpath with esbuild for the browser. The test fails if
  * the module graph reaches this package's `eventsource` dependency or a Node.js builtin, if the
@@ -12,6 +12,7 @@ import { createRequire } from 'node:module';
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, expect, expectTypeOf, it } from 'vitest';
+import * as browser from './browser.js';
 import * as direct from './direct.js';
 import * as root from './index.js';
 import type {
@@ -279,6 +280,61 @@ describe('@lushly-dev/afd-client/streamable-http', () => {
 
 		expect(result.errors.map((message) => message.text)).toEqual([]);
 		const text = new TextDecoder().decode(result.outputFiles?.[0]?.contents);
+		expect(text.match(FUNCTION_REFERENCES)).toHaveLength(ZOD_FUNCTION_REFERENCES);
+		expect(text).not.toMatch(/\beval\b/);
+		expect(text).not.toMatch(/\bprocess\.|\bBuffer\b|\brequire\(/);
+	});
+});
+
+/**
+ * The browser client's entry: the transport's entry plus `BrowserMcpClient` and the outcome rules
+ * it shares with `McpClient`, with AFD core's result helpers. Measured 2026-12-05 with esbuild
+ * 0.28.2: 344,644 bytes minified, 13,109 more than the transport's entry (#1752).
+ */
+const BROWSER_BUDGET_BYTES = 360_000;
+
+/** The modules of this package the browser entry may load. */
+const BROWSER_MODULES = [
+	'src/browser-client.ts',
+	'src/browser.ts',
+	'src/client-errors.ts',
+	'src/request-abort.ts',
+	'src/result-parsing.ts',
+	'src/streamable-http-transport.ts',
+	'src/tool-outcomes.ts',
+];
+
+describe('@lushly-dev/afd-client/browser', () => {
+	it("declares the subpath and exports the root entry's browser client, and nothing else", () => {
+		expect(manifest.exports['./browser']).toEqual({
+			types: './dist/browser.d.ts',
+			import: './dist/browser.js',
+		});
+		expect(Object.keys(browser).sort()).toEqual(['BrowserMcpClient']);
+		expect(browser.BrowserMcpClient).toBe(root.BrowserMcpClient);
+	});
+
+	it('bundles for the browser with no eventsource of ours, McpClient or Node builtin', async () => {
+		const result = await bundleForBrowser(`${PACKAGE_NAME}/browser`);
+
+		expect(result.errors.map((message) => message.text)).toEqual([]);
+		const inputs = Object.keys(result.metafile?.inputs ?? {});
+		expect(
+			result.metafile && Object.values(result.metafile.outputs).flatMap((o) => o.imports)
+		).toEqual([]);
+		expect(inputs.filter((input) => input.startsWith('(disabled):'))).toEqual([]);
+		expect(inputs.filter((input) => input.startsWith(OWN_EVENTSOURCE))).toEqual([]);
+		expect(inputs.filter((input) => input.startsWith('src/')).sort()).toEqual(BROWSER_MODULES);
+		expect(modulesInOutput(result).filter((path) => /\/eventsource\//.test(path))).toEqual([]);
+	});
+
+	it(`keeps the whole entry within ${BROWSER_BUDGET_BYTES} bytes minified, and compiles no code of its own`, async () => {
+		const result = await bundleForBrowser(`${PACKAGE_NAME}/browser`, { minify: true });
+
+		expect(result.errors.map((message) => message.text)).toEqual([]);
+		const contents = result.outputFiles?.[0]?.contents;
+		expect(contents?.length ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(BROWSER_BUDGET_BYTES);
+		const text = new TextDecoder().decode(contents);
 		expect(text.match(FUNCTION_REFERENCES)).toHaveLength(ZOD_FUNCTION_REFERENCES);
 		expect(text).not.toMatch(/\beval\b/);
 		expect(text).not.toMatch(/\bprocess\.|\bBuffer\b|\brequire\(/);

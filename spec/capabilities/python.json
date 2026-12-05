@@ -838,8 +838,23 @@
 				"python/tests/test_contract_advertisement_vectors.py"
 			]
 		},
+		"tooling.client-request-meta": {
+			"status": "yes",
+			"note": "`meta` on `McpClient.call`, `call_tool`, `batch` and `pipe`; `McpClientConfig.token_provider` on every transport and `stream()`; `stream(meta=, confirm=)`; `afd call --meta --context`, `afd stream --meta --context --confirm` ([#4183](https://github.com/lushly-dev/afd/issues/4183))",
+			"evidence": [
+				"python/src/afd/client.py",
+				"python/src/afd/_token_auth.py",
+				"python/src/afd/cli/main.py",
+				"python/tests/test_client_request_meta.py"
+			]
+		},
 		"tooling.browser-transport": {
 			"status": "na",
+			"evidence": ["docs/language-parity.md"]
+		},
+		"tooling.browser-client": {
+			"status": "na",
+			"note": "no browser runtime",
 			"evidence": ["docs/language-parity.md"]
 		},
 		"tooling.direct-client": {

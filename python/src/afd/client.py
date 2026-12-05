@@ -20,7 +20,7 @@ import asyncio
 import contextlib
 import inspect
 import logging
-from collections.abc import AsyncGenerator, Callable, Sequence
+from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -35,6 +35,7 @@ from afd._client_errors import (
     _outcome_unknown_result,
     _parse_command_result,
 )
+from afd._token_auth import TokenProvider
 from afd.core.contract import ServerContract, parse_server_contract
 from afd.core.errors import CommandError
 from afd.core.idempotency import AFD_IDEMPOTENCY_KEY_META_KEY
@@ -137,6 +138,13 @@ class McpClientConfig:
             ends the stream with ``STREAM_EVENT_TOO_LARGE``. Default 1 MiB.
         tasks: Declare ``io.modelcontextprotocol/tasks`` on Streamable HTTP and
             automatically poll returned tasks to completion. Default ``False``.
+        token_provider: Returns the bearer token for each HTTP request (sync or async), or
+            ``None`` to send none. Called with ``refresh=False`` before every request, so it
+            should cache, and after an HTTP 401 again with ``refresh=False`` (another request
+            may have refreshed meanwhile) and, if that token is the refused one, with
+            ``refresh=True``; the request is then sent again with the new token. A second 401 is the answer. Its token
+            replaces an ``Authorization`` header in ``headers``. It also authorizes
+            ``stream()``, even when a transport is injected, whose own auth it does not set.
     """
 
     url: str = ""
@@ -154,6 +162,7 @@ class McpClientConfig:
     on_elicitation: ElicitationHandler | None = None
     max_stream_event_bytes: int = 1024 * 1024
     tasks: bool = False
+    token_provider: TokenProvider | None = field(default=None, repr=False)
 
     @property
     def resolved_url(self) -> str:
@@ -209,9 +218,18 @@ class ClientStatus:
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-def _idempotency_meta(key: str | None) -> dict[str, Any] | None:
-    """The request ``_meta`` that carries ``key`` (``spec/idempotency.md``, K1), or ``None``."""
-    return None if key is None else {AFD_IDEMPOTENCY_KEY_META_KEY: key}
+def _request_meta(
+    meta: Mapping[str, Any] | None, idempotency_key: str | None
+) -> dict[str, Any] | None:
+    """The request ``_meta``: the caller's ``meta`` with ``idempotency_key`` in
+    ``dev.afd/idempotencyKey`` (``spec/idempotency.md``, K1), or ``None`` when both are empty.
+
+    The key wins over a ``dev.afd/idempotencyKey`` entry in ``meta``, as in TypeScript.
+    """
+    merged: dict[str, Any] = dict(meta) if meta else {}
+    if idempotency_key is not None:
+        merged[AFD_IDEMPOTENCY_KEY_META_KEY] = idempotency_key
+    return merged or None
 
 
 class McpClient:
@@ -407,6 +425,7 @@ class McpClient:
         cancel: asyncio.Event | None = None,
         on_task_progress: TaskProgressCallback | None = None,
         idempotency_key: str | None = None,
+        meta: Mapping[str, Any] | None = None,
     ) -> CommandResult:
         """Call a command and return a ``CommandResult``.
 
@@ -441,14 +460,18 @@ class McpClient:
                 in ``_meta["dev.afd/idempotencyKey"]``. A server with the idempotency step
                 answers a repeat of a ``keyed`` command with the same key and input from its
                 store. Send the same key when you repeat a call whose outcome you do not know.
+            meta: Other request ``_meta`` values, keyed by ``_meta`` key, such as
+                ``{"dev.afd/context": "billing"}`` or a declared context field's key.
+                ``idempotency_key``, when given, wins over a ``dev.afd/idempotencyKey`` entry.
 
         Returns:
             CommandResult (success or failure).
         """
         self._require_connected()
-        if idempotency_key is not None:
+        request_meta = _request_meta(meta, idempotency_key)
+        if request_meta is not None:
             try:
-                self._meta_kwargs(idempotency_key)
+                self._meta_kwargs(request_meta)
             except TypeError as exc:
                 # Refused before dispatch, so this is no lost answer (OUTCOME_UNKNOWN).
                 return failure(
@@ -457,7 +480,7 @@ class McpClient:
                         message=str(exc),
                         suggestion=(
                             "Nothing was sent. Use a transport whose call_tool takes meta (every "
-                            "built-in one does), or call without an idempotency key."
+                            "built-in one does), or call without meta or an idempotency key."
                         ),
                         retryable=False,
                     )
@@ -487,6 +510,7 @@ class McpClient:
                 cancel=cancel,
                 on_task_progress=on_task_progress,
                 idempotency_key=idempotency_key,
+                meta=meta,
             )
 
             # A CommandResult-shaped dict keeps every field it carries
@@ -533,6 +557,7 @@ class McpClient:
         cancel: asyncio.Event | None = None,
         on_task_progress: TaskProgressCallback | None = None,
         idempotency_key: str | None = None,
+        meta: Mapping[str, Any] | None = None,
     ) -> Any:
         """Call a tool and return the raw result (no CommandResult wrapping).
 
@@ -547,6 +572,7 @@ class McpClient:
             on_task_progress: Optional progress callback for polled tasks.
             idempotency_key: The call's idempotency key, sent in
                 ``_meta["dev.afd/idempotencyKey"]`` (as for :meth:`call`).
+            meta: Other request ``_meta`` values (as for :meth:`call`).
 
         Returns:
             Raw tool result.
@@ -576,7 +602,7 @@ class McpClient:
                 name,
                 args or {},
                 timeout=timeout,
-                meta=_idempotency_meta(idempotency_key),
+                meta=_request_meta(meta, idempotency_key),
             )
         finally:
             _ON_TOOL_RELISTED.reset(relist_token)
@@ -623,6 +649,7 @@ class McpClient:
         options: dict[str, Any] | None = None,
         *,
         idempotency_key: str | None = None,
+        meta: Mapping[str, Any] | None = None,
     ) -> Any:
         """Execute a batch of commands via the ``afd-batch`` tool.
 
@@ -631,6 +658,8 @@ class McpClient:
             options: Batch options (e.g., ``{"stopOnError": True}``).
             idempotency_key: The request's idempotency key: the item at index ``i`` runs
                 under ``<key>:<i>`` (``spec/idempotency.md``, K4).
+            meta: Other request ``_meta`` values for the ``afd-batch`` call, such as
+                ``{"dev.afd/context": "billing"}``.
 
         Returns:
             Batch result from the server.
@@ -649,7 +678,7 @@ class McpClient:
                 "commands": normalized_commands,
                 "options": options or {},
             },
-            **self._meta_kwargs(idempotency_key),
+            **self._meta_kwargs(_request_meta(meta, idempotency_key)),
         )
 
     async def pipe(
@@ -658,6 +687,7 @@ class McpClient:
         options: dict[str, Any] | None = None,
         *,
         idempotency_key: str | None = None,
+        meta: Mapping[str, Any] | None = None,
     ) -> Any:
         """Execute a pipeline via the ``afd-pipe`` tool.
 
@@ -666,6 +696,7 @@ class McpClient:
             options: Pipeline options.
             idempotency_key: The request's idempotency key: the step at index ``i`` runs
                 under ``<key>:step:<i>`` (``spec/idempotency.md``, K4).
+            meta: Other request ``_meta`` values for the ``afd-pipe`` call.
 
         Returns:
             Pipeline result from the server.
@@ -678,7 +709,7 @@ class McpClient:
                 "steps": list(steps),
                 "options": options or {},
             },
-            **self._meta_kwargs(idempotency_key),
+            **self._meta_kwargs(_request_meta(meta, idempotency_key)),
         )
 
     # ── Streaming ─────────────────────────────────────────────────────────
@@ -691,6 +722,8 @@ class McpClient:
         timeout: float | None = None,
         cancel: asyncio.Event | None = None,
         idle_timeout: Any = ...,
+        meta: Mapping[str, Any] | None = None,
+        confirm: bool = False,
     ) -> AsyncGenerator[dict[str, Any], None]:
         """Stream a command's results from the server's ``POST /stream/<command>``.
 
@@ -713,6 +746,11 @@ class McpClient:
             idle_timeout: Seconds the server may stay silent before the stream fails
                 with ``CONNECTION_ERROR``; ``None`` for no limit. By default
                 ``config.timeout``, unless ``timeout`` bounds the stream instead.
+            meta: Request ``_meta`` values, sent as the body's ``_meta`` (the server reads it
+                as a call's ``_meta``), such as ``{"dev.afd/context": "billing"}``.
+            confirm: Acknowledge the command's confirmation with the ``Afd-Confirm`` header
+                (``spec/confirmations.md``), which a server with confirmations enforced
+                requires before it streams a command with ``confirm_prompt``.
 
         Yields:
             Chunks in wire format (camelCase). Use
@@ -742,10 +780,17 @@ class McpClient:
             path = parts.path.rstrip("/")
             if path.endswith("/mcp"):
                 base_url = urlunsplit(parts._replace(path=path[: -len("/mcp")]))
+        body: dict[str, Any] = dict(args or {})
+        if meta:
+            body["_meta"] = dict(meta)
+        headers = dict(self._config.headers)
+        if confirm:
+            headers["Afd-Confirm"] = name
         stream = stream_over_http(
             derive_stream_url(base_url, name),
-            args,
-            headers=self._config.headers,
+            body,
+            headers=headers,
+            token_provider=self._config.token_provider,
             session_id=getattr(self._transport, "session_id", None),
             timeout=timeout,
             cancel=cancel,
@@ -843,20 +888,20 @@ class McpClient:
         """Report lost connections without replaying a possibly executed mutation."""
         return await self._request_kw(method, *args)
 
-    def _meta_kwargs(self, idempotency_key: str | None) -> dict[str, Any]:
-        """``{"meta": ...}`` for a call that carries an idempotency key, else ``{}``.
+    def _meta_kwargs(self, meta: dict[str, Any] | None) -> dict[str, Any]:
+        """``{"meta": meta}`` for a call that carries request ``_meta``, else ``{}``.
 
         Raises:
             TypeError: When the transport's ``call_tool`` takes no ``meta``, so it could not send
-                the key. Nothing was sent.
+                the ``_meta`` (or the idempotency key in it). Nothing was sent.
         """
-        meta = _idempotency_meta(idempotency_key)
-        if meta is None:
+        if not meta:
             return {}
         fn = getattr(self._transport, "call_tool", None)
         if fn is None or not _accepts_keyword(fn, "meta"):
             raise TypeError(
-                "This transport does not send request _meta, so it cannot carry an idempotency key"
+                "This transport does not send request _meta, so it cannot carry meta "
+                "or an idempotency key"
             )
         return {"meta": meta}
 
@@ -873,7 +918,7 @@ class McpClient:
         fn = getattr(transport, method, None)
         if fn is None:
             raise TransportError(f"Transport does not support '{method}'")
-        extra = self._meta_kwargs(meta[AFD_IDEMPOTENCY_KEY_META_KEY]) if meta else {}
+        extra = self._meta_kwargs(meta)
         if timeout is None:
             return await self._request_kw(method, *args, **extra)
         if _accepts_keyword(fn, "timeout"):
@@ -1046,6 +1091,7 @@ def _create_transport(config: McpClientConfig) -> Any:
             mode=config.protocol_mode,
             on_elicitation=config.on_elicitation,
             tasks=config.tasks,
+            token_provider=config.token_provider,
         )
     if transport == "http":
         from afd.transports.http import HttpTransport
@@ -1056,6 +1102,7 @@ def _create_transport(config: McpClientConfig) -> Any:
             timeout=config.timeout,
             client_name=config.client_name,
             client_version=config.client_version,
+            token_provider=config.token_provider,
         )
     else:
         from afd.transports.sse import SseTransport
@@ -1066,6 +1113,7 @@ def _create_transport(config: McpClientConfig) -> Any:
             timeout=config.timeout,
             client_name=config.client_name,
             client_version=config.client_version,
+            token_provider=config.token_provider,
         )
 
 
@@ -1080,6 +1128,7 @@ def create_client(
     debug: bool = False,
     on_elicitation: ElicitationHandler | None = None,
     tasks: bool = False,
+    token_provider: TokenProvider | None = None,
 ) -> McpClient:
     """Create an McpClient with sensible defaults.
 
@@ -1093,6 +1142,8 @@ def create_client(
         debug: Enable debug logging.
         on_elicitation: Optional form elicitation callback.
         tasks: Declare ``io.modelcontextprotocol/tasks`` and poll returned tasks to completion.
+        token_provider: Bearer token for each request, refreshed once after a 401
+            (see :class:`McpClientConfig`).
 
     Returns:
         Configured McpClient instance.
@@ -1113,5 +1164,6 @@ def create_client(
             debug=debug,
             on_elicitation=on_elicitation,
             tasks=tasks,
+            token_provider=token_provider,
         )
     )
