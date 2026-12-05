@@ -1028,7 +1028,12 @@ def lane_handoff(
     body_text = world.git.read_file(worktree, resolved_body_file) if resolved_body_file else None
     if body_text is not None:
         body_text = _truncate_utf8(body_text, MAX_HANDOFF_BODY_BYTES)
-    review_record = world.git.read_git_file(worktree, REVIEW_RECORD_FILE)
+    # The gateway keeps the review in its mode, so the worktree's record is neither read nor sent.
+    review_record = (
+        None
+        if factory.config.review_source == "gateway"
+        else world.git.read_git_file(worktree, REVIEW_RECORD_FILE)
+    )
     if review_record is not None:
         review_record = _truncate_utf8(review_record, MAX_HANDOFF_REVIEW_BYTES)
     resolved_title = title or cell.get("title")

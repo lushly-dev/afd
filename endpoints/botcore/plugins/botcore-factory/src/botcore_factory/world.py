@@ -397,6 +397,16 @@ class GitHub(Protocol):
         """Comment ``body`` on the pull request."""
         ...
 
+    def record_review(self, branch: str, head: str, lanes: list[dict[str, Any]]) -> dict[str, Any]:
+        """Record review lanes' verdicts on exact ``head`` through the gateway's
+        ``review-record`` (``head``, ``verdict``, ``lanes``); its refusals are ``GatewayError``."""
+        ...
+
+    def review_get(self, head: str) -> dict[str, Any] | None:
+        """The review recorded for exact ``head`` through the gateway's ``review-record``
+        (``head``, ``verdict``, ``lanes``, ``recordedAt``), or None when none is recorded."""
+        ...
+
     def check_status(self, pr: int, name: str, head: str) -> str:
         """Check ``name`` on commit ``head`` (never another head of the PR): ``success``,
         ``failure``, ``cancelled``, ``pending`` or ``missing``."""

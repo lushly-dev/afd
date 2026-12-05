@@ -33,12 +33,13 @@ from botcore_factory.body_check import (
 from botcore_factory.changes import ChangeSubmission
 from botcore_factory.claims import format_time
 from botcore_factory.events import answer, emit
+from botcore_factory.gateway.reviews import review_refusal
 from botcore_factory.lane_base import MERGE_QUEUED, open_index
 from botcore_factory.lane_host import read_lane_host
 from botcore_factory.real_gateway import strip_closing_lines
 from botcore_factory.runtime import EXTERNAL, STOP, Factory, Refusal, call, fix_input
 from botcore_factory.trunk_commands import CONFLICT_LIST_LIMIT, format_conflict_list
-from botcore_factory.world import GatewayUnavailable, Issue, WorldError
+from botcore_factory.world import GatewayError, GatewayUnavailable, Issue, WorldError
 
 FIRST_LINES = 20
 MAX_SESSION_ISSUES = 50
@@ -99,7 +100,86 @@ def _check_clean(factory: Factory, worktree: str) -> None:
         )
 
 
+def gateway_review_refusal(record: dict[str, Any] | None, head: str) -> str | None:
+    """Why the gateway's ``review-get`` answer does not show a passing review of ``head``, or
+    None when it does (``gateway.reviews.review_refusal``, the rule the gateway records and
+    publishes by, applied again here to whatever the record holds)."""
+    return review_refusal(record, head)
+
+
+def record_review(factory: Factory, worktree: str, lanes: list[dict[str, Any]]) -> dict[str, Any]:
+    """``review-record``: the worktree's committed head, with its lanes' verdicts, recorded
+    through the factory gateway, where the lane reads it (``review_source = "gateway"``) and
+    each push of that head publishes it as the ``factory/review`` check. The head is the
+    worktree's own, so a caller cannot name another; an uncommitted change refuses, since it was
+    not what the head holds."""
+    branch, head = _worktree(factory, worktree)
+    files = factory.world.git.uncommitted(worktree)
+    if files:
+        raise Refusal(
+            "DIRTY_WORKTREE",
+            f"{worktree} has uncommitted changes: {', '.join(files[:10])}",
+            "Commit the reviewed work (and fold it, pnpm branch:squash) first, then record the "
+            "review of that head",
+            recovery=EXTERNAL,
+            files=files,
+        )
+    try:
+        record = factory.world.github.record_review(branch, head, lanes)
+    except GatewayError as exc:
+        raise Refusal(
+            exc.code,
+            exc.error_message,
+            "Read the gateway's message, fix what it names and record the review again",
+            recovery=EXTERNAL,
+        ) from exc
+    except WorldError as exc:
+        raise Refusal(
+            "GATEWAY_UNAVAILABLE",
+            f"The review of {head} could not be recorded: {exc}",
+            "Start or check the factory gateway (FACTORY_GATEWAY_URL and its token, "
+            "docs/operations/factory-gateway.md), then record the review again",
+            recovery=EXTERNAL,
+        ) from exc
+    return {"branch": branch, **record}
+
+
 def _check_review(factory: Factory, worktree: str, head: str) -> None:
+    if factory.config.review_source == "gateway":
+        try:
+            refusal = gateway_review_refusal(factory.world.github.review_get(head), head)
+        except GatewayUnavailable as exc:  # An outage is the gateway's, not the review's.
+            raise Refusal(
+                "GATEWAY_UNAVAILABLE",
+                f"The review of {head} could not be read: {exc.error_message}",
+                "Start or check the factory gateway (FACTORY_GATEWAY_URL and its token, "
+                "docs/operations/factory-gateway.md), then lane-enqueue again",
+                recovery=EXTERNAL,
+            ) from exc
+        except GatewayError as exc:  # Another refusal (a repository it does not serve...).
+            raise Refusal(
+                exc.code,
+                f"The review of {head} could not be read: {exc.error_message}",
+                "Read the gateway's message, fix what it names, then lane-enqueue again",
+                recovery=EXTERNAL,
+            ) from exc
+        except WorldError as exc:  # The lookup never ran (no repository to ask about...).
+            raise Refusal(
+                "READ_FAILED",
+                f"The review of {head} could not be read: {exc}",
+                "Check the worktree's origin remote and the factory gateway "
+                "(docs/operations/factory-gateway.md), then lane-enqueue again",
+                recovery=EXTERNAL,
+            ) from exc
+        if refusal is not None:
+            raise Refusal(
+                "REVIEW_MISSING",
+                f"No passing review is recorded for {head}: {refusal[:300]}",
+                "Run prepare-pr in lane mode on this head (it records the review with the "
+                "gateway's review-record), then lane-enqueue again",
+                recovery=EXTERNAL,
+            )
+        return
     command = factory.config.review_evidence
     if not command:
         raise Refusal(

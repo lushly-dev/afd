@@ -10,11 +10,11 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Annotated, Any
 
 from afd import CommandResult, success
 from botcore.host import CommandPolicy
-from pydantic import StrictInt
+from pydantic import Field, StrictInt
 
 from botcore_factory import (
     cells,
@@ -27,6 +27,7 @@ from botcore_factory import (
     status,
     trunk_commands,
 )
+from botcore_factory.gateway.commands import ReviewLane
 from botcore_factory.runtime import Factory, guarded, paginate
 
 GITHUB = ("gh",)
@@ -61,6 +62,7 @@ POLICIES: dict[str, CommandPolicy] = {
     ),
     # Runs git and the adapter's checks in the worktree, pushes the head to origin.
     "lane_enqueue": CommandPolicy(("subprocess", "service", "history-write"), GIT),
+    "review_record": CommandPolicy(("subprocess", "service"), GIT),
     # Marks events delivered; their compact status reads GitHub.
     "lane_wait": CommandPolicy(("subprocess", "history-write"), GITHUB),
     "event_resolve": CommandPolicy(("history-write",)),
@@ -340,6 +342,7 @@ def make_commands(get: Callable[[], Factory]) -> list[Callable[..., Any]]:
         dial_get,
         dial_set,
         lane_enqueue,
+        *_make_review_commands(get),
         lane_wait,
         event_resolve,
         lane_pause,
@@ -350,6 +353,39 @@ def make_commands(get: Callable[[], Factory]) -> list[Callable[..., Any]]:
         plan_list,
         *_make_trunk_commands(get),
     ]
+
+
+def _make_review_commands(get: Callable[[], Factory]) -> list[Callable[..., Any]]:
+    run = executor()
+
+    async def review_record(
+        worktree: str,
+        lanes: Annotated[list[ReviewLane], Field(min_length=1)],
+        session: bool = False,
+    ) -> CommandResult[Any]:
+        """Record the review of the worktree's committed head through the factory gateway.
+
+        Args:
+            worktree: The reviewed worktree; its clean, committed head is what is recorded.
+            lanes: Each review lane's verdict, the session's own review as lane "self" and at
+                least one independent lane; a lane with an unresolved blocker is "fail".
+            session: True for an interactive session, which records on its own /session route
+                as its hand-off does; a cell leaves it out.
+        """
+        del session  # Read by factory-cell before the call, to choose the gateway route.
+        rows = [lane.model_dump() for lane in lanes]
+
+        def body() -> CommandResult[Any]:
+            data = queue.record_review(get(), worktree, rows)
+            return success(
+                data,
+                reasoning=f"Recorded a {data.get('verdict')} review of {data.get('head', '')[:12]} "
+                "through the factory gateway",
+            )
+
+        return await run(body)
+
+    return [review_record]
 
 
 def _make_trunk_commands(get: Callable[[], Factory]) -> list[Callable[..., Any]]:

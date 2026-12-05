@@ -29,6 +29,8 @@ from afd.core.journal import (
     serialize_journal_entry,
 )
 
+from botcore_factory.gateway.reviews import review_key
+
 STATE_KEYS = {"uploads", "reviews", "journal", "verifications", "lanes"}
 
 
@@ -50,7 +52,10 @@ class GatewayState:
         directory.mkdir(parents=True, exist_ok=True)
         data = {
             "uploads": fixture.get("uploads", {}),
-            "reviews": {review["head"]: review for review in fixture.get("reviews", [])},
+            "reviews": {
+                review_key(review.get("repo") or fixture["repositories"][0], review["head"]): review
+                for review in fixture.get("reviews", [])
+            },
             "verifications": fixture.get("verifications", {}),
             "lanes": fixture.get("lanes", {}),
             "auditSeed": fixture["journal"] if isinstance(fixture.get("journal"), list) else [],

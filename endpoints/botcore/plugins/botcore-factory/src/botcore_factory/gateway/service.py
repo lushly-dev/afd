@@ -37,6 +37,7 @@ from botcore_factory.gateway.github import (
     HeadMoved,
     comment_url,
 )
+from botcore_factory.gateway.reviews import review_key, review_refusal
 from botcore_factory.gateway.secrets import CLOSING_KEYWORD, check_text, ref_is_well_formed
 from botcore_factory.gateway.state import GatewayState, journal_size
 
@@ -1105,10 +1106,11 @@ class Gateway:
     def _publish_review(
         self, repo: str, head: str, *, reconcile: bool = False
     ) -> list[dict[str, Any]]:
-        record = self.state.get("reviews", {}).get(head)
+        record = self.state.get("reviews", {}).get(review_key(repo, head))
         if record is None:
             return []
-        conclusion = "success" if record["verdict"] == "pass" else "failure"
+        refused = review_refusal(record, head)
+        conclusion = "success" if refused is None else "failure"
         if reconcile:
             existing = self.github.check_runs(repo, head)
             mine = [
@@ -1124,7 +1126,9 @@ class Gateway:
                 return []
             self.spend("branch-push")
         self.github.create_check_run(
-            repo, head, {"name": REVIEW, "conclusion": conclusion, "summary": record["verdict"]}
+            repo,
+            head,
+            {"name": REVIEW, "conclusion": conclusion, "summary": refused or "pass"},
         )
         return [{"name": REVIEW, "conclusion": conclusion}]
 

@@ -90,8 +90,9 @@ def prepare(argv: Sequence[str], cwd: Path | None = None) -> list[str]:
     return [*argv[:2], json.dumps(arguments)]
 
 
-#: The ``factory-cell`` commands that take ``session`` (an interactive session's hand-off).
-SESSION_COMMANDS = frozenset({"lane-handoff", "lane-enqueue"})
+#: The ``factory-cell`` commands that take ``session`` (an interactive session's hand-off and
+#: the review it records first).
+SESSION_COMMANDS = frozenset({"lane-handoff", "lane-enqueue", "review-record"})
 
 
 def session_call(args: Sequence[str]) -> bool:

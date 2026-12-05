@@ -13,6 +13,7 @@ from botcore.failures import disk_full, failing_tests
 
 from botcore_factory.claims import parse_time
 from botcore_factory.fixture_lock import FixtureValidationLock as FixtureValidationLock
+from botcore_factory.gateway.reviews import lane_name, lane_refusal
 from botcore_factory.job import final_attempts, flaky
 from botcore_factory.world import (
     LANE_HOST_VARIABLE,
@@ -20,6 +21,7 @@ from botcore_factory.world import (
     Comment,
     Completed,
     FoldOutcome,
+    GatewayError,
     HostRecord,
     Issue,
     MergeOutcome,
@@ -215,6 +217,34 @@ class FixtureGitHub:
             "summary": summary,
         }
         self.store.save()
+
+    def record_review(self, branch: str, head: str, lanes: list[dict[str, Any]]) -> dict[str, Any]:
+        """Kept in ``reviews[head]`` by the gateway's rules (``LANE_REPEATED``,
+        ``REVIEW_NOT_INDEPENDENT``); ``outcomes.reviewRecord`` ``fail: why`` makes the gateway
+        unable to record it."""
+        _fail(self.store, "reviewRecord", head)
+        names = [lane_name(str(lane.get("lane", ""))) for lane in lanes]
+        if not all(names):  # A lane blank once trimmed as the review script trims it.
+            raise GatewayError("VALIDATION_ERROR", "A review lane needs a name")
+        if len(set(names)) != len(names):
+            raise GatewayError("LANE_REPEATED", "Each review lane may appear once")
+        passed = bool(lanes) and all(lane.get("verdict") == "pass" for lane in lanes)
+        if passed and lane_refusal(lanes) is not None:
+            raise GatewayError(
+                "REVIEW_NOT_INDEPENDENT", "A self-review alone is not a passing review"
+            )
+        verdict = "pass" if passed else "fail"
+        record = {"head": head, "branch": branch, "verdict": verdict, "lanes": lanes}
+        self.store.data.setdefault("reviews", {})[head] = record
+        self.store.save()
+        return {key: record[key] for key in ("head", "verdict", "lanes")}
+
+    def review_get(self, head: str) -> dict[str, Any] | None:
+        """``reviews[head]``, the gateway's records; ``outcomes.reviewGet`` ``fail: why`` makes
+        the gateway unable to answer."""
+        _fail(self.store, "reviewGet", head)
+        record = self.store.data.get("reviews", {}).get(head)
+        return dict(record) if record is not None else None
 
     def check_status(self, pr: int, name: str, head: str) -> str:
         """Bound to ``head``: a check reported for another head of the PR is not this one's.

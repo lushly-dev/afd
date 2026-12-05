@@ -51,7 +51,8 @@ foreman still runs, pass its session (from the factory host's `lane_status`) ins
    compact `status`. Answer each one; reading resolves nothing.
 4. `issue_check()` when triage has run or a claim may have expired.
 
-A cell, done and reviewed, calls `lane_enqueue(worktree)` once and ends its turn.
+A cell, done and reviewed, calls `review_record(worktree, lanes)` and `lane_enqueue(worktree)`
+once each and ends its turn.
 
 ## The webhook wake
 
@@ -298,6 +299,14 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
   cache is out of date, or whose instance T3 Code's settings no longer list or turn off: never
   assigned), `canStartCell` with `plan` (with its `pace`) and
   `nextIssue`, or `reason`. `slots.busy` leaves out a validated branch that gave its slot up.
+- `review_record(worktree, lanes, session?)` -> `branch`, `head`, `verdict`, `lanes`: the
+  worktree's clean, committed head and its review lanes' verdicts (`{lane, model, effort,
+  verdict, fixed?, deferred?}`) recorded through the factory gateway's `review-record`, where the
+  lane reads it with `review_source = "gateway"` and each push of the head publishes it as the
+  `factory/review` check. `session=True` keeps an interactive session on its own `/session`
+  route. Refusals: `NOT_FOUND` (no worktree), `DIRTY_WORKTREE`, the gateway's own
+  (`REVIEW_NOT_INDEPENDENT` for a passing self-review alone, `LANE_REPEATED`) and
+  `GATEWAY_UNAVAILABLE`.
 - `lane_enqueue(worktree, title?, body_file?, session?, issues?)` -> `state` (`queued` or `held`),
   `position`, `head`, `attempt`, `prequeue {stages[]}`, `answered[]`, `holdReason` when held
   (`queue-full`, or `gate-change` with `holdReasons` and `holdDetail` when an `area:factory` branch
@@ -316,9 +325,15 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
   route), `VALIDATION_ERROR` / `ALREADY_EXISTS` (when a session targets the base branch or a fleet
   cell's branch, or `issues` is invalid), `NOT_FOUND` (no cell for its branch when `session=False`),
   `NOT_LANE_HOST`,
-  `DIRTY_WORKTREE` (names the files), `NOT_CONFIGURED` (no `review_evidence`), `REVIEW_MISSING`
+  `DIRTY_WORKTREE` (names the files), `NOT_CONFIGURED` (no `review_evidence`, unless
+  `review_source = "gateway"`), `GATEWAY_UNAVAILABLE` (that mode, when the gateway cannot answer),
+  `READ_FAILED` (that mode, when the lookup could not be made, such as no repository for the
+  worktree),
+  `REVIEW_MISSING`
   (no review recorded for the exact head; advisory, since it runs the branch's own verifier: the
-  lane checks again with the base's before each validation and ejects as `review-unverified`),
+  lane checks again with the base's before each validation and ejects as `review-unverified`; with
+  `review_source = "gateway"`, no passing `review-record` of the head in the factory gateway, which
+  the lane reads again before each validation),
   `BODY_INVALID` (the body file the PR would be opened with holds a closing keyword outside the
   lane's own `Closes #<n>` lines for the cell's issues, which the gateway's `pr-open` refuses as
   `CLOSING_KEYWORD_IN_BODY`; or the adapter's `body_check` refused it, with its first lines;
@@ -517,7 +532,11 @@ plan, route and execution profile, with incremental branch and run summaries cac
 `{ name, run }`), `review_evidence` (`{head}` stands for the head being enqueued, `{worktree}`
 for the cell's worktree, which the lane's own run needs: it runs from a clean `review` slot at the
 base, so a change to the verifier binds only once it is on the base and the lane restarts; it
-exits 0 to accept and 3 to refuse, and any other exit is the lane's trouble), `body_check`
+exits 0 to accept and 3 to refuse, and any other exit is the lane's trouble), `review_source`
+(`evidence`, the default, runs `review_evidence`; `gateway` reads the factory gateway's
+`review-get` for the exact head instead, at `lane-enqueue` and before each validation: only a
+passing record with a lane besides a self-review is accepted, and a gateway that cannot answer
+pauses the lane), `body_check`
 (`{body_file}` names a file holding a pull request body; `lane-enqueue` runs it from the cell's
 worktree on the body file, and the lane runs it from the clean `review` slot at the base on the
 whole body it is about to post, before the push; it exits 0 to accept and 3 to refuse, and any
