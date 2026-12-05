@@ -671,11 +671,13 @@ impl Runs<'_> {
             ));
         };
 
-        let now = now_ms(cx)?;
         let _held = self
             .lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // The clock is read under the lock, so a start that waited for it is judged at admission,
+        // as the reaper's destroy is (#4321).
+        let now = now_ms(cx)?;
         // Read again under the lock: another call may have started a run or destroyed it.
         let machine = match self.records.machine(&machine.id) {
             Ok(Some(machine)) if machine.state == MachineState::Ready => machine,
@@ -692,6 +694,12 @@ impl Runs<'_> {
             Ok(None) => return Err(machine_not_found(&input.machine)),
             Err(error) => return Err(records_unreadable(&error)),
         };
+        // Read under the lock the reaper's `machine-destroy` takes, on the clock it reads: a
+        // machine past its `expiresAt` is the reaper's, whose removal of its container can
+        // outlive its call (#4321), so nothing starts in it.
+        if let Some(refusal) = expired(&machine, now) {
+            return Err(refusal);
+        }
         let runs = self
             .records
             .machine_runs(&machine.id)
@@ -715,7 +723,11 @@ impl Runs<'_> {
             Some((_, Ok(true))) => false,
             Some((name, Ok(false))) => {
                 match crate::runtime::stop_container(self.runtime.as_ref(), name, self.host) {
-                    Ok(()) => false,
+                    // A restart refused because the container was being removed is a stop
+                    // confirmed by its going (#4321): asked again, it is gone.
+                    Ok(()) => {
+                        matches!(self.runtime.running(name), Err(error) if error.is_missing())
+                    }
                     // Gone between the look and the restart: gone all the same.
                     Err(error) if error.is_missing() => true,
                     Err(error) => return Err(runtime_unavailable(self.runtime.as_ref(), &error)),
@@ -1249,6 +1261,28 @@ fn supervisor_gone() -> Outcome {
         "Restart the host's server (loam-os serve --http) and call run-start again.",
     )
     .with_retryable(true)
+}
+
+/// The refusal of a run in `machine`, past its `expiresAt` at `now` (#4321): the reaper
+/// destroys it at its next round, and its container's removal can outlive that call, so a run
+/// started there would be lost under it. A new machine for the branch takes the run.
+fn expired(machine: &MachineRecord, now: i64) -> Option<Outcome> {
+    let at = crate::prune::instant(machine.expires_at.as_deref())?;
+    (at <= now).then(|| {
+        failure(
+            "MACHINE_EXPIRED",
+            &format!(
+                "machine `{}` passed its expiresAt ({}), so the reaper destroys it and nothing new runs in it",
+                machine.id,
+                machine.expires_at.as_deref().unwrap_or_default()
+            ),
+            "Destroy it with machine-destroy, then call machine-create for the branch and run-start in the new machine.",
+        )
+        .with_error_details(json!({
+            "machine": machine.id,
+            "expiresAt": machine.expires_at,
+        }))
+    })
 }
 
 fn run_active(machine: &str, runs: &[String]) -> Outcome {

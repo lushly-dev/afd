@@ -229,6 +229,127 @@ async fn the_reaper_destroys_idle_machines_past_their_time_on_its_schedule() {
 }
 
 #[tokio::test]
+async fn no_run_starts_in_a_machine_past_its_time_whatever_the_reaper_has_done() {
+    // #4321: a machine expired while its run ran, the run passed, and the next run was started
+    // in it while the reaper's removal of its container went on past the reaper's call (here,
+    // a removal the runtime did not confirm): the run was lost under it. A machine past its
+    // `expiresAt` is the reaper's, so `run-start` refuses it, before and after the reaper's try.
+    let seeded = seeded();
+    let clock = seeded.clock.clone().unwrap();
+    let id = machine(
+        &seeded,
+        json!({ "repository": "example-repo", "for": "fix/expired" }),
+    )
+    .await;
+    let first = start(&seeded, &id, PASSES).await;
+    assert_eq!(wait(&seeded, &first).await["state"], "passed");
+    clock.advance(121 * MINUTE);
+    let input = json!({
+        "machine": id,
+        "head": PASSES,
+        "steps": [{ "label": "validate", "args": ["pnpm", "verify"], "network": "none", "timeoutSeconds": 600 }],
+    });
+    let refused = call(&seeded.host, "run-start", input.clone()).await;
+    let error = refused.error.expect("refused");
+    assert_eq!(error.code, "MACHINE_EXPIRED", "{error:?}");
+    assert!(
+        error
+            .suggestion
+            .as_deref()
+            .is_some_and(|s| s.contains("machine-create")),
+        "{error:?}"
+    );
+    // The reaper's destroy does not take (its removal outlives the call): the machine is still
+    // ready in its record, and still refused.
+    seeded
+        .runtime
+        .fail_removals(Some("`docker rm --force` did not answer within 5000 ms"));
+    let reaped = reaper(&seeded).reap(&seeded.host).await;
+    assert!(reaped.destroyed.is_empty(), "{reaped:?}");
+    assert_eq!(state_of(&seeded, &id).await, "ready");
+    let again = call(&seeded.host, "run-start", input).await;
+    assert_eq!(again.error.expect("refused").code, "MACHINE_EXPIRED");
+    // The branch's run goes to a new machine once this one is destroyed.
+    seeded.runtime.fail_removals(None);
+    ok(&seeded.host, "machine-destroy", json!({ "id": id })).await;
+    let fresh = machine(
+        &seeded,
+        json!({ "repository": "example-repo", "for": "fix/expired" }),
+    )
+    .await;
+    assert_ne!(fresh, id);
+    let next = start(&seeded, &fresh, PASSES).await;
+    assert_eq!(wait(&seeded, &next).await["state"], "passed");
+}
+
+#[tokio::test]
+async fn a_start_that_waited_for_the_lock_past_its_machines_time_is_refused() {
+    // #4321, from review: a start judges expiry at admission, under the lock, not when it was
+    // asked: one that waited behind another call's lock until its machine expired starts nothing.
+    let seeded = seeded();
+    let clock = seeded.clock.clone().unwrap();
+    let holder = machine(
+        &seeded,
+        json!({ "repository": "example-repo", "for": "fix/holder", "ttlMinutes": 300 }),
+    )
+    .await;
+    let waiting = machine(
+        &seeded,
+        json!({ "repository": "example-repo", "for": "fix/waiting" }),
+    )
+    .await;
+    let run = start(&seeded, &holder, HANGS).await;
+    seeded.runtime.release_steps();
+    assert!(seeded.runtime.wait_for_a_hang(Duration::from_secs(10)));
+    struct LetGo(Arc<crate::support::fakes::FakeRuntime>);
+    impl Drop for LetGo {
+        fn drop(&mut self) {
+            self.0.let_the_held_stop_go();
+        }
+    }
+    let _let_go = LetGo(Arc::clone(&seeded.runtime));
+    // A run-stop holds the lifecycle lock while its restart is held.
+    seeded.runtime.hold_the_next_stop();
+    let stopping = tokio::spawn({
+        let host = Arc::clone(&seeded.host);
+        let run = run.clone();
+        async move { call(&host, "run-stop", json!({ "id": run })).await }
+    });
+    assert!(
+        tokio::task::spawn_blocking({
+            let runtime = Arc::clone(&seeded.runtime);
+            move || runtime.wait_for_the_held_stop(Duration::from_secs(10))
+        })
+        .await
+        .unwrap()
+    );
+    // Asked within the machine's time, it waits for the lock while the time passes.
+    let starting = tokio::spawn({
+        let host = Arc::clone(&seeded.host);
+        let waiting = waiting.clone();
+        async move {
+            call(
+                &host,
+                "run-start",
+                json!({
+                    "machine": waiting,
+                    "head": PASSES,
+                    "steps": [{ "label": "validate", "args": ["pnpm", "verify"], "network": "none", "timeoutSeconds": 600 }],
+                }),
+            )
+            .await
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    clock.advance(121 * MINUTE);
+    seeded.runtime.let_the_held_stop_go();
+    assert!(stopping.await.unwrap().success);
+    let started = starting.await.unwrap();
+    let error = started.error.expect("refused");
+    assert_eq!(error.code, "MACHINE_EXPIRED", "{error:?}");
+}
+
+#[tokio::test]
 async fn the_reaper_leaves_a_machine_whose_stop_or_settle_is_still_to_be_carried_out() {
     // Past their time, one machine's stop was not confirmed and another's run's end is kept on
     // its record until the run's own record holds it (M1 step 7): what a run left may still run
@@ -1384,6 +1505,11 @@ async fn nothing_of_an_active_machine_goes_and_a_destroyed_ones_runs_go_after_th
     assert!(log.is_file(), "an active machine's run keeps its log");
     assert!(seeded.records.run(&first).unwrap().is_some());
     // So the machine still reads as used, and its next run starts from a replaced `work` (#3167).
+    // A run starts only in a machine within its time (#4321): this one's is moved past the clock,
+    // as a machine made with a longer life would have it.
+    let mut record = seeded.records.machine(&id).unwrap().unwrap();
+    record.expires_at = Some("2031-01-01T00:00:00Z".to_owned());
+    seeded.records.put_machine(&record).unwrap();
     let work = format!("loam-os-{id}-work");
     let second = start(&seeded, &id, PASSES).await;
     assert_eq!(wait(&seeded, &second).await["state"], "passed");

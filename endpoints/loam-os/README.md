@@ -165,7 +165,10 @@ A run is a record (`state/loamos/records/runs/<id>.json`), a log
   intent is written, so no credential can be kept there. It checks, in order: every string against
   the operator's `secret_patterns` (`SECRET_IN_INPUT`, before anything else, naming where the
   match was and never its value); the machine (`NOT_FOUND`, `MACHINE_NOT_READY` for one destroyed
-  or broken, `RUN_ACTIVE` for one with a run); each step's label (unique), policy
+  or broken, `RUN_ACTIVE` for one with a run, and, read again under the lock the reaper's
+  `machine-destroy` takes, `MACHINE_EXPIRED` for one past its `expiresAt`, `details.machine` and
+  `details.expiresAt`, its suggestion to destroy it and make a new one: it is the reaper's, whose
+  removal of its container can outlive the reaper's call, #4321); each step's label (unique), policy
   (`POLICY_UNKNOWN`), environment names (letters, digits and `_`), timeout against
   `steps.max_timeout_seconds` and pass line (one line of 1 to 200 characters)
   (`VALIDATION_ERROR`); each output's path, relative to the workspace with no `..`
@@ -574,7 +577,12 @@ fills the disk, and an operator never reaches for the runtime's own tools to cle
   workspace's id, another workspace's, or one with no Loam OS label) keeps the machine `broken`
   with its container's name and the hold, and warns; the rebuild does the same and says whose
   the container is (`CONTAINER_UNOWNED` or `CONTAINER_FOREIGN`); an inspection that fails is
-  `RUNTIME_UNAVAILABLE`, and the rebuild is tried again. `machine-create` for the branch of a held
+  `RUNTIME_UNAVAILABLE`, and the rebuild is tried again. A restart the runtime refuses because the
+  container is already being removed (Docker's "marked for removal", or "removal of container ...
+  is already in progress") is waited on, for up to 8 seconds under the lifecycle lock (inside a call's 25-second deadline), until an
+  inspection by its name answers it missing (or, for a run's own container, another at the
+  name): that is the same positive evidence, so the stop is confirmed and holds nothing; a removal
+  that outlasts the wait holds as any unconfirmed stop (#4321). `machine-create` for the branch of a held
   `broken` machine, which would replace it, is refused with `MACHINE_HELD`, its suggestion to
   destroy it first. A machine whose record names no container (only a record made or damaged by
   hand: `machine-create` always records it) has nothing to inspect or remove by, so nothing shows
