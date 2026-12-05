@@ -126,7 +126,7 @@ class BearerChallenge:
     error_description: str | None = None
 
     def to_wire(self) -> dict[str, str]:
-        """Return camelCase representation matching ``spec/authorization-client.json``."""
+        """Return camelCase representation matching ``spec/vectors/authorization-client.json``."""
         out: dict[str, str] = {"scheme": self.scheme}
         if self.resource_metadata is not None:
             out["resourceMetadata"] = self.resource_metadata

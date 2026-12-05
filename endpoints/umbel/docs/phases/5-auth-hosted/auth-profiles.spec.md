@@ -30,11 +30,11 @@ Code paths are relative to `endpoints/umbel/` unless they start with `packages/`
 
   - A1, the AFD spec: merged in [#3732](https://github.com/lushly-dev/afd/pull/3732) ([#3623](https://github.com/lushly-dev/afd/issues/3623)); see the [amendments from step A1](#amendments-from-step-a1).
 
-  - A2, AFD Rust: merged in [#3857](https://github.com/lushly-dev/afd/pull/3857) ([#3623](https://github.com/lushly-dev/afd/issues/3623)): `ClaimProfile`, `TokenType`, `TokenIdClaim`, `ClientIdClaim`, `ScopeClaim`, `JwtIssuer::with_profile`, `check_jws_header_for`, `check_claims_for`, `parse_scope_claim_with_qualifier`, `TokenRules::with_scope_qualifier`, `ProtectedResource::with_scope_qualifier`, all 217 `spec/authorization.json` cases enabled (`tests/auth_canary.rs` unchanged).
+  - A2, AFD Rust: merged in [#3857](https://github.com/lushly-dev/afd/pull/3857) ([#3623](https://github.com/lushly-dev/afd/issues/3623)): `ClaimProfile`, `TokenType`, `TokenIdClaim`, `ClientIdClaim`, `ScopeClaim`, `JwtIssuer::with_profile`, `check_jws_header_for`, `check_claims_for`, `parse_scope_claim_with_qualifier`, `TokenRules::with_scope_qualifier`, `ProtectedResource::with_scope_qualifier`, all 217 `spec/vectors/authorization.json` cases enabled (`tests/auth_canary.rs` unchanged).
 
-  - A3, AFD TypeScript: merged in [#3972](https://github.com/lushly-dev/afd/pull/3972) ([#3623](https://github.com/lushly-dev/afd/issues/3623)): `createClaimProfile`, `ClaimProfile`, `ClaimProfileOptions`, `DEFAULT_CLAIM_PROFILE`, `TokenType`, `TokenIdClaim`, `ClientIdClaim`, `ScopeClaim`, `JwtIssuer.profile`, the `profile` argument of `checkJwsHeader` and `checkClaims`, the `qualifier` argument of `parseScopeClaim`, `scopeQualifier` on `TokenRulesOptions`, `ProtectedResourceOptions` and `McpAuthOptions`, all 217 `spec/authorization.json` cases enabled.
+  - A3, AFD TypeScript: merged in [#3972](https://github.com/lushly-dev/afd/pull/3972) ([#3623](https://github.com/lushly-dev/afd/issues/3623)): `createClaimProfile`, `ClaimProfile`, `ClaimProfileOptions`, `DEFAULT_CLAIM_PROFILE`, `TokenType`, `TokenIdClaim`, `ClientIdClaim`, `ScopeClaim`, `JwtIssuer.profile`, the `profile` argument of `checkJwsHeader` and `checkClaims`, the `qualifier` argument of `parseScopeClaim`, `scopeQualifier` on `TokenRulesOptions`, `ProtectedResourceOptions` and `McpAuthOptions`, all 217 `spec/vectors/authorization.json` cases enabled.
 
-  - A4, AFD Python, added by step S0: merged in [#4020](https://github.com/lushly-dev/afd/pull/4020) ([#3623](https://github.com/lushly-dev/afd/issues/3623)): `ClaimProfile`, `DEFAULT_CLAIM_PROFILE`, `TokenType`, `TokenIdClaim`, `ClientIdClaim`, `ScopeClaim`, `JwtIssuer(profile=...)`, the `profile` argument of `check_jws_header` and `check_claims`, the `qualifier` argument of `parse_scope_claim`, `scope_qualifier` on `create_token_rules`, `create_protected_resource` and `McpAuthOptions`, all 217 `spec/authorization.json` cases enabled. With A2 to A4 landed, `spec/registry.json` moves `mcp.auth.claim-profiles` into the `authorization` profile, now 1.1, and out of `outsideContract`.
+  - A4, AFD Python, added by step S0: merged in [#4020](https://github.com/lushly-dev/afd/pull/4020) ([#3623](https://github.com/lushly-dev/afd/issues/3623)): `ClaimProfile`, `DEFAULT_CLAIM_PROFILE`, `TokenType`, `TokenIdClaim`, `ClientIdClaim`, `ScopeClaim`, `JwtIssuer(profile=...)`, the `profile` argument of `check_jws_header` and `check_claims`, the `qualifier` argument of `parse_scope_claim`, `scope_qualifier` on `create_token_rules`, `create_protected_resource` and `McpAuthOptions`, all 217 `spec/vectors/authorization.json` cases enabled. With A2 to A4 landed, `spec/registry.json` moves `mcp.auth.claim-profiles` into the `authorization` profile, now 1.1, and out of `outsideContract`.
 
   - U1, shapes: merged in [#3796](https://github.com/lushly-dev/afd/pull/3796) ([#3624](https://github.com/lushly-dev/afd/issues/3624)); see the [amendments from step U1](#amendments-from-step-u1).
 
@@ -163,7 +163,7 @@ Every new item is additive with today's default, so it is a minor release in eac
 
 ### 2.4 Cases
 
-`spec/authorization.json` gains cases in its existing sections, so every loader reads them without a new section:
+`spec/vectors/authorization.json` gains cases in its existing sections, so every loader reads them without a new section:
 - `jwtHeaders`: a case may carry `profile`. Cases: `JWT` refused by default; `JWT` admitted by a `JWT` profile;
   `jwt` admitted (case); `at+jwt` refused by a `JWT`-only profile; absent `typ` refused under both.
 - `claims`: a case's `config` may carry `profile`. Cases: a GUID audience accepted byte-equal and refused in another
@@ -484,7 +484,7 @@ Each step is one pull request. AFD's steps change only `spec/`, `docs/` and `pac
 
 | Step | Deliverable | Exit |
 | --- | --- | --- |
-| A1. AFD spec | `spec/authorization.md` (M3 rules 2, 6, 7 and 9, M3.2, M4, M5, M6, M7, Options, Conformance) and `spec/authorization.json` (2.4); the language parity rows; decision A8 in the MCP Authorization proposal. `rust.yml` runs on the cases file, and both loaders read every `jwtHeaders` and `claims` case (`packages/rust/tests/authorization_cases.rs:219`, `:270`; `packages/server/src/authorization-cases.test.ts`), so A1 also makes each loader skip, by name, a case carrying `profile`, `qualifier` or `scopeQualifier`. A2 and A3 remove their language's skip | The repository's documentation checks; each new case's expected value computed by Node from the rules, as for step 0a |
+| A1. AFD spec | `spec/authorization.md` (M3 rules 2, 6, 7 and 9, M3.2, M4, M5, M6, M7, Options, Conformance) and `spec/vectors/authorization.json` (2.4); the language parity rows; decision A8 in the MCP Authorization proposal. `rust.yml` runs on the cases file, and both loaders read every `jwtHeaders` and `claims` case (`packages/rust/tests/authorization_cases.rs:219`, `:270`; `packages/server/src/authorization-cases.test.ts`), so A1 also makes each loader skip, by name, a case carrying `profile`, `qualifier` or `scopeQualifier`. A2 and A3 remove their language's skip | The repository's documentation checks; each new case's expected value computed by Node from the rules, as for step 0a |
 | A2. AFD Rust | 2.1 to 2.3 in `claims.rs`, `jwt.rs`, `resource.rs`, with the release note the Rust package asks for | `cargo test` with `server-auth`; `authorization_cases.rs` and `auth_verifier.rs` pass; `tests/auth_canary.rs` unchanged |
 | A3. AFD TypeScript | The same in `mcp-auth-rules.ts`, `mcp-auth-jwt.ts`, `mcp-auth-resource.ts`, with a changeset (minor) | The server package's tests; the two test files pass |
 | U1. Shapes (needs nothing) | 3.1, 5 and 6.1's keys parsed and validated; the presets as data in `src/auth/presets.rs`; `Evidence`, `AssuranceLevel::Declared`, the schemas and examples of 6.3. Nothing acts on them | The Umbel gate; `auth_profiles_config.rs` and `schemas.rs` pass |
@@ -572,7 +572,7 @@ version 4 and principal version 1 are unchanged: their new members stay additive
 | 2.3 | Rust's `-> Result` | `-> Result<Self, AuthConfigError>` | The same |
 | 2.3 | `claims.rs:198`, `:325`, `:85`; `resource.rs:178` | `check_jws_header` at `claims.rs:202`, `check_claims` at `:329`, `with_scope_prefix` at `:87`; `with_scopes_supported` at `resource.rs:182` | Lines moved |
 | 1, 2.3, 11 | Python has no MCP authorization verifier yet, and implements the profile through language parity closure | Python implements M1 to M9 (`spec/authorization.md`'s status; `python/src/afd/server/auth.py` and its `auth_*` modules), without a claim profile or a qualifier. Its implementing 2.1 to 2.3 is step A4 (needs A1), which changes `python/` as well as section 11's `spec/`, `docs/` and `packages/`, under [#3623](https://github.com/lushly-dev/afd/issues/3623) and off the first release's path | Python's verifier landed after this document |
-| 11 | A1 skips new cases in "both loaders" | Four loaders read `spec/authorization.json`: `packages/rust/tests/authorization_cases.rs` (which also asserts the total, `:63`), `packages/server/src/authorization-cases.test.ts`, `packages/server/src/mcp-auth-host.test.ts` (every 403 `challenges` case, `:364-379`) and `python/tests/test_authorization_cases.py` (which asserts each section's count, `:60`). A1 skips its cases, by name, in each, and updates the counts | Two loaders were added or count cases |
+| 11 | A1 skips new cases in "both loaders" | Four loaders read `spec/vectors/authorization.json`: `packages/rust/tests/authorization_cases.rs` (which also asserts the total, `:63`), `packages/server/src/authorization-cases.test.ts`, `packages/server/src/mcp-auth-host.test.ts` (every 403 `challenges` case, `:364-379`) and `python/tests/test_authorization_cases.py` (which asserts each section's count, `:60`). A1 skips its cases, by name, in each, and updates the counts | Two loaders were added or count cases |
 | 3.1 | "Added to configuration version 7"; refused "needs config_version = 7" for versions 5 and 6; `is_v7_key` (`src/workspace/person.rs:257`) and `TOP_KEYS_V7` (`:18`) | Version 9; refused "needs config_version = 9" for versions 5 to 8, as the paragraph above says; `backends::known` and `is_v9_key` in `src/workspace/backends.rs` | D236 |
 | 3.3 | `protected_resource` at `src/surfaces/http.rs:366-389` | `src/surfaces/http.rs:500-523` | Lines moved |
 | 5 | The person login's keys "in configuration version 7" | Version 9 | D236 |
@@ -619,7 +619,7 @@ scope qualifier or a preset.
 
 ## Amendments from step A1
 
-Step A1 ([#3623](https://github.com/lushly-dev/afd/issues/3623)) wrote section 2 into `spec/authorization.md` and `spec/authorization.json` on 2026-12-01 and clarified two points against the existing AFD contract:
+Step A1 ([#3623](https://github.com/lushly-dev/afd/issues/3623)) wrote section 2 into `spec/authorization.md` and `spec/vectors/authorization.json` on 2026-12-01 and clarified two points against the existing AFD contract:
 
 | Section | Said | Now | Why |
 | --- | --- | --- | --- |

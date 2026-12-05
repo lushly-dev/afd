@@ -106,7 +106,7 @@ The HTTP layer's codes are transport codes, outside the shared catalog
 
 ## Conformance
 
-[`http.json`](./http.json) holds the specification-authored vectors for rules H1 to H6 (headers,
+[`http.json`](./vectors/http.json) holds the specification-authored vectors for rules H1 to H6 (headers,
 `GET` → 405, Host/Origin checks, body size cap, and `instances`). Each language that claims the
 `http` profile loads and runs it:
 

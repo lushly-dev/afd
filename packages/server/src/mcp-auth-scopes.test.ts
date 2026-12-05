@@ -60,16 +60,16 @@ interface Cases {
 }
 
 const cases = JSON.parse(
-	readFileSync(new URL('../../../spec/authorization.json', import.meta.url), 'utf8')
+	readFileSync(new URL('../../../spec/vectors/authorization.json', import.meta.url), 'utf8')
 ) as Cases;
 
-describe('P3-E9: spec/authorization.json: staticScopes (M6)', () => {
+describe('P3-E9: spec/vectors/authorization.json: staticScopes (M6)', () => {
 	it.each(cases.staticScopes)('$description', ({ requiredScopes, scopes, held, expected }) => {
 		expect(staticDecision(requiredScopes, scopes, held)).toEqual(expected);
 	});
 });
 
-describe('P3-E9: spec/authorization.json: batches (M6)', () => {
+describe('P3-E9: spec/vectors/authorization.json: batches (M6)', () => {
 	it.each(cases.batches)('$description', ({ steps, expected }) => {
 		const decision = requestDecision(steps as ScopeDecision[], () => {});
 		expect(

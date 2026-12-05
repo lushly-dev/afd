@@ -70,7 +70,7 @@ In the same pull request:
    [`vectors/contract-advertisement.json`](./vectors/contract-advertisement.json), the two
    handshake cases in [`protocol-conformance.json`](./protocol-conformance.json), the example
    in [`tool-strategies.md`](./tool-strategies.md#contract-advertisement), the example in the
-   `afd_contract` refusal's suggestion in [`plugin-manifest.json`](./plugin-manifest.json),
+   `afd_contract` refusal's suggestion in [`plugin-manifest.json`](./vectors/plugin-manifest.json),
    `site/llms.txt`, the version named in `.claude/skills/cut-release/SKILL.md` and in
    `docs/operations/platform-releases.md`.
 

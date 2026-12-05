@@ -1,5 +1,5 @@
 """The principal binding (spec/authorization.md, M8) against the ``principalBindings`` cases of
-``spec/authorization.json``."""
+``spec/vectors/authorization.json``."""
 
 import json
 from pathlib import Path
@@ -15,7 +15,7 @@ from afd.server import (
 )
 
 CASES = json.loads(
-    (Path(__file__).resolve().parents[2] / "spec" / "authorization.json").read_text(
+    (Path(__file__).resolve().parents[2] / "spec" / "vectors" / "authorization.json").read_text(
         encoding="utf-8"
     )
 )["principalBindings"]

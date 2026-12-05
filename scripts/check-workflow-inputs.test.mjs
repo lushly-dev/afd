@@ -138,7 +138,7 @@ test('extractCrossUnitReads and workflowInputProblems resolve CARGO_MANIFEST_DIR
 	const { root, write, listFiles } = fixture(t);
 	write('spec/VERSION', '1.0.0\n');
 	write('spec/meta-tools.json', '{}\n');
-	write('spec/authorization.json', '{}\n');
+	write('spec/vectors/authorization.json', '{}\n');
 	write('spec/vectors/dispatch.json', '{}\n');
 	write('packages/examples/todo/spec/commands.schema.json', '{}\n');
 	write('packages/rust/Cargo.toml', '[package]\nname = "afd"\n');
@@ -147,7 +147,7 @@ test('extractCrossUnitReads and workflowInputProblems resolve CARGO_MANIFEST_DIR
 		[
 			'//! See `spec/dispatch.md`.',
 			'let a = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spec/vectors/dispatch.json");',
-			'let b = concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/authorization.json");',
+			'let b = concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/vectors/authorization.json");',
 		].join('\n')
 	);
 	write('packages/cpp/CMakeLists.txt', 'cmake_minimum_required(VERSION 3.22)\nproject(afd)\n');
@@ -164,14 +164,14 @@ test('extractCrossUnitReads and workflowInputProblems resolve CARGO_MANIFEST_DIR
 		[
 			'//! See `spec/dispatch.md`.',
 			'let a = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spec/vectors/dispatch.json");',
-			'let b = concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/authorization.json");',
+			'let b = concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/vectors/authorization.json");',
 		].join('\n'),
 		{ root, ownDirs: ['packages/rust'] }
 	);
 	assert.deepEqual(rustReads, [
 		{
 			file: 'packages/rust/tests/dispatch_vectors.rs',
-			target: 'spec/authorization.json',
+			target: 'spec/vectors/authorization.json',
 			isDir: false,
 		},
 		{

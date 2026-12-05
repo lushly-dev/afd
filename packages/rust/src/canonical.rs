@@ -158,7 +158,7 @@ fn number_len(number: &Number) -> u64 {
 /// JSON (the approval tokens' canonical JSON, `spec/approvals.md`, rule 3). The server computes
 /// it from the input validated against the command's schema, defaults applied, and gives it to the
 /// [`HumanRelay`](crate::server::HumanRelay) as `RelayCall::input_digest`; the approval middleware
-/// compares relay evidence against the same digest of the input it holds. `spec/authorization.json`
+/// compares relay evidence against the same digest of the input it holds. `spec/vectors/authorization.json`
 /// (`inputDigests`) pins it.
 ///
 /// # Errors

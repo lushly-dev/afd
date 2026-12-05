@@ -15,5 +15,5 @@
   - `McpAuthOptions.scope_qualifier` defaults to the verifier's. A value given is validated and must agree with the verifier's.
   - A `JwtVerifier` refuses an introspection verifier whose qualifier differs from its own.
   - Without a profile or a qualifier, nothing changes.
-  - Every case of `spec/authorization.json` runs, with none skipped: `test_authorization_cases.py` loads every section but `principalBindings`, which `test_principal_binding.py` loads.
+  - Every case of `spec/vectors/authorization.json` runs, with none skipped: `test_authorization_cases.py` loads every section but `principalBindings`, which `test_principal_binding.py` loads.
 - **`authorization` profile 1.1:** `PYTHON_SUPPORTED_PROFILES["authorization"]` is `"1.1"`, so `_meta["dev.afd/contract"]` advertises `authorization` at 1.1.

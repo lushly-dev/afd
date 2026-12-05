@@ -1,6 +1,6 @@
 /**
  * The principal binding (`spec/authorization.md`, M8) against the `principalBindings` cases of
- * `spec/authorization.json`.
+ * `spec/vectors/authorization.json`.
  */
 import { readFileSync } from 'node:fs';
 import type { Actor } from '@lushly-dev/afd-core';
@@ -21,7 +21,7 @@ interface Case {
 
 const cases = (
 	JSON.parse(
-		readFileSync(new URL('../../../spec/authorization.json', import.meta.url), 'utf8')
+		readFileSync(new URL('../../../spec/vectors/authorization.json', import.meta.url), 'utf8')
 	) as { principalBindings: Case[] }
 ).principalBindings;
 

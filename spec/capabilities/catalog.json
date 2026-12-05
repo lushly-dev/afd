@@ -195,8 +195,8 @@
 			"label": "`defaultMiddleware()`: trace ID, logging, timing"
 		},
 		{
-			"id": "middleware.retry-ratelimit-telemetry",
-			"label": "Retry, rate limit, telemetry"
+			"id": "middleware.retry-ratelimit",
+			"label": "Retry, rate limit"
 		},
 		{
 			"id": "middleware.tracing-compose",
@@ -665,7 +665,7 @@
 					"capability": "middleware.default-bundle"
 				},
 				{
-					"capability": "middleware.retry-ratelimit-telemetry"
+					"capability": "middleware.retry-ratelimit"
 				},
 				{
 					"capability": "middleware.tracing-compose"

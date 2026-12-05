@@ -26,7 +26,7 @@ on:
       - 'foundations/fast-af/packages/violet-elements/package.json'
       - 'architecture.json'
       - 'spec/plugin-manifest.core.v1.json'
-      - 'spec/plugin-manifest.json'
+      - 'spec/vectors/plugin-manifest.json'
       - '.github/workflows/umbel.yml'
       - '.github/workflows/queue.yml'
       - '.github/actions/setup-node-pnpm/**'
@@ -57,7 +57,7 @@ on:
       - 'foundations/fast-af/packages/violet-elements/package.json'
       - 'architecture.json'
       - 'spec/plugin-manifest.core.v1.json'
-      - 'spec/plugin-manifest.json'
+      - 'spec/vectors/plugin-manifest.json'
       - '.github/workflows/umbel.yml'
       - '.github/workflows/queue.yml'
       - '.github/actions/setup-node-pnpm/**'
@@ -111,7 +111,7 @@ jobs:
           fetch-depth: 0
           filter: blob:none
       - id: host
-        run: node scripts/affected.mjs gate --path endpoints/umbel/ --except endpoints/umbel/docs/ --path packages/rust/ --path packages/examples/todo/backends/rust/ --path foundations/specimen/defaults/pack/ --path foundations/specimen/fixtures/pack/ --path foundations/specimen/schema/pack/ --path foundations/specimen/docs/pack-format.md --path foundations/fast-af/packages/violet-elements/pack/ --path foundations/fast-af/packages/violet-elements/specimen.config.json --path foundations/fast-af/packages/violet-elements/package.json --path .cargo/config.toml --path architecture.json --path spec/plugin-manifest.core.v1.json --path spec/plugin-manifest.json --path .github/workflows/umbel.yml
+        run: node scripts/affected.mjs gate --path endpoints/umbel/ --except endpoints/umbel/docs/ --path packages/rust/ --path packages/examples/todo/backends/rust/ --path foundations/specimen/defaults/pack/ --path foundations/specimen/fixtures/pack/ --path foundations/specimen/schema/pack/ --path foundations/specimen/docs/pack-format.md --path foundations/fast-af/packages/violet-elements/pack/ --path foundations/fast-af/packages/violet-elements/specimen.config.json --path foundations/fast-af/packages/violet-elements/package.json --path .cargo/config.toml --path architecture.json --path spec/plugin-manifest.core.v1.json --path spec/vectors/plugin-manifest.json --path .github/workflows/umbel.yml
       # The conformance job checks Umbel against AFD's clients; the Loam OS host is downstream of
       # Umbel and changes nothing it runs. These are the workflow's own paths
       # without it and without the plugin manifest's core and cases, which only the host's tests read.

@@ -173,7 +173,7 @@ class Credentials:
     __str__ = __repr__
 
     def to_wire(self) -> dict[str, Any]:
-        """The credentials as camelCase JSON matching ``spec/authorization.json``."""
+        """The credentials as camelCase JSON matching ``spec/vectors/authorization.json``."""
         data: dict[str, Any] = {
             "issuer": self.issuer,
             "subject": self.subject,

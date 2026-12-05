@@ -1,5 +1,5 @@
 /**
- * The `path-inside-root` and `files` cases of spec/plugin-manifest.json (phase 1 specification, 2.4),
+ * The `path-inside-root` and `files` cases of spec/vectors/plugin-manifest.json (phase 1 specification, 2.4),
  * over the map `checkApp` takes and over a real disk read by `readAppTree`.
  */
 import { readFileSync } from 'node:fs';
@@ -29,7 +29,7 @@ interface RuleCase {
 }
 
 const { rules } = JSON.parse(
-	readFileSync(new URL('../../../../../spec/plugin-manifest.json', import.meta.url), 'utf8')
+	readFileSync(new URL('../../../../../spec/vectors/plugin-manifest.json', import.meta.url), 'utf8')
 ) as { rules: RuleCase[] };
 
 const onDisk = rules.filter(({ rule }) => rule === 'path-inside-root' || rule === 'files');
@@ -66,7 +66,7 @@ function expectAnswer(item: RuleCase, tree: AppTree): void {
 	}
 }
 
-describe('spec/plugin-manifest.json, the rules that need files', () => {
+describe('spec/vectors/plugin-manifest.json, the rules that need files', () => {
 	it('has the cases', () => {
 		expect(onDisk.length).toBeGreaterThanOrEqual(15);
 	});

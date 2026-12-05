@@ -1,5 +1,6 @@
 """Tests for alfred_parity command."""
 
+import json
 import tempfile
 from pathlib import Path
 
@@ -510,11 +511,58 @@ _VECTOR_NON_TEST_LOADERS = {
 }
 
 
+def _registry(root: Path) -> dict:
+    return json.loads((root / "spec" / "registry.json").read_text(encoding="utf-8"))
+
+
+def _write_registry(root: Path, registry: dict) -> None:
+    (root / "spec" / "registry.json").write_text(json.dumps(registry), encoding="utf-8")
+
+
+def _add_vector(root: Path, name: str, content: str = "{}", owner: str = "core") -> None:
+    """Write a vector file under spec/vectors/ and assign it to `owner` in the registry."""
+    (root / "spec" / "vectors" / name).write_text(content, encoding="utf-8")
+    registry = _registry(root)
+    target = (
+        registry["core"]
+        if owner == "core"
+        else next(profile for profile in registry["profiles"] if profile["id"] == owner)
+    )
+    target["vectors"].append(f"spec/vectors/{name}")
+    _write_registry(root, registry)
+
+
+def _write_manifest(root: Path, language: str, statuses: dict[str, str], evidence=None) -> None:
+    directory = root / "spec" / "capabilities"
+    directory.mkdir(parents=True, exist_ok=True)
+    capabilities = {
+        capability: {"status": status, "evidence": list((evidence or {}).get(capability, []))}
+        for capability, status in statuses.items()
+    }
+    (directory / f"{language}.json").write_text(
+        json.dumps({"language": language, "capabilities": capabilities}), encoding="utf-8"
+    )
+
+
 def _write_vector_repo(root: Path, fixtures=("pipeline.json", "catalog.json")) -> None:
     vector_dir = root / "spec" / "vectors"
     vector_dir.mkdir(parents=True)
     for fixture in fixtures:
         (vector_dir / fixture).write_text('{"cases": []}', encoding="utf-8")
+    _write_registry(
+        root,
+        {
+            "core": {
+                "vectors": [f"spec/vectors/{fixture}" for fixture in fixtures],
+                "capabilities": ["core.one"],
+            },
+            "profiles": [
+                {"id": "gates", "vectors": [], "capabilities": ["gates.one", "gates.two"]}
+            ],
+        },
+    )
+    for language in VECTOR_TEST_GLOBS:
+        _write_manifest(root, language, {"core.one": "yes", "gates.one": "no", "gates.two": "no"})
 
     for language, relative in _VECTOR_TEST_FILES.items():
         suite = root / relative
@@ -557,7 +605,7 @@ def test_vectors_fully_covered(tmp_path):
 
 def test_new_vector_is_uncovered_until_every_language_loads_it(tmp_path):
     _write_vector_repo(tmp_path)
-    (tmp_path / "spec" / "vectors" / "new-vector.json").write_text("{}", encoding="utf-8")
+    _add_vector(tmp_path, "new-vector.json")
 
     report = check_vectors(tmp_path)
 
@@ -572,7 +620,7 @@ def test_new_vector_is_uncovered_until_every_language_loads_it(tmp_path):
 
 def test_python_shared_loader_covers_the_file_it_names(tmp_path):
     _write_vector_repo(tmp_path)
-    (tmp_path / "spec" / "vectors" / "new-vector.json").write_text("{}", encoding="utf-8")
+    _add_vector(tmp_path, "new-vector.json")
     suite = tmp_path / _VECTOR_TEST_FILES["python"]
     suite.write_text(
         suite.read_text(encoding="utf-8")
@@ -599,7 +647,7 @@ def test_python_shared_loader_covers_the_file_it_names(tmp_path):
 )
 def test_python_shared_loader_must_be_imported_and_called_with_the_file(tmp_path, source):
     _write_vector_repo(tmp_path)
-    (tmp_path / "spec" / "vectors" / "new-vector.json").write_text("{}", encoding="utf-8")
+    _add_vector(tmp_path, "new-vector.json")
     suite = tmp_path / _VECTOR_TEST_FILES["python"]
     suite.write_text(suite.read_text(encoding="utf-8") + source, encoding="utf-8")
 
@@ -651,7 +699,7 @@ def _use_rust_shared_loader(root: Path, loader: str | None) -> None:
 
 def test_rust_suite_may_load_through_the_shared_loader(tmp_path):
     _write_vector_repo(tmp_path)
-    (tmp_path / "spec" / "vectors" / "new-vector.json").write_text("{}", encoding="utf-8")
+    _add_vector(tmp_path, "new-vector.json")
     _use_rust_shared_loader(tmp_path, _RUST_SHARED_LOADER)
 
     report = check_vectors(tmp_path)
@@ -699,7 +747,7 @@ def test_rust_shared_loader_counts_only_while_it_reads_spec_vectors(tmp_path):
 )
 def test_vector_coverage_ignores_comments_and_non_test_sources(tmp_path, language, comment):
     _write_vector_repo(tmp_path)
-    (tmp_path / "spec" / "vectors" / "new-vector.json").write_text("{}", encoding="utf-8")
+    _add_vector(tmp_path, "new-vector.json")
     suite = tmp_path / _VECTOR_TEST_FILES[language]
     suite.write_text(suite.read_text(encoding="utf-8") + comment, encoding="utf-8")
     non_test_relative, loader = _VECTOR_NON_TEST_LOADERS[language]
@@ -715,7 +763,7 @@ def test_vector_coverage_ignores_comments_and_non_test_sources(tmp_path, languag
 def test_vector_missing_suite_invalid_fixture_and_missing_dir(tmp_path):
     _write_vector_repo(tmp_path)
     (tmp_path / _VECTOR_TEST_FILES["python"]).unlink()
-    (tmp_path / "spec" / "vectors" / "broken.json").write_text("{not json", encoding="utf-8")
+    _add_vector(tmp_path, "broken.json", "{not json")
 
     report = check_vectors(tmp_path)
 
@@ -727,7 +775,7 @@ def test_vector_missing_suite_invalid_fixture_and_missing_dir(tmp_path):
     empty = tmp_path / "empty"
     empty.mkdir()
     missing = check_vectors(empty)
-    assert missing["missing_vector_dir"] is True
+    assert missing["missing_registry"] is True
     assert missing["gaps"] == 1
 
 
@@ -747,7 +795,7 @@ def test_vector_missing_suite_invalid_fixture_and_missing_dir(tmp_path):
 )
 def test_typescript_shared_loader_covers_the_file_it_names(tmp_path, source):
     _write_vector_repo(tmp_path)
-    (tmp_path / "spec" / "vectors" / "new-vector.json").write_text("{}", encoding="utf-8")
+    _add_vector(tmp_path, "new-vector.json")
     suite = tmp_path / _VECTOR_TEST_FILES["typescript"]
     suite.write_text(suite.read_text(encoding="utf-8") + source, encoding="utf-8")
 
@@ -780,13 +828,112 @@ def test_typescript_shared_loader_covers_the_file_it_names(tmp_path, source):
 )
 def test_typescript_shared_loader_must_be_imported_and_called_with_the_file(tmp_path, source):
     _write_vector_repo(tmp_path)
-    (tmp_path / "spec" / "vectors" / "new-vector.json").write_text("{}", encoding="utf-8")
+    _add_vector(tmp_path, "new-vector.json")
     suite = tmp_path / _VECTOR_TEST_FILES["typescript"]
     suite.write_text(suite.read_text(encoding="utf-8") + source, encoding="utf-8")
 
     report = check_vectors(tmp_path)
 
     assert report["uncovered"]["typescript"] == ["new-vector.json"]
+
+
+def _gates_vector(root: Path, name: str = "gates.json", capabilities=None) -> None:
+    """A profile vector file no suite loads, owned by `gates`."""
+    (root / "spec" / "vectors" / name).write_text("{}", encoding="utf-8")
+    registry = _registry(root)
+    entry = (
+        f"spec/vectors/{name}"
+        if capabilities is None
+        else {
+            "path": f"spec/vectors/{name}",
+            "capabilities": capabilities,
+        }
+    )
+    registry["profiles"][0]["vectors"].append(entry)
+    _write_registry(root, registry)
+
+
+def test_a_profile_file_is_required_only_of_languages_that_claim_the_profile(tmp_path):
+    _write_vector_repo(tmp_path)
+    _gates_vector(tmp_path)
+    _write_manifest(
+        tmp_path, "rust", {"core.one": "yes", "gates.one": "partial", "gates.two": "no"}
+    )
+    _write_manifest(tmp_path, "cpp", {"core.one": "yes", "gates.one": "planned", "gates.two": "na"})
+
+    report = check_vectors(tmp_path)
+
+    assert report["claims"]["rust"] == ["core", "gates"]
+    assert report["claims"]["cpp"] == ["core"]
+    assert report["uncovered"] == {
+        "typescript": [],
+        "python": [],
+        "rust": ["gates.json"],
+        "cpp": [],
+    }
+    assert report["gaps"] == 1
+
+
+def test_a_file_naming_its_capabilities_is_excused_where_all_are_na(tmp_path):
+    _write_vector_repo(tmp_path)
+    _gates_vector(tmp_path, capabilities=["gates.two"])
+    _write_manifest(tmp_path, "rust", {"core.one": "yes", "gates.one": "yes", "gates.two": "na"})
+    _write_manifest(tmp_path, "cpp", {"core.one": "yes", "gates.one": "yes", "gates.two": "yes"})
+
+    report = check_vectors(tmp_path)
+
+    assert "gates.json" not in report["required"]["rust"]
+    assert report["uncovered"]["rust"] == []
+    assert report["uncovered"]["cpp"] == ["gates.json"]
+
+
+def test_a_core_file_is_never_excused_by_na(tmp_path):
+    _write_vector_repo(tmp_path)
+    registry = _registry(tmp_path)
+    registry["core"]["vectors"].append(
+        {"path": "spec/vectors/core.json", "capabilities": ["core.one"]}
+    )
+    _write_registry(tmp_path, registry)
+    (tmp_path / "spec" / "vectors" / "core.json").write_text("{}", encoding="utf-8")
+    _write_manifest(tmp_path, "cpp", {"core.one": "na", "gates.one": "no", "gates.two": "no"})
+
+    report = check_vectors(tmp_path)
+
+    assert report["uncovered"]["cpp"] == ["core.json"]
+
+
+def test_a_file_the_registry_does_not_assign_is_not_this_gates_gap(tmp_path):
+    _write_vector_repo(tmp_path)
+    (tmp_path / "spec" / "vectors" / "stray.json").write_text("{}", encoding="utf-8")
+
+    report = check_vectors(tmp_path)
+
+    assert "stray.json" not in report["fixtures"]
+    assert report["gaps"] == 0
+
+
+def test_a_registry_file_that_does_not_exist_is_a_gap(tmp_path):
+    _write_vector_repo(tmp_path)
+    registry = _registry(tmp_path)
+    registry["core"]["vectors"].append("spec/vectors/gone.json")
+    _write_registry(tmp_path, registry)
+
+    report = check_vectors(tmp_path)
+
+    assert report["missing_fixtures"] == ["gone.json"]
+    assert report["uncovered"]["cpp"] == ["gone.json"]
+    assert report["gaps"] == 1 + 4
+
+
+def test_the_repository_registry_has_no_vector_gaps():
+    root = Path(__file__).resolve().parents[2]
+    report = check_vectors(root)
+
+    assert report["gaps"] == 0, report["uncovered"]
+    # Profiles a language marks entirely na are not required of it (#2904).
+    assert "plugin-manifest.json" not in report["required"]["python"]
+    assert "authorization-client.json" not in report["required"]["rust"]
+    assert "http.json" not in report["required"]["cpp"]
 
 
 # ─── Contract version ────────────────────────────────────────────────────────
@@ -994,7 +1141,7 @@ async def test_parity_counts_uncovered_wire_fixtures(fake_repo):
 @pytest.mark.asyncio
 async def test_parity_counts_uncovered_vectors(fake_repo):
     """A new vector with no language loaders is four parity gaps."""
-    (fake_repo / "spec" / "vectors" / "new-vector.json").write_text("{}", encoding="utf-8")
+    _add_vector(fake_repo, "new-vector.json")
 
     result = await alfred_parity(str(fake_repo))
 

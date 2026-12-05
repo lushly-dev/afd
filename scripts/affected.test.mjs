@@ -237,7 +237,7 @@ test('spec prose reaches no package; the files beside it reach their readers', (
 		]).affected,
 		[]
 	);
-	assert.deepEqual(scope(['spec/authorization.json']).changed, [
+	assert.deepEqual(scope(['spec/vectors/authorization.json']).changed, [
 		'@lushly-dev/afd-cli',
 		'@lushly-dev/afd-core',
 		'@lushly-dev/afd-server',
@@ -247,7 +247,9 @@ test('spec prose reaches no package; the files beside it reach their readers', (
 		'@lushly-dev/afd-core',
 		'@lushly-dev/afd-server',
 	]);
-	assert.ok(scope(['spec/plugin-manifest.json']).changed.includes('@lushly-dev/loam-manifest'));
+	assert.ok(
+		scope(['spec/vectors/plugin-manifest.json']).changed.includes('@lushly-dev/loam-manifest')
+	);
 	assert.ok(scope(['spec/VERSION']).changed.includes('@lushly-dev/loam-manifest'));
 });
 

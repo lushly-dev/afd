@@ -2,7 +2,9 @@
  * The hybrid tool strategy (`spec/tool-strategies.md`, H1 to H8): every case of the shared
  * `spec/vectors/tool-strategies.json`, over both MCP eras and through `createMcpHandler`, plus the checks
  * the spec asks of each implementation (a first-class tool equals the individual strategy's tool,
- * a 101st command leaves `tools/list` untouched, `afd-help` reports the strategy).
+ * a 101st command leaves `tools/list` untouched, `afd-help` reports the strategy). The core's
+ * servers and construction failures run a second time as an implementation of the core alone runs
+ * them (#2904): the setup `spec/registry.json` gives to contexts and confirmations left out.
  */
 import { type Recovery, success } from '@lushly-dev/afd-core';
 import { describe, expect, it } from 'vitest';
@@ -14,7 +16,12 @@ import {
 	toolResult,
 	useCleanups,
 } from '../../core/test-support/mcp-http.js';
-import { caseRows, expectResult, loadVectors } from '../../core/test-support/vectors.js';
+import {
+	caseRows,
+	expectResult,
+	loadVectors,
+	loadVectorsFor,
+} from '../../core/test-support/vectors.js';
 import { serveMcp } from '../test-support/mcp-clients.js';
 import { defineCommand, type ZodCommandDefinition } from './schema.js';
 import { createMcpHandler, createMcpServer } from './server.js';
@@ -50,7 +57,8 @@ interface ServerCase {
 	id: string;
 	description: string;
 	config: ServerConfig;
-	lists: Array<{ context: string | null; tools: string[] }>;
+	/** `context` is absent from the core alone, which has no contexts. */
+	lists: Array<{ context?: string | null; tools: string[] }>;
 	ttlMs: number;
 	calls: CallCase[];
 }
@@ -58,14 +66,17 @@ interface ServerCase {
 interface StrategyFile {
 	cap: number;
 	metaTools: string[];
-	contextTools: string[];
-	contexts: Array<{ name: string; description: string }>;
+	/** The `contexts` profile's sections: absent from the core alone. */
+	contextTools?: string[];
+	contexts?: Array<{ name: string; description: string }>;
 	commands: CommandSpec[];
 	servers: ServerCase[];
 	constructionFailures: Array<{ id: string; config: ServerConfig; entry: string | null }>;
 }
 
 const spec: StrategyFile = loadVectors('tool-strategies');
+/** The file as an implementation of the core alone runs it (#2904). */
+const coreSpec: StrategyFile = loadVectorsFor('tool-strategies');
 
 const cleanups = useCleanups();
 
@@ -95,7 +106,7 @@ function optionsFor(
 		commands,
 		toolStrategy: config.toolStrategy,
 		...(config.firstClassTools && { firstClassTools: config.firstClassTools }),
-		...(config.contexts && { contexts: spec.contexts }),
+		...(config.contexts && spec.contexts && { contexts: spec.contexts }),
 		...(config.bootstrap && { bootstrap: true }),
 		...(config.confirmations && { confirmations: config.confirmations }),
 		...(config.toolsListTtlMs !== undefined && { toolsListTtlMs: config.toolsListTtlMs }),
@@ -193,10 +204,51 @@ describe('spec/vectors/tool-strategies.json: servers', () => {
 		expect(spec.servers.length).toBeGreaterThan(0);
 	});
 
-	describe.each(spec.servers)('$id', (server) => {
+	describeServers(spec);
+});
+
+describe('spec/vectors/tool-strategies.json: construction failures', () => {
+	describeConstructionFailures(spec);
+
+	it('names the first entry beyond the cap, not a later one', () => {
+		const failureCase = spec.constructionFailures.find((entry) => entry.id === 'over-cap');
+		const extra: ServerConfig = {
+			toolStrategy: 'hybrid',
+			...failureCase?.config,
+			firstClassTools: [...(failureCase?.config.firstClassTools ?? []), 'tag-add'],
+		};
+		expect(() => createMcpHandler(optionsFor(extra))).toThrow(/'plan-draft'.*cap of 8/);
+	});
+});
+
+describe('spec/vectors/tool-strategies.json, the core alone (#2904)', () => {
+	it('leaves out the contexts and confirmations setup and cases', () => {
+		expect(coreSpec.contextTools).toBeUndefined();
+		expect(coreSpec.contexts).toBeUndefined();
+		expect(coreSpec.commands.some((command) => command.contexts)).toBe(false);
+		expect(coreSpec.servers.map((server) => server.id)).toEqual(['no-contexts', 'ttl', 'cap']);
+		for (const server of coreSpec.servers) {
+			expect(server.config.contexts).toBeUndefined();
+			expect(server.config.confirmations).toBeUndefined();
+			for (const list of server.lists) {
+				expect(list.context).toBeUndefined();
+				expect(list.tools.some((tool) => tool.startsWith('afd-context-'))).toBe(false);
+			}
+			expect(server.calls.some((call) => call.tool === 'note-delete')).toBe(false);
+		}
+		expect(coreSpec.constructionFailures.map((entry) => entry.id)).not.toContain('context-tool');
+	});
+
+	describe('servers', () => describeServers(coreSpec));
+	describe('construction failures', () => describeConstructionFailures(coreSpec));
+});
+
+function describeServers(file: StrategyFile) {
+	const commands = () => file.commands.map(toCommand);
+	describe.each(file.servers)('$id', (server) => {
 		it('lists the expected tools in order for every context, with the expected ttlMs', async () => {
-			const base = await serve(optionsFor(server.config));
-			for (const { context, tools } of server.lists) {
+			const base = await serve(optionsFor(server.config, commands()));
+			for (const { context = null, tools } of server.lists) {
 				const listed = await modernList(base, context);
 				expect(names(listed.tools), `context ${context}`).toEqual(tools);
 				expect(listed.ttlMs).toBe(server.ttlMs);
@@ -205,7 +257,7 @@ describe('spec/vectors/tool-strategies.json: servers', () => {
 		});
 
 		it('answers server/discover with the same cache hints and listChanged false', async () => {
-			const base = await serve(optionsFor(server.config));
+			const base = await serve(optionsFor(server.config, commands()));
 			const { result } = await modern(base, 'server/discover', {
 				_meta: modernMeta('hybrid-test'),
 			});
@@ -215,7 +267,7 @@ describe('spec/vectors/tool-strategies.json: servers', () => {
 		});
 
 		it('lists the same tools to a 2025-era client, whatever context its session enters', async () => {
-			const base = await serve(optionsFor(server.config));
+			const base = await serve(optionsFor(server.config, commands()));
 			const expected = server.lists[0]?.tools;
 			const session = await legacySession(base);
 			expect(names(await session.tools())).toEqual(expected);
@@ -229,7 +281,7 @@ describe('spec/vectors/tool-strategies.json: servers', () => {
 		it.each(caseRows(server.calls, { name: (call) => `${call.tool} in ${call.context}` }))(
 			'call %s',
 			async (_label, call) => {
-				const base = await serve(optionsFor(server.config));
+				const base = await serve(optionsFor(server.config, commands()));
 				const result = await modernCall(base, call.tool, call.arguments, call.context);
 				expectResult(result, call.expected);
 				if (call.expected.recovery !== undefined) {
@@ -238,12 +290,12 @@ describe('spec/vectors/tool-strategies.json: servers', () => {
 			}
 		);
 	});
-});
+}
 
-describe('spec/vectors/tool-strategies.json: construction failures', () => {
-	describe.each(spec.constructionFailures)('$id', (failureCase) => {
+function describeConstructionFailures(file: StrategyFile) {
+	describe.each(file.constructionFailures)('$id', (failureCase) => {
 		const build = (create: (options: McpHandlerOptions) => unknown) => () =>
-			create(optionsFor(failureCase.config));
+			create(optionsFor(failureCase.config, file.commands.map(toCommand)));
 
 		it.each([
 			['createMcpServer', createMcpServer],
@@ -261,17 +313,7 @@ describe('spec/vectors/tool-strategies.json: construction failures', () => {
 			if (failureCase.entry !== null) expect(thrown?.message).toContain(failureCase.entry);
 		});
 	});
-
-	it('names the first entry beyond the cap, not a later one', () => {
-		const failureCase = spec.constructionFailures.find((entry) => entry.id === 'over-cap');
-		const extra: ServerConfig = {
-			toolStrategy: 'hybrid',
-			...failureCase?.config,
-			firstClassTools: [...(failureCase?.config.firstClassTools ?? []), 'tag-add'],
-		};
-		expect(() => createMcpHandler(optionsFor(extra))).toThrow(/'plan-draft'.*cap of 8/);
-	});
-});
+}
 
 // ═════════════════════════════════════════════════════════════════════════════════════════
 // H1 to H8, beyond the shared cases
@@ -403,7 +445,7 @@ describe('the hybrid list (H3, H4, H6)', () => {
 		];
 		// The same in every context, and no bootstrap tools although they are registered.
 		expect(await names(null)).toEqual(expected);
-		for (const context of spec.contexts.map((entry: { name: string }) => entry.name)) {
+		for (const context of (spec.contexts ?? []).map((entry: { name: string }) => entry.name)) {
 			expect(await names(context)).toEqual(expected);
 		}
 		// Without contexts, the meta-tools alone.

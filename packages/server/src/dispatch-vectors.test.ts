@@ -3,7 +3,9 @@
  *
  * Drives both `createDirectRegistry` (in-process registry dispatch) and `createMcpHandler`
  * (remote MCP `afd-call` with confirmation enforcement) through every case and validates every
- * returned `CommandResult` against `spec/schema/result.json`.
+ * returned `CommandResult` against `spec/schema/result.json`. The core's cases run a second time
+ * as an implementation of the core alone runs them (#2904): no contexts and no confirmations,
+ * with the setup `spec/registry.json` gives to those profiles left out, and the same expectations.
  */
 import {
 	type ActorKind,
@@ -21,7 +23,12 @@ import { AjvJsonSchemaValidator } from '@modelcontextprotocol/client/validators/
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { postJsonRpc, toolResult, useCleanups } from '../../core/test-support/mcp-http.js';
-import { expectResult, loadSpec, loadVectors } from '../../core/test-support/vectors.js';
+import {
+	expectResult,
+	loadSpec,
+	loadVectors,
+	loadVectorsFor,
+} from '../../core/test-support/vectors.js';
 import { serveMcp } from '../test-support/mcp-clients.js';
 import { createApprovalMiddleware } from './approval.js';
 import { createContextCommands } from './bootstrap/registry.js';
@@ -83,13 +90,16 @@ interface DispatchVectors {
 	setup: {
 		/** `plain`: the registry surface registers the context commands as plain commands. */
 		contextCommands?: 'plain';
-		contexts: string[];
+		/** The `contexts` profile's setup: absent from the core alone. */
+		contexts?: string[];
 		commands: DispatchCommandSpec[];
 	};
 	cases: DispatchCase[];
 }
 
 const vectors = loadVectors<DispatchVectors>('dispatch');
+/** The file as an implementation of the core alone runs it (#2904). */
+const coreVectors = loadVectorsFor<DispatchVectors>('dispatch');
 
 const resultValidator = (() => {
 	const validator = new AjvJsonSchemaValidator();
@@ -122,8 +132,8 @@ function inputSchemaFor(name: string): z.ZodType {
 	}
 }
 
-function buildCommands(hooks: string[]) {
-	return vectors.setup.commands.map((spec) =>
+function buildCommands(file: DispatchVectors, hooks: string[]) {
+	return file.setup.commands.map((spec) =>
 		defineCommand({
 			name: spec.name,
 			description: spec.description,
@@ -184,9 +194,11 @@ function buildMiddleware(testCase: DispatchCase, hooks: string[]): CommandMiddle
 }
 
 async function callMcp(
+	file: DispatchVectors,
 	commands: ReturnType<typeof buildCommands>,
 	middleware: CommandMiddleware[],
-	testCase: DispatchCase
+	testCase: DispatchCase,
+	coreAlone: boolean
 ): Promise<CommandResult> {
 	const { url } = await serveMcp(
 		cleanups,
@@ -196,8 +208,9 @@ async function callMcp(
 			host: '127.0.0.1',
 			commands,
 			middleware,
-			contexts: vectors.setup.contexts.map((name) => ({ name })),
-			confirmations: 'enforce',
+			...(file.setup.contexts && { contexts: file.setup.contexts.map((name) => ({ name })) }),
+			// Enforcing confirmPrompt is the confirmations profile's.
+			...(!coreAlone && { confirmations: 'enforce' as const }),
 			devMode: testCase.devMode ?? false,
 		},
 		{ path: '/message' }
@@ -219,98 +232,124 @@ async function callMcp(
 
 describe('spec/vectors/dispatch.json', () => {
 	for (const testCase of vectors.cases) {
-		it(`${testCase.id}: ${testCase.description}`, async () => {
-			const hooks: string[] = [];
-			const onCommandCalls: Array<{ name: string; input: unknown; result: CommandResult }> = [];
-			const onErrorCalls: Error[] = [];
-
-			const commands = buildCommands(hooks);
-			const middleware = buildMiddleware(testCase, hooks);
-
-			let result: CommandResult;
-			if (testCase.surface === 'mcp') {
-				result = await callMcp(commands, middleware, testCase);
-			} else {
-				const contexts = vectors.setup.contexts.map((name) => ({ name }));
-				// The context commands as plain commands: no tool surface, no bootstrap or help
-				// commands, so afd-context-list is callable and afd-discover and afd-help are not.
-				const contextCommands =
-					vectors.setup.contextCommands === 'plain'
-						? createContextCommands(contexts, createContextState({ persistent: false }))
-						: [];
-				const registry = createDirectRegistry([...commands, ...contextCommands], {
-					interface: (testCase.call.interface ?? 'agent') as Exclude<ExposeInterface, 'apps'>,
-					contexts,
-					...(testCase.withContextFields && { contextFields: declaredFields }),
-					middleware,
-					devMode: testCase.devMode ?? false,
-					onCommand: (name, input, res) => {
-						onCommandCalls.push({ name, input, result: res });
-						if (testCase.onCommandThrows) {
-							throw new Error('onCommand boom');
-						}
-					},
-					onError: (err) => {
-						onErrorCalls.push(err);
-					},
-				});
-
-				const context: CommandContext = {
-					...(testCase.call.traceId && { traceId: testCase.call.traceId }),
-					...(testCase.call.actorKind && { actor: { kind: testCase.call.actorKind } }),
-					...(testCase.call.contextFields ?? {}),
-				};
-				result = await registry.execute(testCase.call.command, testCase.call.input, context, {
-					...(testCase.call.activeContext && { activeContext: testCase.call.activeContext }),
-				});
-			}
-
-			// Every dispatch result conforms to spec/schema/result.json.
-			const schemaCheck = resultValidator(JSON.parse(JSON.stringify(result)));
-			expect(schemaCheck.valid, `${testCase.id} schema: ${schemaCheck.errors}`).toBe(true);
-
-			const { success, code, retryable } = testCase.expect;
-			expectResult(result, { success, code, retryable });
-			if (testCase.expect.recovery !== undefined) {
-				expect(result.error?.recovery, `${testCase.id} recovery`).toEqual(
-					testCase.expect.recovery ?? undefined
-				);
-			}
-			if (testCase.expect.message !== undefined) {
-				expect(result.error?.message).toBe(testCase.expect.message);
-			}
-			if (testCase.expect.data !== undefined) {
-				expect(result.data).toEqual(testCase.expect.data);
-			}
-			expect(hooks).toEqual(testCase.expect.hooks);
-
-			if (testCase.expect.stamped) {
-				for (const field of testCase.expect.stamped) {
-					expect(result.metadata?.[field], `stamped metadata.${field}`).toBeDefined();
-				}
-				if (testCase.call.traceId) {
-					expect(result.metadata?.traceId).toBe(testCase.call.traceId);
-				}
-				if (testCase.call.actorKind) {
-					expect(result.metadata?.actorKind).toBe(testCase.call.actorKind);
-				}
-				const cmd = vectors.setup.commands.find((c) => c.name === testCase.call.command);
-				if (cmd?.version) {
-					expect(result.metadata?.commandVersion).toBe(cmd.version);
-				}
-			}
-			if (testCase.expect.onCommand !== undefined) {
-				expect(onCommandCalls.length > 0).toBe(testCase.expect.onCommand);
-			}
-			if (testCase.expect.onCommandSeesRawInput) {
-				expect(onCommandCalls[0]?.input).toEqual(testCase.call.input);
-			}
-			if (testCase.expect.onError !== undefined) {
-				expect(onErrorCalls.length > 0).toBe(testCase.expect.onError);
-			}
-		});
+		it(`${testCase.id}: ${testCase.description}`, () => runCase(vectors, testCase, false));
 	}
 });
+
+describe('spec/vectors/dispatch.json, the core alone (#2904)', () => {
+	it('leaves out every contexts and profile case', () => {
+		expect(coreVectors.setup.contexts).toBeUndefined();
+		expect(coreVectors.setup.contextCommands).toBeUndefined();
+		expect(coreVectors.setup.commands.some((command) => command.contexts)).toBe(false);
+		expect(coreVectors.cases.some((testCase) => testCase.call.activeContext)).toBe(false);
+		const ids = coreVectors.cases.map((testCase) => testCase.id);
+		for (const profileCase of [
+			'out-of-context',
+			'out-of-context-before-validation',
+			'approval-required',
+			'mcp-confirmation-required',
+			'mcp-confirmation-acknowledged',
+		]) {
+			expect(ids).not.toContain(profileCase);
+		}
+		expect(ids.length).toBe(vectors.cases.length - 5);
+	});
+
+	for (const testCase of coreVectors.cases) {
+		it(`${testCase.id}: ${testCase.description}`, () => runCase(coreVectors, testCase, true));
+	}
+});
+
+async function runCase(file: DispatchVectors, testCase: DispatchCase, coreAlone: boolean) {
+	const hooks: string[] = [];
+	const onCommandCalls: Array<{ name: string; input: unknown; result: CommandResult }> = [];
+	const onErrorCalls: Error[] = [];
+
+	const commands = buildCommands(file, hooks);
+	const middleware = buildMiddleware(testCase, hooks);
+
+	let result: CommandResult;
+	if (testCase.surface === 'mcp') {
+		result = await callMcp(file, commands, middleware, testCase, coreAlone);
+	} else {
+		const contexts = file.setup.contexts?.map((name) => ({ name }));
+		// The context commands as plain commands: no tool surface, no bootstrap or help
+		// commands, so afd-context-list is callable and afd-discover and afd-help are not.
+		const contextCommands =
+			contexts && file.setup.contextCommands === 'plain'
+				? createContextCommands(contexts, createContextState({ persistent: false }))
+				: [];
+		const registry = createDirectRegistry([...commands, ...contextCommands], {
+			interface: (testCase.call.interface ?? 'agent') as Exclude<ExposeInterface, 'apps'>,
+			...(contexts && { contexts }),
+			...(testCase.withContextFields && { contextFields: declaredFields }),
+			middleware,
+			devMode: testCase.devMode ?? false,
+			onCommand: (name, input, res) => {
+				onCommandCalls.push({ name, input, result: res });
+				if (testCase.onCommandThrows) {
+					throw new Error('onCommand boom');
+				}
+			},
+			onError: (err) => {
+				onErrorCalls.push(err);
+			},
+		});
+
+		const context: CommandContext = {
+			...(testCase.call.traceId && { traceId: testCase.call.traceId }),
+			...(testCase.call.actorKind && { actor: { kind: testCase.call.actorKind } }),
+			...(testCase.call.contextFields ?? {}),
+		};
+		result = await registry.execute(testCase.call.command, testCase.call.input, context, {
+			...(testCase.call.activeContext && { activeContext: testCase.call.activeContext }),
+		});
+	}
+
+	// Every dispatch result conforms to spec/schema/result.json.
+	const schemaCheck = resultValidator(JSON.parse(JSON.stringify(result)));
+	expect(schemaCheck.valid, `${testCase.id} schema: ${schemaCheck.errors}`).toBe(true);
+
+	const { success, code, retryable } = testCase.expect;
+	expectResult(result, { success, code, retryable });
+	if (testCase.expect.recovery !== undefined) {
+		expect(result.error?.recovery, `${testCase.id} recovery`).toEqual(
+			testCase.expect.recovery ?? undefined
+		);
+	}
+	if (testCase.expect.message !== undefined) {
+		expect(result.error?.message).toBe(testCase.expect.message);
+	}
+	if (testCase.expect.data !== undefined) {
+		expect(result.data).toEqual(testCase.expect.data);
+	}
+	expect(hooks).toEqual(testCase.expect.hooks);
+
+	if (testCase.expect.stamped) {
+		for (const field of testCase.expect.stamped) {
+			expect(result.metadata?.[field], `stamped metadata.${field}`).toBeDefined();
+		}
+		if (testCase.call.traceId) {
+			expect(result.metadata?.traceId).toBe(testCase.call.traceId);
+		}
+		if (testCase.call.actorKind) {
+			expect(result.metadata?.actorKind).toBe(testCase.call.actorKind);
+		}
+		const cmd = file.setup.commands.find((c) => c.name === testCase.call.command);
+		if (cmd?.version) {
+			expect(result.metadata?.commandVersion).toBe(cmd.version);
+		}
+	}
+	if (testCase.expect.onCommand !== undefined) {
+		expect(onCommandCalls.length > 0).toBe(testCase.expect.onCommand);
+	}
+	if (testCase.expect.onCommandSeesRawInput) {
+		expect(onCommandCalls[0]?.input).toEqual(testCase.call.input);
+	}
+	if (testCase.expect.onError !== undefined) {
+		expect(onErrorCalls.length > 0).toBe(testCase.expect.onError);
+	}
+}
 
 interface TraceIdCase {
 	id: string;

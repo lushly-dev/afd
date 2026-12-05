@@ -5,6 +5,8 @@
  *
  * - `loadVectors(name)` reads one file under `spec/vectors/`, and `loadSpec(path)` one elsewhere
  *   under `spec/` (a schema, the registry) that a vector test reads beside it.
+ *   `loadVectorsFor(name, profiles)` reads a file as an implementation that claims only those
+ *   profiles runs it, the core alone by default (#2904).
  * - `gapFor` and `expectNoGap`: the file's `gaps` entry for TypeScript.
  * - `namedCases`: a section's cases by name, some skipped by name with a reason. A skipped name
  *   the file no longer has fails the suite, so a stale skip cannot outlive its case. `caseRows`
@@ -180,4 +182,123 @@ export function expectResult(
 			expect(result.data, label).toEqual(expected.data);
 		} else expect(result.data, label).toMatchObject(expected.data as object);
 	}
+}
+
+interface ProfileSetup {
+	file: string;
+	profile: string;
+	remove?: string[];
+	removeNames?: Array<{ from: string; listedIn: string }>;
+}
+
+interface PartRecord {
+	file: string;
+	sections?: Record<string, string>;
+	entries?: Array<{ path: string; key: string; owners: Record<string, string[]> }>;
+}
+
+interface Registry {
+	profileSetup?: ProfileSetup[];
+	parts?: PartRecord[];
+}
+
+type Slot = [parent: Record<string, unknown> | unknown[], key: string | number];
+
+/**
+ * The slots a path picks: segments split by `/`, where `name[*]` walks every element of array
+ * `name` and `name[key=value]` the element whose `key` is `value`. Only slots that exist.
+ */
+function select(json: unknown, path: string): Slot[] {
+	let nodes: unknown[] = [json];
+	let picked: Slot[] = [];
+	for (const segment of path.split('/')) {
+		const match = /^([^[\]]+)(?:\[(\*|[^=\]]+=[^\]]+)\])?$/.exec(segment);
+		const name = match?.[1];
+		if (name === undefined) return [];
+		const selector = match?.[2];
+		const next: unknown[] = [];
+		picked = [];
+		for (const node of nodes) {
+			if (node === null || typeof node !== 'object' || !Object.hasOwn(node, name)) continue;
+			const parent = node as Record<string, unknown>;
+			const value = parent[name];
+			if (selector === undefined) {
+				picked.push([parent, name]);
+				next.push(value);
+			} else if (Array.isArray(value)) {
+				const [key, wanted] = selector === '*' ? [] : selector.split('=');
+				value.forEach((item, index) => {
+					if (key === undefined || String((item as Record<string, unknown>)?.[key]) === wanted) {
+						picked.push([value, index]);
+						next.push(item);
+					}
+				});
+			}
+		}
+		nodes = next;
+	}
+	return picked;
+}
+
+function removeSlots(slots: Slot[]): void {
+	// Array slots go last first, so earlier indexes stay valid.
+	for (const [parent, key] of [...slots].reverse()) {
+		if (Array.isArray(parent)) parent.splice(key as number, 1);
+		else delete parent[key as string];
+	}
+}
+
+/**
+ * A vector file as an implementation that claims only `profiles` runs it (#2904, `spec/registry.md`,
+ * "Running the core alone"): the setup `registry.json`'s `profileSetup` gives to a profile it does
+ * not claim is left out, and so are the sections and entries `parts` gives to such a profile.
+ * With no profiles, this is the core alone. The file on disk is not changed.
+ */
+// biome-ignore lint/suspicious/noExplicitAny: vector JSON is read loosely unless the caller types it
+export function loadVectorsFor<T = any>(name: string, profiles: readonly string[] = []): T {
+	const fileName = name.endsWith('.json') ? name : `${name}.json`;
+	const file = `spec/vectors/${fileName}`;
+	const json = loadVectors<Record<string, unknown>>(fileName);
+	const registry = loadSpec<Registry>('registry.json');
+	const claimed = (owner: string) => owner === 'core' || profiles.includes(owner);
+
+	for (const setup of registry.profileSetup ?? []) {
+		if (setup.file !== file || claimed(setup.profile)) continue;
+		for (const rule of setup.removeNames ?? []) {
+			const names = new Set(json[rule.listedIn] as string[]);
+			for (const [parent, key] of select(json, rule.from)) {
+				const list = (parent as Record<string | number, unknown>)[key] as unknown[];
+				(parent as Record<string | number, unknown>)[key] = list.filter(
+					(item) => !names.has(item as string)
+				);
+			}
+		}
+		for (const path of setup.remove ?? []) removeSlots(select(json, path));
+	}
+
+	const records = (registry.parts ?? []).filter((part) => part.file === file);
+	// Deeper entries first, so an entry inside an item another rule removes is still found.
+	const rules = records
+		.flatMap((part) => part.entries ?? [])
+		.sort((a, b) => b.path.split('/').length - a.path.split('/').length);
+	for (const rule of rules) {
+		const dropped = new Set(
+			Object.entries(rule.owners)
+				.filter(([owner]) => !claimed(owner))
+				.flatMap(([, list]) => list)
+		);
+		for (const [parent, key] of select(json, rule.path)) {
+			const list = (parent as Record<string | number, unknown>)[key];
+			if (!Array.isArray(list)) continue;
+			(parent as Record<string | number, unknown>)[key] = list.filter(
+				(item) => !dropped.has(String((item as Record<string, unknown>)?.[rule.key]))
+			);
+		}
+	}
+	for (const part of records) {
+		for (const [section, owner] of Object.entries(part.sections ?? {})) {
+			if (!claimed(owner)) delete json[section];
+		}
+	}
+	return json as T;
 }

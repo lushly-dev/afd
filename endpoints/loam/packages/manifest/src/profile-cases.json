@@ -1,5 +1,5 @@
 {
-	"description": "Loam's profile refusals, each a base manifest with `set` and `remove` applied by RFC 6901 pointer, run through readManifest. `code` and `key` are the refusal's, `suggestion` a part of its text. spec/plugin-manifest.json holds the core's cases; these hold what Loam narrows.",
+	"description": "Loam's profile refusals, each a base manifest with `set` and `remove` applied by RFC 6901 pointer, run through readManifest. `code` and `key` are the refusal's, `suggestion` a part of its text. spec/vectors/plugin-manifest.json holds the core's cases; these hold what Loam narrows.",
 	"bases": {
 		"native": {
 			"manifest_version": 1,

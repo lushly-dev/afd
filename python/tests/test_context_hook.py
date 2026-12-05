@@ -17,7 +17,7 @@ Mirrors ``packages/rust/tests/server_context_hook.rs`` and tests:
   nested ``extra`` container isolation across batch/pipeline steps);
 - declared context fields: hook runs without caller ``_meta`` fields and wins over
   ``_meta`` (including explicit ``None``);
-- principal binding (M8, #532, ``spec/authorization.json``): confirmation and
+- principal binding (M8, #532, ``spec/vectors/authorization.json``): confirmation and
   single-command plus up-front batch/pipe approval-relay ``requestState`` bind the
   hook's snapshotted actor alongside SDK-verified credentials on one shared server;
 - journal middleware compatibility with hook actor and trace ID.
@@ -964,7 +964,7 @@ async def test_concurrent_http_calls_do_not_bleed_hook_context():
 
 
 def test_authorization_principal_binding_vectors_match_hook_actors():
-    """Every ``principalBindings`` vector in ``spec/authorization.json`` produces the exact
+    """Every ``principalBindings`` vector in ``spec/vectors/authorization.json`` produces the exact
     binding when the actor comes from ``context_hook``."""
     from mcp.server.auth.middleware.auth_context import auth_context_var
     from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
@@ -973,7 +973,7 @@ def test_authorization_principal_binding_vectors_match_hook_actors():
     from afd.server.context_hook import HookOutcome, bind_hook_outcome
 
     cases = json.loads(
-        (Path(__file__).resolve().parents[2] / "spec" / "authorization.json").read_text(
+        (Path(__file__).resolve().parents[2] / "spec" / "vectors" / "authorization.json").read_text(
             encoding="utf-8"
         )
     )["principalBindings"]
