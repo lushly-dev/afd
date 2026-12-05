@@ -270,17 +270,17 @@ describe('defect-sweep command binding', () => {
 	it('requires an interpreter to run the test file as its script', (t) => {
 		const { ctx, test } = scratchRepo(t);
 		unbound(ctx, [
-			['node', '/tmp/evil.mjs', test],
+			['node', './evil.mjs', test],
 			['node', 'run.sh', test],
-			['python3', '/tmp/evil.py', test],
-			['perl', '/tmp/evil.pl', test],
-			['ruby', '/tmp/evil.rb', test],
-			['fish', '/tmp/evil.fish', test],
-			['pwsh', '-File', '/tmp/evil.ps1', test],
-			['pwsh', '-NoProfile', '/tmp/evil.ps1', test],
+			['python3', './evil.py', test],
+			['perl', './evil.pl', test],
+			['ruby', './evil.rb', test],
+			['fish', './evil.fish', test],
+			['pwsh', '-File', './evil.ps1', test],
+			['pwsh', '-NoProfile', './evil.ps1', test],
 			// Under `node --test` every file named is run, so each must be the test file.
-			['node', '--test', '/tmp/evil.test.mjs', test],
-			['bun', 'test', '/tmp/evil.test.ts', test],
+			['node', '--test', './evil.test.mjs', test],
+			['bun', 'test', './evil.test.ts', test],
 			// Code given as an argument.
 			['perl', '-e', 'print "real repro"', test],
 			['perl', '-we', 'print "real repro"', test],
@@ -441,11 +441,11 @@ describe('defect-sweep command binding', () => {
 	it('reads versioned interpreter names as the interpreter (#4231 versions)', (t) => {
 		const { ctx, test } = scratchRepo(t);
 		unbound(ctx, [
-			['python3.12', '/tmp/evil.py', test],
-			['pypy3', '/tmp/evil.py', test],
+			['python3.12', './evil.py', test],
+			['pypy3', './evil.py', test],
 			['perl5.36', '-e', 'print 1', test],
 			['ruby3.3', '-e', 'puts 1', test],
-			['node@20', '/tmp/evil.mjs', test],
+			['node@20', './evil.mjs', test],
 		]);
 	});
 
@@ -472,7 +472,7 @@ describe('defect-sweep command binding', () => {
 		const { ctx, test } = scratchRepo(t);
 		unbound(ctx, [
 			['powershell', test],
-			['pwsh', '-File:/tmp/evil.ps1', test],
+			['pwsh', '-File:./evil.ps1', test],
 		]);
 		bound(ctx, [
 			['powershell', '-File', test],
@@ -496,8 +496,8 @@ describe('defect-sweep command binding', () => {
 		writeFileSync(join(dir, 'run.py'), 'print("real repro")\n', 'utf8');
 		unbound(ctx, [
 			['python3', '-m', 'run', test],
-			['tsx', '/tmp/evil.ts', test],
-			['ts-node', '/tmp/evil.ts', test],
+			['tsx', './evil.ts', test],
+			['ts-node', './evil.ts', test],
 		]);
 	});
 
