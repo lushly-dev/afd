@@ -1,5 +1,15 @@
 # @lushly-dev/afd-cli
 
+## 3.2.0
+
+### Patch Changes
+
+- Updated dependencies [[`9981f79`](https://github.com/lushly-dev/afd/commit/9981f79e7d4f124bee7505670c16853d455e227f), [`3e069d5`](https://github.com/lushly-dev/afd/commit/3e069d520bb07a0e928a4874923c3ba625ef37b9)]:
+  - @lushly-dev/afd-client@3.2.0
+  - @lushly-dev/afd-server@3.2.0
+  - @lushly-dev/afd-testing@3.2.0
+  - @lushly-dev/afd-core@3.2.0
+
 ## 3.1.1
 
 ### Patch Changes
