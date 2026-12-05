@@ -965,6 +965,49 @@ mod memory {
     }
 
     #[tokio::test]
+    async fn a_workspace_backup_taken_while_a_server_serves_says_so() {
+        // #4251: a `single`-mode `serve` holds the single-serve lock shared for as long as it runs;
+        // the test holds it the same way.
+        let dir = support::workspace(&memory_config("", ""));
+        let host = memory_host(dir.path());
+        remember(&host, 1).await;
+        drop(host);
+        // Never served: no lock file, and the backup makes none.
+        let run = store_cli(dir.path(), &["workspace", "backup", "path=backups/never"]).await;
+        assert_eq!(run.code, 0, "{}", run.stdout);
+        assert_eq!(run.json()["data"]["serving"], false, "{}", run.stdout);
+        assert!(!dir.path().join("state/locks/single-serve.lock").exists());
+        let server =
+            umbel_store_embedded::state::acquire_single_serve_guard(&dir.path().join("state"))
+                .unwrap();
+        let run = store_cli(dir.path(), &["workspace", "backup", "path=backups/live"]).await;
+        assert_eq!(run.code, 0, "{}", run.stdout);
+        let value = run.json();
+        assert_eq!(value["data"]["serving"], true, "{value}");
+        let codes: Vec<&str> = value["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| w["code"].as_str().unwrap())
+            .collect();
+        assert!(codes.contains(&"BACKUP_WHILE_SERVING"), "{value}");
+        // Stopped, the next backup is quiet about it.
+        drop(server);
+        let run = store_cli(dir.path(), &["workspace", "backup", "path=backups/stopped"]).await;
+        assert_eq!(run.code, 0, "{}", run.stdout);
+        let value = run.json();
+        assert_eq!(value["data"]["serving"], false, "{value}");
+        assert!(
+            !value["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|w| w["code"] == "BACKUP_WHILE_SERVING"),
+            "{value}"
+        );
+    }
+
+    #[tokio::test]
     async fn workspace_restore_puts_a_workspace_backup_back_into_a_new_workspace() {
         let dir = support::workspace(&memory_config("", ""));
         let host = memory_host(dir.path());

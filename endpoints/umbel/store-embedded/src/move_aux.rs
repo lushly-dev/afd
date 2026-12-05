@@ -466,7 +466,7 @@ pub fn import_embedded_move_aux_for_move(
             )?;
         }
         let mut mem_conn =
-            crate::connection::connect(&mem_db, timeout).map_err(StoreError::from)?;
+            crate::memory::pool::connect(&mem_db, timeout).map_err(StoreError::from)?;
         let mem_tx = mem_conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| StoreError::from(Fail::Sql(e)))?;

@@ -1024,7 +1024,7 @@ pub(crate) fn sync_freeze_marker(conn: &Connection, space_dir: &Path) -> Result<
 }
 
 fn sync_memory_frozen(mem_path: &Path, mark: Option<&FreezeMark>) -> Result<(), Fail> {
-    let mut conn = crate::connection::connect(mem_path, Duration::from_millis(500))?;
+    let mut conn = crate::memory::pool::connect(mem_path, Duration::from_millis(500))?;
     let has_meta: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta')",
         [],

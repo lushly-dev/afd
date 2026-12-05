@@ -553,7 +553,7 @@ On one machine with the embedded store, take state and store snapshots with `wor
 
 ### 6.1 Backup procedure
 
-1. **Stop all writers first.** Stop every `umbel-first-party serve` process (and any scheduled CLI job) writing to the workspace so no in-flight capture or review races the snapshot. The command does not check for you: in step X it succeeded with `serve --http` still running ([#4251](https://github.com/lushly-dev/afd/issues/4251)).
+1. **Stop all writers first.** Stop every `umbel-first-party serve` process (and any scheduled CLI job) writing to the workspace so no in-flight capture or review races the snapshot. Each store file is copied consistently on its own, but writes made during the backup can land in one file and not another. A backup taken while a `single`-mode server holds the workspace still succeeds, but it returns `serving: true` and a `BACKUP_WHILE_SERVING` warning: stop the server and back up again. A scheduled CLI job or a `shared`-mode server is not detected, so stopping them stays your job. In step X, before this warning existed, the backup succeeded with `serve --http` still running ([#4251](https://github.com/lushly-dev/afd/issues/4251)).
 2. **Choose a destination inside the workspace and outside `state/`** (for example `backups/2026-12-01`). `workspace backup` refuses destinations inside `state/` or escaping the workspace root.
 3. **Run `workspace backup`:**
 
@@ -561,7 +561,7 @@ On one machine with the embedded store, take state and store snapshots with `wor
 umbel-first-party --workspace /srv/umbel workspace backup path=backups/pre-move
 ```
 
-Observed output (`2026-12-01`):
+Observed output (`2026-12-01`; `serving` added 2026-12-04, #4251):
 
 ```json
 {
@@ -572,6 +572,7 @@ Observed output (`2026-12-01`):
     "manifest": "manifest.json",
     "memory": [],
     "path": "backups/pre-move",
+    "serving": false,
     "spaces": [
       "ada"
     ],

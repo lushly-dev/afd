@@ -296,7 +296,7 @@ fn run_physical(
             return Err(refusal(
                 codes::STORE_RESTORE_NOT_EMPTY,
                 format!("{} already exists", present.display()),
-                "A restore writes only into an empty space: move state/spaces/<space>/store/store.sqlite3, memory.sqlite3 and the index aside first, and keep memory.keys where it is.",
+                "A restore writes only into an empty space: move state/spaces/<space>/store/store.sqlite3, memory.sqlite3 (each with its -wal, -shm and -journal files) and the index aside first, and keep memory.keys where it is.",
             ));
         }
         let SpacePlan {
@@ -324,7 +324,7 @@ fn run_physical(
                 return Err(refusal(
                     codes::STORE_RESTORE_NOT_EMPTY,
                     format!("{} already exists", present.display()),
-                    "A restore writes only into an empty space: move state/spaces/<space>/store/store.sqlite3, memory.sqlite3 and the index aside first, and keep memory.keys where it is.",
+                    "A restore writes only into an empty space: move state/spaces/<space>/store/store.sqlite3, memory.sqlite3 (each with its -wal, -shm and -journal files) and the index aside first, and keep memory.keys where it is.",
                 ));
             }
             let bytes = place(

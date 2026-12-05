@@ -20,6 +20,26 @@ pub(crate) fn refusal(code: &str, message: String, suggestion: &str) -> CommandE
         .with_retryable(false)
 }
 
+/// A warning when a `single`-mode server held the workspace (#4251) at the check before a backup
+/// or the one after it: each SQLite file is copied whole with `VACUUM INTO`, but a server writing
+/// meanwhile leaves the copies of different files from different moments. `None` when neither
+/// check found one. A `shared`-mode server holds no such lock and is not seen here.
+#[cfg(feature = "store-embedded")]
+pub(crate) fn serving_warning(before: bool, after: bool) -> Option<afd::Warning> {
+    (before || after).then(|| {
+        afd::Warning::new(
+            codes::BACKUP_WHILE_SERVING,
+            "An umbel server (or a `store-move --state`) held this workspace during the backup: each store file is consistent on its own, but writes made meanwhile can be in one file and not in another. Stop every serve process and scheduled CLI job, then back up again for a copy taken at one moment.",
+        )
+    })
+}
+
+/// Whether a `single`-mode server holds the workspace now.
+#[cfg(feature = "store-embedded")]
+pub(crate) fn serving(workspace: &Workspace) -> bool {
+    umbel_store_embedded::state::single_serve_running(&workspace.layout().state_dir())
+}
+
 pub(crate) fn io_error(what: &Path, error: impl std::fmt::Display) -> CommandError {
     command_error(&StoreError::Io(format!("{}: {error}", what.display())))
 }

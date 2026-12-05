@@ -24,6 +24,7 @@ mod limits;
 mod nonces;
 #[cfg(feature = "sqlite")]
 mod person;
+mod single_serve;
 #[cfg(feature = "sqlite")]
 mod tasks;
 #[cfg(feature = "sqlite")]
@@ -38,6 +39,7 @@ pub use limits::SqliteLimits;
 pub use nonces::SqliteNonces;
 #[cfg(feature = "sqlite")]
 pub use person::{ExportedLogin, SqlitePerson};
+pub use single_serve::single_serve_running;
 #[cfg(feature = "sqlite")]
 pub use tasks::SqliteTasks;
 #[cfg(feature = "sqlite")]
@@ -143,7 +145,7 @@ pub fn acquire_single_serve_guard(state_dir: &std::path::Path) -> StateResult<Si
 /// Open `state_dir/locks/<lock_name>` for read/write creation strictly without following symlinks
 /// on `state_dir`, `state_dir/locks`, or `<lock_name>` itself, so workspace/state locks can never
 /// create or lock files outside the workspace.
-fn open_state_lock_file_nofollow(
+pub(super) fn open_state_lock_file_nofollow(
     state_dir: &std::path::Path,
     lock_rel: &str,
     store: &'static str,
