@@ -325,6 +325,7 @@ export const WORKFLOW_GRAPH = {
 		extra: [
 			'.github/workflows/publish-python.yml',
 			'scripts/python-wheel-smoke.py',
+			'scripts/python-api-break.py',
 			'packages/testing/src/surface/skill-limits-vectors.json',
 		],
 	},

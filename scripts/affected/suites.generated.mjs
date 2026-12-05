@@ -551,7 +551,7 @@ export const SUITES = [
 		"tools": [
 			"uv"
 		],
-		"remote": "Python 3.11 to 3.14, the wheel install smoke test per extra, and the Windows test job",
+		"remote": "Python 3.11 to 3.14, the wheel install smoke test per extra, the Windows test job, and the API break check against the last python-v* tag",
 		"steps": [
 			{
 				"cwd": "python",
