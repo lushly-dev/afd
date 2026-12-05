@@ -714,6 +714,129 @@ describe('MCP Tasks input_required review regressions', () => {
 		expect(runs).toBe(0);
 	});
 
+	// #3977: a void-returning store's read-back must confirm `handlerStarted` and fail closed.
+	it.each([
+		{
+			name: 'ignores handler-started',
+			makeStore(baseStore: InMemoryTaskStore): TaskStore {
+				return {
+					create: (r, c) => baseStore.create(r, c),
+					get: (id, owner) => baseStore.get(id, owner),
+					expire: (now) => baseStore.expire(now),
+					async update(id, owner, change): Promise<void> {
+						if (change.kind === 'handler-started') return;
+						await baseStore.update(id, owner, change);
+					},
+				};
+			},
+		},
+		{
+			name: 'cannot be read back after handler-started',
+			makeStore(baseStore: InMemoryTaskStore): TaskStore {
+				let failNextRead = false;
+				return {
+					create: (r, c) => baseStore.create(r, c),
+					async get(id, owner) {
+						if (failNextRead) {
+							failNextRead = false;
+							throw new Error('store unavailable');
+						}
+						return baseStore.get(id, owner);
+					},
+					expire: (now) => baseStore.expire(now),
+					async update(id, owner, change): Promise<void> {
+						await baseStore.update(id, owner, change);
+						if (change.kind === 'handler-started') failNextRead = true;
+					},
+				};
+			},
+		},
+	])(
+		'fails with -32603 before the handler when a void-returning store $name',
+		async ({ makeStore }) => {
+			let runs = 0;
+			const cmd = defineCommand({
+				name: 'hs-void',
+				description: 'Handler-started on a void-returning store',
+				expose: { mcp: true },
+				task: 'required',
+				input: z.object({ id: z.string() }),
+				async handler() {
+					runs += 1;
+					return success({ ok: true });
+				},
+			});
+			const handler = createMcpHandler({
+				name: 'srv',
+				version: '1.0.0',
+				commands: [cmd],
+				toolStrategy: 'individual',
+				createContext: actorHeaderContext,
+				taskStore: makeStore(new InMemoryTaskStore()),
+				taskOptions: fastTaskOptions,
+			});
+			const { url } = await listenHandler(handler);
+
+			const created = await rpc(
+				url,
+				'tools/call',
+				{ name: 'hs-void', arguments: { id: 'v1' } },
+				formAndTasks()
+			);
+			const taskId = String((created.body.result as Record<string, unknown>).taskId);
+			const done = await waitForTerminal(url, taskId);
+			expect(done.status).toBe('failed');
+			expect(done.error).toMatchObject({ code: -32603 });
+			expect(runs).toBe(0);
+		}
+	);
+
+	it('runs the handler when a void-returning store keeps handler-started', async () => {
+		let runs = 0;
+		const baseStore = new InMemoryTaskStore();
+		const store: TaskStore = {
+			create: (r, c) => baseStore.create(r, c),
+			get: (id, owner) => baseStore.get(id, owner),
+			expire: (now) => baseStore.expire(now),
+			async update(id, owner, change): Promise<void> {
+				await baseStore.update(id, owner, change);
+			},
+		};
+		const cmd = defineCommand({
+			name: 'hs-void-ok',
+			description: 'Handler-started on a compliant void-returning store',
+			expose: { mcp: true },
+			task: 'required',
+			input: z.object({ id: z.string() }),
+			async handler() {
+				runs += 1;
+				return success({ ok: true });
+			},
+		});
+		const handler = createMcpHandler({
+			name: 'srv',
+			version: '1.0.0',
+			commands: [cmd],
+			toolStrategy: 'individual',
+			createContext: actorHeaderContext,
+			taskStore: store,
+			taskOptions: fastTaskOptions,
+		});
+		const { url } = await listenHandler(handler);
+
+		const created = await rpc(
+			url,
+			'tools/call',
+			{ name: 'hs-void-ok', arguments: { id: 'v2' } },
+			formAndTasks()
+		);
+		const taskId = String((created.body.result as Record<string, unknown>).taskId);
+		const done = await waitForTerminal(url, taskId);
+		expect(done.status).toBe('completed');
+		expect(unwrapTaskResult(done)).toMatchObject({ success: true, data: { ok: true } });
+		expect(runs).toBe(1);
+	});
+
 	// Finding 6: inputSnapshot is omitted from TaskRecord for ungated task commands.
 	it('omits inputSnapshot from TaskRecord for ungated task commands', async () => {
 		const recorded: TaskRecord[] = [];

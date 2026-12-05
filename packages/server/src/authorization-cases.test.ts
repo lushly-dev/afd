@@ -118,11 +118,16 @@ describe('P3-E9: M2, the bearer parser runs in linear time', () => {
 			`Bearer${blank.repeat(15_000)}x y`,
 			`${blank.repeat(15_000)}x`,
 		]) {
-			const started = performance.now();
-			const result = extractBearer([value]);
-			const elapsed = performance.now() - started;
-			expect(result).toEqual({ refused: 'token-malformed' });
-			expect(elapsed).toBeLessThan(20);
+			// The fastest of several runs: one scheduler preemption under parallel test load can
+			// exceed 20 ms on its own (#3804), while superlinear backtracking would be slow every time.
+			let fastest = Number.POSITIVE_INFINITY;
+			for (let run = 0; run < 5; run += 1) {
+				const started = performance.now();
+				const result = extractBearer([value]);
+				fastest = Math.min(fastest, performance.now() - started);
+				expect(result).toEqual({ refused: 'token-malformed' });
+			}
+			expect(fastest).toBeLessThan(20);
 		}
 	});
 });

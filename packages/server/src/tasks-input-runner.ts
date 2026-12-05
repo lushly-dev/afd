@@ -48,6 +48,7 @@ import {
 	type ResolvedTaskOptions,
 	type TaskInputRequest,
 	type TaskInputResponse,
+	type TaskRecord,
 	type TaskStore,
 } from './tasks.js';
 import {
@@ -488,7 +489,14 @@ export class TaskInputRunner {
 		}
 		if (applied === undefined) {
 			// Legacy store returning void: confirm the record accepted handler-started without cancel.
-			const current = await this.store.get(job.id, job.owner).catch(() => undefined);
+			// A read that fails cannot confirm the barrier: fail closed, as Python and Rust do.
+			let current: TaskRecord | undefined;
+			try {
+				current = await this.store.get(job.id, job.owner);
+			} catch {
+				job.earlyOutcome = { kind: 'internal' };
+				return false;
+			}
 			if (!current || isTaskExpired(current, now)) {
 				job.running.stop('ttl-ended');
 				return false;
@@ -499,6 +507,12 @@ export class TaskInputRunner {
 			}
 			if (current.cancelRequested) {
 				job.running.stop('cancelled');
+				return false;
+			}
+			// A store that did not keep `handlerStarted` cannot hold the cancel-versus-start
+			// barrier (`spec/tasks.md`, "Recording an answer"): fail closed.
+			if (current.handlerStarted !== true) {
+				job.earlyOutcome = { kind: 'internal' };
 				return false;
 			}
 		}
