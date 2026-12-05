@@ -12,8 +12,9 @@ a fixture world and a fake clock. Each step, in order:
    merging (a merge queue) is read again until it merged or left the queue;
 4. starts validations in free slots (``lane.slots``): the base's own review verifier first
    checks the cell's review of the queued head (``review_evidence``, run from the ``review``
-   slot at the base, never the branch's copy: lushly-dev/afd#1308; a refusal ejects as
-   ``review-unverified``), then each slot checks the queued head out, merges the base's head in
+   slot at the base, never the branch's copy: lushly-dev/afd#1308; with ``review_source =
+   "gateway"``, the factory gateway's ``review-get`` record of the head instead; a refusal ejects
+   as ``review-unverified``), then each slot checks the queued head out, merges the base's head in
    (a conflict ejects; it is never resolved, except that conflicts only in files the adapter's
    ``regenerate`` names are written again by its command and the merge committed:
    lushly-dev/afd#1410), folds the merged head into one commit of the branch's own on the base,
@@ -980,6 +981,26 @@ class Step(Merging, Coverage):
             ) from exc
         return change_report.is_factory_branch(issues, cell)
 
+    def _gateway_review_verified(self, entry: dict[str, Any]) -> bool:
+        """``review_verified`` from the factory gateway's record of the queued head (G2).
+
+        The record is kept by the gateway, not in the branch or its worktree, so no copy of a
+        verifier the branch could change takes part, and a hand-off needs nothing carried. No
+        passing record ejects; a gateway that cannot answer is the lane's trouble, so an outage
+        pauses the lane rather than ejecting every branch."""
+        head = entry["head"]
+        try:
+            record = self.world.github.review_get(head)
+        except WorldError as exc:
+            raise LaneTrouble(
+                f"Reading the review of {entry['branch']} from the factory gateway failed: {exc}"
+            ) from exc
+        why = queue.gateway_review_refusal(record, head)
+        if why is not None:
+            self.eject(entry, "review-unverified", why)
+            return False
+        return True
+
     def review_verified(self, entry: dict[str, Any], base: str) -> bool:
         """Whether the base's review verifier accepts the cell's review of the queued head.
 
@@ -992,6 +1013,8 @@ class Step(Merging, Coverage):
         trouble, so a verifier broken on the base pauses the lane rather than ejecting every
         branch.
         """
+        if self.config.review_source == "gateway":
+            return self._gateway_review_verified(entry)
         command = self.config.review_evidence
         if not command or not any("{worktree}" in part for part in command):
             raise LaneTrouble(

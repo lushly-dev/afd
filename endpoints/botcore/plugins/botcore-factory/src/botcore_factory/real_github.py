@@ -414,6 +414,21 @@ class GhGitHub(GitHubRerunMixin):
             },
         )
 
+    def record_review(self, branch: str, head: str, lanes: list[dict[str, Any]]) -> dict[str, Any]:
+        data = self._gateway.call(
+            "review-record",
+            {"repo": self.repository(), "branch": branch, "head": head, "lanes": lanes},
+        )
+        return dict(data.get("record") or {})
+
+    def review_get(self, head: str) -> dict[str, Any] | None:
+        try:
+            return self._gateway.call("review-get", {"repo": self.repository(), "head": head})
+        except GatewayError as exc:
+            if exc.code == "NOT_FOUND":
+                return None
+            raise
+
     def check_status(self, pr: int, name: str, head: str) -> str:
         """The check run (else the commit status) called ``name`` on ``head`` itself.
 

@@ -54,6 +54,7 @@ def test_the_cell_line_offers_only_the_cell_commands(make_run):
         "lane_handoff_sync",
         "lane_handoff_watch",
         "lane_status",
+        "review_record",
     }
 
 

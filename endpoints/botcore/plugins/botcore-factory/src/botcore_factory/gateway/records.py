@@ -18,6 +18,7 @@ from afd import Actor, CommandResult, JournalRecord, error, success
 from afd.core.journal import JournalEntry
 
 from botcore_factory.gateway.claims import Claim, iso, parse_time, read_claim, reopened_close_at
+from botcore_factory.gateway.reviews import lane_name, lane_refusal, review_key
 from botcore_factory.gateway.service import REVIEW, Gateway, refuse
 from botcore_factory.gateway.state import read_journal
 
@@ -325,7 +326,28 @@ def review_record(
     gateway.text(
         **{f"lanes[{i}]": " ".join(str(v) for v in lane.values()) for i, lane in enumerate(lanes)}
     )
-    verdict = "pass" if lanes and all(lane["verdict"] == "pass" for lane in lanes) else "fail"
+    names = [lane_name(lane["lane"]) for lane in lanes]
+    if not all(names):  # Blank once trimmed as the review script trims (U+FEFF...).
+        raise refuse(
+            "VALIDATION_ERROR",
+            "A review lane needs a name",
+            "Name each lane (self, general, second...), then call review-record again",
+        )
+    if len(set(names)) != len(names):
+        raise refuse(
+            "LANE_REPEATED",
+            "Each review lane may appear once",
+            "Merge the repeated lane's verdicts into one entry, then call review-record again",
+        )
+    passed = all(lane["verdict"] == "pass" for lane in lanes)
+    if passed and lane_refusal(lanes) is not None:
+        raise refuse(
+            "REVIEW_NOT_INDEPENDENT",
+            "A self-review alone is not a passing review",
+            "Run an independent review lane (review-code) on this head and record it with the "
+            "self-review, then call review-record again",
+        )
+    verdict = "pass" if passed else "fail"
     record = {
         "head": head,
         "branch": branch,
@@ -334,7 +356,7 @@ def review_record(
         "recordedAt": iso(gateway.now()),
     }
     reviews = dict(gateway.state.get("reviews", {}))
-    reviews[head] = record
+    reviews[review_key(repo, head)] = record
     gateway.spend("review-record")
     gateway.state.put("reviews", reviews)
     return success(
@@ -346,11 +368,11 @@ def review_record(
 
 def review_get(gateway: Gateway, repo: str, head: str) -> CommandResult[Any]:
     gateway.repo(repo)
-    record = gateway.state.get("reviews", {}).get(head)
+    record = gateway.state.get("reviews", {}).get(review_key(repo, head))
     if record is None:
         raise refuse(
             "NOT_FOUND",
-            f"No review is recorded for {head}",
+            f"No review is recorded for {head} in {repo}",
             "Record the review with review-record for this exact head; a head that moved "
             "after review has none",
         )

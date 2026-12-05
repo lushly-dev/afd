@@ -100,7 +100,7 @@ def _step_queued(
             return
         step.eject(entry, "entry-invalid", candidate.refused or "candidate could not be built")
         return
-    if step.config.review_evidence and not step.review_verified(entry, tip):
+    if step.config.checks_reviews and not step.review_verified(entry, tip):
         return
     entry["candidate"] = candidate.commit
     entry["candidateBase"] = candidate.base or tip

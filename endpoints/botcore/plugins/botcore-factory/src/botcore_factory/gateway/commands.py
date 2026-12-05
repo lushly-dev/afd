@@ -30,6 +30,11 @@ from botcore_factory.gateway.service import (
 Sha = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{40}$")]
 Repo = Annotated[str, StringConstraints(pattern=r"^[\w.-]+/[\w.-]+$")]
 Name = Annotated[str, StringConstraints(min_length=1, max_length=255)]
+#: One line of text, as scripts/review-record.mjs takes a lane's name, model and effort.
+LaneText = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=100, pattern=r"^[^\r\n]+$"),
+]
 #: A machine's name: one word, no spaces or line breaks.
 HostName = Annotated[str, StringConstraints(pattern=r"^\S{1,255}$")]
 #: An issue's number.
@@ -50,9 +55,9 @@ class ReviewLane(BaseModel):
     """One review lane's verdict on a head."""
 
     model_config = ConfigDict(extra="forbid")
-    lane: Name
-    model: Name
-    effort: Name
+    lane: LaneText
+    model: LaneText
+    effort: LaneText
     verdict: Literal["pass", "fail"]
     fixed: int = Field(0, ge=0)
     deferred: int = Field(0, ge=0)
@@ -74,7 +79,16 @@ ROUTES: dict[str, tuple[str, ...]] = {
     ),
     # A session hands its branch to the lane through its queue and inbox refs, as a cell does.
     # ref-publish and ref-delete also carry this machine's host record (#3851).
-    "session": (*READS, *CLAIMS, "branch-push", "ref-publish", "ref-delete", "evidence-publish"),
+    # It records its review for the lane to read, as a cell does (G2).
+    "session": (
+        *READS,
+        *CLAIMS,
+        "branch-push",
+        "ref-publish",
+        "ref-delete",
+        "review-record",
+        "evidence-publish",
+    ),
     "foreman": (
         *READS,
         *CLAIMS,

@@ -5,9 +5,10 @@ Botcore validates ``[tool.botcore.plugins.factory]`` in ``pyproject.toml`` or
 plugin. Commands are argument lists, never shell strings. Intake reads ``labels``; enqueue reads
 ``prequeue`` (named stages), ``review_evidence`` (``{head}`` stands for the head being enqueued,
 ``{worktree}`` for the cell's worktree; the lane runs it again from its ``review`` slot at the
-base before each validation, and that run binds), ``body_check`` (``{body_file}`` for the pull
-request body; the lane runs it again before it posts the body, ``body_check.py``) and
-``gate_paths``. When the base moves under a
+base before each validation, and that run binds; with ``review_source = "gateway"`` both
+read the factory gateway's ``review-get`` for the head instead), ``body_check``
+(``{body_file}`` for the pull request body; the lane runs it again before it posts the body,
+``body_check.py``) and ``gate_paths``. When the base moves under a
 validated branch, the lane reads ``units``, ``shared_paths`` and ``gate_paths`` to decide whether
 it may advance the branch without validating it again (``revalidate_paths`` past
 ``lane.maxBaseReruns``), and ``main_checks`` to watch main after such a merge. The other keys
@@ -204,6 +205,20 @@ class FactoryConfig(BaseModel):
         ),
     )
     review_evidence: Argv | None = Field(default=None, description="Verifies a head's review")
+    review_source: Literal["evidence", "gateway"] = Field(
+        default="evidence",
+        description=(
+            "Where a head's review is read: evidence runs review_evidence; gateway reads the"
+            " factory gateway's review-get for the exact head, which passes only for a passing"
+            " record (factory gateway G2)"
+        ),
+    )
+
+    @property
+    def checks_reviews(self) -> bool:
+        """Whether the lane checks a head's review at all: from the gateway, or by a command."""
+        return self.review_source == "gateway" or bool(self.review_evidence)
+
     body_check: Argv | None = Field(
         default=None,
         description=(

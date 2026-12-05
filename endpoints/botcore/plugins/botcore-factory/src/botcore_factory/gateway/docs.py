@@ -29,7 +29,8 @@ in `.mcp.json`; check with `factory-gateway mcp --check`). Exit 0 is success, 1 
   only needs:, type: and area: labels (NOT_A_FOLLOW_UP).
 - session: reads, issue-claim and issue-release for your own issues, branch-push to
   refs/factory/queue/<branch> only, ref-publish to refs/factory/inbox/<id> only (hand your
-  branch to the lane rather than merging it), and evidence-publish for the issue you hold.
+  branch to the lane rather than merging it), review-record, and evidence-publish for the
+  issue you hold.
 - session, foreman, lane and owner: ref-publish and ref-delete of this machine's readiness
   record, refs/factory/hosts/<alias> (host.json, whose id is the alias, at most 16 KiB). A
   record is bound to the machine the first writer's token names (its actor after `@`); another
@@ -63,6 +64,19 @@ whose bytes match their type, each at most 5 MiB, 20 MiB and 100 files in all, a
 README.md (secret-scanned), else EVIDENCE_NOT_ALLOWED naming the file. Its only parent must be
 the tip (HEAD_MOVED), so a recapture keeps earlier links working. The journal keeps it under the
 issue.
+
+## Reviews
+
+review-record {branch, head, lanes} keeps the review of one exact head in one repository: each lane
+is {lane, model, effort, verdict: pass|fail, fixed?, deferred?}, lane, model and effort one line of
+at most 100 characters each, and a lane once whatever its case (LANE_REPEATED). The record passes
+only when every lane passes, and a passing record needs a lane other than self or self-review
+(REVIEW_NOT_INDEPENDENT). Recording the same head again replaces it; a later commit has none.
+factory/review is published by that rule, whatever verdict a record stores. review-get {head} reads
+it (NOT_FOUND when none); a lane whose adapter sets review_source = "gateway" reads it at
+lane-enqueue and before it validates. Each push of that head through branch-push publishes it as the
+factory/review check. The verdicts are the caller's own report of its reviewers: bound to the head,
+not proven.
 
 ## Claims
 

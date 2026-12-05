@@ -50,6 +50,7 @@ EVERY = sorted(
         "owner_queue",
         "plan_list",
         "pr_preview",
+        "review_record",
     ]
 )
 #: What the factory host serves: every command, and the two every built host has.
