@@ -95,10 +95,12 @@ max_timeout_seconds = 21600
 max_bytes = 104857600
 
 # Values run-start refuses with SECRET_IN_INPUT before writing a step anywhere: the shapes of
-# GitHub, npm and AWS credentials and private keys. They detect; they do not guarantee.
+# GitHub, npm and AWS credentials and private keys. They detect; they do not guarantee. GitHub's
+# stateless installation token is ghs_ and a JWT, with two dots, so it has its own pattern.
 [plugins.loamos.config]
 secret_patterns = [
   "gh[pousr]_[A-Za-z0-9]{36,}",
+  "ghs_[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]+",
   "github_pat_[A-Za-z0-9_]{22,}",
   "npm_[A-Za-z0-9]{36}",
   "AKIA[0-9A-Z]{16}",

@@ -188,6 +188,39 @@ mod tests {
     }
 
     #[test]
+    fn a_stateless_installation_token_is_masked_whole() {
+        // GitHub's stateless installation token is ghs_ and a JWT of about 520 characters, with
+        // two dots, underscores and dashes. The earlier pattern asked for 36 alphanumerics
+        // after the prefix and a closing \b, so the underscore after the app id ended it.
+        let token = format!(
+            "ghs_1234567_eyJ{}.eyJ{}.{}",
+            "A".repeat(60),
+            "b_".repeat(150),
+            "c-d".repeat(45)
+        );
+        // Bare, nothing else masked it, and the whole token was stored.
+        let (text, counts) = hygiene().mask(&format!("GH_TOKEN {token} then more."));
+        assert_eq!(text, "GH_TOKEN [REDACTED:github-token] then more.");
+        assert_eq!(counts.0.get("github-token"), Some(&1));
+        // In a remote URL, the credential-assignment rule took the host and path with it.
+        let (text, _) = hygiene().mask(&format!(
+            "https://x-access-token:{token}@github.com/o/r.git"
+        ));
+        assert_eq!(
+            text,
+            "https://x-access-token:[REDACTED:github-token]@github.com/o/r.git"
+        );
+    }
+
+    #[test]
+    fn a_name_with_a_token_prefix_and_no_dots_is_kept() {
+        let name = "ghp_build-and-release-notes-for-the-gateway-example";
+        let (text, counts) = hygiene().mask(&format!("see {name}."));
+        assert_eq!(text, format!("see {name}."));
+        assert!(counts.0.is_empty());
+    }
+
+    #[test]
     fn a_pack_that_does_not_compile_is_refused() {
         let bad = "[[pattern]]\nkind = \"x\"\nregex = '('\n";
         assert!(Hygiene::parse(bad).is_err());

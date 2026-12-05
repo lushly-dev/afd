@@ -467,3 +467,39 @@ async fn the_hosts_own_calls_go_through_the_registry_as_a_service() {
         "{entry}"
     );
 }
+
+/// The example's `secret_patterns`, compiled as `run-start` compiles them.
+fn example_secret_rules() -> Vec<regex::Regex> {
+    let list = EXAMPLE
+        .split("\nsecret_patterns = [\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n]").next())
+        .expect("the example sets secret_patterns");
+    list.lines()
+        .map(|line| {
+            // A TOML basic string without escapes reads as a JSON string.
+            let quoted = line.trim().trim_end_matches(',');
+            let pattern: String = serde_json::from_str(quoted).expect("a quoted pattern");
+            regex::Regex::new(&pattern).expect("a regular expression")
+        })
+        .collect()
+}
+
+#[test]
+fn the_example_refuses_a_stateless_installation_token_and_not_a_name_like_one() {
+    // GitHub's stateless installation token is ghs_ and a JWT of about 520 characters, with
+    // two dots, underscores and dashes; 36 alphanumerics after the prefix missed it.
+    let rules = example_secret_rules();
+    let token = format!(
+        "ghs_1234567_eyJ{}.eyJ{}.{}",
+        "A".repeat(60),
+        "b_".repeat(150),
+        "c-d".repeat(45)
+    );
+    let url = format!("https://x-access-token:{token}@github.com/o/r.git");
+    assert!(rules.iter().any(|rule| rule.is_match(&url)), "{url}");
+    let classic = format!("ghp_{}", "a1".repeat(18));
+    assert!(rules.iter().any(|rule| rule.is_match(&classic)));
+    let name = "ghp_build-and-release-notes-for-the-gateway-example";
+    assert!(!rules.iter().any(|rule| rule.is_match(name)), "{name}");
+}
