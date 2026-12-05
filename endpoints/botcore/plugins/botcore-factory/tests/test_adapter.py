@@ -185,6 +185,8 @@ def test_every_key_of_the_proposal_parses():
         ({"slot_clean_paths": ["foo/.git/objects"]}, r"\.git"),
         ({"slot_clean_paths": ["foundations/specimen\x00/target"]}, "NUL"),
         ({"slot_clean_paths": ["foundations/specimen/**/target"]}, "not globs"),
+        ({"trusted_authors": "/etc/trusted-authors.json"}, "inside the repository"),
+        ({"trusted_authors": "../trusted-authors.json"}, "inside the repository"),
         ({"trend_issue": 0}, "greater than 0"),
         ({"base_branch": "main; rm -rf"}, "pattern"),
         ({"unknown": True}, "Extra inputs"),
@@ -200,3 +202,22 @@ def test_the_plugin_takes_its_validated_config():
     assert plugin.config_schema() is FactoryConfig
     plugin.configure({"labels": "labels.json"})
     assert plugin._config.labels == "labels.json"
+
+
+def test_afd_names_its_trusted_authors_and_a_repair_may_not_change_them():
+    """AFD has the author rule (#4149): the adapter names the list, the list is there, and a
+    repair may change neither the list nor the script that runs the rule. A repository that
+    names no list has none."""
+    config = load_config(workspace=REPO_ROOT, discovered_plugins={"factory": FactoryPlugin()})
+    adapter = config.plugins["factory"]
+    assert adapter.trusted_authors == "scripts/policy/trusted-authors.json"
+    assert (REPO_ROOT / adapter.trusted_authors).is_file()
+    for path in (
+        adapter.trusted_authors,
+        ".github/labels.json",
+        "scripts/issue-labels.mjs",
+        "endpoints/botcore/plugins/botcore-factory/src/botcore_factory/labels.py",
+        "endpoints/botcore/plugins/botcore-factory/src/botcore_factory/gateway/service.py",
+    ):
+        assert matches(path, adapter.gate_paths), path
+    assert FactoryConfig().trusted_authors is None

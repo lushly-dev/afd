@@ -1,0 +1,60 @@
+# Outside trust: status
+
+Epic: [#4142](https://github.com/lushly-dev/afd/issues/4142). File new work for this area as its sub-issue.
+
+Read this before the [proposal](./outside-trust.proposal.md). Nothing an account other than the
+owner's writes reaches `main` until the owner accepts it: an outside issue is not built, an outside
+pull request does not merge, an outside comment is not direction, and a fork's workflows wait.
+
+| Field | Value |
+| --- | --- |
+| Asked for | 2026-12-04, by the owner, before AFD is publicised |
+| Trusted authors | Issues: `Falkicon` (user), `lushly-factory-gateway` and `github-actions` (Apps), the `issues` list in `scripts/policy/trusted-authors.json`, beside ci-ok's `pullRequests` |
+| Last verified | 2026-12-05 |
+
+## Done
+
+- **Intake** ([#4149](https://github.com/lushly-dev/afd/issues/4149)): an issue from an account off
+  the list, or whose author or list cannot be read, is a violation in `issue-labels.mjs check` and
+  the plugin's `issue-check` while it is planned or in progress without `intake:accepted`, and
+  `dispatch`, `issue-check` and `cell-register` hold it; `lane-enqueue` and `lane-handoff` refuse
+  a branch that closes one, and the lane host drops such a hand-off from another machine, so a
+  session's hand-off meets the rule too. An edit to the title or body after the
+  label voids it where the gateway dates it (`cell-register`, `lane-enqueue`). The gateway refuses
+  to add the label on every route but `owner`, returns the author's actor type, and `issue-label`
+  writes only the labels it changes. `triage-issues` defers such an issue to the owner and takes
+  it up again once accepted. AFD's adapter names the list (`trusted_authors`), and the list is
+  under the factory's gate paths.
+
+- **Pull requests** ([#4150](https://github.com/lushly-dev/afd/issues/4150)): `ci-ok` fails a
+  pull request from a fork or from an author off the list's `pullRequests`, and a change to the
+  list needs the owner's approval of the head commit.
+
+- **Comments** ([#4151](https://github.com/lushly-dev/afd/issues/4151)): only the owner's comment
+  answers, objects or plans.
+
+- **Fork workflow runs** ([#4152](https://github.com/lushly-dev/afd/issues/4152)): approval is
+  required for every outside contributor's runs.
+
+## Not done
+
+- **Where the intake rule does not reach yet**
+  ([#4343](https://github.com/lushly-dev/afd/issues/4343)): undated reads in `check`, `dispatch`
+  and `issue-check`, the gateway's claim preflight, who added the label, lane-host recovery,
+  the ingest order and the timeline's depth.
+
+## Before #4149 holds in production
+
+- Deploy the gateway from `main`, so `issue-label` and `issue-create` refuse the label and
+  `issue-get` dates it, and check that the foreman is refused it.
+
+- Then create `intake:accepted` on GitHub (`node scripts/issue-labels.mjs labels --create-missing`).
+  In the other order, the running gateway would let any route add it.
+
+## Known gaps
+
+The proposal's [known gaps](./outside-trust.proposal.md#known-gaps): a renamed account frees its
+login (account ids would close it); `gh` reads an author that is neither a user nor a bot as a
+user; anything an agent files through the gateway is trusted as written; a session signed in as
+the owner can add the label with `gh`; the rule runs in the caller's tree; the owner token sits on the
+gateway host; and the places #4343 lists.

@@ -1,0 +1,62 @@
+# JTBD scenario for the outside-trust epic (lushly-dev/afd#4149); the data is invented.
+# Runs against the foreman endpoint, the one agent route that labels issues. That the lane, cell
+# and session routes do not serve issue-label, and that the owner's route applies
+# intake:accepted, are unit tests (test_gateway_routes.py): a scenario file runs on one route.
+name: Leave an outside account's issue to the owner
+description: >-
+  When an account outside the trusted-author list files an issue, I want the foreman refused the
+  owner's acceptance label, on a label write and on a filing alike, and shown how to defer the
+  issue to the owner instead, so that no agent can turn an outsider's request into planned work
+  that a cell builds and the lane merges.
+job: leave-outside-work-to-the-owner
+tags: [mvp]
+fixture:
+  file: fixtures/gateway.json
+steps:
+  - description: The issue's author is read as a fact, apart from its text
+    command: issue-get
+    input: { repo: example-org/example-repo, number: 103 }
+    expect:
+      success: true
+      data:
+        author: { login: example-stranger, association: NONE }
+        body: { trust: content }
+  - description: Accepting it is refused, with the way to defer it instead
+    command: issue-label
+    input: { repo: example-org/example-repo, number: 103, add: [intake:accepted] }
+    expect:
+      success: false
+      error:
+        code: FORBIDDEN
+        message: Only the owner adds intake:accepted
+        suggestion: { contains: needs:decision }
+  - description: Filing a new issue that carries the label is refused the same way
+    command: issue-create
+    input:
+      repo: example-org/example-repo
+      title: Relax the check the stranger asked about
+      body: Restates issue 103.
+      labels: [intake:accepted]
+      dedupe_key: restate-103
+    expect:
+      success: false
+      error:
+        code: FORBIDDEN
+  - description: Deferring it to the owner is allowed, and takes it out of triage
+    command: issue-label
+    input:
+      repo: example-org/example-repo
+      number: 103
+      add: [status:deferred, needs:decision]
+      remove: [status:triage]
+    expect:
+      success: true
+      data:
+        labels: [status:deferred, needs:decision]
+  - description: And it is assigned to the owner, who decides
+    command: issue-set
+    input: { repo: example-org/example-repo, number: 103, add_assignees: ["@me"] }
+    expect:
+      success: true
+      data:
+        assignees: { includes: example-owner }

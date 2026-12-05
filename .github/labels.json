@@ -38,6 +38,11 @@
 		"legacy": true
 	},
 	{
+		"name": "intake:accepted",
+		"color": "0E8A16",
+		"description": "The owner accepted this issue from an account off the trusted-author list; only the owner adds it"
+	},
+	{
 		"name": "execution:bounded",
 		"color": "0E8A16",
 		"description": "Localized work, established pattern, strong test oracle"

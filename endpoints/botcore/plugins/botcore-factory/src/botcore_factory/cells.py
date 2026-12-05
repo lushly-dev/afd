@@ -30,7 +30,14 @@ from botcore_factory.claims import (
 )
 from botcore_factory.events import answer, emit
 from botcore_factory.intake import Backlog, not_dispatchable_reasons, read_backlog
-from botcore_factory.labels import IN_PROGRESS, NEEDS_DECISION, NOT_PLANNABLE, PLANNED, TRIAGE
+from botcore_factory.labels import (
+    ACCEPTED,
+    IN_PROGRESS,
+    NEEDS_DECISION,
+    NOT_PLANNABLE,
+    PLANNED,
+    TRIAGE,
+)
 from botcore_factory.lane_base import MERGE_QUEUED, counted_ejections
 from botcore_factory.lock import HostLock
 from botcore_factory.runtime import EXTERNAL, RETRY, STOP, Factory, Refusal, call, fix_input
@@ -408,8 +415,12 @@ def _check_issues(
             raise Refusal(
                 "NOT_DISPATCHABLE",
                 f"Issue #{number} cannot be taken: {'; '.join(reasons)}",
-                "Run triage-issues to plan it (one execution profile, no open owner question), "
-                "or take an issue from issue-check's dispatchable list",
+                "Leave it to the owner: only the owner adds intake:accepted, after reading the "
+                "issue as it now stands. Defer it with needs:decision, assigned to the owner, and "
+                "take another issue from issue-check's dispatchable list"
+                if any(ACCEPTED in reason for reason in reasons)
+                else "Run triage-issues to plan it (one execution profile, no open owner "
+                "question), or take an issue from issue-check's dispatchable list",
                 recovery=call("issue-check"),
                 reasons=reasons,
             )

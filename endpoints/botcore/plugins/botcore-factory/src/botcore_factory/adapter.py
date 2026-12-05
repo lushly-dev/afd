@@ -2,7 +2,8 @@
 
 Botcore validates ``[tool.botcore.plugins.factory]`` in ``pyproject.toml`` or
 ``[plugins.factory]`` in ``botcore.toml`` against ``FactoryConfig`` and hands the result to the
-plugin. Commands are argument lists, never shell strings. Intake reads ``labels``; enqueue reads
+plugin. Commands are argument lists, never shell strings. Intake reads ``labels`` and
+``trusted_authors`` (a repository that names no list has no author rule); enqueue reads
 ``prequeue`` (named stages), ``review_evidence`` (``{head}`` stands for the head being enqueued,
 ``{worktree}`` for the cell's worktree; the lane runs it again from its ``review`` slot at the
 base before each validation, and that run binds; with ``review_source = "gateway"`` both
@@ -155,6 +156,15 @@ class FactoryConfig(BaseModel):
     labels: str | None = Field(
         default=None,
         description="The label definitions file intake reads (AFD: .github/labels.json)",
+    )
+    trusted_authors: str | None = Field(
+        default=None,
+        description=(
+            "The accounts whose issues intake trusts as written (AFD: "
+            "scripts/policy/trusted-authors.json). Unset, there is no author rule; set, an issue "
+            "from any other account, or one whose author or list cannot be read, is not "
+            "dispatchable until the owner adds intake:accepted"
+        ),
     )
     validate_command: Argv | None = Field(
         default=None, alias="validate", description="The full validation of a branch"
@@ -347,6 +357,11 @@ class FactoryConfig(BaseModel):
     @classmethod
     def _labels_inside(cls, value: str | None) -> str | None:
         return None if value is None else _relative(value, "labels")
+
+    @field_validator("trusted_authors")
+    @classmethod
+    def _trusted_authors_inside(cls, value: str | None) -> str | None:
+        return None if value is None else _relative(value, "trusted_authors")
 
     @field_validator("machine_verify_record")
     @classmethod

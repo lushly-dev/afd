@@ -1,0 +1,39 @@
+# JTBD scenario for the outside-trust epic (lushly-dev/afd#4149); the data is invented.
+# Checked, not run: the factory's scenario runner gives every job one example repository, whose
+# adapter names no trusted-author list, so its jobs have no author rule. The plugin's
+# tests/test_labels.py (test_the_hold_outside_work_job_s_fixture_gives_the_job_s_answers) runs the
+# rule on this fixture, with a list naming example-owner, and checks the answers below.
+name: Hold an outside account's issue until the owner accepts it
+description: >-
+  When an issue filed by an account outside the trusted-author list has been planned, I want the
+  intake check to name it and the account, and no cell able to take it until the owner adds
+  intake:accepted, so that the factory builds only what the owner wrote or accepted.
+job: hold-outside-work
+tags: [slice]
+fixture:
+  file: fixtures/outside-issue.json
+steps:
+  - description: The check names the outside issue and the account, and leaves it out of dispatch
+    command: issue-check
+    expect:
+      success: true
+      data:
+        violations:
+          - { number: 302, rule: { contains: outside account user example-stranger } }
+        dispatchable: [301, 303]
+  - description: A cell cannot take it, and is told to look at the check
+    command: cell-register
+    input: { branch: fix/stranger-request, issues: [302], route: sol/high }
+    expect:
+      success: false
+      error:
+        code: NOT_DISPATCHABLE
+        message: intake:accepted
+        recovery: { kind: call, command: issue-check }
+  - description: The one the owner accepted is taken like any other
+    command: cell-register
+    input: { branch: fix/accepted-request, issues: [303], route: sol/high }
+    expect:
+      success: true
+      data:
+        cell: { issues: [303] }
