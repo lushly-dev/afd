@@ -29,6 +29,20 @@ plugin's tests.
 
 The queue, validation, base moves, merges, ejections and repairs.
 
+#### lane-prioritize puts one branch first without dropping anyone, 2026-12-05
+
+Pull request [#4330](https://github.com/lushly-dev/afd/pull/4330).
+The owner needed two branches for Loam OS M1's exit (#2925) validated next, and the lane had no
+way to reorder short of dropping other sessions' entries. `lane-prioritize {branch, reason,
+session?}` moves a queued branch ahead of every branch still waiting its turn and behind every
+branch under way (`lane_base.priority_index`: validating, validated, merging, merge-queued, or
+queued again with its pull request open), so no validation stops and no merge order changes. A
+branch held `queue-full` is admitted there when `lane.queueMax` has room; with the queue full it
+goes first among the held, marked `prioritized`, and `queue_held` admits it at the front when
+room opens. It never exceeds the cap. A move is recorded as `prioritized` (records `SCHEMA` 7).
+Who may call it is as for `lane-drop`: the owner, or the foreman holding the lease; the
+`factory-cell` host and no gateway route serve it. Job 25 and `test_lane_priority.py` cover it.
+
 #### A closing keyword in the body's prose is refused before the branch queues, 2026-12-03
 
 Pull request [#4067](https://github.com/lushly-dev/afd/pull/4067), for [#4034](https://github.com/lushly-dev/afd/issues/4034), found in the Phase 1 measured run:

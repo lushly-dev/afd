@@ -16,7 +16,7 @@ and `catalog` for the inputs. They have no time limit, and exit 1 on a refusal.
 
 One foreman per lane. Pass your own `session` (your T3 Code thread id) to `cell_register`,
 `lane_wait(consumer="foreman")`, `dial_set`, `ejection_excuse`, `gate_allow`, `cell_park`,
-`lane_drop` and `lane_revert`:
+`lane_drop`, `lane_prioritize` and `lane_revert`:
 the first takes the lane's lease and each renews it for `foreman.leaseMinutes` (waiting renews
 it too). Each checks the session again inside the change it makes, and a wait checks it again
 before it is given events, so a session that lost the lane meanwhile changes nothing and its
@@ -435,6 +435,20 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
   merged, where dropping it would lose its landing record: wait, or remove it from the queue /
   disable auto-merge on GitHub, `lane_resume` a paused lane and wait for its `ejected` event
   first).
+- `lane_prioritize(branch, reason, session?)` -> `prioritized`, `branch`, `by` (the session, or
+  `owner`), `from`, `to` (1-based positions), `fromList`, `toList` (`queue` or `held`): moves a
+  branch to the front so it is the next one validated, without dropping anyone. It goes ahead of
+  every branch still waiting its turn and behind every branch under way (validating, validated,
+  `merging`, `merge-queued`, or queued again with its pull request open), so no validation is
+  stopped and no merge order changes. A branch held `queue-full` is admitted at the front when
+  `lane.queueMax` leaves room; with the queue full it goes first among the held branches, marked
+  `prioritized`, and the lane admits it first, at the front, when room opens: never past
+  `lane.queueMax`. Records `prioritized`. Who may call it is as for `lane_drop`: the foreman
+  names its `session`, the owner names none; served on `factory` only, never `factory-cell`, and
+  no gateway route serves it. Refuses `VALIDATION_ERROR`, `FOREMAN_STALE`, `FOREMAN_BUSY`,
+  `FOREMAN_LOST`, `NOT_FOUND`, `ALREADY_AT_FRONT`, `ENTRY_MERGING`, `ENTRY_UNDER_WAY` and
+  `HELD_FOR_OWNER` (held for `gate-change`, `measure-change` or an experience review: the owner's
+  decision releases it).
 - `plan_list()` -> `plans[] {id, provider, used, elapsed, room, left, pace, daysToReset,
   aboveCeiling, resetsAt, stale?}`, every weekly window but Claude's Fable window, which only
   Fable draws on (a cache's provider is its `driver`, so every Claude instance counts as Claude;

@@ -22,6 +22,7 @@ from botcore_factory import (
     events,
     foreman,
     intake,
+    lane_priority,
     lane_process,
     queue,
     status,
@@ -71,6 +72,8 @@ POLICIES: dict[str, CommandPolicy] = {
     "cell_attach": CommandPolicy(("history-write",)),
     "gate_allow": CommandPolicy(("history-write",)),
     "lane_drop": CommandPolicy(("subprocess", "service", "history-write"), GIT),
+    # Reorders the lane's queue in its state; reads and writes nothing else.
+    "lane_prioritize": CommandPolicy(("history-write",)),
     # Reads T3 Code's usage caches on this machine.
     "plan_list": CommandPolicy(("inspect",)),
     # Local Trunk: read-only merge check against the trunk tip and indexed change record read.
@@ -349,10 +352,47 @@ def make_commands(get: Callable[[], Factory]) -> list[Callable[..., Any]]:
         lane_resume,
         cell_attach,
         lane_drop,
+        *_make_priority_commands(get),
         gate_allow,
         plan_list,
         *_make_trunk_commands(get),
     ]
+
+
+def _make_priority_commands(get: Callable[[], Factory]) -> list[Callable[..., Any]]:
+    run = executor()
+
+    async def lane_prioritize(
+        branch: str, reason: str, session: str | None = None
+    ) -> CommandResult[Any]:
+        """Move a queued or held branch to the front of the lane's queue, so it is the next one
+        validated: ahead of every branch still waiting its turn, behind every branch under way
+        (validating, validated, merging, or queued again with its PR open), so no validation is
+        stopped and no merge order changes. A branch held queue-full is admitted there when
+        lane.queueMax leaves room, else goes first among the held branches and is admitted
+        there when room opens. Refuses a branch merging, under way, held for the owner, or
+        already at the front.
+
+        Args:
+            branch: The queued or held branch, as lane-status lists it.
+            reason: Why it goes first (the decision it serves), recorded with the move.
+            session: The foreman's own session (its T3 Code thread id); the owner names none.
+        """
+
+        def body() -> CommandResult[Any]:
+            guard = foreman.acting(get(), session, lane_priority.COMMAND, True)
+            data = lane_priority.prioritize(get(), branch, reason, session or "owner", guard)
+            return success(
+                data,
+                reasoning=(
+                    f"{branch} moved from {data['fromList']} position {data['from']} to "
+                    f"{data['toList']} position {data['to']}"
+                ),
+            )
+
+        return await run(body)
+
+    return [lane_prioritize]
 
 
 def _make_review_commands(get: Callable[[], Factory]) -> list[Callable[..., Any]]:
