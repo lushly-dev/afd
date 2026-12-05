@@ -435,6 +435,16 @@
 						"type": "string",
 						"pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"
 					}
+				},
+				"optional": {
+					"description": "Keys of input a held call may leave out (N6): the preview's input then leaves out each one the call does not give. Each is a key of input, listed once, and at least one key of input stays required; the reader refuses any other list. Mark a key optional only when the preview read without it shows exactly what the command does without it. A reader older than N6 refuses this key, so upgrade Loam (its desktop, CLI and web shell) before deploying a manifest or projection that uses it.",
+					"type": "array",
+					"minItems": 1,
+					"maxItems": 16,
+					"items": {
+						"type": "string",
+						"pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"
+					}
 				}
 			},
 			"required": ["command", "input"],

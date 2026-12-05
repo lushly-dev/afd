@@ -6,6 +6,7 @@
  * refusal mapping (`refusals.ts`) only when a projection is refused (#3143); `readProjection` maps it at once.
  */
 
+import { optionalRefusals } from './approvals-rules.js';
 import { keyOf } from './pointers.js';
 import { PACK_ID_PATTERN, PACK_SEMVER_PATTERN } from './read-pack.js';
 import type { DeploymentRefusal, ProjectionRead, ProjectionV5 } from './types.js';
@@ -211,6 +212,16 @@ export function checkProjection(json: unknown): ProjectionRead | ProjectionSchem
 			});
 		}
 		seen.add(app.instance);
+		// N6: a preview's `optional`, as the deployment's reader refuses it, so the kernel never reads part of one.
+		const commands = (app as { commands?: Record<string, { preview?: unknown } | undefined> })
+			.commands;
+		for (const [name, command] of Object.entries(commands ?? {})) {
+			const preview = command?.preview as Parameters<typeof optionalRefusals>[1] | undefined;
+			if (!preview?.optional) continue;
+			optionalRefusals(name, preview, (code, pointer, message, suggestion) => {
+				refusals.push({ code, key: keyOf(`/apps/${index}${pointer}`), message, suggestion });
+			});
+		}
 	});
 	return refusals.length > 0
 		? { ok: false, refusals, warnings: [] }

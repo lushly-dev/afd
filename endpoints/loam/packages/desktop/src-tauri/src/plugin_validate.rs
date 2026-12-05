@@ -8,7 +8,9 @@
 //! (Unicode 18.0 in Rust 1.100.0, verified by `char::UNICODE_VERSION` in unit tests) together with
 //! `icu_normalizer` NFC/NFKC and `icu_properties` GeneralCategory (`Cc`, `Cf`, `L`, `N`).
 use crate::js_json::{self, Json};
-use crate::plugin_manifest::{Approvals, AuthMode, PluginManifest, app_id, holds_null, plugin_id};
+use crate::plugin_manifest::{
+    Approvals, AuthMode, PluginManifest, app_id, holds_null, optional_faults, plugin_id,
+};
 use crate::plugin_schema::{
     format_key, valid_artifact_basename, valid_homepage, valid_semver, validate_schema_json,
 };
@@ -467,6 +469,26 @@ pub fn validate_plugin_manifest(
                     format!("{cmd_key}.preview.command"),
                     "bundle",
                     "preview cannot name the command itself",
+                ));
+            }
+        }
+        // N6: a preview's `optional` lists keys of its own `input`, each once (`approvals-rules.ts`).
+        for (cmd_name, ov) in commands.into_iter().flat_map(|map| map.iter()) {
+            let Some(preview) = &ov.preview else { continue };
+            let Some(optional) = &preview.optional else {
+                continue;
+            };
+            let cmd_key = format_key("engine.mount.commands", cmd_name);
+            for (index, message) in optional_faults(&preview.input, optional) {
+                let key = match index {
+                    Some(index) => format!("{cmd_key}.preview.optional[{index}]"),
+                    None => format!("{cmd_key}.preview.optional"),
+                };
+                refusals.push(ValidationRefusal::new(
+                    DEPLOYMENT_PREVIEW_INVALID,
+                    key,
+                    "bundle",
+                    message,
                 ));
             }
         }

@@ -285,6 +285,134 @@
 		]
 	},
 	{
+		"name": "a preview that gains a key a call may leave out (N6)",
+		"previous": {
+			"authMode": "approver",
+			"labels": "whole",
+			"approvals": "shell",
+			"views": false,
+			"expose": ["agent", "palette"],
+			"commands": [
+				{
+					"name": "mail-replyset-send",
+					"expose": [],
+					"effects": [],
+					"destructive": false,
+					"preview": {
+						"command": "mail-replyset-send",
+						"previewCommand": "mail-replyset-preview",
+						"input": ["replyset", "revision"]
+					}
+				}
+			],
+			"previews": [
+				{
+					"command": "mail-replyset-send",
+					"previewCommand": "mail-replyset-preview",
+					"input": ["replyset", "revision"]
+				}
+			],
+			"exposedCommands": []
+		},
+		"new": {
+			"authMode": "approver",
+			"labels": "whole",
+			"approvals": "shell",
+			"views": false,
+			"expose": ["agent", "palette"],
+			"commands": [
+				{
+					"name": "mail-replyset-send",
+					"expose": [],
+					"effects": [],
+					"destructive": false,
+					"preview": {
+						"command": "mail-replyset-send",
+						"previewCommand": "mail-replyset-preview",
+						"input": ["replyset", "revision", "replies"],
+						"optional": ["replies"]
+					}
+				}
+			],
+			"previews": [
+				{
+					"command": "mail-replyset-send",
+					"previewCommand": "mail-replyset-preview",
+					"input": ["replyset", "revision", "replies"],
+					"optional": ["replies"]
+				}
+			],
+			"exposedCommands": []
+		},
+		"changes": [
+			"Command mail-replyset-send: not exposed; previewed by mail-replyset-preview (replyset, revision) → not exposed; previewed by mail-replyset-preview (replyset, revision, optional replies)"
+		]
+	},
+	{
+		"name": "a preview whose input is unchanged and gains only an optional key (N6)",
+		"previous": {
+			"authMode": "approver",
+			"labels": "whole",
+			"approvals": "shell",
+			"views": false,
+			"expose": ["agent", "palette"],
+			"commands": [
+				{
+					"name": "mail-replyset-send",
+					"expose": [],
+					"effects": [],
+					"destructive": false,
+					"preview": {
+						"command": "mail-replyset-send",
+						"previewCommand": "mail-replyset-preview",
+						"input": ["replyset", "revision", "replies"]
+					}
+				}
+			],
+			"previews": [
+				{
+					"command": "mail-replyset-send",
+					"previewCommand": "mail-replyset-preview",
+					"input": ["replyset", "revision", "replies"]
+				}
+			],
+			"exposedCommands": []
+		},
+		"new": {
+			"authMode": "approver",
+			"labels": "whole",
+			"approvals": "shell",
+			"views": false,
+			"expose": ["agent", "palette"],
+			"commands": [
+				{
+					"name": "mail-replyset-send",
+					"expose": [],
+					"effects": [],
+					"destructive": false,
+					"preview": {
+						"command": "mail-replyset-send",
+						"previewCommand": "mail-replyset-preview",
+						"input": ["replyset", "revision", "replies"],
+						"optional": ["replies"]
+					}
+				}
+			],
+			"previews": [
+				{
+					"command": "mail-replyset-send",
+					"previewCommand": "mail-replyset-preview",
+					"input": ["replyset", "revision", "replies"],
+					"optional": ["replies"]
+				}
+			],
+			"exposedCommands": []
+		},
+		"changes": [
+			"Command mail-replyset-send: not exposed; previewed by mail-replyset-preview (replyset, revision, replies) → not exposed; previewed by mail-replyset-preview (replyset, revision, optional replies)"
+		]
+	},
+	{
 		"name": "an unchanged policy",
 		"previous": {
 			"authMode": "agent",

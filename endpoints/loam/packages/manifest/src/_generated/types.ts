@@ -2068,6 +2068,114 @@ export interface ProjectionV2 {
 								string,
 								string
 						  ];
+					/**
+					 * @minItems 1
+					 * @maxItems 16
+					 */
+					optional?:
+						| [string]
+						| [string, string]
+						| [string, string, string]
+						| [string, string, string, string]
+						| [string, string, string, string, string]
+						| [string, string, string, string, string, string]
+						| [string, string, string, string, string, string, string]
+						| [string, string, string, string, string, string, string, string]
+						| [string, string, string, string, string, string, string, string, string]
+						| [string, string, string, string, string, string, string, string, string, string]
+						| [
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string
+						  ]
+						| [
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string
+						  ]
+						| [
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string
+						  ]
+						| [
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string
+						  ]
+						| [
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string
+						  ]
+						| [
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string
+						  ];
 				};
 			};
 		};
@@ -2244,6 +2352,114 @@ export interface ProjectionV3 {
 					 * @maxItems 16
 					 */
 					input:
+						| [string]
+						| [string, string]
+						| [string, string, string]
+						| [string, string, string, string]
+						| [string, string, string, string, string]
+						| [string, string, string, string, string, string]
+						| [string, string, string, string, string, string, string]
+						| [string, string, string, string, string, string, string, string]
+						| [string, string, string, string, string, string, string, string, string]
+						| [string, string, string, string, string, string, string, string, string, string]
+						| [
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string
+						  ]
+						| [
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string
+						  ]
+						| [
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string
+						  ]
+						| [
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string
+						  ]
+						| [
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string
+						  ]
+						| [
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string
+						  ];
+					/**
+					 * @minItems 1
+					 * @maxItems 16
+					 */
+					optional?:
 						| [string]
 						| [string, string]
 						| [string, string, string]
@@ -2585,6 +2801,114 @@ export interface DeploymentV4 {
 									string,
 									string
 							  ];
+						/**
+						 * @minItems 1
+						 * @maxItems 16
+						 */
+						optional?:
+							| [string]
+							| [string, string]
+							| [string, string, string]
+							| [string, string, string, string]
+							| [string, string, string, string, string]
+							| [string, string, string, string, string, string]
+							| [string, string, string, string, string, string, string]
+							| [string, string, string, string, string, string, string, string]
+							| [string, string, string, string, string, string, string, string, string]
+							| [string, string, string, string, string, string, string, string, string, string]
+							| [
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string
+							  ]
+							| [
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string
+							  ]
+							| [
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string
+							  ]
+							| [
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string
+							  ]
+							| [
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string
+							  ]
+							| [
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string
+							  ];
 					};
 				};
 			};
@@ -2671,6 +2995,114 @@ export interface ProjectionV4 {
 					 * @maxItems 16
 					 */
 					input:
+						| [string]
+						| [string, string]
+						| [string, string, string]
+						| [string, string, string, string]
+						| [string, string, string, string, string]
+						| [string, string, string, string, string, string]
+						| [string, string, string, string, string, string, string]
+						| [string, string, string, string, string, string, string, string]
+						| [string, string, string, string, string, string, string, string, string]
+						| [string, string, string, string, string, string, string, string, string, string]
+						| [
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string
+						  ]
+						| [
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string
+						  ]
+						| [
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string
+						  ]
+						| [
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string
+						  ]
+						| [
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string
+						  ]
+						| [
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string,
+								string
+						  ];
+					/**
+					 * @minItems 1
+					 * @maxItems 16
+					 */
+					optional?:
 						| [string]
 						| [string, string]
 						| [string, string, string]
@@ -3012,6 +3444,114 @@ export interface DeploymentV5 {
 									string,
 									string
 							  ];
+						/**
+						 * @minItems 1
+						 * @maxItems 16
+						 */
+						optional?:
+							| [string]
+							| [string, string]
+							| [string, string, string]
+							| [string, string, string, string]
+							| [string, string, string, string, string]
+							| [string, string, string, string, string, string]
+							| [string, string, string, string, string, string, string]
+							| [string, string, string, string, string, string, string, string]
+							| [string, string, string, string, string, string, string, string, string]
+							| [string, string, string, string, string, string, string, string, string, string]
+							| [
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string
+							  ]
+							| [
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string
+							  ]
+							| [
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string
+							  ]
+							| [
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string
+							  ]
+							| [
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string
+							  ]
+							| [
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string
+							  ];
 					};
 				};
 			};
@@ -3112,6 +3652,11 @@ export interface ProjectionV5 {
 					 * @maxItems 16
 					 */
 					input: [string, ...string[]];
+					/**
+					 * @minItems 1
+					 * @maxItems 16
+					 */
+					optional?: [string, ...string[]];
 				};
 			};
 		};
@@ -3642,6 +4187,114 @@ export interface PluginManifestV1 {
 						 * @maxItems 16
 						 */
 						input:
+							| [string]
+							| [string, string]
+							| [string, string, string]
+							| [string, string, string, string]
+							| [string, string, string, string, string]
+							| [string, string, string, string, string, string]
+							| [string, string, string, string, string, string, string]
+							| [string, string, string, string, string, string, string, string]
+							| [string, string, string, string, string, string, string, string, string]
+							| [string, string, string, string, string, string, string, string, string, string]
+							| [
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string
+							  ]
+							| [
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string
+							  ]
+							| [
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string
+							  ]
+							| [
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string
+							  ]
+							| [
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string
+							  ]
+							| [
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string
+							  ];
+						/**
+						 * @minItems 1
+						 * @maxItems 16
+						 */
+						optional?:
 							| [string]
 							| [string, string]
 							| [string, string, string]

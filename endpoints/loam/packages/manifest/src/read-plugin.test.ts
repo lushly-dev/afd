@@ -19,7 +19,8 @@ interface Case {
 	patch: Json;
 }
 interface Refused extends Case {
-	refusals: { code: string; key: string }[];
+	/** A `message` given is pinned: Rust's reader gives it word for word too. */
+	refusals: { code: string; key: string; message?: string }[];
 }
 interface AppCase extends Refused {
 	apps: Record<string, Pick<ManifestV2, 'plugin' | 'mount'>>;
@@ -60,6 +61,11 @@ describe('readPluginManifest (P5-S9-2, the manifest alone)', () => {
 			expect(read.ok).toBe(false);
 			if (read.ok) return;
 			expect(sorted(read.refusals)).toEqual(sorted(entry.refusals));
+			for (const { code, key, message } of entry.refusals) {
+				if (message === undefined) continue;
+				const given = read.refusals.find((each) => each.code === code && each.key === key);
+				expect(given?.message).toBe(message);
+			}
 			for (const refusal of read.refusals) {
 				expect(refusal.message).not.toBe('');
 				expect(refusal.suggestion).not.toBe('');

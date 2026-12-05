@@ -311,6 +311,15 @@
 			: 'exposed nowhere';
 	}
 
+	// A preview's keys as consent reads them (`preview_keys`): `input` in order, each key a call may leave out (N6)
+	// marked `optional`.
+	function previewKeys(preview) {
+		const optional = preview.optional || [];
+		return (preview.input || [])
+			.map((key) => (optional.includes(key) ? `optional ${key}` : key))
+			.join(', ');
+	}
+
 	// How one listed command's policy reads (`command_text`); `undefined` is a command the policy does not list.
 	function commandText(c) {
 		if (!c) return 'not listed';
@@ -320,9 +329,7 @@
 		if (c.effects && c.effects.length > 0) parts.push(`effects ${c.effects.join(', ')}`);
 		if (c.destructive) parts.push('destructive');
 		if (c.preview) {
-			parts.push(
-				`previewed by ${c.preview.previewCommand} (${(c.preview.input || []).join(', ')})`
-			);
+			parts.push(`previewed by ${c.preview.previewCommand} (${previewKeys(c.preview)})`);
 		}
 		return parts.join('; ');
 	}
@@ -556,7 +563,7 @@
 							el('code', { text: pr.command }),
 							' → previewed by ',
 							el('code', { text: pr.previewCommand }),
-							` (${(pr.input || []).join(', ')})`
+							` (${previewKeys(pr)})`
 						)
 					);
 				}

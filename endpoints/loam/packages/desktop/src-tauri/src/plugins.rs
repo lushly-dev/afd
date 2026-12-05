@@ -34,7 +34,7 @@ pub use crate::plugins_ops::{
 };
 pub use crate::plugins_policy::{
     PolicyChange, ProposalCommandPolicy, ProposalMountPolicy, ProposalPreviewSummary, command_text,
-    defaults_text, mount_policy, policy_changes, views_text,
+    defaults_text, mount_policy, policy_changes, preview_keys, views_text,
 };
 use crate::service::{self, ServiceSpec};
 use crate::site;

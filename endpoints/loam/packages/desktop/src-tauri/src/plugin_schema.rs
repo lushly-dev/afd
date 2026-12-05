@@ -706,7 +706,12 @@ fn validate_mount_schema(mount: &[(String, Json)], refusals: &mut Vec<Validation
             if let Some((_, prev_val)) = cmd.iter().find(|(k, _)| k == "preview") {
                 let prev_base = format!("{cmd_base}.preview");
                 if let Json::Obj(prev) = prev_val {
-                    check_allowed_keys(prev, &prev_base, &["command", "input"], refusals);
+                    check_allowed_keys(
+                        prev,
+                        &prev_base,
+                        &["command", "input", "optional"],
+                        refusals,
+                    );
                     if let Some(p_cmd) = require_str(prev, "command", &prev_base, refusals)
                         && !command_name(p_cmd)
                     {
@@ -740,6 +745,12 @@ fn validate_mount_schema(mount: &[(String, Json)], refusals: &mut Vec<Validation
                             "preview.input is required",
                         )),
                     }
+                    // N6's shape: 1 to 16 key names, refused where and as the TypeScript reader's schema does: the
+                    // list for its type or length, each item at its index. Whether each is a key of `input`, once,
+                    // is a rule (`plugin_validate.rs`).
+                    if let Some((_, opt_val)) = prev.iter().find(|(k, _)| k == "optional") {
+                        optional_schema(opt_val, &format!("{prev_base}.optional"), refusals);
+                    }
                 } else {
                     refusals.push(ValidationRefusal::new(
                         PLUGIN_MANIFEST_INVALID,
@@ -749,6 +760,40 @@ fn validate_mount_schema(mount: &[(String, Json)], refusals: &mut Vec<Validation
                     ));
                 }
             }
+        }
+    }
+}
+
+/// `preview.optional`'s schema (`loam-plugin.v1.json`): an array of 1 to 16 strings, each a key name, refused with
+/// the words `@lushly-dev/loam-manifest`'s reader gives each (`loam-plugin-cases.json` pins them).
+fn optional_schema(value: &Json, key: &str, refusals: &mut Vec<ValidationRefusal>) {
+    let refuse = |refusals: &mut Vec<ValidationRefusal>, key: String, words: &str| {
+        let message = format!("`{key}` {words}.");
+        refusals.push(ValidationRefusal::new(
+            PLUGIN_MANIFEST_INVALID,
+            key,
+            "bundle",
+            message,
+        ));
+    };
+    let Json::Arr(items) = value else {
+        return refuse(refusals, key.to_owned(), "must be array");
+    };
+    if items.is_empty() {
+        refuse(refusals, key.to_owned(), "must NOT have fewer than 1 items");
+    } else if items.len() > 16 {
+        refuse(refusals, key.to_owned(), "must NOT have more than 16 items");
+    }
+    for (index, item) in items.iter().enumerate() {
+        let at = format!("{key}[{index}]");
+        match item.as_str() {
+            None => refuse(refusals, at, "must be string"),
+            Some(name) if !input_name(name) => refuse(
+                refusals,
+                at,
+                "must match pattern \"^[A-Za-z_][A-Za-z0-9_]{0,63}$\"",
+            ),
+            Some(_) => {}
         }
     }
 }

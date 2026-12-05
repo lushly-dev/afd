@@ -248,6 +248,9 @@ pub struct CommandExpose {
 pub struct Preview {
     pub command: String,
     pub input: Vec<String>,
+    /// Keys of `input` a held call may leave out (N6); the kernel then leaves each out of the preview's input.
+    #[serde(default)]
+    pub optional: Option<Vec<String>>,
 }
 
 /// `^[a-z][a-z0-9-]{0,31}$`: a plugin's or an engine's id.
@@ -306,6 +309,39 @@ pub(crate) fn input_name(value: &str) -> bool {
         && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
+/// N6's rules beyond the schema, in `approvals-rules.ts`'s words: each key of a preview's `optional` out of place,
+/// keyed by its index (`Some`), and a list that names every key of `input`, keyed by the list (`None`). The install
+/// check (`plugin_validate.rs`) refuses each; [`read`] refuses a manifest with any, so neither path materializes one.
+pub(crate) fn optional_faults(
+    input: &[String],
+    optional: &[String],
+) -> Vec<(Option<usize>, String)> {
+    let mut seen = std::collections::HashSet::new();
+    let mut faults = Vec::new();
+    for (index, key) in optional.iter().enumerate() {
+        if !seen.insert(key.as_str()) {
+            faults.push((
+                Some(index),
+                format!("`preview.optional` lists `{key}` more than once."),
+            ));
+        } else if !input.contains(key) {
+            faults.push((
+                Some(index),
+                format!(
+                    "`preview.optional` lists `{key}`, which `preview.input` does not, so the preview never reads by it."
+                ),
+            ));
+        }
+    }
+    if !optional.is_empty() && input.iter().all(|key| seen.contains(key.as_str())) {
+        faults.push((
+            None,
+            "`preview.optional` lists every key of `preview.input`, so a call that gives none of them would read a preview tied to nothing it names.".to_owned(),
+        ));
+    }
+    faults
+}
+
 /// The manifest, typed and as read, or `None` when it is not version 1's shape or names an id or path the
 /// materializer cannot build on.
 pub fn read(bytes: &[u8]) -> Option<(PluginManifest, Json)> {
@@ -328,13 +364,19 @@ pub fn read(bytes: &[u8]) -> Option<(PluginManifest, Json)> {
                 command_name(name)
                     && command.effects.as_deref().is_none_or(effects_valid)
                     && command.preview.as_ref().is_none_or(|preview| {
-                        command_name(&preview.command) && {
-                            let unique: std::collections::HashSet<_> =
-                                preview.input.iter().collect();
-                            (1..=16).contains(&preview.input.len())
-                                && unique.len() == preview.input.len()
-                                && preview.input.iter().all(|input| input_name(input))
-                        }
+                        command_name(&preview.command)
+                            && {
+                                let unique: std::collections::HashSet<_> =
+                                    preview.input.iter().collect();
+                                (1..=16).contains(&preview.input.len())
+                                    && unique.len() == preview.input.len()
+                                    && preview.input.iter().all(|input| input_name(input))
+                            }
+                            && preview.optional.as_deref().is_none_or(|optional| {
+                                (1..=16).contains(&optional.len())
+                                    && optional.iter().all(|key| input_name(key))
+                                    && optional_faults(&preview.input, optional).is_empty()
+                            })
                     })
             })
     };
@@ -475,6 +517,35 @@ mod tests {
             cases.get("base").unwrap().clone(),
             case.get("patch").unwrap(),
         ))
+    }
+
+    #[test]
+    fn reads_a_previews_optional_keys_and_refuses_every_shared_n6_refusal() {
+        // N6 on a managed desktop: the installed manifest the materializer reads holds the install check's rules, so
+        // it never copies into `deployment.json` an `optional` that `loam-plugin-cases.json` refuses.
+        let (manifest, _) =
+            read(shared_case("valid", "a preview with a key a call may leave out (N6)").as_bytes())
+                .expect("the accepted case");
+        let commands = manifest.engine.unwrap().mount.unwrap().commands.unwrap();
+        let preview = commands["mail-draft-send"].preview.as_ref().unwrap();
+        assert_eq!(
+            preview.optional.as_deref(),
+            Some(&["revision".to_owned()][..])
+        );
+        for name in [
+            "an optional preview key that is not in input (N6)",
+            "an optional preview key listed twice (N6)",
+            "an empty optional list (N6)",
+            "an optional preview key that is not a key name (N6)",
+            "an optional preview key that is not a string (N6)",
+            "an optional list of 17 keys (N6)",
+            "every preview key optional (N6)",
+        ] {
+            assert!(
+                read(shared_case("refused", name).as_bytes()).is_none(),
+                "{name}"
+            );
+        }
     }
 
     #[test]

@@ -11,6 +11,24 @@ pub struct ProposalPreviewSummary {
     pub command: String,
     pub preview_command: String,
     pub input: Vec<String>,
+    /// The keys of `input` a held call may leave out (N6); empty, and left out, when the preview marks none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub optional: Vec<String>,
+}
+
+/// A preview's keys as consent reads them: `input` in order, each key a call may leave out marked `optional`.
+pub fn preview_keys(p: &ProposalPreviewSummary) -> String {
+    p.input
+        .iter()
+        .map(|key| {
+            if p.optional.contains(key) {
+                format!("optional {key}")
+            } else {
+                key.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// One `engine.mount.commands` entry as the kernel reads it (`flagsOf` in `kernel/src/apps/mounted.ts`): a listed
@@ -89,6 +107,7 @@ pub fn mount_policy(engine: &Engine) -> ProposalMountPolicy {
                     command: name.clone(),
                     preview_command: p.command.clone(),
                     input: p.input.clone(),
+                    optional: p.optional.clone().unwrap_or_default(),
                 }),
             });
         }
@@ -168,7 +187,7 @@ pub fn command_text(command: Option<&ProposalCommandPolicy>) -> String {
         parts.push(format!(
             "previewed by {} ({})",
             p.preview_command,
-            p.input.join(", ")
+            preview_keys(p)
         ));
     }
     parts.join("; ")
