@@ -73,6 +73,19 @@ dev = [
     "pytest-cov>=4.0",
 ]
 
+[dependency-groups]
+# griffe for scripts/python-api-break.py, which python.yml's API break check and its test run
+# (#4147). A locked group, synced by default, rather than `uvx`, so an offline validation after
+# `uv sync` finds it in the cache (#4351). Never published: groups are not package metadata.
+# A range, so a Dependabot bump moves only python/uv.lock, which holds the version and hashes,
+# and not the requires-dev lines of every lock that depends on afd by path.
+api-break = [
+    "griffe>=2.4.1,<3",
+]
+
+[tool.uv]
+default-groups = ["api-break"]
+
 [project.scripts]
 afd = "afd.cli:main"
 
