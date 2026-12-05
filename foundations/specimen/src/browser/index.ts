@@ -391,7 +391,11 @@ export function installRuntime(loaders: Record<string, () => Promise<SpecimenMod
 			if (!entry.story) return null;
 			// A run counts what the story's module raises as it loads, as Vitest does.
 			if (options.check) watchPageErrors();
+			// What a run observes, the state recorder included, is in place before the story loads,
+			// and after the plugins, which an observation never counted (it ran at mount before).
 			await ensureLedger(entry);
+			await plugins();
+			await observeEntry(entry);
 			const prepared = await prepareRetained(entry, requestedContext, {
 				authoritative: options.authoritative,
 			});

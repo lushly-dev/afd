@@ -66,7 +66,7 @@ describe('recordState', () => {
 			}
 		}
 		const recorder = recordState(
-			{ 'x-field': { watched: ['change'], controls: ['value'] } },
+			{ 'x-field': { watched: ['change'], properties: ['value'], controls: ['value'] } },
 			Entries as unknown as typeof FormData
 		);
 		try {

@@ -690,6 +690,109 @@
 					]
 				}
 			]
+		},
+		{
+			"kind": "javascript-module",
+			"path": "src/s-leaks-child.ts",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "s-leaks-child",
+					"customElement": true,
+					"tagName": "s-leaks-child",
+					"members": [
+						{
+							"kind": "field",
+							"name": "value",
+							"type": {
+								"text": "string"
+							}
+						}
+					],
+					"events": [
+						{
+							"name": "change"
+						}
+					]
+				}
+			]
+		},
+		{
+			"kind": "javascript-module",
+			"path": "src/s-range.ts",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "s-range",
+					"customElement": true,
+					"tagName": "s-range",
+					"members": [
+						{
+							"kind": "field",
+							"name": "start",
+							"type": {
+								"text": "number"
+							}
+						},
+						{
+							"kind": "field",
+							"name": "end",
+							"type": {
+								"text": "number"
+							}
+						}
+					],
+					"events": [
+						{
+							"name": "change"
+						}
+					]
+				}
+			]
+		},
+		{
+			"kind": "javascript-module",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "s-option",
+					"customElement": true,
+					"tagName": "s-option",
+					"members": [],
+					"events": [
+						{
+							"name": "select-request"
+						}
+					],
+					"description": "The child whose request s-leaks-child lets out; it has no module, so no story file."
+				}
+			]
+		},
+		{
+			"kind": "javascript-module",
+			"path": "src/s-form-patched.ts",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "s-form-patched",
+					"customElement": true,
+					"tagName": "s-form-patched",
+					"members": [
+						{
+							"kind": "field",
+							"name": "value",
+							"type": {
+								"text": "string"
+							}
+						}
+					],
+					"events": [
+						{
+							"name": "change"
+						}
+					]
+				}
+			]
 		}
 	]
 }

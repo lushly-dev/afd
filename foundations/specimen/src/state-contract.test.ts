@@ -274,7 +274,7 @@ describe('checkComponentState', () => {
 			return [
 				{ ...person(before, after, [{ type: 'range-change', detail }]), property },
 				{ ...script(after, before), property },
-				{ ...claimed, property },
+				{ ...claimed, property } as StateRecord,
 			];
 		};
 		expect(
@@ -378,6 +378,184 @@ describe('checkComponentState', () => {
 	});
 });
 
+describe('one action, several properties', () => {
+	const range: GuideComponent = {
+		tag: 'x-field',
+		state: [
+			{ binds: 'view', property: 'start', event: 'change' },
+			{ binds: 'view', property: 'end', event: 'change' },
+		],
+	};
+	const window = (
+		property: string,
+		before: number,
+		after: number,
+		detail: Record<string, unknown>,
+		siblings: Record<string, { before: unknown; after: unknown }>
+	): StateRecord => ({
+		kind: 'person',
+		tag: 'x-field',
+		element: 0,
+		property,
+		before,
+		after,
+		siblings,
+		events: [{ type: 'change', detail }],
+	});
+	const rest = (property: string, before: number, after: number): StateRecord[] => [
+		{ ...(script(before, after) as object), property } as StateRecord,
+		{ ...claimed, property } as StateRecord,
+	];
+	const play = (detail: Record<string, unknown>) => [
+		window('start', 1, 2, detail, { end: { before: 5, after: 6 } }),
+		window('end', 6, 7, { end: 7 }, { start: { before: 2, after: 2 } }),
+		...rest('start', 2, 1),
+		...rest('end', 7, 9),
+	];
+	const rangeCodes = (records: StateRecord[]) =>
+		checkComponentState(schema('x-field'), range, [{ story: 'x--default', records }], {}).map(
+			(finding) => `${finding.property} ${finding.code}`
+		);
+
+	it('checks a sibling the same action changed against the shared detail', () => {
+		expect(rangeCodes(play({ start: 2 }))).toEqual(['end STATE_DETAIL_MISMATCH']);
+	});
+
+	it('passes one emission whose detail holds each property it changed', () => {
+		expect(rangeCodes(play({ start: 2, end: 6 }))).toEqual([]);
+	});
+
+	/** The codes other than missing evidence, for a guide and one play's windows. */
+	const ruleCodes = (guide: GuideComponent, records: StateRecord[]) =>
+		checkComponentState(schema('x-field'), guide, [{ story: 'x--default', records }], {})
+			.filter((finding) => !finding.code.startsWith('MISSING_'))
+			.map((finding) => `${finding.property} ${finding.code}`);
+	const event = (type: string, detail: Record<string, unknown>) => ({ type, detail });
+
+	it("leaves another property's own event to that property", () => {
+		const picker: GuideComponent = {
+			tag: 'x-field',
+			state: [
+				{ binds: 'view', property: 'value', event: 'change' },
+				{ binds: 'view', property: 'open', event: 'open-change' },
+			],
+		};
+		// Choosing closes the list: each property emits its own event once.
+		expect(
+			ruleCodes(
+				picker,
+				[window('value', 0, 1, {}, { open: { before: true, after: false } })].map((record) => ({
+					...record,
+					events: [event('change', { value: 1 }), event('open-change', { open: false })],
+				})) as StateRecord[]
+			)
+		).toEqual([]);
+	});
+
+	it('passes a shared event when only the sibling changed', () => {
+		expect(
+			ruleCodes(range, [window('start', 2, 2, { end: 4 }, { end: { before: 3, after: 4 } })])
+		).toEqual([]);
+	});
+
+	it('holds an event that names no property to the window it came in', () => {
+		const fields: GuideComponent = {
+			tag: 'x-field',
+			state: [
+				{ binds: 'view', property: 'start', event: 'input', also: ['change'] },
+				{ binds: 'view', property: 'end', event: 'input', also: ['change'] },
+			],
+		};
+		// A native `input` leaking at a bound, with no detail, while nothing changed.
+		expect(
+			ruleCodes(fields, [
+				{
+					...window('start', 2, 2, {}, { end: { before: 6, after: 6 } }),
+					events: [{ type: 'input', detail: null }],
+				} as StateRecord,
+			])
+		).toEqual(['start STATE_DETAIL_MISMATCH', 'start STATE_ANNOUNCED_UNCHANGED']);
+		const picker: GuideComponent = {
+			tag: 'x-field',
+			state: [
+				{ binds: 'view', property: 'value', event: 'change' },
+				{ binds: 'view', property: 'open', event: 'open-change' },
+			],
+		};
+		expect(
+			ruleCodes(picker, [
+				{
+					...window('open', 0, 1, {}, { value: { before: 'a', after: 'a' } }),
+					events: [event('open-change', { open: 1 }), { type: 'change', detail: null }],
+				} as StateRecord,
+			])
+		).toEqual(['open STATE_ANNOUNCED_TWICE']);
+	});
+
+	it("clears a sibling's pending edit when a commit names it", () => {
+		const fields: GuideComponent = {
+			tag: 'x-field',
+			state: [
+				{ binds: 'view', property: 'start', event: 'input', also: ['change'] },
+				{ binds: 'view', property: 'end', event: 'input', also: ['change'] },
+			],
+		};
+		const at = (
+			property: string,
+			before: number,
+			after: number,
+			siblings: Record<string, { before: unknown; after: unknown }>,
+			events: StateEventRecord[]
+		): StateRecord => ({ ...window(property, before, after, {}, siblings), events }) as StateRecord;
+		expect(
+			ruleCodes(fields, [
+				at('start', 1, 2, { end: { before: 5, after: 6 } }, [event('input', { start: 2, end: 6 })]),
+				at('start', 2, 2, { end: { before: 6, after: 6 } }, [
+					event('change', { start: 2, end: 6 }),
+				]),
+				// A second commit with no edit since the first.
+				at('end', 6, 6, { start: { before: 2, after: 2 } }, [event('change', { end: 6 })]),
+			])
+		).toEqual(['end STATE_ANNOUNCED_UNCHANGED']);
+		// A `change` that names no property commits nothing of the sibling's.
+		expect(
+			ruleCodes(fields, [
+				at('end', 5, 6, { start: { before: 2, after: 2 } }, [event('input', { end: 6 })]),
+				at('start', 2, 2, { end: { before: 6, after: 6 } }, [{ type: 'change', detail: null }]),
+				at('end', 6, 6, { start: { before: 2, after: 2 } }, [event('change', { end: 6 })]),
+			])
+		).toEqual(['start STATE_DETAIL_MISMATCH', 'start STATE_ANNOUNCED_UNCHANGED']);
+	});
+});
+
+describe('the input and change pair', () => {
+	const paired: GuideComponent = {
+		tag: 'x-field',
+		state: [{ binds: 'view', property: 'value', event: 'input', also: ['change'] }],
+	};
+	const pair = (input: unknown, change: unknown) =>
+		codes(
+			paired,
+			[
+				person('a', 'b', [
+					{ type: 'input', detail: input },
+					{ type: 'change', detail: change },
+				]),
+				script('b', 'a'),
+				claimed,
+			],
+			['input', 'change']
+		);
+
+	it('flags a pair whose details differ', () => {
+		expect(pair({ value: 'b', id: 1 }, { value: 'b', id: 2 })).toEqual(['STATE_DETAIL_MISMATCH']);
+	});
+
+	it('passes a pair carrying one detail', () => {
+		expect(pair({ value: 'b', id: 1 }, { value: 'b', id: 1 })).toEqual([]);
+	});
+});
+
 describe('stateWatch', () => {
 	it('watches the manifest events, the declared ones and the native pair', () => {
 		expect(
@@ -385,7 +563,21 @@ describe('stateWatch', () => {
 				{ binds: 'view', property: 'files', event: 'files-change', also: ['input'] },
 				{ binds: 'control', property: 'value', event: 'change', kind: 'text' },
 			])
-		).toEqual({ watched: ['change', 'files-change', 'input', 'remove'], controls: ['value'] });
+		).toEqual({
+			watched: ['change', 'files-change', 'input', 'remove'],
+			properties: ['files', 'value'],
+			controls: ['value'],
+		});
+	});
+
+	it("watches every tag's events it is given, so a child's event that leaks out is seen", () => {
+		expect(
+			stateWatch(
+				schema('x-field'),
+				[{ binds: 'view', property: 'value', event: 'change' }],
+				['change', 'select-request']
+			).watched
+		).toEqual(['change', 'input', 'select-request']);
 	});
 });
 
@@ -416,5 +608,47 @@ describe('runContract with guides', () => {
 		expect(run.findings.map(({ code, component, file }) => ({ code, component, file }))).toEqual([
 			{ code: 'MISSING_STATE_DECLARATION', component: 'x-field', file: undefined },
 		]);
+	});
+
+	const contractOf = (settings: Record<string, unknown>) =>
+		runContract(
+			{
+				config: {
+					root: '/project',
+					manifestDirectory: '/project',
+					config: settings,
+					entries: [],
+					schemas: { 'x-field': schema('x-field') },
+					guides: { files: [], components: [], rules: [], problems: [] },
+				} as unknown as LoadedConfig,
+				prepare: async () => {},
+				inspect: async () => {
+					throw new Error('No stories here.');
+				},
+				runStory: async () => {
+					throw new Error('No stories here.');
+				},
+			},
+			{}
+		);
+
+	it('leaves the state rules off for a project with guide sources and no guides key', async () => {
+		const run = await contractOf({ guideSources: ['rules.source.mjs'] });
+		expect(run.rules).toEqual(['fastbot-parity@1']);
+		expect(run.findings).toEqual([]);
+	});
+
+	it('refuses a held tag that names an inherited property, not a tag', async () => {
+		await expect(
+			contractOf({ guides: ['src/*.guide.json'], contract: { state: { error: ['constructor'] } } })
+		).rejects.toThrow('contract.state.error names <constructor>');
+	});
+
+	it('refuses a tag held at error that the manifest does not describe', async () => {
+		await expect(
+			contractOf({ guides: ['src/*.guide.json'], contract: { state: { error: ['x-missing'] } } })
+		).rejects.toThrow(
+			'contract.state.error names <x-missing>, which the manifest does not describe; correct the tag or remove it.'
+		);
 	});
 });

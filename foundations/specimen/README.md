@@ -376,7 +376,7 @@ await script(select, 'value', 'b'); // assigns, then records
 await claim(select, 'state:value', 'shows-b', () => expect(trigger).toHaveTextContent('B'));
 ```
 
-Each records the property before and after and every event of a watched type (the manifest's, the declared ones, `input` and `change`) that reaches a listener on the host, until two frames and then 100 ms pass with no event. The windows and `state:` claims are kept in order on the evidence's `state` channel, in contract and coverage runs only. A finding names the component, the `property` and the `story`.
+Each records the property before and after (a `person` window the tag's other declared properties too) and every event of a watched type (every event the manifest lists on any tag, so a child's that leaks out is seen, the declared ones, `input` and `change`) that reaches a listener on the host, until two frames and then 100 ms pass with no event. The windows and `state:` claims are kept in order on the evidence's `state` channel, in contract and coverage runs only; a coverage run passes no declarations, so its windows watch only `input` and `change`. A finding names the component, the `property` and the `story`.
 
 | Code | When |
 | --- | --- |
@@ -386,7 +386,7 @@ Each records the property before and after and every event of a watched type (th
 | `STATE_NOT_APPLIED` | After `script`, the property read back other than assigned, or a control's form entry did not change with it |
 | `STATE_NOT_ANNOUNCED` | A person's change emitted no `event`, or a lifecycle write no echo |
 | `STATE_ANNOUNCED_TWICE` | `event` or an `also` event more than once, or another event announcing the property |
-| `STATE_DETAIL_MISMATCH` | The `detail` lacks the property or holds another value; for a lifecycle entry, a person's change without a `reason` from `reasons`, or an echo with one |
+| `STATE_DETAIL_MISMATCH` | The `detail` lacks the property or holds another value, or the `input` and `change` of one action carry different `detail`s; for a lifecycle entry, a person's change without a `reason` from `reasons`, or an echo with one |
 | `STATE_ANNOUNCED_UNCHANGED` | An action that changed nothing announced it, other than a commit `change` after an `input` |
 | `STATE_WRITE_NOT_QUIET` | A script's write emitted anything, other than a lifecycle entry's one echo |
 

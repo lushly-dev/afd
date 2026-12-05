@@ -70,8 +70,11 @@ is not, so an agent never has to scan the code to learn what is current.
   `@lushly-dev/specimen/evidence`, the evidence's `state` channel, the nine `component-state@1`
   codes at `"warning"` with `contract.state`'s per-tag `"error"` list, and a passing and failing
   fixture per code under `foundations/specimen/fixtures/state/`; the readings it took where the
-  specification is open are under [Phase C1's build](#phase-c1s-build-2026-12-05-merged-in-4288-base-90cf30c7). C2 to C6
-  stay deferred until it merges.
+  specification is open are under [Phase C1's build](#phase-c1s-build-2026-12-05-merged-in-4288-base-90cf30c7).
+  [#4333](https://github.com/lushly-dev/afd/issues/4333) closes six gaps review of C1 found
+  (the specification's section 4.4): child events that leak, siblings one action changes, the
+  pair's detail, the `guides` gate, unknown held tags and the recorder's install order. C2 to
+  C6 are next.
 
 - **Phase D, in an application, with the measure**
   ([#2490](https://github.com/lushly-dev/afd/issues/2490)). Not started; waits on B and C.
@@ -388,3 +391,4 @@ is not, so an agent never has to scan the code to learn what is current.
 | 2026-12-03 | Phase B (#3946) | Built the shared element-binding core (`element-binding.ts`), `bindViewState` + `ViewStateRegistry.notify`, `ControlRegistry.onChange`/`notify`, finite-number state validation, and `bindControl`/`bindControls` for native controls and contracted custom elements in `@lushly-dev/afd-view-state`, with unit tests and real Chromium browser tests (including React 19 controlled inputs) wired into `scripts/run-hosted-local.mjs`; merged in #3946 |
 | 2026-12-04 | Phase C's specification | Lifted #2489's deferral and claimed it. Surveyed the 50 candidate tags, and wrote [state-contract.spec.md](state-contract.spec.md): the rules exactly, a `state` declaration per property in the guide file shaped as phase B's `ControlContract`, nine Specimen codes under `component-state@1` with two play helpers, the shipped `state-contracts.json`, and six steps. Two reviewers' findings fixed. The owner decided the five questions after an industry comparison, reversing the overlay rule to announce every open and close with a `reason` on a person's change; four more review passes on the changed rules. Filed C1 to C6 as #4222 to #4227. Nothing was built |
 | 2026-12-05 | Phase C1 (#4222) | Built Specimen's part of the state contract: the guide fields and their checks, `person()` and `script()`, the `state` channel and the nine codes at `"warning"`, with a fixture per code seen to fail before its code held. No `violet-elements` component changed |
+| 2026-12-05 | C1's review gaps (#4333) | Closed the six gaps review of C1 found, each with a test seen to fail without it: every tag's events watched (fixture `s-leaks-child`), sibling properties read in a `person` window (fixture `s-range`), the `input`/`change` pair's detail compared whole, the state rules gated on the `guides` key, an unknown tag in `contract.state.error` refused, and the recorder installed in `resolve` before a story loads (fixture `s-form-patched`). Review (Astra high, Opus high) added that an event another entry declares is that entry's announcement, a sibling's commit ends its pending edits, an inherited name is no tag, and C3 moves the option's `request-select` stops off the host |
