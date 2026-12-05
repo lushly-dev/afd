@@ -47,7 +47,8 @@ pub(crate) struct Cli {
 pub(crate) enum Verb {
     /// Create a workspace.
     Init {
-        /// The directory to create it in (default: the current directory).
+        /// The directory to create it in, the same as --workspace (default: the current
+        /// directory, never UMBEL_WORKSPACE); given both, they must name the same directory.
         dir: Option<PathBuf>,
         /// The workspace name written to umbel.toml.
         #[arg(long)]

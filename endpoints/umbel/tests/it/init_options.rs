@@ -387,3 +387,46 @@ async fn each_option_is_refused_with_a_suggestion_and_nothing_written() {
         }
     }
 }
+
+/// `--workspace` names the directory `init` creates, before or after the verb, as it does for
+/// every other verb (#4134); given with a different positional `<DIR>`, `init` is refused and
+/// writes nothing.
+#[tokio::test]
+async fn init_creates_the_workspace_that_workspace_names() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = home.path().join("cwd");
+    std::fs::create_dir(&cwd).unwrap();
+
+    for (args, made) in [
+        (["--workspace", "../before", "init"], "before"),
+        (["init", "--workspace", "../after"], "after"),
+    ] {
+        let (code, result) = umbel(&cwd, &args).await;
+        assert_eq!(code, 0, "{args:?}: {result}");
+        assert!(
+            home.path().join(made).join("umbel.toml").is_file(),
+            "{args:?} did not create the workspace in {made}"
+        );
+        assert_eq!(
+            std::fs::read_dir(&cwd).unwrap().count(),
+            0,
+            "{args:?} wrote into the current directory"
+        );
+    }
+
+    let (code, result) = umbel(&cwd, &["init", "../same", "--workspace", "../cwd/../same"]).await;
+    assert_eq!(code, 0, "{result}");
+    assert!(home.path().join("same/umbel.toml").is_file());
+
+    let (code, result) = umbel(&cwd, &["init", "../one", "--workspace", "../two"]).await;
+    assert_ne!(code, 0, "{result}");
+    assert_eq!(result["error"]["code"], "INVALID_INPUT", "{result}");
+    assert!(
+        result["error"]["suggestion"]
+            .as_str()
+            .is_some_and(|text| text.contains("init <DIR>") && text.contains("--workspace <DIR>")),
+        "{result}"
+    );
+    assert!(!home.path().join("one").exists() && !home.path().join("two").exists());
+    assert_eq!(std::fs::read_dir(&cwd).unwrap().count(), 0);
+}

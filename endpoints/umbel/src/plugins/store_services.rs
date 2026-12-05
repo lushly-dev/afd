@@ -36,7 +36,7 @@ fn write_not_allowed(message: impl std::fmt::Display) -> ServiceError {
 
 /// Whether `entries` (an `allow` list) cover `space` and, for the collection-level grants,
 /// `collection`.
-pub(super) fn allows(entries: &[String], space: &str, collection: Option<&str>) -> bool {
+pub(crate) fn allows(entries: &[String], space: &str, collection: Option<&str>) -> bool {
     entries.iter().any(|entry| match collection {
         Some(collection) => entry
             .split_once('/')

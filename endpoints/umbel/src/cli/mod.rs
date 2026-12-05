@@ -355,7 +355,20 @@ where
             first_class_tools,
             dry_run,
         } => {
-            let dir = environment.cwd.join(dir.unwrap_or_default());
+            // `--workspace` is global, so `init` takes it as every other verb does (#4134): it
+            // names the directory to create, and it must agree with a positional `<DIR>`.
+            let dir = match init::dir(&environment.cwd, dir, cli.workspace) {
+                Ok(dir) => dir,
+                Err(message) => {
+                    return writers.failure(
+                        error_codes::INVALID_INPUT,
+                        &message,
+                        &format!(
+                            "Give the directory once: {init_name} init <DIR>, or {init_name} --workspace <DIR> init."
+                        ),
+                    );
+                }
+            };
             let request = init::Request {
                 dir: &dir,
                 name: name.as_deref(),

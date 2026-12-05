@@ -4,6 +4,7 @@
 //! already has one; a space nothing has written to is not given an empty store by a health check.
 
 use crate::doctor::Check;
+use crate::plugins::{InstanceReport, LoadedPlugins, Status};
 use crate::store::Hub;
 #[cfg(feature = "store-embedded")]
 use crate::store::codes;
@@ -17,8 +18,171 @@ use umbel_store::StoreError;
 #[cfg(feature = "store-embedded")]
 use umbel_store::memory::{KeyFileState, Retention};
 
-/// The three checks, in order.
-pub(crate) fn checks(workspace: &Workspace, stores: &Hub) -> [Check; 3] {
+/// Whether a loaded instance holds `grant` (`index_write` or `graph_write`) with an allow list
+/// naming `space` (#4217), matched as the store services match it when the plugin writes.
+fn holds(workspace: &Workspace, instance: &InstanceReport, grant: &str, space: &str) -> bool {
+    matches!(instance.status, Status::Loaded)
+        && instance.spaces.iter().any(|s| s == space)
+        && instance.grants.iter().any(|g| g.granted && g.name == grant)
+        && workspace
+            .config()
+            .plugins
+            .instances
+            .iter()
+            .find(|configured| configured.id == instance.id)
+            .and_then(|configured| configured.allow.get(grant))
+            .is_some_and(|allow| crate::plugins::allow_list_covers(allow, space, None))
+}
+
+/// One space's revisions as `stores.lag` reads them: which of its index and graph are compared
+/// with the head (`counted`, from [`Maintainers`], or both before the plugins load) and which of
+/// those are behind it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SpaceLag {
+    index_counted: bool,
+    graph_counted: bool,
+    index_behind: bool,
+    graph_behind: bool,
+}
+
+impl SpaceLag {
+    fn of(counted: (bool, bool), head: u64, index: u64, graph: u64) -> Self {
+        Self {
+            index_counted: counted.0,
+            graph_counted: counted.1,
+            index_behind: counted.0 && index < head,
+            graph_behind: counted.1 && graph < head,
+        }
+    }
+
+    fn behind(&self) -> bool {
+        self.index_behind || self.graph_behind
+    }
+
+    /// The warning's detail for the space, naming only the revisions that are counted.
+    fn detail(&self, space: &str, head: u64, index: u64, graph: u64) -> String {
+        let mut parts = Vec::new();
+        if self.index_counted {
+            parts.push(format!("index {index}"));
+        }
+        if self.graph_counted {
+            parts.push(format!("graph {graph}"));
+        }
+        parts.push(format!("head {head}"));
+        format!("{space}: {}", parts.join(", "))
+    }
+}
+
+/// `stores.lag`'s message when nothing is behind, naming the spaces whose index and graph no
+/// loaded plugin maintains, which were not compared with their head.
+fn lag_pass_message(unmaintained: &[String]) -> String {
+    if unmaintained.is_empty() {
+        return "every index and graph reflects its store's head".to_owned();
+    }
+    let names: Vec<String> = unmaintained.iter().map(|s| format!("`{s}`")).collect();
+    format!(
+        "every maintained index and graph reflects its store's head; not compared: no loaded plugin indexes {}",
+        names.join(", ")
+    )
+}
+
+/// What builds a space's index and graph: the loaded instances that hold `index_write` for it
+/// and those that hold `graph_write`, in load order. Both empty for a space nothing maintains,
+/// such as one where only Ideas is enabled.
+struct Maintainers<'a> {
+    index: Vec<&'a InstanceReport>,
+    graph: Vec<&'a InstanceReport>,
+}
+
+impl<'a> Maintainers<'a> {
+    fn of(workspace: &Workspace, loaded: &'a LoadedPlugins, space: &str) -> Self {
+        let holding = |grant: &str| {
+            loaded
+                .instances
+                .iter()
+                .filter(|instance| holds(workspace, instance, grant, space))
+                .collect()
+        };
+        Self {
+            index: holding("index_write"),
+            graph: holding("graph_write"),
+        }
+    }
+}
+
+/// What `stores.lag` suggests for the spaces that are behind, naming only commands the workspace
+/// has: `knowledge-index` where an instance that registers it maintains the space,
+/// `plugin show` for any other instance that does, and `plugin list` before the plugins load.
+#[derive(Default)]
+struct LagSuggestion {
+    knowledge: bool,
+    instances: Vec<String>,
+    unknown: bool,
+}
+
+impl LagSuggestion {
+    fn add(&mut self, behind: &[&InstanceReport]) {
+        if behind
+            .iter()
+            .any(|i| i.commands.iter().any(|c| c == "knowledge-index"))
+        {
+            self.knowledge = true;
+            return;
+        }
+        for instance in behind {
+            if !self.instances.contains(&instance.id) {
+                self.instances.push(instance.id.clone());
+            }
+        }
+    }
+
+    /// Adds what a space that is behind needs: the instances that maintain what is behind once
+    /// the plugins load (`maintainers`), else `knowledge-index` when the registry has it, else
+    /// `plugin list`.
+    fn note(&mut self, maintainers: Option<&Maintainers>, lag: SpaceLag, knowledge_index: bool) {
+        match maintainers {
+            Some(m) => {
+                if lag.index_behind {
+                    self.add(&m.index);
+                }
+                if lag.graph_behind {
+                    self.add(&m.graph);
+                }
+            }
+            None if knowledge_index => self.knowledge = true,
+            None => self.unknown = true,
+        }
+    }
+
+    fn text(&self) -> String {
+        let mut parts = Vec::new();
+        if self.knowledge {
+            parts.push("Run knowledge-index for the space.".to_owned());
+        }
+        for id in &self.instances {
+            parts.push(format!(
+                "Run umbel plugin show plugin={id} to find the command of `{id}` that rebuilds the space's index or graph."
+            ));
+        }
+        if self.unknown {
+            parts.push(
+                "Run umbel plugin list to find the plugin that indexes the space (it holds index_write or graph_write)."
+                    .to_owned(),
+            );
+        }
+        parts.join(" ")
+    }
+}
+
+/// The three checks, in order. `loaded` is the host's loaded plugins, `None` before they load:
+/// then every space's index and graph is counted, and `knowledge_index` (whether the registry has
+/// `knowledge-index`) decides whether `stores.lag` suggests it.
+pub(crate) fn checks(
+    workspace: &Workspace,
+    stores: &Hub,
+    loaded: Option<&LoadedPlugins>,
+    knowledge_index: bool,
+) -> [Check; 3] {
     let mut opened = Vec::new();
     let mut version = None;
     let mut uninspected: Vec<String> = Vec::new();
@@ -105,6 +269,8 @@ pub(crate) fn checks(workspace: &Workspace, stores: &Hub) -> [Check; 3] {
     let mut access_errors: Vec<String> = uninspected.clone();
     let mut behind = Vec::new();
     let mut lag_errors = uninspected;
+    let mut suggest = LagSuggestion::default();
+    let mut unmaintained: Vec<String> = Vec::new();
     for (space, stores) in &opened {
         #[cfg(feature = "store-embedded")]
         if let Some(sqlite) = &stores.sqlite {
@@ -122,16 +288,27 @@ pub(crate) fn checks(workspace: &Workspace, stores: &Hub) -> [Check; 3] {
                 Err(error) => access_errors.push(format!("{space}: {error}")),
             }
         }
+        // An index or graph that nothing builds is never behind (#4217): each is compared with the
+        // head only where an instance holds its write grant for the space. A revision that cannot
+        // be read is a failure all the same.
+        let maintainers = loaded.map(|loaded| Maintainers::of(workspace, loaded, space));
         match (
             stores.documents.head(),
             stores.index.applied(),
             stores.graph.applied(),
         ) {
             (Ok(head), Ok(index), Ok(graph)) => {
-                if index < head || graph < head {
-                    behind.push(format!(
-                        "{space}: index {index}, graph {graph}, head {head}"
-                    ));
+                let counted = match &maintainers {
+                    Some(m) => (!m.index.is_empty(), !m.graph.is_empty()),
+                    None => (true, true),
+                };
+                if counted == (false, false) {
+                    unmaintained.push(space.clone());
+                }
+                let lag = SpaceLag::of(counted, head, index, graph);
+                if lag.behind() {
+                    behind.push(lag.detail(space, head, index, graph));
+                    suggest.note(maintainers.as_ref(), lag, knowledge_index);
                 }
             }
             (head, index, graph) => {
@@ -177,15 +354,13 @@ pub(crate) fn checks(workspace: &Workspace, stores: &Hub) -> [Check; 3] {
             "Run store-check for the space.",
         )
     } else if behind.is_empty() {
-        Check::pass(
-            "stores.lag",
-            "every index and graph reflects its store's head",
-        )
+        Check::pass("stores.lag", lag_pass_message(&unmaintained))
     } else {
+        let suggestion = suggest.text();
         Check::warn(
             "stores.lag",
             format!("behind the head: {}", behind.join("; ")),
-            "Run knowledge-index (or knowledge-refresh) for the space.",
+            &suggestion,
         )
     };
     [version, access, lag]
@@ -583,6 +758,94 @@ pub(crate) fn capture_check(file: Option<&std::path::Path>) -> Check {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn instance(id: &str, commands: &[&str]) -> InstanceReport {
+        InstanceReport {
+            id: id.to_owned(),
+            required: false,
+            source: format!("compiled:{id}"),
+            spaces: vec!["main".to_owned()],
+            manifest: None,
+            grants: Vec::new(),
+            commands: commands.iter().map(|c| (*c).to_owned()).collect(),
+            packs: Vec::new(),
+            contexts: Vec::new(),
+            pipelines: Vec::new(),
+            mount: None,
+            status: Status::Loaded,
+        }
+    }
+
+    #[test]
+    fn a_space_lag_counts_and_names_only_what_is_maintained() {
+        // A graph writer and no index writer: only the graph is compared and named.
+        let graph_only = SpaceLag::of((false, true), 3, 0, 1);
+        assert!(graph_only.behind() && graph_only.graph_behind && !graph_only.index_behind);
+        assert_eq!(graph_only.detail("main", 3, 0, 1), "main: graph 1, head 3");
+        // Nothing maintained: never behind, however far the head has moved.
+        assert!(!SpaceLag::of((false, false), 9, 0, 0).behind());
+        // Before the plugins load both are counted, as before #4217.
+        let both = SpaceLag::of((true, true), 2, 2, 1);
+        assert!(both.graph_behind && !both.index_behind);
+        assert_eq!(
+            both.detail("main", 2, 2, 1),
+            "main: index 2, graph 1, head 2"
+        );
+    }
+
+    #[test]
+    fn the_lag_suggestion_names_only_commands_the_workspace_has() {
+        let knowledge = instance("knowledge", &["knowledge-index", "knowledge-search"]);
+        let other = instance("indexer", &["indexer-rebuild"]);
+        let third = instance("grapher", &[]);
+        let behind = SpaceLag::of((true, true), 2, 0, 0);
+
+        // A space maintained by an instance that registers knowledge-index: that, and no plugin show.
+        let mut s = LagSuggestion::default();
+        let m = Maintainers {
+            index: vec![&knowledge],
+            graph: vec![&knowledge],
+        };
+        s.note(Some(&m), behind, false);
+        assert_eq!(s.text(), "Run knowledge-index for the space.");
+
+        // Two other instances maintaining one space: each named once.
+        let mut s = LagSuggestion::default();
+        let m = Maintainers {
+            index: vec![&other],
+            graph: vec![&other, &third],
+        };
+        s.note(Some(&m), behind, true);
+        let text = s.text();
+        assert!(!text.contains("knowledge-index"), "{text}");
+        assert_eq!(text.matches("plugin=indexer").count(), 1, "{text}");
+        assert!(text.contains("plugin=grapher"), "{text}");
+
+        // Before the plugins load: knowledge-index only when the registry has it.
+        let mut s = LagSuggestion::default();
+        s.note(None, behind, true);
+        assert_eq!(s.text(), "Run knowledge-index for the space.");
+        let mut s = LagSuggestion::default();
+        s.note(None, behind, false);
+        let text = s.text();
+        assert!(
+            text.contains("umbel plugin list") && !text.contains("knowledge-index"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_lag_pass_names_the_spaces_it_did_not_compare() {
+        assert_eq!(
+            lag_pass_message(&[]),
+            "every index and graph reflects its store's head"
+        );
+        let message = lag_pass_message(&["main".to_owned(), "beta".to_owned()]);
+        assert!(
+            message.contains("no loaded plugin indexes `main`, `beta`"),
+            "{message}"
+        );
+    }
 
     #[test]
     fn the_capture_check_warns_while_the_state_file_exists() {

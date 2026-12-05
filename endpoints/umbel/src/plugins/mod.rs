@@ -36,6 +36,8 @@ pub(crate) mod record_services;
 mod skills;
 mod source;
 mod store_services;
+#[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
+pub(crate) use store_services::allows as allow_list_covers;
 
 pub(crate) use attestation::PipelineAttestations;
 pub(crate) use check::run as check_plugin;

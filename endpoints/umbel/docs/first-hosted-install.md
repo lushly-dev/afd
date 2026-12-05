@@ -543,7 +543,7 @@ person ("... no record there can be affirmed or attested: team"), for the shared
 person by design. It does not make the workspace unhealthy. Its suggestion still cites `config_version = 6`; the key
 it names, `person` under `[spaces.<id>]`, is current.
 
-**`stores.lag` on a team's Ideas-only workspace.** After the first capture the doctor warns `stores.lag` ("behind the head: ada: index 0, graph 0, head 9; ...") and suggests `knowledge-index`, which a workspace without the Knowledge plugin does not have. It does not make the workspace unhealthy; [#4217](https://github.com/lushly-dev/afd/issues/4217) tracks it.
+**`stores.lag` on a team's Ideas-only workspace.** On `umbel-v0.1.0-preview.0`, after the first capture the doctor warns `stores.lag` ("behind the head: ada: index 0, graph 0, head 9; ...") and suggests `knowledge-index`, which a workspace without the Knowledge plugin does not have. It does not make the workspace unhealthy. Builds after [#4217](https://github.com/lushly-dev/afd/issues/4217)'s fix compare a space's index and graph only where a loaded plugin builds them, so the check passes and says which spaces it did not compare. `store-check` and `store-restore` still warn `store.revisions` the same way ([#4319](https://github.com/lushly-dev/afd/issues/4319)).
 
 ---
 

@@ -16,7 +16,7 @@
 //! into the table it names, whatever the order of `--plugins`; and the whole text then goes
 //! through the parser as before.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use afd::error_codes;
 use serde_json::{Value, json};
@@ -544,9 +544,117 @@ fn refusal(code: &str, message: String, suggestion: String) -> Refusal {
     super::output::pre_run_failure(code, &message, &suggestion)
 }
 
+/// `path` with `.` dropped and each `..` taking off the component before it, without reading the
+/// disk, so two spellings of a directory not created yet compare equal.
+fn lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                // `..` above a root is the root. After a bare prefix (`C:..`, relative to that
+                // drive's current directory) it still means the parent, so it is kept.
+                Some(Component::RootDir) => {}
+                _ => out.push(component),
+            },
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// `path` as the disk resolves it: its longest existing ancestor canonicalized, so a symlink, a
+/// case-folding file system or a short name decides for the part that exists, then the rest,
+/// which names nothing on disk yet, as written without `.` and `..` (so two spellings of a new
+/// folder that differ only in case are refused). `None` when no ancestor can be read.
+fn resolved(path: &Path) -> Option<PathBuf> {
+    let components: Vec<_> = path.components().collect();
+    (1..=components.len()).rev().find_map(|existing| {
+        let ancestor: PathBuf = components[..existing].iter().collect();
+        let mut joined = ancestor.canonicalize().ok()?;
+        joined.extend(&components[existing..]);
+        Some(lexical(&joined))
+    })
+}
+
+/// The directory `init` creates the workspace in: the positional `<DIR>` or `--workspace`, each
+/// relative to `cwd`, else `cwd` itself. Both given and naming different directories is refused.
+pub(super) fn dir(
+    cwd: &Path,
+    dir: Option<PathBuf>,
+    workspace: Option<PathBuf>,
+) -> Result<PathBuf, String> {
+    match (dir, workspace) {
+        (Some(dir), Some(workspace)) => {
+            let (dir, workspace) = (cwd.join(dir), cwd.join(workspace));
+            // Each resolved through its longest existing ancestor, so a symlink decides where it
+            // exists; as written, without `.` and `..`, only when neither can be read at all.
+            let same = match (resolved(&dir), resolved(&workspace)) {
+                (Some(a), Some(b)) => a == b,
+                _ => lexical(&dir) == lexical(&workspace),
+            };
+            if same {
+                Ok(dir)
+            } else {
+                Err(format!(
+                    "init was given two directories: {} and --workspace {}",
+                    dir.display(),
+                    workspace.display()
+                ))
+            }
+        }
+        (dir, workspace) => Ok(cwd.join(dir.or(workspace).unwrap_or_default())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
+
+    #[test]
+    fn two_spellings_of_one_directory_not_made_yet_are_the_same() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path();
+        std::fs::create_dir(cwd.join("made")).unwrap();
+        let same = |a: &str, b: &str| super::dir(cwd, Some(a.into()), Some(b.into())).is_ok();
+        // One spelling through a directory that exists, one through one that does not.
+        assert!(same("made/../new", "./missing/../new"));
+        assert!(same(".", "./missing/.."));
+        // An absolute <DIR> beside a relative --workspace naming the same existing directory.
+        assert!(same(cwd.join("made").to_str().unwrap(), "made"));
+        assert!(!same("made", "new"));
+        assert!(!same("made/one", "made/two"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_through_a_symlink_resolves_where_it_points() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path();
+        std::fs::create_dir_all(cwd.join("real/inner")).unwrap();
+        std::os::unix::fs::symlink(cwd.join("real/inner"), cwd.join("link")).unwrap();
+        let same = |a: &str, b: &str| super::dir(cwd, Some(a.into()), Some(b.into())).is_ok();
+        // `link/..` is `real`, not the directory that holds `link`.
+        assert!(same("link/../new", "real/new"));
+        assert!(!same("link/../new", "new"));
+    }
+
+    #[test]
+    fn a_parent_after_a_bare_prefix_is_kept() {
+        #[cfg(windows)]
+        assert_eq!(
+            super::lexical(std::path::Path::new("C:../one")),
+            std::path::PathBuf::from("C:../one")
+        );
+        assert_eq!(
+            super::lexical(std::path::Path::new("/../one")),
+            std::path::PathBuf::from("/one")
+        );
+    }
 
     /// The built-ins `--first-class-tools` admits are what a sealed host with no plugin exposes
     /// to MCP over the workspace `init` writes, in this build.
