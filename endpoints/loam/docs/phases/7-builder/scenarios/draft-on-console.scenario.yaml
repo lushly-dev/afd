@@ -1,0 +1,43 @@
+# Draft JTBD scenario for Loam's phase 7 specification. Needs Loam's runner (tag loam-runner) on the
+# seed p7-base: p5-base plus the builder (the specification's "Jobs and scenarios"). Checked, not run,
+# until the step that builds its commands. The data is invented. Lists are asserted by index ('0').
+# p7-base seeds one checked headless draft, Groceries (art_groceriesaaaaaaaaaaa, instance
+# groceries, revision 3), owned by Ada, with a store grant and two commands, groceries-item-add
+# and groceries-item-list (kernel/scenarios/p7-drafts.ts). The step directive [copy: preview] is
+# new: it calls a command on the person's preview copy, as the stage's console does (7.2); Loam's
+# runner gains it in step 6.
+name: Use a draft's commands before it has a view
+description: >-
+  When a draft has commands and no UI yet, I want to run them on the console, so that "no UI yet"
+  is a usable state.
+job: draft-on-console
+tags: [slice, loam-runner]
+steps:
+  - description: The checked groceries draft opens on the console
+    command: app-preview
+    input: { artifact: "art_groceriesaaaaaaaaaaa", revision: 3 }
+    expect:
+      success: true
+      data: { instance: groceries }
+  - description: "[copy: preview] I add an item from the console's form"
+    command: groceries-item-add
+    input: { name: Oats }
+    expect:
+      success: true
+  - description: "[copy: preview] It is there"
+    command: groceries-item-list
+    input: {}
+    expect:
+      success: true
+      data:
+        items:
+          '0': { name: Oats }
+          '1': { notExists: true }
+  - description: The draft's console output is readable, newest last
+    command: app-draft-log-list
+    input: { artifact: "art_groceriesaaaaaaaaaaa" }
+    expect:
+      success: true
+      data:
+        entries:
+          '0': { level: info, text: { contains: Oats } }

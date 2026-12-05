@@ -1,0 +1,75 @@
+# Draft JTBD scenario for Loam's phase 7 specification. Needs Loam's runner (tag loam-runner) on the
+# seed p7-base: p5-base plus the builder (the specification's "Jobs and scenarios"). Checked, not run,
+# until the step that builds its commands. The data is invented. Lists are asserted by index ('0').
+# The seeded Groceries draft of p7-base, checked at revision 3 (draft-on-console says what it holds).
+name: Publish a version to myself and go back
+description: >-
+  When I like a draft, I want to publish it to myself as a version with a changelog, and go back
+  to an earlier one, so that changes are deliberate.
+job: publish-to-self
+tags: [slice, loam-runner]
+steps:
+  - description: I publish the revision I checked
+    command: app-publish
+    input: { artifact: "art_groceriesaaaaaaaaaaa", revision: 3, changelog: First list. }
+    expect:
+      success: true
+      data:
+        version: { version: 1, audience: self, digest: { matches: '^sha256-' } }
+  - description: The draft changes
+    command: app-draft-write
+    input:
+      artifact: "art_groceriesaaaaaaaaaaa"
+      expectedRevision: 3
+      files: { README.md: "Groceries, with quantities." }
+    expect:
+      success: true
+  - description: Publishing the revision I checked earlier is refused, since it has moved on
+    command: app-publish
+    input: { artifact: "art_groceriesaaaaaaaaaaa", revision: 3, changelog: Quantities. }
+    expect:
+      success: false
+      error:
+        code: APP_REVISION_CONFLICT
+        suggestion: { contains: app-draft-read }
+  - description: The new revision is checked
+    command: app-check
+    input: { artifact: "art_groceriesaaaaaaaaaaa" }
+    expect:
+      success: true
+      data: { report: { ok: true } }
+  - description: And published
+    command: app-publish
+    input: { artifact: "art_groceriesaaaaaaaaaaa", revision: "${{ steps[1].data.revision }}", changelog: Quantities. }
+    expect:
+      success: true
+      data: { version: { version: 2 } }
+  - description: Both versions are listed with their changelogs
+    command: app-version-list
+    input: { artifact: "art_groceriesaaaaaaaaaaa" }
+    expect:
+      success: true
+      data:
+        versions:
+          '0': { version: 1, changelog: First list. }
+          '1': { version: 2, changelog: Quantities. }
+  - description: I go back to the first
+    command: app-version-restore
+    input: { artifact: "art_groceriesaaaaaaaaaaa", version: 1 }
+    expect:
+      success: true
+  - description: A version that does not exist is refused with the way forward
+    command: app-version-restore
+    input: { artifact: "art_groceriesaaaaaaaaaaa", version: 9 }
+    expect:
+      success: false
+      error:
+        code: APP_VERSION_NOT_FOUND
+        suggestion: { contains: app-version-list }
+  - description: The artifact is published to me, its draft back to the first version's files
+    command: app-artifact-get
+    input: { artifact: "art_groceriesaaaaaaaaaaa" }
+    expect:
+      success: true
+      data:
+        artifact: { publication: self, draft: editing, versions: 2 }

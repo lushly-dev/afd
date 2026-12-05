@@ -1,0 +1,1103 @@
+[
+	{
+		"tag": "violet-accordion-item",
+		"cls": "C",
+		"attrs": 3,
+		"events": ["toggle-request"],
+		"slots": ["(default)", "heading"],
+		"fields": [],
+		"methods": ["focusTrigger"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-accordion",
+		"cls": "D",
+		"attrs": 1,
+		"events": ["change"],
+		"slots": ["(default)"],
+		"fields": [],
+		"methods": [],
+		"nonser": ["slottedItems: HTMLElement[]"]
+	},
+	{
+		"tag": "violet-alert",
+		"cls": "B",
+		"attrs": 3,
+		"events": ["dismiss"],
+		"slots": ["(default)", "actions", "icon", "title"],
+		"fields": [
+			"hasActions: boolean",
+			"hasIcon: boolean",
+			"hasSingleAction: boolean",
+			"hasTitle: boolean"
+		],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "violet-badge",
+		"cls": "A",
+		"attrs": 6,
+		"events": [],
+		"slots": ["(default)"],
+		"fields": [],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "violet-breadcrumb-item",
+		"cls": "A",
+		"attrs": 2,
+		"events": [],
+		"slots": ["(default)", "separator"],
+		"fields": [],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "violet-breadcrumb",
+		"cls": "B",
+		"attrs": 1,
+		"events": [],
+		"slots": ["(default)"],
+		"fields": ["items: VioletBreadcrumbItem[]"],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "violet-button",
+		"cls": "B",
+		"attrs": 12,
+		"events": [],
+		"slots": ["(default)", "after", "before"],
+		"fields": ["ariaLabel: string"],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "violet-calendar",
+		"cls": "D",
+		"attrs": 8,
+		"events": ["input", "change"],
+		"slots": [],
+		"fields": ["focusedDate: string", "weekStartDay: number"],
+		"methods": ["showNextMonth", "showPreviousMonth"],
+		"nonser": ["disabledDates: ((iso: string) => boolean) | null", "monthDate: Date"]
+	},
+	{
+		"tag": "violet-card",
+		"cls": "B",
+		"attrs": 4,
+		"events": [],
+		"slots": ["(default)", "footer", "header"],
+		"fields": ["hasFooter: boolean", "hasHeader: boolean"],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "violet-carousel",
+		"cls": "C",
+		"attrs": 5,
+		"events": ["slide-change", "change"],
+		"slots": ["(default)"],
+		"fields": ["slideCount: number", "slides: VioletCarouselSlide[]"],
+		"methods": ["goTo", "next", "previous"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-checkbox",
+		"cls": "C",
+		"attrs": 9,
+		"events": ["change"],
+		"slots": ["(default)", "supporting"],
+		"fields": ["fieldsetDisabled: boolean", "hasLabel: boolean", "hasSupporting: boolean"],
+		"methods": ["checkValidity", "reportValidity"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-collection-state",
+		"cls": "A",
+		"attrs": 10,
+		"events": ["retry"],
+		"slots": ["(default)", "empty"],
+		"fields": [],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "violet-color-picker",
+		"cls": "C",
+		"attrs": 9,
+		"events": ["input", "change"],
+		"slots": ["presets"],
+		"fields": [
+			"fieldsetDisabled: boolean",
+			"hexDraft: string",
+			"hue: number",
+			"lightness: number",
+			"open: boolean",
+			"saturation: number",
+			"validationInvalid: boolean"
+		],
+		"methods": [
+			"applyPreset",
+			"checkValidity",
+			"close",
+			"presetAriaLabel",
+			"reportValidity",
+			"toggleOpen"
+		],
+		"nonser": []
+	},
+	{
+		"tag": "violet-color-swatch",
+		"cls": "A",
+		"attrs": 5,
+		"events": [],
+		"slots": [],
+		"fields": [],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "violet-combobox",
+		"cls": "C",
+		"attrs": 11,
+		"events": ["input", "change"],
+		"slots": ["(default)"],
+		"fields": [
+			"activeValue: string",
+			"fieldsetDisabled: boolean",
+			"selectedOptionValue: string",
+			"validationMessageText: string"
+		],
+		"methods": ["checkValidity", "hide", "reportValidity", "selectValue", "show"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-confirm-dialog",
+		"cls": "C",
+		"attrs": 8,
+		"events": ["confirm", "cancel"],
+		"slots": [],
+		"fields": [],
+		"methods": ["hide", "show"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-approval-card",
+		"cls": "B",
+		"attrs": 1,
+		"events": ["approve", "deny"],
+		"slots": ["actions", "detail", "summary"],
+		"fields": ["hasDetail: boolean", "hasSummary: boolean"],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "violet-chat-composer",
+		"cls": "C",
+		"attrs": 5,
+		"events": ["submit", "stop"],
+		"slots": ["actions", "footer"],
+		"fields": ["hasActions: boolean", "hasFooter: boolean", "hasInput: boolean"],
+		"methods": ["syncInputState", "syncTextareaHeight"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-chat-suggestions",
+		"cls": "C",
+		"attrs": 1,
+		"events": ["select"],
+		"slots": ["(default)"],
+		"fields": [],
+		"methods": ["ensureChipRoles"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-conversation-thread",
+		"cls": "C",
+		"attrs": 2,
+		"events": [],
+		"slots": ["(default)", "empty"],
+		"fields": ["isOverflowing: boolean", "userScrolledAway: boolean"],
+		"methods": ["cancelAutoScroll", "scrollToBottom"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-message-media",
+		"cls": "C",
+		"attrs": 5,
+		"events": [],
+		"slots": [],
+		"fields": ["allowedOrigins: string"],
+		"methods": ["isSourceAllowed", "renderMedia"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-message-status",
+		"cls": "C",
+		"attrs": 1,
+		"events": [],
+		"slots": ["(default)"],
+		"fields": [],
+		"methods": ["defaultText"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-message-text",
+		"cls": "A",
+		"attrs": 1,
+		"events": [],
+		"slots": ["(default)"],
+		"fields": [],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "violet-message",
+		"cls": "B",
+		"attrs": 3,
+		"events": [],
+		"slots": ["(default)", "avatar", "meta"],
+		"fields": ["hasAvatar: boolean", "hasMeta: boolean"],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "violet-reasoning-block",
+		"cls": "C",
+		"attrs": 3,
+		"events": [],
+		"slots": ["(default)"],
+		"fields": [],
+		"methods": ["toggleExpanded"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-source-citation",
+		"cls": "A",
+		"attrs": 6,
+		"events": [],
+		"slots": ["(default)"],
+		"fields": [],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "violet-tool-call-card",
+		"cls": "C",
+		"attrs": 3,
+		"events": ["approve", "deny"],
+		"slots": ["(default)", "icon", "input", "output", "summary"],
+		"fields": ["hasBody: boolean", "hasDetailContent: boolean"],
+		"methods": ["badgeText", "updateHasBody"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-tool-result-card",
+		"cls": "C",
+		"attrs": 2,
+		"events": [],
+		"slots": ["(default)", "footer", "summary"],
+		"fields": ["hasFooter: boolean"],
+		"methods": ["toggleExpanded"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-data-grid-attachment-cell",
+		"cls": "C",
+		"attrs": 3,
+		"events": ["input", "change", "upload-request"],
+		"slots": [],
+		"fields": ["attachments: VioletDataGridAttachmentItem[]", "open: boolean", "value: string"],
+		"methods": ["appendAttachments", "appendFiles", "isImageItem", "removeAttachmentById"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-data-grid-multi-picker",
+		"cls": "C",
+		"attrs": 2,
+		"events": ["input", "change"],
+		"slots": [],
+		"fields": [
+			"filterQuery: string",
+			"open: boolean",
+			"options: VioletDataGridEditorOption[]",
+			"selectedValues: string[]",
+			"value: string"
+		],
+		"methods": [
+			"isSelected",
+			"optionSwatchStyle",
+			"pillStyleForValue",
+			"toggleOption",
+			"toggleValue"
+		],
+		"nonser": []
+	},
+	{
+		"tag": "violet-data-grid-persona-picker",
+		"cls": "C",
+		"attrs": 3,
+		"events": ["input", "change"],
+		"slots": [],
+		"fields": [
+			"filterQuery: string",
+			"open: boolean",
+			"options: VioletDataGridEditorOption[]",
+			"selectedValues: string[]",
+			"value: string"
+		],
+		"methods": ["isSelected", "toggleOption", "toggleValue"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-data-grid-pill-select",
+		"cls": "C",
+		"attrs": 6,
+		"events": ["input", "change"],
+		"slots": [],
+		"fields": [
+			"errorAnnouncement: \"self\" | \"external\"",
+			"filterQuery: string",
+			"open: boolean",
+			"options: VioletDataGridEditorOption[]"
+		],
+		"methods": ["optionStyle", "selectOption"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-data-grid-rating",
+		"cls": "C",
+		"attrs": 3,
+		"events": ["input", "change"],
+		"slots": [],
+		"fields": ["max: number", "rating: number | null", "value: string"],
+		"methods": ["clearRating", "focus", "isFilled", "selectRating"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-data-grid-reference-picker",
+		"cls": "C",
+		"attrs": 4,
+		"events": ["input", "change", "query-change", "create-request"],
+		"slots": [],
+		"fields": [
+			"filterQuery: string",
+			"open: boolean",
+			"options: VioletDataGridEditorOption[]",
+			"selectedValues: string[]",
+			"value: string"
+		],
+		"methods": [
+			"isSelected",
+			"optionTokenStyle",
+			"optionTokenText",
+			"pillDotStyleForValue",
+			"toggleOption",
+			"toggleValue"
+		],
+		"nonser": []
+	},
+	{
+		"tag": "violet-data-grid",
+		"cls": "C",
+		"attrs": 9,
+		"events": [
+			"sort-change",
+			"selection-change",
+			"filter-change",
+			"active-cell-change",
+			"cell-selection-change",
+			"cell-copy",
+			"cell-copy-error",
+			"cell-paste",
+			"cell-fill",
+			"column-width-change",
+			"edit-start",
+			"edit-cancel",
+			"cell-change"
+		],
+		"slots": ["(default)", "empty", "loading", "toolbar"],
+		"fields": [
+			"activeCell: VioletDataGridCellLocation | null",
+			"cellSelection: VioletDataGridCellRange | null",
+			"columns: VioletDataGridColumn[]",
+			"columnWidths: Record<string, string>",
+			"editAnnouncement: string",
+			"editingCell: VioletDataGridCellLocation | null",
+			"editingError: string",
+			"editingValue: string",
+			"estimatedRowHeight: number",
+			"fillAnnouncement: string",
+			"fillPreview: VioletDataGridCellRange | null",
+			"filterState: VioletDataGridFilterState",
+			"focusedSelectionRowId: string | null",
+			"hasToolbarSlotContent: boolean",
+			"headerFocusColumnId: string | null",
+			"headerFocusSelection: boolean",
+			"hostAriaLabel: string | null",
+			"overscanCount: number",
+			"presentedColumns: VioletPresentedColumn[]",
+			"presentedRows: VioletPresentedRow[]",
+			"renderedRows: VioletRenderedRow[]",
+			"rovingCellMounted: boolean",
+			"rowModeFocusColumnId: string | null",
+			"rowModeFocusRowId: string | null",
+			"rowModeMountedRowId: string | null",
+			"rows: VioletDataGridRow[]",
+			"selectedRowIds: string[]",
+			"sort: VioletDataGridSort | null",
+			"virtualPaddingEnd: number",
+			"virtualPaddingStart: number",
+			"virtualTotalSize: number"
+		],
+		"methods": [
+			"cancelActiveEdit",
+			"canFillSelection",
+			"cellAriaDescribedByFor",
+			"cellAriaSelectedFor",
+			"cellCheckboxTabIndexFor",
+			"cellEditorErrorIdFor",
+			"cellEditorHintIdFor",
+			"cellIdFor",
+			"cellTabIndexFor",
+			"columnAriaColIndexFor",
+			"columnHeaderIdFor",
+			"columnHeaderTabIndexFor",
+			"commitActiveEdit",
+			"fillSelection",
+			"focus",
+			"isActiveCell",
+			"isRowSelected",
+			"isSelectionCellActive",
+			"isSortedColumn",
+			"rowSelectionControlTabIndexFor",
+			"selectionCellTabIndexFor",
+			"selectionLabelFor",
+			"shouldShowFillHandleForCell",
+			"sortDirectionFor",
+			"sortIconNameFor",
+			"sortStateFor"
+		],
+		"nonser": []
+	},
+	{
+		"tag": "violet-date-picker",
+		"cls": "C",
+		"attrs": 13,
+		"events": ["input", "change", "open-change"],
+		"slots": [],
+		"fields": ["fieldsetDisabled: boolean", "validationMessageText: string"],
+		"methods": ["checkValidity", "hide", "reportValidity", "show", "toggleOpen"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-date-range-picker",
+		"cls": "C",
+		"attrs": 13,
+		"events": ["input", "change", "open-change"],
+		"slots": [],
+		"fields": [],
+		"methods": ["checkValidity", "hide", "show", "toggleOpen"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-dialog",
+		"cls": "C",
+		"attrs": 5,
+		"events": ["open-change", "request-close"],
+		"slots": ["(default)", "footer", "title"],
+		"fields": [
+			"bodyScrollable: boolean",
+			"hasFooter: boolean",
+			"hasTitle: boolean",
+			"returnValue: string"
+		],
+		"methods": ["hide", "requestClose", "show"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-divider",
+		"cls": "A",
+		"attrs": 3,
+		"events": [],
+		"slots": [],
+		"fields": [],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "violet-empty-state",
+		"cls": "B",
+		"attrs": 4,
+		"events": [],
+		"slots": ["(default)", "actions", "media"],
+		"fields": ["hasActions: boolean", "hasMedia: boolean"],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "violet-error-notice",
+		"cls": "A",
+		"attrs": 6,
+		"events": ["retry"],
+		"slots": [],
+		"fields": [],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "violet-file-explorer",
+		"cls": "C",
+		"attrs": 6,
+		"events": ["folder-change", "folder-request", "selection-change", "item-activate"],
+		"slots": ["actions", "empty", "footer"],
+		"fields": [
+			"crumbs: Crumb[]",
+			"folderTree: FolderNode[]",
+			"hasFooter: boolean",
+			"isEmpty: boolean",
+			"isLoading: boolean",
+			"items: VioletFileExplorerItem[]",
+			"listLabel: string",
+			"rows: Row[]",
+			"selectedIds: string[]",
+			"statusMessage: string",
+			"treeValue: string"
+		],
+		"methods": ["focusList"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-file-upload",
+		"cls": "D",
+		"attrs": 13,
+		"events": ["input", "change", "remove"],
+		"slots": [],
+		"fields": [
+			"customValidationMessage: string",
+			"dragActive: boolean",
+			"fieldsetDisabled: boolean"
+		],
+		"methods": [
+			"checkValidity",
+			"clearFiles",
+			"focus",
+			"formatFileMeta",
+			"openPicker",
+			"removeFileAt",
+			"reportValidity",
+			"setFiles"
+		],
+		"nonser": ["files: File[]"]
+	},
+	{
+		"tag": "violet-gantt",
+		"cls": "C",
+		"attrs": 3,
+		"events": [
+			"item-selection-change",
+			"item-activate",
+			"row-inspect",
+			"expanded-change",
+			"viewport-change"
+		],
+		"slots": ["toolbar"],
+		"fields": [
+			"activeItemId: string | null",
+			"activeRowId: string | null",
+			"axisContextLabel: string",
+			"axisContextStyle: string",
+			"expandedRowIds: readonly string[]",
+			"hasToolbarContent: boolean",
+			"items: readonly VioletGanttItem[]",
+			"presentedRowCount: number",
+			"renderedDays: RenderedDay[]",
+			"renderedRows: RenderedRow[]",
+			"rows: readonly VioletGanttRow[]",
+			"scrollLeft: number",
+			"scrollTop: number",
+			"selectedItemId: string | null",
+			"status: VioletGanttStatus",
+			"today: VioletGanttDate | null",
+			"validationMessage: string",
+			"viewport: VioletGanttViewport",
+			"viewportError: string",
+			"viewportHeight: number",
+			"viewportWidth: number"
+		],
+		"methods": ["fitItems", "focusItem", "panBy", "scrollToDate", "showToday"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-icon-button",
+		"cls": "A",
+		"attrs": 4,
+		"events": [],
+		"slots": ["(default)"],
+		"fields": [],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "violet-icon",
+		"cls": "A",
+		"attrs": 3,
+		"events": [],
+		"slots": [],
+		"fields": [],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "violet-image",
+		"cls": "B",
+		"attrs": 7,
+		"events": [],
+		"slots": ["fallback"],
+		"fields": ["imageFailed: boolean"],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "violet-listbox",
+		"cls": "C",
+		"attrs": 5,
+		"events": ["input", "change"],
+		"slots": ["(default)"],
+		"fields": ["activeValue: string", "selectedValues: string[]"],
+		"methods": ["selectValue", "toggleAll", "toggleValue"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-menu-item",
+		"cls": "A",
+		"attrs": 1,
+		"events": ["invoke"],
+		"slots": ["(default)", "after", "before"],
+		"fields": [],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "violet-menu",
+		"cls": "C",
+		"attrs": 1,
+		"events": ["open-change"],
+		"slots": ["(default)", "trigger"],
+		"fields": ["open: boolean"],
+		"methods": ["hide", "show", "toggle"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-option-group",
+		"cls": "B",
+		"attrs": 2,
+		"events": ["group-state-change"],
+		"slots": ["(default)"],
+		"fields": ["labelId: string"],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "violet-option",
+		"cls": "B",
+		"attrs": 5,
+		"events": ["request-select"],
+		"slots": ["(default)", "after", "before", "description"],
+		"fields": ["groupDisabled: boolean", "hasDescription: boolean"],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "violet-pagination",
+		"cls": "C",
+		"attrs": 6,
+		"events": ["page-change", "change"],
+		"slots": [],
+		"fields": [],
+		"methods": ["goNext", "goPrevious", "goToPage"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-persona",
+		"cls": "B",
+		"attrs": 5,
+		"events": [],
+		"slots": [],
+		"fields": ["imageFailed: boolean", "tone: string"],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "violet-popover",
+		"cls": "C",
+		"attrs": 3,
+		"events": ["open-change"],
+		"slots": ["(default)", "trigger"],
+		"fields": [],
+		"methods": ["hide", "show", "toggle"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-progress",
+		"cls": "A",
+		"attrs": 4,
+		"events": [],
+		"slots": [],
+		"fields": [],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "violet-radio-group",
+		"cls": "C",
+		"attrs": 9,
+		"events": ["change"],
+		"slots": ["(default)"],
+		"fields": [
+			"fieldsetDisabled: boolean",
+			"handleKeydown: ",
+			"handleRadioChange: ",
+			"radios: VioletRadio[]",
+			"role: string",
+			"validationMessageText: string"
+		],
+		"methods": ["checkValidity", "reportValidity"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-radio",
+		"cls": "C",
+		"attrs": 7,
+		"events": ["change"],
+		"slots": ["(default)", "supporting"],
+		"fields": [
+			"handleKeydown: ",
+			"hasLabel: boolean",
+			"hasSupporting: boolean",
+			"managedTabIndex: number | null",
+			"role: string"
+		],
+		"methods": ["setCheckedFromGroup", "setGroupDisabled", "setManagedTabIndex"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-segment",
+		"cls": "C",
+		"attrs": 3,
+		"events": ["select-request", "disabled-change"],
+		"slots": ["(default)"],
+		"fields": [],
+		"methods": ["focusButton", "setCheckedFromGroup", "setGroupDisabled", "setManagedTabIndex"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-segmented-control",
+		"cls": "C",
+		"attrs": 8,
+		"events": ["change"],
+		"slots": ["(default)"],
+		"fields": [
+			"fieldsetDisabled: boolean",
+			"role: string",
+			"segments: VioletSegment[]",
+			"validationMessageText: string"
+		],
+		"methods": ["checkValidity", "focus", "reportValidity"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-select",
+		"cls": "C",
+		"attrs": 10,
+		"events": ["input", "change"],
+		"slots": ["(default)"],
+		"fields": ["activeValue: string", "fieldsetDisabled: boolean", "validationMessageText: string"],
+		"methods": ["checkValidity", "hide", "reportValidity", "selectValue", "show"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-skeleton",
+		"cls": "A",
+		"attrs": 4,
+		"events": [],
+		"slots": [],
+		"fields": [],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "violet-range-slider",
+		"cls": "C",
+		"attrs": 16,
+		"events": ["input", "change"],
+		"slots": [],
+		"fields": ["fieldsetDisabled: boolean"],
+		"methods": ["checkValidity", "reportValidity", "thumbLabelledBy"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-slider",
+		"cls": "C",
+		"attrs": 15,
+		"events": ["input", "change"],
+		"slots": [],
+		"fields": ["fieldsetDisabled: boolean"],
+		"methods": ["checkValidity", "reportValidity"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-snackbar",
+		"cls": "C",
+		"attrs": 5,
+		"events": ["dismiss", "open-change"],
+		"slots": ["(default)", "action"],
+		"fields": ["hasAction: boolean"],
+		"methods": ["dismiss"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-spinner",
+		"cls": "A",
+		"attrs": 3,
+		"events": [],
+		"slots": [],
+		"fields": [],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "violet-switch",
+		"cls": "C",
+		"attrs": 8,
+		"events": ["change"],
+		"slots": ["(default)", "supporting"],
+		"fields": ["fieldsetDisabled: boolean", "hasLabel: boolean", "hasSupporting: boolean"],
+		"methods": ["checkValidity", "reportValidity"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-tab-panel",
+		"cls": "A",
+		"attrs": 0,
+		"events": [],
+		"slots": ["(default)"],
+		"fields": [],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "violet-tab",
+		"cls": "C",
+		"attrs": 1,
+		"events": [],
+		"slots": ["(default)"],
+		"fields": [],
+		"methods": ["setDisabledFromTabs", "syncPresentation"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-tabs",
+		"cls": "B",
+		"attrs": 5,
+		"events": ["change"],
+		"slots": ["tab", "tabpanel"],
+		"fields": [
+			"activetab: VioletTab | null",
+			"hasPanels: boolean",
+			"panels: VioletTabPanel[]",
+			"tabs: VioletTab[]"
+		],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "violet-teaching-tip",
+		"cls": "C",
+		"attrs": 7,
+		"events": ["open-change", "dismiss"],
+		"slots": ["(default)", "body", "footer", "title"],
+		"fields": ["hasFooter: boolean", "hasTitle: boolean"],
+		"methods": ["hide", "show"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-text-area",
+		"cls": "C",
+		"attrs": 12,
+		"events": ["input", "change"],
+		"slots": ["before"],
+		"fields": ["fieldsetDisabled: boolean"],
+		"methods": ["checkValidity", "reportValidity"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-text-field",
+		"cls": "C",
+		"attrs": 19,
+		"events": ["input", "change"],
+		"slots": ["before"],
+		"fields": ["fieldsetDisabled: boolean"],
+		"methods": ["checkValidity", "reportValidity"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-text",
+		"cls": "A",
+		"attrs": 4,
+		"events": [],
+		"slots": ["(default)"],
+		"fields": [],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "violet-theme",
+		"cls": "A",
+		"attrs": 1,
+		"events": [],
+		"slots": ["(default)"],
+		"fields": [],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "violet-time-picker",
+		"cls": "C",
+		"attrs": 12,
+		"events": ["input", "change"],
+		"slots": [],
+		"fields": ["fieldsetDisabled: boolean", "validationMessageText: string"],
+		"methods": ["checkValidity", "reportValidity"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-toast",
+		"cls": "C",
+		"attrs": 5,
+		"events": ["dismiss", "open-change"],
+		"slots": ["(default)", "actions", "icon", "title"],
+		"fields": ["hasActions: boolean", "hasIcon: boolean", "hasTitle: boolean"],
+		"methods": ["dismiss"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-tooltip",
+		"cls": "C",
+		"attrs": 5,
+		"events": [],
+		"slots": ["(default)", "content"],
+		"fields": [],
+		"methods": ["syncDescription"],
+		"nonser": []
+	},
+	{
+		"tag": "violet-tree-item",
+		"cls": "D",
+		"attrs": 5,
+		"events": ["select-request", "toggle-request"],
+		"slots": ["(default)", "item", "meta", "start"],
+		"fields": ["childItems: VioletTreeItem[]"],
+		"methods": [
+			"focusItem",
+			"refreshNestingSlot",
+			"setActiveFromTree",
+			"setTreePosition",
+			"syncStructureFromDom"
+		],
+		"nonser": ["itemSlot: HTMLSlotElement", "labelSlot: HTMLSlotElement"]
+	},
+	{
+		"tag": "violet-tree",
+		"cls": "B",
+		"attrs": 7,
+		"events": ["change", "expanded-change"],
+		"slots": ["(default)"],
+		"fields": ["rootItems: VioletTreeItem[]"],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "violet-undo-notice",
+		"cls": "A",
+		"attrs": 5,
+		"events": ["undo", "dismiss"],
+		"slots": [],
+		"fields": [],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "loam-sidebar",
+		"cls": "A",
+		"attrs": 2,
+		"events": ["loam-action"],
+		"slots": ["(default)", "handle"],
+		"fields": [],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "loam-inspector",
+		"cls": "A",
+		"attrs": 2,
+		"events": ["loam-action"],
+		"slots": ["(default)", "handle"],
+		"fields": [],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "loam-empty-state",
+		"cls": "A",
+		"attrs": 1,
+		"events": [],
+		"slots": [],
+		"fields": [],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "loam-statusbar",
+		"cls": "A",
+		"attrs": 0,
+		"events": [],
+		"slots": ["start", "end"],
+		"fields": [],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "loam-status-item",
+		"cls": "A",
+		"attrs": 1,
+		"events": [],
+		"slots": ["(default)"],
+		"fields": [],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "loam-status-action",
+		"cls": "A",
+		"attrs": 3,
+		"events": ["loam-status-action"],
+		"slots": ["(default)"],
+		"fields": [],
+		"methods": [],
+		"nonser": []
+	},
+	{
+		"tag": "loam-notice",
+		"cls": "A",
+		"attrs": 4,
+		"events": [],
+		"slots": [],
+		"fields": [],
+		"methods": [],
+		"nonser": []
+	}
+]

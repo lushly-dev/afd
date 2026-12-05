@@ -1,0 +1,50 @@
+# Draft JTBD scenario for Loam's phase 7 specification, milestone B, whose exact shapes its amendment
+# (B0) writes; checked, not run. Needs Loam's runner (tag loam-runner) on the seed p7-team, the hosted
+# lane with two people: Ada, an owner, and Bea, a member. Bea owns the Groceries artifact of p7-base
+# (art_groceriesaaaaaaaaaaa), with version 1 published to herself. The step directive [person: <name>] is
+# new: the step runs as that person; Loam's runner gains it in step 11. The data is invented.
+name: Publish to my team after an owner approves
+description: >-
+  When I publish an app to my team, I want an owner to approve that version first, so that
+  nobody's code reaches colleagues unreviewed.
+job: team-publish-approved
+tags: [loam-runner, seed:p7-team]
+steps:
+  - description: "[agent] The builder agent cannot offer it to the team"
+    command: app-publish-team
+    input: { artifact: art_groceriesaaaaaaaaaaa, version: 1 }
+    expect:
+      success: false
+      error: { code: HUMAN_REQUIRED }
+  - description: "[person: bea] I offer version 1 to the team"
+    command: app-publish-team
+    input: { artifact: art_groceriesaaaaaaaaaaa, version: 1 }
+    expect:
+      success: true
+      data:
+        version: { version: 1, audience: team, approval: { state: pending } }
+  - description: "[person: bea] I cannot approve my offer as a member"
+    command: app-publish-approve
+    input: { artifact: art_groceriesaaaaaaaaaaa, version: 1 }
+    expect:
+      success: false
+      error: { code: OWNER_REQUIRED }
+  - description: "[agent] Nor can an agent"
+    command: app-publish-approve
+    input: { artifact: art_groceriesaaaaaaaaaaa, version: 1 }
+    expect:
+      success: false
+      error: { code: HUMAN_REQUIRED }
+  - description: "[person: ada] An owner approves that exact version"
+    command: app-publish-approve
+    input: { artifact: art_groceriesaaaaaaaaaaa, version: 1 }
+    expect:
+      success: true
+      data:
+        version: { approval: { state: approved, by: { contains: ada } } }
+  - description: "[person: bea] Version 1 is the team's"
+    command: app-artifact-get
+    input: { artifact: art_groceriesaaaaaaaaaaa }
+    expect:
+      success: true
+      data: { artifact: { publication: team } }

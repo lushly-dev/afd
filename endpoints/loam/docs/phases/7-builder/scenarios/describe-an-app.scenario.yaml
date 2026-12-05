@@ -1,0 +1,74 @@
+# Draft JTBD scenario for Loam's phase 7 specification. Needs Loam's runner (tag loam-runner) on the
+# seed p7-base: p5-base plus the builder (the specification's "Jobs and scenarios"). Checked, not run,
+# until the step that builds its commands. The data is invented. Lists are asserted by index ('0').
+# Script build-pantry (kernel/scenarios/model-scripts.ts): app-kit-list, app-draft-write of a
+# headless pantry app with a store grant and two commands, app-check, app-preview at the
+# revision it checked, then a one-line reply. The preview is the first for this artifact, so its
+# grants and commands differ from the person's (empty) baseline and it is asked (3.7).
+name: Describe an app and get a working draft
+description: >-
+  When I have an idea for a small app, I want to describe it to the copilot and get a working
+  draft without a repository, so that building one is a conversation.
+job: describe-an-app
+tags: [slice, loam-runner]
+steps:
+  - description: I start an app from New
+    command: app-create
+    input: { title: Pantry, headless: true }
+    expect:
+      success: true
+      data:
+        artifact:
+          id: { matches: '^art_[a-z2-7]{20}$' }
+          instance: pantry
+          draft: editing
+          publication: none
+          revision: 1
+  - description: The builder opens its copilot session on that artifact
+    command: copilot-session-start
+    input: { profile: builder, artifact: "${{ steps[0].data.artifact.id }}" }
+    expect:
+      success: true
+  - description: I describe the app; the agent writes, checks and asks to run it
+    command: copilot-message-send
+    input: { session: "${{ steps[1].data.session.id }}", text: "script:build-pantry" }
+    expect:
+      success: true
+      data:
+        turn:
+          state: waiting
+          calls:
+            '0': { command: app-kit-list, outcome: ok }
+            '1': { command: app-draft-write, mode: act, outcome: ok }
+            '2': { command: app-check, mode: act, outcome: ok }
+            '3': { command: app-preview, mode: ask, outcome: pending }
+            '4': { notExists: true }
+  - description: The request shows what the draft may read and which commands it has
+    command: notification-list
+    input: { kind: confirmation, limit: 1 }
+    expect:
+      success: true
+      data:
+        notifications:
+          '0':
+            confirmation:
+              command: app-preview
+              caller: 'agent:copilot'
+              state: pending
+              grants:
+                '0': { name: store, reason: { contains: pantry } }
+                '1': { notExists: true }
+              commands: { containsMatch: { name: pantry-item-add } }
+  - description: I let it run
+    command: notification-act
+    input: { notification: "${{ steps[3].data.notifications[0].id }}", answer: confirm }
+    expect:
+      success: true
+      data: { state: confirmed }
+  - description: The draft passed its check
+    command: app-artifact-get
+    input: { artifact: "${{ steps[0].data.artifact.id }}" }
+    expect:
+      success: true
+      data:
+        artifact: { draft: checked, revision: 2, check: { ok: true } }

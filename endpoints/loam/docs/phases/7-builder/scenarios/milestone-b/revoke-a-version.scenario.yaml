@@ -1,0 +1,44 @@
+# Draft JTBD scenario for Loam's phase 7 specification, milestone B, whose exact shapes its amendment
+# (B0) writes; checked, not run. Needs Loam's runner (tag loam-runner) on the seed p7-team, the hosted
+# lane with two people: Ada, an owner, and Bea, a member. Bea owns the Groceries artifact of p7-base
+# (art_groceriesaaaaaaaaaaa), with version 1 published to herself. The step directive [person: <name>] is
+# new: the step runs as that person; Loam's runner gains it in step 11. The data is invented.
+# Here version 1 is approved for the team and installed by Ada (install-a-team-app's middle state).
+name: Revoke a bad version everywhere
+description: >-
+  When a published version is wrong, I want an owner to revoke it everywhere at once, so that a
+  mistake stops spreading.
+job: revoke-a-version
+tags: [loam-runner, seed:p7-team]
+steps:
+  - description: "[person: bea] The author cannot revoke it"
+    command: app-revoke
+    input: { artifact: art_groceriesaaaaaaaaaaa, version: 1, reason: Wrong totals. }
+    expect:
+      success: false
+      error: { code: OWNER_REQUIRED }
+  - description: "[person: ada] An owner revokes it"
+    command: app-revoke
+    input: { artifact: art_groceriesaaaaaaaaaaa, version: 1, reason: Wrong totals. }
+    expect:
+      success: true
+  - description: "[person: ada] My installed copy no longer runs, and I am told why"
+    command: groceries-item-list
+    input: {}
+    expect:
+      success: false
+      error:
+        code: APP_VERSION_REVOKED
+        suggestion: { contains: install }
+  - description: "[person: ada] Installing it again is refused"
+    command: app-install
+    input: { artifact: art_groceriesaaaaaaaaaaa, version: 1 }
+    expect:
+      success: false
+      error: { code: APP_VERSION_REVOKED }
+  - description: "[person: bea] Declining an offer is an owner's too"
+    command: app-publish-decline
+    input: { artifact: art_groceriesaaaaaaaaaaa, version: 1, reason: Revoked. }
+    expect:
+      success: false
+      error: { code: OWNER_REQUIRED }
