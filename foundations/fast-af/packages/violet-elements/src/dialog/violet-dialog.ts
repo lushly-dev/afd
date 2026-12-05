@@ -248,6 +248,19 @@ function deepActiveElement(): Element | null {
   return active;
 }
 
+/** Whether `node` is `host` or inside it, crossing shadow roots. */
+function composedContains(host: Element, node: Node): boolean {
+  let current: Node | null = node;
+  while (current) {
+    if (current === host) {
+      return true;
+    }
+    const root = current.getRootNode();
+    current = current.parentNode ?? (root instanceof ShadowRoot ? root.host : null);
+  }
+  return false;
+}
+
 /**
  * Violet reusable dialog surface.
  *
@@ -283,11 +296,27 @@ export class VioletDialog extends FASTElement {
   declare public noCloseButton: boolean;
   declare public noBackdrop: boolean;
 
+  /**
+   * Where focus goes when the dialog closes, in place of the element that had focus when it
+   * opened. Set it when the control that opened the dialog may have lost focus before the dialog
+   * showed, for example after an asynchronous read. A disconnected element falls back to the
+   * recorded one.
+   *
+   * Set it before opening. The dialog then focuses it for a moment just before it shows, so the
+   * element receives focus and blur events on open, and every close returns straight to it. Set
+   * after opening, it still wins: a close made by `hide()`, `open`, Escape or the close button
+   * moves focus in the same task with nothing painted in between, while a close the browser makes
+   * on its own (light dismiss, a script calling the native dialog's `close()`) reaches it a task
+   * after the browser's own restore.
+   */
+  public returnFocusTo: HTMLElement | null = null;
+
   public readonly dialogId: string;
   public readonly titleId: string;
   public readonly bodyId: string;
 
   #triggerElement: Element | null = null;
+  #focusPending = false;
   #closingProgrammatically = false;
   #bodyObserver: ResizeObserver | null = null;
   #initialOpenFrame = 0;
@@ -372,19 +401,22 @@ export class VioletDialog extends FASTElement {
   }
 
   public handleClose(_event: Event): void {
+    // A close event queued before a reopen in the same task belongs to the earlier opening.
+    if (this.#dialogElement?.open) {
+      return;
+    }
+
     this.#closingProgrammatically = true;
     this.open = false;
     this.#closingProgrammatically = false;
     this.#bodyObserver?.disconnect();
     this.bodyScrollable = false;
 
-    this.$emit("open-change", { open: false });
+    // Before open-change, as on a close the dialog makes itself, so a listener that moves focus
+    // elsewhere wins.
+    this.#restoreFocus(!this.#focusMovedAway(true));
 
-    const trigger = this.#triggerElement;
-    if (trigger instanceof HTMLElement && trigger.isConnected) {
-      trigger.focus();
-    }
-    this.#triggerElement = null;
+    this.$emit("open-change", { open: false });
   }
 
   public handleBodySlotChange(): void {
@@ -447,6 +479,13 @@ export class VioletDialog extends FASTElement {
     }
 
     this.#triggerElement = deepActiveElement();
+    this.#focusPending = true;
+    // The native dialog restores focus to what had it at showModal(), before any script runs.
+    // Hand it the named element so the close goes straight there (#3976).
+    const named = this.returnFocusTo;
+    if (named?.isConnected && !named.matches(":focus-within")) {
+      named.focus({ preventScroll: true });
+    }
     this.#syncDialogAttributes();
 
     if (this.type === "non-modal") {
@@ -484,7 +523,47 @@ export class VioletDialog extends FASTElement {
     }
 
     if (!this.#closingProgrammatically) {
+      const movedAway = this.#focusMovedAway(false);
       dialog.close();
+      // In the same task as the native restore, so focus never paints on the recorded control
+      // when the host names another one (#3976).
+      this.#restoreFocus(!movedAway);
+    }
+  }
+
+  /**
+   * True when focus already sits on another control outside the dialog, such as the one whose
+   * click dismissed a non-modal dialog: closing then leaves it there. After the browser closed the
+   * dialog, focus on the recorded element may be the browser's own restore, so it does not count.
+   */
+  #focusMovedAway(afterBrowserClose: boolean): boolean {
+    const active = deepActiveElement();
+    if (!active || active === document.body || !active.isConnected) {
+      return false;
+    }
+    const within = (host: Element | null | undefined): boolean =>
+      Boolean(host && composedContains(host, active));
+    return (
+      !within(this) &&
+      !(afterBrowserClose && active === this.#triggerElement) &&
+      !within(this.returnFocusTo)
+    );
+  }
+
+  /** Moves focus out of the closed dialog once per opening: to returnFocusTo, else the recorded element. */
+  #restoreFocus(move = true): void {
+    if (!this.#focusPending) {
+      return;
+    }
+    this.#focusPending = false;
+    const trigger = this.#triggerElement;
+    this.#triggerElement = null;
+    if (!move) {
+      return;
+    }
+    const target = this.returnFocusTo?.isConnected ? this.returnFocusTo : trigger;
+    if (target instanceof HTMLElement && target.isConnected) {
+      target.focus();
     }
   }
 

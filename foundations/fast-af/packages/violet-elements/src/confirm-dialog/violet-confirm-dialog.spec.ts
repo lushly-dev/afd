@@ -228,3 +228,29 @@ describe("violet-confirm-dialog", () => {
     expect(error?.shadowRoot?.querySelector('[part="copy"]')?.getAttribute("role")).toBe("alert");
   });
 });
+
+describe("violet-confirm-dialog returnFocusTo (#3976)", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  it("passes returnFocusTo to its dialog, so Cancel returns focus there", async () => {
+    const { dialog, opener } = await renderDialog();
+    const intermediate = document.createElement("button");
+    intermediate.textContent = "Intermediate";
+    document.body.append(intermediate);
+    dialog.returnFocusTo = opener;
+    await openFrom(dialog, intermediate);
+
+    const seen: Element[] = [];
+    const record = (event: FocusEvent) => seen.push(event.target as Element);
+    document.addEventListener("focusin", record);
+    await userEvent.keyboard("{Escape}");
+    await settle();
+    document.removeEventListener("focusin", record);
+
+    expect(nativeDialog(dialog)?.open).toBe(false);
+    expect(document.activeElement).toBe(opener);
+    expect(seen).not.toContain(intermediate);
+  });
+});
