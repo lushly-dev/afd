@@ -3125,3 +3125,18 @@ def test_remote_handoff_refuses_a_closing_keyword_in_the_prose_before_publishing
     assert refused.value.code == "BODY_INVALID"
     assert '"Fixes #42"' in refused.value.message
     assert remote_factory.world.git.handoff_inbox() == []
+
+
+def test_redact_public_hides_a_whole_stateless_installation_token(make_run):
+    """GitHub's stateless installation tokens are JWTs of about 520 characters with dots and
+    dashes; a pattern that stopped at the first dot published the rest of the token. An
+    identifier with a token's prefix and no dots is not a token and stays."""
+    token = "ghs_1234567_eyJ" + "A" * 60 + ".eyJ" + "b_" * 150 + "." + "c-d" * 45
+    factory = make_run("running", thisMachine="workstation").factory()
+    text = f"fatal: https://x-access-token:{token}@github.com/o/r.git denied."
+    cleaned = handoff.redact_public(text, factory)
+    assert cleaned == "fatal: https://x-access-token:<redacted>@github.com/o/r.git denied."
+    classic = "ghp_" + "a1" * 18
+    assert handoff.redact_public(f"token {classic}.", factory) == "token <redacted>."
+    name = "ghp_build-and-release-notes-for-the-gateway-example"
+    assert handoff.redact_public(f"see {name}.", factory) == f"see {name}."

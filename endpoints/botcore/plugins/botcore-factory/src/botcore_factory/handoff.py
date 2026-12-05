@@ -40,6 +40,7 @@ from botcore_factory.gateway.secrets import (
     BUILT_IN_RULES as GATEWAY_SECRET_RULES,
 )
 from botcore_factory.gateway.secrets import (
+    STATELESS_GITHUB_TOKEN,
     ref_is_well_formed,
 )
 from botcore_factory.lane_base import MERGE_QUEUED, first_lines, log_path
@@ -67,7 +68,7 @@ _SECRET_PATTERNS = (
     re.compile(
         r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)"
     ),
-    re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{12,}\b"),
+    re.compile(rf"\b(?:{STATELESS_GITHUB_TOKEN}|gh[pousr]_[A-Za-z0-9_]{{12,}}\b)"),
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{12,}\b"),
     re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b"),
     re.compile(r"(?i)\b(Bearer\s+)\S+"),
