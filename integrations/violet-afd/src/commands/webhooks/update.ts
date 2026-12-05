@@ -1,7 +1,7 @@
 import type { WebhookEventType, WebhookUpdate } from '@lushly-dev/violet-core/types';
+import { generateSecret, validateWebhookUrl } from '@lushly-dev/violet-core/webhooks';
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
-import { validateWebhookUrl } from '../../webhooks/url-policy.js';
 import { contextId, contextNow } from '../context-sources.js';
 import { collectRefs, isWebhookInScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext } from '../registry.js';
@@ -154,8 +154,6 @@ export const webhooksUpdateCommand = defineVioletCommand<typeof InputSchema, Out
 		// Regenerate secret if requested
 		let newSecret: string | undefined;
 		if (input.regenerateSecret) {
-			// Import dynamically to avoid circular dependency
-			const { generateSecret } = await import('../../webhooks/signer.js');
 			newSecret = generateSecret();
 			updates.secret = newSecret;
 		}

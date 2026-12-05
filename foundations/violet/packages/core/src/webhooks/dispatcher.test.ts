@@ -1,8 +1,8 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { createMemoryDatabase } from '@lushly-dev/violet-core/engine';
-import type { Webhook, WebhookEvent } from '@lushly-dev/violet-core/types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createMemoryDatabase } from '../db/memory.js';
+import type { Webhook, WebhookEvent } from '../types/index.js';
 import { WebhookDispatcher } from './dispatcher.js';
 import type { PinnedWebhookTransport, PinnedWebhookTransportRequest } from './pinned-request.js';
 

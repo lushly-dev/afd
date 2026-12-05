@@ -13,8 +13,8 @@
  * @module webhooks/dispatcher
  */
 
-import type { DeliveryUpdate, Webhook, WebhookEvent } from '@lushly-dev/violet-core/types';
-import type { Database } from '../commands/registry.js';
+import type { Database } from '../storage.js';
+import type { DeliveryUpdate, Webhook, WebhookEvent } from '../types/index.js';
 import {
 	type PinnedWebhookTransport,
 	describeWebhookError,

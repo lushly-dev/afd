@@ -28,6 +28,7 @@ export default defineConfig({
 				'src/css/safe-css.ts',
 				'src/utils/glob.ts',
 				'src/types/error-codes.ts',
+				'src/webhooks/**/*.ts',
 			],
 			exclude: ['src/**/*.test.ts'],
 		},
