@@ -90,7 +90,7 @@
 		"LICENSE"
 	],
 	"optionalDependencies": {
-		"better-sqlite3": "^13.0.3"
+		"better-sqlite3": "^13.2.0"
 	},
 	"peerDependencies": {
 		"@neondatabase/serverless": "^1.2.2",
