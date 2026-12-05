@@ -1,0 +1,12 @@
+{
+	"tag": "s-overlay-reason-echo",
+	"state": [
+		{
+			"binds": "view",
+			"property": "open",
+			"event": "open-change",
+			"lifecycle": true,
+			"reasons": ["trigger"]
+		}
+	]
+}

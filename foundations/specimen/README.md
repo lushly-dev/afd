@@ -333,7 +333,7 @@ specimen suggest violet-button --out src/button/violet-button.specimens.ts
 
 ```ts
 const run = await bench.contract({ component: 'violet-button' });
-// { rules: 'fastbot-parity@1', valid: true, findings: [], counts, stats, cases, ... }
+// { rules: ['fastbot-parity@1', 'component-state@1'], valid: true, findings: [], counts, stats, cases, ... }
 ```
 
 | Code | Evidence |
@@ -349,6 +349,48 @@ const run = await bench.contract({ component: 'violet-button' });
 | `UNDOCUMENTED_A11Y_EXCEPTION` | A story turning axe off has `parameters.a11yException`, or an `A11Y_EXCEPTION:` comment in its file |
 
 This is parity, and coverage asks more. A story named `Disabled` that never disables anything fails here, where a check of its name would pass.
+
+### Component state
+
+A project with guide files is also held to `component-state@1`, the rules of [Controls' state contract](../../docs/features/active/controls/state-contract.spec.md): a component's declared state is **settable** from script, **announced** once from the host when a person changes it, and **quiet** when a script does. A guide file declares the state as `state`, one entry per property, or says why there is none in `stateless`:
+
+```jsonc
+"state": [
+  { "binds": "control", "property": "value", "event": "change", "also": ["input"], "kind": "text" },
+  { "binds": "view", "property": "open", "event": "open-change", "lifecycle": true, "reasons": ["keyboard", "overlay"], "personMethods": ["requestClose"] }
+]
+```
+
+- **`binds`:** `control` for a value a form holds (Controls' `ControlContract` as JSON, at most one per tag, without `secret`), `view` for a disclosure, position or part of a value.
+- **`also`:** `input` or `change`, the other event of the native pair, which may come once beside `event` for the same action.
+- **`lifecycle` and `reasons`:** an overlay's `open`, whose script write echoes `event` once with no `reason`, and whose every other change carries one of `reasons`.
+- **`personMethods`:** public methods that act for a person and may announce; any other method is a script's write.
+
+`specimen-validate` checks each property, event and method against the manifest. A play shows the rules with two helpers beside `claim()`, which outside Specimen only run what they are given:
+
+```ts
+import { claim, person, script } from '@lushly-dev/specimen/evidence';
+
+await person(select, 'value', () => userEvent.click(secondOption)); // as a person
+await script(select, 'value', 'b'); // assigns, then records
+await claim(select, 'state:value', 'shows-b', () => expect(trigger).toHaveTextContent('B'));
+```
+
+Each records the property before and after and every event of a watched type (the manifest's, the declared ones, `input` and `change`) that reaches a listener on the host, until two frames and then 100 ms pass with no event. The windows and `state:` claims are kept in order on the evidence's `state` channel, in contract and coverage runs only. A finding names the component, the `property` and the `story`.
+
+| Code | When |
+| --- | --- |
+| `MISSING_STATE_DECLARATION` | A tag with a property `value`, `checked`, `open`, `expanded`, `selected` or `files`, or an event `change`, `input`, `open-change` or `expanded-change`, declares neither `state` nor `stateless` |
+| `MISSING_PERSON_EVIDENCE` | No `person` window changed a declared property |
+| `MISSING_SCRIPT_EVIDENCE` | No `script` window changed it, or no checked `state:<property>` claim followed one that did |
+| `STATE_NOT_APPLIED` | After `script`, the property read back other than assigned, or a control's form entry did not change with it |
+| `STATE_NOT_ANNOUNCED` | A person's change emitted no `event`, or a lifecycle write no echo |
+| `STATE_ANNOUNCED_TWICE` | `event` or an `also` event more than once, or another event announcing the property |
+| `STATE_DETAIL_MISMATCH` | The `detail` lacks the property or holds another value; for a lifecycle entry, a person's change without a `reason` from `reasons`, or an echo with one |
+| `STATE_ANNOUNCED_UNCHANGED` | An action that changed nothing announced it, other than a commit `change` after an `input` |
+| `STATE_WRITE_NOT_QUIET` | A script's write emitted anything, other than a lifecycle entry's one echo |
+
+The codes are warnings unless `specimen.config.json` says otherwise: `"contract": { "state": { "default": "warning", "error": ["violet-select"] } }` holds the listed tags at `"error"`.
 
 ## Profile
 

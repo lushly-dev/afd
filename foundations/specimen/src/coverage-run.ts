@@ -6,6 +6,7 @@ import {
 	computeCoverage,
 	GUIDE_PREFIX,
 	observedProperties,
+	STATE_PREFIX,
 } from './coverage.js';
 import { computeGuideCoverage } from './guide-coverage.js';
 import { computePatternCoverage, hasPatternCoverageScope } from './pattern-coverage.js';
@@ -152,7 +153,11 @@ export async function collectCases(
 			const earlier = (guide: boolean) =>
 				new Set(
 					observation.channels.evidence.claims
-						.filter((claim) => claim.obligation.startsWith(GUIDE_PREFIX) === guide)
+						.filter(
+							(claim) =>
+								!claim.obligation.startsWith(STATE_PREFIX) &&
+								claim.obligation.startsWith(GUIDE_PREFIX) === guide
+						)
 						.map((claim) => claim.checkpoint)
 						.filter((checkpoint) => checkpoint !== 'after-run')
 				);

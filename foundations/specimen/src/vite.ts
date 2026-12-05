@@ -1195,6 +1195,7 @@ async function buildStatic(
 		'csf',
 		'vitest-browser',
 		'expectations',
+		'state',
 		'clock',
 		'clock-parse',
 		'job-runtime',

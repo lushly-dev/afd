@@ -1,0 +1,11 @@
+{
+	"tag": "s-form-good",
+	"state": [
+		{
+			"binds": "control",
+			"property": "value",
+			"event": "change",
+			"kind": "text"
+		}
+	]
+}

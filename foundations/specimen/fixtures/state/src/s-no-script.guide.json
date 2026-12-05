@@ -1,0 +1,10 @@
+{
+	"tag": "s-no-script",
+	"state": [
+		{
+			"binds": "view",
+			"property": "value",
+			"event": "change"
+		}
+	]
+}

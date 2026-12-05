@@ -1,0 +1,10 @@
+{
+	"tag": "s-unchanged",
+	"state": [
+		{
+			"binds": "view",
+			"property": "value",
+			"event": "change"
+		}
+	]
+}

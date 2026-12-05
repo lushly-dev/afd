@@ -1,0 +1,12 @@
+{
+	"tag": "s-overlay-echo-unchanged",
+	"state": [
+		{
+			"binds": "view",
+			"property": "open",
+			"event": "open-change",
+			"lifecycle": true,
+			"reasons": ["trigger"]
+		}
+	]
+}

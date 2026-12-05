@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { type LoadedGuides, loadGuides } from './guides.js';
 import { type JobSource, loadJobSourceModule } from './job-source.js';
 import { type JobValidationResult, validateJobEntries } from './jobs.js';
-import { readManifest } from './manifest.js';
+import { readManifest, readManifestMethods } from './manifest.js';
 import { attachCopies, themeStylesheetText } from './pattern-copies.js';
 import {
 	type SynthesizedGateCase,
@@ -143,6 +143,7 @@ export async function loadConfig(options: BenchOptions): Promise<LoadedConfig> {
 	for (const plugin of config.plugins ?? [])
 		plugins.push(inside(root, await realpath(resolve(dirname(file), plugin)), plugin));
 	let schemas: Record<string, ComponentSchema> = {};
+	let methods: Record<string, string[]> = {};
 	let manifestFile: string | null = null;
 	let manifestDigest: string | null = null;
 	let manifestDirectory: string | null = null;
@@ -153,7 +154,9 @@ export async function loadConfig(options: BenchOptions): Promise<LoadedConfig> {
 			config.manifest
 		);
 		const manifestText = await readFile(manifest, 'utf8');
-		schemas = Object.fromEntries(readManifest(JSON.parse(manifestText)));
+		const parsed = JSON.parse(manifestText);
+		schemas = Object.fromEntries(readManifest(parsed));
+		methods = Object.fromEntries(readManifestMethods(parsed));
 		manifestFile = manifest;
 		manifestDigest = digest(manifestText);
 		manifestDirectory = dirname(manifest);
@@ -174,7 +177,8 @@ export async function loadConfig(options: BenchOptions): Promise<LoadedConfig> {
 					config.guides ?? [],
 					schemas,
 					plugins.length > 0,
-					guideSources
+					guideSources,
+					methods
 				)
 			: undefined;
 	const nativeCandidates: { id: string; file: string; exportName: string }[] = [];

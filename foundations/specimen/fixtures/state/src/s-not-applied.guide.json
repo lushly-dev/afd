@@ -1,0 +1,10 @@
+{
+	"tag": "s-not-applied",
+	"state": [
+		{
+			"binds": "view",
+			"property": "value",
+			"event": "change"
+		}
+	]
+}

@@ -1,5 +1,6 @@
 import type { ComponentCoverage, CoverageLevel } from './coverage.js';
 import type { ComponentSchema, JobDriverResult } from './plugin.js';
+import type { StateRecord, StateWatch } from './state-types.js';
 
 /** Public contracts: native specimens, retained stories and their plugins. */
 export const CAPTURE_VERSION = '0.10' as const;
@@ -16,6 +17,7 @@ export type * from './panel-review-types.js';
 export type * from './pattern-types.js';
 export type * from './point-types.js';
 export type * from './review-types.js';
+export type * from './state-types.js';
 
 import type { PackConfig } from './pack-types.js';
 import type {
@@ -178,6 +180,8 @@ export interface EvidenceChannel {
 	validity: string[];
 	/** In such a run: `tag:attribute` for each attribute set on a watched tag. */
 	attributesSet: string[];
+	/** In such a run: the play's `person` and `script` windows and `state:` claims, in order. */
+	state?: StateRecord[];
 }
 export interface EventRecord {
 	type: string;
@@ -291,6 +295,11 @@ export interface SpecimenEntry {
 	contexts?: ImplementationContexts;
 	/** Sent with a render, not discovered: properties to read live on each tag, for coverage. */
 	observe?: Record<string, string[]>;
+	/**
+	 * Sent with a render, not discovered: each tag's declared state, so that a play's `person` and
+	 * `script` windows record the events it watches and the form entries of its control.
+	 */
+	state?: Record<string, StateWatch>;
 	/** Sent with a render, not discovered: markup the page mounts after loading the module. */
 	remount?: string;
 	/** Sent with a render, not discovered: the region `specimen-pattern-save` extracts at capture. */
@@ -401,6 +410,14 @@ export interface BenchConfig {
 	pack?: PackConfig;
 	/** Optional modality-enforced persona walk panel configuration (Phase C1). */
 	panel?: PanelConfig;
+	/** The story contract's options. */
+	contract?: {
+		/**
+		 * `component-state@1`'s severity: `default` for every component (`"warning"` unless set),
+		 * and the tags held at `"error"` whatever the default.
+		 */
+		state?: { default?: 'warning' | 'error'; error?: string[] };
+	};
 }
 export interface ValidationIssue {
 	/** `deferred`: only the module, run, can settle it. */
@@ -581,7 +598,7 @@ export interface ContractRequest {
 	workers?: number;
 }
 export interface ContractFinding {
-	/** The Fastbot rule this replaces, such as `MISSING_STATE_STORY`. */
+	/** The Fastbot rule this replaces, such as `MISSING_STATE_STORY`, or a `component-state@1` code. */
 	code: string;
 	severity: 'error' | 'warning';
 	message: string;
@@ -589,10 +606,17 @@ export interface ContractFinding {
 	component?: string;
 	file?: string;
 	attribute?: string;
+	/** A `component-state@1` finding's declared property. */
+	property?: string;
+	/** The story whose play showed a `component-state@1` finding. */
+	story?: string;
 }
 export interface ContractRun {
-	/** The rules applied, by version. */
-	rules: string;
+	/**
+	 * The rule sets applied, by version: `fastbot-parity@1`, then `component-state@1` when the
+	 * project has guides, where components declare their state.
+	 */
+	rules: string[];
 	/** No error, and no case failed. */
 	valid: boolean;
 	findings: ContractFinding[];

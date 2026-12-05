@@ -714,7 +714,7 @@ export function createSpecimenCommands(bench: SpecimenCommandBench) {
 		...common,
 		name: 'specimen-contract',
 		description:
-			"Run story files' cases and report what FAST-AF's Fastbot story contract would, on evidence from the run instead of source text: co-located stories, the accessibility policy, plays, baseline and state stories, and form evidence. Each code is the rule it replaces.",
+			"Run story files' cases and report what FAST-AF's Fastbot story contract would, on evidence from the run instead of source text: co-located stories, the accessibility policy, plays, baseline and state stories, and form evidence. Each code is the rule it replaces. With guide files, also component-state@1: each state a guide declares is settable from script, announced once when a person changes it and quiet when a script does, on the person() and script() windows plays record.",
 		mutation: false,
 		input: contractRequestSchema,
 		output: contractRunSchema,

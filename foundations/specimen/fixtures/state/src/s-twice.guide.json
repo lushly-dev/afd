@@ -1,0 +1,10 @@
+{
+	"tag": "s-twice",
+	"state": [
+		{
+			"binds": "view",
+			"property": "value",
+			"event": "change"
+		}
+	]
+}

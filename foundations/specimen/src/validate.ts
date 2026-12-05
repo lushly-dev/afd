@@ -1,5 +1,6 @@
 import { isValidIsoClock } from './browser/clock-parse.js';
 import { parsePatternBindings } from './card-validate.js';
+import { contractConfig } from './contract-validate.js';
 import { parsePanelConfig } from './panel-validate.js';
 import type {
 	A11yRequest,
@@ -1184,6 +1185,7 @@ export function parseConfig(value: unknown): BenchConfig {
 		'patternBindings',
 		'pack',
 		'panel',
+		'contract',
 	]);
 	if (
 		fields.specimens === undefined &&
@@ -1284,6 +1286,7 @@ export function parseConfig(value: unknown): BenchConfig {
 		...(patternBindings === undefined ? {} : { patternBindings }),
 		...(pack === undefined ? {} : { pack }),
 		...(fields.panel === undefined ? {} : { panel: parsePanelConfig(fields.panel) }),
+		...(fields.contract === undefined ? {} : { contract: contractConfig(fields.contract) }),
 	};
 }
 

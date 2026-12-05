@@ -4,6 +4,13 @@ import { performance } from 'node:perf_hooks';
 import type { LoadedConfig } from './config.js';
 import { retryTransientInspect } from './coverage-run.js';
 import type { ComponentSchema } from './plugin.js';
+import {
+	checkComponentState,
+	STATE_RULES,
+	STATE_SUGGESTIONS,
+	type StateCode,
+	stateWatch,
+} from './state-contract.js';
 import { DEFAULT_SUITE_WORKERS, pool, selectEntries } from './suite.js';
 import type {
 	ContractFinding,
@@ -13,6 +20,7 @@ import type {
 	InspectResult,
 	Observation,
 	SpecimenEntry,
+	StateWatch,
 	StoryOutcome,
 } from './types.js';
 
@@ -36,7 +44,8 @@ export interface ContractHost {
 	runStory(
 		id: string,
 		timeoutMs: number | undefined,
-		observe: Record<string, string[]>
+		observe: Record<string, string[]>,
+		state?: Record<string, StateWatch>
 	): Promise<{ outcome: StoryOutcome; observation: Observation | null }>;
 }
 
@@ -125,11 +134,22 @@ export async function runContract(
 	const observe = Object.fromEntries(
 		components.map((schema) => [schema.tag, stateMembers(schema).map((member) => member.property)])
 	);
+	// Components declare their state in guide files, so a project without guides has no state rules.
+	const guides = config.config.guides || config.config.guideSources ? config.guides : undefined;
+	const guideOf = new Map(guides?.components.map((guide) => [guide.tag, guide]));
+	const state = guides
+		? Object.fromEntries(
+				components.flatMap((schema) => {
+					const entries = guideOf.get(schema.tag)?.state;
+					return entries ? [[schema.tag, stateWatch(schema, entries)]] : [];
+				})
+			)
+		: undefined;
 	const failed: ContractRun['cases']['failed'] = [];
 	const ran: Ran[] = [];
 	await pool(entries, workers, async (entry) => {
 		try {
-			const { outcome, observation } = await runStory(entry.id, request.timeoutMs, observe);
+			const { outcome, observation } = await runStory(entry.id, request.timeoutMs, observe, state);
 			if (outcome.status === 'failed')
 				failed.push({
 					id: entry.id,
@@ -166,6 +186,32 @@ export async function runContract(
 			: `./${path.split(sep).join('/')}`;
 	};
 
+	// `component-state@1`: each component at its configured severity, from its own story file's plays.
+	const severities = config.config.contract?.state;
+	const checkState = (schema: ComponentSchema, cases: Ran[], where: { file?: string }) => {
+		const severity = severities?.error?.includes(schema.tag)
+			? 'error'
+			: (severities?.default ?? 'warning');
+		const stateCases = cases
+			.map(({ entry, observation }) => ({
+				story: entry.id,
+				records: observation?.channels.evidence.state ?? [],
+			}))
+			.sort((left, right) => left.story.localeCompare(right.story, 'en-US'));
+		for (const { code, ...finding } of checkComponentState(
+			schema,
+			guideOf.get(schema.tag),
+			stateCases,
+			where
+		))
+			findings.push({
+				code,
+				severity,
+				suggestion: STATE_SUGGESTIONS[code as StateCode],
+				...finding,
+			});
+	};
+
 	const inspectWithRetry = (id: string): Promise<InspectResult> =>
 		retryTransientInspect(() => inspect(id, request.timeoutMs));
 
@@ -189,17 +235,23 @@ export async function runContract(
 
 	for (const schema of components) {
 		const file = storyFileOf(schema);
-		if (!file) continue;
+		// A tag with no module has no story file to scope its plays, and still owes its state.
+		if (!file) {
+			if (guides) checkState(schema, [], {});
+			continue;
+		}
 		const component = schema.tag;
 		if (!(await exists(file))) {
 			find('MISSING_STORY', `<${component}> has no story file next to it.`, {
 				component,
 				file: relative(file),
 			});
+			if (guides) checkState(schema, [], { file: relative(file) });
 			continue;
 		}
 		const cases = byFile.get(file) ?? [];
 		const where = { component, file: relative(file) };
+		if (guides) checkState(schema, cases, { file: relative(file) });
 		if (
 			!cases.length &&
 			!config.entries.some((entry) => resolve(config.root, entry.module) === file)
@@ -278,7 +330,7 @@ export async function runContract(
 
 	const errors = findings.filter((finding) => finding.severity === 'error').length;
 	return {
-		rules: CONTRACT_RULES,
+		rules: guides ? [CONTRACT_RULES, STATE_RULES] : [CONTRACT_RULES],
 		valid: errors === 0 && failed.length === 0,
 		findings,
 		counts: { errors, warnings: findings.length - errors },

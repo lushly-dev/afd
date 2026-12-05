@@ -9,7 +9,8 @@ brought to the rules, and the declared contracts shipped as one file in the libr
 
 - **State:** drafted 2026-12-04 for [#2489](https://github.com/lushly-dev/afd/issues/2489),
   after phase B ([#2488](https://github.com/lushly-dev/afd/issues/2488)) merged in #3946.
-  Nothing is built.
+  C1 ([#4222](https://github.com/lushly-dev/afd/issues/4222)), Specimen's part, merged in
+  #4288; C2 to C6 are not built.
 - **Approved approach:** the proposal's sections 4.5, 4.6, 8 and 10. The owner was shown the
   recommendation "I recommend yes, as a later phase" for its question 6 and answered "Agree
   with all six recommendations". On 2026-12-04 he was shown this document's five questions
@@ -289,9 +290,11 @@ A component guide (`<tag>.guide.json`) gains `state` or `stateless`, not both.
 - **Checked when guides load:** each `property` is a public property, each `event` and `also`
   an event, and each of `personMethods` a public method, of the tag in the manifest; a
   property appears once per component; a `control` entry of kind `choice` or `choices` names
-  its `choices`; `lifecycle` and `reasons` appear together and only on a `view` entry; a tag
-  on the 47-tag list has `state` or `stateless`. A failure is a guide problem, as an unknown
-  member is today.
+  its `choices`; `lifecycle` and `reasons` appear together and only on a `view` entry. A
+  failure is a guide problem, as an unknown member is today. That a tag on the 47-tag list has
+  `state` or `stateless` is checked by the contract instead, as `MISSING_STATE_DECLARATION`,
+  at the rule set's severity: a load problem is always an error, and a tag can have no guide
+  file.
 
 The schema change is to `foundations/specimen/src/guide-schema.ts` and the committed
 `schema/guide/` files.

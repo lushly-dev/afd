@@ -1,0 +1,10 @@
+{
+	"tag": "s-no-person",
+	"state": [
+		{
+			"binds": "view",
+			"property": "value",
+			"event": "change"
+		}
+	]
+}

@@ -1,0 +1,10 @@
+{
+	"tag": "s-no-claim",
+	"state": [
+		{
+			"binds": "view",
+			"property": "value",
+			"event": "change"
+		}
+	]
+}
