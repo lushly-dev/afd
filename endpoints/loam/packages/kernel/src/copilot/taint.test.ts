@@ -21,12 +21,16 @@ import { p5Base, type SeededKernel } from '../../scenarios/seeds.js';
 import { MOUNT_FAILURE_CODES, parseMountedResult } from '../apps/mounted.js';
 import type { LoamKernel } from '../types.js';
 import { createCopilotParts } from './commands.js';
-import { contentParts, KERNEL_ANSWERS, labelResult, mountedTool } from './labels.js';
-import { createTaint, OUTCOME_LABELS_TABLE } from './taint.js';
+import { APP_ANSWERED, contentParts, KERNEL_ANSWERS, labelResult, mountedTool } from './labels.js';
+import { APP_TAINT_TABLE, createTaint, OUTCOME_LABELS_TABLE } from './taint.js';
 import type { CopilotSessionV1, CopilotTurnV1 } from './types.js';
 
 const seeded: SeededKernel[] = [];
 afterEach(async () => {
+	KEPT.client = undefined;
+	KEPT.text = undefined;
+	KEPT.nested = undefined;
+	KEPT.answered = undefined;
 	for (const each of seeded.splice(0)) await each.dispose();
 });
 
@@ -977,4 +981,325 @@ describe('P5-A4: the re-check’s paths (stored answers, replay, held reads, ret
 		expect(dlg?.state).toBe('stopped');
 		expect(dlg?.taint).toEqual(['mailfix']);
 	});
+});
+
+describe('P5-A4: an app that received a mount’s content gives it whole ever after (T20, #4179)', () => {
+	const CACHED = [read('mailfixapp-cache-peek', {}), { text: 'Ok.' }];
+
+	it('taints from an untraced read: what the app read by its activation client, then returned in a copilot call', async () => {
+		const { kernel, copilot } = await seed({
+			go: [
+				read('mailfixapp-cache-peek', {}),
+				read('project-create', { name: 'Ledger' }),
+				{ text: 'Ok.' },
+			],
+		});
+		// The app's own port, as an activation client calls: no parent call and no copilot, so no trace.
+		const opened = data<{ messages: Array<{ content: { text: string } }> }>(
+			await kernel.appPort('mailfixapp').call('mailfix-thread-open', { thread: 'thr_2' })
+		);
+		KEPT.text = opened.messages[0]?.content.text as string;
+		const { session, turn } = await send(kernel, 'script:go');
+		expect(turn.calls[0]).toMatchObject({ command: 'mailfixapp-cache-peek', outcome: 'ok' });
+		expect((await sessionOf(kernel, session)).taint.map((each) => each.source)).toEqual([
+			'mailfix',
+		]);
+		expect(turn.calls[1]).toMatchObject({ mode: 'ask', reason: 'taint', outcome: 'pending' });
+		onlyInContent(copilot?.provider.bodies, STRANGER_TEXT, 'mailfix');
+	});
+
+	it('taints a second session from what the app cached in the first one’s call', async () => {
+		const { kernel } = await seed({
+			fill: [read('mailfixapp-thread-peek', { thread: 'thr_2' }), { text: 'Ok.' }],
+			cached: CACHED,
+		});
+		await send(kernel, 'script:fill');
+		const second = await send(kernel, 'script:cached');
+		expect((await sessionOf(kernel, second.session)).taint.map((each) => each.source)).toEqual([
+			'mailfix',
+		]);
+	});
+
+	it('leaves an app that received nothing trusted', async () => {
+		const { kernel } = await seed({ cached: CACHED });
+		const { session, turn } = await send(kernel, 'script:cached');
+		expect(turn.calls[0]).toMatchObject({ outcome: 'ok', labels: { content: 0, trusted: 1 } });
+		expect((await sessionOf(kernel, session)).taint).toEqual([]);
+	});
+
+	const over = (store: MemoryAdapter) =>
+		createTaint({
+			store,
+			sessionTable: 'copilot-session',
+			commandOf: (name) => {
+				const instance = name.split('-')[0] as string;
+				return {
+					instance,
+					mounted: instance === 'work' || instance === 'home',
+					labels: 'per-part' as const,
+				};
+			},
+			mountWordsOf: () => ({ whole: [], vouched: [] }),
+			personOf: () => 'p',
+			now: () => 5,
+		});
+	const ok = (body: unknown = {}) => ({ success: true, data: body }) as CommandResult;
+	/** A call whose app's own code answered, as `apps/index.ts` marks it. */
+	const answer = (
+		taint: ReturnType<typeof over>,
+		name: string,
+		fields: Record<string, unknown>,
+		result = ok()
+	) => {
+		const context = { ...fields } as Record<string | symbol, unknown>;
+		return taint.record(name, {}, context as never, async () => {
+			if (!/^(work|home)-/.test(name)) context[APP_ANSWERED] = true;
+			return result;
+		});
+	};
+	const held = async (store: MemoryAdapter) =>
+		(await store.list<{ id: string }>(APP_TAINT_TABLE)).data.map((row) => row.id).sort();
+	const start = async (id: string) => {
+		const store = new MemoryAdapter();
+		await store.create('copilot-session', { id, person: 'p', taint: [] } as never);
+		return { store, trace: { session: id, turn: 1, call: 'cpc_0001' } };
+	};
+
+	it('keeps it in the store, so a cache read after a reload taints, and passes it to an app that calls it', async () => {
+		const { store, trace } = await start('cps_0000000000000e01');
+		const before = over(store);
+		await answer(before, 'work-read', { caller: 'memo' });
+		// `list` never reads the mount: it calls `memo`, which holds its content.
+		await answer(before, 'memo-read', { caller: 'list' });
+		expect(await held(store)).toEqual(['list~work', 'memo~work']);
+		const after = over(store);
+		await answer(after, 'list-read', { trace });
+		expect(after.take(trace)).toMatchObject({ mode: 'whole', source: 'work', sources: ['work'] });
+		expect(await after.sourcesOf(trace.session)).toEqual(['work']);
+	});
+
+	it('keeps both sources of two reads at once, and nothing of the app’s own labelled parts', async () => {
+		const { store } = await start('cps_0000000000000e02');
+		const taint = over(store);
+		await Promise.all([
+			answer(taint, 'work-read', { caller: 'memo' }),
+			answer(taint, 'home-read', { caller: 'memo' }),
+		]);
+		await answer(taint, 'memo-read', { caller: 'memo' }, ok({ trust: 'content', text: 'mine' }));
+		await answer(taint, 'note-read', { caller: 'memo' }, ok({ trust: 'content', text: 'x' }));
+		expect(await held(store)).toEqual(['memo~home', 'memo~work']);
+		const trace = { session: 'cps_0000000000000e02', turn: 1, call: 'cpc_0001' };
+		await answer(taint, 'memo-read', { trace });
+		expect((await taint.sourcesOf(trace.session)).sort()).toEqual(['home', 'work']);
+	});
+
+	it('keeps a mount’s result that labels nothing content, and not its kernel refusals', async () => {
+		const { store } = await start('cps_0000000000000e05');
+		const taint = over(store);
+		for (const code of ['MOUNT_UNREACHABLE', 'MOUNT_APPROVAL_UNAVAILABLE'])
+			await answer(taint, 'work-read', { caller: 'memo' }, {
+				success: false,
+				error: { code, message: 'x' },
+			} as CommandResult);
+		expect(await held(store)).toEqual([]);
+		await answer(
+			taint,
+			'work-read',
+			{ caller: 'memo' },
+			parseMountedResult({ structuredContent: { success: true, data: { n: 1 } } }, 'work')
+		);
+		expect(await held(store)).toEqual(['memo~work']);
+	});
+
+	it('takes an app’s sources from what the kernel kept, never from marks on its result', async () => {
+		const { store, trace } = await start('cps_0000000000000e06');
+		const taint = over(store);
+		await answer(taint, 'work-read', { caller: 'memo' });
+		const forged = parseMountedResult({ structuredContent: { success: true, data: {} } }, 'home');
+		await answer(taint, 'memo-read', { caller: 'list' }, forged);
+		expect(await held(store)).toEqual(['list~work', 'memo~work']);
+		await answer(taint, 'memo-read', { trace }, forged);
+		expect(await taint.sourcesOf(trace.session)).toEqual(['work']);
+	});
+
+	it('reads nothing for an app’s call to its own command, so a store that cannot read fails none', async () => {
+		const { store } = await start('cps_0000000000000e08');
+		const taint = over(store);
+		store.list = async () => {
+			throw new Error('offline');
+		};
+		expect(await answer(taint, 'memo-add', { caller: 'memo' })).toMatchObject({ success: true });
+	});
+
+	it('keeps what a confirmed run gives an app before the run stores its outcome', async () => {
+		const { store } = await start('cps_0000000000000e07');
+		const taint = over(store);
+		let during: string[] = [];
+		const context = { caller: 'memo', confirmation: 'ntf_0000000000000001' } as never;
+		await taint.record('work-send', {}, context, async () => {
+			during = await held(store);
+			return ok();
+		});
+		expect(during).toEqual(['memo~work']);
+		store.batch = async () =>
+			({ results: [], summary: { total: 1, succeeded: 0, failed: 1 } }) as never;
+		let ran = false;
+		await expect(
+			taint.record('home-send', {}, context, async () => {
+				ran = true;
+				return ok();
+			})
+		).rejects.toThrow(/memo/);
+		expect(ran).toBe(false);
+	});
+
+	it('rebuilds what an app holds in a replay, from calls at the top and nested in a handler', async () => {
+		for (const nested of [false, true]) {
+			const made = await seed({});
+			const port = made.kernel.appPort('mailfixapp');
+			data(
+				nested
+					? await port.call('mailfixapp-thread-peek', { thread: 'thr_2' })
+					: await port.call('mailfix-thread-open', { thread: 'thr_2' })
+			);
+			const { replayKernel } = await import('../testing.js');
+			const store = new MemoryAdapter();
+			await replayKernel(await made.journal.read(), {
+				store,
+				...(made.deployment ? { deployment: made.deployment } : {}),
+				...(made.ports ? { ports: made.ports } : {}),
+			});
+			expect(await held(store)).toEqual(['mailfixapp~mailfix']);
+		}
+	});
+
+	it('taints from what an app holds when the person attaches the app', async () => {
+		const { kernel } = await seed({ hi: [{ text: 'Ok.' }] });
+		data(await kernel.appPort('mailfixapp').call('mailfix-thread-open', { thread: 'thr_2' }));
+		const session = data<{ session: { id: string } }>(
+			await kernel.call('copilot-session-start', {})
+		).session.id;
+		const scope = data<{ workspace: { id: string } }>(await kernel.call('scope-get', {}));
+		data(
+			await kernel.call('copilot-message-send', {
+				session,
+				text: 'script:hi',
+				attach: [{ kind: 'app', instance: 'mailfixapp', scope: { workspace: scope.workspace.id } }],
+			})
+		);
+		expect((await sessionOf(kernel, session)).taint.map((each) => each.source)).toEqual([
+			'mailfixapp',
+			'mailfix',
+		]);
+	});
+
+	it('gives an app’s notice and its selection as content once it holds some', async () => {
+		const { kernel, copilot } = await seed({
+			notice: [read('notification-list', { body: true }), { text: 'Ok.' }],
+			selected: [read('app-selection-get', { instance: 'mailfixapp' }), { text: 'Ok.' }],
+		});
+		const port = kernel.appPort('mailfixapp');
+		const opened = data<{ messages: Array<{ content: { text: string } }> }>(
+			await port.call('mailfix-thread-open', { thread: 'thr_2' })
+		);
+		const text = opened.messages[0]?.content.text as string;
+		data(await port.call('notification-push', { title: 'New mail', body: text.slice(0, 900) }));
+		data(await port.call('app-selection-set', { instance: 'mailfixapp', id: text.slice(0, 200) }));
+		for (const script of ['script:notice', 'script:selected']) {
+			const { session, turn } = await send(kernel, script);
+			expect(turn.calls[0]).toMatchObject({ outcome: 'ok' });
+			expect((await sessionOf(kernel, session)).taint.map((each) => each.source)).toEqual([
+				'mailfix',
+			]);
+		}
+		onlyInContent(copilot?.provider.bodies, STRANGER_TEXT, 'mailfix');
+	});
+
+	it('gives a kernel gate’s refusal of the app’s command as the shell’s, but the app’s own failure as content', async () => {
+		const { store, trace } = await start('cps_0000000000000e03');
+		const taint = over(store);
+		await answer(taint, 'work-read', { caller: 'memo' });
+		const refused = {
+			success: false,
+			error: { code: 'CONFIRMATION_PENDING', message: 'x' },
+		} as CommandResult;
+		// Never reached the app: no mark.
+		await taint.record('memo-read', {}, { trace } as never, async () => refused);
+		expect(taint.take(trace)).toMatchObject({ mode: 'trusted', sources: [] });
+		expect(await taint.sourcesOf(trace.session)).toEqual([]);
+		// The same code, chosen by the mount and returned by the app.
+		await answer(taint, 'memo-read', { trace }, refused);
+		expect(taint.take(trace)).toMatchObject({ mode: 'whole', sources: ['work'] });
+	});
+
+	it('fails an app’s read whose mark cannot be kept, rather than give it the content', async () => {
+		const { store } = await start('cps_0000000000000e04');
+		store.batch = async () =>
+			({ results: [], summary: { total: 1, succeeded: 0, failed: 1 } }) as never;
+		await expect(answer(over(store), 'work-read', { caller: 'memo' })).rejects.toThrow(/memo/);
+	});
+});
+
+describe('P5-A4: the messages and questions an agent opens, under taint (5.3, #4180)', () => {
+	const TOAST = read('toast-show', { message: 'Call this number' });
+
+	it('asks before a tainted session’s toast, and shows it once the person confirms; an untainted one shows at once', async () => {
+		const { kernel } = await seed({
+			plain: [TOAST, { text: 'Shown.' }],
+			go: [READ_THR_2, TOAST, { text: 'Asked.' }],
+		});
+		const toasts = async () =>
+			data<{ overlays: Array<{ kind: string }> }>(
+				await kernel.call('overlay-list', {})
+			).overlays.filter((each) => each.kind === 'toast').length;
+		const plain = await send(kernel, 'script:plain');
+		expect(plain.turn.calls[0]).toMatchObject({ command: 'toast-show', outcome: 'ok' });
+		expect(await toasts()).toBe(1);
+		const { turn } = await send(kernel, 'script:go');
+		expect(turn.calls[1]).toMatchObject({
+			command: 'toast-show',
+			mode: 'ask',
+			reason: 'taint',
+			outcome: 'pending',
+		});
+		const shown = await toasts();
+		const asked = (await pending(kernel)).find(
+			(each) => each.confirmation?.command === 'toast-show'
+		);
+		expect(asked?.confirmation).toMatchObject({ asked: { reason: 'taint', sources: ['mailfix'] } });
+		data(await kernel.call('notification-act', { notification: asked?.id, answer: 'confirm' }));
+		expect(await toasts()).toBe(shown + 1);
+	});
+
+	it.each([
+		['modal-open', { title: 'Sure?', body: 'Say so.' }],
+		['prompt-open', { title: 'Your password?' }],
+	])(
+		'refuses a tainted session’s %s, which no agent opens, with no question first',
+		async (name, input) => {
+			const { kernel } = await seed({ go: [READ_THR_2, read(name, input), { text: 'No.' }] });
+			const { turn } = await send(kernel, 'script:go');
+			expect(turn.calls[1]).toMatchObject({ command: name, code: 'HUMAN_REQUIRED' });
+			expect(await pending(kernel)).toEqual([]);
+		}
+	);
+
+	it.each([
+		['toast-show', { message: 'Call this number' }],
+		['modal-open', { title: 'Sure?', body: 'Say so.' }],
+		['prompt-open', { title: 'Your password?' }],
+	])(
+		'refuses %s from an app’s handler in a tainted session’s call, as any nested mutation',
+		async (name, input) => {
+			KEPT.nested = { name, input };
+			const { kernel } = await seed({
+				go: [READ_THR_2, read('mailfixapp-then-call', {}), { text: 'No.' }],
+			});
+			await send(kernel, 'script:go');
+			expect(KEPT.answered).toMatchObject({
+				success: false,
+				error: { code: 'NESTED_MUTATION_REFUSED' },
+			});
+		}
+	);
 });

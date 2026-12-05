@@ -367,9 +367,7 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 			);
 		}
 		// What the journal leaves out (a search, the scope, a list) is a read no replay could ask again: never asked.
-		if (deps.exempt(name, input) || !deps.journaled(name, call)) return next();
-		const handedOff = await deps.handOff(name, input, context);
-		if (handedOff) return handedOff;
+		if (!deps.journaled(name, call)) return next();
 		const trace = call.trace;
 		// The hosted copilot on the server (10.2.4): no trace here, its session and the main frame's taint the call's own
 		// fields, which the host set from a validated request, and only for the reserved `copilot` actor.
@@ -385,18 +383,34 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 							(call as { copilotTaint?: { sources?: string[] } }).copilotTaint?.sources ?? [],
 					}
 				: undefined;
+		// A toast is the one overlay an agent opens, and it is exempt only while its session is untainted (5.3, #4180); the
+		// handlers of the others refuse every agent, so no question comes before that refusal.
+		const toast = name === 'toast-show';
+		if (deps.exempt(name, input)) {
+			if (!toast) return next();
+			const recordedTaint = (call as unknown as Record<symbol, unknown>)[RECORDED_TAINT];
+			const from = Array.isArray(recordedTaint)
+				? recordedTaint
+				: trace !== undefined
+					? await deps.taintOf(trace.session)
+					: (hosted?.sources ?? []);
+			if (from.length === 0) return next();
+		}
+		const handedOff = await deps.handOff(name, input, context);
+		if (handedOff) return handedOff;
 		const deferred = deps.deferredToServer?.(name, input, context) === true;
 		if (!deferred) {
 			const before = await runPreflight(name, input, context);
 			if (before) return before;
 		}
-		const resolved = await deps.resolve(name, context);
+		// No row governs a toast, tainted or not: taint's ask is its only bound.
+		const resolved = toast ? undefined : await deps.resolve(name, context);
 		const unit = trace !== undefined ? deps.unitOf?.(trace) : undefined;
 		let mode: AutonomyModeV1 = unit
 			? unitMode(resolved)
 			: (resolved?.mode ??
 				// `shell-open` is navigation, no data's: `act` unless a row says otherwise (9.3).
-				(name === 'shell-open'
+				(name === 'shell-open' || toast
 					? 'act'
 					: defaultMode(
 							deps.isMutation(name),
