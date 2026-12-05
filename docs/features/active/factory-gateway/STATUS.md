@@ -313,7 +313,7 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
 |---|---|---|---|
 | G0: stand it up | Landed in AFD 2026-11-30 (`process.json`, [#3529](https://github.com/lushly-dev/afd/pull/3529)); Lushly's half landed 2026-11-30 in [lushly#3214](https://github.com/lushly-dev/lushly/pull/3214). Before that: the App created and installed 2026-11-15; the adapter ([#1290](https://github.com/lushly-dev/afd/pull/1290)); the service on the gateway host with its key, service user and start at boot, installed 2026-11-19; test writes for every write permission 2026-11-20 and 2026-11-21; credit settled 2026-11-21 (rebase, done in Lushly; AFD in [#1809](https://github.com/lushly-dev/afd/issues/1809)); the runbook; exit met 2026-11-21 (`gateway-status` on each route from the gateway host, the laptop and the Windows machine after a restart of the gateway host); the rate-limit replay 2026-11-23; ~~open: the two process checks, which G1 builds, so `process.json` keeps G0 unlanded~~ (superseded: both run in both repositories since 2026-11-27, so G0 is marked landed without waiting for G1, by the owner's decision of 2026-11-30) | — | AFD: `docs/operations/factory-gateway.md` and `SETUP.md` ([#1834](https://github.com/lushly-dev/afd/pull/1834)). Lushly: `SETUP.md` ([lushly#2707](https://github.com/lushly-dev/lushly/pull/2707), [lushly#2782](https://github.com/lushly-dev/lushly/pull/2782), [lushly#2809](https://github.com/lushly-dev/lushly/pull/2809), which names `gateway-status`; merged by the gateway by rebase as `482ee117`, the owner its author) |
 | G1: one writer (MVP) | Landed 2026-12-04 (`process.json`, [#4124](https://github.com/lushly-dev/afd/pull/4124) for [#3469](https://github.com/lushly-dev/afd/issues/3469)); Lushly's half merged 2026-12-04 in [lushly#3416](https://github.com/lushly-dev/lushly/pull/3416) (`e378522a`). Exit runs: Lushly's 2026-12-03, AFD's 2026-12-04 with [#3279](https://github.com/lushly-dev/afd/issues/3279) (session log). Before that: in progress since 2026-11-14: botcore host changes ([#1230](https://github.com/lushly-dev/afd/pull/1230)) and the command skeleton against a fake GitHub ([#1232](https://github.com/lushly-dev/afd/pull/1232)), all fifteen jobs passing, both merged 2026-11-15; job 16 (a stopped lane) added and passing 2026-11-24; job 17 (issue types and parents, `issue-set`) added and passing 2026-11-27; Lushly side tracked in [lushly#2392](https://github.com/lushly-dev/lushly/issues/2392); AFD's pieces in [#3464](https://github.com/lushly-dev/afd/issues/3464) to [#3469](https://github.com/lushly-dev/afd/issues/3469) | `mvp` (01–11, 15–17) | AFD: `AGENTS.md` (`factory gateway`), `.claude/skills/triage-issues/SKILL.md`, `.claude/skills/triage-issues/references/epics.md`, `.claude/skills/prepare-pr/SKILL.md`, `.claude/skills/start-session/SKILL.md`, `.claude/skills/run-fleet/SKILL.md`, `endpoints/botcore/plugins/botcore-factory/src/botcore_factory/docs.py` and `scripts/issue-claim.mjs` ([#3684](https://github.com/lushly-dev/afd/pull/3684), for #3468); `.claude/settings.json` ([#3557](https://github.com/lushly-dev/afd/pull/3557), with [#4019](https://github.com/lushly-dev/afd/pull/4019)); `.mcp.json` ([#3525](https://github.com/lushly-dev/afd/pull/3525)). Lushly: the sixteen files its manifest lists for G1, moved onto the gateway in [lushly#3248](https://github.com/lushly-dev/lushly/pull/3248) (the claim script, the lane's steps, the skills, `AGENTS.md`), with `epics.md` added to the list in lushly#3416 |
-| G2: review as a record | In progress since 2026-12-05 ([#3470](https://github.com/lushly-dev/afd/issues/3470)): the gateway's `review-record` refuses a passing self-review alone and serves the session route; `factory-cell`'s `review-record`; the lane and `lane-enqueue` read `review-get` with `review_source = "gateway"` (branch `t3/factory-gateway-g2-review-record`, 2026-12-05 entry). Open: deploy, flip AFD's adapter, the live `factory/review` check, `review-code`, Lushly's side and the exit run | `records` (12) | — |
+| G2: review as a record | In progress since 2026-12-05 ([#3470](https://github.com/lushly-dev/afd/issues/3470)): the gateway's `review-record` refuses a passing self-review alone and serves the session route; `factory-cell`'s `review-record`; the lane and `lane-enqueue` read `review-get` with `review_source = "gateway"` (merged 2026-12-05 as [#4257](https://github.com/lushly-dev/afd/pull/4257), `85d815b`; the gateway on the lane host runs it). AFD's `botcore.toml` sets `review_source = "gateway"` and `prepare-pr` records only through the gateway (branch `t3/factory-gateway-g2-review-source`, second 2026-12-05 entry). Open: the live `factory/review` check, `review-code`, Lushly's side, `factory/review` required and the exit run | `records` (12) | — |
 | G3: events, not polling | Open ([#3471](https://github.com/lushly-dev/afd/issues/3471)) | `events` (13–14) | — |
 | G4: no credential outside the door | Open ([#3472](https://github.com/lushly-dev/afd/issues/3472)) | unit tests and the exit | — |
 | G5: sessions through the door | Not specified; specified when G4 exits unless the owner ranks it earlier | — | — |
@@ -1417,6 +1417,42 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
     `branch` is not checked against the queued branch. A cell already writes its own verdicts, so
     this is no weaker for its own head; binding a record to its first writer, or to the head of
     `refs/factory/queue/<branch>`, would close it before the lane reads the gateway's records.
+- 2026-12-05 (later): #4257 merged as `85d815b`, and the owner updated the gateway on the lane host
+  to that release. Branch `t3/factory-gateway-g2-review-source` makes the switch.
+  - **Adapter:** AFD's `botcore.toml` sets `review_source = "gateway"` in place of
+    `review_evidence`. Once that is on `main` and the lane restarts, `lane-enqueue` and the lane
+    read each head's review from the gateway's `review-get`; `scripts/review-record.mjs` no longer
+    decides one (it stays for now, unused by the lane; retiring it is a later step).
+  - **Process:** `prepare-pr`'s lane mode records the review only with `factory-cell call
+    review-record`; the fleet runbook's `review-unverified` row and the gateway runbook's session
+    hand-off say the same.
+  - **Cutover (owner's decision, 2026-12-06 ~00:35Z, relayed by the CI/lane hub):** land the
+    switch and accept the ejections it causes. Session (`t3/*`) branches now land as ordinary pull
+    requests through GitHub's merge queue, not the lane, so this branch does too; cells
+    (`fleet/*`) and the Loam OS planted branches stay in the lane. The lane reads the new adapter
+    only when it restarts, so the foreman restarts it as soon as this merges, timed with the
+    #4321 host deploy. Until then the lane checks the old way: a cell that records only through
+    the gateway is ejected `review-unverified`, and a head queued before the switch is ejected
+    when it next reaches validation. Both are migration ejections, which the foreman excuses
+    (`ejection-excuse`) so they do not count toward `cells.maxEjections`. The cell records again,
+    after `pnpm base:sync` and a fresh review if its `factory-cell` predates #4257, and enqueues
+    again. The fleet runbook's `review-unverified` row says this.
+  - **Queued heads (`review-get`, 2026-12-06):** of the 10 heads in AFD's lane queue, two had a
+    passing gateway record (`lush/intake-author-rule` and `t3/hosted-violet-key-namespaces`) and
+    eight had none. An earlier read at 2026-12-05 10:41Z found none for any of the 10 heads queued
+    then.
+  - **Records are not bound to their writer
+    ([#4365](https://github.com/lushly-dev/afd/issues/4365), from the review of this switch):**
+    any `cell` or `session` caller can write or replace the review of any head, and the lane does
+    not compare the record's `branch` with the queued branch. The worktree record had the same
+    gap on the lane host, where every cell runs as one OS user, but the gateway widens who can
+    write a record from that one host's user to every `cell` and `session` token holder in the
+    fleet, on any machine. The impact stays low, since a cell could already invent passing lanes
+    for its own head. The gateway cannot yet tell cells apart (all cells on a host share one
+    `cell.token`), so closing it needs a per-cell identity first.
+  - **Checks:** `tests/test_adapter.py` pins AFD's `review_source = "gateway"`;
+    `tests/test_lane_git.py`'s two tests of `scripts/review-record.mjs` now take the evidence mode
+    from AFD's adapter explicitly, since AFD's adapter no longer names it.
 
 ## Follow-ups not yet issues
 

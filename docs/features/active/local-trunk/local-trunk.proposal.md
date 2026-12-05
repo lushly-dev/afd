@@ -283,7 +283,7 @@ every hand-over and landing and to the storage box nightly. `change-get` reads o
 
 - the title and body the cell handed over, with its `afd-findings` block, checked by the base's
   `body_check` as the pull request body is today;
-- the review of the exact head (`review_evidence` now, the gateway's `review-record` from G2);
+- the review of the exact head (the factory gateway's `review-get`, `review_source = "gateway"`, in AFD since G2);
 - the evidence: each affected unit's check, input digest and result, and whether it was reused;
 - typed notes (`change-note`: `handoff`, `scope`, `context`) and holds (`change-hold`);
 - every ejection with its cause, detail and log, and the landing or the revert.

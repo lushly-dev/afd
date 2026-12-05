@@ -675,7 +675,7 @@ on the machine its heading names, from an AFD checkout where it stages.
    knows that address or holds a token for it yet. Delete the downloaded key, then keep the new
    gateway off until the cut-over, at boot too: `sudo systemctl disable --now factory-gateway`.
 5. **Mac: what to compare.** With the owner's token and the Mac's address, save
-   `factory-gateway call claim-list '{"repo":"lushly-dev/afd"}'` and the same for
+   `factory-gateway call claim-list --args '{"repo":"lushly-dev/afd"}'` and the same for
    `lushly-dev/lushly`.
 
 **The cut-over**
@@ -816,7 +816,8 @@ only for a Loam OS test branch that must validate in a lane machine, or when the
 Interactive sessions do not register a fleet cell and never write to `main` directly: GitHub's
 merge queue remains the only writer to `main`.
 
-1. Commit with the owner as author, complete review so `afd-review-record.json` covers `HEAD`, and
+1. Commit with the owner as author, complete review and record it for `HEAD` with
+   `factory-cell call review-record` (`"session": true`; `prepare-pr` lane mode's step 2), and
    write the pull request body file inside the worktree.
 2. Hand the branch to the lane on the `/session` route using `lane_handoff(worktree, title=...,
    body_file=..., session=True, issues=...)` (or `lane_enqueue(..., session=True)` when already on
