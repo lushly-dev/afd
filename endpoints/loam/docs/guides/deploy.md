@@ -314,6 +314,28 @@ Instead, pass secrets into the pod in one of two ways:
            claimName: loam-data
    ```
 
+### Browser MCP clients (`[mcp]`)
+
+`<base>mcp` answers its own origin only. To let a browser MCP client on another origin call it, list the client's
+origin:
+
+```toml
+[mcp]
+client_origins = ["https://client.example.net", "http://localhost:6274"]
+```
+
+- **What a listed origin gets:** the CORS preflight and the CORS headers on `<base>mcp`, on
+  `/.well-known/oauth-protected-resource` (both forms) and on
+  `/.well-known/oauth-authorization-server<base><identity.path>`, with its origin echoed and
+  `Vary: Origin`. Never `*`, and never `Access-Control-Allow-Credentials`: the client sends its
+  bearer token, not the shell's cookie.
+- **What it does not get:** Better Auth's token endpoint and client registration send no CORS, so the
+  browser client must hold its token already. `DELETE <base>mcp` and a stream's `Last-Event-ID` are
+  not allowed either. See phase 6's 3.6 and its follow-ups.
+- **Rules:** each entry is an origin as a browser sends it, `https:`, or `http:` only on `localhost`,
+  a `127.x.x.x` address or `[::1]`; at most 16; never the server's own host and port or the
+  sandbox's, by either scheme (`HOST_CONFIG_INVALID`). An unlisted origin is refused with 403, as before.
+
 ### Discovery documents (`[discovery]`)
 
 Control public MCP discovery in `loam.server.toml`:

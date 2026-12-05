@@ -440,11 +440,21 @@ describe('Step 4: the route, the metadata and the server kernel (3.4, 3.6, 3.7, 
 		}
 		for (const path of [
 			`/.well-known/oauth-protected-resource${BASE}mcp`,
+			'/.well-known/oauth-protected-resource',
 			`/.well-known/oauth-authorization-server${BASE}api/auth`,
 		]) {
 			const refused = await call(path, { method: 'POST' });
 			expect(refused.status, path).toBe(404);
 			expect(refused.headers['content-security-policy'], path).toBe(INERT_POLICY);
+			// With no `[mcp] client_origins`, no preflight is answered on any of them, nor on `<base>mcp` (3.6).
+			for (const origin of [profile.origin, 'https://client.example.net']) {
+				const preflight = await call(path, {
+					method: 'OPTIONS',
+					headers: { origin, 'access-control-request-method': 'GET' },
+				});
+				expect(preflight.status, `${origin} ${path}`).toBe(404);
+				expect(preflight.headers['access-control-allow-origin'], path).toBeUndefined();
+			}
 		}
 		// An absolute-form target naming the origin is the same request as its origin form (the gate's rule): the route,
 		// with its challenge.

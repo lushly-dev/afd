@@ -84,6 +84,7 @@ export const SERVER_ADMITTED_KEYS_V1: Readonly<Record<string, readonly string[]>
 		'oidc',
 		'copilot',
 		'limits',
+		'mcp',
 		'discovery',
 		'backups',
 	],
@@ -94,6 +95,7 @@ export const SERVER_ADMITTED_KEYS_V1: Readonly<Record<string, readonly string[]>
 	'/oidc/*': ['issuer', 'client_id', 'client_secret_file', 'client_secret_env'],
 	'/copilot/*': ['key_file', 'key_env', 'endpoint'],
 	'/limits': Object.keys(SERVER_LIMITS_V1),
+	'/mcp': ['client_origins'],
 	'/discovery': Object.keys(SERVER_DISCOVERY_V1),
 	'/backups': [...Object.keys(SERVER_BACKUPS_V1), 'directory'],
 };
@@ -235,6 +237,56 @@ function originRefusals(server: ServerConfigV1): ServerConfigRefusal[] {
 	return refusals;
 }
 
+/** Whether two origins name one host and port, whatever their schemes; false when either is absent or unparsable. */
+function sameHost(one: string, other: string | undefined): boolean {
+	if (other === undefined) return false;
+	try {
+		const [a, b] = [new URL(one), new URL(other)];
+		const port = (url: URL) => url.port || (url.protocol === 'http:' ? '80' : '443');
+		return a.hostname === b.hostname && port(a) === port(b);
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * `[mcp] client_origins` (3.6): each an origin in its canonical form, `https:`, or `http:` on a loopback host for a
+ * client run on the same machine; never the server's own host and port nor its sandbox's, whose views are strangers'
+ * code, by either scheme.
+ */
+function clientOriginRefusals(server: ServerConfigV1): ServerConfigRefusal[] {
+	const refusals: ServerConfigRefusal[] = [];
+	for (const [index, value] of (server.mcp?.client_origins ?? []).entries()) {
+		const key = `mcp.client_origins[${index}]`;
+		let problem = originProblem(value);
+		if (problem === 'scheme') {
+			const url = new URL(value);
+			if (url.protocol === 'http:' && isLoopbackHost(url.hostname))
+				problem = value === url.origin ? undefined : 'parts';
+		}
+		if (problem) {
+			refusals.push({
+				code: 'HOST_CONFIG_INVALID',
+				key,
+				message:
+					'A client origin is an `https:` origin in its canonical form, or `http:` on `localhost`, a `127.x.x.x` address or `[::1]`.',
+				suggestion:
+					'Write it as the browser sends it in `Origin`, such as `https://client.example.net`, with no path.',
+			});
+		} else if (sameHost(value, server.origin) || sameHost(value, server.sandbox?.origin)) {
+			refusals.push({
+				code: 'HOST_CONFIG_INVALID',
+				key,
+				message: sameHost(value, server.origin)
+					? "The server's own origin is always admitted, so it is not listed."
+					: "The sandbox's origin runs views, which are strangers' code, so it is never a client origin.",
+				suggestion: 'Remove it from `client_origins`.',
+			});
+		}
+	}
+	return refusals;
+}
+
 function listenRefusals(server: ServerConfigV1): ServerConfigRefusal[] {
 	const refusals: ServerConfigRefusal[] = [];
 	for (const [key, listen] of [
@@ -362,6 +414,7 @@ export function readServerConfig(json: unknown): ServerConfigRead {
 	const server = json as ServerConfigV1;
 	const refusals = [
 		...originRefusals(server),
+		...clientOriginRefusals(server),
 		...listenRefusals(server),
 		...secretRefusals(server),
 		...sinkRefusals(server),

@@ -236,6 +236,60 @@ describe('P6-E1: the server configuration, version 1 (3.2)', () => {
 		});
 	});
 
+	it('P6-E1: reads `[mcp] client_origins`, `https:` anywhere and `http:` on a loopback host', () => {
+		const client_origins = [
+			'https://client.example.net',
+			'https://inspector.example.org:8080',
+			'http://localhost:6274',
+			'http://127.0.0.1:6274',
+			'http://[::1]:6274',
+		];
+		const read = readServerConfig({ ...BASE, mcp: { client_origins } });
+		expect(read.ok && read.server.mcp?.client_origins).toEqual(client_origins);
+		expect(codes({ ...BASE, mcp: {} })).toEqual([]);
+	});
+
+	it.each([
+		['http: off a loopback host', 'http://client.example.net'],
+		['with a path', 'https://client.example.net/app'],
+		['with a bare slash', 'https://client.example.net/'],
+		['loopback with a path', 'http://localhost:6274/'],
+		['not canonical', 'https://Client.example.net'],
+		['a wildcard', '*'],
+		['the null origin', 'null'],
+		["the server's own", 'https://loam.example.com'],
+		["the sandbox's", 'https://loam-sandbox.example.net'],
+	])('P6-E1: refuses a client origin %s as HOST_CONFIG_INVALID', (_name, origin) => {
+		expect(
+			codes({
+				...BASE,
+				sandbox: { origin: 'https://loam-sandbox.example.net' },
+				mcp: { client_origins: ['https://ok.example.net', origin] },
+			})
+		).toEqual(['HOST_CONFIG_INVALID mcp.client_origins[1]']);
+	});
+
+	it("P6-E1: refuses the server's own host and port over http: on a loopback deployment", () => {
+		const local = { ...BASE, origin: 'https://localhost:8443' };
+		expect(codes({ ...local, mcp: { client_origins: ['http://localhost:8443'] } })).toEqual([
+			'HOST_CONFIG_INVALID mcp.client_origins[0]',
+		]);
+		expect(codes({ ...local, mcp: { client_origins: ['http://localhost:6274'] } })).toEqual([]);
+	});
+
+	it('P6-E1: refuses a repeated client origin, more than 16, and an unknown key under [mcp]', () => {
+		const many = Array.from({ length: 17 }, (_, n) => `https://c${n}.example.net`);
+		for (const [mcp, key] of [
+			[
+				{ client_origins: ['https://a.example.net', 'https://a.example.net'] },
+				'mcp.client_origins',
+			],
+			[{ client_origins: many }, 'mcp.client_origins'],
+			[{ client_origins: [] as string[], origins: [] }, 'mcp.origins'],
+		] as const)
+			expect(codes({ ...BASE, mcp }), JSON.stringify(mcp)).toEqual([`HOST_CONFIG_INVALID ${key}`]);
+	});
+
 	it.each([
 		['http:', 'http://loam-sandbox.example.net'],
 		['with a path', 'https://loam-sandbox.example.net/sandbox'],

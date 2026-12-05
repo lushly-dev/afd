@@ -151,8 +151,13 @@ export function gate(
  * origin it derives from `Host` and the socket, which behind a TLS proxy is the `http` one; only the configured origin is
  * the deployment's (3.2: the origin is configured, never derived).
  */
-export function originAllowed(incoming: IncomingMessage, origin: string): boolean {
+export function originAllowed(
+	incoming: IncomingMessage,
+	origin: string | ReadonlySet<string>
+): boolean {
 	const one = incoming.headers.origin;
 	const sent = incoming.headersDistinct?.origin ?? (one === undefined ? [] : [one]);
-	return sent.length === 0 || (sent.length === 1 && sent[0] === origin);
+	if (sent.length === 0) return true;
+	const only = sent.length === 1 ? sent[0] : undefined;
+	return only !== undefined && (typeof origin === 'string' ? only === origin : origin.has(only));
 }

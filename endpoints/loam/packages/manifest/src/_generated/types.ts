@@ -3291,6 +3291,104 @@ export interface ServerConfigV1 {
 		copilot_concurrency_per_person?: number;
 		copilot_requests_per_minute?: number;
 	};
+	mcp?: {
+		/**
+		 * @maxItems 16
+		 */
+		client_origins?:
+			| []
+			| [string]
+			| [string, string]
+			| [string, string, string]
+			| [string, string, string, string]
+			| [string, string, string, string, string]
+			| [string, string, string, string, string, string]
+			| [string, string, string, string, string, string, string]
+			| [string, string, string, string, string, string, string, string]
+			| [string, string, string, string, string, string, string, string, string]
+			| [string, string, string, string, string, string, string, string, string, string]
+			| [string, string, string, string, string, string, string, string, string, string, string]
+			| [
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string
+			  ]
+			| [
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string
+			  ]
+			| [
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string
+			  ]
+			| [
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string
+			  ]
+			| [
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string
+			  ];
+	};
 	discovery?: {
 		server_card?: boolean;
 		ai_catalog?: boolean;
