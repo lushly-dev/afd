@@ -17,6 +17,7 @@ import { loadInventory, parseFragments } from './release/control.mjs';
 import { execTool } from './release/exec-tool.mjs';
 import { WINDOWS_FILE } from './release/major-windows.mjs';
 import {
+	assertTrackEntry,
 	ignores,
 	parseEntries,
 	readVersion,
@@ -670,7 +671,78 @@ test('a track fragment names one track, under a known heading; a contract entry 
 	assert.match(refused('---\n"afd-python": patch\n---\n'), /has no entry/);
 	assert.match(
 		refused(fragment('afd-python', 'major', entry)),
-		/bumps afd-python by major, which would release 1\.0\.0; before 1\.0 a breaking change is minor/
+		/bumps afd-python by major, which would release 1\.0\.0; before 1\.0 a breaking change is minor, and 1\.0\.0 is released only through a window for 1 on afd-python-changes/
+	);
+});
+
+test('a track reaches 1.0 through a window for 1, and from then on a breaking entry is a major', (t) => {
+	const breaking = '### Breaking changes\n\n- A break.';
+	const windows = (units) => ({ schemaVersion: 1, minimumGapDays: 56, units });
+	const at = (fragments, units = {}, botcore = '0.7.0') => {
+		const f = fixture(t, { fragments });
+		if (botcore !== '0.7.0')
+			for (const file of [
+				'package.json',
+				'pyproject.toml',
+				'src/botcore/__init__.py',
+				'CHANGELOG.md',
+			])
+				f.write(
+					`endpoints/botcore/${file}`,
+					f.read(`endpoints/botcore/${file}`).replaceAll('0.7.0', botcore)
+				);
+		f.write(WINDOWS_FILE, windows(units));
+		return messages(f.root, { today: new Date('2027-02-01T12:00:00Z') });
+	};
+	// Below 1.0, a break is a minor, as the owner chose (#4148).
+	assert.deepEqual(at({ b: fragment('afd-python', 'minor', breaking) }), []);
+	// 1.0.0 is a major, admitted by the owner's window for 1 on the track's unit, and only by it.
+	const toOne = { b: fragment('afd-python', 'major', breaking) };
+	assert.deepEqual(at(toOne, { 'afd-python-changes': { open: { major: 1, epic: 7 } } }), []);
+	assert.match(
+		at(toOne, { 'afd-python-changes': { open: { major: 2, epic: 7 } } }).join('\n'),
+		/would release 1\.0\.0; before 1\.0 a breaking change is minor/
+	);
+	assert.match(
+		at(toOne, { 'botcore-changes': { open: { major: 1, epic: 7 } } }).join('\n'),
+		/would release 1\.0\.0/
+	);
+	// From 1.0, a breaking entry is a major, and the major then waits for its window.
+	const released = { lastMajor: { version: '1.0.0', date: '2026-06-01' } };
+	assert.deepEqual(
+		at(
+			{ b: fragment('lushly-botcore', 'minor', breaking) },
+			{ 'botcore-changes': released },
+			'1.4.0'
+		),
+		[
+			".changeset/b.md records a breaking change for lushly-botcore at 1.4.0 but bumps it by minor; at 1.0 and above a breaking change is major, and lands only while botcore-changes's major window is open",
+		]
+	);
+	const major = { b: fragment('lushly-botcore', 'major', breaking) };
+	assert.match(
+		at(major, { 'botcore-changes': released }, '1.4.0').join('\n'),
+		/bumps lushly-botcore by major, and the botcore-changes major window is closed \(1\.4\.0 would become 2\.0\.0\)/
+	);
+	const open = { ...released, open: { major: 2, epic: 7 } };
+	assert.deepEqual(at(major, { 'botcore-changes': open }, '1.4.0'), []);
+	// A major with no breaking entry is the owner's to admit too: the window decides, not the heading.
+	assert.deepEqual(
+		at(
+			{ b: fragment('lushly-botcore', 'major', '### Changed\n\n- A change.') },
+			{ 'botcore-changes': open },
+			'1.4.0'
+		),
+		[]
+	);
+	// Other entries at 1.x are not breaking, and stay a minor or a patch.
+	assert.deepEqual(
+		at(
+			{ b: fragment('lushly-botcore', 'minor', '### Added\n\n- A command.') },
+			{ 'botcore-changes': released },
+			'1.4.0'
+		),
+		[]
 	);
 });
 
@@ -708,7 +780,7 @@ test('version python: Changesets bumps the stub, and the version, section and li
 			'py-one': fragment('afd-python', 'minor', '### Added\n\n- A capability.'),
 			'py-two': fragment(
 				'afd-python',
-				'patch',
+				'minor',
 				'### Breaking changes\n\n- A break.\n\n### Fixed\n\n- A fix.'
 			),
 			'bot-one': fragment('lushly-botcore', 'patch', '### Fixed\n\n- A Botcore fix.'),
@@ -1412,4 +1484,52 @@ test('a fragment that ties a held package to an admitted one is refused, naming 
 			'Unknown or ambiguous fragment ownership: .changeset/unowned.md',
 		]
 	);
+});
+
+test('the track list imports nothing: the queue loads it before any package is installed', () => {
+	// queue.yml runs scripts/affected.mjs before the install, and its scope reads TRACKS from here.
+	const source = readFileSync(join(repository, 'scripts/release/tracks.mjs'), 'utf8');
+	// A static import, a re-export from a module and a dynamic import all load a package.
+	assert.deepEqual(
+		source.match(/^[ \t]*import\b.*$|^[ \t]*export\b[^;\n]*\bfrom\s*['"].*$|\bimport\s*\(/gm) ?? [],
+		[]
+	);
+});
+
+test("a track's 1.0 boundary reads the stub's version, and a break is never a patch", () => {
+	const entry =
+		(type, version, { open, heading = 'Breaking changes' } = {}) =>
+		() =>
+			assertTrackEntry(
+				'.changeset/b.md',
+				[{ name: 'lushly-botcore', type }],
+				fragment(
+					'lushly-botcore',
+					type,
+					`### ${heading}
+
+- An entry.`
+				),
+				{ stubVersion: () => version, openMajor: () => open }
+			);
+	// No stub, or one that is no version, reads as before 1.0.
+	for (const version of [null, 'next']) {
+		assert.doesNotThrow(entry('minor', version));
+		assert.throws(entry('major', version), /would release 1\.0\.0/);
+	}
+	// A preview of 1.0 and 1.0.0 itself are 1.0: a break there is a major.
+	for (const version of ['1.0.0-preview.1', '1.0.0']) {
+		assert.throws(entry('minor', version), /at 1\.0 and above a breaking change is major/);
+		assert.doesNotThrow(entry('major', version));
+	}
+	// A window for 1 admits the major below 1.0; one for 2 does not.
+	assert.doesNotThrow(entry('major', '0.7.0', { open: 1 }));
+	assert.throws(entry('major', '0.7.0', { open: 2 }), /would release 1\.0\.0/);
+	// A breaking patch is refused on both sides; a fix stays a patch.
+	for (const version of ['0.7.0', '1.4.0'])
+		assert.throws(
+			entry('patch', version),
+			/records a breaking change for lushly-botcore but bumps it by patch/
+		);
+	assert.doesNotThrow(entry('patch', '1.4.0', { heading: 'Fixed' }));
 });
