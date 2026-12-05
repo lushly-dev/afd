@@ -26,6 +26,7 @@ from botcore.commands.gate_outcome.pairs_diff import (
     git_has_object,
     git_is_ancestor,
     git_tree_of,
+    head_ancestry,
 )
 from botcore.commands.gate_outcome.pairs_schema import (
     BASE_STATES,
@@ -64,6 +65,8 @@ from botcore.commands.gate_outcome.pairs_schema import (
 from botcore.commands.gate_outcome.record import Record, day_of, parse_time, save_state
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from botcore.commands.gate_outcome.collect import Collection, Rebuild
 
 UNRESOLVED_AFTER = timedelta(days=14)
@@ -806,9 +809,15 @@ def build_ci_pairs(  # noqa: C901, PLR0912, PLR0913 - CI streak pairing entry po
     return made
 
 
-def _same_local_lineage(root: Path | None, streak: _Streak, obs: _Obs) -> bool:
+def _same_local_lineage(
+    root: Path | None,
+    streak: _Streak,
+    obs: _Obs,
+    is_ancestor: Callable[[str, str], bool | None] | None = None,
+) -> bool:
     """Whether `obs` continues `streak`'s branch lineage without mixing unrelated worktrees or
-    ambiguous null-head observations."""
+    ambiguous null-head observations. `is_ancestor` answers for a pass over many runs (see
+    `_local_ancestry`); without it git is asked for this pair alone."""
     prev_scope, next_scope = streak.last.scope_id, obs.scope_id
     if prev_scope is not None and next_scope is not None and prev_scope != next_scope:
         return False
@@ -819,18 +828,44 @@ def _same_local_lineage(root: Path | None, streak: _Streak, obs: _Obs) -> bool:
         if prev_scope is not None or next_scope is not None:
             return prev_scope == next_scope
         return streak.last.context == obs.context
-    if root is not None:
-        return git_is_ancestor(root, prev_head, next_head) is True
-    return False
+    if root is None:
+        return False
+    if is_ancestor is not None:
+        return is_ancestor(prev_head, next_head) is True
+    return git_is_ancestor(root, prev_head, next_head) is True
+
+
+def _local_ancestry(
+    root: Path | None, observations: list[_Obs]
+) -> Callable[[str, str], bool | None] | None:
+    """One answer to `git_is_ancestor` for the whole pass. Each verify run is compared with
+    every open streak of its check, so asking git pair by pair started tens of thousands of
+    processes on a week of three machines' runs. The heads are read once (`head_ancestry`);
+    where git cannot give that, each pair is asked once and kept."""
+    if root is None:
+        return None
+    batched = head_ancestry(root, (obs.head for obs in observations if obs.head))
+    if batched is not None:
+        return batched
+    asked: dict[tuple[str, str], bool | None] = {}
+
+    def one_by_one(earlier: str, later: str) -> bool | None:
+        if (earlier, later) not in asked:
+            asked[(earlier, later)] = git_is_ancestor(root, earlier, later)
+        return asked[(earlier, later)]
+
+    return one_by_one
 
 
 def build_local_pairs(
     record: Record, known: Known | None, root: Path | None, now: datetime, at: str
 ) -> list[dict]:
     """Build finalized local `pair` lines from `record.verifies`."""
+    observations = _local_observations(record, known)
     grouped: dict[str, list[_Obs]] = {}
-    for obs in _local_observations(record, known):
+    for obs in observations:
         grouped.setdefault(obs.check, []).append(obs)
+    is_ancestor = _local_ancestry(root, observations)
     compare_cache: dict[tuple[str, str], dict | None] = {}
     made: list[dict] = []
 
@@ -840,7 +875,7 @@ def build_local_pairs(
             working("pairing the failures and passes of local runs")
             matched_idx: int | None = None
             for idx in range(len(open_streaks) - 1, -1, -1):
-                if _same_local_lineage(root, open_streaks[idx], obs):
+                if _same_local_lineage(root, open_streaks[idx], obs, is_ancestor):
                     matched_idx = idx
                     break
             if obs.end == "failed":

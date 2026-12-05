@@ -21,6 +21,8 @@ from botcore.commands.gate_outcome.github import GitHub, NotFound, SourceUnreada
 from botcore.commands.gate_outcome.units import is_record, named_test, rust_test_lines
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable
+
     from botcore.commands.gate_outcome.checks import Known
 
 PAIR_LABELS = (
@@ -481,6 +483,72 @@ def git_test_titles_in_tree(root: Path, tree_ref: str) -> dict[str, str]:
         if title:
             resolved.setdefault(digest_text(title), title)
     return resolved
+
+
+_ANCESTRY_TIMEOUT = 90.0
+
+
+def head_ancestry(root: Path, heads: Iterable[str]) -> Callable[[str, str], bool | None] | None:
+    """Answer `git_is_ancestor` for every pair of `heads` from two git processes, not up to
+    three per pair: one `cat-file --batch-check` for which heads `root` holds, one
+    `rev-list --parents` over the history they reach. The answer is None for a head `root`
+    does not hold, as `git_is_ancestor` gives. None when git cannot give the history, and the
+    caller asks pair by pair."""
+    wanted = sorted({head for head in heads if head})
+    if not wanted:
+        return None
+    try:
+        with command("running git in", root, _ANCESTRY_TIMEOUT):
+            checked = subprocess.run(  # noqa: S603 - fixed git executable, object names on stdin
+                ["git", "cat-file", "--batch-check=%(objectname) %(objecttype)"],
+                cwd=root, input="".join(f"{head}^{{commit}}\n" for head in wanted),
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=_ANCESTRY_TIMEOUT, check=False,
+            )  # fmt: skip
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    answers = checked.stdout.splitlines()
+    if checked.returncode != 0 or len(answers) != len(wanted):
+        return None
+    full: dict[str, str] = {}  # a head as named -> the commit it names, for heads root holds
+    for head, answer in zip(wanted, answers, strict=True):
+        name, _, kind = answer.partition(" ")
+        if kind == "commit":
+            full[head] = name
+    if not full:
+        return lambda earlier, later: True if earlier == later else None
+    commits = sorted(set(full.values()))
+    try:
+        with command("running git in", root, _ANCESTRY_TIMEOUT):
+            walked = subprocess.run(  # noqa: S603 - fixed git executable with commit ids we read
+                ["git", "rev-list", "--parents", "--topo-order", "--reverse", *commits],
+                cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=_ANCESTRY_TIMEOUT, check=False,
+            )  # fmt: skip
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if walked.returncode != 0:
+        return None
+    bit = {commit: 1 << n for n, commit in enumerate(commits)}
+    reaches: dict[str, int] = {}  # a commit -> the heads it is or descends from, as bits
+    for line in walked.stdout.splitlines():  # parents come before their children
+        commit, *parents = line.split()
+        mask = bit.get(commit, 0)
+        for parent in parents:
+            mask |= reaches.get(parent, 0)
+        reaches[commit] = mask
+    if any(commit not in reaches for commit in commits):
+        return None
+
+    def is_ancestor(earlier: str, later: str) -> bool | None:
+        if earlier == later:
+            return True
+        first, second = full.get(earlier), full.get(later)
+        if first is None or second is None:
+            return None
+        return bool(reaches[second] & bit[first])
+
+    return is_ancestor
 
 
 def git_is_ancestor(root: Path, earlier: str, later: str) -> bool | None:
