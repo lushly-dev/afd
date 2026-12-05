@@ -8062,11 +8062,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "1ebd828e502f528cc4a93fecbd95b1dc866378cf8373ba5825ecec873afb1368",
+      "current_import_sha256": "b28639204c3d4610ddaee92c2103f74d5483cb7c0a01b16962f9c2c1ed68a6ed",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Expose the interactive bench as serveSpecimens() and specimen serve (#921); serve.test.ts: accept the index page in place of 403 for a /@fs/ path on another Windows drive; serve.test.ts: accept the index page in place of 403 when Vite cannot reach the project through /@fs/ on Windows; Bug sweep (#4035, #4159): the pack remount waits until what it shows stops changing, raising the shell budget to 71,500; serveSpecimens serves a raw /@fs/ file on Windows from a drive other than the working directory's under Vite's fs.allow and fs.deny"
+      "import_reason": "Expose the interactive bench as serveSpecimens() and specimen serve (#921); serve.test.ts: accept the index page in place of 403 for a /@fs/ path on another Windows drive; serve.test.ts: accept the index page in place of 403 when Vite cannot reach the project through /@fs/ on Windows; Bug sweep (#4035, #4159): the pack remount waits until what it shows stops changing, raising the shell budget to 71,500; serveSpecimens serves a raw /@fs/ file on Windows from a drive other than the working directory's under Vite's fs.allow and fs.deny; Settle startup watcher echoes before counting reloads in serve.test.ts (#4246)"
     },
     {
       "path": "foundations/specimen/src/serve.ts",
