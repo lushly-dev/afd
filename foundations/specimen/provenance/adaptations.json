@@ -8050,11 +8050,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "6bb7945623b110fe366cdb1f0029c8c2c815a436392328a63fcd966459646e62",
+      "current_import_sha256": "f7b24f4cc49f49cc7f4f8f55c24024fac93e8ad1b07c4891136630cd0384022c",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Expose the interactive bench as serveSpecimens() and specimen serve (#921)"
+      "import_reason": "Expose the interactive bench as serveSpecimens() and specimen serve (#921); serve-cli.test.ts expects the resolved --root, so the test passes on Windows (#4237)"
     },
     {
       "path": "foundations/specimen/src/serve.test.ts",
