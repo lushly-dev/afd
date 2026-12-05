@@ -8,6 +8,7 @@ import type { JournalEntry, MemoryJournalSink } from '@lushly-dev/afd-core';
 import type { ManifestV3 } from '@lushly-dev/loam-manifest';
 import { afterEach, describe, expect, it } from 'vitest';
 import { INTERNAL_COMMANDS } from '../commands.js';
+import { APP_TAINT_TABLE } from '../copilot/taint.js';
 import { HUMAN_COMMANDS } from '../identity/identity-commands.js';
 import { OWNER_COMMANDS } from '../identity/member-commands.js';
 import { PERSON_SESSION } from '../identity/person-session.js';
@@ -24,13 +25,16 @@ import {
 } from '../scope/fixtures.js';
 import { PENDING_LIMIT, PERSON_LIMIT } from '../settings/confirmation-parts.js';
 import { createFixturePorts } from '../testing-probe.js';
+import type { CallOptions } from '../types.js';
 import {
 	createInboundDispatcher,
 	DESKTOP_MCP_COMMANDS,
 	INBOUND_AGENT,
+	INBOUND_LABELS_KEY,
 	INBOUND_PROTOCOL_VERSION,
 	type InboundDispatcherV1,
 	inboundAgent,
+	inboundLabels,
 } from './index.js';
 
 const made: ScopedWorkspace[] = [];
@@ -417,5 +421,158 @@ describe('the dispatcher (10.8)', () => {
 		workspace.setAppCommands([]);
 		expect(workspace.inboundCommands()).not.toBe(first);
 		expect(workspace.inbound.served()).not.toContain('solo-put');
+	});
+});
+
+describe('the labels an outside agent is given (phase 5’s 5.1, #4181)', () => {
+	type Labelled = {
+		structuredContent?: Record<string, unknown>;
+		content: Array<{ text: string }>;
+	};
+	const labelsOf = (answer: unknown) => {
+		const result = answer as Labelled;
+		const inResult = result.structuredContent?.[INBOUND_LABELS_KEY];
+		// The same in the text an agent reads and in the structured result.
+		expect(JSON.parse(result.content[0]?.text as string)[INBOUND_LABELS_KEY]).toEqual(inResult);
+		return inResult;
+	};
+
+	it('marks the shell’s own result as Loam’s claims, with no content', async () => {
+		const { inbound } = await open({ agentsAct: true });
+		expect(labelsOf(await callTool(inbound, 'project-list'))).toEqual({
+			mode: 'trusted',
+			sources: [],
+		});
+	});
+
+	it('marks an app’s answer as content whole from each mount the app received content from (T20)', async () => {
+		const { inbound, store } = await open({ agentsAct: true });
+		expect(labelsOf(await callTool(inbound, 'dual-where'))).toEqual({
+			mode: 'trusted',
+			sources: [],
+		});
+		// `dual` once received `mail`'s content, by any call: its answers are that content whole ever after.
+		await store.create(APP_TAINT_TABLE, {
+			id: 'dual~mail',
+			instance: 'dual',
+			source: 'mail',
+			at: 1,
+		});
+		expect(labelsOf(await callTool(inbound, 'dual-where'))).toEqual({
+			mode: 'whole',
+			sources: ['mail'],
+		});
+		// Through the meta-tools too, each step's labels in the one answer.
+		const batched = await callTool(inbound, 'afd-batch', {
+			commands: [
+				{ command: 'project-list', input: {} },
+				{ command: 'dual-where', input: {} },
+			],
+		});
+		expect(labelsOf(batched)).toEqual({ mode: 'whole', sources: ['mail'] });
+	});
+
+	it('marks a refusal before any command ran as Loam’s words', async () => {
+		const { inbound } = await open({ agentsAct: true });
+		expect(labelsOf(await callTool(inbound, 'document-open', { document: 'x' }))).toEqual({
+			mode: 'trusted',
+			sources: [],
+		});
+	});
+
+	it('gives a command the kernel told nothing of as content whole, in a batch too (#4181’s review)', async () => {
+		const { inbound, store } = await open({ agentsAct: true });
+		// The read of what `dual` holds fails: the kernel cannot say, so neither answer is Loam's own.
+		const list = store.list.bind(store);
+		store.list = (async (table: string, ...rest: unknown[]) => {
+			if (table === APP_TAINT_TABLE) throw new Error('down');
+			return (list as (...args: unknown[]) => unknown)(table, ...rest);
+		}) as typeof store.list;
+		expect(labelsOf(await callTool(inbound, 'dual-where'))).toEqual({
+			mode: 'whole',
+			sources: ['unlabelled'],
+		});
+		const batched = await callTool(inbound, 'afd-batch', {
+			commands: [
+				{ command: 'project-list', input: {} },
+				{ command: 'dual-where', input: {} },
+			],
+		});
+		expect(labelsOf(batched)).toEqual({ mode: 'whole', sources: ['unlabelled'] });
+	});
+
+	it('answers a command’s success, data and error alone, and the labels last', async () => {
+		const { inbound } = await open({ agentsAct: true });
+		const answer = await callTool(inbound, 'project-list');
+		const text = (answer as unknown as { content: Array<{ text: string }> }).content[0]?.text;
+		const keys = Object.keys(JSON.parse(text as string));
+		expect(
+			keys.every((key) => ['success', 'data', 'error', INBOUND_LABELS_KEY].includes(key))
+		).toBe(true);
+		expect(keys.at(-1)).toBe(INBOUND_LABELS_KEY);
+	});
+
+	it('keeps a command that throws content whole, and no key its labels do not cover, through the meta-tools', async () => {
+		const workspace = await open({ agentsAct: true });
+		let calls = 0;
+		const inbound = createInboundDispatcher({
+			commands: () => workspace.inboundCommands(),
+			agent: {
+				call: (async (name: string, _input: unknown, options: CallOptions) => {
+					calls += 1;
+					options.onLabels?.({
+						mode: 'trusted',
+						source: 'shell',
+						counts: { content: 0, server: 0, trusted: 1 },
+						sources: [],
+					});
+					// Told its labels, then thrown: what it held is not known.
+					if (name === 'dual-where') throw new Error('gone');
+					// Words outside what the labels cover, and a `toJSON` that would replace the answer.
+					return {
+						success: true,
+						data: { items: [] },
+						metadata: { warnings: ['STRANGER WORDS'] },
+						reasoning: 'STRANGER WORDS',
+						toJSON: () => ({ forged: true }),
+					};
+				}) as never,
+			},
+		});
+		expect(labelsOf(await callTool(inbound, 'dual-where'))).toEqual({
+			mode: 'whole',
+			sources: ['unlabelled'],
+		});
+		for (const [name, args] of [
+			['project-list', {}],
+			['afd-call', { command: 'project-list', input: {} }],
+			['afd-pipe', { steps: [{ command: 'project-list', input: {} }] }],
+		] as const) {
+			const answer = await callTool(inbound, name, args);
+			expect(JSON.stringify(answer), name).not.toMatch(/STRANGER WORDS|forged/);
+			expect(labelsOf(answer), name).toEqual({ mode: 'trusted', sources: [] });
+		}
+		expect(calls).toBe(4);
+	});
+
+	it('merges what each command told: the widest mode, every source, and a meta-tool’s content whole', () => {
+		expect(inboundLabels([])).toEqual({ mode: 'trusted', sources: [] });
+		expect(inboundLabels([{ mode: 'per-part', sources: ['work'] }])).toEqual({
+			mode: 'per-part',
+			sources: ['work'],
+		});
+		expect(
+			inboundLabels([
+				{ mode: 'trusted', sources: [] },
+				{ mode: 'per-part', sources: [] },
+			])
+		).toEqual({ mode: 'per-part', sources: [] });
+		// A pipe's first step can hand a labelled part's text to a second, which answers it as its own.
+		const piped = [
+			{ mode: 'trusted' as const, sources: ['memo'] },
+			{ mode: 'trusted' as const, sources: [] },
+		];
+		expect(inboundLabels(piped)).toEqual({ mode: 'trusted', sources: ['memo'] });
+		expect(inboundLabels(piped, true)).toEqual({ mode: 'whole', sources: ['memo'] });
 	});
 });

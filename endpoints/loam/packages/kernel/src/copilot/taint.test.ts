@@ -1020,6 +1020,23 @@ describe('P5-A4: an app that received a mount’s content gives it whole ever af
 		]);
 	});
 
+	it('tells an outside agent’s call the labels a copilot call would have (#4181)', async () => {
+		const { kernel } = await seed({});
+		const told: unknown[] = [];
+		const onLabels = (labels: unknown) => told.push(labels);
+		const asOutside = { agent: 'loam-inbound', scope: 'workspace' as const, onLabels };
+		data(await kernel.agent.call('mailfixapp-cache-peek', {}, asOutside));
+		expect(told.pop()).toMatchObject({ mode: 'trusted', sources: [] });
+		// The app reads its mount by its activation client: no call of the outside agent's.
+		data(await kernel.appPort('mailfixapp').call('mailfix-thread-open', { thread: 'thr_2' }));
+		data(await kernel.agent.call('mailfixapp-cache-peek', {}, asOutside));
+		expect(told).toEqual([
+			expect.objectContaining({ mode: 'whole', source: 'mailfix', sources: ['mailfix'] }),
+		]);
+		data(await kernel.agent.call('project-list', {}, asOutside));
+		expect(told.pop()).toMatchObject({ mode: 'trusted', source: 'shell', sources: [] });
+	});
+
 	it('leaves an app that received nothing trusted', async () => {
 		const { kernel } = await seed({ cached: CACHED });
 		const { session, turn } = await send(kernel, 'script:cached');
@@ -1076,6 +1093,54 @@ describe('P5-A4: an app that received a mount’s content gives it whole ever af
 		await answer(after, 'list-read', { trace });
 		expect(after.take(trace)).toMatchObject({ mode: 'whole', source: 'work', sources: ['work'] });
 		expect(await after.sourcesOf(trace.session)).toEqual(['work']);
+	});
+
+	it('tells a top-level untraced call’s labels to its sink alone, and the call’s result whatever the store does', async () => {
+		const { store } = await start('cps_0000000000000e09');
+		const taint = over(store);
+		await answer(taint, 'work-read', { caller: 'memo' });
+		const told: unknown[] = [];
+		const sink = {
+			interface: 'agent',
+			[Symbol.for('dev.loam/label-sink')]: (labels: unknown) => told.push(labels),
+		};
+		await answer(taint, 'memo-read', { ...sink, parent: 'trc-1' });
+		// An app's call, by its activation client, and a call on another interface are told nothing either.
+		await answer(taint, 'memo-read', { ...sink, caller: 'list' });
+		await answer(taint, 'memo-read', { ...sink, interface: 'palette' });
+		expect(told).toEqual([]);
+		await answer(taint, 'memo-read', sink);
+		expect(told.pop()).toMatchObject({ mode: 'whole', source: 'work', sources: ['work'] });
+		await answer(taint, 'note-read', sink);
+		expect(told.pop()).toMatchObject({ mode: 'trusted', sources: [] });
+		store.list = async () => {
+			throw new Error('down');
+		};
+		expect(await answer(taint, 'memo-read', sink)).toMatchObject({ success: true });
+		expect(told).toEqual([]);
+	});
+
+	it('gives an outside agent’s call the content its nested calls read, with no mount in it (#4181’s review)', async () => {
+		const { store } = await start('cps_0000000000000e0a');
+		const taint = over(store);
+		const told: Array<{ mode: string; sources: string[] }> = [];
+		const top = {
+			traceId: 'trc-top',
+			interface: 'agent',
+			[Symbol.for('dev.loam/label-sink')]: (labels: (typeof told)[number]) => told.push(labels),
+		} as Record<string | symbol, unknown>;
+		// `memo` reads a part `note` labels content, and returns its text as its own.
+		await taint.record('memo-read', {}, top as never, async () => {
+			top[APP_ANSWERED] = true;
+			await answer(
+				taint,
+				'note-read',
+				{ caller: 'memo', parent: 'trc-top', traceId: 'trc-nested' },
+				ok({ trust: 'content', text: 'from a stranger' })
+			);
+			return ok({ text: 'from a stranger' });
+		});
+		expect(told).toEqual([expect.objectContaining({ mode: 'whole', sources: ['note'] })]);
 	});
 
 	it('keeps both sources of two reads at once, and nothing of the app’s own labelled parts', async () => {
