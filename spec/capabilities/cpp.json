@@ -821,8 +821,18 @@
 			"note": "no remote client (D6)",
 			"evidence": ["docs/features/complete/parity-closure/parity-closure.plan.md"]
 		},
+		"tooling.client-request-meta": {
+			"status": "na",
+			"note": "no remote client (D6)",
+			"evidence": ["docs/features/complete/parity-closure/parity-closure.plan.md"]
+		},
 		"tooling.browser-transport": {
 			"status": "na",
+			"evidence": ["docs/language-parity.md"]
+		},
+		"tooling.browser-client": {
+			"status": "na",
+			"note": "no browser runtime",
 			"evidence": ["docs/language-parity.md"]
 		},
 		"tooling.direct-client": {

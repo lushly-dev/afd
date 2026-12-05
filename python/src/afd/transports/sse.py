@@ -19,6 +19,7 @@ from collections.abc import Callable, Mapping
 from contextlib import AsyncExitStack, suppress
 from typing import Any
 
+from afd._token_auth import TokenProvider
 from afd.transports._mcp_protocol import _HttpBasedTransport
 from afd.transports.base import (
     ToolInfo,
@@ -122,6 +123,7 @@ class SseTransport(_HttpBasedTransport):
         client_version: str = "0.2.0",
         on_close: Callable[[], None] | None = None,
         on_error: Callable[[Exception], None] | None = None,
+        token_provider: TokenProvider | None = None,
     ) -> None:
         super().__init__(
             url,
@@ -129,6 +131,7 @@ class SseTransport(_HttpBasedTransport):
             timeout=timeout,
             client_name=client_name,
             client_version=client_version,
+            token_provider=token_provider,
         )
         self._on_close = on_close
         self._on_error = on_error
@@ -246,6 +249,7 @@ class SseTransport(_HttpBasedTransport):
                 self._url,
                 headers=self._headers,
                 timeout=self._timeout,
+                **({"auth": self._sdk_auth()} if self._token_provider is not None else {}),
             )
         )
         # The SDK session's dispatcher ends when the SSE stream does; seeing

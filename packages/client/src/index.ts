@@ -29,6 +29,11 @@ export type {
 	ServerContractProfile,
 } from '@lushly-dev/afd-core';
 export {
+	type BrowserCallOptions,
+	BrowserMcpClient,
+	type BrowserMcpClientOptions,
+} from './browser-client.js';
+export {
 	createClient,
 	McpClient,
 	type RequestOptions,

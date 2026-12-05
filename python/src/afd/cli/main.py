@@ -51,6 +51,7 @@ from afd.cli.output import (
     print_tools,
     print_warning,
 )
+from afd.cli.request_meta import confirm_option, meta_options, resolve_meta
 from afd.cli.surface_commands import (
     approval_policy_warnings,
 )
@@ -591,6 +592,7 @@ async def _terminal_yes(prompt: str) -> bool:
         "same key and input and a server with the idempotency step answers it from the first"
     ),
 )
+@meta_options
 @_headers_option
 @click.pass_context
 def call(
@@ -602,6 +604,8 @@ def call(
     approve: bool,
     timeout: float | None,
     idempotency_key: str | None,
+    meta_flags: tuple[str, ...],
+    context: str | None,
     headers: tuple[str, ...],
 ) -> None:
     """
@@ -620,6 +624,7 @@ def call(
         afd call user.create 'name="Alice Smith" email=alice@example.com'
         afd call doc.get id=123 -H "Authorization: Bearer $TOKEN"
         afd call order-place sku=a --idempotency-key order-2026-11-27-1
+        afd call invoice-list --context billing --meta tenant=acme
     """
     from afd.cli.args import describe_args_error, parse_tool_args
     from afd.core.idempotency import AFD_IDEMPOTENCY_KEY_META_KEY, is_idempotency_key
@@ -636,6 +641,8 @@ def call(
         raise click.UsageError("--module and --server cannot be combined")
     if module_path is not None and headers:
         raise click.UsageError("--header needs a server; --module calls run in process")
+    if module_path is not None and (meta_flags or context is not None):
+        raise click.UsageError("--meta and --context need a server; --module calls run in process")
     if module_path is None and (approve or timeout is not None):
         raise click.UsageError(
             "--approve and --timeout require --module; remote approval belongs to the server"
@@ -647,6 +654,10 @@ def call(
             "--idempotency-key must be 1 to 200 characters, each one of A-Z a-z 0-9 . _ ~ -"
         )
     request_headers = _resolve_headers(headers) if module_path is None else {}
+    request_meta = resolve_meta(meta_flags, context)
+    if idempotency_key is not None:
+        # The key wins over a --meta entry for it, as McpClient's idempotency_key does.
+        request_meta[AFD_IDEMPOTENCY_KEY_META_KEY] = idempotency_key
 
     async def _call_module() -> None:
         from afd.direct import DirectCallContext, DirectClient, DirectClientOptions
@@ -700,13 +711,11 @@ def call(
         )
 
         async def _invoke(transport: Transport) -> Any:
-            if idempotency_key is None:
+            if not request_meta:
                 return await transport.call_tool(tool, parsed_args)
             # Every built-in transport sends `meta` as the request's `_meta` (K1).
-            keyed: Any = transport
-            return await keyed.call_tool(
-                tool, parsed_args, meta={AFD_IDEMPOTENCY_KEY_META_KEY: idempotency_key}
-            )
+            with_meta: Any = transport
+            return await with_meta.call_tool(tool, parsed_args, meta=request_meta)
 
         try:
             result, conn = await run_with_oauth_retry(conn, _invoke, factory)
@@ -874,6 +883,8 @@ def batch(
     help="Output format: json prints one chunk per line (--json also selects it)",
 )
 @click.option("--progress/--no-progress", default=True, help="Show or hide progress updates")
+@confirm_option
+@meta_options
 @_headers_option
 @click.pass_context
 def stream(
@@ -884,6 +895,9 @@ def stream(
     timeout: int,
     output_format: str,
     progress: bool,
+    confirm: bool,
+    meta_flags: tuple[str, ...],
+    context: str | None,
     headers: tuple[str, ...],
 ) -> None:
     """
@@ -898,6 +912,7 @@ def stream(
     Examples:
         afd stream export-run format=csv
         afd stream export-run '{"format": "csv"}' --format json --no-progress
+        afd stream ledger-purge --confirm --context billing
     """
     import signal
 
@@ -913,6 +928,7 @@ def stream(
         _fail(describe_args_error(e))
         sys.exit(1)
     request_headers = _resolve_headers(headers)
+    request_meta = resolve_meta(meta_flags, context)
 
     url = server or _load_state().get("server")
     if url and (url == "mock" or url.startswith("mock:")):
@@ -996,6 +1012,8 @@ def stream(
                 timeout=timeout / 1000 if timeout else None,
                 cancel=cancel,
                 idle_timeout=None,  # -t bounds the stream, and -t 0 means no limit, as in TypeScript
+                meta=request_meta or None,
+                confirm=confirm,
             ):
                 from afd.cli.batch_stream import redact_stream_chunk
 

@@ -7,7 +7,12 @@ TypeScript server would (``event: chunk`` then ``data: <json>``, see
 ``export-run`` sends progress, data and a complete chunk; ``fail-run`` an error chunk;
 ``cut-run`` data and then ends; ``slow-run`` sends progress and then nothing; ``escape-run``
 sends data carrying terminal escape sequences; ``session-run`` answers with the request's
-``Mcp-Session-Id``.
+``Mcp-Session-Id``; ``echo-run`` answers with the body's ``_meta``, the rest of the body and
+the ``Afd-Confirm`` header.
+
+Under ``/locked`` (``/locked/mcp``, ``/locked/stream/<command>``) every request needs
+``Authorization: Bearer fresh`` and is otherwise answered with HTTP 401, as a server whose
+token expired; ``/locked/stats`` counts the refusals.
 
 Usage: stream_server.py <port> [ignored...]
 """
@@ -99,6 +104,16 @@ async def _chunks(name, args, session_id=None):
 
 async def stream(request: Request):
     name = request.path_params["name"]
+    if name == "echo-run":
+        body = await request.json()
+        meta = body.pop("_meta", None)
+        echo = {"meta": meta, "args": body, "confirm": request.headers.get("afd-confirm")}
+        return StreamingResponse(
+            iter(
+                [_event({"type": "complete", "totalChunks": 0, "totalDurationMs": 1, "data": echo})]
+            ),
+            media_type="text/event-stream",
+        )
     if name == "missing-run":
         error = {
             "code": "COMMAND_NOT_FOUND",
@@ -117,7 +132,35 @@ async def stream(request: Request):
 
 server = Server("streaming", version="1.0.0", on_list_tools=list_tools)
 
+refusals = {"count": 0}
+
+
+def locked(app):
+    """Serve ``app`` under ``/locked`` too, refusing requests without ``Bearer fresh`` there."""
+
+    async def gate(scope, receive, send):
+        path = scope.get("path", "")
+        if scope["type"] == "http" and path.startswith("/locked/"):
+            if path == "/locked/stats":
+                await JSONResponse(refusals)(scope, receive, send)
+                return
+            if dict(scope["headers"]).get(b"authorization") != b"Bearer fresh":
+                refusals["count"] += 1
+                response = JSONResponse(
+                    {"error": "invalid_token"},
+                    status_code=401,
+                    headers={"WWW-Authenticate": 'Bearer error="invalid_token"'},
+                )
+                await response(scope, receive, send)
+                return
+            scope = {k: v for k, v in scope.items() if k != "raw_path"}
+            scope["path"] = path[len("/locked") :]
+        await app(scope, receive, send)
+
+    return gate
+
+
 if __name__ == "__main__":
     app = server.streamable_http_app()
     app.router.routes.append(Route("/stream/{name}", stream, methods=["POST"]))
-    uvicorn.run(app, host="127.0.0.1", port=int(sys.argv[1]), log_level="warning")
+    uvicorn.run(locked(app), host="127.0.0.1", port=int(sys.argv[1]), log_level="warning")

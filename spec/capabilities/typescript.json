@@ -837,9 +837,22 @@
 				"packages/client/src/contract-advertisement.test.ts"
 			]
 		},
+		"tooling.client-request-meta": {
+			"status": "partial",
+			"note": "`RequestOptions.meta` sends `_meta` on `callTool()` and `call()`; no `meta` or `idempotencyKey` on `batch()`/`pipe()`, and no `authProvider`, `stream()` `meta` or `confirm`, or CLI `--meta`/`--context` yet ([#1749](https://github.com/lushly-dev/afd/issues/1749))",
+			"evidence": ["packages/client/src/client.ts"]
+		},
 		"tooling.browser-transport": {
 			"status": "yes",
 			"evidence": ["packages/client/src/streamable-http.ts"]
+		},
+		"tooling.browser-client": {
+			"status": "yes",
+			"evidence": [
+				"packages/client/src/browser-client.ts",
+				"packages/client/src/browser-client.test.ts",
+				"packages/client/src/entry-points.test.ts"
+			]
 		},
 		"tooling.direct-client": {
 			"status": "yes",

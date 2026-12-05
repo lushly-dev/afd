@@ -129,6 +129,35 @@ def parse_tool_args(raw: str | None) -> dict[str, Any]:
     return args
 
 
+CONTEXT_META_KEY = "dev.afd/context"
+"""The request ``_meta`` key of the active context (``spec/contexts.md``), set by ``--context``."""
+
+
+def parse_request_meta(flags: Iterable[str] = (), context: str | None = None) -> dict[str, Any]:
+    """The request ``_meta`` from ``--meta key=value`` flags and ``--context <name>``.
+
+    A value is parsed as JSON when it can be (``budget=200``) and kept as a string
+    otherwise, as an argument's is. A later flag with the same key replaces an earlier one.
+
+    Raises:
+        ValueError: A flag is not ``key=value``, ``--context`` is empty, or ``--context``
+            and a ``--meta dev.afd/context=...`` flag both name the context.
+    """
+    meta: dict[str, Any] = {}
+    for n, flag in enumerate(flags, 1):
+        equals = flag.find("=")
+        if equals <= 0:
+            raise ValueError(f"--meta {n}: expected key=value, such as dev.afd/context=billing")
+        meta[flag[:equals]] = _parse_value(flag[equals + 1 :])
+    if context is not None:
+        if not context:
+            raise ValueError("--context needs a context name")
+        if CONTEXT_META_KEY in meta:
+            raise ValueError(f"--context and --meta {CONTEXT_META_KEY}=... both set the context")
+        meta[CONTEXT_META_KEY] = context
+    return meta
+
+
 def describe_args_error(error: Exception) -> str:
     """The message printed when :func:`parse_tool_args` rejects the arguments."""
     return f"Invalid arguments ({error}). Use a JSON object or key=value pairs."

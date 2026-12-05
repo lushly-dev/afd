@@ -449,6 +449,8 @@
 			"mcp.jsonrpc-types",
 			"pc.client-negotiation",
 			"tooling.mcp-client",
+			"tooling.client-request-meta",
+			"tooling.browser-client",
 			"tooling.client-contract",
 			"tooling.browser-transport",
 			"tooling.direct-client",

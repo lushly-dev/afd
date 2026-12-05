@@ -30,17 +30,14 @@ import {
 	isErrorChunk,
 	isProgressChunk,
 	parseServerContract,
-	success,
 } from '@lushly-dev/afd-core';
 import { InsufficientScopeError, SdkHttpError } from '@modelcontextprotocol/client';
 import { backoffDelay, CancellableDelay } from './backoff.js';
 import {
 	HttpStatusError,
-	isOutcomeUnknown,
 	JsonRpcResponseError,
 	NotConnectedError,
 	RequestTimeoutError,
-	toCommandError,
 } from './client-errors.js';
 import { McpClientEventEmitter } from './client-events.js';
 import { DirectTransport } from './direct-transport.js';
@@ -53,21 +50,18 @@ import {
 	streamErrorChunk,
 	streamOverHttp,
 } from './mcp-stream.js';
-import {
-	createBatchFailure,
-	createPipelineFailure,
-	createUnknownOutcomeBatch,
-	createUnknownOutcomePipeline,
-	getTextContent,
-	isBatchResult,
-	isCommandResult,
-	isPipelineResult,
-	outcomeUnknownError,
-	parseTextContent,
-	withReadableRecoveries,
-} from './result-parsing.js';
 import { DEFAULT_MAX_SSE_EVENT_SIZE } from './sse-parser.js';
 import { StreamableHttpTransport } from './streamable-http-transport.js';
+import {
+	batchFailure,
+	batchResult,
+	callFailure,
+	callResult,
+	isReadOnlyTool,
+	pipeFailure,
+	pipeResult,
+	SERVER_DEADLINE_MARGIN_MS,
+} from './tool-outcomes.js';
 import { createTransport, type Transport } from './transport.js';
 import type {
 	ClientStatus,
@@ -120,11 +114,7 @@ const SUPPORTED_TRANSPORTS: ReadonlySet<string> = new Set<McpTransportType>([
 /** Node timers fire immediately for delays above 2^31 - 1 ms. */
 const MAX_TIMER_MS = 2_147_483_647;
 
-/**
- * Extra time `batch()` and `pipe()` wait beyond the server-side deadline in their options, so
- * the server's own timeout result can arrive before the client gives up.
- */
-export const SERVER_DEADLINE_MARGIN_MS = 5000;
+export { SERVER_DEADLINE_MARGIN_MS };
 
 /**
  * MCP Client for AFD servers (`createMcpServer()` from `@lushly-dev/afd-server`) and in-process
@@ -771,34 +761,9 @@ export class McpClient extends McpClientEventEmitter {
 		// flip an in-flight call's outcome classification.
 		const readOnly = this.isReadOnlyTool(name);
 		try {
-			const result = await this.callTool(name, args, options);
-			const parsed = parseTextContent(result);
-
-			if (isCommandResult(parsed)) {
-				return withReadableRecoveries(parsed as CommandResult<T>);
-			}
-
-			if (result.isError) {
-				const errorText = getTextContent(result);
-
-				return failure({
-					code: 'TOOL_ERROR',
-					message: errorText || 'Tool execution failed',
-					suggestion: 'Check the tool arguments and try again',
-				});
-			}
-
-			// Try to parse JSON from text content
-			if (parsed !== undefined) return success(parsed as T);
-
-			// SAFETY: Non-AFD tools may return plain text. Preserve that established fallback.
-			return success(getTextContent(result) as unknown as T);
+			return callResult<T>(await this.callTool(name, args, options));
 		} catch (error) {
-			const cause = toCommandError(error);
-			if ((this.isTaskPollFailure(error) || isOutcomeUnknown(error)) && !readOnly) {
-				return failure(outcomeUnknownError(cause, 'call'));
-			}
-			return failure(cause);
+			return callFailure<T>(error, readOnly, this.isTaskPollFailure(error));
 		}
 	}
 
@@ -843,48 +808,9 @@ export class McpClient extends McpClientEventEmitter {
 				{ commands, options },
 				{ timeout: this.timeoutWithMargin(options?.timeout) }
 			);
-			const parsed = parseTextContent(result);
-
-			if (isBatchResult(parsed)) {
-				return withReadableRecoveries(parsed as BatchResult<T>);
-			}
-
-			if (result.isError) {
-				const errorText = getTextContent(result);
-
-				return createBatchFailure(
-					commands,
-					startedAt,
-					{
-						code: 'BATCH_ERROR',
-						message: errorText || 'Batch execution failed',
-						suggestion: 'Check the batch commands and try again',
-					},
-					`Batch execution failed: ${errorText || 'Unknown error'}`
-				);
-			}
-
-			return createBatchFailure(
-				commands,
-				startedAt,
-				{
-					code: 'PARSE_ERROR',
-					message: 'Failed to parse batch result',
-					suggestion: 'The server returned an invalid response',
-				},
-				'Failed to parse batch result'
-			);
+			return batchResult<T>(result, commands, startedAt);
 		} catch (error) {
-			const cause = toCommandError(error);
-			if (this.isTaskPollFailure(error) || isOutcomeUnknown(error)) {
-				return createUnknownOutcomeBatch(commands, startedAt, outcomeUnknownError(cause, 'batch'));
-			}
-			return createBatchFailure(
-				commands,
-				startedAt,
-				cause,
-				`Batch was not executed: ${cause.message}`
-			);
+			return batchFailure<T>(error, commands, startedAt, this.isTaskPollFailure(error));
 		}
 	}
 
@@ -935,29 +861,9 @@ export class McpClient extends McpClientEventEmitter {
 				request as unknown as Record<string, unknown>,
 				{ timeout: this.timeoutWithMargin(request.options?.timeoutMs) }
 			);
-			const parsed = parseTextContent(result);
-
-			if (isPipelineResult(parsed)) {
-				return withReadableRecoveries(parsed as PipelineResult<T>);
-			}
-
-			if (result.isError) {
-				const errorText = getTextContent(result);
-
-				return createPipelineFailure<T>(request, {
-					code: 'PIPELINE_ERROR',
-					message: errorText || 'Pipeline execution failed',
-					suggestion: 'Check the pipeline steps and try again',
-				});
-			}
-
-			return createPipelineFailure<T>(request);
+			return pipeResult<T>(result, request);
 		} catch (error) {
-			const cause = toCommandError(error);
-			if (this.isTaskPollFailure(error) || isOutcomeUnknown(error)) {
-				return createUnknownOutcomePipeline<T>(request, outcomeUnknownError(cause, 'pipeline'));
-			}
-			return createPipelineFailure<T>(request, cause);
+			return pipeFailure<T>(error, request, this.isTaskPollFailure(error));
 		}
 	}
 
@@ -1183,17 +1089,7 @@ export class McpClient extends McpClientEventEmitter {
 	 * fail closed as `OUTCOME_UNKNOWN`.
 	 */
 	private isReadOnlyTool(name: string): boolean {
-		const tool = this.tools.find((entry) => entry.name === name);
-		if (!tool) return false;
-		if (
-			tool._meta?.mutation !== false ||
-			tool._meta?.destructive === true ||
-			tool.annotations?.destructiveHint === true ||
-			tool.annotations?.readOnlyHint === false
-		) {
-			return false;
-		}
-		return true;
+		return isReadOnlyTool(this.tools.find((entry) => entry.name === name));
 	}
 
 	/** A request timeout that outlasts a server-side deadline by the margin. */
