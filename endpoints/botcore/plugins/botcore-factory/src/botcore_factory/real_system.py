@@ -615,6 +615,8 @@ SESSION_SECONDS = 10.0
 
 def _session_members(leader: int) -> list[int]:
     """Live processes in session ``leader``, never this one; a zombie has nothing to kill."""
+    if sys.platform == "win32":  # POSIX only: Windows has no sessions (job.run_step)
+        raise WorldError("process sessions exist only on POSIX")
     table = run_process(["ps", "-A", "-o", "pid=,stat="])
     if table.returncode:
         raise WorldError(f"Cannot list processes to clear session {leader}: {table.stderr}")
