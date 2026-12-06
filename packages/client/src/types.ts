@@ -81,6 +81,27 @@ export interface DetailedTask extends TaskInfo {
 	inputRequests?: Record<string, TaskInputRequest>;
 }
 
+/** What {@link McpAuthProvider.onUnauthorized} is told about a 401 answer. */
+export interface McpUnauthorizedContext {
+	/** The 401 response: its `WWW-Authenticate` header names the resource metadata and scope. */
+	response: Response;
+	/** The client's MCP endpoint URL, also for a refused `/stream` request. */
+	serverUrl: URL;
+	/** The `fetch` the client sends with, for the provider's own auth requests. */
+	fetchFn: (url: string | URL, init?: RequestInit) => Promise<Response>;
+}
+
+/**
+ * A bearer-token source for {@link McpClientConfig.authProvider}. It has the shape of the MCP SDK's
+ * `AuthProvider`, so an SDK provider can be passed as is.
+ */
+export interface McpAuthProvider {
+	/** The current bearer token, or `undefined` for none. Called before every request. */
+	token(): Promise<string | undefined>;
+	/** Refresh credentials after a 401; the client then retries the request once. */
+	onUnauthorized?(context: McpUnauthorizedContext): Promise<void>;
+}
+
 /**
  * Client configuration options.
  */
@@ -190,6 +211,25 @@ export interface McpClientConfig {
 	 * Custom headers to include in requests.
 	 */
 	headers?: Record<string, string>;
+
+	/**
+	 * Supplies the bearer token for `streamable-http` requests and `stream()`. The client asks for
+	 * the token before every request, so a refreshed token takes effect without rebuilding the
+	 * client. When the server answers 401, the client awaits `onUnauthorized` (if given) and retries
+	 * the request once; a second 401 fails it with `HTTP_401`. A non-empty token replaces an
+	 * `Authorization` entry in `headers`. The token also goes to the sibling `/stream/<command>`
+	 * route, which an AFD server guards with the same token. Accepted only with the
+	 * `streamable-http` transport.
+	 */
+	authProvider?: McpAuthProvider;
+
+	/**
+	 * The `fetch` every `streamable-http` request and every HTTP `stream()` goes through (with any
+	 * transport but `direct`), such as one that adds headers, logs, or limits how much of a
+	 * response it reads. Default: the global `fetch`. The `sse` and `http` transports' own requests
+	 * do not use it.
+	 */
+	fetch?: typeof fetch;
 
 	/**
 	 * Enable debug logging.

@@ -38,3 +38,19 @@ export function headerOption(): Option {
 		`Request header "Name: value", repeatable (never saved; also read from ${HEADERS_ENV})`
 	).argParser((value: string, previous: string[] = []) => collectValues(value, previous));
 }
+
+/** `--meta <key=value>`, repeatable: a `_meta` value for the request. */
+export function metaOption(): Option {
+	return new Option(
+		'--meta <key=value>',
+		'A _meta value for the request, repeatable (such as a declared context field); the value is parsed as JSON when it can be'
+	).argParser((value: string, previous: string[] = []) => collectValues(value, previous));
+}
+
+/** `--context <name>`: the active context for this request (`_meta["dev.afd/context"]`). */
+export function contextOption(): Option {
+	return new Option(
+		'--context <name>',
+		'Run in this context (sent as _meta["dev.afd/context"]; the server must declare the context)'
+	);
+}

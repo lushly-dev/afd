@@ -34,6 +34,7 @@ export {
 	type BrowserMcpClientOptions,
 } from './browser-client.js';
 export {
+	type ClientStreamOptions,
 	createClient,
 	McpClient,
 	type RequestOptions,
@@ -125,9 +126,11 @@ export type {
 	ElicitationHandler,
 	ElicitationRequest,
 	ElicitationResponse,
+	McpAuthProvider,
 	McpClientConfig,
 	McpClientEvents,
 	McpTransportType,
+	McpUnauthorizedContext,
 	PendingRequest,
 	ProtocolMode,
 	TaskInfo,

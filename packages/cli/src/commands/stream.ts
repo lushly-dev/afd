@@ -8,7 +8,7 @@ import type { StreamChunk } from '@lushly-dev/afd-core';
 import { isCompleteChunk, isDataChunk, isErrorChunk, isProgressChunk } from '@lushly-dev/afd-core';
 import chalk from 'chalk';
 import type { Command } from 'commander';
-import { describeArgsError, parseToolArgs } from '../args.js';
+import { describeArgsError, parseMetaFlags, parseToolArgs } from '../args.js';
 import { type ConnectFlags, requireClient } from '../connection.js';
 import {
 	formatConfidence,
@@ -19,12 +19,14 @@ import {
 	printError,
 } from '../output.js';
 import { terminalText } from '../terminal.js';
-import { headerOption } from './options.js';
+import { collectValues, headerOption, metaOption } from './options.js';
 
 interface StreamOptions extends ConnectFlags {
 	timeout: string;
 	format: OutputFormat;
 	progress: boolean;
+	meta?: string[];
+	confirm?: string[];
 }
 
 /**
@@ -40,12 +42,26 @@ export function registerStreamCommand(program: Command): void {
 		.option('-f, --format <format>', 'Output format (json, text)', 'text')
 		.option('--no-progress', 'Hide progress updates')
 		.addOption(headerOption())
+		.addOption(metaOption())
+		.option(
+			'--confirm <command>',
+			'Confirm this command up front (sent as the Afd-Confirm header), repeatable; /stream cannot ask',
+			collectValues,
+			[]
+		)
 		.action(async (name: string, args: string | undefined, options: StreamOptions) => {
 			let parsedArgs: Record<string, unknown>;
 			try {
 				parsedArgs = parseToolArgs(args);
 			} catch (error) {
 				printError(describeArgsError(error));
+				return process.exit(1);
+			}
+			let meta: Record<string, unknown> | undefined;
+			try {
+				meta = parseMetaFlags(options.meta, undefined);
+			} catch (error) {
+				printError(error instanceof Error ? error.message : String(error));
 				return process.exit(1);
 			}
 
@@ -78,6 +94,8 @@ export function registerStreamCommand(program: Command): void {
 				for await (const chunk of client.stream(name, parsedArgs, {
 					signal: controller.signal,
 					timeout,
+					...(meta !== undefined && { meta }),
+					...(options.confirm && options.confirm.length > 0 && { confirm: options.confirm }),
 				})) {
 					if (format === 'json') {
 						console.log(JSON.stringify(chunk));
