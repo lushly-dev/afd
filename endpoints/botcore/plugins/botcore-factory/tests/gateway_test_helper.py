@@ -29,6 +29,7 @@ from botcore_factory.gateway.uploads import (
     BundleUploads,
     mirror_commit,
     mirror_contains,
+    mirror_merged_from,
     mirror_path,
 )
 
@@ -215,6 +216,9 @@ class FakeGatewayHarness:
         def inspect(r: str, head: str, max_read: int, max_total: int) -> dict[str, Any] | None:
             return mirror_commit(self.data_dir, r, head, max_read, max_total)
 
+        def merged_from(r: str, head: str, found: Any) -> list[str]:
+            return mirror_merged_from(self.data_dir, r, head, found)
+
         self._hosts = {
             route: build_gateway_host(
                 route,
@@ -224,6 +228,7 @@ class FakeGatewayHarness:
                 state=self.state,
                 contains=contains,
                 inspect=inspect,
+                merged_from=merged_from,
             )
             for route in ROUTES
         }

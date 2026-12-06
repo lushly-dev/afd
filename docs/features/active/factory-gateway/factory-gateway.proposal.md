@@ -304,7 +304,10 @@ the bundle steps are in the `factory` docs topic and in `branch-push`'s descript
 - **Review (G2).** A cell records its review lanes' verdicts against its head with `review-record`.
   When that head is pushed, the gateway publishes the `factory/review` check from the record, with
   the conclusion the record holds, so no caller chooses it. The verdicts are still the cell's own
-  report of its reviewers, as today; the record makes them typed and visible, not proven.
+  report of its reviewers, as today; the record makes them typed and visible, not proven. A head
+  made from a reviewed commit by clean merges of main (a lane merging main in before it pushes)
+  carries that commit's review: each merge's second parent is on main and git's own merge writes
+  exactly its tree, so nothing in it is unreviewed but what main already holds.
 
 ### The journal and the audit
 

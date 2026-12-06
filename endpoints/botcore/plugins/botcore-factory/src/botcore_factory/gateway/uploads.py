@@ -153,6 +153,53 @@ def mirror_contains(data_dir: Path, repo: str, head: str, commit: str) -> bool:
     return True
 
 
+#: The most clean merges of main ``mirror_merged_from`` walks back through.
+MAX_CARRIED_MERGES = 8
+#: Seconds the whole walk may take: it runs inside a push, under the gateway's state lock.
+CARRY_GIT_SECONDS = 20.0
+
+
+def mirror_merged_from(
+    data_dir: Path,
+    repo: str,
+    head: str,
+    found: Callable[[str], bool] = lambda _commit: False,
+) -> list[str]:
+    """The commits ``head`` was made from by clean merges of main, nearest first, ending at the
+    first one ``found`` accepts (the first with a review): while a commit is a two-parent merge
+    whose second parent is on the mirror's ``main`` and whose tree is exactly what git's own
+    merge of its parents writes, its first parent. A merge with a hand resolution, an edit or
+    a parent not on main ends the walk, as does any git failure or running out of
+    ``CARRY_GIT_SECONDS``; the links already read stand."""
+    mirror = mirror_path(data_dir, repo)
+    if not (mirror / "HEAD").exists():
+        return []
+    deadline = time.monotonic() + CARRY_GIT_SECONDS
+    chain: list[str] = []
+    commit = head
+    with contextlib.suppress(GitError, IndexError, OSError), mirror_lock(mirror):
+        for _ in range(MAX_CARRIED_MERGES):
+            if git(mirror, "cat-file", "-t", commit, deadline=deadline).strip() != "commit":
+                break
+            line = git(mirror, "rev-list", "--parents", "-n", "1", commit, deadline=deadline)
+            parents = line.split()[1:]
+            if len(parents) != 2:
+                break
+            ours, theirs = parents
+            # Each refusal below is a GitError, which ends the walk: theirs not on main, or a
+            # conflict, which merge-tree reports by exiting non-zero.
+            git(mirror, "merge-base", "--is-ancestor", theirs, MAIN, deadline=deadline)
+            merged = git(mirror, "merge-tree", "--write-tree", ours, theirs, deadline=deadline)
+            tree = git(mirror, "rev-parse", f"{commit}^{{tree}}", deadline=deadline)
+            if merged.split()[0] != tree.strip():
+                break
+            chain.append(ours)
+            if found(ours):
+                break
+            commit = ours
+    return chain
+
+
 def mirror_commit(
     data_dir: Path, repo: str, head: str, max_read_bytes: int, max_total_bytes: int
 ) -> dict[str, Any] | None:
