@@ -33,6 +33,7 @@ import {
 	documentContentKey,
 	markOversized,
 	sameScope,
+	stampOf,
 } from '../documents/document-types.js';
 import { kernelFailure } from '../errors.js';
 import { personOf } from '../scope/access.js';
@@ -57,6 +58,7 @@ export const DOCUMENT_KIT: DocumentKit = Object.freeze({
 	scopeKeyOf,
 	storeRecordId,
 	callNow,
+	stampOf,
 	sameScope,
 	table: DOCUMENT_TABLE,
 	maxBytes: DOCUMENT_INPUT_MAX_BYTES,

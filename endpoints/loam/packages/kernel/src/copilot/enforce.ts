@@ -383,9 +383,10 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 							(call as { copilotTaint?: { sources?: string[] } }).copilotTaint?.sources ?? [],
 					}
 				: undefined;
-		// A toast is the one overlay an agent opens, and it is exempt only while its session is untainted (5.3, #4180); the
-		// handlers of the others refuse every agent, so no question comes before that refusal.
-		const toast = name === 'toast-show';
+		// A toast is the one overlay an agent opens, and it and a notice are exempt only while their session is untainted
+		// (5.3, #4180, D200): each carries words to the person. The handlers of the other overlays refuse every agent, so no
+		// question comes before that refusal.
+		const toast = name === 'toast-show' || name === 'notification-push';
 		if (deps.exempt(name, input)) {
 			if (!toast) return next();
 			const recordedTaint = (call as unknown as Record<symbol, unknown>)[RECORDED_TAINT];
@@ -403,7 +404,7 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 			const before = await runPreflight(name, input, context);
 			if (before) return before;
 		}
-		// No row governs a toast, tainted or not: taint's ask is its only bound.
+		// No row governs a toast or a notice, tainted or not: taint's ask is its only bound.
 		const resolved = toast ? undefined : await deps.resolve(name, context);
 		const unit = trace !== undefined ? deps.unitOf?.(trace) : undefined;
 		let mode: AutonomyModeV1 = unit

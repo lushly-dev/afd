@@ -89,6 +89,13 @@ export interface TaintDeps {
 		input: unknown,
 		result: CommandResult
 	): { whole: string[]; vouched: string[] };
+	/**
+	 * The app instances whose own words a shell read's `data` gives back (T20, D200): its notices, its selection, and the
+	 * shell records it wrote. Anything not an instance's name is dropped. Absent: none.
+	 */
+	appWordsOf?:
+		| ((name: string, input: unknown, data: Record<string, unknown>) => unknown[])
+		| undefined;
 	personOf(context: CommandContext): string | undefined;
 	now(context: CommandContext): number;
 	/** A unit's submit (7.3), whose result never reaches the parent. Absent: none. */
@@ -244,7 +251,7 @@ export function createTaint(deps: TaintDeps): Taint {
 		return result;
 	}
 
-	/** What a shell read gives back of an app's own words: a notice it pushed, or the selection it set (T20). */
+	/** The mounts held by each app whose own words a shell read gives back (T20, D200; `appWordsOf`). */
 	async function heldInWords(
 		name: string,
 		input: unknown,
@@ -252,12 +259,18 @@ export function createTaint(deps: TaintDeps): Taint {
 	): Promise<string[]> {
 		const data = (result as { data?: unknown }).data;
 		if (!isRecord(data)) return [];
-		const apps =
-			name === 'notification-list' && Array.isArray(data.notifications)
-				? data.notifications.map((row: { source: string }) => row.source)
-				: name === 'app-selection-get' && data.id !== null
-					? [(input as { instance: string }).instance]
-					: [];
+		// An export's envelope gives a document's title and tags without its record, which names who wrote them.
+		const exported =
+			name === 'document-export'
+				? await store.get<{ writers?: object }>(
+						'document',
+						(input as { document: string }).document
+					)
+				: undefined;
+		const apps = [
+			...(deps.appWordsOf?.(name, input, data) ?? []),
+			...Object.values(exported?.writers ?? {}),
+		].filter((app): app is string => typeof app === 'string' && app !== '');
 		return (await Promise.all([...new Set(apps)].map(heldBy))).flat();
 	}
 

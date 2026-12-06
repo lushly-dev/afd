@@ -164,6 +164,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 		}),
 		mountWordsOf: (name, input, result) =>
 			deps.mountWordsOf?.(name, input, result) ?? { whole: [], vouched: [] },
+		appWordsOf: deps.appWordsOf,
 		personOf: (context) => kit.personOf(context),
 		now: (context) => kit.callNow(context),
 		submitting: (trace) => units.submitting(trace),

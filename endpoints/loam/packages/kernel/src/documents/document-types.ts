@@ -226,6 +226,33 @@ function manifestOf(apps: AppsRuntime, instance: string): ManifestV4 | undefined
 /** The time of the call's clock, so a replay reproduces it. */
 export const callNow = (context: CommandContext): number => context.clock?.now() ?? Date.now();
 
+/**
+ * A document record's stamp for a write (4.1): when, by whom, and which app instance wrote each of `changes`' title and
+ * tags last (phase 5's 5.3, D200), the calling one, whose taint a copilot read of the record then carries. A person's
+ * or the shell's write clears that field's writer alone, and so does an app's of no tags, which holds none of its words.
+ * In `late`, handed to `late-documents` by its kit.
+ */
+export function stampOf(
+	record: Pick<DocumentRecordV1, 'writers'>,
+	changes: Partial<DocumentRecordV1>,
+	context: CommandContext
+): Pick<DocumentRecordV1, 'updatedAt' | 'updatedBy' | 'writers'> {
+	const caller = (context as KernelFieldContext).caller;
+	const next = { ...record.writers };
+	for (const field of ['title', 'tags'] as const) {
+		const value = changes[field];
+		if (value === undefined) continue;
+		if (caller && value.length > 0) next[field] = caller;
+		else delete next[field];
+	}
+	return {
+		updatedAt: callNow(context),
+		updatedBy: personOf(context),
+		// Emptied, kept as `{}`: the store's PUT merges a row, so a field left out would keep the old writers.
+		...(record.writers || Object.keys(next).length ? { writers: next } : {}),
+	};
+}
+
 export function createDocumentCheck(deps: DocumentCheckDeps): DocumentCheck {
 	const { scope, store } = deps;
 	/** The record each instance command's call was checked against, by the call itself (4.2). */
@@ -417,12 +444,7 @@ export function createDocumentCheck(deps: DocumentCheckDeps): DocumentCheck {
 			const record = await store.get<DocumentRecordV1>(DOCUMENT_TABLE, id);
 			if (!record) return;
 			// So `document-list`'s recents are right however the content changes (3).
-			await put(
-				{ ...record, updatedAt: callNow(call), updatedBy: personOf(call) },
-				[],
-				call.traceId,
-				true
-			);
+			await put({ ...record, ...stampOf(record, {}, call) }, [], call.traceId, true);
 			scope.note(call.traceId, { document: record.id });
 		},
 	};

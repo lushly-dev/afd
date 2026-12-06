@@ -346,6 +346,37 @@ const CATALOG_READS: readonly string[] = [
 	'palette-search',
 ];
 
+/** A list a result holds, or none. */
+const listOf = <T>(value: unknown): T[] => (Array.isArray(value) ? value : []);
+
+/**
+ * The app instances whose own words a shell read's `data` gives back (phase 5's 5.3, T20 and D200), for the copilot's
+ * taint to mark its read with the mounts each holds: the source of each notice listed, the instance whose selection is
+ * read, an app's status items, an event an app's own call made, and the app that wrote a document's title or tags
+ * last. Here, not in `late-copilot`, for that chunk's budget. Anything not an instance's name is dropped by the caller.
+ */
+export function appWordsIn(name: string, input: unknown, data: Record<string, unknown>): unknown[] {
+	if (name === 'notification-list')
+		return listOf<{ source?: unknown }>(data.notifications).map((row) => row.source);
+	if (name === 'app-selection-get')
+		return data.id === null ? [] : [(input as { instance?: unknown }).instance];
+	// Only the app that declares a status item sets it (`status-item-set`), so any value is its words.
+	if (name === 'app-get')
+		return Object.values(data.statusItems ?? {}).join('') ? [data.instance] : [];
+	// An event holds no input or content (9.2); one an app's own call made, `app:<instance>`, is that app's act. One the
+	// person, an agent or the shell made is the shell's, though it names an app (an `app-mutated` the copilot called).
+	if (name === 'event-list')
+		return listOf<{ actor?: string }>(data.events).map(
+			(event) => /^app:(.+)/.exec(event.actor ?? '')?.[1]
+		);
+	// A document's record names the app that wrote its title or its tags last, field by field.
+	if (name.startsWith('document-'))
+		return [data, ...listOf(data.documents)].flatMap((row) =>
+			Object.values((row as { writers?: object } | null)?.writers ?? {})
+		);
+	return [];
+}
+
 /**
  * The mounted instances whose servers' words a shell read's result can carry (B1): the instance it names, and every
  * mounted instance or command of one the result names.
@@ -485,6 +516,8 @@ export function copilotPartsOf(
 		},
 		// B1: a shell read listing a mounted catalog carries its servers' words.
 		mountWordsOf: (name, input, result) => mountWordsIn(apps(), name, input, result),
+		// T20 and D200: what a shell read gives back of an app's own words.
+		appWordsOf: appWordsIn,
 		agentCommands: () => deps.agentCommands?.() ?? [],
 		// A kernel always gives it; a test of `late/` alone has no copilot, so its calls fail closed.
 		callAsCopilot: (name, input, trace, scope, agent) =>
