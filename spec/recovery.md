@@ -173,7 +173,7 @@ pipeline.
 | `COMMAND_NOT_IN_CONTEXT` | The caller can call `afd-context-list` | `{ "kind": "call", "command": "afd-context-list" }` |
 | `COMMAND_NOT_IN_CONTEXT` | It cannot: the suggestion names the contexts instead | none |
 | `CONTEXT_NOT_FOUND` | `afd-context-enter` names a context that does not exist, and the caller can call `afd-context-list` | `{ "kind": "call", "command": "afd-context-list" }` |
-| `CONTEXT_NOT_FOUND` | Every other case: the caller cannot call `afd-context-list`, or a direct registry's unknown `activeContext` | none |
+| `CONTEXT_NOT_FOUND` | Every other case: the caller cannot call `afd-context-list`, a direct registry's unknown `activeContext`, or an unknown `_meta["dev.afd/context"]` on an AFD HTTP route | none |
 | `CONTEXT_DEPTH_EXCEEDED` | `afd-context-enter` while the context stack is full, and the caller can call `afd-context-exit` | `{ "kind": "call", "command": "afd-context-exit", "thenRetry": true }` |
 | `CONTEXT_DEPTH_EXCEEDED` | The caller cannot call `afd-context-exit` | none |
 | `RATE_LIMITED` | The middleware knows when the window ends ("Try again in N seconds") | `{ "kind": "retry", "afterMs": N × 1000 }`, the same whole number of seconds the suggestion gives |

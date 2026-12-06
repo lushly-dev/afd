@@ -103,6 +103,7 @@ export interface ContextState {
 	stack: string[];
 	maxDepth?: number;
 	persistent?: boolean;
+	sessionless?: boolean;
 	getActive(): string | null;
 	enter(name: string): void;
 	exit(): string | null;

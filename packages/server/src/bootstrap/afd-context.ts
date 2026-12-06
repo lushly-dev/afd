@@ -50,7 +50,7 @@ function sessionRequired(): CommandResult<never> {
 		code: 'SESSION_REQUIRED',
 		message: 'Entering or exiting a context needs an MCP session, and this request has none',
 		suggestion:
-			'Send an MCP initialize request to /message and repeat its Mcp-Session-Id response header on later requests, or use the stateless /mcp endpoint and send _meta["dev.afd/context"] on each request',
+			'Send an MCP initialize request to /message and repeat its Mcp-Session-Id response header on later requests, or send _meta["dev.afd/context"] on each request to the stateless /mcp endpoint or to /rpc, /batch and /stream',
 	});
 }
 
@@ -155,7 +155,7 @@ export function createAfdContextEnterCommand(
 
 		async handler(input: z.infer<typeof enterInputSchema>, context) {
 			const state = resolveContextState(context, contextState);
-			if (!state) return sessionRequired();
+			if (!state || state.sessionless) return sessionRequired();
 			const configs = getContexts();
 			const contextName = input.context;
 
@@ -241,7 +241,7 @@ export function createAfdContextExitCommand(
 
 		async handler(_input, context) {
 			const state = resolveContextState(context, contextState);
-			if (!state) return sessionRequired();
+			if (!state || state.sessionless) return sessionRequired();
 			if (state.persistent === false) {
 				const current = state.getActive();
 				return success(
