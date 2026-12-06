@@ -6,8 +6,10 @@ export default defineConfig({
 		include: ['src/**/*.test.ts'],
 		// Rebuilds dist when it is older than src: the e2e tests run dist/bin.js.
 		globalSetup: ['./vitest.global-setup.ts'],
-		// Output assertions check for escape sequences; keep chalk's colors out of them.
-		env: { FORCE_COLOR: '0' },
+		// Output assertions check for escape sequences; keep chalk's colors out of them. AFD_FORMAT
+		// opts these tests in to the agent exit codes (#1751); the tests of the earlier codes, which
+		// apply without it, clear it.
+		env: { FORCE_COLOR: '0', AFD_FORMAT: 'text' },
 		// A loaded lane host (Windows, with other suites building) runs past Vitest's 5 s default (#2866).
 		testTimeout: 30_000,
 		hookTimeout: 30_000,

@@ -9,6 +9,16 @@ or hand-edited report, and on an API change that its own release fragments do no
 
 ```ts
 export const CLI_VERSION: string;
+export interface CreateCliOptions {
+	throwOnUsageError?: boolean;
+}
+export const EXIT_CODES: {
+	readonly success: 0;
+	readonly failure: 1;
+	readonly usage: 2;
+	readonly notConnected: 3;
+	readonly outcomeUnknown: 4;
+}
 export const OAUTH_CLIENT_ID_ENV: 'AFD_OAUTH_CLIENT_ID';
 export const OAUTH_CLIENT_SECRET_ENV: 'AFD_OAUTH_CLIENT_SECRET';
 export const OAUTH_ISSUER_ENV: 'AFD_OAUTH_ISSUER';
@@ -61,7 +71,8 @@ export class TokenStoreError extends Error {
 export function assertWindowsPrivateAcl(path: string, label?: string): void;
 export function clearConfig(): void;
 export function clearStoredTokens(storePath?: string): number;
-export function createCli(): Command;
+export function createCli(args?: readonly string[], options?: CreateCliOptions): Command;
+export function defaultFormat(): 'json' | 'text';
 export function deleteConfig(key: keyof StoredConfig): void;
 export function deleteStoredToken(serverUrl: string, storePath?: string): boolean;
 export function discoverOAuthMetadata(serverUrl: string, options?: OAuthDiscoveryOptions): Promise<DiscoveredOAuthMetadata>;
@@ -81,8 +92,10 @@ export function redactHeaderValue(name: string, value: string): string;
 export function redactHeaders(headers: Readonly<Record<string, string>>): Record<string, string>;
 export function redactSecrets(text: string, secrets: readonly (string | undefined)[]): string;
 export function redactUrl(url: string): string;
+export function requestedFormat(args: readonly string[]): OutputFormat;
 export function resolveOAuthBearerToken(serverUrl: string, options?: ResolveTokenOptions): Promise<ResolvedOAuthToken | undefined>;
 export function restrictWindowsAcl(path: string): void;
+export function runCli(args?: readonly string[]): Promise<void>;
 export function sanitizeOAuthErrorCode(raw: unknown, secrets?: readonly (string | undefined)[]): string;
 export function saveStoredToken(entry: StoredOAuthToken, storePath?: string): void;
 export function setConfig<K extends keyof StoredConfig>(key: K, value: Exclude<StoredConfig[K], undefined>): void;

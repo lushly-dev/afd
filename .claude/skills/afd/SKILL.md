@@ -87,6 +87,7 @@ default strategy and lists differ by language: [mcp-integration.md](references/m
 | Call in-process | `afd call <name> '<json>' --module ./dist/registry.js` (runs approvals locally) |
 | Lint the agent contract | `afd validate --surface` |
 | Replay a journal | `afd replay session.jsonl --module ./dist/registry.js` |
+| Read the outcome | Run the CLI with `AFD_FORMAT=json`: JSON output, and exit 0 success, 1 failed, 2 usage, 3 not connected, 4 `OUTCOME_UNKNOWN` |
 
 Every option: `packages/cli/README.md`.
 

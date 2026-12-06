@@ -75,7 +75,11 @@ These keep their own work; this review only cross-references them.
 
 - [#1750](https://github.com/lushly-dev/afd/issues/1750) client: a single call() with an unknown write outcome returns OUTCOME_UNKNOWN, not retryable; merged in #2308
 
-- [#1751](https://github.com/lushly-dev/afd/issues/1751) cli: output, errors and exit codes made for agents
+- [#1751](https://github.com/lushly-dev/afd/issues/1751) cli: output, errors and exit codes made for agents, opt-in through AFD_FORMAT; merged in #4424 (Python parity is #4198; the default flips in #4265)
+
+- [#4204](https://github.com/lushly-dev/afd/issues/4204) cli: JSON success output for connect, status and validate (follow-up to #1751)
+
+- [#4265](https://github.com/lushly-dev/afd/issues/4265) cli: make the agent output and exit codes the default; version:4, deferred to the afd-npm 4.0.0 window
 
 - [#1752](https://github.com/lushly-dev/afd/issues/1752) client: a browser-safe McpClient on Streamable HTTP
 
@@ -88,6 +92,8 @@ These keep their own work; this review only cross-references them.
 ### Python
 
 - [#1756](https://github.com/lushly-dev/afd/issues/1756) python: a tested mcp SDK range, a weekly newest-SDK run, and fewer private internals; merged in #2646
+
+- [#4198](https://github.com/lushly-dev/afd/issues/4198) python cli: output, errors and exit codes made for agents (parity with #1751)
 
 - [#1757](https://github.com/lushly-dev/afd/issues/1757) python: lint and type gates across afd, Botcore, Alfred and Health; merged in #2357
 

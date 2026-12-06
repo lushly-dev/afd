@@ -7,11 +7,21 @@
 import type { BatchCommand, BatchOptions, BatchResult } from '@lushly-dev/afd-core';
 import chalk from 'chalk';
 import type { Command } from 'commander';
-import ora from 'ora';
 import { type ConnectFlags, requireClient } from '../connection.js';
-import { formatConfidence, formatErrorSummary, type OutputFormat, printError } from '../output.js';
+import {
+	errorFromException,
+	exitCodeFor,
+	exitCodes,
+	exitWithFailure,
+	exitWithUsageError,
+	formatConfidence,
+	formatErrorSummary,
+	type OutputFormat,
+	partialBatchExitCode,
+	progress,
+} from '../output.js';
 import { terminalText } from '../terminal.js';
-import { headerOption } from './options.js';
+import { formatOption, headerOption } from './options.js';
 
 interface BatchCliOptions extends ConnectFlags {
 	stopOnError: boolean;
@@ -67,7 +77,7 @@ export function registerBatchCommand(program: Command): void {
 		.option('-s, --stop-on-error', 'Stop execution on first error', false)
 		.option('-t, --timeout <ms>', 'Timeout for entire batch in milliseconds', '30000')
 		.option('-p, --parallel <n>', 'Maximum parallel commands (1 = sequential)', '1')
-		.option('-f, --format <format>', 'Output format (json, text)', 'text')
+		.addOption(formatOption())
 		.option('-v, --verbose', 'Show detailed output for each command')
 		.addOption(headerOption())
 		.action(async (commandsArg: string, options: BatchCliOptions) => {
@@ -76,17 +86,14 @@ export function registerBatchCommand(program: Command): void {
 				commands = await parseBatchCommands(commandsArg);
 			} catch (error) {
 				const msg = error instanceof Error ? error.message : String(error);
-				printError(`Invalid commands format: ${msg}`);
-				console.log();
-				console.log(chalk.dim('Expected format:'));
-				console.log(chalk.dim('  [{"command":"todo-create","input":{"title":"Task 1"}},...]'));
-				console.log();
-				console.log(chalk.dim('Or provide a JSON file path:'));
-				console.log(chalk.dim('  afd batch ./commands.json'));
-				return process.exit(1);
+				return exitWithUsageError(
+					`Invalid commands format: ${msg}`,
+					options.format,
+					'Pass a JSON array such as [{"command":"todo-create","input":{"title":"Task 1"}}], or the path of a file holding one'
+				);
 			}
 
-			const client = await requireClient(options);
+			const client = await requireClient(options, { oneShot: true, format: options.format });
 
 			const batchOptions: BatchOptions = {
 				stopOnError: options.stopOnError,
@@ -94,7 +101,10 @@ export function registerBatchCommand(program: Command): void {
 				parallelism: Number.parseInt(options.parallel, 10),
 			};
 
-			const spinner = ora(`Executing batch of ${commands.length} command(s)...`).start();
+			const spinner = progress(
+				`Executing batch of ${commands.length} command(s)...`,
+				options.format
+			);
 
 			try {
 				const result = await client.batch(commands, batchOptions);
@@ -106,17 +116,25 @@ export function registerBatchCommand(program: Command): void {
 					verbose: options.verbose,
 				});
 
-				// Exit with appropriate code
+				// A failed command, even in a batch that partly succeeded, is a command failure.
+				// exitCode, not exit(): a large result piped to stdout must be written in full first.
 				if (!result.success) {
-					process.exit(1);
+					process.exitCode = exitCodeFor(result);
 				} else if (result.summary.failureCount > 0) {
-					// Partial success - exit code 2
-					process.exit(2);
+					process.exitCode = partialBatchExitCode();
 				}
 			} catch (error) {
 				spinner.fail('Batch execution failed');
-				printError('Batch execution error', error instanceof Error ? error : undefined);
-				process.exit(1);
+				exitWithFailure(
+					errorFromException(
+						'Batch execution error',
+						error,
+						'COMMAND_EXECUTION_ERROR',
+						'Check the connection with "afd status" before repeating the batch'
+					),
+					exitCodes().failure,
+					options.format
+				);
 			}
 		});
 }

@@ -648,7 +648,7 @@ describe('CLI OAuth 2.1 end-to-end against auth-protected AFD MCP server (M9)', 
 		// 7. Derived route (`afd stream`) refuses to attach the `/mcp`-bound OAuth token automatically.
 		const streamAttempt = await runCli(['stream', 'whoami-get']);
 		transcripts.push(streamAttempt.stdout, streamAttempt.stderr);
-		expect(streamAttempt.code).toBe(1);
+		expect(streamAttempt.code).toBe(3);
 		expect(streamAttempt.stdout + streamAttempt.stderr).toContain('derived route');
 
 		// 7. Explicit --header overrides stored OAuth token (sending an invalid bearer fails 401).
@@ -659,7 +659,8 @@ describe('CLI OAuth 2.1 end-to-end against auth-protected AFD MCP server (M9)', 
 			'Authorization: Bearer wrong-explicit-token',
 		]);
 		transcripts.push(overrideRun.stdout, overrideRun.stderr);
-		expect(overrideRun.code).toBe(1);
+		// Refused at connect (HTTP 401), so the CLI never connected: exit 3.
+		expect(overrideRun.code).toBe(3);
 
 		// 8. Logout clears the stored session so subsequent calls fail with login hint.
 		const logout = await runCli(['auth', 'logout', mcpResource]);
@@ -668,7 +669,7 @@ describe('CLI OAuth 2.1 end-to-end against auth-protected AFD MCP server (M9)', 
 
 		const afterLogout = await runCli(['call', 'whoami-get']);
 		transcripts.push(afterLogout.stdout, afterLogout.stderr);
-		expect(afterLogout.code).toBe(1);
+		expect(afterLogout.code).toBe(3);
 		expect(afterLogout.stdout + afterLogout.stderr).toContain('afd auth login');
 
 		// 8. Secret canary: no issued JWT, refresh token, auth code or client secret in any output or config.json.

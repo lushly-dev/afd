@@ -11,11 +11,139 @@ import type { McpClient } from '@lushly-dev/afd-client';
 import type { CommandError, CommandResult, McpTool } from '@lushly-dev/afd-core';
 import { isFailure, isSuccess } from '@lushly-dev/afd-core';
 import chalk from 'chalk';
+import ora, { type Ora } from 'ora';
 import { redactUrl } from './credentials.js';
+
+/**
+ * `text` with every http(s) URL in it redacted (`redactUrl`): a fetch error repeats the URL it
+ * failed on, user, password and token query parameters included.
+ */
+export function redactUrlsIn(text: string): string {
+	return text.replace(/https?:\/\/[^\s"'<>]+/gi, (url) => redactUrl(url));
+}
+
 import { sanitizeForTerminal, terminalText } from './terminal.js';
 import { toolCategory } from './tool-category.js';
 
 export type OutputFormat = 'json' | 'text' | 'table';
+
+/**
+ * The CLI's exit codes with `AFD_FORMAT` set, the same for every command (README, "Exit codes").
+ * A stream stopped with Ctrl+C exits 130, the shell's convention. Without `AFD_FORMAT` the CLI
+ * keeps its earlier codes ({@link LEGACY_EXIT_CODES}) until the next major release.
+ */
+export const EXIT_CODES = {
+	/** The command ran and succeeded. */
+	success: 0,
+	/** The command ran and failed, or a batch had a failed command. */
+	failure: 1,
+	/** The arguments or options were refused before anything was sent. */
+	usage: 2,
+	/** No server is configured, or the CLI could not connect to it. */
+	notConnected: 3,
+	/** The request may have been applied: `OUTCOME_UNKNOWN`. Check before repeating it. */
+	outcomeUnknown: 4,
+} as const;
+
+/**
+ * The exit codes without `AFD_FORMAT`, as before it existed: every failure exits 1, and a batch
+ * in which some commands failed exits 2. The next major release drops them.
+ */
+export const LEGACY_EXIT_CODES = {
+	success: 0,
+	failure: 1,
+	usage: 1,
+	notConnected: 1,
+	outcomeUnknown: 1,
+} as const;
+
+/** Environment variable that sets the default output format (`json` or `text`). */
+export const FORMAT_ENV = 'AFD_FORMAT';
+
+/** `AFD_FORMAT` when it is `json` or `text`. */
+function formatFromEnv(): 'json' | 'text' | undefined {
+	const fromEnv = process.env[FORMAT_ENV]?.trim().toLowerCase();
+	return fromEnv === 'json' || fromEnv === 'text' ? fromEnv : undefined;
+}
+
+/**
+ * Whether the caller opted in to the exit codes of {@link EXIT_CODES}, by setting `AFD_FORMAT`.
+ * The next major release makes them the only ones.
+ */
+export function exitCodesOptedIn(): boolean {
+	return formatFromEnv() !== undefined;
+}
+
+/** The exit codes in force: {@link EXIT_CODES} with `AFD_FORMAT` set, otherwise the earlier ones. */
+export function exitCodes(): { readonly [K in keyof typeof EXIT_CODES]: number } {
+	return exitCodesOptedIn() ? EXIT_CODES : LEGACY_EXIT_CODES;
+}
+
+/** The exit code of a batch that ran but in which some command failed. */
+export function partialBatchExitCode(): number {
+	return exitCodesOptedIn() ? EXIT_CODES.failure : 2;
+}
+
+/** The default `--format`: `AFD_FORMAT` when it is `json` or `text`, otherwise `text`. */
+export function defaultFormat(): 'json' | 'text' {
+	return formatFromEnv() ?? 'text';
+}
+
+/** The exit code for a command's result. */
+export function exitCodeFor(
+	result: Pick<CommandResult, 'success'> & { error?: { code?: string } }
+): number {
+	const codes = exitCodes();
+	if (result.success) return codes.success;
+	switch (result.error?.code) {
+		case 'OUTCOME_UNKNOWN':
+			return codes.outcomeUnknown;
+		case 'NOT_CONNECTED':
+			return codes.notConnected;
+		default:
+			return codes.failure;
+	}
+}
+
+/**
+ * Print a failure the CLI raises itself (a refused argument, no connection) and exit. With
+ * `json` it is a `CommandResult` failure on stdout, as a server's failure is, on one line so a
+ * reader of `afd stream`'s one-chunk-per-line output can parse it too; otherwise the message
+ * and suggestion go to stderr. Without a format, the default (`defaultFormat`) decides. The
+ * line is short, so it is written whole before the process exits.
+ */
+export function exitWithFailure(
+	error: CommandError,
+	exitCode: number,
+	format: OutputFormat | undefined
+): never {
+	// A command without -f follows the default, so a piped `afd connect` fails in JSON too.
+	if ((format ?? defaultFormat()) === 'json') {
+		console.log(JSON.stringify({ success: false, error }));
+	} else {
+		console.error(chalk.red('Error:'), sanitizeForTerminal(error.message));
+		console.error(chalk.dim('Suggestion:'), terminalText(error.suggestion ?? ''));
+	}
+	return process.exit(exitCode);
+}
+
+/** A spinner on stderr for text output; silent with JSON, so an agent's stderr stays quiet. */
+export function progress(text: string, format: OutputFormat | undefined): Ora {
+	return ora({ text, isSilent: (format ?? defaultFormat()) === 'json' }).start();
+}
+
+/** A refused argument or option: `INVALID_COMMAND_ARGS`, exit code 2 (1 without `AFD_FORMAT`). */
+export function exitWithUsageError(
+	message: string,
+	format: OutputFormat | undefined,
+	suggestion = 'Run the command with --help to see its arguments and options'
+): never {
+	return exitWithFailure(
+		{ code: 'INVALID_COMMAND_ARGS', message, suggestion, retryable: false },
+		exitCodes().usage,
+		format
+	);
+}
 
 /**
  * Output options.
@@ -276,4 +404,33 @@ export function formatConfidence(confidence: number): string {
  */
 export function getProgressBar(progress: number): string {
 	return chalk.cyan('[') + renderBar(progress, 20, chalk.cyan) + chalk.cyan(']');
+}
+
+/**
+ * A `CommandError` for an exception the CLI caught: its own `code` and `suggestion` when it
+ * carries them (`OAuthFlowError`, `TokenStoreError`, a client error), otherwise `fallbackCode`.
+ * The message is `prefix: message`.
+ */
+export function errorFromException(
+	prefix: string,
+	error: unknown,
+	fallbackCode: string,
+	fallbackSuggestion: string
+): CommandError {
+	const record = (typeof error === 'object' && error !== null ? error : {}) as {
+		code?: unknown;
+		suggestion?: unknown;
+		message?: unknown;
+	};
+	const detail = redactUrlsIn(
+		typeof record.message === 'string' && record.message !== '' ? record.message : String(error)
+	);
+	return {
+		code:
+			typeof record.code === 'string' && /^[A-Z][A-Z0-9_]*$/.test(record.code)
+				? record.code
+				: fallbackCode,
+		message: `${prefix}: ${detail}`,
+		suggestion: typeof record.suggestion === 'string' ? record.suggestion : fallbackSuggestion,
+	};
 }

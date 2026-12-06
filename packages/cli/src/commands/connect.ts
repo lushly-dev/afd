@@ -3,7 +3,6 @@
  */
 
 import type { Command } from 'commander';
-import ora from 'ora';
 import {
 	type CliTransport,
 	deleteConfig,
@@ -28,12 +27,16 @@ import {
 	urlHasCredentials,
 } from '../credentials.js';
 import {
+	exitCodes,
+	exitWithFailure,
 	printClientStatus,
 	printError,
 	printInfo,
 	printStatus,
 	printSuccess,
 	printWarning,
+	progress,
+	redactUrlsIn,
 } from '../output.js';
 import { headerOption, transportOption } from './options.js';
 
@@ -68,7 +71,7 @@ export function registerConnectCommand(program: Command): void {
 			const headers = headersOrExit(options.header);
 			const transport = options.transport ?? inferTransport(url);
 			const timeout = Number.parseInt(options.timeout, 10);
-			const spinner = ora('Connecting...').start();
+			const spinner = progress('Connecting...', undefined);
 
 			try {
 				// Disconnect existing client
@@ -131,14 +134,21 @@ export function registerConnectCommand(program: Command): void {
 					.catch(() => undefined);
 				setClient(null);
 				spinner.fail('Connection failed');
-				printError(
-					`Could not connect to ${redactUrl(url)}`,
-					error instanceof Error ? error : undefined
+				const unauthorized = isUnauthorizedError(error);
+				const detail =
+					error instanceof Error && error.message ? `: ${redactUrlsIn(error.message)}` : '';
+				exitWithFailure(
+					{
+						code: unauthorized ? 'UNAUTHORIZED' : 'CONNECTION_ERROR',
+						message: `Could not connect to ${redactUrl(url)}${detail}`,
+						suggestion: unauthorized
+							? `If the server uses OAuth 2.1, run "afd auth login ${redactUrl(url)}" first, or pass --header "Name: value"`
+							: `Check that the server is running at ${redactUrl(url)} and that the transport is right (--transport)`,
+						retryable: !unauthorized,
+					},
+					exitCodes().notConnected,
+					undefined
 				);
-				if (isUnauthorizedError(error)) {
-					printInfo(`If the server uses OAuth 2.1, run "afd auth login ${redactUrl(url)}" first.`);
-				}
-				process.exit(1);
 			}
 		});
 }
