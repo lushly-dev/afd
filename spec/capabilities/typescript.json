@@ -142,9 +142,9 @@
 		},
 		"single.app-calls": {
 			"status": "yes",
-			"note": "(`createCommandRegistry({ callGrant })`, `createAppCallRegistry`)",
+			"note": "(`createAppCallRegistry`; core's `createCommandRegistry({ callGrant })` is deprecated)",
 			"views": {
-				"app-calls": "(`ExposeOptions.apps`, `createCommandRegistry({ callGrant })` and `createAppCallRegistry` in `@lushly-dev/afd-server` and `/direct`)"
+				"app-calls": "(`ExposeOptions.apps` and `createAppCallRegistry` in `@lushly-dev/afd-server` and `/direct`; core's `createCommandRegistry({ callGrant })` is deprecated)"
 			},
 			"evidence": [
 				"packages/core/src/app-calls.ts",

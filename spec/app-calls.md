@@ -72,7 +72,7 @@ The shared plugin manifest carries the flag from [core version 2](./plugin-manif
 <!-- generated:capabilities:spec.app-calls.status:start -->
 |  | TypeScript | Python | Rust | C++ |
 | --- | --- | --- | --- | --- |
-| App-to-app calls (`expose.apps`, `apps` interface, `CALL_NOT_GRANTED`) | Yes (`ExposeOptions.apps`, `createCommandRegistry({ callGrant })` and `createAppCallRegistry` in `@lushly-dev/afd-server` and `/direct`) | Yes (`ExposeOptions.apps`, `create_command_registry(call_grant=...)` and `create_server(..., call_grant=...)`) | Yes (`ExposeOptions::apps`, `CommandInterface::Apps` and `CommandRegistry::set_call_grant`) | Yes (`ExposeOptions::apps`, `Interface::apps`, `CommandRegistryOptions::call_grant` and `CommandRegistry::set_call_grant`) |
+| App-to-app calls (`expose.apps`, `apps` interface, `CALL_NOT_GRANTED`) | Yes (`ExposeOptions.apps` and `createAppCallRegistry` in `@lushly-dev/afd-server` and `/direct`; core's `createCommandRegistry({ callGrant })` is deprecated) | Yes (`ExposeOptions.apps`, `create_command_registry(call_grant=...)` and `create_server(..., call_grant=...)`) | Yes (`ExposeOptions::apps`, `CommandInterface::Apps` and `CommandRegistry::set_call_grant`) | Yes (`ExposeOptions::apps`, `Interface::apps`, `CommandRegistryOptions::call_grant` and `CommandRegistry::set_call_grant`) |
 <!-- generated:capabilities:spec.app-calls.status:end -->
 
 The cases are in [`vectors/app-calls.json`](./vectors/app-calls.json).

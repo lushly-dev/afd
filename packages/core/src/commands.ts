@@ -587,6 +587,15 @@ export interface CommandRegistry {
 
 	/**
 	 * Execute a command by name.
+	 *
+	 * @deprecated This registry's execution runs none of the server engine's steps: no input
+	 * validation, middleware, contexts, approval or result metadata, and no
+	 * exposure check when `context.interface` is unset, so its results can differ from production.
+	 * Run commands with `createDirectRegistry` from `@lushly-dev/afd-server` (or
+	 * `@lushly-dev/afd-server/direct`), which runs the engine `createMcpServer` does; add
+	 * `tools: createDirectToolSurface()` for the MCP tool surface. For the `apps` interface, use
+	 * `createAppCallRegistry(commands, { callGrant })`, which `createDirectRegistry` defers to.
+	 * Registering and listing stay.
 	 */
 	execute<TOutput = unknown>(
 		name: string,
@@ -609,6 +618,10 @@ export interface CommandRegistry {
 	 * @param request - Batch request containing commands and options
 	 * @param context - Context passed to every command (e.g. `interface`, `signal`, `traceId`)
 	 * @returns BatchResult with all command results and aggregated metrics
+	 * @deprecated Runs through the deprecated {@link CommandRegistry.execute}; run the batch
+	 * through the server engine instead: `execute('afd-batch', { commands })` on
+	 * `createDirectRegistry(commands, { tools: createDirectToolSurface() })` from
+	 * `@lushly-dev/afd-server`.
 	 */
 	executeBatch<TOutput = unknown>(
 		request: BatchRequest,
@@ -629,6 +642,9 @@ export interface CommandRegistry {
 	 * @param options - Stream options: `signal` cancels the stream, and `timeout` is a deadline for the whole stream (it ends with a `STREAM_TIMEOUT` error chunk)
 	 * @param context - Context passed to the command (e.g. `interface`); `options.signal` takes precedence over `context.signal`
 	 * @returns AsyncGenerator yielding StreamChunks
+	 * @deprecated Runs through the deprecated {@link CommandRegistry.execute}. Stream through
+	 * `createMcpServer`'s `/stream` endpoint, or call core's `executeStream()` with a
+	 * `createDirectRegistry` registry's `execute` as the callback, so the server engine runs.
 	 */
 	executeStream<TOutput = unknown>(
 		name: string,
@@ -649,6 +665,9 @@ export interface CommandRegistryOptions {
 	/**
 	 * Include raw exception messages and stack traces in `COMMAND_EXECUTION_ERROR`
 	 * results. Default `false`, matching `devMode` in `createMcpServer()`.
+	 *
+	 * @deprecated Used only by the deprecated execution methods; give `devMode` to
+	 * `createDirectRegistry` or `createMcpServer` from `@lushly-dev/afd-server` instead.
 	 */
 	devMode?: boolean;
 	/**
@@ -657,16 +676,35 @@ export interface CommandRegistryOptions {
 	 * the `apps` interface runs only when the command sets `expose.apps` and this returns `true`;
 	 * anything else, including no `callGrant`, is `CALL_NOT_GRANTED`
 	 * (`spec/app-calls.md`).
+	 *
+	 * @deprecated Used only by the deprecated execution methods; give it to
+	 * `createAppCallRegistry(commands, { callGrant })` from `@lushly-dev/afd-server` instead.
 	 */
 	callGrant?: CallGrant;
-	/** Maximum commands accepted in a single batch (default: 500). */
+	/**
+	 * Maximum commands accepted in a single batch (default: 500).
+	 *
+	 * @deprecated Used only by the deprecated `executeBatch`; run batches through the server
+	 * engine's `afd-batch` tool, giving `maxBatchSize` to `createDirectRegistry` instead.
+	 */
 	maxBatchSize?: number;
-	/** Maximum parallelism accepted in a single batch (default: 16). */
+	/**
+	 * Maximum parallelism accepted in a single batch (default: 16).
+	 *
+	 * @deprecated Used only by the deprecated `executeBatch`; run batches through the server
+	 * engine's `afd-batch` tool, giving `maxBatchParallelism` to `createDirectRegistry` instead.
+	 */
 	maxBatchParallelism?: number;
 }
 
 /**
- * Create a new command registry.
+ * Create a new command registry: a catalog of command definitions to register, look up and
+ * list by category, tag or exposure.
+ *
+ * Its `execute`, `executeBatch` and `executeStream` are deprecated: they skip the server
+ * engine's validation, middleware, contexts, approval and metadata. Run commands with
+ * `createDirectRegistry` from `@lushly-dev/afd-server` instead (`createAppCallRegistry` for
+ * app-to-app calls).
  *
  * `execute`, `executeBatch` and `executeStream` share one execution path:
  * batch and stream delegate to the core `executeBatch()` / `executeStream()`

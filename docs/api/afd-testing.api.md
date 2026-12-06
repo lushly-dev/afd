@@ -267,6 +267,9 @@ export interface DescriptionQualityOptions {
 	minLength?: number;
 	additionalVerbs?: string[];
 }
+export interface DirectTestRegistryOptions extends Omit<DirectRegistryOptions, 'interface' | 'tools'> {
+	interface?: 'agent' | 'palette' | 'mcp' | 'cli' | undefined;
+}
 export interface EnvironmentInfo {
 	nodeVersion: string;
 	platform: string;
@@ -981,6 +984,7 @@ export function computeComplexity(schema: Record<string, unknown>): ComplexityRe
 export function cosineSimilarity(a: string, b: string, options?: SimilarityOptions): number;
 export function createAdapterRegistry(options?: AdapterRegistryOptions): AdapterRegistry;
 export function createCliWrapper(config?: CliConfig): CliWrapper;
+export function createDirectTestRegistry(commands: Array<CommandDefinition | AnyZodCommandDefinition>, options?: DirectTestRegistryOptions): DirectCommandRegistry;
 export function createEmptySummary(): TestSummary;
 export function createExecutor(config?: ExecutorConfig): ScenarioExecutor;
 export function createFailureCommand(name: string, error: { code: string; message: string; }): CommandDefinition<unknown, never>;
