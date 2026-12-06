@@ -446,6 +446,11 @@ export interface KernelOptions {
 	 * not yet set, no anchor resolves. Absent, as in a kernel with no page, every anchor does.
 	 */
 	overlayAnchors?: OverlayAnchors;
+	/**
+	 * Injected worker-view kit allow-list for `app-kit-list` (phase 7 specification, 4.2 and 6):
+	 * wired to `@lushly-dev/loam-renderer`'s generated allow-list once step 2 lands.
+	 */
+	kitAllowList?: import('./builder/kit-list.js').KitAllowListSource;
 }
 
 /** A call of one of a view app's commands, for the view its `tool_meta.ui.resourceUri` names. */

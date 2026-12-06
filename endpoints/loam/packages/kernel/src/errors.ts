@@ -239,7 +239,15 @@ export type LoamKernelErrorCode =
 	| 'MOUNT_COMMAND_NOT_EXPOSED'
 	| 'MOUNT_SESSION_UNKNOWN'
 	| 'MOUNT_LIMIT'
-	| 'UNAUTHORIZED';
+	| 'UNAUTHORIZED'
+	// Phase 7's builder artifacts (its sections 5, 6, 16; D215, D221).
+	| 'APP_ARTIFACT_NOT_FOUND'
+	| 'APP_REVISION_CONFLICT'
+	| 'APP_ARTIFACT_LIMIT'
+	| 'APP_ARTIFACT_INSTALLED'
+	| 'APP_NOT_OWNER'
+	| 'APP_INPUT_TOO_LARGE'
+	| 'APP_RUNTIME_REFUSED';
 
 /**
  * In a failure's `details`: the page decided this and not a command, as an import or a frame's deadline

@@ -6,7 +6,7 @@
  * `DOMAIN_RULES`. `late/` is the stage-B composition root: it may import any domain, and no domain
  * may import `late/`. Stage-A core files (root `*.ts`, excluding `/testing` and `/mounted` entries)
  * may not statically import lazy/stage-B domains (`apps`, `documents`, `identity`, `settings`,
- * `copilot`, `inbound`, `server`, `late`) at runtime.
+ * `copilot`, `inbound`, `server`, `builder`, `late`) at runtime.
  */
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, posix, resolve } from 'node:path';
@@ -30,6 +30,7 @@ export const DOMAIN_RULES = Object.freeze({
 	copilot: { runtime: ['core', 'scope', 'copilot'], typeOnly: [] },
 	inbound: { runtime: ['core', 'scope', 'inbound'], typeOnly: [] },
 	server: { runtime: ['core', 'scope', 'server'], typeOnly: [] },
+	builder: { runtime: ['core', 'scope', 'builder'], typeOnly: [] },
 	late: {
 		runtime: [
 			'core',
@@ -41,6 +42,7 @@ export const DOMAIN_RULES = Object.freeze({
 			'settings',
 			'copilot',
 			'server',
+			'builder',
 			'late',
 		],
 		typeOnly: [],
@@ -56,6 +58,7 @@ const STAGE_B_DOMAINS = new Set([
 	'copilot',
 	'inbound',
 	'server',
+	'builder',
 ]);
 
 /** Root files that are test-kit entries (`@lushly-dev/loam-kernel/testing`), outside the browser bundle. */

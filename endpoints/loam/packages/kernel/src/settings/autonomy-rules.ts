@@ -89,7 +89,9 @@ export const above = (mode: AutonomyModeV1, bound: AutonomyModeV1): boolean =>
 export const defaultMode = (
 	command: Pick<AutonomyCommandV1, 'mutation' | 'mounted' | 'vouched'> & { name?: string }
 ): AutonomyModeV1 =>
-	command.name === 'shell-open'
+	command.name === 'shell-open' ||
+	command.name === 'app-create' ||
+	command.name === 'app-draft-write'
 		? 'act'
 		: command.mutation || (command.mounted && command.vouched !== true)
 			? 'ask'
@@ -119,11 +121,10 @@ const ladder = (
 	project: string | undefined,
 	instance: string,
 	command: string
-): [string, string, string] => [
-	autonomyRowId({ level, project, instance, command }),
-	autonomyRowId({ level, project, instance }),
-	autonomyRowId({ level, project }),
-];
+): [string, string, string] => {
+	const prefix = `${level}/${level === 'project' ? project : '-'}`;
+	return [`${prefix}/${instance}/${command}`, `${prefix}/${instance}/*`, `${prefix}/*/*`];
+};
 
 /**
  * The workspace's bound on a project row (4.2 step 4): its `ceiling`, else its general row's mode, else `fallback`,
@@ -164,6 +165,11 @@ export function resolveAutonomy(input: {
 	let mode = decidedBy?.mode ?? fallback;
 	const chain: AutonomyChainItemV1[] = [{ id: from, mode, as: 'mode' }];
 	const ceilings: AutonomyResolutionV1['ceilings'] = [];
+	const boundBy = (id: string, m: AutonomyModeV1) => {
+		ceilings.push({ id, mode: m });
+		chain.push({ id, mode: m, as: 'ceiling' });
+		mode = lowerOf(mode, m);
+	};
 	if (decidedBy?.level === 'project') {
 		const bounds = [
 			workspaceBound(held, fallback),
@@ -172,20 +178,13 @@ export function resolveAutonomy(input: {
 				autonomyRowId({ level: 'workspace', instance: command.instance, command: command.name })
 			),
 		];
-		for (const bound of bounds) {
-			if (!bound?.mode) continue;
-			ceilings.push({ id: bound.id, mode: bound.mode });
-			chain.push({ id: bound.id, mode: bound.mode, as: 'ceiling' });
-			mode = lowerOf(mode, bound.mode);
-		}
+		for (const bound of bounds) if (bound?.mode) boundBy(bound.id, bound.mode);
 	}
 	// R1: an orphan decides nothing, but each that names this instance, and this command or none, still bounds it.
 	for (const row of live(input.rows, project, true).values()) {
 		if (!row.orphan || !row.mode || row.instance !== command.instance) continue;
 		if (row.command !== undefined && row.command !== command.name) continue;
-		ceilings.push({ id: row.id, mode: row.mode });
-		chain.push({ id: row.id, mode: row.mode, as: 'ceiling' });
-		mode = lowerOf(mode, row.mode);
+		boundBy(row.id, row.mode);
 	}
 	const cap = input.cap ?? null;
 	if (cap !== null) {

@@ -95,9 +95,35 @@ test('#1778: unknown domain folder under kernel/src is refused', () => {
 });
 
 test('#1778: DOMAIN_RULES covers every domain named in the issue', () => {
-	for (const domain of ['identity', 'settings', 'documents', 'overlays', 'apps']) {
+	for (const domain of ['identity', 'settings', 'documents', 'overlays', 'apps', 'builder']) {
 		assert.ok(Object.hasOwn(DOMAIN_RULES, domain), domain);
 	}
+});
+
+test('#4412: builder is a stage-B domain that cannot be statically imported by core or reach late/documents', () => {
+	const coreStatic = withTempTree(
+		{
+			'builder/records.ts': 'export const ARTIFACT_TABLE = "app_artifact";\n',
+			'kernel.ts':
+				"import { ARTIFACT_TABLE } from './builder/records.js';\nexport const t = ARTIFACT_TABLE;\n",
+		},
+		(dir) => checkKernelDomains(dir)
+	);
+	assert.equal(coreStatic.errors.length, 1);
+	assert.match(
+		coreStatic.errors[0],
+		/stage-A core may not statically import stage-B domain "builder"/
+	);
+
+	const reachLate = withTempTree(
+		{
+			'late/index.ts': 'export const x = 1;\n',
+			'builder/artifacts.ts': "import { x } from '../late/index.js';\nexport const y = x;\n",
+		},
+		(dir) => checkKernelDomains(dir)
+	);
+	assert.equal(reachLate.errors.length, 1);
+	assert.match(reachLate.errors[0], /domain "builder" may not import "late" at runtime/);
 });
 
 test('#1778: package self-imports, static apps re-exports, and inline type imports are refused', () => {

@@ -44,6 +44,9 @@ const OUTCOME_LABELS_TABLE = 'copilot-outcome-labels';
 const APPROVAL_HEALTH_TABLE = 'approval-health';
 const PAGEHIDE_SAVE_TABLE = 'editor-pagehide-save';
 const RUN_TABLE = 'run';
+const APP_ARTIFACT_TABLE = 'app_artifact';
+const APP_ARTIFACT_VERSION_TABLE = 'app_artifact_version';
+const APP_ARTIFACT_STORE_TABLE = 'app_artifact_store';
 
 const BATCH_CHUNK = 200;
 
@@ -312,6 +315,42 @@ export async function purgePersonStore(
 	for (const row of runs) {
 		const shared = Array.isArray(row.sharedProjects) && row.sharedProjects.length > 0;
 		if (row.person === person && !shared) del(RUN_TABLE, row.id);
+	}
+
+	// D220: drafts, self versions and personal artifact store namespaces (installed + preview) are deleted;
+	// team versions stay with their opaque publisher id.
+	const artifacts = await listTable<{ id: string; owner?: string; workspace?: string }>(
+		store,
+		APP_ARTIFACT_TABLE
+	);
+	for (const row of artifacts) {
+		if (row.owner === person && (!options.workspace || row.workspace === options.workspace)) {
+			del(APP_ARTIFACT_TABLE, row.id);
+		}
+	}
+	const artifactVersions = await listTable<{
+		id: string;
+		publishedBy?: string;
+		audience?: string;
+		workspace?: string;
+	}>(store, APP_ARTIFACT_VERSION_TABLE);
+	for (const row of artifactVersions) {
+		if (
+			row.publishedBy === person &&
+			row.audience === 'self' &&
+			(!options.workspace || row.workspace === options.workspace)
+		) {
+			del(APP_ARTIFACT_VERSION_TABLE, row.id);
+		}
+	}
+	const artifactStore = await listTable<{ id: string; person?: string; workspace?: string }>(
+		store,
+		APP_ARTIFACT_STORE_TABLE
+	);
+	for (const row of artifactStore) {
+		if (row.person === person && (!options.workspace || row.workspace === options.workspace)) {
+			del(APP_ARTIFACT_STORE_TABLE, row.id);
+		}
 	}
 
 	const deletedRecords = ops.length;

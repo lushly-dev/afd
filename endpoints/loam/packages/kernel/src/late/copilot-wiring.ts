@@ -470,6 +470,15 @@ export interface CopilotWiringRefs {
 	canWithdrawServer?(): boolean;
 	/** Active document editor owner for `shell-open` preflight (#3577). */
 	editorOwner?(): Promise<string | null> | undefined;
+	/** Builder hooks (phase 7's 3.7 taint + preflight before autonomy enforcement). */
+	builder?: {
+		taintSources(name: string, input: unknown, result: CommandResult): string[];
+		preflight(
+			name: string,
+			input: unknown,
+			context: CommandContext
+		): Promise<CommandResult<never> | undefined>;
+	};
 }
 
 const DESKTOP_PROVIDER_MISSING =
@@ -514,8 +523,12 @@ export function copilotPartsOf(
 				(detail.data?.grants ?? []).some((each) => each.name === 'http' && each.served)
 			);
 		},
-		// B1: a shell read listing a mounted catalog carries its servers' words.
-		mountWordsOf: (name, input, result) => mountWordsIn(apps(), name, input, result),
+		// B1 & phase 7's 3.7: a shell read listing a mounted catalog or artifact text carries untrusted content.
+		mountWordsOf: (name, input, result) => {
+			const base = mountWordsIn(apps(), name, input, result);
+			const extra = refs.builder?.taintSources(name, input, result) ?? [];
+			return extra.length > 0 ? { ...base, whole: [...base.whole, ...extra] } : base;
+		},
 		// T20 and D200: what a shell read gives back of an app's own words.
 		appWordsOf: appWordsIn,
 		agentCommands: () => deps.agentCommands?.() ?? [],
@@ -551,9 +564,11 @@ export function copilotPartsOf(
 		heldBy: (name) => heldByOf(name, refs.definitionOf(name), apps()),
 		// A mounted instance that does not serve the call's project refuses before any question (6.1's order, B7).
 		preflight: (name, context) => mountPreflight(name, context, apps(), scope),
-		// Lazy shell resource preflight (#3577), dynamically loaded from `late/` on first agent/MCP shell call.
-		shellPreflight: (name, input, context) =>
-			import('./shell-preflight.js').then(
+		// Lazy shell resource preflight (#3577) + builder preflight (phase 7 step 4), before autonomy enforcement.
+		shellPreflight: async (name, input, context) => {
+			const builderRefusal = await refs.builder?.preflight(name, input, context);
+			if (builderRefusal) return builderRefusal;
+			return import('./shell-preflight.js').then(
 				(mod) =>
 					mod.runShellPreflight(name, input, context, [
 						deps,
@@ -566,7 +581,8 @@ export function copilotPartsOf(
 						canOpenInboxTarget,
 					]),
 				() => undefined
-			),
+			);
+		},
 		journaled: (name, context) => deps.journaled?.(name, context) ?? true,
 		declares: (name) => refs.confirmPromptOf(name) !== undefined,
 		personSession: refs.personSession,

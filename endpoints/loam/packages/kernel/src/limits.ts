@@ -139,7 +139,7 @@ export function createKernelLimits(paused: () => boolean = () => false): KernelL
 			const minute = Math.floor(now / MINUTE_MS);
 			const counts = held.minutes.get(minute) ?? zero();
 			const index = LIMIT_KEYS.indexOf(limit);
-			counts[index] = (counts[index] ?? 0) + 1;
+			counts[index] = (counts[index] as number) + 1;
 			held.minutes.set(minute, counts);
 			// Older than the hour, dropped: at most 60 buckets are kept, so a refusal costs O(60).
 			if (held.minutes.size > MINUTES)
@@ -173,49 +173,35 @@ export function createKernelLimits(paused: () => boolean = () => false): KernelL
 			const owner = instance(record);
 			if (owner !== undefined)
 				limits.refused(owner, 'journalEntryBytes', Date.parse(record.timestamp) || 0);
-			const { result, context, actor } = record;
+			const { result, context, actor, contextDigest: digest } = record;
 			const error = result?.error;
 			// Every field kept is bounded: the code, the message, the names and the actor's.
-			const bare = {
+			const contextDigest: Record<string, string> = { hash: cut(digest?.hash, 128) };
+			if (digest?.interface !== undefined) contextDigest.interface = cut(digest.interface, 64);
+			const res: Record<string, unknown> = { success: result?.success === true };
+			if (error) res.error = { code: cut(error.code, 128), message: cut(error.message, 1_000) };
+			const bare: Record<string, unknown> = {
 				timestamp: cut(record.timestamp, 64),
-				...(record.traceId !== undefined ? { traceId: cut(record.traceId, 256) } : {}),
 				command: cut(record.command, 256),
-				contextDigest: {
-					hash: cut(record.contextDigest?.hash, 128),
-					...(record.contextDigest?.interface !== undefined
-						? { interface: cut(record.contextDigest.interface, 64) }
-						: {}),
-				},
+				contextDigest,
 				durationMs: Number(record.durationMs) || 0,
 				input: {},
-				result: {
-					success: result?.success === true,
-					...(error
-						? { error: { code: cut(error.code, 128), message: cut(error.message, 1_000) } }
-						: {}),
-				},
+				result: res,
 				unreplayable: true,
-				...(measured.json !== undefined ? { bytes: utf8Bytes(measured.json) } : {}),
 			};
+			if (record.traceId !== undefined) bare.traceId = cut(record.traceId, 256);
+			if (measured.json !== undefined) bare.bytes = utf8Bytes(measured.json);
+			const full: Record<string, unknown> = { ...bare };
+			if (actor) {
+				const kind = cut(actor.kind, 32);
+				full.actor = actor.id !== undefined ? { kind, id: cut(actor.id, 256) } : { kind };
+			}
+			if (context) full.context = context;
 			const kept = [
-				{
-					...bare,
-					...(actor
-						? {
-								actor: {
-									kind: cut(actor.kind, 32),
-									...(actor.id !== undefined ? { id: cut(actor.id, 256) } : {}),
-								},
-							}
-						: {}),
-					...(context ? { context } : {}),
-				},
-				{
-					...bare,
-					...(context?.caller !== undefined
-						? { context: { caller: cut(context.caller, 64) } }
-						: {}),
-				},
+				full,
+				context?.caller !== undefined
+					? { ...bare, context: { caller: cut(context.caller, 64) } }
+					: bare,
 				bare,
 			].find((candidate) => !measureJson(candidate, max).over);
 			// The last is bounded by construction, a few kilobytes, well under the least limit of 262,144.

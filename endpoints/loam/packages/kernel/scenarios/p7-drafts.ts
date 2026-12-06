@@ -218,7 +218,7 @@ export const P7_SEEDS: Readonly<Record<string, P7SeedV1>> = Object.freeze({
 			'Groceries, a checked headless draft at revision 3, owned by Ada; the act row for groceries-item-add',
 		drafts: [GROCERIES],
 		publishedToSelf: [],
-		registeredBy: 'step 4',
+		registeredBy: 'step 4 (artifact); step 6 (P7_AUTONOMY)',
 	},
 	'p7-team': {
 		base: 'p7-base',

@@ -83,7 +83,6 @@ import { overBound } from '../settings/input-bound.js';
 import type { ActionVerdict } from '../settings/notifications.js';
 import { confirmPromptFor, copilotPartsOf, genericAskedFor, heldByOf } from './copilot-wiring.js';
 import { createJournalWrappers } from './journal-wrappers.js';
-import { createLocalWorkspaceCommands } from './local-workspace-commands.js';
 import { buildMcpOptions } from './mcp-options.js';
 import { createMountedApprovals } from './mounted-approvals.js';
 import { createPacksRuntime, packPromptBindings } from './packs.js';
@@ -156,11 +155,16 @@ export async function createLateParts(
 			orphanNotice,
 			orphanRecipients,
 		},
+		// Phase 7's step 4: builder artifacts, draft store and kit allow-list, in its own dynamic chunk.
+		{ createArtifactParts },
+		localWorkspaceModule,
 	] = await Promise.all([
 		import('../documents/documents.js'),
 		import('../documents/editor-commands.js'),
 		import('../identity/session-settle.js'),
 		import('../settings/settings.js'),
+		import('../builder/artifacts.js'),
+		deps.localWorkspace ? import('./local-workspace-commands.js') : undefined,
 	]);
 	// The copilot's records and commands, `late-copilot`, beside them (phase 5 specification, 2 and 3.5).
 	const { createCopilotParts } = await import('../copilot/commands.js');
@@ -173,6 +177,15 @@ export async function createLateParts(
 	};
 	endIfDisposed();
 	const packs = createPacksRuntime({ scope: deps.scope });
+	const builder = createArtifactParts({
+		...deps,
+		isHostedOwner: (person, call) => {
+			const m = deps.scope.membershipOf(call);
+			return m.mode === 'provider' && isOwner(m, person);
+		},
+		replaying: () => deps.internals?.replaying === true,
+		kit: DOCUMENT_KIT,
+	});
 	let trust: TrustWiring | undefined; // Phase 6's trust records (6.1, 6.3, A5), wired once the commands are built.
 	// The editor owner after a call that may move it (documents specification, 5.4); built below, with its scope.
 	let editor: EditorParts | undefined;
@@ -194,6 +207,7 @@ export async function createLateParts(
 		deferredToServer: (name, input, context) => trust?.copilotRouted(name, input, context) === true,
 		canWithdrawServer: () => deps.internals?.replaying !== true && trust?.servesCopilot() === true,
 		editorOwner: () => editor?.owner(),
+		builder,
 	});
 	/** A command's definition, an app's or the shell's, for 6.1's destructive and approval-held bound. */
 	const definitionOf = (
@@ -666,7 +680,12 @@ export async function createLateParts(
 			? { kind: 'own' }
 			: { kind: 'invalid', why: parsed.error.issues[0]?.message ?? 'the input is invalid' };
 	};
-	const wrappers = createJournalWrappers(deps.journaled ?? journalsCommand);
+	const wrappers = createJournalWrappers(
+		deps.journaled ?? journalsCommand,
+		undefined,
+		builder.redactResultData,
+		builder.redactRecord
+	);
 	// The inbox (phase 4 specification, section 10), in `late-settings` beside the settings it reads (3.7).
 	const notifications = createNotifications({
 		store: deps.store,
@@ -975,10 +994,11 @@ export async function createLateParts(
 			bus.command,
 			shellOpen.command,
 			...packs.commands,
+			...builder.commands,
 			...keybindingCommands,
 			...createShellKeyCommands(SHELL_KEY_ACTIONS, deps.performShellKey),
-			...(deps.localWorkspace
-				? createLocalWorkspaceCommands(deps.localWorkspace, async () => {
+			...(deps.localWorkspace && localWorkspaceModule
+				? localWorkspaceModule.createLocalWorkspaceCommands(deps.localWorkspace, async () => {
 						if ((await deps.viewState.flush()).failed.length) throw new Error();
 						await bus.catchUp();
 					})

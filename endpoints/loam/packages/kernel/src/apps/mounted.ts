@@ -345,13 +345,17 @@ export const RECORDED_RESULT_MAX_BYTES = 256 * 1024;
 const RECORDED_TEXT_MAX = 2_000;
 
 /**
- * What the journal keeps of an input the kernel's 256 KiB bound refused: its document's id only when it is one,
- * 1 to 128 characters; a refused value of any other size is left out too.
+ * What the journal keeps of an input the kernel's 256 KiB bound refused: its document or artifact id
+ * only when it is one, 1 to 128 characters; a refused value of any other size is left out too.
  */
-export function oversizedInput(input: unknown): { document?: string } {
-	const { document } = (input ?? {}) as { document?: unknown };
-	const id = typeof document === 'string' && document.length > 0 && document.length <= 128;
-	return id ? { document } : {};
+export function oversizedInput(input: unknown): { document?: string; artifact?: string } {
+	const { document, artifact } = (input ?? {}) as { document?: unknown; artifact?: unknown };
+	const out: { document?: string; artifact?: string } = {};
+	if (typeof document === 'string' && document.length > 0 && document.length <= 128)
+		out.document = document;
+	if (typeof artifact === 'string' && artifact.length > 0 && artifact.length <= 128)
+		out.artifact = artifact;
+	return out;
 }
 
 /** A recorded entry over the bound keeps what a replay and a reader need of it, and no `data`. */

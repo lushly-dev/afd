@@ -77,6 +77,8 @@ export function buildMcpOptions(
 				// The copilot's and agent packs' commands are not served on the hosted MCP surface (9.6).
 				command.category !== 'copilot' &&
 				command.category !== 'pack' &&
+				// Phase 7 section 6: builder mutations are never exposed on MCP; reads stay off HOSTED/DESKTOP_MCP_COMMANDS.
+				!(command.category === 'builder' && command.mutation === true) &&
 				// Phase 4 serves none of its commands over MCP until phase 5 step 16 (10.1.5), which admits eight
 				// read/confirmation commands on a principal-gated hosted server (`deps.gated`).
 				(command.category !== 'setting' ||

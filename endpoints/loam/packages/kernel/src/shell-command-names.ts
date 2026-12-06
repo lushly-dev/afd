@@ -173,4 +173,12 @@ export const SHELL_COMMAND_NAMES = [
 	// Phase 5's step 12 (9.6): read-only inspection of deployer-installed agent packs.
 	'pack-list',
 	'pack-get',
+	// Phase 7's step 4 (sections 5 and 6): builder app artifacts, draft store and kit allow-list.
+	'app-create',
+	'app-artifact-list',
+	'app-artifact-get',
+	'app-draft-read',
+	'app-draft-write',
+	'app-artifact-delete',
+	'app-kit-list',
 ] as const;

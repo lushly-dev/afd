@@ -197,6 +197,14 @@ export const SHELL_INPUTS: Readonly<Record<string, unknown>> = {
 	// Phase 5's step 12 (9.6): read-only inspection of deployer-installed agent packs.
 	'pack-list': {},
 	'pack-get': { pack: 'nonexistent-pack' },
+	// Phase 7's step 4 (sections 5 and 6): builder app artifacts, draft store and kit allow-list.
+	'app-create': { title: 'Sweep Draft', headless: true },
+	'app-artifact-list': {},
+	'app-artifact-get': { artifact: 'art_aaaaaaaaaaaaaaaaaaaa' },
+	'app-draft-read': { artifact: 'art_aaaaaaaaaaaaaaaaaaaa' },
+	'app-draft-write': { artifact: 'art_aaaaaaaaaaaaaaaaaaaa', expectedRevision: 1, files: {} },
+	'app-artifact-delete': { artifact: 'art_aaaaaaaaaaaaaaaaaaaa' },
+	'app-kit-list': {},
 };
 
 /**

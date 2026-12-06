@@ -363,7 +363,11 @@ export function redactWrapped(
 	redact: (record: JournalRecord) => JournalRecord,
 	known: (command: string) => boolean = () => true,
 	depth = 0,
-	provenance?: WrapperProvenance
+	provenance?: WrapperProvenance,
+	redactData?: (
+		command: unknown,
+		data: Record<string, unknown> | undefined
+	) => Record<string, unknown> | undefined
 ): JournalRecord {
 	/** `holder`'s `input`, redacted as `holder.command`'s own entry would be, alone, or dropped. */
 	const within = (holder: Record<string, unknown>): Record<string, unknown> => {
@@ -427,8 +431,8 @@ export function redactWrapped(
 			const { result: _result, ...rest } = data;
 			return rest;
 		}
-		// Any other command's result is its own entry's, which no rule reads today.
-		return data;
+		// Any other command's result is its own entry's, or a domain redaction hook's (D215).
+		return redactData ? redactData(command, data) : data;
 	};
 	/**
 	 * A forwarded result, the target's: through the target's own `redact` rule and its result's shapes (fifth round, 1;
@@ -630,7 +634,12 @@ export function redactWrapped(
 /** Build the late-injected wrapper provenance and redaction seam for one kernel (#2107). */
 export function createJournalWrappers(
 	journals: (command: string, context?: JournalFilterContext) => boolean,
-	limit = TRACKED_WRAPPERS
+	limit = TRACKED_WRAPPERS,
+	redactData?: (
+		command: unknown,
+		data: Record<string, unknown> | undefined
+	) => Record<string, unknown> | undefined,
+	redactRecord?: (record: JournalRecord) => JournalRecord
 ): LateJournalWrappers {
 	const tracker = createJournalProvenance(limit);
 	const provenance: WrapperProvenance = {
@@ -646,6 +655,9 @@ export function createJournalWrappers(
 		appended: (entry) => tracker.appended(entry),
 		noteAction: (trace, command) => tracker.noteAction(trace, command),
 		noteReturned: (trace) => tracker.noteReturned(trace),
-		redact: (record, redact, known) => redactWrapped(record, redact, known, 0, provenance),
+		redact: (record, redact, known) => {
+			const cleaned = redactWrapped(record, redact, known, 0, provenance, redactData);
+			return redactRecord ? redactRecord(cleaned) : cleaned;
+		},
 	};
 }
