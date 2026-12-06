@@ -6,11 +6,11 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Active. The owner approved the approach on 2026-12-04. Progress in [STATUS.md](./STATUS.md) |
+| Status | Complete. The owner approved the approach on 2026-12-04; every sub-issue of the epic landed by 2026-12-05. What shipped and the known gaps are in [STATUS.md](./STATUS.md) |
 | Author | The owner (drafted with Claude) |
 | Epic | [#4141](https://github.com/lushly-dev/afd/issues/4141) |
 | Code | `scripts/release/major-windows.mjs`, `scripts/release/major-windows.json`, `scripts/release-track.mjs` (`pnpm check:tracks`) |
-| Related | [Platform release controls](../../../operations/platform-releases.md#major-windows), the `prepare-pr`, `cut-release` and `triage-issues` skills, the [software factory](../software-factory/software-factory.proposal.md) |
+| Related | [Platform release controls](../../../operations/platform-releases.md#major-windows), the `prepare-pr`, `cut-release` and `triage-issues` skills, the [software factory](../../active/software-factory/software-factory.proposal.md) |
 
 ## The problem
 
