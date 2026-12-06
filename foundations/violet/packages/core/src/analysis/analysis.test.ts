@@ -8,10 +8,13 @@ import { NodeSchema } from '../types/node.js';
 import type { OperationRecord } from '../types/operation.js';
 import {
 	NodeNotFoundError,
+	analyzeDeviations,
 	analyzeHealth,
 	analyzeViolations,
+	checkInterface,
 	nodeViolations,
 	resolveBoundSubtree,
+	resolveNodeTokens,
 } from './index.js';
 
 const NOW = '2026-10-29T00:00:00.000Z';
@@ -56,6 +59,49 @@ async function branches() {
 	await op('base', 'add', 'color.surface', '#ffffff');
 	await op('product-a', 'override', 'color.surface', '#eeeeee');
 	await op('product-b', 'override', 'color.surface', '#dddddd');
+	return db;
+}
+
+/** Adds an operation after the fixture's own, numbered from 100 */
+let extra = 100;
+function addOp(
+	db: Awaited<ReturnType<typeof branches>>,
+	nodeId: string,
+	fields: Partial<OperationRecord> & Pick<OperationRecord, 'type' | 'tokenId'>,
+) {
+	extra++;
+	return db.addOperation({
+		id: `op-${extra}`,
+		nodeId,
+		sequence: extra,
+		value: null,
+		metadata: null,
+		fromNode: null,
+		asTokenId: null,
+		toAncestor: null,
+		reason: null,
+		author: 'analysis-test',
+		createdAt: NOW,
+		...fields,
+	});
+}
+
+/** product-b owns brand.mark; a root key copied it into product-a */
+async function borrowed() {
+	const db = await branches();
+	await addOp(db, 'product-b', {
+		type: 'add',
+		tokenId: 'brand.mark',
+		value: JSON.stringify('#123456'),
+		metadata: JSON.stringify({ category: 'color', owner: 'team-b' }),
+	});
+	await addOp(db, 'product-a', { type: 'copy', tokenId: 'brand.mark', fromNode: 'product-b' });
+	await addOp(db, 'product-a', {
+		type: 'add',
+		tokenId: 'color.broken',
+		value: JSON.stringify('{color.missing}'),
+		metadata: JSON.stringify({ category: 'color' }),
+	});
 	return db;
 }
 
@@ -130,5 +176,105 @@ describe('violet-core/analysis', () => {
 			{ baseline: 'product-a', includeViolations: false },
 		);
 		expect(health.baseline).toBe('product-a');
+	});
+	it('resolves, compares and checks only inside the bound branch', async () => {
+		const db = await branches();
+		const bound = await resolveBoundSubtree(db, 'product-a');
+		const scope = { db, bound };
+
+		expect((await refusal(resolveNodeTokens(scope, { nodeId: 'product-b' }))).nodeId).toBe(
+			'product-b',
+		);
+		const own = await resolveNodeTokens(scope, { nodeId: 'a-dark' });
+		expect(own.tokens.map((token) => [token.id, token.resolvedValue])).toEqual([
+			['color.surface', '#eeeeee'],
+		]);
+
+		expect((await refusal(analyzeDeviations(scope, { nodeId: 'product-b' }))).nodeId).toBe(
+			'product-b',
+		);
+		expect(
+			(await refusal(analyzeDeviations(scope, { nodeId: 'a-dark', fromAncestor: 'base' }))).nodeId,
+		).toBe('base');
+		expect(
+			(await refusal(analyzeDeviations(scope, { nodeId: 'a-dark', fromAncestor: '' }))).nodeId,
+		).toBe('');
+		const deviations = await analyzeDeviations(scope, { nodeId: 'product-a' });
+		expect(deviations).toMatchObject({ comparedTo: 'product-a', totalDeviations: 0 });
+
+		const contract = { contractVersion: 4, tokens: { 'color.surface': { type: 'color' } } };
+		expect(
+			(await refusal(checkInterface(scope, { interface: contract, nodes: ['product-b'] }))).nodeId,
+		).toBe('product-b');
+		const checked = await checkInterface(scope, { interface: contract });
+		expect(checked.nodes).toEqual(['a-dark', 'product-a']);
+		expect(checked.complete).toBe(true);
+	});
+
+	it("gives a page's key only ids and values", async () => {
+		const db = await branches();
+		const page = await resolveNodeTokens({ db }, { nodeId: 'product-a' }, { themeOnly: true });
+		expect(page).toEqual({
+			nodeId: 'product-a',
+			tokens: [
+				{
+					id: 'color.surface',
+					value: '#eeeeee',
+					resolvedValue: '#eeeeee',
+					finalValue: '#eeeeee',
+					resolvedAt: 'product-a',
+				},
+			],
+			total: 1,
+		});
+		const full = await resolveNodeTokens({ db }, { nodeId: 'product-a' });
+		expect(full.ancestryChain).toEqual(['base']);
+	});
+	it('withholds another branch from a bound caller: owner, source and lineage', async () => {
+		const db = await borrowed();
+		const mark = (tokens: { id: string }[]) => tokens.find((token) => token.id === 'brand.mark');
+
+		const unbound = mark(
+			(await resolveNodeTokens({ db }, { nodeId: 'product-a', includeLineage: true })).tokens,
+		);
+		expect(unbound).toMatchObject({ resolvedValue: '#123456', metadata: { owner: 'team-b' } });
+		expect(JSON.stringify(unbound)).toContain('product-b');
+
+		const bound = await resolveBoundSubtree(db, 'product-a');
+		for (const includeLineage of [false, true]) {
+			const seen = mark(
+				(await resolveNodeTokens({ db, bound }, { nodeId: 'product-a', includeLineage })).tokens,
+			) as Record<string, unknown> & { metadata: Record<string, unknown> };
+			expect(seen.resolvedValue).toBe('#123456');
+			expect(seen.metadata.owner).toBeUndefined();
+			expect(JSON.stringify(seen)).not.toContain('product-b');
+			if (includeLineage) {
+				expect(seen.operationHistory).toContainEqual(
+					expect.objectContaining({ outsideScope: true }),
+				);
+			} else {
+				expect(seen.operationHistory).toBeUndefined();
+			}
+		}
+	});
+
+	it("leaves broken references out of a page's view, bound or not", async () => {
+		const db = await borrowed();
+		const full = await resolveNodeTokens({ db }, { nodeId: 'product-a' });
+		expect(full.tokens.find((token) => token.id === 'color.broken')?.referenceError).toBeDefined();
+
+		const bound = await resolveBoundSubtree(db, 'product-a');
+		for (const scope of [{ db }, { db, bound }]) {
+			const page = await resolveNodeTokens(scope, { nodeId: 'product-a' }, { themeOnly: true });
+			expect(page.ancestryChain).toBeUndefined();
+			expect(page.tokens.map((token) => token.id).sort()).toEqual(['brand.mark', 'color.surface']);
+			for (const token of page.tokens) {
+				for (const key of Object.keys(token)) {
+					expect(['finalValue', 'id', 'resolvedAt', 'resolvedValue', 'value']).toContain(key);
+				}
+				expect(token).not.toHaveProperty('metadata');
+				expect(token.resolvedAt).toBe('product-a');
+			}
+		}
 	});
 });
