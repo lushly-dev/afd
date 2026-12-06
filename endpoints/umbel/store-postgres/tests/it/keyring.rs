@@ -1079,6 +1079,7 @@ fn root_and_host_key_rotation_clears_last_verified_at_and_preserves_rollback_cle
 
 #[test]
 fn pr1_review_regressions_cluster_match_period_refs_host_auth_and_files_recovery() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     // 1. Cross-cluster `keyring_admin` refusal on root & host rotation (Astra Blocker #2).
@@ -1295,6 +1296,7 @@ fn pr1_review_regressions_cluster_match_period_refs_host_auth_and_files_recovery
         .join("long_lived")
         .join(format!("{attest_hex}.key"));
     std::fs::write(&attest_path, [0xABu8; 32]).expect("simulate published key before crash");
+    #[cfg(unix)]
     std::fs::set_permissions(&attest_path, std::fs::Permissions::from_mode(0o600))
         .expect("chmod 0600");
     let loaded = fkr2

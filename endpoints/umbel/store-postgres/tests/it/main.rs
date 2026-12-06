@@ -44,6 +44,8 @@ mod conformance;
 mod connect;
 mod differential;
 mod erasure_horizon;
+// Its commit-drop proxy and every test in it use Unix sockets.
+#[cfg(unix)]
 mod erasure_horizon_commit;
 mod erasure_horizon_ops;
 mod erasure_horizon_recovery;

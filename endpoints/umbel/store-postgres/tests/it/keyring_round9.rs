@@ -10,6 +10,7 @@
 //!    untracked key file.
 
 use std::collections::HashSet;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -261,6 +262,7 @@ fn round9_existing_v1_long_lived_key_readable_at_exact_16mib_state_json() {
     let raw = serde_json::to_vec_pretty(&st).expect("ser exact");
     assert!(raw.len() <= max_bytes && raw.len() + 4 >= max_bytes);
     std::fs::write(&state_path, &raw).expect("write v1 state");
+    #[cfg(unix)]
     std::fs::set_permissions(&state_path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
 
     // Idempotent `store-init` calls `get_or_create_long_lived(NAMING_KEY)`: must return the
@@ -311,6 +313,7 @@ fn round9_forced_rekey_fileless_pending_create_reports_only_written_epoch_on_hea
         "retiredAt": null
     });
     std::fs::write(&state_path, serde_json::to_vec_pretty(&st).expect("ser")).expect("write");
+    #[cfg(unix)]
     std::fs::set_permissions(&state_path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
 
     let ep2_path = kr_dir
@@ -407,6 +410,7 @@ fn pad_files_state_to_exact_16mib(state_path: &std::path::Path) {
     let raw = serde_json::to_vec_pretty(&st).expect("ser exact");
     assert!(raw.len() <= max_bytes && raw.len() + 4 >= max_bytes);
     std::fs::write(state_path, &raw).expect("write padded state");
+    #[cfg(unix)]
     std::fs::set_permissions(state_path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
 }
 
@@ -812,6 +816,7 @@ fn round11_oversized_v1_pending_create_promotion_succeeds() {
         .path()
         .join(format!("epochs/main/{}/epoch-2.key", schema.as_str()));
     std::fs::write(&ep2_path, pre_bytes).expect("write ep 2");
+    #[cfg(unix)]
     std::fs::set_permissions(&ep2_path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
 
     let state_path = tmp.path().join("state.json");
@@ -838,6 +843,7 @@ fn round11_oversized_v1_pending_create_promotion_succeeds() {
     let raw = serde_json::to_vec_pretty(&st).expect("ser");
     assert!(raw.len() > 16 * 1024 * 1024);
     std::fs::write(&state_path, &raw).expect("write oversized state");
+    #[cfg(unix)]
     std::fs::set_permissions(&state_path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
 
     let key = fk.ensure_epoch_key("main", schema.as_str(), 2, 2).expect(
@@ -862,6 +868,7 @@ fn round11_new_long_lived_key_too_large_writes_no_file_and_existing_v1_bumps_gen
         serde_json::from_slice(&std::fs::read(&state_path).expect("read")).expect("parse");
     st.as_object_mut().expect("obj").remove("longLivedKeys");
     std::fs::write(&state_path, serde_json::to_vec_pretty(&st).expect("ser")).expect("write");
+    #[cfg(unix)]
     std::fs::set_permissions(&state_path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
     pad_files_state_to_exact_16mib(&state_path);
 

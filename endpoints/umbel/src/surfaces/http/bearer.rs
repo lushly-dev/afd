@@ -8,7 +8,7 @@
 
 use std::net::SocketAddr;
 use std::path::Path;
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -594,6 +594,8 @@ fn create_token_anchored_and_clear_stale_marker(
             umbel_windows::security::child_path_in_dir(dir_handle, REKEY_LOCK_FILE)
                 .map_err(|e| HostError::from(WorkspaceError::unwritable(token_path, e)))?
         }
+        // Only the test-only variants reach this arm; a Windows build has just `Windows`.
+        #[cfg(test)]
         _ => keys_dir.join(REKEY_LOCK_FILE),
     };
     #[cfg(not(windows))]
@@ -642,6 +644,7 @@ fn create_token_anchored_and_clear_stale_marker(
                     .map_err(|e| HostError::from(WorkspaceError::unwritable(token_path, e)))?;
             (tmp_f, tmp_p, tok_p, gen_p)
         }
+        #[cfg(test)]
         _ => unreachable!(),
     };
     #[cfg(not(windows))]

@@ -8,6 +8,7 @@
 //! 5. `FilesKeyring::destroy_epoch_key` succeeds at the EXACT 16 MiB `state.json` boundary
 //! 6. `list_retired_before` skips concurrently-destroyed epochs without false `Corrupt`
 
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -354,6 +355,7 @@ fn files_host_rotation_sweeps_stale_tmp_links_and_exact_16mib_destroy_succeeds()
         exact_bytes.len()
     );
     std::fs::write(&state_path, &exact_bytes).expect("write exact");
+    #[cfg(unix)]
     std::fs::set_permissions(&state_path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
 
     fk.destroy_epoch_key("main", schema.as_str(), 1)

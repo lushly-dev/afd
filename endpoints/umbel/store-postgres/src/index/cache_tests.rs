@@ -5,7 +5,10 @@ use std::io::Write;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime};
 
-use crate::index::cache::{LocalIndexCache, SWEEP_LOCK_FILE};
+use crate::index::cache::LocalIndexCache;
+#[cfg(unix)]
+use crate::index::cache::SWEEP_LOCK_FILE;
+#[cfg(unix)]
 use crate::index::sweep_lock::HeldSweepLock;
 use crate::schema::SchemaName;
 

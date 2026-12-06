@@ -480,20 +480,6 @@ impl DirHandle {
         })
     }
 
-    pub(in crate::keyring) fn open_root_readonly(path: &Path) -> Result<Self, StoreError> {
-        let meta = std::fs::symlink_metadata(path)
-            .map_err(|e| StoreError::Io(format!("cannot stat {}: {e}", path.display())))?;
-        if meta.file_type().is_symlink() || !meta.is_dir() {
-            return Err(StoreError::invalid(format!(
-                "keyring refuses symlink or non-directory at {}",
-                path.display()
-            )));
-        }
-        Ok(Self {
-            path: path.to_path_buf(),
-        })
-    }
-
     pub(in crate::keyring) fn sync_dir(&self) -> Result<(), StoreError> {
         Ok(())
     }
@@ -531,14 +517,6 @@ impl DirHandle {
             }
         }
         Ok(Some(Self { path: cur }))
-    }
-
-    pub(in crate::keyring) fn stat_file_id_no_follow(
-        &self,
-        name: &str,
-    ) -> Result<Option<FileId>, StoreError> {
-        let _ = self.exists_no_follow(name)?;
-        Ok(None)
     }
 
     pub(in crate::keyring) fn exists_no_follow(&self, name: &str) -> Result<bool, StoreError> {
