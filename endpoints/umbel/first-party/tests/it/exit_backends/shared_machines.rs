@@ -7,7 +7,8 @@
 //! - Third machine refuses to start with leftover local state, with another configuration digest,
 //!   or behind a real PostgreSQL v3 transaction-pooling proxy.
 //! - Journal head row throughput with 64 concurrent callers over the two instances recorded and
-//!   asserted `>= 300` journaled commands per second (section 5.3).
+//!   checked against the `>= 200` journaled commands per second CI floor; under the `>= 300` target
+//!   (section 5.3) it prints a CI warning instead (D243, #4390).
 
 use std::any::Any;
 use std::sync::Arc;
@@ -1109,9 +1110,21 @@ fn point5_shared_machines_hosted_flows_nonces_refusals_and_throughput() {
                     .map(|r| format!("{r:.1}"))
                     .collect::<Vec<_>>()
                     .join(", ");
+                // D243 as the owner decided on 2026-12-06 (#4390): 300 cmd/s is the target and
+                // 200 the CI floor. On shared CI runners identical code measures about 280 to 590
+                // cmd/s, so a best burst under 300 is the runner and only warns; under 200 is a
+                // real slowdown (before #4370 the bursts declined to 193) and fails.
+                // `println!`: the isolated-SoftHSM parent re-prints the child's stdout but keeps
+                // only `UMBEL_EXIT_BACKENDS_THROUGHPUT:` lines from stderr. The leading newline
+                // puts `::warning` at the start of a line for GitHub Actions.
+                if best < 300.0 {
+                    println!(
+                        "\n::warning title=Umbel exit throughput (#4390)::section 5.3 journal head-row throughput below 300 cmd/s: best of {BURSTS} bursts {best:.1} cmd/s ([{figures}], {timed_calls} calls each on {pg_version}, profile={profile})"
+                    );
+                }
                 assert!(
-                    best >= 300.0,
-                    "section 5.3 journal head-row throughput below 300 cmd/s: best of {BURSTS} bursts {best:.1} cmd/s ([{figures}], {timed_calls} calls each on {pg_version}, profile={profile})"
+                    best >= 200.0,
+                    "section 5.3 journal head-row throughput below the 200 cmd/s CI floor (target 300): best of {BURSTS} bursts {best:.1} cmd/s ([{figures}], {timed_calls} calls each on {pg_version}, profile={profile})"
                 );
 
                 // ── F. Phase 5 point 6: tasks across instances + TASK_LOST when runner dies ──
