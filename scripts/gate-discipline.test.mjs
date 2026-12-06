@@ -776,6 +776,258 @@ test('quarantine: reaching the JSX depth cap ends every open attempt at once (#4
 	assert.ok(process.hrtime.bigint() - started < 5_000_000_000n, 'the capped scan took over 5 s');
 });
 
+test('quarantine #4254: a `:` in a parameter list or a type body opens type parameters, not JSX', () => {
+	const later = "\nit.only('x', fn);\nconst c = '</Row>';";
+	assert.deepEqual(kinds(`interface X { map: <Row>(r: Row) => Row }${later}`), ['2:only']);
+	assert.deepEqual(kinds(`function g(cb: <Row>(r: Row) => Row) {}${later}`), ['2:only']);
+	assert.deepEqual(kinds(`function g(cb?: <Row>(r: Row) => Row) {}${later}`), ['2:only']);
+	assert.deepEqual(kinds(`const g = (cb: <Row>(r: Row) => Row) => 1;${later}`), ['2:only']);
+	assert.deepEqual(kinds(`class C { map: <Row>(r: Row) => Row = (r) => r }${later}`), ['2:only']);
+	// A ternary's `:`, and an object literal's, are still followed by JSX, whose text is blanked.
+	const hidden = "<B>it.only('hidden')</B>";
+	assert.deepEqual(kinds(`const a = (c ? x : ${hidden});\nit.only('b', fn);`), ['2:only']);
+	assert.deepEqual(kinds(`const a = c ? x : ${hidden};\nit.only('b', fn);`), ['2:only']);
+	assert.deepEqual(kinds(`const a = { k: ${hidden} };\nit.only('b', fn);`), ['2:only']);
+});
+
+test('quarantine #4254: an alias type-parameter group never reaches a later line', () => {
+	assert.deepEqual(
+		kinds("type Props<T> = { a: T }\nconst el: X<Y> = <p>see it.only( here</p>\nit('a', fn)\n"),
+		[]
+	);
+	assert.deepEqual(
+		kinds("type F<T = () => void> = <Row>(r: Row) => Row;\nit.only('x', fn);\nconst c = '</Row>';"),
+		['2:only']
+	);
+});
+
+test('quarantine #4254: a destructured name binds only in its own scope', () => {
+	const skip =
+		"const reason = 'slow';\ntest('a', async ({ isMobile }) => { test.skip(isMobile, reason); });";
+	assert.deepEqual(kinds(pw(`function g({ reason }) { return reason; }\n${skip}`)), []);
+	assert.deepEqual(kinds(pw('const { run } = c;\ntest.skip(title, run);')), ['3:skip']);
+	assert.deepEqual(kinds(pw('{ const { run } = c; }\ntest.skip(title, run);')), []);
+});
+
+test('quarantine #4254: only a whole parameter in a member or function list binds a name', () => {
+	const skip = "\ntest('a', async ({ isMobile }) => { test.skip(isMobile, reason); });";
+	const reason = "const reason = 'x';\n";
+	assert.deepEqual(kinds(pw(`${reason}const o = ci ? make({ reason }) : { a: 1 };${skip}`)), []);
+	assert.deepEqual(
+		kinds(pw(`${reason}switch (k) { case pick({ reason }): { break; } }${skip}`)),
+		[]
+	);
+	assert.deepEqual(kinds(pw(`${reason}const f = (o = { reason }) => o;${skip}`)), []);
+	assert.deepEqual(kinds(pw(`${reason}const f = (o: Array<[reason]>) => o;${skip}`)), []);
+	assert.deepEqual(
+		kinds(pw('class A {\n  define<T>(t: T, { run }) {\n    test.skip(t, run);\n  }\n}')),
+		['4:skip']
+	);
+});
+
+test('quarantine #4254: destructured names are read once per file', () => {
+	const params = Array.from(
+		{ length: 2000 },
+		(_, i) => `function f${i}(${'a, '.repeat(100)}{ b${i} }) {}`
+	);
+	const skips = Array.from({ length: 2000 }, () => 'test.skip(isMobile, reason);');
+	const started = process.hrtime.bigint();
+	assert.deepEqual(kinds(pw(`${params.join('\n')}\nconst reason = 'x';\n${skips.join('\n')}`)), []);
+	// About 15 s when each skip rebuilt the names.
+	assert.ok(process.hrtime.bigint() - started < 5_000_000_000n, 'reading the names took over 5 s');
+});
+
+const later4254 = "\nit.only('x', fn);\nconst s = '</Row>';\n";
+
+test('quarantine #4254 F1: a ternary in a class field is followed by JSX', () => {
+	assert.deepEqual(kinds("class C { view = ok ? a : <B>Don't stop</B>; } it.only('x', fn);"), [
+		'1:only',
+	]);
+	assert.deepEqual(
+		kinds("class A {\n  static icon = cond ? <a/> : <p>`</p>;\n}\nit.only('x', () => {});\n// `\n"),
+		['4:only']
+	);
+});
+
+test('quarantine #4254 F2: an alias type-parameter group nests deeper than three', () => {
+	assert.deepEqual(kinds(`type F<T extends A<B<C<D>>>> = <Row>(r: Row) => Row;${later4254}`), [
+		'2:only',
+	]);
+});
+
+test('quarantine #4254 F3: a blank line before a method does not hang the check', () => {
+	const code = `import { findSuppressions } from ${JSON.stringify(join(scripts, 'check-test-quarantine.mjs'))};
+console.log(JSON.stringify(findSuppressions(${JSON.stringify(pw('class C {\n\n register({run}) { test.skip(title, run); } }'))})));`;
+	const result = spawnSync(process.execPath, ['--input-type=module', '-e', code], {
+		encoding: 'utf8',
+		timeout: 10_000,
+	});
+	assert.equal(result.status, 0, `${result.signal ?? ''} ${result.stderr}`);
+	assert.deepEqual(JSON.parse(result.stdout), [{ line: 4, kind: 'skip' }]);
+});
+
+test('quarantine #4254 F4: a return annotation keeps the parameter in scope', () => {
+	assert.deepEqual(kinds(pw('function register({run}): void {\n test.skip(title, run);\n}')), [
+		'3:skip',
+	]);
+	assert.deepEqual(
+		kinds(pw('const o = {\n  define({ run }): void {\n    test.skip(t, run);\n  },\n};')),
+		['4:skip']
+	);
+});
+
+test('quarantine #4254 F5: an expression body or a brace-less loop body spans lines', () => {
+	assert.deepEqual(kinds(pw('for (const {run} of cases) if (enabled)\n test.skip(title, run);')), [
+		'3:skip',
+	]);
+	assert.deepEqual(kinds(pw('cases.forEach(({run}) => enabled &&\n test.skip(title, run));')), [
+		'3:skip',
+	]);
+	assert.deepEqual(
+		kinds(
+			pw(
+				'for (const { title, run } of cases)\n  test.describe(title, () => {\n    test.skip(title, run);\n  });'
+			)
+		),
+		['4:skip']
+	);
+});
+
+test('quarantine #4254 F6: a destructured var is seen past its loop', () => {
+	assert.deepEqual(
+		kinds(pw('function register(rows) { for (var {run} of rows) {} test.skip(title, run); }')),
+		['2:skip']
+	);
+});
+
+test('quarantine #4254 F7: a function above a declaration may use it', () => {
+	assert.deepEqual(
+		kinds(pw('function register() { test.skip(title, run); }\nconst {run} = row;\nregister();')),
+		['2:skip']
+	);
+});
+
+test('quarantine #4254 F8: a comparison in a default does not hide the next parameter', () => {
+	assert.deepEqual(
+		kinds(pw('const register = (enabled = n > 0, {run}) => { test.skip(title, run); };')),
+		['2:skip']
+	);
+});
+
+test('quarantine #4254 F9: a private method binds its parameters', () => {
+	assert.deepEqual(kinds(pw('class C { #register({run}) { test.skip(title, run); } }')), [
+		'2:skip',
+	]);
+});
+
+test('quarantine #4254 F10: an earlier interface member does not end the type body', () => {
+	assert.deepEqual(kinds(`interface I { id: string; map: <Row>(r: Row) => Row }${later4254}`), [
+		'2:only',
+	]);
+});
+
+test('quarantine #4254 F11: an earlier parameter default does not make a type annotation JSX', () => {
+	assert.deepEqual(
+		kinds(`function g(active = ci ? on : off, cb: <Row>(r: Row) => Row) {}${later4254}`),
+		['2:only']
+	);
+});
+
+test('quarantine #4254 F12: an interface with a default type argument has a type body', () => {
+	assert.deepEqual(kinds(`interface I<T = string> { map: <Row>(r: Row) => Row }${later4254}`), [
+		'2:only',
+	]);
+});
+
+test('test changes #4254 F13: a new .ts file reads no JSX', () => {
+	const { root, git, commit } = history({ 'src/a.test.ts': SUITE }, {});
+	writeFileSync(
+		join(root, 'src/b.test.ts'),
+		"const x = <Row>y;\nit.skip('a', fn);\nconst s = '</Row>';\n"
+	);
+	git('add', '-A');
+	commit('add');
+	const result = run('report-test-changes.mjs', root, '--base', 'main', '--head', 'work', '--json');
+	assert.equal(result.status, 0, result.stderr);
+	assert.deepEqual(
+		JSON.parse(result.stdout).findings.map(({ file, kind }) => `${kind} ${file}`),
+		['skip-added src/b.test.ts']
+	);
+});
+
+test('test changes #4254 F14: a renamed file reads its old text by its old name', () => {
+	const js = LANGUAGES.find(({ name }) => name === 'JavaScript');
+	const before = "const el = <p>it.skip('a', fn)</p>;\n";
+	const after = "it.skip('a', fn);\n";
+	const { findings } = compareTestFile('a.test.ts', js, before, after, undefined, 'a.test.tsx');
+	assert.deepEqual(
+		findings.map(({ kind }) => kind),
+		['skip-added']
+	);
+});
+
+test('quarantine #4254 F24: an alias type-parameter group is read in masked code, at any depth', () => {
+	const u = "\nit.only('a', fn);\nconst s = '</U>';\n";
+	assert.deepEqual(
+		kinds(`type Handler<T = unknown, // event -> payload\n  R = void> = <U>(x: U) => R;${u}`),
+		['3:only']
+	);
+	assert.deepEqual(kinds(`type F<T extends '<'> = <U>(x: U) => U;${u}`), ['2:only']);
+	assert.deepEqual(
+		kinds(`type F<T extends A<A<A<A<A<A<A<A<A<A<B>>>>>>>>>>> = <U>(x: U) => U;${u}`),
+		['2:only']
+	);
+});
+
+test('quarantine #4254 F25: an object key named class opens no class body', () => {
+	assert.deepEqual(
+		kinds(
+			"const o = { class: k, y: { a: <p>press ` key</p> } };\nit.only('a', fn);\nconst s = `x`;\nconst r = 'a`b';\n"
+		),
+		['2:only']
+	);
+});
+
+test('quarantine #4254 F26: a type parameter default is no initializer', () => {
+	const u = "\nit.only('a', fn);\nconst s = '</U>';\n";
+	assert.deepEqual(kinds(`interface I { m<T = string>(x: T): <U>(u: U) => U }${u}`), ['2:only']);
+	assert.deepEqual(kinds(`type T = { <V = 1>(v: V): <U>(u: U) => U }${u}`), ['2:only']);
+});
+
+test('quarantine #4254 F28: a comparison before a ternary leaves the ternary JSX', () => {
+	assert.deepEqual(
+		kinds(
+			"const x = (c ? d > e : <p>see /* here</p>);\nit.only('a', () => {});\nconst y = <p>end */</p>;\n"
+		),
+		['2:only']
+	);
+	assert.deepEqual(kinds("const x = (c ? d > e : <p>it.only('z')</p>);\n"), []);
+	assert.deepEqual(kinds("const x = (a >= b ? d >> 1 : <p>it.only('z')</p>);\n"), []);
+	assert.deepEqual(kinds("const x = (a => b, c ? d > e : <p>it.only('z')</p>);\n"), []);
+});
+
+test('quarantine #4254 F27: arrows in an alias type-parameter group do not backtrack', () => {
+	const started = process.hrtime.bigint();
+	kinds(`type X<${'A<'.repeat(8)}${'(a) => '.repeat(35)}\nconst el = <p>x</p>;\n`);
+	kinds(`type X<<<<<<<<<${'=>'.repeat(40)}x\nconst el = <p>x</p>;\n`);
+	// Tens of seconds when `=>` and a lone `=` overlapped.
+	assert.ok(process.hrtime.bigint() - started < 2_000_000_000n, 'the alias pattern took over 2 s');
+});
+
+test('quarantine #4254 F23: a stray closing bracket leaves every name in scope', () => {
+	assert.deepEqual(
+		kinds(pw('function f({ title, run }) {\n  const r = a) ;\n  test.skip(title, run);\n}')),
+		['4:skip']
+	);
+});
+
+test('test changes #4254: a .ts file reads no JSX, as the check does', () => {
+	const javascript = LANGUAGES.find(({ name }) => name === 'JavaScript');
+	const text = "const x = <Row>y;\nit.only('a', fn);\nconst s = '</Row>';\n";
+	assert.equal(javascript.measure(text, 'a.test.ts').unconditional, 1);
+	assert.equal(javascript.measure(text, 'a.test.tsx').unconditional, 0);
+});
+
 test('test changes: a scan the check cannot finish is no unconditional skip (#4079 F22)', () => {
 	const javascript = LANGUAGES.find(({ name }) => name === 'JavaScript');
 	assert.equal(javascript.measure("const t = `open;\nit.skip('a', fn);\n").unconditional, 0);

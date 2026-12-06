@@ -164,7 +164,8 @@ export const LANGUAGES = [
 	{
 		name: 'JavaScript',
 		owns: (file) => TEST_FILE.test(file),
-		measure(text) {
+		// `file` reads JSX as the check does: not in `.ts`, `.mts` or `.cts` (#4254).
+		measure(text, file = '') {
 			const code = maskSource(text);
 			const { tests, skips, prefixed } = countJsTests(code);
 			return {
@@ -177,7 +178,9 @@ export const LANGUAGES = [
 				skips,
 				// An `unread` entry is a scan the check could not finish, not a skip.
 				unconditional:
-					findSuppressions(text).filter((entry) => entry.kind !== 'unread').length + prefixed,
+					findSuppressions(text, { jsx: !/\.[cm]?ts$/.test(file) }).filter(
+						(entry) => entry.kind !== 'unread'
+					).length + prefixed,
 				exact: count(code, EXACT),
 				loose: count(code, LOOSE),
 			};
@@ -323,9 +326,17 @@ const quote = (lines, pattern) =>
 	lines.filter((entry) => pattern.test(entry.text)).slice(0, MAX_QUOTED);
 
 /** The findings for one changed file: what it lost, given its text before and after. */
-export function compareTestFile(file, language, before, after, diff = { removed: [], added: [] }) {
-	const old = language.measure(before);
-	const now = after === undefined ? undefined : language.measure(after);
+export function compareTestFile(
+	file,
+	language,
+	before,
+	after,
+	diff = { removed: [], added: [] },
+	from = file
+) {
+	// A renamed file's old text is read as its old name's language (`.tsx` to `.ts`).
+	const old = language.measure(before, from);
+	const now = after === undefined ? undefined : language.measure(after, file);
 	const units = language.units ?? 'tests';
 	if (now === undefined)
 		return {
@@ -468,7 +479,7 @@ export function reportTestChanges({
 				// unconditional skip in one is a finding, since that test has never run; a
 				// conditional one (`importorskip`, `skipIf`) runs where its condition holds.
 				if (after === undefined) continue;
-				const measures = { after: language.measure(after) };
+				const measures = { after: language.measure(after, to) };
 				tally(language.name, measures);
 				const born = measures.after.unconditional ?? measures.after.skips;
 				if (born > 0)
@@ -485,7 +496,7 @@ export function reportTestChanges({
 				continue;
 			}
 			const diff = after === undefined ? undefined : diffLines(git, mergeBase, head, change);
-			const result = compareTestFile(to, language, before, after, diff);
+			const result = compareTestFile(to, language, before, after, diff, from);
 			if (status === 'R' && from !== to)
 				for (const finding of result.findings) finding.file = `${from} → ${to}`;
 			findings.push(...result.findings);
