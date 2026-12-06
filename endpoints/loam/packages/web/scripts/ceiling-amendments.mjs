@@ -126,4 +126,17 @@ export const CEILING_AMENDMENTS = Object.freeze([
 		approval: 'https://github.com/lushly-dev/afd/pull/4340#issuecomment-7447775012',
 		approvedOn: '2026-12-05',
 	},
+	{
+		row: 'lateCopilotMinified',
+		from: 132_200,
+		to: 132_400,
+		measured: 132_282,
+		reason:
+			"#4363: a copilot read of document-export, document-link-list or palette-search is marked from the stored record of each document it names, and an attached document's writers taint its turn",
+		amendment:
+			'endpoints/loam/docs/phases/6-hosts/spec.md#147-amended-2026-12-05-app-written-titles-read-without-their-records-4363',
+		approvedBy: 'owner',
+		approval: 'https://github.com/lushly-dev/afd/pull/4380#issuecomment-7450998874',
+		approvedOn: '2026-12-05',
+	},
 ]);

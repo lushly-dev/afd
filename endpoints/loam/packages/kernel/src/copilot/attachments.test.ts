@@ -39,6 +39,7 @@ import {
 } from './attachments.js';
 import { COPILOT_TURN_TABLE } from './commands.js';
 import { createCopilotHost } from './host.js';
+import { APP_TAINT_TABLE } from './taint.js';
 import type { CopilotProviderV1, CopilotSessionV1, CopilotTurnV1 } from './types.js';
 
 const TEST: CopilotProviderV1 = { id: 'test', kind: 'test', model: 'scripted' };
@@ -242,6 +243,38 @@ describe('copilot-message-send attachments (#1508; 3.5, 5.1, 5.2, 5.3)', () => {
 		expect(turn.attach).toEqual([link]);
 		onlyInContent(provider.bodies, 'Quarterly memo', 'probe');
 		expect((await sessionOf(kernel, session)).taint.map((each) => each.source)).toEqual(['probe']);
+	});
+
+	it('taints an attached document from the app that wrote its title, and the mounts it holds (D200, #4363)', async () => {
+		const { kernel, store, workspace } = await setupDocuments({ hi: [{ text: 'Noted.' }] });
+		const project = data<{ id: string }>(await kernel.call('project-create', { name: 'Alpha' })).id;
+		expect((await kernel.call('scope-set', { project })).success).toBe(true);
+		const memo = data<DocumentRecordV1>(
+			await kernel.call('document-create', { type: 'probe-memo', title: 'Quarterly memo' })
+		);
+		await store.update('document', memo.id, { writers: { title: 'scribe' } } as never);
+		await store.create(APP_TAINT_TABLE, {
+			id: 'scribe~mailfix',
+			instance: 'scribe',
+			source: 'mailfix',
+			at: 1,
+		} as never);
+		const session = data<{ session: CopilotSessionV1 }>(
+			await kernel.call('copilot-session-start', {})
+		).session.id;
+		const link: ResourceLinkV1 = {
+			kind: 'document',
+			document: memo.id,
+			scope: { workspace, project },
+		};
+		const { turn } = data<{ turn: CopilotTurnV1 }>(
+			await kernel.call('copilot-message-send', { session, text: 'script:hi', attach: [link] })
+		);
+		expect(turn.state).toBe('done');
+		expect((await sessionOf(kernel, session)).taint.map((each) => each.source).sort()).toEqual([
+			'mailfix',
+			'probe',
+		]);
 	});
 
 	it('attaches a mounted app link, taints from Mail, lowers outside mutations and other mounts, and keeps per-part mail mutations in policy', async () => {

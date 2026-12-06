@@ -265,17 +265,22 @@ export function createTaint(deps: TaintDeps): Taint {
 	): Promise<string[]> {
 		const data = (result as { data?: unknown }).data;
 		if (!isRecord(data)) return [];
-		// An export's envelope gives a document's title and tags without its record, which names who wrote them.
-		const exported =
-			name === 'document-export'
-				? await store.get<{ writers?: object }>(
-						'document',
-						(input as { document: string }).document
-					)
-				: undefined;
+		// Reads that give documents' titles or tags without their records (#4363): an export, a document's links and the
+		// palette. Each document their result names (`doc_` and twelve base-36 characters), or an export its input, is
+		// marked from its stored record, which names who wrote them; a link list's asked document with them, though its
+		// title is not given. The result was cut to what its caller may read.
+		const written = /^(document-(export|link-list)|palette-search)$/.test(name)
+			? await Promise.all(
+					[
+						...new Set(
+							JSON.stringify(name === 'document-export' ? input : data).match(/doc_\w{12}/g)
+						),
+					].map((id) => store.get<{ writers?: object }>('document', id))
+				)
+			: [];
 		const apps = [
 			...(deps.appWordsOf?.(name, input, data) ?? []),
-			...Object.values(exported?.writers ?? {}),
+			...written.flatMap((row) => Object.values(row?.writers ?? {})),
 		].filter((app): app is string => typeof app === 'string' && app !== '');
 		return (await Promise.all([...new Set(apps)].map(heldBy))).flat();
 	}
