@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import dataclasses
 import logging
 from collections.abc import (
@@ -146,13 +145,11 @@ from afd.server.confirmations import (
     bind_confirmation_channel,
 )
 from afd.server.context_fields import (
-    AFD_CONTEXT_FIELDS_META_KEY,
     JOURNALED_CONTEXT_FIELDS,
     ContextField,
     apply_context_fields,
     check_context_fields,
     context_field_values,
-    describe_context_fields,
 )
 from afd.server.context_hook import (
     ContextHook,
@@ -216,15 +213,11 @@ from afd.server.resources import (
     ResourcesOption,
     create_resource_service,
 )
-from afd.server.sdk_internals import lowlevel_server
+from afd.server.sdk_advertise import advertise_context_fields, advertise_fixed_tools_list
 from afd.server.sdk_server import CURRENT_REQUEST, create_sdk_server
-from afd.server.session_context import (
-    SessionContextState,
-    is_modern_protocol,
-)
+from afd.server.session_context import SessionContextState
 from afd.server.skills import SkillCatalog
 from afd.server.tasks import (
-    TASKS_EXTENSION_ID,
     TaskOptions,
     TaskStore,
     assert_valid_task_commands,
@@ -1350,97 +1343,16 @@ class MCPServer:
             # The shared FastMCP registry stays complete; tools/list filters per session.
 
     def _advertise_fixed_tools_list(self) -> None:
-        """Report ``capabilities.tools.listChanged`` as false, as the spec says (H6).
-
-        No AFD server sends ``notifications/tools/list_changed``, but the SDK derives the flag
-        from the methods it serves (``subscriptions/listen`` on 2026-07-28), which would
-        promise a notification that never comes.
-        """
-        lowlevel = lowlevel_server(self._mcp_server)
-        if lowlevel is None:
-            return
-        # SDK internal GET_CAPABILITIES (afd.server.sdk_internals).
-        get_capabilities = getattr(lowlevel, "get_capabilities", None)
-        if get_capabilities is None or getattr(lowlevel, "_afd_fixed_tools_list", False):
-            return
-
-        def fixed(*args: Any, **kwargs: Any) -> Any:
-            capabilities = get_capabilities(*args, **kwargs)
-            updates: dict[str, Any] = {}
-            if capabilities.tools is not None:
-                updates["tools"] = capabilities.tools.model_copy(update={"list_changed": False})
-            if capabilities.prompts is not None:
-                updates["prompts"] = None
-            if capabilities.resources is not None:
-                updates["resources"] = capabilities.resources.model_copy(
-                    update={"subscribe": False, "list_changed": False}
-                )
-            if updates:
-                capabilities = capabilities.model_copy(update=updates)
-            req_ctx = _CURRENT_REQUEST.get()
-            protocol_version = kwargs.get("protocol_version")
-            if protocol_version is None and req_ctx is not None:
-                protocol_version = getattr(req_ctx, "protocol_version", None)
-            if is_modern_protocol(protocol_version) and self._task_runtime.declares_tasks_for(
-                req_ctx
-            ):
-                exts = dict(capabilities.extensions or {})
-                exts[TASKS_EXTENSION_ID] = {}
-                capabilities = capabilities.model_copy(update={"extensions": exts})
-            elif capabilities.extensions and TASKS_EXTENSION_ID in capabilities.extensions:
-                exts = {
-                    key: value
-                    for key, value in capabilities.extensions.items()
-                    if key != TASKS_EXTENSION_ID
-                }
-                capabilities = capabilities.model_copy(update={"extensions": exts or None})
-            return capabilities
-
-        lowlevel.get_capabilities = fixed
-        lowlevel._afd_fixed_tools_list = True
+        """Report ``capabilities.tools.listChanged`` as false (see ``afd.server.sdk_advertise``)."""
+        advertise_fixed_tools_list(self._mcp_server, self._task_runtime.declares_tasks_for)
 
     def _server_contract(self, request_context: Any) -> dict[str, Any]:
         """Compute ``_meta["dev.afd/contract"]`` for ``request_context`` (#1927)."""
         return build_instance_contract(self, request_context)
 
     def _advertise_context_fields(self) -> None:
-        """List the declared context fields in ``server/discover`` (``spec/context-fields.md``).
-
-        The SDK answers ``server/discover`` with the low-level server's registered handler
-        (by default ``Server._handle_discover``, derived from server state per request). This
-        wraps that entry, through the SDK's own ``get_request_handler`` and
-        ``add_request_handler``, and adds ``_meta["dev.afd/context-fields"]`` to its result.
-        ``tests/test_context_fields_mcp.py`` fails if an SDK upgrade serves discover another way.
-        """
-        if not self.config.context_fields:
-            return
-        lowlevel = lowlevel_server(self._mcp_server)
-        if lowlevel is None:
-            return
-        get_handler = getattr(lowlevel, "get_request_handler", None)
-        entry = get_handler("server/discover") if get_handler is not None else None
-        if entry is None or getattr(lowlevel, "_afd_context_fields_discover", False):
-            return
-        described = describe_context_fields(self.config.context_fields)
-        discover = entry.handler
-
-        async def discover_with_fields(ctx: Any, params: Any) -> Any:
-            result = await discover(ctx, params)
-            # A copy per answer, so a response never aliases the server's description.
-            listed = {AFD_CONTEXT_FIELDS_META_KEY: copy.deepcopy(described)}
-            if isinstance(result, BaseModel):
-                meta = getattr(result, "meta", None)
-                return result.model_copy(update={"meta": {**(meta or {}), **listed}})
-            if isinstance(result, Mapping):
-                meta = result.get("_meta")
-                return {
-                    **result,
-                    "_meta": {**(meta if isinstance(meta, Mapping) else {}), **listed},
-                }
-            return result
-
-        lowlevel.add_request_handler("server/discover", entry.params_type, discover_with_fields)
-        lowlevel._afd_context_fields_discover = True
+        """List the declared context fields in ``server/discover`` (``spec/context-fields.md``)."""
+        advertise_context_fields(self._mcp_server, self.config.context_fields)
 
     async def _call_sdk_tool(self, name: str, arguments: Any, afd_ctx: Any) -> Any:
         """Answer the SDK's ``tools/call`` for ``name``: every tool name, listed or not.

@@ -485,6 +485,224 @@ class TestValidateCommand:
         assert captured["options"].suppressions == ["missing-context"]
         assert captured["options"].strict is True
 
+    def test_validate_surface_reports_findings_as_text_and_json(self, runner, temp_state_file):
+        """The surface report prints every finding: verbose text, and the JSON payload."""
+        from afd.cli.surface_skills import SkillCatalogCheck
+        from afd.testing.surface.skill_limits import SkillLimitFinding
+
+        transport = MagicMock()
+        transport.connect = AsyncMock()
+        transport.disconnect = AsyncMock()
+        transport.list_tools = AsyncMock(
+            return_value=[
+                ToolInfo(
+                    name="user-create",
+                    description="Create a user account",
+                    input_schema={"type": "object", "properties": {}},
+                ),
+            ]
+        )
+
+        def _finding(rule, severity, message, *, suppressed=False):
+            return SimpleNamespace(
+                rule=rule,
+                severity=severity,
+                message=message,
+                commands=["user-create"],
+                suggestion=f"fix {rule}",
+                suppressed=suppressed,
+                evidence={"rule": rule},
+            )
+
+        surface = SimpleNamespace(
+            valid=True,
+            findings=[
+                _finding("naming-convention", "warning", "name is odd"),
+                _finding("missing-context", "info", "no context"),
+                _finding("hidden-rule", "warning", "suppressed one", suppressed=True),
+            ],
+            summary=SimpleNamespace(
+                command_count=1,
+                error_count=0,
+                warning_count=1,
+                info_count=1,
+                suppressed_count=1,
+                rules_evaluated=["naming-convention"],
+                duration_ms=1.0,
+            ),
+        )
+        skills = SkillCatalogCheck(
+            skill_count=2,
+            findings=[
+                SkillLimitFinding(
+                    rule="claude-code-file-size",
+                    severity="warning",
+                    skill="big",
+                    source="skills/list",
+                    message="big is too large",
+                    suggestion="split big",
+                    evidence={"bytes": 150000},
+                    file="references/api.md",
+                ),
+            ],
+        )
+
+        async def _skills(_transport, _suppress=()):
+            return skills
+
+        def _run(args):
+            with (
+                patch.object(_cli_main_module, "_get_transport", return_value=transport),
+                patch.object(_cli_main_module, "validate_command_surface", return_value=surface),
+                patch("afd.cli.surface_skills.check_skill_catalog", side_effect=_skills),
+            ):
+                return runner.invoke(cli, args)
+
+        text = _run(["validate", "--surface", "--verbose", "-s", "mock"])
+        assert text.exit_code == 0, text.output
+        for line in (
+            "Surface validation analyzed 1 commands",
+            "1 warning finding(s)",
+            "[warning] naming-convention: name is odd",
+            "Commands: user-create",
+            "Fix: fix naming-convention",
+            'Evidence: {"rule": "naming-convention"}',
+            "1 info finding(s)",
+            "[info] missing-context: no context",
+            "Skill catalog: 2 skill(s) checked against Claude Code's limits",
+            "1 skill warning finding(s)",
+            "[warning] claude-code-file-size: big is too large",
+            "Fix: split big",
+            'Evidence: {"bytes": 150000}',
+            "1 finding(s) suppressed",
+            "Surface validation passed with warnings",
+        ):
+            assert line in text.output, line
+        assert "suppressed one" not in text.output
+
+        strict = _run(["validate", "--surface", "--strict", "-s", "mock"])
+        assert strict.exit_code == 1, strict.output
+        assert "Surface validation failed" in strict.output
+
+        as_json = _run(["--json", "validate", "--surface", "-s", "mock"])
+        assert as_json.exit_code == 0, as_json.output
+        payload = json.loads(as_json.output)
+        assert payload["valid"] is True
+        assert payload["warnings"] == []
+        assert [f["rule"] for f in payload["findings"]] == [
+            "naming-convention",
+            "missing-context",
+            "hidden-rule",
+        ]
+        assert payload["summary"] == {
+            "commandCount": 1,
+            "errorCount": 0,
+            "warningCount": 2,
+            "infoCount": 1,
+            "suppressedCount": 1,
+            "rulesEvaluated": ["naming-convention"],
+            "durationMs": 1.0,
+        }
+        assert payload["skills"] == {
+            "findings": [
+                {
+                    "rule": "claude-code-file-size",
+                    "severity": "warning",
+                    "skill": "big",
+                    "file": "references/api.md",
+                    "source": "skills/list",
+                    "message": "big is too large",
+                    "suggestion": "split big",
+                    "suppressed": False,
+                    "evidence": {"bytes": 150000},
+                }
+            ],
+            "skillCount": 2,
+        }
+
+    def test_validate_surface_reports_warnings_and_error_findings(self, runner, temp_state_file):
+        """Source and skill-catalog warnings, and an error finding, in text and in JSON."""
+        from afd.cli.surface_skills import SkillCatalogCheck
+
+        transport = MagicMock()
+        transport.connect = AsyncMock()
+        transport.disconnect = AsyncMock()
+
+        error = SimpleNamespace(
+            rule="schema-conflict",
+            severity="error",
+            message="schemas disagree",
+            commands=["user-create", "user-update"],
+            suggestion="align the schemas",
+            suppressed=False,
+            evidence={"field": "id"},
+        )
+        surface = SimpleNamespace(
+            valid=False,
+            findings=[error],
+            summary=SimpleNamespace(
+                command_count=2,
+                error_count=1,
+                warning_count=0,
+                info_count=0,
+                suppressed_count=0,
+                rules_evaluated=["schema-conflict"],
+                duration_ms=2.0,
+            ),
+        )
+        skills = SkillCatalogCheck(warning="skills/list could not be read")
+
+        async def _load(_transport):
+            return [{"name": "user-create"}], [], ["afd-schema fell back to tools/list"]
+
+        async def _skills(_transport, _suppress=()):
+            return skills
+
+        def _run(args):
+            with (
+                patch.object(_cli_main_module, "_get_transport", return_value=transport),
+                patch.object(_cli_main_module, "_load_surface_commands", side_effect=_load),
+                patch.object(_cli_main_module, "validate_command_surface", return_value=surface),
+                patch("afd.cli.surface_skills.check_skill_catalog", side_effect=_skills),
+            ):
+                return runner.invoke(cli, args)
+
+        text = _run(["validate", "--surface", "-s", "mock"])
+        assert text.exit_code == 1, text.output
+        for line in (
+            "afd-schema fell back to tools/list",
+            "Surface validation analyzed 2 commands",
+            "1 error finding(s)",
+            "[error] schema-conflict: schemas disagree",
+            "skills/list could not be read",
+            "Surface validation failed",
+        ):
+            assert line in text.output, line
+        assert "Fix: align the schemas" not in text.output
+        assert "Skill catalog:" not in text.output
+
+        as_json = _run(["--json", "validate", "--surface", "-s", "mock"])
+        assert as_json.exit_code == 1, as_json.output
+        payload = json.loads(as_json.output)
+        assert payload["valid"] is False
+        assert payload["warnings"] == [
+            "afd-schema fell back to tools/list",
+            "skills/list could not be read",
+        ]
+        assert payload["findings"] == [
+            {
+                "rule": "schema-conflict",
+                "severity": "error",
+                "message": "schemas disagree",
+                "commands": ["user-create", "user-update"],
+                "suggestion": "align the schemas",
+                "suppressed": False,
+                "evidence": {"field": "id"},
+            }
+        ]
+        assert payload["summary"]["warningCount"] == 1
+        assert payload["skills"] == {"findings": [], "warning": "skills/list could not be read"}
+
 
 # ==============================================================================
 # Output Formatting Tests
