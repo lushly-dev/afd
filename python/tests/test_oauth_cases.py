@@ -1,4 +1,4 @@
-"""Conformance tests loading every section of ``spec/authorization-client.json``
+"""Conformance tests loading every section of ``spec/vectors/authorization-client.json``
 (``spec/authorization.md``, M9).
 
 Mirrors ``packages/cli/src/oauth-cases.test.ts``.
@@ -23,7 +23,7 @@ from afd.cli.oauth_protocol import (
     same_origin,
 )
 
-CASES_PATH = Path(__file__).resolve().parents[2] / "spec" / "authorization-client.json"
+CASES_PATH = Path(__file__).resolve().parents[2] / "spec" / "vectors" / "authorization-client.json"
 CASES: dict[str, Any] = json.loads(CASES_PATH.read_text(encoding="utf-8"))
 
 EXPECTED_SECTIONS = [

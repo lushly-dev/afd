@@ -11,7 +11,7 @@ import { nodeGetCommand } from './get.js';
 import { nodesGraphCommand } from './graph.js';
 import { nodeUpdateCommand } from './update.js';
 
-describe('nodes.graph command', () => {
+describe('violet-node-graph command', () => {
 	let db: ReturnType<typeof createMemoryDatabase>;
 	let context: CommandContext;
 
@@ -208,7 +208,7 @@ describe('nodes.graph command', () => {
 		expect(node(data, 'vscode').subtractedTokens).toBeUndefined();
 	});
 
-	it('gives node.get the same operations as the graph lists (#115)', async () => {
+	it('gives violet-node-get the same operations as the graph lists (#115)', async () => {
 		const data = await run({ includeOperations: true });
 		for (const entry of data.nodes) {
 			const result = await nodeGetCommand.handler(
@@ -337,7 +337,7 @@ describe('nodes.graph command', () => {
 		expect(result.error?.code).toBe('NODE_NOT_FOUND');
 	});
 
-	it('omits node.list from deleted-root suggestions on all 7 omitted-rootId commands when caller lacks nodes:read', async () => {
+	it('omits violet-node-list from deleted-root suggestions on all 7 omitted-rootId commands when caller lacks nodes:read', async () => {
 		const { initializeCore, registry } = await import('../../index.js');
 		initializeCore();
 		const localDb = createMemoryDatabase();
@@ -346,8 +346,8 @@ describe('nodes.graph command', () => {
 			actor: 'root',
 			scope: { key: 'root', node: null, scopes: ['*'] },
 		};
-		await registry.execute('node.create', { id: 'client-a', name: 'A' }, rootCtx);
-		await registry.execute('node.delete', { id: 'client-a', force: true }, rootCtx);
+		await registry.execute('violet-node-create', { id: 'client-a', name: 'A' }, rootCtx);
+		await registry.execute('violet-node-delete', { id: 'client-a', force: true }, rootCtx);
 
 		const tokensOnly = { key: 'k-tok', node: 'client-a', scopes: ['tokens:read'] };
 		const analyzeOnly = {
@@ -357,13 +357,13 @@ describe('nodes.graph command', () => {
 		};
 
 		for (const [cmd, scope] of [
-			['nodes.graph', tokensOnly],
-			['tokens.matrix', tokensOnly],
-			['tokens.catalog', tokensOnly],
-			['analyze.health', analyzeOnly],
-			['analyze.violations', analyzeOnly],
-			['analyze.trends', analyzeOnly],
-			['analyze.snapshot', analyzeOnly],
+			['violet-node-graph', tokensOnly],
+			['violet-token-matrix', tokensOnly],
+			['violet-token-catalog', tokensOnly],
+			['violet-analyze-health', analyzeOnly],
+			['violet-analyze-violations', analyzeOnly],
+			['violet-analyze-trends', analyzeOnly],
+			['violet-analyze-snapshot', analyzeOnly],
 		] as const) {
 			const res = await registry.execute(cmd, {}, { db: localDb, actor: scope.key, scope });
 			expect({ cmd, success: res.success, code: res.error?.code }).toEqual({
@@ -371,7 +371,7 @@ describe('nodes.graph command', () => {
 				success: false,
 				code: 'NODE_NOT_FOUND',
 			});
-			expect(res.error?.suggestion).not.toContain('node.list');
+			expect(res.error?.suggestion).not.toContain('violet-node-list');
 		}
 	});
 });

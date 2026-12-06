@@ -146,6 +146,147 @@ describe('isUntriaged', () => {
 	});
 });
 
+describe('breaking issues', () => {
+	const planned = ['status:planned', 'execution:bounded', 'breaking'];
+	const issue = (number, parent) => ({
+		number,
+		labels: planned,
+		assigned: false,
+		createdAt: '2030-01-01T00:00:00Z',
+		parent,
+	});
+	const windows = (entry) => ({
+		schemaVersion: 1,
+		minimumGapDays: 56,
+		units: { 'afd-npm': { lastMajor: { version: '3.0.0', date: '2026-11-29' }, ...entry } },
+	});
+	const reasons = (issues, file) =>
+		dispatchOrder(issues, DEFINITIONS, new Set(), file).held.map((h) => [h.number, h.reasons]);
+
+	it('accepts the label set: breaking is a planned issue like any other', () => {
+		assert.deepEqual(issueViolations({ labels: planned, assigned: false }, DEFINITIONS), []);
+	});
+
+	it("holds a breaking issue under its unit's epic while the window is closed, naming the day", () => {
+		assert.deepEqual(reasons([issue(1, 4321)], windows({ epic: 4321 })), [
+			[1, ["breaking: afd-npm's major window is closed; it may open from 2027-01-24"]],
+		]);
+	});
+
+	it('lists it once the window that names the epic is open', () => {
+		const open = windows({ epic: 4321, open: { major: 4, epic: 4321 } });
+		const { dispatchable, held } = dispatchOrder([issue(1, 4321)], DEFINITIONS, new Set(), open);
+		assert.deepEqual(
+			dispatchable.map((i) => i.number),
+			[1]
+		);
+		assert.deepEqual(held, []);
+		// Another unit's issue, or one with no epic for it, still waits.
+		assert.deepEqual(reasons([issue(2, 99)], open), [
+			[
+				2,
+				[
+					"breaking: file it under its unit's next-major epic (units.<unit>.epic in scripts/release/major-windows.json)",
+				],
+			],
+		]);
+	});
+
+	it('holds a breaking issue with no parent, or with no window file to read, failing closed', () => {
+		assert.match(reasons([issue(3, null)], windows({ epic: 4321 }))[0][1][0], /file it under/);
+		assert.deepEqual(reasons([issue(4, 4321)], null), [
+			[
+				4,
+				[
+					'breaking: scripts/release/major-windows.json cannot be read, so every breaking issue waits',
+				],
+			],
+		]);
+		// A unit with no last major gives no day: opening it is the owner's call.
+		const fresh = { schemaVersion: 1, minimumGapDays: 56, units: { specimen: { epic: 5 } } };
+		assert.deepEqual(reasons([issue(5, 5)], fresh), [
+			[5, ["breaking: specimen's major window is closed; opening it is the owner's decision"]],
+		]);
+	});
+
+	it('reads a file the release check would refuse without throwing, and never as open', () => {
+		const closed = /major window is closed|file it under|must name one/;
+		for (const file of [
+			{ units: [{ epic: 1, open: { epic: 1, major: 2 } }] },
+			{ units: { a: { epic: 1, open: { epic: true, major: 2 } } } },
+			{ units: { a: { epic: 1, open: { epic: 1, major: 0 } } } },
+			{ minimumGapDays: 1e9, units: { a: { epic: 1, lastMajor: { date: '2026-11-29' } } } },
+		])
+			assert.match(reasons([issue(1, 1)], file)[0][1][0], closed);
+		// A day that is not real, or not YYYY-MM-DD, gives no day to open from.
+		for (const date of ['2026-02-30', '20261201'])
+			assert.deepEqual(reasons([issue(1, 1)], { units: { a: { epic: 1, lastMajor: { date } } } }), [
+				[1, ["breaking: a's major window is closed; opening it is the owner's decision"]],
+			]);
+		// Two units naming one epic: which unit is the issue's would depend on key order.
+		assert.deepEqual(reasons([issue(1, 1)], { units: { a: { epic: 1 }, b: { epic: 1 } } }), [
+			[
+				1,
+				[
+					'breaking: #1 is the next-major epic of a and b; scripts/release/major-windows.json must name one',
+				],
+			],
+		]);
+	});
+
+	it('leaves an issue without the label alone, whatever its parent', () => {
+		const plain = { ...issue(6, 4321), labels: ['status:planned', 'execution:bounded'] };
+		assert.deepEqual(reasons([plain], null), []);
+	});
+
+	it('reads the parent from gh and the windows file through dispatch', () => {
+		const logs = [];
+		const gh = (args) =>
+			args[0] === 'issue'
+				? JSON.stringify([
+						{
+							number: 7,
+							title: 'Remove the old export',
+							state: 'OPEN',
+							labels: planned.map((name) => ({ name })),
+							assignees: [],
+							createdAt: '2030-01-01T00:00:00Z',
+							url: 'https://github.com/lushly-dev/afd/issues/7',
+							parent: { number: 4321, url: 'https://github.com/lushly-dev/afd/issues/4321' },
+						},
+						{
+							number: 8,
+							title: 'Under another repository epic of the same number',
+							state: 'OPEN',
+							labels: planned.map((name) => ({ name })),
+							assignees: [],
+							createdAt: '2030-01-01T00:00:00Z',
+							url: 'https://github.com/lushly-dev/afd/issues/8',
+							parent: { number: 4321, url: 'https://github.com/lushly-dev/lushly/issues/4321' },
+						},
+					])
+				: '[]';
+		const code = run(['dispatch'], {
+			gh,
+			log: (line) => logs.push(line),
+			windows: windows({ epic: 4321 }),
+		});
+		assert.equal(code, 0);
+		assert.match(logs.join('\n'), /held #7: breaking: afd-npm's major window is closed/);
+		// Another repository's epic is no parent here, so #8 waits to be filed under this one's.
+		assert.match(logs.join('\n'), /held #8: breaking: file it under its unit's next-major epic/);
+		// With the window open, #7 is listed and #8 still waits.
+		logs.length = 0;
+		run(['dispatch'], {
+			gh,
+			log: (line) => logs.push(line),
+			windows: windows({ epic: 4321, open: { major: 4, epic: 4321 } }),
+		});
+		assert.match(logs.join('\n'), /^#7 bounded/m);
+		assert.match(logs.join('\n'), /held #8: breaking: file it under/);
+	});
+});
+
 describe('dispatchOrder', () => {
 	const flat = (number, labels, { assigned = false, createdAt = '2030-01-01T09:00:00Z' } = {}) => ({
 		number,
@@ -232,7 +373,7 @@ describe('check', () => {
 		assert.equal(code, 1);
 		assert.ok(out.includes('status:planned without an execution profile'));
 		assert.deepEqual(calls, [
-			['issue', 'view', '5', '--json', 'number,title,state,labels,assignees,createdAt'],
+			['issue', 'view', '5', '--json', 'number,title,state,labels,assignees,createdAt,url,parent'],
 		]);
 	});
 

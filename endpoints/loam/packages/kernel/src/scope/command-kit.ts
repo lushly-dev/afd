@@ -7,6 +7,7 @@
 
 import type { CommandContext } from '@lushly-dev/afd-core';
 import type { defineCommandWithSchema, success } from '@lushly-dev/afd-server/define';
+import type { DocumentRecordV1 } from '@lushly-dev/loam-sdk';
 import type {
 	array,
 	boolean,
@@ -47,6 +48,12 @@ export interface DocumentKit {
 	readonly scopeKeyOf: typeof scopeKeyOf;
 	readonly storeRecordId: typeof storeRecordId;
 	readonly callNow: (context: CommandContext, clock?: { now(): number }) => number;
+	/** A document write's `updatedAt`, `updatedBy` and per-field app writers (phase 5's 5.3, D200). */
+	readonly stampOf: (
+		record: Pick<DocumentRecordV1, 'writers'>,
+		changes: Partial<DocumentRecordV1>,
+		context: CommandContext
+	) => Pick<DocumentRecordV1, 'updatedAt' | 'updatedBy' | 'writers'>;
 	readonly sameScope: (a: ScopeV1, b: ScopeV1) => boolean;
 	readonly table: string;
 	readonly maxBytes: number;

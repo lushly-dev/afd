@@ -18,6 +18,7 @@ import re
 from collections.abc import AsyncGenerator, AsyncIterator
 from typing import Any, TypeGuard
 
+from afd._token_auth import TokenProvider, token_auth
 from afd.core.sse import SseDecoder
 from afd.core.streaming import is_stream_chunk
 
@@ -153,6 +154,7 @@ async def stream_over_http(
     connect_timeout: float | None = None,
     read_timeout: float | None = None,
     max_event_bytes: int = DEFAULT_MAX_STREAM_EVENT_BYTES,
+    token_provider: TokenProvider | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     """POST ``args`` to ``url`` and yield its stream chunks (wire format, camelCase).
 
@@ -168,6 +170,8 @@ async def stream_over_http(
         read_timeout: Seconds the server may stay silent before the stream fails with
             ``CONNECTION_ERROR``; ``None`` for no limit.
         max_event_bytes: The largest event accepted.
+        token_provider: Sends its bearer token, asking again once after an HTTP 401
+            (``McpClientConfig.token_provider``).
 
     Cancellation and the deadline win over chunks already received: once either has
     happened, no further chunk is yielded, and a ``cancel`` set before the call sends
@@ -196,7 +200,8 @@ async def stream_over_http(
         try:
             async with (
                 httpx.AsyncClient(
-                    timeout=httpx.Timeout(read_timeout, connect=connect_timeout)
+                    timeout=httpx.Timeout(read_timeout, connect=connect_timeout),
+                    auth=None if token_provider is None else token_auth(token_provider, httpx.Auth),
                 ) as http,
                 http.stream("POST", url, json=args or {}, headers=request_headers) as response,
             ):

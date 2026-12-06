@@ -115,6 +115,23 @@ easier for agents; never defer for scope, length or complexity.
    contract (`spec/`), cross-language parity, release or publish tooling, CI policy
    or gate definitions; `risk:medium` for a shared package or contract with bounded
    impact. Risk describes the change, priority the problem.
+   **Would the change as described remove, rename or change the meaning of something a
+   consumer of a published unit can observe** (an export, a command, a wire field, a
+   peer range, a default)? Then it is `breaking`: add the label and attach it under
+   that unit's next-major epic, which `units.<unit>.epic` in
+   `scripts/release/major-windows.json` names (the unit that keeps its fragments:
+   `afd-npm`, or a track's `afd-python-changes`). `dispatch` holds it until the
+   owner opens that unit's window, and holds it too while its parent is
+   no unit's epic. With no epic yet, file one (type `Epic`, "Next major: <unit>")
+   and record its number there in a pull request; never write `open`, which is the
+   owner's. Where it has a compatible half (add the replacement, deprecate the old),
+   file that half as its own planned issue, not `breaking`, and leave the removal
+   under the epic. On a track below 1.0 (Python `afd`, Botcore, the
+   Rust crate, afd-cpp) a break is a minor and needs no window (#4148): don't label
+   it. An npm unit below 1.0 still can: a manifest break on a 0.x prerelease line
+   (`0.3.0-preview.8`) needs a `major`. A unit with no fragments of its own
+   (`umbel-first-party`) has no window to hold it: give the issue `needs:decision`
+   for the owner instead.
 5. **Which execution profile?** Planned issues get exactly one. Score 0 to 2 each:
    scope and integration breadth; ambiguity and novelty; consequence and
    reversibility; oracle weakness (2 only when the central failure could escape
@@ -165,9 +182,10 @@ claim or close the issue.
 
 Writes are labels, adding an assignee, one deferral comment, sub-issue links, and
 (in mutating modes) filing sub-issues under `#1387` for contradicted or due gate
-decisions via `scripts/triage-gate-decisions.mjs`.
-Opening and closing an epic belong to the session that activates or completes its
-plan ([epics](references/epics.md)), not to a triage pass. Triage never runs
+decisions via `scripts/triage-gate-decisions.mjs`, and a unit's next-major epic
+with its `units.<unit>.epic` line (question 4). Opening and closing any other epic
+belong to the session that activates or completes its plan
+([epics](references/epics.md)), not to a triage pass. Triage never runs
 anything, spawns sessions, closes issues, edits bodies or changes milestones, and
 never removes an assignee the owner set on themselves: they know something you
 don't. Name a required account or operator action, never a credential.

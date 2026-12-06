@@ -2,7 +2,8 @@ import type { AuditEvent } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
 import { failure, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
-import type { CommandDefinition } from '../registry.js';
+
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { auditKeySummary, auditKeyTarget, keyStoreOf } from './key-shared.js';
 import type { StoredApiKey } from './store.js';
 
@@ -23,12 +24,13 @@ type Output = z.infer<typeof OutputSchema>;
  * violet-key-revoke: mark a key revoked. The service refuses its next request. A revoked key stays
  * revoked; its replacement is a new key. Only the root key may call it.
  */
-export const keyRevokeCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const keyRevokeCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-key-revoke',
 	description:
 		'Revoke an API key so its next request is refused; a revoked key stays revoked (root key only)',
 	category: 'system',
 	mutation: true,
+	expose: VIOLET_EXPOSE,
 	access: 'root',
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
@@ -112,4 +114,4 @@ export const keyRevokeCommand: CommandDefinition<typeof InputSchema, Output> = {
 	},
 
 	examples: [{ description: 'Revoke a leaked key', input: { id: 'client-a-build' } }],
-};
+});

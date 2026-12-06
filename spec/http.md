@@ -96,6 +96,8 @@ Over stdio there is no HTTP request to read.
 TypeScript also serves AFD's own routes beside MCP: `/rpc`, `/batch` and `/stream`
 ([streaming](./streaming.md#surfaces)), and the deprecated MCP 2024-11-05 `/sse` and `/message`
 lane. They run the same exposure, confirmation, approval, scope and validation checks as MCP.
+The routes take the active context from the request's MCP session, or without one from
+`_meta["dev.afd/context"]` for that request only ([contexts](./contexts.md#the-active-context)).
 
 ## Error codes
 
@@ -106,7 +108,7 @@ The HTTP layer's codes are transport codes, outside the shared catalog
 
 ## Conformance
 
-[`http.json`](./http.json) holds the specification-authored vectors for rules H1 to H6 (headers,
+[`http.json`](./vectors/http.json) holds the specification-authored vectors for rules H1 to H6 (headers,
 `GET` → 405, Host/Origin checks, body size cap, and `instances`). Each language that claims the
 `http` profile loads and runs it:
 

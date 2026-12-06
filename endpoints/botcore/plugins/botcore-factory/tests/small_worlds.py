@@ -297,7 +297,7 @@ def domain(files: dict[str, bytes]) -> Domain:
     add("lane-resume", {"reason": "small worlds"})
     add("cell-attach", *({"branch": b, "thread": "thread-9"} for b in known))
     probe("cell-attach", {"branch": known[0], "thread": ""})
-    for command in ("lane-drop", "measure-approve"):
+    for command in ("lane-drop", "lane-prioritize", "measure-approve"):
         add(command, *({"branch": b, "reason": "small worlds"} for b in known))
         probe(command, {"branch": known[0], "reason": ""})
     # The live foreman's commands: with the session that takes the lease, another and none.
@@ -330,7 +330,8 @@ def domain(files: dict[str, bytes]) -> Domain:
         known[0],
     )
     probe("ejection-excuse", {**foreman, "branch": ejected, "reason": ""})
-    add("lane-drop", {"branch": known[0], "reason": "small worlds", "session": SESSIONS[1]})
+    for command in ("lane-drop", "lane-prioritize"):
+        add(command, {"branch": known[0], "reason": "small worlds", "session": SESSIONS[1]})
     add("foreman-handoff", *({"session": s} for s in SESSIONS))
     probe("foreman-handoff", {"session": ""})
     add("lane-host-list")
@@ -372,9 +373,15 @@ def domain(files: dict[str, bytes]) -> Domain:
         "lane-report": {"run": n["runs"], "compare": n["runs"]},
         "foreman-handoff": {"session": list(SESSIONS)},
     }
-    for command in ("lane-drop", "gate-allow", "ejection-excuse", "measure-approve"):
+    for command in (
+        "lane-drop",
+        "lane-prioritize",
+        "gate-allow",
+        "ejection-excuse",
+        "measure-approve",
+    ):
         fields[command] = {"branch": n["branches"], "reason": ["small worlds"]}
-    for command in ("lane-drop", "gate-allow", "ejection-excuse"):
+    for command in ("lane-drop", "lane-prioritize", "gate-allow", "ejection-excuse"):
         fields[command]["session"] = list(SESSIONS)
     fields["gate-allow"]["head"] = sorted({*n["heads"].values(), NO_HEAD})
     return Domain(actions, fields, probes)

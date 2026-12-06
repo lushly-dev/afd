@@ -12,6 +12,7 @@ import type { AgentMemberV1, ScopeV1 } from '../scope/records.js';
 import type { ContextField } from '../types.js';
 import type { AutonomyModeV1, Enforcement } from './enforce.js';
 import type { HealthReasonV1 } from './health.js';
+import type { TaintDeps } from './taint.js';
 import type {
 	AttachedContentV1,
 	CopilotConfirmationCardV1,
@@ -54,6 +55,8 @@ export interface CopilotDeps {
 		input: unknown,
 		result: CommandResult
 	): { whole: string[]; vouched: string[] };
+	/** The app instances whose own words a shell read's `data` gives back (T20, D200). Absent: none. */
+	appWordsOf?: TaintDeps['appWordsOf'];
 	/** The owning instance of an app's command. */
 	instanceOf(name: string): string | undefined;
 	/** The shell's name for a mounted instance's own tool, as its server names it (7.3's submit). Absent: none. */

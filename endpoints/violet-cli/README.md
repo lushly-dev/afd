@@ -41,7 +41,7 @@ A node ID defined in two directories fails with `NODE_ALREADY_EXISTS` and names 
 
 `--theme-map` is a JSON object mapping FenUI semantic names to color token IDs, e.g. `{ "surfacePanel": "color.bg" }`.
 
-Without `--from`, the CLI keeps nodes in a SQLite database (`~/.violet/violet.db`, or `--db <path>`), which needs the optional `better-sqlite3` package. `violet call <command>` runs any registered command by name, and `violet mcp start` starts the MCP server. `violet compare <a> <b> [c] [d]` puts two to four nodes side by side and prints the tokens that differ from the first, with how alike each pair is (`--all` for every token, `--category`, `--filter`). It runs `tokens.compare`; the older two-node `compare.nodes` is deprecated and will be removed in `@lushly-dev/violet-afd` 0.5.0.
+Without `--from`, the CLI keeps nodes in a SQLite database (`~/.violet/violet.db`, or `--db <path>`), which needs the optional `better-sqlite3` package. `violet call <command>` runs any registered command by name, and `violet mcp start` starts the MCP server. `violet compare <a> <b> [c] [d]` puts two to four nodes side by side and prints the tokens that differ from the first, with how alike each pair is (`--all` for every token, `--category`, `--filter`). It runs `violet-token-compare`; the older two-node `violet-node-compare` is deprecated and will be removed in `@lushly-dev/violet-afd` 0.5.0.
 
 ## A hosted service
 
@@ -49,7 +49,7 @@ Without `--from`, the CLI keeps nodes in a SQLite database (`~/.violet/violet.db
 
 ```bash
 export VIOLET_API_KEY=...   # a key with the scopes the command needs
-npx --no -- violet --service https://violet.example.com call import.tree -i "$(cat tree.json)"
+npx --no -- violet --service https://violet.example.com call violet-import-tree -i "$(cat tree.json)"
 npx --no -- violet --service https://violet.example.com token override --node-id brand-dark --token-id color.accent --value '#34D399'
 ```
 
@@ -63,7 +63,7 @@ A tree on a hosted Violet service changes by command, at once, with no pull requ
 violet cicd setup --templates record --node global-base
 ```
 
-This writes `.github/workflows/tokens-record.yml`. Daily at **05:23 UTC**, and on **Run workflow**, it sends `export.record` for the node to the service's command route and commits the result to the `violet-record` branch (made on the first run, never the default branch) under `violet-record/`, one `<node>.record.json` per node. A file holds the node's settings, every operation it stores in order with its author and time (subtracts, resets and copies too, which `export.tree` refuses), its constraints and the values it resolves to, so `git log -p violet-record` shows each day's changes and their effect on every descendant; changes between two runs share a commit, and the operations are those the tree still stores, so removals and earlier node settings stay in the service's audit log. A day with no change commits nothing. The service address must be `https://`, and the record branch must not be the repository's default branch. The record is for review and history; `import.tree` does not read it. It needs the `VIOLET_API_URL` variable and a `VIOLET_API_KEY` secret with the `export:read` scope; a key bound to a node records only that node's branch. It does not install the CLI.
+This writes `.github/workflows/tokens-record.yml`. Daily at **05:23 UTC**, and on **Run workflow**, it sends `violet-export-record` for the node to the service's command route and commits the result to the `violet-record` branch (made on the first run, never the default branch) under `violet-record/`, one `<node>.record.json` per node. A file holds the node's settings, every operation it stores in order with its author and time (subtracts, resets and copies too, which `violet-export-tree` refuses), its constraints and the values it resolves to, so `git log -p violet-record` shows each day's changes and their effect on every descendant; changes between two runs share a commit, and the operations are those the tree still stores, so removals and earlier node settings stay in the service's audit log. A day with no change commits nothing. The service address must be `https://`, and the record branch must not be the repository's default branch. The record is for review and history; `violet-import-tree` does not read it. It needs the `VIOLET_API_URL` variable and a `VIOLET_API_KEY` secret with the `export:read` scope; a key bound to a node records only that node's branch. It does not install the CLI.
 
 ## Daily rule-check snapshots
 
@@ -89,16 +89,16 @@ This writes `.github/workflows/tokens-snapshot.yml`. It runs `violet --db "$VIOL
 
 ### File-driven persistence
 
-`--from <dir>` builds a disposable in-memory database from DTCG files and is read-only, with one directory or several. Any mutating command (such as `token override`, `node create`, `constraints set`, `import`, `init`, or `demo seed`, whether invoked directly or via `call` / `mcp call`) fails with `MUTATION_REQUIRES_PERSISTENT_DATABASE` without modifying the files in `<dir>`. `violet --from <dir> snapshot` and `violet --from <dir> call analyze.snapshot` fail with `SNAPSHOT_REQUIRES_PERSISTENT_DATABASE`, including when `--db` is also supplied: `--from` takes precedence and creates a disposable in-memory database. Explicit `--memory` remains for testing and is not durable.
+`--from <dir>` builds a disposable in-memory database from DTCG files and is read-only, with one directory or several. Any mutating command (such as `token override`, `node create`, `constraints set`, `import`, `init`, or `demo seed`, whether invoked directly or via `call` / `mcp call`) fails with `MUTATION_REQUIRES_PERSISTENT_DATABASE` without modifying the files in `<dir>`. `violet --from <dir> snapshot` and `violet --from <dir> call violet-analyze-snapshot` fail with `SNAPSHOT_REQUIRES_PERSISTENT_DATABASE`, including when `--db` is also supplied: `--from` takes precedence and creates a disposable in-memory database. Explicit `--memory` remains for testing and is not durable.
 
-To seed a persistent database from files, build the `import.tree` input with one `{ name, content }` entry per DTCG file (`content` is the file's JSON text), then call it **without `--from`**. For example, in a fresh database:
+To seed a persistent database from files, build the `violet-import-tree` input with one `{ name, content }` entry per DTCG file (`content` is the file's JSON text), then call it **without `--from`**. For example, in a fresh database:
 
 ```bash
-violet --db /srv/violet/violet.db call import.tree -i '{"files":[{"name":"global-base.tokens.json","content":"{\"color\":{\"bg\":{\"$type\":\"color\",\"$value\":\"#FFFFFF\"}}}"}]}'
+violet --db /srv/violet/violet.db call violet-import-tree -i '{"files":[{"name":"global-base.tokens.json","content":"{\"color\":{\"bg\":{\"$type\":\"color\",\"$value\":\"#FFFFFF\"}}}"}]}'
 violet --db /srv/violet/violet.db snapshot --root global-base
 ```
 
-The database becomes the source for scheduled checks. Keep it current through normal Violet commands; changing the original files alone does not update it. `import.tree` creates nodes and is not a recurring sync operation.
+The database becomes the source for scheduled checks. Keep it current through normal Violet commands; changing the original files alone does not update it. `violet-import-tree` creates nodes and is not a recurring sync operation.
 
 ### Retention decision (#497)
 

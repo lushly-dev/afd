@@ -1,3 +1,4 @@
+import { claim, person, script } from "@lushly-dev/specimen/evidence";
 import { expect, userEvent, waitFor } from "@lushly-dev/specimen/test";
 import type { Meta, StoryObj } from "@lushly-dev/specimen/types";
 import {
@@ -282,4 +283,41 @@ export const PatternFieldInvalid: Story = {
     before: "",
   },
   render: (args: VioletTextAreaStoryArgs) => renderPatternField(args),
+};
+
+/** What a browser does when a person edits the native input: set its value, then fire the events. */
+function editNative(
+  input: HTMLInputElement | HTMLTextAreaElement,
+  value: string,
+  ...types: ("input" | "change")[]
+): void {
+  input.value = value;
+  for (const type of types) {
+    input.dispatchEvent(new Event(type, { bubbles: true, composed: type === "input" }));
+  }
+}
+
+/** The state contract (`component-state@1`): each edit announces on `input`, a commit on `change`, and a script's write is quiet. */
+export const State: Story = {
+  render: () => {
+    const form = document.createElement("form");
+    const field = document.createElement("violet-text-area") as VioletTextArea;
+    field.label = "Notes";
+    field.name = "notes";
+    form.append(field);
+    return form;
+  },
+  play: async ({ canvasElement }) => {
+    const field = canvasElement.querySelector("violet-text-area") as VioletTextArea;
+    const textarea = field.shadowRoot?.querySelector("textarea") as HTMLTextAreaElement;
+    await person(field, "value", () => editNative(textarea, "W", "input"));
+    // Leaving the field commits the edits since the last change.
+    await person(field, "value", () =>
+      textarea.dispatchEvent(new Event("change", { bubbles: true })),
+    );
+    await script(field, "value", "Water at dawn");
+    await claim(field, "state:value", "shows-the-value", () =>
+      expect(textarea.value).toBe("Water at dawn"),
+    );
+  },
 };

@@ -1,3 +1,4 @@
+import { claim, person, script } from "@lushly-dev/specimen/evidence";
 import { expect, userEvent, waitFor } from "@lushly-dev/specimen/test";
 import type { Meta, StoryObj } from "@lushly-dev/specimen/types";
 
@@ -167,5 +168,45 @@ export const DisabledSegmentTabStop: Story = {
 
     segments[0].disabled = false;
     await waitFor(() => expect(tabIndexes()).toEqual(["0", "-1", "-1"]));
+  },
+};
+
+/** The state contract (`component-state@1`): a person's choice announces `change` with its value, the chosen segment emits nothing, and a script's write is quiet. */
+export const State: Story = {
+  render: () => {
+    const form = document.createElement("form");
+    const control = document.createElement("violet-segmented-control") as VioletSegmentedControl;
+    control.label = "View";
+    control.name = "view";
+    control.value = "day";
+    for (const [value, text] of [
+      ["day", "Day"],
+      ["week", "Week"],
+      ["month", "Month"],
+    ]) {
+      const segment = document.createElement("violet-segment") as VioletSegment;
+      segment.value = value;
+      segment.textContent = text;
+      control.append(segment);
+    }
+    form.append(control);
+    return form;
+  },
+  play: async ({ canvasElement }) => {
+    const control = canvasElement.querySelector(
+      "violet-segmented-control",
+    ) as VioletSegmentedControl;
+    const segment = (value: string) =>
+      [...control.querySelectorAll<VioletSegment>("violet-segment")].find(
+        (item) => item.value === value,
+      ) as VioletSegment;
+    const press = (value: string) =>
+      userEvent.click(segment(value).shadowRoot?.querySelector(".button") as HTMLElement);
+    await person(control, "value", () => press("week"));
+    await person(control, "value", () => press("week"));
+    await script(control, "value", "month");
+    await claim(control, "state:value", "checks-the-segment", () =>
+      expect([segment("month").checked, segment("week").checked]).toEqual([true, false]),
+    );
   },
 };

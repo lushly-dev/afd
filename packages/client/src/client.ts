@@ -30,19 +30,21 @@ import {
 	isErrorChunk,
 	isProgressChunk,
 	parseServerContract,
-	success,
 } from '@lushly-dev/afd-core';
-import { InsufficientScopeError, SdkHttpError } from '@modelcontextprotocol/client';
+import {
+	InsufficientScopeError,
+	SdkHttpError,
+	UnauthorizedError,
+} from '@modelcontextprotocol/client';
 import { backoffDelay, CancellableDelay } from './backoff.js';
 import {
 	HttpStatusError,
-	isOutcomeUnknown,
 	JsonRpcResponseError,
 	NotConnectedError,
 	RequestTimeoutError,
-	toCommandError,
 } from './client-errors.js';
 import { McpClientEventEmitter } from './client-events.js';
+import type { ClientStreamOptions, RequestOptions } from './client-options.js';
 import { DirectTransport } from './direct-transport.js';
 import type { DirectRegistry } from './direct-types.js';
 import {
@@ -53,21 +55,18 @@ import {
 	streamErrorChunk,
 	streamOverHttp,
 } from './mcp-stream.js';
-import {
-	createBatchFailure,
-	createPipelineFailure,
-	createUnknownOutcomeBatch,
-	createUnknownOutcomePipeline,
-	getTextContent,
-	isBatchResult,
-	isCommandResult,
-	isPipelineResult,
-	outcomeUnknownError,
-	parseTextContent,
-	withReadableRecoveries,
-} from './result-parsing.js';
 import { DEFAULT_MAX_SSE_EVENT_SIZE } from './sse-parser.js';
 import { StreamableHttpTransport } from './streamable-http-transport.js';
+import {
+	batchFailure,
+	batchResult,
+	callFailure,
+	callResult,
+	isReadOnlyTool,
+	pipeFailure,
+	pipeResult,
+	SERVER_DEADLINE_MARGIN_MS,
+} from './tool-outcomes.js';
 import { createTransport, type Transport } from './transport.js';
 import type {
 	ClientStatus,
@@ -84,31 +83,14 @@ import type {
  */
 type ResolvedConfig = Omit<
 	Required<McpClientConfig>,
-	'url' | 'endpoint' | 'registry' | 'onElicitation'
+	'url' | 'endpoint' | 'registry' | 'onElicitation' | 'authProvider' | 'fetch'
 > &
-	Pick<McpClientConfig, 'endpoint' | 'onElicitation'> & { url: string };
+	Pick<McpClientConfig, 'endpoint' | 'onElicitation' | 'authProvider' | 'fetch'> & { url: string };
 
-/** Options for a single `request()` or `callTool()`. */
-export interface RequestOptions {
-	/** Request timeout in milliseconds. Default: the client's `timeout`. */
-	timeout?: number;
-	/** Cancel this request and signal in-process execution to stop. */
-	signal?: AbortSignal;
-	/** Called when a task started by `callTool()` / `call()` changes status or `statusMessage`. */
-	onTaskProgress?: (task: TaskInfo) => void;
-	/**
-	 * The call's idempotency key (`spec/idempotency.md`, K1), sent in
-	 * `_meta["dev.afd/idempotencyKey"]` on `tools/call`. A server with the idempotency step answers
-	 * a repeat of a `keyed` command with the same key and input from its store. Send the same key
-	 * when you repeat a call whose outcome you do not know.
-	 */
-	idempotencyKey?: string;
-	/**
-	 * Other `_meta` values for `tools/call`, keyed by `_meta` key, such as a scenario step's
-	 * `meta`. `idempotencyKey`, when given, wins over a `dev.afd/idempotencyKey` entry here.
-	 */
-	meta?: Record<string, unknown>;
-}
+/** The `_meta` key of the active context (`spec/contexts.md`). */
+const CONTEXT_META_KEY = 'dev.afd/context';
+
+export type { ClientStreamOptions, RequestOptions } from './client-options.js';
 
 const SUPPORTED_TRANSPORTS: ReadonlySet<string> = new Set<McpTransportType>([
 	'streamable-http',
@@ -120,11 +102,7 @@ const SUPPORTED_TRANSPORTS: ReadonlySet<string> = new Set<McpTransportType>([
 /** Node timers fire immediately for delays above 2^31 - 1 ms. */
 const MAX_TIMER_MS = 2_147_483_647;
 
-/**
- * Extra time `batch()` and `pipe()` wait beyond the server-side deadline in their options, so
- * the server's own timeout result can arrive before the client gives up.
- */
-export const SERVER_DEADLINE_MARGIN_MS = 5000;
+export { SERVER_DEADLINE_MARGIN_MS };
 
 /**
  * MCP Client for AFD servers (`createMcpServer()` from `@lushly-dev/afd-server`) and in-process
@@ -196,6 +174,12 @@ export class McpClient extends McpClientEventEmitter {
 			throw new Error('Either url or endpoint must be provided');
 		}
 
+		if (config.authProvider && transport !== 'streamable-http') {
+			throw new Error(
+				`authProvider needs the 'streamable-http' transport; the '${transport}' transport takes only static headers.`
+			);
+		}
+
 		this.registry = transport === 'direct' ? config.registry : undefined;
 		this.config = {
 			url: resolvedUrl,
@@ -213,6 +197,8 @@ export class McpClient extends McpClientEventEmitter {
 			maxReconnectDelay: config.maxReconnectDelay ?? 30000,
 			maxStreamEventSize: config.maxStreamEventSize ?? DEFAULT_MAX_SSE_EVENT_SIZE,
 			headers: config.headers ?? {},
+			authProvider: config.authProvider,
+			fetch: config.fetch,
 			debug: config.debug ?? false,
 		};
 	}
@@ -771,34 +757,9 @@ export class McpClient extends McpClientEventEmitter {
 		// flip an in-flight call's outcome classification.
 		const readOnly = this.isReadOnlyTool(name);
 		try {
-			const result = await this.callTool(name, args, options);
-			const parsed = parseTextContent(result);
-
-			if (isCommandResult(parsed)) {
-				return withReadableRecoveries(parsed as CommandResult<T>);
-			}
-
-			if (result.isError) {
-				const errorText = getTextContent(result);
-
-				return failure({
-					code: 'TOOL_ERROR',
-					message: errorText || 'Tool execution failed',
-					suggestion: 'Check the tool arguments and try again',
-				});
-			}
-
-			// Try to parse JSON from text content
-			if (parsed !== undefined) return success(parsed as T);
-
-			// SAFETY: Non-AFD tools may return plain text. Preserve that established fallback.
-			return success(getTextContent(result) as unknown as T);
+			return callResult<T>(await this.callTool(name, args, options));
 		} catch (error) {
-			const cause = toCommandError(error);
-			if ((this.isTaskPollFailure(error) || isOutcomeUnknown(error)) && !readOnly) {
-				return failure(outcomeUnknownError(cause, 'call'));
-			}
-			return failure(cause);
+			return callFailure<T>(error, readOnly, this.isTaskPollFailure(error));
 		}
 	}
 
@@ -843,48 +804,9 @@ export class McpClient extends McpClientEventEmitter {
 				{ commands, options },
 				{ timeout: this.timeoutWithMargin(options?.timeout) }
 			);
-			const parsed = parseTextContent(result);
-
-			if (isBatchResult(parsed)) {
-				return withReadableRecoveries(parsed as BatchResult<T>);
-			}
-
-			if (result.isError) {
-				const errorText = getTextContent(result);
-
-				return createBatchFailure(
-					commands,
-					startedAt,
-					{
-						code: 'BATCH_ERROR',
-						message: errorText || 'Batch execution failed',
-						suggestion: 'Check the batch commands and try again',
-					},
-					`Batch execution failed: ${errorText || 'Unknown error'}`
-				);
-			}
-
-			return createBatchFailure(
-				commands,
-				startedAt,
-				{
-					code: 'PARSE_ERROR',
-					message: 'Failed to parse batch result',
-					suggestion: 'The server returned an invalid response',
-				},
-				'Failed to parse batch result'
-			);
+			return batchResult<T>(result, commands, startedAt);
 		} catch (error) {
-			const cause = toCommandError(error);
-			if (this.isTaskPollFailure(error) || isOutcomeUnknown(error)) {
-				return createUnknownOutcomeBatch(commands, startedAt, outcomeUnknownError(cause, 'batch'));
-			}
-			return createBatchFailure(
-				commands,
-				startedAt,
-				cause,
-				`Batch was not executed: ${cause.message}`
-			);
+			return batchFailure<T>(error, commands, startedAt, this.isTaskPollFailure(error));
 		}
 	}
 
@@ -935,29 +857,9 @@ export class McpClient extends McpClientEventEmitter {
 				request as unknown as Record<string, unknown>,
 				{ timeout: this.timeoutWithMargin(request.options?.timeoutMs) }
 			);
-			const parsed = parseTextContent(result);
-
-			if (isPipelineResult(parsed)) {
-				return withReadableRecoveries(parsed as PipelineResult<T>);
-			}
-
-			if (result.isError) {
-				const errorText = getTextContent(result);
-
-				return createPipelineFailure<T>(request, {
-					code: 'PIPELINE_ERROR',
-					message: errorText || 'Pipeline execution failed',
-					suggestion: 'Check the pipeline steps and try again',
-				});
-			}
-
-			return createPipelineFailure<T>(request);
+			return pipeResult<T>(result, request);
 		} catch (error) {
-			const cause = toCommandError(error);
-			if (this.isTaskPollFailure(error) || isOutcomeUnknown(error)) {
-				return createUnknownOutcomePipeline<T>(request, outcomeUnknownError(cause, 'pipeline'));
-			}
-			return createPipelineFailure<T>(request, cause);
+			return pipeFailure<T>(error, request, this.isTaskPollFailure(error));
 		}
 	}
 
@@ -1001,10 +903,21 @@ export class McpClient extends McpClientEventEmitter {
 	 * }
 	 * ```
 	 */
-	async *stream<T = unknown>(
+	// The StreamOptions signature is kept beside the wider one, so the change is additive (#4264).
+	stream<T = unknown>(
 		name: string,
 		args?: Record<string, unknown>,
 		options?: StreamOptions
+	): AsyncGenerator<StreamChunk<T>, void, unknown>;
+	stream<T = unknown>(
+		name: string,
+		args?: Record<string, unknown>,
+		options?: ClientStreamOptions
+	): AsyncGenerator<StreamChunk<T>, void, unknown>;
+	async *stream<T = unknown>(
+		name: string,
+		args?: Record<string, unknown>,
+		options?: ClientStreamOptions
 	): AsyncGenerator<StreamChunk<T>, void, unknown> {
 		if (!this.isConnected()) {
 			yield streamErrorChunk(
@@ -1012,6 +925,20 @@ export class McpClient extends McpClientEventEmitter {
 					code: 'NOT_CONNECTED',
 					message: 'The client is not connected',
 					suggestion: 'Call connect() before stream()',
+					retryable: false,
+				},
+				0
+			);
+			return;
+		}
+
+		if (options?.meta && Object.hasOwn(options.meta, CONTEXT_META_KEY)) {
+			yield streamErrorChunk(
+				{
+					code: 'INVALID_INPUT',
+					message: `stream() cannot set _meta["${CONTEXT_META_KEY}"]: /stream takes its context only from an MCP session`,
+					suggestion:
+						'Stream on the sse or http transport after afd-context-enter, whose session /stream runs in, or use call() with this meta',
 					retryable: false,
 				},
 				0
@@ -1040,6 +967,20 @@ export class McpClient extends McpClientEventEmitter {
 
 		try {
 			if (this.registry) {
+				if (options?.meta !== undefined || (options?.confirm?.length ?? 0) > 0) {
+					yield streamErrorChunk(
+						{
+							code: 'INVALID_INPUT',
+							message:
+								"stream() takes meta and confirm only over HTTP, not with transport: 'direct'",
+							suggestion:
+								'Give the direct registry its activeContext and confirmation handling instead, or stream over HTTP',
+							retryable: false,
+						},
+						0
+					);
+					return;
+				}
 				yield* streamDirect<T>(this.registry, name, args, signal, abort, timeoutMs);
 				return;
 			}
@@ -1047,6 +988,11 @@ export class McpClient extends McpClientEventEmitter {
 				url: deriveStreamUrl(streamBaseUrl(this.config.url, this.config.transport), name),
 				args,
 				headers: this.config.headers,
+				meta: options?.meta,
+				confirm: options?.confirm,
+				authProvider: this.config.authProvider,
+				fetch: this.config.fetch,
+				serverUrl: this.config.url,
 				session: this.transport ?? undefined,
 				signal,
 				abort,
@@ -1083,11 +1029,23 @@ export class McpClient extends McpClientEventEmitter {
 	 * });
 	 * ```
 	 */
-	async streamWithCallbacks<T = unknown>(
+	streamWithCallbacks<T = unknown>(
 		name: string,
 		args: Record<string, unknown> | undefined,
 		callbacks: StreamCallbacks<T>,
 		options?: StreamOptions
+	): Promise<void>;
+	streamWithCallbacks<T = unknown>(
+		name: string,
+		args: Record<string, unknown> | undefined,
+		callbacks: StreamCallbacks<T>,
+		options?: ClientStreamOptions
+	): Promise<void>;
+	async streamWithCallbacks<T = unknown>(
+		name: string,
+		args: Record<string, unknown> | undefined,
+		callbacks: StreamCallbacks<T>,
+		options?: ClientStreamOptions
 	): Promise<void> {
 		for await (const chunk of this.stream<T>(name, args, options)) {
 			if (isProgressChunk(chunk) && callbacks.onProgress) {
@@ -1161,6 +1119,10 @@ export class McpClient extends McpClientEventEmitter {
 					cause: error,
 				});
 			}
+			// The SDK throws this for a 401 when the authProvider has no onUnauthorized to refresh with.
+			if (error instanceof UnauthorizedError) {
+				throw new HttpStatusError(401, error.message || 'Unauthorized', { cause: error });
+			}
 			if (error instanceof InsufficientScopeError) {
 				throw new HttpStatusError(403, error.message || 'Forbidden', { cause: error });
 			}
@@ -1183,17 +1145,7 @@ export class McpClient extends McpClientEventEmitter {
 	 * fail closed as `OUTCOME_UNKNOWN`.
 	 */
 	private isReadOnlyTool(name: string): boolean {
-		const tool = this.tools.find((entry) => entry.name === name);
-		if (!tool) return false;
-		if (
-			tool._meta?.mutation !== false ||
-			tool._meta?.destructive === true ||
-			tool.annotations?.destructiveHint === true ||
-			tool.annotations?.readOnlyHint === false
-		) {
-			return false;
-		}
-		return true;
+		return isReadOnlyTool(this.tools.find((entry) => entry.name === name));
 	}
 
 	/** A request timeout that outlasts a server-side deadline by the margin. */
@@ -1233,6 +1185,8 @@ export class McpClient extends McpClientEventEmitter {
 				mode: this.config.protocolMode,
 				onElicitation: this.config.onElicitation,
 				tasks: this.config.tasks,
+				...(this.config.authProvider && { authProvider: this.config.authProvider }),
+				...(this.config.fetch && { fetch: this.config.fetch }),
 			});
 		}
 		// SAFETY: the constructor only admits these four, and 'direct' has a registry.

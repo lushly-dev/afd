@@ -1,5 +1,5 @@
 /**
- * @fileoverview export.tree: a tree written back as files, the inverse of import.tree (#1322)
+ * @fileoverview violet-export-tree: a tree written back as files, the inverse of violet-import-tree (#1322)
  */
 
 import { createMemoryDatabase } from '@lushly-dev/violet-core/engine';
@@ -50,7 +50,7 @@ async function resolvedTree(context: CommandContext) {
 const files = (data: { files: Array<{ name: string; content: string }> }): Files =>
 	data.files.map(({ name, content }) => ({ name, content }));
 
-describe('export.tree command', () => {
+describe('violet-export-tree command', () => {
 	let context: CommandContext;
 
 	beforeEach(async () => {
@@ -135,7 +135,7 @@ describe('export.tree command', () => {
 		expect(data.dropped).toEqual([]);
 	});
 
-	it('round-trips through import.tree: the same values, and the same files again', async () => {
+	it('round-trips through violet-import-tree: the same values, and the same files again', async () => {
 		const first = await exportFiles(context);
 		const imported = await importFiles(files(first));
 
@@ -245,7 +245,7 @@ describe('export.tree command', () => {
 		expect(result.error?.code).toBe('OPERATION_NOT_ALLOWED');
 		expect(result.error?.message).toContain("example-dark: a subtract of 'size.gap'");
 		expect(result.error?.message).toContain('example-dark-compact: a copy');
-		expect(result.error?.suggestion).toContain('token.remove');
+		expect(result.error?.suggestion).toContain('violet-token-remove');
 	});
 
 	it('writes an id that is also a group as a dotted key, and reads it back', async () => {
@@ -332,7 +332,7 @@ describe('export.tree command', () => {
 		});
 		const result = await exportTreeCommand.handler({}, context);
 		expect(result.error?.code).toBe('INVALID_TOKEN_VALUE');
-		expect(result.error?.suggestion).toContain('token.override');
+		expect(result.error?.suggestion).toContain('violet-token-override');
 	});
 
 	it('refuses an unknown root', async () => {
@@ -340,7 +340,7 @@ describe('export.tree command', () => {
 		expect(result.error?.code).toBe('NODE_NOT_FOUND');
 	});
 
-	it('preserves non-derivable token categories through export.tree and import.tree (#1974)', async () => {
+	it('preserves non-derivable token categories through violet-export-tree and violet-import-tree (#1974)', async () => {
 		const addCategorized = (
 			tokenId: string,
 			value: string,
@@ -537,7 +537,7 @@ describe('export.tree command', () => {
 		expect(second.files).toEqual(first.files);
 	});
 
-	it('refuses stored constraints that import.tree would reject (#2330)', async () => {
+	it('refuses stored constraints that violet-import-tree would reject (#2330)', async () => {
 		await context.db.setConstraints('example', [
 			{
 				id: 'bad-stored',
@@ -553,7 +553,7 @@ describe('export.tree command', () => {
 		expect(result.success).toBe(false);
 		expect(result.error?.code).toBe('VALIDATION_ERROR');
 		expect(result.error?.message).toContain('bad-stored');
-		expect(result.error?.suggestion).toContain('constraints.set');
+		expect(result.error?.suggestion).toContain('violet-constraint-set');
 	});
 
 	it('reports omitted outside-scope includes in dropped without naming the sibling', async () => {
@@ -565,11 +565,19 @@ describe('export.tree command', () => {
 			actor: 'root',
 			scope: { key: 'root', node: null, scopes: ['*'] },
 		};
-		await registry.execute('node.create', { id: 'base', name: 'Base' }, rootCtx);
-		await registry.execute('node.create', { id: 'client-a', name: 'A', parentId: 'base' }, rootCtx);
-		await registry.execute('node.create', { id: 'client-b', name: 'B', parentId: 'base' }, rootCtx);
+		await registry.execute('violet-node-create', { id: 'base', name: 'Base' }, rootCtx);
 		await registry.execute(
-			'node.create',
+			'violet-node-create',
+			{ id: 'client-a', name: 'A', parentId: 'base' },
+			rootCtx,
+		);
+		await registry.execute(
+			'violet-node-create',
+			{ id: 'client-b', name: 'B', parentId: 'base' },
+			rootCtx,
+		);
+		await registry.execute(
+			'violet-node-create',
 			{ id: 'client-a-web', name: 'A Web', parentId: 'client-a', includes: ['client-b'] },
 			rootCtx,
 		);
@@ -579,7 +587,7 @@ describe('export.tree command', () => {
 			actor: 'key-a',
 			scope: { key: 'key-a', node: 'client-a', scopes: ['read'] },
 		};
-		const exp = await registry.execute('export.tree', { rootId: 'client-a-web' }, boundCtx);
+		const exp = await registry.execute('violet-export-tree', { rootId: 'client-a-web' }, boundCtx);
 		expect(exp.success).toBe(true);
 		const dropped = (exp.data as { dropped: Array<{ node: string; fields: string[] }> }).dropped;
 		expect(

@@ -249,6 +249,25 @@ sends the `Mcp-Session-Id` from `initialize`, so it sees the active context ente
 streams run with no active context. If the server has
 expired the session (HTTP 404), the client starts a new session and retries the stream once.
 
+`options.meta` sends `_meta` values, such as a declared context field, as the body's `_meta`
+member, and `options.confirm` names the commands whose confirmation the caller gives up front, sent
+as the `Afd-Confirm` header (the HTTP routes cannot ask for one):
+
+```typescript
+client.stream('notes-purge', {}, {
+  meta: { 'dev.example/tenant': 'acme' },
+  confirm: ['notes-purge'],
+});
+```
+
+`/stream` takes its context only from an MCP session, which an AFD server keeps on the `sse` and
+`http` transports (`/message`), and ignores `dev.afd/context` in `_meta`. So `meta` may not carry
+that key: `stream()` answers `INVALID_INPUT` instead of sending a context the server would drop. On
+the default `streamable-http` transport a stream runs with no active context until
+[#4184](https://github.com/lushly-dev/afd/issues/4184) settles how `/stream` takes one without a
+session. With
+`transport: 'direct'`, `meta` and `confirm` are refused the same way.
+
 ## Configuration
 
 ```typescript
@@ -267,8 +286,33 @@ interface McpClientConfig {
   maxReconnectDelay?: number;     // Default: 30000 (30s)
   maxStreamEventSize?: number;    // Default: 1048576 characters
   headers?: Record<string, string>;
+  authProvider?: McpAuthProvider; // Bearer token per request (streamable-http only)
+  fetch?: typeof fetch;           // For streamable-http requests and stream()
   debug?: boolean;                // Default: false
 }
+```
+
+### Authorization
+
+`authProvider` supplies a bearer token for `streamable-http` requests and `stream()`. The client
+asks for the token before every request, so a refreshed token takes effect without rebuilding the
+client. When the server answers 401, the client awaits `onUnauthorized` and retries the request
+once; a second 401 fails it with `HTTP_401`, from `call()` and `stream()` alike. `onUnauthorized`
+is given the client's MCP endpoint as `serverUrl`, the resource its token is bound to, even when
+`/stream/<command>` was refused. The token also goes to that sibling `/stream` route on the same
+origin, which an AFD server guards with the same token (`spec/authorization.md`, M1). The
+provider has the shape of the MCP SDK's
+`AuthProvider`, so an SDK provider can be passed as is. The `sse` and `http` transports take only
+static `headers`, and the constructor refuses `authProvider` with them.
+
+```typescript
+const client = createClient({
+  url: 'https://api.example.com/mcp',
+  authProvider: {
+    token: async () => tokens.current(),
+    onUnauthorized: async () => tokens.refresh(),
+  },
+});
 ```
 
 Other transport names (`'websocket'`, `'stdio'`) are rejected by the type and, for JavaScript
@@ -291,6 +335,38 @@ const client = createClient({
 
 On MCP 2026-07-28 there is no session: select a context per request with
 `_meta["dev.afd/context"]` (see `@lushly-dev/afd-server`), not `afd-context-enter`.
+
+#### In a browser: `@lushly-dev/afd-client/browser`
+
+`BrowserMcpClient` runs AFD commands over Streamable HTTP for a browser, web worker or webview,
+with `McpClient`'s rules for reading results. It is the transport entry below plus `call`, `batch`
+and `pipe`:
+
+```typescript
+import { BrowserMcpClient } from '@lushly-dev/afd-client/browser';
+
+const client = new BrowserMcpClient('https://example.com/mcp', { timeout: 10_000 });
+await client.connect(); // rejects when the server cannot be reached
+const result = await client.call('todo-create', { title: 'Milk' }, { idempotencyKey: 'k1' });
+if (result.error?.code === 'OUTCOME_UNKNOWN') {
+  // The answer was lost: check whether the change was made before running it again.
+}
+```
+
+- Every call, batch and pipe resolves to a result and never rejects. A result is read from
+  `structuredContent` when the server sends it, so a human-readable text block beside it does not
+  turn it into text. `McpClient` reads results the same way.
+- A timeout, dropped connection, HTTP 5xx or JSON-RPC `-32603` gives `OUTCOME_UNKNOWN`
+  (`retryable: false`, the cause in `details.cause`) unless the tool listed at `connect()` is
+  positively read-only (`_meta.mutation: false`), as in `McpClient`. A refusal keeps its own code,
+  and a call before `connect()` fails with `NOT_CONNECTED`.
+- It does not reconnect by itself, poll MCP tasks or stream: call `connect()` again after a
+  `CONNECTION_ERROR`, or an `OUTCOME_UNKNOWN` whose `details.cause` is `CONNECTION_ERROR`.
+- It takes the transport's options (`fetch`, `headers`, `mode`, `onElicitation`, `rawToolsList`)
+  and `timeout` (milliseconds, default 30,000); `call()` takes `timeout`, `signal`,
+  `idempotencyKey` and `meta`.
+- A test bundles it for the browser with no Node.js built-in or `eventsource` of this package and
+  holds it to 360,000 bytes minified (344,644 measured).
 
 #### In a browser: `@lushly-dev/afd-client/streamable-http`
 

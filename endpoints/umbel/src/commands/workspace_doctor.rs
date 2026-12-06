@@ -185,9 +185,17 @@ impl CommandHandler for Handler {
                 let meaning = Arc::clone(&self.meaning);
                 let now = context.clock().now();
                 let loaded = self.loaded.get().cloned();
+                let knowledge_index = registry
+                    .as_ref()
+                    .is_some_and(|registry| registry.get("knowledge-index").is_some());
                 let found = crate::store::store_blocking(move || {
-                    let mut found: Vec<Check> =
-                        super::store_doctor_checks(&workspace, &stores).into();
+                    let mut found: Vec<Check> = super::store_doctor_checks(
+                        &workspace,
+                        &stores,
+                        loaded.as_deref(),
+                        knowledge_index,
+                    )
+                    .into();
                     found.extend(super::store_memory_checks(&workspace, &stores, now));
                     if let Some(loaded) = &loaded {
                         found.extend(super::store_record_checks(

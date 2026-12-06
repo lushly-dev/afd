@@ -1,0 +1,45 @@
+# Draft JTBD scenario for Loam's phase 7 specification, milestone C, whose exact shapes its amendment
+# (C0) writes; checked, not run. Needs Loam's runner (tag loam-runner) on the seed p7-events
+# (kernel/scenarios/p7-drafts.ts): p7-base with Groceries at revision 4, whose manifest declares the
+# event groceries.item-added { name } that groceries-item-add publishes, published to Ada and so
+# installed for her; tally is p5-base's. The data is invented. The automation commands are drafts
+# for C0, which runs each once (D217).
+name: Have one app's event call another app's command
+description: >-
+  When something happens in one app, I want an automation to call another app's command, so that
+  apps compose without code.
+job: automation-runs
+tags: [loam-runner, seed:p7-events]
+steps:
+  - description: I connect the event to tally's command
+    command: automation-create
+    input:
+      trigger: { event: groceries.item-added }
+      action: { command: tally-add, inputMapping: {} }
+    expect:
+      success: true
+      data: { automation: { id: { matches: '^aut_' } } }
+  - description: An item is added
+    command: groceries-item-add
+    input: { name: Tea }
+    expect:
+      success: true
+  - description: The automation ran as itself, within my rights
+    command: run-list
+    input: { limit: 1 }
+    expect:
+      success: true
+      data:
+        runs:
+          '0': { caller: { contains: automation } }
+  - description: It is listed
+    command: automation-list
+    input: {}
+    expect:
+      success: true
+      data: { automations: { length: 1 } }
+  - description: Its event cursor moves on once handled
+    command: event-ack
+    input: { consumer: "${{ steps[0].data.automation.id }}", through: "${{ steps[1].data.event }}" }
+    expect:
+      success: true

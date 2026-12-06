@@ -18,10 +18,11 @@ import {
 	resolveBoundScope,
 	sanitizeResolutionError,
 } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { byCodePoint, fileNames } from './tree.js';
 
-/** The suffix of every record file, so a record never reads as token files import.tree takes */
+/** The suffix of every record file, so a record never reads as token files violet-import-tree takes */
 export const RECORD_FILE_SUFFIX = '.record.json';
 
 /** Version of the record file layout, raised when a field changes meaning */
@@ -68,7 +69,7 @@ interface RecordedOperation {
 
 /**
  * A stored operation for the record. A copy from a node the bound caller may not see keeps the
- * token it lands as and withholds the source, by the rule node.get uses.
+ * token it lands as and withholds the source, by the rule violet-node-get uses.
  */
 function recordOperation(op: OperationRecord, bound: ResolvedBoundScope | null): RecordedOperation {
 	const { tokenId, fromNode, asTokenId, outsideScope } = scopedSourceFields(op, bound);
@@ -111,7 +112,7 @@ async function resolveTokens(
 		if (!(error instanceof InheritanceResolutionError)) throw error;
 		return { tokens: null, unresolved: sanitizeResolutionError(error, bound) };
 	}
-	// No prototype, so a stored token id can never reach Object.prototype, as in export.tree
+	// No prototype, so a stored token id can never reach Object.prototype, as in violet-export-tree
 	const tokens = Object.create(null) as Record<string, unknown>;
 	for (const id of [...resolved.keys()].sort(byCodePoint)) {
 		const token = resolved.get(id);
@@ -125,20 +126,21 @@ async function resolveTokens(
 }
 
 /**
- * export.record command
+ * violet-export-record command
  *
  * Record a tree as files, one per node, for a repository to keep as the tree's history (Hosted
- * Violet phase E1, #3633). Unlike export.tree, a record refuses nothing: it holds each node's
+ * Violet phase E1, #3633). Unlike violet-export-tree, a record refuses nothing: it holds each node's
  * settings, every operation it stores in order (subtracts, resets and copies included), its
- * constraints and the values it resolves to. It is a record, not a source: import.tree does not
+ * constraints and the values it resolves to. It is a record, not a source: violet-import-tree does not
  * read it. The files carry no time of export, so recording an unchanged tree gives the same bytes.
  */
-export const exportRecordCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'export.record',
+export const exportRecordCommand = defineVioletCommand<typeof InputSchema, Output>({
+	name: 'violet-export-record',
 	description:
-		"Record a node tree as JSON files, one per node with its settings, every operation in order, its constraints and its resolved values, so a repository keeps the tree's history; it refuses no tree, and import.tree does not read it",
+		"Record a node tree as JSON files, one per node with its settings, every operation in order, its constraints and its resolved values, so a repository keeps the tree's history; it refuses no tree, and violet-import-tree does not read it",
 	category: 'export',
 	mutation: false,
+	expose: VIOLET_EXPOSE,
 	nodeScope: {
 		mode: 'custom',
 		refs: (input) => collectRefs(input.rootId as string | undefined),
@@ -161,7 +163,7 @@ export const exportRecordCommand: CommandDefinition<typeof InputSchema, Output> 
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
 				message: `Node '${effectiveRootId}' not found`,
-				suggestion: `Use 'node.list' to see available nodes`,
+				suggestion: `Use 'violet-node-list' to see available nodes`,
 			});
 		}
 
@@ -224,4 +226,4 @@ export const exportRecordCommand: CommandDefinition<typeof InputSchema, Output> 
 			input: { rootId: 'afd-site' },
 		},
 	],
-};
+});

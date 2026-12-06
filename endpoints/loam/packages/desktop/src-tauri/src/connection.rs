@@ -668,7 +668,7 @@ mod tests {
 
     #[test]
     fn the_file_is_owner_only_from_the_start_and_only_this_run_removes_it() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dir();
         let connection = Connection::new(4321, "token".into());
         assert_eq!(connection.url, "http://127.0.0.1:4321/mcp");
         write(dir.path(), &connection).unwrap();
@@ -702,7 +702,7 @@ mod tests {
     #[test]
     fn a_file_others_can_read_is_refused() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dir();
         write(dir.path(), &Connection::new(1, "t".into())).unwrap();
         let path = dir.path().join(FILE);
         assert_eq!(
@@ -743,7 +743,7 @@ mod tests {
         use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
         use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dir();
         write(dir.path(), &Connection::new(4321, "tok".into())).unwrap();
         let path = dir.path().join(FILE);
         let file = std::fs::OpenOptions::new()
@@ -867,7 +867,7 @@ mod tests {
     fn windows_rename_replaces_stale_inbound_json_held_open_by_a_bridge() {
         use std::io::Read;
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dir();
         let stale = Connection::new(4321, "stale-token".into());
         let fresh = Connection::new(4322, "fresh-token".into());
         write(dir.path(), &stale).unwrap();

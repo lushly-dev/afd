@@ -31,6 +31,10 @@ import {
 	type ResultLabelsV1,
 	STORED,
 } from './labels.js';
+
+/** Set by the kernel on an outside agent's top-level call (`CallOptions.onLabels`); by `Symbol.for`, as first paint sets it. */
+const LABEL_SINK = Symbol.for('dev.loam/label-sink');
+
 import type {
 	CopilotCallV1,
 	CopilotDelegationV1,
@@ -89,6 +93,13 @@ export interface TaintDeps {
 		input: unknown,
 		result: CommandResult
 	): { whole: string[]; vouched: string[] };
+	/**
+	 * The app instances whose own words a shell read's `data` gives back (T20, D200): its notices, its selection, and the
+	 * shell records it wrote. Anything not an instance's name is dropped. Absent: none.
+	 */
+	appWordsOf?:
+		| ((name: string, input: unknown, data: Record<string, unknown>) => unknown[])
+		| undefined;
 	personOf(context: CommandContext): string | undefined;
 	now(context: CommandContext): number;
 	/** A unit's submit (7.3), whose result never reaches the parent. Absent: none. */
@@ -168,6 +179,8 @@ export function createTaint(deps: TaintDeps): Taint {
 	const dlgTable = deps.delegationTable ?? COPILOT_DELEGATION_TABLE;
 	/** The sources nested calls added while a top-level call runs, by its trace (5.3). */
 	const nested = new Map<string, Set<string>>();
+	/** The sources an outside agent's call and the calls nested in it added, by each one's trace ID (#4181). */
+	const outside = new Map<string, Set<string>>();
 	/** A top-level call's labels until the port's half reads them; bounded, as a refused path may never read. */
 	const taken = new Map<string, ResultLabelsV1>();
 	/** One write at a time per session, so two sources entering together both land. */
@@ -244,7 +257,7 @@ export function createTaint(deps: TaintDeps): Taint {
 		return result;
 	}
 
-	/** What a shell read gives back of an app's own words: a notice it pushed, or the selection it set (T20). */
+	/** The mounts held by each app whose own words a shell read gives back (T20, D200; `appWordsOf`). */
 	async function heldInWords(
 		name: string,
 		input: unknown,
@@ -252,12 +265,23 @@ export function createTaint(deps: TaintDeps): Taint {
 	): Promise<string[]> {
 		const data = (result as { data?: unknown }).data;
 		if (!isRecord(data)) return [];
-		const apps =
-			name === 'notification-list' && Array.isArray(data.notifications)
-				? data.notifications.map((row: { source: string }) => row.source)
-				: name === 'app-selection-get' && data.id !== null
-					? [(input as { instance: string }).instance]
-					: [];
+		// Reads that give documents' titles or tags without their records (#4363): an export, a document's links and the
+		// palette. Each document their result names (`doc_` and twelve base-36 characters), or an export its input, is
+		// marked from its stored record, which names who wrote them; a link list's asked document with them, though its
+		// title is not given. The result was cut to what its caller may read.
+		const written = /^(document-(export|link-list)|palette-search)$/.test(name)
+			? await Promise.all(
+					[
+						...new Set(
+							JSON.stringify(name === 'document-export' ? input : data).match(/doc_\w{12}/g)
+						),
+					].map((id) => store.get<{ writers?: object }>('document', id))
+				)
+			: [];
+		const apps = [
+			...(deps.appWordsOf?.(name, input, data) ?? []),
+			...written.flatMap((row) => Object.values(row?.writers ?? {})),
+		].filter((app): app is string => typeof app === 'string' && app !== '');
 		return (await Promise.all([...new Set(apps)].map(heldBy))).flat();
 	}
 
@@ -369,7 +393,7 @@ export function createTaint(deps: TaintDeps): Taint {
 	async function storedLabels(
 		input: unknown,
 		result: CommandResult,
-		session: string
+		session: string | undefined
 	): Promise<ResultLabelsV1 | undefined> {
 		const data = (result as { data?: unknown }).data;
 		if (
@@ -394,7 +418,7 @@ export function createTaint(deps: TaintDeps): Taint {
 	 */
 	async function inboxLabels(
 		result: CommandResult,
-		session: string
+		session: string | undefined
 	): Promise<ResultLabelsV1 | undefined> {
 		const data = (result as { data?: unknown }).data;
 		const rows = isRecord(data)
@@ -426,13 +450,121 @@ export function createTaint(deps: TaintDeps): Taint {
 		return found;
 	}
 
+	/**
+	 * What a call's result carries beyond its own labels: a mounted catalog's words, a stored outcome's kept labels, and
+	 * what the answering app holds (5.1, T20). `session` is the copilot's; without one (an outside agent's call, #4181),
+	 * no kept row is its own, so a stored outcome is content whole from `confirmation`.
+	 */
+	async function widen(
+		labels: ResultLabelsV1,
+		name: string,
+		input: unknown,
+		context: CommandContext,
+		command: LabelledCommandV1,
+		result: CommandResult,
+		session?: string
+	): Promise<ResultLabelsV1> {
+		// A shell read that lists a mounted catalog carries its server's words: content whole from each (the review's B1).
+		// A `per-part` instance's words alone are its claims, which taint nothing (5.1, the re-check).
+		const words =
+			labels.mode === 'trusted'
+				? deps.mountWordsOf(name, input, result)
+				: { whole: [], vouched: [] };
+		if (words.whole.length > 0) {
+			labels = {
+				mode: 'whole',
+				source: words.whole[0] as string,
+				counts: { content: 1, server: 0, trusted: 0 },
+				sources: [...new Set([...labels.sources, ...words.whole])],
+			};
+		} else if (words.vouched.length > 0) {
+			labels = {
+				mode: 'per-part',
+				source: words.vouched[0] as string,
+				counts: { content: labels.counts.content, server: 1, trusted: 0 },
+				sources: labels.sources,
+			};
+		}
+		if (name === 'notification-list') {
+			const kept = await inboxLabels(result, session);
+			if (kept) labels = { ...kept, sources: mergeSources(labels.sources, kept.sources) };
+		}
+		const stored = (result as unknown as Record<symbol, unknown>)[STORED];
+		// A stored outcome answered again (phase 4's confirmations mark it with its confirmation): the labels its run kept,
+		// as `confirmation-get` reads them, whatever command answered (the second re-check, #3584).
+		if (typeof stored === 'string') {
+			const kept = await store.get<OutcomeLabelsV1>(OUTCOME_LABELS_TABLE, stored);
+			const again = kept && kept.session === session ? kept.labels : UNLABELLED;
+			const wasUnit = labels.unit === true || again.unit === true;
+			if (again.mode !== 'trusted' || again.sources.length > 0 || wasUnit)
+				labels = {
+					...again,
+					sources: mergeSources(labels.sources, again.sources),
+					...(wasUnit ? { unit: true as const, confirmed: true as const } : {}),
+				};
+		}
+		if (name === 'confirmation-get') {
+			const read = await storedLabels(input, result, session);
+			if (read) {
+				labels =
+					read.mode === 'trusted' && read.sources.length === 0
+						? labels
+						: { ...read, sources: mergeSources(labels.sources, read.sources) };
+			}
+		}
+		// An app that received a mount's content, in this call or long before it, gives it whole (T20).
+		const held = [...(await heldIn(command, context)), ...(await heldInWords(name, input, result))];
+		if (held.length > 0) labels = givenWhole(labels, held);
+		return labels;
+	}
+
 	const record: CommandMiddleware = async (name, input, context, next) => {
 		const call = context as CommandContext &
 			KernelFieldContext & { trace?: CopilotTraceV1; confirmation?: string };
 		const trace = call.trace;
 		if (trace === undefined) {
 			// An app's call outside any copilot call taints no session, but the app holds what it gave it (T20).
-			return call.caller === undefined ? next() : receiving(call, deps.commandOf(name), next);
+			const sink =
+				call.parent === undefined && call.caller === undefined && call.interface === 'agent'
+					? ((context as unknown as Record<symbol, unknown>)[LABEL_SINK] as
+							| ((labels: ResultLabelsV1) => void)
+							| undefined)
+					: undefined;
+			// An outside agent's call on the desktop's inbound endpoint (#4181): its sources, and its nested calls' by their
+			// parent, as a traced call's are gathered by its trace.
+			const command = deps.commandOf(name);
+			const own = call.traceId as string;
+			const into = sink ? new Set<string>() : outside.get(call.parent as string);
+			if (into) outside.set(own, into);
+			try {
+				const result = await (call.caller === undefined ? next() : receiving(call, command, next));
+				if (into)
+					try {
+						const labels = await widen(
+							labelResult(result, command),
+							name,
+							input,
+							context,
+							command,
+							result
+						);
+						// What its nested calls added, read once its own reads are done.
+						const added = [...into];
+						for (const source of labels.sources) into.add(source);
+						// The labels a copilot call would have had, told to its caller. A read that fails tells it nothing, and a
+						// nested one marks the call `unlabelled`: either way, its caller gives the result as content whole.
+						sink?.(
+							added.length > 0 && labels.mode === 'trusted'
+								? givenWhole(labels, added)
+								: mergeLabels(labels, added)
+						);
+					} catch {
+						into.add('unlabelled');
+					}
+				return result;
+			} finally {
+				if (into) outside.delete(own);
+			}
 		}
 		const key = keyOf(trace);
 		const top = call.parent === undefined;
@@ -466,56 +598,7 @@ export function createTaint(deps: TaintDeps): Taint {
 			nested.delete(key);
 			return result;
 		}
-		// A shell read that lists a mounted catalog carries its server's words: content whole from each (the review's B1).
-		// A `per-part` instance's words alone are its claims, which taint nothing (5.1, the re-check).
-		const words =
-			labels.mode === 'trusted'
-				? deps.mountWordsOf(name, input, result)
-				: { whole: [], vouched: [] };
-		if (words.whole.length > 0) {
-			labels = {
-				mode: 'whole',
-				source: words.whole[0] as string,
-				counts: { content: 1, server: 0, trusted: 0 },
-				sources: [...new Set([...labels.sources, ...words.whole])],
-			};
-		} else if (words.vouched.length > 0) {
-			labels = {
-				mode: 'per-part',
-				source: words.vouched[0] as string,
-				counts: { content: labels.counts.content, server: 1, trusted: 0 },
-				sources: labels.sources,
-			};
-		}
-		if (name === 'notification-list') {
-			const kept = await inboxLabels(result, trace.session);
-			if (kept) labels = { ...kept, sources: mergeSources(labels.sources, kept.sources) };
-		}
-		// A stored outcome answered again (phase 4's confirmations mark it with its confirmation): the labels its run kept,
-		// as `confirmation-get` reads them, whatever command answered (the second re-check, #3584).
-		if (fromStored) {
-			const kept = await store.get<OutcomeLabelsV1>(OUTCOME_LABELS_TABLE, stored);
-			const again = kept && kept.session === trace.session ? kept.labels : UNLABELLED;
-			const wasUnit = labels.unit === true || again.unit === true;
-			if (again.mode !== 'trusted' || again.sources.length > 0 || wasUnit)
-				labels = {
-					...again,
-					sources: mergeSources(labels.sources, again.sources),
-					...(wasUnit ? { unit: true as const, confirmed: true as const } : {}),
-				};
-		}
-		if (name === 'confirmation-get') {
-			const stored = await storedLabels(input, result, trace.session);
-			if (stored) {
-				labels =
-					stored.mode === 'trusted' && stored.sources.length === 0
-						? labels
-						: { ...stored, sources: mergeSources(labels.sources, stored.sources) };
-			}
-		}
-		// An app that received a mount's content, in this call or long before it, gives it whole (T20).
-		const held = [...(await heldIn(command, context)), ...(await heldInWords(name, input, result))];
-		if (held.length > 0) labels = givenWhole(labels, held);
+		labels = await widen(labels, name, input, context, command, result, trace.session);
 		if (!top) {
 			const into = nested.get(key);
 			for (const source of labels.sources) into?.add(source);

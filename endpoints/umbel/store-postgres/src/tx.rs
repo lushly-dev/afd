@@ -266,10 +266,15 @@ async fn begin_read_tx_with_tx_clock_ms_inner<'a>(
         &format!("'{mode}'"),
         &format!("'{}'", reader.replace('\'', "''")),
     );
+    // Evaluate `statement_timestamp()` and `clock_timestamp()` BEFORE the four `set_config`
+    // targetlist entries: PostgreSQL already established the `REPEATABLE READ` snapshot in
+    // `PortalStart` before targetlist evaluation begins, so placing `clock_timestamp()` first
+    // preserves `clock_before_ms <= T_snap <= clock_after_ms` while shrinking the bracket so
+    // CPU-loaded runners are far less likely to straddle a 1 ms tick.
     let sql = format!(
-        "SELECT {cols}, \
-                pg_catalog.floor(pg_catalog.date_part('epoch', pg_catalog.statement_timestamp()) * 1000)::bigint, \
-                pg_catalog.floor(pg_catalog.date_part('epoch', pg_catalog.clock_timestamp()) * 1000)::bigint"
+        "SELECT pg_catalog.floor(pg_catalog.date_part('epoch', pg_catalog.statement_timestamp()) OPERATOR(pg_catalog.*) 1000)::pg_catalog.int8, \
+                pg_catalog.floor(pg_catalog.date_part('epoch', pg_catalog.clock_timestamp()) OPERATOR(pg_catalog.*) 1000)::pg_catalog.int8, \
+                {cols}"
     );
     let msgs = tx.simple_query(&sql).await.map_err(|e| map_pg_error(&e))?;
     let row = msgs
@@ -285,8 +290,8 @@ async fn begin_read_tx_with_tx_clock_ms_inner<'a>(
             .parse::<i64>()
             .map_err(|_| StoreError::Corrupt(format!("invalid {label} in read tx setup")))
     };
-    let clock_before_ms = parse_ms(4, "statement_timestamp")?;
-    let clock_after_ms = parse_ms(5, "clock_timestamp")?;
+    let clock_before_ms = parse_ms(0, "statement_timestamp")?;
+    let clock_after_ms = parse_ms(1, "clock_timestamp")?;
     Ok((tx, clock_before_ms, clock_after_ms))
 }
 

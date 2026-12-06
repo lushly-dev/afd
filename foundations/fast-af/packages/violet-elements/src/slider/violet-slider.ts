@@ -345,6 +345,8 @@ export class VioletSlider extends FASTElement {
   readonly #internals: ElementInternals;
   #defaultValue: string;
   #activePointerId: number | null;
+  /** An `input` has announced an edit that no `change` has committed yet. */
+  #commitPending = false;
 
   public readonly inputId: string;
   public readonly supportingTextId: string;
@@ -591,14 +593,32 @@ export class VioletSlider extends FASTElement {
     // The native `input` is composed and would reach the host as a second event; this element emits its own.
     event.stopPropagation();
     const input = event.currentTarget as HTMLInputElement | null;
+    const previous = this.value;
     this.value = input?.value ?? this.value;
-    this.$emit("input", { value: this.value });
+    if (this.value !== previous) {
+      this.#announce("input");
+    }
   }
 
   public handleCommit(event: Event): void {
     const input = event.currentTarget as HTMLInputElement | null;
     this.value = input?.value ?? this.value;
-    this.$emit("change", { value: this.value });
+    this.#announce("change");
+  }
+
+  /**
+   * `input` for each edit that changed the value, and `change` only to commit edits an `input`
+   * announced, as a native range input does: a press or drag that leaves the value as it was
+   * announces nothing.
+   */
+  #announce(phase: "input" | "change"): void {
+    if (phase === "input") {
+      this.#commitPending = true;
+      this.$emit("input", { value: this.value });
+    } else if (this.#commitPending) {
+      this.#commitPending = false;
+      this.$emit("change", { value: this.value });
+    }
   }
 
   public handlePointerDown(event: PointerEvent): void {
@@ -618,11 +638,13 @@ export class VioletSlider extends FASTElement {
     this.ownerDocument.addEventListener("pointermove", this.#handlePointerMove);
     this.ownerDocument.addEventListener("pointerup", this.#handlePointerEnd);
     this.ownerDocument.addEventListener("pointercancel", this.#handlePointerEnd);
-    this.#syncPointerValue(event, "input");
+    this.#syncPointerValue(event);
   }
 
   public disconnectedCallback(): void {
     this.#teardownPointerListeners();
+    // A drag cut off by removal commits nothing, so no stale `change` follows a later press.
+    this.#commitPending = false;
     super.disconnectedCallback();
   }
 
@@ -701,7 +723,8 @@ export class VioletSlider extends FASTElement {
     return this.shadowRoot?.querySelector(".input") ?? null;
   }
 
-  #syncPointerValue(event: PointerEvent, phase: "input" | "change"): void {
+  /** Moves the value to the pointer, announcing `input` if that changed it. */
+  #syncPointerValue(event: PointerEvent): void {
     const input = this.#inputControl;
     if (!input) {
       return;
@@ -712,7 +735,8 @@ export class VioletSlider extends FASTElement {
       return;
     }
 
-    if (this.value !== nextValue) {
+    const changed = this.value !== nextValue;
+    if (changed) {
       this.value = nextValue;
     }
 
@@ -720,10 +744,8 @@ export class VioletSlider extends FASTElement {
       input.value = this.value;
     }
 
-    if (phase === "input") {
-      this.$emit("input", { value: this.value });
-    } else {
-      this.$emit("change", { value: this.value });
+    if (changed) {
+      this.#announce("input");
     }
   }
 
@@ -755,7 +777,7 @@ export class VioletSlider extends FASTElement {
     }
 
     event.preventDefault();
-    this.#syncPointerValue(event, "input");
+    this.#syncPointerValue(event);
   };
 
   #handlePointerEnd = (event: PointerEvent): void => {
@@ -764,7 +786,8 @@ export class VioletSlider extends FASTElement {
     }
 
     event.preventDefault();
-    this.#syncPointerValue(event, "change");
+    this.#syncPointerValue(event);
+    this.#announce("change");
 
     this.#activePointerId = null;
     this.#teardownPointerListeners();

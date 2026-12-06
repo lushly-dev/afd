@@ -22,6 +22,10 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Protocol
 
+#: Items read from the repository-wide event and comment feeds (``issue_events``,
+#: ``comment_feed``): each port gives at most this many, the latest first.
+FEED_SIZE = 100
+
 
 class GitHubUnavailable(Exception):
     """GitHub did not answer, or answered 5xx; the same call may be retried.

@@ -51,6 +51,22 @@
 			"import": "./dist/engine/index.js",
 			"types": "./dist/engine/index.d.ts"
 		},
+		"./analysis": {
+			"import": "./dist/analysis/index.js",
+			"types": "./dist/analysis/index.d.ts"
+		},
+		"./keys": {
+			"import": "./dist/keys/index.js",
+			"types": "./dist/keys/index.d.ts"
+		},
+		"./keys/seeds": {
+			"import": "./dist/keys/seeds.js",
+			"types": "./dist/keys/seeds.d.ts"
+		},
+		"./webhooks": {
+			"import": "./dist/webhooks/index.js",
+			"types": "./dist/webhooks/index.d.ts"
+		},
 		"./neon": {
 			"import": "./dist/db/neon.js",
 			"types": "./dist/db/neon.d.ts"

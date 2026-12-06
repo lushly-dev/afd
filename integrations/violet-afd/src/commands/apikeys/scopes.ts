@@ -1,39 +1,13 @@
 /**
- * The hosted API's key scopes and the shape of a key id. No Node built-ins, so the store-backed
- * key commands can run in a worker.
+ * The hosted API's key scopes, which live in `@lushly-dev/violet-core/keys` (#1781). Re-exported so
+ * the key commands and the integration's entry points keep offering them here.
  */
-
-/** Resource scopes the hosted API checks on its routes. */
-export const API_KEY_SCOPES = {
-	nodesRead: 'nodes:read',
-	nodesWrite: 'nodes:write',
-	tokensRead: 'tokens:read',
-	tokensWrite: 'tokens:write',
-	exportRead: 'export:read',
-	analyzeRead: 'analyze:read',
-	/** Record rule check snapshots (#117) */
-	analyzeWrite: 'analyze:write',
-	auditRead: 'audit:read',
-	/**
-	 * A page's key (phase B3 of the hosted plan): the resolved values of the key's node and the nodes
-	 * under it, as the runtime reads them, and nothing else. `tokens:read`, `read` and `*` cover it.
-	 */
-	themeRead: 'theme:read',
-} as const;
-
-/** Broad scopes the API also accepts: every read route, every write route, or everything. */
-export const BROAD_API_KEY_SCOPES = ['read', 'write', '*'] as const;
-
-export const KNOWN_API_KEY_SCOPES: readonly string[] = [
-	...Object.values(API_KEY_SCOPES),
-	...BROAD_API_KEY_SCOPES,
-];
-
-/** The literal key the API accepts in development; never a seed. */
-export const DEV_API_KEY_TOKEN = 'violet-dev-key';
-
-/** Tokens shorter than this are easy to guess; `apikeys.create` makes 64 hex characters. */
-export const MIN_API_KEY_TOKEN_LENGTH = 32;
-
-/** Key ids go into SQL and logs, so keep them to a safe, readable alphabet. */
-export const API_KEY_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+export {
+	API_KEY_ID_PATTERN,
+	API_KEY_SCOPES,
+	BROAD_API_KEY_SCOPES,
+	DEV_API_KEY_TOKEN,
+	KNOWN_API_KEY_SCOPES,
+	MIN_API_KEY_TOKEN_LENGTH,
+	ROOT_SCOPE,
+} from '@lushly-dev/violet-core/keys';

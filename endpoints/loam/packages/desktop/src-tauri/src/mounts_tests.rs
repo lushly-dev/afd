@@ -38,7 +38,7 @@ fn requests_responses_and_notifications_are_told_apart() {
 
 #[test]
 fn mounts_json_is_read_strictly() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dir();
     let path = dir.path().join("mounts.json");
     assert!(read(&path).unwrap().is_empty());
     // No file serves nothing inbound (10.8).
@@ -117,7 +117,7 @@ pub(super) fn restrict(path: &Path) {
 
 #[test]
 fn p6_d2_a_mounts_json_others_can_read_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dir();
     let path = dir.path().join("mounts.json");
     std::fs::write(&path, r#"{"mounts":[]}"#).unwrap();
     #[cfg(unix)]
@@ -134,7 +134,7 @@ fn p6_d2_a_mounts_json_others_can_read_is_refused() {
 #[cfg(windows)]
 #[test]
 fn p6_d2_windows_acl_refuses_other_allow_aces_directories_and_links() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dir();
     let system = Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32");
     let icacls = system.join("icacls.exe");
     let make = |name: &str| {
@@ -621,7 +621,7 @@ async fn modern_http_sends_mcp_param_headers_learned_from_tools_list() {
 
 #[tokio::test]
 async fn plain_http_non_loopback_mounts_are_refused() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dir();
     let path = dir.path().join("mounts.json");
     std::fs::write(&path, "{}").unwrap();
     restrict(&path);
@@ -746,7 +746,7 @@ fn child_env_keeps_system_drive_and_program_data_only_on_windows() {
 #[cfg(windows)]
 #[tokio::test]
 async fn stdio_mount_child_keeps_system_drive_and_program_data() {
-    let cwd = tempfile::tempdir().unwrap();
+    let cwd = crate::test_dir();
     // UTF-8 out, so a non-ASCII `ProgramData` reads back as itself; a launch that fails stops the script.
     let script = r#"
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)

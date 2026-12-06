@@ -1,5 +1,5 @@
 /**
- * @fileoverview Export must agree with tokens.resolve (the source of truth for inheritance)
+ * @fileoverview Export must agree with violet-token-resolve (the source of truth for inheritance)
  */
 
 import { createMemoryDatabase, initializeExport } from '@lushly-dev/violet-core/engine';
@@ -17,7 +17,7 @@ import { exportCommand } from './export.js';
 
 initializeExport();
 
-describe('export parity with tokens.resolve', () => {
+describe('export parity with violet-token-resolve', () => {
 	let db: ReturnType<typeof createMemoryDatabase>;
 	let context: CommandContext;
 
@@ -81,7 +81,7 @@ describe('export parity with tokens.resolve', () => {
 		expect(resolved['color.accent']).toBe('#ff0000');
 		expect(await exportFlat('child')).toEqual(resolved);
 
-		// token.lineage agrees about the current value too
+		// violet-token-lineage agrees about the current value too
 		const lineage = await tokenLineageCommand.handler(
 			{ nodeId: 'child', tokenId: 'color.accent' },
 			context,

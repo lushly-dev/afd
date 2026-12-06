@@ -250,6 +250,24 @@ async function exerciseBoundRoutes(
 	});
 	expect(created.status).toBe(201);
 	expect((created.body.data as { node: { parentId: string } }).node.parentId).toBe('client-a');
+	// A bound key's ids live under its node's prefix (#3858): the generated id carries it, and a
+	// sibling's id is refused before any lookup, word for word like a free one
+	expect((created.body.data as { node: { id: string } }).node.id).toBe('client-a.client-a-ios');
+	const createSibling = await client.cmd(
+		'violet-node-create',
+		{ id: 'client-b', name: 'Probe' },
+		tokens.keyA,
+	);
+	const createFree = await client.cmd(
+		'violet-node-create',
+		{ id: 'client-z', name: 'Probe' },
+		tokens.keyA,
+	);
+	expect(createSibling.status).toBe(createFree.status);
+	expect(normalizeError(createSibling.body, 'client-b')).toEqual(
+		normalizeError(createFree.body, 'client-z'),
+	);
+	expect((createFree.body as { error: { code: string } }).error.code).toBe('VALIDATION_ERROR');
 
 	const copyOutside = await client.req('POST', '/api/v1/tokens/copy', tokens.keyA, {
 		nodeId: 'client-a',
@@ -267,22 +285,22 @@ async function exerciseBoundRoutes(
 	);
 
 	// 6b. Real POST /api/v1/command route enforces bound keys (including import.tree nested handlers)
-	const cmdOutside = await client.cmd('node.get', { id: 'client-b' }, tokens.keyA);
-	const cmdMissing = await client.cmd('node.get', { id: 'client-z' }, tokens.keyA);
+	const cmdOutside = await client.cmd('violet-node-get', { id: 'client-b' }, tokens.keyA);
+	const cmdMissing = await client.cmd('violet-node-get', { id: 'client-z' }, tokens.keyA);
 	expect(cmdOutside.status).toBe(404);
 	expect(normalizeError(cmdOutside.body, 'client-b')).toEqual(
 		normalizeError(cmdMissing.body, 'client-z'),
 	);
 
 	const importOutside = await client.cmd(
-		'import.tree',
+		'violet-import-tree',
 		{
 			files: [
 				{
 					name: 'sub.json',
 					content: JSON.stringify({
 						$extensions: {
-							'dev.lushly.violet': { node: 'client-a-bad', type: 'product', parent: 'client-b' },
+							'dev.lushly.violet': { node: 'client-a.bad', type: 'product', parent: 'client-b' },
 						},
 					}),
 				},
@@ -291,14 +309,14 @@ async function exerciseBoundRoutes(
 		tokens.keyA,
 	);
 	const importMissing = await client.cmd(
-		'import.tree',
+		'violet-import-tree',
 		{
 			files: [
 				{
 					name: 'sub.json',
 					content: JSON.stringify({
 						$extensions: {
-							'dev.lushly.violet': { node: 'client-a-bad', type: 'product', parent: 'client-z' },
+							'dev.lushly.violet': { node: 'client-a.bad', type: 'product', parent: 'client-z' },
 						},
 					}),
 				},
@@ -312,15 +330,15 @@ async function exerciseBoundRoutes(
 	);
 
 	const importInside = await client.cmd(
-		'import.tree',
+		'violet-import-tree',
 		{
 			files: [
 				{
-					name: 'client-a-imported.json',
+					name: 'client-a.imported.json',
 					content: JSON.stringify({
 						$extensions: {
 							'dev.lushly.violet': {
-								node: 'client-a-imported',
+								node: 'client-a.imported',
 								type: 'product',
 								parent: 'client-a',
 							},

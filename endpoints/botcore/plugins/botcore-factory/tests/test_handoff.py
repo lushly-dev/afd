@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from botcore_factory import handoff
+from botcore_factory.events import is_open, view
 from botcore_factory.lane import step
 from botcore_factory.lane_process import resume
 from botcore_factory.real_world import CliGit, make_runner
@@ -23,6 +24,16 @@ def _clean_git_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
 
 
+def _publish_as_lane(run, lane_host: str = "workstation") -> None:
+    """Publish the fixture's own state as the lane's status, as the lane host would (#3966)."""
+    state = run.store.read()
+    snap = handoff.build_status_snapshot(
+        run.factory(), state, "2030-01-01T00:00:00Z", lane_host=lane_host
+    )
+    snap["events"] = [view(event) for event in state["events"] if is_open(event)]
+    run.change_world(handoffStatus=snap)
+
+
 async def test_factory_cell_host_serves_all_four_handoff_commands(make_run):
     run = make_run("running", thisMachine="laptop")
     cell_host = run.host("factory-cell")
@@ -35,39 +46,104 @@ async def test_factory_cell_host_serves_all_four_handoff_commands(make_run):
     } <= names
     status_res = await run.call("lane_handoff_status", cell_host)
     assert status_res.success
-    assert status_res.data["cellsActive"] == 5
-    assert len(status_res.data["queue"]) == 2
     assert status_res.data["host"] == {
         "id": "laptop",
         "isLaneHost": False,
         "laneHost": "workstation",
     }
+    # #3966: with nothing published, this machine's own store is not shown as the lane's.
+    assert status_res.data["statusPublished"] is False
+    assert status_res.data["queue"] == [] and status_res.data["cells"] == []
+    assert status_res.data["cellsActive"] is None and status_res.data["running"] is None
 
 
 async def test_lane_handoff_queues_branch_from_remote_machine_and_records_machine(make_run):
-    run = make_run("running", thisMachine="laptop")
+    """#3966: with no published status, nothing is read from or admitted into this machine's
+    store: a session's request stays on origin for the lane host, and a fleet cell's refuses."""
+    run = make_run(
+        "running",
+        thisMachine="laptop",
+        worktrees={
+            "wt/parser": {
+                "branch": "fix/parser-empty-input",
+                "clean": True,
+                "head": "a1b2c3d",
+                "review": {"head": "a1b2c3d"},
+                "prequeue": {"lint": "pass"},
+                "gatePathsChanged": [],
+                "files": {"pr-body.md": "Summary."},
+            },
+            "wt/session": {
+                "branch": "feat/remote-session",
+                "clean": True,
+                "head": "d" * 40,
+                "review": {"head": "d" * 40},
+                "prequeue": {"lint": "pass", "typecheck": "pass"},
+                "gatePathsChanged": [],
+            },
+        },
+    )
     cell_host = run.host("factory-cell")
+    local_before = run.store.read()
     res = await run.call(
-        "lane_handoff",
-        cell_host,
-        worktree="wt/parser",
-        title="Accept empty parser input",
-        body_file="pr-body.md",
+        "lane_handoff", worktree="wt/session", title="feat: remote session", session=True
     )
     assert res.success, res.error
     data = res.data
-    assert data["state"] == "queued"
-    assert data["position"] == 3
-    assert data["head"] == "a1b2c3d"
+    assert data["state"] == "sent"
+    assert data["position"] is None
+    assert data["statusPublished"] is False
+    assert data["head"] == "d" * 40
     assert data["handedOff"] is True
     assert data["machine"] == "laptop"
     assert data["laneHost"] == "workstation"
-    # Queue ref pushed to origin and cell tagged with remote machine.
+    assert "position is unknown" in res.reasoning
+    # Queue ref and the request are on origin; this machine's store admitted nothing.
     refs = {r["branch"]: r["head"] for r in run.world_data()["originQueueRefs"]}
-    assert refs["fix/parser-empty-input"] == "a1b2c3d"
-    status_res = await run.call("lane_handoff_status", cell_host)
-    assert status_res.success
-    assert [c["branch"] for c in status_res.data["cells"]] == ["fix/parser-empty-input"]
+    assert refs["feat/remote-session"] == "d" * 40
+    inbox = run.world_data()["handoffInbox"]
+    assert [req["branch"] for req in inbox.values()] == ["feat/remote-session"]
+    after = run.store.read()
+    assert after["queue"] == local_before["queue"]
+    assert after["held"] == local_before["held"]
+    assert after["cells"] == local_before["cells"]
+
+    # Nor does it hand back this machine's own events as the lane's.
+    with run.store.update("stale local event") as state:
+        state["events"].append(
+            {
+                "id": "ev-stale",
+                "type": "ejected",
+                "branch": "feat/remote-session",
+                "machine": "laptop",
+                "reason": "final-failed",
+                "open": True,
+            }
+        )
+    watched = await run.call("lane_handoff_watch", cell_host, consumer="laptop", timeout_ms=0)
+    assert watched.success, watched.error
+    assert watched.data == {"events": [], "timedOut": True}
+
+    # The lane host, with its own store, ingests the request on its next step.
+    lane_run = make_run("running", thisMachine="workstation")
+    lane_run.change_world(handoffInbox=inbox)
+    actions = step(lane_run.factory())
+    assert any("ingested handoff feat/remote-session from laptop" in a for a in actions)
+    entry = next(e for e in lane_run.store.read()["queue"] if e["branch"] == "feat/remote-session")
+    assert entry["head"] == "d" * 40 and entry["machine"] == "laptop"
+
+
+async def test_a_fleet_handoff_without_a_published_status_refuses_and_writes_nothing(make_run):
+    """#3966/#3937 review: a fleet cell is registered on the lane host, so with nothing published
+    this machine's own (stale) cell is never taken as the lane's."""
+    run = make_run("running", thisMachine="laptop")
+    before = run.snapshot()
+    fleet = await run.call(
+        "lane_handoff", run.host("factory-cell"), worktree="wt/parser", body_file="pr-body.md"
+    )
+    assert fleet.error.code == "STATUS_NOT_PUBLISHED"
+    assert "statusPublished" in fleet.error.suggestion
+    assert run.snapshot() == before
 
 
 async def test_lane_handoff_delegates_on_lane_host_and_refuses_when_no_host_set(make_run):
@@ -106,6 +182,7 @@ async def test_lane_handoff_refuses_before_writing_anything(
     make_run, fixture, overrides, worktree, code
 ):
     run = make_run(fixture, **overrides)
+    _publish_as_lane(run)
     before = run.snapshot()
     res = await run.call("lane_handoff", worktree=worktree)
     assert not res.success
@@ -119,6 +196,7 @@ async def test_lane_handoff_refuses_write_failed_when_inbox_push_fails(make_run)
         thisMachine="laptop",
         outcomes={"handoffInbox": {"fix/parser-empty-input": "fail: network down"}},
     )
+    _publish_as_lane(run)
     before = run.snapshot()
     res = await run.call("lane_handoff", worktree="wt/parser", title="t", body_file="pr-body.md")
     assert not res.success
@@ -128,9 +206,11 @@ async def test_lane_handoff_refuses_write_failed_when_inbox_push_fails(make_run)
 
 
 async def test_lane_handoff_watch_filters_to_this_machine_and_delivers_once(make_run):
+    # On the lane host the watch reads the lane's own store (off it, the published status).
     run = make_run(
         "running",
         thisMachine="laptop",
+        laneHost="laptop",
         events=[
             {
                 "id": "ev-20",
@@ -772,17 +852,18 @@ async def test_handoff_drop_cleanup_sync_hardening_and_merge_queued(make_run):
     assert dropped.success
     assert "fix/parser-empty-input" not in run.world_data().get("handoffEjected", {})
 
-    # MERGE_QUEUED refusal in lane_handoff.
-    mq_run = make_run("running", thisMachine="laptop")
-    with mq_run.store.update("mq") as state:
-        state["queue"].append(
-            {
-                "branch": "fix/parser-empty-input",
-                "head": "a1b2c3d",
-                "state": "merge-queued",
-                "pr": 77,
-            }
-        )
+    # MERGE_QUEUED refusal in lane_handoff, read from the lane's published status.
+    mq_run = make_run(
+        "running",
+        thisMachine="laptop",
+        handoffStatus={
+            "laneHost": "workstation",
+            "queue": [
+                {"branch": "fix/parser-empty-input", "head": "a1b2c3d", "state": "merge-queued"}
+            ],
+            "cells": [{"branch": "fix/parser-empty-input", "issues": [101], "machine": "laptop"}],
+        },
+    )
     refused = await mq_run.call("lane_handoff", worktree="wt/parser")
     assert not refused.success and refused.error.code == "MERGE_QUEUED"
 

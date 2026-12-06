@@ -81,13 +81,17 @@ export async function buildFromSeed(
 		now: () => fixedTime,
 		random: seededRandom(document),
 	};
-	const imported = await registry.execute('import.tree', { files: seed.files }, scratchContext);
+	const imported = await registry.execute(
+		'violet-import-tree',
+		{ files: seed.files },
+		scratchContext
+	);
 	if (!imported.success) {
 		const err = imported.error ?? { code: 'INTERNAL_ERROR', message: 'Seed import failed' };
 		return failure(
 			rewriteVioletError(err, {
 				appCommand: 'violet-tree-import',
-				violetCommand: 'import.tree',
+				violetCommand: 'violet-import-tree',
 				warnings: imported.warnings,
 			})
 		);

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
-import type { CommandDefinition } from '../registry.js';
+
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { StoredKeySchema, keyStoreOf } from './key-shared.js';
 
 /** Largest page `violet-key-list` returns; page through more with `offset`. */
@@ -30,12 +31,13 @@ type Output = z.infer<typeof OutputSchema>;
  * violet-key-list: the stored keys, all or those bound to a node or under it, a page at a time.
  * Never returns a token or its hash. Only the root key may call it.
  */
-export const keyListCommand: CommandDefinition<typeof InputSchema, Output> = {
+export const keyListCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-key-list',
 	description:
 		'List API keys, all or those bound to a node or under it, a page at a time; never a token or hash (root key only)',
 	category: 'system',
 	mutation: false,
+	expose: VIOLET_EXPOSE,
 	access: 'root',
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
@@ -53,7 +55,7 @@ export const keyListCommand: CommandDefinition<typeof InputSchema, Output> = {
 					code: ErrorCodes.NODE_NOT_FOUND,
 					message: `Node '${input.node}' not found`,
 					suggestion:
-						'Use node.list to see node ids, or call violet-key-list without node to see every key',
+						'Use violet-node-list to see node ids, or call violet-key-list without node to see every key',
 					retryable: false,
 				});
 			}
@@ -86,4 +88,4 @@ export const keyListCommand: CommandDefinition<typeof InputSchema, Output> = {
 		{ description: 'Every key', input: {} },
 		{ description: "The keys on one client's branch", input: { node: 'client-a' } },
 	],
-};
+});

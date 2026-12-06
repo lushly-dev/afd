@@ -3,6 +3,7 @@ import { isValidIsoClock } from './browser/clock-parse.js';
 
 import { contextSchema, recordedContextSchema } from './context-schema.js';
 import { copyOriginSchema } from './pattern-save-schema.js';
+import { stateRecordSchema } from './state-schema.js';
 
 export { contextSchema };
 export const captureRequestSchema = z.strictObject({
@@ -243,6 +244,7 @@ export const observationSchema = z
 						formData: z.array(z.string()),
 						validity: z.array(z.string()),
 						attributesSet: z.array(z.string()),
+						state: z.array(stateRecordSchema).optional(),
 					})
 					.strict(),
 				elements: z.array(element),
@@ -589,7 +591,7 @@ export const contractRequestSchema = z.strictObject({
 	workers: suiteRequestSchema.shape.workers,
 });
 export const contractRunSchema = z.strictObject({
-	rules: z.string().min(1),
+	rules: z.array(z.string().min(1)).min(1),
 	valid: z.boolean(),
 	findings: z.array(
 		z.strictObject({
@@ -600,6 +602,8 @@ export const contractRunSchema = z.strictObject({
 			component: z.string().optional(),
 			file: z.string().optional(),
 			attribute: z.string().optional(),
+			property: z.string().optional(),
+			story: z.string().optional(),
 		})
 	),
 	counts: z.strictObject({ errors: z.number(), warnings: z.number() }),

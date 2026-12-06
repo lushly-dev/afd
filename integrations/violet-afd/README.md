@@ -12,14 +12,14 @@ import { createMemoryDatabase, initializeCore, registry } from '@lushly-dev/viol
 initializeCore();
 const context = { db: createMemoryDatabase(), actor: 'build' };
 
-await registry.execute('node.create', { name: 'base', type: 'root' }, context);
-await registry.execute('token.add', { nodeId: 'base', tokenId: 'color.bg', value: '#FFFFFF' }, context);
-const css = await registry.execute('export', { nodeId: 'base', format: 'css' }, context);
+await registry.execute('violet-node-create', { name: 'base', type: 'root' }, context);
+await registry.execute('violet-token-add', { nodeId: 'base', tokenId: 'color.bg', value: '#FFFFFF' }, context);
+const css = await registry.execute('violet-node-export', { nodeId: 'base', format: 'css' }, context);
 ```
 
-Exports to CSS, SCSS, TypeScript, JSON, Swift, Kotlin, Dart, Tailwind and Lua. Imports Style Dictionary and DTCG JSON, including whole node trees from files (`import.tree`), and writes a tree back as files, one per node with only its own tokens (`export.tree`). `export.record` records any tree, subtracts, resets and copies included, as one JSON file per node with every operation, constraint and resolved value, for a repository to keep as the tree's history. `interface.check` checks that every id of a component interface, such as `violet-elements`' `tokens/interface.json`, resolves in each theme node.
+Exports to CSS, SCSS, TypeScript, JSON, Swift, Kotlin, Dart, Tailwind and Lua. Imports Style Dictionary and DTCG JSON, including whole node trees from files (`violet-import-tree`), and writes a tree back as files, one per node with only its own tokens (`violet-export-tree`). `violet-export-record` records any tree, subtracts, resets and copies included, as one JSON file per node with every operation, constraint and resolved value, for a repository to keep as the tree's history. `violet-interface-check` checks that every id of a component interface, such as `violet-elements`' `tokens/interface.json`, resolves in each theme node.
 
-Writes refuse, with `VALIDATION_ERROR`, token ids that cannot become safe CSS names or use reserved path segments (`token.add`, `token.override`, `token.copy`, `import.json`, `import.tree`), and refuse, with `INVALID_TOKEN_VALUE`, a value its type cannot hold safely in CSS (`token.add`, `token.override`, `import.json`, `import.tree`); the CSS and SCSS exports check again. Operation sequences are allocated atomically with each insert through `Database.appendOperation`. A host that journals calls can pass `now()` and `random()` on the command context, so a replayed write stamps the same times and ids.
+Writes refuse, with `VALIDATION_ERROR`, token ids that cannot become safe CSS names or use reserved path segments (`violet-token-add`, `violet-token-override`, `violet-token-copy`, `violet-import-json`, `violet-import-tree`), and refuse, with `INVALID_TOKEN_VALUE`, a value its type cannot hold safely in CSS (`violet-token-add`, `violet-token-override`, `violet-import-json`, `violet-import-tree`); the CSS and SCSS exports check again. Operation sequences are allocated atomically with each insert through `Database.appendOperation`. A host that journals calls can pass `now()` and `random()` on the command context, so a replayed write stamps the same times and ids.
 
 SQLite storage needs the optional `better-sqlite3` package; in-memory storage needs nothing native.
 

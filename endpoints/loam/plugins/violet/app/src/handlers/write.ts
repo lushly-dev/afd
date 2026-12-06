@@ -34,7 +34,7 @@ async function resolveBeforeWrite(
 ): Promise<{ oldValue: TokenValue; undoValue: TokenValue; inherited: boolean } | null> {
 	const res = await engine.call<{
 		tokens: Array<{ id: string; resolvedValue: TokenValue; resolvedAt: string }>;
-	}>('tokens.resolve', { nodeId });
+	}>('violet-token-resolve', { nodeId });
 	const found = res.data?.tokens.find((t) => t.id === tokenId);
 	if (!found) return null;
 	const inherited = found.resolvedAt !== nodeId;
@@ -68,7 +68,7 @@ export function createWriteHandlers(port: VioletPort = defaultPort) {
 		) {
 			return port.write(input.document, context, 'violet-token-add', async ({ engine }) => {
 				const res = await engine.call<{ nodeId: string; tokenId: string; value: TokenValue }>(
-					'token.add',
+					'violet-token-add',
 					{
 						nodeId: input.node,
 						tokenId: input.token,
@@ -110,7 +110,7 @@ export function createWriteHandlers(port: VioletPort = defaultPort) {
 						value?: TokenValue;
 						previousValue?: TokenValue;
 					}>(
-						'token.override',
+						'violet-token-override',
 						{
 							nodeId: input.node,
 							tokenId: input.token,
@@ -141,7 +141,7 @@ export function createWriteHandlers(port: VioletPort = defaultPort) {
 				const ownOps = (await db.getOperations(input.node)).filter(
 					(op) => (op.asTokenId ?? op.tokenId) === input.token
 				);
-				const removed = await engine.call('token.remove', {
+				const removed = await engine.call('violet-token-remove', {
 					nodeId: input.node,
 					tokenId: input.token,
 					...(input.reason ? { reason: input.reason } : {}),
@@ -149,7 +149,7 @@ export function createWriteHandlers(port: VioletPort = defaultPort) {
 				if (!removed.success) return removed as CommandResult<never>;
 
 				const after = await engine.call<{ currentValue: TokenValue; resolvedAt: string }>(
-					'token.lineage',
+					'violet-token-lineage',
 					{ nodeId: input.node, tokenId: input.token }
 				);
 				const value = after.success && after.data ? after.data.currentValue : null;
@@ -214,7 +214,7 @@ export function createWriteHandlers(port: VioletPort = defaultPort) {
 								});
 							}
 							const res = await engine.call(
-								'token.add',
+								'violet-token-add',
 								{
 									nodeId: input.node,
 									tokenId: change.token,
@@ -240,7 +240,7 @@ export function createWriteHandlers(port: VioletPort = defaultPort) {
 							const before = await resolveBeforeWrite(db, engine, input.node, change.token);
 							const tokenType = await tokenTypeOn(db, engine, input.node, change.token);
 							const res = await engine.call(
-								'token.override',
+								'violet-token-override',
 								{
 									nodeId: input.node,
 									tokenId: change.token,
@@ -265,7 +265,7 @@ export function createWriteHandlers(port: VioletPort = defaultPort) {
 							const ownOps = (await db.getOperations(input.node)).filter(
 								(op) => (op.asTokenId ?? op.tokenId) === change.token
 							);
-							const res = await engine.call('token.remove', {
+							const res = await engine.call('violet-token-remove', {
 								nodeId: input.node,
 								tokenId: change.token,
 								...(input.reason ? { reason: input.reason } : {}),
@@ -352,7 +352,7 @@ export function createWriteHandlers(port: VioletPort = defaultPort) {
 
 				const res = await engine.call<{
 					node: { id: string; parentId: string | null; type: string };
-				}>('node.create', {
+				}>('violet-node-create', {
 					id: input.id,
 					name: input.id,
 					parentId: input.parent,
@@ -378,7 +378,7 @@ export function createWriteHandlers(port: VioletPort = defaultPort) {
 		) {
 			return port.write(input.document, context, 'violet-node-delete', async ({ db, engine }) => {
 				const existing = await db.getNode(input.node);
-				const res = await engine.call('node.delete', {
+				const res = await engine.call('violet-node-delete', {
 					id: input.node,
 					force: false,
 					...(input.reason ? { reason: input.reason } : {}),
@@ -417,10 +417,13 @@ export function createWriteHandlers(port: VioletPort = defaultPort) {
 							suggestion: 'Use violet-node-list to see available nodes',
 						});
 					}
-					const prevRes = await engine.call<{ constraints: Constraint[] }>('constraints.list', {
-						nodeId: input.node,
-						includeInherited: false,
-					});
+					const prevRes = await engine.call<{ constraints: Constraint[] }>(
+						'violet-constraint-list',
+						{
+							nodeId: input.node,
+							includeInherited: false,
+						}
+					);
 					if (!prevRes.success || !prevRes.data) return prevRes as CommandResult<never>;
 					// Strip `source` / `inherited` added by ConstraintWithSourceSchema to keep plain local Constraint records.
 					const previous = (await db.getConstraints(input.node)).map((rule) =>
@@ -447,7 +450,7 @@ export function createWriteHandlers(port: VioletPort = defaultPort) {
 						}
 					}
 
-					const res = await engine.call<{ constraints: Constraint[] }>('constraints.set', {
+					const res = await engine.call<{ constraints: Constraint[] }>('violet-constraint-set', {
 						nodeId: input.node,
 						constraints: input.constraints,
 						merge,

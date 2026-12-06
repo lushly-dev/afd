@@ -334,7 +334,7 @@ describe('export command', () => {
 	// ═══════════════════════════════════════════════════════════════════════════
 
 	describe('unsafe and colliding token paths', () => {
-		/** Store a token operation directly, bypassing token.add validation (legacy/imported data) */
+		/** Store a token operation directly, bypassing violet-token-add validation (legacy/imported data) */
 		const storeRaw = async (tokenId: string, value: string) => {
 			const ops = await db.getOperations('test-root');
 			await db.addOperation({
@@ -539,7 +539,7 @@ describe('export command', () => {
 			expect(result.error?.code).toBe('NODE_NOT_FOUND');
 		});
 
-		it('sanitizes InheritanceResolutionError cross-branch cycle chains in export, token.add, token.override, and registry fallback', async () => {
+		it('sanitizes InheritanceResolutionError cross-branch cycle chains in export, violet-token-add, violet-token-override, and registry fallback', async () => {
 			const { initializeCore, registry } = await import('../../index.js');
 			initializeCore();
 			const localDb = createMemoryDatabase();
@@ -596,7 +596,7 @@ describe('export command', () => {
 			expect(JSON.stringify(expRes)).not.toContain('client-b');
 
 			const addRes = await registry.execute(
-				'token.add',
+				'violet-token-add',
 				{ nodeId: 'client-a-web', tokenId: 'color.new', value: '#111111' },
 				boundCtx,
 			);
@@ -605,7 +605,7 @@ describe('export command', () => {
 			expect(JSON.stringify(addRes)).not.toContain('client-b');
 
 			const overrideRes = await registry.execute(
-				'token.override',
+				'violet-token-override',
 				{ nodeId: 'client-a', tokenId: 'color.any', value: '#222222' },
 				boundCtx,
 			);
@@ -613,9 +613,9 @@ describe('export command', () => {
 			expect(overrideRes.error?.code).toBe('CIRCULAR_REFERENCE');
 			expect(JSON.stringify(overrideRes)).not.toContain('client-b');
 
-			// import.json leaves InheritanceResolutionError uncaught, exercising registry.ts fallback
+			// violet-import-json leaves InheritanceResolutionError uncaught, exercising registry.ts fallback
 			const importJsonRes = await registry.execute(
-				'import.json',
+				'violet-import-json',
 				{
 					targetNode: 'client-a',
 					content: JSON.stringify({ color: { brand: { $value: '#333333', $type: 'color' } } }),

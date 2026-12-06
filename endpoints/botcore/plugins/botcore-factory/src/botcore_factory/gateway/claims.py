@@ -99,6 +99,11 @@ def _markers(body: str) -> list[tuple[str, dict[str, Any]]]:
     return found
 
 
+def markers(body: str) -> list[tuple[str, dict[str, Any]]]:
+    """The ``(kind, payload)`` markers a comment body holds, in order."""
+    return _markers(body)
+
+
 def _legacy(
     number: int,
     kind: str,

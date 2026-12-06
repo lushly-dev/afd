@@ -1,0 +1,73 @@
+# JTBD scenario for lane-prioritize; the data is invented.
+# The lane admitting the prioritized held branch when room opens happens between commands, so it
+# is not shown; test_lane_priority covers it.
+name: Put a branch a decision waits on first, without dropping anyone
+description: >-
+  When the owner decides a queued or held branch must be validated next, I want to move it to the
+  front of the lane's queue, behind only what is already validating or merging, so that the
+  decision is not left waiting behind every other branch and no one else's entry is dropped or
+  their running validation disturbed.
+job: put-a-decided-branch-first
+fixture:
+  file: fixtures/running.json
+  base: fresh.json
+  overrides:
+    dials: { lane.queueMax: 3 }
+    queue:
+      - { branch: feat/export-csv, head: b2c3d4e, state: validating, slot: "1" }
+      - { branch: fix/retry-backoff, head: c3d4e5f }
+      - { branch: fix/half-done, head: d4e5f6a }
+    held:
+      - { branch: fix/unreviewed, head: e5f6a7b, holdReason: queue-full }
+steps:
+  - description: The queued branch moves ahead of the waiting one, behind the validating one
+    command: lane-prioritize
+    input: { branch: fix/half-done, reason: The owner's exit check waits on it }
+    expect:
+      success: true
+      data:
+        from: 3
+        to: 2
+        toList: queue
+  - description: The queue keeps the running validation first
+    command: lane-status
+    expect:
+      success: true
+      data:
+        queue:
+          - { branch: feat/export-csv }
+          - { branch: fix/half-done }
+          - { branch: fix/retry-backoff }
+  - description: Asking again changes nothing and says so
+    command: lane-prioritize
+    input: { branch: fix/half-done, reason: The owner's exit check waits on it }
+    expect:
+      success: false
+      error:
+        code: ALREADY_AT_FRONT
+        suggestion: { contains: lane-status }
+  - description: A branch already validating is not moved
+    command: lane-prioritize
+    input: { branch: feat/export-csv, reason: Hurry }
+    expect:
+      success: false
+      error:
+        code: ENTRY_UNDER_WAY
+        suggestion: { contains: lane-status }
+  - description: A branch held because the queue is full goes first among the held, not past the cap
+    command: lane-prioritize
+    input: { branch: fix/unreviewed, reason: The owner's exit check waits on it }
+    expect:
+      success: true
+      data:
+        fromList: held
+        toList: held
+        to: 1
+  - description: A branch the lane does not know is refused
+    command: lane-prioritize
+    input: { branch: no-such-branch, reason: Typo }
+    expect:
+      success: false
+      error:
+        code: NOT_FOUND
+        suggestion: { contains: lane-status }

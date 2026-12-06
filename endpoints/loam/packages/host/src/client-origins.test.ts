@@ -14,6 +14,7 @@ import { restrictAcls } from './acl.js';
 import { runBootstrap, withBootstrapProvider } from './bootstrap.js';
 import { type DevProfile, runDev } from './dev.js';
 import { INERT_POLICY } from './headers.js';
+import { clientAnswer } from './host.js';
 import { deploymentFile, fixtureDist, raw } from './test-support.js';
 import { agentToken, type HostSend, registerTestClients } from './testing/oauth.js';
 
@@ -215,5 +216,146 @@ describe('#4182: browser MCP clients on listed origins (3.6)', () => {
 				(await call(`${BASE}mcp`, { method, headers: { origin: CLIENT } })).status,
 				method
 			).toBe(404);
+	});
+
+	it('answers a listed origin’s preflight and `POST` on the token endpoint and client registration, with no cookie credentials (#4357)', async () => {
+		const routes = ['oauth2/token', 'oauth2/register'].map((route) => `${BASE}api/auth/${route}`);
+		for (const origin of [CLIENT, LOCAL_CLIENT]) {
+			for (const path of routes) {
+				const at = `${origin} ${path}`;
+				const preflight = await call(path, {
+					method: 'OPTIONS',
+					headers: {
+						origin,
+						'access-control-request-method': 'POST',
+						'access-control-request-headers': 'authorization, content-type',
+					},
+				});
+				expect(preflight.status, at).toBe(204);
+				expect(preflight.headers['access-control-allow-origin'], at).toBe(origin);
+				expect(String(preflight.headers.vary), at).toContain('Origin');
+				expect(String(preflight.headers['access-control-allow-methods']), at).toContain('POST');
+				const allowed = String(preflight.headers['access-control-allow-headers'])
+					.toLowerCase()
+					.split(/,\s*/);
+				for (const header of ['authorization', 'content-type'])
+					expect(allowed, `${at} ${header}`).toContain(header);
+				expect(preflight.headers['access-control-allow-credentials'], at).toBeUndefined();
+				expect(preflight.headers['content-security-policy'], at).toBe(INERT_POLICY);
+				expect(preflight.headers['cache-control'], at).toBe('no-store');
+			}
+		}
+		const made = await agentToken(send, {
+			origin: profile.origin,
+			providerPath: `${BASE}api/auth`,
+			email: 'olu@acme.example',
+			password: PASSWORD,
+			clientId,
+			redirect: REDIRECT,
+			resource: `${profile.origin}${BASE}mcp`,
+			scope: 'loam:read loam:write offline_access',
+		});
+		expect(made.refresh, JSON.stringify(made.refused)).toBeTruthy();
+		const body = new URLSearchParams({
+			grant_type: 'refresh_token',
+			refresh_token: made.refresh as string,
+			client_id: clientId,
+			resource: `${profile.origin}${BASE}mcp`,
+		}).toString();
+		const refreshed = await send(`${BASE}api/auth/oauth2/token`, {
+			method: 'POST',
+			headers: { origin: CLIENT, 'content-type': 'application/x-www-form-urlencoded' },
+			body,
+		});
+		expect(refreshed.status, refreshed.body).toBe(200);
+		expect((JSON.parse(refreshed.body) as { access_token?: string }).access_token).toBeTruthy();
+		expect(refreshed.headers['access-control-allow-origin']).toBe(CLIENT);
+		expect(String(refreshed.headers.vary)).toContain('Origin');
+		expect(refreshed.headers['access-control-allow-credentials']).toBeUndefined();
+		expect(refreshed.headers['cache-control']).toBe('no-store');
+		expect(refreshed.headers['set-cookie']).toBeUndefined();
+		// Registration answers the client as the provider decides (refused here: dynamic registration is off), readable
+		// by the page that asked.
+		const registered = await send(`${BASE}api/auth/oauth2/register`, {
+			method: 'POST',
+			headers: { origin: LOCAL_CLIENT, 'content-type': 'application/json' },
+			body: JSON.stringify({ client_name: 'browser', redirect_uris: [REDIRECT] }),
+		});
+		expect(registered.status).toBeGreaterThanOrEqual(400);
+		expect(registered.headers['access-control-allow-origin']).toBe(LOCAL_CLIENT);
+		expect(registered.headers['access-control-allow-credentials']).toBeUndefined();
+	});
+
+	it('keeps CORS off the provider’s other routes, and off the token endpoint for an unlisted origin (#4357)', async () => {
+		const preflight = (path: string, origin: string) =>
+			call(path, {
+				method: 'OPTIONS',
+				headers: { origin, 'access-control-request-method': 'POST' },
+			});
+		for (const route of ['sign-in/email', 'oauth2/authorize', 'oauth2/consent', 'get-session']) {
+			const path = `${BASE}api/auth/${route}`;
+			const answer = await preflight(path, CLIENT);
+			expect(answer.status, path).toBe(404);
+			expect(answer.headers['access-control-allow-origin'], path).toBeUndefined();
+		}
+		const http = profile.origin.replace(/^https:/, 'http:');
+		for (const origin of ['https://evil.example', http, 'null', profile.origin]) {
+			for (const route of ['oauth2/token', 'oauth2/register']) {
+				const path = `${BASE}api/auth/${route}`;
+				const answer = await preflight(path, origin);
+				expect(answer.status, `${origin} ${path}`).toBe(404);
+				expect(answer.headers['access-control-allow-origin'], path).toBeUndefined();
+				const posted = await call(path, { json: {}, headers: { origin } });
+				expect(posted.headers['access-control-allow-origin'], `${origin} ${path}`).toBeUndefined();
+			}
+		}
+		// A listed client's preflight for another method, and its `PUT`, stay 404, with no CORS.
+		const other = await call(`${BASE}api/auth/oauth2/token`, {
+			method: 'OPTIONS',
+			headers: { origin: CLIENT, 'access-control-request-method': 'PUT' },
+		});
+		expect(other.status).toBe(404);
+		expect(other.headers['access-control-allow-origin']).toBeUndefined();
+		// A listed client's `PUT` stays 404, with no CORS.
+		const put = await call(`${BASE}api/auth/oauth2/token`, {
+			method: 'PUT',
+			headers: { origin: CLIENT },
+		});
+		expect(put.status).toBe(404);
+		expect(put.headers['access-control-allow-origin']).toBeUndefined();
+	});
+
+	it('shows the provider neither a listed client’s Origin nor its cookies, and keeps its body (#4357)', async () => {
+		let seen: Request | undefined;
+		const provider = {
+			auth: {
+				handler: async (request: Request) => {
+					seen = request;
+					return new Response('{}', { status: 200, headers: { 'set-cookie': 'x=1' } });
+				},
+			},
+		} as unknown as Parameters<typeof clientAnswer>[0];
+		const body = 'grant_type=refresh_token&refresh_token=r';
+		const answer = await clientAnswer(
+			provider,
+			new Request('https://loam.example/loam/api/auth/oauth2/token', {
+				method: 'POST',
+				headers: {
+					origin: CLIENT,
+					cookie: 'better-auth.session_token=s',
+					'content-type': 'application/x-www-form-urlencoded',
+				},
+				body,
+			}),
+			{ headers: {} } as never,
+			CLIENT
+		);
+		expect(seen?.headers.has('origin')).toBe(false);
+		expect(seen?.headers.has('cookie')).toBe(false);
+		expect(seen?.headers.get('content-type')).toBe('application/x-www-form-urlencoded');
+		expect(await seen?.text()).toBe(body);
+		expect(answer.headers.get('access-control-allow-origin')).toBe(CLIENT);
+		expect(answer.headers.get('access-control-allow-credentials')).toBeNull();
+		expect(answer.headers.get('cache-control')).toBe('no-store');
 	});
 });

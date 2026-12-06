@@ -16,7 +16,8 @@ use loam_mail::engine::Engine;
 use loam_mail::home::Home;
 use loam_mail::operate::ChangeOptions;
 use loam_mail::provider::gmail::{
-    BackoffConfig, GMAIL_READONLY_SCOPE, GmailConnector, GmailCredential, GmailEndpoint,
+    BackoffConfig, GMAIL_MODIFY_SCOPE, GMAIL_READONLY_SCOPE, GmailConnector, GmailCredential,
+    GmailEndpoint,
 };
 use loam_mail::provider::{ProviderError, RouterConnector};
 use loam_mail::store::{AccountRow, Policy};
@@ -75,6 +76,11 @@ impl Fixture {
     }
 
     fn with_changes(change: ChangeOptions) -> Self {
+        Self::with(change, GMAIL_MODIFY_SCOPE)
+    }
+
+    /// A fixture whose sign-in holds `scope`.
+    fn with(change: ChangeOptions, scope: &str) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let server = GmailServer::start();
         world(&mut server.world());
@@ -82,7 +88,7 @@ impl Fixture {
             client_id: CLIENT_ID.to_string(),
             client_secret: CLIENT_SECRET.to_string(),
             refresh_token: REFRESH_TOKEN.to_string(),
-            scope: GMAIL_READONLY_SCOPE.to_string(),
+            scope: scope.to_string(),
         };
         let gmail = GmailConnector::new(GmailEndpoint::loopback(server.address), move |_| {
             Ok::<_, ProviderError>(credential.clone())
@@ -711,6 +717,70 @@ fn a_trash_named_on_a_label_takes_the_inbox_off_and_its_undo_puts_it_back() {
 }
 
 #[test]
+fn a_mark_in_the_trash_still_lets_its_undo_put_the_category_back() {
+    let fixture = Fixture::new();
+    let start = fixture.shown();
+    let message = fixture.message("n0");
+    let trashed = fixture.changed("mail-trash", json!({ "messages": [message] }));
+    fixture.shown_as_synced();
+    // The mark shows the message in the trash anew, later than it went there.
+    fixture.changed(
+        "mail-mark",
+        json!({ "messages": [message], "flagged": true }),
+    );
+    fixture.changed(
+        "mail-mark",
+        json!({ "messages": [message], "flagged": false }),
+    );
+    fixture.shown_as_synced();
+    fixture.changed(
+        "mail-operation-undo",
+        json!({ "operation": trashed["operation"] }),
+    );
+    assert_eq!(
+        fixture.labels("m0"),
+        strings(&["CATEGORY_UPDATES", "INBOX", "Label_1"])
+    );
+    fixture.shown_as_synced();
+    assert_eq!(fixture.shown(), start);
+}
+
+#[test]
+fn trash_then_spam_then_the_inbox_puts_the_category_back() {
+    let fixture = Fixture::new();
+    let message = fixture.message("n0");
+    fixture.changed("mail-trash", json!({ "messages": [message] }));
+    fixture.shown_as_synced();
+    // Each move names the mailbox the message is in: it is in no other.
+    let moved = |from: &str, to: &str| {
+        let made = fixture.person(
+            "mail-selection-create",
+            json!({ "mailbox": fixture.mailbox(from) }),
+        );
+        assert_eq!(made["success"], true, "{made}");
+        fixture.changed(
+            "mail-label",
+            json!({
+                "selection": made["data"]["selection"],
+                "expectedCount": made["data"]["count"],
+                "mailbox": fixture.mailbox(to),
+            }),
+        );
+    };
+    moved("TRASH", "SPAM");
+    assert!(fixture.labels("m0").contains(&"SPAM".to_string()));
+    fixture.shown_as_synced();
+    moved("SPAM", "INBOX");
+    let labels = fixture.labels("m0");
+    assert!(
+        labels.contains(&"CATEGORY_UPDATES".to_string()),
+        "{labels:?}"
+    );
+    assert!(!labels.contains(&"SPAM".to_string()), "{labels:?}");
+    fixture.shown_as_synced();
+}
+
+#[test]
 fn an_undo_out_of_spam_older_than_gmail_keeps_it_is_not_possible() {
     let fixture = Fixture::new();
     let spam = fixture.mailbox("SPAM");
@@ -901,4 +971,136 @@ fn sent_mail_moved_onto_a_label_it_has_is_unchanged() {
     assert!(fixture.server.world().modifies.is_empty());
     assert_eq!(fixture.labels("m9"), strings(&["Label_1", "SENT"]));
     assert_eq!(fixture.shown(), start);
+}
+
+/// Step D2 (#4235): a Gmail account signed in before phase D, with
+/// `gmail.readonly` alone, still syncs, and refuses a change before asking
+/// Gmail, suggesting the sign-in that allows it.
+#[test]
+fn a_read_only_sign_in_refuses_a_change_and_suggests_signing_in_again() {
+    let fixture = Fixture::with(ChangeOptions::default(), GMAIL_READONLY_SCOPE);
+    let start = fixture.shown();
+    let message = fixture.message("n0");
+    let archived = fixture.person("mail-archive", json!({ "messages": [message] }));
+    assert_refused_as_read_only(&archived);
+    assert!(fixture.server.world().modifies.is_empty());
+    assert_eq!(
+        fixture.labels("m0"),
+        strings(&["CATEGORY_UPDATES", "INBOX", "Label_1"])
+    );
+    fixture.shown_as_synced();
+    assert_eq!(fixture.shown(), start, "nothing changed");
+}
+
+/// Step D2 (#4235): a sign-in whose grant Google has taken back to
+/// read-only is refused the same way when Gmail answers `403` for the scope.
+#[test]
+fn a_grant_taken_back_to_read_only_is_refused_as_read_only() {
+    let fixture = Fixture::new();
+    fixture.server.world().refuse_modify_scope = true;
+    let message = fixture.message("n0");
+    let archived = fixture.person("mail-archive", json!({ "messages": [message] }));
+    assert_refused_as_read_only(&archived);
+    assert_eq!(
+        fixture.labels("m0"),
+        strings(&["CATEGORY_UPDATES", "INBOX", "Label_1"])
+    );
+}
+
+fn assert_refused_as_read_only(result: &Value) {
+    let error = if result["success"] == false {
+        &result["error"]
+    } else {
+        &result["data"]["error"]
+    };
+    assert_eq!(error["code"], "SIGN_IN_REQUIRED", "{result}");
+    let suggestion = error["suggestion"].as_str().unwrap_or_default();
+    assert!(suggestion.contains("mail-account-add"), "{result}");
+    assert!(suggestion.contains("mail-operation-resume"), "{result}");
+}
+
+/// Gmail's history often names a message by its id and thread alone, with
+/// no `labelIds` (#4235): a mark is still synced back with its flags, read
+/// for the message, not taken as no labels at all.
+#[test]
+fn a_mark_syncs_back_when_gmails_history_leaves_the_labels_out() {
+    let fixture = Fixture::new();
+    fixture.server.world().history_without_labels = true;
+    let message = fixture.message("n2");
+    let marked = fixture.changed(
+        "mail-mark",
+        json!({ "messages": [message], "flagged": true }),
+    );
+    assert_eq!(marked["changed"], 1, "{marked}");
+    fixture.shown_as_synced();
+    let shown = fixture.flags_shown("About n2");
+    assert!(shown.iter().any(|(key, _)| key == "INBOX"), "{shown:?}");
+    assert!(
+        shown.iter().all(|(_, flags)| flags == r#"["\\Flagged"]"#),
+        "starred and still unread in every place: {shown:?}"
+    );
+}
+
+/// A message Gmail's history names without labels, and that is gone when
+/// its labels are read (`404`), is gone from the store, not shown read and
+/// unstarred (#4235).
+#[test]
+fn a_message_gone_when_its_history_labels_are_read_is_removed() {
+    let fixture = Fixture::new();
+    fixture.server.world().history_without_labels = true;
+    let message = fixture.message("n1");
+    fixture.changed("mail-mark", json!({ "messages": [message], "read": false }));
+    // Gone at Gmail before its deletion reaches the history.
+    fixture.server.world().messages.remove("m1");
+    fixture.sync();
+    let shown = fixture.flags_shown("About n1");
+    assert!(shown.is_empty(), "{shown:?}");
+}
+
+/// Step B7's review: a category leaves spam and the trash out for a change
+/// as it does for the sync. A message that went to spam after the
+/// selection is not present in its category, and is not confirmed there.
+#[test]
+fn a_message_gone_to_spam_is_not_present_in_its_category() {
+    let fixture = Fixture::new();
+    {
+        let mut world = fixture.server.world();
+        world.add_message(
+            "cat1",
+            "t_cat1",
+            &["INBOX", "CATEGORY_UPDATES"],
+            1_700_000_100_000,
+            raw("news@example.com", "cat1"),
+        );
+        world.add_message(
+            "cat2",
+            "t_cat2",
+            &["INBOX", "CATEGORY_UPDATES"],
+            1_700_000_101_000,
+            raw("news@example.com", "cat2"),
+        );
+        world.add_labels("cat2", &["SPAM"]);
+        world.remove_labels("cat2", &["INBOX"]);
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let connector = Arc::clone(fixture.engine.connector().unwrap());
+    let ids = vec!["cat1".to_string(), "cat2".to_string()];
+    let (present, flagged) = runtime.block_on(async {
+        let mut provider = connector.connect(&fixture.account).await.unwrap();
+        provider.open_to_change("CATEGORY_UPDATES").await.unwrap();
+        let present = provider.present(&ids).await.unwrap();
+        let flagged: Vec<String> = provider
+            .flags_of(&ids)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|seen| seen.provider_id)
+            .collect();
+        (present, flagged)
+    });
+    assert_eq!(present, vec!["cat1".to_string()]);
+    assert_eq!(flagged, vec!["cat1".to_string()]);
 }

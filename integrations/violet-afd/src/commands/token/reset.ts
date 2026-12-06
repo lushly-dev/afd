@@ -2,11 +2,12 @@ import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
 import { collectRefs, resolveBoundScope } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { resolvePreviousValue } from './previous-value.js';
 
 /**
- * Input schema for token.reset command
+ * Input schema for violet-token-reset command
  */
 const InputSchema = z.object({
 	nodeId: z.string().min(1),
@@ -16,7 +17,7 @@ const InputSchema = z.object({
 });
 
 /**
- * Output schema for token.reset command
+ * Output schema for violet-token-reset command
  */
 const OutputSchema = z.object({
 	nodeId: z.string(),
@@ -28,15 +29,16 @@ const OutputSchema = z.object({
 type Output = z.infer<typeof OutputSchema>;
 
 /**
- * token.reset command
+ * violet-token-reset command
  *
  * Reset a token to an ancestor's value, undoing local overrides.
  */
-export const tokenResetCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'token.reset',
+export const tokenResetCommand = defineVioletCommand<typeof InputSchema, Output>({
+	name: 'violet-token-reset',
 	description: "Reset a token to an ancestor's value",
 	category: 'token',
 	mutation: true,
+	expose: VIOLET_EXPOSE,
 	nodeScope: {
 		mode: 'subtree',
 		refs: (input) => collectRefs(input.nodeId as string, input.toAncestor as string | undefined),
@@ -57,7 +59,7 @@ export const tokenResetCommand: CommandDefinition<typeof InputSchema, Output> = 
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
 				message: `Node '${input.nodeId}' not found`,
-				suggestion: `Use 'node.list' to see available nodes`,
+				suggestion: `Use 'violet-node-list' to see available nodes`,
 			});
 		}
 
@@ -65,7 +67,7 @@ export const tokenResetCommand: CommandDefinition<typeof InputSchema, Output> = 
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
 				message: `Node '${input.nodeId}' has been deleted`,
-				suggestion: `Use 'node.list' to see the nodes that are not deleted`,
+				suggestion: `Use 'violet-node-list' to see the nodes that are not deleted`,
 			});
 		}
 
@@ -75,7 +77,7 @@ export const tokenResetCommand: CommandDefinition<typeof InputSchema, Output> = 
 			return failure({
 				code: ErrorCodes.INVALID_PARENT,
 				message: `'${input.nodeId}' is a root node, so it has no ancestor to reset to`,
-				suggestion: `Use 'token.override' or 'token.subtract' to change a root's token`,
+				suggestion: `Use 'violet-token-override' or 'violet-token-subtract' to change a root's token`,
 			});
 		}
 		let targetAncestor = input.toAncestor;
@@ -170,4 +172,4 @@ export const tokenResetCommand: CommandDefinition<typeof InputSchema, Output> = 
 			},
 		},
 	],
-};
+});

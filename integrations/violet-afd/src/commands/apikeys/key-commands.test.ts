@@ -48,10 +48,24 @@ describe('the call scope', () => {
 		).toMatchObject({ success: false, error: { code: 'INSUFFICIENT_SCOPE' } });
 	});
 
+	it('asks the same scopes of an old name as of the command it now names (#1781)', () => {
+		const reader = { key: 'r', scopes: ['nodes:read'] } as CallScope;
+		for (const [old, current, input] of [
+			['import.tree', 'violet-import-tree', {}],
+			['analyze.snapshot', 'violet-analyze-snapshot', {}],
+			['tokens.resolve', 'violet-token-resolve', { nodeId: 'a', includeLineage: true }],
+		] as const) {
+			const byOld = checkCommandAccess({ name: old, mutation: true }, reader, input);
+			const byCurrent = checkCommandAccess({ name: current, mutation: true }, reader, input);
+			expect(byOld?.error?.details).toEqual(byCurrent?.error?.details);
+			expect(byCurrent?.error?.details?.scopes?.length ?? 0).toBeGreaterThan(0);
+		}
+	});
+
 	it('leaves commands without access to any caller within their bound subtree', async () => {
-		expect((await run('node.get', { id: 'client-a' }, BOUND)).success).toBe(true);
-		expect((await run('node.get', { id: 'base' }, UNBOUND)).success).toBe(true);
-		const outside = await run('node.get', { id: 'base' }, BOUND);
+		expect((await run('violet-node-get', { id: 'client-a' }, BOUND)).success).toBe(true);
+		expect((await run('violet-node-get', { id: 'base' }, UNBOUND)).success).toBe(true);
+		const outside = await run('violet-node-get', { id: 'base' }, BOUND);
 		expect(outside.success).toBe(false);
 		expect(outside.error.code).toBe('NODE_NOT_FOUND');
 	});

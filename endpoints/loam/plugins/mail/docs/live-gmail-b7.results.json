@@ -1,0 +1,144 @@
+{
+	"step": "B7, the Gmail half",
+	"date": "2026-12-05",
+	"what": "The acceptance run on the owner's Gmail account: the account added at the terminal with the engine's own sign-in (gmail.readonly alone), the release build's `serve` syncing it in the background into the real data directory from empty to synced, reads sampled while it synced, then reads from the command line and by an agent over MCP, and the limits of the specification's 4.4 on that store. Reading only: GET requests with a read-only scope. Counts and milliseconds only: no address, subject, label name, message or thread id, or token.",
+	"machine": "the owner's Mac mini (Apple silicon, macOS), release build of `main` at ce59c218b, Rust 1.100.0",
+	"signIn": {
+		"scope": "gmail.readonly",
+		"grantedAt": "2026-12-05T08:28:55Z",
+		"note": "The engine's own sign-in with the same client as step B0's write probe, whose token was not touched. The first try, begun at 08:00:28, ended at the 5-minute bound: the browser that signed in ran on another computer, whose 127.0.0.1 is not this Mac's. The second try was finished by handing the redirect's address to the waiting sign-in on this Mac; Google then issued the token at 08:28:55."
+	},
+	"firstSync": {
+		"started": "08:29:56",
+		"synced": "12:51:04",
+		"hours": 4.35,
+		"mailboxes": 12,
+		"mailboxesSynced": 12,
+		"mailboxErrors": 0,
+		"listed": 36928,
+		"headers": 36928,
+		"messages": 18939,
+		"countingNote": "mail-status counts a message once in each mailbox that shows it: 18 609 in the synthetic All Mail, 309 in spam and 21 in the trash, and again in each label. 18 939 messages, every one held whole; a census counted 17 937 on 2026-12-04, and new mail arrived during the run.",
+		"requests": "one at a time: 18 939 in raw form, and about 18 000 in minimal form for a message already held when it is listed again under another label",
+		"messagesPerMinute": "about 120 at first, about 190 near the end, when more of the listing was already held",
+		"engineCpu": "49 minutes of CPU in 4 hours 32 minutes (about 19% of one core). A sample of the server's stacks put most of it in reading the system's root certificates for each new connection",
+		"unreturned": 0
+	},
+	"headerOnly": {
+		"spamAndTrash": 330,
+		"heldHeaderOnly": 0,
+		"note": "Gmail keeps a message's category when it goes to spam or the trash (247 spam messages carried CATEGORY_PROMOTIONS, 61 CATEGORY_UPDATES and 1 CATEGORY_PERSONAL; in the trash, 3 and 18). Every category was listed with its spam and trash, and a category counted as a label that holds a message whole, so all 330 were fetched whole. Fixed after the run: a category leaves spam and the trash out, as Gmail's own view of it does, and does not hold a message whole."
+	},
+	"aPassWithNothingNew": {
+		"seconds": 5.35,
+		"totals": {
+			"added": 0,
+			"changed": 0,
+			"removed": 0,
+			"bodies": 0,
+			"notReturned": 0,
+			"setAside": 0,
+			"errors": 0
+		},
+		"note": "The server's own background pass at 13:01:15, one history request a mailbox. The pass before it, at 12:56:04, found 6 new messages (12 in all, counting each mailbox) and took 11.0 s."
+	},
+	"readsDuringTheFirstSync": {
+		"what": "One thread list (50, in a mailbox already holding over 50), one search (50, a common word) and one message opened from the store, every 2 seconds over MCP with the agent's token, from the first header to synced. Gmail holds a store batch of at most 10 messages, not 400: a Gmail message is fetched whole while its header is read, and the body batch applies to IMAP. Three short windows when the crate was built on the same machine are left out.",
+		"list": {
+			"calls": 7278,
+			"p50": 1.85,
+			"p95": 88.63,
+			"p99": 113.1,
+			"max": 1603.88,
+			"over50ms": 1017,
+			"over200ms": 8,
+			"failed": 0
+		},
+		"search": {
+			"calls": 7278,
+			"p50": 2.1,
+			"p95": 154.64,
+			"p99": 346.08,
+			"max": 4148.93,
+			"over50ms": 1908,
+			"over200ms": 227,
+			"failed": 0
+		},
+		"open": {
+			"calls": 7278,
+			"p50": 3.76,
+			"p95": 11.36,
+			"p99": 16.16,
+			"max": 120.35,
+			"over50ms": 19,
+			"over200ms": 0,
+			"failed": 0
+		},
+		"cause": "Not the store. A request that never opens it (`tools/list`) had the same tail during the sync: 182 calls, p95 78.8 ms, max 107.6 ms. Each Gmail request read the system's root certificates (73 to 117 ms each on this Mac) on one of the server's threads, which held up what that thread served. A probe with a kept-alive client against the same kind of runtime: p95 68.2 ms and max 137.4 ms with the roots read twice a second on it, p95 0.34 ms without. Fixed after the run: the roots are read on a thread for blocking work, once a pass for the API requests and once for each token refresh, and the requests share one kept-alive connection.",
+		"searchSlowSpell": "From 11:02 to 11:07 searches took 0.5 to 4.1 s and four lists 0.5 to 1.6 s. A search commits what the index waits to make searchable, under the store, so during a sync each search writes a small segment; a merge of the index's large segment is the likely cause, not verified. The index settled to 8 segments."
+	},
+	"connections": {
+		"what": "The parts of a request that the kept-alive connection takes away, on this Mac, 8 tries each with nothing sent: reading the roots 72.8 to 116.6 ms; connecting and TLS to gmail.googleapis.com 39.3 to 144.4 ms. About 0.42 s a request in the run, so the two were a third to a half of it.",
+		"afterTheFix": "not measured on the account: a new build needs the owner's keychain approval"
+	},
+	"limits": {
+		"what": "The specification's 4.4 on the synced store, over MCP with an agent's token, 100 calls each.",
+		"listFiftyThreadsP95Ms": { "limit": 50, "measured": 0.53 },
+		"searchFiftyP95Ms": { "limit": 200, "measured": 1.13 },
+		"openOneMessageP95Ms": { "limit": 50, "measured": 5.2 },
+		"tablesAndIndexAgainstBytesWithoutAttachments": {
+			"limit": 3,
+			"measured": 0.13,
+			"databaseBytes": 148706256,
+			"indexBytes": 14376960,
+			"reportedBytes": 1895330673,
+			"attachmentBytes": 602278075
+		},
+		"dataDirectoryAgainstBytesHeld": {
+			"limit": 1.5,
+			"measured": 0.56,
+			"dataDirectoryBytes": 1115586560,
+			"heldBytes": 1986670265
+		},
+		"importStoreSide": "not measured here: a first sync waits on Gmail, one request at a time"
+	},
+	"storeHoldByBatch": {
+		"what": "The open question of the iCloud half: how long the store is held while a body batch of 400 is stored, which a read waits behind during an IMAP first sync. Measured with the harness (`tests/limits.rs`), 100 000 made-up messages with the default shape, on the same Mac, each body batch and each header batch timed as one hold; the harness now takes at least a body batch's messages at a time, so a batch of 400 is held as one.",
+		"bodies50": {
+			"p50Ms": 33.46,
+			"p95Ms": 109.71,
+			"maxMs": 808.16,
+			"importPerSecond": 659
+		},
+		"bodies400": {
+			"p50Ms": 146.51,
+			"p95Ms": 489.57,
+			"maxMs": 730.96,
+			"importPerSecond": 1037
+		},
+		"headers400": {
+			"p50Ms": 144.57,
+			"p95Ms": 456.08,
+			"maxMs": 678.88
+		},
+		"conclusion": "At 400 a read during an IMAP first sync can wait about half a second behind a batch (the 95th percentile), more than search's 200 ms; at 50 about a tenth of a second. A batch of 50 had the longest single hold, 0.8 s, so the longest waits come from the disk as much as from the batch. Reads on a store not syncing were unchanged (list 0.12 ms at the 95th percentile)."
+	},
+	"reads": {
+		"commandLine": { "mailSearchHits": 50, "mailThreadListThreads": 50 },
+		"agentOverMcp": {
+			"noToken": 401,
+			"toolsListed": 62,
+			"personsCommandsListed": 0,
+			"mailAccountRemove": "COMMAND_NOT_FOUND",
+			"afdBatch": "ONE_COMMAND_PER_CALL",
+			"mailThreadListThreads": 50,
+			"mailSearchHits": [50, 50],
+			"note": "62 tools against the iCloud half's 5: phases C to F added commands since. None that changes mail was called."
+		}
+	},
+	"privacy": {
+		"tokenOrSecretInJournalDatabaseOrLogs": 0,
+		"journalEntries": 6,
+		"filesOthersCouldRead": 0
+	}
+}

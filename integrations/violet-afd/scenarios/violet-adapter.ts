@@ -1,7 +1,7 @@
 /**
  * @fileoverview JTBD scenario fixture adapter for `app: 'violet'`.
  *
- * Seeds nodes, tokens (choosing `token.add` vs `token.override` from the fixture's
+ * Seeds nodes, tokens (choosing `violet-token-add` vs `violet-token-override` from the fixture's
  * node ancestry so child overrides never emit a failing command), and constraints
  * through Violet's own commands.
  */
@@ -176,7 +176,7 @@ export function createVioletAdapter(options: CreateVioletAdapterOptions = {}): A
 				for (const node of fixture.nodes) {
 					const parentId = node.parentId ?? null;
 					parentOf.set(node.id, parentId);
-					await run('node.create', {
+					await run('violet-node-create', {
 						id: node.id,
 						name: node.name ?? node.id,
 						type: node.type ?? 'custom',
@@ -197,7 +197,7 @@ export function createVioletAdapter(options: CreateVioletAdapterOptions = {}): A
 					}
 					for (const [tokenId, entry] of Object.entries(tokenEntries)) {
 						if (hasTokenInAncestry(nodeId, tokenId, parentOf, definedByNode)) {
-							await run('token.override', {
+							await run('violet-token-override', {
 								nodeId,
 								tokenId,
 								value: entry.value,
@@ -205,7 +205,7 @@ export function createVioletAdapter(options: CreateVioletAdapterOptions = {}): A
 							});
 						} else {
 							const metadata = buildTokenMetadata(entry);
-							await run('token.add', {
+							await run('violet-token-add', {
 								nodeId,
 								tokenId,
 								value: entry.value,
@@ -218,7 +218,7 @@ export function createVioletAdapter(options: CreateVioletAdapterOptions = {}): A
 				}
 
 				for (const [nodeId, constraints] of Object.entries(fixture.constraints)) {
-					await run('constraints.set', {
+					await run('violet-constraint-set', {
 						nodeId,
 						constraints,
 						merge: false,

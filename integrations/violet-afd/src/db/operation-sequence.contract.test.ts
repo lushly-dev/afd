@@ -29,7 +29,7 @@ for (const { name, create, skip } of isolatedStoreAdapters) {
 			await close();
 		});
 
-		it('gives concurrent token.add calls distinct monotonic sequences after a removal', async () => {
+		it('gives concurrent violet-token-add calls distinct monotonic sequences after a removal', async () => {
 			const first = await tokenAddCommand.handler(
 				{ nodeId: 'root', tokenId: 'color.a', value: '#111111' },
 				context,
@@ -55,7 +55,7 @@ for (const { name, create, skip } of isolatedStoreAdapters) {
 			expect(sequences).toEqual([2, 3, 4]);
 		});
 
-		it('gives concurrent token.override calls distinct sequences', async () => {
+		it('gives concurrent violet-token-override calls distinct sequences', async () => {
 			await tokenAddCommand.handler(
 				{ nodeId: 'root', tokenId: 'color.a', value: '#111111' },
 				context,
@@ -81,7 +81,7 @@ for (const { name, create, skip } of isolatedStoreAdapters) {
 			expect(sequences).toEqual([1, 2, 3, 4]);
 		});
 
-		it('gives concurrent import.json calls distinct sequences', async () => {
+		it('gives concurrent violet-import-json calls distinct sequences', async () => {
 			const [a, b] = await Promise.all([
 				importJsonCommand.handler(
 					{

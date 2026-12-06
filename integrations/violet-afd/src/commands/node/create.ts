@@ -8,12 +8,19 @@ import {
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
-import { collectRefs, nodeNotFoundForScope, resolveBoundScope } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
+import {
+	boundNodeIdPrefix,
+	collectRefs,
+	nodeNotFoundForScope,
+	refuseOutsideBoundNamespace,
+	resolveBoundScope,
+} from '../node-scope.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { checkDeprecationPlan } from './deprecation.js';
 
 /**
- * Input schema for node.create command
+ * Input schema for violet-node-create command
  *
  * Overrides `parentId` to omit `.default(null)` so the handler can tell an omitted `parentId`
  * (which defaults to the bound node for bound keys, or `null` for unbound callers) apart from
@@ -24,7 +31,7 @@ const InputSchema = CreateNodeInputSchema.extend({
 });
 
 /**
- * Output schema for node.create command
+ * Output schema for violet-node-create command
  */
 const OutputSchema = z.object({
 	node: z.object({
@@ -46,15 +53,16 @@ const OutputSchema = z.object({
 type Output = z.infer<typeof OutputSchema>;
 
 /**
- * node.create command
+ * violet-node-create command
  *
  * Creates a new node in the design system tree.
  */
-export const nodeCreateCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'node.create',
+export const nodeCreateCommand = defineVioletCommand<typeof InputSchema, Output>({
+	name: 'violet-node-create',
 	description: 'Create a new node in the design system tree',
 	category: 'node',
 	mutation: true,
+	expose: VIOLET_EXPOSE,
 	nodeScope: {
 		mode: 'custom',
 		refs: (input) =>
@@ -90,8 +98,22 @@ export const nodeCreateCommand: CommandDefinition<typeof InputSchema, Output> = 
 			parentId = input.parentId ?? bound.rootId;
 		}
 
-		// Generate ID if not provided
-		const nodeId = input.id || generateNodeId(input.name);
+		// Generate ID if not provided; a bound key's ids live under its node's prefix (#3858)
+		const generated = input.id ? '' : generateNodeId(input.name);
+		if (bound && !input.id && !generated) {
+			return failure({
+				code: ErrorCodes.VALIDATION_ERROR,
+				message: `No node id can be made from the name '${input.name}'`,
+				suggestion: `Give a name with letters or digits, or an id that starts with '${boundNodeIdPrefix(bound.rootId)}'`,
+				retryable: false,
+			});
+		}
+		const nodeId =
+			input.id || (bound ? `${boundNodeIdPrefix(bound.rootId)}${generated}` : generated);
+		if (bound) {
+			const outside = refuseOutsideBoundNamespace(nodeId, bound);
+			if (outside) return outside;
+		}
 
 		// Check if node already exists
 		const existing = await db.getNode(nodeId);
@@ -101,7 +123,7 @@ export const nodeCreateCommand: CommandDefinition<typeof InputSchema, Output> = 
 				code: ErrorCodes.NODE_ALREADY_EXISTS,
 				message: `Node '${nodeId}' already exists`,
 				suggestion: canUpdate
-					? `Use 'node.update' to modify an existing node, or choose a different ID`
+					? `Use 'violet-node-update' to modify an existing node, or choose a different ID`
 					: 'Choose a different node ID',
 			});
 		}
@@ -227,7 +249,7 @@ export const nodeCreateCommand: CommandDefinition<typeof InputSchema, Output> = 
 			},
 		},
 	],
-};
+});
 
 /**
  * Generate a URL-safe node ID from name

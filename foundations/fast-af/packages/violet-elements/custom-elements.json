@@ -3259,6 +3259,24 @@
               }
             },
             {
+              "kind": "method",
+              "name": "#takeControlState",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "event",
+                  "type": {
+                    "text": "Event"
+                  }
+                }
+              ]
+            },
+            {
               "kind": "field",
               "name": "checked",
               "type": {
@@ -3459,6 +3477,25 @@
             },
             {
               "kind": "method",
+              "name": "handleInput",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "event",
+                  "type": {
+                    "text": "Event"
+                  }
+                }
+              ],
+              "description": "The inner input's `input` is composed and would leave the host with no detail, so it stops\nhere and the host emits its own, as a native checkbox emits `input` before `change`."
+            },
+            {
+              "kind": "method",
               "name": "handleSupportingSlotChange",
               "privacy": "public",
               "return": {
@@ -3647,7 +3684,11 @@
           ],
           "events": [
             {
-              "description": "Emitted when the checked state changes.",
+              "description": "Emitted when a person toggles the checkbox, before `change`, with the same detail.",
+              "name": "input"
+            },
+            {
+              "description": "Emitted when a person toggles the checkbox. Detail: { checked }.",
               "name": "change"
             }
           ],
@@ -7123,6 +7164,16 @@
               "reflects": true
             },
             {
+              "kind": "field",
+              "name": "returnFocusTo",
+              "type": {
+                "text": "HTMLElement | null"
+              },
+              "privacy": "public",
+              "description": "Passed to the inner violet-dialog: where focus goes on close. Set it before opening.",
+              "default": "null"
+            },
+            {
               "kind": "method",
               "name": "show",
               "privacy": "public",
@@ -7497,6 +7548,25 @@
             },
             {
               "kind": "method",
+              "name": "handleFieldChange",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "true"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "event",
+                  "type": {
+                    "text": "Event"
+                  }
+                }
+              ],
+              "description": "The composer announces each edit on `input` and has no commit, so the field's `change` stops here."
+            },
+            {
+              "kind": "method",
               "name": "handleFooterSlotChange",
               "privacy": "public",
               "return": {
@@ -7516,12 +7586,13 @@
               },
               "parameters": [
                 {
-                  "name": "_event",
+                  "name": "event",
                   "type": {
                     "text": "Event"
                   }
                 }
-              ]
+              ],
+              "description": "The inner field's `input` stops here and the composer announces its own, so a listener on the\ncomposer hears its `value`, not the field's."
             },
             {
               "kind": "method",
@@ -7680,6 +7751,10 @@
             }
           ],
           "events": [
+            {
+              "description": "When a person edits the message, and when submitting clears it. Detail: { value }.",
+              "name": "input"
+            },
             {
               "description": "When the user submits a message. Detail: { text }.",
               "name": "submit"
@@ -25812,6 +25887,34 @@
               "readonly": true
             },
             {
+              "kind": "method",
+              "name": "#focusMovedAway",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "boolean"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "afterBrowserClose",
+                  "type": {
+                    "text": "boolean"
+                  }
+                }
+              ],
+              "description": "True when focus already sits on another control outside the dialog, such as the one whose\nclick dismissed a non-modal dialog: closing then leaves it there. After the browser closed the\ndialog, focus on the recorded element may be the browser's own restore, so it does not count."
+            },
+            {
+              "kind": "field",
+              "name": "#focusPending",
+              "privacy": "private",
+              "type": {
+                "text": "boolean"
+              },
+              "default": "false"
+            },
+            {
               "kind": "field",
               "name": "#initialOpenFrame",
               "privacy": "private",
@@ -25846,6 +25949,23 @@
                   "default": "false"
                 }
               ]
+            },
+            {
+              "kind": "method",
+              "name": "#restoreFocus",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "move",
+                  "default": "true"
+                }
+              ],
+              "description": "Moves focus out of the closed dialog once per opening: to returnFocusTo, else the recorded element."
             },
             {
               "kind": "method",
@@ -26080,6 +26200,16 @@
                   }
                 }
               ]
+            },
+            {
+              "kind": "field",
+              "name": "returnFocusTo",
+              "type": {
+                "text": "HTMLElement | null"
+              },
+              "privacy": "public",
+              "default": "null",
+              "description": "Where focus goes when the dialog closes, in place of the element that had focus when it\nopened. Set it when the control that opened the dialog may have lost focus before the dialog\nshowed, for example after an asynchronous read. A disconnected element falls back to the\nrecorded one.\n\nSet it before opening. The dialog then focuses it for a moment just before it shows, so the\nelement receives focus and blur events on open, and every close returns straight to it. Set\nafter opening, it still wins: a close made by `hide()`, `open`, Escape or the close button\nmoves focus in the same task with nothing painted in between, while a close the browser makes\non its own (light dismiss, a script calling the native dialog's `close()`) reaches it a task\nafter the browser's own restore."
             },
             {
               "kind": "field",
@@ -35089,6 +35219,141 @@
     },
     {
       "kind": "javascript-module",
+      "path": "src/plan-steps/violet-plan-steps.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "description": "The steps of a multi-step plan, each named with its state, under a polite status line that\ncounts what is done and names the step under way or the one that failed. It takes plain\nproperties and knows nothing about commands: an application maps a result's plan onto `steps`,\nassigning a new array whenever a step changes.",
+          "name": "VioletPlanSteps",
+          "cssParts": [
+            {
+              "description": "A step's decorative marker: its number, a spinner, a check or a cross.",
+              "name": "marker"
+            },
+            {
+              "description": "One step; its data-status attribute holds its state.",
+              "name": "step"
+            },
+            {
+              "description": "A step's optional detail line.",
+              "name": "step-detail"
+            },
+            {
+              "description": "A step's name.",
+              "name": "step-label"
+            },
+            {
+              "description": "A step's state, in words.",
+              "name": "step-state"
+            },
+            {
+              "description": "The ordered list of steps, named by label.",
+              "name": "steps"
+            },
+            {
+              "description": "The status line, a polite role=status region.",
+              "name": "summary"
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "privacy": "public",
+              "default": "\"Plan\"",
+              "attribute": "label",
+              "reflects": true
+            },
+            {
+              "kind": "method",
+              "name": "markerFor",
+              "privacy": "public",
+              "parameters": [
+                {
+                  "name": "step",
+                  "type": {
+                    "text": "VioletPlanStep"
+                  }
+                },
+                {
+                  "name": "index",
+                  "type": {
+                    "text": "number"
+                  }
+                }
+              ],
+              "description": "The marker of the step at `index`: a spinner, a check, a cross, a dash or its number."
+            },
+            {
+              "kind": "field",
+              "name": "steps",
+              "type": {
+                "text": "VioletPlanStep[]"
+              },
+              "privacy": "public",
+              "default": "[]"
+            },
+            {
+              "kind": "field",
+              "name": "summary",
+              "type": {
+                "text": "string"
+              },
+              "privacy": "public",
+              "description": "The status line: how many steps are done, then the step that failed or the one under way.",
+              "readonly": true
+            }
+          ],
+          "superclass": {
+            "name": "FASTElement",
+            "package": "@lushly-dev/fast-element"
+          },
+          "summary": "An ordered list of plan steps with their states under a polite status summary.",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "default": "\"Plan\"",
+              "fieldName": "label"
+            }
+          ],
+          "customElement": true,
+          "tagName": "violet-plan-steps",
+          "slots": []
+        },
+        {
+          "kind": "variable",
+          "name": "violetPlanStepsDefinition",
+          "default": "{ name: \"violet-plan-steps\", template, styles, } satisfies PartialFASTElementDefinition",
+          "description": "The FAST definition of `<violet-plan-steps>`; `defineVioletPlanSteps` in `./violet-plan-steps.define` registers it."
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "VioletPlanSteps",
+          "declaration": {
+            "name": "VioletPlanSteps",
+            "module": "src/plan-steps/violet-plan-steps.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "violetPlanStepsDefinition",
+          "declaration": {
+            "name": "violetPlanStepsDefinition",
+            "module": "src/plan-steps/violet-plan-steps.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
       "path": "src/popover/violet-popover.ts",
       "declarations": [
         {
@@ -35732,7 +35997,16 @@
                 "type": {
                   "text": "VioletRadio | null"
                 }
-              }
+              },
+              "parameters": [
+                {
+                  "name": "adoptChecked",
+                  "type": {
+                    "text": "boolean"
+                  }
+                }
+              ],
+              "description": "The radio the value names. Only when the radios change does a radio already checked, as in\nmarkup, give the value; a value a script writes, `\"\"` included, is taken as written."
             },
             {
               "kind": "method",
@@ -35793,7 +36067,7 @@
                   "name": "options",
                   "default": "{}",
                   "type": {
-                    "text": "{ focusTarget?: VioletRadio | null }"
+                    "text": "{ focusTarget?: VioletRadio | null; adoptChecked?: boolean }"
                   }
                 }
               ]
@@ -35943,7 +36217,8 @@
             },
             {
               "kind": "field",
-              "name": "handleRadioChange"
+              "name": "handleRadioChange",
+              "description": "A radio's own `change` stops at the group's slot, so only the group's `change` leaves the\nhost. Stopped in a listener on the host, it would still reach the host's other listeners."
             },
             {
               "kind": "method",
@@ -36185,7 +36460,7 @@
           ],
           "events": [
             {
-              "description": "Emitted when the selected value changes.",
+              "description": "Emitted when a person selects a different radio. Detail: { value }.",
               "name": "change"
             }
           ],
@@ -37477,7 +37752,7 @@
               "privacy": "public",
               "return": {
                 "type": {
-                  "text": "void"
+                  "text": "true"
                 }
               },
               "parameters": [
@@ -37496,7 +37771,7 @@
               "privacy": "public",
               "return": {
                 "type": {
-                  "text": "void"
+                  "text": "true"
                 }
               },
               "parameters": [
@@ -37506,7 +37781,8 @@
                     "text": "CustomEvent<{ value: string }>"
                   }
                 }
-              ]
+              ],
+              "description": "A segment's `select-request` stops at the group's slot, so only the group's `change` leaves the\nhost; stopped in a listener on the host, it would still reach the host's other listeners."
             },
             {
               "kind": "method",
@@ -37710,7 +37986,7 @@
           ],
           "events": [
             {
-              "description": "Emitted when the selected value changes.",
+              "description": "Emitted when a person selects a different segment. Detail: { value }.",
               "name": "change"
             }
           ],
@@ -38936,7 +39212,7 @@
               "description": "FAST extensions applied once per registry before the element is defined."
             }
           ],
-          "description": "Defines a Violet element in `registry`, composing its FAST definition once per class."
+          "description": "Defines a Violet element in `registry`, composing its FAST definition once per class and\nregistry."
         }
       ],
       "exports": [
@@ -39862,6 +40138,35 @@
             },
             {
               "kind": "method",
+              "name": "#announce",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "phase",
+                  "type": {
+                    "text": "\"input\" | \"change\""
+                  }
+                }
+              ],
+              "description": "`input` for each edit that changed either end, and `change` only to commit edits an `input`\nannounced, as a native range input does: a press or drag that leaves both ends as they were\nannounces nothing."
+            },
+            {
+              "kind": "field",
+              "name": "#commitPending",
+              "privacy": "private",
+              "type": {
+                "text": "boolean"
+              },
+              "default": "false",
+              "description": "An `input` has announced an edit that no `change` has committed yet."
+            },
+            {
+              "kind": "method",
               "name": "#decimalPlaces",
               "privacy": "private",
               "return": {
@@ -39995,6 +40300,16 @@
             },
             {
               "kind": "method",
+              "name": "#rangeKey",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "string"
+                }
+              }
+            },
+            {
+              "kind": "method",
               "name": "#reflectBooleanAttribute",
               "privacy": "private",
               "return": {
@@ -40052,14 +40367,9 @@
                   "type": {
                     "text": "PointerEvent"
                   }
-                },
-                {
-                  "name": "phase",
-                  "type": {
-                    "text": "\"input\" | \"change\""
-                  }
                 }
-              ]
+              ],
+              "description": "Moves the active thumb to the pointer, announcing `input` if that changed either end."
             },
             {
               "kind": "method",
@@ -40998,6 +41308,35 @@
             },
             {
               "kind": "method",
+              "name": "#announce",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "phase",
+                  "type": {
+                    "text": "\"input\" | \"change\""
+                  }
+                }
+              ],
+              "description": "`input` for each edit that changed the value, and `change` only to commit edits an `input`\nannounced, as a native range input does: a press or drag that leaves the value as it was\nannounces nothing."
+            },
+            {
+              "kind": "field",
+              "name": "#commitPending",
+              "privacy": "private",
+              "type": {
+                "text": "boolean"
+              },
+              "default": "false",
+              "description": "An `input` has announced an edit that no `change` has committed yet."
+            },
+            {
+              "kind": "method",
               "name": "#decimalPlaces",
               "privacy": "private",
               "return": {
@@ -41146,14 +41485,9 @@
                   "type": {
                     "text": "PointerEvent"
                   }
-                },
-                {
-                  "name": "phase",
-                  "type": {
-                    "text": "\"input\" | \"change\""
-                  }
                 }
-              ]
+              ],
+              "description": "Moves the value to the pointer, announcing `input` if that changed it."
             },
             {
               "kind": "method",
@@ -42726,6 +43060,25 @@
             },
             {
               "kind": "method",
+              "name": "handleInput",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "event",
+                  "type": {
+                    "text": "Event"
+                  }
+                }
+              ],
+              "description": "The inner input's `input` is composed and would leave the host with no detail, so it stops\nhere and the host emits its own, as a native checkbox emits `input` before `change`."
+            },
+            {
+              "kind": "method",
               "name": "handleSupportingSlotChange",
               "privacy": "public",
               "return": {
@@ -42907,7 +43260,11 @@
           ],
           "events": [
             {
-              "description": "Emitted when the checked state changes.",
+              "description": "Emitted when a person toggles the switch, before `change`, with the same detail.",
+              "name": "input"
+            },
+            {
+              "description": "Emitted when a person toggles the switch. Detail: { checked }.",
               "name": "change"
             }
           ],
@@ -43677,6 +44034,297 @@
           "declaration": {
             "name": "violetTabsDefinition",
             "module": "src/tabs/violet-tabs.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
+      "path": "src/task-status/violet-task-status.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "description": "The state of a long-running task in a polite status region: working, needing input, completed,\nfailed or cancelled, with an optional heading and status message. While input is required it\noffers a respond button, and while the task is active and cancellable a cancel button. It takes\nplain properties and knows nothing about commands or tasks: an application maps a task's status\nand status message onto it and acts on its events.",
+          "name": "VioletTaskStatus",
+          "cssParts": [
+            {
+              "description": "The wrapper of the action buttons, present only when one is shown.",
+              "name": "actions"
+            },
+            {
+              "description": "The cancel button.",
+              "name": "cancel-button"
+            },
+            {
+              "description": "The row holding the marker, the status and the actions; its data-state attribute holds the state shown.",
+              "name": "frame"
+            },
+            {
+              "description": "The optional heading, such as the task's name.",
+              "name": "heading"
+            },
+            {
+              "description": "The decorative state marker: a spinner or an icon.",
+              "name": "marker"
+            },
+            {
+              "description": "The optional status message.",
+              "name": "message"
+            },
+            {
+              "description": "The respond button.",
+              "name": "respond-button"
+            },
+            {
+              "description": "The state, in words.",
+              "name": "state"
+            },
+            {
+              "description": "The polite role=status region holding the heading, the state and the message; it takes focus when the focused action button goes away.",
+              "name": "status"
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "canCancel",
+              "type": {
+                "text": "boolean"
+              },
+              "privacy": "public",
+              "description": "Whether the cancel button shows: cancellable, while the task is still active.",
+              "readonly": true
+            },
+            {
+              "kind": "field",
+              "name": "cancelLabel",
+              "type": {
+                "text": "string"
+              },
+              "privacy": "public",
+              "default": "\"Cancel\"",
+              "attribute": "cancel-label",
+              "reflects": true
+            },
+            {
+              "kind": "field",
+              "name": "cancellable",
+              "type": {
+                "text": "boolean"
+              },
+              "privacy": "public",
+              "default": "false",
+              "attribute": "cancellable",
+              "reflects": true
+            },
+            {
+              "kind": "method",
+              "name": "cancellableChanged",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "Keeps focus when cancellable is cleared while the cancel button has it."
+            },
+            {
+              "kind": "field",
+              "name": "current",
+              "type": {
+                "text": "\"working\" | \"input_required\" | \"completed\" | \"failed\" | \"cancelled\""
+              },
+              "privacy": "public",
+              "description": "The state shown: an unknown state value shows as working.",
+              "readonly": true
+            },
+            {
+              "kind": "method",
+              "name": "handleCancel",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "Fires `task-cancel`, while the task can be cancelled. It is not named `cancel`, which would\nreach an enclosing native dialog and close it."
+            },
+            {
+              "kind": "method",
+              "name": "handleRespond",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "Fires `respond`, while input is required."
+            },
+            {
+              "kind": "field",
+              "name": "heading",
+              "type": {
+                "text": "string"
+              },
+              "privacy": "public",
+              "default": "\"\"",
+              "attribute": "heading",
+              "reflects": true
+            },
+            {
+              "kind": "method",
+              "name": "keepFocus",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "After the template has caught up, moves focus from an action button that went away to the\nbutton left, or to the status region, so it does not fall back to the document. Focus the\napplication moved elsewhere in the meantime, such as into a dialog, stays there."
+            },
+            {
+              "kind": "field",
+              "name": "marker",
+              "privacy": "public",
+              "description": "The state's marker: a spinner while working, an icon otherwise.",
+              "readonly": true
+            },
+            {
+              "kind": "field",
+              "name": "message",
+              "type": {
+                "text": "string"
+              },
+              "privacy": "public",
+              "default": "\"\"",
+              "attribute": "message",
+              "reflects": true
+            },
+            {
+              "kind": "field",
+              "name": "respondLabel",
+              "type": {
+                "text": "string"
+              },
+              "privacy": "public",
+              "default": "\"Provide input\"",
+              "attribute": "respond-label",
+              "reflects": true
+            },
+            {
+              "kind": "field",
+              "name": "state",
+              "type": {
+                "text": "\"working\" | \"input_required\" | \"completed\" | \"failed\" | \"cancelled\""
+              },
+              "privacy": "public",
+              "default": "\"working\"",
+              "attribute": "state",
+              "reflects": true
+            },
+            {
+              "kind": "method",
+              "name": "stateChanged",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "Keeps focus when the state removes the focused action button."
+            }
+          ],
+          "events": [
+            {
+              "description": "Emitted when the respond button, shown while state is input_required, is activated.",
+              "name": "respond"
+            },
+            {
+              "description": "Emitted when the cancel button, shown while cancellable and working or input_required, is activated.",
+              "name": "task-cancel"
+            }
+          ],
+          "superclass": {
+            "name": "FASTElement",
+            "package": "@lushly-dev/fast-element"
+          },
+          "summary": "Polite status region for a task's state and message, with respond and cancel actions.",
+          "attributes": [
+            {
+              "name": "state",
+              "type": {
+                "text": "\"working\" | \"input_required\" | \"completed\" | \"failed\" | \"cancelled\""
+              },
+              "default": "\"working\"",
+              "fieldName": "state"
+            },
+            {
+              "name": "heading",
+              "type": {
+                "text": "string"
+              },
+              "default": "\"\"",
+              "fieldName": "heading"
+            },
+            {
+              "name": "message",
+              "type": {
+                "text": "string"
+              },
+              "default": "\"\"",
+              "fieldName": "message"
+            },
+            {
+              "name": "cancellable",
+              "type": {
+                "text": "boolean"
+              },
+              "default": "false",
+              "fieldName": "cancellable"
+            },
+            {
+              "name": "cancel-label",
+              "type": {
+                "text": "string"
+              },
+              "default": "\"Cancel\"",
+              "fieldName": "cancelLabel"
+            },
+            {
+              "name": "respond-label",
+              "type": {
+                "text": "string"
+              },
+              "default": "\"Provide input\"",
+              "fieldName": "respondLabel"
+            }
+          ],
+          "customElement": true,
+          "tagName": "violet-task-status",
+          "slots": []
+        },
+        {
+          "kind": "variable",
+          "name": "violetTaskStatusDefinition",
+          "default": "{ name: \"violet-task-status\", template, styles, } satisfies PartialFASTElementDefinition",
+          "description": "The FAST definition of `<violet-task-status>`; `defineVioletTaskStatus` in `./violet-task-status.define` registers it."
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "VioletTaskStatus",
+          "declaration": {
+            "name": "VioletTaskStatus",
+            "module": "src/task-status/violet-task-status.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "violetTaskStatusDefinition",
+          "declaration": {
+            "name": "violetTaskStatusDefinition",
+            "module": "src/task-status/violet-task-status.ts"
           }
         }
       ]

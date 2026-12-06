@@ -382,6 +382,19 @@ comparison.
 | `--export <name>` | Export to use from `--module`. Default: `default` |
 | `--approve` | Approve a call held for approval without asking (needs `--module`) |
 | `--idempotency-key <key>` | Send the call with this idempotency key (`spec/idempotency.md`); repeat a call whose outcome you do not know with the same key |
+| `--meta <key=value>` | Send a `_meta` value with the call, repeatable, such as a declared context field (`--meta dev.example/tenant=acme`); the value is parsed as JSON when it can be. Not with `--module` |
+| `--context <name>` | Run the call in this context (`_meta["dev.afd/context"]`). Not with `--module` |
+
+### stream
+
+| Option | Description |
+|--------|-------------|
+| `-t, --timeout <ms>` | Timeout for the whole stream. Default: 60000 |
+| `-f, --format <format>` | Output format (json, text). Default: text |
+| `--no-progress` | Hide progress updates |
+| `-H, --header <header>` | Request header `"Name: value"`, repeatable |
+| `--meta <key=value>` | Send a `_meta` value in the stream's body, repeatable. `/stream` takes its context only from an MCP session and ignores `dev.afd/context` in `_meta`, so that key is refused (#4184) |
+| `--confirm <command>` | Confirm this command up front (the `Afd-Confirm` header), repeatable; `/stream` cannot ask |
 
 ### validate
 

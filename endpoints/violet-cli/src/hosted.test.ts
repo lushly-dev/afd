@@ -104,7 +104,7 @@ describe('callHosted', () => {
 		const fetch = vi.fn(async () => new Response(JSON.stringify(sent), { status: 403 }));
 		const result = await callHosted(
 			target,
-			'token.override',
+			'violet-token-override',
 			{ nodeId: 'n' },
 			{
 				mutation: true,
@@ -118,7 +118,7 @@ describe('callHosted', () => {
 		expect((init.headers as Record<string, string>)['X-API-Key']).toBe(KEY);
 		expect(init.redirect).toBe('error');
 		expect(JSON.parse(String(init.body))).toEqual({
-			command: 'token.override',
+			command: 'violet-token-override',
 			input: { nodeId: 'n' },
 		});
 	});
@@ -130,7 +130,7 @@ describe('callHosted', () => {
 					JSON.stringify({ success: false, error: { code: 'X', message: `bad key ${KEY}` } }),
 				),
 		);
-		const result = await callHosted(target, 'node.list', {}, { mutation: false, fetch });
+		const result = await callHosted(target, 'violet-node-list', {}, { mutation: false, fetch });
 		expect(JSON.stringify(result)).not.toContain(KEY);
 		expect(result.error?.message).toContain('[redacted]');
 	});
@@ -150,7 +150,7 @@ describe('callHosted', () => {
 		const fetch = vi.fn(async () => {
 			throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } });
 		});
-		const result = await callHosted(target, 'token.override', {}, { mutation: true, fetch });
+		const result = await callHosted(target, 'violet-token-override', {}, { mutation: true, fetch });
 		expect(result).toMatchObject({
 			success: false,
 			error: { code: 'CONNECTION_ERROR', retryable: true, suggestion: expect.any(String) },
@@ -162,18 +162,18 @@ describe('callHosted', () => {
 		const fetch = vi.fn(async () => {
 			throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } });
 		});
-		const write = await callHosted(target, 'token.override', {}, { mutation: true, fetch });
+		const write = await callHosted(target, 'violet-token-override', {}, { mutation: true, fetch });
 		expect(write.error?.code).toBe('OUTCOME_UNKNOWN');
-		const read = await callHosted(target, 'node.list', {}, { mutation: false, fetch });
+		const read = await callHosted(target, 'violet-node-list', {}, { mutation: false, fetch });
 		expect(read.error?.code).toBe('CONNECTION_ERROR');
 	});
 
 	it('reports an answer that is not a command result', async () => {
 		const fetch = vi.fn(async () => new Response('<html>Bad gateway</html>', { status: 502 }));
-		const write = await callHosted(target, 'import.tree', {}, { mutation: true, fetch });
+		const write = await callHosted(target, 'violet-import-tree', {}, { mutation: true, fetch });
 		expect(write).toMatchObject({ success: false, error: { code: 'OUTCOME_UNKNOWN' } });
 		expect(write.error?.message).toContain('502');
-		const read = await callHosted(target, 'node.list', {}, { mutation: false, fetch });
+		const read = await callHosted(target, 'violet-node-list', {}, { mutation: false, fetch });
 		expect(read).toMatchObject({ success: false, error: { code: 'SERVICE_UNAVAILABLE' } });
 	});
 });
@@ -268,11 +268,14 @@ describe('violet --service', () => {
 			expect(requests[0]).toMatchObject({
 				path: '/api/v1/command',
 				headers: { 'x-api-key': KEY },
-				body: { command: 'token.override', input: { nodeId: 'n1', tokenId: 'c', value: '#000' } },
+				body: {
+					command: 'violet-token-override',
+					input: { nodeId: 'n1', tokenId: 'c', value: '#000' },
+				},
 			});
 			expect(JSON.parse(logs.join('\n'))).toEqual({
 				success: true,
-				data: { ran: 'token.override' },
+				data: { ran: 'violet-token-override' },
 				meta: { requestId: 'req-1' },
 			});
 			// No local database was made
@@ -284,8 +287,16 @@ describe('violet --service', () => {
 
 	it('runs `call` on the service too', async () => {
 		const input = { files: [{ name: 'a.tokens.json', content: '{}' }] };
-		await run('--service', url, '--json', 'call', 'import.tree', '-i', JSON.stringify(input));
-		expect(requests[0].body).toEqual({ command: 'import.tree', input });
+		await run(
+			'--service',
+			url,
+			'--json',
+			'call',
+			'violet-import-tree',
+			'-i',
+			JSON.stringify(input),
+		);
+		expect(requests[0].body).toEqual({ command: 'violet-import-tree', input });
 	});
 
 	it("passes the service's refusal on intact, suggestion included, and exits 1", async () => {
@@ -302,15 +313,15 @@ describe('violet --service', () => {
 		};
 		reply = () => ({ status: 403, body: refusal });
 		await expect(
-			run('--service', url, '--json', 'call', 'token.override', '-i', '{"nodeId":"n"}'),
+			run('--service', url, '--json', 'call', 'violet-token-override', '-i', '{"nodeId":"n"}'),
 		).rejects.toThrow('process.exit(1)');
 		expect(JSON.parse(logs.join('\n'))).toEqual(refusal);
 
 		// Without --json the person reading it gets the suggestion too
 		logs.length = 0;
-		await expect(run('--service', url, 'call', 'token.override', '-i', '{}')).rejects.toThrow(
-			'process.exit(1)',
-		);
+		await expect(
+			run('--service', url, 'call', 'violet-token-override', '-i', '{}'),
+		).rejects.toThrow('process.exit(1)');
 		expect(logs.join('\n')).toContain("Use a key with 'tokens:write'");
 	});
 
@@ -320,7 +331,7 @@ describe('violet --service', () => {
 			body: { success: false, error: { code: 'INTERNAL_ERROR', message: `echo ${KEY}` } },
 		});
 		for (const json of [['--json'], []]) {
-			await expect(run('--service', url, ...json, 'call', 'node.list')).rejects.toThrow();
+			await expect(run('--service', url, ...json, 'call', 'violet-node-list')).rejects.toThrow();
 		}
 		const shown = [...logs, ...errors].join('\n');
 		expect(shown).not.toContain(KEY);
@@ -333,7 +344,7 @@ describe('violet --service', () => {
 		const file = path.join(dir, 'key');
 		fs.writeFileSync(file, `${KEY}\n`);
 		try {
-			await run('--service', url, '--api-key-file', file, '--json', 'call', 'node.list');
+			await run('--service', url, '--api-key-file', file, '--json', 'call', 'violet-node-list');
 			expect(requests[0].headers['x-api-key']).toBe(KEY);
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
@@ -342,7 +353,7 @@ describe('violet --service', () => {
 
 	it('stops before sending anything without a key', async () => {
 		delete process.env[HOSTED_API_KEY_ENV];
-		await expect(run('--service', url, '--json', 'call', 'node.list')).rejects.toThrow(
+		await expect(run('--service', url, '--json', 'call', 'violet-node-list')).rejects.toThrow(
 			'process.exit(1)',
 		);
 		expect(requests).toEqual([]);
@@ -354,9 +365,9 @@ describe('violet --service', () => {
 
 	it('refuses a local database option beside --service, and --api-key-file without it', async () => {
 		for (const args of [
-			['--service', url, '--memory', 'call', 'node.list'],
-			['--service', url, '--db', 'x.db', 'call', 'node.list'],
-			['--api-key-file', 'k', 'call', 'node.list'],
+			['--service', url, '--memory', 'call', 'violet-node-list'],
+			['--service', url, '--db', 'x.db', 'call', 'violet-node-list'],
+			['--api-key-file', 'k', 'call', 'violet-node-list'],
 		]) {
 			logs.length = 0;
 			await expect(run('--json', ...args), args.join(' ')).rejects.toThrow('process.exit(1)');
@@ -373,8 +384,8 @@ describe('violet --service', () => {
 
 	it('refuses an empty --service rather than falling back to a local database', async () => {
 		for (const args of [
-			['--service', '', '--json', 'call', 'node.list'],
-			['--service', '', '--memory', '--json', 'call', 'node.list'],
+			['--service', '', '--json', 'call', 'violet-node-list'],
+			['--service', '', '--memory', '--json', 'call', 'violet-node-list'],
 		]) {
 			logs.length = 0;
 			await expect(run(...args), args.join(' ')).rejects.toThrow('process.exit(1)');
@@ -383,13 +394,16 @@ describe('violet --service', () => {
 		expect(requests).toEqual([]);
 	});
 
-	it("gives no command an option of the same name, so a command's own flag never selects the service", () => {
+	it("gives no command an option named like a global one, so a command's own flag is never captured (#3820)", () => {
 		const program = createCLI(true);
+		const globals = new Set(program.options.map((option) => option.long));
+		expect(globals).toContain('--from');
+		expect(globals).toContain('--service');
 		const clashes: string[] = [];
 		const walk = (command: typeof program, path: string[]) => {
 			for (const sub of command.commands) {
 				for (const option of sub.options) {
-					if (option.long === '--service' || option.long === '--api-key-file') {
+					if (option.long && globals.has(option.long)) {
 						clashes.push(`${[...path, sub.name()].join(' ')} ${option.long}`);
 					}
 				}
@@ -420,7 +434,7 @@ describe('violet --service', () => {
 
 	it('answers input that is not JSON with a command result, not a stack trace', async () => {
 		await expect(
-			run('--service', url, '--json', 'call', 'token.override', '-i', `{"value":"${KEY}"`),
+			run('--service', url, '--json', 'call', 'violet-token-override', '-i', `{"value":"${KEY}"`),
 		).rejects.toThrow('process.exit(1)');
 		const result = JSON.parse(logs.join('\n'));
 		expect(result.error).toMatchObject({ code: 'INVALID_INPUT', suggestion: expect.any(String) });
@@ -461,6 +475,26 @@ describe('violet --service', () => {
 		expect(requests).toEqual([]);
 		expect(JSON.parse(logs.join('\n')).success).toBe(true);
 	});
+
+	it.each(['apikeys.create', 'violet-key-seed'])(
+		'never sends a key seed called as %s to the service (#1781)',
+		async (name) => {
+			// `call` has no offline database of its own, so it refuses locally; what matters is that
+			// the seed's input never leaves the machine under the old name either
+			await expect(
+				run(
+					'--service',
+					url,
+					'--json',
+					'call',
+					name,
+					'-i',
+					JSON.stringify({ id: 'ci', name: 'CI', scopes: ['read'] }),
+				),
+			).rejects.toThrow('process.exit(1)');
+			expect(requests).toEqual([]);
+		},
+	);
 
 	it('resolves the target the same way the commands do', () => {
 		expect(resolveHostedTarget({ service: url }, { [HOSTED_API_KEY_ENV]: KEY })).toMatchObject({

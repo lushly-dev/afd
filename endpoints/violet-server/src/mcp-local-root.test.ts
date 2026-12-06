@@ -31,7 +31,7 @@ describe('the local MCP server and root-only commands', () => {
 		};
 
 		const result = await client.callTool({
-			name: 'apikeys.create',
+			name: 'violet-key-seed',
 			arguments: { id: 'local-test', name: 'Local test', scopes: ['tokens:read'] },
 		});
 		const body = JSON.parse((result.content as Array<{ text: string }>)[0].text);

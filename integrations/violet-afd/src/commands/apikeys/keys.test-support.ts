@@ -25,8 +25,8 @@ export const KEY_COMMANDS = [
 	'violet-key-create',
 	'violet-key-list',
 	'violet-key-revoke',
-	'apikeys.create',
-	'apikeys.check',
+	'violet-key-seed',
+	'violet-key-check',
 ];
 
 export interface KeyHarness {
@@ -57,7 +57,7 @@ export function useKeyHarness(): KeyHarness {
 			{ id: 'client-a-web', name: 'W', parentId: 'client-a' },
 			{ id: 'client-b', name: 'B', parentId: 'base' },
 		];
-		for (const node of tree) await registry.execute('node.create', node, context);
+		for (const node of tree) await registry.execute('violet-node-create', node, context);
 	});
 
 	return {

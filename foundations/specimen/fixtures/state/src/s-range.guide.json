@@ -1,0 +1,15 @@
+{
+	"tag": "s-range",
+	"state": [
+		{
+			"binds": "view",
+			"property": "start",
+			"event": "change"
+		},
+		{
+			"binds": "view",
+			"property": "end",
+			"event": "change"
+		}
+	]
+}

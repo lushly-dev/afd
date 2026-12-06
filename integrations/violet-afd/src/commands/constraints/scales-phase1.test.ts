@@ -1,11 +1,11 @@
 /**
  * @fileoverview Scales regression tests (#2195, #2198):
- * - constraints.set ramp handler validation (ramp, repeatThreshold >= 2, warnUneven.maxRatioSpread > 1)
- * - constraints.validate onlyViolating & multi-violation severities
- * - analyze.violations multi-node ramp errors + advisory warnings
- * - changes.impact reason on add/override, reason-only diffViolations, and error+warning diff
- * - import.json / import.tree reason: null default, $extensions reason, and legacy sentinel handling
- * - interface.check leaked private-prefix and global-tier detection
+ * - violet-constraint-set ramp handler validation (ramp, repeatThreshold >= 2, warnUneven.maxRatioSpread > 1)
+ * - violet-constraint-validate onlyViolating & multi-violation severities
+ * - violet-analyze-violations multi-node ramp errors + advisory warnings
+ * - violet-change-impact reason on add/override, reason-only diffViolations, and error+warning diff
+ * - violet-import-json / violet-import-tree reason: null default, $extensions reason, and legacy sentinel handling
+ * - violet-interface-check leaked private-prefix and global-tier detection
  */
 
 import { LEGACY_IMPORT_REASON, createMemoryDatabase } from '@lushly-dev/violet-core/engine';
@@ -83,13 +83,13 @@ describe('Scales Phase 1 command regressions', () => {
 		);
 	});
 
-	describe('constraints.set handler validation for type: "ramp"', () => {
+	describe('violet-constraint-set handler validation for type: "ramp"', () => {
 		it('rejects empty ramp glob, repeatThreshold < 2, and warnUneven.maxRatioSpread <= 1 with field-specific suggestions', async () => {
 			const reg = new CommandRegistry();
 			reg.register(constraintsSetCommand);
 
 			const emptyRamp = await reg.execute(
-				'constraints.set',
+				'violet-constraint-set',
 				{
 					nodeId: 'studio',
 					merge: true,
@@ -110,7 +110,7 @@ describe('Scales Phase 1 command regressions', () => {
 			expect(emptyRamp.error?.suggestion).toContain('ramp');
 
 			const lowThreshold = await reg.execute(
-				'constraints.set',
+				'violet-constraint-set',
 				{
 					nodeId: 'studio',
 					merge: true,
@@ -132,7 +132,7 @@ describe('Scales Phase 1 command regressions', () => {
 
 			for (const badSpread of [1, 0, -0.5]) {
 				const badUneven = await reg.execute(
-					'constraints.set',
+					'violet-constraint-set',
 					{
 						nodeId: 'studio',
 						merge: true,
@@ -159,7 +159,7 @@ describe('Scales Phase 1 command regressions', () => {
 		});
 	});
 
-	describe('constraints.validate onlyViolating & multi-node analyze.violations', () => {
+	describe('violet-constraint-validate onlyViolating & multi-node violet-analyze-violations', () => {
 		it('filters passing tokens with onlyViolating and reports multi-node ramp errors + warnings', async () => {
 			await tokenAddCommand.handler(
 				{
@@ -221,11 +221,11 @@ describe('Scales Phase 1 command regressions', () => {
 			const deleted = await constraintsValidateCommand.handler({ nodeId: 'studio/dark' }, context);
 			expect(deleted.success).toBe(false);
 			expect(deleted.error?.code).toBe('NODE_NOT_FOUND');
-			expect(deleted.error?.suggestion).toContain('node.list');
+			expect(deleted.error?.suggestion).toContain('violet-node-list');
 		});
 	});
 
-	describe('changes.impact reason support & violation diffing', () => {
+	describe('violet-change-impact reason support & violation diffing', () => {
 		it('runs diffViolations on reason-only override and separates error vs warning by sub-check code', async () => {
 			await tokenAddCommand.handler(
 				{ nodeId: 'studio', tokenId: 'space.inline.badge', value: '5px' },
@@ -259,7 +259,7 @@ describe('Scales Phase 1 command regressions', () => {
 			);
 			expect(impact.success).toBe(true);
 			expect(impact.data?.apply[0]).toMatchObject({
-				command: 'token.override',
+				command: 'violet-token-override',
 				input: {
 					nodeId: 'studio',
 					tokenId: 'space.inline.badge',
@@ -331,7 +331,7 @@ describe('Scales Phase 1 command regressions', () => {
 		});
 	});
 
-	describe('analyze.snapshot multi-violation code keying', () => {
+	describe('violet-analyze-snapshot multi-violation code keying', () => {
 		it('records fixed ramp:unreasoned when ramp:repeat remains open and stays compatible with legacy snapshots', async () => {
 			await tokenAddCommand.handler(
 				{ nodeId: 'studio', tokenId: 'space.inline.badge', value: '5px' },
@@ -389,7 +389,7 @@ describe('Scales Phase 1 command regressions', () => {
 		});
 	});
 
-	describe('import.json & import.tree reason hygiene', () => {
+	describe('violet-import-json & violet-import-tree reason hygiene', () => {
 		it('writes reason: null by default and reads $extensions["dev.lushly.violet"].reason', async () => {
 			const json = JSON.stringify({
 				space: {
@@ -427,7 +427,7 @@ describe('Scales Phase 1 command regressions', () => {
 			expect(validation.data?.results[0]?.violations[0]?.code).toBe('ramp:unreasoned');
 		});
 
-		it('inherits reason: null default and extension reason in import.tree', async () => {
+		it('inherits reason: null default and extension reason in violet-import-tree', async () => {
 			const fresh: CommandContext = { db: createMemoryDatabase(), actor: 'test' };
 			const result = await importTreeCommand.handler(
 				{
@@ -507,7 +507,7 @@ describe('Scales Phase 1 command regressions', () => {
 		});
 	});
 
-	describe('interface.check leak detection', () => {
+	describe('violet-interface-check leak detection', () => {
 		it('flags private-prefix (with precedence over global-tier) and global-tier leaks, sorted and deduped', async () => {
 			await tokenAddCommand.handler(
 				{

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { CommandContext } from '../registry.js';
 import { webhooksRegisterCommand } from './register.js';
 
-describe('webhooks.register command', () => {
+describe('violet-webhook-register command', () => {
 	let db: ReturnType<typeof createMemoryDatabase>;
 	let context: CommandContext;
 

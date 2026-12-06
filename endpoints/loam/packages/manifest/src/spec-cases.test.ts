@@ -1,5 +1,5 @@
 /**
- * `spec/plugin-manifest.json` through this package's code (phase 1 specification, 2.4): the same
+ * `spec/vectors/plugin-manifest.json` through this package's code (phase 1 specification, 2.4): the same
  * Ajv options `schema:build` uses, `readCoreManifest`, `deriveMutation` and `mountCommandName`.
  */
 import { readFileSync } from 'node:fs';
@@ -25,7 +25,7 @@ interface RuleCase {
 }
 
 const spec = JSON.parse(
-	readFileSync(new URL('../../../../../spec/plugin-manifest.json', import.meta.url), 'utf8')
+	readFileSync(new URL('../../../../../spec/vectors/plugin-manifest.json', import.meta.url), 'utf8')
 ) as {
 	schemas: Record<string, { $id: string }>;
 	cases: {
@@ -81,7 +81,7 @@ function reference(against: string): string {
 	return fragment ? `${id}#${fragment}` : id;
 }
 
-describe('spec/plugin-manifest.json', () => {
+describe('spec/vectors/plugin-manifest.json', () => {
 	it('compiles every schema under the options schema:build uses', () => {
 		const ajv = specAjv();
 		for (const [name, schema] of Object.entries(spec.schemas)) {

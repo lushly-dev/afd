@@ -10,11 +10,12 @@ import {
 	redactNodeForScope,
 	resolveBoundScope,
 } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { checkDeprecationPlan } from './deprecation.js';
 
 /**
- * Input schema for node.update command
+ * Input schema for violet-node-update command
  */
 const InputSchema = z.object({
 	id: z.string().min(1),
@@ -22,7 +23,7 @@ const InputSchema = z.object({
 });
 
 /**
- * Output schema for node.update command
+ * Output schema for violet-node-update command
  */
 const OutputSchema = z.object({
 	node: NodeSchema,
@@ -32,15 +33,16 @@ const OutputSchema = z.object({
 type Output = z.infer<typeof OutputSchema>;
 
 /**
- * node.update command
+ * violet-node-update command
  *
  * Update a node's properties.
  */
-export const nodeUpdateCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'node.update',
+export const nodeUpdateCommand = defineVioletCommand<typeof InputSchema, Output>({
+	name: 'violet-node-update',
 	description: 'Update a node in the design system tree',
 	category: 'node',
 	mutation: true,
+	expose: VIOLET_EXPOSE,
 	nodeScope: {
 		mode: 'subtree',
 		refs: (input) => {
@@ -68,7 +70,7 @@ export const nodeUpdateCommand: CommandDefinition<typeof InputSchema, Output> = 
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
 				message: `Node '${input.id}' not found`,
-				suggestion: `Use 'node.list' to see available nodes`,
+				suggestion: `Use 'violet-node-list' to see available nodes`,
 			});
 		}
 
@@ -232,7 +234,7 @@ export const nodeUpdateCommand: CommandDefinition<typeof InputSchema, Output> = 
 			return failure({
 				code: ErrorCodes.INTERNAL_ERROR,
 				message: 'Failed to retrieve updated node',
-				suggestion: `Run 'node.get' on '${input.id}' to see whether the update applied, then retry`,
+				suggestion: `Run 'violet-node-get' on '${input.id}' to see whether the update applied, then retry`,
 			});
 		}
 
@@ -299,4 +301,4 @@ export const nodeUpdateCommand: CommandDefinition<typeof InputSchema, Output> = 
 			},
 		},
 	],
-};
+});

@@ -7,7 +7,7 @@ import { tokenAddCommand } from '../token/add.js';
 import { tokenOverrideCommand } from '../token/override.js';
 import { analyzeViolationsCommand } from './violations.js';
 
-describe('analyze.violations command', () => {
+describe('violet-analyze-violations command', () => {
 	let context: CommandContext;
 
 	beforeEach(async () => {

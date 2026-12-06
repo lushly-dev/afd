@@ -74,6 +74,13 @@ def test_units_are_read_in_a_clean_slot_at_the_new_base(lane):
     assert slots["units"] == {"branch": "", "head": "main-human"}
 
 
+def test_units_run_on_the_node_the_units_slot_pins(lane):
+    """lushly-dev/afd#4009: never on the lane host's own PATH, which may hold no node."""
+    lane.change_world(slotFiles={".nvmrc": "26\n"}, nodes={"26": "/fnm/v26.13.0/bin"})
+    move_main(lane, ["packages/b/y.ts"])
+    assert lane.world_data()["processes"]["paths"]["units"] == ["/fnm/v26.13.0/bin"]
+
+
 def test_a_units_slot_that_cannot_be_prepared_validates_again(lane):
     move_main(lane, ["packages/b/y.ts"], prepare="fail: disk full")
     assert "units could not be read: disk full" in rerun_detail(lane)

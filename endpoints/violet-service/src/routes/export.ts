@@ -57,7 +57,7 @@ async function handleExport(
 	if (exportStyle) input.exportStyle = exportStyle;
 
 	const context = commandContext(c, db);
-	const result = await registry.execute('export', input, context);
+	const result = await registry.execute('violet-node-export', input, context);
 
 	return respond(c, result, requestId);
 }

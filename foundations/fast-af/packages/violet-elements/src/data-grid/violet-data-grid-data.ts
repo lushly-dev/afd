@@ -145,15 +145,64 @@ export function sortRows<RowData>(options: {
   const direction = options.sort.direction === "ascending" ? 1 : -1;
   const getSortKey =
     options.getSortKey ?? ((row, column) => stringifyCellValue(cellValueFor(row, column)));
-  const collator = new Intl.Collator(undefined, {
-    numeric: true,
-    sensitivity: "base",
+  const keyedRows = sourceRows.map((row) => {
+    const key = getSortKey(row, sortableColumn);
+    return { row, key, number: parseSortNumber(key) };
   });
-  const keyedRows = sourceRows.map((row) => ({
-    row,
-    key: getSortKey(row, sortableColumn),
-  }));
 
-  keyedRows.sort((left, right) => collator.compare(left.key, right.key) * direction);
+  // Numeric collation reads each digit run as an integer, so "3.18" would follow "3.2" and
+  // "-1" would precede "-2". When every key in the column is a number or blank, compare by
+  // value; blanks (and NaN) stay where the collator puts them, before every value when
+  // ascending. The choice is made for the whole column so the comparison stays a total order.
+  if (keyedRows.every((entry) => entry.number !== null)) {
+    keyedRows.sort(
+      (left, right) =>
+        compareSortNumbers(left.number as SortNumber, right.number as SortNumber) * direction,
+    );
+  } else {
+    const collator = new Intl.Collator(undefined, {
+      numeric: true,
+      sensitivity: "base",
+    });
+    keyedRows.sort((left, right) => collator.compare(left.key, right.key) * direction);
+  }
   return keyedRows.map((entry) => entry.row);
+}
+
+/** A sort key read as a number: blank, or a value with its exact integer when a double can't hold it */
+type SortNumber = "blank" | { value: number; exact?: bigint };
+
+// A lowercase exponent only, as String(number) writes it, so codes such as "12E4" stay text
+const SORT_NUMBER_PATTERN = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/;
+const SORT_INTEGER_PATTERN = /^[+-]?\d+$/;
+const SORT_INFINITY_PATTERN = /^[+-]?Infinity$/;
+
+function parseSortNumber(key: string): SortNumber | null {
+  const trimmed = key.trim();
+  if (trimmed === "" || trimmed === "NaN") {
+    return "blank";
+  }
+  if (!SORT_NUMBER_PATTERN.test(trimmed) && !SORT_INFINITY_PATTERN.test(trimmed)) {
+    return null;
+  }
+  const value = Number(trimmed);
+  // Integers past 2^53 (bigint cells, 64-bit ids) share a double; keep them exact for ties.
+  // Every key whose double is past 2^53 gets one, so equal doubles always compare exactly.
+  if (!Number.isInteger(value) || Number.isSafeInteger(value)) {
+    return { value };
+  }
+  return { value, exact: SORT_INTEGER_PATTERN.test(trimmed) ? BigInt(trimmed) : BigInt(value) };
+}
+
+function compareSortNumbers(left: SortNumber, right: SortNumber): number {
+  if (left === "blank" || right === "blank") {
+    return (left === "blank" ? 0 : 1) - (right === "blank" ? 0 : 1);
+  }
+  if (left.value !== right.value) {
+    return left.value < right.value ? -1 : 1;
+  }
+  if (left.exact !== undefined && right.exact !== undefined && left.exact !== right.exact) {
+    return left.exact < right.exact ? -1 : 1;
+  }
+  return 0;
 }

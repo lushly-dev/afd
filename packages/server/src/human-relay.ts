@@ -67,7 +67,7 @@ export function humanRelayChannel(
 /**
  * Compute the relay input digest (`spec/confirmations.md`, "Host-verified confirmation",
  * step 2): unpadded base64url SHA-256 of the canonical JSON (`spec/approvals.md`,
- * "Approvals", rule 3) of `input`. `spec/authorization.json` (`inputDigests`) pins it.
+ * "Approvals", rule 3) of `input`. `spec/vectors/authorization.json` (`inputDigests`) pins it.
  *
  * @throws TypeError when `input` has no exact canonical JSON form (e.g. `bigint`, non-finite
  *   number, cycle, `Map`, `Set`, class instance)

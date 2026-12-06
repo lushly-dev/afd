@@ -157,11 +157,56 @@ pub fn stop_owned(
 ) -> Result<Option<Owner>, StopError> {
     let inspected = runtime.container_owner(name).map_err(StopError::Inspect)?;
     match inspected.owner {
-        Owner::Workspace(id) if !host.is_empty() && id == host => runtime
-            .restart(&OwnedContainer { id: inspected.id })
-            .map(|()| None)
-            .map_err(StopError::Restart),
+        Owner::Workspace(id) if !host.is_empty() && id == host => {
+            match runtime.restart(&OwnedContainer {
+                id: inspected.id.clone(),
+            }) {
+                Ok(()) => Ok(None),
+                // Refused because the container is being removed: stopped once an inspection by
+                // its name answers it missing, the evidence a hold's release takes (#4321).
+                Err(error)
+                    if error.is_removing() && removed_soon(runtime, name, None, REMOVAL_WAIT) =>
+                {
+                    Ok(None)
+                }
+                Err(error) => Err(StopError::Restart(error)),
+            }
+        }
         owner => Ok(Some(owner)),
+    }
+}
+
+/// How long a stop refused because its container is being removed waits for the removal to
+/// finish before it is held as unconfirmed (#4321). It runs under the lifecycle lock, so one stop's
+/// wait is well inside a call's 25-second deadline (the rebuild does not try such a stop twice);
+/// a removal that outlives it holds, as any stop the runtime does not confirm, and a destroy
+/// releases it.
+pub(crate) const REMOVAL_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// How often [`removed_soon`] asks.
+const REMOVAL_POLL: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Whether the container `name`, refused a restart because it is being removed, is shown gone
+/// within `wait`: an inspection by its name answers there is no such container, or, for `same`,
+/// that the container at the name is another (made since, as a later run makes its own). Only
+/// that positive evidence counts (M1 step 8); an inspection that fails is asked again.
+pub(crate) fn removed_soon(
+    runtime: &dyn super::Runtime,
+    name: &str,
+    same: Option<&str>,
+    wait: std::time::Duration,
+) -> bool {
+    let until = std::time::Instant::now() + wait;
+    loop {
+        match runtime.container_owner(name) {
+            Err(error) if error.is_missing() => return true,
+            Ok(found) if same.is_some_and(|id| id != found.id) => return true,
+            _ => {}
+        }
+        if std::time::Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(REMOVAL_POLL);
     }
 }
 
@@ -197,10 +242,21 @@ pub fn stop_same(
         return Ok(SameStop::Gone);
     }
     match inspected.owner {
-        Owner::Workspace(owner) if !host.is_empty() && owner == host => runtime
-            .restart(&OwnedContainer { id: inspected.id })
-            .map(|()| SameStop::Stopped)
-            .map_err(StopError::Restart),
+        Owner::Workspace(owner) if !host.is_empty() && owner == host => {
+            match runtime.restart(&OwnedContainer {
+                id: inspected.id.clone(),
+            }) {
+                Ok(()) => Ok(SameStop::Stopped),
+                // Being removed: gone once an inspection shows it (#4321), as [`stop_owned`].
+                Err(error)
+                    if error.is_removing()
+                        && removed_soon(runtime, name, Some(id), REMOVAL_WAIT) =>
+                {
+                    Ok(SameStop::Gone)
+                }
+                Err(error) => Err(StopError::Restart(error)),
+            }
+        }
         owner => Ok(SameStop::NotOurs(owner)),
     }
 }

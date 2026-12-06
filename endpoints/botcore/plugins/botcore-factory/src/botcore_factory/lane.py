@@ -59,10 +59,12 @@ from botcore_factory.lane_base import (
     REVIEW_SLOT,
     VALIDATION_FIELDS,
     LaneTrouble,
+    NodeUnavailable,
     first_lines,
     log_path,
+    priority_index,
 )
-from botcore_factory.lane_coverage import NVMRC_BLANK, NVMRC_DELETED, Coverage, NodeUnavailable
+from botcore_factory.lane_coverage import NVMRC_BLANK, NVMRC_DELETED, Coverage
 from botcore_factory.lane_merge import Merging
 from botcore_factory.runtime import Factory, Refusal
 from botcore_factory.validation_lock import parse_job_handle
@@ -103,6 +105,7 @@ class Step(Merging, Coverage):
                         handoff.ingest_inbox(self.factory, self.state, self.at, self.actions)
                     self.queue_held()
                     self.advance_front()
+                    self.queue_held(prioritized_only=True)  # Room the front's merge freed.
                     self.sweep_kept()
                     if not self.lane.get("stopRequested"):
                         self.start_validations()
@@ -349,18 +352,29 @@ class Step(Merging, Coverage):
                         )
                 self.eject(entry, "final-failed", output, entry.get("logPath"), done.failures)
 
-    def queue_held(self) -> None:
-        """Promote queue-full held branches as room opens; owner holds stay held."""
+    def queue_held(self, prioritized_only: bool = False) -> None:
+        """Promote queue-full held branches as room opens; owner holds stay held.
+
+        A branch ``lane-prioritize`` marked goes to the front (``priority_index``), several in
+        their held order; ``prioritized_only`` admits only those, as the step does again once
+        the front has merged, so such a branch takes the room before a validation starts."""
         room = self.dial("lane.queueMax") - len(self.state["queue"])
         if room <= 0 or not self.state["held"]:
             return
         remaining: list[dict[str, Any]] = []
+        front: int | None = None
         for held in self.state["held"]:
             reason = held.get("holdReason")
-            if room > 0 and (reason is None or reason == "queue-full"):
+            movable = reason is None or reason == "queue-full"
+            if room > 0 and movable and (held.get("prioritized") or not prioritized_only):
                 held.pop("holdReason", None)
                 held["state"] = "queued"
-                self.state["queue"].append(held)
+                if held.pop("prioritized", None):  # lane-prioritize: next to validate, not last.
+                    front = priority_index(self.state["queue"]) if front is None else front
+                    self.state["queue"].insert(front, held)
+                    front += 1
+                else:
+                    self.state["queue"].append(held)
                 cell = self.cell(held["branch"])
                 if cell is not None:
                     cell["state"] = "queued"
@@ -705,7 +719,11 @@ class Step(Merging, Coverage):
             )
         raw_steps.append({"label": "validate", "args": list(self.config.validate_command or [])})
         machine_id = lane_machine.ensure_machine(
-            self, entry, branch=branch, newly_seated=not bool(entry.get("machineId"))
+            self,
+            entry,
+            branch=branch,
+            newly_seated=not bool(entry.get("machineId")),
+            run_seconds=lane_machine.run_seconds(raw_steps, self.config),
         )
         if machine_id is None:
             return False
@@ -806,12 +824,31 @@ class Step(Merging, Coverage):
         committed only when nothing is left unmerged. None when the branch was ejected.
         """
         names: list[str] = []
+        node: list[str] | None = None
         for spec in self.config.regenerate:
             if not any(matches(conflict, spec.paths) for conflict in conflicts):
                 continue
+            if node is None:
+                # The base's pinned Node, from its clean review slot: never the lane's own PATH
+                # (lushly-dev/afd#4009), and never the merge slot's .nvmrc, which is the
+                # branch's own until validation has judged it (lushly-dev/afd#1352).
+                try:
+                    review = self.world.git.prepare_slot(REVIEW_SLOT, "", base)
+                    node = self.base_node_path(review, f"regenerating files for {entry['branch']}")
+                except (WorldError, LaneTrouble) as exc:
+                    self.world.git.abort_merge(path)
+                    if isinstance(exc, LaneTrouble):
+                        raise
+                    raise LaneTrouble(
+                        f"Preparing the review slot at {base} to regenerate files failed: {exc}"
+                    ) from exc
             try:
                 done = self.world.processes.run(
-                    spec.run, cwd=path, timeout=REGENERATE_TIMEOUT, label=f"regenerate:{spec.name}"
+                    spec.run,
+                    cwd=path,
+                    timeout=REGENERATE_TIMEOUT,
+                    label=f"regenerate:{spec.name}",
+                    path=node,
                 )
             except WorldError as exc:
                 self.world.git.abort_merge(path)
@@ -863,9 +900,10 @@ class Step(Merging, Coverage):
             raise LaneTrouble(
                 f"Preparing the review slot at {base} for test changes failed: {exc}"
             ) from exc
+        node = self.base_node_path(checkout, f"reading test changes for {entry['branch']}")
         try:
             return change_report.run_report(
-                self.factory, cwd=checkout, worktree=checkout, base=base, head=head
+                self.factory, cwd=checkout, worktree=checkout, base=base, head=head, path=node
             )
         except WorldError as exc:
             raise LaneTrouble(f"Reading test changes for {entry['branch']} failed: {exc}") from exc
@@ -1067,9 +1105,10 @@ class Step(Merging, Coverage):
             part.replace("{head}", entry["head"]).replace("{worktree}", worktree)
             for part in command
         ]
+        path = self.base_node_path(checkout, f"checking the review of {entry['branch']}")
         try:
             done = self.world.processes.run(
-                argv, cwd=checkout, timeout=REVIEW_TIMEOUT, label="review-evidence"
+                argv, cwd=checkout, timeout=REVIEW_TIMEOUT, label="review-evidence", path=path
             )
         except WorldError as exc:
             raise LaneTrouble(f"Checking the review of {entry['branch']} failed: {exc}") from exc

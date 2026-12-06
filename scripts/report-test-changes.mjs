@@ -175,7 +175,9 @@ export const LANGUAGES = [
 					/(?<![\w$.])(?:expect(?:\s*\.\s*(?:soft|poll))?|assert(?:\s*\.\s*[A-Za-z_$][\w$]*)?)\s*\(/g
 				),
 				skips,
-				unconditional: findSuppressions(text).length + prefixed,
+				// An `unread` entry is a scan the check could not finish, not a skip.
+				unconditional:
+					findSuppressions(text).filter((entry) => entry.kind !== 'unread').length + prefixed,
 				exact: count(code, EXACT),
 				loose: count(code, LOOSE),
 			};

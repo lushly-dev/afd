@@ -8,6 +8,29 @@ or hand-edited report, and on an API change that its own release fragments do no
 ## `.`
 
 ```ts
+export interface BrowserCallOptions {
+	timeout?: number;
+	signal?: AbortSignal;
+	idempotencyKey?: string;
+	meta?: Record<string, unknown>;
+}
+export class BrowserMcpClient {
+	constructor(url: string, options?: BrowserMcpClientOptions);
+	readonly url: string;
+	connect(signal?: AbortSignal): Promise<void>;
+	disconnect(): void;
+	isConnected(): boolean;
+	getTools(): McpTool[];
+	getServerContract(): ServerContract | undefined;
+	call<T = unknown>(name: string, args?: Record<string, unknown>, options?: BrowserCallOptions): Promise<CommandResult<T>>;
+	batch<T = unknown>(commands: BatchCommand[], options?: BatchOptions): Promise<BatchResult<T>>;
+	pipe<T = unknown>(stepsOrRequest: PipelineStep[] | PipelineRequest, options?: PipelineOptions): Promise<PipelineResult<T>>;
+}
+export interface BrowserMcpClientOptions extends Omit<StreamableHttpTransportOptions, 'clientName' | 'clientVersion' | 'tasks'> {
+	clientName?: string;
+	clientVersion?: string;
+	timeout?: number;
+}
 export interface ClientStatus {
 	state: ConnectionState;
 	url: string | null;
@@ -16,6 +39,10 @@ export interface ClientStatus {
 	connectedAt: Date | null;
 	reconnectAttempts: number;
 	pendingRequests: number;
+}
+export interface ClientStreamOptions extends StreamOptions {
+	meta?: Record<string, unknown>;
+	confirm?: readonly string[];
 }
 export interface CommandDefinition {
 	name: string;
@@ -219,6 +246,10 @@ export interface LoadingResultState<T = unknown> {
 	readonly previous?: SettledResultState<T>;
 }
 export const MODERN_PROTOCOL_VERSION: '2026-07-28';
+export interface McpAuthProvider {
+	token(): Promise<string | undefined>;
+	onUnauthorized?(context: McpUnauthorizedContext): Promise<void>;
+}
 export class McpClient extends McpClientEventEmitter {
 	constructor(config: McpClientConfig);
 	connect(): Promise<McpInitializeResult>;
@@ -237,7 +268,9 @@ export class McpClient extends McpClientEventEmitter {
 	batch<T = unknown>(commands: BatchCommand[], options?: BatchOptions): Promise<BatchResult<T>>;
 	pipe<T = unknown>(stepsOrRequest: PipelineStep[] | PipelineRequest, options?: PipelineOptions): Promise<PipelineResult<T>>;
 	stream<T = unknown>(name: string, args?: Record<string, unknown>, options?: StreamOptions): AsyncGenerator<StreamChunk<T>, void, unknown>;
+	stream<T = unknown>(name: string, args?: Record<string, unknown>, options?: ClientStreamOptions): AsyncGenerator<StreamChunk<T>, void, unknown>;
 	streamWithCallbacks<T = unknown>(name: string, args: Record<string, unknown> | undefined, callbacks: StreamCallbacks<T>, options?: StreamOptions): Promise<void>;
+	streamWithCallbacks<T = unknown>(name: string, args: Record<string, unknown> | undefined, callbacks: StreamCallbacks<T>, options?: ClientStreamOptions): Promise<void>;
 	request<T = unknown>(method: string, params?: Record<string, unknown>, options?: RequestOptions): Promise<T>;
 }
 export interface McpClientConfig {
@@ -257,6 +290,8 @@ export interface McpClientConfig {
 	maxReconnectDelay?: number;
 	maxStreamEventSize?: number;
 	headers?: Record<string, string>;
+	authProvider?: McpAuthProvider;
+	fetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 	debug?: boolean;
 }
 export interface McpClientEvents {
@@ -299,6 +334,11 @@ export interface McpToolCallResult {
 	isError?: boolean;
 }
 export type McpTransportType = 'sse' | 'streamable-http' | 'http' | 'direct';
+export interface McpUnauthorizedContext {
+	response: Response;
+	serverUrl: URL;
+	fetchFn: (url: string | URL, init?: RequestInit) => Promise<Response>;
+}
 export interface NormalizeResultOptions<T = unknown> {
 	isEmpty?: (data: T | undefined, result: CommandResult<T>) => boolean;
 	previous?: SettledResultState<T | undefined>;
@@ -416,6 +456,7 @@ export interface StreamableHttpTransportOptions {
 	tasks?: boolean;
 	rawToolsList?: boolean;
 	fetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+	authProvider?: McpAuthProvider;
 }
 export interface TaskInfo {
 	taskId: string;
@@ -484,6 +525,125 @@ export function registerProtocolHandler(protocol: string, handler: ProtocolHandl
 export const sseHandler: ProtocolHandler;
 export function unregisterProtocolHandler(protocol: string): boolean;
 export const websocketHandler: ProtocolHandler;
+```
+
+## `./browser`
+
+```ts
+export interface BatchCommand {
+	id?: string;
+	command: string;
+	input: unknown;
+}
+export interface BatchOptions {
+	stopOnError?: boolean;
+	timeout?: number;
+	parallelism?: number;
+}
+export interface BatchResult<T = unknown> {
+	success: boolean;
+	results: BatchCommandResult<T>[];
+	summary: BatchSummary;
+	timing: BatchTiming;
+	confidence: number;
+	reasoning: string;
+	warnings?: BatchWarning[];
+	error?: CommandError;
+	metadata?: ResultMetadata;
+}
+export interface BrowserCallOptions {
+	timeout?: number;
+	signal?: AbortSignal;
+	idempotencyKey?: string;
+	meta?: Record<string, unknown>;
+}
+export class BrowserMcpClient {
+	constructor(url: string, options?: BrowserMcpClientOptions);
+	readonly url: string;
+	connect(signal?: AbortSignal): Promise<void>;
+	disconnect(): void;
+	isConnected(): boolean;
+	getTools(): McpTool[];
+	getServerContract(): ServerContract | undefined;
+	call<T = unknown>(name: string, args?: Record<string, unknown>, options?: BrowserCallOptions): Promise<CommandResult<T>>;
+	batch<T = unknown>(commands: BatchCommand[], options?: BatchOptions): Promise<BatchResult<T>>;
+	pipe<T = unknown>(stepsOrRequest: PipelineStep[] | PipelineRequest, options?: PipelineOptions): Promise<PipelineResult<T>>;
+}
+export interface BrowserMcpClientOptions extends Omit<StreamableHttpTransportOptions, 'clientName' | 'clientVersion' | 'tasks'> {
+	clientName?: string;
+	clientVersion?: string;
+	timeout?: number;
+}
+export interface CommandError {
+	code: string;
+	message: string;
+	suggestion?: string;
+	retryable?: boolean;
+	recovery?: Recovery;
+	details?: Record<string, unknown>;
+	cause?: CommandError | Error;
+}
+export interface CommandResult<T = unknown> {
+	success: boolean;
+	data?: T;
+	error?: CommandError;
+	confidence?: number;
+	reasoning?: string;
+	sources?: Source[];
+	plan?: PlanStep[];
+	alternatives?: Alternative<T>[];
+	warnings?: Warning[];
+	suggestions?: string[];
+	metadata?: ResultMetadata;
+	undoCommand?: string;
+	undoArgs?: Record<string, unknown>;
+}
+export type ElicitationHandler = (request: ElicitationRequest) => Promise<ElicitationResponse>;
+export interface ElicitationRequest {
+	message: string;
+	requestedSchema: Record<string, unknown>;
+}
+export interface ElicitationResponse {
+	action: 'accept' | 'decline' | 'cancel';
+	content?: Record<string, string | number | boolean | string[]>;
+}
+export interface McpTool {
+	name: string;
+	title?: string;
+	description?: string;
+	inputSchema: { type: 'object'; properties?: Record<string, unknown>; required?: string[]; };
+	annotations?: { title?: string; readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean; openWorldHint?: boolean; };
+	outputSchema?: Record<string, unknown>;
+	_meta?: McpToolCommandMeta & { actions?: McpToolAction[]; };
+}
+export interface PipelineOptions {
+	continueOnFailure?: boolean;
+	timeoutMs?: number;
+	parallel?: boolean;
+	onProgress?: (chunk: StreamChunk, stepIndex: number) => void;
+}
+export interface PipelineRequest {
+	id?: string;
+	steps: PipelineStep[];
+	options?: PipelineOptions;
+	input?: unknown;
+}
+export interface PipelineResult<T = unknown> {
+	data: T;
+	metadata: PipelineMetadata;
+	steps: StepResult[];
+}
+export interface PipelineStep {
+	command: string;
+	input?: Record<string, unknown>;
+	as?: string;
+	when?: PipelineCondition;
+	stream?: boolean;
+}
+export interface ServerContract {
+	readonly version: string;
+	readonly profiles: Readonly<Record<string, ServerContractProfile>>;
+}
 ```
 
 ## `./direct`
@@ -659,6 +819,10 @@ export interface ElicitationResponse {
 	content?: Record<string, string | number | boolean | string[]>;
 }
 export const MODERN_PROTOCOL_VERSION: '2026-07-28';
+export interface McpAuthProvider {
+	token(): Promise<string | undefined>;
+	onUnauthorized?(context: McpUnauthorizedContext): Promise<void>;
+}
 export interface McpInitializeResult {
 	protocolVersion: string;
 	capabilities: McpServerCapabilities;
@@ -695,6 +859,11 @@ export interface McpToolCallResult {
 	structuredContent?: unknown;
 	isError?: boolean;
 }
+export interface McpUnauthorizedContext {
+	response: Response;
+	serverUrl: URL;
+	fetchFn: (url: string | URL, init?: RequestInit) => Promise<Response>;
+}
 export interface ServerContract {
 	readonly version: string;
 	readonly profiles: Readonly<Record<string, ServerContractProfile>>;
@@ -726,6 +895,7 @@ export interface StreamableHttpTransportOptions {
 	tasks?: boolean;
 	rawToolsList?: boolean;
 	fetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+	authProvider?: McpAuthProvider;
 }
 export interface Transport {
 	connect(signal?: AbortSignal): Promise<void>;

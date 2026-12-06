@@ -1,4 +1,4 @@
-import { claim } from "@lushly-dev/specimen/evidence";
+import { claim, person, script } from "@lushly-dev/specimen/evidence";
 import { expect, userEvent, waitFor, within } from "@lushly-dev/specimen/test";
 import type { Meta, StoryObj } from "@lushly-dev/specimen/types";
 
@@ -205,5 +205,25 @@ export const Inline: Story = {
 
     await expect(element.shadowRoot?.querySelector(".content")?.hasAttribute("hidden")).toBe(true);
     await expect(input.getAttribute("aria-label")).toBe("Compact irrigation alerts switch");
+  },
+};
+
+/** The state contract (`component-state@1`): a person's toggle announces on `input` and `change`, and a script's write is quiet. */
+export const State: Story = {
+  render: () => {
+    const form = document.createElement("form");
+    const toggle = document.createElement("violet-switch") as VioletSwitch;
+    toggle.name = "irrigation";
+    toggle.value = "on";
+    toggle.textContent = "Irrigation";
+    form.append(toggle);
+    return form;
+  },
+  play: async ({ canvasElement }) => {
+    const toggle = canvasElement.querySelector("violet-switch") as VioletSwitch;
+    const input = toggle.shadowRoot?.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    await person(toggle, "checked", () => userEvent.click(input));
+    await script(toggle, "checked", false);
+    await claim(toggle, "state:checked", "shows-off", () => expect(input.checked).toBe(false));
   },
 };

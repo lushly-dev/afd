@@ -18,6 +18,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { McpClient } from '@lushly-dev/afd-client';
 import { createMcpHandler, defineCommand, failure, success } from '@lushly-dev/afd-server';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -720,5 +721,273 @@ describe('afd CLI against a real server', { timeout: 180_000 }, () => {
 			expect(run.stdout).toMatch(/\[1\/1\] health-ping/);
 			expect(run.stdout).not.toContain('[0/');
 		});
+	});
+});
+
+/**
+ * `--meta`, `--context` and `stream --confirm` (#1749) against a server with a declared context, a
+ * required context field and a command that asks for confirmation.
+ */
+describe('afd CLI request _meta against a real server', { timeout: 180_000 }, () => {
+	const tenants: unknown[] = [];
+	let metaServer: Server;
+	let metaDispose: () => void;
+	let metaUrl: string;
+
+	beforeAll(async () => {
+		const handler = createMcpHandler({
+			name: 'cli-meta-e2e',
+			version: '1.0.0',
+			host: '127.0.0.1',
+			port: 0,
+			toolStrategy: 'individual',
+			confirmations: 'enforce',
+			contexts: [
+				{ name: 'reading', description: 'Read notes' },
+				{ name: 'writing', description: 'Change notes' },
+			],
+			contextFields: [
+				{ name: 'tenant', meta: 'dev.example/tenant', schema: z.string(), required: true },
+			],
+			commands: [
+				defineCommand({
+					name: 'note-read',
+					description: 'Read the notes of the tenant',
+					mutation: false,
+					contexts: ['reading', 'writing'],
+					input: z.object({}),
+					expose: { mcp: true },
+					async handler(_input, context) {
+						const tenant = (context as { tenant?: unknown }).tenant;
+						tenants.push(tenant);
+						return success({ tenant });
+					},
+				}),
+				defineCommand({
+					name: 'note-write',
+					description: 'Write a note',
+					mutation: true,
+					contexts: ['writing'],
+					input: z.object({}),
+					expose: { mcp: true },
+					async handler() {
+						return success({ written: true });
+					},
+				}),
+				defineCommand({
+					name: 'note-purge',
+					description: 'Delete every note',
+					mutation: true,
+					destructive: true,
+					confirmPrompt: 'Delete every note?',
+					contexts: ['writing'],
+					input: z.object({}),
+					expose: { mcp: true },
+					async handler() {
+						return success({ purged: true });
+					},
+				}),
+			],
+		});
+		metaDispose = handler.dispose;
+		metaServer = createServer((req, res) => void handler(req, res));
+		await new Promise<void>((resolve) => metaServer.listen(0, '127.0.0.1', resolve));
+		metaUrl = `http://127.0.0.1:${(metaServer.address() as AddressInfo).port}/mcp`;
+	});
+
+	afterAll(async () => {
+		metaDispose();
+		metaServer.closeAllConnections();
+		await new Promise<void>((resolve) => metaServer.close(() => resolve()));
+	});
+
+	beforeEach(() => {
+		tenants.length = 0;
+	});
+
+	const tenant = ['--meta', 'dev.example/tenant=acme'];
+	const json = (run: CliRun) => JSON.parse(run.stdout) as Record<string, unknown>;
+	const chunks = (run: CliRun) =>
+		run.stdout
+			.trim()
+			.split('\n')
+			.map((line) => JSON.parse(line) as Record<string, unknown>);
+	const lastChunk = (run: CliRun) => chunks(run).at(-1);
+
+	it('call --meta sends a declared context field as _meta', async () => {
+		const run = await runCli(['call', 'note-read', '--connect', metaUrl, ...tenant, '-f', 'json']);
+		expectExit(run, 0);
+		expect(json(run)).toMatchObject({ success: true, data: { tenant: 'acme' } });
+		expect(tenants).toEqual(['acme']);
+	});
+
+	it('call without the required field fails before the handler runs', async () => {
+		const run = await runCli(['call', 'note-read', '--connect', metaUrl, '-f', 'json']);
+		expectExit(run, 1);
+		expect(json(run)).toMatchObject({ success: false });
+		expect(tenants).toEqual([]);
+	});
+
+	it('call --context runs in that context and refuses commands outside it', async () => {
+		const allowed = await runCli([
+			'call',
+			'note-read',
+			'--connect',
+			metaUrl,
+			'--context',
+			'reading',
+			...tenant,
+			'-f',
+			'json',
+		]);
+		expectExit(allowed, 0);
+
+		const refused = await runCli([
+			'call',
+			'note-write',
+			'--connect',
+			metaUrl,
+			'--context',
+			'reading',
+			...tenant,
+			'-f',
+			'json',
+		]);
+		expectExit(refused, 1);
+		expect(json(refused)).toMatchObject({
+			success: false,
+			error: { code: 'COMMAND_NOT_IN_CONTEXT' },
+		});
+
+		const written = await runCli([
+			'call',
+			'note-write',
+			'--connect',
+			metaUrl,
+			'--context',
+			'writing',
+			...tenant,
+			'-f',
+			'json',
+		]);
+		expectExit(written, 0);
+	});
+
+	it('refuses --meta and --context with --module, which has no server to send them to', async () => {
+		const run = await runCli([
+			'call',
+			'note-read',
+			'--module',
+			'./no-such-module.mjs',
+			'--context',
+			'reading',
+		]);
+		expectExit(run, 1);
+		expect(run.stderr).toContain('--meta and --context are sent as MCP _meta');
+	});
+
+	it('rejects malformed or conflicting flags before connecting', async () => {
+		const malformed = await runCli([
+			'call',
+			'note-read',
+			'--connect',
+			metaUrl,
+			'--meta',
+			'novalue',
+		]);
+		expectExit(malformed, 1);
+		expect(malformed.stderr).toContain('--meta expects key=value');
+
+		const conflicting = await runCli([
+			'call',
+			'note-read',
+			'--connect',
+			metaUrl,
+			'--context',
+			'reading',
+			'--meta',
+			'dev.afd/context=writing',
+		]);
+		expectExit(conflicting, 1);
+		expect(conflicting.stderr).toContain('disagree');
+		expect(tenants).toEqual([]);
+	});
+
+	it('stream --meta reaches /stream in the body _meta', async () => {
+		expectExit(await runCli(['connect', metaUrl]), 0);
+
+		const read = await runCli(['stream', 'note-read', ...tenant, '-f', 'json']);
+		expectExit(read, 0);
+		expect(chunks(read)).toMatchObject([
+			{ type: 'data', data: { tenant: 'acme' } },
+			{ type: 'complete' },
+		]);
+		expect(tenants).toEqual(['acme']);
+
+		// /stream runs in the session's context, so the client refuses a context in _meta.
+		const context = await runCli([
+			'stream',
+			'note-write',
+			...tenant,
+			'--meta',
+			'dev.afd/context=reading',
+			'-f',
+			'json',
+		]);
+		expectExit(context, 1);
+		expect(lastChunk(context)).toMatchObject({ type: 'error', error: { code: 'INVALID_INPUT' } });
+	});
+
+	it("McpClient.stream() runs in the session's context on the http transport", async () => {
+		const client = new McpClient({
+			url: metaUrl.replace(/\/mcp$/, '/message'),
+			transport: 'http',
+			autoReconnect: false,
+		});
+		await client.connect();
+		try {
+			const meta = { 'dev.example/tenant': 'acme' };
+			const entered = await client.call('afd-context-enter', { context: 'reading' }, { meta });
+			expect(entered, JSON.stringify(entered)).toMatchObject({ success: true });
+
+			const collect = async (name: string) => {
+				const seen: Array<{ type: string; error?: { code: string } }> = [];
+				for await (const chunk of client.stream(name, {}, { meta })) seen.push(chunk);
+				return seen;
+			};
+			expect((await collect('note-read')).at(-1)?.type).toBe('complete');
+			expect((await collect('note-write')).at(-1)).toMatchObject({
+				type: 'error',
+				error: { code: 'COMMAND_NOT_IN_CONTEXT' },
+			});
+		} finally {
+			await client.disconnect();
+		}
+	});
+
+	it('stream --confirm acknowledges a command that asks for confirmation', async () => {
+		expectExit(await runCli(['connect', metaUrl]), 0);
+
+		const unconfirmed = await runCli(['stream', 'note-purge', ...tenant, '-f', 'json']);
+		expectExit(unconfirmed, 1);
+		expect(lastChunk(unconfirmed)).toMatchObject({
+			type: 'error',
+			error: { code: 'CONFIRMATION_REQUIRED' },
+		});
+
+		const confirmed = await runCli([
+			'stream',
+			'note-purge',
+			...tenant,
+			'--confirm',
+			'note-purge',
+			'-f',
+			'json',
+		]);
+		expectExit(confirmed, 0);
+		expect(chunks(confirmed)).toMatchObject([
+			{ type: 'data', data: { purged: true } },
+			{ type: 'complete' },
+		]);
 	});
 });

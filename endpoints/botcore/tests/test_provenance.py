@@ -116,9 +116,8 @@ def test_adaptation_paths_cannot_escape_the_unit(name):
         verifier().verify_records(payloads.__getitem__)
 
 
-def test_refresh_records_local_bytes_and_keeps_the_mirrors_and_frozen_evidence(
-    tmp_path, monkeypatch
-):
+def _recorder_in(tmp_path, monkeypatch):
+    """The recorder, pointed at a copy of the unit's records and the files they classify."""
     import shutil
 
     monkeypatch.syspath_prepend(str(ROOT / "scripts"))
@@ -141,6 +140,13 @@ def test_refresh_records_local_bytes_and_keeps_the_mirrors_and_frozen_evidence(
     monkeypatch.setattr(recorder, "ROOT", tmp_path)
     local = tmp_path / "src/botcore/new_local.py"
     local.write_text("# AFD-authored fixture\n", encoding="utf-8", newline="\n")
+    return recorder, payloads
+
+
+def test_refresh_records_local_bytes_and_keeps_the_mirrors_and_frozen_evidence(
+    tmp_path, monkeypatch
+):
+    recorder, payloads = _recorder_in(tmp_path, monkeypatch)
     recorder.refresh(["src/botcore/new_local.py"], "Fixture addition")
     first = (tmp_path / "provenance/adaptations.json").read_bytes()
     recorder.refresh(["src/botcore/new_local.py"], "Fixture addition")
@@ -157,6 +163,22 @@ def test_refresh_records_local_bytes_and_keeps_the_mirrors_and_frozen_evidence(
     assert {
         path.name: path.read_bytes() for path in (tmp_path / "provenance").glob("*.json")
     } == before
+
+
+def test_a_non_ascii_reason_is_written_raw_as_provenance_merge_writes_it(tmp_path, monkeypatch):
+    """provenance-merge.mjs writes raw UTF-8, so `\\uXXXX` escapes fail its check (#3503)."""
+    recorder, _ = _recorder_in(tmp_path, monkeypatch)
+    reason = "Quotes node:test's \u2716 marker"
+    recorder.refresh(["src/botcore/new_local.py"], reason)
+    raw = (tmp_path / "provenance/adaptations.json").read_bytes()
+    assert reason.encode("utf-8") in raw
+    assert b"\\u2716" not in raw
+    # The same bytes JSON.stringify(value, null, 2) + "\n" gives, which the JS test pins too.
+    assert recorder.encode({"import_reason": "\u2716 \u00e9"}) == (
+        '{\n  "import_reason": "\u2716 \u00e9"\n}\n'.encode("utf-8")
+    )
+    written = {path.name: path.read_bytes() for path in (tmp_path / "provenance").glob("*.json")}
+    verifier().verify_records(written.__getitem__, current=tmp_path)
 
 
 @pytest.mark.parametrize(

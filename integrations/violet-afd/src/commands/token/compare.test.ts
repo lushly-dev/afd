@@ -7,7 +7,7 @@ import { tokensCompareCommand } from './compare.js';
 import { tokenOverrideCommand } from './override.js';
 import { tokenSubtractCommand } from './subtract.js';
 
-describe('tokens.compare command', () => {
+describe('violet-token-compare command', () => {
 	let context: CommandContext;
 
 	beforeEach(async () => {

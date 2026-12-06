@@ -39,8 +39,18 @@ import {
 import { loadInventory } from './control.mjs';
 import { fragmentBumps } from './fragment-bumps.mjs';
 
-/** Release units whose npm packages carry a report. The preview units follow (#4146). */
-export const API_REPORT_UNITS = ['afd-npm'];
+/**
+ * Release units whose npm packages carry a report: the nine afd-npm packages (#4146) and the
+ * published preview units at 1.0 or above (#4335). A unit's prebuilt native-host packages (a
+ * manifest naming `os` or `cpu` and no entry point) export no API and are left out.
+ */
+export const API_REPORT_UNITS = [
+	'afd-npm',
+	'fast-element',
+	'specimen',
+	'specimen-afd',
+	'specimen-cli',
+];
 /** Where the reports live: outside the packages, so regenerating one plans no package's suites. */
 export const REPORT_DIR = 'docs/api';
 const SYNC = 'node scripts/release/api-report.mjs --write';
@@ -59,9 +69,14 @@ export function reportTargets(root, inventory = loadInventory(root), units = API
 	for (const id of units) {
 		const unit = inventory.units.find((entry) => entry.id === id);
 		if (!unit) fail(`unknown release unit ${id}`);
-		for (const entry of unit.distributions)
-			if (entry.registry === 'npm')
-				targets.push({ name: entry.name, dir: posix(dirname(entry.manifest)) });
+		for (const entry of unit.distributions) {
+			if (entry.registry !== 'npm') continue;
+			// A prebuilt native host (os or cpu, and no entry point) exports no API. A platform-bound
+			// package that does export keeps its report; one with neither fails in generateReport.
+			const manifest = JSON.parse(readFileSync(join(root, entry.manifest), 'utf8'));
+			if ((manifest.os || manifest.cpu) && !exportEntries(manifest).length) continue;
+			targets.push({ name: entry.name, dir: posix(dirname(entry.manifest)) });
+		}
 	}
 	return targets.sort((a, b) => byCodePoint(a.name, b.name));
 }
@@ -119,8 +134,9 @@ export function exportEntries(manifest) {
 }
 
 /**
- * The package's emitting tsconfig files (`tsconfig*.json` with an `outDir` and emit on), parsed
- * with `extends` followed, longest `outDir` first so a nested build (auth's `testing`) wins.
+ * The package's emitting tsconfig files (`tsconfig*.json` with an `outDir` or `declarationDir` and
+ * emit on), parsed with `extends` followed, longest declaration directory (`declarationDir`, else `outDir`) first
+ * so a nested build (auth's `testing`) wins.
  */
 function packageConfigs(root, dir) {
 	const packageRoot = join(root, dir);
@@ -132,17 +148,20 @@ function packageConfigs(root, dir) {
 		if (config.error)
 			fail(`${dir}/${file}: ${ts.flattenDiagnosticMessageText(config.error.messageText, ' ')}`);
 		const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, packageRoot);
-		if (!parsed.options.outDir || parsed.options.noEmit) continue;
+		if (!(parsed.options.declarationDir ?? parsed.options.outDir) || parsed.options.noEmit)
+			continue;
 		configs.push({
 			file,
 			options: parsed.options,
 			fileNames: new Set(parsed.fileNames.map((f) => resolve(f))),
 		});
 	}
-	if (!configs.length) fail(`${dir} has no tsconfig*.json that emits to an outDir`);
+	if (!configs.length)
+		fail(`${dir} has no tsconfig*.json that emits declarations (an outDir or declarationDir)`);
+	const emits = (config) => config.options.declarationDir ?? config.options.outDir;
 	return configs.sort(
 		(a, b) =>
-			b.options.outDir.length - a.options.outDir.length ||
+			emits(b).length - emits(a).length ||
 			(a.file === 'tsconfig.json'
 				? -1
 				: b.file === 'tsconfig.json'
@@ -155,7 +174,8 @@ function packageConfigs(root, dir) {
 function sourceFor(configs, packageRoot, declaration) {
 	const full = resolve(packageRoot, declaration);
 	for (const config of configs) {
-		const { outDir } = config.options;
+		// Declarations go to declarationDir when one is set (fast-element's dist/dts), else outDir.
+		const outDir = config.options.declarationDir ?? config.options.outDir;
 		const rel = relative(outDir, full);
 		if (rel.startsWith('..') || resolve(outDir, rel) !== full) continue;
 		const stem = join(config.options.rootDir ?? packageRoot, rel.replace(/\.d\.([mc]?)ts$/, ''));
@@ -504,7 +524,7 @@ export function checkApiReports({
 				`${target.name} needs a \`${need.level}\` release fragment for this API change, ` +
 					`but this change's own fragments give it ${have ? `\`${have}\`` : 'none'}:\n${why}\n` +
 					(need.level === 'major'
-						? '  Keep the old export, member or signature working beside the new one (an added overload or trailing optional parameter needs only a `minor`), or add a `major` fragment naming the break.'
+						? '  Keep the old export, member or signature working beside the new one (an added overload or trailing optional parameter needs only a `minor`), or add a `major` fragment naming the break, which lands only while the major window of its release unit is open (docs/operations/platform-releases.md#major-windows).'
 						: '  Add a `minor` fragment naming the new export (pnpm changeset).')
 			);
 		}

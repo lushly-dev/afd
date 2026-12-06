@@ -1,8 +1,8 @@
 /**
  * P5-B8 & T43 Chromium acceptance suite:
  * 1. Stock `@lushly-dev/violet-server` (`endpoints/violet-server/dist/bin.js`, zero Loam-specific code)
- *    mounted via `kind = "mounted"`, `prefix = "violet"`, running `violet-node-list`, `violet-tokens-resolve`,
- *    and `violet-export` through `loam-console`, verifying adapter-rendered results, call history + Load into
+ *    mounted via `kind = "mounted"`, `prefix = "violet"`, running `violet-node-list`, `violet-token-resolve`,
+ *    and `violet-node-export` through `loam-console`, verifying adapter-rendered results, call history + Load into
  *    form, scoped `event-list` activity, `MOUNT_PLAIN_MCP_WHOLE_ONLY` warning, `"whole"` taint in a copilot
  *    session, and axe WCAG 2.2 AA clean in `light`, `dark`, and `high-contrast`.
  * 2. Console complete features: nested objects (depth 3), arrays of primitives & objects (add/remove/reorder),
@@ -250,7 +250,7 @@ beforeAll(async () => {
 			'const SCRIPTS = {',
 			"  'violet-taint': [",
 			"    { tools: [{ name: 'violet-node-list', input: {} }] },",
-			"    { tools: [{ name: 'violet-tokens-resolve', input: { nodeId: 'brand' } }] },",
+			"    { tools: [{ name: 'violet-token-resolve', input: { nodeId: 'brand' } }] },",
 			'    { answered: true },',
 			"    { text: 'Listed and resolved Violet tokens.' },",
 			'  ],',
@@ -297,7 +297,7 @@ describe('P5-B8: stock Violet through loam-console and Console complete', () => 
 		expect(await scanForLoamImports(violetServer)).toEqual([]);
 	});
 
-	it('mounts stock violet-server unmodified, runs violet-node-list, violet-tokens-resolve, and violet-export through loam-console, records history & activity, and enforces whole taint', async () => {
+	it('mounts stock violet-server unmodified, runs violet-node-list, violet-token-resolve, and violet-node-export through loam-console, records history & activity, and enforces whole taint', async () => {
 		const opened = await openShell(browser, site.origin, {
 			viewport: { width: 1600, height: 900 },
 			reducedMotion: 'reduce',
@@ -354,8 +354,8 @@ describe('P5-B8: stock Violet through loam-console and Console complete', () => 
 		await page.locator('loam-console violet-button.run').click();
 		await expect.poll(() => page.locator('loam-console .output').textContent()).toContain('brand');
 
-		// 3. Run violet-tokens-resolve through the console form.
-		await choose(page, 'violet-tokens-resolve');
+		// 3. Run violet-token-resolve through the console form.
+		await choose(page, 'violet-token-resolve');
 		await page
 			.locator('loam-console form violet-text-field')
 			.first()
@@ -366,8 +366,8 @@ describe('P5-B8: stock Violet through loam-console and Console complete', () => 
 		expect(resolved.result).toContain('#3366ff');
 		expect(resolved.labels[0]).toBe('Untrusted: from violet');
 
-		// 4. Run violet-export through the console form.
-		await choose(page, 'violet-export');
+		// 4. Run violet-node-export through the console form.
+		await choose(page, 'violet-node-export');
 		await page
 			.locator('loam-console form violet-text-field')
 			.first()
@@ -387,8 +387,8 @@ describe('P5-B8: stock Violet through loam-console and Console complete', () => 
 		await page.locator('loam-console #tab-history').click();
 		await page.locator('loam-console #panel-history').waitFor({ state: 'visible' });
 		const historyText = (await page.locator('loam-console #panel-history').textContent()) ?? '';
-		expect(historyText).toContain('violet-export');
-		expect(historyText).toContain('violet-tokens-resolve');
+		expect(historyText).toContain('violet-node-export');
+		expect(historyText).toContain('violet-token-resolve');
 		expect(historyText).toContain('violet-node-list');
 
 		// Wait for scoped activity feed (`event-list`) to settle.
@@ -396,13 +396,13 @@ describe('P5-B8: stock Violet through loam-console and Console complete', () => 
 			.poll(() => page.locator('loam-console #panel-history [role="status"]').textContent())
 			.toMatch(/Showing \d+ event|No activity/);
 
-		// Click "Load into form" on the newest entry (`violet-export`) and confirm form hydrates.
+		// Click "Load into form" on the newest entry (`violet-node-export`) and confirm form hydrates.
 		await page.locator('loam-console #panel-history violet-button.load-into-form').first().click();
 		await expect
 			.poll(() => page.locator('loam-console #tab-commands').getAttribute('aria-selected'))
 			.toBe('true');
 		expect(await page.locator('loam-console #console-command').textContent()).toContain(
-			'violet-export'
+			'violet-node-export'
 		);
 		expect(
 			await page
@@ -414,7 +414,7 @@ describe('P5-B8: stock Violet through loam-console and Console complete', () => 
 
 		// 6. Real copilot session against mounted stock violet-server enforces `"whole"` taint & lowering despite `labels = "per-part"`.
 		// Under `openShell`'s `workspace: act`, round 1 (`violet-node-list`) runs and whole-taints the session (`source: 'violet'`,
-		// `labels: { content: 1, server: 0, trusted: 0 }`); round 2 (`violet-tokens-resolve`) is then lowered to `ask` with
+		// `labels: { content: 1, server: 0, trusted: 0 }`); round 2 (`violet-token-resolve`) is then lowered to `ask` with
 		// `reason: 'taint'` even though `[apps.violet]` requested `labels = "per-part"`.
 		const started = (await kernelCall(page, 'copilot-session-start', {})) as {
 			success: boolean;
@@ -450,7 +450,7 @@ describe('P5-B8: stock Violet through loam-console and Console complete', () => 
 					};
 					const match = list.data?.notifications.find(
 						(n) =>
-							n.confirmation?.command === 'violet-tokens-resolve' &&
+							n.confirmation?.command === 'violet-token-resolve' &&
 							n.confirmation.state === 'pending'
 					);
 					violetNotifId = match?.id;

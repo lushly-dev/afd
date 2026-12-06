@@ -23,6 +23,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from afd._token_auth import TokenProvider
 from afd.transports.base import HttpStatusError, ToolInfo, TransportError, _TaskSeed
 from afd.transports.sse import SseTransport, _EndOfStreamSignal, _extract_handshake_meta
 
@@ -142,6 +143,7 @@ class StreamableHttpTransport(SseTransport):
         allow_redirects: bool = True,
         on_close: Callable[[], None] | None = None,
         on_error: Callable[[Exception], None] | None = None,
+        token_provider: TokenProvider | None = None,
     ) -> None:
         if mode not in ("auto", "legacy", "modern"):
             raise ValueError("mode must be 'auto', 'legacy' or 'modern'")
@@ -153,6 +155,7 @@ class StreamableHttpTransport(SseTransport):
             client_version=client_version,
             on_close=on_close,
             on_error=on_error,
+            token_provider=token_provider,
         )
         # Requests go to the URL itself, not to a derived /message endpoint.
         self._message_url = url
@@ -233,6 +236,23 @@ class StreamableHttpTransport(SseTransport):
             self._post_http_auth_seq += 1
             self._last_post_http_auth_error = err
             self._last_post_http_auth_method = self._request_rpc_method(response)
+
+    def _forget_http_auth_error(self, response: Any) -> None:
+        """Undo the record of a 401 the token flow is about to resend (``token_provider``).
+
+        The resend's answer, or its loss, is the request's outcome: a lost resend of a
+        ``tools/call`` must stay an unknown outcome, never read as this 401 refusal. The
+        counters stay as they are (another call may hold them as its mark); with no error
+        recorded, ``_http_auth_error`` finds none. The record is one slot for the transport, so
+        this can also clear a concurrent request's final 401, which then reads as a transport
+        failure rather than ``HTTP_401``: the safe direction, since it never reads a lost write
+        as refused.
+        """
+        self._last_http_auth_error = None
+        req = getattr(response, "request", None)
+        if str(getattr(req, "method", "") or "").upper() == "POST":
+            self._last_post_http_auth_error = None
+            self._last_post_http_auth_method = None
 
     def _http_auth_error_from_exc(self, exc: BaseException) -> HttpStatusError | None:
         """Extract an HTTP 401/403 directly tied to an ``httpx2.HTTPStatusError`` in ``exc``."""
@@ -369,7 +389,10 @@ class StreamableHttpTransport(SseTransport):
         @asynccontextmanager
         async def streams() -> AsyncIterator[Any]:
             http = httpx2.AsyncClient(
-                headers=headers, timeout=timeout, event_hooks={"response": [note_session]}
+                headers=headers,
+                timeout=timeout,
+                event_hooks={"response": [note_session]},
+                auth=self._sdk_auth(on_retry=self._forget_http_auth_error),
             )
             async with http, streamable_http_client(url, http_client=http) as opened:
                 rest: list[Any]
@@ -455,9 +478,9 @@ class StreamableHttpTransport(SseTransport):
             if self._tools_call_ok_seq > before_call_ok_seq:
                 # The tools/call POST already succeeded; do not turn a follow-up tools/list
                 # validation 401 into a retryable HttpStatusError that would replay the write.
-                if (
-                    self._http_auth_error_from_exc(exc) is not None
-                    or self._post_http_auth_seq > before_seq
+                if self._http_auth_error_from_exc(exc) is not None or (
+                    self._post_http_auth_seq > before_seq
+                    and self._last_post_http_auth_error is not None
                 ):
                     self._last_post_http_auth_error = None
                     self._last_post_http_auth_method = None

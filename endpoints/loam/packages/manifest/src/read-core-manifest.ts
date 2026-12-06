@@ -1,6 +1,6 @@
 /**
  * @fileoverview The reader with a validator compiled from the core's `manifest` definition alone,
- * since a profile may refuse what the core accepts. `spec/plugin-manifest.json` runs through it.
+ * since a profile may refuse what the core accepts. `spec/vectors/plugin-manifest.json` runs through it.
  */
 
 import { coreRules } from './core-rules.js';

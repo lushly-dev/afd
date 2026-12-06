@@ -166,14 +166,15 @@ impl SqliteStore {
         refuse_derivation(reader)?;
         let plan = query.plan(decl)?;
         let limits = self.lane_limits();
+        let step4 = self.query_direction();
         self.pool().with(|conn| {
             // One snapshot for the kind's state, the page and its total.
             let tx = conn.transaction()?;
             require_ready(&tx, ns, decl)?;
             match (&plan.text, query.order) {
-                (Some(text), FindOrder::Rank) => {
-                    rank::ranked(&tx, ns, decl, query, &plan, text, view, reader, limits)
-                }
+                (Some(text), FindOrder::Rank) => rank::ranked(
+                    &tx, ns, decl, query, &plan, text, view, reader, limits, step4,
+                ),
                 _ => listed(&tx, ns, decl, query, &plan, view, reader),
             }
         })

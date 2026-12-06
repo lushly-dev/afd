@@ -226,15 +226,119 @@ test('both npm publishing jobs run in the protected npm environment', () => {
 	}
 });
 
-test('a push to main cannot cancel a recovery dispatch that is waiting', () => {
+/**
+ * Each job of `workflow` and the concurrency group it names, inline or as `group:`, with the
+ * workflow and ref filled in; null for none. A `concurrency:` it cannot read fails.
+ */
+async function releaseJobGroups(workflow) {
+	const { parseWorkflow } = await import('./ci/parse-workflow.mjs');
+	const ids = Object.keys(parseWorkflow(workflow).jobs);
+	const body = workflow.slice(workflow.indexOf('\njobs:\n'));
+	const starts = ids.map((id) => body.indexOf(`\n  ${id}:\n`)).sort((a, b) => a - b);
+	return Object.fromEntries(
+		ids.map((id) => {
+			const start = body.indexOf(`\n  ${id}:\n`);
+			assert.ok(start >= 0, id);
+			const block = body.slice(
+				start,
+				starts.find((other) => other > start)
+			);
+			if (!/^ {4}concurrency:/m.test(block)) return [id, null];
+			const group =
+				block.match(/^ {4}concurrency: (\S.*)$/m)?.[1] ??
+				block.match(/^ {4}concurrency:\n {6}group: (.+)$/m)?.[1];
+			assert.ok(group, `${id}: unreadable concurrency`);
+			return [
+				id,
+				group
+					.replaceAll('${{ github.workflow }}', 'Release')
+					.replaceAll('${{ github.ref }}', 'refs/heads/main'),
+			];
+		})
+	);
+}
+
+test('a push landing after the version PR cannot replace its release run (#4162)', async () => {
+	const workflow = read('.github/workflows/release.yml');
+	// No workflow-level group: a later push's run never replaces the version commit's whole run.
+	assert.doesNotMatch(workflow, /^concurrency:/m);
+	const groups = await releaseJobGroups(workflow);
+	assert.deepEqual(groups, {
+		'hosts-needed': null,
+		'specimen-hosts': null,
+		release: 'Release-refs/heads/main-publish',
+		'version-prs': 'Release-refs/heads/main-version-prs',
+		recover: 'Release-refs/heads/main-recovery',
+	});
+	// Only a run that found publishable intent, which only the run of the push that brought it finds
+	// (release-control.test.mjs), enters the publishing group.
+	const release = workflow.slice(
+		workflow.indexOf('\n  release:'),
+		workflow.indexOf('\n  version-prs:')
+	);
+	assert.match(
+		release,
+		/needs\.hosts-needed\.result == 'success' &&\n\s+needs\.hosts-needed\.outputs\.publishable == 'true'/
+	);
+	const hosts = workflow.slice(
+		workflow.indexOf('\n  hosts-needed:'),
+		workflow.indexOf('\n  specimen-hosts:')
+	);
+	// Both reads know main before this push, so a batched push's run still publishes its intent.
+	assert.match(workflow, /^ {2}PUSH_BEFORE: \$\{\{ github\.event\.before \}\}$/m);
+	for (const job of [hosts, release]) {
+		assert.match(job, /release-claim\.mjs inspect --since "\$PUSH_BEFORE" --output/);
+		assert.match(job, /release-control\.mjs intent-status --since "\$PUSH_BEFORE" --output/);
+	}
+	assert.match(hosts, /status\.state === "elsewhere"\) console\.log\(`::warning::/);
+	// A later run reads the other run's pending claim as busy, not a hold, and goes on.
+	assert.match(
+		hosts,
+		/status\.state === "fulfilled" && !\["succeeded", "busy"\]\.includes\(claim\.state\)\) throw/
+	);
+	// A published intent whose claim is still pending is not a hold to a later run, but it is shown.
+	assert.match(
+		hosts,
+		/status\.state === "fulfilled" && claim\.state === "busy"\) console\.log\(`::warning::/
+	);
+	assert.doesNotMatch(hosts, /continue-on-error|\|\| true/, 'a failed read is not a pass');
+	// A version PR is refreshed from main's tip, only when the tip's intent is absent or published
+	// with a succeeded claim, and a failure to read either fails the job.
+	const versionPrs = workflow.slice(
+		workflow.indexOf('\n  version-prs:'),
+		workflow.indexOf('\n  recover:')
+	);
+	assert.match(versionPrs, /actions\/checkout@[^\n]+\n\s+with:\n\s+ref: refs\/heads\/main\n/);
+	const tip = versionPrs.slice(versionPrs.indexOf('id: tip'), versionPrs.indexOf('id: selection'));
+	assert.ok(tip.length > 0);
+	assert.match(tip, /release-claim\.mjs inspect --observer --output/);
+	assert.match(tip, /release-control\.mjs intent-status --output/);
+	assert.match(
+		tip,
+		/const refresh = status\.state === "missing" \|\| \(status\.state === "fulfilled" && claim\.state === "succeeded"\);/
+	);
+	assert.match(
+		tip,
+		/status\.state === "fulfilled" && !\["succeeded", "busy"\]\.includes\(claim\.state\)\) throw new Error\("Publication held: registry versions exist without verified finalization"\)/
+	);
+	assert.doesNotMatch(
+		tip,
+		/\bif\b[^\n]*release-c|continue-on-error|\|\| true/,
+		'a failed read is not a skip'
+	);
+	assert.match(versionPrs, /id: selection\n\s+if: steps\.tip\.outputs\.refresh == 'true'/);
+	assert.match(versionPrs, /statuses: read/);
+});
+
+test('a push to main cannot cancel a recovery dispatch that is waiting', async () => {
 	const workflow = read('.github/workflows/release.yml');
 	// One concurrency group keeps a single pending run, and a newer run replaces it. In the pushes'
-	// group, a push therefore cancelled a recovery waiting behind an earlier push's run.
-	const group = workflow.match(/^concurrency: (.+)$/m)?.[1];
-	assert.equal(
-		group,
-		"${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && '-recovery' || '' }}"
-	);
+	// group, a push therefore cancelled a recovery waiting behind an earlier push's run. The recovery
+	// has a group of its own, which no push job names.
+	const groups = await releaseJobGroups(workflow);
+	assert.ok(groups.recover);
+	for (const [job, group] of Object.entries(groups))
+		if (job !== 'recover') assert.notEqual(group, groups.recover, job);
 	// A run that is publishing or recovering is never cancelled either.
 	assert.doesNotMatch(workflow, /cancel-in-progress/);
 	// What the groups no longer serialize, the claim does: a push run reads it before anything it
@@ -963,6 +1067,9 @@ test('Umbel is a private, route-less endpoint over the afd crate', async () => {
 		'working-directory: endpoints/umbel\n',
 		'workspaces: endpoints/umbel\n',
 	];
+	// Alfred's parity gate reads Umbel's plugin-manifest test as Rust's evidence for a profile's
+	// vectors (#2904): one trigger path, read and never built or run, only.
+	const alfredParityEvidence = ["- 'endpoints/umbel/tests/it/manifest_core.rs'"];
 	for (const workflow of readdirSync(join(repoRoot, '.github/workflows'))) {
 		if (workflow === 'umbel.yml') continue;
 		let text = read(`.github/workflows/${workflow}`);
@@ -981,6 +1088,12 @@ test('Umbel is a private, route-less endpoint over the afd crate', async () => {
 		if (workflow === 'loam-desktop.yml') {
 			for (const allowed of loamDesktopHelloMcp) {
 				assert.ok(text.includes(allowed), `loam-desktop.yml has lost ${allowed}`);
+				text = text.replaceAll(allowed, '');
+			}
+		}
+		if (workflow === 'alfred.yml') {
+			for (const allowed of alfredParityEvidence) {
+				assert.ok(text.includes(allowed), `alfred.yml has lost ${allowed}`);
 				text = text.replaceAll(allowed, '');
 			}
 		}

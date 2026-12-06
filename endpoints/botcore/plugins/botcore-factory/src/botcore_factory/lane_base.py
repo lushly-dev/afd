@@ -24,7 +24,7 @@ from botcore_factory import capacity, dials, records
 from botcore_factory.claims import format_time, parse_time
 from botcore_factory.events import emit
 from botcore_factory.runtime import Factory
-from botcore_factory.world import WorldError
+from botcore_factory.world import WorldError, nvmrc_version
 
 FIRST_LINES = 10
 #: The lane slot the base's own checks run from (the review verifier, the test-change report and
@@ -149,6 +149,41 @@ class LaneTrouble(Exception):
     """The lane's own trouble: pause, eject nothing."""
 
 
+class NodeUnavailable(LaneTrouble):
+    """The Node a checkout's ``.nvmrc`` names is not installed, or ``.nvmrc`` is an alias. As
+    the lane's trouble it pauses the lane (main's own ``.nvmrc``); ``for_branch`` says it to a
+    branch whose own change to ``.nvmrc`` it is, which is ejected as ``node-missing``."""
+
+    def __init__(self, spec: str, cwd: str) -> None:
+        self.spec = spec
+        self.alias = nvmrc_version(spec) is None
+        if self.alias:
+            message = (
+                f".nvmrc in {cwd} names {spec!r}, an alias the lane does not resolve: pin a "
+                "version number there (such as 26), then lane-resume"
+            )
+        else:
+            message = (
+                f"Node {spec}, which .nvmrc in {cwd} names, is not installed on this machine: "
+                f"install it (`fnm install {spec}` or `nvm install {spec}`), then lane-resume"
+            )
+        super().__init__(message)
+
+    def for_branch(self) -> str:
+        """NODE_MISSING for the cell: what to change, or who installs the Node."""
+        if self.alias:
+            return (
+                f"NODE_MISSING: the branch's .nvmrc names {self.spec!r}, an alias the lane does "
+                "not resolve: pin a version number, or keep the base's .nvmrc"
+            )
+        return (
+            f"NODE_MISSING: the branch's .nvmrc names Node {self.spec}, which the lane host has "
+            f"not installed: keep the base's .nvmrc, or have the owner install it on the lane "
+            f"host (`fnm install {self.spec}` or `nvm install {self.spec}`) before enqueueing "
+            "again"
+        )
+
+
 def first_lines(text: str) -> list[str]:
     """The lines a reader needs first, most telling first, else the last ones.
 
@@ -213,6 +248,29 @@ def open_index(queue: list[dict[str, Any]], exclude: dict[str, Any] | None = Non
     return index
 
 
+def under_way(entry: dict[str, Any]) -> bool:
+    """Whether a queue entry is past waiting its turn: validating, validated, merging or in
+    GitHub's merge queue, or queued again with its pull request open (a repair, or a rerun
+    after the base moved, which ``requeue`` and ``_admit`` already sent to the front)."""
+    return entry.get("state", "queued") != "queued" or bool(entry.get("pr"))
+
+
+def priority_index(queue: list[dict[str, Any]], entry: dict[str, Any] | None = None) -> int:
+    """Where ``lane-prioritize`` puts a branch: ahead of every branch still waiting its turn,
+    behind every branch ahead of it that is under way (``open_index`` and then some), so no
+    validation is disturbed and no validated branch waits behind it to merge. An ``entry``
+    already in the queue only moves forward, so it never passes a branch behind it; the caller
+    refuses an entry that is itself under way (``lane-prioritize``'s ``ENTRY_UNDER_WAY``), since
+    the lane's own rules placed it."""
+    position = next((i for i, item in enumerate(queue) if item is entry), len(queue))
+    ahead = queue[:position]
+    index = open_index(ahead)
+    for i, item in enumerate(ahead):
+        if under_way(item):
+            index = max(index, i + 1)
+    return index
+
+
 class StepBase:
     """One step over the lane's state, under the state lock."""
 
@@ -233,6 +291,29 @@ class StepBase:
             entry.setdefault("attempt", 1)
             entry.setdefault("state", "queued" if entry in state["queue"] else "held")
             entry.setdefault("issues", (self.cell(entry["branch"]) or {}).get("issues", []))
+
+    def node_bin(self, cwd: str) -> str | None:
+        """The bin directory of the Node the checkout's ``.nvmrc`` names; None without one.
+        That Node missing raises ``NodeUnavailable``: never validate on another one."""
+        spec = (self.world.git.read_file(cwd, ".nvmrc") or "").strip()
+        if not spec:
+            return None
+        found = self.world.machine.node_bin(spec) if nvmrc_version(spec) else None
+        if found is None:
+            raise NodeUnavailable(spec, cwd)
+        return found
+
+    def base_node_path(self, checkout: str, doing: str) -> list[str]:
+        """The ``PATH`` head for a command the lane runs itself in a clean checkout of the base:
+        the bin directory of the Node its ``.nvmrc`` names, as a job step gets, never the lane
+        process's own ``PATH`` (lushly-dev/afd#4009). Empty without an ``.nvmrc``. That Node
+        missing is the lane's ``NODE_MISSING`` trouble: the base's pin, so no branch is to
+        blame."""
+        try:
+            node = self.node_bin(checkout)
+        except NodeUnavailable as unavailable:
+            raise LaneTrouble(f"NODE_MISSING: {doing} needs {unavailable}") from unavailable
+        return [node] if node else []
 
     def record(self, kind: str, **fields: Any) -> None:
         self.factory.store.append_record(

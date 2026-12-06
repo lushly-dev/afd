@@ -288,9 +288,19 @@ export class TodoSession {
 				this.knownSeq = await this.latestSeq();
 			}
 			if (!result.success) {
-				this.fail(command, result, async () => {
-					await this.run(command, input);
-				});
+				// A change the backend may have made before the connection dropped is not run again:
+				// Retry reads the list, which shows whether it was made.
+				const reread = unreachable && result.error?.retryable === false;
+				this.fail(
+					command,
+					result,
+					reread
+						? () => this.refresh()
+						: async () => {
+								await this.run(command, input);
+							},
+					reread
+				);
 			}
 			return result;
 		} finally {
@@ -373,7 +383,13 @@ export class TodoSession {
 		this.view.set(partial);
 	}
 
-	private fail(command: string, result: CommandResult<unknown>, retry: () => Promise<void>): void {
+	/** Show a command's error, with `retry` when it may be retried or `offerRetry` says to. */
+	private fail(
+		command: string,
+		result: CommandResult<unknown>,
+		retry: () => Promise<void>,
+		offerRetry = false
+	): void {
 		const error = result.error;
 		this.update({
 			error: {
@@ -381,7 +397,7 @@ export class TodoSession {
 				code: error?.code ?? 'UNKNOWN',
 				message: error?.message ?? 'The command failed',
 				...(error?.suggestion && { suggestion: error.suggestion }),
-				...(error?.retryable !== false && { retry }),
+				...((offerRetry || error?.retryable !== false) && { retry }),
 			},
 		});
 	}

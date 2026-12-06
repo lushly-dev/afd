@@ -72,7 +72,7 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
 - **Done:** step 1, in [#677](https://github.com/lushly-dev/afd/pull/677):
   [`spec/plugin-manifest.md`](../../../../spec/plugin-manifest.md),
   [`spec/plugin-manifest.core.v1.json`](../../../../spec/plugin-manifest.core.v1.json),
-  [`spec/plugin-manifest.json`](../../../../spec/plugin-manifest.json) (234 cases, 77 rule cases, 6 mutation and 11 renaming cases),
+  [`spec/vectors/plugin-manifest.json`](../../../../spec/vectors/plugin-manifest.json) (234 cases, 77 rule cases, 6 mutation and 11 renaming cases),
   `spec/CHANGELOG.md`, the Python and C++ row in `docs/language-parity.md`, and
   `scripts/plugin-manifest.test.mjs` in the tooling tests. `spec/VERSION` stays `1.0-rc`: the core has
   its own version, and no fixture, vector, wire field or error code changes, as earlier `spec/`
@@ -114,7 +114,7 @@ reference check of the rules, whose key rule agrees with `spec/mcp-resources.jso
 **2. `unevaluatedProperties` does not behave identically in Ajv and Rust in general. It does for a
 profile that follows the contract.** A throwaway crate outside the repository, `jsonschema = { version
 = "=0.60.2", default-features = false }` and `serde_json`, built with the shared `CARGO_TARGET_DIR` and
-then removed, ran `spec/plugin-manifest.json` through `iter_errors` with a retriever for the core. It
+then removed, ran `spec/vectors/plugin-manifest.json` through `iter_errors` with a retriever for the core. It
 was not committed, because Umbel must not change in this step; a permanent version is step 3.
 
 - **The cases.** Compared with Ajv over 341 instances: all 234 cases, all 77 rule manifests, 16 edge
@@ -243,7 +243,7 @@ rest were taken from the reviewer's evidence. All were fixed in the revision:
   - (10) The dual-host path now lists every Umbel change it would need.
   - (11) The drift check binds Umbel, so it moved to step 3. CI path filters and `EXTRA_INPUTS`
     were added to step 2.
-  - (12) The cases moved to `spec/plugin-manifest.json`.
+  - (12) The cases moved to `spec/vectors/plugin-manifest.json`.
   - (13) `mount` now has one definition.
   - (14) Where a view app's handlers run is question L5.
   - (15) Question 1 names the Loam lines it would amend.

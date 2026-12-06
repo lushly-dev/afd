@@ -15,6 +15,7 @@ import { DEFAULT_BASES, resolveScope } from './affected/scope.mjs';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const testFiles = [
 	'scripts/bloat-sweeper.test.mjs',
+	'scripts/defect-sweep-commands.test.mjs',
 	'scripts/defect-sweep.test.mjs',
 	'scripts/build-site-afd-theme.test.mjs',
 	'scripts/build-umbel-person-style.test.mjs',
@@ -57,6 +58,7 @@ export const testFiles = [
 	'scripts/release/control.test.mjs',
 	'scripts/release/fragments.test.mjs',
 	'scripts/release/language.test.mjs',
+	'scripts/release/major-windows.test.mjs',
 	'scripts/release/manifest-requirements.test.mjs',
 	'scripts/release/manifest-breaks.test.mjs',
 	'scripts/release/provenance.test.mjs',

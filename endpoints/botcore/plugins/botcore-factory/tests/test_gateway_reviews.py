@@ -406,8 +406,14 @@ async def test_a_hand_off_in_gateway_mode_sends_no_worktree_record(make_run, tmp
         return push(self, worktree, request_id, branch, head, payload)
 
     monkeypatch.setattr(FixtureGit, "push_handoff_inbox", record_sent)
+    from botcore_factory.handoff import build_status_snapshot
+
     run_ = make_run("running", thisMachine="laptop", laneHost="workstation")
-    run_.change_world(reviews={"a1b2c3d": record("a1b2c3d")})
+    # The lane's published status holds the fleet cell; off the lane host nothing else does (#3966).
+    status = build_status_snapshot(
+        run_.factory(), run_.store.read(), "2030-01-01T00:00:00Z", lane_host="workstation"
+    )
+    run_.change_world(reviews={"a1b2c3d": record("a1b2c3d")}, handoffStatus=status)
     target = gateway_target(run_, tmp_path)
     result = await run_.call(
         "lane_handoff",

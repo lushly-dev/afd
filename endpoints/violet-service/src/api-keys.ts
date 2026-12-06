@@ -1,6 +1,6 @@
 import type { ApiKeyData } from './types.js';
 
-// Scopes and hashing are shared with the `apikeys.create` and `apikeys.check`
+// Scopes and hashing are shared with the `violet-key-seed` and `violet-key-check`
 // commands, so keys generated or checked offline match what the API enforces.
 export {
 	API_KEY_SCOPES as API_SCOPES,

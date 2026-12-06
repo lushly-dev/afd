@@ -3,7 +3,7 @@
  * token interface (#1786): `@lushly-dev/violet-elements`'s `tokens/interface.json`
  * lists every token id its components read, and each role here names the id
  * the matching component draws that role from. A tree that defines those ids
- * draws its specimens with no stored map; `specimen.set` stores a map for
+ * draws its specimens with no stored map; `violet-specimen-set` stores a map for
  * trees named otherwise.
  *
  * The ids are kept here as data, so the command layer does not load a UI

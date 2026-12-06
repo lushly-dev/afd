@@ -1,6 +1,6 @@
 /**
- * @fileoverview export.record: a tree recorded as files for a repository's history, including
- * what export.tree refuses (Hosted Violet phase E1, #3633)
+ * @fileoverview violet-export-record: a tree recorded as files for a repository's history, including
+ * what violet-export-tree refuses (Hosted Violet phase E1, #3633)
  */
 
 import { createMemoryDatabase } from '@lushly-dev/violet-core/engine';
@@ -26,7 +26,7 @@ function byNode(data: { files: Array<{ node: string; content: string }> }) {
 	return Object.fromEntries(data.files.map((file) => [file.node, JSON.parse(file.content)]));
 }
 
-describe('export.record command', () => {
+describe('violet-export-record command', () => {
 	let context: CommandContext;
 
 	beforeEach(async () => {
@@ -72,7 +72,7 @@ describe('export.record command', () => {
 		);
 	});
 
-	it('records a tree holding a subtract, a reset and a copy, which export.tree refuses', async () => {
+	it('records a tree holding a subtract, a reset and a copy, which violet-export-tree refuses', async () => {
 		const refused = await exportTreeCommand.handler({}, context);
 		expect(refused.success).toBe(false);
 		expect(refused.error?.code).toBe('OPERATION_NOT_ALLOWED');
@@ -147,7 +147,7 @@ describe('export.record command', () => {
 		expect(missing.error?.code).toBe('NODE_NOT_FOUND');
 		expect(missing.error?.suggestion).toBeTruthy();
 	});
-	it('is refused by import.tree, which would read its fields as tokens', async () => {
+	it('is refused by violet-import-tree, which would read its fields as tokens', async () => {
 		const [file] = (await record(context, 'client-dark')).files;
 		const fresh: CommandContext = { db: createMemoryDatabase(), actor: 'test' };
 		const result = await importTreeCommand.handler(
@@ -156,7 +156,7 @@ describe('export.record command', () => {
 		);
 		expect(result.success).toBe(false);
 		expect(result.error?.code).toBe('VALIDATION_ERROR');
-		expect(result.error?.suggestion).toContain('export.tree');
+		expect(result.error?.suggestion).toContain('violet-export-tree');
 		expect(await fresh.db.listNodes()).toEqual([]);
 	});
 

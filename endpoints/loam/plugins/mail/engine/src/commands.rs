@@ -50,7 +50,7 @@ pub(crate) fn command_line_only() -> ExposeOptions {
 }
 
 /// Exposed to the command line and MCP, not the in-app agent or the palette:
-/// for the five person-approved commands released over MCP (plugin.spec.md,
+/// for the six person-approved commands released over MCP (plugin.spec.md,
 /// section 5.1; M18, M31).
 pub(crate) fn released_exposure() -> ExposeOptions {
     ExposeOptions::new()
@@ -216,6 +216,10 @@ pub fn provider_failure(error: &ProviderError) -> CommandError {
     match error {
         ProviderError::SignIn => CommandError::new("SIGN_IN_REQUIRED", error.to_string())
             .with_suggestion("Sign in to the account again."),
+        ProviderError::ReadOnly => CommandError::new("SIGN_IN_REQUIRED", error.to_string())
+            .with_suggestion(
+                "Run `loam-mail mail-account-add` for the account at a terminal to sign in again and allow Mail to change it.",
+            ),
         ProviderError::Keychain => CommandError::new("SIGN_IN_REQUIRED", error.to_string())
             .with_suggestion("Unlock the keychain, then try again."),
         ProviderError::NoCredential => CommandError::new("SIGN_IN_REQUIRED", error.to_string())
@@ -727,6 +731,7 @@ pub fn approval_summary(
         crate::operations::APPROVE => crate::operations::approval_summary(engine, input, now),
         crate::drafts::SEND => crate::drafts::approval_summary(engine, input),
         crate::replysets::SEND => crate::replysets::approval_summary(engine, input),
+        crate::replysets::PART_SEND => crate::replysets::part_approval_summary(engine, input),
         crate::unsubscribe::UNSUBSCRIBE => crate::unsubscribe::approval_summary(engine, input),
         _ => crate::tokens::approval_summary(command, input),
     }

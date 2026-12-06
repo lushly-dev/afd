@@ -42,7 +42,7 @@ describe('constraints fixes', () => {
 			expect(matchesPattern('colors.x', 'color.*')).toBe(false);
 		});
 
-		it('constraints.validate applies color.* to color.brand.primary', async () => {
+		it('violet-constraint-validate applies color.* to color.brand.primary', async () => {
 			await add('color.brand.primary', '#FF0000');
 			await setCommand.handler(
 				{
@@ -75,7 +75,7 @@ describe('constraints fixes', () => {
 		});
 	});
 
-	describe('constraints.validate with a filter', () => {
+	describe('violet-constraint-validate with a filter', () => {
 		it('does not report false reference/contrast errors for filtered runs', async () => {
 			await add('color.fg', '#000000');
 			await add('color.bg', '#FFFFFF');
@@ -217,7 +217,7 @@ describe('constraints fixes', () => {
 			expect(checkPattern('^#[0-9a-f]{6}$', 'i').ok).toBe(true);
 		});
 
-		it('constraints.set rejects invalid and catastrophic patterns', async () => {
+		it('violet-constraint-set rejects invalid and catastrophic patterns', async () => {
 			for (const pattern of ['^(a+)+$', '(', '[', 'a'.repeat(600)]) {
 				const result = await setCommand.handler(
 					{
@@ -240,7 +240,7 @@ describe('constraints fixes', () => {
 			expect(await db.getConstraints('global')).toEqual([]);
 		});
 
-		it('constraints.set accepts ordinary patterns', async () => {
+		it('violet-constraint-set accepts ordinary patterns', async () => {
 			const result = await setCommand.handler(
 				{
 					nodeId: 'global',

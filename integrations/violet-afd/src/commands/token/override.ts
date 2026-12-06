@@ -14,12 +14,13 @@ import {
 	sanitizeResolutionError,
 	scopedSuggestion,
 } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { tokenIdSuggestion, unsafeValueSuggestion } from '../value-checks.js';
 import { previousValue } from './previous-value.js';
 
 /**
- * Input schema for token.override command
+ * Input schema for violet-token-override command
  */
 const InputSchema = z.object({
 	nodeId: z.string().min(1),
@@ -29,7 +30,7 @@ const InputSchema = z.object({
 });
 
 /**
- * Output schema for token.override command
+ * Output schema for violet-token-override command
  */
 const OutputSchema = z.object({
 	nodeId: z.string(),
@@ -42,15 +43,16 @@ const OutputSchema = z.object({
 type Output = z.infer<typeof OutputSchema>;
 
 /**
- * token.override command
+ * violet-token-override command
  *
  * Override an inherited token's value at a specific node.
  */
-export const tokenOverrideCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'token.override',
+export const tokenOverrideCommand = defineVioletCommand<typeof InputSchema, Output>({
+	name: 'violet-token-override',
 	description: "Override an inherited token's value",
 	category: 'token',
 	mutation: true,
+	expose: VIOLET_EXPOSE,
 	nodeScope: { mode: 'subtree', refs: (input) => collectRefs(input.nodeId as string) },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
@@ -77,7 +79,7 @@ export const tokenOverrideCommand: CommandDefinition<typeof InputSchema, Output>
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
 				message: `Node '${input.nodeId}' not found`,
-				suggestion: `Use 'node.list' to see available nodes`,
+				suggestion: `Use 'violet-node-list' to see available nodes`,
 			});
 		}
 
@@ -85,7 +87,7 @@ export const tokenOverrideCommand: CommandDefinition<typeof InputSchema, Output>
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
 				message: `Node '${input.nodeId}' has been deleted`,
-				suggestion: `Use 'node.list' to see the nodes that are not deleted`,
+				suggestion: `Use 'violet-node-list' to see the nodes that are not deleted`,
 			});
 		}
 
@@ -101,8 +103,8 @@ export const tokenOverrideCommand: CommandDefinition<typeof InputSchema, Output>
 					suggestion: scopedSuggestion(
 						context.scope,
 						'tokens:read',
-						`Use 'token.add' to create a new token, or 'tokens.resolve' to see available tokens`,
-						`Use 'token.add' to create a new token, or check the token id and try again`,
+						`Use 'violet-token-add' to create a new token, or 'violet-token-resolve' to see available tokens`,
+						`Use 'violet-token-add' to create a new token, or check the token id and try again`,
 					),
 				});
 			}
@@ -207,4 +209,4 @@ export const tokenOverrideCommand: CommandDefinition<typeof InputSchema, Output>
 			},
 		},
 	],
-};
+});

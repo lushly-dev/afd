@@ -97,6 +97,8 @@ exclude = [
 # the lane's slots).
 [plugins.factory]
 labels = ".github/labels.json"
+# A `breaking` issue waits until the window of the unit whose next-major epic is its parent opens.
+major_windows = "scripts/release/major-windows.json"
 install = ["pnpm", "install", "--frozen-lockfile"]
 # pnpm verify writes the record pre-push accepts for the exact commit, so the lane's push runs
 # no checks twice (scripts/verify-record.mjs). --keep-going runs every suite after one fails, and
@@ -129,13 +131,12 @@ machine_verify_record = ".git/afd-verify-record.json"
 # summary: an exit of 0 without it fails (lushly-dev/afd#3475).
 machine_step_pass_lines = { validate = "[verify] summary" }
 coverage = ["pnpm", "check:all"]
-# prepare-pr's lane mode records the review of the exact head in the worktree's git directory;
-# lane-enqueue accepts only a passing review of that commit (scripts/review-record.mjs). The lane
-# runs this again from its own checkout of main before each validation, and that run binds: a
-# change here or to the script takes effect once it is on main and the lane restarts.
-review_evidence = [
-    "node", "scripts/review-record.mjs", "verify", "--head", "{head}", "--worktree", "{worktree}",
-]
+# prepare-pr's lane mode records the review of the exact head through the factory gateway's
+# review-record (factory-cell call review-record); lane-enqueue accepts only a passing record of
+# that head in this repository, and the lane reads it again before each validation. No code from
+# the branch or the base decides it (factory gateway G2, lushly-dev/afd#1308). A change here
+# takes effect once it is on main and the lane restarts.
+review_source = "gateway"
 # The pull request body's Review section ends with its afd-findings block (scripts/findings.mjs).
 # lane-enqueue runs this on the cell's body file; the lane runs it again from its own checkout of
 # main on the whole body it is about to post, before the push, and that run binds: a refusal (3)
@@ -252,6 +253,7 @@ gate_paths = [
     ".github/labels.json",
     "scripts/check-*.mjs",
     "scripts/discovery-parsers.mjs",
+    "scripts/shell-commands.mjs",
     "scripts/report-test-changes.mjs",
     "scripts/report-test-changes-proof.mjs",
     # The coverage ratchet reads its reports through this one's parsers.
@@ -285,6 +287,15 @@ gate_paths = [
     # The exported-API gate and the fragment reading it shares (#4146).
     "scripts/release/api-report*.mjs",
     "scripts/release/fragment-bumps.mjs",
+    # A repair may not open a major window, change the rule that reads it, or unhook the rule from
+    # pnpm check:tracks, which release-track.mjs runs.
+    "scripts/release/major-windows.json",
+    "scripts/release/major-windows.mjs",
+    "scripts/release-track.mjs",
+    # A unit with no lastMajor is held to the major of its initialVersion here (#4293).
+    "scripts/release/inventory.json",
+    # From 1.0 a track's breaking entry must be major, and below it major needs a window for 1 (#4292).
+    "scripts/release/tracks.mjs",
     "docs/features/active/factory-gateway/process.json",
     "biome.json",
     "package.json",

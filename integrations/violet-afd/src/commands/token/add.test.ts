@@ -1,5 +1,5 @@
 /**
- * @fileoverview Unit tests for token.add command
+ * @fileoverview Unit tests for violet-token-add command
  */
 
 import { createMemoryDatabase } from '@lushly-dev/violet-core/engine';
@@ -13,7 +13,7 @@ import { tokensResolveCommand } from './resolve.js';
 // TEST SETUP
 // ═══════════════════════════════════════════════════════════════════════════════
 
-describe('token.add command', () => {
+describe('violet-token-add command', () => {
 	let db: ReturnType<typeof createMemoryDatabase>;
 	let context: CommandContext;
 
@@ -161,7 +161,7 @@ describe('token.add command', () => {
 
 		expect(result.success).toBe(false);
 		expect(result.error?.code).toBe('TOKEN_ALREADY_EXISTS');
-		expect(result.error?.suggestion).toContain('token.override');
+		expect(result.error?.suggestion).toContain('violet-token-override');
 	});
 
 	// ═══════════════════════════════════════════════════════════════════════════

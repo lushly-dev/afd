@@ -1,5 +1,5 @@
 /**
- * @fileoverview Unit tests for node.delete command
+ * @fileoverview Unit tests for violet-node-delete command
  */
 
 import { createMemoryDatabase } from '@lushly-dev/violet-core/engine';
@@ -13,7 +13,7 @@ import { nodeListCommand } from './list.js';
 // TEST SETUP
 // ═══════════════════════════════════════════════════════════════════════════════
 
-describe('node.delete command', () => {
+describe('violet-node-delete command', () => {
 	let db: ReturnType<typeof createMemoryDatabase>;
 	let context: CommandContext;
 
@@ -130,13 +130,13 @@ describe('node.delete command', () => {
 		const keys = createMemoryKeyStore();
 		const rootScope = { key: 'root', node: null, scopes: ['*'] };
 		const rootCtx: CommandContext = { db: localDb, keys, actor: 'root', scope: rootScope };
-		await registry.execute('node.create', { id: 'client-a', name: 'A' }, rootCtx);
+		await registry.execute('violet-node-create', { id: 'client-a', name: 'A' }, rootCtx);
 		await registry.execute(
-			'node.create',
+			'violet-node-create',
 			{ id: 'client-a-web', name: 'A Web', parentId: 'client-a' },
 			rootCtx,
 		);
-		await registry.execute('node.create', { id: 'client-b', name: 'B' }, rootCtx);
+		await registry.execute('violet-node-create', { id: 'client-b', name: 'B' }, rootCtx);
 
 		const failingKeys = {
 			...keys,
@@ -145,7 +145,7 @@ describe('node.delete command', () => {
 			},
 		};
 		const failedDel = await registry.execute(
-			'node.delete',
+			'violet-node-delete',
 			{ id: 'client-a', force: true },
 			{ db: localDb, keys: failingKeys, actor: 'root', scope: rootScope },
 		);

@@ -17,7 +17,7 @@ try {
   for (const { id, message } of run.cases.failed) console.error(`failed: ${id}: ${message}`);
   for (const { severity, code, message } of run.findings) console.error(`${severity}: ${code}: ${message}`);
   console.log(
-    `${run.cases.passed} of ${run.cases.total} stories passed; ${run.rules}: ${run.counts.errors} errors, ${run.counts.warnings} warnings, over ${run.stats.components} components and ${run.stats.storyFiles} story files, in ${seconds(run.elapsedMs)}`,
+    `${run.cases.passed} of ${run.cases.total} stories passed; ${run.rules.join(" and ")}: ${run.counts.errors} errors, ${run.counts.warnings} warnings, over ${run.stats.components} components and ${run.stats.storyFiles} story files, in ${seconds(run.elapsedMs)}`,
   );
   // Throws past a budget. SPECIMEN_BUILD_REPORT keeps the build's report, which CI compares with
   // main's (scripts/size-delta.mjs, #2634).

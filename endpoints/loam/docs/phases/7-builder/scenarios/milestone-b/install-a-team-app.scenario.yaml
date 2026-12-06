@@ -1,0 +1,50 @@
+# Draft JTBD scenario for Loam's phase 7 specification, milestone B, whose exact shapes its amendment
+# (B0) writes; checked, not run. Needs Loam's runner (tag loam-runner) on the seed p7-team-approved, over p7-team, the hosted
+# lane with two people: Ada, an owner, and Bea, a member. Bea owns the Groceries artifact of p7-base
+# (art_groceriesaaaaaaaaaaa), with version 1 published to herself. The step directive [person: <name>] is
+# new: the step runs as that person; Loam's runner gains it in step 11. The data is invented.
+# Its seed, p7-team-approved (kernel/scenarios/p7-drafts.ts), also has version 1 approved for the
+# team (team-publish-approved's end state).
+name: Install a colleague's app, my data kept to me
+description: >-
+  When a colleague's app is approved, I want to install it and run it, sandboxed, with my own data
+  kept to me, so that the team shares tools.
+job: install-a-team-app
+tags: [loam-runner, seed:p7-team-approved]
+steps:
+  - description: "[agent] An agent cannot install it for me"
+    command: app-install
+    input: { artifact: art_groceriesaaaaaaaaaaa }
+    expect:
+      success: false
+      error: { code: HUMAN_REQUIRED }
+  - description: "[person: ada] I install the approved version, checked again first"
+    command: app-install
+    input: { artifact: art_groceriesaaaaaaaaaaa }
+    expect:
+      success: true
+      data: { instance: groceries, version: 1 }
+  - description: "[person: ada] I add an item"
+    command: groceries-item-add
+    input: { name: Lentils }
+    expect:
+      success: true
+  - description: "[person: bea] The author's copy does not see my item"
+    command: groceries-item-list
+    input: {}
+    expect:
+      success: true
+      data: { items: { length: 0 } }
+  - description: "[person: bea] The author cannot delete the artifact while the team uses it"
+    command: app-artifact-delete
+    input: { artifact: art_groceriesaaaaaaaaaaa }
+    expect:
+      success: false
+      error:
+        code: APP_ARTIFACT_INSTALLED
+        suggestion: { contains: app-revoke }
+  - description: "[person: ada] I uninstall it"
+    command: app-uninstall
+    input: { instance: groceries }
+    expect:
+      success: true

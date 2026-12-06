@@ -30,6 +30,7 @@ pub const STATE_SHARED_TABLES: &[&str] = &[
     "nonces",
     "limit_hits",
     "limit_bytes",
+    "limit_delete_gen",
     "person_decisions",
     "person_logins",
     "tasks",
@@ -65,7 +66,7 @@ pub fn all_state_tables() -> Vec<&'static str> {
     out
 }
 
-/// DDL creating all 14 `@state` schema tables and indexes (zero `jsonb`, `COLLATE "C"`, `bigint`
+/// DDL creating all 15 `@state` schema tables and indexes (zero `jsonb`, `COLLATE "C"`, `bigint`
 /// millisecond timestamps).
 pub(crate) fn state_tables_ddl(schema: &SchemaName) -> String {
     let s = schema.as_str();
@@ -150,7 +151,8 @@ CREATE TABLE IF NOT EXISTS {s}.limit_hits (
     expires_ms    bigint NOT NULL,
     wrapped_key   bytea  NOT NULL,
     sealed_mirror bytea  NOT NULL,
-    sealed_key    bytea  NOT NULL
+    sealed_key    bytea  NOT NULL,
+    write_xid     xid8   NOT NULL DEFAULT '0'::xid8
 );
 CREATE INDEX IF NOT EXISTS limit_hits_key_at ON {s}.limit_hits (key_lookup, at_ms);
 CREATE INDEX IF NOT EXISTS limit_hits_expires ON {s}.limit_hits (expires_ms);
@@ -164,11 +166,19 @@ CREATE TABLE IF NOT EXISTS {s}.limit_bytes (
     expires_ms    bigint NOT NULL,
     wrapped_key   bytea  NOT NULL,
     sealed_mirror bytea  NOT NULL,
-    sealed_key    bytea  NOT NULL
+    sealed_key    bytea  NOT NULL,
+    write_xid     xid8   NOT NULL DEFAULT '0'::xid8
 );
 CREATE INDEX IF NOT EXISTS limit_bytes_key_at ON {s}.limit_bytes (key_lookup, at_ms);
 CREATE INDEX IF NOT EXISTS limit_bytes_expires ON {s}.limit_bytes (expires_ms);
 CREATE INDEX IF NOT EXISTS limit_bytes_epoch ON {s}.limit_bytes (epoch);
+
+CREATE TABLE IF NOT EXISTS {s}.limit_delete_gen (
+    table_kind smallint NOT NULL CHECK (table_kind IN (1, 2)),
+    bucket     smallint NOT NULL CHECK (bucket >= 0 AND bucket < 256),
+    gen        bigint   NOT NULL DEFAULT 0 CHECK (gen >= 0),
+    PRIMARY KEY (table_kind, bucket)
+);
 
 CREATE TABLE IF NOT EXISTS {s}.person_decisions (
     id_lookup      bytea            PRIMARY KEY,
@@ -264,7 +274,155 @@ CREATE INDEX IF NOT EXISTS deployment_instances_epoch ON {s}.deployment_instance
     )
 }
 
-/// Create or idempotently migrate the `@state` schema (`us_*`) with all 14 tables, forced
+/// Idempotent DDL adding `write_xid`, its covering `(key_lookup, write_xid, id)` index, the
+/// 512 `limit_delete_gen` seed rows (256 buckets per table kind), and the admin-owned triggers
+/// that stamp `write_xid = pg_current_xact_id()` on every `INSERT`/`UPDATE` and advance
+/// `limit_delete_gen` on every `DELETE`/`UPDATE`/`TRUNCATE` of `limit_hits` and `limit_bytes`.
+fn limit_window_tracking_ddl(schema: &SchemaName, role_q: &str) -> String {
+    let s = schema.as_str();
+    format!(
+        r#"
+ALTER TABLE {s}.limit_hits
+    ADD COLUMN IF NOT EXISTS write_xid xid8 NOT NULL DEFAULT '0'::xid8;
+CREATE INDEX IF NOT EXISTS limit_hits_key_xid ON {s}.limit_hits (key_lookup, write_xid, id);
+ALTER TABLE {s}.limit_bytes
+    ADD COLUMN IF NOT EXISTS write_xid xid8 NOT NULL DEFAULT '0'::xid8;
+CREATE INDEX IF NOT EXISTS limit_bytes_key_xid ON {s}.limit_bytes (key_lookup, write_xid, id);
+
+INSERT INTO {s}.limit_delete_gen (table_kind, bucket, gen)
+SELECT tk, b::smallint, 0::bigint
+FROM (VALUES (1::smallint), (2::smallint)) AS t(tk)
+CROSS JOIN pg_catalog.generate_series(0, 255) AS b
+ON CONFLICT (table_kind, bucket) DO NOTHING;
+
+CREATE OR REPLACE FUNCTION {s}.limit_stamp_write_xid()
+RETURNS trigger
+LANGUAGE plpgsql
+VOLATILE
+SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+    NEW.write_xid := pg_catalog.pg_current_xact_id();
+    RETURN NEW;
+END;
+$fn$;
+REVOKE ALL ON FUNCTION {s}.limit_stamp_write_xid() FROM PUBLIC, {role_q};
+
+CREATE OR REPLACE FUNCTION {s}.limit_bump_delete_gen_rows()
+RETURNS trigger
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+    v_kind      smallint := TG_ARGV[0]::smallint;
+    v_prev_mode text     := pg_catalog.current_setting('umbel.mode', true);
+    v_buckets   smallint[];
+BEGIN
+    SELECT pg_catalog.array_agg(DISTINCT b ORDER BY b ASC)
+      INTO v_buckets
+      FROM (
+          SELECT CASE
+                     WHEN pg_catalog.octet_length(key_lookup) OPERATOR(pg_catalog.>) 0
+                     THEN pg_catalog.get_byte(key_lookup, 0)::smallint
+                     ELSE 0::smallint
+                 END AS b
+          FROM old_rows
+      ) AS buckets;
+    IF v_buckets IS NOT NULL AND pg_catalog.cardinality(v_buckets) OPERATOR(pg_catalog.>) 0 THEN
+        PERFORM pg_catalog.set_config('umbel.mode', 'admin', true);
+        PERFORM 1
+        FROM {s}.limit_delete_gen
+        WHERE table_kind OPERATOR(pg_catalog.=) v_kind
+          AND bucket OPERATOR(pg_catalog.=) ANY(v_buckets)
+        ORDER BY bucket ASC
+        FOR UPDATE;
+        UPDATE {s}.limit_delete_gen
+           SET gen = gen OPERATOR(pg_catalog.+) 1
+         WHERE table_kind OPERATOR(pg_catalog.=) v_kind
+           AND bucket OPERATOR(pg_catalog.=) ANY(v_buckets);
+        PERFORM pg_catalog.set_config('umbel.mode', COALESCE(v_prev_mode, ''), true);
+    END IF;
+    RETURN NULL;
+END;
+$fn$;
+REVOKE ALL ON FUNCTION {s}.limit_bump_delete_gen_rows() FROM PUBLIC, {role_q};
+
+CREATE OR REPLACE FUNCTION {s}.limit_bump_delete_gen_trunc()
+RETURNS trigger
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+    v_kind      smallint := TG_ARGV[0]::smallint;
+    v_prev_mode text     := pg_catalog.current_setting('umbel.mode', true);
+BEGIN
+    PERFORM pg_catalog.set_config('umbel.mode', 'admin', true);
+    PERFORM 1
+    FROM {s}.limit_delete_gen
+    WHERE table_kind OPERATOR(pg_catalog.=) v_kind
+    ORDER BY bucket ASC
+    FOR UPDATE;
+    UPDATE {s}.limit_delete_gen
+       SET gen = gen OPERATOR(pg_catalog.+) 1
+     WHERE table_kind OPERATOR(pg_catalog.=) v_kind;
+    PERFORM pg_catalog.set_config('umbel.mode', COALESCE(v_prev_mode, ''), true);
+    RETURN NULL;
+END;
+$fn$;
+REVOKE ALL ON FUNCTION {s}.limit_bump_delete_gen_trunc() FROM PUBLIC, {role_q};
+
+DROP TRIGGER IF EXISTS limit_hits_stamp_xid ON {s}.limit_hits;
+CREATE TRIGGER limit_hits_stamp_xid
+    BEFORE INSERT OR UPDATE ON {s}.limit_hits
+    FOR EACH ROW EXECUTE FUNCTION {s}.limit_stamp_write_xid();
+
+DROP TRIGGER IF EXISTS limit_hits_after_delete ON {s}.limit_hits;
+CREATE TRIGGER limit_hits_after_delete
+    AFTER DELETE ON {s}.limit_hits
+    REFERENCING OLD TABLE AS old_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION {s}.limit_bump_delete_gen_rows('1');
+
+DROP TRIGGER IF EXISTS limit_hits_after_update ON {s}.limit_hits;
+CREATE TRIGGER limit_hits_after_update
+    AFTER UPDATE ON {s}.limit_hits
+    REFERENCING OLD TABLE AS old_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION {s}.limit_bump_delete_gen_rows('1');
+
+DROP TRIGGER IF EXISTS limit_hits_after_truncate ON {s}.limit_hits;
+CREATE TRIGGER limit_hits_after_truncate
+    AFTER TRUNCATE ON {s}.limit_hits
+    FOR EACH STATEMENT EXECUTE FUNCTION {s}.limit_bump_delete_gen_trunc('1');
+
+DROP TRIGGER IF EXISTS limit_bytes_stamp_xid ON {s}.limit_bytes;
+CREATE TRIGGER limit_bytes_stamp_xid
+    BEFORE INSERT OR UPDATE ON {s}.limit_bytes
+    FOR EACH ROW EXECUTE FUNCTION {s}.limit_stamp_write_xid();
+
+DROP TRIGGER IF EXISTS limit_bytes_after_delete ON {s}.limit_bytes;
+CREATE TRIGGER limit_bytes_after_delete
+    AFTER DELETE ON {s}.limit_bytes
+    REFERENCING OLD TABLE AS old_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION {s}.limit_bump_delete_gen_rows('2');
+
+DROP TRIGGER IF EXISTS limit_bytes_after_update ON {s}.limit_bytes;
+CREATE TRIGGER limit_bytes_after_update
+    AFTER UPDATE ON {s}.limit_bytes
+    REFERENCING OLD TABLE AS old_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION {s}.limit_bump_delete_gen_rows('2');
+
+DROP TRIGGER IF EXISTS limit_bytes_after_truncate ON {s}.limit_bytes;
+CREATE TRIGGER limit_bytes_after_truncate
+    AFTER TRUNCATE ON {s}.limit_bytes
+    FOR EACH STATEMENT EXECUTE FUNCTION {s}.limit_bump_delete_gen_trunc('2');
+"#
+    )
+}
+
+/// Create or idempotently migrate the `@state` schema (`us_*`) with all 15 tables, forced
 /// per-command RLS policies, and least-privilege runtime grants (sections 4.5, 4.10, 5.3).
 ///
 /// # Errors
@@ -343,13 +501,27 @@ async fn migrate_state_tx(
         apply_rls_policies(tx, s, table, RlsKind::AnyDeclaredMode).await?;
     }
 
-    for table in all_state_tables() {
-        tx.batch_execute(&format!(
-            "REVOKE ALL ON TABLE {s}.{table} FROM PUBLIC, {role_q};\n\
-             GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {s}.{table} TO {role_q};"
-        ))
+    tx.batch_execute(&limit_window_tracking_ddl(schema, &role_q))
         .await
         .map_err(|e| map_pg_error(&e))?;
+
+    for table in all_state_tables() {
+        let grants = if table == "limit_delete_gen" {
+            // Runtime role reads `limit_delete_gen` to validate cached limit windows; only the
+            // admin-owned `SECURITY DEFINER` triggers on `limit_hits`/`limit_bytes` may advance it.
+            format!(
+                "REVOKE ALL ON TABLE {s}.{table} FROM PUBLIC, {role_q};\n\
+                 GRANT SELECT ON TABLE {s}.{table} TO {role_q};"
+            )
+        } else {
+            format!(
+                "REVOKE ALL ON TABLE {s}.{table} FROM PUBLIC, {role_q};\n\
+                 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {s}.{table} TO {role_q};"
+            )
+        };
+        tx.batch_execute(&grants)
+            .await
+            .map_err(|e| map_pg_error(&e))?;
     }
     tx.batch_execute(&format!(
         "GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA {s} TO {role_q};"

@@ -33,6 +33,7 @@ import jwt
 
 from botcore_factory.gateway import uploads
 from botcore_factory.gateway.github import (
+    FEED_SIZE,
     AlreadyMergeable,
     GitHubRefused,
     GitHubUnavailable,
@@ -55,8 +56,6 @@ API = "https://api.github.com"
 STATUS_API = "https://www.githubstatus.com/api/v2/incidents/unresolved.json"
 #: Closed issues and pull requests read beside the open ones, most recently updated first.
 RECENT_CLOSED = 100
-#: Items read from the repository-wide event and comment feeds.
-FEED_SIZE = 100
 #: Seconds before an installation token's expiry at which a new one is made.
 TOKEN_MARGIN = 300
 #: Seconds the first fetch of a repository's main into an empty mirror may take.
@@ -489,6 +488,8 @@ class GitHubApp:
         return [
             {
                 **_rest_comment(row),
+                # The feed is sorted and cut by this, not by ``at`` (lushly-dev/afd#3964).
+                "updated": row.get("updated_at") or row["created_at"],
                 "target": _comment_target(row),
                 "by": _login(row.get("user")),
                 "association": row.get("author_association"),

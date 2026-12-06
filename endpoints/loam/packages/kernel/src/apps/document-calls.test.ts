@@ -17,6 +17,8 @@ import {
 import { MemoryAdapter } from '@lushly-dev/local-db';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createCopilotParts } from '../copilot/commands.js';
+import { APP_TAINT_TABLE, createTaint } from '../copilot/taint.js';
+import { appWordsIn } from '../late/copilot-wiring.js';
 import { TABLE as NOTIFICATION_TABLE } from '../settings/confirmation-parts.js';
 import { createTestKernel, replayKernel } from '../testing.js';
 import { PROBE_DOCUMENTS_DEFINITION, PROBE_DOCUMENTS_MANIFEST } from '../testing-documents.js';
@@ -354,6 +356,133 @@ describe('cross-app document lifecycle under [[calls]].documents (#882)', () => 
 			expect(entry.contextDigest.interface).toBe('apps');
 			expect(entry.context?.caller).toBe('driver');
 		}
+	});
+
+	it('names the app that wrote a title or tags, field by field, so a copilot read after a person’s tag edit stays tainted (D200, #4326)', async () => {
+		const { kernel, store } = await boot();
+		await kernel.call('app-open', { instance: 'driver' });
+		const driver = kernel.appPort('driver');
+		const id = (
+			(await driver.call<DocumentRecordV1>('document-create', { type: 'probe', title: 'Mail' }))
+				.data as DocumentRecordV1
+		).id;
+		const get = async () =>
+			(await kernel.call<DocumentRecordV1>('document-get', { document: id })) as CommandResult;
+		expect((await get()).data).toMatchObject({ writers: { title: 'driver' } });
+		// The person's tags: the title's writer stays, and the tags have none.
+		await kernel.call('document-update', { document: id, tags: ['mine'] });
+		const afterTags = (await get()).data as DocumentRecordV1;
+		expect(afterTags.writers).toEqual({ title: 'driver' });
+		// `driver` holds `mailfix`: a copilot read of the record carries it.
+		await store.create(APP_TAINT_TABLE, {
+			id: 'driver~mailfix',
+			instance: 'driver',
+			source: 'mailfix',
+			at: 1,
+		});
+		await store.create('copilot-session', { id: 'cps_0000000000000a01', taint: [] } as never);
+		const taint = createTaint({
+			store,
+			sessionTable: 'copilot-session',
+			commandOf: () => ({ mounted: false, labels: 'per-part' as const }),
+			mountWordsOf: () => ({ whole: [], vouched: [] }),
+			appWordsOf: appWordsIn,
+			personOf: () => 'local',
+			now: () => 2,
+		});
+		const trace = { session: 'cps_0000000000000a01', turn: 1, call: 'cpc_0001' };
+		const copilotRead = async () => {
+			const result = await get();
+			await taint.record('document-get', { document: id }, { trace } as never, async () => result);
+			return taint.take(trace);
+		};
+		expect(await copilotRead()).toMatchObject({ mode: 'whole', sources: ['mailfix'] });
+		// An export's envelope holds the title without the record: the copilot's read of it is marked from the store's.
+		const exportTrace = { session: 'cps_0000000000000a01', turn: 1, call: 'cpc_0002' };
+		await taint.record(
+			'document-export',
+			{ document: id },
+			{ trace: exportTrace } as never,
+			async () => ({
+				success: true,
+				data: { loam_document: 1, title: 'Mail', tags: ['mine'], content: {} },
+			})
+		);
+		expect(taint.take(exportTrace)).toMatchObject({ mode: 'whole', sources: ['mailfix'] });
+		// So do a document's links, by the other end of each, and the palette's document rows (#4363). The asked document,
+		// and a row that is not a document, mark nothing.
+		const other = (
+			(await kernel.call<DocumentRecordV1>('document-create', { type: 'probe', title: 'Plain' }))
+				.data as DocumentRecordV1
+		).id;
+		const marked = async (name: string, data: unknown, call: string) => {
+			const at = { session: 'cps_0000000000000a01', turn: 1, call };
+			await taint.record(
+				name,
+				{ document: other, query: 'x' },
+				{ trace: at } as never,
+				async () => ({
+					success: true,
+					data,
+				})
+			);
+			return taint.take(at);
+		};
+		const row = (document: string, from: string) => ({
+			link: { from, to: document },
+			document: { id: document, title: 'Mail' },
+		});
+		// The asked document is `other`, a person's.
+		expect(
+			await marked('document-link-list', { out: [row(id, other)], in: [] }, 'cpc_0003')
+		).toMatchObject({ mode: 'whole', sources: ['mailfix'] });
+		const third = (
+			(await kernel.call<DocumentRecordV1>('document-create', { type: 'probe', title: 'Third' }))
+				.data as DocumentRecordV1
+		).id;
+		expect(
+			(
+				await marked(
+					'document-link-list',
+					{ out: [], in: [{ link: { from: third, to: other }, document: { id: third } }] },
+					'cpc_0004'
+				)
+			)?.sources
+		).toEqual([]);
+		// A link added to an app-written document gives no title: it marks nothing.
+		expect(
+			(await marked('document-link-add', { from: other, to: id }, 'cpc_0007'))?.sources
+		).toEqual([]);
+		// Nor does an id the person types into the palette's query.
+		const typed = { session: 'cps_0000000000000a01', turn: 1, call: 'cpc_0008' };
+		await taint.record('palette-search', { query: id }, { trace: typed } as never, async () => ({
+			success: true,
+			data: { items: [] },
+		}));
+		expect(taint.take(typed)?.sources).toEqual([]);
+		expect(
+			await marked(
+				'palette-search',
+				{ items: [{ name: id, kind: 'document', title: 'Mail' }] },
+				'cpc_0005'
+			)
+		).toMatchObject({ mode: 'whole', sources: ['mailfix'] });
+		expect(
+			(await marked('palette-search', { items: [{ name: other, kind: 'document' }] }, 'cpc_0006'))
+				?.sources
+		).toEqual([]);
+		// The driver's tags, then the person's title: the tags' writer stays; the person's title has none.
+		await driver.call('document-update', { document: id, tags: ['driven'] });
+		await kernel.call('document-rename', { document: id, title: 'Mine' });
+		expect(((await get()).data as DocumentRecordV1).writers).toEqual({ tags: 'driver' });
+		// The person's tags too: a record no app wrote any field of, which a copilot read gives as the shell's.
+		await kernel.call('document-update', { document: id, tags: ['mine'] });
+		expect(((await get()).data as DocumentRecordV1).writers).toEqual({});
+		expect(await copilotRead()).toMatchObject({ mode: 'trusted', sources: [] });
+		// A document the person created names no writer.
+		const own = (await kernel.call<DocumentRecordV1>('document-create', { type: 'probe' }))
+			.data as DocumentRecordV1;
+		expect(own.writers).toBeUndefined();
 	});
 
 	it('enforces callee expose.apps opt-in (fail-closed when omitted/false, fine-grained action subset)', async () => {

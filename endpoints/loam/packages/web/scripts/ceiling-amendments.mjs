@@ -87,4 +87,56 @@ export const CEILING_AMENDMENTS = Object.freeze([
 		approval: 'https://github.com/lushly-dev/afd/issues/3833#issuecomment-7371817759',
 		approvedOn: '2026-12-03',
 	},
+	{
+		row: 'jsGzip',
+		from: 109_600,
+		to: 109_700,
+		measured: 109_629,
+		reason:
+			"#2437: Violet's `defineVioletElement`, which first paint runs through Violet's define modules, defines a per-registry subclass in a scoped registry and caches the composing definition per class and registry, so concurrent define calls register one definition for a tag",
+		amendment:
+			'endpoints/loam/docs/phases/6-hosts/spec.md#145-amended-2026-12-05-violets-scoped-definitions-in-first-paint-2437',
+		approvedBy: 'owner',
+		approval: 'https://github.com/lushly-dev/afd/pull/4289#issuecomment-7442316792',
+		approvedOn: '2026-12-05',
+	},
+	{
+		row: 'inboundMinified',
+		from: 44_700,
+		to: 45_200,
+		measured: 45_038,
+		reason:
+			"#4181: the desktop's inbound dispatcher labels each tools/call result with phase 5's 5.1 labels, failing closed to `unlabelled`, merging a meta-tool's, and cutting each command's result to what its labels cover",
+		amendment:
+			'endpoints/loam/docs/phases/6-hosts/spec.md#146-amended-2026-12-05-labels-on-inbound-results-4181',
+		approvedBy: 'owner',
+		approval: 'https://github.com/lushly-dev/afd/pull/4340#issuecomment-7447775012',
+		approvedOn: '2026-12-05',
+	},
+	{
+		row: 'lateCopilotMinified',
+		from: 131_800,
+		to: 132_200,
+		measured: 132_050,
+		reason:
+			"#4181: the copilot's taint middleware labels an outside agent's top-level call on the desktop's inbound endpoint as it would a copilot call, its nested calls' sources included",
+		amendment:
+			'endpoints/loam/docs/phases/6-hosts/spec.md#146-amended-2026-12-05-labels-on-inbound-results-4181',
+		approvedBy: 'owner',
+		approval: 'https://github.com/lushly-dev/afd/pull/4340#issuecomment-7447775012',
+		approvedOn: '2026-12-05',
+	},
+	{
+		row: 'lateCopilotMinified',
+		from: 132_200,
+		to: 132_400,
+		measured: 132_282,
+		reason:
+			"#4363: a copilot read of document-export, document-link-list or palette-search is marked from the stored record of each document it names, and an attached document's writers taint its turn",
+		amendment:
+			'endpoints/loam/docs/phases/6-hosts/spec.md#147-amended-2026-12-05-app-written-titles-read-without-their-records-4363',
+		approvedBy: 'owner',
+		approval: 'https://github.com/lushly-dev/afd/pull/4380#issuecomment-7450998874',
+		approvedOn: '2026-12-05',
+	},
 ]);

@@ -15,11 +15,12 @@ import {
 	nodeNotFoundForScope,
 	resolveBoundScope,
 } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { collectDefinitions, definitionOrder, operationTarget } from './definitions.js';
 
 /**
- * Input schema for tokens.catalog command
+ * Input schema for violet-token-catalog command
  */
 const InputSchema = z.object({
 	rootId: z.string().min(1).optional(), // Subtree to count customizations in; defaults to every tree
@@ -50,7 +51,7 @@ const CatalogTokenSchema = z.object({
 });
 
 /**
- * Output schema for tokens.catalog command
+ * Output schema for violet-token-catalog command
  */
 const OutputSchema = z.object({
 	tokens: z.array(CatalogTokenSchema),
@@ -73,18 +74,19 @@ function matchesQuery(token: CatalogToken, words: string[]): boolean {
 }
 
 /**
- * tokens.catalog command
+ * violet-token-catalog command
  *
  * Every token with its metadata, where it is defined, and which nodes customize
  * or remove it. Powers token search, browsing by category, and "most
  * customized" lists without needing to know token ids up front.
  */
-export const tokensCatalogCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'tokens.catalog',
+export const tokensCatalogCommand = defineVioletCommand<typeof InputSchema, Output>({
+	name: 'violet-token-catalog',
 	description:
 		'List tokens with metadata, where each is defined, and which nodes customize or remove it',
 	category: 'token',
 	mutation: false,
+	expose: VIOLET_EXPOSE,
 	nodeScope: {
 		mode: 'custom',
 		refs: (input) => collectRefs(input.rootId as string | undefined),
@@ -108,7 +110,7 @@ export const tokensCatalogCommand: CommandDefinition<typeof InputSchema, Output>
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
 				message: `Node '${effectiveRootId}' not found`,
-				suggestion: `Use 'node.list' to see available nodes`,
+				suggestion: `Use 'violet-node-list' to see available nodes`,
 			});
 		}
 		const scopeIds = scope.map((node) => node.id);
@@ -238,4 +240,4 @@ export const tokensCatalogCommand: CommandDefinition<typeof InputSchema, Output>
 			input: { rootId: 'xbox', category: 'color', sort: 'customized', limit: 10 },
 		},
 	],
-};
+});

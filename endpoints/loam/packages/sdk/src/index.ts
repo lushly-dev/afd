@@ -653,6 +653,12 @@ export interface DocumentRecordV1 {
 	updatedAt: number;
 	createdBy: string;
 	updatedBy: string;
+	/**
+	 * The app instance that wrote each field last, when an app did (phase 5's 5.3, D200): a copilot read of the record
+	 * carries that instance's taint. A person's later write of a field clears its writer and leaves the other's; once
+	 * both are cleared it is `{}`. Absent on a record no app wrote either field of.
+	 */
+	writers?: { title?: string; tags?: string };
 }
 
 /** One registered document type, as `document-type-list` answers it: no content (documents specification, 2.2). */

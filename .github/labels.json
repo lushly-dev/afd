@@ -137,6 +137,11 @@
 		"description": "Blocked by another open issue or external dependency"
 	},
 	{
+		"name": "breaking",
+		"color": "B60205",
+		"description": "Breaks a published unit's consumers: held under its next-major epic until the window opens"
+	},
+	{
 		"name": "type:bug",
 		"color": "d73a4a",
 		"description": "Something isn't working"
@@ -300,6 +305,11 @@
 		"name": "lang:rust",
 		"color": "1D76DB",
 		"description": "Rust afd crate"
+	},
+	{
+		"name": "version:4",
+		"color": "B60205",
+		"description": "Breaking change held for the afd-npm 4.0.0 major; worked when its major window opens"
 	},
 	{
 		"name": "dependencies",

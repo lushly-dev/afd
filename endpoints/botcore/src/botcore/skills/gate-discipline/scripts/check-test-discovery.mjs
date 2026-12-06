@@ -21,6 +21,15 @@
  *   either with `include` (and optional `exclude`) globs, or with `vitest` naming a Vitest config
  *   file (optional `cwd` and `projects`) so driver scripts that build Vitest arguments in code
  *   activate that config (in list mode when listed under `vitest`, else lexically).
+ * - A runner `{"script", "list": [command, ...args]}` claims what that command prints, one path
+ *   per line relative to the root, so a driver reached through a chain, or one whose file list
+ *   lives in code, is confirmed rather than trusted. The command runs from the root with no shell
+ *   (`node` is the Node running this check; another program must be an executable, which on
+ *   Windows rules out `.cmd` shims such as `pnpm`); a failure, an empty listing or a printed file
+ *   that does not exist fails, and nothing falls back. Its script is not read for test paths.
+ * - With `"failUntracked": true`, a test file git does not track fails even when a runner claims
+ *   it, and so does any file a listed runner prints, by the path it prints, that git does not
+ *   track: untracked, ignored, outside the root or reached through an untracked link.
  * - With `"exclusive": true` in the policy file, every test file in scope must be claimed by at
  *   most one logical runner (e.g. a file claimed by both `vitest.config.ts` and `node --test`, or
  *   by two different Vitest configs, fails; repeated invocations of the same config or `node --test`
@@ -35,17 +44,15 @@
  * Needs only Node and git (and the install, for a list-mode config). Usage:
  *   node check-test-discovery.mjs [--root <dir>] [--register <path>] [<path>...]
  */
-import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join, posix, relative, resolve } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { existsSync, realpathSync } from 'node:fs';
+import { posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { maskSource, TEST_FILE } from './check-test-quarantine.mjs';
 import {
 	CONFIG_NAMES,
 	CPP_TEST_FILE,
 	dirOf,
-	expandShellBlock,
 	extractLefthookCommands,
 	extractQuotedString,
 	extractWorkflowCommands,
@@ -54,6 +61,8 @@ import {
 	globToRegExp,
 	INSTALL_COMMANDS,
 	joinPosix,
+	listCommandFiles,
+	listVitestFiles,
 	loadPackages,
 	loadRegister,
 	PYTEST_VALUE_FLAGS,
@@ -66,10 +75,18 @@ import {
 	readText,
 	resolveRelativeJsFile,
 	splitTopLevel,
-	tokenizeShell,
 	UV_VALUE_FLAGS,
 	under,
 } from './discovery-parsers.mjs';
+import {
+	expandShellBlock,
+	launchedScript,
+	NODE_VALUE_FLAGS,
+	PYTHON,
+	stripCommandPrefixes,
+	subshellGroups,
+	tokenizeShell,
+} from './shell-commands.mjs';
 
 export {
 	globToRegExp,
@@ -88,7 +105,6 @@ const PYTHON_TEST_FILE = /(^|\/)(?:test_[^/]*|[^/]*_test)\.py$/;
 const CPP_TEST_PATH = /(^|\/)tests?\/|_test\.(?:cpp|cc|cxx)$/;
 const RUST_TEST_ATTR = /#\[(?:[\w:]+::)?test\b/;
 const DEFAULT_VITEST_INCLUDE = ['**/*.{test,spec}.?(c|m)[jt]s?(x)'];
-const VITEST_LIST_TIMEOUT_MS = 300_000;
 
 /**
  * The files git lists: `files` holds the index and the untracked, non-ignored files, so a new test
@@ -114,101 +130,17 @@ function listRepoFiles(root) {
 	};
 }
 
-/** The `vitest` package the repository installed, found from `dir` up to `root` as Node would. */
-function findInstalledVitest(root, dir) {
-	let current = resolve(root, dir);
-	const top = resolve(root);
-	for (;;) {
-		const manifest = join(current, 'node_modules', 'vitest', 'package.json');
-		if (existsSync(manifest)) {
-			try {
-				const { bin } = JSON.parse(readFileSync(manifest, 'utf8'));
-				const entry = typeof bin === 'string' ? bin : bin?.vitest;
-				if (entry) return resolve(dirname(manifest), entry);
-			} catch {
-				// An unreadable manifest is no install; keep looking, then report it missing.
-			}
-		}
-		if (current === top) return null;
-		const parent = dirname(current);
-		if (parent === current) return null;
-		current = parent;
-	}
-}
-
 /**
- * Asks the installed Vitest which files `configFile` collects when started from `invokeDir` with
- * the runner's file `filters`. Returns `{ files }` (repository-relative paths, untracked and
- * outside ones included) or `{ error }`.
+ * The part of a printed path a checkout lacks, or null: the file it resolves to must be tracked,
+ * and the path as printed must be tracked too, or reach it through a tracked link to a folder
+ * (`alias/one.test.mjs` where `alias` is a tracked link).
  */
-function listVitestFiles(root, invokeDir, configFile, installHint, filters = [], projects = []) {
-	const bin = findInstalledVitest(root, invokeDir);
-	if (!bin) {
-		return {
-			error: `${configFile}: the register asks Vitest to list this config's files, but no vitest is installed under node_modules from ${invokeDir || '.'} up to the repository root. Run \`${installHint}\` before the check; it does not fall back to reading the config.`,
-		};
-	}
-	const scratch = mkdtempSync(join(tmpdir(), 'test-discovery-'));
-	const out = join(scratch, 'files.json');
-	const from = invokeDir || '.';
-	const configArg = gitPath(relative(resolve(root, invokeDir), resolve(root, configFile)));
-	const selection = [...projects.map((name) => `--project=${name}`), ...filters];
-	const rerun = `Run \`node ${gitPath(relative(resolve(root, invokeDir), bin))} list --filesOnly --config ${configArg}${selection.map((arg) => ` ${arg}`).join('')}\` from ${from} to see why, and fix the config or the install; the check does not fall back to reading the config.`;
-	try {
-		const result = spawnSync(
-			process.execPath,
-			[
-				bin,
-				'list',
-				'--filesOnly',
-				`--json=${out}`,
-				'--config',
-				resolve(root, configFile),
-				...selection,
-			],
-			{
-				cwd: resolve(root, invokeDir),
-				encoding: 'utf8',
-				maxBuffer: 64 * 1024 * 1024,
-				timeout: VITEST_LIST_TIMEOUT_MS,
-			}
-		);
-		const tail = (text) => (text ?? '').trim().split('\n').slice(-5).join(' | ');
-		if (result.error) {
-			return {
-				error: `${configFile}: \`vitest list\` could not run from ${from}: ${result.error.message}. ${rerun}`,
-			};
-		}
-		if (result.status !== 0) {
-			return {
-				error: `${configFile}: \`vitest list\` exited ${result.status ?? result.signal} from ${from}, so its files are unknown: ${tail(result.stderr) || tail(result.stdout)}. ${rerun}`,
-			};
-		}
-		let listed;
-		try {
-			listed = JSON.parse(readFileSync(out, 'utf8'));
-		} catch {
-			listed = null;
-		}
-		if (!Array.isArray(listed) || !listed.every((item) => typeof item?.file === 'string')) {
-			return {
-				error: `${configFile}: \`vitest list\` printed no JSON file list from ${from}, so its files are unknown. ${rerun}`,
-			};
-		}
-		const realRoot = realpathSync(root);
-		const files = listed.map(({ file }) => {
-			let absolute = resolve(root, invokeDir, file);
-			try {
-				absolute = realpathSync(absolute);
-			} catch {
-				// A listed file that no longer exists stays as listed and matches nothing tracked.
-			}
-			return gitPath(relative(realRoot, absolute));
-		});
-		return { files };
-	} finally {
-		rmSync(scratch, { recursive: true, force: true });
-	}
+function untrackedPath(tracked, file, printedAs) {
+	if (!tracked.has(file)) return file;
+	if (printedAs === file || tracked.has(printedAs)) return null;
+	const parts = printedAs.split('/');
+	for (let n = 1; n < parts.length; n++) if (tracked.has(parts.slice(0, n).join('/'))) return null;
+	return printedAs;
 }
 
 /**
@@ -231,12 +163,36 @@ export function checkTestDiscovery({
 	const { files, tracked } = listRepoFiles(root);
 	const vitestLists = new Map();
 	const local = analyzeDiscovery(root, register, scopePaths, files, undefined, vitestLists);
-	if (files.length === tracked.size) return local.result;
+	// With "failUntracked", a test written but never added fails, claimed or not, and so does any
+	// file a listed runner runs that git does not track (untracked, ignored or outside the root).
+	const untrackedTests = new Set(local.scopedTestFiles.filter((file) => !tracked.has(file)));
+	const untrackedIssues = local.failUntracked
+		? [
+				...[...untrackedTests].map(
+					(file) =>
+						`${file}: a test file git does not track, so CI never checks it out; \`git add\` it, or delete it.`
+				),
+				...local.runnerFiles
+					.map(({ script, file, printedAs }) => ({
+						script,
+						missing: untrackedPath(tracked, file, printedAs),
+					}))
+					.filter(({ missing }) => missing && !untrackedTests.has(missing))
+					.map(
+						({ script, missing }) =>
+							`${script}: its list command runs ${missing}, which git does not track; \`git add\` it, or stop running it.`
+					),
+			]
+		: [];
+	if (files.length === tracked.size)
+		return { ...local.result, issues: [...local.result.issues, ...untrackedIssues] };
 	const committed = analyzeDiscovery(root, register, scopePaths, [...tracked], local, vitestLists);
 	// A runner only untracked files start is not in the committed scan: warn of it dead before
 	// `git add` all the same.
 	const untrackedDead = local.dead.filter(({ id }) => !committed.runners.has(id));
-	const untrackedUnclaimed = local.unclaimed.filter(({ file }) => !tracked.has(file));
+	const untrackedUnclaimed = local.failUntracked
+		? []
+		: local.unclaimed.filter(({ file }) => !tracked.has(file));
 	const untrackedDuplicates = local.duplicates.filter(({ file }) => !tracked.has(file));
 	return {
 		...local.result,
@@ -246,6 +202,7 @@ export function checkTestDiscovery({
 			...untrackedDead.map(({ issue }) => issue),
 			...untrackedUnclaimed.map(({ issue }) => issue),
 			...untrackedDuplicates.map(({ issue }) => issue),
+			...untrackedIssues,
 		],
 	};
 }
@@ -422,47 +379,55 @@ function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists
 		}
 	};
 
+	// A runner counts as invoked only where a command starts its script: as the command itself or
+	// as the script a launcher starts, never because a token merely names it (`echo run.mjs`, #4252).
+	// A path is read from the command's directory; only after `cd $VAR`, which leaves it unknown,
+	// is it also read from the root.
+	let cwdUnknown = false;
+	const creditRunner = (tok, cwd) => {
+		if (!tok || tok.includes('$')) return;
+		for (const cand of cwdUnknown ? [joinPosix(cwd, tok), gitPath(tok)] : [joinPosix(cwd, tok)]) {
+			if (customRunnerScripts.has(cand)) invokedCustomRunners.add(cand);
+		}
+	};
+	const isFileAt = (cwd) => (tok) => listedSet.has(joinPosix(cwd, tok));
+
 	function interpretShell(block, initialCwd) {
 		let cwd = initialCwd;
+		const outerUnknown = cwdUnknown;
+		// A subshell's `cd` ends with it: `(cd pkg && node a.mjs); node run.mjs` runs from here.
+		const saved = [];
 		for (const segment of expandShellBlock(block)) {
-			const tokens = tokenizeShell(segment);
-			if (tokens.length === 0) continue;
-			for (const tok of tokens) {
-				const rel = joinPosix(cwd, tok);
-				const rootRel = gitPath(tok);
-				if (customRunnerScripts.has(rel)) invokedCustomRunners.add(rel);
-				if (customRunnerScripts.has(rootRel)) invokedCustomRunners.add(rootRel);
-			}
-			let idx = 0;
-			while (
-				idx < tokens.length &&
-				(/^[A-Za-z_]\w*=/.test(tokens[idx]) ||
-					['dbus-run-session', 'xvfb-run', '--', '-a', 'npx', 'exec'].includes(tokens[idx]))
-			) {
-				idx += 1;
-			}
-			const args = tokens.slice(idx);
-			if (args.length === 0) continue;
-			const cmd = args[0];
-			if (cmd === 'cd' && args[1] && !args[1].includes('$')) cwd = joinPosix(cwd, args[1]);
-			else if (cmd === 'lefthook' && args[1] === 'run' && args[2]) activateLefthookSection(args[2]);
-			else if (cmd === 'pnpm' || cmd === 'npm' || cmd === 'yarn') parsePackageManager(args, cwd);
-			else if (cmd === 'node') parseNode(args.slice(1), cwd);
-			else if (cmd === 'vitest') parseVitest(args.slice(1), cwd);
-			else if (cmd === 'playwright') parsePlaywright(args.slice(1), cwd);
-			else if (cmd === 'jest') parseJest(args.slice(1), cwd);
-			else if (['uv', 'pytest', 'python', 'python3'].includes(cmd)) parsePython(args, cwd);
-			else if (cmd === 'cargo') parseCargo(args.slice(1), cwd);
-			else if (cmd === 'ctest') parseCtest(args.slice(1), cwd);
+			const group = subshellGroups(tokenizeShell(segment), saved.length);
+			for (let k = 0; k < group.opens; k++) saved.push([cwd, cwdUnknown]);
+			const args = stripCommandPrefixes(group.tokens);
+			if (args[0] === 'cd' && args[1]) {
+				if (args[1].includes('$')) cwdUnknown = true;
+				else cwd = joinPosix(cwd, args[1]);
+			} else if (args.length > 0) dispatchCommand(args, cwd);
+			for (let k = 0; k < group.closes; k++) [cwd, cwdUnknown] = saved.pop();
 		}
+		cwdUnknown = outerUnknown;
 	}
 
-	function dispatchJsRunner(rest, dirs) {
-		for (const tDir of dirs) {
-			if (rest[0] === 'vitest') parseVitest(rest.slice(1), tDir);
-			else if (rest[0] === 'playwright') parsePlaywright(rest.slice(1), tDir);
-			else if (rest[0] === 'jest') parseJest(rest.slice(1), tDir);
-		}
+	function dispatchCommand(args, cwd) {
+		const cmd = args[0];
+		creditRunner(cmd, cwd);
+		if (cmd === 'node') parseNode(args.slice(1), cwd);
+		else if (
+			['bash', 'sh', 'zsh', 'dash', 'tsx', 'ts-node', 'bun', 'deno', 'source', '.'].includes(cmd)
+		) {
+			const started = launchedScript(args, isFileAt(cwd));
+			if (started?.code !== undefined) interpretShell(started.code, cwd);
+			else if (started) creditRunner(started.script, cwd);
+		} else if (cmd === 'lefthook' && args[1] === 'run' && args[2]) activateLefthookSection(args[2]);
+		else if (cmd === 'pnpm' || cmd === 'npm' || cmd === 'yarn') parsePackageManager(args, cwd);
+		else if (cmd === 'vitest') parseVitest(args.slice(1), cwd);
+		else if (cmd === 'playwright') parsePlaywright(args.slice(1), cwd);
+		else if (cmd === 'jest') parseJest(args.slice(1), cwd);
+		else if (cmd === 'uv' || cmd === 'pytest' || PYTHON.test(cmd)) parsePython(args, cwd);
+		else if (cmd === 'cargo') parseCargo(args.slice(1), cwd);
+		else if (cmd === 'ctest') parseCtest(args.slice(1), cwd);
 	}
 
 	function parsePackageManager(args, cwd) {
@@ -491,7 +456,7 @@ function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists
 			} else if (a === '-r' || a === '--recursive') {
 				recursive = true;
 				i += 1;
-			} else if (a === 'exec') {
+			} else if (a === 'exec' || a === 'dlx') {
 				isExec = true;
 				i += 1;
 				break;
@@ -505,7 +470,10 @@ function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists
 		if (rest.length === 0) return;
 		const targetPkgs = filters.length > 0 ? selectPackagesByFilter(filters) : [];
 		if (isExec) {
-			dispatchJsRunner(rest, filters.length > 0 ? targetPkgs.map((p) => p.dir) : [dir]);
+			const nested = stripCommandPrefixes(rest);
+			if (nested.length === 0) return;
+			for (const d of filters.length > 0 ? targetPkgs.map((p) => p.dir) : [dir])
+				dispatchCommand(nested, d);
 			return;
 		}
 		const scriptName = rest[0];
@@ -513,40 +481,43 @@ function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists
 			activateWorkspaceScript(scriptName);
 			return;
 		}
-		const isDirectBin =
-			pm === 'pnpm' &&
-			(scriptName === 'vitest' || scriptName === 'playwright' || scriptName === 'jest');
+		// `pnpm <bin>` and `yarn <bin>` run a binary when no package script has that name.
+		const runBin = (d) => {
+			if (pm === 'pnpm' || pm === 'yarn') dispatchCommand(stripCommandPrefixes(rest), d);
+		};
 		if (filters.length > 0) {
 			for (const pkg of targetPkgs) {
 				if (pkg.scripts[scriptName]) activatePackageScript(pkg, scriptName);
-				else if (isDirectBin) dispatchJsRunner(rest, [pkg.dir]);
+				else runBin(pkg.dir);
 			}
 			return;
 		}
 		const pkg = byDir.get(dir);
 		if (pkg?.scripts[scriptName]) activatePackageScript(pkg, scriptName);
-		else if (isDirectBin) dispatchJsRunner(rest, [dir]);
+		else runBin(dir);
 	}
 
 	function parseNode(args, cwd) {
-		let isNodeTest = false;
-		const positionals = [];
-		for (let i = 0; i < args.length; i++) {
-			if (args[i] === '--test') isNodeTest = true;
-			else if (['--test-reporter', '-e', '--eval'].includes(args[i])) i += 1;
-			else if (!args[i].startsWith('-')) positionals.push(args[i]);
-		}
-		if (isNodeTest) {
+		const started = launchedScript(['node', ...args], isFileAt(cwd));
+		if (started?.test) {
+			const positionals = [];
+			for (let i = 0; i < args.length; i++) {
+				if (args[i] === '--test') continue;
+				if (NODE_VALUE_FLAGS.has(args[i])) i += 1;
+				else if (!args[i].startsWith('-')) positionals.push(args[i]);
+			}
 			const targets = positionals.map(gitPath);
 			const key = `${cwd}|${targets.join(',')}`;
 			if (!activeNodeTests.has(key)) activeNodeTests.set(key, { cwd, targets });
 			return;
 		}
-		if (positionals.length === 0) return;
-		const scriptPath = joinPosix(cwd, positionals[0]);
+		if (!started) return;
+		creditRunner(started.script, cwd);
+		const scriptPath = joinPosix(cwd, started.script);
+		const argv = args.slice(started.index);
 		if (
 			scriptPath === 'scripts/affected.mjs' &&
-			((positionals[1] === 'run' && positionals[2] === 'test') || positionals[1] === 'check')
+			((argv[0] === 'run' && argv[1] === 'test') || argv[0] === 'check')
 		) {
 			activateWorkspaceScript('test');
 			return;
@@ -615,15 +586,19 @@ function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists
 				i += 1;
 			}
 		}
-		if (args[i] === 'python' || args[i] === 'python3') {
+		if (PYTHON.test(args[i] ?? '')) {
 			if (args[i + 1] === '-m' && args[i + 2] === 'pytest') i += 3;
 			else {
-				const script = args[i + 1] ? joinPosix(runCwd, args[i + 1]) : '';
-				if (customRunnerScripts.has(script)) invokedCustomRunners.add(script);
+				const started = launchedScript(args.slice(i));
+				if (started) creditRunner(started.script, runCwd);
 				return;
 			}
 		} else if (args[i] === 'pytest') i += 1;
-		else return;
+		else {
+			// `uv run` starts its command (`uv run bash s.sh`, `uv run node s.mjs`) or a script itself.
+			if (args[0] === 'uv' && args[i]) dispatchCommand(args.slice(i), runCwd);
+			return;
+		}
 
 		const paths = [];
 		const ignores = [];
@@ -806,8 +781,11 @@ function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists
 	}
 
 	// 3. Follow active JS test-launcher scripts (`--test` drivers).
+	// A listed runner's own output says what it runs, so its script is not read for paths.
 	const launcherQueue = [...activeJsLaunchers];
-	const scannedLaunchers = new Set();
+	const scannedLaunchers = new Set(
+		policy.runners.filter((runner) => runner.kind === 'list').map((runner) => runner.script)
+	);
 	while (launcherQueue.length > 0) {
 		const scriptFile = launcherQueue.shift();
 		if (scannedLaunchers.has(scriptFile)) continue;
@@ -1251,7 +1229,8 @@ function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists
 		for (const f of claimed) recordClaim(f, label, `cargo test (${run.cwd || '.'})`);
 	}
 
-	// 4h. Custom glob runners declared in policy register
+	// 4h. Custom glob and listed runners declared in policy register
+	const runnerFiles = [];
 	for (const runner of policy.runners) {
 		if (runner.kind === 'vitest') continue;
 		if (!listedSet.has(runner.script)) {
@@ -1264,9 +1243,37 @@ function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists
 			);
 			continue;
 		}
+		const claimed = new Set();
+		if (runner.kind === 'list') {
+			// The command's own output, not the policy, says what the runner runs.
+			const key = `list:${runner.script}:${JSON.stringify(runner.list)}`;
+			if (!vitestLists.has(key))
+				vitestLists.set(key, listCommandFiles(root, runner.script, runner.list));
+			const { files: printed, error } = vitestLists.get(key);
+			if (error) {
+				issues.push(error);
+				continue;
+			}
+			const testSet = new Set(allTestFiles.map(({ file }) => file));
+			for (const { file, printedAs, exists } of printed) {
+				if (!exists) {
+					issues.push(
+						`${runner.script}: its list command prints ${printedAs}, which does not exist; fix the list it prints.`
+					);
+					continue;
+				}
+				if (testSet.has(file)) {
+					claimed.add(file);
+					recordClaim(file, runner.script);
+				}
+				// A checkout must hold both the file and the path the runner uses to reach it.
+				runnerFiles.push({ script: runner.script, file, printedAs });
+			}
+			activeRunners.push({ id: runner.script, lang: 'custom', claimed, dir: dirOf(runner.script) });
+			continue;
+		}
 		const inc = runner.include.map(globToRegExp);
 		const exc = runner.exclude.map(globToRegExp);
-		const claimed = new Set();
 		for (const { file } of allTestFiles) {
 			if (inc.some((re) => re.test(file)) && !exc.some((re) => re.test(file))) {
 				claimed.add(file);
@@ -1391,6 +1398,10 @@ function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists
 		duplicates,
 		runners: new Map(activeRunners.map((r) => [r.id, r.claimed])),
 		testFiles: allTestFiles.map(({ file }) => file),
+		scopedTestFiles: scopedTests.map(({ file }) => file),
+		// Every file a listed runner in scope runs, whatever the scan's paths.
+		runnerFiles: runnerFiles.filter(({ script }) => scopedRunners.some((r) => r.id === script)),
+		failUntracked: policy.failUntracked,
 	};
 }
 

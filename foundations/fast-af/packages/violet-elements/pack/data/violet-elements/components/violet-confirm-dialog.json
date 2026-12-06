@@ -26,6 +26,11 @@
 			},
 			{
 				"basis": "authored",
+				"id": "confirm-dialog.return-focus",
+				"text": "If focus may move before it opens (an async open), set returnFocusTo to the control that asked, before opening: closing returns focus there with no stop on the control that had focus."
+			},
+			{
+				"basis": "authored",
 				"id": "confirm-dialog.error",
 				"text": "error-message shows in a role=alert region inside the dialog, so a failure is announced without moving focus."
 			}

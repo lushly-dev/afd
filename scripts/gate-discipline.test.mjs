@@ -38,6 +38,7 @@ const GATE_SCRIPTS = [
 	'check-test-discovery.mjs',
 	'check-test-quarantine.mjs',
 	'discovery-parsers.mjs',
+	'shell-commands.mjs',
 	'report-coverage-measures.mjs',
 	'report-test-changes.mjs',
 	'report-test-changes-proof.mjs',
@@ -160,6 +161,8 @@ test('all check scripts run their check when started through a symlinked folder'
 			encoding: 'utf8',
 		});
 		assert.equal(result.status, 1, `${script} passed through the link: ${result.stdout}`);
+		// A missing sibling module also exits 1, without running the check at all.
+		assert.doesNotMatch(result.stderr, /ERR_MODULE_NOT_FOUND/, script);
 	}
 });
 
@@ -614,6 +617,168 @@ test('quarantine: never reads a comment, a string, a template or a regular expre
 	const masked = maskSource('const a = "x"; // c\nit.only(`y`);');
 	assert.equal(masked.length, 'const a = "x"; // c\nit.only(`y`);'.length);
 	assert.equal(masked.split('\n')[1], 'it.only(` `);');
+});
+
+test('quarantine: reads JSX text and closing tags as markup, never as a literal (#4079)', () => {
+	// A backtick in JSX text opened a template; `</` opened a regular expression.
+	assert.deepEqual(kinds("const a = <p>press ` here</p>;\nit.only('x', () => {});"), ['2:only']);
+	assert.deepEqual(kinds("const a = <div>x</div>; it.only('x', () => {});"), ['1:only']);
+	assert.deepEqual(kinds("const a = <></>; it.only('x', fn);"), ['1:only']);
+	// Text, attribute strings and nested markup are masked; code in braces is read.
+	assert.deepEqual(
+		kinds(
+			"render(<A b=\"it.only()\" c={x > 1 ? <B /> : null}>it.only('x') {`it.skip()`}</A>);\nit.skip('z', fn);"
+		),
+		['2:skip']
+	);
+	assert.deepEqual(kinds('const a = <A>{it.only("x", fn)}</A>;'), ['1:only']);
+	assert.deepEqual(
+		kinds('const a = (\n\t<ul>\n\t\t<li>don`t</li>\n\t</ul>\n);\nit.only("x", fn);'),
+		['6:only']
+	);
+	// A `<` that is not a closed element is an operator or a generic, read as code again.
+	assert.deepEqual(kinds("const f = <T,>(x: T) => x;\nit.only('a', fn);"), ['2:only']);
+	assert.deepEqual(kinds("type F = <T>(x: T) => T;\nit.only('a', fn);"), ['2:only']);
+	assert.deepEqual(kinds("const b = x < y && z > w; it.only('a', fn);"), ['1:only']);
+	// A TypeScript file has no JSX: its `<T>value` assertion stays an operator.
+	assert.deepEqual(findSuppressions("const v = <Foo>bar;\nit.only('a', fn);", { jsx: false }), [
+		{ line: 2, kind: 'only' },
+	]);
+});
+
+test('quarantine: a template or comment that never closes fails, since nothing after it is read (#4079)', () => {
+	assert.deepEqual(findSuppressions("const t = `abc\nit.only('x', fn);"), [
+		{ line: 1, kind: 'unread', what: 'template literal' },
+	]);
+	assert.deepEqual(findSuppressions("x;\n/* it.only('x', fn);"), [
+		{ line: 2, kind: 'unread', what: 'block comment' },
+	]);
+	const root = fixture({
+		'scripts/policy/test-quarantine.json': '{ "quarantined": [] }',
+		'a.test.ts': 'const t = `open;\n',
+	});
+	const result = run('check-test-quarantine.mjs', root);
+	assert.equal(result.status, 1);
+	assert.match(result.stderr, /a\.test\.ts:1 opens a template literal that never closes/);
+});
+
+test('quarantine: a Playwright skip whose second argument names a body is a declaration (#4079)', () => {
+	assert.deepEqual(kinds(pw('test.skip(c.title, c.run);')), ['2:skip']);
+	assert.deepEqual(kinds(pw('test.fixme(cases.a.title, cases.a.run);')), ['2:fixme']);
+	assert.deepEqual(kinds(pw('function runCase() {}\ntest.skip(title, runCase);')), ['3:skip']);
+	assert.deepEqual(kinds(pw('const runCase = async ({ page }) => {};\ntest.skip(t, runCase);')), [
+		'3:skip',
+	]);
+	assert.deepEqual(kinds(pw('const runCase = page => {};\ntest.skip(t, runCase);')), ['3:skip']);
+	assert.deepEqual(kinds(pw("import { sharedCase } from './cases';\ntest.skip(t, sharedCase);")), [
+		'3:skip',
+	]);
+	assert.deepEqual(kinds("const { test, run } = require('./fixtures');\ntest.skip(title, run);"), [
+		'2:skip',
+	]);
+	// A test parameter binds `test`, and a body the file declares still counts.
+	assert.deepEqual(
+		kinds('export function define(test) {\n\tconst body = () => {};\n\ttest.skip(t, body);\n}'),
+		['3:skip']
+	);
+	// A name the file neither declares as a function nor imports is a reason.
+	assert.deepEqual(kinds(pw('test.skip(isCI, skipReason);')), []);
+	assert.deepEqual(
+		kinds(pw('const skipReason = `slow on ${os}`;\ntest.skip(isCI, skipReason);')),
+		[]
+	);
+});
+
+test('quarantine: JSX braces stay balanced, so a chain past a condition still ends (#4079 F1)', () => {
+	assert.deepEqual(kinds('it.runIf(isVisible(<A value={x} disabled/>)).only("x", fn);'), [
+		'1:only',
+	]);
+});
+
+test('quarantine: comments and type arguments in a JSX tag never hide the rest of its line (#4079 F2)', () => {
+	assert.deepEqual(kinds('const a = <A /* layout */ b="1">x</A>; it.only(\'x\', fn);'), ['1:only']);
+	assert.deepEqual(kinds('const a = <A // c\n b="1">x</A>; it.only(\'x\', fn);'), ['2:only']);
+	assert.deepEqual(kinds("const a = <A>{x}<B // c\n/></A>; it.only('x', fn);"), ['2:only']);
+	assert.deepEqual(kinds("const a = <List<Row>>x</List>; it.only('x', fn);"), ['1:only']);
+	assert.deepEqual(kinds("const f = <T extends object>(x: T) => x; it.only('a', fn);"), ['1:only']);
+	// A run of unclosed tags reads as code past the depth cap, never as a stack overflow.
+	assert.deepEqual(kinds(`${'<div>'.repeat(9000)}\nit.only('x', fn);`), ['2:only']);
+});
+
+test('quarantine: a typed, nested or destructured Playwright body is a declaration (#4079 F3)', () => {
+	assert.deepEqual(kinds(pw('const runCase: () => void = () => {};\ntest.skip(title, runCase);')), [
+		'3:skip',
+	]);
+	assert.deepEqual(kinds(pw('const runCase = (a = f()) => {};\ntest.skip(title, runCase);')), [
+		'3:skip',
+	]);
+	assert.deepEqual(kinds(pw('for (const { title, run } of cases) test.skip(title, run);')), [
+		'2:skip',
+	]);
+	assert.deepEqual(kinds(pw('cases.forEach(({ title, run }) => test.skip(title, run));')), [
+		'2:skip',
+	]);
+	// A plain parameter is still a reason.
+	assert.deepEqual(kinds(pw('function define(t, reason) { test.skip(t, reason); }')), []);
+});
+
+test('quarantine: a literal passed as an argument binds no name, so a reason stays a reason (#4079 F17)', () => {
+	const reason = "const reason = 'flaky';\ntest.skip(isMobile, reason);\n";
+	assert.deepEqual(
+		kinds(pw(`${reason}testInfo.annotations.push({ type: 'issue', description: reason });`)),
+		[]
+	);
+	assert.deepEqual(kinds(pw(`${reason}log({ reason }); foo([reason]); foo(map[reason]);`)), []);
+	assert.deepEqual(kinds(pw('function f({ run }) { test.skip(t, run); }')), ['2:skip']);
+});
+
+test('quarantine: unclosed elements nested through expressions stay bounded (#4079 F18)', () => {
+	const lines = Array.from({ length: 4000 }, () => 'x = <A b={y');
+	assert.deepEqual(kinds(`${lines.join('\n')}\nit.only('a', fn);`), ['4001:only']);
+	const children = Array.from({ length: 30 }, () => 'x = <A>{y');
+	assert.deepEqual(kinds(`${children.join('\n')}\nconst q = '</A>';\nit.only('a', fn);`), [
+		'32:only',
+	]);
+});
+
+test('quarantine: type parameters after `type X =` or `const x:` are never read as JSX (#4079 F21)', () => {
+	const later = "\nit.only('x', fn);\nconst c = '</Row>';";
+	assert.deepEqual(kinds(`type P = <Row>(r: Row) => Row;${later}`), ['2:only']);
+	assert.deepEqual(kinds(`export type P<T> = <Row>(r: Row) => Row;${later}`), ['2:only']);
+	assert.deepEqual(kinds(`const f: <Row>(r: Row) => Row = g;${later}`), ['2:only']);
+});
+
+test('quarantine: a type alias with a default type argument is a type position (#4079 F23)', () => {
+	assert.deepEqual(
+		kinds("type P<T = string> = <Row>(r: Row) => Row;\nit.only('x', fn);\nconst c = '</Row>';"),
+		['2:only']
+	);
+});
+
+test('quarantine: a destructured body in any parameter position is a declaration (#4079 F24)', () => {
+	assert.deepEqual(kinds(pw('function define(title, { run }) { test.skip(title, run); }')), [
+		'2:skip',
+	]);
+	assert.deepEqual(kinds(pw('cases.forEach((c, { run }) => test.skip(c, run));')), ['2:skip']);
+	assert.deepEqual(kinds(pw('const o = { define({ run }) { test.skip(t, run); } };')), ['2:skip']);
+	// A block after a condition is no parameter list.
+	assert.deepEqual(
+		kinds(pw("const reason = 'x';\ntest.skip(isMobile, reason);\nif ({ reason }) {}")),
+		[]
+	);
+});
+
+test('quarantine: reaching the JSX depth cap ends every open attempt at once (#4079 F25)', () => {
+	const lines = Array.from({ length: 40000 }, () => 'x = <A b={y');
+	const started = process.hrtime.bigint();
+	assert.deepEqual(kinds(`${lines.join('\n')}\nit.only('a', fn);`), ['40001:only']);
+	// About 0.1 s here, and 13 s when each capped level read the rest of the file again.
+	assert.ok(process.hrtime.bigint() - started < 5_000_000_000n, 'the capped scan took over 5 s');
+});
+
+test('test changes: a scan the check cannot finish is no unconditional skip (#4079 F22)', () => {
+	const javascript = LANGUAGES.find(({ name }) => name === 'JavaScript');
+	assert.equal(javascript.measure("const t = `open;\nit.skip('a', fn);\n").unconditional, 0);
 });
 
 test('quarantine: passes a clean suite, and fails a .only and an unregistered skip by file and line', () => {
@@ -2569,6 +2734,283 @@ test('test discovery: Vitest driver rejects a tracked file path as cwd and suppo
 	assert.match(noCiDriver.stdout, /1 test files \(1 claimed by 1 active/);
 });
 
+test('test discovery: a listed runner claims what its command prints, never what the policy asserts (#4216)', () => {
+	const ci =
+		'on: pull_request\njobs:\n  ci:\n    steps:\n      - run: vitest run\n      - run: node scripts/selftest.mjs\n';
+	// The driver prints the files it runs; the policy names only the command that asks it.
+	const driver = (files) =>
+		`if (process.argv.includes('--list')) console.log(${JSON.stringify(files.join('\n'))});\n`;
+	const listed = (files, extra = {}, untracked = {}) =>
+		run(
+			'check-test-discovery.mjs',
+			fixture(
+				{
+					'scripts/policy/test-discovery.json': discoveryPolicy({
+						runners: [
+							{ script: 'scripts/selftest.mjs', list: ['node', 'scripts/selftest.mjs', '--list'] },
+						],
+						...extra,
+					}),
+					'.github/workflows/ci.yml': ci,
+					'vitest.config.ts': config("\t\tinclude: ['src/**/*.test.ts'],"),
+					'src/a.test.ts': "it('a', () => {});\n",
+					'scripts/selftest.mjs': driver(files),
+					'scripts/one.test.mjs': "test('one', () => {});\n",
+					'scripts/two.test.mjs': "test('two', () => {});\n",
+				},
+				untracked
+			)
+		);
+	const both = listed(['scripts/one.test.mjs', 'scripts/two.test.mjs']);
+	assert.equal(both.status, 0, both.stderr);
+	assert.match(both.stdout, /3 claimed by 2 active runners/);
+
+	// A file dropped from the driver's own list is no longer counted as run.
+	const dropped = listed(['scripts/one.test.mjs']);
+	assert.equal(dropped.status, 1);
+	assert.match(
+		dropped.stderr,
+		/scripts\/two\.test\.mjs \(JavaScript\): not claimed by any active test runner/
+	);
+
+	// A list naming a file that does not exist fails, and so does a command that fails or prints nothing.
+	const missing = listed(['scripts/one.test.mjs', 'scripts/two.test.mjs', 'scripts/gone.test.mjs']);
+	assert.equal(missing.status, 1);
+	assert.match(
+		missing.stderr,
+		/its list command prints scripts\/gone\.test\.mjs, which does not exist/
+	);
+	const failing = run(
+		'check-test-discovery.mjs',
+		fixture({
+			'scripts/policy/test-discovery.json': discoveryPolicy({
+				runners: [
+					{ script: 'scripts/selftest.mjs', list: ['node', 'scripts/selftest.mjs', '--list'] },
+				],
+			}),
+			'.github/workflows/ci.yml': ci,
+			'src/a.test.ts': "it('a', () => {});\n",
+			'vitest.config.ts': config("\t\tinclude: ['src/**/*.test.ts'],"),
+			'scripts/selftest.mjs': "console.error('cannot list'); process.exit(3);\n",
+			'scripts/one.test.mjs': "test('one', () => {});\n",
+		})
+	);
+	assert.equal(failing.status, 1);
+	assert.match(
+		failing.stderr,
+		/its list command `node scripts\/selftest\.mjs --list` exited 3, so the files it runs are unknown: cannot list/
+	);
+	const silent = listed([]);
+	assert.equal(silent.status, 1);
+	assert.match(silent.stderr, /printed no file/);
+
+	// The entry is checked like any runner's, and its list cannot be mixed with include globs.
+	const malformed = listed(['scripts/one.test.mjs'], {
+		runners: [{ script: 'scripts/selftest.mjs', list: [], include: ['scripts/**'] }],
+	});
+	assert.equal(malformed.status, 1);
+	assert.match(malformed.stderr, /a listed runner needs script and list/);
+});
+
+test('test discovery: with failUntracked, a test git does not track fails even when a runner claims it (#4216)', () => {
+	const files = {
+		'.gitignore': 'scripts/ignored.test.mjs\n',
+		'.github/workflows/ci.yml':
+			'on: pull_request\njobs:\n  ci:\n    steps:\n      - run: vitest run\n      - run: node scripts/selftest.mjs\n',
+		'vitest.config.ts': config("\t\tinclude: ['src/**/*.test.ts'],"),
+		'src/a.test.ts': "it('a', () => {});\n",
+		'scripts/selftest.mjs': `console.log(${JSON.stringify('scripts/one.test.mjs\nscripts/ignored.test.mjs')});\n`,
+		'scripts/one.test.mjs': "test('one', () => {});\n",
+	};
+	const later = {
+		'src/new.test.ts': "it('new', () => {});\n",
+		'scripts/ignored.test.mjs': "test('ignored', () => {});\n",
+	};
+	const runner = { script: 'scripts/selftest.mjs', list: ['node', 'scripts/selftest.mjs'] };
+	// Without the option, a claimed untracked test and an ignored one the driver runs pass.
+	const lenient = run(
+		'check-test-discovery.mjs',
+		fixture(
+			{ ...files, 'scripts/policy/test-discovery.json': discoveryPolicy({ runners: [runner] }) },
+			later
+		)
+	);
+	assert.equal(lenient.status, 0, lenient.stderr);
+
+	const strict = run(
+		'check-test-discovery.mjs',
+		fixture(
+			{
+				...files,
+				'scripts/policy/test-discovery.json': discoveryPolicy({
+					runners: [runner],
+					failUntracked: true,
+				}),
+			},
+			later
+		)
+	);
+	assert.equal(strict.status, 1);
+	assert.match(strict.stderr, /src\/new\.test\.ts: a test file git does not track/);
+	assert.match(
+		strict.stderr,
+		/scripts\/selftest\.mjs: its list command runs scripts\/ignored\.test\.mjs, which git does not track/
+	);
+	assert.doesNotMatch(strict.stderr, /src\/a\.test\.ts|scripts\/one\.test\.mjs/);
+
+	const bad = run(
+		'check-test-discovery.mjs',
+		fixture({
+			...files,
+			'scripts/policy/test-discovery.json': discoveryPolicy({ failUntracked: 'yes' }),
+		})
+	);
+	assert.equal(bad.status, 1);
+	assert.match(bad.stderr, /"failUntracked" must be a boolean/);
+});
+
+// A driver that prints the files it runs, for the listed-runner review cases below.
+const listCi =
+	'on: pull_request\njobs:\n  ci:\n    steps:\n      - run: vitest run\n      - run: node scripts/selftest.mjs\n';
+const printing = (lines) => `console.log(${JSON.stringify(lines.join('\n'))});\n`;
+const listedFixture = (extra, untracked = {}) =>
+	fixture(
+		{
+			'.github/workflows/ci.yml': listCi,
+			'vitest.config.ts': config("\t\tinclude: ['src/**/*.test.ts'],"),
+			'src/a.test.ts': "it('a', () => {});\n",
+			'scripts/one.test.mjs': "test('one', () => {});\n",
+			...extra,
+		},
+		untracked
+	);
+const strictListPolicy = discoveryPolicy({
+	runners: [{ script: 'scripts/selftest.mjs', list: ['node', 'scripts/selftest.mjs'] }],
+	failUntracked: true,
+});
+
+test('test discovery: a listed runner script is not read for test paths (#4216 F4)', () => {
+	// A retired test the driver still names stays unclaimed, and under "exclusive" the test it
+	// lists has one runner, not two.
+	const result = run(
+		'check-test-discovery.mjs',
+		listedFixture({
+			'scripts/policy/test-discovery.json': discoveryPolicy({
+				exclusive: true,
+				runners: [{ script: 'scripts/selftest.mjs', list: ['node', 'scripts/selftest.mjs'] }],
+			}),
+			'scripts/selftest.mjs': `const old = 'scripts/two.test.mjs';\nconst args = ['--test', 'scripts/one.test.mjs'];\n${printing(['scripts/one.test.mjs'])}`,
+			'scripts/two.test.mjs': "test('two', () => {});\n",
+		})
+	);
+	assert.equal(result.status, 1);
+	assert.match(result.stderr, /scripts\/two\.test\.mjs \(JavaScript\): not claimed/);
+	assert.doesNotMatch(result.stderr, /multiple active test runners/);
+});
+
+test('test discovery: runners sharing a failing list command are each named (#4216 F9)', () => {
+	const result = run(
+		'check-test-discovery.mjs',
+		listedFixture({
+			'scripts/policy/test-discovery.json': discoveryPolicy({
+				runners: [
+					{ script: 'scripts/selftest.mjs', list: ['node', 'scripts/fail.mjs'] },
+					{ script: 'scripts/other.mjs', list: ['node', 'scripts/fail.mjs'] },
+				],
+			}),
+			'.github/workflows/ci.yml': `${listCi}      - run: node scripts/other.mjs\n`,
+			'scripts/selftest.mjs': '\n',
+			'scripts/other.mjs': '\n',
+			'scripts/fail.mjs': 'process.exit(2);\n',
+		})
+	);
+	assert.equal(result.status, 1);
+	assert.match(
+		result.stderr,
+		/scripts\/selftest\.mjs: its list command `node scripts\/fail\.mjs` exited 2, so the files it runs are unknown: it printed nothing/
+	);
+	assert.match(
+		result.stderr,
+		/scripts\/other\.mjs: its list command `node scripts\/fail\.mjs` exited 2/
+	);
+});
+
+test('test discovery: failUntracked checks the path a listed runner prints, not where a link leads (#4216 F6)', {
+	skip: process.platform === 'win32' && 'a file symlink needs privileges on Windows',
+}, () => {
+	const root = listedFixture({
+		'.gitignore': 'scripts/link.test.mjs\n',
+		'scripts/policy/test-discovery.json': strictListPolicy,
+		'scripts/selftest.mjs': printing(['scripts/link.test.mjs']),
+	});
+	symlinkSync('one.test.mjs', join(root, 'scripts/link.test.mjs'));
+	const result = run('check-test-discovery.mjs', root);
+	assert.equal(result.status, 1);
+	assert.match(result.stderr, /runs scripts\/link\.test\.mjs, which git does not track/);
+});
+
+test('test discovery: failUntracked checks all a listed runner prints in a scoped run (#4216 F7)', () => {
+	const root = listedFixture(
+		{
+			'.gitignore': 'scratch/\n',
+			'scripts/policy/test-discovery.json': strictListPolicy,
+			'scripts/selftest.mjs': printing(['scripts/one.test.mjs', 'scratch/three.test.mjs']),
+		},
+		{ 'scratch/three.test.mjs': "test('three', () => {});\n" }
+	);
+	const result = run('check-test-discovery.mjs', root, 'scripts');
+	assert.equal(result.status, 1);
+	assert.match(result.stderr, /runs scratch\/three\.test\.mjs, which git does not track/);
+});
+
+test('test discovery: failUntracked fails an untracked file a listed runner prints, test-named or not (#4216 F11)', () => {
+	const result = run(
+		'check-test-discovery.mjs',
+		listedFixture(
+			{
+				'scripts/policy/test-discovery.json': strictListPolicy,
+				'scripts/selftest.mjs': printing([
+					'scripts/one.test.mjs',
+					'scripts/gates/two.selftest.mjs',
+				]),
+			},
+			{ 'scripts/gates/two.selftest.mjs': 'export {};\n' }
+		)
+	);
+	assert.equal(result.status, 1);
+	assert.match(result.stderr, /runs scripts\/gates\/two\.selftest\.mjs, which git does not track/);
+});
+
+test('test discovery: failUntracked fails a tracked link to a file git does not track (#4216 F19)', {
+	skip: process.platform === 'win32' && 'a file symlink needs privileges on Windows',
+}, () => {
+	const root = listedFixture({
+		'.gitignore': 'gen/\n',
+		'scripts/policy/test-discovery.json': strictListPolicy,
+		'scripts/selftest.mjs': printing(['scripts/one.test.mjs', 'scripts/helper.mjs']),
+	});
+	mkdirSync(join(root, 'gen'));
+	writeFileSync(join(root, 'gen/helper.mjs'), 'export {};\n');
+	symlinkSync('../gen/helper.mjs', join(root, 'scripts/helper.mjs'));
+	execFileSync('git', ['add', 'scripts/helper.mjs'], { cwd: root });
+	const result = run('check-test-discovery.mjs', root);
+	assert.equal(result.status, 1);
+	assert.match(result.stderr, /runs gen\/helper\.mjs, which git does not track/);
+});
+
+test('test discovery: failUntracked accepts a path through a tracked folder link (#4216 F20)', {
+	skip: process.platform === 'win32' && 'a symlink needs privileges on Windows',
+}, () => {
+	const root = listedFixture({
+		'scripts/policy/test-discovery.json': strictListPolicy,
+		'scripts/selftest.mjs': printing(['alias/one.test.mjs']),
+	});
+	symlinkSync('scripts', join(root, 'alias'));
+	execFileSync('git', ['add', 'alias'], { cwd: root });
+	const result = run('check-test-discovery.mjs', root);
+	assert.equal(result.status, 0, result.stderr);
+});
+
 test('test changes proof: extracts and diffs added test cases across JS, Python, Rust, C++ and scenarios', () => {
 	const lang = (name) => LANGUAGES.find((entry) => entry.name === name);
 
@@ -3354,3 +3796,123 @@ test('test changes proof: carries logs into addedProof and propagates interrupte
 	});
 	assert.equal(interrupted.interrupted, true);
 });
+
+// A runner is invoked only where a command starts its script (#4252).
+const runnerStep = (script, step, extra = {}) =>
+	run(
+		'check-test-discovery.mjs',
+		fixture({
+			'scripts/policy/test-discovery.json': discoveryPolicy({
+				runners: [{ script, include: ['pkg/tests/**'] }],
+			}),
+			'.github/workflows/ci.yml': `on: pull_request\njobs:\n  ci:\n    steps:\n      - run: vitest run\n      - run: ${step}\n`,
+			'vitest.config.ts': config("\t\tinclude: ['src/**/*.test.ts'],"),
+			'src/a.test.ts': "it('a', () => {});\n",
+			[script]: '// runs the suite\n',
+			'pkg/tests/test_a.py': 'def test_a(): pass\n',
+			'tsconfig.json': '{}\n',
+			'.env': 'A=1\n',
+			'pkg/package.json': JSON.stringify({
+				name: 'pkg',
+				scripts: { gate: 'node ../scripts/run.mjs' },
+			}),
+			'pnpm-workspace.yaml': "packages:\n  - 'pkg'\n",
+			...extra,
+		})
+	);
+const uninvoked = (script) =>
+	new RegExp(
+		`runner script ${script.replaceAll('.', '\\.')} is not invoked by any workflow or hook`
+	);
+
+// One test per command, so each can be run on its own by name.
+for (const [script, step, extra] of [
+	['scripts/run.py', 'echo scripts/run.py'],
+	['scripts/run.py', 'ls scripts/run.py'],
+	['scripts/run.py', 'git diff --exit-code scripts/run.py'],
+	['scripts/run.py', 'python -c "print(1)" scripts/run.py'],
+	['scripts/run.py', 'python3 -cpass scripts/run.py'],
+	['scripts/run.py', 'python3 -W ignore -c scripts/run.py'],
+	['scripts/run.py', 'python3 - scripts/run.py'],
+	['scripts/run.py', 'python -m pydoc scripts/run.py'],
+	['scripts/run.mjs', 'node -e "1" scripts/run.mjs'],
+	['scripts/run.mjs', 'node --eval=0 scripts/run.mjs'],
+	['scripts/run.mjs', 'node --check scripts/run.mjs'],
+	['scripts/run.mjs', 'node - scripts/run.mjs'],
+	['scripts/run.sh', 'bash -n scripts/run.sh'],
+	['scripts/run.sh', 'bash -s scripts/run.sh'],
+	['scripts/run.mjs', 'bash -nc "node scripts/run.mjs"'],
+	['scripts/run.sh', 'bash -c "" scripts/run.sh'],
+	['scripts/run.sh', 'command -v scripts/run.sh'],
+	['scripts/run.mjs', 'x=$(cat scripts/run.mjs)'],
+	// From pkg, scripts/run.mjs is pkg's own copy, not the root runner.
+	['scripts/run.mjs', 'cd pkg && node scripts/run.mjs', { 'pkg/scripts/run.mjs': '\n' }],
+]) {
+	test(`test discovery #4252 refuses: ${step}`, () => {
+		const result = runnerStep(script, step, extra);
+		assert.equal(result.status, 1, step);
+		assert.match(result.stderr, uninvoked(script), step);
+	});
+}
+
+for (const [script, step] of [
+	['scripts/run.py', 'python scripts/run.py'],
+	['scripts/run.py', 'python3 -u scripts/run.py'],
+	['scripts/run.py', 'python3.12 scripts/run.py'],
+	['scripts/run.py', 'uv run --frozen python scripts/run.py'],
+	['scripts/run.py', 'uv run --frozen scripts/run.py'],
+	['scripts/run.py', 'scripts/run.py'],
+	['scripts/run.py', './scripts/run.py'],
+	['scripts/run.py', 'cd scripts && python run.py'],
+	['scripts/run.mjs', 'node scripts/run.mjs'],
+	['scripts/run.mjs', 'node scripts/run.mjs --test -p'],
+	['scripts/run.mjs', 'node --import tsx scripts/run.mjs'],
+	['scripts/run.mjs', 'node --disable-warning ExperimentalWarning scripts/run.mjs'],
+	['scripts/run.mjs', 'node --env-file-if-exists .env --title t scripts/run.mjs'],
+	['scripts/run.mjs', 'FOO=1 xvfb-run -a node scripts/run.mjs'],
+	['scripts/run.mjs', 'env FOO=1 node scripts/run.mjs'],
+	['scripts/run.mjs', 'time nice -n 5 timeout 600 node scripts/run.mjs'],
+	['scripts/run.mjs', 'cat /dev/null | node scripts/run.mjs'],
+	['scripts/run.mjs', 'git diff --name-only | node scripts/run.mjs -'],
+	['scripts/run.mjs', 'if [ -f x ]; then node scripts/run.mjs; fi'],
+	['scripts/run.mjs', 'if ! node scripts/run.mjs; then exit 1; fi'],
+	['scripts/run.mjs', '! node scripts/run.mjs'],
+	['scripts/run.mjs', '{ node scripts/run.mjs; }'],
+	['scripts/run.mjs', '(cd scripts && node run.mjs)'],
+	['scripts/run.mjs', '(cd pkg && node a.mjs); node scripts/run.mjs'],
+	['scripts/run.mjs', '( node scripts/run.mjs )'],
+	['scripts/run.mjs', 'x=$(node scripts/run.mjs)'],
+	['scripts/run.mjs', 'out="$(node scripts/run.mjs --json)"'],
+	['scripts/run.mjs', 'x=$( cd pkg && pwd ); node scripts/run.mjs'],
+	['scripts/run.mjs', '(x=$(cd pkg && pwd); node scripts/run.mjs)'],
+	['scripts/run.mjs', 'while read f; do node scripts/run.mjs "$f"; done'],
+	['scripts/run.ts', 'yarn tsx scripts/run.ts'],
+	['scripts/run.ts', 'pnpm dlx tsx scripts/run.ts'],
+	['scripts/run.ts', 'deno run --inspect scripts/run.ts'],
+	['scripts/run.ts', 'deno run --env-file scripts/run.ts'],
+	['scripts/run.mjs', 'git diff --name-only | xargs -r node scripts/run.mjs'],
+	['scripts/run.sh', 'sudo -E scripts/run.sh'],
+	['scripts/run.sh', '. scripts/run.sh'],
+	['scripts/run.mjs', 'pnpm exec node scripts/run.mjs'],
+	['scripts/run.mjs', 'pnpm -F pkg gate'],
+	['scripts/run.ts', 'pnpm exec tsx scripts/run.ts'],
+	['scripts/run.ts', 'pnpm tsx scripts/run.ts'],
+	['scripts/run.ts', 'npx --yes tsx scripts/run.ts'],
+	['scripts/run.ts', 'tsx --tsconfig tsconfig.json scripts/run.ts'],
+	['scripts/run.ts', 'tsx watch scripts/run.ts'],
+	['scripts/run.ts', 'bun run scripts/run.ts'],
+	['scripts/run.ts', 'deno run --config tsconfig.json scripts/run.ts'],
+	['scripts/run.sh', 'bash scripts/run.sh'],
+	['scripts/run.sh', 'bash -eo pipefail scripts/run.sh'],
+	['scripts/run.sh', 'bash -euxo pipefail -c "scripts/run.sh"'],
+	['scripts/run.sh', 'bash -c -e "bash scripts/run.sh"'],
+	['scripts/run.sh', 'sh -ec "./scripts/run.sh"'],
+	['scripts/run.sh', 'bash < scripts/run.sh'],
+	['scripts/run.sh', 'uv run bash scripts/run.sh'],
+	['scripts/run.sh', 'source scripts/run.sh'],
+]) {
+	test(`test discovery #4252 credits: ${step}`, () => {
+		const result = runnerStep(script, step);
+		assert.equal(result.status, 0, `${step}\n${result.stderr}`);
+	});
+}

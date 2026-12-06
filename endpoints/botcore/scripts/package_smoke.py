@@ -106,7 +106,12 @@ def audit(artifacts: Path) -> list[dict]:
                 )
                 assert "botcore/skills/disk-hygiene/SKILL.md" in names
                 # A skill's helper ships with it: seeding copies the whole directory.
-                for script in ("sweep.mjs", "cognitive-complexity.mjs", "defect-sweep.mjs"):
+                for script in (
+                    "sweep.mjs",
+                    "cognitive-complexity.mjs",
+                    "defect-sweep.mjs",
+                    "command-line.mjs",
+                ):
                     assert f"botcore/skills/bloat-sweeper/scripts/{script}" in names
                 for script in (
                     "check-coverage-ratchets.mjs",
@@ -115,6 +120,7 @@ def audit(artifacts: Path) -> list[dict]:
                     "check-test-configs.mjs",
                     "check-test-discovery.mjs",
                     "discovery-parsers.mjs",
+                    "shell-commands.mjs",
                     "report-coverage-measures.mjs",
                     "report-test-changes.mjs",
                     "report-test-changes-proof.mjs",

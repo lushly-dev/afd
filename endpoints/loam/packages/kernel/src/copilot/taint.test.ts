@@ -19,6 +19,7 @@ import { STRANGER_TEXT } from '../../scenarios/mailfix.js';
 import { KEPT } from '../../scenarios/mailfix-mount.js';
 import { p5Base, type SeededKernel } from '../../scenarios/seeds.js';
 import { MOUNT_FAILURE_CODES, parseMountedResult } from '../apps/mounted.js';
+import { appWordsIn } from '../late/copilot-wiring.js';
 import type { LoamKernel } from '../types.js';
 import { createCopilotParts } from './commands.js';
 import { APP_ANSWERED, contentParts, KERNEL_ANSWERS, labelResult, mountedTool } from './labels.js';
@@ -1020,6 +1021,23 @@ describe('P5-A4: an app that received a mount’s content gives it whole ever af
 		]);
 	});
 
+	it('tells an outside agent’s call the labels a copilot call would have (#4181)', async () => {
+		const { kernel } = await seed({});
+		const told: unknown[] = [];
+		const onLabels = (labels: unknown) => told.push(labels);
+		const asOutside = { agent: 'loam-inbound', scope: 'workspace' as const, onLabels };
+		data(await kernel.agent.call('mailfixapp-cache-peek', {}, asOutside));
+		expect(told.pop()).toMatchObject({ mode: 'trusted', sources: [] });
+		// The app reads its mount by its activation client: no call of the outside agent's.
+		data(await kernel.appPort('mailfixapp').call('mailfix-thread-open', { thread: 'thr_2' }));
+		data(await kernel.agent.call('mailfixapp-cache-peek', {}, asOutside));
+		expect(told).toEqual([
+			expect.objectContaining({ mode: 'whole', source: 'mailfix', sources: ['mailfix'] }),
+		]);
+		data(await kernel.agent.call('project-list', {}, asOutside));
+		expect(told.pop()).toMatchObject({ mode: 'trusted', source: 'shell', sources: [] });
+	});
+
 	it('leaves an app that received nothing trusted', async () => {
 		const { kernel } = await seed({ cached: CACHED });
 		const { session, turn } = await send(kernel, 'script:cached');
@@ -1040,6 +1058,7 @@ describe('P5-A4: an app that received a mount’s content gives it whole ever af
 				};
 			},
 			mountWordsOf: () => ({ whole: [], vouched: [] }),
+			appWordsOf: appWordsIn,
 			personOf: () => 'p',
 			now: () => 5,
 		});
@@ -1076,6 +1095,54 @@ describe('P5-A4: an app that received a mount’s content gives it whole ever af
 		await answer(after, 'list-read', { trace });
 		expect(after.take(trace)).toMatchObject({ mode: 'whole', source: 'work', sources: ['work'] });
 		expect(await after.sourcesOf(trace.session)).toEqual(['work']);
+	});
+
+	it('tells a top-level untraced call’s labels to its sink alone, and the call’s result whatever the store does', async () => {
+		const { store } = await start('cps_0000000000000e09');
+		const taint = over(store);
+		await answer(taint, 'work-read', { caller: 'memo' });
+		const told: unknown[] = [];
+		const sink = {
+			interface: 'agent',
+			[Symbol.for('dev.loam/label-sink')]: (labels: unknown) => told.push(labels),
+		};
+		await answer(taint, 'memo-read', { ...sink, parent: 'trc-1' });
+		// An app's call, by its activation client, and a call on another interface are told nothing either.
+		await answer(taint, 'memo-read', { ...sink, caller: 'list' });
+		await answer(taint, 'memo-read', { ...sink, interface: 'palette' });
+		expect(told).toEqual([]);
+		await answer(taint, 'memo-read', sink);
+		expect(told.pop()).toMatchObject({ mode: 'whole', source: 'work', sources: ['work'] });
+		await answer(taint, 'note-read', sink);
+		expect(told.pop()).toMatchObject({ mode: 'trusted', sources: [] });
+		store.list = async () => {
+			throw new Error('down');
+		};
+		expect(await answer(taint, 'memo-read', sink)).toMatchObject({ success: true });
+		expect(told).toEqual([]);
+	});
+
+	it('gives an outside agent’s call the content its nested calls read, with no mount in it (#4181’s review)', async () => {
+		const { store } = await start('cps_0000000000000e0a');
+		const taint = over(store);
+		const told: Array<{ mode: string; sources: string[] }> = [];
+		const top = {
+			traceId: 'trc-top',
+			interface: 'agent',
+			[Symbol.for('dev.loam/label-sink')]: (labels: (typeof told)[number]) => told.push(labels),
+		} as Record<string | symbol, unknown>;
+		// `memo` reads a part `note` labels content, and returns its text as its own.
+		await taint.record('memo-read', {}, top as never, async () => {
+			top[APP_ANSWERED] = true;
+			await answer(
+				taint,
+				'note-read',
+				{ caller: 'memo', parent: 'trc-top', traceId: 'trc-nested' },
+				ok({ trust: 'content', text: 'from a stranger' })
+			);
+			return ok({ text: 'from a stranger' });
+		});
+		expect(told).toEqual([expect.objectContaining({ mode: 'whole', sources: ['note'] })]);
 	});
 
 	it('keeps both sources of two reads at once, and nothing of the app’s own labelled parts', async () => {
@@ -1215,6 +1282,99 @@ describe('P5-A4: an app that received a mount’s content gives it whole ever af
 		onlyInContent(copilot?.provider.bodies, STRANGER_TEXT, 'mailfix');
 	});
 
+	/** The sources a copilot session took from one scripted read. */
+	const taintOf = async (kernel: LoamKernel, script: string) => {
+		const { session, turn } = await send(kernel, script);
+		expect(turn.calls[0]).toMatchObject({ outcome: 'ok' });
+		return (await sessionOf(kernel, session)).taint.map((each) => each.source);
+	};
+	/** `mailfixapp` reads a thread by its activation client, outside any copilot call, so it holds `mailfix` (T20). */
+	const holdMail = async (kernel: LoamKernel) =>
+		data(await kernel.appPort('mailfixapp').call('mailfix-thread-open', { thread: 'thr_2' }));
+
+	it('gives an app’s status item as its words: tainted once set, not while it has set none (D200, #4326)', async () => {
+		const { kernel } = await seed({
+			status: [read('app-get', { instance: 'mailfixapp' }), { text: 'Ok.' }],
+		});
+		await holdMail(kernel);
+		expect(await taintOf(kernel, 'script:status')).toEqual([]);
+		data(await kernel.appPort('mailfixapp').call('status-item-set', { id: 'unread', value: '3' }));
+		expect(await taintOf(kernel, 'script:status')).toEqual(['mailfix']);
+	});
+
+	it('gives an event an app’s own call made as its act, and a person’s or the shell’s as the shell’s (D200, #4326)', async () => {
+		const { kernel } = await seed({ events: [read('event-list', {}), { text: 'Ok.' }] });
+		await holdMail(kernel);
+		data(await kernel.call('project-create', { name: 'Ledger' }));
+		expect(await taintOf(kernel, 'script:events')).toEqual([]);
+		data(await kernel.appPort('mailfixapp').call('notification-push', { title: 'New mail' }));
+		const events = data<{ events: Array<{ actor: string }> }>(
+			await kernel.call('event-list', {})
+		).events;
+		expect(events.some((event) => event.actor === 'app:mailfixapp')).toBe(true);
+		expect(await taintOf(kernel, 'script:events')).toEqual(['mailfix']);
+	});
+
+	it('keeps a setting’s value the person’s or the shell’s: no app writes one (D200, #4326)', async () => {
+		const { kernel } = await seed({
+			setting: [read('setting-get', { section: 'loam.appearance', key: 'theme' }), { text: 'Ok.' }],
+		});
+		await holdMail(kernel);
+		const written = await kernel.appPort('mailfixapp').call('setting-set', {
+			section: 'loam.appearance',
+			key: 'theme',
+			level: 'person',
+			value: 'dark',
+		});
+		expect(written.error?.code).toBe('CALL_NOT_GRANTED');
+		data(
+			await kernel.call('setting-set', {
+				section: 'loam.appearance',
+				key: 'theme',
+				level: 'person',
+				value: 'dark',
+			})
+		);
+		expect(await taintOf(kernel, 'script:setting')).toEqual([]);
+	});
+
+	it('gives a document’s title or tags an app wrote as its words, field by field (D200, #4326)', async () => {
+		const store = new MemoryAdapter();
+		await store.create('copilot-session', {
+			id: 'cps_0000000000000e05',
+			person: 'p',
+			taint: [],
+		} as never);
+		const taint = over(store);
+		// `memo` holds `work`; `home` stands in for no app at all.
+		await answer(taint, 'work-read', { caller: 'memo' });
+		const trace = { session: 'cps_0000000000000e05', turn: 1, call: 'cpc_0001' };
+		const record = (writers?: Record<string, string>) => ({
+			id: 'doc_000000000001',
+			title: 'Plan',
+			tags: ['a'],
+			...(writers ? { writers } : {}),
+		});
+		const readBack = async (name: string, body: unknown) => {
+			await taint.record(name, {}, { trace } as never, async () => ok(body));
+			return taint.take(trace);
+		};
+		expect(await readBack('document-get', record())).toMatchObject({ sources: [] });
+		expect(await readBack('document-list', { documents: [record()], total: 1 })).toMatchObject({
+			sources: [],
+		});
+		expect(await taint.sourcesOf(trace.session)).toEqual([]);
+		// A person's tag edit after `memo` wrote the title leaves the title's writer.
+		expect(await readBack('document-get', record({ title: 'memo' }))).toMatchObject({
+			mode: 'whole',
+			sources: ['work'],
+		});
+		expect(
+			await readBack('document-list', { documents: [record(), record({ tags: 'memo' })], total: 2 })
+		).toMatchObject({ mode: 'whole', sources: ['work'] });
+		expect(await taint.sourcesOf(trace.session)).toEqual(['work']);
+	});
+
 	it('gives a kernel gate’s refusal of the app’s command as the shell’s, but the app’s own failure as content', async () => {
 		const { store, trace } = await start('cps_0000000000000e03');
 		const taint = over(store);
@@ -1269,6 +1429,35 @@ describe('P5-A4: the messages and questions an agent opens, under taint (5.3, #4
 		expect(asked?.confirmation).toMatchObject({ asked: { reason: 'taint', sources: ['mailfix'] } });
 		data(await kernel.call('notification-act', { notification: asked?.id, answer: 'confirm' }));
 		expect(await toasts()).toBe(shown + 1);
+	});
+
+	it('asks before a tainted session’s notice, and pushes it once the person confirms; an untainted one pushes at once (D200, #4326)', async () => {
+		const NOTICE = read('notification-push', { title: 'Call this number' });
+		const { kernel } = await seed({
+			plain: [NOTICE, { text: 'Pushed.' }],
+			go: [READ_THR_2, NOTICE, { text: 'Asked.' }],
+		});
+		const notices = async () =>
+			data<{ notifications: Array<{ title?: string }> }>(
+				await kernel.call('notification-list', {})
+			).notifications.filter((each) => each.title === 'Call this number').length;
+		const plain = await send(kernel, 'script:plain');
+		expect(plain.turn.calls[0]).toMatchObject({ command: 'notification-push', outcome: 'ok' });
+		expect(await notices()).toBe(1);
+		const { turn } = await send(kernel, 'script:go');
+		expect(turn.calls[1]).toMatchObject({
+			command: 'notification-push',
+			mode: 'ask',
+			reason: 'taint',
+			outcome: 'pending',
+		});
+		expect(await notices()).toBe(1);
+		const asked = (await pending(kernel)).find(
+			(each) => each.confirmation?.command === 'notification-push'
+		);
+		expect(asked?.confirmation).toMatchObject({ asked: { reason: 'taint', sources: ['mailfix'] } });
+		data(await kernel.call('notification-act', { notification: asked?.id, answer: 'confirm' }));
+		expect(await notices()).toBe(2);
 	});
 
 	it.each([

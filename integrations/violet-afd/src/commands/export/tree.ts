@@ -25,10 +25,11 @@ import {
 	nodeNotFoundForScope,
 	resolveBoundScope,
 } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
 /**
- * Input schema for export.tree command
+ * Input schema for violet-export-tree command
  */
 const InputSchema = z.object({
 	/** Subtree to write; defaults to every tree */
@@ -45,11 +46,11 @@ const FileSchema = z.object({
 });
 
 /**
- * Output schema for export.tree command
+ * Output schema for violet-export-tree command
  */
 const OutputSchema = z.object({
 	files: z.array(FileSchema),
-	/** Settings the files cannot carry, so a round trip through import.tree drops them */
+	/** Settings the files cannot carry, so a round trip through violet-import-tree drops them */
 	dropped: z.array(
 		z.object({
 			node: z.string(),
@@ -225,7 +226,7 @@ const newGroup = (): Group => Object.create(null) as Group;
  * Nest tokens as DTCG groups. A token whose id runs on from another token's id
  * (`color.border` and `color.border.focus`) cannot sit inside it, since a DTCG
  * token has no children; the rest of its path is written as one dotted key
- * beside it (`"border.focus"`), which import.tree reads back to the same id.
+ * beside it (`"border.focus"`), which violet-import-tree reads back to the same id.
  * Records a token the format cannot hold: a segment DTCG reads as a keyword.
  */
 function nestTokens(
@@ -281,7 +282,7 @@ function nestTokens(
 	return root;
 }
 
-/** The value checks a file's tokens must pass, as import.tree will apply them (#1325) */
+/** The value checks a file's tokens must pass, as violet-import-tree will apply them (#1325) */
 function unsafeWrittenValues(
 	nodeId: string,
 	tokens: WrittenToken[],
@@ -294,7 +295,7 @@ function unsafeWrittenValues(
 	});
 }
 
-/** Validate and canonically sort a node's constraints so import.tree reads them back identically (#2330) */
+/** Validate and canonically sort a node's constraints so violet-import-tree reads them back identically (#2330) */
 function serializeConstraints(
 	nodeId: string,
 	rawConstraints: Constraint[],
@@ -324,19 +325,20 @@ function serializeConstraints(
 }
 
 /**
- * export.tree command
+ * violet-export-tree command
  *
  * Write a tree as files, one per node, each holding only that node's own
- * operations and constraints: the inverse of import.tree (#1322, #2330).
- * Reading the files back with import.tree builds a tree that resolves and
+ * operations and constraints: the inverse of violet-import-tree (#1322, #2330).
+ * Reading the files back with violet-import-tree builds a tree that resolves and
  * validates the same, and exporting that tree again gives the same files.
  */
-export const exportTreeCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'export.tree',
+export const exportTreeCommand = defineVioletCommand<typeof InputSchema, Output>({
+	name: 'violet-export-tree',
 	description:
-		"Write a node tree as DTCG token files, one per node with only that node's own tokens and constraints (the inverse of import.tree)",
+		"Write a node tree as DTCG token files, one per node with only that node's own tokens and constraints (the inverse of violet-import-tree)",
 	category: 'export',
 	mutation: false,
+	expose: VIOLET_EXPOSE,
 	nodeScope: {
 		mode: 'custom',
 		refs: (input) => collectRefs(input.rootId as string | undefined),
@@ -358,7 +360,7 @@ export const exportTreeCommand: CommandDefinition<typeof InputSchema, Output> = 
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
 				message: `Node '${effectiveRootId}' not found`,
-				suggestion: `Use 'node.list' to see available nodes`,
+				suggestion: `Use 'violet-node-list' to see available nodes`,
 			});
 		}
 
@@ -406,17 +408,17 @@ export const exportTreeCommand: CommandDefinition<typeof InputSchema, Output> = 
 		if (invalidConstraints.length > 0) {
 			return failure({
 				code: ErrorCodes.VALIDATION_ERROR,
-				message: `${invalidConstraints.length} stored constraint(s) cannot be written as files import.tree would read: ${invalidConstraints.slice(0, 10).join('; ')}${invalidConstraints.length > 10 ? '; …' : ''}`,
-				suggestion: "Fix each invalid constraint with 'constraints.set', then export again",
+				message: `${invalidConstraints.length} stored constraint(s) cannot be written as files violet-import-tree would read: ${invalidConstraints.slice(0, 10).join('; ')}${invalidConstraints.length > 10 ? '; …' : ''}`,
+				suggestion: "Fix each invalid constraint with 'violet-constraint-set', then export again",
 			});
 		}
 
 		if (unsafe.length > 0) {
 			return failure({
 				code: ErrorCodes.INVALID_TOKEN_VALUE,
-				message: `${unsafe.length} value(s) stored before values were checked cannot be written as files import.tree would read: ${unsafe.slice(0, 10).join('; ')}${unsafe.length > 10 ? '; …' : ''}`,
+				message: `${unsafe.length} value(s) stored before values were checked cannot be written as files violet-import-tree would read: ${unsafe.slice(0, 10).join('; ')}${unsafe.length > 10 ? '; …' : ''}`,
 				suggestion:
-					"Fix each value with 'token.override' at the node that sets it, then export again",
+					"Fix each value with 'violet-token-override' at the node that sets it, then export again",
 			});
 		}
 
@@ -432,8 +434,8 @@ export const exportTreeCommand: CommandDefinition<typeof InputSchema, Output> = 
 				code: ErrorCodes.OPERATION_NOT_ALLOWED,
 				message: `${unwritable.length} operation(s) cannot be written as token files: ${listed}${unwritable.length > 10 ? '; …' : ''}`,
 				suggestion: hasUnsafeId
-					? "Copy any token with an unsafe id to a safe name with 'token.copy' (using asTokenId) or add its replacement, then remove the legacy operation with 'token.remove' and export again"
-					: "A file holds adds and overrides only: replace a subtract, reset or copy with 'token.override' or 'token.remove' (see node.get with includeOperations), then export again",
+					? "Copy any token with an unsafe id to a safe name with 'violet-token-copy' (using asTokenId) or add its replacement, then remove the legacy operation with 'violet-token-remove' and export again"
+					: "A file holds adds and overrides only: replace a subtract, reset or copy with 'violet-token-override' or 'violet-token-remove' (see violet-node-get with includeOperations), then export again",
 			});
 		}
 
@@ -455,4 +457,4 @@ export const exportTreeCommand: CommandDefinition<typeof InputSchema, Output> = 
 			input: { rootId: 'afd-site' },
 		},
 	],
-};
+});

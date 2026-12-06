@@ -45,7 +45,7 @@ const vintageFiles = [
 	),
 ];
 
-describe('import.tree command', () => {
+describe('violet-import-tree command', () => {
 	let context: CommandContext;
 
 	beforeEach(() => {
@@ -163,7 +163,7 @@ describe('import.tree command', () => {
 		expect(nodeIdFromFileName('C:\\tokens\\base.json')).toBe('base');
 	});
 
-	it('imports tokens nested under another DTCG token and round-trips through export.tree (#2698)', async () => {
+	it('imports tokens nested under another DTCG token and round-trips through violet-export-tree (#2698)', async () => {
 		const nestedFiles = [
 			file(
 				'afd.tokens.json',
@@ -630,7 +630,7 @@ describe('import.tree command', () => {
 			actor: 'root',
 			scope: { key: 'root', node: null, scopes: ['*'] },
 		};
-		await registry.execute('node.create', { id: 'client-a', name: 'Client A' }, rootCtx);
+		await registry.execute('violet-node-create', { id: 'client-a', name: 'Client A' }, rootCtx);
 
 		const boundCtx: CommandContext = {
 			db: localDb,
@@ -638,23 +638,23 @@ describe('import.tree command', () => {
 			scope: { key: 'key-a', node: 'client-a', scopes: ['read', 'write'] },
 		};
 		const imported = await registry.execute(
-			'import.tree',
+			'violet-import-tree',
 			{
 				files: [
 					file(
-						'client-a-default-parent.json',
+						'client-a.default-parent.json',
 						{ color: { dp: { $value: '#102030', $type: 'color' } } },
-						{ node: 'client-a-default-parent' },
+						{ node: 'client-a.default-parent' },
 					),
 				],
 			},
 			boundCtx,
 		);
 		expect(imported.success).toBe(true);
-		expect((await localDb.getNode('client-a-default-parent'))?.parentId).toBe('client-a');
+		expect((await localDb.getNode('client-a.default-parent'))?.parentId).toBe('client-a');
 
 		const explicitRoot = await registry.execute(
-			'import.tree',
+			'violet-import-tree',
 			{
 				files: [file('rogue.json', {}, { node: 'rogue-root', parent: null })],
 			},

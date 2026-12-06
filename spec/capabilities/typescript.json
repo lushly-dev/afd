@@ -154,7 +154,7 @@
 		},
 		"single.active-context": {
 			"status": "yes",
-			"note": "a stack per session, depth 16",
+			"note": "a stack per session, depth 16; without a session, `/rpc`, `/batch` and `/stream` take `_meta[\"dev.afd/context\"]` per request (#4184)",
 			"evidence": [
 				"packages/server/src/context-scope.ts",
 				"packages/server/src/context-scope.test.ts"
@@ -296,7 +296,7 @@
 			"status": "yes",
 			"evidence": ["packages/server/src/middleware.ts"]
 		},
-		"middleware.retry-ratelimit-telemetry": {
+		"middleware.retry-ratelimit": {
 			"status": "yes",
 			"evidence": ["packages/server/src/middleware.ts"]
 		},
@@ -517,7 +517,7 @@
 		},
 		"mcp.auth.verification": {
 			"status": "yes",
-			"note": "(#934): `createMcpHandler({ auth })` on `/mcp`, `/sse`, `/message`, `/rpc`, `/batch`, `/stream`, `/health`; `JwtVerifier` (`jose`), `KeySource`, `jwksKeySource`, `createIntrospectionVerifier`, frozen branded `context.credentials`, 401 challenges, RFC 9728 metadata; loads `spec/authorization.json`",
+			"note": "(#934): `createMcpHandler({ auth })` on `/mcp`, `/sse`, `/message`, `/rpc`, `/batch`, `/stream`, `/health`; `JwtVerifier` (`jose`), `KeySource`, `jwksKeySource`, `createIntrospectionVerifier`, frozen branded `context.credentials`, 401 challenges, RFC 9728 metadata; loads `spec/vectors/authorization.json`",
 			"views": {
 				"auth-m1-m4": "(Loam phase 3 step 0a; `createMcpHandler({ auth })`, `JwtVerifier` on `jose`, `KeySource`, `jwksKeySource`, `createIntrospectionVerifier`, `TokenVerifier`, `context.credentials`)",
 				"auth-m5": "(step 0a; 401 and 403 challenges and bodies; rule codes to `auth.onRefusal`)",
@@ -642,7 +642,7 @@
 		},
 		"mcp.auth.cli-client": {
 			"status": "yes",
-			"note": "([#912](https://github.com/lushly-dev/afd/issues/912)): `afd auth` (`login`, `status`, `refresh`, `logout`), RFC 9728/8414 discovery, CIMD and pre-registration, PKCE S256 loopback flow, separate `tokens.json` with refresh rotation and URL/header redaction; loads `spec/authorization-client.json`",
+			"note": "([#912](https://github.com/lushly-dev/afd/issues/912)): `afd auth` (`login`, `status`, `refresh`, `logout`), RFC 9728/8414 discovery, CIMD and pre-registration, PKCE S256 loopback flow, separate `tokens.json` with refresh rotation and URL/header redaction; loads `spec/vectors/authorization-client.json`",
 			"evidence": [
 				"packages/cli/src/oauth-protocol.ts",
 				"packages/cli/src/oauth-client.ts",
@@ -837,9 +837,22 @@
 				"packages/client/src/contract-advertisement.test.ts"
 			]
 		},
+		"tooling.client-request-meta": {
+			"status": "partial",
+			"note": "`RequestOptions.meta` sends `_meta` on `callTool()` and `call()`; no `meta` or `idempotencyKey` on `batch()`/`pipe()`, and no `authProvider`, `stream()` `meta` or `confirm`, or CLI `--meta`/`--context` yet ([#1749](https://github.com/lushly-dev/afd/issues/1749))",
+			"evidence": ["packages/client/src/client.ts"]
+		},
 		"tooling.browser-transport": {
 			"status": "yes",
 			"evidence": ["packages/client/src/streamable-http.ts"]
+		},
+		"tooling.browser-client": {
+			"status": "yes",
+			"evidence": [
+				"packages/client/src/browser-client.ts",
+				"packages/client/src/browser-client.test.ts",
+				"packages/client/src/entry-points.test.ts"
+			]
 		},
 		"tooling.direct-client": {
 			"status": "yes",

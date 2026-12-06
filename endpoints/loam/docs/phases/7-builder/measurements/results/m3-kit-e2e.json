@@ -1,0 +1,153 @@
+{
+	"measured": "2026-12-05",
+	"method": "m3-kit-e2e.mjs, the renderer frame policy without style-src; rerun after review with the icon named by its icon attribute",
+	"engines": {
+		"chromium": {
+			"engine": "chromium",
+			"version": "159.0.8154.6",
+			"defined": [
+				["violet-badge", true, 1, true],
+				["violet-button", true, 1, true],
+				["violet-checkbox", true, 1, true],
+				["violet-divider", true, 1, true],
+				["violet-empty-state", true, 1, true],
+				["violet-icon", true, 1, true],
+				["violet-option", true, 2, true],
+				["violet-select", true, 1, true],
+				["violet-switch", true, 1, true],
+				["violet-text-area", true, 1, true],
+				["violet-text-field", true, 1, true]
+			],
+			"present": {
+				"script": 0,
+				"iframe": 0,
+				"img": 0,
+				"a": 0,
+				"onclick": null,
+				"style": null
+			},
+			"seen": {
+				"reportValidity": true,
+				"textField": "Ada",
+				"textArea": "Hi",
+				"checkbox": true,
+				"switch": true,
+				"button": 1,
+				"select": "b"
+			},
+			"refusals": [
+				"tag [\"c\",19,\"script\"]",
+				"insert [\"i\",19,20,null]",
+				"tag [\"c\",21,\"iframe\"]",
+				"tag [\"c\",22,\"img\"]",
+				"tag [\"c\",23,\"a\"]",
+				"insert [\"i\",24,19,null]",
+				"insert [\"i\",24,21,null]",
+				"insert [\"i\",24,22,null]",
+				"insert [\"i\",24,23,null]",
+				"attr [\"a\",12,\"onclick\",\"alert(1)\"]",
+				"attr [\"a\",1,\"style\",\"background:url(http://12"
+			],
+			"csp": [],
+			"hits": []
+		},
+		"firefox": {
+			"engine": "firefox",
+			"version": "159.0",
+			"defined": [
+				["violet-badge", true, 1, true],
+				["violet-button", true, 1, true],
+				["violet-checkbox", true, 1, true],
+				["violet-divider", true, 1, true],
+				["violet-empty-state", true, 1, true],
+				["violet-icon", true, 1, true],
+				["violet-option", true, 2, true],
+				["violet-select", true, 1, true],
+				["violet-switch", true, 1, true],
+				["violet-text-area", true, 1, true],
+				["violet-text-field", true, 1, true]
+			],
+			"present": {
+				"script": 0,
+				"iframe": 0,
+				"img": 0,
+				"a": 0,
+				"onclick": null,
+				"style": null
+			},
+			"seen": {
+				"reportValidity": true,
+				"textField": "Ada",
+				"textArea": "Hi",
+				"checkbox": true,
+				"switch": true,
+				"button": 1,
+				"select": "b"
+			},
+			"refusals": [
+				"tag [\"c\",19,\"script\"]",
+				"insert [\"i\",19,20,null]",
+				"tag [\"c\",21,\"iframe\"]",
+				"tag [\"c\",22,\"img\"]",
+				"tag [\"c\",23,\"a\"]",
+				"insert [\"i\",24,19,null]",
+				"insert [\"i\",24,21,null]",
+				"insert [\"i\",24,22,null]",
+				"insert [\"i\",24,23,null]",
+				"attr [\"a\",12,\"onclick\",\"alert(1)\"]",
+				"attr [\"a\",1,\"style\",\"background:url(http://12"
+			],
+			"csp": [],
+			"hits": ["/favicon.ico"]
+		},
+		"webkit": {
+			"engine": "webkit",
+			"version": "27.2",
+			"defined": [
+				["violet-badge", true, 1, true],
+				["violet-button", true, 1, true],
+				["violet-checkbox", true, 1, true],
+				["violet-divider", true, 1, true],
+				["violet-empty-state", true, 1, true],
+				["violet-icon", true, 1, true],
+				["violet-option", true, 2, true],
+				["violet-select", true, 1, true],
+				["violet-switch", true, 1, true],
+				["violet-text-area", true, 1, true],
+				["violet-text-field", true, 1, true]
+			],
+			"present": {
+				"script": 0,
+				"iframe": 0,
+				"img": 0,
+				"a": 0,
+				"onclick": null,
+				"style": null
+			},
+			"seen": {
+				"reportValidity": true,
+				"textField": "Ada",
+				"textArea": "Hi",
+				"checkbox": true,
+				"switch": true,
+				"button": 1,
+				"select": "b"
+			},
+			"refusals": [
+				"tag [\"c\",19,\"script\"]",
+				"insert [\"i\",19,20,null]",
+				"tag [\"c\",21,\"iframe\"]",
+				"tag [\"c\",22,\"img\"]",
+				"tag [\"c\",23,\"a\"]",
+				"insert [\"i\",24,19,null]",
+				"insert [\"i\",24,21,null]",
+				"insert [\"i\",24,22,null]",
+				"insert [\"i\",24,23,null]",
+				"attr [\"a\",12,\"onclick\",\"alert(1)\"]",
+				"attr [\"a\",1,\"style\",\"background:url(http://12"
+			],
+			"csp": [],
+			"hits": []
+		}
+	}
+}

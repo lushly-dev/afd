@@ -1,0 +1,133 @@
+{
+	"step": "D2, the Gmail half",
+	"date": "2026-12-06",
+	"what": "The run of the four change commands and their undos on the owner's Gmail account (`tests/live_gmail_changes.rs`, `the_four_changes_and_their_undos_on_gmail`), release build, at `main` `fb62c4553`, on three messages the run's session sent the account itself and put under a new label of its own, archived; signed in with `gmail.modify` through the browser. Each step checked by a pass of sync; at the end every label of each message read from Gmail by id. Counts and seconds only: no address, subject or label name. After the run the test messages were moved to the trash and the label removed.",
+	"endedAsStarted": true,
+	"firstPassSeconds": 3.716467292,
+	"keptOwnLabelInTrash": 3,
+	"labelsChanged": 0,
+	"messages": 3,
+	"run": "step D2's four change commands and their undos on Gmail",
+	"steps": [
+		{
+			"changed": 3,
+			"command": "mail-mark",
+			"ignored": 0,
+			"missing": 0,
+			"passSeconds": 2.817369834,
+			"seconds": 1.401754875,
+			"step": "mark read and starred",
+			"unchanged": 3
+		},
+		{
+			"changed": 3,
+			"command": "mail-operation-undo",
+			"ignored": 0,
+			"missing": 0,
+			"passSeconds": 2.94614175,
+			"seconds": 1.446398625,
+			"step": "undo the mark",
+			"unchanged": 0
+		},
+		{
+			"changed": 3,
+			"command": "mail-label",
+			"ignored": 0,
+			"missing": 0,
+			"passSeconds": 3.636786542,
+			"seconds": 1.557503667,
+			"step": "copy to the inbox",
+			"unchanged": 3
+		},
+		{
+			"changed": 3,
+			"command": "mail-operation-undo",
+			"ignored": 0,
+			"missing": 0,
+			"passSeconds": 2.843063625,
+			"seconds": 1.758984833,
+			"step": "undo the copy",
+			"unchanged": 0
+		},
+		{
+			"changed": 3,
+			"command": "mail-label",
+			"ignored": 0,
+			"missing": 0,
+			"passSeconds": 2.841255,
+			"seconds": 1.5937136669999998,
+			"step": "move to the inbox",
+			"unchanged": 3
+		},
+		{
+			"changed": 3,
+			"command": "mail-archive",
+			"ignored": 0,
+			"missing": 0,
+			"passSeconds": 2.443594458,
+			"seconds": 1.652004459,
+			"step": "archive",
+			"unchanged": 3
+		},
+		{
+			"changed": 3,
+			"command": "mail-operation-undo",
+			"ignored": 0,
+			"missing": 0,
+			"passSeconds": 2.824051416,
+			"seconds": 1.550864583,
+			"step": "undo the archive",
+			"unchanged": 0
+		},
+		{
+			"changed": 3,
+			"command": "mail-operation-undo",
+			"ignored": 0,
+			"missing": 0,
+			"passSeconds": 2.884736459,
+			"seconds": 1.559405959,
+			"step": "undo the move",
+			"unchanged": 0
+		},
+		{
+			"changed": 3,
+			"command": "mail-label",
+			"ignored": 0,
+			"missing": 0,
+			"passSeconds": 3.153647,
+			"seconds": 1.6256337090000001,
+			"step": "copy to the inbox again",
+			"unchanged": 3
+		},
+		{
+			"changed": 3,
+			"command": "mail-trash",
+			"ignored": 0,
+			"missing": 0,
+			"passSeconds": 2.763089167,
+			"seconds": 1.521484041,
+			"step": "trash",
+			"unchanged": 6
+		},
+		{
+			"changed": 3,
+			"command": "mail-operation-undo",
+			"ignored": 0,
+			"missing": 0,
+			"passSeconds": 3.252251167,
+			"seconds": 1.614127167,
+			"step": "undo the trash",
+			"unchanged": 0
+		},
+		{
+			"changed": 3,
+			"command": "mail-operation-undo",
+			"ignored": 0,
+			"missing": 0,
+			"passSeconds": 2.801352625,
+			"seconds": 8.806062584,
+			"step": "undo the copy again",
+			"unchanged": 0
+		}
+	]
+}

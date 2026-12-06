@@ -1,6 +1,6 @@
 /**
  * The integration delegates resolution and export to the native foundation: for the realistic
- * demo system, `tokens.resolve` and `export` return what the native functions compute, and their
+ * demo system, `violet-token-resolve` and `export` return what the native functions compute, and their
  * failures carry the native error's code, message and suggestion inside the AFD envelope.
  */
 import {
@@ -37,10 +37,10 @@ describe('AFD commands agree with the native token API', () => {
 	}, SLOW);
 
 	it(
-		'tokens.resolve returns the native resolution for every node',
+		'violet-token-resolve returns the native resolution for every node',
 		async () => {
 			for (const nodeId of nodes) {
-				const command = await registry.execute('tokens.resolve', { nodeId }, context);
+				const command = await registry.execute('violet-token-resolve', { nodeId }, context);
 				const native = await resolveTokens(context.db, nodeId);
 				expect(command.success, nodeId).toBe(true);
 				expect(command.data).toMatchObject({
@@ -59,7 +59,11 @@ describe('AFD commands agree with the native token API', () => {
 		async (format) => {
 			const options = format === 'lua' ? {} : { prefix: 'vlt' };
 			for (const nodeId of nodes) {
-				const command = await registry.execute('export', { nodeId, format, ...options }, context);
+				const command = await registry.execute(
+					'violet-node-export',
+					{ nodeId, format, ...options },
+					context,
+				);
 				const native = await exportTokens(context.db, nodeId, { format, ...options }).catch(
 					(error: unknown) => error,
 				);
@@ -80,7 +84,11 @@ describe('AFD commands agree with the native token API', () => {
 	);
 
 	it('a missing node fails the same way through both surfaces', async () => {
-		const command = await registry.execute('export', { nodeId: 'missing', format: 'css' }, context);
+		const command = await registry.execute(
+			'violet-node-export',
+			{ nodeId: 'missing', format: 'css' },
+			context,
+		);
 		const native = await exportTokens(context.db, 'missing', { format: 'css' }).catch(
 			(error: TokenDomainError) => error,
 		);

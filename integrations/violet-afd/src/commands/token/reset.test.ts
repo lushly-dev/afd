@@ -1,5 +1,5 @@
 /**
- * @fileoverview Unit tests for token.reset command
+ * @fileoverview Unit tests for violet-token-reset command
  */
 
 import { createMemoryDatabase } from '@lushly-dev/violet-core/engine';
@@ -15,7 +15,7 @@ import { tokensResolveCommand } from './resolve.js';
 // TEST SETUP
 // ═══════════════════════════════════════════════════════════════════════════════
 
-describe('token.reset command', () => {
+describe('violet-token-reset command', () => {
 	let db: ReturnType<typeof createMemoryDatabase>;
 	let context: CommandContext;
 

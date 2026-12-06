@@ -35,7 +35,11 @@ export const GROUPS = {
 
 	// Contract spec inputs
 	specNonMarkdown: ['spec/**', '!spec/**/*.md'],
-	specPluginManifest: ['spec/plugin-manifest*', 'spec/VERSION'],
+	specPluginManifest: [
+		'spec/plugin-manifest*',
+		'spec/vectors/plugin-manifest.json',
+		'spec/VERSION',
+	],
 
 	// Foundations & integrations
 	fastAf: ['foundations/fast-af/**'],
@@ -88,6 +92,7 @@ export const GROUPS = {
 	gateScripts: [
 		'scripts/check-test-*.mjs',
 		'scripts/discovery-parsers.mjs',
+		'scripts/shell-commands.mjs',
 		'scripts/report-test-changes.mjs',
 		'scripts/report-test-changes-proof.mjs',
 	],
@@ -116,6 +121,10 @@ export const WORKFLOW_GRAPH = {
 			'.nvmrc',
 			'spec/**',
 			'packages/**',
+			// Capability evidence that loads a profile's vectors outside packages/ (#2904): the
+			// repository's own parity test reads them.
+			'scripts/plugin-manifest.test.mjs',
+			'endpoints/umbel/tests/it/manifest_core.rs',
 		],
 	},
 	'auth-browser.yml': {
@@ -400,6 +409,9 @@ export const WORKFLOW_GRAPH = {
 			'architecture.json',
 			// `tests/it/manifest_core.rs` runs the shared plugin manifest's cases on them (Umbel's D220).
 			'spec/plugin-manifest.core.v1.json',
+			'spec/vectors/plugin-manifest.json',
+			// The cases' path before #2904 moved them into spec/vectors/: kept so the move narrows no
+			// trigger (scripts/gate-decisions-workflows.mjs reads a removed path as narrowing).
 			'spec/plugin-manifest.json',
 		],
 	},

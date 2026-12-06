@@ -1,0 +1,84 @@
+# Draft JTBD scenario for Loam's phase 7 specification. Needs Loam's runner (tag loam-runner) on the
+# seed p7-base: p5-base plus the builder (the specification's "Jobs and scenarios"). Checked, not run,
+# until the step that builds its commands. The data is invented. Lists are asserted by index ('0').
+# The draft's files are invented; a view that reaches for the DOM is refused (section 9).
+name: Check a draft before it runs
+description: >-
+  When the builder writes a draft, I want it checked before it runs, with findings the agent can
+  act on, so that a broken draft never reaches my screen.
+job: draft-checked-before-run
+tags: [slice, loam-runner]
+steps:
+  - description: A draft with a view
+    command: app-create
+    input: { title: Recipes }
+    expect:
+      success: true
+  - description: A view that reaches for the page's DOM is written
+    command: app-draft-write
+    input:
+      artifact: "${{ steps[0].data.artifact.id }}"
+      expectedRevision: 1
+      files: { src/view.js: "document.body.append('Recipes')" }
+    expect:
+      success: true
+      data: { revision: 2 }
+  - description: The check refuses it and says where
+    command: app-check
+    input: { artifact: "${{ steps[0].data.artifact.id }}" }
+    expect:
+      success: true
+      data:
+        report:
+          ok: false
+          refusals:
+            '0': { code: APP_DOM_REFUSED }
+  - description: It cannot run unchecked
+    command: app-preview
+    input: { artifact: "${{ steps[0].data.artifact.id }}", revision: 2 }
+    expect:
+      success: false
+      error:
+        code: APP_CHECK_FAILED
+        suggestion: { contains: app-check }
+  - description: A write against a stale revision is refused with the way forward
+    command: app-draft-write
+    input:
+      artifact: "${{ steps[0].data.artifact.id }}"
+      expectedRevision: 1
+      files: { src/view.js: "import { h, connectWorkerView } from '@lushly-dev/loam-sdk/remote'" }
+    expect:
+      success: false
+      error:
+        code: APP_REVISION_CONFLICT
+        suggestion: { contains: app-draft-read }
+  - description: I read the draft again and the fix goes on top
+    command: app-draft-read
+    input: { artifact: "${{ steps[0].data.artifact.id }}", paths: [src/view.js] }
+    expect:
+      success: true
+      data: { revision: 2 }
+  - description: What a worker view may draw is listed, for the fix
+    command: app-kit-list
+    input: {}
+    expect:
+      success: true
+      data:
+        elements:
+          '0': { tag: { matches: '^violet-' } }
+  - description: The fixed view is written
+    command: app-draft-write
+    input:
+      artifact: "${{ steps[0].data.artifact.id }}"
+      expectedRevision: 2
+      files: { src/view.js: "import { h, connectWorkerView } from '@lushly-dev/loam-sdk/remote'" }
+    expect:
+      success: true
+      data: { revision: 3 }
+  - description: Now it passes
+    command: app-check
+    input: { artifact: "${{ steps[0].data.artifact.id }}" }
+    expect:
+      success: true
+      data:
+        report: { ok: true, refusals: { length: 0 } }

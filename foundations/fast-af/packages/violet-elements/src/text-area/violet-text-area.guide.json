@@ -19,5 +19,21 @@
       "id": "text-area.describedby",
       "text": "The textarea is described by its active error message or, when no error is shown, its supporting text; an aria-describedby on the host is not forwarded to it."
     }
+  ],
+  "state": [
+    {
+      "binds": "control",
+      "property": "value",
+      "event": "input",
+      "also": ["change"],
+      "kind": "text",
+      "label": { "property": "label" },
+      "descriptionProperty": "supportingText",
+      "errorProperty": "displayErrorText",
+      "disabledProperty": "effectiveDisabled",
+      "readOnlyProperty": "readonly",
+      "requiredProperty": "required",
+      "maxLengthProperty": "maxLength"
+    }
   ]
 }

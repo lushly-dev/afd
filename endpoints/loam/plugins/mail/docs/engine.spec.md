@@ -88,7 +88,7 @@ record what he added when he answered [section 16](#16-for-the-owner).
 | M15 | The engine is one program, `loam-mail`, from one crate, `loam_mail`. One process at a time owns the store | One writer keeps SQLite and the search index simple and makes "is it syncing" a question with one answer |
 | M16 | The engine has its own command line, in the same program. It adds no command line to the `afd` crate | The proposal left this open. A person must be able to sync, read and send with nothing else installed, and a terminal is where a person confirms a send until Loam can ([3.5](#35-commands-only-a-person-may-run)). `@lushly-dev/afd-cli` still reaches the engine over MCP like any client |
 | M17 | Agents reach the engine over MCP on a loopback HTTP port, each with its own token. Stdio is offered only when no server is running | Mail must sync with no client attached, so the server is long-lived, and a stdio child would be a second process on the store |
-| M18 | Commands only a person may run are exposed to `cli` alone, except five, which are also listed over MCP: `mail-draft-send`, `mail-replyset-send`, `mail-unsubscribe` and `mail-operation-approve` (released one step at a time from F2a), and `mail-sender-screen-batch` (step F7f; the app's amendment, E3). Each is held by its approval policy (`ApprovalPolicy::Required`) for every caller, and only the person at the terminal or an approver's evidence ([plugin.spec.md](plugin.spec.md#5-the-released-commands)) releases it. A caller that is not an approver gets `APPROVAL_REQUIRED` with no token. The approval's summary holds no content | Amended in step F2a (`plugin.spec.md` §5.4): the route by which a shell's approval reaches a mounted server now exists (AFD's approver carrier and Loam's 7.2) once Loam's desktop transport speaks MCP 2026-07-28. `rules.rs` enforces that only those five held commands may be exposed to `mcp` (never `agent` or `palette`, always `Required`) ([3.5](#35-commands-only-a-person-may-run)) |
+| M18 | Commands only a person may run are exposed to `cli` alone, except six, which are also listed over MCP: `mail-draft-send`, `mail-replyset-send`, `mail-unsubscribe` and `mail-operation-approve` (released one step at a time from F2a), `mail-sender-screen-batch` (step F7f; the app's amendment, E3) and `mail-replyset-part-send` (step F7j; the app's amendment, E2). Each is held by its approval policy (`ApprovalPolicy::Required`) for every caller, and only the person at the terminal or an approver's evidence ([plugin.spec.md](plugin.spec.md#5-the-released-commands)) releases it. A caller that is not an approver gets `APPROVAL_REQUIRED` with no token. The approval's summary holds no content | Amended in step F2a (`plugin.spec.md` §5.4): the route by which a shell's approval reaches a mounted server now exists (AFD's approver carrier and Loam's 7.2) once Loam's desktop transport speaks MCP 2026-07-28. `rules.rs` enforces that only those six held commands may be exposed to `mcp` (never `agent` or `palette`, always `Required`) ([3.5](#35-commands-only-a-person-may-run)) |
 | M19 | The log is a file per message, named by the hash of its bytes. SQLite holds what is derived, and the index holds the text | M3: one copy of the source, and everything else can be rebuilt from it by a command |
 | M20 | On IMAP, a message of 1 MiB or less is fetched whole. A larger one is fetched as its headers and text, and its attachments when someone opens them | In the census 99.8% of iCloud messages and 99.2% of Gmail's are 1 MiB or less, so nearly all mail is held whole, and a few large attachments do not slow a first sync. For Gmail's API see [5.5](#55-gmail) |
 | M21 | The engine does not encrypt its files itself in this version. They are readable only by the person's user account, and credentials are in the operating system's keychain | A key the engine could use unattended would sit beside the files it protects. Disk encryption covers a lost machine. A process running as the person can read the files either way. This is a choice the owner should see ([section 16](#16-for-the-owner)) |
@@ -359,9 +359,10 @@ Sending, unsubscribing, adding or removing an account, creating or revoking a to
 on a sender, changing the policy and approving what an agent proposed (M28) need a person. In
 this version (M18):
 
-- They are exposed to `cli` only (`mcp`, `agent` and `palette` are set false), except the five
+- They are exposed to `cli` only (`mcp`, `agent` and `palette` are set false), except the six
   released commands of [M18](#m18) (`mail-operation-approve` from step F2a; `mail-draft-send`,
-  `mail-unsubscribe` and `mail-replyset-send` in F2b and F3; `mail-sender-screen-batch` in F7f),
+  `mail-unsubscribe` and `mail-replyset-send` in F2b and F3; `mail-sender-screen-batch` in F7f;
+  `mail-replyset-part-send` in F7j),
   which are exposed to `cli` and `mcp` alone (`agent` and `palette` stay false) and always hold
   (`ApprovalPolicy::Required`). An agent that names an unexposed command over MCP gets
   `COMMAND_NOT_FOUND`. For a released command, a pre-approval middleware checks target state and
@@ -677,6 +678,34 @@ over MCP, 100 calls each ([the results](live-icloud-b7.results.json)):
 The largest table is `link`, 1.11 GB of the database's 1.52 GB: 7.2 million links in 289 000
 messages, most of them in the largest mailbox.
 
+**Measured by step B7** on 2026-12-05 on the owner's Gmail account, synced from empty by the
+release build's `serve` in 4 hours 21 minutes: 18 939 messages in 12 mailboxes (36 928 counted
+once in each mailbox that shows one), 2.0 GB held, with an agent's token over MCP, 100 calls
+each ([the results](live-gmail-b7.results.json)):
+
+| Measure | Limit | Measured |
+| --- | --- | --- |
+| List 50 threads, 95th percentile | 50 ms | 0.53 ms |
+| Search and read back 50, 95th percentile | 200 ms | 1.13 ms |
+| Import, store side | 500 a second | Not measured: a first sync waits on Gmail, one request at a time |
+| The tables and the index, against the messages' bytes without attachments | 3 times | 0.13 times |
+| Open one message, 95th percentile | 50 ms | 5.2 ms |
+| The whole data directory on the disk, against the bytes held | 1.5 times | 0.56 times |
+
+**Reads during a first sync**, which 4.4 sets no limit for, were sampled on the same run: a list,
+a search and an open every 2 seconds from the first header to synced, 7 278 of each. Opening
+stayed under the limit (11.4 ms at the 95th percentile); listing (88.6 ms) and search (154.6 ms)
+did not stay near their synced times, and from 11:02 to 11:07 searches took up to 4.1 s. The
+cause of most of it was not the store: a request that never opens it had the same tail, and each
+Gmail request read the system's root certificates (73 to 117 ms on that Mac) on one of the
+server's threads. They are now read off those threads, once a pass for its API requests and once for each token refresh (5.5). A search also commits
+the index under the store, so during a sync each search writes a small segment; the slow spell
+fits a merge of the large one, not verified. Gmail stores at most 10 messages a batch; IMAP's body
+batch of 400, which the iCloud half could not time, was timed with the harness on the same Mac
+(100 000 made-up messages): a batch of 400 holds the store 147 ms at the median and 490 ms at the
+95th percentile, against 33 ms and 110 ms for 50, so a read during an iCloud first sync can wait
+about half a second behind one.
+
 ## 5. Sync
 
 ### 5.1 The provider interface
@@ -896,10 +925,13 @@ refused for the rate.
 - **A label change.** Adding one of the person's own labels to a message with
   `messages.modify` answered `200`, a read back showed it, and removing it left the message as it
   started. The token held both scopes; by Google's scope documentation `gmail.send` grants no
-  label access, so this rests on `gmail.modify`, though the run did not hold it alone.
+  label access, so this rests on `gmail.modify`, though the run did not hold it alone. Step D2's
+  Gmail run asked for it alone and changed labels and trashed by `batchModify`
+  ([9.2](#92-the-commands)).
 - **Trash by a batch label change.** `messages.batchModify` adding `TRASH` to one message answered
   `204`: Gmail added `TRASH`, removed `INBOX` and kept `CATEGORY_UPDATES`, its only other label;
-  the message had none of the person's own labels, so whether those survive was not seen. One more
+  the message had none of the person's own labels, so whether those survive was not seen (step
+  D2's run saw one survive: [9.2](#92-the-commands)). One more
   `batchModify`, removing `TRASH` and adding `INBOX` back, answered `204` and left the message as
   it started, so `messages.trash` and `messages.untrash` were not needed. Since the probe added
   `INBOX` back itself, whether removing `TRASH` alone restores it was not observed.
@@ -911,8 +943,16 @@ refused for the rate.
 The design:
 
 - **Sign-in.** OAuth with the person's own client, through the system browser and a loopback
-  redirect that the command line runs. The refresh token goes to the keychain. Phase B asks for
-  read access only; phase D adds the scopes to modify and to send. When Google's token
+  redirect that the command line runs. The refresh token goes to the keychain. Phase B asked for
+  read access only; from step D2 the sign-in asks for `gmail.modify`, alone, and accepts a grant
+  of it alone or beside `gmail.readonly` (the owner's decision of 2026-12-05: every sign-in from
+  then on, not a second one at the first change); a grant of `gmail.readonly` alone, a person who
+  left changing mail unticked, is refused as below. A sign-in kept from phase B, with
+  `gmail.readonly` alone, still syncs; a change on it is refused before Gmail is asked, and a
+  `403` for the scope (`insufficientPermissions`, a grant taken back) is refused the same way:
+  `SIGN_IN_REQUIRED`, whose suggestion is to run `mail-account-add` for the account again and then
+  resume the stopped operation, which the server's work keeps too. `gmail.send` comes with Gmail
+  sending. When Google's token
   endpoint refuses (`400` or `401` with `invalid_grant`, `invalid_client` or
   `unauthorized_client`), the sync reports `SIGN_IN_REQUIRED`: the token or the client is no
   longer good, and the person signs in again or fixes the client. A `429` is `PROVIDER_LIMIT`.
@@ -935,7 +975,12 @@ The design:
   step B6; resets on any non-rate-limit reply). At the first run's rate, one request at a time,
   a first sync of the owner's account takes about two hours: 18 247 raw requests at 0.23
   seconds is 71 minutes, and the backoff added about half to the time in requests. The inbox and the
-  sent mailbox go first ([5.3](#53-order-and-fairness)).
+  sent mailbox go first ([5.3](#53-order-and-fairness)). Step B7's run took 4 hours 21 minutes on
+  the same account, about 0.42 seconds a request: each request opened a connection of its own and
+  read the system's root certificates again, which on that Mac was a third to a half of the time,
+  and a message already held was asked for again, in minimal form, under each further label. A
+  pass now keeps one connection open for its requests and reads the roots on a thread for
+  blocking work, once for those requests and once for each token refresh ([the results](live-gmail-b7.results.json)).
 - **Large messages.** Gmail's raw form is the whole message or nothing, and the metadata form
   gives headers, not their bytes, so a Gmail message is fetched whole whatever its size, and
   M20 applies to IMAP alone. The census found 143 Gmail messages over 1 MiB.
@@ -951,9 +996,18 @@ The design:
   `body_shape`) waits until the message is fetched whole; fetching whole stores both the real
   `part = 'header'` and `part = 'whole'` on the same message row and re-derives full evidence.
   Within a Gmail account, observations share a message row by Gmail's message id. A message
-  that also carries a label of a mailbox that is not header-only is held whole.
+  that also carries a label of a mailbox that is not header-only is held whole. A category is not
+  such a label: Gmail keeps a message's category when it goes to spam or the trash, and step B7
+  found all 330 of the account's spam and trash in a category, so each was held whole. A
+  category's mailbox leaves spam and the trash out, as Gmail's own view of it and the synthetic
+  All Mail do, for the sync and for a change's check of what is there and its confirmation, and a
+  move into the trash or spam takes the message out of its categories in the store, as its move
+  back out returns it to them; a message's category does not hold it whole, and a label the person gave it does.
 - **Later syncs.** The history from the stored history id. If Gmail answers `404` for it, the
-  id is too old: the engine lists ids again and compares, fetching only what it lacks.
+  id is too old: the engine lists ids again and compares, fetching only what it lacks. A history
+  message may come with its id and thread alone, no labels (Google's documentation of
+  `history.list`): the engine then reads the labels it has now, once per message in a pass, rather
+  than take it for a message with none (found by step D2's review).
 - **Threads** are Gmail's own.
 
 ### 5.6 Threads on IMAP
@@ -1881,9 +1935,10 @@ on the scripted API, with what step B0's write probe saw ([5.5](#55-gmail)):
   acts on one place of each message: its inbox's, or else the first the change would make; the
   others are reported unchanged. Two places moved into one label would be one place there, and an
   undo could put the message back in only one of them. The chosen place's label comes off; the
-  others stay. That Gmail keeps the person's own labels on a message it trashes is assumed, not
-  seen: step B0 trashed a message that had none ([5.5](#55-gmail)), and step D2's Gmail run checks
-  it.
+  others stay. That Gmail keeps the person's own labels on a message it trashes was seen by step
+  D2's Gmail run for one label on three messages the account sent itself: trashed, each kept it
+  ([the results](live-gmail-d2.results.json)); several of the person's labels on one message were
+  not tried. Step B0 had trashed a message that had none ([5.5](#55-gmail)).
 - **A message the target holds already** keeps that label, and its undo never takes it off: a copy
   onto it, or a trash of mail in the trash, is unchanged in every place, and a move onto it takes
   only the source's label off, as a move into All Mail, whose undo puts back only that label (from
@@ -2567,6 +2622,108 @@ from the shared text.
   approval; a set every reply of which went is `sent`, and a send of it is `INVALID_INPUT` and
   sends nothing. A wrong "it went" cannot be undone and suppresses that reply's send.
 
+- **As step F7j built it** (the app's amendment, E1 and E2 under its Q4 (b);
+  [#4219](https://github.com/lushly-dev/afd/issues/4219); `engine/src/replysets_list.rs`,
+  `engine/src/store/replysets_list.rs`; migration 28, the index `replyset_created` on
+  `replyset (created_at, id)`, from which a page is read in order without a sort):
+  - **`mail-replyset-list`** (`cli, mcp`, a read) gives `{ replysets, nextCursor }`, the sets the
+    most recently made first (by `createdAt`, then by id), at most `limit` (50 by default, 1 to 200)
+    and as many as fit the list budget, paged by the `nextCursor` of the page before
+    (`<createdAt>.<id>`, as `mail-draft-list`'s cursor is made); a cursor it could not have given is
+    `INVALID_INPUT` with the engine's other lists' suggestion, including one that parses but is not
+    written as the list writes one (`0.-1`, `01.1`, `+1.1`). A cursor so written is a place in the
+    list's order, as `mail-draft-list` takes one, whether or not a set is there now (a set goes with
+    its account, so a cursor the list gave may come to name none): the page is every set after that
+    place, none after it skipped, so `1.1`, before every set, gives an empty page. Each row has `mail-replyset-show`'s
+    names for the same facts: `id`, `revision`, `state`, `account` (the account's id), `story`,
+    `totalReplies`, `readyReplies`, `sentReplies`, `createdAt` and `updatedAt`, counted as
+    `mail-replyset-show` counts them, and no content: no shared text, question, answer, recipient,
+    subject or reply text. It reads every set for every caller that may read, as
+    `mail-replyset-show` does.
+  - **A part send** is its own pair of commands: **`mail-replyset-part-send`** (`cli, mcp`, held
+    for a person and released over MCP as `mail-replyset-send` is, `ApprovalPolicy::Required`,
+    destructive) and its preview **`mail-replyset-part-preview`** (`cli, mcp`, a read with
+    `mail-replyset-preview`'s budget). Each takes `replyset`, `revision` (required by the send, as
+    the whole send's is; optional on the preview, which then reads the set as it is) and `replies`,
+    a required list of reply ids (a list of whole numbers, or the registry's `VALIDATION_ERROR`).
+    Loam's entry gives both to the mail app alone, so the copilot, which sends a set whole, never
+    chooses which replies go (M49, A11); the engine cannot tell the app's call from the copilot's,
+    since Loam sends no caller for a local mount, so the choice rests on the command's name.
+    `mail-replyset-send` and `mail-replyset-preview` take no `replies` and are as before: a caller
+    that passes one anyway is answered for the whole set, since the registry reads no key a
+    command does not declare.
+  - **What the part pair does.** The part preview's `replies` holds only the named replies, in
+    the set's order, each with its id as `reply` (12 JSON values a row, so at most 15 named replies
+    fit Loam's 200 with none sent), and the part send sends only those; `alreadySent` still names
+    every reply already sent, and the set's other unsent replies are not shown, since that send
+    does not send them. Only the named replies need text: a reply not named may still be unwritten
+    (`REPLYSET_INCOMPLETE` counts the named replies alone). A `replies` that is missing, `null` or
+    not a list of whole numbers fails the commands' schema, `VALIDATION_ERROR`, before the command
+    runs. An empty list, an id named twice, a list longer than a set holds (more than 50), or an id that
+    is not an unsent reply of the set (not one of its replies, or one sent) is `INVALID_INPUT` with
+    the suggestion "Name unsent replies of this set, from mail-replyset-show.", from the preview,
+    from the check before the hold (so no approval token is issued for it) and, for the ids, again
+    in the send's transaction. The list's shape is checked first, before the store is read; its
+    ids are checked after the set's state, its revision and any reply of unknown outcome. A set
+    already sent whole is no exception: a part send of it is checked against its revision first
+    (`PREVIEW_CHANGED` when stale) and then refused for naming a reply that is not unsent. A part
+    preview past what one call can show whole is `PREVIEW_TOO_LARGE` with the list it read in
+    `details.replies`; the whole preview's is the error it always was, with no `details`. That
+    budget is the engine's, not Loam's: a part preview within it can still pass Loam's confirmation
+    ceiling (200 JSON values, 64 KiB, plugin 6), say 16 short replies with none sent. It succeeds,
+    and the shell then refuses to confirm the send with `MOUNT_APPROVAL_UNAVAILABLE`, so the app
+    measures a successful part preview against that ceiling before it offers Send (V9, F7k).
+    After a part send the set is `partial` while a reply is unsent, and `sent` once the last
+    goes, by a part send or by `mail-replyset-send` of the rest; every send raises the revision, so
+    a send approved before it is `PREVIEW_CHANGED` (from a part command, with the suggestion "Read it
+    again with mail-replyset-part-preview, naming the same replies, and ask the person again.",
+    since the whole set's preview would show replies the part send does not send), and a send begun while another holds the set
+    `sending` is `WORK_RUNNING`. A send's `total`, and a failure's `sent` and `remaining`, count the
+    set's replies, not the send's, so a part send's left-out replies are among `remaining` in each
+    case. `sent` is the replies the provider accepted whose sending is recorded, from earlier sends
+    and this one. What `remaining` counts differs by error:
+    - after `OUTBOUND_RECORD_FAILED` (the provider accepted the reply named in `reply` but its record
+      could not be saved, `recordSaved: false`), `remaining` is `total` less `sent`, so it counts
+      that accepted reply: it went, though the store does not say so, and when the send ends (or,
+      failing that, when the store is next opened) it is marked of unknown outcome, for the person
+      to settle, never sent again by itself. A part send's suggestion says the provider accepted
+      that reply and no reply after it was attempted; the whole send's keeps its words;
+    - after a provider's refusal or failure (`failedReply`), `remaining` is `total` less `sent`,
+      the failed reply among it, which may be sent again;
+    - after `SEND_OUTCOME_UNKNOWN`, `remaining` is `total` less `sent` less one: the reply of
+      unknown outcome (named in `reply`) is in neither, since whether it went is the person's to
+      settle with `mail-outbound-settle`.
+
+    When the set's record cannot be saved after a part send, its warning says every reply of this
+    send was accepted, never all replies.
+  - **The approval binds the named replies.** The approval token is bound to the command and its
+    whole input, `replies` included, so a token issued for one list does not release another list,
+    the same ids in another order, or the whole set, and a token for the whole set does not release
+    a part; each such call is held again. The approval's summary for a part send says how many of
+    the set's unsent replies it sends ("Send reply set 4 from account 1: 2 of its 5 unsent
+    replies"), still with no content.
+  - **At the terminal.** `mail-replyset-send` reads the whole set before the person is asked, as
+    it always has. `mail-replyset-part-send` asks `mail-replyset-part-preview` first, with the
+    caller's input exactly as given, before the set is read or anything is checked, and passes its
+    refusal through unchanged, so an input the engine refuses (a `revision` or `replies` of `null`,
+    a reply named by anything but its number) gets the engine's own error in the engine's order (a
+    send of unknown outcome before a stale revision, an empty list before either) and the person is
+    never asked. The set is then read at the revision the preview returned; a part preview too large
+    for Loam's ceiling is no refusal at the terminal, which then reads the set at the caller's
+    revision. The person is shown the named replies alone, the replies already sent counted without
+    their recipient, subject or text, and how many of the set's unsent replies are not in the send.
+  - **Across versions.** The terminal may forward to a running server of another version
+    (`src/forward.rs` checks none). A server from before the part pair does not know
+    `mail-replyset-part-preview` and answers `COMMAND_NOT_FOUND`; the terminal then refuses before
+    reading the set or asking, with that code, a message naming the command, and the suggestion
+    "Restart `loam-mail serve` on this version, or send the whole set with mail-replyset-send.". A
+    terminal from before the part pair refuses `mail-replyset-part-send` itself, since its own
+    registry does not have it. A terminal from before it that passes `replies` to
+    `mail-replyset-send` reaches a server that ignores the key, as before, so it shows the whole set
+    and the whole set is sent.
+  - Its tests are `engine/tests/f7j_*.rs` and the scripted runners of
+    `engine/src/cli_replyset_tests.rs`.
+
 ### 10.4 Extractors, deferred
 
 Not built. What is kept so they can come later without a change of design: the template
@@ -2625,8 +2782,11 @@ says otherwise.
 | `mail-replyset-next` | E, F3 | Read | cli, mcp | Step E3/F3 ([10.3](#103-reply-sets)): pure stateless read (not journaled); hands out the next unwritten reply as `dev.loam/unit` with only its own source message visible text (`NOT_HELD` if body missing), linked answers, and a 43-char HMAC-SHA256 `claim` |
 | `mail-replyset-submit` | F3 | Local | cli, mcp | Step F3 ([10.3](#103-reply-sets)): non-destructive mutation, no approval; takes `{ replyset, reply, unit, claim, text }` (1–32 768 chars, no recipient/subject/account), records `instructions_version` and audit event, spends claim (`UNIT_NOT_OPEN`), checks `PREVIEW_TOO_LARGE` |
 | `mail-replyset-show` | E, F3 | Read | cli, mcp | Step E3/F3 ([10.3](#103-reply-sets)): whole deterministic preview (`MOST_BUDGET`), optional `revision` check (`PREVIEW_CHANGED`), marks every reply's `differs` against `sharedText`, exposes `unit`, `source`, `inputs` (including `instructionsVersion`) and submission/edit counts |
+| `mail-replyset-list` | F7j | Read | cli, mcp | The app's amendment, E1 ([10.3](#103-reply-sets)): `{ replysets, nextCursor }`, the most recently made first, by cursor (`INVALID_INPUT` for one it did not give); each set's `id`, `revision`, `state`, `account` (its id), `story`, `totalReplies`, `readyReplies`, `sentReplies`, `createdAt` and `updatedAt`, as `mail-replyset-show` names them, and no content |
 | `mail-replyset-preview` | F3 | Read | cli, mcp | D175 ([#2410](https://github.com/lushly-dev/afd/issues/2410)): the send's confirmation preview, with `mail-replyset-show`'s input and budget; every recipient, subject and text the send would send with `differs`, `replyToDiffers` and author (token id), the shared text and `alreadySent`; fails as the send does before its hold; 11 + 11·u + s JSON values (u to send, s sent), at most 200 for Loam's ceiling: 17 to send with up to 2 sent |
+| `mail-replyset-part-preview` | F7j | Read | cli, mcp | The app's amendment, E2 ([10.3](#103-reply-sets)): `mail-replyset-part-send`'s preview, by `replyset`, `revision` (optional) and `replies` (required); `mail-replyset-preview`'s output for the named unsent replies alone, each row with its id as `reply` (11 + 12·u + s, so 15 named with up to 9 sent); `PREVIEW_TOO_LARGE` carries `details.replies`. The mail app's alone in Loam's entry (M49, A11) |
 | `mail-replyset-send` | E, F3 | Remote, destructive; a person (released) | cli, mcp | Step E3 ([10.3](#103-reply-sets)): names previewed `revision`, refuses incomplete (`REPLYSET_INCOMPLETE`), oversized (`PREVIEW_TOO_LARGE`) or stale (`PREVIEW_CHANGED`) before hold, sends each unsent reply over SMTP with `outbound` (`kind = 'replyset'`) and Sent copy. Released over MCP in step F3 (`ApprovalPolicy::Required`, pre-hold + transactional check) |
+| `mail-replyset-part-send` | F7j | Remote, destructive; a person (released) | cli, mcp | The app's amendment, E2 ([10.3](#103-reply-sets)): `mail-replyset-send` for the unsent replies `replies` names alone, by `replyset`, `revision` and `replies`, all required; the approval is bound to them, and the set is `partial` until the last reply goes. The mail app's alone in Loam's entry (M49, A11) |
 | `afd-help`, `afd-docs`, `afd-schema` | F1 | Read (AFD bootstrap) | mcp | Registered via `afd::register_bootstrap_commands` for discovery (e.g. Loam's `afd-help { format: "full" }`); exempted by name in `rules.rs` |
 
 Differences from the proposal's draft list:
@@ -2704,7 +2864,7 @@ Beside the crate's own codes:
 | `STORE_FAILED` | The data directory, the log or the database refused; the message is the engine's own |
 | `INDEX_STALE` | The search index is older than the tables, or gone; `mail-rebuild` makes it again |
 | `ACCOUNT_NOT_FOUND`, `MAILBOX_NOT_FOUND`, `MESSAGE_NOT_FOUND`, `THREAD_NOT_FOUND`, `SENDER_NOT_FOUND`, `STORY_NOT_FOUND`, `OPERATION_NOT_FOUND` | A named thing does not exist. `SENDER_NOT_FOUND` also when a suggestion's address has become one of the person's own, and for a batch's sender with no sender row (step F7f) |
-| `SIGN_IN_REQUIRED` | The provider refused the stored credential |
+| `SIGN_IN_REQUIRED` | The provider refused the stored credential, or the credential may read the account but not change it |
 | `PROVIDER_UNAVAILABLE` | The provider could not be reached; retryable |
 | `PROVIDER_REFUSED` | The provider permanently refused a send (5xx); not retryable (step D3) |
 | `PROVIDER_LIMIT` | The provider's rate or quota limit; retryable after the time given |
@@ -2832,12 +2992,12 @@ file.
 | B4 | In three pull requests. First: the evidence of [6.1](#61-what-is-read) and [6.3](#63-the-template-fingerprint), the limits of [6.4](#64-parsing-strangers-bytes), the parser's version raised and stale rows derived again, the fuzz targets, and the two decisions on the owner's mail: which authentication header is the provider's, and whether a shared subject joins a thread ([5.6](#56-threads-on-imap)). Second: labels on results ([12.1](#121-content-labels)); the read commands and `mail-search`; cleaning HTML for display; fetching a message's body when it is opened. Third: a message over 1 MiB (M20): its structure, its text parts at sync, and a file of it fetched when it is opened |
 | B5 | In three pull requests. First: `serve`, tokens, the layer and the two routes, stdio, the command line forwarding to a running server, and the journal ([13.1](#131-the-journal)). Second: sync every five minutes in the background, `mail-sync` and `mail-rebuild` as the server's work reported by `mail-status`, the 60 seconds and 4 MiB of a call ([3.2](#32-modes)), and a store that does not hold every command back during a rebuild. Third: where the 174 seconds of a pass with nothing new go, measured on the owner's account (they did not come back; the pass now asks one request a mailbox, [5.2](#52-imap)), and `mail-account-remove` ([3.5](#35-commands-only-a-person-may-run)) |
 | B6 | Gmail sync through the API, with the scripted API |
-| B7 | The acceptance run on the owner's accounts, in two pull requests: iCloud first, then Gmail after B0 and B6. The iCloud half also raised the body batch from 50 to 400, narrowed a failing batch to its own messages, stopped a mailbox for the pass when its opening nests too deep, and made every file the program creates the owner's alone (the index's directory `0700`, the program's mask `077`), all found by the run |
+| B7 | The acceptance run on the owner's accounts, in two pull requests: iCloud first, then Gmail after B0 and B6. The iCloud half also raised the body batch from 50 to 400, narrowed a failing batch to its own messages, stopped a mailbox for the pass when its opening nests too deep, and made every file the program creates the owner's alone (the index's directory `0700`, the program's mask `077`), all found by the run. The Gmail half kept one connection open for a pass's requests and read the system's roots off the server's threads, once a pass for its API requests and once for each token refresh, and left spam and the trash out of a category's mailbox ([5.5](#55-gmail)), all found by its run |
 | C1 | Senders, and the report on Q2 and the two groupings ([6.3](#63-the-template-fingerprint)). Built: `recipient` and `sender` (migration 7, the derivation's version 3), `mail-sender-list` and `mail-sender-show` ([7.1](#71-senders)), and the report, run on a copy of the owner's iCloud store; the Gmail half of the report waits for step B6. An address the person adds as theirs comes with their decisions in C2 |
 | C2 | In two pull requests. First: screening classes, the person's decisions (an address the person adds as theirs among them) and agents' suggestions, and screening that waits until no message waits to be derived again ([7.2](#72-the-screening-class), [7.3](#73-the-persons-decisions)), with `mail-message-list`. Second: stream stories, by list id or else sender, with their exceptions and `mail-story-*` ([section 8](#8-stories)) |
 | C3 | Bursts, tried on the period the owner names. Built ([7.4](#74-bursts)): first contacts and bursts (migration 10), each burst a story in place of its queue entries and stream stories, flagged in `mail-status` with the known senders that wrote during it. Tried on the owner's iCloud mail ([the counts](live-icloud-c3.results.json)): one burst, in February 2022, of 75 messages from 4 new senders through 16 lists, one service's first day rather than a flood of strangers; so a burst also needs 10 new senders, which the owner agreed to, and finds none there ([the counts](live-icloud-c3-senders.results.json)); the flood the owner remembers from 2024 and 2025 was deleted, and the owner reports none on Gmail. Tested on made-up floods. Then rule 3 (migration 11): a junk or trash mailbox's history starts no later than when the engine first listed it |
 | D1 | Selections, the policy, proposals and their approval, operations and undo, on the doubles. In three pull requests. First: selections and the policy (migration 12), `mail-selection-create`, `mail-policy-show` and `mail-policy-set`. Second: the change commands at the provider within the policy, on the scripted IMAP server: operations and their batches (migration 13), `mail-operation-list`, `-show`, `-resume`, `-cancel` and `-undo`. Third: a change over the policy as a proposal (M28), `mail-operation-approve` and `-dismiss` (migration 14). Its scripted Gmail API's half ([#4177](https://github.com/lushly-dev/afd/issues/4177)): the same commands by label changes ([9.2](#92-the-commands)), and Gmail's 30 days of trash for undo ([9.3](#93-undo)). `mail-thread-snooze`, local like the drafts, moves to D3 |
-| D2 | The four remote commands on iCloud and Gmail. iCloud: the run on a 19-message mailbox the owner named ([9.3](#93-undo), [the counts](live-icloud-d2.results.json)), and a large run on the account's largest mailbox ([the counts](live-icloud-d2-large.results.json)), with what it found fixed: presence read by search or `FETCH`, an original confirmed by `FETCH` before its copy goes ([9.3](#93-undo)), and mail that leaves unreported found by the mailbox's count ([5.2](#52-imap)). Gmail's half after B0 and B6 |
+| D2 | The four remote commands on iCloud and Gmail. iCloud: the run on a 19-message mailbox the owner named ([9.3](#93-undo), [the counts](live-icloud-d2.results.json)), and a large run on the account's largest mailbox ([the counts](live-icloud-d2-large.results.json)), with what it found fixed: presence read by search or `FETCH`, an original confirmed by `FETCH` before its copy goes ([9.3](#93-undo)), and mail that leaves unreported found by the mailbox's count ([5.2](#52-imap)). Gmail: the sign-in asks for `gmail.modify` ([5.5](#55-gmail)), and the run on a label of 1 to 20 messages of the person's own (`tests/live_gmail_changes.rs`), which checks the label and counts its messages by id before reading any, fixes the run's messages then, reads headers alone (`format=metadata`), compares every label of each message at the end, and checks that Gmail keeps the person's own labels on a message it trashes ([9.2](#92-the-commands)). It ran on the owner's account on 2026-12-06 on three messages the account sent itself, under a label made for the run: all 12 steps confirmed by sync, each trashed message kept the label, and each of the three ended with the labels and flags it started with ([the results](live-gmail-d2.results.json)). Its review found that Gmail's history may name a message without its labels: sync now reads them for such a message ([5.5](#55-gmail)) |
 | D3 | Drafts, send and unsubscribe at the terminal, and `mail-thread-snooze` |
 | E1 to E3 | Records; proposed stories; reply sets |
 

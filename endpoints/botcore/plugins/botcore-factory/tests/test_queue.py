@@ -97,7 +97,7 @@ async def test_enqueue_records_what_measurement_needs(make_run):
     run = make_run("running")
     await run.call("lane_enqueue", worktree="wt/parser", title="t")
     [record] = run.store.read_records()
-    assert record["kind"] == "enqueued" and record["schema"] == 6
+    assert record["kind"] == "enqueued" and record["schema"] == 7
     assert (record["plan"], record["route"], record["profile"]) == ("plan-a", "sol/high", "bounded")
     assert record["firstEnqueuedAt"] == record["at"] == "2030-01-01T00:00:00Z"
     assert record["runId"] == "run-2" and record["state"] == "queued"
@@ -310,9 +310,9 @@ async def test_the_prequeue_stages_run_without_the_state_lock(make_run):
         def __getattr__(self, name):
             return getattr(run.world.processes, name)
 
-        def run(self, args, cwd, timeout=None, *, label=None):
+        def run(self, args, cwd, timeout=None, *, label=None, path=()):
             held.append((label, run.store.lock_path.exists()))
-            return run.world.processes.run(args, cwd, timeout, label=label)
+            return run.world.processes.run(args, cwd, timeout, label=label, path=path)
 
     result = await run.call("lane_enqueue", run.host(processes=Watching()), worktree="wt/parser")
     assert result.success, result.error

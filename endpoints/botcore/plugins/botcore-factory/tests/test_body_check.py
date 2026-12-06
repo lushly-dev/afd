@@ -194,6 +194,27 @@ def test_the_lane_checks_the_body_it_posts_from_the_base_before_the_push(lane):
     assert (review["branch"], review["head"]) == ("", "main-0")  # The base, never the branch.
 
 
+def test_through_pr_creation_the_lane_runs_node_only_on_the_base_s_pinned_node(lane):
+    """lushly-dev/afd#4009: the lane host's own PATH has no node; the review verifier and the
+    body check run on the Node the review slot's .nvmrc names."""
+    node = "/fnm/v26.13.0/bin"
+    lane.change_world(slotFiles={".nvmrc": "26\n"}, nodes={"26": node})
+    run_steps(lane, body_check=CHECK)
+    actions = run_steps(lane, body_check=CHECK)
+    assert "opened PR 600 for feat/export-csv at b2c3d4e+main-0" in actions
+    paths = lane.world_data()["processes"]["paths"]
+    assert paths["review-evidence"] == [node] and paths["body-check"] == [node]
+
+
+def test_a_missing_pinned_node_for_the_body_check_pauses_the_lane(lane):
+    run_steps(lane, body_check=CHECK)
+    lane.change_world(slotFiles={".nvmrc": "27\n"})  # The base now pins a Node not installed.
+    run_steps(lane, body_check=CHECK)
+    reason = lane.state()["lane"]["pauseReason"]
+    assert reason.startswith("NODE_MISSING:") and "fnm install 27" in reason
+    assert "600" not in prs(lane)  # Nothing was pushed or opened.
+
+
 def test_a_body_the_base_refuses_is_ejected_and_nothing_is_pushed(lane):
     run_steps(lane, body_check=CHECK)
     lane.change_world(outcomes={"bodyCheck": "refuse: the Review section has no block"})
@@ -288,7 +309,7 @@ class RecordingProcesses:
         self.raises = raises
         self.runs: list[tuple[list[str], str, str]] = []
 
-    def run(self, args, cwd, timeout=None, *, label=None):
+    def run(self, args, cwd, timeout=None, *, label=None, path=()):
         path = next(part.split("=", 1)[-1] for part in args if part.endswith(".md"))
         with open(path, encoding="utf-8", newline="") as file:
             self.runs.append((list(args), cwd, file.read()))

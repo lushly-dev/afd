@@ -310,7 +310,7 @@ describe.skipIf(!baseTestNeonUrl)('Hosted SQL Migrations on disposable Postgres'
 				// transaction, which the journal keeps only once Postgres commits it.
 				deliveredUrls.length = 0;
 				const removed = await call('POST', '/api/v1/command', {
-					command: 'token.remove',
+					command: 'violet-token-remove',
 					input: { nodeId: 'pg-alpha', tokenId: 'color.brand' },
 				});
 				expect(removed.status).toBe(200);

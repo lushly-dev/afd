@@ -26,6 +26,10 @@ mechanically generated files are guarded in CI against unflagged drift
 | `pipeline-variables.json` | Reference resolution and `when` conditions ([`spec/pipeline-variables.md`](../pipeline-variables.md)) against one fixed pipeline context | Legacy reference-generated (`generate-pipeline-variables.mjs`) |
 | `batch-controls.json` | Batch and pipeline execution controls: `stopOnError`, `parallelism`, the batch `timeout` and pipeline `timeoutMs` deadlines, `continueOnFailure`, `UNSUPPORTED_OPTION`, and envelope validation | Legacy reference-generated (`generate-batch-controls.mjs`) |
 | `validation.json` | Command input validation ([`spec/validation.md`](../validation.md)): unknown keys, the `VALIDATION_ERROR` shape, length units, the JSON Schema subset, explicit `null` and defaults | Legacy reference-generated (`generate-validation.mjs`) |
+| `authorization.json` | MCP authorization ([`spec/authorization.md`](../authorization.md#conformance), the `authorization` profile): bearer extraction, challenges, metadata, the JWT and claim rules, scopes, principal binding and the relay input digest | Specification-authored |
+| `authorization-client.json` | The CLI OAuth client ([`spec/authorization.md`](../authorization.md#m9-the-oauth-client-cli), M9): challenge parsing, metadata URLs, PKCE, client ID metadata documents, resource validation and redaction | Specification-authored |
+| `http.json` | The Streamable HTTP profile ([`spec/http.md`](../http.md#conformance), H1 to H6): headers, `GET` → 405, Host and Origin checks, the body cap and `instances` | Specification-authored |
+| `plugin-manifest.json` | The shared plugin manifest ([`spec/plugin-manifest.md`](../plugin-manifest.md#conformance)): fragments against the core, the rules that need files, `mutation` and renaming | Specification-authored |
 | `output-schema.json` | The CommandResult envelope a command tool advertises as its top-level `outputSchema` ([`spec/command-metadata.md`](../command-metadata.md#structured-results)): which `data` schemas keep their definitions, and a `"$ref": "#"` naming `data` retargeted to `#/properties/data` | Legacy reference-generated (`generate-output-schema.mjs`) |
 
 ## Authored vs. generated vectors
@@ -39,8 +43,9 @@ Every vector file in `spec/vectors/` falls into one of three categories, enforce
    TypeScript, Python, Rust or C++ cannot silently redefine the contract. Every new vector file
    (`error-codes.json`, `recovery.json`, `dispatch.json`, `execution-controls.json`, `app-calls.json`,
    `tool-strategies.json`, `mcp-resources.json`, `output-budgets.json`, `journal-seams.json`,
-   `idempotency.json`, `streaming.json`, `contract-advertisement.json`, and
-   `spec/protocol-conformance.json` / `spec/http.json` beside their spec pages) **MUST** be specification-authored.
+   `idempotency.json`, `streaming.json`, `contract-advertisement.json`, `http.json`,
+   `authorization.json`, `authorization-client.json`, `plugin-manifest.json`, and
+   `spec/protocol-conformance.json` beside its spec page) **MUST** be specification-authored.
 2. **Format-generated (permitted only when hand computation is infeasible).** Allowed strictly for
    vectors whose expected outputs are deterministic cryptographic digests or exact byte/code-unit
    padding derived from documented wire formulas rather than engine verdicts:
@@ -55,11 +60,20 @@ Every vector file in `spec/vectors/` falls into one of three categories, enforce
 
 ## Contract
 
-- Every language loads every file in its test suite and requires matching results under each file's
-  comparison rules. Validation sibling issues and field lists compare without order, preserving
-  duplicates and omitted lists; suggestions follow actual details. Where a
-  language does not load a file yet, the entry is tracked in the
-  [parity closure plan](../../docs/features/complete/parity-closure/parity-closure.plan.md):
+- **What a language loads.** Every core file, and every file of each profile the language claims
+  in its [capability manifest](../capabilities/README.md), wholly or in part; a file whose registry
+  entry names the capabilities it exercises is not required where all of them are `na`. The
+  [registry](../registry.md#loading-the-vectors) says which owner each file has, and
+  `alfred parity` checks the rule; a file of a profile a language does not claim is not a gap.
+  Each loaded file requires matching results under its comparison rules. Validation sibling
+  issues and field lists compare without order, preserving duplicates and omitted lists;
+  suggestions follow actual details.
+- **The core alone.** An implementation that does not claim a profile runs the core's
+  `dispatch.json` and `tool-strategies.json` with that profile's setup left out
+  ([registry](../registry.md#running-the-core-alone)) and gets the same results.
+- The files every language loads, and where (the profile files' loaders are on their pages:
+  [`authorization.md`](../authorization.md#implementation-status), [`http.md`](../http.md#conformance),
+  [`plugin-manifest.md`](../plugin-manifest.md#implementation-status)):
 
   | Language | `pipeline-variables.json` | `batch-controls.json` | `execution-controls.json` | `validation.json` | `error-codes.json` | `recovery.json` | `dispatch.json` | `approval-tokens.json` | `journal-context-cap.json` | `approver-client.json` | `tool-strategies.json` | `mcp-resources.json` | `output-budgets.json` | `app-calls.json` | `output-schema.json` | `journal-seams.json` | `idempotency.json` | `human-relay.json` | `streaming.json` | `contract-advertisement.json` |
   | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -84,17 +98,6 @@ Every vector file in `spec/vectors/` falls into one of three categories, enforce
   Python ([#2955](https://github.com/lushly-dev/afd/issues/2955)), Rust
   ([#2956](https://github.com/lushly-dev/afd/issues/2956)) and C++
   ([#2957](https://github.com/lushly-dev/afd/issues/2957)) left it with their implementations.
-- A vector file joins this directory once all four languages load it, because `alfred parity`
-  fails on any file here that a language does not load. Until then it sits in `spec/` next to the
-  page it pins: [`authorization.json`](../authorization.json), for MCP authorization, the principal
-  binding of [#532](https://github.com/lushly-dev/afd/issues/532) and the relay input digest
-  ([`authorization.md`](../authorization.md#conformance)), is loaded by Rust so far, every case
-  (`packages/rust/tests/authorization_cases.rs`, Umbel phase 5 step 0b, with the `server-auth`
-  feature), and by TypeScript and Python for its `principalBindings` section only (step 0c); C++,
-  which has no HTTP server, never will, so it stays beside this directory. [`http.json`](../http.json),
-  for the Streamable HTTP profile ([`http.md`](../http.md), H1–H6), sits beside `http.md` for the
-  same reason and is loaded by TypeScript (`packages/server/src/http-vectors.test.ts`), Python
-  (`python/tests/test_http_vectors.py`), and Rust (`packages/rust/tests/http_vectors.rs`).
 
 ### `dispatch.json`
 
@@ -104,7 +107,8 @@ Single-command dispatch order ([`spec/dispatch.md`](../dispatch.md)). `setup` de
 registry with two outer/inner observer middleware layers (`mw1`, `mw2`), optionally attaches the
 approval middleware (`withApprovalMiddleware`), declared context fields (`withContextFields`), or a
 throwing `mw1` (`middleware: "throw"`), and runs one `registry` call or one `mcp` `afd-call` (with
-confirmations enforced).
+confirmations enforced, which is the `confirmations` profile's setup: a core-only run leaves it off,
+and the contexts setup, as [the registry](../registry.md#running-the-core-alone) says).
 
 `expect` pins `success`, `code`, `retryable` and `message` (when specified), `data`, the exact
 `hooks` sequence (`mw1:before`, `mw2:before`, `handler`, `mw2:after`, `mw1:after`), the `stamped`

@@ -50,7 +50,7 @@ struct Cases {
 
 impl Cases {
     fn load() -> Self {
-        let file = spec("plugin-manifest.json");
+        let file = spec("vectors/plugin-manifest.json");
         assert_eq!(
             file["core"], CORE,
             "the cases are written against core version 1"

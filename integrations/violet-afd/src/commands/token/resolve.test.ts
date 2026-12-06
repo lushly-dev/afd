@@ -7,7 +7,7 @@ import { tokenOverrideCommand } from './override.js';
 import { tokensResolveCommand } from './resolve.js';
 import { tokenSubtractCommand } from './subtract.js';
 
-describe('tokens.resolve command', () => {
+describe('violet-token-resolve command', () => {
 	let db: ReturnType<typeof createMemoryDatabase>;
 	let context: CommandContext;
 
@@ -157,7 +157,7 @@ describe('tokens.resolve command', () => {
 	});
 
 	describe('inheritance cycles', () => {
-		/** Store a copy operation directly, bypassing token.copy's validation */
+		/** Store a copy operation directly, bypassing violet-token-copy's validation */
 		const storeCopy = async (
 			nodeId: string,
 			fromNode: string,
@@ -280,7 +280,7 @@ describe('tokens.resolve command', () => {
 		});
 	});
 
-	it('strips sibling metadata.owner and metadata.deprecatedBy in bound tokens.resolve even with includeLineage=false', async () => {
+	it('strips sibling metadata.owner and metadata.deprecatedBy in bound violet-token-resolve even with includeLineage=false', async () => {
 		const { initializeCore, registry } = await import('../../index.js');
 		initializeCore();
 		const localDb = createMemoryDatabase();
@@ -289,11 +289,19 @@ describe('tokens.resolve command', () => {
 			actor: 'root',
 			scope: { key: 'root', node: null, scopes: ['*'] },
 		};
-		await registry.execute('node.create', { id: 'base', name: 'Base' }, rootCtx);
-		await registry.execute('node.create', { id: 'client-a', name: 'A', parentId: 'base' }, rootCtx);
-		await registry.execute('node.create', { id: 'client-b', name: 'B', parentId: 'base' }, rootCtx);
+		await registry.execute('violet-node-create', { id: 'base', name: 'Base' }, rootCtx);
 		await registry.execute(
-			'token.add',
+			'violet-node-create',
+			{ id: 'client-a', name: 'A', parentId: 'base' },
+			rootCtx,
+		);
+		await registry.execute(
+			'violet-node-create',
+			{ id: 'client-b', name: 'B', parentId: 'base' },
+			rootCtx,
+		);
+		await registry.execute(
+			'violet-token-add',
 			{
 				nodeId: 'client-b',
 				tokenId: 'color.b.secret',
@@ -303,7 +311,7 @@ describe('tokens.resolve command', () => {
 			rootCtx,
 		);
 		await registry.execute(
-			'token.copy',
+			'violet-token-copy',
 			{
 				nodeId: 'client-a',
 				tokenId: 'color.b.secret',
@@ -320,7 +328,7 @@ describe('tokens.resolve command', () => {
 		};
 		for (const includeLineage of [false, true]) {
 			const res = await registry.execute(
-				'tokens.resolve',
+				'violet-token-resolve',
 				{ nodeId: 'client-a', includeLineage },
 				boundCtx,
 			);
@@ -332,7 +340,7 @@ describe('tokens.resolve command', () => {
 		}
 	});
 
-	it('still strips sibling metadata.owner and metadata.deprecatedBy after token.override on a copied token', async () => {
+	it('still strips sibling metadata.owner and metadata.deprecatedBy after violet-token-override on a copied token', async () => {
 		const { initializeCore, registry } = await import('../../index.js');
 		initializeCore();
 		const localDb = createMemoryDatabase();
@@ -341,11 +349,19 @@ describe('tokens.resolve command', () => {
 			actor: 'root',
 			scope: { key: 'root', node: null, scopes: ['*'] },
 		};
-		await registry.execute('node.create', { id: 'base', name: 'Base' }, rootCtx);
-		await registry.execute('node.create', { id: 'client-a', name: 'A', parentId: 'base' }, rootCtx);
-		await registry.execute('node.create', { id: 'client-b', name: 'B', parentId: 'base' }, rootCtx);
+		await registry.execute('violet-node-create', { id: 'base', name: 'Base' }, rootCtx);
 		await registry.execute(
-			'token.add',
+			'violet-node-create',
+			{ id: 'client-a', name: 'A', parentId: 'base' },
+			rootCtx,
+		);
+		await registry.execute(
+			'violet-node-create',
+			{ id: 'client-b', name: 'B', parentId: 'base' },
+			rootCtx,
+		);
+		await registry.execute(
+			'violet-token-add',
 			{
 				nodeId: 'client-b',
 				tokenId: 'color.b.secret',
@@ -355,7 +371,7 @@ describe('tokens.resolve command', () => {
 			rootCtx,
 		);
 		await registry.execute(
-			'token.copy',
+			'violet-token-copy',
 			{
 				nodeId: 'client-a',
 				tokenId: 'color.b.secret',
@@ -371,7 +387,7 @@ describe('tokens.resolve command', () => {
 			scope: { key: 'key-a', node: 'client-a', scopes: ['read', 'write'] },
 		};
 		const overridden = await registry.execute(
-			'token.override',
+			'violet-token-override',
 			{ nodeId: 'client-a', tokenId: 'color.a.borrowed', value: '#112233' },
 			boundCtx,
 		);
@@ -379,7 +395,7 @@ describe('tokens.resolve command', () => {
 
 		for (const includeLineage of [false, true]) {
 			const res = await registry.execute(
-				'tokens.resolve',
+				'violet-token-resolve',
 				{ nodeId: 'client-a', includeLineage },
 				boundCtx,
 			);

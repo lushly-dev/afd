@@ -1,0 +1,11 @@
+{
+	"stories": ["src/*.stories.ts"],
+	"preview": ".storybook/preview.ts",
+	"manifest": "./custom-elements.json",
+	"guides": ["src/*.guide.json"],
+	"contract": {
+		"state": {
+			"error": ["s-not-announced"]
+		}
+	}
+}

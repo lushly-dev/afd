@@ -1,8 +1,8 @@
 /**
  * @fileoverview Token ids that cannot become safe CSS names are refused where they
- * enter (token.add, token.override, token.copy, import.json, import.tree,
- * import.validate), and stores holding legacy ids still fail closed at CSS/SCSS
- * and export.tree while allowing removal or copy-rename (#1957)
+ * enter (violet-token-add, violet-token-override, violet-token-copy, violet-import-json, violet-import-tree,
+ * violet-import-validate), and stores holding legacy ids still fail closed at CSS/SCSS
+ * and violet-export-tree while allowing removal or copy-rename (#1957)
  */
 
 import { createMemoryDatabase, initializeExport } from '@lushly-dev/violet-core/engine';
@@ -41,7 +41,7 @@ describe('unsafe token ids (#1957)', () => {
 
 	describe('on write', () => {
 		it.each([EVIL_ID, 'color bg', 'color.$bad', '.leading', 'trailing.', 'double..dot'])(
-			'token.add refuses %j with VALIDATION_ERROR and a suggestion',
+			'violet-token-add refuses %j with VALIDATION_ERROR and a suggestion',
 			async (tokenId) => {
 				const result = await tokenAddCommand.handler(
 					{ nodeId: 'base', tokenId, value: '#ffffff' },
@@ -56,7 +56,7 @@ describe('unsafe token ids (#1957)', () => {
 			},
 		);
 
-		it('token.override refuses an unsafe token id with VALIDATION_ERROR and a suggestion', async () => {
+		it('violet-token-override refuses an unsafe token id with VALIDATION_ERROR and a suggestion', async () => {
 			const result = await tokenOverrideCommand.handler(
 				{ nodeId: 'dark', tokenId: EVIL_ID, value: '#000000' },
 				context,
@@ -67,7 +67,7 @@ describe('unsafe token ids (#1957)', () => {
 			expect(await context.db.getOperations('dark')).toEqual([]);
 		});
 
-		it('token.copy refuses an unsafe target id (tokenId or asTokenId)', async () => {
+		it('violet-token-copy refuses an unsafe target id (tokenId or asTokenId)', async () => {
 			const renamed = await tokenCopyCommand.handler(
 				{ nodeId: 'dark', fromNode: 'base', tokenId: 'color.page', asTokenId: EVIL_ID },
 				context,
@@ -95,7 +95,7 @@ describe('unsafe token ids (#1957)', () => {
 	});
 
 	describe('on import', () => {
-		it('import.json refuses the whole file with VALIDATION_ERROR and writes nothing', async () => {
+		it('violet-import-json refuses the whole file with VALIDATION_ERROR and writes nothing', async () => {
 			const result = await importJsonCommand.handler(
 				{
 					targetNode: 'dark',
@@ -113,7 +113,7 @@ describe('unsafe token ids (#1957)', () => {
 			expect(await context.db.getOperations('dark')).toEqual([]);
 		});
 
-		it('import.json with tiers: true refuses a top-level __proto__ group and writes nothing', async () => {
+		it('violet-import-json with tiers: true refuses a top-level __proto__ group and writes nothing', async () => {
 			const content =
 				'{"__proto__": {"polluted": {"$value": "#ffffff"}}, "global": {"color": {"ok": {"$value": "#000000"}}}}';
 			const result = await importJsonCommand.handler(
@@ -126,7 +126,7 @@ describe('unsafe token ids (#1957)', () => {
 			expect(await context.db.getOperations('dark')).toEqual([]);
 		});
 
-		it('import.json fails closed when a legacy Database adapter lacks appendOperation', async () => {
+		it('violet-import-json fails closed when a legacy Database adapter lacks appendOperation', async () => {
 			const baseDb = createMemoryDatabase();
 			const legacyDb = Object.create(baseDb);
 			legacyDb.appendOperation = undefined;
@@ -146,7 +146,7 @@ describe('unsafe token ids (#1957)', () => {
 			expect(result.error?.suggestion).toContain('appendOperation');
 		});
 
-		it('import.tree refuses untrusted files before creating any node', async () => {
+		it('violet-import-tree refuses untrusted files before creating any node', async () => {
 			const db = createMemoryDatabase();
 			const result = await importTreeCommand.handler(
 				{
@@ -173,7 +173,7 @@ describe('unsafe token ids (#1957)', () => {
 			expect(await db.listNodes()).toEqual([]);
 		});
 
-		it('import.tree with tiers: true refuses a top-level __proto__ group before creating any node', async () => {
+		it('violet-import-tree with tiers: true refuses a top-level __proto__ group before creating any node', async () => {
 			const db = createMemoryDatabase();
 			const result = await importTreeCommand.handler(
 				{
@@ -193,7 +193,7 @@ describe('unsafe token ids (#1957)', () => {
 			expect(await db.listNodes()).toEqual([]);
 		});
 
-		it('import.validate reports unsafe token ids as errors', async () => {
+		it('violet-import-validate reports unsafe token ids as errors', async () => {
 			const result = await importValidateCommand.handler(
 				{
 					targetNode: 'dark',
@@ -259,13 +259,13 @@ describe('unsafe token ids (#1957)', () => {
 			},
 		);
 
-		it('refuses export.tree so it never writes files import.tree would reject', async () => {
+		it('refuses violet-export-tree so it never writes files violet-import-tree would reject', async () => {
 			const result = await exportTreeCommand.handler({}, context);
 			expect(result.success).toBe(false);
 			expect(result.error?.code).toBe('OPERATION_NOT_ALLOWED');
 			expect(result.error?.message).toContain(EVIL_ID);
-			expect(result.error?.suggestion).toContain('token.copy');
-			expect(result.error?.suggestion).toContain('token.remove');
+			expect(result.error?.suggestion).toContain('violet-token-copy');
+			expect(result.error?.suggestion).toContain('violet-token-remove');
 		});
 
 		it('allows inspecting, copying to a safe id, and removing the legacy operation', async () => {

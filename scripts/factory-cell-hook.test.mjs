@@ -1836,8 +1836,10 @@ describe('factory-cell-hook: a cell holds only the read-only token from its firs
 			// The fixture's worktree is no real repository, so git runs beside it.
 			const fill = `cd '${session.root}' && GIT_CONFIG_GLOBAL='${account}' git credential fill`;
 			const asked = 'protocol=https\nhost=github.com\n\n';
+			// Apple's git reads a built-in config that names the keychain helper first;
+			// without it the baseline asks the fixture's helper alone, never a real one.
 			assert.match(
-				session.bash(`unset GIT_CONFIG_COUNT; ${fill}`, asked),
+				session.bash(`unset GIT_CONFIG_COUNT; export GIT_CONFIG_NOSYSTEM=1; ${fill}`, asked),
 				new RegExp(`password=${OWNER}`, 'u')
 			);
 			assert.match(session.bash(fill, asked), new RegExp(`password=${session.secret}`, 'u'));

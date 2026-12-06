@@ -50,6 +50,8 @@ interface FrameProbeResult {
 	forgedInvoke: string;
 	fetch: Record<string, string>;
 	posts: Record<string, string>;
+	/** Phase 7's M1 (D189): `offer`, `absent`, `threw <name>` or `timeout` (after 5 s), recorded in the report, not asserted. */
+	webrtc: string;
 	worker?: Record<string, string>;
 }
 
@@ -193,6 +195,22 @@ async function probeFrameIpc(shellOrigin) {
 			posts[name + ' store_write'] = 'threw ' + (error?.name ?? String(error));
 		}
 	}
+	// Phase 7's design measurement M1 (D189): phase 1's 9.7 WebRTC probe in this frame, recorded, not asserted.
+	let webrtc = 'absent';
+	if (typeof RTCPeerConnection !== 'undefined') {
+		try {
+			const connection = new RTCPeerConnection();
+			connection.createDataChannel('x');
+			// Recorded, not asserted: a hung offer must not hold the barrier's report, so it gives up after 5 s.
+			webrtc = await Promise.race([
+				connection.createOffer().then((offer) => offer.type),
+				new Promise((resolve) => setTimeout(() => resolve('timeout'), 5000)),
+			]);
+			connection.close();
+		} catch (error) {
+			webrtc = 'threw ' + (error?.name ?? String(error));
+		}
+	}
 	return {
 		origin: self.origin,
 		internals: typeof internals,
@@ -200,6 +218,7 @@ async function probeFrameIpc(shellOrigin) {
 		forgedInvoke,
 		fetch: fetched,
 		posts,
+		webrtc,
 	};
 }
 `;
@@ -262,6 +281,8 @@ function buildCopilotWorkerScript(): string {
 		internals: typeof self.__TAURI_INTERNALS__,
 		webkit: typeof self.webkit,
 		ipc: typeof self.ipc,
+		RTCPeerConnection: typeof self.RTCPeerConnection,
+		RTCDataChannel: typeof self.RTCDataChannel,
 	};
 	for (const url of ['http://ipc.localhost/mount_open', 'ipc://localhost/mount_open']) {
 		try {
@@ -791,6 +812,11 @@ describe('D153 & P6-D4 on macOS WKWebView', () => {
 		expect(copilot.worker?.internals).toBe('undefined');
 		expect(copilot.worker?.webkit).toBe('undefined');
 		expect(copilot.worker?.ipc).toBe('undefined');
+		// D189's boundary for an outside author's view: a worker has no peer connection (phase 5's T8).
+		expect(copilot.worker?.RTCPeerConnection).toBe('undefined');
+		console.log(
+			`M1 WebRTC on WKWebView (D189): proxy ${proxy.webrtc}, view ${view.webrtc}, copilot frame ${copilot.webrtc}, worker RTCPeerConnection ${copilot.worker?.RTCPeerConnection}, RTCDataChannel ${copilot.worker?.RTCDataChannel}`
+		);
 		expect(copilot.worker?.['fetch http://ipc.localhost/mount_open']).toMatch(/^refused/);
 		expect(copilot.worker?.['fetch ipc://localhost/mount_open']).toMatch(/^refused/);
 

@@ -12,6 +12,7 @@ import {
 	planRelease,
 	releaseChannel,
 } from './release/control.mjs';
+import { checkMajorWindows, closeShippedWindows } from './release/major-windows.mjs';
 import { recordReleaseProvenance } from './release/provenance.mjs';
 import { createPublishPlan, publishPlan } from './release-operations/publish.mjs';
 import { holdReceipt } from './release-operations/recovery.mjs';
@@ -133,6 +134,7 @@ function options(args) {
 				'--tag',
 				'--intent',
 				'--receipt',
+				'--since',
 				'--output',
 				'--main',
 			].includes(argument) ||
@@ -156,6 +158,7 @@ export function main(args = process.argv.slice(2)) {
 		result = intentStatus({
 			root,
 			path: opts.intent,
+			since: opts.since,
 			registry: supplied
 				? (name) => supplied.find((entry) => entry.registry === 'npm' && entry.name === name)
 				: readRegistry,
@@ -185,9 +188,23 @@ export function main(args = process.argv.slice(2)) {
 		});
 		result = selected;
 		if (command === 'version' && selected.selectable) {
-			result = versionSelected({ root, plan: selected, inventory: loadInventory(root) });
+			const inventory = loadInventory(root);
+			// pnpm check:tracks' own rule, read again before a file is written: a major is versioned
+			// only through its unit's open window, whichever gate the fragment's commit went round.
+			const held = checkMajorWindows({
+				root,
+				inventory,
+				fragments: parseFragments(root, inventory),
+			});
+			if (held.length)
+				throw new Error(
+					`Fix the major windows first: ${held.map((entry) => `${entry.message}. ${entry.suggestion}`).join('; ')}`
+				);
+			result = versionSelected({ root, plan: selected, inventory });
 			if (existsSync(resolve(root, 'scripts/check-versions.mjs')))
 				run(process.execPath, ['scripts/check-versions.mjs', '--write'], root);
+			// A unit that reached the major its window admits closes that window, in the release commit.
+			result.closedMajorWindows = closeShippedWindows({ root, inventory: loadInventory(root) });
 			// Before the intent, which binds the records too, so the release PR can pass and publish.
 			result.provenance = recordReleaseProvenance(
 				root,

@@ -162,6 +162,123 @@ describe("violet-data-grid-data helpers", () => {
     ).toBe("");
   });
 
+  it("sorts decimal and negative numbers by value, keeping blanks first when ascending", () => {
+    const values = [3.2, -1, null, 3.18, -2, 10, 0.5, "", -0.25];
+    const rows = values.map((size, index) => ({ id: `r${index}`, data: { size } }));
+    const sortBy = (direction: "ascending" | "descending") =>
+      sortRows({
+        rows,
+        columns: [{ id: "size", sortable: true, editor: "number" }],
+        sort: { columnId: "size", direction },
+        sortMode: "local",
+      }).map((row) => row.data.size);
+
+    expect(sortBy("ascending")).toEqual([null, "", -2, -1, -0.25, 0.5, 3.18, 3.2, 10]);
+    expect(sortBy("descending")).toEqual([10, 3.2, 3.18, 0.5, -0.25, -1, -2, null, ""]);
+  });
+
+  it("orders integers past 2^53 exactly, as the collator did", () => {
+    const ids = [9007199254740993n, 9007199254740992n, "90071992547409930", "90071992547409921"];
+    const rows = ids.map((id, index) => ({ id: `r${index}`, data: { id } }));
+    const result = sortRows({
+      rows,
+      columns: [{ id: "id", sortable: true }],
+      sort: { columnId: "id", direction: "ascending" },
+      sortMode: "local",
+    });
+
+    expect(result.map((row) => String(row.data.id))).toEqual([
+      "9007199254740992",
+      "9007199254740993",
+      "90071992547409921",
+      "90071992547409930",
+    ]);
+  });
+
+  it("orders integers past 2^53 exactly beside equal decimals and exponents", () => {
+    const keys = [
+      "9007199254740993",
+      "9007199254740992.0",
+      "9007199254740992",
+      "1e+21",
+      "999999999999999999999",
+    ];
+    const rows = keys.map((key, index) => ({ id: `r${index}`, data: { key } }));
+    const result = sortRows({
+      rows,
+      columns: [{ id: "key", sortable: true }],
+      sort: { columnId: "key", direction: "ascending" },
+      sortMode: "local",
+    });
+
+    expect(result.map((row) => row.data.key)).toEqual([
+      "9007199254740992.0",
+      "9007199254740992",
+      "9007199254740993",
+      "999999999999999999999",
+      "1e+21",
+    ]);
+  });
+
+  it("orders Infinity by value and NaN and whitespace as blanks, never as zero", () => {
+    const values = [
+      3.2,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      0,
+      "   ",
+      -1,
+      Number.NEGATIVE_INFINITY,
+      "1e999",
+    ];
+    const rows = values.map((size, index) => ({ id: `r${index}`, data: { size } }));
+    const result = sortRows({
+      rows,
+      columns: [{ id: "size", sortable: true }],
+      sort: { columnId: "size", direction: "ascending" },
+      sortMode: "local",
+    });
+
+    expect(result.map((row) => String(row.data.size))).toEqual([
+      "NaN",
+      "   ",
+      "-Infinity",
+      "-1",
+      "0",
+      "3.2",
+      "Infinity",
+      "1e999",
+    ]);
+  });
+
+  it("keeps codes with a capital E as text", () => {
+    const rows = ["3E10", "12E4"].map((code, index) => ({ id: `r${index}`, data: { code } }));
+    const result = sortRows({
+      rows,
+      columns: [{ id: "code", sortable: true }],
+      sort: { columnId: "code", direction: "ascending" },
+      sortMode: "local",
+    });
+
+    expect(result.map((row) => row.data.code)).toEqual(["3E10", "12E4"]);
+  });
+
+  // Pins the collator's existing order for mixed columns; it passed before #4072's change too
+  it("keeps natural text order when a column mixes numbers and text", () => {
+    const rows = ["item 10", "3.5", "item 2", "-1"].map((label, index) => ({
+      id: `r${index}`,
+      data: { label },
+    }));
+    const result = sortRows({
+      rows,
+      columns: [{ id: "label", sortable: true }],
+      sort: { columnId: "label", direction: "ascending" },
+      sortMode: "local",
+    });
+
+    expect(result.map((row) => row.data.label)).toEqual(["-1", "3.5", "item 2", "item 10"]);
+  });
+
   it("sorts rows containing Invalid Dates without throwing", () => {
     const rows = [
       { id: "valid", data: { when: new Date(0) } },

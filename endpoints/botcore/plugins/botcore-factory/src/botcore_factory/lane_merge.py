@@ -310,8 +310,9 @@ class Merging(Advancing):
             raise LaneTrouble(
                 f"Preparing the review slot at {entry['base']} for the body check failed: {exc}"
             ) from exc
+        node = self.base_node_path(checkout, f"checking the pull request body of {entry['branch']}")
         try:
-            done = run_body_check(self.world.processes, command, body, checkout)
+            done = run_body_check(self.world.processes, command, body, checkout, node_path=node)
         except WorldError as exc:
             raise LaneTrouble(
                 f"Checking the pull request body of {entry['branch']} failed: {exc}"

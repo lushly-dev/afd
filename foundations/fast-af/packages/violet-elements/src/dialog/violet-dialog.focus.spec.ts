@@ -96,3 +96,206 @@ describe("closed violet-dialog focus", () => {
     });
   }
 });
+
+describe("violet-dialog returnFocusTo (#3976)", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  async function openFromIntermediate() {
+    const parts = await fixture();
+    const invoker = document.createElement("button");
+    invoker.textContent = "Invoker";
+    document.body.prepend(invoker);
+    // An asynchronous open: focus moved off the invoker before the dialog showed.
+    parts.before.focus();
+    parts.dialog.returnFocusTo = invoker;
+    parts.dialog.show();
+    await settle();
+    parts.input.focus();
+    return { ...parts, invoker };
+  }
+
+  it("focuses returnFocusTo on hide() with no stop on the recorded control", async () => {
+    const { dialog, before, invoker } = await openFromIntermediate();
+    const seen: Element[] = [];
+    const record = (event: FocusEvent) => seen.push(event.target as Element);
+    document.addEventListener("focusin", record);
+
+    dialog.hide();
+    // Synchronous: the move happens in the same task as the native close.
+    expect(document.activeElement).toBe(invoker);
+    await settle();
+    document.removeEventListener("focusin", record);
+
+    expect(document.activeElement).toBe(invoker);
+    expect(seen.at(-1)).toBe(invoker);
+    expect(seen.filter((target) => target === invoker)).toHaveLength(1);
+    expect(seen).not.toContain(before);
+  });
+
+  it("focuses returnFocusTo when Escape closes the dialog", async () => {
+    const { invoker } = await openFromIntermediate();
+    await userEvent.keyboard("{Escape}");
+    await settle();
+    expect(document.activeElement).toBe(invoker);
+  });
+
+  it("still focuses a returnFocusTo set after the dialog opened", async () => {
+    const { dialog, before, invoker } = await openFromIntermediate();
+    dialog.returnFocusTo = null;
+    dialog.hide();
+    await settle();
+    expect(document.activeElement).toBe(before);
+
+    before.focus();
+    dialog.show();
+    await settle();
+    dialog.returnFocusTo = invoker;
+    dialog.hide();
+    // The close the dialog makes moves focus in the same task.
+    expect(document.activeElement).toBe(invoker);
+    await settle();
+    expect(document.activeElement).toBe(invoker);
+  });
+
+  it("falls back to the recorded control when returnFocusTo is disconnected", async () => {
+    const { dialog, before, invoker } = await openFromIntermediate();
+    invoker.remove();
+    dialog.hide();
+    await settle();
+    expect(document.activeElement).toBe(before);
+  });
+});
+
+describe("violet-dialog returnFocusTo on every close path (#3976)", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  async function open(type = "modal", setBeforeOpen = true) {
+    const parts = await fixture(type);
+    const invoker = document.createElement("button");
+    invoker.textContent = "Invoker";
+    document.body.prepend(invoker);
+    parts.before.focus();
+    if (setBeforeOpen) {
+      parts.dialog.returnFocusTo = invoker;
+    }
+    parts.dialog.show();
+    await settle();
+    parts.input.focus();
+    const seen: Element[] = [];
+    const record = (event: FocusEvent) => seen.push(event.target as Element);
+    document.addEventListener("focusin", record);
+    const stop = () => document.removeEventListener("focusin", record);
+    return { ...parts, invoker, seen, stop };
+  }
+
+  async function expectReturned(parts: Awaited<ReturnType<typeof open>>) {
+    await settle();
+    parts.stop();
+    expect(parts.native.open).toBe(false);
+    expect(document.activeElement).toBe(parts.invoker);
+    expect(parts.seen).not.toContain(parts.before);
+    expect(parts.seen.filter((target) => target === parts.invoker)).toHaveLength(1);
+  }
+
+  it("open = false", async () => {
+    const parts = await open();
+    parts.dialog.open = false;
+    await expectReturned(parts);
+  });
+
+  it("the close button", async () => {
+    const parts = await open();
+    const close = parts.dialog.shadowRoot!.querySelector<HTMLElement>(".close-button")!;
+    await userEvent.click(close);
+    await expectReturned(parts);
+  });
+
+  it("type alert", async () => {
+    const parts = await open("alert");
+    parts.dialog.hide();
+    await expectReturned(parts);
+  });
+
+  for (const type of ["modal", "non-modal"]) {
+    it(`a ${type} closed by the native dialog's close()`, async () => {
+      const parts = await open(type);
+      parts.native.close();
+      await expectReturned(parts);
+      expect(parts.dialog.open).toBe(false);
+    });
+  }
+
+  it("a native close() with returnFocusTo set after opening still lands on it", async () => {
+    const parts = await open("modal", false);
+    parts.dialog.returnFocusTo = parts.invoker;
+    parts.native.close();
+    await settle();
+    parts.stop();
+    expect(document.activeElement).toBe(parts.invoker);
+  });
+
+  it("a non-modal light dismiss on empty page returns focus", async () => {
+    const parts = await open("non-modal");
+    await userEvent.click(document.body, { position: { x: 2, y: 2 } });
+    await settle();
+    parts.stop();
+    expect(parts.native.open).toBe(false);
+    expect(document.activeElement).toBe(parts.invoker);
+  });
+
+  it("a non-modal light dismiss by clicking another control leaves focus on that control", async () => {
+    const parts = await open("non-modal");
+    await userEvent.click(parts.after);
+    await settle();
+    parts.stop();
+    expect(parts.native.open).toBe(false);
+    expect(document.activeElement).toBe(parts.after);
+  });
+
+  it("a non-modal light dismiss by clicking the recorded control leaves focus there", async () => {
+    const parts = await open("non-modal");
+    await userEvent.click(parts.before);
+    await settle();
+    parts.stop();
+    expect(parts.native.open).toBe(false);
+    expect(document.activeElement).toBe(parts.before);
+  });
+
+  it("hide() while focus is on another control outside a non-modal dialog leaves it there", async () => {
+    const parts = await open("non-modal");
+    parts.after.focus();
+    parts.dialog.hide();
+    await settle();
+    parts.stop();
+    expect(parts.native.open).toBe(false);
+    expect(document.activeElement).toBe(parts.after);
+  });
+
+  it("ignores a close event left over from an opening that hide() then show() replaced", async () => {
+    const parts = await open("non-modal");
+    parts.dialog.hide();
+    parts.dialog.show();
+    parts.input.focus();
+    await settle();
+    parts.stop();
+    expect(parts.native.open).toBe(true);
+    expect(parts.dialog.open).toBe(true);
+    expect(document.activeElement).toBe(parts.input);
+    parts.dialog.hide();
+    await settle();
+    expect(document.activeElement).toBe(parts.invoker);
+  });
+
+  it("restores focus before open-change, so a listener that moves focus wins", async () => {
+    const parts = await open("modal");
+    parts.dialog.addEventListener("open-change", () => parts.after.focus());
+    parts.native.close();
+    await settle();
+    parts.stop();
+    expect(document.activeElement).toBe(parts.after);
+  });
+});

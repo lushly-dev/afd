@@ -1,0 +1,21 @@
+{
+	"measured": "2026-12-05",
+	"method": "renderer/ built with Vite 8.3.5 (minify true, format es) at main 90cf30c7; @remote-dom/core 1.12.1 built with esbuild 0.28.2 --bundle --minify; gzip -9",
+	"bytes": {
+		"renderer core (renderer.ts with allow.json for 11 elements, plus frame-core.ts)": {
+			"minified": 4036,
+			"gzip": 1734
+		},
+		"kit chunk (11 Violet elements of KIT_ELEMENT_NAMES_V1 with FAST)": {
+			"minified": 146004,
+			"gzip": 33310
+		},
+		"author shim (shim.ts, bundled into a draft)": { "minified": 1028, "gzip": 578 },
+		"@remote-dom/core 1.12.1 DOMRemoteReceiver": { "minified": 5872, "gzip": 2402 },
+		"@remote-dom/core 1.12.1 RemoteMutationObserver": { "minified": 2440, "gzip": 1129 },
+		"@remote-dom/core 1.12.1 worker DOM polyfill with remote elements": {
+			"minified": 47077,
+			"gzip": 15759
+		}
+	}
+}

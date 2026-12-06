@@ -1,8 +1,9 @@
 import { MemoryDatabase } from '@lushly-dev/violet-core/engine';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { compareNodesCommand } from '../analyze/compare.js';
+import { registerNodeCommands } from '../node/index.js';
 import type { CommandContext } from '../registry.js';
 import { registry } from '../registry.js';
+import { registerTokenCommands } from '../token/index.js';
 import {
 	DocsGenerateInputSchema,
 	DocsGenerateOutputSchema,
@@ -10,7 +11,7 @@ import {
 	registerDocsCommand,
 } from './generator.js';
 
-describe('docs.generate command', () => {
+describe('violet-docs-generate command', () => {
 	let context: CommandContext;
 
 	beforeAll(() => {
@@ -18,9 +19,12 @@ describe('docs.generate command', () => {
 		context = { db };
 
 		// Register the docs command if not already registered
-		if (!registry.get('docs.generate')) {
+		if (!registry.get('violet-docs-generate')) {
 			registerDocsCommand();
 		}
+		// Two domains, so a filter has something to keep and something to leave out
+		if (!registry.get('violet-node-create')) registerNodeCommands();
+		if (!registry.get('violet-token-resolve')) registerTokenCommands();
 	});
 
 	afterAll(() => {
@@ -29,7 +33,7 @@ describe('docs.generate command', () => {
 
 	describe('command definition', () => {
 		it('should have correct name', () => {
-			expect(docsGenerateCommand.name).toBe('docs.generate');
+			expect(docsGenerateCommand.name).toBe('violet-docs-generate');
 		});
 
 		it('should have correct category', () => {
@@ -74,7 +78,7 @@ describe('docs.generate command', () => {
 		});
 
 		it('should accept filter pattern', () => {
-			const result = DocsGenerateInputSchema.safeParse({ filter: 'node.*' });
+			const result = DocsGenerateInputSchema.safeParse({ filter: 'violet-node-*' });
 			expect(result.success).toBe(true);
 		});
 
@@ -113,7 +117,7 @@ describe('docs.generate command', () => {
 				categories: ['node'],
 				commands: [
 					{
-						name: 'node.create',
+						name: 'violet-node-create',
 						category: 'node',
 						description: 'Create a node',
 						inputSchema: { type: 'object' },
@@ -159,26 +163,26 @@ describe('docs.generate command', () => {
 
 		it('should filter commands by pattern', async () => {
 			const allResult = await docsGenerateCommand.handler({}, context);
-			const filteredResult = await docsGenerateCommand.handler({ filter: 'node.*' }, context);
+			const filteredResult = await docsGenerateCommand.handler(
+				{ filter: 'violet-node-*' },
+				context,
+			);
 
 			expect(allResult.success).toBe(true);
 			expect(filteredResult.success).toBe(true);
 			expect(filteredResult.data?.commandCount).toBeLessThan(allResult.data?.commandCount);
-			expect(filteredResult.data?.commands.every((c) => c.name.startsWith('node.'))).toBe(true);
+			const names = filteredResult.data?.commands.map((c) => c.name) ?? [];
+			expect(names).toContain('violet-node-create');
+			expect(names).not.toContain('violet-token-resolve');
+			expect(names.every((n) => n.startsWith('violet-node-'))).toBe(true);
 		});
 
-		it('should anchor the filter so node.* does not match compare.nodes', async () => {
-			// compare.nodes contains "node" followed by another character; an unanchored
-			// pattern would wrongly include it
-			if (!registry.get('compare.nodes')) {
-				registry.register(compareNodesCommand);
-			}
-			const result = await docsGenerateCommand.handler({ filter: 'node.*' }, context);
+		it('should anchor the filter so node-* does not match violet-node-create', async () => {
+			// Every name starts with violet-; an unanchored pattern would match inside the name
+			const result = await docsGenerateCommand.handler({ filter: 'node-*' }, context);
 
 			expect(result.success).toBe(true);
-			const names = result.data?.commands.map((c) => c.name) ?? [];
-			expect(names).not.toContain('compare.nodes');
-			expect(names.every((n) => n.startsWith('node.'))).toBe(true);
+			expect(result.data?.commandCount).toBe(0);
 		});
 
 		it('should treat regex metacharacters in the filter literally', async () => {

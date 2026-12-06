@@ -22,6 +22,14 @@
 //! token lookup, so two reads of an unchanged set are equal in canonical JSON.
 //! Every value written by mail or by callers sits in a part labelled
 //! `"trust": "content"`.
+//!
+//! `mail-replyset-part-preview` (the app's amendment, E2) is the same read
+//! for `mail-replyset-part-send`: given `replies`, it shows the send of those
+//! replies alone: `replies` holds only the named ones, each with its id as
+//! `reply` ([`PART_REPLY_VALUES`] values, so at most [`SHELL_PART_REPLIES`]
+//! fit), `alreadySent` the replies already sent as before, and the set's
+//! other unsent replies are not shown, since that send does not send them.
+//! `mail-replyset-preview` takes no `replies` and is unchanged.
 
 use std::sync::Arc;
 
@@ -33,7 +41,10 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 
 use super::send::unsendable;
-use super::{PREVIEW, SHOW_BUDGET, preview_fits, preview_too_large, replyset_not_found};
+use super::{
+    PART_PREVIEW, PREVIEW, SHOW_BUDGET, named_replies, part_preview_too_large, preview_fits,
+    replies_parameter, replyset_not_found,
+};
 use crate::commands::store_failure;
 use crate::engine::Engine;
 use crate::read::{
@@ -58,11 +69,13 @@ pub const SHELL_MAX_BYTES: usize = 64 * 1024;
 /// The most unsent replies whose preview fits [`SHELL_VALUES_MAX`] with none
 /// sent yet: 17.
 pub const SHELL_REPLIES: usize = (SHELL_VALUES_MAX - HEAD_VALUES) / REPLY_VALUES;
-
-/// Whether the send would send this reply (`ReplySendState::will_send`).
-fn pending(reply: &ReplyRow) -> bool {
-    reply.send_state.will_send()
-}
+/// JSON values in each reply a part send (`replies`) would send: those of
+/// [`REPLY_VALUES`] and its `reply`, the id the caller named, so the person
+/// confirming sees which replies the send names.
+pub const PART_REPLY_VALUES: usize = REPLY_VALUES + 1;
+/// The most named replies whose part preview fits [`SHELL_VALUES_MAX`] with
+/// none sent yet: 15.
+pub const SHELL_PART_REPLIES: usize = (SHELL_VALUES_MAX - HEAD_VALUES) / PART_REPLY_VALUES;
 
 fn reply_json(reply: &ReplyRow, shared_text: &str) -> Value {
     json!({
@@ -87,22 +100,34 @@ fn reply_json(reply: &ReplyRow, shared_text: &str) -> Value {
 /// The confirmation preview of a sendable reply set (D175): what a send of it
 /// now would do, in canonical, stable JSON.
 ///
-/// `replies` holds every reply the send would send, in the set's order, and
-/// `alreadySent` the recipient of every other, which [`unsendable`] has
-/// already made sure was sent and which a send never sends again.
-pub(super) fn preview_json(detail: &ReplySetDetail, account: Option<&AccountRow>) -> Value {
+/// `replies` holds every reply the send would send, in the set's order (of
+/// `named` alone when given, each with its id as `reply`), and `alreadySent` the recipient of every reply
+/// not unsent, which [`unsendable`] has already made sure was sent and which a
+/// send never sends again.
+pub(super) fn preview_json(
+    detail: &ReplySetDetail,
+    account: Option<&AccountRow>,
+    named: Option<&[i64]>,
+) -> Value {
     let shared = &detail.set.shared_text;
     let already_sent: Vec<&str> = detail
         .replies
         .iter()
-        .filter(|r| !pending(r))
+        .filter(|r| !r.send_state.will_send())
         .map(|r| r.recipient_address.as_str())
         .collect();
     let replies: Vec<Value> = detail
-        .replies
-        .iter()
-        .filter(|r| pending(r))
-        .map(|r| reply_json(r, shared))
+        .to_send(named)
+        .into_iter()
+        .map(|r| {
+            let mut row = reply_json(r, shared);
+            // A part send's rows say which replies they are; the whole
+            // set's rows stay as they were.
+            if named.is_some() {
+                row["reply"] = json!(r.id);
+            }
+            row
+        })
         .collect();
     json!({
         "replyset": {
@@ -128,8 +153,9 @@ fn refused(
     detail: &ReplySetDetail,
     account: Option<&AccountRow>,
     expected: Option<i64>,
+    named: Option<&[i64]>,
 ) -> Option<CommandError> {
-    unsendable(id, detail, account, expected).or_else(|| {
+    unsendable(id, detail, account, expected, named).or_else(|| {
         detail
             .replies
             .iter()
@@ -147,11 +173,25 @@ fn refused(
 
 struct Preview {
     engine: Arc<Engine>,
+    /// `mail-replyset-part-preview`: the send of the replies `replies`
+    /// names, which it requires. Otherwise `mail-replyset-preview`, which
+    /// reads no `replies`, as before.
+    part: bool,
 }
 
 #[async_trait]
 impl CommandHandler for Preview {
     async fn execute(&self, input: Value, context: CommandContext) -> CommandResult<Value> {
+        let mut result = self.run(input, context).await;
+        if self.part {
+            result.error = result.error.map(super::for_part);
+        }
+        result
+    }
+}
+
+impl Preview {
+    async fn run(&self, input: Value, context: CommandContext) -> CommandResult<Value> {
         let id = match required(&input, "replyset") {
             Ok(id) => id,
             Err(error) => return failure(*error),
@@ -159,6 +199,14 @@ impl CommandHandler for Preview {
         let expected_revision = match integer(&input, "revision") {
             Ok(rev) => rev,
             Err(error) => return failure(*error),
+        };
+        let named = if self.part {
+            match named_replies(&input) {
+                Ok(named) => Some(named),
+                Err(error) => return failure(*error),
+            }
+        } else {
+            None
         };
         let loaded = self.engine.with_store(|store| {
             let Some(detail) = store.replyset(id)? else {
@@ -173,14 +221,20 @@ impl CommandHandler for Preview {
             Ok(None) => return failure(replyset_not_found(id)),
             Err(error) => return failure(store_failure(&error)),
         };
-        if let Some(error) = refused(id, &detail, account.as_ref(), expected_revision) {
+        if let Some(error) = refused(
+            id,
+            &detail,
+            account.as_ref(),
+            expected_revision,
+            named.as_deref(),
+        ) {
             return failure(error);
         }
-        let result = preview_json(&detail, account.as_ref());
+        let result = preview_json(&detail, account.as_ref(), named.as_deref());
         // Never larger than `mail-replyset-show`'s, which `unsendable` has just
         // measured, so this holds for every set the send would send.
         if !fits(&result, budget(&context, SHOW_BUDGET)) || !preview_fits(&result) {
-            return failure(preview_too_large());
+            return failure(part_preview_too_large(named.as_deref()));
         }
         success(result)
     }
@@ -210,7 +264,44 @@ pub fn preview(engine: Arc<Engine>) -> CommandDefinition {
                 false,
             ),
         ],
-        Preview { engine },
+        Preview {
+            engine,
+            part: false,
+        },
+    )
+    .with_output_budget(SHOW_BUDGET, MOST_BUDGET)
+    .with_expose(read_exposure())
+}
+
+/// `mail-replyset-part-preview`: what `mail-replyset-part-send` would send
+/// now (the app's amendment, E2) — the recipient, subject and text of each
+/// reply `replies` names, each with its id, whether each text differs from
+/// the shared text and who wrote it, and the recipients already sent to — or
+/// the error that send would give. It is that send's preview in Loam, which
+/// gives both to the mail app alone (M49, A11).
+#[must_use]
+pub fn part_preview(engine: Arc<Engine>) -> CommandDefinition {
+    CommandDefinition::new(
+        PART_PREVIEW,
+        "Preview what mail-replyset-part-send would send now: the named unsent replies' recipients, subjects and texts, each with its id, its difference from the shared text and its author; fails as that send would",
+        vec![
+            parameter(
+                "replyset",
+                JsonSchemaType::Integer,
+                "The reply set, by id",
+                true,
+            ),
+            parameter(
+                "revision",
+                JsonSchemaType::Integer,
+                "Optional revision to verify against the current reply set",
+                false,
+            ),
+            replies_parameter(
+                "The unsent replies of the set to send, by id, from mail-replyset-show (1 to 50, each once)",
+            ),
+        ],
+        Preview { engine, part: true },
     )
     .with_output_budget(SHOW_BUDGET, MOST_BUDGET)
     .with_expose(read_exposure())

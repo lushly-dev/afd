@@ -15,7 +15,7 @@ fixture:
 
 steps:
   - description: Enable optional warnUneven on type-size-ramp while preserving pairWith
-    command: constraints.set
+    command: violet-constraint-set
     input:
       nodeId: studio
       merge: true
@@ -42,7 +42,7 @@ steps:
         constraintsSet: 1
 
   - description: Add a large jump (ref.type.600.size = 42px after 18px, a 2.33x step vs 1.09x for 11px->12px)
-    command: token.add
+    command: violet-token-add
     input:
       nodeId: studio
       tokenId: ref.type.600.size
@@ -54,7 +54,7 @@ steps:
         tokenId: ref.type.600.size
 
   - description: Validating the ramp with onlyViolating returns just the outlier warning while remaining valid
-    command: constraints.validate
+    command: violet-constraint-validate
     input:
       nodeId: studio/light
       filter: ref.type.*.size

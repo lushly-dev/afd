@@ -2,11 +2,12 @@ import { validateTokenId } from '@lushly-dev/violet-core/engine';
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { collectRefs } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { findDuplicateTokenIds, flattenTokenFile } from './flatten.js';
 
 /**
- * Input schema for import.validate command
+ * Input schema for violet-import-validate command
  */
 const InputSchema = z.object({
 	/** JSON content to validate */
@@ -22,7 +23,7 @@ const InputSchema = z.object({
 });
 
 /**
- * Output schema for import.validate command
+ * Output schema for violet-import-validate command
  */
 const OutputSchema = z.object({
 	valid: z.boolean(),
@@ -56,15 +57,16 @@ const OutputSchema = z.object({
 type Output = z.infer<typeof OutputSchema>;
 
 /**
- * import.validate command
+ * violet-import-validate command
  *
  * Validate import content without committing changes.
  */
-export const importValidateCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'import.validate',
+export const importValidateCommand = defineVioletCommand<typeof InputSchema, Output>({
+	name: 'violet-import-validate',
 	description: 'Validate import content and show diff without committing',
 	category: 'import',
 	mutation: false,
+	expose: VIOLET_EXPOSE,
 	nodeScope: { mode: 'subtree', refs: (input) => collectRefs(input.targetNode as string) },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
@@ -83,7 +85,7 @@ export const importValidateCommand: CommandDefinition<typeof InputSchema, Output
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
 				message: `Target node '${input.targetNode}' not found`,
-				suggestion: `Use 'node.create --name ${input.targetNode}' to create it first`,
+				suggestion: `Use 'violet-node-create --name ${input.targetNode}' to create it first`,
 			});
 		}
 
@@ -237,4 +239,4 @@ export const importValidateCommand: CommandDefinition<typeof InputSchema, Output
 			},
 		},
 	],
-};
+});

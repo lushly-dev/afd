@@ -109,7 +109,7 @@ describe('resolveTokens', () => {
 		await expect(resolveTokens(db, 'nope')).rejects.toMatchObject({
 			code: ErrorCodes.NODE_NOT_FOUND,
 			message: "Node 'nope' not found",
-			suggestion: "Use 'node.list' to see available nodes",
+			suggestion: "Use 'violet-node-list' to see available nodes",
 		});
 		await node('gone', null, { deletedAt: NOW });
 		const error = await resolveTokens(db, 'gone').catch((caught: unknown) => caught);

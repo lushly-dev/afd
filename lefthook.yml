@@ -93,8 +93,9 @@ pre-push-checks:
     release-tracks:
       run: node scripts/release-track.mjs check
 
-    # Each afd-npm package's committed exported-API report matches its source, and a change to
-    # it carries the release fragment it needs: major for a removed or changed export (#4146).
+    # Each reported npm package's committed exported-API report (afd-npm, fast-element, Specimen)
+    # matches its source, and a change to it carries the release fragment it needs: major for a
+    # removed or changed export (#4146, #4335).
     api-report:
       run: node scripts/release/api-report.mjs
 
@@ -212,8 +213,9 @@ check:
     release-tracks:
       run: node scripts/release-track.mjs check
 
-    # Each afd-npm package's committed exported-API report matches its source, and a change to
-    # it carries the release fragment it needs: major for a removed or changed export (#4146).
+    # Each reported npm package's committed exported-API report (afd-npm, fast-element, Specimen)
+    # matches its source, and a change to it carries the release fragment it needs: major for a
+    # removed or changed export (#4146, #4335).
     api-report:
       run: node scripts/release/api-report.mjs
 

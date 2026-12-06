@@ -4,12 +4,13 @@
 # makes, in its order. The data is invented. mail-f-base holds reply set 1: reply 1 to
 # ada@example.com, who asked about Thursday, and reply 2 to bea@example.com, who asked about the
 # invoice, with the person's answers recorded and neither reply written.
-# It calls `mail-replyset-list` (the amendment's E1), and `mail-replyset-preview` and
-# `mail-replyset-send` with `replies` (E2, Q4 (b)), which the app always sends; it passes from
-# F7k, after F7j.
+# It calls `mail-replyset-list` (the amendment's E1), and `mail-replyset-part-preview` and
+# `mail-replyset-part-send` with `replies` (E2, Q4 (b)), the app's alone, which it always uses; it
+# passes from F7k, after F7j.
 # What a scenario cannot show: the replies composed apart by Loam's copilot (the plugin's
 # `compose-replies-apart` and phase 5's `reply-set-fresh-context`), so here the person writes both;
-# the send released by the person (A-T7, A-T11); a set past Loam's 17 replies to send (A-T11).
+# the send released by the person (A-T7, A-T11); a part past the 15 named replies Loam's confirmation
+# shows (with none sent, 15 short replies are 191 JSON values and 16 are 203, past its 200; A-T11).
 name: Answer many people at once
 description: >-
   When many people ask me the same things, I want to answer each question once, see every reply
@@ -40,7 +41,7 @@ steps:
             '0': { reply: 1, content: { trust: content, recipient: { address: ada@example.com } } }
             '1': { reply: 2, content: { recipient: { address: bea@example.com } } }
   - description: Before any reply is written, Send is refused before it is held, with how to write them
-    command: mail-replyset-preview
+    command: mail-replyset-part-preview
     input: { replyset: 1, revision: "${{ steps[1].data.replyset.revision }}", replies: [1, 2] }
     expect:
       success: false
@@ -70,22 +71,22 @@ steps:
       data:
         replyset: { readyReplies: 2 }
   - description: The preview of the replies to send shows what Send will confirm
-    command: mail-replyset-preview
+    command: mail-replyset-part-preview
     input: { replyset: 1, revision: "${{ steps[5].data.replyset.revision }}", replies: [1, 2] }
     expect:
       success: true
       data:
         replyset: { id: 1, revision: "${{ steps[5].data.replyset.revision }}" }
   - description: A send of the revision before is refused before it is held
-    command: mail-replyset-send
+    command: mail-replyset-part-send
     input: { replyset: 1, revision: "${{ steps[3].data.replyset.revision }}", replies: [1, 2] }
     expect:
       success: false
       error:
         code: PREVIEW_CHANGED
-        suggestion: { contains: mail-replyset-preview }
+        suggestion: { contains: mail-replyset-part-preview }
   - description: The send of both replies is held for the person
-    command: mail-replyset-send
+    command: mail-replyset-part-send
     input: { replyset: 1, revision: "${{ steps[5].data.replyset.revision }}", replies: [1, 2] }
     expect:
       success: false
@@ -93,15 +94,23 @@ steps:
         code: APPROVAL_REQUIRED
         suggestion: { contains: Only the person }
         details: { approvalToken: { notExists: true } }
+  - description: The preview of Ada's reply alone shows hers and no other
+    command: mail-replyset-part-preview
+    input: { replyset: 1, revision: "${{ steps[5].data.replyset.revision }}", replies: [1] }
+    expect:
+      success: true
+      data:
+        replyset:
+          replies: { length: 1, containsMatch: { reply: 1, content: { to: ada@example.com } } }
   - description: So is a send of part of it, as a set too large for one confirmation is sent
-    command: mail-replyset-send
+    command: mail-replyset-part-send
     input: { replyset: 1, revision: "${{ steps[5].data.replyset.revision }}", replies: [1] }
     expect:
       success: false
       error:
         code: APPROVAL_REQUIRED
   - description: A part naming no reply is refused, with where to find the set's replies
-    command: mail-replyset-preview
+    command: mail-replyset-part-preview
     input: { replyset: 1, revision: "${{ steps[5].data.replyset.revision }}", replies: [] }
     expect:
       success: false
@@ -109,7 +118,7 @@ steps:
         code: INVALID_INPUT
         suggestion: { contains: mail-replyset-show }
   - description: So is a part naming a reply the set does not hold
-    command: mail-replyset-preview
+    command: mail-replyset-part-preview
     input: { replyset: 1, revision: "${{ steps[5].data.replyset.revision }}", replies: [999999] }
     expect:
       success: false

@@ -13,6 +13,8 @@ import {
 	P6_H1_MAIN_MEDIANS_MS,
 	p95CeilingMs,
 	SECTION_14_CEILINGS,
+	TOOLS_LIST_P95_MS,
+	TOOLS_LIST_SAMPLES,
 } from './budget';
 
 describe('P6-H1 section 14 cold-start ceiling (#1125)', () => {
@@ -88,5 +90,13 @@ describe('P6-H1 section 14 cold-start ceiling (#1125)', () => {
 			'relay.test.ts',
 		]);
 		expect(hostedConfig.test?.sequence?.sequencer).toBe(ProfileFirstSequencer);
+	});
+});
+
+describe("section 14's `tools/list` ceiling (#3830)", () => {
+	it("is the high end of the job's samples, over every event it gates, plus 25%, rounded up", () => {
+		const high = Math.max(...Object.values(TOOLS_LIST_SAMPLES).map(({ highMs }) => highMs));
+		expect(TOOLS_LIST_P95_MS.ci).toBe(Math.ceil(high * 1.25));
+		expect(TOOLS_LIST_P95_MS.ci).toBe(7);
 	});
 });

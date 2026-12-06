@@ -1,4 +1,4 @@
-//! `spec/authorization.json`: every language-neutral case of `spec/authorization.md`, loaded and
+//! `spec/vectors/authorization.json`: every language-neutral case of `spec/authorization.md`, loaded and
 //! checked section by section against the public functions the server itself uses.
 #![cfg(feature = "server-auth")]
 
@@ -12,7 +12,10 @@ use afd::{credentials_binding, principal_binding, Actor, Credentials};
 use serde_json::{json, Map, Value};
 
 fn cases() -> Value {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/authorization.json");
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../spec/vectors/authorization.json"
+    );
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 

@@ -292,9 +292,9 @@
 			"status": "yes",
 			"evidence": ["packages/cpp/include/afd/middleware.hpp"]
 		},
-		"middleware.retry-ratelimit-telemetry": {
+		"middleware.retry-ratelimit": {
 			"status": "yes",
-			"note": "(#547): `create_retry_middleware`, `create_rate_limit_middleware`, `create_telemetry_middleware`",
+			"note": "(#547): `create_retry_middleware`, `create_rate_limit_middleware`",
 			"evidence": [
 				"packages/cpp/include/afd/middleware.hpp",
 				"packages/cpp/src/middleware.cpp",
@@ -824,8 +824,18 @@
 			"note": "no remote client (D6)",
 			"evidence": ["docs/features/complete/parity-closure/parity-closure.plan.md"]
 		},
+		"tooling.client-request-meta": {
+			"status": "na",
+			"note": "no remote client (D6)",
+			"evidence": ["docs/features/complete/parity-closure/parity-closure.plan.md"]
+		},
 		"tooling.browser-transport": {
 			"status": "na",
+			"evidence": ["docs/language-parity.md"]
+		},
+		"tooling.browser-client": {
+			"status": "na",
+			"note": "no browser runtime",
 			"evidence": ["docs/language-parity.md"]
 		},
 		"tooling.direct-client": {

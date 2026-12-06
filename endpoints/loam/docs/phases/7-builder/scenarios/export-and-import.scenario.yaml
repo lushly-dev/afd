@@ -1,0 +1,65 @@
+# Draft JTBD scenario for Loam's phase 7 specification. Needs Loam's runner (tag loam-runner) on the
+# seed p7-base: p5-base plus the builder (the specification's "Jobs and scenarios"). Checked, not run,
+# until the step that builds its commands. The data is invented. Lists are asserted by index ('0').
+# The seeded Groceries draft of p7-base (draft-on-console). The repository's build of the export
+# is P7-A8's, which a scenario cannot run.
+name: Take an app to a repository and bring it back
+description: >-
+  When an app outgrows the shell, I want a package the repository workflow accepts, and to bring
+  it back to the builder, so that leaving and returning are cheap.
+job: export-and-import
+tags: [loam-runner]
+steps:
+  - description: I publish its first version
+    command: app-publish
+    input: { artifact: art_groceriesaaaaaaaaaaa, revision: 3, changelog: First list. }
+    expect:
+      success: true
+      data: { version: { version: 1 } }
+  - description: I export the first version as a package
+    command: app-export
+    input: { artifact: "art_groceriesaaaaaaaaaaa", version: 1 }
+    expect:
+      success: true
+      data:
+        name: '@workspace/groceries'
+        files:
+          package.json: { contains: '"type": "module"' }
+          vite.config.js: { contains: handlers.js }
+          loam-app.toml: { contains: 'runtime = "worker"' }
+  - description: I bring it back; its original is still here, so it is renamed
+    command: app-import
+    input: { files: "${{ steps[1].data.files }}" }
+    expect:
+      success: true
+      data:
+        artifact: { instance: groceries2, draft: editing, publication: none }
+        renamed: { from: groceries, to: groceries2 }
+  - description: Files that are not a worker app are refused with the way forward
+    command: app-import
+    input: { files: { README.md: Just a readme. } }
+    expect:
+      success: false
+      error:
+        code: APP_IMPORT_INVALID
+        suggestion: { contains: export }
+  - description: Both are in my list
+    command: app-artifact-list
+    input: { owner: me }
+    expect:
+      success: true
+      data:
+        artifacts: { length: 2 }
+  - description: I delete the copy I no longer need
+    command: app-artifact-delete
+    input: { artifact: "${{ steps[2].data.artifact.id }}" }
+    expect:
+      success: true
+  - description: It is gone
+    command: app-artifact-get
+    input: { artifact: "${{ steps[2].data.artifact.id }}" }
+    expect:
+      success: false
+      error:
+        code: APP_ARTIFACT_NOT_FOUND
+        suggestion: { contains: app-artifact-list }

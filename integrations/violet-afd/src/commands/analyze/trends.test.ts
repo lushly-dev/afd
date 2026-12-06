@@ -16,7 +16,7 @@ async function trends(context: CommandContext, input: Record<string, unknown>) {
 	return result.data;
 }
 
-describe('analyze.trends command', () => {
+describe('violet-analyze-trends command', () => {
 	let context: CommandContext;
 	let stamp: string;
 

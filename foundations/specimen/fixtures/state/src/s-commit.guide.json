@@ -1,0 +1,12 @@
+{
+	"tag": "s-commit",
+	"state": [
+		{
+			"binds": "control",
+			"property": "value",
+			"event": "input",
+			"also": ["change"],
+			"kind": "text"
+		}
+	]
+}

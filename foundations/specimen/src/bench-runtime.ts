@@ -329,6 +329,8 @@ export async function createInProcessBench(
 			accessibility?: boolean;
 			profile?: boolean;
 			observe?: SpecimenEntry['observe'];
+			/** Each tag's declared state, which a play's `person` and `script` windows record against. */
+			state?: SpecimenEntry['state'];
 			/** Mount this markup, after loading the entry's module, in place of the entry. */
 			remount?: string;
 			/** Extract this region at capture, for `specimen-pattern-save`. */
@@ -393,7 +395,11 @@ export async function createInProcessBench(
 						runtime.request(
 							'render',
 							{
-								entry: options.observe ? { ...entry, observe: options.observe } : entry,
+								entry: {
+									...entry,
+									...(options.observe ? { observe: options.observe } : {}),
+									...(options.state ? { state: options.state } : {}),
+								},
 								context: provisional,
 								checkpoint: request.checkpoint,
 								timeoutMs: request.timeoutMs,
@@ -689,6 +695,7 @@ export async function createInProcessBench(
 			capture?: SuiteCapture;
 			reuseBundle?: boolean;
 			observe?: SpecimenEntry['observe'];
+			state?: SpecimenEntry['state'];
 		} = {}
 	): Promise<StoryRun> {
 		const entry = config.entries.find((item) => item.id === parsed.id);
@@ -1221,10 +1228,10 @@ export async function createInProcessBench(
 					},
 					inspect: (id, timeoutMs) =>
 						inspectEntry({ id, ...(timeoutMs !== undefined ? { timeoutMs } : {}) }, true),
-					runStory: (id, timeoutMs, observe) =>
+					runStory: (id, timeoutMs, observe, state) =>
 						runStory(
 							{ id, ...(timeoutMs ? { timeoutMs } : {}) },
-							{ capture: 'all', reuseBundle: true, observe }
+							{ capture: 'all', reuseBundle: true, observe, ...(state ? { state } : {}) }
 						),
 				},
 				parseContractRequest(rawRequest)

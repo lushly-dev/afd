@@ -44,83 +44,83 @@ drifts from the registry or names a CLI command that doesn't exist.
 
 ### Node (`node`)
 
-- `node.create`: `violet node create`, with `--status`, `--sunset <date>` and `--replaced-by <id>` for a deprecated node's plan
-- `node.get`: `violet node get <id>` (`--ops` adds the node's own operations)
-- `node.list`: `violet node list`
-- `node.update`: `violet node update <id>` (`--sunset none` / `--replaced-by none` clear a plan; a sunset with no replacement, or a deprecated replacement, warns)
-- `node.delete`: `violet node delete <id>` (soft delete)
-- `nodes.graph`: `violet tree`, the hierarchy with parent, include and copy edges, change counts and an optional `--token` trace
+- `violet-node-create`: `violet node create`, with `--status`, `--sunset <date>` and `--replaced-by <id>` for a deprecated node's plan
+- `violet-node-get`: `violet node get <id>` (`--ops` adds the node's own operations)
+- `violet-node-list`: `violet node list`
+- `violet-node-update`: `violet node update <id>` (`--sunset none` / `--replaced-by none` clear a plan; a sunset with no replacement, or a deprecated replacement, warns)
+- `violet-node-delete`: `violet node delete <id>` (soft delete)
+- `violet-node-graph`: `violet tree`, the hierarchy with parent, include and copy edges, change counts and an optional `--token` trace
 
 ### Token and resolution (`token`)
 
-- `token.add`: `violet token add`
-- `token.override`: `violet token override`
-- `token.subtract`: `violet token subtract`
-- `token.reset`: `violet token reset`
-- `token.copy`: `violet token copy`
-- `token.remove`: `violet call token.remove`, removes a node's own operation by `operationId`, or all of them on a `tokenId`, as if never written (the undo of `token.add`)
-- `tokens.resolve`: `violet tokens <nodeId>`
-- `token.lineage`: `violet token lineage`
-- `tokens.matrix`: `violet matrix`, tokens resolved across many nodes with how each value got there (`--group`, `--summary`, `--limit`/`--cursor` paging, `--around <token>` for the page holding a token)
-- `tokens.compare`: `violet compare <a> <b> [c] [d]`, 2–4 nodes side by side: the tokens that differ from the first node, per category and per pair (`--all`, `--category`, `--filter`)
-- `tokens.catalog`: `violet catalog`, tokens with metadata, where each is defined and which nodes customize or remove it
+- `violet-token-add`: `violet token add`
+- `violet-token-override`: `violet token override`
+- `violet-token-subtract`: `violet token subtract`
+- `violet-token-reset`: `violet token reset`
+- `violet-token-copy`: `violet token copy`
+- `violet-token-remove`: `violet call violet-token-remove`, removes a node's own operation by `operationId`, or all of them on a `tokenId`, as if never written (the undo of `violet-token-add`)
+- `violet-token-resolve`: `violet tokens <nodeId>`
+- `violet-token-lineage`: `violet token lineage`
+- `violet-token-matrix`: `violet matrix`, tokens resolved across many nodes with how each value got there (`--group`, `--summary`, `--limit`/`--cursor` paging, `--around <token>` for the page holding a token)
+- `violet-token-compare`: `violet compare <a> <b> [c] [d]`, 2–4 nodes side by side: the tokens that differ from the first node, per category and per pair (`--all`, `--category`, `--filter`)
+- `violet-token-catalog`: `violet catalog`, tokens with metadata, where each is defined and which nodes customize or remove it
 
 ### Export (`export`)
 
-- `export`: `violet export json|css|scss|ts|lua <nodeId>`; swift, kotlin, dart and tailwind through `violet call export`
-- `export.tree`: `violet call export.tree`, the tree as DTCG files, one per node with only its own tokens, which `import.tree` reads back
-- `export.record`: `violet call export.record`, the tree as a record for a repository's history, one JSON file per node with every operation, constraint and resolved value; refuses no tree, and `import.tree` does not read it
+- `violet-node-export`: `violet export json|css|scss|ts|lua <nodeId>`; swift, kotlin, dart and tailwind through `violet call violet-node-export`
+- `violet-export-tree`: `violet call violet-export-tree`, the tree as DTCG files, one per node with only its own tokens, which `violet-import-tree` reads back
+- `violet-export-record`: `violet call violet-export-record`, the tree as a record for a repository's history, one JSON file per node with every operation, constraint and resolved value; refuses no tree, and `violet-import-tree` does not read it
 
 ### Import (`import`)
 
-- `import.json`: `violet import json <nodeId> <file>`
-- `import.validate`: `violet import validate <file>`
-- `import.tree`: `violet --from <dir> <command>`, which builds an in-memory tree from DTCG files (one node per file) for any other command
+- `violet-import-json`: `violet import json <nodeId> <file>`
+- `violet-import-validate`: `violet import validate <file>`
+- `violet-import-tree`: `violet --from <dir> <command>`, which builds an in-memory tree from DTCG files (one node per file) for any other command
 
 ### Constraints (`constraint`)
 
-- `constraints.set`: `violet constraints set <nodeId>`
-- `constraints.list`: `violet constraints list <nodeId>`
-- `constraints.validate`: `violet constraints validate <nodeId>`
+- `violet-constraint-set`: `violet constraints set <nodeId>`
+- `violet-constraint-list`: `violet constraints list <nodeId>`
+- `violet-constraint-validate`: `violet constraints validate <nodeId>`
 
 ### Analysis (`analyze`)
 
-- `analyze.deviations`: `violet analyze deviations <nodeId>`
-- `analyze.compliance`: `violet analyze compliance <nodeId>`
-- `compare.nodes`: `violet call compare.nodes`, the older two-node diff; `violet compare` runs `tokens.compare`
-- `analyze.violations`: `violet violations`, every constraint violation across a subtree, with the node, rule, values and owner
-- `analyze.health`: `violet health`, per node, own customizations by category, drift against a baseline (`--baseline parent|root|<id>`), violations, owner, status, deprecation plans (sunset date, replacement, usage), coupling and risk flags
-- `analyze.trends`: `violet trends`, changes per day for a node and its descendants (`--since 90d`), the open rule issues by the day their failing value was set, and the rule checks recorded with `violet snapshot`
-- `analyze.snapshot`: `violet snapshot`, checks the rules on a subtree (`--root`) or every tree and stores the results, so `trends` has true history; run it on a schedule
-- `interface.check`: `violet call interface.check`, whether every id of a component interface (`violet-elements`' `tokens/interface.json`) resolves in each theme node
-- `changes.impact`: `violet impact`, a dry-run add/override/subtract/reset on a node; nothing is written
+- `violet-analyze-deviations`: `violet analyze deviations <nodeId>`
+- `violet-analyze-compliance`: `violet analyze compliance <nodeId>`
+- `violet-node-compare`: `violet call violet-node-compare`, the older two-node diff; `violet compare` runs `violet-token-compare`
+- `violet-analyze-violations`: `violet violations`, every constraint violation across a subtree, with the node, rule, values and owner
+- `violet-analyze-health`: `violet health`, per node, own customizations by category, drift against a baseline (`--baseline parent|root|<id>`), violations, owner, status, deprecation plans (sunset date, replacement, usage), coupling and risk flags
+- `violet-analyze-trends`: `violet trends`, changes per day for a node and its descendants (`--since 90d`), the open rule issues by the day their failing value was set, and the rule checks recorded with `violet snapshot`
+- `violet-analyze-snapshot`: `violet snapshot`, checks the rules on a subtree (`--root`) or every tree and stores the results, so `trends` has true history; run it on a schedule
+- `violet-interface-check`: `violet call violet-interface-check`, whether every id of a component interface (`violet-elements`' `tokens/interface.json`) resolves in each theme node
+- `violet-change-impact`: `violet impact`, a dry-run add/override/subtract/reset on a node; nothing is written
 
 ### Audit log (`audit`)
 
-- `audit.list`: `violet audit`, the audit log filtered by node (`--subtree`), token, event types, actor and time (`--since 30d`), with counts per day and `--limit`/`--offset` paging
+- `violet-audit-list`: `violet audit`, the audit log filtered by node (`--subtree`), token, event types, actor and time (`--since 30d`), with counts per day and `--limit`/`--offset` paging
 
 ### Specimens (`specimen`)
 
-- `specimen.get`: `violet specimen get <nodeId>`, the stored role map of the node's tree and which component roles (button, input, card) resolve and draw on the node
-- `specimen.set`: `violet specimen set <nodeId> button.background=btn.bg …`, maps roles to tokens on the tree's root (`role=` removes one, `--file map.json`, `--replace`); only known components, roles and tokens defined in the tree
+- `violet-specimen-get`: `violet specimen get <nodeId>`, the stored role map of the node's tree and which component roles (button, input, card) resolve and draw on the node
+- `violet-specimen-set`: `violet specimen set <nodeId> button.background=btn.bg …`, maps roles to tokens on the tree's root (`role=` removes one, `--file map.json`, `--replace`); only known components, roles and tokens defined in the tree
 
 ### System (`system`)
 
-- `doctor`: `violet doctor`
-- `validate`: `violet validate`
-- `docs.generate`: `violet docs`
-- `apikeys.create`: `violet apikeys create`, a hosted API key with its token, seed entry and insert/revoke SQL; offline, stores nothing
-- `apikeys.check`: `violet apikeys check [file]`, checks a `VIOLET_API_KEYS_JSON` value before it is saved; offline, never prints tokens
+- `violet-system-doctor`: `violet doctor`
+- `violet-system-validate`: `violet validate`
+- `violet-docs-generate`: `violet docs`
+- `violet-key-seed`: `violet apikeys create`, a hosted API key with its token, seed entry and insert/revoke SQL; offline, stores nothing
+- `violet-key-check`: `violet apikeys check [file]`, checks a `VIOLET_API_KEYS_JSON` value before it is saved; offline, never prints tokens
 
 ### Webhooks (`webhook`)
 
-- `webhooks.register`: `violet call webhooks.register`
-- `webhooks.list`: `violet call webhooks.list`
-- `webhooks.get`: `violet call webhooks.get`
-- `webhooks.update`: `violet call webhooks.update`
-- `webhooks.delete`: `violet call webhooks.delete`
-- `webhooks.test`: `violet call webhooks.test`
-- `webhooks.logs`: `violet call webhooks.logs`
+- `violet-webhook-register`: `violet call violet-webhook-register`
+- `violet-webhook-list`: `violet call violet-webhook-list`
+- `violet-webhook-get`: `violet call violet-webhook-get`
+- `violet-webhook-update`: `violet call violet-webhook-update`
+- `violet-webhook-delete`: `violet call violet-webhook-delete`
+- `violet-webhook-test`: `violet call violet-webhook-test`
+- `violet-webhook-logs`: `violet call violet-webhook-logs`
 
 ## Common flows
 
@@ -204,15 +204,15 @@ node packages/cli/dist/bin.js analyze compliance xbox-ios
 ### Work with webhooks
 
 ```bash
-node packages/cli/dist/bin.js call webhooks.register -i '{"url":"https://example.com/webhook","events":["token.added","token.updated"]}'
-node packages/cli/dist/bin.js call webhooks.test -i '{"id":"wh_xxx"}'
-node packages/cli/dist/bin.js call webhooks.logs -i '{"id":"wh_xxx","status":"failed"}'
+node packages/cli/dist/bin.js call violet-webhook-register -i '{"url":"https://example.com/webhook","events":["token.added","token.updated"]}'
+node packages/cli/dist/bin.js call violet-webhook-test -i '{"id":"wh_xxx"}'
+node packages/cli/dist/bin.js call violet-webhook-logs -i '{"id":"wh_xxx","status":"failed"}'
 ```
 
 ## Notes
 
 - Run system-level verification from the repo root so `validate` sees the workspace.
-- `docs.generate` is useful for regenerating machine-readable command docs, but do not treat previously generated markdown as automatically current.
+- `violet-docs-generate` is useful for regenerating machine-readable command docs, but do not treat previously generated markdown as automatically current.
 - The deployed API expects the Vercel env contract described in `SETUP.md`: `VIOLET_NEON_DATABASE_URL`, `ENVIRONMENT`, and `VIOLET_API_KEYS_JSON`.
 - The active Neon path now relies on explicit migrations rather than lazy schema initialization.
 - Protected API routes now enforce scopes and durable rate limiting on the live Vercel and Neon path.

@@ -36,16 +36,9 @@ def test_afd_s_botcore_toml_states_its_labels_cheap_checks_and_gates():
     assert matches("scripts/verify-steps.mjs", adapter.shared_paths)
     assert (adapter.required_check, adapter.coverage) == ("ci-ok", ["pnpm", "check:all"])
     assert (REPO_ROOT / "scripts/verify-record.mjs").is_file()  # What pre-push accepts.
-    assert adapter.review_evidence == [
-        "node",
-        "scripts/review-record.mjs",
-        "verify",
-        "--head",
-        "{head}",
-        "--worktree",
-        "{worktree}",
-    ]
-    assert (REPO_ROOT / "scripts/review-record.mjs").is_file()  # prepare-pr lane mode writes it.
+    # The lane reads each head's review from the factory gateway, not the branch (G2).
+    assert (adapter.review_source, adapter.review_evidence) == ("gateway", None)
+    assert adapter.checks_reviews
     assert adapter.test_changes == [
         "node",
         "scripts/report-test-changes.mjs",
@@ -82,6 +75,22 @@ def test_afd_s_botcore_toml_states_its_labels_cheap_checks_and_gates():
     assert matches("scripts/generated-tables-merge.mjs", adapter.gate_paths)
     assert matches("scripts/release/provenance.mjs", adapter.gate_paths)
     assert adapter.slot_clean_paths == ["foundations/specimen/host/target"]
+
+
+def test_a_repair_may_not_open_a_major_window_or_unhook_its_rule():
+    config = load_config(workspace=REPO_ROOT, discovered_plugins={"factory": FactoryPlugin()})
+    gate_paths = config.plugins["factory"].gate_paths
+    # The window file, the rule that reads it, the script that runs the rule in the check, and the
+    # inventory whose initialVersion is the baseline major of a unit with no lastMajor, and the
+    # track rule that makes a breaking entry a major from 1.0.
+    for path in (
+        "scripts/release/major-windows.json",
+        "scripts/release/major-windows.mjs",
+        "scripts/release-track.mjs",
+        "scripts/release/inventory.json",
+        "scripts/release/tracks.mjs",
+    ):
+        assert matches(path, gate_paths), path
 
 
 @pytest.mark.parametrize(
@@ -158,6 +167,7 @@ def test_every_key_of_the_proposal_parses():
         ({"labels": "/etc/labels.json"}, "inside the repository"),
         ({"labels": "../labels.json"}, "inside the repository"),
         ({"labels": "C:/labels.json"}, "inside the repository"),
+        ({"major_windows": "../major-windows.json"}, "inside the repository"),
         ({"gate_paths": [" "]}, "non-empty"),
         ({"slot_clean_paths": [""]}, "non-empty"),
         ({"slot_clean_paths": ["/etc/target"]}, "inside the repository"),

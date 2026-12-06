@@ -1,3 +1,4 @@
+import { claim, person, script } from "@lushly-dev/specimen/evidence";
 import { expect, userEvent, waitFor } from "@lushly-dev/specimen/test";
 import type { Meta, StoryObj } from "@lushly-dev/specimen/types";
 
@@ -183,5 +184,43 @@ export const Disabled: Story = {
     invalid: false,
     required: false,
     orientation: "vertical",
+  },
+};
+
+/** The state contract (`component-state@1`): only the group announces a person's choice, choosing the chosen radio emits nothing, and a script's write is quiet. */
+export const State: Story = {
+  render: () => {
+    const form = document.createElement("form");
+    const group = document.createElement("violet-radio-group") as VioletRadioGroup;
+    group.label = "Bed";
+    group.name = "bed";
+    group.value = "north";
+    for (const [value, text] of [
+      ["north", "North"],
+      ["south", "South"],
+      ["east", "East"],
+    ]) {
+      const radio = document.createElement("violet-radio") as VioletRadio;
+      radio.value = value;
+      radio.textContent = text;
+      group.append(radio);
+    }
+    form.append(group);
+    return form;
+  },
+  play: async ({ canvasElement }) => {
+    const group = canvasElement.querySelector("violet-radio-group") as VioletRadioGroup;
+    const radio = (value: string) =>
+      [...group.querySelectorAll<VioletRadio>("violet-radio")].find(
+        (item) => item.value === value,
+      ) as VioletRadio;
+    const press = (value: string) =>
+      userEvent.click(radio(value).shadowRoot?.querySelector(".root") as HTMLElement);
+    await person(group, "value", () => press("south"));
+    await person(group, "value", () => press("south"));
+    await script(group, "value", "east");
+    await claim(group, "state:value", "checks-the-radio", () =>
+      expect([radio("east").checked, radio("south").checked]).toEqual([true, false]),
+    );
   },
 };

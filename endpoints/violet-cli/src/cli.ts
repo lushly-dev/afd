@@ -6,6 +6,7 @@ import {
 	type CommandResult,
 	type Database,
 	LOCAL_ROOT_SCOPE,
+	canonicalCommandName,
 	createMemoryDatabase,
 	createSQLiteDatabase,
 	failure,
@@ -95,7 +96,7 @@ function humanFormatter<T>(
  * positional shortcuts, and terminal output formatters.
  */
 export const VIOLET_COMMAND_OVERRIDES: Record<string, CommandCliOverride> = {
-	'node.create': {
+	'violet-node-create': {
 		fields: {
 			name: { short: '-n' },
 			parentId: { short: '-p', alias: '--parent' },
@@ -105,14 +106,14 @@ export const VIOLET_COMMAND_OVERRIDES: Record<string, CommandCliOverride> = {
 			sunsetAt: { alias: '--sunset' },
 		},
 	},
-	'node.get': {
+	'violet-node-get': {
 		positionals: [{ arg: '[id]', field: 'id' }],
 		fields: {
 			includeAncestry: { short: '-a', alias: '--ancestry' },
 			includeOperations: { alias: '--ops' },
 		},
 	},
-	'node.list': {
+	'violet-node-list': {
 		fields: {
 			parentId: { short: '-p', alias: '--parent' },
 			view: { short: '-v' },
@@ -125,7 +126,7 @@ export const VIOLET_COMMAND_OVERRIDES: Record<string, CommandCliOverride> = {
 			}
 		},
 	},
-	'node.update': {
+	'violet-node-update': {
 		positionals: [{ arg: '[id]', field: 'id' }],
 		expandObjectField: 'updates',
 		fields: {
@@ -141,14 +142,14 @@ export const VIOLET_COMMAND_OVERRIDES: Record<string, CommandCliOverride> = {
 			}
 		},
 	},
-	'node.delete': {
+	'violet-node-delete': {
 		positionals: [{ arg: '[id]', field: 'id' }],
 		fields: {
 			reason: { short: '-r' },
 			force: { short: '-f' },
 		},
 	},
-	'nodes.graph': {
+	'violet-node-graph': {
 		path: ['tree'],
 		fields: {
 			rootId: { short: '-r', alias: '--root' },
@@ -157,7 +158,7 @@ export const VIOLET_COMMAND_OVERRIDES: Record<string, CommandCliOverride> = {
 		},
 		formatResult: humanFormatter<GraphData>(formatTree),
 	},
-	'token.add': {
+	'violet-token-add': {
 		fields: {
 			nodeId: { short: '-n', alias: '--node' },
 			tokenId: { short: '-t', alias: '--token' },
@@ -172,7 +173,7 @@ export const VIOLET_COMMAND_OVERRIDES: Record<string, CommandCliOverride> = {
 			}
 		},
 	},
-	'token.override': {
+	'violet-token-override': {
 		fields: {
 			nodeId: { short: '-n', alias: '--node' },
 			tokenId: { short: '-t', alias: '--token' },
@@ -180,14 +181,14 @@ export const VIOLET_COMMAND_OVERRIDES: Record<string, CommandCliOverride> = {
 			reason: { short: '-r' },
 		},
 	},
-	'token.subtract': {
+	'violet-token-subtract': {
 		fields: {
 			nodeId: { short: '-n', alias: '--node' },
 			tokenId: { short: '-t', alias: '--token' },
 			reason: { short: '-r' },
 		},
 	},
-	'token.reset': {
+	'violet-token-reset': {
 		fields: {
 			nodeId: { short: '-n', alias: '--node' },
 			tokenId: { short: '-t', alias: '--token' },
@@ -195,22 +196,23 @@ export const VIOLET_COMMAND_OVERRIDES: Record<string, CommandCliOverride> = {
 			reason: { short: '-r' },
 		},
 	},
-	'token.copy': {
+	'violet-token-copy': {
 		fields: {
 			nodeId: { short: '-n', alias: '--node' },
 			tokenId: { short: '-t', alias: '--token' },
-			fromNode: { short: '-f', alias: '--from' },
+			// No --from alias: it is the global option that reads token files (#3820)
+			fromNode: { short: '-f' },
 			asTokenId: { short: '-a', alias: '--as' },
 			reason: { short: '-r' },
 		},
 	},
-	'token.lineage': {
+	'violet-token-lineage': {
 		fields: {
 			nodeId: { short: '-n', alias: '--node' },
 			tokenId: { short: '-t', alias: '--token' },
 		},
 	},
-	'tokens.resolve': {
+	'violet-token-resolve': {
 		path: ['tokens'],
 		positionals: [{ arg: '[nodeId]', field: 'nodeId' }],
 		fields: {
@@ -218,7 +220,7 @@ export const VIOLET_COMMAND_OVERRIDES: Record<string, CommandCliOverride> = {
 			includeLineage: { short: '-l', alias: '--lineage' },
 		},
 	},
-	'tokens.matrix': {
+	'violet-token-matrix': {
 		path: ['matrix'],
 		fields: {
 			rootId: { short: '-r', alias: '--root' },
@@ -235,7 +237,7 @@ export const VIOLET_COMMAND_OVERRIDES: Record<string, CommandCliOverride> = {
 		},
 		formatResult: humanFormatter<MatrixData>(formatMatrix),
 	},
-	'tokens.compare': {
+	'violet-token-compare': {
 		path: ['compare'],
 		positionals: [{ arg: '[nodes...]', field: 'nodeIds' }],
 		fields: {
@@ -245,7 +247,7 @@ export const VIOLET_COMMAND_OVERRIDES: Record<string, CommandCliOverride> = {
 		},
 		formatResult: humanFormatter<CompareData>(formatCompare, false),
 	},
-	'tokens.catalog': {
+	'violet-token-catalog': {
 		path: ['catalog'],
 		positionals: [{ arg: '[query...]', field: 'query', join: ' ' }],
 		fields: {
@@ -269,7 +271,7 @@ export const VIOLET_COMMAND_OVERRIDES: Record<string, CommandCliOverride> = {
 		},
 		formatResult: humanFormatter<CatalogData>(formatCatalog),
 	},
-	export: {
+	'violet-node-export': {
 		path: ['export'],
 		positionals: [{ arg: '[nodeId]', field: 'nodeId' }],
 		enumSubcommands: {
@@ -299,7 +301,7 @@ export const VIOLET_COMMAND_OVERRIDES: Record<string, CommandCliOverride> = {
 			handleExportResult(result, input.output as string | undefined, globalOpts);
 		},
 	},
-	'import.json': {
+	'violet-import-json': {
 		positionals: [{ arg: '[nodeId]', field: 'targetNode' }, { arg: '[file]' }],
 		fields: {
 			prefix: { short: '-p' },
@@ -316,7 +318,7 @@ export const VIOLET_COMMAND_OVERRIDES: Record<string, CommandCliOverride> = {
 			}
 		},
 	},
-	'import.validate': {
+	'violet-import-validate': {
 		positionals: [{ arg: '[file]' }],
 		fields: {
 			prefix: { short: '-p' },
@@ -328,44 +330,44 @@ export const VIOLET_COMMAND_OVERRIDES: Record<string, CommandCliOverride> = {
 			}
 		},
 	},
-	'constraints.set': {
+	'violet-constraint-set': {
 		positionals: [{ arg: '[nodeId]', field: 'nodeId' }],
 		fields: {
 			constraints: { short: '-c' },
 			merge: { short: '-m' },
 		},
 	},
-	'constraints.list': {
+	'violet-constraint-list': {
 		positionals: [{ arg: '[nodeId]', field: 'nodeId' }],
 		fields: {
 			includeInherited: { short: '-i', alias: '--inherited' },
 			enabledOnly: { short: '-e' },
 		},
 	},
-	'constraints.validate': {
+	'violet-constraint-validate': {
 		positionals: [{ arg: '[nodeId]', field: 'nodeId' }],
 		fields: {
 			filter: { short: '-f' },
 		},
 	},
-	'analyze.deviations': {
+	'violet-analyze-deviations': {
 		positionals: [{ arg: '[nodeId]', field: 'nodeId' }],
 		fields: {
 			filter: { short: '-f' },
 			fromAncestor: { short: '-a' },
 		},
 	},
-	'analyze.compliance': {
+	'violet-analyze-compliance': {
 		positionals: [{ arg: '[nodeId]', field: 'nodeId' }],
 		fields: {
 			filter: { short: '-f' },
 			format: { short: '-o' },
 		},
 	},
-	'compare.nodes': {
+	'violet-node-compare': {
 		path: ['compare-nodes'],
 	},
-	'analyze.violations': {
+	'violet-analyze-violations': {
 		path: ['violations'],
 		fields: {
 			rootId: { short: '-r', alias: '--root' },
@@ -373,7 +375,7 @@ export const VIOLET_COMMAND_OVERRIDES: Record<string, CommandCliOverride> = {
 		},
 		formatResult: humanFormatter<ViolationsData>(formatViolations),
 	},
-	'analyze.health': {
+	'violet-analyze-health': {
 		path: ['health'],
 		fields: {
 			rootId: { short: '-r', alias: '--root' },
@@ -383,7 +385,7 @@ export const VIOLET_COMMAND_OVERRIDES: Record<string, CommandCliOverride> = {
 		},
 		formatResult: humanFormatter<HealthData>(formatHealth),
 	},
-	'analyze.trends': {
+	'violet-analyze-trends': {
 		path: ['trends'],
 		fields: {
 			rootId: { short: '-r', alias: '--root' },
@@ -392,13 +394,13 @@ export const VIOLET_COMMAND_OVERRIDES: Record<string, CommandCliOverride> = {
 		},
 		formatResult: humanFormatter<TrendsData>(formatTrends),
 	},
-	'analyze.snapshot': {
+	'violet-analyze-snapshot': {
 		path: ['snapshot'],
 		fields: {
 			rootId: { short: '-r', alias: '--root' },
 		},
 	},
-	'changes.impact': {
+	'violet-change-impact': {
 		path: ['impact'],
 		fields: {
 			nodeId: { short: '-n', alias: '--node' },
@@ -438,7 +440,7 @@ export const VIOLET_COMMAND_OVERRIDES: Record<string, CommandCliOverride> = {
 		},
 		formatResult: humanFormatter<ImpactData>(formatImpact),
 	},
-	'audit.list': {
+	'violet-audit-list': {
 		path: ['audit'],
 		fields: {
 			nodeId: { short: '-n', alias: '--node' },
@@ -449,11 +451,11 @@ export const VIOLET_COMMAND_OVERRIDES: Record<string, CommandCliOverride> = {
 		},
 		formatResult: humanFormatter<AuditData>(formatAudit),
 	},
-	'specimen.get': {
+	'violet-specimen-get': {
 		positionals: [{ arg: '[nodeId]', field: 'nodeId' }],
 		formatResult: humanFormatter<SpecimenData>(formatSpecimen),
 	},
-	'specimen.set': {
+	'violet-specimen-set': {
 		positionals: [{ arg: '[nodeId]', field: 'nodeId' }, { arg: '[assignments...]' }],
 		extraOptions: [
 			{
@@ -492,11 +494,11 @@ export const VIOLET_COMMAND_OVERRIDES: Record<string, CommandCliOverride> = {
 			return true;
 		},
 	},
-	doctor: {
+	'violet-system-doctor': {
 		fields: { verbose: { short: '-v' } },
 		formatResult: formatDoctorResult,
 	},
-	validate: {
+	'violet-system-validate': {
 		fields: {
 			coverage: { short: '-c' },
 			filter: { short: '-f' },
@@ -504,7 +506,7 @@ export const VIOLET_COMMAND_OVERRIDES: Record<string, CommandCliOverride> = {
 		},
 		formatResult: formatValidateResult,
 	},
-	'docs.generate': {
+	'violet-docs-generate': {
 		path: ['docs'],
 		fields: {
 			format: { short: '-f' },
@@ -514,11 +516,11 @@ export const VIOLET_COMMAND_OVERRIDES: Record<string, CommandCliOverride> = {
 		extraOptions: [{ flags: '-o, --output <path>', description: 'Write output to file' }],
 		formatResult: formatDocsResult,
 	},
-	'apikeys.create': {
+	'violet-key-seed': {
 		offline: true,
 		formatResult: formatApiKeyCreateResult,
 	},
-	'apikeys.check': {
+	'violet-key-check': {
 		offline: true,
 		positionals: [{ arg: '[file]' }],
 		beforeExecute: ({ input, positionals }) => {
@@ -563,8 +565,33 @@ export function createCLI(skipInit = false): Command {
 		.option('--agent', 'Agent-optimized output (JSON, no colors)');
 
 	// --service sends commands to a service, so a local database option alongside it is a mistake
-	program.hook('preAction', () => {
+	program.hook('preAction', (_program, actionCommand) => {
 		const opts = program.opts<GlobalCliOptions>();
+		// token copy's --from alias was dropped because the global --from captured it (#3820). Its
+		// old users land here with a --from value and no source node: tell them the new flag.
+		if (
+			actionCommand.name() === 'copy' &&
+			actionCommand.parent?.name() === 'token' &&
+			actionCommand.opts().fromNode === undefined &&
+			// Commander keeps the parsed argv as rawArgs but leaves it out of its types
+			fromAfterSubcommand(
+				(program as unknown as { rawArgs?: string[] }).rawArgs ?? [],
+				'token',
+				'copy',
+			)
+		) {
+			outputResult(
+				failure({
+					code: 'INVALID_INPUT',
+					message:
+						"--from is the global option that reads token files from a directory; it does not name token copy's source node",
+					suggestion:
+						'Name the node to copy from with --from-node <node> (or -f <node>) instead of --from',
+				}),
+				opts,
+			);
+			return;
+		}
 		const conflict =
 			opts.service !== undefined
 				? (['memory', 'from', 'db'] as const).find(
@@ -952,7 +979,11 @@ function runHosted(
 	input: Record<string, unknown>,
 	options: GlobalCliOptions,
 ): Promise<CommandResult<unknown>> | undefined {
-	if (options.service === undefined || VIOLET_COMMAND_OVERRIDES[commandName]?.offline)
+	// An old name (#1781) is checked as the command it now names, so a key seed stays local under either
+	if (
+		options.service === undefined ||
+		VIOLET_COMMAND_OVERRIDES[canonicalCommandName(commandName)]?.offline
+	)
 		return undefined;
 	const target = resolveHostedTarget(options);
 	if (!('endpoint' in target)) return Promise.resolve(target);
@@ -1022,7 +1053,7 @@ export function collectFromDirs(value: string, previous: string[] = []): string[
 }
 
 /**
- * The DTCG files under every `--from` directory, as `import.tree` input. Each file is named
+ * The DTCG files under every `--from` directory, as `violet-import-tree` input. Each file is named
  * by the directory as it was given joined with its path inside it, so an error names it
  * relative to the working directory (or absolutely, for an absolute directory). A file
  * reached twice, through a repeated directory or one inside another, is read once, under
@@ -1080,7 +1111,11 @@ async function loadTreeFromFiles(dirs: string[], options: GlobalCliOptions): Pro
 	const read = readFromDirs(dirs);
 	if (!read.success || !read.data) return failFromFiles(read, options);
 	const db = createMemoryDatabase();
-	const result = await registry.execute('import.tree', { files: read.data }, createContext(db));
+	const result = await registry.execute(
+		'violet-import-tree',
+		{ files: read.data },
+		createContext(db),
+	);
 	if (!result.success) return failFromFiles(result, options);
 	return db;
 }
@@ -1093,6 +1128,14 @@ function failFromFiles(result: CommandResult<unknown>, options: GlobalCliOptions
 		console.error(formatOutput(result));
 	}
 	process.exit(1);
+}
+
+/** Whether a --from flag follows `<group> <name>` on the command line, where the dropped alias sat */
+function fromAfterSubcommand(rawArgs: readonly string[], group: string, name: string): boolean {
+	const at = rawArgs.findIndex((arg, index) => arg === group && rawArgs[index + 1] === name);
+	return (
+		at >= 0 && rawArgs.slice(at + 2).some((arg) => arg === '--from' || arg.startsWith('--from='))
+	);
 }
 
 function getDefaultDbPath(): string {
@@ -1109,16 +1152,17 @@ function createContext(db: Database): CommandContext {
 	};
 }
 
-function rejectFileMutation(commandName: string, options: GlobalCliOptions): void {
-	if (commandName === 'analyze.snapshot') {
+function rejectFileMutation(requested: string, options: GlobalCliOptions): void {
+	const commandName = canonicalCommandName(requested);
+	if (commandName === 'violet-analyze-snapshot') {
 		rejectFileSnapshot(options);
 		return;
 	}
 	const cliPath = resolveCommandCliPath(commandName, VIOLET_COMMAND_OVERRIDES).join(' ');
 	const suggestion =
-		commandName === 'import.tree'
-			? 'Import the DTCG tree into a persistent SQLite database without --from using violet --db <path> call import.tree -i <json>.'
-			: `Import the DTCG tree into a persistent SQLite database with violet --db <path> call import.tree -i <json>, then run violet --db <path> ${cliPath} without --from. Or edit the DTCG JSON files in --from directly.`;
+		commandName === 'violet-import-tree'
+			? 'Import the DTCG tree into a persistent SQLite database without --from using violet --db <path> call violet-import-tree -i <json>.'
+			: `Import the DTCG tree into a persistent SQLite database with violet --db <path> call violet-import-tree -i <json>, then run violet --db <path> ${cliPath} without --from. Or edit the DTCG JSON files in --from directly.`;
 	outputResult(
 		failure({
 			code: 'MUTATION_REQUIRES_PERSISTENT_DATABASE',
@@ -1136,7 +1180,7 @@ function rejectFileSnapshot(options: GlobalCliOptions): void {
 			message:
 				'Cannot record rule-check history with --from: its in-memory database is discarded when the command exits.',
 			suggestion:
-				'Import the DTCG tree into a persistent SQLite database with violet --db <path> call import.tree -i <json>, then run violet --db <path> snapshot without --from. See the CLI README for the import.tree files input and daily schedule setup.',
+				'Import the DTCG tree into a persistent SQLite database with violet --db <path> call violet-import-tree -i <json>, then run violet --db <path> snapshot without --from. See the CLI README for the violet-import-tree files input and daily schedule setup.',
 		}),
 		options,
 	);

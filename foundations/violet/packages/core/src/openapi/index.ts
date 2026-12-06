@@ -269,7 +269,7 @@ function baseSpec(options: OpenApiSpecOptions) {
 					tags: ['tokens'],
 					summary: 'Get resolved tokens for a node',
 					description:
-						"Runs `tokens.resolve`. Needs the `theme:read` scope, which `tokens:read`, `read` and `*` cover. A page's key (`theme:read` alone, bound to a node, with origins) reads the tree here and nowhere else (it can also list the command catalogue at `/api/v1/commands`, and every other route and command refuses it): it gets each token's id and value with `resolvedAt` set to the node asked for, less any whose reference does not resolve, and must send an `Origin` the key lists, or the request is refused with 403 ORIGIN_NOT_ALLOWED. The origin check keeps other sites' pages from using the key; it is not authentication.",
+						"Runs `violet-token-resolve`. Needs the `theme:read` scope, which `tokens:read`, `read` and `*` cover. A page's key (`theme:read` alone, bound to a node, with origins) reads the tree here and nowhere else (it can also list the command catalogue at `/api/v1/commands`, and every other route and command refuses it): it gets each token's id and value with `resolvedAt` set to the node asked for, less any whose reference does not resolve, and must send an `Origin` the key lists, or the request is refused with 403 ORIGIN_NOT_ALLOWED. The origin check keeps other sites' pages from using the key; it is not authentication.",
 					parameters: [
 						{
 							name: 'id',
@@ -329,7 +329,7 @@ function baseSpec(options: OpenApiSpecOptions) {
 					tags: ['tokens'],
 					summary: "The specimen role map of a node's tree, and which roles draw on the node",
 					description:
-						"Runs `specimen.get`. The map (`{ component: { role: tokenId } }`) is stored once per tree, on its root; `stored` is false when there is none, and a role the map leaves out draws from the id its component reads in `@lushly-dev/violet-elements`' token interface (`interface`). For each component the Specimens view draws (button, input, card, text, link, checkbox, focus), each of its roles lists the token that draws it on this node (null when neither names one), whether it comes from the `map`, the `interface` or is `unmapped`, the interface id (`interfaceTokenId`), whether it `resolves` here and whether its value passes the role's CSS validator (`valid`). Needs the `tokens:read` scope.",
+						"Runs `violet-specimen-get`. The map (`{ component: { role: tokenId } }`) is stored once per tree, on its root; `stored` is false when there is none, and a role the map leaves out draws from the id its component reads in `@lushly-dev/violet-elements`' token interface (`interface`). For each component the Specimens view draws (button, input, card, text, link, checkbox, focus), each of its roles lists the token that draws it on this node (null when neither names one), whether it comes from the `map`, the `interface` or is `unmapped`, the interface id (`interfaceTokenId`), whether it `resolves` here and whether its value passes the role's CSS validator (`valid`). Needs the `tokens:read` scope.",
 					parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
 					responses: {
 						'200': { description: 'The map and each component role on the node' },
@@ -340,7 +340,7 @@ function baseSpec(options: OpenApiSpecOptions) {
 					tags: ['tokens'],
 					summary: "Map component roles to tokens on the root of a node's tree",
 					description:
-						'Runs `specimen.set`. Merges into the stored map unless `replace` is true; a null token removes a role, and an empty map removes the record. Components and roles must be ones the Specimens view draws, and every token must be defined in the tree or a node it mixes in. Needs the `tokens:write` scope.',
+						'Runs `violet-specimen-set`. Merges into the stored map unless `replace` is true; a null token removes a role, and an empty map removes the record. Components and roles must be ones the Specimens view draws, and every token must be defined in the tree or a node it mixes in. Needs the `tokens:write` scope.',
 					parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
 					requestBody: {
 						required: true,
@@ -674,7 +674,7 @@ function baseSpec(options: OpenApiSpecOptions) {
 					tags: ['analyze'],
 					summary: 'Check the rules on a subtree and store the results',
 					description:
-						'Runs `analyze.snapshot` on the node and its descendants (`?root`), or every tree, and stores the open rule issues with the time. `/analyze/trends` reads them back as `recorded` per day and `summary.history`, so issues fixed since are counted on the days they were open. Run it on a schedule. Returns the stored counts and, against the previous snapshot of the same subtree, how many issues are new and how many were fixed. Needs the `analyze:read` and `analyze:write` scopes.',
+						'Runs `violet-analyze-snapshot` on the node and its descendants (`?root`), or every tree, and stores the open rule issues with the time. `/analyze/trends` reads them back as `recorded` per day and `summary.history`, so issues fixed since are counted on the days they were open. Run it on a schedule. Returns the stored counts and, against the previous snapshot of the same subtree, how many issues are new and how many were fixed. Needs the `analyze:read` and `analyze:write` scopes.',
 					parameters: [{ name: 'root', in: 'query', schema: { type: 'string' } }],
 					responses: {
 						'201': { description: 'The snapshot and the change since the previous one' },
@@ -1029,7 +1029,7 @@ function baseSpec(options: OpenApiSpecOptions) {
 							type: 'string',
 							minLength: 1,
 							maxLength: 100,
-							description: 'The command name, e.g. import.tree or token.override',
+							description: 'The command name, e.g. violet-import-tree or violet-token-override',
 						},
 						input: {
 							type: 'object',

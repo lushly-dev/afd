@@ -5,6 +5,7 @@
  */
 
 export * from './registry.js';
+export * from './legacy-names.js';
 export * from './call-scope.js';
 export * from './node-scope.js';
 export * from './json-schema.js';

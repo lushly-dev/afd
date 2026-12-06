@@ -110,7 +110,7 @@ const packedTags = JSON.parse(
 	.filter((declaration) => declaration.customElement && declaration.tagName)
 	.map((declaration) => declaration.tagName.replace(/^violet-/, ''))
 	.sort();
-assert.equal(packedTags.length, 81);
+assert.equal(packedTags.length, 83);
 assert.deepEqual(Object.keys(component.exports), [
 	'.',
 	...packedTags.flatMap((tag) => [`./${tag}`, `./${tag}/define`]),

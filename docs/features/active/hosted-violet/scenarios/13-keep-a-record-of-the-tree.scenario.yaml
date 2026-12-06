@@ -1,4 +1,4 @@
-# JTBD scenario for the Hosted Violet proposal, phase E1. `violet-tree-record` is `export.record`
+# JTBD scenario for the Hosted Violet proposal, phase E1. `violet-tree-record` is `violet-export-record`
 # under a drafted name (#1781). The data is invented: an agency's tree, `base` with `client-a`
 # (and its `client-a-web`) and `client-b` under it. Steps with no `scope` run as an unbound key
 # with the `*` scope. A step's `scope` is what the service derives from the caller's key.

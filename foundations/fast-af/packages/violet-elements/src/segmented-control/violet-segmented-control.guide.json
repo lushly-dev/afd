@@ -33,5 +33,19 @@
       "id": "segmented-control.segment-names",
       "text": "Each segment is a radio named by its slotted text. An aria-label on a violet-segment is not forwarded, so an icon-only segment still needs readable text in its slot."
     }
+  ],
+  "state": [
+    {
+      "binds": "control",
+      "property": "value",
+      "event": "change",
+      "kind": "choice",
+      "label": { "property": "label" },
+      "choices": { "selector": "violet-segment" },
+      "descriptionProperty": "supportingText",
+      "errorProperty": "displayErrorText",
+      "disabledProperty": "effectiveDisabled",
+      "requiredProperty": "required"
+    }
   ]
 }

@@ -2,7 +2,7 @@
 construction refusals, JWT verification under a profile, the qualifier's agreement checks, and
 every published scope qualified over HTTP.
 
-The shared cases in ``spec/authorization.json`` run in ``test_authorization_cases.py``; these
+The shared cases in ``spec/vectors/authorization.json`` run in ``test_authorization_cases.py``; these
 cover what they cannot: the verifier, the server options and the wire.
 """
 

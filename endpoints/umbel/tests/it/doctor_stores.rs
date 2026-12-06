@@ -93,6 +93,133 @@ async fn lag_is_a_warning_and_a_missing_root_a_failure() {
     );
 }
 
+/// Whether `stores.lag` counts a space follows whether anything builds its index or graph
+/// (#4217): where no Knowledge instance indexes it, the suggestion names `umbel plugin show` for the
+/// instance that does.
+#[tokio::test]
+async fn lag_names_the_instance_that_indexes_and_skips_a_space_nothing_indexes() {
+    let lag = |data: &Value| {
+        data["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "stores.lag")
+            .unwrap()
+            .clone()
+    };
+    let dir = support::workspace(&config("", "", ALLOW_ALL));
+    std::fs::create_dir_all(dir.path().join("spaces/main/notes")).unwrap();
+    let probe = host(dir.path());
+    assert!(
+        call(&probe, agent("a"), "sp-write", put("notes/a"))
+            .await
+            .success
+    );
+    let (_, data) = doctor(&probe).await;
+    let check = lag(&data);
+    assert_eq!(check["status"], "warn", "{check}");
+    let suggestion = check["suggestion"].as_str().unwrap();
+    assert!(
+        suggestion.contains("Run umbel plugin show plugin=sp "),
+        "{suggestion}"
+    );
+    assert!(!suggestion.contains("knowledge-index"), "{suggestion}");
+    drop(probe);
+
+    // The same store, written by an instance that builds the index and graph of `beta` only:
+    // `main` is a space nothing indexes, as with Ideas on a workspace without Knowledge.
+    let documents_only = ALLOW_ALL
+        .replace(
+            "index_write]\nallow = [\"main\", \"beta\"]",
+            "index_write]\nallow = [\"beta\"]",
+        )
+        .replace(
+            "graph_write]\nallow = [\"main\", \"beta\"]",
+            "graph_write]\nallow = [\"beta\"]",
+        );
+    assert_ne!(documents_only, ALLOW_ALL);
+    let dir = support::workspace(&config("", "", &documents_only));
+    std::fs::create_dir_all(dir.path().join("spaces/main/notes")).unwrap();
+    std::fs::create_dir_all(dir.path().join("spaces/beta/notes")).unwrap();
+    let probe = host(dir.path());
+    assert!(
+        call(&probe, agent("a"), "sp-write", put("notes/a"))
+            .await
+            .success
+    );
+    assert!(
+        dir.path()
+            .join("state/spaces/main/store/store.sqlite3")
+            .is_file()
+    );
+    let (summary, data) = doctor(&probe).await;
+    assert!(
+        summary.contains("stores.lag=pass"),
+        "{summary}: {}",
+        lag(&data)
+    );
+    // The pass says which spaces were not compared, rather than that every index is current.
+    assert!(
+        lag(&data)["message"]
+            .as_str()
+            .unwrap()
+            .contains("not compared: no loaded plugin indexes `main`"),
+        "{}",
+        lag(&data)
+    );
+
+    drop(probe);
+
+    // `index_write` allowed for every space with `*`, `graph_write` for `beta` only: `main`'s
+    // index is maintained, so it is behind, and its graph is not counted.
+    let wildcard = ALLOW_ALL
+        .replace(
+            "index_write]\nallow = [\"main\", \"beta\"]",
+            "index_write]\nallow = [\"*\"]",
+        )
+        .replace(
+            "graph_write]\nallow = [\"main\", \"beta\"]",
+            "graph_write]\nallow = [\"beta\"]",
+        );
+    assert_ne!(wildcard, ALLOW_ALL);
+    let dir = support::workspace(&config("", "", &wildcard));
+    std::fs::create_dir_all(dir.path().join("spaces/main/notes")).unwrap();
+    std::fs::create_dir_all(dir.path().join("spaces/beta/notes")).unwrap();
+    let probe = host(dir.path());
+    assert!(
+        call(&probe, agent("a"), "sp-write", put("notes/a"))
+            .await
+            .success
+    );
+    let (_, data) = doctor(&probe).await;
+    let check = lag(&data);
+    assert_eq!(check["status"], "warn", "{check}");
+    // Only the counted revision is named: `main`'s graph is not maintained, so not reported.
+    assert!(
+        check["message"]
+            .as_str()
+            .unwrap()
+            .contains("main: index 0, head 1"),
+        "{check}"
+    );
+
+    // Once the index catches up the space passes, though its graph is still at 0: the graph is
+    // not counted where nothing holds graph_write for the space.
+    let caught_up =
+        json!({"op": "index-replace", "args": {"id": "notes/a", "text": "x", "applied": 1}});
+    assert!(
+        call(&probe, agent("a"), "sp-write", caught_up)
+            .await
+            .success
+    );
+    let (summary, data) = doctor(&probe).await;
+    assert!(
+        summary.contains("stores.lag=pass"),
+        "{summary}: {}",
+        lag(&data)
+    );
+}
+
 #[tokio::test]
 async fn a_document_with_no_access_token_fails_stores_access() {
     let dir = support::workspace(&config("", "", ALLOW_ALL));

@@ -9,7 +9,9 @@ brought to the rules, and the declared contracts shipped as one file in the libr
 
 - **State:** drafted 2026-12-04 for [#2489](https://github.com/lushly-dev/afd/issues/2489),
   after phase B ([#2488](https://github.com/lushly-dev/afd/issues/2488)) merged in #3946.
-  Nothing is built.
+  C1 ([#4222](https://github.com/lushly-dev/afd/issues/4222)), Specimen's part, merged in
+  #4288; C2 ([#4223](https://github.com/lushly-dev/afd/issues/4223)), fields and toggles,
+  merged in #4352; C3 to C6 are not built.
 - **Approved approach:** the proposal's sections 4.5, 4.6, 8 and 10. The owner was shown the
   recommendation "I recommend yes, as a later phase" for its question 6 and answered "Agree
   with all six recommendations". On 2026-12-04 he was shown this document's five questions
@@ -161,8 +163,9 @@ the host** when a listener on the host, not in the capture phase, receives it: t
 leaves the host, so an event the component stops inside its shadow tree, or on the slot or
 light-DOM child it came from, is not from the host. One it stops in a listener on the host
 itself still is, since `stopPropagation()` does not stop other listeners on the same node.
-Only the **watched types** count: the events the manifest lists for the tag, the declared
-`event` and `also`, and `input` and `change`. A `focusin` or `click` that follows a write is
+Only the **watched types** count: the events the manifest lists on any tag, since a child's
+event that reaches the host is the host's to answer for (section 4.4), the declared `event` and `also`, and
+`input` and `change`. A `focusin` or `click` that follows a write is
 not the component's to answer for.
 
 1. **Settable.** Assigning the property from script makes it read back as assigned and changes
@@ -289,9 +292,11 @@ A component guide (`<tag>.guide.json`) gains `state` or `stateless`, not both.
 - **Checked when guides load:** each `property` is a public property, each `event` and `also`
   an event, and each of `personMethods` a public method, of the tag in the manifest; a
   property appears once per component; a `control` entry of kind `choice` or `choices` names
-  its `choices`; `lifecycle` and `reasons` appear together and only on a `view` entry; a tag
-  on the 47-tag list has `state` or `stateless`. A failure is a guide problem, as an unknown
-  member is today.
+  its `choices`; `lifecycle` and `reasons` appear together and only on a `view` entry. A
+  failure is a guide problem, as an unknown member is today. That a tag on the 47-tag list has
+  `state` or `stateless` is checked by the contract instead, as `MISSING_STATE_DECLARATION`,
+  at the rule set's severity: a load problem is always an error, and a tag can have no guide
+  file.
 
 The schema change is to `foundations/specimen/src/guide-schema.ts` and the committed
 `schema/guide/` files.
@@ -327,7 +332,7 @@ await claim(select, 'state:value', 'shows-b', () => expect(trigger).toHaveTextCo
 - **Settled** is two animation frames and then 100 ms with no event, the wait Specimen's event
   recorder already gives an absent event (`DEFAULT_ABSENT_WAIT_MS`,
   `foundations/specimen/src/browser/events.ts:22`).
-- **Recorded** is every event of a watched type that a listener on the host receives outside
+- **Recorded** is every event of a watched type (section 4.4) that a listener on the host receives outside
   the capture phase, with
   its `detail` as the event channel describes it. The record is a new channel of the evidence,
   `state`, kept only in contract and coverage runs. Values are compared structurally after the
@@ -354,7 +359,7 @@ Added to the story contract (`foundations/specimen/src/contract.ts`) under a sec
 | `STATE_NOT_APPLIED` | After `script`, the property read back other than assigned, or, for a `control` property of a form-associated element, the form entry did not change with it |
 | `STATE_NOT_ANNOUNCED` | A `person` window changed the property and its declared `event` did not come from the host, or, for a lifecycle entry, a `script` window changed it and no echo came |
 | `STATE_ANNOUNCED_TWICE` | A `person` window, or a lifecycle entry's `script` window, had the declared `event` more than once, an `also` event more than once, or another event that announces the property |
-| `STATE_DETAIL_MISMATCH` | The declared `event` or an `also` event lacks the property in its `detail`, or holds other than the property read after; or, for a lifecycle entry, a `person` window's lacks a `reason` from the entry's `reasons`, or a `script` window's has one |
+| `STATE_DETAIL_MISMATCH` | The declared `event` or an `also` event lacks the property in its `detail`, or holds other than the property read after, or the two carry different `detail`s; or, for a lifecycle entry, a `person` window's lacks a `reason` from the entry's `reasons`, or a `script` window's has one |
 | `STATE_ANNOUNCED_UNCHANGED` | A `person` window, or a lifecycle entry's `script` window, that left the property as it was had an event that announces it, other than a commit `change` after an `input` since the last `change` |
 | `STATE_WRITE_NOT_QUIET` | A `script` window recorded any event, other than a lifecycle entry's one echo |
 
@@ -378,6 +383,40 @@ person's close (failing `STATE_DETAIL_MISMATCH`), echo twice (failing `STATE_ANN
 echo a write that changes nothing (failing `STATE_ANNOUNCED_UNCHANGED`) or emit another watched
 event beside the echo (failing `STATE_WRITE_NOT_QUIET`). Each failing fixture is seen to fail
 before its code is written (`maintain-gates`).
+
+### 4.4 What review of C1 settled
+
+[#4333](https://github.com/lushly-dev/afd/issues/4333) closed six gaps that review of C1 found,
+each with a test that fails without it:
+
+- **A window watches every event the manifest lists on any tag,** with the declared ones,
+  `input` and `change`, since a child's event, such as a segment's or a tree item's
+  `select-request`, comes from the host when it reaches the host, and the manifest lists it on
+  the child (fixture `s-leaks-child`). That includes a light-DOM child's event the host stops
+  in a listener on itself, which section 2 counts as from the host: `violet-listbox`
+  (`:183`, `:341`), `violet-select` (`:443`, `:693`) and `violet-combobox` (`:417`, `:724`)
+  stop `violet-option`'s `request-select` `{ value }` that way, so C3 moves each stop to the
+  option or the slot, as C2 and C4 do for the segment and the tree item.
+- **A `person` window reads the tag's other declared properties too,** so a sibling the same
+  action changed (a range's `end` with its `start`) is held to rule 2 on that window's events:
+  one emission's `detail` holds each property it changed (fixture `s-range`). An event of a
+  type another entry of the tag declares, whose `detail` names that entry's property and not
+  this one, is that entry's announcement, so a choice that also closes a list emits `change`
+  and `open-change` once each; it still holds this property to its `detail` when this one
+  changed. One that names neither, such as a native `input` with no detail, stays this
+  property's to answer for. A commit that leaves a sibling as it was, and names it, still ends
+  that sibling's pending edits.
+- **The pair's other event carries the declared event's `detail`,** compared whole, so an
+  `input` and a `change` for one action cannot disagree.
+- **`component-state@1` runs only for a project with the `guides` key.** A guide source
+  (`guideSources`) gives shared rules, not a component's guide, so it does not count.
+- **A tag in `contract.state.error` that the manifest does not describe is refused** before any
+  story runs, so a misspelt tag cannot stay a warning unseen.
+- **The recorder is in place before a story's modules load,** in `resolve` as well as at mount,
+  so a story that replaces `FormData` at module scope cannot become the recorder's own (fixture
+  `s-form-patched`).
+- **A coverage run records windows without the declarations,** so it watches only `input` and
+  `change` and reads no siblings; only a contract run applies the rules.
 
 ## 5. The shipped file
 
@@ -414,7 +453,7 @@ C1 to C6 are #4222 to #4227.
 | --- | --- | --- |
 | C1. Specimen | The `state` and `stateless` guide fields, with `lifecycle`, `reasons` and `personMethods`, and their checks; `person`, `script` and the `state` channel; the nine codes, at `"warning"` by default with the per-tag list; the fixtures | Specimen's tests pass with every failing fixture failing on its code; `violet-elements`' `test:stories` lists the codes as warnings and stays green |
 | C2. Fields and toggles | text-field, text-area, time-picker, chat-composer, slider, range-slider, radio, checkbox, switch, radio-group and segmented-control. Give the leaked native `input` the host's detail or stop it; stop the radio's and segment's events at their group's slot, not in a listener on the group; give segmented-control's `change` a `{ value }` detail and emit only on a change; chat-composer announces typing. Add range-slider and color-picker to `form.participation` | These eleven at `"error"` |
-| C3. Choices and dates | select, listbox, combobox, color-picker, file-upload, calendar, date-picker and date-range-picker. Nothing on re-choosing; combobox's `selectedOptionValue` sets the text too and its `change` carries `selectedOptionValue` ([decision 2](#9-the-owners-decisions)); `remove` loses `files`; the calendar's range detail gives `""` as the property does, and nothing on re-picking; the calendar's `input` stops at the range picker | These eight at `"error"` |
+| C3. Choices and dates | select, listbox, combobox, color-picker, file-upload, calendar, date-picker and date-range-picker. Nothing on re-choosing; combobox's `selectedOptionValue` sets the text too and its `change` carries `selectedOptionValue` ([decision 2](#9-the-owners-decisions)); `remove` loses `files`; the calendar's range detail gives `""` as the property does, and nothing on re-picking; the calendar's `input` stops at the range picker; the option's `request-select` stops at the option or the slot, not on the host (4.4) | These eight at `"error"` |
 | C4. Navigation and disclosure | tabs (`change` with `{ activeid }`, quiet writes, nothing at startup), pagination (`change` with `{ page }`, no `page-change`), carousel (`change` with `{ activeIndex }`, no `slide-change`, quiet writes), accordion-item (`change` `{ expanded }` from each item a person's action changed, the accordion's own `change` removed), tree (`value` only, no leaked `select-request`, nothing on re-select, an activation event for Loam's tree), reasoning-block and tool-result-card (`change` `{ expanded }`). `stateless` on accordion, option, option-group, segment and tree-item. A stop that a group makes in a listener on itself moves to the slot or the child | These seven at `"error"`; Loam's suites pass |
 | C5. Overlays | dialog, confirm-dialog, popover, menu, teaching-tip, toast and snackbar declare `open` as lifecycle entries with their `reasons` and `personMethods`. A script's `open` and `show()`, `hide()` and `toggle()` echo once, with no `reason` and no other watched event: teaching-tip emits `dismiss` only on a change with a `reason`, and confirm-dialog gains `open-change`, echoing a script's write and announcing a person's cancel and its inner dialog's close with their `reason` (`"cancel"`, `"keyboard"`, `"overlay"`, `"close-button"`); a person's confirm leaves it open and announces only `confirm` (`violet-confirm-dialog.ts:94`, `:189`). Each overlay keeps one pending cause, set only immediately before a call that will change `open` (after the `:popover-open` or `open` check, and after `request-close` was not prevented) and cleared when it emits or when the call that set it changes nothing. A person's path sets its `reason`: a trigger, popover's external-anchor click (`violet-popover.ts:279`), dialog's Escape and close button through `requestClose` (`violet-dialog.ts:398`, `:401`), teaching-tip's close button (`violet-teaching-tip.ts:187`), menu's and popover's own paths through `hide()` and `toggle()` (`violet-menu.ts:296`, `violet-popover.ts:210`), and the toast's and snackbar's `dismiss(reason)`. `openChanged`, `show()`, `hide()` and `toggle()` set the cause to a script's only when none is pending, since FAST calls `openChanged` inside the setter a person's path also uses. A close the browser makes with nothing pending gets a fallback before `open` is written: `handleToggle` (`violet-menu.ts:331`, `violet-popover.ts:214`, `violet-teaching-tip.ts:388`) sets `"light-dismiss"`, and dialog's `handleClose` (`violet-dialog.ts:375`) sets `"keyboard"` for a close without `cancel`, as Chrome makes on a second Escape (`violet-confirm-dialog.ts:149`), assuming no `<form method="dialog">` inside, which neither the library nor Loam has. Dialog's `handleCancel` tells Escape (`"keyboard"`) from a `closedby="any"` click outside (`"overlay"`, `violet-dialog.ts:538`) for `request-close`'s `source` and the `reason`. Loam's palette, switcher and new-document menu (`new-menu.ts:286`), `violet-confirm-dialog` and `violet-popover-layer` keep their `open-change` listeners and are checked | These seven at `"error"`; Loam's suites pass |
 | C6. Ship and enforce | `stateless` with the follow-up issue on the grid, its six editors, gantt, file-explorer, tooltip, color-swatch and progress; `state-contracts.json`, its drift check and its place in `scripts/verify-package-exports.mjs`' allowlists (`:80`, `:122`); follow-up issues for the composite widgets and the fields' popups; `contract.state`'s default at `"error"`; the rebuilt `site/js/vendor/fast-af.js`; follow-up issues for renaming the overlays' `open-change` to the native `toggle` and for moving combobox's `value` toward the value it submits, as a native `<select>`'s is ([section 9](#9-the-owners-decisions)) | `pnpm test:stories` passes with every tag on the list declared or `stateless` and every declared one held to the rules: the issue's "Done when" |

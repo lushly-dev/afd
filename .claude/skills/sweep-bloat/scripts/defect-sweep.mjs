@@ -33,6 +33,18 @@ import {
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
+	commandBinary,
+	commandRefusal,
+	isPathLike,
+	SCRIPT_FILE,
+	SCRIPT_INTERPRETERS,
+	SHELLS,
+	STARTUP_VARIABLES,
+	scriptCommandLine,
+	shellCommandLine,
+	usesInlineEvalFlag,
+} from './command-line.mjs';
+import {
 	areaResolver,
 	churnByPath,
 	countLines,
@@ -44,6 +56,8 @@ import {
 	trackedFiles,
 	withSeededSkillsExcluded,
 } from './sweep.mjs';
+
+export { commandRefusal };
 
 const MAX_TEST_SOURCE_CHARS = 20_000;
 const MAX_OUTPUT_CHARS = 4_000;
@@ -59,24 +73,7 @@ const WIN_SHIMS = new Set([
 	'changeset',
 ]);
 const WIN_UNSAFE = /["%^&|<>\r\n]/;
-const DIR_FLAGS = new Set(['--directory', '--dir', '-C', '--prefix']);
-const INLINE_EVAL_FLAGS = new Map([
-	['node', new Set(['-e', '--eval', '-p', '--print'])],
-	['nodejs', new Set(['-e', '--eval', '-p', '--print'])],
-	['bun', new Set(['-e', '--eval', '-p', '--print'])],
-	['deno', new Set(['eval'])],
-	['python', new Set(['-c'])],
-	['python3', new Set(['-c'])],
-	['py', new Set(['-c'])],
-	['sh', new Set(['-c'])],
-	['bash', new Set(['-c'])],
-	['zsh', new Set(['-c'])],
-	['dash', new Set(['-c'])],
-	['ksh', new Set(['-c'])],
-	['pwsh', new Set(['-c', '-command', '--command'])],
-	['powershell', new Set(['-c', '-command'])],
-	['cmd', new Set(['/c', '/k'])],
-]);
+const DIR_FLAGS = new Set(['--directory', '--dir', '-C', '--prefix', '--cwd']);
 const RUNNER_NON_EXEC_RE =
 	/(?:^Could not find ['"][^'"]+['"]\s*$|^\s*(?:#\s*)?Error \[ERR_MODULE_NOT_FOUND\]|^\s*ERROR collecting\b|\b(?:ImportError while importing test module|errors? during collection|file or directory not found|collected 0 items|no tests ran|no test files found)\b)/im;
 const GENERIC_MISSING_RE =
@@ -455,204 +452,6 @@ function resolveRepoTestFile(root, testFile) {
 	return { realRoot, realTestFile, relPosix };
 }
 
-const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'mksh', 'ash']);
-const PYTHONS = new Set(['python', 'python3', 'py']);
-/**
- * Programs that start the command after them. `value` lists the options that take the next
- * argument (single letters may end a cluster such as `-iu X`); `chdir` the options that run the
- * command elsewhere, and `split` those that make a new command line out of one argument, both
- * refused; `operands` the arguments the wrapper reads before the command (timeout's duration).
- */
-const WRAPPERS = new Map([
-	['env', { value: ['u', '--unset'], chdir: ['C', '--chdir'], split: ['S', '--split-string'] }],
-	['timeout', { value: ['s', 'k', '--signal', '--kill-after'], operands: 1 }],
-	['nice', { value: ['n', '--adjustment'] }],
-	['nohup', {}],
-	['time', { value: ['f', 'o', '--format', '--output'] }],
-	['command', {}],
-	['wsl', { value: ['d', 'u', '--distribution', '--user', '--shell-type'], chdir: ['--cd'] }],
-]);
-const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
-/**
- * A variable that makes a shell, the loader or an interpreter run other code first, or makes
- * the command name another program: an assignment of one runs code besides the test.
- */
-const CODE_ENV =
-	/^(?:BASH_ENV|ENV|ZDOTDIR|PATH|SHELLOPTS|BASHOPTS|PS4|PROMPT_COMMAND|BASH_FUNC_[^=]*|LD_[A-Z0-9_]*|DYLD_[A-Z0-9_]*|NODE_OPTIONS|NODE_PATH|PYTHON[A-Z0-9_]*|PERL5OPT|PERL5LIB|PERLLIB|RUBYOPT|RUBYLIB)=/;
-/** Inherited variables of `CODE_ENV` the test command must not see: each sources a file first. */
-const STARTUP_VARIABLES = ['BASH_ENV', 'ENV', 'ZDOTDIR'];
-/** A `..` path segment, alone or after a separator or `=` (`--setup=../x`), not `a..b` or `...`. */
-const PARENT_SEGMENT = /(?:^|[\\/=])\.\.(?:[\\/]|$)/;
-/** A root-relative POSIX path such as `/Users/x/a.test.mjs`, which MSYS bash reads under its own root. */
-const ROOT_RELATIVE = /^(?:--?[^=\s]+=)?[\\/](?![\\/])[^\\/]*[\\/]/;
-/** A path that starts at the root of the current drive on Windows: `/run.sh` or `\run.sh`. */
-const DRIVE_ROOT_RELATIVE = /^[\\/](?![\\/])/;
-
-function binaryName(arg) {
-	return basename(arg ?? '')
-		.replace(/\.(?:exe|cmd|bat)$/i, '')
-		.toLowerCase();
-}
-
-/**
- * The program a command runs, past wrappers such as `env`, `timeout` and `wsl` and their
- * options, with the index of its first argument. `refused` names a wrapper option that hides
- * the program or runs it elsewhere.
- */
-function commandBinary(testCommand) {
-	let idx = 0;
-	let bin = binaryName(testCommand[0]);
-	while (WRAPPERS.has(bin)) {
-		const { value = [], chdir = [], split = [], operands: wanted = 0 } = WRAPPERS.get(bin);
-		let operands = wanted;
-		let optionsDone = false;
-		idx++;
-		while (idx < testCommand.length) {
-			const arg = testCommand[idx];
-			if (!optionsDone && arg === '--') {
-				optionsDone = true;
-				idx++;
-				continue;
-			}
-			if (!optionsDone && arg.startsWith('--')) {
-				const name = arg.split('=')[0];
-				if (chdir.includes(name) || split.includes(name)) return { bin, refused: arg };
-				idx += value.includes(name) && !arg.includes('=') ? 2 : 1;
-				continue;
-			}
-			if (!optionsDone && /^-[^-]/.test(arg)) {
-				// A cluster: each letter is an option, and one that takes a value takes the rest
-				// of the cluster, or the next argument when it ends the cluster.
-				let skip = 1;
-				for (let at = 1; at < arg.length; at++) {
-					const letter = arg[at];
-					if (chdir.includes(letter) || split.includes(letter)) return { bin, refused: arg };
-					if (value.includes(letter)) {
-						if (at === arg.length - 1) skip = 2;
-						break;
-					}
-				}
-				idx += skip;
-				continue;
-			}
-			if (bin === 'env' && ENV_ASSIGNMENT.test(arg)) {
-				idx++;
-				continue;
-			}
-			if (operands > 0) {
-				operands--;
-				idx++;
-				continue;
-			}
-			break;
-		}
-		bin = binaryName(testCommand[idx]);
-	}
-	return { bin, argStart: idx + 1 };
-}
-
-/**
- * How a shell reads its command line: the script it runs (its first argument that is not an
- * option, or the one after `--`), whether an option evaluates an argument (`-c`, alone or in a
- * cluster such as `-ec`), and `refused` for an option that reads commands from elsewhere first:
- * stdin (`-s`, `-`), an interactive or login shell's startup files (`-i`, `-l`, `--login`, ksh's
- * `-E`) or a named one (`--rcfile`, `--init-file`). `-o` and `-O` take the next argument. Arguments after
- * the script are the script's own.
- */
-function shellCommandLine(testCommand, argStart, bin) {
-	for (let i = argStart; i < testCommand.length; i++) {
-		const arg = testCommand[i];
-		if (arg === '--') return { script: testCommand[i + 1] ?? null };
-		if (arg === '-') return { refused: arg };
-		if (arg.startsWith('--')) {
-			if (/^--(?:rcfile|init-file|login)(?:=|$)/.test(arg)) return { refused: arg };
-			continue;
-		}
-		if (/^[-+][A-Za-z]+$/.test(arg)) {
-			const letters = arg.slice(1);
-			if (arg[0] === '-' && letters.includes('c')) return { inline: true };
-			if (arg[0] === '-' && /[sil]/.test(letters)) return { refused: arg };
-			// ksh's `-E` reads `$HOME/.kshrc` (bash's `-E` only traces errors).
-			if (arg[0] === '-' && /ksh$/.test(bin) && letters.includes('E')) return { refused: arg };
-			i += (letters.match(/[oO]/g) ?? []).length;
-			continue;
-		}
-		return { script: arg };
-	}
-	return { script: null };
-}
-
-function usesInlineEvalFlag(testCommand) {
-	const { bin, argStart } = commandBinary(testCommand);
-	if (SHELLS.has(bin)) return Boolean(shellCommandLine(testCommand, argStart, bin).inline);
-	const flags = INLINE_EVAL_FLAGS.get(bin);
-	if (!flags) return false;
-	for (let i = argStart; i < testCommand.length; i++) {
-		const arg = testCommand[i];
-		if (arg === '--') break;
-		if (PYTHONS.has(bin) && /^-[A-Za-z]/.test(arg)) {
-			// Python's letters in order: `-c` (alone or in a cluster such as `-Bc`) evaluates its
-			// argument; `-m <module>` hands the rest to the module, whose `-c` is its own; `-W` and
-			// `-X` take the rest of the cluster, or the next argument, as their value.
-			let module = false;
-			for (let at = 1; at < arg.length; at++) {
-				const letter = arg[at];
-				// The rest of the argument after a character that is not a letter is a value
-				// (`py -V:3.12-arm64`), never more options.
-				if (!/[A-Za-z]/.test(letter)) break;
-				if (letter === 'c') return true;
-				if (letter === 'm') {
-					module = true;
-					break;
-				}
-				if (letter === 'W' || letter === 'X') {
-					if (at === arg.length - 1) i++;
-					break;
-				}
-			}
-			if (module) break;
-			continue;
-		}
-		const eq = arg.indexOf('=');
-		const token = (eq > 0 ? arg.slice(0, eq) : arg).toLowerCase();
-		if (flags.has(token)) return true;
-	}
-	return false;
-}
-
-/**
- * Why a test command cannot be shown to run the test file it names, or null. Each form can
- * run other code while one argument still resolves to the test file.
- */
-export function commandRefusal(testCommand, { platform = process.platform } = {}) {
-	const { bin, argStart, refused } = commandBinary(testCommand);
-	if (refused) {
-		return `\`${refused}\` runs the command from another directory or out of one argument; give the command as separate arguments, run from the repository root.`;
-	}
-	for (const arg of testCommand) {
-		// zsh reads `$HOME/.zshenv`, and ksh `-E` `$HOME/.kshrc`, before the script.
-		if (CODE_ENV.test(arg) || (/^HOME=/.test(arg) && /^(?:zsh|ksh|mksh)$/.test(bin))) {
-			return `\`${arg.slice(0, arg.indexOf('='))}=\` can run code other than the test; leave it out.`;
-		}
-		if (PARENT_SEGMENT.test(arg)) {
-			return `"${arg}" has a \`..\` segment, which a runner can read through a link to another file; name the path from the repository root.`;
-		}
-		if (platform === 'win32' && ROOT_RELATIVE.test(arg)) {
-			return `"${arg}" is a root-relative path, which a POSIX runner on Windows reads under its own root; use a drive path or a path from the repository root.`;
-		}
-	}
-	if (SHELLS.has(bin)) {
-		const line = shellCommandLine(testCommand, argStart, bin);
-		if (line.refused) {
-			return `\`${line.refused}\` makes the shell read commands from somewhere besides the test file; run the test file as the shell's script.`;
-		}
-		if (platform === 'win32' && line.script && DRIVE_ROOT_RELATIVE.test(line.script)) {
-			return `"${line.script}" is a root-relative path, which a POSIX runner on Windows reads under its own root; use a drive path or a path from the repository root.`;
-		}
-	}
-	return null;
-}
-
 function effectiveBaseDirs(testCommand, root, realRoot) {
 	const explicitDirs = [];
 	for (let i = 1; i < testCommand.length; i++) {
@@ -701,7 +500,7 @@ export function commandReferencesTestFile(
 	if (commandRefusal(testCommand, { platform })) return false;
 	if (usesInlineEvalFlag(testCommand)) return false;
 
-	const { bin, argStart } = commandBinary(testCommand);
+	const { bin, argStart, runner, commandAt } = commandBinary(testCommand);
 	if (bin === 'cargo' && extname(realTestFile).toLowerCase() === '.rs') {
 		const stem = basename(realTestFile, '.rs');
 		if (/(?:^|\/)tests\/[^/]+\.rs$/i.test(relPosix)) {
@@ -734,15 +533,52 @@ export function commandReferencesTestFile(
 		return false;
 	};
 
-	// A shell opens its script operand as written, from the repository root (a wrapper that
-	// changes directory is refused), so that operand, and no other, must be the test file.
-	if (SHELLS.has(bin)) {
-		const { script } = shellCommandLine(testCommand, argStart, bin);
-		if (!script || script.includes('\0')) return false;
-		try {
-			return physicalPath(isAbsolute(script) ? script : joinRaw(realRoot, script)) === realTestFile;
-		} catch {
-			return false;
+	// A script is opened as written, from the directory the options before its program set
+	// (a runner's `--directory`, say; a wrapper that changes directory is refused).
+	const scriptDirs = effectiveBaseDirs(testCommand.slice(0, argStart - 1), root, realRoot);
+	const resolvesTo = (raw, dirs = scriptDirs) => {
+		if (!raw || raw.includes('\0')) return null;
+		for (const base of isAbsolute(raw) ? [''] : dirs) {
+			try {
+				return physicalPath(base ? joinRaw(base, raw) : raw);
+			} catch {
+				// Not a file from this directory.
+			}
+		}
+		return null;
+	};
+	const isTestFile = (raw) => resolvesTo(raw) === realTestFile;
+
+	// A shell opens its script operand, and no other, so that operand must be the test file.
+	if (SHELLS.has(bin)) return isTestFile(shellCommandLine(testCommand, argStart, bin).script);
+
+	// So do interpreters, except `python -m`, whose module reads its own arguments.
+	if (SCRIPT_INTERPRETERS.has(bin)) {
+		const line = scriptCommandLine(testCommand, argStart, bin);
+		if (line.inline || line.refused) return false;
+		if (line.module === undefined) {
+			return line.scripts.length > 0 && line.scripts.every(isTestFile);
+		}
+		// A module that is a file in the repository, other than the test, is a script beside it.
+		// Python imports every parent package first, then runs the module or its __main__.
+		const parts = line.module.split('.');
+		const candidates = [`${parts.join('/')}/__main__.py`];
+		for (let n = 1; n <= parts.length; n++) {
+			const prefix = parts.slice(0, n).join('/');
+			candidates.push(`${prefix}.py`, `${prefix}/__init__.py`);
+		}
+		for (const candidate of line.module ? candidates : []) {
+			const file = resolvesTo(candidate);
+			if (file && file !== realTestFile) return false;
+		}
+	}
+
+	// A runner that runs a script file itself runs that file: it must be the test file.
+	if (runner && commandAt !== undefined) {
+		const command = testCommand[commandAt];
+		if (isPathLike(command) || SCRIPT_FILE.test(command)) {
+			const dirs = effectiveBaseDirs(testCommand.slice(0, commandAt), root, realRoot);
+			return resolvesTo(command, dirs) === realTestFile;
 		}
 	}
 

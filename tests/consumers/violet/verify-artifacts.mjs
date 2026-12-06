@@ -82,6 +82,8 @@ const sources = [
 	'endpoints/violet-server',
 	'endpoints/violet-cli',
 	'packages/core',
+	// violet-afd defines its commands with afd-server's defineCommand (#1781)
+	'packages/server',
 ];
 const CORE = '@lushly-dev/violet-core';
 const RUNTIME = '@lushly-dev/violet-runtime';
@@ -89,6 +91,7 @@ const AFD = '@lushly-dev/violet-afd';
 const SERVER = '@lushly-dev/violet-server';
 const CLI = '@lushly-dev/violet-cli';
 const AFD_CORE = '@lushly-dev/afd-core';
+const AFD_SERVER = '@lushly-dev/afd-server';
 const workspaceManifest = (path) =>
 	JSON.parse(readFileSync(join(repository, path, 'package.json'), 'utf8'));
 // The fixed group's version, so a Changesets version step needs no edit here.
@@ -132,7 +135,7 @@ const packedFiles = (name) =>
 	execFileSync(tarCommand(), ['-tzf', packs[name]], { encoding: 'utf8' }).trim().split(/\r?\n/);
 
 const registry = await startOfflineRegistry(repository, {
-	tarballs: { [AFD_CORE]: packs[AFD_CORE] },
+	tarballs: { [AFD_CORE]: packs[AFD_CORE], [AFD_SERVER]: packs[AFD_SERVER] },
 });
 async function install(
 	name,
@@ -204,6 +207,10 @@ assert.deepEqual(Object.keys(core.exports), [
 	'./css',
 	'./types',
 	'./engine',
+	'./analysis',
+	'./keys',
+	'./keys/seeds',
+	'./webhooks',
 	'./neon',
 ]);
 // The runtime holds the one custom property naming rule the CSS exporter shares (#1786); it has no
@@ -247,6 +254,10 @@ assert(
 	`the integration peer ${CORE_PEER} rejects core ${VERSION}`
 );
 assert.equal(afd.dependencies[AFD_CORE], '^2.2.0 || ^3.0.0');
+assert(
+	semver.satisfies(packedManifest(AFD_SERVER).version, afd.dependencies[AFD_SERVER]),
+	`the integration's afd-server range ${afd.dependencies[AFD_SERVER]} rejects the packed afd-server`
+);
 assert.deepEqual(Object.keys(afd.exports), ['.', './worker', './commands', './css', './types']);
 const cli = packedManifest(CLI);
 assert.deepEqual(cli.bin, { violet: './dist/bin.js' });
@@ -265,7 +276,7 @@ for (const manifest of [core, runtime, afd, cli, server]) {
 	assert(!JSON.stringify(manifest).includes('workspace:'), `${manifest.name} leaks workspace:`);
 }
 passed(
-	`packed manifests: core peers zod and needs only the dependency-free runtime (storage drivers optional), no AFD text in its files; integration peers core ${CORE_PEER} and zod and depends on afd-core ^2.2.0 || ^3.0.0; binaries preserved; all at ${VERSION}`
+	`packed manifests: core peers zod and needs only the dependency-free runtime (storage drivers optional), no AFD text in its files; integration peers core ${CORE_PEER} and zod and depends on afd-core ^2.2.0 || ^3.0.0 and afd-server ${afd.dependencies[AFD_SERVER]}; binaries preserved; all at ${VERSION}`
 );
 
 // ---- Violet only: native core without optional drivers, and runtime ---------------------------
@@ -292,7 +303,7 @@ registerHooks({
 		return next(specifier, context);
 	},
 });
-for (const path of ['', '/worker', '/css', '/types', '/engine'])
+for (const path of ['', '/worker', '/css', '/types', '/engine', '/analysis', '/keys', '/keys/seeds', '/webhooks'])
 	assert(Object.keys(await import('@lushly-dev/violet-core' + path)).length > 0, path);
 const runtime = await import('@lushly-dev/violet-runtime');
 assert.equal(typeof runtime.VioletRuntime, 'function');
@@ -300,7 +311,32 @@ assert.equal(typeof runtime.ThemeManager, 'function');
 `
 );
 run(violetRoot, 'cold.mjs');
-passed('cold imports of core root, worker, css, types, engine and runtime load no AFD or driver');
+passed(
+	'cold imports of core root, worker, css, types, engine, analysis, keys, key seeds, webhooks and runtime load no AFD or driver'
+);
+
+await writeFile(
+	join(violetRoot, 'worker-safe.mjs'),
+	`import assert from 'node:assert/strict';
+import { isBuiltin, registerHooks } from 'node:module';
+registerHooks({
+	resolve(specifier, context, next) {
+		assert(!isBuiltin(specifier) || !/violet-core.dist/.test(context.parentURL ?? ''), 'Node built-in in violet-core: ' + specifier + ' from ' + context.parentURL);
+		return next(specifier, context);
+	},
+});
+const keys = await import('@lushly-dev/violet-core/keys');
+assert.equal(typeof keys.createMemoryKeyStore, 'function');
+assert.equal(typeof keys.hashKeyToken, 'function');
+const analysis = await import('@lushly-dev/violet-core/analysis');
+assert.equal(typeof analysis.analyzeHealth, 'function');
+assert.equal(typeof analysis.analyzeViolations, 'function');
+`
+);
+run(violetRoot, 'worker-safe.mjs');
+passed(
+	'cold imports of violet-core/keys and /analysis load no Node built-in, so they run in a worker'
+);
 
 await writeFile(
 	join(violetRoot, 'native.mjs'),
@@ -587,12 +623,21 @@ await writeFile(
 	`import * as Native from '@lushly-dev/violet-core';
 import * as Worker from '@lushly-dev/violet-core/worker';
 import * as Css from '@lushly-dev/violet-core/css';
+import { WebhookDispatcher, type DispatcherOptions } from '@lushly-dev/violet-core/webhooks';
+import { createMemoryKeyStore, type KeyStore } from '@lushly-dev/violet-core/keys';
+import { checkApiKeySeeds, type SeedCheck } from '@lushly-dev/violet-core/keys/seeds';
 import type * as Types from '@lushly-dev/violet-core/types';
 import * as Engine from '@lushly-dev/violet-core/engine';
+import { analyzeDeviations, analyzeHealth, analyzeViolations, checkInterface, resolveNodeTokens, NodeNotFoundError, type AnalysisScope, type DeviationsReport, type HealthReport, type InterfaceCheckReport, type ResolvedNodeTokens, type ViolationsReport } from '@lushly-dev/violet-core/analysis';
 import { VioletRuntime, ThemeManager, type VioletConfig, type VioletHttpConfig, type VioletSourceConfig, type VioletTokenSource, type SourceToken, type Token } from '@lushly-dev/violet-runtime';
 export type NativeTypes = [${nativeTypes.map((name) => `Native.${name}`).join(', ')}];
 export type Contracts = [Types.Node, Types.OperationRecord, Types.ResolvedToken, Types.Constraint, Types.Webhook, Types.CheckSnapshot, Types.ErrorCode, Native.Database, Worker.Database, Engine.ResolutionScope];
 export const api = [Native.resolveTokens, Native.exportTokens, Native.createMemoryDatabase, Native.SQLiteDatabase, Native.PostgresDatabase, Native.transformerRegistry, Native.buildOpenApiSpec, Worker.exportTokens, Css.safeCssColor, Engine.resolveInheritance, Engine.matchesGlob, Engine.OverlayDatabase];
+export const webhooks: [typeof WebhookDispatcher, DispatcherOptions?] = [WebhookDispatcher];
+export const keys: KeyStore = createMemoryKeyStore();
+export const seeds: SeedCheck = checkApiKeySeeds('[]');
+export const analysis: [(scope: AnalysisScope) => Promise<HealthReport>, (scope: AnalysisScope) => Promise<ViolationsReport>, typeof NodeNotFoundError] = [analyzeHealth, analyzeViolations, NodeNotFoundError];
+export const resolution: [(scope: AnalysisScope, input: { nodeId: string }) => Promise<ResolvedNodeTokens>, (scope: AnalysisScope, input: { nodeId: string }) => Promise<DeviationsReport>, (scope: AnalysisScope, input: { interface: { contractVersion: number; tokens: Record<string, { type?: string }> } }) => Promise<InterfaceCheckReport>] = [resolveNodeTokens, analyzeDeviations, checkInterface];
 export const runtime: [typeof VioletRuntime, typeof ThemeManager, VioletConfig?, Token?] = [VioletRuntime, ThemeManager];
 export const preloaded: VioletSourceConfig = { nodeId: 'brand-dark', source: { tokens: [{ id: 'color.text', value: '#fff' }] satisfies SourceToken[] } };
 export const http: VioletHttpConfig = { nodeId: 'brand-dark', apiUrl: 'https://violet.example.com', apiKey: 'key' };
@@ -645,15 +690,15 @@ initializeCore();
 initializeCore();
 const names = registry.list().map((command) => command.name);
 const context = { db: createMemoryDatabase(), actor: 'consumer' };
-assert((await registry.execute('node.create', { id: 'base', name: 'base', type: 'root' }, context)).success);
-assert((await registry.execute('token.add', { nodeId: 'base', tokenId: 'color.bg', value: '#FFFFFF' }, context)).success);
-const exported = await registry.execute('export', { nodeId: 'base', format: 'css' }, context);
+assert((await registry.execute('violet-node-create', { id: 'base', name: 'base', type: 'root' }, context)).success);
+assert((await registry.execute('violet-token-add', { nodeId: 'base', tokenId: 'color.bg', value: '#FFFFFF' }, context)).success);
+const exported = await registry.execute('violet-node-export', { nodeId: 'base', format: 'css' }, context);
 assert.equal(exported.success, true);
 assert.match(exported.reasoning, /Exported 1 tokens/);
 assert.equal(exported.data.content, (await native.exportTokens(context.db, 'base', { format: 'css' })).content);
-const missing = await registry.execute('export', { nodeId: 'nope', format: 'css' }, context);
-assert.deepEqual(missing.error, { code: 'NODE_NOT_FOUND', message: "Node 'nope' not found", suggestion: "Use 'node.list' to see available nodes" });
-assert.equal((await registry.execute('export', { nodeId: 'base', format: 'yaml' }, context)).success, false);
+const missing = await registry.execute('violet-node-export', { nodeId: 'nope', format: 'css' }, context);
+assert.deepEqual(missing.error, { code: 'NODE_NOT_FOUND', message: "Node 'nope' not found", suggestion: "Use 'violet-node-list' to see available nodes" });
+assert.equal((await registry.execute('violet-node-export', { nodeId: 'base', format: 'yaml' }, context)).success, false);
 // pnpm places the integration's own dependencies beside it: .pnpm/<integration>/node_modules/@lushly-dev
 const scope = dirname(dirname(realpathSync(fileURLToPath(import.meta.resolve('@lushly-dev/violet-afd')))));
 const afdCore = JSON.parse(readFileSync(join(scope, '..', 'afd-core', 'package.json'), 'utf8')).version;
@@ -675,7 +720,7 @@ registerHooks({
 		const result = next(specifier, context);
 		// Test the package-relative path only: pnpm store directory names carry peer suffixes.
 		const loaded = result.url.split('/node_modules/').at(-1);
-		assert(!/^@lushly-dev\\/violet-core\\/dist\\/(?:index|db\\/(?:sqlite|postgres|neon))\\.js$|^@neondatabase\\/|^ws\\//.test(loaded), 'violet-afd/worker loaded ' + loaded);
+		assert(!/^@lushly-dev\\/violet-core\\/dist\\/(?:index|db\\/(?:sqlite|postgres|neon)|keys\\/seeds|webhooks\\/[a-z-]+)\\.js$|^@neondatabase\\/|^ws\\//.test(loaded), 'violet-afd/worker loaded ' + loaded);
 		return result;
 	},
 });
@@ -684,7 +729,9 @@ assert.equal(typeof worker.initializeWorkerCore, 'function');
 `
 );
 run(integrationRoot, 'worker-cold.mjs');
-passed('cold import of violet-afd/worker loads no core root, Node store or driver');
+passed(
+	'cold import of violet-afd/worker loads no core root, Node store, key seeds, webhooks or driver'
+);
 assert.equal(integrationFacts.commands, 50);
 assert.equal(integrationFacts.afdCore, packedManifest(AFD_CORE).version);
 // The packed afd-core is the workspace's: 2.x before the AFD 3 release, 3.x after it (#2885).
@@ -728,7 +775,7 @@ import { initializeCore, registry, createMemoryDatabase, success as violetSucces
 import { success } from '@lushly-dev/afd-core';
 initializeCore();
 const context = { db: createMemoryDatabase() };
-assert((await registry.execute('node.create', { id: 'n', name: 'n', type: 'root' }, context)).success);
+assert((await registry.execute('violet-node-create', { id: 'n', name: 'n', type: 'root' }, context)).success);
 assert.equal(violetSuccess, success);
 assert(isSuccess(success(1)));
 `
@@ -922,11 +969,11 @@ try {
 	// They run on or inspect the server host, so the server leaves them to the CLI.
 	for (const hostOnly of ['validate', 'doctor'])
 		assert(!names.includes(hostOnly), `${hostOnly} is listed`);
-	const called = await request(3, 'tools/call', { name: 'node.list', arguments: {} });
+	const called = await request(3, 'tools/call', { name: 'violet-node-list', arguments: {} });
 	assert(Array.isArray(called.result.content), JSON.stringify(called));
 	assert.notEqual(called.result.isError, true, JSON.stringify(called));
 	passed(
-		`violet-mcp over stdio: initialize (${initialized.result.serverInfo.name}), ${tools.length} tools listed without validate and doctor, node.list called`
+		`violet-mcp over stdio: initialize (${initialized.result.serverInfo.name}), ${tools.length} tools listed without the host-only commands, violet-node-list called`
 	);
 } finally {
 	mcp.kill();

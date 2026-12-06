@@ -136,7 +136,7 @@ describe('CLI Registry Integration', () => {
 	describe('node commands via registry', () => {
 		it('node.create is registered and executable', async () => {
 			const result = await registry.execute(
-				'node.create',
+				'violet-node-create',
 				{ name: 'test-root', type: 'root' },
 				ctx,
 			);
@@ -146,27 +146,27 @@ describe('CLI Registry Integration', () => {
 
 		it('node.get is registered and executable', async () => {
 			// Create first
-			await registry.execute('node.create', { name: 'test-node', type: 'root' }, ctx);
+			await registry.execute('violet-node-create', { name: 'test-node', type: 'root' }, ctx);
 			// Get
-			const result = await registry.execute('node.get', { id: 'test-node' }, ctx);
+			const result = await registry.execute('violet-node-get', { id: 'test-node' }, ctx);
 			expect(result.success).toBe(true);
 			expect(result.data?.node?.id).toBe('test-node');
 		});
 
 		it('node.list is registered and executable', async () => {
-			await registry.execute('node.create', { name: 'node1', type: 'root' }, ctx);
-			await registry.execute('node.create', { name: 'node2', type: 'root' }, ctx);
+			await registry.execute('violet-node-create', { name: 'node1', type: 'root' }, ctx);
+			await registry.execute('violet-node-create', { name: 'node2', type: 'root' }, ctx);
 
-			const result = await registry.execute('node.list', {}, ctx);
+			const result = await registry.execute('violet-node-list', {}, ctx);
 			expect(result.success).toBe(true);
 			expect(result.data?.total).toBe(2);
 		});
 
 		it('node.update is registered and executable', async () => {
-			await registry.execute('node.create', { name: 'old-name', type: 'root' }, ctx);
+			await registry.execute('violet-node-create', { name: 'old-name', type: 'root' }, ctx);
 
 			const result = await registry.execute(
-				'node.update',
+				'violet-node-update',
 				{ id: 'old-name', updates: { name: 'new-name' } },
 				ctx,
 			);
@@ -175,10 +175,10 @@ describe('CLI Registry Integration', () => {
 		});
 
 		it('node.delete is registered and executable', async () => {
-			await registry.execute('node.create', { name: 'to-delete', type: 'root' }, ctx);
+			await registry.execute('violet-node-create', { name: 'to-delete', type: 'root' }, ctx);
 
 			const result = await registry.execute(
-				'node.delete',
+				'violet-node-delete',
 				{ id: 'to-delete', reason: 'Test cleanup' },
 				ctx,
 			);
@@ -187,7 +187,7 @@ describe('CLI Registry Integration', () => {
 
 		it('node.create with tags works', async () => {
 			const result = await registry.execute(
-				'node.create',
+				'violet-node-create',
 				{ name: 'tagged', type: 'root', tags: ['gaming', 'xbox'] },
 				ctx,
 			);
@@ -198,17 +198,21 @@ describe('CLI Registry Integration', () => {
 
 		it('node.list with tags filter works', async () => {
 			await registry.execute(
-				'node.create',
+				'violet-node-create',
 				{ name: 'gaming-node', type: 'root', tags: ['gaming'] },
 				ctx,
 			);
 			await registry.execute(
-				'node.create',
+				'violet-node-create',
 				{ name: 'other-node', type: 'root', tags: ['other'] },
 				ctx,
 			);
 
-			const result = await registry.execute('node.list', { filter: { tags: ['gaming'] } }, ctx);
+			const result = await registry.execute(
+				'violet-node-list',
+				{ filter: { tags: ['gaming'] } },
+				ctx,
+			);
 			expect(result.success).toBe(true);
 			expect(result.data?.total).toBe(1);
 			expect(result.data?.nodes?.[0]?.name).toBe('gaming-node');
@@ -218,14 +222,14 @@ describe('CLI Registry Integration', () => {
 	describe('token commands via registry', () => {
 		it('token.add is registered and executable', async () => {
 			const createResult = await registry.execute(
-				'node.create',
+				'violet-node-create',
 				{ name: 'token-add-test', type: 'root' },
 				ctx,
 			);
 			expect(createResult.success).toBe(true);
 
 			const result = await registry.execute(
-				'token.add',
+				'violet-token-add',
 				{
 					nodeId: 'token-add-test',
 					tokenId: 'color.primary',
@@ -238,9 +242,13 @@ describe('CLI Registry Integration', () => {
 		});
 
 		it('token.override is registered and executable', async () => {
-			await registry.execute('node.create', { name: 'token-override-test', type: 'root' }, ctx);
 			await registry.execute(
-				'token.add',
+				'violet-node-create',
+				{ name: 'token-override-test', type: 'root' },
+				ctx,
+			);
+			await registry.execute(
+				'violet-token-add',
 				{
 					nodeId: 'token-override-test',
 					tokenId: 'color.primary',
@@ -250,7 +258,7 @@ describe('CLI Registry Integration', () => {
 			);
 
 			const result = await registry.execute(
-				'token.override',
+				'violet-token-override',
 				{
 					nodeId: 'token-override-test',
 					tokenId: 'color.primary',
@@ -263,9 +271,13 @@ describe('CLI Registry Integration', () => {
 		});
 
 		it('token.subtract is registered and executable', async () => {
-			await registry.execute('node.create', { name: 'token-subtract-test', type: 'root' }, ctx);
 			await registry.execute(
-				'token.add',
+				'violet-node-create',
+				{ name: 'token-subtract-test', type: 'root' },
+				ctx,
+			);
+			await registry.execute(
+				'violet-token-add',
 				{
 					nodeId: 'token-subtract-test',
 					tokenId: 'color.remove',
@@ -275,7 +287,7 @@ describe('CLI Registry Integration', () => {
 			);
 
 			const result = await registry.execute(
-				'token.subtract',
+				'violet-token-subtract',
 				{ nodeId: 'token-subtract-test', tokenId: 'color.remove' },
 				ctx,
 			);
@@ -283,9 +295,13 @@ describe('CLI Registry Integration', () => {
 		});
 
 		it('token.lineage is registered and executable', async () => {
-			await registry.execute('node.create', { name: 'token-lineage-test', type: 'root' }, ctx);
 			await registry.execute(
-				'token.add',
+				'violet-node-create',
+				{ name: 'token-lineage-test', type: 'root' },
+				ctx,
+			);
+			await registry.execute(
+				'violet-token-add',
 				{
 					nodeId: 'token-lineage-test',
 					tokenId: 'color.lineage',
@@ -295,7 +311,7 @@ describe('CLI Registry Integration', () => {
 			);
 
 			const result = await registry.execute(
-				'token.lineage',
+				'violet-token-lineage',
 				{ nodeId: 'token-lineage-test', tokenId: 'color.lineage' },
 				ctx,
 			);
@@ -304,9 +320,13 @@ describe('CLI Registry Integration', () => {
 		});
 
 		it('tokens.resolve command is registered and executable', async () => {
-			await registry.execute('node.create', { name: 'token-resolve-test', type: 'root' }, ctx);
 			await registry.execute(
-				'token.add',
+				'violet-node-create',
+				{ name: 'token-resolve-test', type: 'root' },
+				ctx,
+			);
+			await registry.execute(
+				'violet-token-add',
 				{
 					nodeId: 'token-resolve-test',
 					tokenId: 'color.test',
@@ -316,7 +336,7 @@ describe('CLI Registry Integration', () => {
 			);
 
 			const result = await registry.execute(
-				'tokens.resolve',
+				'violet-token-resolve',
 				{ nodeId: 'token-resolve-test' },
 				ctx,
 			);
@@ -327,28 +347,32 @@ describe('CLI Registry Integration', () => {
 
 	describe('error handling via registry', () => {
 		it('returns NODE_NOT_FOUND for non-existent node', async () => {
-			const result = await registry.execute('node.get', { id: 'does-not-exist' }, ctx);
+			const result = await registry.execute('violet-node-get', { id: 'does-not-exist' }, ctx);
 			expect(result.success).toBe(false);
 			expect(result.error?.code).toBe('NODE_NOT_FOUND');
 		});
 
 		it('returns NODE_HAS_CHILDREN when deleting parent', async () => {
-			await registry.execute('node.create', { name: 'parent', type: 'root' }, ctx);
+			await registry.execute('violet-node-create', { name: 'parent', type: 'root' }, ctx);
 			await registry.execute(
-				'node.create',
+				'violet-node-create',
 				{ name: 'child', parentId: 'parent', type: 'product' },
 				ctx,
 			);
 
-			const result = await registry.execute('node.delete', { id: 'parent', reason: 'test' }, ctx);
+			const result = await registry.execute(
+				'violet-node-delete',
+				{ id: 'parent', reason: 'test' },
+				ctx,
+			);
 			expect(result.success).toBe(false);
 			expect(result.error?.code).toBe('NODE_HAS_CHILDREN');
 		});
 
 		it('returns error for duplicate node creation', async () => {
-			await registry.execute('node.create', { name: 'duplicate', type: 'root' }, ctx);
+			await registry.execute('violet-node-create', { name: 'duplicate', type: 'root' }, ctx);
 			const result = await registry.execute(
-				'node.create',
+				'violet-node-create',
 				{ name: 'duplicate', type: 'root' },
 				ctx,
 			);
@@ -519,33 +543,33 @@ describe('Registry Command Coverage', () => {
 		const commandNames = commands.map((c) => c.name);
 
 		// Node commands
-		expect(commandNames).toContain('node.create');
-		expect(commandNames).toContain('node.get');
-		expect(commandNames).toContain('node.list');
-		expect(commandNames).toContain('node.update');
-		expect(commandNames).toContain('node.delete');
+		expect(commandNames).toContain('violet-node-create');
+		expect(commandNames).toContain('violet-node-get');
+		expect(commandNames).toContain('violet-node-list');
+		expect(commandNames).toContain('violet-node-update');
+		expect(commandNames).toContain('violet-node-delete');
 
 		// Token commands
-		expect(commandNames).toContain('token.add');
-		expect(commandNames).toContain('token.override');
-		expect(commandNames).toContain('token.subtract');
-		expect(commandNames).toContain('token.reset');
-		expect(commandNames).toContain('token.copy');
-		expect(commandNames).toContain('token.lineage');
-		expect(commandNames).toContain('tokens.resolve');
-		expect(commandNames).toContain('tokens.matrix');
-		expect(commandNames).toContain('tokens.compare');
-		expect(commandNames).toContain('nodes.graph');
-		expect(commandNames).toContain('tokens.catalog');
-		expect(commandNames).toContain('analyze.violations');
-		expect(commandNames).toContain('analyze.health');
-		expect(commandNames).toContain('analyze.trends');
-		expect(commandNames).toContain('analyze.snapshot');
-		expect(commandNames).toContain('specimen.get');
-		expect(commandNames).toContain('specimen.set');
-		expect(commandNames).toContain('audit.list');
-		expect(commandNames).toContain('apikeys.create');
-		expect(commandNames).toContain('apikeys.check');
+		expect(commandNames).toContain('violet-token-add');
+		expect(commandNames).toContain('violet-token-override');
+		expect(commandNames).toContain('violet-token-subtract');
+		expect(commandNames).toContain('violet-token-reset');
+		expect(commandNames).toContain('violet-token-copy');
+		expect(commandNames).toContain('violet-token-lineage');
+		expect(commandNames).toContain('violet-token-resolve');
+		expect(commandNames).toContain('violet-token-matrix');
+		expect(commandNames).toContain('violet-token-compare');
+		expect(commandNames).toContain('violet-node-graph');
+		expect(commandNames).toContain('violet-token-catalog');
+		expect(commandNames).toContain('violet-analyze-violations');
+		expect(commandNames).toContain('violet-analyze-health');
+		expect(commandNames).toContain('violet-analyze-trends');
+		expect(commandNames).toContain('violet-analyze-snapshot');
+		expect(commandNames).toContain('violet-specimen-get');
+		expect(commandNames).toContain('violet-specimen-set');
+		expect(commandNames).toContain('violet-audit-list');
+		expect(commandNames).toContain('violet-key-seed');
+		expect(commandNames).toContain('violet-key-check');
 	});
 
 	it('commands have descriptions', () => {
@@ -596,16 +620,16 @@ describe('CLI behaviour', () => {
 		}) as never);
 
 		// Seed: one node with two tokens
-		await run('call', 'node.create', '-i', JSON.stringify({ id: 'n1', name: 'N1' }));
+		await run('call', 'violet-node-create', '-i', JSON.stringify({ id: 'n1', name: 'N1' }));
 		await run(
 			'call',
-			'token.add',
+			'violet-token-add',
 			'-i',
 			JSON.stringify({ nodeId: 'n1', tokenId: 'color.primary', value: '#0078D4' }),
 		);
 		await run(
 			'call',
-			'token.add',
+			'violet-token-add',
 			'-i',
 			JSON.stringify({ nodeId: 'n1', tokenId: 'color.secondary', value: '#FFFFFF' }),
 		);
@@ -627,7 +651,7 @@ describe('CLI behaviour', () => {
 
 	describe('call --schema', () => {
 		it('prints JSON Schema for webhooks.register, matching the MCP tool', async () => {
-			await run('call', 'webhooks.register', '--schema');
+			await run('call', 'violet-webhook-register', '--schema');
 			const schema = JSON.parse(logs.join('\n'));
 			expect(schema.type).toBe('object');
 			expect(Object.keys(schema.properties)).toEqual(
@@ -637,11 +661,11 @@ describe('CLI behaviour', () => {
 			expect(schema.required).toEqual(expect.arrayContaining(['url', 'events']));
 			expect(schema).not.toHaveProperty('_def');
 
-			const tool = generateTools().find((t) => t.name === 'webhooks.register');
+			const tool = generateTools().find((t) => t.name === 'violet-webhook-register');
 			expect(schema).toEqual(tool?.inputSchema);
 		});
 
-		it.each(['node.create', 'token.add', 'export'])(
+		it.each(['violet-node-create', 'violet-token-add', 'violet-node-export'])(
 			'%s --schema matches the MCP tool input schema',
 			async (name) => {
 				await run('call', name, '--schema');
@@ -663,10 +687,10 @@ describe('CLI behaviour', () => {
 			expect(result.success).toBe(true);
 			expect(result.data.total).toBe(registry.list().length);
 			const register = result.data.commands.find(
-				(c: { name: string }) => c.name === 'webhooks.register',
+				(c: { name: string }) => c.name === 'violet-webhook-register',
 			);
 			expect(register.category).toBe('webhook');
-			expect(register.inputSchema).toEqual(registry.getInputJsonSchema('webhooks.register'));
+			expect(register.inputSchema).toEqual(registry.getInputJsonSchema('violet-webhook-register'));
 		});
 
 		it('filters by category', async () => {
@@ -846,7 +870,7 @@ describe('CLI behaviour', () => {
 
 	describe('import json --mode', () => {
 		it('maps --mode merge to core merge so existing tokens are overridden', async () => {
-			const file = path.join(tmpDir, 'import.json');
+			const file = path.join(tmpDir, 'violet-import-json');
 			fs.writeFileSync(file, JSON.stringify({ color: { primary: { value: '#FF0000' } } }));
 
 			await run('import', 'json', 'n1', file, '--mode', 'merge', '--json');
@@ -862,7 +886,7 @@ describe('CLI behaviour', () => {
 		beforeEach(async () => {
 			await run(
 				'call',
-				'node.create',
+				'violet-node-create',
 				'-i',
 				JSON.stringify({ id: 'n2', name: 'N2', parentId: 'n1' }),
 			);
@@ -966,7 +990,12 @@ describe('CLI behaviour', () => {
 	describe('compare', () => {
 		beforeEach(async () => {
 			for (const id of ['n2', 'n3']) {
-				await run('call', 'node.create', '-i', JSON.stringify({ id, name: id, parentId: 'n1' }));
+				await run(
+					'call',
+					'violet-node-create',
+					'-i',
+					JSON.stringify({ id, name: id, parentId: 'n1' }),
+				);
 			}
 			await run('token', 'override', '-n', 'n2', '-t', 'color.primary', '-v', '#107C10');
 			logs.length = 0;
@@ -1000,7 +1029,7 @@ describe('CLI behaviour', () => {
 		beforeEach(async () => {
 			await run(
 				'call',
-				'node.create',
+				'violet-node-create',
 				'-i',
 				JSON.stringify({ id: 'n2', name: 'N2', parentId: 'n1' }),
 			);
@@ -1031,7 +1060,12 @@ describe('CLI behaviour', () => {
 	describe('impact', () => {
 		beforeEach(async () => {
 			for (const id of ['n2', 'n3']) {
-				await run('call', 'node.create', '-i', JSON.stringify({ id, name: id, parentId: 'n1' }));
+				await run(
+					'call',
+					'violet-node-create',
+					'-i',
+					JSON.stringify({ id, name: id, parentId: 'n1' }),
+				);
 			}
 			await run('token', 'override', '-n', 'n3', '-t', 'color.primary', '-v', '#107C10');
 			logs.length = 0;
@@ -1092,7 +1126,7 @@ describe('CLI behaviour', () => {
 		it('finds tokens by words and shows where they are customized', async () => {
 			await run(
 				'call',
-				'node.create',
+				'violet-node-create',
 				'-i',
 				JSON.stringify({ id: 'n2', name: 'N2', parentId: 'n1' }),
 			);
@@ -1194,6 +1228,53 @@ describe('CLI behaviour', () => {
 				]),
 			);
 		}, 180_000);
+	});
+
+	describe('token copy (#3820)', () => {
+		it('copies with --from-node and -f', async () => {
+			await run('call', 'node.create', '-i', JSON.stringify({ id: 'n2', name: 'N2' }));
+			await run('--json', 'token', 'copy', '-n', 'n2', '-t', 'color.primary', '--from-node', 'n1');
+			await run('--json', 'token', 'copy', '-n', 'n2', '-t', 'color.secondary', '-f', 'n1');
+			const results = logs.slice(-2).map((line) => JSON.parse(line));
+			expect(results.map((result) => result.success)).toEqual([true, true]);
+		});
+
+		it('tells a user of the dropped --from alias to use --from-node', async () => {
+			await expect(
+				run('--json', 'token', 'copy', '-n', 'n1', '-t', 'color.primary', '--from', tmpDir),
+			).rejects.toThrow('process.exit(1)');
+			expect(JSON.parse(logs.join('\n')).error).toMatchObject({
+				code: 'INVALID_INPUT',
+				suggestion: expect.stringContaining('--from-node'),
+			});
+		});
+
+		it('leaves a global --from before the command to the persistent-database refusal', async () => {
+			await expect(
+				run('--json', '--from', tmpDir, 'token', 'copy', '-n', 'n1', '-t', 'color.primary'),
+			).rejects.toThrow('process.exit(1)');
+			expect(JSON.parse(logs.join('\n')).error.code).toBe('MUTATION_REQUIRES_PERSISTENT_DATABASE');
+		});
+
+		it('names --from-node before the --service conflict', async () => {
+			await expect(
+				run(
+					'--json',
+					'--service',
+					'http://127.0.0.1:9',
+					'token',
+					'copy',
+					'-n',
+					'n1',
+					'-t',
+					'color.primary',
+					'--from',
+					'n2',
+				),
+			).rejects.toThrow('process.exit(1)');
+			expect(logs).toHaveLength(1);
+			expect(JSON.parse(logs[0]).error.suggestion).toContain('--from-node');
+		});
 	});
 
 	describe('audit', () => {
@@ -1354,7 +1435,7 @@ describe('CLI behaviour', () => {
 			expect(out).toContain('recorded checks on 1 day(s): 0 → 0 open');
 		});
 
-		it.each([['snapshot'], ['call', 'analyze.snapshot']])(
+		it.each([['snapshot'], ['call', 'violet-analyze-snapshot']])(
 			'refuses file-driven history through %j even when --db is supplied',
 			async (...command) => {
 				// Refusal must happen before reading files, including for a nonexistent directory.
@@ -1369,9 +1450,15 @@ describe('CLI behaviour', () => {
 						suggestion: expect.stringContaining('without --from'),
 					},
 				});
-				expect(result.error.suggestion).toContain('import.tree');
+				expect(result.error.suggestion).toContain('violet-import-tree');
 				logs.length = 0;
-				await run('--json', 'call', 'analyze.trends', '-i', JSON.stringify({ rootId: 'global' }));
+				await run(
+					'--json',
+					'call',
+					'violet-analyze-trends',
+					'-i',
+					JSON.stringify({ rootId: 'global' }),
+				);
 				expect(JSON.parse(logs.join('\n')).data.summary.history.days).toBe(0);
 			},
 		);
@@ -1405,7 +1492,7 @@ describe('CLI behaviour', () => {
 			fs.writeFileSync(baseFile, baseContent);
 			fs.writeFileSync(childFile, childContent);
 
-			// Mutating command under --from fails with CommandResult error pointing to --db and import.tree.
+			// Mutating command under --from fails with CommandResult error pointing to --db and violet-import-tree.
 			await expect(
 				run(
 					'--json',
@@ -1426,11 +1513,11 @@ describe('CLI behaviour', () => {
 				success: false,
 				error: {
 					code: 'MUTATION_REQUIRES_PERSISTENT_DATABASE',
-					message: expect.stringContaining('token.override'),
+					message: expect.stringContaining('violet-token-override'),
 					suggestion: expect.stringContaining('--db'),
 				},
 			});
-			expect(result.error.suggestion).toContain('import.tree');
+			expect(result.error.suggestion).toContain('violet-import-tree');
 			expect(result.error.suggestion).toContain('without --from');
 
 			// The node files on disk must be untouched.
@@ -1452,8 +1539,14 @@ describe('CLI behaviour', () => {
 		it.each([
 			['node', 'create', '-n', 'extra', '-t', 'root'],
 			['constraints', 'set', 'global', '-c', '[]'],
-			['call', 'token.override', '-i', '{"nodeId":"global","tokenId":"t","value":"1"}'],
-			['mcp', 'call', 'token.override', '-a', '{"nodeId":"global","tokenId":"t","value":"1"}'],
+			['call', 'violet-token-override', '-i', '{"nodeId":"global","tokenId":"t","value":"1"}'],
+			[
+				'mcp',
+				'call',
+				'violet-token-override',
+				'-a',
+				'{"nodeId":"global","tokenId":"t","value":"1"}',
+			],
 			['init'],
 			['demo', 'seed'],
 		])('refuses mutating command %j under --from before reading files', async (...command) => {
@@ -1465,23 +1558,23 @@ describe('CLI behaviour', () => {
 				success: false,
 				error: {
 					code: 'MUTATION_REQUIRES_PERSISTENT_DATABASE',
-					suggestion: expect.stringContaining('import.tree'),
+					suggestion: expect.stringContaining('violet-import-tree'),
 				},
 			});
 			expect(result.error.suggestion).toContain('--db');
 			expect(result.error.suggestion).toContain('without --from');
 		});
 
-		it('gives a non-redundant suggestion when refusing import.tree under --from', async () => {
+		it('gives a non-redundant suggestion when refusing violet-import-tree under --from', async () => {
 			await expect(
-				run('--json', '--from', path.join(tmpDir, 'absent'), 'call', 'import.tree'),
+				run('--json', '--from', path.join(tmpDir, 'absent'), 'call', 'violet-import-tree'),
 			).rejects.toThrow('process.exit(1)');
 			const result = JSON.parse(logs.join('\n'));
 			expect(result).toMatchObject({
 				success: false,
 				error: {
 					code: 'MUTATION_REQUIRES_PERSISTENT_DATABASE',
-					suggestion: expect.stringContaining('import.tree'),
+					suggestion: expect.stringContaining('violet-import-tree'),
 				},
 			});
 			expect(result.error.suggestion).toContain('--db');
@@ -1633,23 +1726,31 @@ describe('CLI behaviour', () => {
 				// A tree export.tree refuses: client subtracts, client-dark resets and copies
 				const call = (command: string, input: Record<string, unknown>) =>
 					run('call', command, '-i', JSON.stringify(input));
-				await call('node.create', { id: 'base', name: 'base' });
-				await call('node.create', { id: 'client', name: 'client', parentId: 'base' });
-				await call('node.create', { id: 'client-dark', name: 'client-dark', parentId: 'client' });
-				await call('token.add', { nodeId: 'base', tokenId: 'color.surface', value: '#ffffff' });
-				await call('token.add', { nodeId: 'base', tokenId: 'size.gap', value: '8px' });
-				await call('token.override', {
+				await call('violet-node-create', { id: 'base', name: 'base' });
+				await call('violet-node-create', { id: 'client', name: 'client', parentId: 'base' });
+				await call('violet-node-create', {
+					id: 'client-dark',
+					name: 'client-dark',
+					parentId: 'client',
+				});
+				await call('violet-token-add', {
+					nodeId: 'base',
+					tokenId: 'color.surface',
+					value: '#ffffff',
+				});
+				await call('violet-token-add', { nodeId: 'base', tokenId: 'size.gap', value: '8px' });
+				await call('violet-token-override', {
 					nodeId: 'client',
 					tokenId: 'color.surface',
 					value: '#fafafa',
 				});
-				await call('token.subtract', { nodeId: 'client', tokenId: 'size.gap' });
-				await call('token.reset', {
+				await call('violet-token-subtract', { nodeId: 'client', tokenId: 'size.gap' });
+				await call('violet-token-reset', {
 					nodeId: 'client-dark',
 					tokenId: 'color.surface',
 					toAncestor: 'base',
 				});
-				await call('token.copy', {
+				await call('violet-token-copy', {
 					nodeId: 'client-dark',
 					tokenId: 'color.primary',
 					fromNode: 'n1',
@@ -1657,14 +1758,20 @@ describe('CLI behaviour', () => {
 				});
 				logs.length = 0;
 				await expect(
-					run('--json', 'call', 'export.tree', '-i', JSON.stringify({ rootId: 'base' })),
+					run('--json', 'call', 'violet-export-tree', '-i', JSON.stringify({ rootId: 'base' })),
 				).rejects.toThrow('process.exit(1)');
 				expect(JSON.parse(logs.join('\n')).error.code).toBe('OPERATION_NOT_ALLOWED');
 
-				// The service answers what the CLI prints: export.record's CommandResult
+				// The service answers what the CLI prints: violet-export-record's CommandResult
 				const respond = async () => {
 					logs.length = 0;
-					await run('--json', 'call', 'export.record', '-i', JSON.stringify({ rootId: 'base' }));
+					await run(
+						'--json',
+						'call',
+						'violet-export-record',
+						'-i',
+						JSON.stringify({ rootId: 'base' }),
+					);
 					fs.writeFileSync(path.join(tmpDir, 'answer.json'), logs.join('\n'));
 				};
 
@@ -1752,7 +1859,7 @@ describe('CLI behaviour', () => {
 					'https://violet.example.com/api/v1/command',
 				);
 				expect(JSON.parse(fs.readFileSync(path.join(tmpDir, 'curl-body'), 'utf-8'))).toEqual({
-					command: 'export.record',
+					command: 'violet-export-record',
 					input: { rootId: 'base' },
 				});
 				const first = recordHead();
@@ -1782,7 +1889,7 @@ describe('CLI behaviour', () => {
 				expect(recordHead()).toBe(first);
 
 				// A change to the base is a new commit on the record branch, seen in every descendant
-				await call('token.override', {
+				await call('violet-token-override', {
 					nodeId: 'base',
 					tokenId: 'color.surface',
 					value: '#eeeeee',
@@ -1901,7 +2008,7 @@ describe('CLI behaviour', () => {
 				});
 				expect(refused.status).toBe(1);
 				expect(refused.stdout).toContain(
-					"::error::export.record failed: Node 'base' not found (Check)",
+					"::error::violet-export-record failed: Node 'base' not found (Check)",
 				);
 			},
 			60_000,
@@ -2273,7 +2380,7 @@ describe('CLI behaviour', () => {
 				'--from',
 				`${shared},${project}`,
 				'call',
-				'apikeys.create',
+				'violet-key-seed',
 				'-i',
 				JSON.stringify(input),
 			);

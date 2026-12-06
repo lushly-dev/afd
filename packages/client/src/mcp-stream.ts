@@ -18,6 +18,7 @@ import { toCommandError } from './client-errors.js';
 import type { DirectRegistry } from './direct-types.js';
 import { raceWithAbort } from './request-abort.js';
 import { readSseEvents, SseEventTooLargeError } from './sse-parser.js';
+import type { McpAuthProvider } from './types.js';
 
 /**
  * The `/stream/<command>` URL for a server URL. A trailing `/sse`, `/message` or `/messages` is
@@ -113,6 +114,18 @@ async function httpFailure(response: Response): Promise<CommandError> {
 	if (typeof body === 'object' && body !== null && 'error' in body && isCommandError(body.error)) {
 		return body.error;
 	}
+	if (response.status === 401 || response.status === 403) {
+		// The same code `call()` gives a refused request, with advice about credentials.
+		return {
+			code: `HTTP_${response.status}`,
+			message: `HTTP ${response.status}: ${response.statusText}`,
+			suggestion:
+				response.status === 401
+					? 'The server needs credentials: give the client an authProvider or an Authorization header, or refresh the token'
+					: 'The credentials lack the scope this command needs: sign in with a token that grants it',
+			retryable: false,
+		};
+	}
 	return {
 		code: 'STREAM_ERROR',
 		message: `HTTP ${response.status}: ${response.statusText}`,
@@ -137,6 +150,16 @@ export interface HttpStreamRequest {
 	url: string;
 	args: Record<string, unknown> | undefined;
 	headers: Record<string, string>;
+	/** `_meta` values, sent as the body's `_meta` member. */
+	meta?: Record<string, unknown>;
+	/** Command names sent as the `Afd-Confirm` header. */
+	confirm?: readonly string[];
+	/** Bearer token source, asked before each POST; a 401 calls its `onUnauthorized` and retries once. */
+	authProvider?: McpAuthProvider;
+	/** The `fetch` to POST with. Default: the global `fetch`. */
+	fetch?: typeof fetch;
+	/** The client's MCP endpoint, given to `onUnauthorized` as `serverUrl`. */
+	serverUrl: string;
 	/** The session the stream runs in, so it sees the session's active context. */
 	session?: StreamSession;
 	signal: AbortSignal;
@@ -146,18 +169,56 @@ export interface HttpStreamRequest {
 	debug: (message: string, data?: unknown) => void;
 }
 
-function postStream(request: HttpStreamRequest, sessionId: string | undefined): Promise<Response> {
-	return fetch(request.url, {
-		method: 'POST',
-		headers: {
+async function postStream(
+	request: HttpStreamRequest,
+	sessionId: string | undefined
+): Promise<Response> {
+	const provider = request.authProvider;
+	const send = async () => {
+		// A hung provider must not outlive the stream's timeout, abort or disconnect.
+		const token = provider
+			? await raceWithAbort(request.signal, () => provider.token())
+			: undefined;
+		// Headers set() replaces a caller's header whatever its case.
+		const headers = new Headers({
 			'Content-Type': 'application/json',
 			Accept: 'text/event-stream',
-			...request.headers,
-			...(sessionId ? { 'Mcp-Session-Id': sessionId } : {}),
-		},
-		body: JSON.stringify(request.args ?? {}),
-		signal: request.signal,
-	});
+		});
+		for (const [name, value] of Object.entries(request.headers)) headers.set(name, value);
+		if (request.confirm && request.confirm.length > 0) {
+			headers.set('Afd-Confirm', request.confirm.join(', '));
+		}
+		// As the SDK transport does: an empty token sends no Authorization of its own.
+		if (token) headers.set('Authorization', `Bearer ${token}`);
+		if (sessionId) headers.set('Mcp-Session-Id', sessionId);
+		const body =
+			request.meta !== undefined ? { ...request.args, _meta: request.meta } : (request.args ?? {});
+		return (request.fetch ?? fetch)(request.url, {
+			method: 'POST',
+			headers,
+			body: JSON.stringify(body),
+			signal: request.signal,
+		});
+	};
+	const response = await send();
+	const onUnauthorized = provider?.onUnauthorized;
+	if (response.status !== 401 || !onUnauthorized) return response;
+	// As the SDK transport does: let the provider refresh, then retry once. The provider is told
+	// the MCP endpoint, not `/stream/<command>`, since that is the resource its token is bound to.
+	try {
+		await raceWithAbort(request.signal, () =>
+			onUnauthorized.call(provider, {
+				response,
+				serverUrl: new URL(request.serverUrl),
+				fetchFn: request.fetch ?? fetch,
+			})
+		);
+	} finally {
+		// The provider may have read or locked the body; releasing it must not fail the retry.
+		await response.body?.cancel().catch(() => {});
+	}
+	request.signal.throwIfAborted();
+	return send();
 }
 
 /**

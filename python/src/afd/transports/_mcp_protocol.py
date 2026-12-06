@@ -14,6 +14,7 @@ from urllib.parse import quote, urlsplit, urlunsplit
 
 import httpx
 
+from afd._token_auth import TokenProvider, token_auth
 from afd.core.contract import ServerContract, parse_server_contract
 from afd.transports.base import (
     HttpStatusError,
@@ -44,9 +45,11 @@ class _HttpBasedTransport:
         timeout: float = 30.0,
         client_name: str = "afd-python-client",
         client_version: str = "0.2.0",
+        token_provider: TokenProvider | None = None,
     ) -> None:
         self._url = url
         self._headers = headers or {}
+        self._token_provider = token_provider
         self._timeout = timeout
         self._client_name = client_name
         self._client_version = client_version
@@ -57,6 +60,18 @@ class _HttpBasedTransport:
         self._server_info: dict[str, Any] | None = None
         self._capabilities: dict[str, Any] | None = None
         self._handshake_meta: dict[str, Any] | None = None
+
+    def _auth(self, auth_base: type) -> Any:
+        """The ``auth_base`` flow that sends ``token_provider``'s bearer token, or ``None``."""
+        return None if self._token_provider is None else token_auth(self._token_provider, auth_base)
+
+    def _sdk_auth(self, on_retry: Any = None) -> Any:
+        """The MCP SDK's ``httpx2`` flow for ``token_provider``, or ``None``."""
+        if self._token_provider is None:
+            return None
+        import httpx2
+
+        return token_auth(self._token_provider, httpx2.Auth, on_retry=on_retry)
 
     @property
     def server_contract(self) -> ServerContract | None:
@@ -275,8 +290,11 @@ class _HttpBasedTransport:
     def _extract_content(result: Any) -> Any:
         """Extract usable data from an MCP tool call result.
 
-        MCP results contain a ``content`` array of ``{type, text}`` objects.
-        This method joins text content and attempts JSON parsing.
+        MCP results contain a ``content`` array of ``{type, text}`` objects and
+        may carry ``structuredContent``. The structured content is the result when
+        the server sends it, so a human-readable text block beside it does not turn
+        the result into text, as in TypeScript's clients (#1752); otherwise this
+        method joins the text content and attempts JSON parsing.
 
         A result flagged ``isError`` whose text is an AFD result (a
         CommandResult, BatchResult or PipelineResult, as the TypeScript and
@@ -295,10 +313,14 @@ class _HttpBasedTransport:
         ]
         combined = "".join(texts)
 
-        try:
-            parsed: Any = json.loads(combined) if combined else _NO_JSON
-        except (json.JSONDecodeError, TypeError):
-            parsed = _NO_JSON
+        structured = result.get("structuredContent") if isinstance(result, dict) else None
+        if structured is not None:
+            parsed: Any = structured
+        else:
+            try:
+                parsed = json.loads(combined) if combined else _NO_JSON
+            except (json.JSONDecodeError, TypeError):
+                parsed = _NO_JSON
 
         # Check for isError flag — tool-level error, not transport
         if isinstance(result, dict) and result.get("isError"):
@@ -306,10 +328,9 @@ class _HttpBasedTransport:
                 return parsed
             raise ToolExecutionError(" ".join(texts) or "Tool execution failed")
 
-        if not combined:
-            return result
-
-        return combined if parsed is _NO_JSON else parsed
+        if parsed is not _NO_JSON:
+            return parsed
+        return combined if combined else result
 
 
 _NO_JSON = object()

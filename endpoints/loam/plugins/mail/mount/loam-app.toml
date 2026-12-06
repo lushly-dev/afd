@@ -112,6 +112,14 @@ tool = "mail-replyset-preview"
 effects = ["inspect"]
 
 [[mount.tools]]
+tool = "mail-replyset-part-preview"
+effects = ["inspect"]
+
+[[mount.tools]]
+tool = "mail-replyset-list"
+effects = ["inspect"]
+
+[[mount.tools]]
 tool = "mail-replyset-next"
 effects = ["inspect"]
 
@@ -158,6 +166,10 @@ effects = ["external"]
 
 [[mount.tools]]
 tool = "mail-replyset-send"
+effects = ["external"]
+
+[[mount.tools]]
+tool = "mail-replyset-part-send"
 effects = ["external"]
 
 # Local store mutations (`effects = ["store-write"]`)

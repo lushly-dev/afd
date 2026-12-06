@@ -16,7 +16,7 @@ and `catalog` for the inputs. They have no time limit, and exit 1 on a refusal.
 
 One foreman per lane. Pass your own `session` (your T3 Code thread id) to `cell_register`,
 `lane_wait(consumer="foreman")`, `dial_set`, `ejection_excuse`, `gate_allow`, `cell_park`,
-`lane_drop` and `lane_revert`:
+`lane_drop`, `lane_prioritize` and `lane_revert`:
 the first takes the lane's lease and each renews it for `foreman.leaseMinutes` (waiting renews
 it too). Each checks the session again inside the change it makes, and a wait checks it again
 before it is given events, so a session that lost the lane meanwhile changes nothing and its
@@ -25,9 +25,11 @@ open wait leaves the events to its successor. Another session is refused
 A session another one took the lane from (after its lease ran out, or a `foreman_handoff`) is
 superseded: its foreman commands are refused `FOREMAN_STALE` (naming the newer session and
 when), since its brief may be out of date. Stop and report; a foreman that should run again
-starts in a new session. A session whose lease was handed over or ran out between the check
-and the change (a wait without `timeout_ms` keeps no lease) is refused `FOREMAN_LOST` and changes
-nothing: read `lane_status`, then call again if no other session holds the lane.
+starts in a new session, or, for the webhook wake's bound thread, the session handing over
+names it in `foreman_handoff(session, to)`. A session whose lease was handed over or ran out
+between the check and the change (a wait without `timeout_ms` keeps no lease) is refused
+`FOREMAN_LOST` and changes nothing: read `lane_status`, then call again if no other session
+holds the lane.
 `gate_allow` and `ejection_excuse` are the live foreman's alone: they never take the lane, and a
 call that names no session, another session's, or comes while no session holds the lane, is
 refused `FOREMAN_REQUIRED`, which names neither the holder nor a way to take the lane. A cell's
@@ -276,7 +278,10 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
   `ALREADY_CLAIMED` (names the holding branch), `NOT_DISPATCHABLE` (triage has not planned it,
   or a rule holds it),
   `WRITE_FAILED` (a claim write failed; the claims it wrote are put back, and it names any it
-  could not). A refusal writes nothing.
+  could not). A refusal writes nothing. A stranded branch is taken back rather than refused:
+  when exactly one open PR would close an issue and it is one the lane updates for `branch`
+  (that branch in this repository, into the lane's base, opened by the gateway's bot) and the
+  issue's claim is missing or lapsed, the cell claims it and the lane updates that PR.
 - `lane_status(limit?, cursor?)` -> `runId`, `host {id, isLaneHost, laneHost}`, `running`,
   `paused`, `pauseReason`, `waitingOnHostLock` (deterministic holder or head waiter summary when
   another lane owns or leads the shared host validation lock), `hostLock {version, owner,
@@ -355,22 +360,24 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
   GitHub's merge queue, which locks the branch), `HEAD_MOVED` (the worktree changed while the checks
   ran; they run outside the state lock), `WRITE_FAILED`. A refusal writes nothing.
 - `lane_handoff(worktree, title?, body_file?, session?, issues?)` -> as `lane_enqueue`, from a
-  machine that is not the lane host (on the lane host it delegates to `lane_enqueue`). Runs the
-  same local checks, pushes the head to `refs/factory/queue/<branch>` (via gateway `branch-push`)
-  and the request (with bounded PR body text) to `refs/factory/inbox/<id>` (via gateway
-  `ref-publish`) so the lane host ingests it without SSH. Pass `session=True` from an interactive
-  `/session` without a registered fleet cell (optional `issues` list; otherwise standalone
-  `Closes #N` lines in `body_file` are inferred); the lane ingests it as an unseated session
-  entry (not counted toward `cells.max`), validates it, folds the commit with the owner as author,
-  opens the PR through the gateway App, and enqueues it via `pr-merge(enqueue_only=True)` behind
-  GitHub's merge queue (never direct-merging a session branch). Refuses `HOST_NOT_SET` when no
-  lane host is configured, `FORBIDDEN` when `session=True` is called from a `/cell` route
-  (ordinary fleet hand-offs still use `/cell`), `VALIDATION_ERROR` /
-  `ALREADY_EXISTS` when a session targets the base branch or a fleet cell's branch, plus the
-  `lane_enqueue` refusals (`NOT_FOUND`, `IGNORED_BRANCH`, `BODY_FILE_OUTSIDE`, `DIRTY_WORKTREE`,
-  `REVIEW_MISSING`, `BODY_INVALID`, `BODY_CHECK_FAILED`, `GATE_EDIT_IN_REPAIR`,
-  `GATE_CHECK_FAILED`, `PREQUEUE_FAILED`, `TEST_CHANGES_FAILED`, `MERGE_QUEUED`, `HEAD_MOVED`,
-  `WRITE_FAILED`).
+  machine that is not the lane host (on the lane host it delegates to `lane_enqueue`). Runs the same
+  local checks, pushes the head to `refs/factory/queue/<branch>` (via gateway `branch-push`) and the
+  request (with bounded PR body text) to `refs/factory/inbox/<id>` (via gateway `ref-publish`) so
+  the lane host ingests it without SSH. When the lane has published no status, a `session=True`
+  hand-off leaves the request for the lane host and answers `state: "sent"`, `position: null`,
+  `statusPublished: false`, never admitting the branch into this machine's store, and a fleet cell's
+  refuses `STATUS_NOT_PUBLISHED`, since its cell is on the lane host. Pass `session=True` from an
+  interactive `/session` without a registered fleet cell (optional `issues` list; otherwise
+  standalone `Closes #N` lines in `body_file` are inferred); the lane ingests it as an unseated
+  session entry (not counted toward `cells.max`), validates it, folds the commit with the owner as
+  author, opens the PR through the gateway App, and enqueues it via `pr-merge(enqueue_only=True)`
+  behind GitHub's merge queue (never direct-merging a session branch). Refuses `HOST_NOT_SET` when
+  no lane host is configured, `FORBIDDEN` when `session=True` is called from a `/cell` route
+  (ordinary fleet hand-offs still use `/cell`), `VALIDATION_ERROR` / `ALREADY_EXISTS` when a session
+  targets the base branch or a fleet cell's branch, plus the `lane_enqueue` refusals (`NOT_FOUND`,
+  `IGNORED_BRANCH`, `BODY_FILE_OUTSIDE`, `DIRTY_WORKTREE`, `REVIEW_MISSING`, `BODY_INVALID`,
+  `BODY_CHECK_FAILED`, `GATE_EDIT_IN_REPAIR`, `GATE_CHECK_FAILED`, `PREQUEUE_FAILED`,
+  `TEST_CHANGES_FAILED`, `MERGE_QUEUED`, `HEAD_MOVED`, `WRITE_FAILED`).
 - Lane heartbeat reporting: `run_loop` and `lane_stop` report `lane-heartbeat` on the gateway's
   `/heartbeat` route using `FACTORY_GATEWAY_HEARTBEAT_TOKEN_FILE` (or
   `~/.config/factory-gateway/heartbeat.token`) alongside `FACTORY_GATEWAY_URL` (optional
@@ -378,10 +385,13 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
   alias). Unconfigured or failing heartbeats never pause or stop the lane.
 - `lane_handoff_status(limit?, cursor?)` -> `host {id, isLaneHost, laneHost}`, `running`, `paused`,
   `pauseReason`, `draining`, `cellsActive`, `queue[]` and this machine's `cells[]`, read from
-  `refs/factory/handoff/status` on origin (or the shared store when no snapshot ref is published).
+  `refs/factory/handoff/status` on origin (from the lane's own store on the lane host), and
+  `statusPublished`. Off the lane host with no status published, `statusPublished` is false, the
+  lane fields are null and the lists empty: this machine's store is not the lane's.
   Refuses `READ_FAILED`.
 - `lane_handoff_watch(consumer, timeout_ms?)` -> as `lane_wait`, filtered to open events for this
-  machine's cells (and marked delivered per consumer). Refuses `VALIDATION_ERROR` and `READ_FAILED`.
+  machine's cells (and marked delivered per consumer); off the lane host it waits until the lane
+  publishes a status. Refuses `VALIDATION_ERROR` and `READ_FAILED`.
 - `lane_handoff_sync(worktree)` -> `branch`, `head`, `logPath`, optional `laneRef`, `cause`,
   `detail`: fetches the lane's copy of an ejected branch (`refs/factory/lane/<branch>`) and writes
   its bounded attempt log into `attempts/`. Refuses `NOT_FOUND` and `READ_FAILED`.
@@ -391,9 +401,12 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
   and `FOREMAN_BUSY` while another session holds the lane, and `FOREMAN_LOST` when its session
   lost the lease before events were given to it; with `session` it takes the lease,
   and keeps it while waiting when `timeout_ms` is given.
-- `foreman_handoff(session)` -> `released` (the lease, or null when none was held): frees the
+- `foreman_handoff(session, to?)` -> `released` (the lease, or null when none was held): frees the
   lane for another foreman; the owner's call when a session has ended. It names the holder's
-  session, or any once the lease ran out; otherwise `NOT_FOREMAN`.
+  session, or any once the lease ran out; otherwise `NOT_FOREMAN`. With `to`, that session is no
+  longer superseded (`restored`: it, or null when it was not), so the webhook wake's bound thread
+  can take the lane again after an interactive foreman hands it back; only the session that
+  holds the lane, or held it last, may name `to` (`NOT_FOREMAN`).
 - `event_resolve(id, note)` -> `resolved`. Refuses `NOT_FOUND`.
 - `lane_pause(reason?)`, `lane_resume(reason?)` -> `paused`; resuming answers `lane-error`.
 - `cell_attach(branch, thread)` -> `cell`, whose `threads` lists every thread attached to it.
@@ -427,6 +440,20 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
   merged, where dropping it would lose its landing record: wait, or remove it from the queue /
   disable auto-merge on GitHub, `lane_resume` a paused lane and wait for its `ejected` event
   first).
+- `lane_prioritize(branch, reason, session?)` -> `prioritized`, `branch`, `by` (the session, or
+  `owner`), `from`, `to` (1-based positions), `fromList`, `toList` (`queue` or `held`): moves a
+  branch to the front so it is the next one validated, without dropping anyone. It goes ahead of
+  every branch still waiting its turn and behind every branch under way (validating, validated,
+  `merging`, `merge-queued`, or queued again with its pull request open), so no validation is
+  stopped and no merge order changes. A branch held `queue-full` is admitted at the front when
+  `lane.queueMax` leaves room; with the queue full it goes first among the held branches, marked
+  `prioritized`, and the lane admits it first, at the front, when room opens: never past
+  `lane.queueMax`. Records `prioritized`. Who may call it is as for `lane_drop`: the foreman
+  names its `session`, the owner names none; served on `factory` only, never `factory-cell`, and
+  no gateway route serves it. Refuses `VALIDATION_ERROR`, `FOREMAN_STALE`, `FOREMAN_BUSY`,
+  `FOREMAN_LOST`, `NOT_FOUND`, `ALREADY_AT_FRONT`, `ENTRY_MERGING`, `ENTRY_UNDER_WAY` and
+  `HELD_FOR_OWNER` (held for `gate-change`, `measure-change` or an experience review: the owner's
+  decision releases it).
 - `plan_list()` -> `plans[] {id, provider, used, elapsed, room, left, pace, daysToReset,
   aboveCeiling, resetsAt, stale?}`, every weekly window but Claude's Fable window, which only
   Fable draws on (a cache's provider is its `driver`, so every Claude instance counts as Claude;
@@ -471,7 +498,8 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
   hours, and `ready`: reachable and missing nothing).
 - `lane_host_set(id, drain?, recover?)` -> `host`, `previous`; with `drain`, `draining` and
   `moveTo`; with `recover`, `rebuilt {queue, claims}` from origin's queue refs and GitHub's
-  claims (a person confirms recovery). Refuses `NOT_FOUND`, `HOST_NOT_READY`, `LANE_BUSY`.
+  claims (a person confirms recovery). Refuses `NOT_FOUND`, `HOST_NOT_READY`, `LANE_BUSY`, and
+  `NOT_LANE_HOST` for a drain run on another machine than the lane host.
 - `lane_report(run?, compare?)` -> `run`, `mergedPerHour`, `validationsPerMerge`,
   `productiveShare`, `staleRuns`, `reruns`, `baseAdvances`, `rerunLimitAdvances` (those whose
   required check stood in), `provenanceRerecorded` (generated-file merges resolved by

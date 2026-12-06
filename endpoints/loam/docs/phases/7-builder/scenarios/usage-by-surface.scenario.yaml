@@ -1,0 +1,46 @@
+# Draft JTBD scenario for Loam's phase 7 specification. Needs Loam's runner (tag loam-runner) on the
+# seed p7-base: p5-base plus the builder (the specification's "Jobs and scenarios"). Checked, not run,
+# until the step that builds its commands. The data is invented. Lists are asserted by index ('0').
+# The seeded Groceries draft of p7-base (draft-on-console), published here and so installed for
+# Ada. A person's direct call counts under the palette, an [agent] call under the copilot (section 12).
+# p7-base sets groceries-item-add to act for agents, as p5-base does tally-add.
+name: See which of an app's commands are used, and where
+description: >-
+  When I want to know whether an app is used, I want my calls per command per surface, so that I
+  can tell which commands matter.
+job: usage-by-surface
+tags: [loam-runner]
+steps:
+  - description: I publish it to myself, which installs it
+    command: app-publish
+    input: { artifact: art_groceriesaaaaaaaaaaa, revision: 3, changelog: First list. }
+    expect:
+      success: true
+  - description: I add an item myself
+    command: groceries-item-add
+    input: { name: Oats }
+    expect:
+      success: true
+  - description: "[agent] The copilot adds one"
+    command: groceries-item-add
+    input: { name: Rice }
+    expect:
+      success: true
+  - description: My calls, by command and surface
+    command: app-usage-get
+    input: { instance: groceries }
+    expect:
+      success: true
+      data:
+        rows:
+          '0': { command: groceries-item-add, surface: palette, calls: 1, failures: 0 }
+          '1': { command: groceries-item-add, surface: copilot, calls: 1, failures: 0 }
+          '2': { notExists: true }
+  - description: An app I cannot see is refused with the way forward
+    command: app-usage-get
+    input: { instance: payroll }
+    expect:
+      success: false
+      error:
+        code: APP_INSTANCE_NOT_FOUND
+        suggestion: { contains: app-list }

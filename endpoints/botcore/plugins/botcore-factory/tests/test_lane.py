@@ -880,6 +880,38 @@ def test_a_verifier_that_cannot_run_pauses_the_lane_and_ejects_nothing(lane):
     assert queue(lane) == [("feat/export-csv", "queued"), ("fix/retry-backoff", "queued")]
 
 
+def test_the_review_verifier_runs_on_the_node_the_review_slot_s_nvmrc_names(lane):
+    """#4009: the lane's own PATH may hold no node; the verifier runs on the base's pin."""
+    lane.change_world(slotFiles={".nvmrc": "26\n"}, nodes={"26": NODE_26})
+    run_steps(lane, 3)
+    assert "merged" in kinds(lane)
+    assert lane.world_data()["processes"]["paths"]["review-evidence"] == [NODE_26]
+
+
+def test_a_missing_pinned_node_for_the_review_verifier_pauses_the_lane(lane):
+    """#4009: the base's pin missing is the lane's NODE_MISSING trouble; no branch is ejected."""
+    lane.change_world(slotFiles={".nvmrc": "26\n"}, nodes={"26": NODE_26})
+    run_steps(lane)  # Validated on Node 26.
+    lane.change_world(slotFiles={".nvmrc": "27\n"})  # Then the base pins one not installed.
+    run_steps(lane)
+    reason = lane.state()["lane"]["pauseReason"]
+    assert reason.startswith("NODE_MISSING: checking the review of ")
+    assert "fnm install 27" in reason
+    assert not events(lane, "ejected") and "merged" not in kinds(lane)
+
+
+def test_test_changes_run_on_the_review_slot_s_pinned_node(lane):
+    lane.change_world(slotFiles={".nvmrc": "26\n"}, nodes={"26": NODE_26})
+    run_steps(lane, test_changes=["node", "scripts/report-test-changes.mjs", "{base}", "{head}"])
+    assert lane.world_data()["processes"]["paths"]["test-changes"] == [NODE_26]
+
+
+def test_without_an_nvmrc_the_review_verifier_keeps_the_lane_s_path(lane):
+    run_steps(lane, 3)
+    assert "merged" in kinds(lane)
+    assert "review-evidence" not in lane.world_data()["processes"].get("paths", {})
+
+
 def test_review_evidence_without_the_worktree_is_the_lane_s_trouble(lane):
     run_steps(
         lane, review_evidence=["node", "scripts/review-record.mjs", "verify", "--head", "{head}"]
@@ -975,6 +1007,35 @@ def test_a_regenerated_merge_is_folded_before_it_is_validated(lane):
     )
     assert "validating feat/export-csv in slot 1" in regenerating(lane)
     assert entry_of(lane, "feat/export-csv")["validatedHead"] == "b2c3d4e+main-0=1"
+
+
+def test_a_regenerate_command_runs_on_the_slot_s_pinned_node(lane):
+    """lushly-dev/afd#4009: a regenerator is a node script too."""
+    lane.change_world(
+        slotFiles={".nvmrc": "26\n"},
+        nodes={"26": NODE_26},
+        outcomes={"merge": {"feat/export-csv": f"conflict: {RECORDS}"}},
+    )
+    assert "validating feat/export-csv in slot 1" in regenerating(lane)
+    assert lane.world_data()["processes"]["paths"]["regenerate:provenance"] == [NODE_26]
+
+
+def test_a_branch_s_own_nvmrc_never_picks_the_regenerator_s_node(lane):
+    """Focused review of #4009: the merge slot holds the branch's .nvmrc; a regenerator runs on
+    the base's pin, and the branch's missing Node is left for validation to eject."""
+    lane.change_world(
+        slotFiles={".nvmrc": "26\n"},
+        nodes={"26": NODE_26},
+        branchSlotFiles={"feat/export-csv": {".nvmrc": "27\n"}},
+        outcomes={
+            "merge": {"feat/export-csv": f"conflict: {RECORDS}"},
+            "changed": {"feat/export-csv": [".nvmrc", "src/export.ts"]},
+        },
+    )
+    actions = regenerating(lane)
+    assert lane.world_data()["processes"]["paths"]["regenerate:provenance"] == [NODE_26]
+    assert "ejected feat/export-csv (node-missing)" in actions
+    assert not lane.state()["lane"].get("paused")
 
 
 def test_a_conflict_outside_the_generated_files_still_ejects(lane):

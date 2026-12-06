@@ -29,6 +29,12 @@ export type {
 	ServerContractProfile,
 } from '@lushly-dev/afd-core';
 export {
+	type BrowserCallOptions,
+	BrowserMcpClient,
+	type BrowserMcpClientOptions,
+} from './browser-client.js';
+export {
+	type ClientStreamOptions,
 	createClient,
 	McpClient,
 	type RequestOptions,
@@ -120,9 +126,11 @@ export type {
 	ElicitationHandler,
 	ElicitationRequest,
 	ElicitationResponse,
+	McpAuthProvider,
 	McpClientConfig,
 	McpClientEvents,
 	McpTransportType,
+	McpUnauthorizedContext,
 	PendingRequest,
 	ProtocolMode,
 	TaskInfo,

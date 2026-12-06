@@ -199,6 +199,42 @@ async def test_a_busy_lane_moves_only_by_draining(make_run):
     assert run.state()["lane"]["drainTo"] == "mini"
 
 
+async def test_a_drain_off_the_lane_host_is_refused_and_writes_nothing(make_run):
+    """#3937: only the lane on the current host acts on a drain, so elsewhere it never moves."""
+    run = make_run(
+        thisMachine="laptop",
+        laneHost="workstation",
+        originQueueRefs=[{"branch": "feat/export-csv", "head": "b2c3d4e"}],
+    )
+    before = run.snapshot()
+    refused = await run.call("lane_host_set", id="mini", drain=True)
+    assert refused.error.code == "NOT_LANE_HOST"
+    assert "on workstation" in refused.error.suggestion
+    assert run.snapshot() == before
+    assert not run.state()["lane"].get("draining")
+
+
+async def test_a_drain_off_the_lane_host_refuses_even_when_it_looks_idle_here(make_run):
+    """This machine's store cannot tell whether the lane elsewhere is busy, so a drain from here
+    never moves the host at once (#3937)."""
+    run = make_run(thisMachine="laptop", laneHost="workstation")
+    before = run.snapshot()
+    refused = await run.call("lane_host_set", id="mini", drain=True)
+    assert refused.error.code == "NOT_LANE_HOST"
+    assert run.snapshot() == before
+    assert run.world_data()["laneHost"] == "workstation"
+
+
+async def test_a_drain_toward_an_offline_host_s_replacement_points_to_recover(make_run):
+    """A drain cannot run on an unreachable lane host, so the refusal names recover instead."""
+    run = make_run("host-offline", **OFFLINE)
+    before = run.snapshot()
+    refused = await run.call("lane_host_set", id="mini", drain=True)
+    assert refused.error.code == "NOT_LANE_HOST"
+    assert "recover" in refused.error.suggestion
+    assert run.snapshot() == before
+
+
 async def test_an_offline_host_is_replaced_by_recovering_from_origin_and_github(make_run):
     run = make_run("host-offline", **OFFLINE)
     busy = await run.call("lane_host_set", id="mini")

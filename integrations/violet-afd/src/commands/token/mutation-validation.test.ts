@@ -27,7 +27,7 @@ describe('token mutation validation', () => {
 		);
 	});
 
-	describe('token.override', () => {
+	describe('violet-token-override', () => {
 		it('fails for a token that does not exist and creates nothing', async () => {
 			const result = await tokenOverrideCommand.handler(
 				{ nodeId: 'child', tokenId: 'color.typo', value: '#222222' },
@@ -88,7 +88,7 @@ describe('token mutation validation', () => {
 		});
 	});
 
-	describe('token.subtract', () => {
+	describe('violet-token-subtract', () => {
 		it('fails for a token that does not exist and logs nothing', async () => {
 			const result = await tokenSubtractCommand.handler(
 				{ nodeId: 'child', tokenId: 'color.nope' },
@@ -126,7 +126,7 @@ describe('token mutation validation', () => {
 		});
 	});
 
-	describe('token.add', () => {
+	describe('violet-token-add', () => {
 		it('fails when the token already exists in an ancestor', async () => {
 			const result = await tokenAddCommand.handler(
 				{ nodeId: 'child', tokenId: 'color.accent', value: '#999999' },

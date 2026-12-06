@@ -5,12 +5,13 @@ import { z } from 'zod';
 import { ErrorCodes, type Warning, failure, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
 import { collectRefs, resolveBoundScope } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { SPECIMEN_INTERFACE_MAP, specimenRolesOf, specimenTakesRole } from './model.js';
 import { KNOWN_COMPONENTS, treeRootOf, treeTokenIds } from './shared.js';
 
 /**
- * Input schema for specimen.set command
+ * Input schema for violet-specimen-set command
  */
 const InputSchema = z.object({
 	nodeId: z.string().min(1), // Any node; the map is stored on the root of its tree
@@ -21,7 +22,7 @@ const InputSchema = z.object({
 });
 
 /**
- * Output schema for specimen.set command
+ * Output schema for violet-specimen-set command
  */
 const OutputSchema = z.object({
 	rootId: z.string(),
@@ -73,19 +74,20 @@ function changedRoles(before: SpecimenMap, after: SpecimenMap): string[] {
 }
 
 /**
- * specimen.set command
+ * violet-specimen-set command
  *
  * Store which token draws each role of each component specimen, for systems
  * whose tokens do not use the ids the components read from their token
  * interface (#118, #1786). The map is kept once per tree, on its root. Components and roles must be ones the
  * Specimens view draws, and every token must be defined in the tree.
  */
-export const specimenSetCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'specimen.set',
+export const specimenSetCommand = defineVioletCommand<typeof InputSchema, Output>({
+	name: 'violet-specimen-set',
 	description:
 		"Store which tokens draw each component specimen's roles, on the root of a node's tree",
 	category: 'specimen',
 	mutation: true,
+	expose: VIOLET_EXPOSE,
 	nodeScope: { mode: 'custom', refs: (input) => collectRefs(input.nodeId as string) },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
@@ -100,7 +102,7 @@ export const specimenSetCommand: CommandDefinition<typeof InputSchema, Output> =
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
 				message: `Node '${input.nodeId}' not found`,
-				suggestion: `Use 'node.list' to see available nodes`,
+				suggestion: `Use 'violet-node-list' to see available nodes`,
 			});
 		}
 
@@ -149,7 +151,7 @@ export const specimenSetCommand: CommandDefinition<typeof InputSchema, Output> =
 			return failure({
 				code: ErrorCodes.TOKEN_NOT_FOUND,
 				message: `No token with these ids in the '${tree.rootId}' tree: ${unknownTokens.join(', ')}`,
-				suggestion: `Use 'tokens.catalog' to find the token ids defined in the tree`,
+				suggestion: `Use 'violet-token-catalog' to find the token ids defined in the tree`,
 			});
 		}
 
@@ -239,4 +241,4 @@ export const specimenSetCommand: CommandDefinition<typeof InputSchema, Output> =
 			input: { nodeId: 'global', map: {}, replace: true },
 		},
 	],
-};
+});

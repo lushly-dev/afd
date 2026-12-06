@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 import pytest
-from conftest import REPO_ROOT
+from conftest import REPO_ROOT, Run, example_repository, fixture
 
 from botcore_factory.claims import Claim, claim_body
 from botcore_factory.fixture_world import FixtureGitHub, FixtureWorld
@@ -95,6 +95,59 @@ async def test_issue_check_reports_the_backlog(make_run):
     assert data["total"]["dispatchable"] == 2 and "nextCursor" not in data
 
 
+async def test_issue_check_holds_a_breaking_issue_until_its_unit_s_window_opens(tmp_path):
+    """The parent names the unit through its next-major epic in the adapter's windows file."""
+    target = example_repository(tmp_path / "repo")
+    config = target / "botcore.toml"
+    config.write_text(
+        config.read_text(encoding="utf-8").replace(
+            'labels = ".github/labels.json"\n',
+            'labels = ".github/labels.json"\nmajor_windows = "windows.json"\n',
+        ),
+        encoding="utf-8",
+    )
+    planned = ["status:planned", "execution:bounded", "breaking"]
+    issues = [
+        {
+            "number": 301,
+            "labels": planned,
+            "assignees": [],
+            "createdAt": "2030-01-01",
+            "parent": 40,
+        },
+        {"number": 302, "labels": planned, "assignees": [], "createdAt": "2030-01-02"},
+    ]
+    windows = {"schemaVersion": 1, "minimumGapDays": 56, "units": {"afd-npm": {"epic": 40}}}
+
+    async def check():
+        (target / "windows.json").write_text(json.dumps(windows), encoding="utf-8")
+        (tmp_path / "run").mkdir(exist_ok=True)
+        run = Run(tmp_path / "run", fixture("fresh", issues=issues), target)
+        result = await run.call("issue_check")
+        assert result.success, result.error
+        return result.data
+
+    data = await check()
+    assert data["dispatchable"] == []
+    assert data["held"] == [
+        {
+            "number": 301,
+            "reasons": [
+                "breaking: afd-npm's major window is closed; opening it is the owner's decision"
+            ],
+        },
+        {
+            "number": 302,
+            "reasons": [
+                "breaking: file it under its unit's next-major epic "
+                "(units.<unit>.epic in windows.json)"
+            ],
+        },
+    ]
+    windows["units"]["afd-npm"]["open"] = {"major": 4, "epic": 40}
+    assert (await check())["dispatchable"] == [301]
+
+
 async def test_issue_check_reads_only_the_numbered_issues(make_run):
     data = (await make_run("backlog").call("issue_check", numbers=[203, 206])).data
     assert data["dispatchable"] == [206] and [v["number"] for v in data["violations"]] == [203]
@@ -178,6 +231,86 @@ async def test_registering_claims_the_issue_and_assigns_the_roomiest_plan(make_r
     # The claimed issue leaves the dispatch list and holds no stale claim.
     data = (await run.call("issue_check")).data
     assert data["dispatchable"] == [201] and [s["number"] for s in data["staleClaims"]] == [208]
+
+
+# lushly-dev/afd#4003: a fleet branch left with its PR open and no claim is taken back.
+
+
+def _stranded(run, number: int, *prs: tuple, labels: list[str] | None = None) -> None:
+    """``prs`` (number, head branch[, fields]) would close ``number``; ``labels`` replace its
+    own."""
+    data = run.world_data()
+    issue = next((i for i in data["issues"] if i["number"] == number), None)
+    if issue is None:
+        issue = {"number": number, "assignees": [], "createdAt": "2030-01-01T06:00:00Z"}
+        data["issues"].append(issue)
+    if labels is not None:
+        issue["labels"] = labels
+    issue["openPrs"] = [pr[0] for pr in prs]
+    data["pullRequests"] = [
+        *data.get("pullRequests", []),
+        *(
+            {"number": pr[0], "branch": pr[1], "closes": [number], **(pr[2] if pr[2:] else {})}
+            for pr in prs
+        ),
+    ]
+    run.world_path.write_text(json.dumps(data), encoding="utf-8")
+
+
+STRANDED = ["status:in-progress", "execution:bounded", "area:cli"]
+
+
+@pytest.mark.parametrize(
+    "number,labels",
+    [
+        (208, None),  # Its claim lapsed.
+        (230, STRANDED),  # status:in-progress without a claim comment.
+        (231, ["status:planned", "execution:bounded", "area:cli"]),  # Relabelled to planned.
+    ],
+    ids=["lapsed", "unrecorded", "planned"],
+)
+async def test_a_stranded_branch_whose_own_pr_is_open_is_taken_back(make_run, number, labels):
+    run = make_run("backlog")
+    _stranded(run, number, (3686, "fleet/stranded"), labels=labels)
+    result = await run.call("cell_register", branch="fleet/stranded", issues=[number], route="r")
+    assert result.success, result.error
+    issue = next(i for i in run.world_data()["issues"] if i["number"] == number)
+    assert IN_PROGRESS in issue["labels"] and PLANNED not in issue["labels"]
+    assert '"branch": "fleet/stranded"' in issue["comments"][-1]["body"]
+    assert run.state()["cells"][-1]["branch"] == "fleet/stranded"
+
+
+@pytest.mark.parametrize(
+    "number,prs,labels,code",
+    [
+        (208, [(3686, "fix/other")], None, "ALREADY_CLAIMED"),  # Another branch's PR.
+        (208, [(3686, "fleet/stranded"), (3690, "fix/other")], None, "ALREADY_CLAIMED"),
+        (205, [(3686, "fleet/stranded")], None, "ALREADY_CLAIMED"),  # A live claim holds it.
+        (231, [(3686, "fix/other")], ["status:planned", "execution:bounded"], "NOT_DISPATCHABLE"),
+        (
+            231,
+            [(3686, "fleet/stranded")],
+            ["status:planned", "execution:bounded", "needs:decision"],
+            "NOT_DISPATCHABLE",
+        ),
+    ],
+    ids=[
+        "other-pr",
+        "two-prs",
+        "live-claim",
+        "planned-other-pr",
+        "other-hold",
+    ],
+)
+async def test_a_stranded_branch_is_still_refused_for_any_other_hold(
+    make_run, number, prs, labels, code
+):
+    run = make_run("backlog")
+    _stranded(run, number, *prs, labels=labels)
+    before = run.snapshot()
+    result = await run.call("cell_register", branch="fleet/stranded", issues=[number], route="r")
+    assert not result.success and result.error.code == code, result.error
+    assert run.snapshot() == before
 
 
 async def test_the_operator_s_alias_names_the_machine_in_the_claim(make_run):

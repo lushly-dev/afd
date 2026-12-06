@@ -67,7 +67,7 @@ import {
 } from './confirmations.js';
 import { AFD_CONTEXT_FIELDS_META_KEY, type ContextField } from './context-fields.js';
 import { type DescribedContextField, describeContextFields } from './context-fields-describe.js';
-import { bindContextState } from './context-scope.js';
+import { bindContextState, readMetaContext } from './context-scope.js';
 import {
 	ANSWER_TTL_SECONDS,
 	type Asked,
@@ -458,16 +458,13 @@ function createServerFactory(deps: ModernMcpDeps, options: FactoryOptions) {
 		if (!deps.contexts?.length) return undefined;
 		if (era === 'legacy') return options.legacyContextState ?? null;
 		const state = createContextState({ persistent: false });
-		const requested = isRecord(meta) ? meta[AFD_CONTEXT_META_KEY] : undefined;
-		if (requested === undefined) return state;
-		if (typeof requested !== 'string' || !contextNames.has(requested)) {
-			throw new ProtocolError(
-				ProtocolErrorCode.InvalidParams,
-				`Unknown context in _meta["${AFD_CONTEXT_META_KEY}"]`,
-				{ suggestion: `Use one of: ${[...contextNames].join(', ')}` }
-			);
+		const requested = readMetaContext(meta, contextNames);
+		if (requested.kind === 'unknown') {
+			throw new ProtocolError(ProtocolErrorCode.InvalidParams, requested.message, {
+				suggestion: requested.suggestion,
+			});
 		}
-		state.enter(requested);
+		if (requested.kind === 'context') state.enter(requested.name);
 		return state;
 	}
 

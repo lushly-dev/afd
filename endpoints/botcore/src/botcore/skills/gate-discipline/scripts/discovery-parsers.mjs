@@ -3,8 +3,10 @@
  * Playwright, Jest, pytest, Cargo, CMake), workspace manifests, CI/hook shell commands and the
  * discovery register.
  */
-import { existsSync, readFileSync } from 'node:fs';
-import { posix, resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, posix, relative, resolve } from 'node:path';
 import { maskSource } from './check-test-quarantine.mjs';
 
 export const CPP_TEST_FILE = /\.(?:cpp|cc|cxx)$/;
@@ -894,118 +896,6 @@ export function extractLefthookCommands(text, source) {
 	return commands;
 }
 
-export function expandShellBlock(block) {
-	const lines = block.replace(/\\\r?\n\s*/g, ' ').split(/\r?\n/);
-	const expanded = [];
-	for (let i = 0; i < lines.length; i++) {
-		const line = lines[i].trim();
-		if (!line || line.startsWith('#')) continue;
-		const forMatch = /^for\s+(\w+)\s+in\s+([^;]+);\s*do\s*(.*)$/.exec(line);
-		if (forMatch) {
-			const [, varName, itemList, inlineBody] = forMatch;
-			const bodyParts = [];
-			if (inlineBody) {
-				const doneIdx = inlineBody.indexOf('done');
-				bodyParts.push(doneIdx === -1 ? inlineBody : inlineBody.slice(0, doneIdx));
-			}
-			if (!inlineBody.includes('done')) {
-				while (++i < lines.length) {
-					const bLine = lines[i].trim();
-					if (bLine === 'done' || bLine.startsWith('done;') || bLine.startsWith('done ')) break;
-					bodyParts.push(bLine);
-				}
-			}
-			const body = bodyParts.join('\n');
-			for (const item of itemList.trim().split(/\s+/).filter(Boolean)) {
-				expanded.push(
-					body
-						.replaceAll(`"$${varName}"`, item)
-						.replaceAll(`"\${${varName}}"`, item)
-						.replaceAll(`$${varName}`, item)
-						.replaceAll(`\${${varName}}`, item)
-				);
-			}
-			continue;
-		}
-		expanded.push(line);
-	}
-	const segments = [];
-	for (const text of expanded) {
-		for (const subline of text.split(/\r?\n/)) {
-			const stripped = stripShellComment(subline);
-			if (stripped) segments.push(...splitShellSegments(stripped));
-		}
-	}
-	return segments;
-}
-
-function stripShellComment(line) {
-	let quote = null;
-	for (let i = 0; i < line.length; i++) {
-		const c = line[i];
-		if (c === '\\' && quote !== "'") {
-			i += 1;
-			continue;
-		}
-		if (!quote && (c === "'" || c === '"')) quote = c;
-		else if (quote === c) quote = null;
-		else if (!quote && c === '#' && (i === 0 || /\s/.test(line[i - 1]))) {
-			return line.slice(0, i).trim();
-		}
-	}
-	return line.trim();
-}
-
-function splitShellSegments(line) {
-	const out = [];
-	let quote = null;
-	let start = 0;
-	for (let i = 0; i < line.length; i++) {
-		const c = line[i];
-		if (c === '\\' && quote !== "'") {
-			i += 1;
-			continue;
-		}
-		if (!quote && (c === "'" || c === '"')) quote = c;
-		else if (quote === c) quote = null;
-		else if (!quote) {
-			if ((c === '&' && line[i + 1] === '&') || (c === '|' && line[i + 1] === '|')) {
-				const seg = line.slice(start, i).trim();
-				if (seg) out.push(seg);
-				i += 1;
-				start = i + 1;
-			} else if (c === ';') {
-				const seg = line.slice(start, i).trim();
-				if (seg) out.push(seg);
-				start = i + 1;
-			}
-		}
-	}
-	const tail = line.slice(start).trim();
-	if (tail) out.push(tail);
-	return out;
-}
-
-export function tokenizeShell(segment) {
-	const tokens = [];
-	let cur = '';
-	let quote = null;
-	for (let i = 0; i < segment.length; i++) {
-		const c = segment[i];
-		if (c === '\\' && quote !== "'" && i + 1 < segment.length) cur += segment[++i];
-		else if (!quote && (c === "'" || c === '"')) quote = c;
-		else if (quote === c) quote = null;
-		else if (!quote && /\s/.test(c)) {
-			if (cur) {
-				tokens.push(cur);
-				cur = '';
-			}
-		} else cur += c;
-	}
-	if (cur) tokens.push(cur);
-	return tokens;
-}
-
 export function loadPackages(root, listed, listedSet) {
 	let wsPatterns = null;
 	if (listedSet.has('pnpm-workspace.yaml')) {
@@ -1065,6 +955,7 @@ export function loadRegister(root, registerPath) {
 			unrun: new Map(),
 			vitestList: new Map(),
 			exclusive: false,
+			failUntracked: false,
 			issues: [
 				`${registerPath} is missing. Create it with {"unrun": []} (and optional "runners": []).`,
 			],
@@ -1079,6 +970,7 @@ export function loadRegister(root, registerPath) {
 			unrun: new Map(),
 			vitestList: new Map(),
 			exclusive: false,
+			failUntracked: false,
 			issues: [`${registerPath} is not valid JSON: ${cause.message}`],
 		};
 	}
@@ -1088,6 +980,7 @@ export function loadRegister(root, registerPath) {
 			unrun: new Map(),
 			vitestList: new Map(),
 			exclusive: false,
+			failUntracked: false,
 			issues: [`${registerPath} must be a JSON object.`],
 		};
 	}
@@ -1096,6 +989,7 @@ export function loadRegister(root, registerPath) {
 	const unrun = new Map();
 	const vitestList = new Map();
 	let exclusive = false;
+	let failUntracked = false;
 	const nonEmpty = (v) => typeof v === 'string' && v.trim() !== '';
 	const isOutsideRepo = (raw, normalized) =>
 		/^(?:\/|\\|[A-Za-z]:)/.test(raw.trim()) || normalized === '..' || normalized.startsWith('../');
@@ -1105,6 +999,14 @@ export function loadRegister(root, registerPath) {
 			issues.push(`${registerPath}: "exclusive" must be a boolean.`);
 		} else {
 			exclusive = parsed.exclusive;
+		}
+	}
+
+	if (parsed.failUntracked !== undefined) {
+		if (typeof parsed.failUntracked !== 'boolean') {
+			issues.push(`${registerPath}: "failUntracked" must be a boolean.`);
+		} else {
+			failUntracked = parsed.failUntracked;
 		}
 	}
 
@@ -1131,8 +1033,37 @@ export function loadRegister(root, registerPath) {
 		issues.push(`${registerPath}: "runners" must be an array of runner entries.`);
 	}
 	const seenVitestDrivers = new Set();
+	const seenListDrivers = new Set();
 	for (const entry of Array.isArray(parsed.runners) ? parsed.runners : []) {
-		const { script, include, exclude, vitest, cwd, projects } = entry ?? {};
+		const { script, include, exclude, vitest, cwd, projects, list } = entry ?? {};
+		if (list !== undefined) {
+			const scriptKey = nonEmpty(script) ? joinPosix('', script) : '';
+			if (
+				!scriptKey ||
+				isOutsideRepo(script, scriptKey) ||
+				!Array.isArray(list) ||
+				list.length === 0 ||
+				!list.every(nonEmpty) ||
+				include !== undefined ||
+				exclude !== undefined ||
+				vitest !== undefined ||
+				cwd !== undefined ||
+				projects !== undefined
+			) {
+				issues.push(
+					`${registerPath}: malformed runner entry ${JSON.stringify(entry)}; a listed runner needs script and list, a non-empty array naming a command and its arguments (and no include, exclude, vitest, cwd or projects).`
+				);
+				continue;
+			}
+			const dedupeKey = `${scriptKey}|${JSON.stringify(list)}`;
+			if (seenListDrivers.has(dedupeKey)) {
+				issues.push(`${registerPath}: runner entry for ${script} with that list is listed twice.`);
+				continue;
+			}
+			seenListDrivers.add(dedupeKey);
+			runners.push({ kind: 'list', script: scriptKey, list: [...list] });
+			continue;
+		}
 		if (vitest !== undefined) {
 			const scriptKey = nonEmpty(script) ? joinPosix('', script) : '';
 			const configKey = nonEmpty(vitest) ? joinPosix('', vitest) : '';
@@ -1184,7 +1115,7 @@ export function loadRegister(root, registerPath) {
 			projects !== undefined
 		) {
 			issues.push(
-				`${registerPath}: malformed runner entry ${JSON.stringify(entry)}; it needs script and a non-empty include array of globs (or script and vitest config path).`
+				`${registerPath}: malformed runner entry ${JSON.stringify(entry)}; it needs script and a non-empty include array of globs (or script and a vitest config path, or script and a list command).`
 			);
 			continue;
 		}
@@ -1223,5 +1154,168 @@ export function loadRegister(root, registerPath) {
 		if (unrun.has(key)) issues.push(`${registerPath}: ${path} is listed twice.`);
 		unrun.set(key, entry);
 	}
-	return { runners, unrun, vitestList, exclusive, issues };
+	return { runners, unrun, vitestList, exclusive, failUntracked, issues };
+}
+
+// What a runner runs, asked of the process that runs it: the installed Vitest, or a listed
+// runner's own command. Neither falls back to reading the policy or the config.
+
+const LIST_TIMEOUT_MS = 300_000;
+
+/** The `vitest` package the repository installed, found from `dir` up to `root` as Node would. */
+function findInstalledVitest(root, dir) {
+	let current = resolve(root, dir);
+	const top = resolve(root);
+	for (;;) {
+		const manifest = join(current, 'node_modules', 'vitest', 'package.json');
+		if (existsSync(manifest)) {
+			try {
+				const { bin } = JSON.parse(readFileSync(manifest, 'utf8'));
+				const entry = typeof bin === 'string' ? bin : bin?.vitest;
+				if (entry) return resolve(dirname(manifest), entry);
+			} catch {
+				// An unreadable manifest is no install; keep looking, then report it missing.
+			}
+		}
+		if (current === top) return null;
+		const parent = dirname(current);
+		if (parent === current) return null;
+		current = parent;
+	}
+}
+
+/**
+ * Asks the installed Vitest which files `configFile` collects when started from `invokeDir` with
+ * the runner's file `filters`. Returns `{ files }` (repository-relative paths, untracked and
+ * outside ones included) or `{ error }`.
+ */
+export function listVitestFiles(
+	root,
+	invokeDir,
+	configFile,
+	installHint,
+	filters = [],
+	projects = []
+) {
+	const bin = findInstalledVitest(root, invokeDir);
+	if (!bin) {
+		return {
+			error: `${configFile}: the register asks Vitest to list this config's files, but no vitest is installed under node_modules from ${invokeDir || '.'} up to the repository root. Run \`${installHint}\` before the check; it does not fall back to reading the config.`,
+		};
+	}
+	const scratch = mkdtempSync(join(tmpdir(), 'test-discovery-'));
+	const out = join(scratch, 'files.json');
+	const from = invokeDir || '.';
+	const configArg = gitPath(relative(resolve(root, invokeDir), resolve(root, configFile)));
+	const selection = [...projects.map((name) => `--project=${name}`), ...filters];
+	const rerun = `Run \`node ${gitPath(relative(resolve(root, invokeDir), bin))} list --filesOnly --config ${configArg}${selection.map((arg) => ` ${arg}`).join('')}\` from ${from} to see why, and fix the config or the install; the check does not fall back to reading the config.`;
+	try {
+		const result = spawnSync(
+			process.execPath,
+			[
+				bin,
+				'list',
+				'--filesOnly',
+				`--json=${out}`,
+				'--config',
+				resolve(root, configFile),
+				...selection,
+			],
+			{
+				cwd: resolve(root, invokeDir),
+				encoding: 'utf8',
+				maxBuffer: 64 * 1024 * 1024,
+				timeout: LIST_TIMEOUT_MS,
+			}
+		);
+		const tail = (text) => (text ?? '').trim().split('\n').slice(-5).join(' | ');
+		if (result.error) {
+			return {
+				error: `${configFile}: \`vitest list\` could not run from ${from}: ${result.error.message}. ${rerun}`,
+			};
+		}
+		if (result.status !== 0) {
+			return {
+				error: `${configFile}: \`vitest list\` exited ${result.status ?? result.signal} from ${from}, so its files are unknown: ${tail(result.stderr) || tail(result.stdout)}. ${rerun}`,
+			};
+		}
+		let listed;
+		try {
+			listed = JSON.parse(readFileSync(out, 'utf8'));
+		} catch {
+			listed = null;
+		}
+		if (!Array.isArray(listed) || !listed.every((item) => typeof item?.file === 'string')) {
+			return {
+				error: `${configFile}: \`vitest list\` printed no JSON file list from ${from}, so its files are unknown. ${rerun}`,
+			};
+		}
+		const realRoot = realpathSync(root);
+		const files = listed.map(({ file }) => {
+			let absolute = resolve(root, invokeDir, file);
+			try {
+				absolute = realpathSync(absolute);
+			} catch {
+				// A listed file that no longer exists stays as listed and matches nothing tracked.
+			}
+			return gitPath(relative(realRoot, absolute));
+		});
+		return { files };
+	} finally {
+		rmSync(scratch, { recursive: true, force: true });
+	}
+}
+
+/**
+ * Runs a listed runner's `command` from the repository root and reads the files it prints, one
+ * per line, relative to the root. `node` names the Node running this check; any other program is
+ * found on PATH and started with no shell, so it must be an executable: on Windows a `.cmd` shim
+ * such as `pnpm` or `npx` cannot start, and `node <script>` is the portable form. Returns
+ * `{ files: [{ file, printedAs, exists }] }` or `{ error }`.
+ */
+export function listCommandFiles(root, script, command) {
+	const [program, ...args] = command;
+	const shown = command.join(' ');
+	const result = spawnSync(program === 'node' ? process.execPath : program, args, {
+		cwd: root,
+		encoding: 'utf8',
+		maxBuffer: 64 * 1024 * 1024,
+		timeout: LIST_TIMEOUT_MS,
+	});
+	const tail = (text) => (text ?? '').trim().split('\n').slice(-5).join(' | ');
+	const fix = `Run \`${shown}\` from the repository root to see why, and fix the command or ${script}; the check does not fall back to trusting the runner.`;
+	if (result.error)
+		return {
+			error: `${script}: its list command \`${shown}\` could not run: ${result.error.message}. ${fix}`,
+		};
+	if (result.status !== 0)
+		return {
+			error: `${script}: its list command \`${shown}\` exited ${result.status ?? result.signal}, so the files it runs are unknown: ${tail(result.stderr) || tail(result.stdout) || 'it printed nothing'}. ${fix}`,
+		};
+	const lines = result.stdout
+		.split(/\r?\n/)
+		.map((line) => line.trim())
+		.filter(Boolean);
+	if (lines.length === 0)
+		return { error: `${script}: its list command \`${shown}\` printed no file. ${fix}` };
+	const realRoot = realpathSync(root);
+	return {
+		files: lines.map((line) => {
+			const printed = resolve(root, line);
+			const exists = existsSync(printed);
+			let absolute = printed;
+			try {
+				absolute = realpathSync(printed);
+			} catch {
+				// A printed file that does not exist stays as printed, and is reported.
+			}
+			// `file` is the file it resolves to, which a test runner claims; `printedAs` is the
+			// path the runner uses, link or not, which a checkout must hold.
+			return {
+				file: gitPath(relative(realRoot, absolute)),
+				printedAs: gitPath(relative(resolve(root), printed)),
+				exists,
+			};
+		}),
+	};
 }

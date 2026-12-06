@@ -2,7 +2,7 @@
  * @fileoverview A host's own layer (`spec/authorization.md`, M6, "A host's own layer"):
  * `handler.admit`, the host vouching for a caller, and `handler.preDispatchCheck`, the bearer
  * layer's own decision before dispatch, compared byte for byte with the bearer layer's answers and
- * with `spec/authorization.json`'s 403.
+ * with `spec/vectors/authorization.json`'s 403.
  */
 
 import { readFileSync } from 'node:fs';
@@ -29,7 +29,7 @@ import { createMcpHandler } from './server.js';
 import type { McpHandlerOptions } from './server-types.js';
 import { isVerifiedCredentials } from './verified-credentials.js';
 
-/** The resource of `spec/authorization.json`'s challenge cases. */
+/** The resource of `spec/vectors/authorization.json`'s challenge cases. */
 const RESOURCE = 'https://todo.example.com/mcp';
 const METADATA = 'https://todo.example.com/.well-known/oauth-protected-resource/mcp';
 
@@ -364,12 +364,12 @@ interface ChallengeCase {
 	body: unknown;
 }
 
-/** The scope qualifier of `spec/authorization.json`'s qualified cases. */
+/** The scope qualifier of `spec/vectors/authorization.json`'s qualified cases. */
 const QUALIFIER = 'https://todo.example.com/mcp/';
 
 const challengeCases = (
 	JSON.parse(
-		readFileSync(new URL('../../../spec/authorization.json', import.meta.url), 'utf8')
+		readFileSync(new URL('../../../spec/vectors/authorization.json', import.meta.url), 'utf8')
 	) as { challenges: ChallengeCase[] }
 ).challenges.filter((entry) => entry.status === 403);
 
@@ -391,7 +391,7 @@ describe('P3-E9: M6, the decision before dispatch of a host’s own layer', () =
 	});
 
 	it.each(challengeCases)(
-		'gives spec/authorization.json’s 403 when $missing are missing',
+		'gives spec/vectors/authorization.json’s 403 when $missing are missing',
 		async (entry) => {
 			expect(entry.resource).toBe(RESOURCE);
 			const { base } = await gateway(() => credentials({ scopes: [] }), {

@@ -62,7 +62,7 @@ interface HttpVectors {
 }
 
 const VECTORS: HttpVectors = JSON.parse(
-	readFileSync(new URL('../../../spec/http.json', import.meta.url), 'utf8')
+	readFileSync(new URL('../../../spec/vectors/http.json', import.meta.url), 'utf8')
 );
 
 const echoCommand = defineCommand({
@@ -93,7 +93,7 @@ async function withServer<T>(
 	}
 }
 
-describe('spec/http.json', () => {
+describe('spec/vectors/http.json', () => {
 	describe('headers', () => {
 		for (const tc of VECTORS.headers) {
 			it(`${tc.id}: ${tc.description}`, async () => {

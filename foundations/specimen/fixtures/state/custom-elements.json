@@ -1,0 +1,798 @@
+{
+	"schemaVersion": "1.0.0",
+	"modules": [
+		{
+			"kind": "javascript-module",
+			"path": "src/s-good.ts",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "s-good",
+					"customElement": true,
+					"tagName": "s-good",
+					"members": [
+						{
+							"kind": "field",
+							"name": "value",
+							"type": {
+								"text": "string"
+							}
+						}
+					],
+					"events": [
+						{
+							"name": "change"
+						}
+					]
+				}
+			]
+		},
+		{
+			"kind": "javascript-module",
+			"path": "src/s-no-person.ts",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "s-no-person",
+					"customElement": true,
+					"tagName": "s-no-person",
+					"members": [
+						{
+							"kind": "field",
+							"name": "value",
+							"type": {
+								"text": "string"
+							}
+						}
+					],
+					"events": [
+						{
+							"name": "change"
+						}
+					]
+				}
+			]
+		},
+		{
+			"kind": "javascript-module",
+			"path": "src/s-no-script.ts",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "s-no-script",
+					"customElement": true,
+					"tagName": "s-no-script",
+					"members": [
+						{
+							"kind": "field",
+							"name": "value",
+							"type": {
+								"text": "string"
+							}
+						}
+					],
+					"events": [
+						{
+							"name": "change"
+						}
+					]
+				}
+			]
+		},
+		{
+			"kind": "javascript-module",
+			"path": "src/s-no-claim.ts",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "s-no-claim",
+					"customElement": true,
+					"tagName": "s-no-claim",
+					"members": [
+						{
+							"kind": "field",
+							"name": "value",
+							"type": {
+								"text": "string"
+							}
+						}
+					],
+					"events": [
+						{
+							"name": "change"
+						}
+					]
+				}
+			]
+		},
+		{
+			"kind": "javascript-module",
+			"path": "src/s-undeclared.ts",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "s-undeclared",
+					"customElement": true,
+					"tagName": "s-undeclared",
+					"members": [
+						{
+							"kind": "field",
+							"name": "value",
+							"type": {
+								"text": "string"
+							}
+						}
+					],
+					"events": [
+						{
+							"name": "change"
+						}
+					]
+				}
+			]
+		},
+		{
+			"kind": "javascript-module",
+			"path": "src/s-stateless.ts",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "s-stateless",
+					"customElement": true,
+					"tagName": "s-stateless",
+					"members": [
+						{
+							"kind": "field",
+							"name": "value",
+							"type": {
+								"text": "string"
+							}
+						}
+					],
+					"events": [
+						{
+							"name": "change"
+						}
+					]
+				}
+			]
+		},
+		{
+			"kind": "javascript-module",
+			"path": "src/s-stops-child.ts",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "s-stops-child",
+					"customElement": true,
+					"tagName": "s-stops-child",
+					"members": [
+						{
+							"kind": "field",
+							"name": "value",
+							"type": {
+								"text": "string"
+							}
+						}
+					],
+					"events": [
+						{
+							"name": "change"
+						}
+					]
+				}
+			]
+		},
+		{
+			"kind": "javascript-module",
+			"path": "src/s-not-applied.ts",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "s-not-applied",
+					"customElement": true,
+					"tagName": "s-not-applied",
+					"members": [
+						{
+							"kind": "field",
+							"name": "value",
+							"type": {
+								"text": "string"
+							}
+						}
+					],
+					"events": [
+						{
+							"name": "change"
+						}
+					]
+				}
+			]
+		},
+		{
+			"kind": "javascript-module",
+			"path": "src/s-not-announced.ts",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "s-not-announced",
+					"customElement": true,
+					"tagName": "s-not-announced",
+					"members": [
+						{
+							"kind": "field",
+							"name": "value",
+							"type": {
+								"text": "string"
+							}
+						}
+					],
+					"events": [
+						{
+							"name": "change"
+						}
+					]
+				}
+			]
+		},
+		{
+			"kind": "javascript-module",
+			"path": "src/s-twice.ts",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "s-twice",
+					"customElement": true,
+					"tagName": "s-twice",
+					"members": [
+						{
+							"kind": "field",
+							"name": "value",
+							"type": {
+								"text": "string"
+							}
+						}
+					],
+					"events": [
+						{
+							"name": "change"
+						}
+					]
+				}
+			]
+		},
+		{
+			"kind": "javascript-module",
+			"path": "src/s-detail.ts",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "s-detail",
+					"customElement": true,
+					"tagName": "s-detail",
+					"members": [
+						{
+							"kind": "field",
+							"name": "value",
+							"type": {
+								"text": "string"
+							}
+						}
+					],
+					"events": [
+						{
+							"name": "change"
+						}
+					]
+				}
+			]
+		},
+		{
+			"kind": "javascript-module",
+			"path": "src/s-unchanged.ts",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "s-unchanged",
+					"customElement": true,
+					"tagName": "s-unchanged",
+					"members": [
+						{
+							"kind": "field",
+							"name": "value",
+							"type": {
+								"text": "string"
+							}
+						}
+					],
+					"events": [
+						{
+							"name": "change"
+						}
+					]
+				}
+			]
+		},
+		{
+			"kind": "javascript-module",
+			"path": "src/s-noisy.ts",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "s-noisy",
+					"customElement": true,
+					"tagName": "s-noisy",
+					"members": [
+						{
+							"kind": "field",
+							"name": "value",
+							"type": {
+								"text": "string"
+							}
+						}
+					],
+					"events": [
+						{
+							"name": "change"
+						}
+					]
+				}
+			]
+		},
+		{
+			"kind": "javascript-module",
+			"path": "src/s-form-good.ts",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "s-form-good",
+					"customElement": true,
+					"tagName": "s-form-good",
+					"members": [
+						{
+							"kind": "field",
+							"name": "value",
+							"type": {
+								"text": "string"
+							}
+						}
+					],
+					"events": [
+						{
+							"name": "change"
+						}
+					]
+				}
+			]
+		},
+		{
+			"kind": "javascript-module",
+			"path": "src/s-form-entries.ts",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "s-form-entries",
+					"customElement": true,
+					"tagName": "s-form-entries",
+					"members": [
+						{
+							"kind": "field",
+							"name": "value",
+							"type": {
+								"text": "string"
+							}
+						}
+					],
+					"events": [
+						{
+							"name": "change"
+						}
+					]
+				}
+			]
+		},
+		{
+			"kind": "javascript-module",
+			"path": "src/s-form-stale.ts",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "s-form-stale",
+					"customElement": true,
+					"tagName": "s-form-stale",
+					"members": [
+						{
+							"kind": "field",
+							"name": "value",
+							"type": {
+								"text": "string"
+							}
+						}
+					],
+					"events": [
+						{
+							"name": "change"
+						}
+					]
+				}
+			]
+		},
+		{
+			"kind": "javascript-module",
+			"path": "src/s-commit.ts",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "s-commit",
+					"customElement": true,
+					"tagName": "s-commit",
+					"members": [
+						{
+							"kind": "field",
+							"name": "value",
+							"type": {
+								"text": "string"
+							}
+						}
+					],
+					"events": [
+						{
+							"name": "input"
+						},
+						{
+							"name": "change"
+						}
+					]
+				}
+			]
+		},
+		{
+			"kind": "javascript-module",
+			"path": "src/s-overlay-good.ts",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "s-overlay-good",
+					"customElement": true,
+					"tagName": "s-overlay-good",
+					"members": [
+						{
+							"kind": "field",
+							"name": "open",
+							"type": {
+								"text": "boolean"
+							}
+						},
+						{
+							"kind": "method",
+							"name": "requestClose",
+							"privacy": "public"
+						}
+					],
+					"events": [
+						{
+							"name": "open-change"
+						}
+					]
+				}
+			]
+		},
+		{
+			"kind": "javascript-module",
+			"path": "src/s-overlay-quiet.ts",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "s-overlay-quiet",
+					"customElement": true,
+					"tagName": "s-overlay-quiet",
+					"members": [
+						{
+							"kind": "field",
+							"name": "open",
+							"type": {
+								"text": "boolean"
+							}
+						},
+						{
+							"kind": "method",
+							"name": "requestClose",
+							"privacy": "public"
+						}
+					],
+					"events": [
+						{
+							"name": "open-change"
+						}
+					]
+				}
+			]
+		},
+		{
+			"kind": "javascript-module",
+			"path": "src/s-overlay-reason-echo.ts",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "s-overlay-reason-echo",
+					"customElement": true,
+					"tagName": "s-overlay-reason-echo",
+					"members": [
+						{
+							"kind": "field",
+							"name": "open",
+							"type": {
+								"text": "boolean"
+							}
+						},
+						{
+							"kind": "method",
+							"name": "requestClose",
+							"privacy": "public"
+						}
+					],
+					"events": [
+						{
+							"name": "open-change"
+						}
+					]
+				}
+			]
+		},
+		{
+			"kind": "javascript-module",
+			"path": "src/s-overlay-no-reason.ts",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "s-overlay-no-reason",
+					"customElement": true,
+					"tagName": "s-overlay-no-reason",
+					"members": [
+						{
+							"kind": "field",
+							"name": "open",
+							"type": {
+								"text": "boolean"
+							}
+						},
+						{
+							"kind": "method",
+							"name": "requestClose",
+							"privacy": "public"
+						}
+					],
+					"events": [
+						{
+							"name": "open-change"
+						}
+					]
+				}
+			]
+		},
+		{
+			"kind": "javascript-module",
+			"path": "src/s-overlay-twice.ts",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "s-overlay-twice",
+					"customElement": true,
+					"tagName": "s-overlay-twice",
+					"members": [
+						{
+							"kind": "field",
+							"name": "open",
+							"type": {
+								"text": "boolean"
+							}
+						},
+						{
+							"kind": "method",
+							"name": "requestClose",
+							"privacy": "public"
+						}
+					],
+					"events": [
+						{
+							"name": "open-change"
+						}
+					]
+				}
+			]
+		},
+		{
+			"kind": "javascript-module",
+			"path": "src/s-overlay-echo-unchanged.ts",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "s-overlay-echo-unchanged",
+					"customElement": true,
+					"tagName": "s-overlay-echo-unchanged",
+					"members": [
+						{
+							"kind": "field",
+							"name": "open",
+							"type": {
+								"text": "boolean"
+							}
+						},
+						{
+							"kind": "method",
+							"name": "requestClose",
+							"privacy": "public"
+						}
+					],
+					"events": [
+						{
+							"name": "open-change"
+						}
+					]
+				}
+			]
+		},
+		{
+			"kind": "javascript-module",
+			"path": "src/s-overlay-extra.ts",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "s-overlay-extra",
+					"customElement": true,
+					"tagName": "s-overlay-extra",
+					"members": [
+						{
+							"kind": "field",
+							"name": "open",
+							"type": {
+								"text": "boolean"
+							}
+						},
+						{
+							"kind": "method",
+							"name": "requestClose",
+							"privacy": "public"
+						}
+					],
+					"events": [
+						{
+							"name": "open-change"
+						},
+						{
+							"name": "dismiss"
+						}
+					]
+				}
+			]
+		},
+		{
+			"kind": "javascript-module",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "s-pathless",
+					"customElement": true,
+					"tagName": "s-pathless",
+					"members": [
+						{
+							"kind": "field",
+							"name": "value",
+							"type": {
+								"text": "string"
+							}
+						}
+					],
+					"events": [
+						{
+							"name": "change"
+						}
+					]
+				}
+			]
+		},
+		{
+			"kind": "javascript-module",
+			"path": "src/s-leaks-child.ts",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "s-leaks-child",
+					"customElement": true,
+					"tagName": "s-leaks-child",
+					"members": [
+						{
+							"kind": "field",
+							"name": "value",
+							"type": {
+								"text": "string"
+							}
+						}
+					],
+					"events": [
+						{
+							"name": "change"
+						}
+					]
+				}
+			]
+		},
+		{
+			"kind": "javascript-module",
+			"path": "src/s-range.ts",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "s-range",
+					"customElement": true,
+					"tagName": "s-range",
+					"members": [
+						{
+							"kind": "field",
+							"name": "start",
+							"type": {
+								"text": "number"
+							}
+						},
+						{
+							"kind": "field",
+							"name": "end",
+							"type": {
+								"text": "number"
+							}
+						}
+					],
+					"events": [
+						{
+							"name": "change"
+						}
+					]
+				}
+			]
+		},
+		{
+			"kind": "javascript-module",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "s-option",
+					"customElement": true,
+					"tagName": "s-option",
+					"members": [],
+					"events": [
+						{
+							"name": "select-request"
+						}
+					],
+					"description": "The child whose request s-leaks-child lets out; it has no module, so no story file."
+				}
+			]
+		},
+		{
+			"kind": "javascript-module",
+			"path": "src/s-form-patched.ts",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "s-form-patched",
+					"customElement": true,
+					"tagName": "s-form-patched",
+					"members": [
+						{
+							"kind": "field",
+							"name": "value",
+							"type": {
+								"text": "string"
+							}
+						}
+					],
+					"events": [
+						{
+							"name": "change"
+						}
+					]
+				}
+			]
+		}
+	]
+}

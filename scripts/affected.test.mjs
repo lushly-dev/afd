@@ -237,7 +237,7 @@ test('spec prose reaches no package; the files beside it reach their readers', (
 		]).affected,
 		[]
 	);
-	assert.deepEqual(scope(['spec/authorization.json']).changed, [
+	assert.deepEqual(scope(['spec/vectors/authorization.json']).changed, [
 		'@lushly-dev/afd-cli',
 		'@lushly-dev/afd-core',
 		'@lushly-dev/afd-server',
@@ -247,7 +247,9 @@ test('spec prose reaches no package; the files beside it reach their readers', (
 		'@lushly-dev/afd-core',
 		'@lushly-dev/afd-server',
 	]);
-	assert.ok(scope(['spec/plugin-manifest.json']).changed.includes('@lushly-dev/loam-manifest'));
+	assert.ok(
+		scope(['spec/vectors/plugin-manifest.json']).changed.includes('@lushly-dev/loam-manifest')
+	);
 	assert.ok(scope(['spec/VERSION']).changed.includes('@lushly-dev/loam-manifest'));
 });
 
@@ -2015,7 +2017,7 @@ test('umbel.yml plans backends tests on linux and darwin and fails closed withou
 			`${platform} plans umbel-testkit-pg tests`
 		);
 		const tools = [...plannedTools(plan).keys()].sort();
-		assert.deepEqual(tools, ['cargo', 'initdb', 'postgres', 'psql', 'softhsm2-util']);
+		assert.deepEqual(tools, ['cargo', 'initdb', 'pg_dump', 'postgres', 'psql', 'softhsm2-util']);
 
 		// Failing closed when any required backend binary is missing from PATH.
 		const absent = missingTools(plan, {
@@ -2031,6 +2033,7 @@ test('umbel.yml plans backends tests on linux and darwin and fails closed withou
 			'postgres (for umbel.yml)',
 			'psql (for umbel.yml)',
 			'softhsm2-util (for umbel.yml)',
+			'pg_dump (for umbel.yml)',
 		]);
 
 		// Overrides (UMBEL_PG_BIN_DIR / UMBEL_SOFTHSM2_UTIL) require executable regular files and
@@ -2038,7 +2041,13 @@ test('umbel.yml plans backends tests on linux and darwin and fails closed withou
 		const dir = mkdtempSync(join(tmpdir(), 'afd-pg-tools-'));
 		t.after(() => rmSync(dir, { recursive: true, force: true }));
 		const util = join(dir, 'softhsm2-util');
-		for (const file of [join(dir, 'initdb'), join(dir, 'postgres'), join(dir, 'psql'), util]) {
+		for (const file of [
+			join(dir, 'initdb'),
+			join(dir, 'pg_dump'),
+			join(dir, 'postgres'),
+			join(dir, 'psql'),
+			util,
+		]) {
 			writeFileSync(file, '#!/bin/sh\n');
 			chmodSync(file, 0o755);
 		}
@@ -2064,6 +2073,7 @@ test('umbel.yml plans backends tests on linux and darwin and fails closed withou
 				'postgres (for umbel.yml)',
 				'psql (for umbel.yml)',
 				'softhsm2-util (for umbel.yml)',
+				'pg_dump (for umbel.yml)',
 			]
 		);
 		if (process.platform !== 'win32') {

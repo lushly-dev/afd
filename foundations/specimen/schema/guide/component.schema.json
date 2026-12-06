@@ -210,6 +210,297 @@
 					"required": ["themes"]
 				}
 			]
+		},
+		"state": {
+			"minItems": 1,
+			"maxItems": 16,
+			"type": "array",
+			"items": {
+				"oneOf": [
+					{
+						"type": "object",
+						"properties": {
+							"binds": {
+								"type": "string",
+								"const": "control"
+							},
+							"property": {
+								"type": "string",
+								"minLength": 1,
+								"maxLength": 100,
+								"pattern": "^\\S+$"
+							},
+							"event": {
+								"type": "string",
+								"minLength": 1,
+								"maxLength": 100,
+								"pattern": "^\\S+$"
+							},
+							"also": {
+								"minItems": 1,
+								"maxItems": 2,
+								"type": "array",
+								"items": {
+									"type": "string",
+									"enum": ["input", "change"]
+								},
+								"uniqueItems": true
+							},
+							"personMethods": {
+								"minItems": 1,
+								"maxItems": 16,
+								"type": "array",
+								"items": {
+									"type": "string",
+									"minLength": 1,
+									"maxLength": 100,
+									"pattern": "^\\S+$"
+								},
+								"uniqueItems": true
+							},
+							"kind": {
+								"type": "string",
+								"enum": ["text", "number", "boolean", "choice", "choices"]
+							},
+							"label": {
+								"anyOf": [
+									{
+										"type": "string",
+										"const": "slot"
+									},
+									{
+										"type": "object",
+										"properties": {
+											"property": {
+												"type": "string",
+												"minLength": 1,
+												"maxLength": 100,
+												"pattern": "^\\S+$"
+											}
+										},
+										"required": ["property"],
+										"additionalProperties": false
+									},
+									{
+										"type": "object",
+										"properties": {
+											"attribute": {
+												"type": "string",
+												"minLength": 1,
+												"maxLength": 100,
+												"pattern": "^\\S+$"
+											}
+										},
+										"required": ["attribute"],
+										"additionalProperties": false
+									}
+								]
+							},
+							"choices": {
+								"anyOf": [
+									{
+										"type": "object",
+										"properties": {
+											"property": {
+												"type": "string",
+												"minLength": 1,
+												"maxLength": 100,
+												"pattern": "^\\S+$"
+											},
+											"valueKey": {
+												"type": "string",
+												"minLength": 1,
+												"maxLength": 100,
+												"pattern": "^\\S+$"
+											},
+											"labelKey": {
+												"type": "string",
+												"minLength": 1,
+												"maxLength": 100,
+												"pattern": "^\\S+$"
+											}
+										},
+										"required": ["property"],
+										"additionalProperties": false
+									},
+									{
+										"type": "object",
+										"properties": {
+											"selector": {
+												"type": "string",
+												"minLength": 1,
+												"maxLength": 200
+											},
+											"valueProperty": {
+												"type": "string",
+												"minLength": 1,
+												"maxLength": 100,
+												"pattern": "^\\S+$"
+											},
+											"valueAttribute": {
+												"type": "string",
+												"minLength": 1,
+												"maxLength": 100,
+												"pattern": "^\\S+$"
+											},
+											"labelProperty": {
+												"type": "string",
+												"minLength": 1,
+												"maxLength": 100,
+												"pattern": "^\\S+$"
+											},
+											"labelAttribute": {
+												"type": "string",
+												"minLength": 1,
+												"maxLength": 100,
+												"pattern": "^\\S+$"
+											}
+										},
+										"required": ["selector"],
+										"additionalProperties": false
+									}
+								]
+							},
+							"descriptionProperty": {
+								"type": "string",
+								"minLength": 1,
+								"maxLength": 100,
+								"pattern": "^\\S+$"
+							},
+							"errorProperty": {
+								"type": "string",
+								"minLength": 1,
+								"maxLength": 100,
+								"pattern": "^\\S+$"
+							},
+							"disabledProperty": {
+								"type": "string",
+								"minLength": 1,
+								"maxLength": 100,
+								"pattern": "^\\S+$"
+							},
+							"readOnlyProperty": {
+								"type": "string",
+								"minLength": 1,
+								"maxLength": 100,
+								"pattern": "^\\S+$"
+							},
+							"requiredProperty": {
+								"type": "string",
+								"minLength": 1,
+								"maxLength": 100,
+								"pattern": "^\\S+$"
+							},
+							"minProperty": {
+								"type": "string",
+								"minLength": 1,
+								"maxLength": 100,
+								"pattern": "^\\S+$"
+							},
+							"maxProperty": {
+								"type": "string",
+								"minLength": 1,
+								"maxLength": 100,
+								"pattern": "^\\S+$"
+							},
+							"maxLengthProperty": {
+								"type": "string",
+								"minLength": 1,
+								"maxLength": 100,
+								"pattern": "^\\S+$"
+							},
+							"format": {
+								"type": "string",
+								"enum": ["email", "date", "time", "color"]
+							}
+						},
+						"required": ["binds", "property", "event", "kind"],
+						"additionalProperties": false,
+						"if": {
+							"properties": {
+								"kind": {
+									"enum": ["choice", "choices"]
+								}
+							},
+							"required": ["kind"]
+						},
+						"then": {
+							"required": ["choices"]
+						}
+					},
+					{
+						"type": "object",
+						"properties": {
+							"binds": {
+								"type": "string",
+								"const": "view"
+							},
+							"property": {
+								"type": "string",
+								"minLength": 1,
+								"maxLength": 100,
+								"pattern": "^\\S+$"
+							},
+							"event": {
+								"type": "string",
+								"minLength": 1,
+								"maxLength": 100,
+								"pattern": "^\\S+$"
+							},
+							"also": {
+								"minItems": 1,
+								"maxItems": 2,
+								"type": "array",
+								"items": {
+									"type": "string",
+									"enum": ["input", "change"]
+								},
+								"uniqueItems": true
+							},
+							"personMethods": {
+								"minItems": 1,
+								"maxItems": 16,
+								"type": "array",
+								"items": {
+									"type": "string",
+									"minLength": 1,
+									"maxLength": 100,
+									"pattern": "^\\S+$"
+								},
+								"uniqueItems": true
+							},
+							"lifecycle": {
+								"type": "boolean",
+								"const": true
+							},
+							"reasons": {
+								"minItems": 1,
+								"maxItems": 16,
+								"type": "array",
+								"items": {
+									"type": "string",
+									"minLength": 1,
+									"maxLength": 100,
+									"pattern": "^\\S+$"
+								},
+								"uniqueItems": true
+							}
+						},
+						"required": ["binds", "property", "event"],
+						"additionalProperties": false,
+						"dependentRequired": {
+							"lifecycle": ["reasons"],
+							"reasons": ["lifecycle"]
+						}
+					}
+				]
+			}
+		},
+		"stateless": {
+			"type": "string",
+			"minLength": 1,
+			"maxLength": 240,
+			"pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u202A-\\u202E\\u2066-\\u2069]*$"
 		}
 	},
 	"required": ["tag"],
@@ -228,5 +519,8 @@
 			},
 			"required": ["status"]
 		}
-	]
+	],
+	"not": {
+		"required": ["state", "stateless"]
+	}
 }

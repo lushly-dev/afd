@@ -17,7 +17,8 @@
  * `check` fails on a hand edit where a fragment belongs, and on a stub that could publish or that
  * disagrees with the project it versions. A hand edit includes a hand-written `Unreleased` section
  * in the changelog Changesets writes for a published npm package: the change is recorded twice,
- * and every pull request inserts at the section's one line (#2666).
+ * and every pull request inserts at the section's one line (#2666). It also refuses a `major`
+ * fragment while its unit's major window is closed (scripts/release/major-windows.mjs).
  */
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -26,6 +27,13 @@ import { fileURLToPath } from 'node:url';
 import semver from 'semver';
 import { readWorkspace } from './affected/workspace.mjs';
 import { loadInventory, parseFragments, safePath } from './release/control.mjs';
+import {
+	checkMajorWindows,
+	closeShippedWindows,
+	parseDay,
+	readMajorWindows,
+	WINDOWS_FILE,
+} from './release/major-windows.mjs';
 import {
 	assertTrackEntry,
 	changelogFile,
@@ -126,7 +134,12 @@ function tiedFragments(root, inventory, ignored, problem) {
 }
 
 /** Every way the tracks can be wrong, as `{ message, suggestion }`. */
-export function checkTracks({ root, tracks = TRACKS, pendingUnreleased = PENDING_UNRELEASED }) {
+export function checkTracks({
+	root,
+	tracks = TRACKS,
+	pendingUnreleased = PENDING_UNRELEASED,
+	today = new Date(),
+}) {
 	const problems = [];
 	const problem = (message, suggestion) => problems.push({ message, suggestion });
 	let inventory;
@@ -148,16 +161,34 @@ export function checkTracks({ root, tracks = TRACKS, pendingUnreleased = PENDING
 			json(join(root, '.changeset/config.json')).ignore ?? [],
 			problem
 		);
-		for (const fragment of parseFragments(root, inventory)) {
+		const fragments = parseFragments(root, inventory);
+		// The major a unit's window admits, as written. Whether the window may be open at all (its
+		// gap, epic and shape) is checkMajorWindows' rule below; this only lets a track's `major`
+		// to 1.0.0 reach it.
+		let windows = null;
+		try {
+			windows = readMajorWindows(root);
+		} catch {
+			// Not JSON: checkMajorWindows names it, and nothing is open.
+		}
+		const openMajor = (unit) => {
+			const major = windows?.units?.[unit]?.open?.major;
+			return Number.isInteger(major) ? major : undefined;
+		};
+		for (const fragment of fragments) {
 			try {
 				assertTrackEntry(fragment.file, fragment.packages, read(root, fragment.file), {
 					tracks,
 					stubVersion,
+					openMajor,
 				});
 			} catch (error) {
 				problem(error.message, 'Fix the fragment (prepare-pr step 3 has the format)');
 			}
 		}
+		// A major lands only while its unit's window is open (scripts/release/major-windows.mjs).
+		for (const held of checkMajorWindows({ root, inventory, fragments, today, tracks }))
+			problem(held.message, held.suggestion);
 	} catch (error) {
 		problem(error.message, 'Fix the fragment or the release inventory');
 	}
@@ -285,7 +316,7 @@ export function checkTracks({ root, tracks = TRACKS, pendingUnreleased = PENDING
 			else if (unreleased.body)
 				problem(
 					`${changelogPath}:${unreleased.line} has an entry under "## [Unreleased]"`,
-					`Move it to a fragment: a file in .changeset/ that opens with ---, "${track.package}": patch|minor, --- and holds the entry under "### Added", "### Changed" or "### Fixed" (prepare-pr step 3)`
+					`Move it to a fragment: a file in .changeset/ that opens with ---, "${track.package}": patch|minor, --- and holds the entry under "### Added", "### Changed" or "### Fixed"; a breaking entry goes under "### Breaking changes", and from 1.0 its bump is major (prepare-pr step 3)`
 				);
 			// An entry under a `## ` heading of its own, or a whole section written by hand, would
 			// otherwise sit below an empty Unreleased: every section is a release, the newest the stub's.
@@ -406,13 +437,17 @@ export function versionTrack({
 	tools = true,
 	invoke = runChangesetVersion,
 	execute = (command, args, cwd) => run(command, args, cwd),
+	// The clock the major windows are read and closed by; `date` is only what the section says.
+	today = new Date(),
 }) {
 	const track = tracks[name];
 	if (!track) throw new Error(`Unknown track ${name}; expected ${Object.keys(tracks).join(', ')}`);
-	if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error(`--date takes YYYY-MM-DD: ${date}`);
-	const problems = checkTracks({ root, tracks, pendingUnreleased });
+	if (!parseDay(date)) throw new Error(`--date takes a real day as YYYY-MM-DD: ${date}`);
+	const problems = checkTracks({ root, tracks, pendingUnreleased, today });
 	if (problems.length)
-		throw new Error(`Fix the tracks first: ${problems.map((entry) => entry.message).join('; ')}`);
+		throw new Error(
+			`Fix the tracks first: ${problems.map((entry) => `${entry.message}. ${entry.suggestion}`).join('; ')}`
+		);
 	const fragments = parseFragments(root, loadInventory(root)).filter((fragment) =>
 		fragment.units.includes(track.unit)
 	);
@@ -474,6 +509,8 @@ export function versionTrack({
 	// Nothing is written until every text is computed, so a refusal leaves the checkout as it was.
 	for (const [file, text] of writes) writeFileSync(safePath(root, file), text);
 	for (const fragment of fragments) rmSync(safePath(root, fragment.file));
+	// A track that reached the major its window admits closes that window, so the check passes on.
+	const closedWindows = closeShippedWindows({ root, inventory: loadInventory(root), today });
 
 	/**
 	 * The record of each imported unit's files this step rewrote: the ones it wrote and the
@@ -545,7 +582,7 @@ export function versionTrack({
 		previous,
 		version,
 		tag: track.tagPrefix ? `${track.tagPrefix}${version}` : null,
-		changed: [...writes.keys()].sort(),
+		changed: [...writes.keys(), ...(closedWindows.length ? [WINDOWS_FILE] : [])].sort(),
 		consumed: fragments.map((fragment) => fragment.file),
 		ran: ran.map(commandLine),
 		owed: owed.map(commandLine),

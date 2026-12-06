@@ -1,7 +1,12 @@
 import { z } from 'zod';
 import type { CommandResult } from '../../types/command-result.js';
 import { PACKAGE_VERSION } from '../../version.js';
-import { type CommandContext, type CommandDefinition, registry } from '../registry.js';
+import {
+	type CommandContext,
+	VIOLET_HOST_EXPOSE,
+	defineVioletCommand,
+	registry,
+} from '../registry.js';
 
 /**
  * Health check result for a single check
@@ -236,11 +241,12 @@ async function doctorHandler(
 /**
  * Doctor command definition
  */
-export const doctorCommand: CommandDefinition<typeof DoctorInputSchema, DoctorOutput> = {
-	name: 'doctor',
+export const doctorCommand = defineVioletCommand<typeof DoctorInputSchema, DoctorOutput>({
+	name: 'violet-system-doctor',
 	description: 'Check system health and configuration',
 	category: 'system',
 	mutation: false,
+	expose: VIOLET_HOST_EXPOSE,
 	nodeScope: { mode: 'deny-bound' },
 	inputSchema: DoctorInputSchema,
 	outputSchema: DoctorOutputSchema,
@@ -255,7 +261,7 @@ export const doctorCommand: CommandDefinition<typeof DoctorInputSchema, DoctorOu
 			input: { verbose: true },
 		},
 	],
-};
+});
 
 /**
  * Register system commands

@@ -1,0 +1,10 @@
+{
+	"tag": "s-detail",
+	"state": [
+		{
+			"binds": "view",
+			"property": "value",
+			"event": "change"
+		}
+	]
+}

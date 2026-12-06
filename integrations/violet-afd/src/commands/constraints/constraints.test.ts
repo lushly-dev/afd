@@ -54,7 +54,7 @@ describe('constraints commands', () => {
 		);
 	});
 
-	describe('constraints.set', () => {
+	describe('violet-constraint-set', () => {
 		it('should set a constraint on a node', async () => {
 			const result = await constraintsSetCommand.handler(
 				{
@@ -183,7 +183,7 @@ describe('constraints commands', () => {
 			expect(result.error?.code).toBe('NODE_NOT_FOUND');
 		});
 
-		it('records audit events on replace and merge: true, visible in audit.list (#2329)', async () => {
+		it('records audit events on replace and merge: true, visible in violet-audit-list (#2329)', async () => {
 			const colorRule = {
 				id: 'brand-colors',
 				name: 'Brand Colors',
@@ -230,7 +230,7 @@ describe('constraints commands', () => {
 			expect(audit.data?.summary.total).toBe(3);
 			expect(audit.data?.summary.byType).toEqual({ constraint_set: 3 });
 
-			// audit.list returns newest first
+			// violet-audit-list returns newest first
 			const [evClear, evMerge, evFirst] = audit.data?.events ?? [];
 			expect(evFirst).toMatchObject({
 				eventType: 'constraint_set',
@@ -446,7 +446,7 @@ describe('constraints commands', () => {
 		});
 	});
 
-	describe('constraints.list', () => {
+	describe('violet-constraint-list', () => {
 		beforeEach(async () => {
 			// Set constraints at global level
 			await constraintsSetCommand.handler(
@@ -550,7 +550,7 @@ describe('constraints commands', () => {
 		});
 	});
 
-	describe('constraints.validate', () => {
+	describe('violet-constraint-validate', () => {
 		beforeEach(async () => {
 			// Set up constraints
 			await constraintsSetCommand.handler(

@@ -25,6 +25,81 @@
 				"minChunks": 1,
 				"terminalType": "complete"
 			}
+		},
+		{
+			"name": "stream_context_meta_allows_read",
+			"description": "Without a session, /stream takes _meta[\"dev.afd/context\"]: todo-reading allows todo-list (#4184)",
+			"method": "POST",
+			"path": "/stream/todo-list",
+			"input": { "_meta": { "dev.afd/context": "todo-reading" } },
+			"implementedBy": ["typescript"],
+			"expect": { "status": 200, "minChunks": 1, "terminalType": "complete" }
+		},
+		{
+			"name": "stream_context_meta_blocks_edit",
+			"description": "Without a session, _meta[\"dev.afd/context\"]=\"todo-reading\" refuses todo-create with COMMAND_NOT_IN_CONTEXT (#4184)",
+			"method": "POST",
+			"path": "/stream/todo-create",
+			"input": { "title": "Blocked in reading", "_meta": { "dev.afd/context": "todo-reading" } },
+			"implementedBy": ["typescript"],
+			"expect": {
+				"status": 200,
+				"minChunks": 1,
+				"terminalType": "error",
+				"errorCode": "COMMAND_NOT_IN_CONTEXT"
+			}
+		},
+		{
+			"name": "stream_context_meta_unknown",
+			"description": "An unknown _meta[\"dev.afd/context\"] on /stream fails with CONTEXT_NOT_FOUND (#4184)",
+			"method": "POST",
+			"path": "/stream/todo-list",
+			"input": { "_meta": { "dev.afd/context": "nonexistent-context" } },
+			"implementedBy": ["typescript"],
+			"expect": {
+				"status": 200,
+				"minChunks": 1,
+				"terminalType": "error",
+				"errorCode": "CONTEXT_NOT_FOUND"
+			}
+		},
+		{
+			"name": "stream_context_field_validated",
+			"description": "/stream reads a declared context field from the input's _meta: an invalid dev.example/locale fails with VALIDATION_ERROR",
+			"method": "POST",
+			"path": "/stream/todo-list",
+			"input": { "_meta": { "dev.example/locale": "far-too-long" } },
+			"implementedBy": ["typescript"],
+			"expect": {
+				"status": 200,
+				"minChunks": 1,
+				"terminalType": "error",
+				"errorCode": "VALIDATION_ERROR"
+			}
+		},
+		{
+			"name": "stream_confirm_required",
+			"description": "Under confirmations: enforce, /stream/todo-purge without Afd-Confirm fails with CONFIRMATION_REQUIRED",
+			"method": "POST",
+			"path": "/stream/todo-purge",
+			"input": {},
+			"implementedBy": ["typescript"],
+			"expect": {
+				"status": 200,
+				"minChunks": 1,
+				"terminalType": "error",
+				"errorCode": "CONFIRMATION_REQUIRED"
+			}
+		},
+		{
+			"name": "stream_confirm_header",
+			"description": "Afd-Confirm naming todo-purge confirms it on /stream",
+			"method": "POST",
+			"path": "/stream/todo-purge",
+			"headers": { "Afd-Confirm": "todo-purge" },
+			"input": {},
+			"implementedBy": ["typescript"],
+			"expect": { "status": 200, "minChunks": 1, "terminalType": "complete" }
 		}
 	],
 	"tests": [

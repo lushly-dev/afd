@@ -18,9 +18,16 @@ export {
 	parseExplicitUtcTimestamp,
 } from './commands/apikeys/store.js';
 export * from './commands/call-scope.js';
+export {
+	LEGACY_COMMAND_NAMES,
+	LEGACY_NAMES_REMOVAL,
+	canonicalCommandName,
+	commandRestPath,
+	legacyCommandName,
+} from './commands/legacy-names.js';
 export * from './commands/node-scope.js';
 export type { CommandContext, Database } from './commands/registry.js';
-export { registry } from './commands/registry.js';
+export { VIOLET_EXPOSE, VIOLET_HOST_EXPOSE, registry } from './commands/registry.js';
 
 import { initializeExport } from '@lushly-dev/violet-core/engine';
 import { registerAnalyzeCommands } from './commands/analyze/index.js';

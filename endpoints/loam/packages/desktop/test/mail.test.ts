@@ -137,6 +137,12 @@ async function deployment(): Promise<string> {
 				'expose = { apps = true }',
 				'preview = { command = "mail-sender-screen-batch-show", input = ["decisions", "digest"] }',
 			]),
+			// The sixth, part of a reply set, and its preview: the mail app's alone, never the copilot's (E2, M49, A11).
+			...command('mail-replyset-part-send', [
+				'expose = { apps = true }',
+				'preview = { command = "mail-replyset-part-preview", input = ["replyset", "revision", "replies"] }',
+			]),
+			...command('mail-replyset-part-preview', ['expose = { apps = true }']),
 			...command('mail-replyset-submit', ['expose = { agent = true }']),
 			// The mail app's reads and its reply, as the plugin's README entry names them (its amendment, 5.2).
 			...MAIL_APP_READS.flatMap(reachable),
@@ -941,6 +947,11 @@ describe('P5-A9: mail on the desktop, against the real engine', () => {
 		for (const request of offered) {
 			expect(request.toolNames).toContain('mail-sender-screen-batch-show');
 			expect(request.toolNames).not.toContain('mail-sender-screen-batch');
+			// Nor part of a reply set (E2): the copilot keeps the whole set's send and its preview, as before F7j.
+			expect(request.toolNames).toContain('mail-replyset-send');
+			expect(request.toolNames).toContain('mail-replyset-preview');
+			expect(request.toolNames).not.toContain('mail-replyset-part-send');
+			expect(request.toolNames).not.toContain('mail-replyset-part-preview');
 		}
 		// Nor can an agent call it: the kernel refuses a command its entry does not expose to agents, before the engine.
 		const forged = await agentCall('mail-sender-screen-batch', {

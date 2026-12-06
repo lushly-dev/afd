@@ -182,9 +182,18 @@ This is a sweep mode, not a commit gate requiring a failing test before every fi
    relative path such as `pnpm -C <pkg>` or `uv --directory <pkg>`, pytest `path::test`, `:line`,
    or `cargo test --test <stem>` matching `tests/<stem>.rs`; inline-eval invocations like
    `node -e`, `sh -c`, and `python -c` are refused; this is a binding guardrail rather than a
-   sandbox proof). A shell's script argument must be the test file itself. Also refused: a `..`
+   sandbox proof). A shell's or interpreter's script argument (node, python, perl, ruby, `pwsh -File`;
+   `powershell -File`, versioned names such as `python3.12`; every file under `node --test`, and
+   `bun test` takes only `./` paths) must be the test file itself, also behind `stdbuf`, `setsid`,
+   `busybox` and package runners (`uv run`, `pnpm exec`, `npx`, read option by option, so a script
+   the runner runs itself must be the test file too); `sudo`, `doas` and `xargs` are refused, as are
+   a runner's shell-code or shell-setting option (`npx -c`, `--script-shell`, `--node-options`), a
+   local package (`npx -p ./x`, `uv run --with ./x`), a preload of a file or URL (`node --import ./x`,
+   `--test-global-setup`, `bun --preload`, `ruby -r` with `-I`, `perl -M`, `perl -d`), an unknown
+   node option written without `=` right before the script, and a `python -m` module (or parent
+   package) that is another file in the repository. Also refused: a `..`
    segment in any argument, an assignment that can run other code (`BASH_ENV=`, `PATH=`,
-   `NODE_OPTIONS=`, `LD_*=` and the like), `env -S` or a wrapper's change of directory, a
+   `NODE_OPTIONS=`, `npm_config_*=`, `UV_*=`, `LD_*=` and the like), `env -S` or a wrapper's change of directory, a
    shell's stdin or startup-file options (`-s`, `-i`, `-l`, `--rcfile`), and on Windows a
    root-relative path such as `/Users/...`. Pass `--test-branch <branch>` alongside `--test-file <path>` when the failing
    test is committed on a branch (the script verifies the file on disk matches the committed blob

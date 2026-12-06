@@ -21,6 +21,7 @@ mod read;
 mod records;
 mod remove;
 mod replysets;
+mod replysets_list;
 mod replysets_send;
 mod schema;
 mod screening;
@@ -70,6 +71,7 @@ pub use replysets::{
     ReplySetSendRefusal, ReplySetState, ReplySource, ReplySubmission, ResolvedSource,
     SourceRefusal,
 };
+pub use replysets_list::ReplySetListed;
 pub use screening::{Grouping, RECURRING, ScreeningCounts, ScreeningReport};
 pub use selections::{
     MOST_SELECTIONS, SELECTION_LIFETIME, Selected, SelectionItem, SelectionQuery, SelectionRow,

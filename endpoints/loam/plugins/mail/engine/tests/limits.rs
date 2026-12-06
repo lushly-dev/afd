@@ -508,9 +508,14 @@ fn measure(messages: u64, shape: Shape, directory: &Path) -> serde_json::Value {
         .and_then(|value| value.parse().ok())
         .unwrap_or(50);
     let (mut headers_time, mut parts_time) = (Duration::ZERO, Duration::ZERO);
+    // Each call holds the store as the server's sync does, so a read waits
+    // at most this long behind one (step B7).
+    let (mut headers_hold_ms, mut parts_hold_ms) = (Vec::new(), Vec::new());
     let mut done = 0;
     while done < messages {
-        let size = 250.min(messages - done);
+        // At least a body batch at a time, so that a batch of 400 is held as
+        // one, as the sync holds it.
+        let size = (250.max(parts_batch as u64)).min(messages - done);
         let made: Vec<Made> = (0..size).map(|_| maker.next()).collect();
         done += size;
         batch_number += 1;
@@ -532,6 +537,7 @@ fn measure(messages: u64, shape: Shape, directory: &Path) -> serde_json::Value {
         let started = Instant::now();
         store.record_headers(mailbox, "", &headers, now).unwrap();
         headers_time += started.elapsed();
+        headers_hold_ms.push(started.elapsed().as_secs_f64() * 1000.0);
         let ids: Vec<MessageId> = headers
             .iter()
             .map(|seen| {
@@ -554,6 +560,7 @@ fn measure(messages: u64, shape: Shape, directory: &Path) -> serde_json::Value {
             let part_started = Instant::now();
             store.record_parts(&parts, now).unwrap();
             parts_time += part_started.elapsed();
+            parts_hold_ms.push(part_started.elapsed().as_secs_f64() * 1000.0);
         }
         store_time += started.elapsed();
         if done % 50_000 < 250 {
@@ -785,6 +792,8 @@ fn measure(messages: u64, shape: Shape, directory: &Path) -> serde_json::Value {
         percentile(&search_ms, 0.95),
         percentile(&open_ms, 0.95),
     );
+    headers_hold_ms.sort_by(f64::total_cmp);
+    parts_hold_ms.sort_by(f64::total_cmp);
     let times = |sorted: &[f64]| {
         json!({ "p50": round(percentile(sorted, 0.5)), "p95": round(percentile(sorted, 0.95)),
                 "max": round(sorted.last().copied().unwrap_or(0.0)) })
@@ -810,7 +819,9 @@ fn measure(messages: u64, shape: Shape, directory: &Path) -> serde_json::Value {
         "import": { "seconds": round(store_time.as_secs_f64()), "messages_per_second": round(import_rate),
                     "seconds_headers": round(headers_time.as_secs_f64()),
                     "seconds_bodies": round(parts_time.as_secs_f64()),
-                    "bodies_to_a_batch": parts_batch },
+                    "bodies_to_a_batch": parts_batch,
+                    "headers_batch_hold_ms": times(&headers_hold_ms),
+                    "bodies_batch_hold_ms": times(&parts_hold_ms) },
         "list_50_threads_ms": times(&list_ms),
         "list_snoozed_threads_ms": times(&snoozed_ms),
         "search_ms": times(&search_ms),

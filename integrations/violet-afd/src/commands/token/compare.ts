@@ -3,7 +3,8 @@ import { TokenCategorySchema } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { collectRefs } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import {
 	type MatrixCell,
 	MatrixCellSchema,
@@ -107,7 +108,7 @@ async function loadColumns(
 				error: {
 					code: ErrorCodes.NODE_NOT_FOUND,
 					message: `Node '${nodeId}' not found`,
-					suggestion: `Use 'node.list' to see available nodes`,
+					suggestion: `Use 'violet-node-list' to see available nodes`,
 				},
 			};
 		}
@@ -187,19 +188,20 @@ function describeResult(summary: Summary, nodes: MatrixNode[]): string {
 }
 
 /**
- * tokens.compare command
+ * violet-token-compare command
  *
  * Put two to four nodes side by side and report, per token, each node's value
  * (references followed), how it got there, and whether it differs from the
  * first node. Answers "why does Xbox dark look different from VS Code dark?"
  * and powers the Specimens compare view.
  */
-export const tokensCompareCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'tokens.compare',
+export const tokensCompareCommand = defineVioletCommand<typeof InputSchema, Output>({
+	name: 'violet-token-compare',
 	description:
 		'Compare 2–4 nodes token by token: each value, how it got there, and what differs from the first node',
 	category: 'token',
 	mutation: false,
+	expose: VIOLET_EXPOSE,
 	nodeScope: { mode: 'subtree', refs: (input) => collectRefs(input.nodeIds as string[]) },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
@@ -256,4 +258,4 @@ export const tokensCompareCommand: CommandDefinition<typeof InputSchema, Output>
 			},
 		},
 	],
-};
+});

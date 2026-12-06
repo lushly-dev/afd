@@ -4,10 +4,18 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { after } from 'node:test';
-import { checkApiReports, exportEntries, reportPath } from './api-report.mjs';
+import { fileURLToPath } from 'node:url';
+import {
+	API_REPORT_UNITS,
+	checkApiReports,
+	exportEntries,
+	reportPath,
+	reportTargets,
+} from './api-report.mjs';
 // memberInfo is read off the module so the file still loads on a tree that predates it.
 import * as diff from './api-report-diff.mjs';
 import { compareReports, memberKey, parseReport, requiredBumps } from './api-report-diff.mjs';
+import { loadInventory } from './control.mjs';
 
 const temps = [];
 after(() => {
@@ -710,4 +718,102 @@ export class Client {
 	assert.ok(parsed.entries.has('. inner.LIMIT'));
 	assert.ok(parsed.entries.has('. Client.url'));
 	assert.ok(parsed.entries.has('. Client.static create'));
+});
+
+test('a prebuilt native-host package (os or cpu in its manifest) gets no report', () => {
+	const root = fixture();
+	write(
+		root,
+		'packages/host/package.json',
+		JSON.stringify({ name: '@fx/host-x64', version: '1.0.0', os: ['linux'], cpu: ['x64'] })
+	);
+	const withHost = structuredClone(inventory);
+	withHost.units[0].distributions.push({
+		name: '@fx/host-x64',
+		registry: 'npm',
+		manifest: 'packages/host/package.json',
+	});
+	assert.deepEqual(
+		reportTargets(root, withHost, ['fx']).map((t) => t.name),
+		['@fx/pkg']
+	);
+	assert.deepEqual(
+		checkApiReports({ root, inventory: withHost, units: ['fx'], write: true }).written,
+		[pkgReport]
+	);
+});
+
+test('a platform-bound package that exports an API keeps its report', () => {
+	const root = fixture();
+	const file = join(root, 'packages/pkg/package.json');
+	const manifest = JSON.parse(readFileSync(file, 'utf8'));
+	writeFileSync(file, JSON.stringify({ ...manifest, os: ['linux', 'darwin', 'win32'] }));
+	assert.deepEqual(
+		reportTargets(root, inventory, ['fx']).map((t) => t.name),
+		['@fx/pkg']
+	);
+	const base = baseReport(root);
+	const { problems } = change(root, base, editIndex(root, 'export function gone', 'function gone'));
+	assert.match(problems[0], /removed export gone\b/);
+});
+
+test('a declaration-only build with a declarationDir and no outDir is read', () => {
+	const root = fixture({ extra: false });
+	const config = JSON.parse(TSCONFIG);
+	delete config.compilerOptions.outDir;
+	config.compilerOptions.declarationDir = './types';
+	config.compilerOptions.emitDeclarationOnly = true;
+	write(root, 'packages/pkg/tsconfig.json', JSON.stringify(config));
+	write(
+		root,
+		'packages/pkg/package.json',
+		JSON.stringify({
+			name: '@fx/pkg',
+			version: '1.0.0',
+			type: 'module',
+			exports: { '.': { types: './types/index.d.ts', import: './src/index.js' } },
+		})
+	);
+	assert.match(baseReport(root), /^export function gone\(value: string\): string;$/m);
+});
+
+test('a build that writes declarations to a declarationDir is read, and a removal there needs major', () => {
+	const root = fixture({ extra: false });
+	const config = JSON.parse(TSCONFIG);
+	config.compilerOptions.outDir = './dist/esm';
+	config.compilerOptions.declarationDir = './dist/dts';
+	write(root, 'packages/pkg/tsconfig.json', JSON.stringify(config));
+	write(
+		root,
+		'packages/pkg/package.json',
+		JSON.stringify({
+			name: '@fx/pkg',
+			version: '1.0.0',
+			type: 'module',
+			exports: { '.': { types: './dist/dts/index.d.ts', import: './dist/esm/index.js' } },
+		})
+	);
+	const base = baseReport(root);
+	assert.match(base, /^export function gone\(value: string\): string;$/m);
+	const { problems } = change(root, base, editIndex(root, 'export function gone', 'function gone'));
+	assert.equal(problems.length, 1);
+	assert.match(problems[0], /removed export gone\b/);
+});
+
+test('the published preview packages at 1.0 or above carry reports; their native hosts do not', () => {
+	const root = fileURLToPath(new URL('../..', import.meta.url));
+	for (const unit of ['fast-element', 'specimen', 'specimen-afd', 'specimen-cli'])
+		assert.ok(API_REPORT_UNITS.includes(unit), `${unit} is reported`);
+	const names = reportTargets(root, loadInventory(root)).map((t) => t.name);
+	for (const name of [
+		'@lushly-dev/fast-element',
+		'@lushly-dev/specimen',
+		'@lushly-dev/specimen-afd',
+		'@lushly-dev/specimen-cli',
+	])
+		assert.ok(names.includes(name), `${name} has a report`);
+	assert.deepEqual(
+		names.filter((name) => name.includes('-host-')),
+		[]
+	);
 });

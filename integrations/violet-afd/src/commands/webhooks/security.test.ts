@@ -157,7 +157,7 @@ describe('webhook command security', () => {
 		});
 	});
 
-	describe('webhooks.logs', () => {
+	describe('violet-webhook-logs', () => {
 		it('does not return stored response bodies', async () => {
 			const created = await register();
 			const id = created.data?.webhook.id as string;

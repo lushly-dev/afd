@@ -521,3 +521,253 @@ describe('guide JSON Schema', () => {
 		expect(rules({ rules: [{ id: 'a.b', text: 'A rule.', appliesTo: {} }] })).toBe(false);
 	});
 });
+
+describe('guide state declarations', () => {
+	const stateFixture = fileURLToPath(new URL('../fixtures/state/', import.meta.url));
+	// The guides alone: loading the stories would need the host.
+	const guidesOnly = 'specimen.guides.config.json';
+	/** The problems a state fixture guide gives after `edit` changes it. */
+	async function problemsWith(tag: string, edit: (guide: Record<string, unknown>) => void) {
+		const root = await mkdtemp(join(tmpdir(), 'specimen-state-guides-'));
+		projects.push(root);
+		await cp(stateFixture, root, { recursive: true });
+		const path = join(root, 'src', `${tag}.guide.json`);
+		const guide = JSON.parse(await readFile(path, 'utf8'));
+		edit(guide);
+		await writeFile(path, JSON.stringify(guide));
+		const { guides } = await loadConfig({ root, configFile: join(root, guidesOnly) });
+		return (guides?.problems ?? []).map(({ code, field, message }) => ({ code, field, message }));
+	}
+	const entry = (guide: Record<string, unknown>) =>
+		(guide.state as Record<string, unknown>[])[0] as Record<string, unknown>;
+
+	it('loads the fixture declarations with no problem', async () => {
+		const { guides } = await loadConfig({
+			root: stateFixture,
+			configFile: join(stateFixture, guidesOnly),
+		});
+		expect(guides?.problems).toEqual([]);
+		expect(guides?.components.find((guide) => guide.tag === 's-overlay-good')?.state).toEqual([
+			{
+				binds: 'view',
+				property: 'open',
+				event: 'open-change',
+				lifecycle: true,
+				reasons: ['trigger'],
+				personMethods: ['requestClose'],
+			},
+		]);
+	});
+
+	it('refuses state and stateless together', async () => {
+		expect(
+			await problemsWith('s-good', (guide) => {
+				guide.stateless = 'Both.';
+			})
+		).toEqual([
+			{
+				code: 'GUIDE_SCHEMA_INVALID',
+				field: 'stateless',
+				message: './src/s-good.guide.json: Give state or stateless, not both',
+			},
+		]);
+	});
+
+	it.each([
+		['property', 'value', 'checkedness', "'s-good' has no public property 'checkedness'"],
+		['event', 'change', 'value-change', "'s-good' has no event 'value-change'"],
+	])('refuses an unknown %s', async (key, _was, name, message) => {
+		expect(
+			await problemsWith('s-good', (guide) => {
+				entry(guide)[key] = name;
+			})
+		).toEqual([{ code: 'GUIDE_UNKNOWN_MEMBER', field: `state[0].${key}`, message }]);
+	});
+
+	it("refuses a control entry's property names and label property the tag does not have", async () => {
+		expect(
+			await problemsWith('s-good', (guide) => {
+				Object.assign(entry(guide), {
+					readOnlyProperty: 'readonly',
+					disabledProperty: 'value',
+					label: { property: 'caption' },
+				});
+			})
+		).toEqual([
+			{
+				code: 'GUIDE_UNKNOWN_MEMBER',
+				field: 'state[0].readOnlyProperty',
+				message: "'s-good' has no public property 'readonly'",
+			},
+			{
+				code: 'GUIDE_UNKNOWN_MEMBER',
+				field: 'state[0].label.property',
+				message: "'s-good' has no public property 'caption'",
+			},
+		]);
+	});
+
+	it("refuses a choice entry's choices property the tag does not have", async () => {
+		expect(
+			await problemsWith('s-good', (guide) => {
+				Object.assign(entry(guide), { kind: 'choice', choices: { property: 'options' } });
+			})
+		).toEqual([
+			{
+				code: 'GUIDE_UNKNOWN_MEMBER',
+				field: 'state[0].choices.property',
+				message: "'s-good' has no public property 'options'",
+			},
+		]);
+	});
+
+	it('refuses an also event or a person method the tag does not have', async () => {
+		expect(
+			await problemsWith('s-good', (guide) => {
+				entry(guide).also = ['input'];
+				entry(guide).personMethods = ['pick'];
+			})
+		).toEqual([
+			{
+				code: 'GUIDE_UNKNOWN_MEMBER',
+				field: 'state[0].also[0]',
+				message: "'s-good' has no event 'input'",
+			},
+			{
+				code: 'GUIDE_UNKNOWN_MEMBER',
+				field: 'state[0].personMethods[0]',
+				message: "'s-good' has no public method 'pick'",
+			},
+		]);
+	});
+
+	it('refuses an unknown person method even where a plugin could add members, as none adds methods', async () => {
+		const root = await mkdtemp(join(tmpdir(), 'specimen-state-guides-'));
+		projects.push(root);
+		await cp(stateFixture, root, { recursive: true });
+		await writeFile(join(root, 'plugin.js'), 'export default {};');
+		const configFile = join(root, guidesOnly);
+		const config = JSON.parse(await readFile(configFile, 'utf8'));
+		await writeFile(configFile, JSON.stringify({ ...config, plugins: ['./plugin.js'] }));
+		const path = join(root, 'src', 's-good.guide.json');
+		const guide = JSON.parse(await readFile(path, 'utf8'));
+		Object.assign(guide.state[0], { property: 'from-plugin', personMethods: ['pick'] });
+		await writeFile(path, JSON.stringify(guide));
+		const { guides } = await loadConfig({ root, configFile });
+		expect(guides?.problems.map(({ severity, field }) => ({ severity, field }))).toEqual([
+			{ severity: 'deferred', field: 'state[0].property' },
+			{ severity: 'error', field: 'state[0].personMethods[0]' },
+		]);
+	});
+
+	it.each([
+		[
+			'the same property twice',
+			(guide: Record<string, unknown>) => {
+				guide.state = [entry(guide), { binds: 'view', property: 'value', event: 'change' }];
+			},
+			'state',
+		],
+		[
+			'two control entries',
+			(guide: Record<string, unknown>) => {
+				guide.state = [entry(guide), { ...entry(guide), property: 'other' }];
+			},
+			'state',
+		],
+		[
+			'a choice control with no choices',
+			(guide: Record<string, unknown>) => {
+				entry(guide).kind = 'choice';
+			},
+			'state[0].choices',
+		],
+		[
+			'a secret',
+			(guide: Record<string, unknown>) => {
+				entry(guide).secret = true;
+			},
+			'state[0]',
+		],
+		[
+			'lifecycle on a control entry',
+			(guide: Record<string, unknown>) => {
+				Object.assign(entry(guide), { lifecycle: true, reasons: ['trigger'] });
+			},
+			'state[0]',
+		],
+		[
+			'an also event other than input or change',
+			(guide: Record<string, unknown>) => {
+				entry(guide).also = ['open-change'];
+			},
+			'state[0].also[0]',
+		],
+		[
+			'the entry’s own event under also',
+			(guide: Record<string, unknown>) => {
+				entry(guide).also = ['change'];
+			},
+			'state[0].also',
+		],
+	])('refuses %s', async (_name, edit, field) => {
+		const problems = await problemsWith('s-good', edit);
+		expect(problems.map((problem) => problem.code)).toEqual(['GUIDE_SCHEMA_INVALID']);
+		expect(problems[0]?.field).toBe(field);
+	});
+
+	it.each([
+		[
+			'lifecycle without reasons',
+			(guide: Record<string, unknown>) => {
+				delete entry(guide).reasons;
+			},
+		],
+		[
+			'reasons without lifecycle',
+			(guide: Record<string, unknown>) => {
+				delete entry(guide).lifecycle;
+			},
+		],
+	])('refuses %s', async (_name, edit) => {
+		const problems = await problemsWith('s-overlay-good', edit);
+		expect(problems).toEqual([
+			{
+				code: 'GUIDE_SCHEMA_INVALID',
+				field: 'state[0].reasons',
+				message:
+					'./src/s-overlay-good.guide.json: A lifecycle entry lists its reasons, and only a lifecycle entry has them',
+			},
+		]);
+	});
+
+	it('refuses a reason listed twice, as the JSON Schema does', async () => {
+		expect(
+			await problemsWith('s-overlay-good', (guide) => {
+				entry(guide).reasons = ['trigger', 'trigger'];
+			})
+		).toEqual([
+			{
+				code: 'GUIDE_SCHEMA_INVALID',
+				field: 'state[0].reasons',
+				message: './src/s-overlay-good.guide.json: List each reason once',
+			},
+		]);
+	});
+
+	it('is in the committed JSON Schema', async () => {
+		const ajv = new Ajv2020({ allErrors: true, strict: false });
+		const component = ajv.compile(guideJsonSchemas().component as object);
+		const read = async (tag: string) =>
+			JSON.parse(await readFile(join(stateFixture, 'src', `${tag}.guide.json`), 'utf8'));
+		for (const tag of ['s-good', 's-commit', 's-overlay-good', 's-stateless'])
+			expect(component(await read(tag)), `${tag}: ${ajv.errorsText()}`).toBe(true);
+		const good = await read('s-good');
+		expect(component({ ...good, stateless: 'Both.' })).toBe(false);
+		expect(component({ ...good, state: [{ ...good.state[0], kind: 'choice' }] })).toBe(false);
+		expect(component({ ...good, state: [{ ...good.state[0], secret: true }] })).toBe(false);
+		const overlay = await read('s-overlay-good');
+		const { reasons: _reasons, ...noReasons } = overlay.state[0];
+		expect(component({ ...overlay, state: [noReasons] })).toBe(false);
+	});
+});

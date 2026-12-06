@@ -1,14 +1,15 @@
 //! Gmail over the Gmail REST API (the specification's section 5.5).
 //!
-//! Phase B is strictly read-only:
+//! Phase B read; phase D changes labels (step D2):
 //! - OAuth Desktop app sign-in through the system browser and a loopback
-//!   redirect on `127.0.0.1` with PKCE (`S256`), requesting `gmail.readonly`
-//!   alone.
+//!   redirect on `127.0.0.1` with PKCE (`S256`), requesting `gmail.modify`
+//!   alone. A sign-in kept from phase B holds `gmail.readonly` and still
+//!   reads; a change on it is refused with [`ProviderError::ReadOnly`].
 //! - Refresh tokens are kept in the keychain (or file-backed test secrets
 //!   under `test-doubles`) as JSON under `gmail:<address>`, never in the data
 //!   directory, logs, errors, or command journal.
-//! - Only `GET` requests go to the Gmail API (`/gmail/v1/users/me/...`) and
-//!   only `POST` requests go to the OAuth token endpoint.
+//! - The Gmail API (`/gmail/v1/users/me/...`) gets `GET` requests and one
+//!   `POST`, `messages.batchModify`; the OAuth token endpoint gets `POST`s.
 //! - Regular mailboxes fetch `format=raw` (whole message regardless of size;
 //!   M20 applies to IMAP alone). Header-only mailboxes (`SPAM` and `TRASH`)
 //!   fetch `format=metadata` (headers by name/value with no raw header block)
@@ -32,6 +33,7 @@ use axum::http::{StatusCode, Uri};
 use axum::routing::get;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Bytes;
+use hyper::client::conn::http1::SendRequest;
 use hyper_util::rt::TokioIo;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -40,10 +42,15 @@ use tokio::sync::{Mutex, oneshot};
 use url::Url;
 
 use crate::provider::ProviderError;
-use crate::provider::imap::tls;
+use crate::provider::tls::{tls_config_read, tls_with};
 
-/// The Phase B read-only OAuth scope for Gmail (section 5.5).
+/// The Phase B read-only OAuth scope for Gmail (section 5.5). A sign-in
+/// that holds it alone reads the account and changes nothing.
 pub const GMAIL_READONLY_SCOPE: &str = "https://www.googleapis.com/auth/gmail.readonly";
+
+/// The OAuth scope a sign-in asks for from phase D (section 5.5): it reads
+/// and changes labels, and deletes nothing for good.
+pub const GMAIL_MODIFY_SCOPE: &str = "https://www.googleapis.com/auth/gmail.modify";
 
 /// Google's production OAuth 2.0 token endpoint.
 pub const GOOGLE_TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
@@ -116,6 +123,16 @@ pub struct GmailCredential {
     /// Granted space-delimited OAuth scopes.
     #[serde(default)]
     pub scope: String,
+}
+
+impl GmailCredential {
+    /// Whether the sign-in lets the engine change the account's labels.
+    #[must_use]
+    pub fn may_change(&self) -> bool {
+        self.scope
+            .split_whitespace()
+            .any(|scope| scope == GMAIL_MODIFY_SCOPE)
+    }
 }
 
 impl fmt::Debug for GmailCredential {
@@ -366,7 +383,7 @@ pub fn oauth_state() -> Result<String, String> {
 }
 
 /// Builds the Google OAuth 2.0 authorization URL for a Desktop app with PKCE
-/// (`S256`) and `gmail.readonly` scope.
+/// (`S256`) and the `gmail.modify` scope.
 #[must_use]
 pub fn build_auth_url(
     client: &OAuthClientConfig,
@@ -379,7 +396,7 @@ pub fn build_auth_url(
         ("client_id", client.client_id.as_str()),
         ("redirect_uri", redirect_uri),
         ("response_type", "code"),
-        ("scope", GMAIL_READONLY_SCOPE),
+        ("scope", GMAIL_MODIFY_SCOPE),
         ("state", state),
         ("code_challenge", code_challenge),
         ("code_challenge_method", "S256"),
@@ -574,14 +591,25 @@ async fn exchange_authorization_code(
         .unwrap_or_default()
         .split_whitespace()
         .collect();
-    if granted != [GMAIL_READONLY_SCOPE] {
+    // `gmail.modify` was asked for. Google may name `gmail.readonly` beside
+    // it when the person granted that earlier; any other scope, or none to
+    // modify, is not the sign-in asked for. Read access alone is a person
+    // who left changing mail unticked on Google's consent screen.
+    if granted == [GMAIL_READONLY_SCOPE] {
+        return Err(ProviderError::ReadOnly);
+    }
+    if !granted.contains(&GMAIL_MODIFY_SCOPE)
+        || granted
+            .iter()
+            .any(|scope| ![GMAIL_MODIFY_SCOPE, GMAIL_READONLY_SCOPE].contains(scope))
+    {
         return Err(ProviderError::SignIn);
     }
     Ok(GmailCredential {
         client_id: client.client_id.clone(),
         client_secret: client.client_secret.clone(),
         refresh_token,
-        scope: GMAIL_READONLY_SCOPE.to_string(),
+        scope: GMAIL_MODIFY_SCOPE.to_string(),
     })
 }
 
@@ -686,15 +714,21 @@ impl<T> Drop for AbortOnDrop<T> {
     }
 }
 
-/// Sends one HTTP/1.1 request over TLS (production) or plain TCP (loopback test).
-pub(super) async fn send_http(
-    request: hyper::Request<Full<Bytes>>,
+/// An open HTTP/1.1 connection: the half that sends requests, and the task
+/// that drives the connection, which ends when this is dropped.
+struct Open {
+    sender: SendRequest<Full<Bytes>>,
+    _task: AbortOnDrop<()>,
+}
+
+/// Opens a connection over TLS (production) or plain TCP (loopback test).
+async fn open_connection(
     tls_host: Option<(&str, u16)>,
     loopback: Option<SocketAddr>,
-    max_body: usize,
-) -> Result<(u16, Vec<u8>), ProviderError> {
+    tls_config: Option<Arc<rustls::ClientConfig>>,
+) -> Result<Open, ProviderError> {
     let deadline = tokio::time::Instant::now() + CONNECT_TIMEOUT;
-    let (response, _guard) = if let Some(addr) = loopback {
+    if let Some(addr) = loopback {
         if !addr.ip().is_loopback() {
             return Err(ProviderError::Unavailable(
                 "plain HTTP is allowed only on loopback",
@@ -704,42 +738,55 @@ pub(super) async fn send_http(
             .await
             .map_err(|_| ProviderError::Unavailable("connection timed out"))?
             .map_err(|_| ProviderError::Unavailable("could not connect"))?;
-        let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tcp))
+        let (sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tcp))
             .await
             .map_err(|_| ProviderError::Unavailable("HTTP handshake failed"))?;
-        let guard = AbortOnDrop(tokio::spawn(async move {
+        let task = AbortOnDrop(tokio::spawn(async move {
             let _ = conn.await;
         }));
-        let resp = tokio::time::timeout(REQUEST_TIMEOUT, sender.send_request(request))
-            .await
-            .map_err(|_| ProviderError::Unavailable("request timed out"))?
-            .map_err(|_| ProviderError::Unavailable("request failed"))?;
-        (resp, guard)
+        Ok(Open {
+            sender,
+            _task: task,
+        })
     } else if let Some((host, port)) = tls_host {
         let tcp = tokio::time::timeout_at(deadline, TcpStream::connect((host, port)))
             .await
             .map_err(|_| ProviderError::Unavailable("connection timed out"))?
             .map_err(|_| ProviderError::Unavailable("could not connect"))?;
-        let tls_stream = tokio::time::timeout_at(deadline, tls(host, tcp))
+        let config = match tls_config {
+            Some(config) => config,
+            None => tls_config_read().await?,
+        };
+        let tls_stream = tokio::time::timeout_at(deadline, tls_with(config, host, tcp))
             .await
             .map_err(|_| ProviderError::Unavailable("TLS handshake timed out"))?
             .map_err(|_| ProviderError::Unavailable("TLS handshake failed"))?;
-        let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls_stream))
+        let (sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls_stream))
             .await
             .map_err(|_| ProviderError::Unavailable("HTTP handshake failed"))?;
-        let guard = AbortOnDrop(tokio::spawn(async move {
+        let task = AbortOnDrop(tokio::spawn(async move {
             let _ = conn.await;
         }));
-        let resp = tokio::time::timeout(REQUEST_TIMEOUT, sender.send_request(request))
-            .await
-            .map_err(|_| ProviderError::Unavailable("request timed out"))?
-            .map_err(|_| ProviderError::Unavailable("request failed"))?;
-        (resp, guard)
+        Ok(Open {
+            sender,
+            _task: task,
+        })
     } else {
-        return Err(ProviderError::Unavailable("no endpoint configured"));
-    };
+        Err(ProviderError::Unavailable("no endpoint configured"))
+    }
+}
 
+/// Reads a response's body within the time and size bounds.
+async fn read_body(
+    response: hyper::Response<hyper::body::Incoming>,
+    max_body: usize,
+) -> Result<(u16, bool, Vec<u8>), ProviderError> {
     let status = response.status().as_u16();
+    let closes = response
+        .headers()
+        .get(hyper::header::CONNECTION)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.eq_ignore_ascii_case("close"));
     let collected = tokio::time::timeout(
         REQUEST_TIMEOUT,
         Limited::new(response.into_body(), max_body).collect(),
@@ -747,7 +794,90 @@ pub(super) async fn send_http(
     .await
     .map_err(|_| ProviderError::Unavailable("response body timed out"))?
     .map_err(|_| ProviderError::Unavailable("response body could not be read"))?;
-    Ok((status, collected.to_bytes().to_vec()))
+    Ok((status, closes, collected.to_bytes().to_vec()))
+}
+
+/// Sends one HTTP/1.1 request on a connection of its own, over TLS
+/// (production) or plain TCP (loopback test).
+pub(super) async fn send_http(
+    request: hyper::Request<Full<Bytes>>,
+    tls_host: Option<(&str, u16)>,
+    loopback: Option<SocketAddr>,
+    max_body: usize,
+) -> Result<(u16, Vec<u8>), ProviderError> {
+    let mut open = open_connection(tls_host, loopback, None).await?;
+    let response = tokio::time::timeout(REQUEST_TIMEOUT, open.sender.send_request(request))
+        .await
+        .map_err(|_| ProviderError::Unavailable("request timed out"))?
+        .map_err(|_| ProviderError::Unavailable("request failed"))?;
+    let (status, _, body) = read_body(response, max_body).await?;
+    Ok((status, body))
+}
+
+/// One connection to the Gmail API kept open between requests, so that a
+/// sync does not pay for a TCP and TLS handshake, and the system's check of
+/// its roots, on each of the thousands of messages a first sync reads one
+/// request at a time. The roots are read once for a session's API requests,
+/// when it begins; the access token's requests read them for themselves.
+pub(super) struct ApiConnection {
+    tls_config: Option<Arc<rustls::ClientConfig>>,
+    open: Option<Open>,
+}
+
+impl ApiConnection {
+    /// A session to `endpoint`; reads the system's roots for Google.
+    pub(super) async fn new(endpoint: &GmailEndpoint) -> Result<Self, ProviderError> {
+        let tls_config = match endpoint {
+            GmailEndpoint::Google => Some(tls_config_read().await?),
+            GmailEndpoint::Loopback(_) => None,
+        };
+        Ok(Self {
+            tls_config,
+            open: None,
+        })
+    }
+
+    /// Sends a request made by `make` on the kept connection, opening one
+    /// when there is none. When `may_repeat`, a request that fails on a
+    /// connection used before is sent once more on a new one: the server may
+    /// have closed it while it was idle. A request that fails that way may
+    /// still have reached the server, so only one that is the same sent twice
+    /// may be repeated.
+    pub(super) async fn send(
+        &mut self,
+        make: impl Fn() -> Result<hyper::Request<Full<Bytes>>, ProviderError>,
+        may_repeat: bool,
+        tls_host: Option<(&str, u16)>,
+        loopback: Option<SocketAddr>,
+        max_body: usize,
+    ) -> Result<(u16, Vec<u8>), ProviderError> {
+        loop {
+            let reused = self.open.is_some();
+            let mut open = match self.open.take() {
+                Some(open) => open,
+                None => open_connection(tls_host, loopback, self.tls_config.clone()).await?,
+            };
+            let request = make()?;
+            let sent = match open.sender.ready().await {
+                Ok(()) => {
+                    tokio::time::timeout(REQUEST_TIMEOUT, open.sender.send_request(request)).await
+                }
+                Err(_) if reused => continue,
+                Err(_) => return Err(ProviderError::Unavailable("request failed")),
+            };
+            let response = match sent {
+                Ok(Ok(response)) => response,
+                Ok(Err(_)) if reused && may_repeat => continue,
+                Ok(Err(_)) => return Err(ProviderError::Unavailable("request failed")),
+                Err(_) => return Err(ProviderError::Unavailable("request timed out")),
+            };
+            let (status, closes, body) = read_body(response, max_body).await?;
+            if !closes {
+                self.open = Some(open);
+            }
+            return Ok((status, body));
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -912,6 +1042,63 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    /// A server that answers one request on each connection and then closes
+    /// it without saying so, as a server does with a connection left idle.
+    async fn answer_once_per_connection(
+        listener: TcpListener,
+        accepted: Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            accepted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut buffer = vec![0u8; 4096];
+            let mut read = 0;
+            while !buffer[..read].windows(4).any(|w| w == b"\r\n\r\n") {
+                match stream.read(&mut buffer[read..]).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => read += n,
+                }
+            }
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                .await;
+            let _ = stream.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_kept_connection_closed_while_idle_is_opened_again() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let _server = AbortOnDrop(tokio::spawn(answer_once_per_connection(
+            listener,
+            Arc::clone(&accepted),
+        )));
+        let endpoint = GmailEndpoint::Loopback(address);
+        let mut connection = ApiConnection::new(&endpoint).await.unwrap();
+        let make = || {
+            hyper::Request::get("/gmail/v1/users/me/profile")
+                .header(hyper::header::HOST, address.to_string())
+                .body(Full::new(Bytes::new()))
+                .map_err(|_| ProviderError::Unavailable("request"))
+        };
+        for _ in 0..3 {
+            // Give the closing side time to arrive, so the kept connection
+            // is the one a server closed while it was idle.
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let (status, body) = connection
+                .send(make, true, None, Some(address), 1024)
+                .await
+                .unwrap();
+            assert_eq!((status, body.as_slice()), (200, b"ok".as_slice()));
+        }
+        assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
 
     #[test]
     fn base64url_round_trips_all_remainders() {

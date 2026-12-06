@@ -127,8 +127,40 @@ test('pending durable claim survives later HEAD and loss of all local receipts',
 	git(f.root, ['add', '.']);
 	git(f.root, ['commit', '-m', 'later development']);
 	assert.notEqual(claim.commit, git(f.root, ['rev-parse', 'HEAD']).trim());
-	assert.throws(() => f.invoke('inspect'), /durable release claim is pending/);
+	// To a later push's run the pending claim is the run of the push that brought the intent
+	// publishing it (#4162), and it still refuses a second claim.
+	assert.deepEqual(
+		{ state: f.invoke('inspect').state, commit: f.invoke('inspect').commit },
+		{ state: 'busy', commit: claim.commit }
+	);
 	assert.throws(() => f.invoke('acquire'), /existing release claim is pending/);
+	// The run of the push that brought the intent is held, whether the push created the branch or
+	// was a batch the merge queue landed with it: main before the push lacked the intent.
+	assert.throws(
+		() => f.invoke('inspect', { since: '0'.repeat(40) }),
+		/durable release claim is pending/
+	);
+	const before = git(f.root, [
+		'commit-tree',
+		'HEAD^{tree}',
+		'-m',
+		'main without the intent',
+	]).trim();
+	assert.throws(() => f.invoke('inspect', { since: before }), /durable release claim is pending/);
+	// A `before` this checkout lacks, as after a force-push, holds rather than guesses.
+	assert.throws(
+		() => f.invoke('inspect', { since: 'f'.repeat(40) }),
+		/Publication held: main before this push \(f{40}\) is not in this checkout's history/
+	);
+	assert.equal(f.invoke('inspect', { since: claim.commit }).state, 'busy');
+	git(f.root, ['checkout', '-q', '--detach', claim.commit]);
+	assert.throws(() => f.invoke('inspect'), /durable release claim is pending/);
+	// An observer, such as the version PR refresh reading main's tip, never publishes.
+	assert.equal(f.invoke('inspect', { observer: true }).state, 'busy');
+	// A failed claim holds every run.
+	f.invoke('fail', { claim });
+	for (const observer of [false, true])
+		assert.throws(() => f.invoke('inspect', { observer }), /durable release claim is failure/);
 	assert.ok(f.state.calls.every(({ endpoint }) => endpoint.includes(claim.commit)));
 });
 test('all status pages are consulted before claiming', (t) => {
@@ -370,6 +402,7 @@ test('restoring identical intent preserves its earliest pending or succeeded cla
 		f.write('.release/npm-intent.json', original.toString('utf8'));
 		git(f.root, ['add', '.']);
 		git(f.root, ['commit', '-m', 'restore identical intent']);
+		// The push that restored the bytes brought the intent back, so a pending claim holds its run.
 		if (succeeded) assert.equal(f.invoke('inspect').commit, claim.commit);
 		else assert.throws(() => f.invoke('inspect'), /durable release claim is pending/);
 		assert.throws(() => f.invoke('acquire'), /existing release claim/);

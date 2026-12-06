@@ -14,7 +14,7 @@ fixture:
 
 steps:
   - description: Add a first semantic token with a reasoned 13px off-ramp literal
-    command: token.add
+    command: violet-token-add
     input:
       nodeId: studio
       tokenId: type.label.size
@@ -27,7 +27,7 @@ steps:
         tokenId: type.label.size
 
   - description: Add a second semantic token in the same family with the same 13px off-ramp literal
-    command: token.add
+    command: violet-token-add
     input:
       nodeId: studio
       tokenId: type.tab.size
@@ -40,7 +40,7 @@ steps:
         tokenId: type.tab.size
 
   - description: Validation stays valid (non-blocking) but emits a warning naming both sharing tokens
-    command: constraints.validate
+    command: violet-constraint-validate
     input:
       nodeId: studio/light
       filter: type.label.size
@@ -55,7 +55,7 @@ steps:
         results.0.violations.0.message: { contains: "type.tab.size" }
 
   - description: Promote 13px onto the type ramp as step 250
-    command: token.add
+    command: violet-token-add
     input:
       nodeId: studio
       tokenId: ref.type.250.size
@@ -67,7 +67,7 @@ steps:
         tokenId: ref.type.250.size
 
   - description: Point the first semantic token at the promoted ramp step
-    command: token.override
+    command: violet-token-override
     input:
       nodeId: studio
       tokenId: type.label.size
@@ -78,7 +78,7 @@ steps:
         tokenId: type.label.size
 
   - description: Point the second semantic token at the promoted ramp step
-    command: token.override
+    command: violet-token-override
     input:
       nodeId: studio
       tokenId: type.tab.size
@@ -89,7 +89,7 @@ steps:
         tokenId: type.tab.size
 
   - description: Promoting the step clears the repeated off-ramp warning
-    command: constraints.validate
+    command: violet-constraint-validate
     input:
       nodeId: studio/light
       filter: type.*.size

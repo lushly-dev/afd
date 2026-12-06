@@ -1,5 +1,5 @@
 /**
- * @fileoverview Unit tests for token.subtract command
+ * @fileoverview Unit tests for violet-token-subtract command
  */
 
 import { createMemoryDatabase } from '@lushly-dev/violet-core/engine';
@@ -14,7 +14,7 @@ import { tokenSubtractCommand } from './subtract.js';
 // TEST SETUP
 // ═══════════════════════════════════════════════════════════════════════════════
 
-describe('token.subtract command', () => {
+describe('violet-token-subtract command', () => {
 	let db: ReturnType<typeof createMemoryDatabase>;
 	let context: CommandContext;
 
@@ -155,7 +155,7 @@ describe('token.subtract command', () => {
 		expect(result.reasoning).toBeDefined();
 	});
 
-	it('does not suggest tokens.resolve on TOKEN_NOT_FOUND when caller lacks tokens:read', async () => {
+	it('does not suggest violet-token-resolve on TOKEN_NOT_FOUND when caller lacks tokens:read', async () => {
 		const { initializeCore, registry } = await import('../../index.js');
 		initializeCore();
 		const localDb = createMemoryDatabase();
@@ -164,7 +164,7 @@ describe('token.subtract command', () => {
 			actor: 'root',
 			scope: { key: 'root', node: null, scopes: ['*'] },
 		};
-		await registry.execute('node.create', { id: 'client-a', name: 'A' }, rootCtx);
+		await registry.execute('violet-node-create', { id: 'client-a', name: 'A' }, rootCtx);
 
 		const writeOnlyCtx: CommandContext = {
 			db: localDb,
@@ -172,12 +172,12 @@ describe('token.subtract command', () => {
 			scope: { key: 'key-a-write', node: 'client-a', scopes: ['tokens:write'] },
 		};
 		const res = await registry.execute(
-			'token.subtract',
+			'violet-token-subtract',
 			{ nodeId: 'client-a', tokenId: 'color.does.not.exist' },
 			writeOnlyCtx,
 		);
 		expect(res.success).toBe(false);
 		expect(res.error?.code).toBe('TOKEN_NOT_FOUND');
-		expect(res.error?.suggestion).not.toContain('tokens.resolve');
+		expect(res.error?.suggestion).not.toContain('violet-token-resolve');
 	});
 });

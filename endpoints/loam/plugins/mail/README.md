@@ -139,9 +139,10 @@ for the full contract.
 
 4. Add the mounted instance in a version-4 `loam.deployment.toml` (with `[host] kind = "desktop"`),
    naming the packed mount directory, bearer file, `labels = "per-part"`, `approvals = "shell"`,
-   all five released MCP commands' previews (`mail-operation-approve`, `mail-draft-send`,
-   `mail-unsubscribe`, `mail-replyset-send`, and `mail-sender-screen-batch`, the last for the mail app
-   alone, with `mail-sender-screen-batch-show`), `mail-replyset-submit` for fresh-context units,
+   all six released MCP commands' previews (`mail-operation-approve`, `mail-draft-send`,
+   `mail-unsubscribe`, `mail-replyset-send`, `mail-sender-screen-batch` and `mail-replyset-part-send`,
+   the last two for the mail app alone, with `mail-sender-screen-batch-show` and
+   `mail-replyset-part-preview`), `mail-replyset-submit` for fresh-context units,
    and every other command another app may call, the mail app's among them (`expose.apps` is set
    per command):
 
@@ -183,6 +184,11 @@ for the full contract.
    [apps.mail.commands."mail-sender-screen-batch"]
    expose = { apps = true }
    preview = { command = "mail-sender-screen-batch-show", input = ["decisions", "digest"] }
+
+   # Which replies of a set go now is the person's too: the mail app's alone, with its own preview.
+   [apps.mail.commands."mail-replyset-part-send"]
+   expose = { apps = true }
+   preview = { command = "mail-replyset-part-preview", input = ["replyset", "revision", "replies"] }
 
    [apps.mail.commands."mail-replyset-submit"]
    expose = { agent = true }
@@ -252,6 +258,12 @@ for the full contract.
    [apps.mail.commands."mail-replyset-preview"]
    expose = { agent = true, palette = true, apps = true }
 
+   [apps.mail.commands."mail-replyset-list"]
+   expose = { agent = true, palette = true, apps = true }
+
+   [apps.mail.commands."mail-replyset-part-preview"]
+   expose = { apps = true }
+
    [apps.mail.commands."mail-sender-screen-batch-show"]
    expose = { agent = true, palette = true, apps = true }
 
@@ -320,6 +332,14 @@ for the full contract.
    ```
 
    `mounts.json` holds the copied bearer and must remain private to the person.
+
+**Upgrading a deployment mounted by hand to an engine that sends part of a reply set (step F7j).**
+The engine adds `mail-replyset-part-send` and its preview `mail-replyset-part-preview`;
+`mail-replyset-send` and `mail-replyset-preview` are unchanged. Regenerate the deployment (steps 3 to
+5) from the entry above, which names both new commands for `apps` alone. An older entry names neither,
+so each takes what the instance gives a command it does not name: the part preview, a read, is offered
+to the copilot through the instance's `agent` and `palette`, and the part send, a destructive change,
+to neither, nor can Loam release it without a preview in the entry (`MOUNT_APPROVAL_UNAVAILABLE`).
 
 Loam's desktop suite mounts the engine with this entry on every Linux and Windows run (`test/mail.test.ts`, P5-A9),
 against a test build seeded by `loam-mail test-world --seed loam-desktop`, with the mail app beside it.

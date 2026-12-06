@@ -211,7 +211,8 @@ export function attributeNames(schema: ComponentSchema): string[] {
 function checkGuides(
 	guides: LoadedGuides,
 	schemas: Record<string, ComponentSchema>,
-	pluginsMayAdd: boolean
+	pluginsMayAdd: boolean,
+	methods: Record<string, string[]>
 ): void {
 	const report = (code: GuideProblemCode, message: string, file: string, field: string) =>
 		guides.problems.push({ severity: 'error', code, message, file, field });
@@ -262,6 +263,10 @@ function checkGuides(
 							);
 					});
 			});
+		if (schema)
+			checkState(guide, schema, methods[tag] ?? [], unknownMember, (message, file, field) =>
+				report('GUIDE_UNKNOWN_MEMBER', message, file, field)
+			);
 	}
 	const attributes = new Set(Object.values(schemas).flatMap(attributeNames));
 	for (const rule of guides.rules) {
@@ -285,6 +290,57 @@ function checkGuides(
 				);
 		});
 	}
+}
+
+/**
+ * A `state` declaration against the manifest: each `property`, and each of a `control` entry's
+ * `*Property` names and its `label.property`, a public property, each `event` and `also` an
+ * event, and each of `personMethods` a public method of the tag. A plugin can add properties and
+ * events, which defers those, but never methods, which only the manifest lists. Controls' binder
+ * refuses a contract that names a property the element lacks, so the names are checked here.
+ */
+function checkState(
+	guide: LoadedComponentGuide,
+	schema: ComponentSchema,
+	methods: readonly string[],
+	unknown: (message: string, file: string, field: string) => void,
+	unknownMethod: (message: string, file: string, field: string) => void
+): void {
+	const { file, tag } = guide;
+	const properties = new Set(schema.properties.map((item) => item.name));
+	const events = new Set(schema.events.map((item) => item.name));
+	const publicMethods = new Set(methods);
+	guide.state?.forEach((entry, index) => {
+		const at = `state[${index}]`;
+		if (!properties.has(entry.property))
+			unknown(`'${tag}' has no public property '${entry.property}'`, file, `${at}.property`);
+		if (entry.binds === 'control') {
+			const named: [string, unknown][] = Object.entries(entry).filter(
+				([key]) => key.endsWith('Property') && key !== 'property'
+			);
+			if (typeof entry.label === 'object' && 'property' in entry.label)
+				named.push(['label.property', entry.label.property]);
+			if (entry.choices && 'property' in entry.choices)
+				named.push(['choices.property', entry.choices.property]);
+			for (const [key, name] of named)
+				if (typeof name === 'string' && !properties.has(name))
+					unknown(`'${tag}' has no public property '${name}'`, file, `${at}.${key}`);
+		}
+		if (!events.has(entry.event))
+			unknown(`'${tag}' has no event '${entry.event}'`, file, `${at}.event`);
+		entry.also?.forEach((event, position) => {
+			if (!events.has(event))
+				unknown(`'${tag}' has no event '${event}'`, file, `${at}.also[${position}]`);
+		});
+		entry.personMethods?.forEach((method, position) => {
+			if (!publicMethods.has(method))
+				unknownMethod(
+					`'${tag}' has no public method '${method}'`,
+					file,
+					`${at}.personMethods[${position}]`
+				);
+		});
+	});
 }
 
 type GuideMarkers = { TEXT_TOO_LONG: string; TEXT_INVALID: string };
@@ -316,7 +372,8 @@ export async function loadGuides(
 	patterns: readonly string[],
 	schemas: Record<string, ComponentSchema>,
 	pluginsMayAdd: boolean,
-	sources: readonly string[] = []
+	sources: readonly string[] = [],
+	methods: Record<string, string[]> = {}
 ): Promise<LoadedGuides> {
 	// Dynamic: a project with no guides never loads Zod.
 	const { guideComponentSchema, guideRulesSchema, guideMarkers } = await import(
@@ -387,7 +444,7 @@ export async function loadGuides(
 		}
 		guides.rules.push(...result.data.rules.map((rule, index) => ({ ...rule, file, index })));
 	}
-	checkGuides(guides, schemas, pluginsMayAdd);
+	checkGuides(guides, schemas, pluginsMayAdd, methods);
 	return guides;
 }
 

@@ -14,7 +14,7 @@ fixture:
 
 steps:
   - description: Attach an opt-in pattern constraint rejecting leading, middle or trailing positional size segments
-    command: constraints.set
+    command: violet-constraint-set
     input:
       nodeId: studio
       merge: true
@@ -34,7 +34,7 @@ steps:
         constraintsSet: 1
 
   - description: Adding a suffix-positional semantic token succeeds on write (non-blocking)
-    command: token.add
+    command: violet-token-add
     input:
       nodeId: studio
       tokenId: space.stack.sm
@@ -46,7 +46,7 @@ steps:
         tokenId: space.stack.sm
 
   - description: Adding a leading-positional semantic token also succeeds on write (non-blocking)
-    command: token.add
+    command: violet-token-add
     input:
       nodeId: studio
       tokenId: sm.stack
@@ -58,7 +58,7 @@ steps:
         tokenId: sm.stack
 
   - description: Validation flags the suffix-positional token id
-    command: constraints.validate
+    command: violet-constraint-validate
     input:
       nodeId: studio/light
       filter: space.stack.sm
@@ -71,7 +71,7 @@ steps:
         results.0.violations.0.constraintId: no-positional-names
 
   - description: Validation also flags the leading-positional token id
-    command: constraints.validate
+    command: violet-constraint-validate
     input:
       nodeId: studio/light
       filter: sm.stack
@@ -84,7 +84,7 @@ steps:
         results.0.violations.0.constraintId: no-positional-names
 
   - description: Remove the suffix-positional token
-    command: token.remove
+    command: violet-token-remove
     input:
       nodeId: studio
       tokenId: space.stack.sm
@@ -92,7 +92,7 @@ steps:
       success: true
 
   - description: Remove the leading-positional token so only purpose-named semantics remain
-    command: token.remove
+    command: violet-token-remove
     input:
       nodeId: studio
       tokenId: sm.stack
@@ -100,7 +100,7 @@ steps:
       success: true
 
   - description: An agent browsing sizes with excludePrefixes sees only the 9 purpose-named semantic tokens with resolved values
-    command: tokens.resolve
+    command: violet-token-resolve
     input:
       nodeId: studio/light
       excludePrefixes: [ref.]
@@ -110,7 +110,7 @@ steps:
         total: 9
 
   - description: Exporting CSS with excludePrefixes omits all ref.* ramp steps and keeps only the 9 purpose-named semantic tokens
-    command: export
+    command: violet-node-export
     input:
       nodeId: studio/light
       format: css

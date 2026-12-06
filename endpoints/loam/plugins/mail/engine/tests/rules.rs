@@ -166,7 +166,7 @@ fn a_command_outside_the_domain_or_on_no_surface_is_refused() {
     );
 }
 
-/// F-T5: Amended M18 allows only the five released commands on MCP beside `cli`,
+/// F-T5: Amended M18 allows only the six released commands on MCP beside `cli`,
 /// with `ApprovalPolicy::Required` and neither `agent` nor `palette`.
 #[test]
 fn released_commands_on_mcp_keep_amended_m18_and_another_is_refused() {
@@ -178,6 +178,11 @@ fn released_commands_on_mcp_keep_amended_m18_and_another_is_refused() {
             .with_approval(ApprovalPolicy::Required)
             .with_expose(released_expose.clone()),
         command("mail-replyset-send")
+            .as_mutation()
+            .with_destructive(true)
+            .with_approval(ApprovalPolicy::Required)
+            .with_expose(released_expose.clone()),
+        command("mail-replyset-part-send")
             .as_mutation()
             .with_destructive(true)
             .with_approval(ApprovalPolicy::Required)
@@ -394,6 +399,7 @@ fn mutation_declarations_match_expected_store_writers() {
         "mail-record-propose",
         "mail-record-withdraw",
         "mail-replyset-create",
+        "mail-replyset-part-send",
         "mail-replyset-send",
         "mail-replyset-submit",
         "mail-replyset-update",
@@ -426,7 +432,9 @@ fn mutation_declarations_match_expected_store_writers() {
         "mail-operation-show",
         "mail-policy-show",
         "mail-record-list",
+        "mail-replyset-list",
         "mail-replyset-next",
+        "mail-replyset-part-preview",
         "mail-replyset-preview",
         "mail-replyset-show",
         "mail-search",

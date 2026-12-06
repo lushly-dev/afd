@@ -1,0 +1,13 @@
+{
+	"tag": "s-overlay-good",
+	"state": [
+		{
+			"binds": "view",
+			"property": "open",
+			"event": "open-change",
+			"lifecycle": true,
+			"reasons": ["trigger"],
+			"personMethods": ["requestClose"]
+		}
+	]
+}

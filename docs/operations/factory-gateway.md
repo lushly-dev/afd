@@ -675,7 +675,7 @@ on the machine its heading names, from an AFD checkout where it stages.
    knows that address or holds a token for it yet. Delete the downloaded key, then keep the new
    gateway off until the cut-over, at boot too: `sudo systemctl disable --now factory-gateway`.
 5. **Mac: what to compare.** With the owner's token and the Mac's address, save
-   `factory-gateway call claim-list '{"repo":"lushly-dev/afd"}'` and the same for
+   `factory-gateway call claim-list --args '{"repo":"lushly-dev/afd"}'` and the same for
    `lushly-dev/lushly`.
 
 **The cut-over**
@@ -809,10 +809,15 @@ token never pause or stop the lane loop.
 
 ### Handing off from an interactive session (`/session`)
 
+Since the owner's decision of 2026-12-06, interactive sessions in AFD land their own pull
+requests through GitHub's merge queue (`prepare-pr` full mode) instead of this hand-off. Use it
+only for a Loam OS test branch that must validate in a lane machine, or when the owner asks.
+
 Interactive sessions do not register a fleet cell and never write to `main` directly: GitHub's
 merge queue remains the only writer to `main`.
 
-1. Commit with the owner as author, complete review so `afd-review-record.json` covers `HEAD`, and
+1. Commit with the owner as author, complete review and record it for `HEAD` with
+   `factory-cell call review-record` (`"session": true`; `prepare-pr` lane mode's step 2), and
    write the pull request body file inside the worktree.
 2. Hand the branch to the lane on the `/session` route using `lane_handoff(worktree, title=...,
    body_file=..., session=True, issues=...)` (or `lane_enqueue(..., session=True)` when already on
@@ -823,7 +828,9 @@ merge queue remains the only writer to `main`.
    toward `cells.max`), validates it, folds/rebases with owner authorship, pushes the branch and
    opens/updates the pull request, and calls `pr-merge` with `enqueue_only=True` into GitHub's
    merge queue.
-4. Watch progress with `lane_handoff_status` / `lane_handoff_watch`; if ejected, fetch the lane's
+4. Watch progress with `lane_handoff_status` / `lane_handoff_watch`. Until the lane publishes
+   its status, the hand-off answers `state: "sent"` with no position, `lane_handoff_status`
+   answers `statusPublished: false`, and the watch waits. If ejected, fetch the lane's
    copy and redacted attempt log with `lane_handoff_sync`, fix, re-review, and call
    `lane_handoff(..., session=True)` again.
 

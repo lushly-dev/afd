@@ -1,5 +1,5 @@
 /**
- * @fileoverview token.remove: a node's own operation taken out, the undo of token.add (#1328)
+ * @fileoverview violet-token-remove: a node's own operation taken out, the undo of violet-token-add (#1328)
  */
 
 import { createMemoryDatabase } from '@lushly-dev/violet-core/engine';
@@ -13,7 +13,7 @@ import { tokenOverrideCommand } from './override.js';
 import { tokenRemoveCommand } from './remove.js';
 import { tokensResolveCommand } from './resolve.js';
 
-describe('token.remove command', () => {
+describe('violet-token-remove command', () => {
 	let context: CommandContext;
 
 	beforeEach(async () => {
@@ -32,7 +32,7 @@ describe('token.remove command', () => {
 		return new Map(result.data?.tokens.map((token) => [token.id, token.resolvedValue]));
 	};
 
-	it('undoes a token.add by the operationId it returned', async () => {
+	it('undoes a violet-token-add by the operationId it returned', async () => {
 		const before = await context.db.getOperations('app');
 		const added = await tokenAddCommand.handler(
 			{ nodeId: 'app', tokenId: 'color.brand', value: '#5b3fd1' },
@@ -135,7 +135,7 @@ describe('token.remove command', () => {
 		expect(refused.success).toBe(false);
 		expect(refused.error?.code).toBe('OPERATION_NOT_ALLOWED');
 		expect(refused.error?.message).toContain('dark');
-		expect(refused.error?.suggestion).toContain("'token.remove' there");
+		expect(refused.error?.suggestion).toContain("'violet-token-remove' there");
 		expect(await context.db.getOperations('app')).toHaveLength(1);
 
 		const forced = await tokenRemoveCommand.handler(
@@ -152,7 +152,7 @@ describe('token.remove command', () => {
 			context,
 		);
 		expect(result.error?.code).toBe('INVALID_OPERATION');
-		expect(result.error?.suggestion).toContain('node.get');
+		expect(result.error?.suggestion).toContain('violet-node-get');
 		expect(await context.db.getOperations('base')).toHaveLength(1);
 	});
 
@@ -171,7 +171,7 @@ describe('token.remove command', () => {
 		const registry = new CommandRegistry();
 		registry.register(tokenRemoveCommand);
 		for (const input of [{ nodeId: 'app' }, { nodeId: 'app', operationId: 'a', tokenId: 'b' }]) {
-			const result = await registry.execute('token.remove', input, context);
+			const result = await registry.execute('violet-token-remove', input, context);
 			expect(result.error?.code).toBe('VALIDATION_ERROR');
 		}
 	});

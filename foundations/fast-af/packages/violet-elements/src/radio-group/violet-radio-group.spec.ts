@@ -135,4 +135,19 @@ describe("violet-radio-group", () => {
     expect(group.radios).toContain(pending);
     expect(radios[0]?.checked).toBe(true);
   });
+
+  it("clears every radio and the form entry when a script writes an empty value", async () => {
+    const { form, group, radios } = await renderGroup();
+    const direct = radios[1]?.shadowRoot?.querySelector(".root") as HTMLElement;
+    direct.click();
+    await nextFrame();
+    expect(group.value).toBe("direct");
+
+    group.value = "";
+    await nextFrame();
+
+    expect(group.value).toBe("");
+    expect(radios.map((radio) => radio.checked)).toEqual([false, false, false]);
+    expect(new FormData(form).get("propagationMethod")).toBe(null);
+  });
 });

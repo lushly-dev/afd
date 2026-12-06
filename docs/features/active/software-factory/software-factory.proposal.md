@@ -131,19 +131,20 @@ improvement loop's five commands are in [its section](#the-improvement-loop).
 | `lane-run` | — | The loop in the foreground, for debugging the lane itself; no job uses it | As `lane-start` |
 | `lane-host-probe` | — | `record`: this machine's cores, memory, free disk, toolchains, `gh` sign-in, checkout, `origin` fetch, adapter commands and (Windows) symlink support, published to `refs/factory/hosts/<id>` on `origin` | — |
 | `lane-host-list` | — | `machines[] { id, name, reachable, cores, memoryGb, freeDiskGb, ready, missing[], suggestedSlots, measured, probedAt }` from the published records; a record's age decides `reachable` | — |
-| `lane-host-set` | `id`; `drain?` or `recover?` | `host`, `previous`; with `drain`, `draining` (no new cells; the move happens at `queue-empty`); with `recover`, `rebuilt { queue, claims }` | `HOST_NOT_READY`, `LANE_BUSY`, `NOT_FOUND` |
+| `lane-host-set` | `id`; `drain?` or `recover?` | `host`, `previous`; with `drain`, `draining` (no new cells; the move happens at `queue-empty`); with `recover`, `rebuilt { queue, claims }` | `HOST_NOT_READY`, `LANE_BUSY`, `NOT_FOUND`, `NOT_LANE_HOST` (a drain run off the lane host) |
 | `cell-register` | `issues[]`, `branch`, `route`, `thread?`, `session?` | `cell` with the `plan` the lane assigned; claims the issues on GitHub. Called **before** `delegate_task`, so a refusal costs nothing | `ALREADY_EXISTS`, `ALREADY_CLAIMED`, `NOT_DISPATCHABLE`, `CELLS_FULL`, `PLAN_ABOVE_CEILING`, `HOST_LOADED`, `TOO_MANY_ISSUES` |
 | `cell-attach` | `branch`, `thread` | `cell`: the thread `delegate_task` returned | `NOT_FOUND` |
 | `cell-park` | `branch`, `question` | `parked`: the issue gets `needs:decision` and the question as one comment, the seat is freed, the worktree and a long lease are kept; it shows in `owner-queue` until triage plans it again | `NOT_FOUND` |
-| `lane-enqueue` | `worktree`; `title?` and `body_file?` (default to the previous attempt's) | `state` (`queued` or `held`), `position`, `head`, `prequeue { stages[] }`; the head is also pushed to `refs/factory/queue/<branch>` on `origin`, so a replacement host can rebuild the queue | `NOT_FOUND` (no cell for the branch), `NOT_LANE_HOST`, `NOT_CONFIGURED` (the adapter names no `review_evidence`), `IGNORED_BRANCH` (an `ignore_branches` branch), `BODY_FILE_OUTSIDE` (`body_file` is not a relative path inside the worktree), `DIRTY_WORKTREE`, `REVIEW_MISSING`, `PREQUEUE_FAILED`, `GATE_EDIT_IN_REPAIR`, `HEAD_MOVED` (the worktree changed while its checks ran) |
-| `lane-handoff` | As `lane-enqueue` | As `lane-enqueue`, from a machine that is not the lane host | As `lane-enqueue` |
-| `lane-handoff-status` | — | `queue[]`, `cellsActive`, this machine's `cells[]` | — |
+| `lane-enqueue` | `worktree`; `title?` and `body_file?` (default to the previous attempt's) | `state` (`queued` or `held`), `position`, `head`, `prequeue { stages[] }`; the head is also pushed to `refs/factory/queue/<branch>` on `origin`, so a replacement host can rebuild the queue | `NOT_FOUND` (no cell for the branch), `NOT_LANE_HOST`, `NOT_CONFIGURED` (the adapter names no `review_evidence`, unless `review_source = "gateway"`), `IGNORED_BRANCH` (an `ignore_branches` branch), `BODY_FILE_OUTSIDE` (`body_file` is not a relative path inside the worktree), `DIRTY_WORKTREE`, `REVIEW_MISSING`, `PREQUEUE_FAILED`, `GATE_EDIT_IN_REPAIR`, `HEAD_MOVED` (the worktree changed while its checks ran) |
+| `lane-handoff` | As `lane-enqueue` | As `lane-enqueue`, from a machine that is not the lane host; a session's is `state: sent` with no `position` while the lane has published no status | As `lane-enqueue`, and `STATUS_NOT_PUBLISHED` for a fleet cell's while the lane has published none |
+| `lane-handoff-status` | — | `statusPublished`, `queue[]`, `cellsActive`, this machine's `cells[]` | — |
 | `lane-handoff-sync` | `worktree` | `head`, `logPath`: the lane's copy of the branch and the ejection's log, fetched into the worktree | `NOT_FOUND` |
 | `lane-handoff-watch` | `consumer`, `timeout_ms?` | As `lane-wait`, for this machine's cells | — |
 | `lane-wait` | `consumer`, `timeout_ms?` (at most 300000 over MCP; unlimited from the CLI), `session?` | `events[] { id, type, branch?, reason?, detail?, logPath? }` still open and not yet delivered to this consumer, each with a compact `status` (`canStartCell`, `plan`, `nextIssue`, queue length, `waitingOnOwner`), or `{ events: [], timedOut: true }` | — |
 | `event-resolve` | `id`, `note` | `resolved` | `NOT_FOUND` |
 | `lane-pause`, `lane-resume` | `reason?` | `paused`; `lane-resume` resolves an open `lane-error` | — |
 | `lane-drop` | `branch`, `reason`, `session?` | `dropped`, `released[]`: dequeues the branch, releases its claims (one comment, and the issue back to `status:planned` unless another branch's live claim still holds it) and forgets the cell; the worktree is left | `FOREMAN_STALE`, `FOREMAN_BUSY`, `FOREMAN_LOST`, `NOT_FOUND` |
+| `lane-prioritize` | `branch`, `reason`, `session?` | `prioritized`, `by`, `from`, `to`, `fromList`, `toList`: moves a queued or held branch to the front, so it is the next one validated, behind every branch under way (validating, validated, merging, or queued again with its PR open) and ahead of those still waiting; a branch held `queue-full` is admitted there if `lane.queueMax` has room, else goes first among the held; records `prioritized` | `FOREMAN_STALE`, `FOREMAN_BUSY`, `FOREMAN_LOST`, `NOT_FOUND`, `ALREADY_AT_FRONT`, `ENTRY_MERGING`, `ENTRY_UNDER_WAY`, `HELD_FOR_OWNER` |
 | `lane-revert` | `prs[]`, `reason` | `revertPrs[]`, each merged by the lane | `NOT_FOUND`, `NOT_MERGED` |
 | `gate-allow` | `branch`, `reason`, `head`, `session` | `allowed`, `head`: the diagnosis found the gate edit to be the right repair, for that head only; `session` must hold the lane's live lease | `FOREMAN_REQUIRED`, `FOREMAN_STALE`, `FOREMAN_LOST`, `NOT_FOUND` |
 | `plan-list` | — | `plans[] { id, provider, used, elapsed, room, aboveCeiling, resetsAt }` | `PLANS_UNREADABLE` (the foreman then uses the configured order) |
@@ -219,7 +220,7 @@ so each repository states its own contract:
 | `install` | `pnpm install --frozen-lockfile` | Same |
 | `required_check` | A new aggregate check (see [AFD prerequisites](#afd-prerequisites)) | `ci-ok` |
 | `gate_paths` | `lefthook.yml`, `.github/workflows/**`, `.github/labels.json`, `scripts/check-*.mjs`, `scripts/policy/**`, the `maintain-gates` skill's scripts (its AFD projection and Botcore's canonical copy) and their test, `scripts/issue-labels.mjs`, `scripts/affected*`, the pre-push, verify-record and review-record scripts, `biome.json`, root `package.json`, and the adapter configuration itself | Lushly's list, plus the adapter configuration |
-| `review_evidence` | The record `prepare-pr` writes for the reviewed head | `pnpm review:lanes --verify-handoff` |
+| `review_evidence` | The record `prepare-pr` wrote for the reviewed head, until 2026-12-05; since then `review_source = "gateway"`: the factory gateway's `review-get` of the head (factory gateway G2) | `pnpm review:lanes --verify-handoff` |
 | `test_changes` | `node .claude/skills/maintain-gates/scripts/report-test-changes.mjs --root {worktree} --base {base} --head {head} --json` | Seeded `gate-discipline` skill's `report-test-changes.mjs --json` |
 | `receipt` | Optional. Confirms an existing validation of this head, so it is reused | `validate:final --verify` |
 | `ui_paths` | `endpoints/loam/**`, `foundations/specimen/**`, `foundations/fast-af/**`, `site/**` | Lushly's app paths |
@@ -233,7 +234,8 @@ so each repository states its own contract:
 The lane's own record of a validation (head, base, tree, command, result, duration) is
 written for every repository, so the PR's Verification section and the report never depend
 on the adapter having receipts. `REVIEW_MISSING` is decided from `review_evidence` for the
-exact head, never from anything the caller passes.
+exact head, or with `review_source = "gateway"` from the factory gateway's record of it (AFD's
+adapter since factory gateway G2), never from anything the caller passes.
 
 ### Choosing the host
 
@@ -285,7 +287,8 @@ host the lane validates several branches at once while still merging one at a ti
 ### Cells, foreman and skills
 
 - `prepare-pr` gains a **lane mode**: base sync, review, docs and changeset, commit, then
-  record the review of the committed head (what `review_evidence` verifies) and
+  record the review of the committed head (what `review_evidence` verifies, or the factory
+  gateway's `review-record` where the adapter reads the gateway, as AFD's does since G2) and
   `lane-enqueue`. It never runs the full `pnpm verify`, pushes or opens the PR.
 - A new **`run-fleet`** skill is the foreman's procedure: start or pick up a run from
   `lane-status`, take work in `issue-check`'s dispatch order, start a cell, react to the

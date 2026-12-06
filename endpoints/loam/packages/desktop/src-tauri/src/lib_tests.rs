@@ -167,7 +167,7 @@ fn p5_s9_6_shell_build_id_is_a_compile_time_sha256_digest() {
 
 #[test]
 fn p5_s9_6_cli_mode_serves_site_index_untouched_without_creating_state_lock() {
-    let data = tempfile::tempdir().unwrap();
+    let data = crate::test_dir();
     let site_dir = data.path().join("site");
     std::fs::create_dir_all(&site_dir).unwrap();
     let cli_html = "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; frame-src 'none'; object-src 'none'; base-uri 'none'\"><title>CLI Dev Site</title>";
@@ -194,7 +194,7 @@ fn p5_s9_6_cli_mode_serves_site_index_untouched_without_creating_state_lock() {
 
 #[test]
 fn p5_s9_6_fresh_managed_install_sweeps_orphans_and_serves_bundled_shell() {
-    let data = tempfile::tempdir().unwrap();
+    let data = crate::test_dir();
     std::fs::create_dir_all(data.path().join("plugins/.staging/stale")).unwrap();
     std::fs::create_dir_all(data.path().join("plugins/mail")).unwrap();
     std::fs::write(data.path().join("plugins/mail/launch.pending.json"), b"{}").unwrap();
@@ -229,7 +229,7 @@ fn p5_s9_6_fresh_managed_install_sweeps_orphans_and_serves_bundled_shell() {
 #[test]
 fn p5_s9_6_non_owner_only_desktop_state_fails_closed_with_desktop_state_permissions() {
     use std::os::unix::fs::PermissionsExt;
-    let data = tempfile::tempdir().unwrap();
+    let data = crate::test_dir();
     let state = install_view_plugin(data.path());
     let profile = materialize::Profile::default_profile();
     materialize::commit(data.path(), &state, &profile, "build-1").unwrap();
@@ -253,7 +253,7 @@ fn p5_s9_6_non_owner_only_desktop_state_fails_closed_with_desktop_state_permissi
 
 #[test]
 fn p5_s9_6_managed_startup_reconciles_sweeps_orphans_and_ignores_planted_shell_files() {
-    let data = tempfile::tempdir().unwrap();
+    let data = crate::test_dir();
     let state = install_view_plugin(data.path());
     let profile = materialize::Profile::default_profile();
     materialize::commit(data.path(), &state, &profile, "build-old").unwrap();
@@ -336,7 +336,7 @@ fn p5_s9_6_generated_context_bundled_lookup_decompresses_html_and_returns_404_fo
     );
 
     // `Site::Managed` backed by the same `EmbeddedAssets` also decodes and serves `/` cleanly.
-    let data = tempfile::tempdir().unwrap();
+    let data = crate::test_dir();
     let site_dir = data.path().join("site");
     std::fs::create_dir_all(&site_dir).unwrap();
     std::fs::write(site_dir.join("deployment.json"), b"{\"from\":\"disk\"}").unwrap();
@@ -360,7 +360,7 @@ fn p5_s9_6_generated_context_bundled_lookup_decompresses_html_and_returns_404_fo
 #[test]
 fn p5_s9_6_invalid_desktop_state_and_dangling_symlink_fail_closed() {
     // Corrupt JSON fails closed with `DESKTOP_STATE_INVALID`.
-    let data = tempfile::tempdir().unwrap();
+    let data = crate::test_dir();
     connection::write_owner_only(&data.path().join(desktop_state::FILE), b"{not-json").unwrap();
     let profile = materialize::Profile::default_profile();
     let startup = startup_prepare(data.path(), &profile, "build-1", test_bundled());
@@ -373,7 +373,7 @@ fn p5_s9_6_invalid_desktop_state_and_dangling_symlink_fail_closed() {
     assert!(!startup.inbound);
 
     // Valid state referencing a missing plugin bundle fails closed with `DESKTOP_STATE_INVALID`.
-    let data2 = tempfile::tempdir().unwrap();
+    let data2 = crate::test_dir();
     let mut missing_bundle = desktop_state::DesktopState::fresh();
     missing_bundle.plugins.push(desktop_state::InstalledPlugin {
         id: "ghost".into(),
@@ -396,7 +396,7 @@ fn p5_s9_6_invalid_desktop_state_and_dangling_symlink_fail_closed() {
     // with `DESKTOP_STATE_PERMISSIONS` rather than falling into `cli` mode.
     #[cfg(unix)]
     {
-        let data3 = tempfile::tempdir().unwrap();
+        let data3 = crate::test_dir();
         std::fs::create_dir_all(data3.path().join("site")).unwrap();
         std::fs::write(data3.path().join("site/index.html"), SIGNED_PAGE).unwrap();
         std::os::unix::fs::symlink(
@@ -416,7 +416,7 @@ fn p5_s9_6_invalid_desktop_state_and_dangling_symlink_fail_closed() {
 
 #[test]
 fn p5_s9_6_non_default_profile_reconciles_scoped_mount_keychain_service() {
-    let data = tempfile::tempdir().unwrap();
+    let data = crate::test_dir();
     let bundle_sha = "3".repeat(64);
     let root = data.path().join("plugins/mail").join(&bundle_sha);
     std::fs::create_dir_all(root.join("apps/mail")).unwrap();
@@ -481,7 +481,7 @@ fn p5_s9_6_sweep_failure_fails_closed_before_opening_main() {
     if unsafe { libc::geteuid() } == 0 {
         return;
     }
-    let data = tempfile::tempdir().unwrap();
+    let data = crate::test_dir();
     let locked_dir = data.path().join("plugins/mail");
     std::fs::create_dir_all(&locked_dir).unwrap();
     std::fs::write(locked_dir.join("launch.pending.json"), b"{}").unwrap();

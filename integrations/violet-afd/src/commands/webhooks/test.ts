@@ -1,12 +1,13 @@
+import { WebhookDispatcher } from '@lushly-dev/violet-core/webhooks';
 import { z } from 'zod';
 import { failure, success } from '../../types/command-result.js';
-import { WebhookDispatcher } from '../../webhooks/dispatcher.js';
 import { isWebhookInScope, resolveBoundScope } from '../node-scope.js';
-import type { CommandContext, CommandDefinition } from '../registry.js';
+import type { CommandContext } from '../registry.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { safeDeliveryResponse } from './redact.js';
 
 /**
- * Input schema for webhooks.test command
+ * Input schema for violet-webhook-test command
  */
 export const TestWebhookInputSchema = z.object({
 	/** Webhook ID to test */
@@ -16,7 +17,7 @@ export const TestWebhookInputSchema = z.object({
 const InputSchema = TestWebhookInputSchema;
 
 /**
- * Output schema for webhooks.test command
+ * Output schema for violet-webhook-test command
  */
 const OutputSchema = z.object({
 	webhookId: z.string(),
@@ -30,16 +31,17 @@ const OutputSchema = z.object({
 type Output = z.infer<typeof OutputSchema>;
 
 /**
- * webhooks.test command
+ * violet-webhook-test command
  *
  * Sends a test ping to verify webhook connectivity.
  * Creates a delivery record with event type "test.ping".
  */
-export const webhooksTestCommand: CommandDefinition<typeof InputSchema, Output> = {
-	name: 'webhooks.test',
+export const webhooksTestCommand = defineVioletCommand<typeof InputSchema, Output>({
+	name: 'violet-webhook-test',
 	description: 'Send a test ping to verify webhook connectivity',
 	category: 'webhook',
 	mutation: true,
+	expose: VIOLET_EXPOSE,
 	nodeScope: { mode: 'custom' },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
@@ -59,7 +61,7 @@ export const webhooksTestCommand: CommandDefinition<typeof InputSchema, Output> 
 				code: 'WEBHOOK_NOT_FOUND',
 				message: `Webhook '${input.id}' not found`,
 				suggestion:
-					'Check the webhook ID and try again. Use webhooks.list to see available webhooks.',
+					'Check the webhook ID and try again. Use violet-webhook-list to see available webhooks.',
 			});
 		}
 
@@ -68,7 +70,7 @@ export const webhooksTestCommand: CommandDefinition<typeof InputSchema, Output> 
 			return failure({
 				code: 'WEBHOOK_INACTIVE',
 				message: `Webhook '${input.id}' is not active`,
-				suggestion: 'Activate the webhook first using webhooks.update with active: true',
+				suggestion: 'Activate the webhook first using violet-webhook-update with active: true',
 			});
 		}
 
@@ -129,4 +131,4 @@ export const webhooksTestCommand: CommandDefinition<typeof InputSchema, Output> 
 			input: { id: 'wh_abc123' },
 		},
 	],
-};
+});
