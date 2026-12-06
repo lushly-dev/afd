@@ -5,13 +5,17 @@
  * 1. ExposeOptions — which surfaces see which commands
  * 2. defaultExpose — secure defaults (mcp/cli opt-in)
  * 3. Registry filtering by interface type
- * 4. Interface-gated execution (COMMAND_NOT_EXPOSED)
+ * 4. Interface-gated execution (COMMAND_NOT_EXPOSED), through one createDirectRegistry per interface
  * 5. Trust metadata — destructive, confirmPrompt
  * 6. Undo metadata on CommandResult
  */
 
 import { createCommandRegistry, defaultExpose, success } from '@lushly-dev/afd-core';
-import { defineCommand, type ZodCommandDefinition } from '@lushly-dev/afd-server';
+import {
+	createDirectRegistry,
+	defineCommand,
+	type ZodCommandDefinition,
+} from '@lushly-dev/afd-server';
 import { z } from 'zod';
 
 const divider = (label: string) =>
@@ -116,6 +120,14 @@ registry.register(adminReset.toCommandDefinition());
 registry.register(internalHealthCheck.toCommandDefinition());
 registry.register(agentAnalyze.toCommandDefinition());
 
+// The core registry lists; calls run through the server engine, one registry per interface.
+const runners = {
+	mcp: createDirectRegistry(commands, { interface: 'mcp' }),
+	palette: createDirectRegistry(commands, { interface: 'palette' }),
+	agent: createDirectRegistry(commands, { interface: 'agent' }),
+	cli: createDirectRegistry(commands, { interface: 'cli' }),
+};
+
 type TrustMetadata = Pick<ZodCommandDefinition, 'destructive' | 'confirmPrompt'>;
 const trustMetadataByName = new Map<string, TrustMetadata>(
 	commands.map(
@@ -183,35 +195,23 @@ async function run() {
 	divider('4. Interface-Gated Execution');
 
 	// todo-create uses defaults (mcp: false) — calling from MCP should be denied
-	const mcpDenied = await registry.execute('todo-create', { title: 'test' }, { interface: 'mcp' });
+	const mcpDenied = await runners.mcp.execute('todo-create', { title: 'test' });
 	console.log('  todo-create via MCP:');
 	console.log(`    Success: ${mcpDenied.success}`);
 	console.log(`    Error: ${mcpDenied.error?.code} — ${mcpDenied.error?.message}`);
 
 	// Same command from palette (palette: true by default) — allowed
-	const paletteAllowed = await registry.execute(
-		'todo-create',
-		{ title: 'test' },
-		{ interface: 'palette' }
-	);
+	const paletteAllowed = await runners.palette.execute('todo-create', { title: 'test' });
 	console.log('  todo-create via palette:');
 	console.log(`    Success: ${paletteAllowed.success}`);
 
 	// admin-reset: only CLI
-	const adminFromAgent = await registry.execute(
-		'admin-reset',
-		{ confirm: true },
-		{ interface: 'agent' }
-	);
+	const adminFromAgent = await runners.agent.execute('admin-reset', { confirm: true });
 	console.log('  admin-reset via agent:');
 	console.log(`    Success: ${adminFromAgent.success}`);
 	console.log(`    Error: ${adminFromAgent.error?.code}`);
 
-	const adminFromCli = await registry.execute(
-		'admin-reset',
-		{ confirm: true },
-		{ interface: 'cli' }
-	);
+	const adminFromCli = await runners.cli.execute('admin-reset', { confirm: true });
 	console.log('  admin-reset via CLI:');
 	console.log(`    Success: ${adminFromCli.success}`);
 
@@ -250,7 +250,7 @@ async function run() {
 
 	divider('6. Undo Metadata on CommandResult');
 
-	const createResult = await registry.execute('todo-create', { title: 'Undo me' });
+	const createResult = await runners.palette.execute('todo-create', { title: 'Undo me' });
 	console.log('  todo-create result:');
 	console.log(`    success: ${createResult.success}`);
 	console.log(`    data: ${JSON.stringify(createResult.data)}`);

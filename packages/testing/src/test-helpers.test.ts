@@ -7,8 +7,11 @@ import {
 	systemClock,
 	systemRandom,
 } from '@lushly-dev/afd-core';
+import { defineCommand } from '@lushly-dev/afd-server/define';
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import {
+	createDirectTestRegistry,
 	createFailureCommand,
 	createMockCommand,
 	createSuccessCommand,
@@ -144,6 +147,8 @@ describe('test helpers', () => {
 		}
 		const registry = createTestRegistry(commands);
 		expect((await registry.execute('test-echo', {}, { interface: 'mcp' })).data).toBe(1);
+		const direct = createDirectTestRegistry(commands, { interface: 'mcp' });
+		expect((await direct.execute('test-echo', {})).data).toBe(1);
 	});
 
 	it('wraps thrown system errors without leaking their fields', async () => {
@@ -168,5 +173,123 @@ describe('test helpers', () => {
 
 		expect(registry.list().map((command) => command.name)).toEqual(['first-run', 'second-run']);
 		expect((await registry.execute('second-run', {})).data).toBe(2);
+	});
+
+	it('registers all mock commands on the engine registry', async () => {
+		const registry = createDirectTestRegistry([
+			createSuccessCommand('first-run', 1),
+			createSuccessCommand('second-run', 2),
+		]);
+
+		expect(registry.listCommands().map((command) => command.name)).toEqual([
+			'first-run',
+			'second-run',
+		]);
+		expect((await registry.execute('second-run', {})).data).toBe(2);
+	});
+
+	describe('createDirectTestRegistry runs the server engine', () => {
+		const hidden: CommandDefinition = {
+			...createSuccessCommand('hidden-run', 1),
+			expose: { agent: false, palette: true, mcp: false, cli: false },
+		};
+
+		it('checks exposure to its interface when the call names none', async () => {
+			const registry = createDirectTestRegistry([hidden]);
+
+			const result = await registry.execute('hidden-run', {});
+
+			expect(result.success).toBe(false);
+			expect(result.error?.code).toBe('COMMAND_NOT_EXPOSED');
+			expect(registry.hasCommand('hidden-run')).toBe(false);
+		});
+
+		it('serves its own interface whatever the call context names', async () => {
+			const paletteOnly: CommandDefinition = {
+				...createSuccessCommand('palette-run', 1),
+				expose: { agent: false, palette: true, mcp: false, cli: false },
+			};
+			const registry = createDirectTestRegistry([paletteOnly]);
+
+			const result = await registry.execute('palette-run', {}, { interface: 'palette' });
+
+			expect(result.error?.code).toBe('COMMAND_NOT_EXPOSED');
+		});
+
+		it('stamps result metadata and runs middleware', async () => {
+			const seen: string[] = [];
+			const registry = createDirectTestRegistry([createSuccessCommand('meta-run', 1)], {
+				actor: { kind: 'test' },
+				middleware: [
+					async (name, _input, _context, next) => {
+						seen.push(name);
+						return next();
+					},
+				],
+			});
+
+			const result = await registry.execute('meta-run', {}, { traceId: 'trace-1' });
+
+			expect(seen).toEqual(['meta-run']);
+			expect(result.metadata).toMatchObject({ traceId: 'trace-1', actorKind: 'test' });
+			expect(result.metadata?.executionTimeMs).toBeGreaterThanOrEqual(0);
+		});
+
+		it('validates the input of a defineCommand definition before its handler runs', async () => {
+			let ran = false;
+			const registry = createDirectTestRegistry([
+				defineCommand({
+					name: 'doc-create',
+					description: 'Create a document',
+					input: z.object({ title: z.string() }),
+					async handler(input) {
+						ran = true;
+						return success(input);
+					},
+				}),
+			]);
+
+			const result = await registry.execute('doc-create', { title: 3 });
+
+			expect(ran).toBe(false);
+			expect(result.error?.code).toBe('VALIDATION_ERROR');
+			expect(result.error?.suggestion).toBeTruthy();
+		});
+
+		it('routes the meta-tools through the MCP tool surface', async () => {
+			const registry = createDirectTestRegistry([createSuccessCommand('tool-run', 7)]);
+
+			const viaCall = await registry.execute('afd-call', { command: 'tool-run', input: {} });
+
+			expect(viaCall.success).toBe(true);
+			expect(viaCall.data).toBe(7);
+			expect(registry.listTools().map((tool) => tool.name)).toContain('afd-call');
+		});
+
+		it('keeps the MCP tool surface when a caller passes its own tools', async () => {
+			const options = { interface: 'mcp', tools: undefined } as unknown as Parameters<
+				typeof createDirectTestRegistry
+			>[1];
+			const registry = createDirectTestRegistry([createSuccessCommand('tool-run', 7)], options);
+
+			expect(registry.listTools().map((tool) => tool.name)).toContain('afd-call');
+			expect((await registry.execute('afd-call', { command: 'tool-run', input: {} })).data).toBe(7);
+		});
+
+		it('runs a batch through the afd-batch tool', async () => {
+			const registry = createDirectTestRegistry([
+				createSuccessCommand('one-run', 1),
+				createSuccessCommand('two-run', 2),
+			]);
+
+			const batch = (await registry.execute('afd-batch', {
+				commands: [
+					{ command: 'one-run', input: {} },
+					{ command: 'two-run', input: {} },
+				],
+			})) as unknown as { results: Array<{ result: { data?: unknown } }> };
+
+			expect(batch.results.map((entry) => entry.result.data)).toEqual([1, 2]);
+		});
 	});
 });

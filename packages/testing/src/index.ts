@@ -31,11 +31,13 @@ export { createMockServer, MockMcpServer, type MockServerOptions } from './mock-
 // Test helpers
 export {
 	type CommandTestResult,
+	createDirectTestRegistry,
 	createFailureCommand,
 	createMockCommand,
 	createSuccessCommand,
 	createTestContext,
 	createTestRegistry,
+	type DirectTestRegistryOptions,
 	type TestContext,
 	testCommand,
 	testCommandDefinition,

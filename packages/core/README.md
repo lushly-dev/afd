@@ -193,14 +193,23 @@ const createDocument: CommandDefinition<CreateDocInput, Document> = {
   }
 };
 
-// Register and execute
+// Register and list
 const registry = createCommandRegistry();
 registry.register(createDocument);
-
-const result = await registry.execute('document-create', { title: 'Test' });
+registry.listByExposure('mcp');
 ```
 
-The registry follows the same rules as the MCP server:
+`createCommandRegistry` is a catalog: register, look up and list commands by category, tag or
+exposure. Its `execute`, `executeBatch` and `executeStream` are **deprecated**: they run none of
+the server engine's steps (input validation, middleware, contexts, approval and result
+metadata), and skip the exposure check when the context names no interface, so a result
+can differ from what production returns. Run commands with `createDirectRegistry` from
+`@lushly-dev/afd-server` (or `@lushly-dev/afd-server/direct` in a browser), which runs the engine
+`createMcpServer` does; add `tools: createDirectToolSurface()` for the MCP tool surface, and run a
+batch with `execute('afd-batch', { commands })`. App-to-app calls go through
+`createAppCallRegistry(commands, { callGrant })`.
+
+Until they are removed, the deprecated methods keep these rules:
 
 - Pass `{ interface: 'mcp' }` (or `'cli'`, `'agent'`, `'palette'`) as the context to
   `execute`, `executeBatch` or `executeStream` and the command's `expose` options are
@@ -216,7 +225,7 @@ server uses them too.
 
 `executeStream()` does not stream incrementally: the command runs to completion, then its result is
 turned into chunks (one `data` chunk per array item, or one for any other value, then `complete`).
-`StreamableCommand` is metadata only. `registry.executeStream(name, input, { signal, timeout })`
+`StreamableCommand` is metadata only. The deprecated `registry.executeStream(name, input, { signal, timeout })`
 honors both options: `timeout` is a deadline for the whole stream, after which the command's
 signal aborts and the stream ends with a `STREAM_TIMEOUT` error chunk, even if the command ignores
 the signal.
