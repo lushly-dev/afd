@@ -358,6 +358,11 @@ assert.equal(types.ErrorCodes.NODE_NOT_FOUND, 'NODE_NOT_FOUND');
 assert.equal(typeof engine.resolveInheritance, 'function');
 assert.equal(typeof worker.buildOpenApiSpec, 'function');
 assert.equal(worker.resolveTokens, resolveTokens);
+for (const name of ['addToken', 'overrideToken', 'subtractToken', 'resetToken']) {
+	assert.equal(typeof root[name], 'function', 'root lacks ' + name);
+	assert.equal(worker[name], root[name]);
+	assert.equal(engine[name], root[name]);
+}
 
 const now = '2026-10-29T00:00:00.000Z';
 const db = worker.createMemoryDatabase();
@@ -632,7 +637,7 @@ import { analyzeCompliance, analyzeDeviations, analyzeHealth, analyzeTokenMatrix
 import { VioletRuntime, ThemeManager, type VioletConfig, type VioletHttpConfig, type VioletSourceConfig, type VioletTokenSource, type SourceToken, type Token } from '@lushly-dev/violet-runtime';
 export type NativeTypes = [${nativeTypes.map((name) => `Native.${name}`).join(', ')}];
 export type Contracts = [Types.Node, Types.OperationRecord, Types.ResolvedToken, Types.Constraint, Types.Webhook, Types.CheckSnapshot, Types.ErrorCode, Native.Database, Worker.Database, Engine.ResolutionScope];
-export const api = [Native.resolveTokens, Native.exportTokens, Native.createMemoryDatabase, Native.SQLiteDatabase, Native.PostgresDatabase, Native.transformerRegistry, Native.buildOpenApiSpec, Worker.exportTokens, Css.safeCssColor, Engine.resolveInheritance, Engine.matchesGlob, Engine.OverlayDatabase];
+export const api = [Native.resolveTokens, Native.exportTokens, Native.addToken, Worker.overrideToken, Engine.subtractToken, Engine.resetToken, Native.createMemoryDatabase, Native.SQLiteDatabase, Native.PostgresDatabase, Native.transformerRegistry, Native.buildOpenApiSpec, Worker.exportTokens, Css.safeCssColor, Engine.resolveInheritance, Engine.matchesGlob, Engine.OverlayDatabase];
 export const webhooks: [typeof WebhookDispatcher, DispatcherOptions?] = [WebhookDispatcher];
 export const keys: KeyStore = createMemoryKeyStore();
 export const seeds: SeedCheck = checkApiKeySeeds('[]');

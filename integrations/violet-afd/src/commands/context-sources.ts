@@ -37,3 +37,19 @@ export function contextId(context: Pick<CommandContext, 'random'>, length = ID_L
 	}
 	return id;
 }
+
+/**
+ * What a token change is stamped with: ids and the time drawn from the context, in the order the
+ * change records them, and its actor.
+ */
+export function mutationStamp(context: Pick<CommandContext, 'now' | 'random' | 'actor'>): {
+	id: () => string;
+	now: () => string;
+	actor: string | null;
+} {
+	return {
+		id: () => contextId(context),
+		now: () => contextNow(context),
+		actor: context.actor ?? null,
+	};
+}

@@ -26,6 +26,9 @@ export {
 // Native resolution and export
 export * from './tokens.js';
 
+// Token changes: add, override, subtract and reset (also in `@lushly-dev/violet-core/worker`)
+export * from './token-mutations.js';
+
 // Hosted API OpenAPI document (also in `@lushly-dev/violet-core/worker`)
 export * from './openapi/index.js';
 

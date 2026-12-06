@@ -6,13 +6,11 @@ import type { FlatToken } from './import/flatten.js';
  * from the package's entry points.
  */
 
-/** What to do about a value refused as unsafe */
-export const unsafeValueSuggestion =
-	"Give a plain value of the token's type (a colour, a length, a font list…) with no ';', braces, comments, '\\', '!' or url()";
-
-/** What to do about a token id refused as unsafe (#1957) */
-export const tokenIdSuggestion =
-	"Use non-empty dot-separated segments of letters, digits, '_' and '-' only (for example 'color.brand.primary'), avoiding '__proto__', 'constructor' and 'prototype'";
+/** What to do about a value refused as unsafe, and about a token id refused as unsafe (#1957) */
+export {
+	TOKEN_ID_SUGGESTION as tokenIdSuggestion,
+	UNSAFE_VALUE_SUGGESTION as unsafeValueSuggestion,
+} from '@lushly-dev/violet-core/engine';
 
 /** What an import already knows of a token id on the node it writes to */
 export interface KnownToken {
