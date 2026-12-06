@@ -48,7 +48,7 @@ The owner's answers of 2026-11-15.
 | Question | Decision | What it changes |
 |---|---|---|
 | Credit | Work reaching GitHub is credited to the owner as its main contributor; agents are listed as supporting (an email-free `Assisted-by:` trailer), never as author or co-author | `branch-push` refuses a commit whose author is not one of the owner's emails (`COMMIT_AUTHOR_NOT_OWNER`); `pr-merge` uses each repository's merge method (merge commits in AFD, which keep the original authors); G0 reads how GitHub credits an App's squash merge in Lushly, and rebase merging is enabled there only if it credits the App. Updated 2026-11-21, after G0 read it: a squash by the App credits the bot and a rebase merge keeps the commit's author, so by the owner's decision the gateway rebase-merges one commit he authored, in both repositories (AFD allows only squash merges since 2026-11-18, and its merge queue moves to rebase in [#1809](https://github.com/lushly-dev/afd/issues/1809)). Both repositories' `ci-ok` refuse agent authors and co-authors (afd#1250, lushly#2403) |
-| Sessions and `main` | Interactive sessions hand their branches to the lane through the gateway instead of merging them themselves; a documentation-only pull request may still merge directly | The `/session` route gains `branch-push` to `refs/factory/queue/<branch>` in G1, and the prepare-PR skills in both repositories default to handing off. The part of G5 that keeps `main` from moving under a running validation lands in G1; the rest of G5 is unchanged |
+| Sessions and `main` | Interactive sessions hand their branches to the lane through the gateway instead of merging them themselves; a documentation-only pull request may still merge directly | The `/session` route gains `branch-push` to `refs/factory/queue/<branch>` in G1, and the prepare-PR skills in both repositories default to handing off. The part of G5 that keeps `main` from moving under a running validation lands in G1; the rest of G5 is unchanged. In AFD this default was replaced on 2026-12-06: sessions land their own pull requests through GitHub's merge queue ([STATUS](STATUS.md#owner-decisions)); Lushly is unchanged |
 | Where the lane runs | The always-on machine, beside the gateway, instead of the laptop, which is not always on | `gateway-status` reports the lane (`lanes[] { repo, host, running, stale, queued, lastMergeAt, reportedAt, otherHosts[]? }`, one per repository), so a stopped lane is seen rather than stalling every handoff; the lane's validation checkouts need space on the gateway host's dev drive |
 | Other people | Nothing is set up for other people until there are other people; G4 stays the last milestone | G4's separate operating-system users are for the agents and validation on the owner's machines, not for other people, and need no second GitHub account |
 
@@ -491,7 +491,7 @@ must pass, the process it changes and its exit.
   - AFD: `AGENTS.md` (factory agents reach GitHub through the gateway, never `gh` writes);
     `triage-issues` (its `references/epics.md` files epics and attaches their parts through
     `issue-create` and `issue-set` on the foreman's and owner's routes, and keeps `gh` for a
-    session until G5); `prepare-pr` lane mode, the default for sessions; the factory's `run-fleet`; botcore's `factory` docs
+    session until G5); `prepare-pr` lane mode, the default for sessions until AFD replaced it on 2026-12-06 (Lushly keeps it); the factory's `run-fleet`; botcore's `factory` docs
     topic and catalog descriptions; the cell hook and its Codex equivalent; the MCP configuration
     that registers the gateway's routes.
   - Lushly: `AGENTS.md`'s "Claim an issue before starting it" line; `INIT.md`'s claiming section;
@@ -782,7 +782,7 @@ them, the cutover's start, a created issue referenced by step).
    Phase 4.
 4. **Sessions (G5).** Leave interactive sessions' writes other than claims on the owner's sign-in
    until G4 exits, or rank G5 earlier so that writes from his account are his alone sooner. Leaving it is recommended, since
-   the fleet is where agents write at volume. *Answered in part on 2026-11-15:* sessions hand off
+   the fleet is where agents write at volume. *Answered in part on 2026-11-15, and changed for AFD on 2026-12-06, when its sessions went back to GitHub's merge queue, so G5 there means a session route into the merge queue rather than into the lane:* sessions hand off
    to the lane from G1 ([Decisions](#decisions)); their other writes stay as recommended.
 5. **Webhooks.** Events by polling with conditional requests (recommended: no public endpoint), or
    GitHub webhooks through Tailscale Funnel on one path of the gateway host for faster events.
