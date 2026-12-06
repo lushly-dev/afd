@@ -124,14 +124,17 @@ easier for agents; never defer for scope, length or complexity.
    owner opens that unit's window, and holds it too while its parent is
    no unit's epic. With no epic yet, file one (type `Epic`, "Next major: <unit>")
    and record its number there in a pull request; never write `open`, which is the
-   owner's. Where it has a compatible half (add the replacement, deprecate the old),
-   file that half as its own planned issue, not `breaking`, and leave the removal
-   under the epic. On a track below 1.0 (Python `afd`, Botcore, the
-   Rust crate, afd-cpp) a break is a minor and needs no window (#4148): don't label
-   it. An npm unit below 1.0 still can: a manifest break on a 0.x prerelease line
-   (`0.3.0-preview.8`) needs a `major`. A unit with no fragments of its own
-   (`umbel-first-party`) has no window to hold it: give the issue `needs:decision`
-   for the owner instead.
+   owner's. Where it has a compatible half (add the replacement, deprecate the old,
+   or put a changed default behind an opt-in), file that half as its own planned
+   issue, not `breaking`, and leave the removal or the default's flip under the
+   epic. A `breaking` issue is `status:planned` with a profile, not `status:deferred`
+   (which would hide it once the window opens), and takes no per-major label
+   (`version:<n>`): its epic names the unit and the major. On a track below 1.0
+   (Python `afd`, Botcore, the Rust crate, afd-cpp) a break is a minor and needs no
+   window (#4148): don't label it. An npm unit below 1.0 still can: a manifest
+   break on a 0.x prerelease line (`0.3.0-preview.8`) needs a `major`. A unit with
+   no fragments of its own (`umbel-first-party`) has no window to hold it: give the
+   issue `needs:decision` for the owner instead.
 5. **Which execution profile?** Planned issues get exactly one. Score 0 to 2 each:
    scope and integration breadth; ambiguity and novelty; consequence and
    reversibility; oracle weakness (2 only when the central failure could escape

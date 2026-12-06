@@ -309,7 +309,8 @@
 	{
 		"name": "version:4",
 		"color": "B60205",
-		"description": "Breaking change held for the afd-npm 4.0.0 major; worked when its major window opens"
+		"description": "Breaking change held for the afd-npm 4.0.0 major; worked when its major window opens",
+		"legacy": true
 	},
 	{
 		"name": "dependencies",

@@ -79,7 +79,7 @@ These keep their own work; this review only cross-references them.
 
 - [#4204](https://github.com/lushly-dev/afd/issues/4204) cli: JSON success output for connect, status and validate (follow-up to #1751)
 
-- [#4265](https://github.com/lushly-dev/afd/issues/4265) cli: make the agent output and exit codes the default; version:4, deferred to the afd-npm 4.0.0 window
+- [#4265](https://github.com/lushly-dev/afd/issues/4265) cli: make the agent output and exit codes the default; `breaking` under #4446, held until afd-npm's 4.0.0 window opens
 
 - [#1752](https://github.com/lushly-dev/afd/issues/1752) client: a browser-safe McpClient on Streamable HTTP
 

@@ -3,6 +3,7 @@
 	"minimumGapDays": 56,
 	"units": {
 		"afd-npm": {
+			"epic": 4446,
 			"lastMajor": {
 				"version": "3.0.0",
 				"date": "2026-11-29"
