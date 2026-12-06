@@ -925,10 +925,13 @@ refused for the rate.
 - **A label change.** Adding one of the person's own labels to a message with
   `messages.modify` answered `200`, a read back showed it, and removing it left the message as it
   started. The token held both scopes; by Google's scope documentation `gmail.send` grants no
-  label access, so this rests on `gmail.modify`, though the run did not hold it alone.
+  label access, so this rests on `gmail.modify`, though the run did not hold it alone. Step D2's
+  Gmail run asked for it alone and changed labels and trashed by `batchModify`
+  ([9.2](#92-the-commands)).
 - **Trash by a batch label change.** `messages.batchModify` adding `TRASH` to one message answered
   `204`: Gmail added `TRASH`, removed `INBOX` and kept `CATEGORY_UPDATES`, its only other label;
-  the message had none of the person's own labels, so whether those survive was not seen. One more
+  the message had none of the person's own labels, so whether those survive was not seen (step
+  D2's run saw one survive: [9.2](#92-the-commands)). One more
   `batchModify`, removing `TRASH` and adding `INBOX` back, answered `204` and left the message as
   it started, so `messages.trash` and `messages.untrash` were not needed. Since the probe added
   `INBOX` back itself, whether removing `TRASH` alone restores it was not observed.
@@ -1932,9 +1935,10 @@ on the scripted API, with what step B0's write probe saw ([5.5](#55-gmail)):
   acts on one place of each message: its inbox's, or else the first the change would make; the
   others are reported unchanged. Two places moved into one label would be one place there, and an
   undo could put the message back in only one of them. The chosen place's label comes off; the
-  others stay. That Gmail keeps the person's own labels on a message it trashes is assumed, not
-  seen: step B0 trashed a message that had none ([5.5](#55-gmail)), and step D2's Gmail run checks
-  it.
+  others stay. That Gmail keeps the person's own labels on a message it trashes was seen by step
+  D2's Gmail run for one label on three messages the account sent itself: trashed, each kept it
+  ([the results](live-gmail-d2.results.json)); several of the person's labels on one message were
+  not tried. Step B0 had trashed a message that had none ([5.5](#55-gmail)).
 - **A message the target holds already** keeps that label, and its undo never takes it off: a copy
   onto it, or a trash of mail in the trash, is unchanged in every place, and a move onto it takes
   only the source's label off, as a move into All Mail, whose undo puts back only that label (from
@@ -2993,7 +2997,7 @@ file.
 | C2 | In two pull requests. First: screening classes, the person's decisions (an address the person adds as theirs among them) and agents' suggestions, and screening that waits until no message waits to be derived again ([7.2](#72-the-screening-class), [7.3](#73-the-persons-decisions)), with `mail-message-list`. Second: stream stories, by list id or else sender, with their exceptions and `mail-story-*` ([section 8](#8-stories)) |
 | C3 | Bursts, tried on the period the owner names. Built ([7.4](#74-bursts)): first contacts and bursts (migration 10), each burst a story in place of its queue entries and stream stories, flagged in `mail-status` with the known senders that wrote during it. Tried on the owner's iCloud mail ([the counts](live-icloud-c3.results.json)): one burst, in February 2022, of 75 messages from 4 new senders through 16 lists, one service's first day rather than a flood of strangers; so a burst also needs 10 new senders, which the owner agreed to, and finds none there ([the counts](live-icloud-c3-senders.results.json)); the flood the owner remembers from 2024 and 2025 was deleted, and the owner reports none on Gmail. Tested on made-up floods. Then rule 3 (migration 11): a junk or trash mailbox's history starts no later than when the engine first listed it |
 | D1 | Selections, the policy, proposals and their approval, operations and undo, on the doubles. In three pull requests. First: selections and the policy (migration 12), `mail-selection-create`, `mail-policy-show` and `mail-policy-set`. Second: the change commands at the provider within the policy, on the scripted IMAP server: operations and their batches (migration 13), `mail-operation-list`, `-show`, `-resume`, `-cancel` and `-undo`. Third: a change over the policy as a proposal (M28), `mail-operation-approve` and `-dismiss` (migration 14). Its scripted Gmail API's half ([#4177](https://github.com/lushly-dev/afd/issues/4177)): the same commands by label changes ([9.2](#92-the-commands)), and Gmail's 30 days of trash for undo ([9.3](#93-undo)). `mail-thread-snooze`, local like the drafts, moves to D3 |
-| D2 | The four remote commands on iCloud and Gmail. iCloud: the run on a 19-message mailbox the owner named ([9.3](#93-undo), [the counts](live-icloud-d2.results.json)), and a large run on the account's largest mailbox ([the counts](live-icloud-d2-large.results.json)), with what it found fixed: presence read by search or `FETCH`, an original confirmed by `FETCH` before its copy goes ([9.3](#93-undo)), and mail that leaves unreported found by the mailbox's count ([5.2](#52-imap)). Gmail: the sign-in asks for `gmail.modify` ([5.5](#55-gmail)), and the run on a label of 1 to 20 messages the owner names (`tests/live_gmail_changes.rs`), which checks the label and counts its messages by id before reading any, fixes the run's messages then, reads headers alone (`format=metadata`), compares every label of each message at the end, and checks that Gmail keeps the person's own labels on a message it trashes ([9.2](#92-the-commands)); not run yet. Its review found that Gmail's history may name a message without its labels: sync now reads them for such a message ([5.5](#55-gmail)) |
+| D2 | The four remote commands on iCloud and Gmail. iCloud: the run on a 19-message mailbox the owner named ([9.3](#93-undo), [the counts](live-icloud-d2.results.json)), and a large run on the account's largest mailbox ([the counts](live-icloud-d2-large.results.json)), with what it found fixed: presence read by search or `FETCH`, an original confirmed by `FETCH` before its copy goes ([9.3](#93-undo)), and mail that leaves unreported found by the mailbox's count ([5.2](#52-imap)). Gmail: the sign-in asks for `gmail.modify` ([5.5](#55-gmail)), and the run on a label of 1 to 20 messages of the person's own (`tests/live_gmail_changes.rs`), which checks the label and counts its messages by id before reading any, fixes the run's messages then, reads headers alone (`format=metadata`), compares every label of each message at the end, and checks that Gmail keeps the person's own labels on a message it trashes ([9.2](#92-the-commands)). It ran on the owner's account on 2026-12-06 on three messages the account sent itself, under a label made for the run: all 12 steps confirmed by sync, each trashed message kept the label, and each of the three ended with the labels and flags it started with ([the results](live-gmail-d2.results.json)). Its review found that Gmail's history may name a message without its labels: sync now reads them for such a message ([5.5](#55-gmail)) |
 | D3 | Drafts, send and unsubscribe at the terminal, and `mail-thread-snooze` |
 | E1 to E3 | Records; proposed stories; reply sets |
 
