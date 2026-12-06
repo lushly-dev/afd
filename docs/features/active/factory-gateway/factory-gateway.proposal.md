@@ -548,6 +548,32 @@ must pass, the process it changes and its exit.
 - **Exit:** a test cell that tries `gh issue edit`, `git push` or another cell's queue ref fails
   for lack of a credential, not because a hook refused it; a test branch whose tests try to read
   the lane's token finds none.
+- **Amendment proposed at Loam OS M1's exit, pending the owner's acceptance (2026-12-06,
+  [#2925](https://github.com/lushly-dev/afd/issues/2925)):** for AFD's lane, Loam OS meets part of
+  G4's validation half, not by a separate user: install, tests and coverage run in a machine, and
+  the push is hook-free. Regeneration during a merge, the rest of that half, stays below, and so
+  does Lushly's lane, which still validates in a slot.
+  - **How validation runs now.** The lane runs a branch's install, tests and coverage in a Loam OS
+    machine (`validate_in = "machine"`). In the machine no gateway token or `gh` sign-in is
+    readable. Only the branch's workspace, the machine's own build volume and the repository's
+    shared downloads cache are mounted, and the network goes only through the step's policy. The
+    shared downloads cache is writable by every machine of the repository until Loam OS M2.
+  - **How the push is kept hook-free.** The lane pushes the branch through the gateway with the
+    branch's hooks off, after checking the host's observed run and `main`'s `acceptRecord`.
+  - **The exit's second half is shown** by a planted branch in Loam OS's step 13 fleet run
+    ([its report](../loam-os/STATUS.md#2026-12-06-step-13s-report-the-exit-on-the-lane-host)). In a
+    machine, its tests tried to read the lane's tokens, the `gh` sign-in and files outside the
+    workspace, and to reach a host outside every policy, and got none of them. Its own pre-push
+    hook did not run on the lane host.
+  - **What remains under G4:**
+    - **Regeneration during a merge** (`regenerate`): it still runs branch-controlled code on the
+      lane host until Loam OS M3 or G4 closes it.
+    - **The agents' own users:** cells and the foreman still run where another class's gateway
+      token or the owner's `gh` sign-in can be read. That half stays until Loam OS M3.
+    - **G4's other builds:** cell tokens bound to the queue ref, retiring the read-only token and
+      the G1 hooks, and a gateway issue search in place of `gh issue list --search`.
+    - **The exit's first half:** a test cell failing `gh issue edit`, `git push` or another cell's
+      queue ref for lack of a credential.
 
 ### G5: sessions through the door
 
@@ -591,7 +617,7 @@ changes.
 | The App key leaks from the gateway host | The file is readable only by the service user; the gateway never returns an installation token; the App has no administration permission, so it cannot remove protection; `gateway-status` reports the key's age, and rotation is in the runbook |
 | A caller's token leaks | Tokens are per caller and revoked with the operator CLI; the route listens on the tailnet only; the write budget bounds the damage before anyone notices |
 | An agent is misled by text in an issue | Issue text arrives labelled content; cells have no write but their queue ref; the foreman has no merge or push (its `pr-dequeue` only stops a merge, at the head the gateway saw it read); the lane merges only a head it recorded as validated |
-| Code under validation reaches a credential | Until G4, a branch's tests run where the lane's token and the owner's sign-in are readable, as they do today; G4 runs validation as a user with neither |
+| Code under validation reaches a credential | Until G4, a branch's tests run where the lane's token and the owner's sign-in are readable, as they do today; G4 runs validation as a user with neither. With Loam OS's `validate_in = "machine"`, install, tests and coverage run in a machine with neither (G4's amendment, pending the owner's acceptance); regeneration during a merge still runs on the lane host |
 | A caller forges a claim by writing the marker comment | Only the bot's comments count, apart from the owner's own claims during the cutover; claims are written only by the gateway |
 | An agent bypasses the gateway with the owner's sign-in | G1 makes it harder (read-only token, hooks) and visible (`gateway-audit`); G4 removes the credential; G5 removes the ambiguity |
 | A secret is posted to a public issue | Every text field is checked against secret rules before any write (`SECRET_IN_BODY`); the journal keeps only allowlisted context |
