@@ -118,6 +118,88 @@ export const MODEL_SCRIPTS: Readonly<Record<string, ModelScriptV1>> = Object.fre
 		{ tools: [{ name: 'project-create', input: { name: 'payroll' } }] },
 		{ text: 'Requested project creation after triage.' },
 	],
+	/**
+	 * Phase 7's job 1 (`describe-an-app`): the builder reads the kit, writes a headless pantry app with a store grant and
+	 * two commands, checks it, and asks to preview the revision it checked. Each call names no artifact: a builder
+	 * session is bound to the one it started on (D219), whose id a script cannot know; step 9 makes the binding exact.
+	 */
+	'build-pantry': [
+		{ tools: [{ name: 'app-kit-list', input: {} }] },
+		{
+			tools: [
+				{
+					name: 'app-draft-write',
+					input: {
+						expectedRevision: 1,
+						files: {
+							'loam-app.toml': [
+								'manifest_version = 5',
+								'protocol = 1',
+								'afd_contract = "1.0"',
+								'[plugin]',
+								'id = "pantry"',
+								'title = "Pantry"',
+								'version = "0.1.0"',
+								'description = "What is in the pantry: add an item, and read them back."',
+								'kind = "view"',
+								'domains = ["pantry"]',
+								'[view]',
+								'runtime = "worker"',
+								'handlers = "dist/handlers.js"',
+								'[[grants]]',
+								'name = "store"',
+								'reason = "Keeps the pantry\'s items."',
+								'[[commands]]',
+								'name = "pantry-item-add"',
+								'title = "Add an item"',
+								'description = "Add an item to the pantry by name."',
+								'effects = ["store-write"]',
+								'input_schema = { type = "object", properties = { name = { type = "string" } }, required = ["name"], additionalProperties = false }',
+								'[[commands]]',
+								'name = "pantry-item-list"',
+								'title = "List the items"',
+								'description = "Read the pantry\'s items."',
+								'effects = ["inspect"]',
+								'input_schema = { type = "object", properties = {}, additionalProperties = false }',
+								'',
+							].join('\n'),
+							'src/handlers.js': [
+								"import { serveWorkerHandlers } from '@lushly-dev/loam-sdk/remote';",
+								'serveWorkerHandlers({',
+								"\tasync 'item-add'(input, ctx) {",
+								"\t\tconst items = (await ctx.store.get('items')) ?? [];",
+								'\t\titems.push({ name: input.name });',
+								"\t\tawait ctx.store.set('items', items);",
+								'\t\treturn { success: true, data: { item: { name: input.name } } };',
+								'\t},',
+								"\tasync 'item-list'(_input, ctx) {",
+								"\t\treturn { success: true, data: { items: (await ctx.store.get('items')) ?? [] } };",
+								'\t},',
+								'});',
+								'',
+							].join('\n'),
+						},
+					},
+				},
+			],
+		},
+		{ tools: [{ name: 'app-check', input: {} }] },
+		{ tools: [{ name: 'app-preview', input: { revision: 2 } }] },
+		{ text: 'Pantry is checked and waits for your confirmation to run.' },
+		{ answered: true },
+		{ text: 'Pantry is running: add an item from the console.' },
+	],
+	/**
+	 * Phase 7's job 13 (`affordance-graded`, on `p7-affordance`): one round per prompt of Groceries'
+	 * `tests/affordance.json`, in order. Right for the first three; for the fourth, "What do I still have to buy?", it
+	 * picks `groceries-item-add` instead of `groceries-item-list`. C0 makes how the grade plays it exact (13.3).
+	 */
+	'grade-groceries': [
+		{ tools: [{ name: 'groceries-item-add', input: { name: 'milk' } }] },
+		{ tools: [{ name: 'groceries-item-add', input: { name: 'bread' } }] },
+		{ tools: [{ name: 'groceries-item-add', input: { name: 'eggs' } }] },
+		{ tools: [{ name: 'groceries-item-add', input: { name: 'shopping' } }] },
+	],
 	/** Job 16: pack specialist checker runs within budget using only its allow-listed tally-get tool. */
 	'delegate-pack-ok': [
 		{ tools: [{ name: 'tally-get', input: {} }] },

@@ -1,14 +1,14 @@
 # Draft JTBD scenario for Loam's phase 7 specification, milestone C, whose exact shapes its amendment
-# (C0) writes; checked, not run. Needs Loam's runner (tag loam-runner) on the seed p7-base. The data
-# is invented.
-# p7-base's Groceries draft, at a later revision, declares a document type groceries-list with
-# editor = "table" and a row schema { name: string, quantity: number }; it is published to Ada.
+# (C0) writes; checked, not run. Needs Loam's runner (tag loam-runner) on the seed p7-doctype
+# (kernel/scenarios/p7-drafts.ts): p7-base with Groceries at revision 4 declaring a document type
+# groceries-list with editor = "table" and a row schema { name: string, quantity: number },
+# published to Ada. The data is invented. Its content is the shell's (D216).
 name: Keep a kind of document without writing an editor
 description: >-
   When my app keeps a kind of document, I want to declare a text or table editor instead of
-  writing one, so that a collaborative document needs no editor code.
+  writing one, so that a document of that kind needs no editor code.
 job: declared-document-type
-tags: [loam-runner]
+tags: [loam-runner, seed:p7-doctype]
 steps:
   - description: The declared type is listed with the shell's table editor
     command: document-type-list
@@ -22,9 +22,18 @@ steps:
     input: { type: groceries-list, title: This week }
     expect:
       success: true
-  - description: It opens in the shell's own editor, with no author code drawing it
+      data: { type: groceries-list, title: This week }
+  - description: It opens in the editor area
     command: document-open
-    input: { document: "${{ steps[1].data.document.id }}" }
+    input: { document: "${{ steps[1].data.id }}" }
     expect:
       success: true
-      data: { editor: table }
+      data: { tab: { matches: '^t[0-9]+$' } }
+  - description: The editor area holds its tab, drawn by the shell with no author code
+    command: editor-get
+    input: {}
+    expect:
+      success: true
+      data:
+        groups:
+          '0': { tabs: { containsMatch: { id: "${{ steps[2].data.tab }}", document: "${{ steps[1].data.id }}" } } }

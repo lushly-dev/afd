@@ -14,6 +14,8 @@ import { fileURLToPath } from 'node:url';
 import type { CommandResult } from '@lushly-dev/afd-core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { readDirectives } from '../scenarios/directives.js';
+import { MODEL_SCRIPTS } from '../scenarios/model-scripts.js';
+import { GROCERIES, P7_OWNER, P7_SEEDS } from '../scenarios/p7-drafts.js';
 import {
 	namesTagged,
 	readScenario,
@@ -33,6 +35,11 @@ const PHASE_4 = fileURLToPath(
 const PHASE_5 = fileURLToPath(
 	new URL('../../../docs/phases/5-copilot/scenarios/', import.meta.url)
 );
+const PHASE_7 = fileURLToPath(
+	new URL('../../../docs/phases/7-builder/scenarios/', import.meta.url)
+);
+const PHASE_7_B = `${PHASE_7}milestone-b/`;
+const PHASE_7_C = `${PHASE_7}milestone-c/`;
 
 /**
  * Phase 4's files, by the step that makes each runnable (its section 20). Step 1 built the settings core and
@@ -111,6 +118,51 @@ const RUNS: Readonly<Record<string, string>> = Object.freeze({
 	'run-list-share-stop': 'now',
 });
 
+/**
+ * Phase 7's files, by the step that makes each runnable (its section 20). Step 1 wrote the seeds' content
+ * (`kernel/scenarios/p7-drafts.ts`) and the scripts; nothing of the builder exists yet, so every file waits. A file
+ * moves to `'now'` in the step its row names, which registers its seed in `seeds.ts` if it is not there yet.
+ */
+const RUNS_7: Readonly<Record<string, string>> = Object.freeze({
+	// Step 6: worker apps, `app-preview`, `app-draft-log-list` and the `[copy: preview]` directive.
+	'draft-cannot-leave': 'step 6',
+	'draft-checked-before-run': 'step 6',
+	'draft-on-console': 'step 6',
+	// Step 8: versions, publish to self and usage.
+	'publish-to-self': 'step 8',
+	'usage-by-surface': 'step 8',
+	// Step 9: the builder profile, whose session plays `build-pantry`.
+	'describe-an-app': 'step 9',
+	// Step 10: export and import.
+	'export-and-import': 'step 10',
+});
+
+/**
+ * Milestone B's three (steps 11 to 13, after B0), on `p7-team` and its overlays, with the `[person: <name>]`
+ * directive: team publication and approval in step 11, install in 12, revocation in 13.
+ */
+const RUNS_7_B: Readonly<Record<string, string>> = Object.freeze({
+	'team-publish-approved': 'step 11',
+	'install-a-team-app': 'step 12',
+	'revoke-a-version': 'step 13',
+});
+
+/** Milestone C's three (steps 14 to 17, after C0). */
+const RUNS_7_C: Readonly<Record<string, string>> = Object.freeze({
+	'declared-document-type': 'step 15',
+	'automation-runs': 'step 16',
+	'affordance-graded': 'step 17',
+});
+
+/** Phase 7's milestone A slice (P7-A6): the files tagged `slice`. */
+const P7_SLICE_JOBS = [
+	'describe-an-app',
+	'draft-cannot-leave',
+	'draft-checked-before-run',
+	'draft-on-console',
+	'publish-to-self',
+];
+
 /** Milestone B's jobs, 10 to 17 (the specification's section 18): each file's run claims its exit row. */
 const MILESTONE_B_ROWS: Readonly<Record<string, string>> = Object.freeze({
 	'app-call-needs-grant': 'P5-B4: ',
@@ -184,6 +236,9 @@ for (const [phase, directory, runs, fallback, row] of [
 	['phase 3', PHASE_3, RUNS_3, 'p4-base', ''],
 	['phase 4', PHASE_4, RUNS_4, 'p4-base', 'P4-E16: '],
 	['phase 5', PHASE_5, RUNS, 'p5-base', ''],
+	['phase 7', PHASE_7, RUNS_7, 'p7-base', ''],
+	["phase 7's milestone B", PHASE_7_B, RUNS_7_B, 'p7-base', ''],
+	["phase 7's milestone C", PHASE_7_C, RUNS_7_C, 'p7-base', ''],
 ] as const) {
 	describe(`${row}Loam's runner: ${phase}'s scenarios`, () => {
 		it(`${row}knows every file, so none is left out by accident`, () => {
@@ -216,6 +271,131 @@ describe("P5-A1: Loam's runner: phase 5's slice", () => {
 	it('P5-A1: tags the nine jobs of milestone A slice, and runs each now', () => {
 		expect([...SLICE].sort()).toEqual(SLICE_JOBS);
 		expect(SLICE_JOBS.filter((name) => RUNS[name] !== 'now')).toEqual([]);
+	});
+});
+
+// Phase 7's step 1: every file is held to the step that builds its commands, on a seed whose content is written
+// (`p7-drafts.ts`), so none runs on a state written only in a comment (D222).
+describe("Loam's runner: phase 7's jobs and seeds", () => {
+	const files = [
+		...scenarioNames(PHASE_7).map((name) => [PHASE_7, name] as const),
+		...scenarioNames(PHASE_7_B).map((name) => [PHASE_7_B, name] as const),
+		...scenarioNames(PHASE_7_C).map((name) => [PHASE_7_C, name] as const),
+	];
+
+	it('holds the 13 jobs, each tagged loam-runner, on a seed phase 7 writes or one registered', () => {
+		expect(files).toHaveLength(13);
+		for (const [directory, name] of files) {
+			const scenario = readScenario(directory, `${name}.scenario.yaml`);
+			expect(scenario.job, name).toBe(name);
+			expect(scenario.tags, name).toContain('loam-runner');
+			const seed = seedOf(scenario, 'p7-base');
+			expect(P7_SEEDS[seed] ?? SEEDS[seed], `${name}: seed ${seed}`).toBeDefined();
+		}
+	});
+
+	it("tags milestone A's five slice jobs, and no later milestone's", () => {
+		expect(namesTagged(PHASE_7, 'slice')).toEqual(P7_SLICE_JOBS);
+		expect([...namesTagged(PHASE_7_B, 'slice'), ...namesTagged(PHASE_7_C, 'slice')]).toEqual([]);
+	});
+
+	it("registers each file's seed no later than the step that runs the file", () => {
+		const runs: Readonly<Record<string, string>> = { ...RUNS_7, ...RUNS_7_B, ...RUNS_7_C };
+		const step = (when: string) => Number(when.replace('step ', ''));
+		for (const [directory, name] of files) {
+			const seedName = seedOf(readScenario(directory, `${name}.scenario.yaml`), 'p7-base');
+			const seed = P7_SEEDS[seedName];
+			// A file that runs now runs on a registered seed, which the runner's own case shows.
+			if (!seed || SEEDS[seedName] || runs[name] === 'now') continue;
+			expect(step(seed.registeredBy), name).toBeLessThanOrEqual(step(runs[name] ?? ''));
+		}
+	});
+
+	it("plays build-pantry as describe-an-app's turn asserts: its calls in order, at the revisions it names", () => {
+		const turn = readScenario(PHASE_7, 'describe-an-app.scenario.yaml').steps.find(
+			(step) => step.command === 'copilot-message-send'
+		);
+		expect(JSON.stringify(turn?.input)).toContain('script:build-pantry');
+		const asserted =
+			(
+				turn?.expect as unknown as
+					| { data: { turn: { calls: Record<string, { command?: string }> } } }
+					| undefined
+			)?.data.turn.calls ?? {};
+		const calls = (MODEL_SCRIPTS['build-pantry'] ?? []).flatMap((round) =>
+			'tools' in round ? round.tools : []
+		);
+		expect(calls.map(({ name }) => name)).toEqual(
+			Object.values(asserted).flatMap(({ command }) => (command ? [command] : []))
+		);
+		// The write starts from app-create's revision 1, so the preview names the revision it made and checked.
+		expect(calls[1]?.input).toMatchObject({ expectedRevision: 1 });
+		expect(calls[3]?.input).toEqual({ revision: 2 });
+	});
+
+	it('waits with a reply before each answered mark, which is never played (ScriptRoundV1)', () => {
+		for (const [name, script] of Object.entries(MODEL_SCRIPTS))
+			script.forEach((round, index) => {
+				if ('answered' in round) expect(script[index - 1], name).toHaveProperty('text');
+			});
+	});
+
+	it("gives each seed's script and handlers to the file that needs them", () => {
+		for (const { scripts = [] } of Object.values(P7_SEEDS))
+			for (const script of scripts) expect(MODEL_SCRIPTS[script], script).toBeDefined();
+		// p7-events: item-add publishes the event automation-runs acknowledges, and returns its sequence number.
+		const events = P7_SEEDS['p7-events']?.drafts[0]?.files ?? {};
+		const handlers = events['src/handlers.js'] ?? '';
+		expect(handlers).not.toBe(GROCERIES.files['src/handlers.js']);
+		expect(handlers).toContain("ctx.events.publish('groceries.item-added'");
+		expect(handlers).toContain('event: published.data.seq');
+		expect(events['loam-app.toml']).toContain('name = "groceries.item-added"');
+		expect(events['loam-app.toml']).toContain('name = "events"');
+		// p7-affordance: four prompts, the last one's command the one grade-groceries misses.
+		const prompts = JSON.parse(
+			P7_SEEDS['p7-affordance']?.drafts[0]?.files['tests/affordance.json'] ?? '{}'
+		) as { prompts: Array<{ expect: string }> };
+		expect(prompts.prompts.map(({ expect: command }) => command)).toEqual([
+			'groceries-item-add',
+			'groceries-item-add',
+			'groceries-item-add',
+			'groceries-item-list',
+		]);
+	});
+
+	it('names, for each seed not yet registered, the step that registers it', () => {
+		for (const [name, seed] of Object.entries(P7_SEEDS)) {
+			if (SEEDS[name]) continue;
+			expect(seed.registeredBy, name).toMatch(/^step \d+$/);
+			expect(P7_SEEDS[seed.base] ?? SEEDS[seed.base], `${name}'s base`).toBeDefined();
+		}
+	});
+
+	it("seeds Groceries as the files say: Ada's, checked headless at revision 3, with its two commands", () => {
+		expect(P7_OWNER).toBe(P4_PERSON);
+		expect(GROCERIES).toMatchObject({
+			id: 'art_groceriesaaaaaaaaaaa',
+			instance: 'groceries',
+			revision: 3,
+			owner: P4_PERSON,
+			headless: true,
+		});
+		expect(GROCERIES.id).toMatch(/^art_[a-z2-7]{20}$/);
+		const manifest = GROCERIES.files['loam-app.toml'] ?? '';
+		// D212: the full version 5 manifest, with the description the core schema requires.
+		for (const line of [
+			'manifest_version = 5',
+			'id = "groceries"',
+			'kind = "view"',
+			'runtime = "worker"',
+			'handlers = "dist/handlers.js"',
+			'name = "store"',
+			'name = "groceries-item-add"',
+			'name = "groceries-item-list"',
+		])
+			expect(manifest).toContain(line);
+		expect(manifest).toMatch(/^description = ".+"$/m);
+		expect(Object.keys(GROCERIES.files).filter((path) => path.startsWith('dist/'))).toEqual([]);
 	});
 });
 
