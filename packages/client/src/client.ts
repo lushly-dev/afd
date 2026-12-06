@@ -87,9 +87,6 @@ type ResolvedConfig = Omit<
 > &
 	Pick<McpClientConfig, 'endpoint' | 'onElicitation' | 'authProvider' | 'fetch'> & { url: string };
 
-/** The `_meta` key of the active context (`spec/contexts.md`). */
-const CONTEXT_META_KEY = 'dev.afd/context';
-
 export type { ClientStreamOptions, RequestOptions } from './client-options.js';
 
 const SUPPORTED_TRANSPORTS: ReadonlySet<string> = new Set<McpTransportType>([
@@ -911,6 +908,10 @@ export class McpClient extends McpClientEventEmitter {
 		args?: Record<string, unknown>,
 		options?: StreamOptions
 	): AsyncGenerator<StreamChunk<T>, void, unknown>;
+	/**
+	 * Stream a command with `_meta` values (`meta`) and up-front confirmations (`confirm`); see
+	 * {@link ClientStreamOptions}.
+	 */
 	stream<T = unknown>(
 		name: string,
 		args?: Record<string, unknown>,
@@ -927,20 +928,6 @@ export class McpClient extends McpClientEventEmitter {
 					code: 'NOT_CONNECTED',
 					message: 'The client is not connected',
 					suggestion: 'Call connect() before stream()',
-					retryable: false,
-				},
-				0
-			);
-			return;
-		}
-
-		if (options?.meta && Object.hasOwn(options.meta, CONTEXT_META_KEY)) {
-			yield streamErrorChunk(
-				{
-					code: 'INVALID_INPUT',
-					message: `stream() cannot set _meta["${CONTEXT_META_KEY}"]: /stream takes its context only from an MCP session`,
-					suggestion:
-						'Stream on the sse or http transport after afd-context-enter, whose session /stream runs in, or use call() with this meta',
 					retryable: false,
 				},
 				0
@@ -1037,6 +1024,10 @@ export class McpClient extends McpClientEventEmitter {
 		callbacks: StreamCallbacks<T>,
 		options?: StreamOptions
 	): Promise<void>;
+	/**
+	 * Stream a command with callbacks, `_meta` values (`meta`) and up-front confirmations
+	 * (`confirm`); see {@link ClientStreamOptions}.
+	 */
 	streamWithCallbacks<T = unknown>(
 		name: string,
 		args: Record<string, unknown> | undefined,

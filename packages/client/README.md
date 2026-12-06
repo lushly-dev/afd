@@ -246,8 +246,8 @@ always a `complete` or `error` chunk. The client makes the error chunk itself wh
 On the deprecated `sse` and `http` transports a stream runs in the client's MCP session: it
 sends the `Mcp-Session-Id` from `initialize`, so it sees the active context entered with
 `afd-context-enter`, like `call()`. The `streamable-http` transport has no session, so its
-streams run with no active context. If the server has
-expired the session (HTTP 404), the client starts a new session and retries the stream once.
+streams run in the context their `meta` names, if any (below). If the server has expired the
+session (HTTP 404), the client starts a new session and retries the stream once.
 
 `options.meta` sends `_meta` values, such as a declared context field, as the body's `_meta`
 member, and `options.confirm` names the commands whose confirmation the caller gives up front, sent
@@ -260,13 +260,12 @@ client.stream('notes-purge', {}, {
 });
 ```
 
-`/stream` takes its context only from an MCP session, which an AFD server keeps on the `sse` and
-`http` transports (`/message`), and ignores `dev.afd/context` in `_meta`. So `meta` may not carry
-that key: `stream()` answers `INVALID_INPUT` instead of sending a context the server would drop. On
-the default `streamable-http` transport a stream runs with no active context until
-[#4184](https://github.com/lushly-dev/afd/issues/4184) settles how `/stream` takes one without a
-session. With
-`transport: 'direct'`, `meta` and `confirm` are refused the same way.
+`meta` may name the active context, `dev.afd/context`. Without an MCP session, as on the default
+`streamable-http` transport, `/stream` runs that one stream in it
+([#4184](https://github.com/lushly-dev/afd/issues/4184), `spec/contexts.md`). On the `sse` and
+`http` transports `stream()` always sends the session, so the server ignores that key and uses
+the session's context, or none if no context was entered. With `transport: 'direct'`,
+`stream()` refuses `meta` and `confirm` with `INVALID_INPUT` rather than dropping them.
 
 ## Configuration
 

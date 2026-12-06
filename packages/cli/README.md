@@ -393,7 +393,8 @@ comparison.
 | `-f, --format <format>` | Output format (json, text). Default: text, or `AFD_FORMAT` ([Output Formats](#output-formats)) |
 | `--no-progress` | Hide progress updates |
 | `-H, --header <header>` | Request header `"Name: value"`, repeatable |
-| `--meta <key=value>` | Send a `_meta` value in the stream's body, repeatable. `/stream` takes its context only from an MCP session and ignores `dev.afd/context` in `_meta`, so that key is refused (#4184) |
+| `--meta <key=value>` | Send a `_meta` value in the stream's body, repeatable, such as a declared context field (`--meta dev.example/tenant=acme`); the value is parsed as JSON when it can be |
+| `--context <name>` | Run this stream in this context (`_meta["dev.afd/context"]`); `/stream` takes it when the stream has no MCP session (#4184) |
 | `--confirm <command>` | Confirm this command up front (the `Afd-Confirm` header), repeatable; `/stream` cannot ask |
 
 ### validate

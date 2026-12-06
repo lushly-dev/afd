@@ -8,7 +8,7 @@ import type { StreamChunk } from '@lushly-dev/afd-core';
 import { isCompleteChunk, isDataChunk, isErrorChunk, isProgressChunk } from '@lushly-dev/afd-core';
 import chalk from 'chalk';
 import type { Command } from 'commander';
-import { describeArgsError, parseMetaFlags, parseToolArgs } from '../args.js';
+import { CONTEXT_META_KEY, describeArgsError, parseMetaFlags, parseToolArgs } from '../args.js';
 import { type ConnectFlags, requireClient } from '../connection.js';
 import {
 	exitCodeFor,
@@ -22,13 +22,14 @@ import {
 	printError,
 } from '../output.js';
 import { terminalText } from '../terminal.js';
-import { collectValues, formatOption, headerOption, metaOption } from './options.js';
+import { collectValues, contextOption, formatOption, headerOption, metaOption } from './options.js';
 
 interface StreamOptions extends ConnectFlags {
 	timeout: string;
 	format: OutputFormat;
 	progress: boolean;
 	meta?: string[];
+	context?: string;
 	confirm?: string[];
 }
 
@@ -46,6 +47,7 @@ export function registerStreamCommand(program: Command): void {
 		.option('--no-progress', 'Hide progress updates')
 		.addOption(headerOption())
 		.addOption(metaOption())
+		.addOption(contextOption())
 		.option(
 			'--confirm <command>',
 			'Confirm this command up front (sent as the Afd-Confirm header), repeatable; /stream cannot ask',
@@ -65,12 +67,15 @@ export function registerStreamCommand(program: Command): void {
 			}
 			let meta: Record<string, unknown> | undefined;
 			try {
-				meta = parseMetaFlags(options.meta, undefined);
+				meta = parseMetaFlags(options.meta, options.context);
 			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
 				return exitWithUsageError(
-					error instanceof Error ? error.message : String(error),
+					message,
 					options.format,
-					'Pass each --meta as key=value, once per key'
+					message === `--context and --meta ${CONTEXT_META_KEY} disagree`
+						? 'Give the context once: drop the --meta dev.afd/context entry, or make it match --context'
+						: 'Pass each --meta as key=value, once per key, and --context with a context name'
 				);
 			}
 

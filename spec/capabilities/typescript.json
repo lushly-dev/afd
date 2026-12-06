@@ -839,7 +839,7 @@
 		},
 		"tooling.client-request-meta": {
 			"status": "partial",
-			"note": "`RequestOptions.meta` sends `_meta` on `callTool()` and `call()`; no `meta` or `idempotencyKey` on `batch()`/`pipe()`, and no `authProvider`, `stream()` `meta` or `confirm`, or CLI `--meta`/`--context` yet ([#1749](https://github.com/lushly-dev/afd/issues/1749))",
+			"note": "`RequestOptions.meta` sends `_meta` on `callTool()` and `call()`, `stream()` takes `meta` (including `dev.afd/context`, [#4184](https://github.com/lushly-dev/afd/issues/4184)) and `confirm`, the client takes an `authProvider`, and the CLI's `call` and `stream` take `--meta` and `--context` ([#1749](https://github.com/lushly-dev/afd/issues/1749)); no `meta` or `idempotencyKey` on `batch()`/`pipe()` yet",
 			"evidence": ["packages/client/src/client.ts"]
 		},
 		"tooling.browser-transport": {

@@ -1267,6 +1267,35 @@ describe('afd CLI request _meta against a real server', { timeout: 180_000 }, ()
 		]);
 		expectExit(conflicting, 2);
 		expect(conflicting.stderr).toContain('disagree');
+
+		const conflictingStream = await runCli([
+			'stream',
+			'note-read',
+			'--context',
+			'reading',
+			'--meta',
+			'dev.afd/context=writing',
+		]);
+		expectExit(conflictingStream, 2);
+		expect(conflictingStream.stderr).toContain('disagree');
+
+		const conflictingStreamJson = await runCli([
+			'stream',
+			'note-read',
+			'--context',
+			'reading',
+			'--meta',
+			'dev.afd/context=writing',
+			'-f',
+			'json',
+		]);
+		expectExit(conflictingStreamJson, 2);
+		expect(JSON.parse(conflictingStreamJson.stdout)).toMatchObject({
+			error: {
+				code: 'INVALID_COMMAND_ARGS',
+				suggestion: expect.stringContaining('make it match --context'),
+			},
+		});
 		expect(tenants).toEqual([]);
 	});
 
@@ -1316,7 +1345,7 @@ describe('afd CLI request _meta against a real server', { timeout: 180_000 }, ()
 		});
 	});
 
-	it('stream --meta reaches /stream in the body _meta', async () => {
+	it('stream --meta and --context reach /stream in the body _meta', async () => {
 		expectExit(await runCli(['connect', metaUrl]), 0);
 
 		const read = await runCli(['stream', 'note-read', ...tenant, '-f', 'json']);
@@ -1327,18 +1356,33 @@ describe('afd CLI request _meta against a real server', { timeout: 180_000 }, ()
 		]);
 		expect(tenants).toEqual(['acme']);
 
-		// /stream runs in the session's context, so the client refuses a context in _meta.
-		const context = await runCli([
+		// Without a session, /stream applies the context named in _meta to this one stream (#4184).
+		const inContext = await runCli([
 			'stream',
-			'note-write',
+			'note-read',
 			...tenant,
 			'--meta',
 			'dev.afd/context=reading',
 			'-f',
 			'json',
 		]);
-		expectExit(context, 1);
-		expect(lastChunk(context)).toMatchObject({ type: 'error', error: { code: 'INVALID_INPUT' } });
+		expectExit(inContext, 0);
+		expect(lastChunk(inContext)).toMatchObject({ type: 'complete' });
+
+		const outOfContext = await runCli([
+			'stream',
+			'note-write',
+			...tenant,
+			'--context',
+			'reading',
+			'-f',
+			'json',
+		]);
+		expectExit(outOfContext, 1);
+		expect(lastChunk(outOfContext)).toMatchObject({
+			type: 'error',
+			error: { code: 'COMMAND_NOT_IN_CONTEXT' },
+		});
 	});
 
 	it("McpClient.stream() runs in the session's context on the http transport", async () => {
@@ -1360,6 +1404,17 @@ describe('afd CLI request _meta against a real server', { timeout: 180_000 }, ()
 			};
 			expect((await collect('note-read')).at(-1)?.type).toBe('complete');
 			expect((await collect('note-write')).at(-1)).toMatchObject({
+				type: 'error',
+				error: { code: 'COMMAND_NOT_IN_CONTEXT' },
+			});
+
+			// The session's context wins: a context named in _meta does not override it (#4184).
+			const overridden: Array<{ type: string; error?: { code: string } }> = [];
+			const writing = { ...meta, 'dev.afd/context': 'writing' };
+			for await (const chunk of client.stream('note-write', {}, { meta: writing })) {
+				overridden.push(chunk);
+			}
+			expect(overridden.at(-1)).toMatchObject({
 				type: 'error',
 				error: { code: 'COMMAND_NOT_IN_CONTEXT' },
 			});

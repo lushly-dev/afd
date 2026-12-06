@@ -242,16 +242,19 @@ describe('stream() meta, confirm and auth', () => {
 		]);
 	});
 
-	it("refuses _meta['dev.afd/context'], since /stream runs in the session's context", async () => {
+	it("sends _meta['dev.afd/context'], which /stream applies without a session (#4184)", async () => {
 		const server = await authServer({ token: 'k' });
 		const mcp = client(server.url, { authProvider: { token: async () => 'k' } });
 		await mcp.connect();
 		const chunks = await collect(
-			mcp.stream('echo-run', {}, { meta: { 'dev.afd/context': 'reading' } })
+			mcp.stream('echo-run', { text: 'hi' }, { meta: { 'dev.afd/context': 'reading' } })
 		);
-		expect(chunks).toHaveLength(1);
-		expect(chunks[0]?.type === 'error' && chunks[0].error.code).toBe('INVALID_INPUT');
-		expect(server.streams).toHaveLength(0);
+		expect(chunks.at(-1)?.type).toBe('complete');
+		expect(server.streams).toHaveLength(1);
+		expect(server.streams[0]?.body).toEqual({
+			text: 'hi',
+			_meta: { 'dev.afd/context': 'reading' },
+		});
 	});
 
 	it('sends the input alone when no meta is given', async () => {

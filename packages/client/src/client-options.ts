@@ -32,9 +32,10 @@ export interface ClientStreamOptions extends StreamOptions {
 	/**
 	 * `_meta` values for the stream, keyed by `_meta` key, such as a declared context field or
 	 * `dev.afd/outputBudget`. Over HTTP they are sent as the body's `_meta` member;
-	 * `transport: 'direct'` does not take them. `/stream` takes its context only from an MCP
-	 * session (the `sse` and `http` transports, after `afd-context-enter`) and ignores
-	 * `dev.afd/context` in `_meta`, so that key is refused here rather than silently dropped (#4184).
+	 * `transport: 'direct'` does not take them. `dev.afd/context` names the active context for this
+	 * one stream when it runs without an MCP session, as on the default `streamable-http`
+	 * transport. On `sse` and `http` the stream always carries the session, so the server ignores
+	 * the key and uses the session's context, if one was entered (`spec/contexts.md`, #4184).
 	 */
 	meta?: Record<string, unknown>;
 	/**
