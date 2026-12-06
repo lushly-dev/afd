@@ -628,7 +628,7 @@ import { createMemoryKeyStore, type KeyStore } from '@lushly-dev/violet-core/key
 import { checkApiKeySeeds, type SeedCheck } from '@lushly-dev/violet-core/keys/seeds';
 import type * as Types from '@lushly-dev/violet-core/types';
 import * as Engine from '@lushly-dev/violet-core/engine';
-import { analyzeHealth, analyzeViolations, NodeNotFoundError, type AnalysisScope, type HealthReport, type ViolationsReport } from '@lushly-dev/violet-core/analysis';
+import { analyzeDeviations, analyzeHealth, analyzeViolations, checkInterface, resolveNodeTokens, NodeNotFoundError, type AnalysisScope, type DeviationsReport, type HealthReport, type InterfaceCheckReport, type ResolvedNodeTokens, type ViolationsReport } from '@lushly-dev/violet-core/analysis';
 import { VioletRuntime, ThemeManager, type VioletConfig, type VioletHttpConfig, type VioletSourceConfig, type VioletTokenSource, type SourceToken, type Token } from '@lushly-dev/violet-runtime';
 export type NativeTypes = [${nativeTypes.map((name) => `Native.${name}`).join(', ')}];
 export type Contracts = [Types.Node, Types.OperationRecord, Types.ResolvedToken, Types.Constraint, Types.Webhook, Types.CheckSnapshot, Types.ErrorCode, Native.Database, Worker.Database, Engine.ResolutionScope];
@@ -637,6 +637,7 @@ export const webhooks: [typeof WebhookDispatcher, DispatcherOptions?] = [Webhook
 export const keys: KeyStore = createMemoryKeyStore();
 export const seeds: SeedCheck = checkApiKeySeeds('[]');
 export const analysis: [(scope: AnalysisScope) => Promise<HealthReport>, (scope: AnalysisScope) => Promise<ViolationsReport>, typeof NodeNotFoundError] = [analyzeHealth, analyzeViolations, NodeNotFoundError];
+export const resolution: [(scope: AnalysisScope, input: { nodeId: string }) => Promise<ResolvedNodeTokens>, (scope: AnalysisScope, input: { nodeId: string }) => Promise<DeviationsReport>, (scope: AnalysisScope, input: { interface: { contractVersion: number; tokens: Record<string, { type?: string }> } }) => Promise<InterfaceCheckReport>] = [resolveNodeTokens, analyzeDeviations, checkInterface];
 export const runtime: [typeof VioletRuntime, typeof ThemeManager, VioletConfig?, Token?] = [VioletRuntime, ThemeManager];
 export const preloaded: VioletSourceConfig = { nodeId: 'brand-dark', source: { tokens: [{ id: 'color.text', value: '#fff' }] satisfies SourceToken[] } };
 export const http: VioletHttpConfig = { nodeId: 'brand-dark', apiUrl: 'https://violet.example.com', apiKey: 'key' };
