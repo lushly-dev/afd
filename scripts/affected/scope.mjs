@@ -66,6 +66,7 @@ export const EXTRA_INPUTS = [
 		'scripts/check-coverage-ratchets.mjs',
 		'scripts/report-coverage-measures.mjs',
 		'scripts/discovery-parsers.mjs',
+		'scripts/shell-commands.mjs',
 	].map((prefix) => ({
 		prefix,
 		packages: [

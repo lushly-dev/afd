@@ -53,7 +53,6 @@ import {
 	CONFIG_NAMES,
 	CPP_TEST_FILE,
 	dirOf,
-	expandShellBlock,
 	extractLefthookCommands,
 	extractQuotedString,
 	extractWorkflowCommands,
@@ -76,10 +75,18 @@ import {
 	readText,
 	resolveRelativeJsFile,
 	splitTopLevel,
-	tokenizeShell,
 	UV_VALUE_FLAGS,
 	under,
 } from './discovery-parsers.mjs';
+import {
+	expandShellBlock,
+	launchedScript,
+	NODE_VALUE_FLAGS,
+	PYTHON,
+	stripCommandPrefixes,
+	subshellGroups,
+	tokenizeShell,
+} from './shell-commands.mjs';
 
 export {
 	globToRegExp,
@@ -372,47 +379,55 @@ function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists
 		}
 	};
 
+	// A runner counts as invoked only where a command starts its script: as the command itself or
+	// as the script a launcher starts, never because a token merely names it (`echo run.mjs`, #4252).
+	// A path is read from the command's directory; only after `cd $VAR`, which leaves it unknown,
+	// is it also read from the root.
+	let cwdUnknown = false;
+	const creditRunner = (tok, cwd) => {
+		if (!tok || tok.includes('$')) return;
+		for (const cand of cwdUnknown ? [joinPosix(cwd, tok), gitPath(tok)] : [joinPosix(cwd, tok)]) {
+			if (customRunnerScripts.has(cand)) invokedCustomRunners.add(cand);
+		}
+	};
+	const isFileAt = (cwd) => (tok) => listedSet.has(joinPosix(cwd, tok));
+
 	function interpretShell(block, initialCwd) {
 		let cwd = initialCwd;
+		const outerUnknown = cwdUnknown;
+		// A subshell's `cd` ends with it: `(cd pkg && node a.mjs); node run.mjs` runs from here.
+		const saved = [];
 		for (const segment of expandShellBlock(block)) {
-			const tokens = tokenizeShell(segment);
-			if (tokens.length === 0) continue;
-			for (const tok of tokens) {
-				const rel = joinPosix(cwd, tok);
-				const rootRel = gitPath(tok);
-				if (customRunnerScripts.has(rel)) invokedCustomRunners.add(rel);
-				if (customRunnerScripts.has(rootRel)) invokedCustomRunners.add(rootRel);
-			}
-			let idx = 0;
-			while (
-				idx < tokens.length &&
-				(/^[A-Za-z_]\w*=/.test(tokens[idx]) ||
-					['dbus-run-session', 'xvfb-run', '--', '-a', 'npx', 'exec'].includes(tokens[idx]))
-			) {
-				idx += 1;
-			}
-			const args = tokens.slice(idx);
-			if (args.length === 0) continue;
-			const cmd = args[0];
-			if (cmd === 'cd' && args[1] && !args[1].includes('$')) cwd = joinPosix(cwd, args[1]);
-			else if (cmd === 'lefthook' && args[1] === 'run' && args[2]) activateLefthookSection(args[2]);
-			else if (cmd === 'pnpm' || cmd === 'npm' || cmd === 'yarn') parsePackageManager(args, cwd);
-			else if (cmd === 'node') parseNode(args.slice(1), cwd);
-			else if (cmd === 'vitest') parseVitest(args.slice(1), cwd);
-			else if (cmd === 'playwright') parsePlaywright(args.slice(1), cwd);
-			else if (cmd === 'jest') parseJest(args.slice(1), cwd);
-			else if (['uv', 'pytest', 'python', 'python3'].includes(cmd)) parsePython(args, cwd);
-			else if (cmd === 'cargo') parseCargo(args.slice(1), cwd);
-			else if (cmd === 'ctest') parseCtest(args.slice(1), cwd);
+			const group = subshellGroups(tokenizeShell(segment), saved.length);
+			for (let k = 0; k < group.opens; k++) saved.push([cwd, cwdUnknown]);
+			const args = stripCommandPrefixes(group.tokens);
+			if (args[0] === 'cd' && args[1]) {
+				if (args[1].includes('$')) cwdUnknown = true;
+				else cwd = joinPosix(cwd, args[1]);
+			} else if (args.length > 0) dispatchCommand(args, cwd);
+			for (let k = 0; k < group.closes; k++) [cwd, cwdUnknown] = saved.pop();
 		}
+		cwdUnknown = outerUnknown;
 	}
 
-	function dispatchJsRunner(rest, dirs) {
-		for (const tDir of dirs) {
-			if (rest[0] === 'vitest') parseVitest(rest.slice(1), tDir);
-			else if (rest[0] === 'playwright') parsePlaywright(rest.slice(1), tDir);
-			else if (rest[0] === 'jest') parseJest(rest.slice(1), tDir);
-		}
+	function dispatchCommand(args, cwd) {
+		const cmd = args[0];
+		creditRunner(cmd, cwd);
+		if (cmd === 'node') parseNode(args.slice(1), cwd);
+		else if (
+			['bash', 'sh', 'zsh', 'dash', 'tsx', 'ts-node', 'bun', 'deno', 'source', '.'].includes(cmd)
+		) {
+			const started = launchedScript(args, isFileAt(cwd));
+			if (started?.code !== undefined) interpretShell(started.code, cwd);
+			else if (started) creditRunner(started.script, cwd);
+		} else if (cmd === 'lefthook' && args[1] === 'run' && args[2]) activateLefthookSection(args[2]);
+		else if (cmd === 'pnpm' || cmd === 'npm' || cmd === 'yarn') parsePackageManager(args, cwd);
+		else if (cmd === 'vitest') parseVitest(args.slice(1), cwd);
+		else if (cmd === 'playwright') parsePlaywright(args.slice(1), cwd);
+		else if (cmd === 'jest') parseJest(args.slice(1), cwd);
+		else if (cmd === 'uv' || cmd === 'pytest' || PYTHON.test(cmd)) parsePython(args, cwd);
+		else if (cmd === 'cargo') parseCargo(args.slice(1), cwd);
+		else if (cmd === 'ctest') parseCtest(args.slice(1), cwd);
 	}
 
 	function parsePackageManager(args, cwd) {
@@ -441,7 +456,7 @@ function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists
 			} else if (a === '-r' || a === '--recursive') {
 				recursive = true;
 				i += 1;
-			} else if (a === 'exec') {
+			} else if (a === 'exec' || a === 'dlx') {
 				isExec = true;
 				i += 1;
 				break;
@@ -455,7 +470,10 @@ function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists
 		if (rest.length === 0) return;
 		const targetPkgs = filters.length > 0 ? selectPackagesByFilter(filters) : [];
 		if (isExec) {
-			dispatchJsRunner(rest, filters.length > 0 ? targetPkgs.map((p) => p.dir) : [dir]);
+			const nested = stripCommandPrefixes(rest);
+			if (nested.length === 0) return;
+			for (const d of filters.length > 0 ? targetPkgs.map((p) => p.dir) : [dir])
+				dispatchCommand(nested, d);
 			return;
 		}
 		const scriptName = rest[0];
@@ -463,40 +481,43 @@ function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists
 			activateWorkspaceScript(scriptName);
 			return;
 		}
-		const isDirectBin =
-			pm === 'pnpm' &&
-			(scriptName === 'vitest' || scriptName === 'playwright' || scriptName === 'jest');
+		// `pnpm <bin>` and `yarn <bin>` run a binary when no package script has that name.
+		const runBin = (d) => {
+			if (pm === 'pnpm' || pm === 'yarn') dispatchCommand(stripCommandPrefixes(rest), d);
+		};
 		if (filters.length > 0) {
 			for (const pkg of targetPkgs) {
 				if (pkg.scripts[scriptName]) activatePackageScript(pkg, scriptName);
-				else if (isDirectBin) dispatchJsRunner(rest, [pkg.dir]);
+				else runBin(pkg.dir);
 			}
 			return;
 		}
 		const pkg = byDir.get(dir);
 		if (pkg?.scripts[scriptName]) activatePackageScript(pkg, scriptName);
-		else if (isDirectBin) dispatchJsRunner(rest, [dir]);
+		else runBin(dir);
 	}
 
 	function parseNode(args, cwd) {
-		let isNodeTest = false;
-		const positionals = [];
-		for (let i = 0; i < args.length; i++) {
-			if (args[i] === '--test') isNodeTest = true;
-			else if (['--test-reporter', '-e', '--eval'].includes(args[i])) i += 1;
-			else if (!args[i].startsWith('-')) positionals.push(args[i]);
-		}
-		if (isNodeTest) {
+		const started = launchedScript(['node', ...args], isFileAt(cwd));
+		if (started?.test) {
+			const positionals = [];
+			for (let i = 0; i < args.length; i++) {
+				if (args[i] === '--test') continue;
+				if (NODE_VALUE_FLAGS.has(args[i])) i += 1;
+				else if (!args[i].startsWith('-')) positionals.push(args[i]);
+			}
 			const targets = positionals.map(gitPath);
 			const key = `${cwd}|${targets.join(',')}`;
 			if (!activeNodeTests.has(key)) activeNodeTests.set(key, { cwd, targets });
 			return;
 		}
-		if (positionals.length === 0) return;
-		const scriptPath = joinPosix(cwd, positionals[0]);
+		if (!started) return;
+		creditRunner(started.script, cwd);
+		const scriptPath = joinPosix(cwd, started.script);
+		const argv = args.slice(started.index);
 		if (
 			scriptPath === 'scripts/affected.mjs' &&
-			((positionals[1] === 'run' && positionals[2] === 'test') || positionals[1] === 'check')
+			((argv[0] === 'run' && argv[1] === 'test') || argv[0] === 'check')
 		) {
 			activateWorkspaceScript('test');
 			return;
@@ -565,15 +586,19 @@ function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists
 				i += 1;
 			}
 		}
-		if (args[i] === 'python' || args[i] === 'python3') {
+		if (PYTHON.test(args[i] ?? '')) {
 			if (args[i + 1] === '-m' && args[i + 2] === 'pytest') i += 3;
 			else {
-				const script = args[i + 1] ? joinPosix(runCwd, args[i + 1]) : '';
-				if (customRunnerScripts.has(script)) invokedCustomRunners.add(script);
+				const started = launchedScript(args.slice(i));
+				if (started) creditRunner(started.script, runCwd);
 				return;
 			}
 		} else if (args[i] === 'pytest') i += 1;
-		else return;
+		else {
+			// `uv run` starts its command (`uv run bash s.sh`, `uv run node s.mjs`) or a script itself.
+			if (args[0] === 'uv' && args[i]) dispatchCommand(args.slice(i), runCwd);
+			return;
+		}
 
 		const paths = [];
 		const ignores = [];
