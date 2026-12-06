@@ -6,7 +6,7 @@ import {
 } from '@lushly-dev/violet-core/analysis';
 import type { z } from 'zod';
 import { type CommandResult, success } from '../../types/command-result.js';
-import { analysisFailure, collectRefs, resolveBoundScope } from '../node-scope.js';
+import { analysisFailure, collectRefs, coreScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
@@ -21,7 +21,7 @@ async function handler(rawInput: Input, context: CommandContext): Promise<Comman
 	const bound = await resolveBoundScope(context);
 	let report: Output;
 	try {
-		report = await analyzeDeviations({ ...context, bound }, rawInput);
+		report = await analyzeDeviations(coreScope(context, bound), rawInput);
 	} catch (error) {
 		return analysisFailure(error, context, bound);
 	}

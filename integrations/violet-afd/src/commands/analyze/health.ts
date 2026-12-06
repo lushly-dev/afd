@@ -6,7 +6,7 @@ import {
 	describeHealthReport,
 } from '@lushly-dev/violet-core/analysis';
 import { success } from '../../types/command-result.js';
-import { analysisFailure, collectRefs, resolveBoundScope } from '../node-scope.js';
+import { analysisFailure, collectRefs, coreScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
@@ -52,7 +52,7 @@ export const analyzeHealthCommand = defineVioletCommand<typeof InputSchema, Heal
 	async handler(rawInput, context: CommandContext) {
 		const bound = await resolveBoundScope(context);
 		try {
-			const report = await analyzeHealth({ ...context, bound }, rawInput);
+			const report = await analyzeHealth(coreScope(context, bound), rawInput);
 			return success(report, { reasoning: describeHealthReport(report) });
 		} catch (error) {
 			return analysisFailure(error, context, bound);

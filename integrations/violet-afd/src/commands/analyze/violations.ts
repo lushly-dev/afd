@@ -7,7 +7,7 @@ import {
 	nodeViolations as nodeViolationsIn,
 } from '@lushly-dev/violet-core/analysis';
 import { success } from '../../types/command-result.js';
-import { analysisFailure, collectRefs, resolveBoundScope } from '../node-scope.js';
+import { analysisFailure, collectRefs, coreScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
@@ -24,7 +24,7 @@ export async function nodeViolations(
 	severity: NodeViolation['severity'] | undefined,
 ): Promise<NodeViolation[] | null> {
 	const bound = await resolveBoundScope(context);
-	return nodeViolationsIn({ ...context, bound }, node, severity);
+	return nodeViolationsIn(coreScope(context, bound), node, severity);
 }
 
 /**
@@ -52,7 +52,7 @@ export const analyzeViolationsCommand = defineVioletCommand<typeof InputSchema, 
 	async handler(rawInput, context: CommandContext) {
 		const bound = await resolveBoundScope(context);
 		try {
-			const { checked, ...report } = await analyzeViolations({ ...context, bound }, rawInput);
+			const { checked, ...report } = await analyzeViolations(coreScope(context, bound), rawInput);
 			const { total, nodes, unresolved } = report.summary;
 			return success(report, {
 				reasoning: `${total} violation(s) on ${nodes} of ${checked} node(s)${unresolved.length > 0 ? `; ${unresolved.length} node(s) could not be checked` : ''}`,

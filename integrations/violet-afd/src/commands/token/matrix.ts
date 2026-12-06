@@ -9,7 +9,7 @@ import {
 } from '@lushly-dev/violet-core/analysis';
 import type { Node } from '@lushly-dev/violet-core/types';
 import { success } from '../../types/command-result.js';
-import { analysisFailure, collectRefs, resolveBoundScope } from '../node-scope.js';
+import { analysisFailure, collectRefs, coreScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
@@ -43,7 +43,7 @@ export async function countTokenMatrix(
 	options: MatrixOptions = {},
 ): ReturnType<typeof countIn> {
 	const bound = await resolveBoundScope(context);
-	return countIn({ ...context, bound }, columns, options);
+	return countIn(coreScope(context, bound), columns, options);
 }
 
 /**
@@ -56,7 +56,7 @@ export async function computeTokenMatrix(
 	options: MatrixOptions = {},
 ): ReturnType<typeof computeIn> {
 	const bound = await resolveBoundScope(context);
-	return computeIn({ ...context, bound }, columns, options);
+	return computeIn(coreScope(context, bound), columns, options);
 }
 
 /**
@@ -83,7 +83,7 @@ export const tokensMatrixCommand = defineVioletCommand<typeof InputSchema, Outpu
 	async handler(rawInput, context: CommandContext) {
 		const bound = await resolveBoundScope(context);
 		try {
-			const report = await analyzeTokenMatrix({ ...context, bound }, rawInput);
+			const report = await analyzeTokenMatrix(coreScope(context, bound), rawInput);
 			return success(report, {
 				reasoning: describeTokenMatrix(report, {
 					summaryOnly: InputSchema.parse(rawInput).summaryOnly,

@@ -36,16 +36,19 @@ export const TOKEN_ID_SUGGESTION =
 
 const CYCLE_SUGGESTION = 'Remove the copy or include that creates the loop, then try again';
 
-/** The ids, time and author a change is stamped with */
+/**
+ * The ids, time and author a change is stamped with. Each function draws from it only once the
+ * change is validated, in the order its command did, so a recorded run replays the same ids and
+ * times: a token change draws the operation's id, the time, then the audit event's id; a
+ * token-file import draws, for each token it writes, the time, the operation's id, then the audit
+ * event's id.
+ */
 export interface MutationStamp {
-	/**
-	 * Draw a new record id. Called only once the change is validated: the operation's id, then the
-	 * time, then the audit event's id, so a recorded run replays the same ids and times.
-	 */
+	/** Draw a new record id */
 	id: () => string;
-	/** Read the time of the change, as an ISO timestamp; called once, after the operation's id */
+	/** Read the time, as an ISO timestamp */
 	now: () => string;
-	/** Who makes it; audited as 'system' when absent */
+	/** Who makes it; audited as 'system' (a token change) or 'import' (an import) when absent */
 	actor?: string | null;
 }
 
