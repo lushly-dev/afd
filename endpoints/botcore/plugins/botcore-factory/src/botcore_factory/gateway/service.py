@@ -141,6 +141,7 @@ class Gateway:
         clock: Callable[[], datetime] | None = None,
         contains: Callable[[str, str, str], bool] | None = None,
         inspect: Callable[[str, str, int, int], dict[str, Any] | None] | None = None,
+        merged_from: Callable[[str, str, Callable[[str], bool]], list[str]] | None = None,
     ) -> None:
         #: One cache per process: the server wraps its port once and every route shares it.
         self.scans = (
@@ -162,6 +163,10 @@ class Gateway:
         #: top-level tree, read from the repository's mirror (``uploads.mirror_commit``); None
         #: without a mirror.
         self.inspect = inspect
+        #: ``merged_from(repo, head)``: the commits ``head`` was made from by clean merges of
+        #: main, nearest first (``uploads.mirror_merged_from``); a review of one of them carries
+        #: to ``head``. Without it no review carries.
+        self._merged_from = merged_from
 
     # ── shared rules ──────────────────────────────────────────────────────
 
@@ -1106,11 +1111,14 @@ class Gateway:
     def _publish_review(
         self, repo: str, head: str, *, reconcile: bool = False
     ) -> list[dict[str, Any]]:
-        record = self.state.get("reviews", {}).get(review_key(repo, head))
+        reviewed, record = self._review_for(repo, head)
         if record is None:
             return []
-        refused = review_refusal(record, head)
+        refused = review_refusal(record, reviewed)
         conclusion = "success" if refused is None else "failure"
+        summary = refused or "pass"
+        if reviewed != head:
+            summary += f" (the review of {reviewed}, carried across a clean merge of main)"
         if reconcile:
             existing = self.github.check_runs(repo, head)
             mine = [
@@ -1128,9 +1136,27 @@ class Gateway:
         self.github.create_check_run(
             repo,
             head,
-            {"name": REVIEW, "conclusion": conclusion, "summary": refused or "pass"},
+            {"name": REVIEW, "conclusion": conclusion, "summary": summary},
         )
         return [{"name": REVIEW, "conclusion": conclusion}]
+
+    def _review_for(self, repo: str, head: str) -> tuple[str, dict[str, Any] | None]:
+        """The review that answers for ``head``: its own record, or else the record of the
+        nearest commit it was made from by clean merges of main (a merge that adds only what
+        main already holds needs no new review). The head reviewed, and its record or None."""
+        reviews = self.state.get("reviews", {})
+        record = reviews.get(review_key(repo, head))
+        if record is not None or self._merged_from is None:
+            return head, record
+        try:
+            chain = self._merged_from(repo, head, lambda c: review_key(repo, c) in reviews)
+        except Exception:  # noqa: BLE001 - the ref is already pushed; a failed walk carries nothing
+            chain = []
+        for commit in chain:
+            carried = reviews.get(review_key(repo, commit))
+            if carried is not None:
+                return commit, carried
+        return head, None
 
     def pr_open(
         self,

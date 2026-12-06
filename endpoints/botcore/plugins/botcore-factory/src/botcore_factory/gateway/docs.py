@@ -75,8 +75,11 @@ only when every lane passes, and a passing record needs a lane other than self o
 factory/review is published by that rule, whatever verdict a record stores. review-get {head} reads
 it (NOT_FOUND when none); a lane whose adapter sets review_source = "gateway" reads it at
 lane-enqueue and before it validates. Each push of that head through branch-push publishes it as the
-factory/review check. The verdicts are the caller's own report of its reviewers: bound to the head,
-not proven.
+factory/review check. A pushed head with no record of its own carries the record of the commit it
+was made from by clean merges of main (a merge lane merges main in before it pushes): only when each
+merge's second parent is on main and git's own merge writes exactly its tree, so a hand resolution
+or an edit carries nothing. review-get still answers only for the head recorded. The verdicts are
+the caller's own report of its reviewers: bound to the head, not proven.
 
 ## Claims
 
