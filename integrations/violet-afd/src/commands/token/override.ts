@@ -2,36 +2,14 @@ import {
 	OverrideTokenInputSchema as InputSchema,
 	type OverriddenToken as Output,
 	OverriddenTokenSchema as OutputSchema,
-	TokenDomainError,
 	overrideToken,
 } from '@lushly-dev/violet-core/engine';
-import { ErrorCodes, success } from '../../types/command-result.js';
+import { success } from '../../types/command-result.js';
 import { mutationStamp } from '../context-sources.js';
-import {
-	analysisFailure,
-	collectRefs,
-	resolveBoundScope,
-	scopedSuggestion,
-} from '../node-scope.js';
+import { collectRefs, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
-
-/** A token the caller cannot list is not pointed at violet-token-resolve */
-function tokenNotFoundFor(error: unknown, context: CommandContext): unknown {
-	if (error instanceof TokenDomainError && error.code === ErrorCodes.TOKEN_NOT_FOUND) {
-		return new TokenDomainError(
-			error.code,
-			error.message,
-			scopedSuggestion(
-				context.scope,
-				'tokens:read',
-				error.suggestion ?? '',
-				`Use 'violet-token-add' to create a new token, or check the token id and try again`,
-			),
-		);
-	}
-	return error;
-}
+import { tokenChangeFailure } from './change-failure.js';
 
 /**
  * violet-token-override command
@@ -66,7 +44,7 @@ export const tokenOverrideCommand = defineVioletCommand<typeof InputSchema, Outp
 				],
 			});
 		} catch (error) {
-			return analysisFailure(tokenNotFoundFor(error, context), context, bound);
+			return tokenChangeFailure(error, 'override', context, bound);
 		}
 	},
 

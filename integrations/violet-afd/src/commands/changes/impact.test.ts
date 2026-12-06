@@ -333,6 +333,48 @@ describe('violet-change-impact command', () => {
 		expect(missingNode.error?.code).toBe('NODE_NOT_FOUND');
 	});
 
+	it('answers a refused change as its token command would, with the change named first', async () => {
+		const change = { type: 'override', tokenId: 'color.missing', value: '#000' } as const;
+		const direct = await tokenOverrideCommand.handler(
+			{ nodeId: 'xbox', tokenId: 'color.missing', value: '#000' },
+			context,
+		);
+		const preview = await changesImpactCommand.handler(
+			{ nodeId: 'xbox', changes: [change] },
+			context,
+		);
+		expect(preview.error).toEqual({
+			code: direct.error?.code,
+			message: `Cannot preview override 'color.missing': ${direct.error?.message}`,
+			suggestion: direct.error?.suggestion,
+		});
+
+		// A key that cannot list tokens is not pointed at violet-token-resolve, in either
+		const limited: CommandContext = {
+			...context,
+			scope: { key: 'limited', node: null, scopes: ['tokens:write'] },
+		};
+		for (const [type, suggestion] of [
+			[
+				'override',
+				"Use 'violet-token-add' to create a new token, or check the token id and try again",
+			],
+			['subtract', 'Check the token id and try again'],
+		] as const) {
+			const refused = await changesImpactCommand.handler(
+				{
+					nodeId: 'xbox',
+					changes: [type === 'override' ? change : { type: 'subtract', tokenId: 'color.missing' }],
+				},
+				limited,
+			);
+			expect(refused.error?.suggestion).toBe(suggestion);
+		}
+		expect(direct.error?.suggestion).not.toBe(
+			"Use 'violet-token-add' to create a new token, or check the token id and try again",
+		);
+	});
+
 	it('reports nodes in a cycle as unresolved', async () => {
 		// a and b mix each other in; the commands refuse to create this, so write it directly
 		await create('loop-a', 'global');
