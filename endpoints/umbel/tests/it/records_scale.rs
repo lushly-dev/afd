@@ -16,6 +16,11 @@
 //! - SQLite `EXPLAIN QUERY PLAN` for every lane statement at 10 000 and 100 000 records.
 //!
 //! Prints timings with no latency thresholds (section 16).
+//!
+//! `ideas_capture_at_25k` and `ideas_capture_at_100k` (#4022) are capture's one match of 64
+//! texts over an Ideas-shaped kind of invented short sentences with TaPaCo-like term frequencies,
+//! one size a run:
+//! `cargo test --release --locked -p umbel --test it -- records_scale::ideas_capture_at_25k --ignored --nocapture`.
 use std::path::Path;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
@@ -32,7 +37,9 @@ use umbel_store::{
     DocumentStore, EmbedError, Embedder, Expect, ModelId, ReaderFilter, canonical_json,
     record_target,
 };
-use umbel_store_embedded::{MatchTimings, RebuildPoint, SqliteStore, StoreOptions};
+use umbel_store_embedded::{
+    MatchTimings, QueryDirectionPlan, RebuildPoint, SqliteStore, StoreOptions,
+};
 
 const NS: &str = "notes";
 const KIND: &str = "note";
@@ -172,9 +179,32 @@ fn record_statement(i: usize) -> String {
     )
 }
 
-/// Seed `count` raw records in batched transactions (1% readable by `group:onepct`, 100% readable
-/// by `space`), so `reindex_records` builds every lane table through the real production path.
+/// Seed `count` raw records of [`KIND`] in batched transactions (1% readable by `group:onepct`,
+/// 100% readable by `space`), so `reindex_records` builds every lane table through the real
+/// production path.
 fn seed_raw_records(db_path: &Path, count: usize) {
+    seed_raw_records_of(db_path, KIND, count, |i| {
+        let bed = match i % 4 {
+            0 => "north",
+            1 => "south",
+            2 => "east",
+            _ => "west",
+        };
+        json!({
+            "statement": record_statement(i),
+            "bed": bed,
+            "tags": [MEDIUM_WORDS[i % MEDIUM_WORDS.len()], format!("g{}", i % 20)],
+        })
+    });
+}
+
+/// Seed `count` raw records of `kind` with the bodies `body` gives, as [`seed_raw_records`] does.
+fn seed_raw_records_of(
+    db_path: &Path,
+    kind: &str,
+    count: usize,
+    body: impl Fn(usize) -> serde_json::Value,
+) {
     let mut conn = Connection::open(db_path).unwrap();
     conn.pragma_update(None, "synchronous", "NORMAL").unwrap();
     let env_all =
@@ -212,7 +242,7 @@ fn seed_raw_records(db_path: &Path, count: usize) {
 
             for i in start..end {
                 let id = format!("n{i:06}");
-                let target = record_target(NS, KIND, &id);
+                let target = record_target(NS, kind, &id);
                 let in_one_pct = i % 100 == 0;
                 // Give n000000 an earlier first change row and a later rewrite so the benchmark
                 // verifies that `first_puts` matched `changes.target` instead of falling back to
@@ -227,27 +257,16 @@ fn seed_raw_records(db_path: &Path, count: usize) {
                     ins_cacc.execute(params![rev, "group:onepct"]).unwrap();
                 }
                 rev += 1;
-                let bed = match i % 4 {
-                    0 => "north",
-                    1 => "south",
-                    2 => "east",
-                    _ => "west",
-                };
-                let body = json!({
-                    "statement": record_statement(i),
-                    "bed": bed,
-                    "tags": [MEDIUM_WORDS[i % MEDIUM_WORDS.len()], format!("g{}", i % 20)],
-                });
-                let body_str = canonical_json(&body);
+                let body_str = canonical_json(&body(i));
                 let hash = format!("sha256:{i:064x}");
                 let env_str = if in_one_pct { &env_one } else { &env_all };
                 ins_rec
-                    .execute(params![NS, KIND, id, rev, hash, body_str, env_str])
+                    .execute(params![NS, kind, id, rev, hash, body_str, env_str])
                     .unwrap();
-                ins_acc.execute(params![NS, KIND, id, "space"]).unwrap();
+                ins_acc.execute(params![NS, kind, id, "space"]).unwrap();
                 if in_one_pct {
                     ins_acc
-                        .execute(params![NS, KIND, id, "group:onepct"])
+                        .execute(params![NS, kind, id, "group:onepct"])
                         .unwrap();
                 }
                 ins_chg.execute(params![rev, target, hash, AT]).unwrap();
@@ -692,4 +711,323 @@ fn run_scale_suite(count: usize) {
 fn records_scale_10k_and_100k() {
     run_scale_suite(10_000);
     run_scale_suite(100_000);
+}
+
+// ---------------------------------------------------------------------------------------------
+// `ideas-capture` at scale (#4022): an Ideas-shaped kind of short sentences with TaPaCo-like
+// term frequencies, and capture's one match of 64 texts with its key filter on `/role`.
+// ---------------------------------------------------------------------------------------------
+
+/// The Ideas wording kind's shape (`plugins/ideas/umbel-plugin.toml`): a standing kind matched on
+/// `/statement`, with the `/role` key capture filters on.
+const WORDING_KIND: &str = "wording";
+
+/// Distinct words of the invented vocabulary.
+const VOCABULARY: usize = 30_000;
+
+/// The Zipf exponent of the invented vocabulary. Short conversational sentences, as TaPaCo's are,
+/// lean on a few words: at this exponent the commonest word is in about two thirds of the
+/// records, the fifth in about a sixth, and a text's terms hold about 90% of the store between
+/// them at 25 000 records, so most texts gather 10 000 to 20 000 candidates.
+const ZIPF_EXPONENT: f64 = 1.1;
+
+/// Most texts a capture matches at once (`MAX_MATCH_TEXTS`).
+const CAPTURE_TEXTS: usize = 64;
+
+fn wording_decl() -> RecordDecl {
+    RecordDecl {
+        kind: WORDING_KIND.to_owned(),
+        standing: true,
+        text: vec![Pointer::parse("/statement").unwrap()],
+        keys: vec![Pointer::parse("/role").unwrap()],
+        matched: Some(0),
+    }
+}
+
+/// A deterministic xorshift64* stream, so every run seeds and asks the same sentences.
+struct Stream(u64);
+
+impl Stream {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    /// A number in `[0, 1)`.
+    fn unit(&mut self) -> f64 {
+        (self.next() >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+}
+
+/// Invented sentences whose words follow Zipf's law over [`VOCABULARY`] words: 3 to 13 words a
+/// sentence, about 8 on average, as TaPaCo's short sentences are. The words are invented too:
+/// syllables of one consonant and `a`, `o` or `u`, which the porter stemmer leaves whole, so each
+/// rank is one term. No sentence is anyone's.
+struct Sentences {
+    cdf: Vec<f64>,
+    stream: Stream,
+}
+
+impl Sentences {
+    fn new(seed: u64) -> Self {
+        let weights: Vec<f64> = (1..=VOCABULARY)
+            .map(|rank| 1.0 / (rank as f64).powf(ZIPF_EXPONENT))
+            .collect();
+        let total: f64 = weights.iter().sum();
+        let mut sum = 0.0;
+        let cdf = weights
+            .iter()
+            .map(|weight| {
+                sum += weight / total;
+                sum
+            })
+            .collect();
+        Self {
+            cdf,
+            stream: Stream(seed),
+        }
+    }
+
+    fn word(rank: usize) -> String {
+        const CONSONANTS: &[u8] = b"bdfgklmnprstvz";
+        const VOWELS: &[u8] = b"aou";
+        let base = CONSONANTS.len() * VOWELS.len();
+        // At least two syllables, and one spelling a rank.
+        let mut n = rank + base;
+        let mut syllables = Vec::new();
+        while n > 0 {
+            let syllable = n % base;
+            syllables.push([
+                CONSONANTS[syllable / VOWELS.len()],
+                VOWELS[syllable % VOWELS.len()],
+            ]);
+            n /= base;
+        }
+        syllables
+            .iter()
+            .rev()
+            .flat_map(|pair| pair.iter().map(|byte| char::from(*byte)))
+            .collect()
+    }
+
+    fn sentence(&mut self) -> String {
+        let length = 3 + self.stream.below(6) + self.stream.below(6);
+        (0..length)
+            .map(|_| {
+                let draw = self.stream.unit();
+                let rank = self.cdf.partition_point(|edge| *edge < draw);
+                Self::word(rank.min(VOCABULARY - 1))
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+/// The 1-minute load average, printed beside the timings (the owner asked for the load next to
+/// every figure).
+fn load_average() -> String {
+    std::process::Command::new("uptime")
+        .output()
+        .ok()
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .map(|text| text.trim().to_owned())
+        .unwrap_or_else(|| "unknown".to_owned())
+}
+
+/// Seed `count` wordings, rebuild the lane, and time capture's match three times, words alone
+/// and with 256-dimension vectors. Returns the words-alone median.
+fn run_capture_suite(count: usize) -> Duration {
+    println!("\n================================================================================");
+    println!("IDEAS CAPTURE SCALE: {count} wordings (release, TaPaCo-like terms, #4022)");
+    println!("================================================================================");
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(dir.path(), "main", StoreOptions::default()).unwrap();
+    let decl = wording_decl();
+    let view = view_all();
+    let reader_all = ReaderFilter::tokens(["space"]).unwrap();
+
+    let t_seed = Instant::now();
+    let mut seeded = Sentences::new(0x4022_0001);
+    let statements: Vec<String> = (0..count).map(|_| seeded.sentence()).collect();
+    seed_raw_records_of(&store.database_path(), WORDING_KIND, count, |i| {
+        // Most wordings are held; capture's filter also admits declined ones.
+        let role = match i % 20 {
+            0 => "declined",
+            1 => "superseded",
+            _ => "held",
+        };
+        json!({ "statement": statements[i], "role": role })
+    });
+    println!(
+        "Seeded {count} raw wordings in {}",
+        fmt_ms(t_seed.elapsed())
+    );
+    let (rep, rt) = store
+        .lane_reindex_timed(NS, &decl, &|_| Vec::new(), None, false)
+        .unwrap();
+    assert_eq!(rep.records, count as u64);
+    let status = store.lane_status(NS, &decl).unwrap();
+    println!(
+        "Rebuild: {} | LaneStatus: records={} postings={}",
+        fmt_ms(rt.total),
+        status.records,
+        status.postings
+    );
+
+    // Capture's texts are new sentences of the same speech, not ones the store holds.
+    let mut asked = Sentences::new(0x4022_0002);
+    let texts: Vec<String> = (0..CAPTURE_TEXTS).map(|_| asked.sentence()).collect();
+    let query = RecordMatch {
+        kind: WORDING_KIND.to_owned(),
+        texts: texts.clone(),
+        // Capture asks one more than `k` (`match_::query`), and the TaPaCo benchmark that found
+        // #4022 asks `k` 1 (`bench/src/ideas.rs`, `CAPTURE_K`); the vocabulary's default is 5.
+        k: 2,
+        keys: vec![KeyFilter {
+            key: Pointer::parse("/role").unwrap(),
+            any: vec!["held".to_owned(), "declined".to_owned()],
+        }],
+        standings: Vec::new(),
+        verified_only: false,
+        exclude: Vec::new(),
+    };
+
+    // Each plan of step 4 forced once, for a reader of everything and one of 1%: one answer
+    // whichever reads, and each plan's time.
+    let reader_1pct = ReaderFilter::tokens(["group:onepct"]).unwrap();
+    let mut answers = Vec::new();
+    for (label, reader) in [("100%", &reader_all), ("1%", &reader_1pct)] {
+        let mut pages = Vec::new();
+        for plan in [
+            QueryDirectionPlan::ByLane,
+            QueryDirectionPlan::ByTerm,
+            QueryDirectionPlan::Chosen,
+        ] {
+            let forced = SqliteStore::open(dir.path(), "main", StoreOptions::default())
+                .unwrap()
+                .with_query_direction(plan);
+            let (page, tm) = forced
+                .lane_match_timed(NS, &decl, &query, None, &view, reader)
+                .unwrap();
+            print_match(&format!("{label} reader, step 4 {plan:?}"), &tm);
+            pages.push(page);
+        }
+        assert_eq!(
+            pages[0], pages[1],
+            "{label}: both plans of step 4 give one answer"
+        );
+        assert_eq!(
+            pages[0], pages[2],
+            "{label}: the chosen plans give that answer"
+        );
+        answers.push(pages.swap_remove(0));
+    }
+
+    let by_lane_store = SqliteStore::open(dir.path(), "main", StoreOptions::default())
+        .unwrap()
+        .with_query_direction(QueryDirectionPlan::ByLane);
+    let mut words_alone = Vec::new();
+    let mut chosen_step4 = Vec::new();
+    let mut by_lane_step4 = Vec::new();
+    println!(
+        "\nCapture match, words alone, 100% reader (load before: {})",
+        load_average()
+    );
+    for run in 1..=3 {
+        // Step 4 by lane, interleaved with the chosen plan, both warm, for the bound below.
+        let (_, tm) = by_lane_store
+            .lane_match_timed(NS, &decl, &query, None, &view, &reader_all)
+            .unwrap();
+        print_match(&format!("run {run}, step 4 by lane"), &tm);
+        by_lane_step4.push(tm.query_direction);
+        let (page, tm) = store
+            .lane_match_timed(NS, &decl, &query, None, &view, &reader_all)
+            .unwrap();
+        assert_eq!(page.results.len(), CAPTURE_TEXTS);
+        assert_eq!(page, answers[0], "the chosen plans give the same answer");
+        print_match(&format!("run {run}"), &tm);
+        println!(
+            "    query direction share {:.0}%, {:.1} µs a candidate",
+            100.0 * tm.query_direction.as_secs_f64() / tm.total.as_secs_f64(),
+            1e6 * tm.query_direction.as_secs_f64() / tm.total_candidates.max(1) as f64
+        );
+        words_alone.push(tm.total);
+        chosen_step4.push(tm.query_direction);
+    }
+    words_alone.sort();
+    chosen_step4.sort();
+    by_lane_step4.sort();
+    // The bound that keeps #4022 fixed: the chosen plan's median step 4 takes at most half of
+    // the median of step 4 read by lane, three warm runs of each interleaved in the same run on
+    // a quiet machine. When it was fixed, one forced run of each plan on an Apple M4 gave a
+    // quarter at 25 000 records and about a third at 100 000; these medians on an Intel i9-7900X
+    // gave 27% and 38% (#4022). It is a regression target for comparable quiet runs, not a ratio
+    // every machine or a busy one is sure to show.
+    assert!(
+        chosen_step4[1] * 2 <= by_lane_step4[1],
+        "step 4 chosen {:?} against by lane {:?}",
+        chosen_step4[1],
+        by_lane_step4[1]
+    );
+
+    let model = ModelId::parse("scale256@0123456789abcdef").unwrap();
+    let embedder = ScaleStubEmbedder {
+        model: model.clone(),
+    };
+    let (vrep, vrt) = store
+        .lane_reindex_timed(NS, &decl, &|_| Vec::new(), Some(&embedder), true)
+        .unwrap();
+    println!(
+        "\nVector backfill ({VEC_DIM}-dim, {} vectors): {}",
+        vrep.vectors_written,
+        fmt_ms(vrt.vectors)
+    );
+    let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let vectors = MatchVectors {
+        model: model.clone(),
+        weight: 0.5,
+        vectors: embedder.embed(&refs).unwrap(),
+    };
+    println!(
+        "Capture match, words + {VEC_DIM}-dim vectors, 100% reader (load before: {})",
+        load_average()
+    );
+    for run in 1..=3 {
+        let (page, tm) = store
+            .lane_match_timed(NS, &decl, &query, Some(&vectors), &view, &reader_all)
+            .unwrap();
+        assert!(matches!(
+            page.meaning,
+            umbel_store::lane::MeaningState::Served(_)
+        ));
+        print_match(&format!("run {run}"), &tm);
+    }
+    println!("Load after: {}", load_average());
+    words_alone[1]
+}
+
+/// Half the host's 25-second deadline for a compiled call, which capture's match must stay well
+/// inside on an idle machine so a loaded one still answers (#4022). It guards against a
+/// disaster only: the match before the fix also fitted it (4.8 s and 7.4 s), so the ratio of
+/// step 4's plans in [`run_capture_suite`] is the bound that keeps the fix.
+const CAPTURE_MATCH_BOUND: Duration = Duration::from_millis(12_500);
+
+#[test]
+#[ignore = "ideas-capture scale at 25 000 wordings (#4022); run in release with --ignored --nocapture"]
+fn ideas_capture_at_25k() {
+    let median = run_capture_suite(25_000);
+    assert!(median <= CAPTURE_MATCH_BOUND, "{median:?}");
+}
+
+#[test]
+#[ignore = "ideas-capture scale at 100 000 wordings (#4022); run in release with --ignored --nocapture"]
+fn ideas_capture_at_100k() {
+    let median = run_capture_suite(100_000);
+    assert!(median <= CAPTURE_MATCH_BOUND, "{median:?}");
 }
