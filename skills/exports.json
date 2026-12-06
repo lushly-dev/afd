@@ -38,6 +38,10 @@
 			]
 		},
 		{
+			"source": "scripts/shell-commands.mjs",
+			"targets": ["endpoints/botcore/src/botcore/skills/gate-discipline/scripts/shell-commands.mjs"]
+		},
+		{
 			"source": "scripts/report-coverage-measures.mjs",
 			"targets": [
 				"endpoints/botcore/src/botcore/skills/gate-discipline/scripts/report-coverage-measures.mjs"

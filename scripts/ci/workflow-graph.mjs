@@ -92,6 +92,7 @@ export const GROUPS = {
 	gateScripts: [
 		'scripts/check-test-*.mjs',
 		'scripts/discovery-parsers.mjs',
+		'scripts/shell-commands.mjs',
 		'scripts/report-test-changes.mjs',
 		'scripts/report-test-changes-proof.mjs',
 	],

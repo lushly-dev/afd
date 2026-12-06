@@ -179,7 +179,10 @@ files fails, an empty test-file or active-runner set fails, and every exemption 
 `scripts/policy/test-discovery.json` (`--register <path>` for another) invalidates itself
 when its files disappear or become claimed by a runner. Start a clean register as
 `{"unrun": []}` (optional `"runners"` declares custom driver scripts, which must exist, be
-invoked by a workflow or hook and match at least one test file: either `{"script", "include"}`
+started by a workflow or hook — as the command itself, as the script `node`, `python`, `bash`,
+`tsx`, `bun`, `deno run` or `source` starts, inside `bash -c`, or through `uv run`, `pnpm exec`,
+`npx`, `env`, `timeout`, `nice` or a pipeline; naming it (`echo`, `git diff`), a syntax check
+(`node --check`, `bash -n`) or inline code does not count — and match at least one test file: either `{"script", "include"}`
 with optional `"exclude"` globs, or `{"script", "vitest"}` with optional `"cwd"` — defaulting
 to the config's folder — and `"projects"` when a Node driver script builds Vitest arguments
 in code). Set `"exclusive": true` in the register to fail when more than one logical runner

@@ -120,6 +120,7 @@ def audit(artifacts: Path) -> list[dict]:
                     "check-test-configs.mjs",
                     "check-test-discovery.mjs",
                     "discovery-parsers.mjs",
+                    "shell-commands.mjs",
                     "report-coverage-measures.mjs",
                     "report-test-changes.mjs",
                     "report-test-changes-proof.mjs",

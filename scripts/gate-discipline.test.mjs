@@ -38,6 +38,7 @@ const GATE_SCRIPTS = [
 	'check-test-discovery.mjs',
 	'check-test-quarantine.mjs',
 	'discovery-parsers.mjs',
+	'shell-commands.mjs',
 	'report-coverage-measures.mjs',
 	'report-test-changes.mjs',
 	'report-test-changes-proof.mjs',
@@ -160,6 +161,8 @@ test('all check scripts run their check when started through a symlinked folder'
 			encoding: 'utf8',
 		});
 		assert.equal(result.status, 1, `${script} passed through the link: ${result.stdout}`);
+		// A missing sibling module also exits 1, without running the check at all.
+		assert.doesNotMatch(result.stderr, /ERR_MODULE_NOT_FOUND/, script);
 	}
 });
 
@@ -3793,3 +3796,123 @@ test('test changes proof: carries logs into addedProof and propagates interrupte
 	});
 	assert.equal(interrupted.interrupted, true);
 });
+
+// A runner is invoked only where a command starts its script (#4252).
+const runnerStep = (script, step, extra = {}) =>
+	run(
+		'check-test-discovery.mjs',
+		fixture({
+			'scripts/policy/test-discovery.json': discoveryPolicy({
+				runners: [{ script, include: ['pkg/tests/**'] }],
+			}),
+			'.github/workflows/ci.yml': `on: pull_request\njobs:\n  ci:\n    steps:\n      - run: vitest run\n      - run: ${step}\n`,
+			'vitest.config.ts': config("\t\tinclude: ['src/**/*.test.ts'],"),
+			'src/a.test.ts': "it('a', () => {});\n",
+			[script]: '// runs the suite\n',
+			'pkg/tests/test_a.py': 'def test_a(): pass\n',
+			'tsconfig.json': '{}\n',
+			'.env': 'A=1\n',
+			'pkg/package.json': JSON.stringify({
+				name: 'pkg',
+				scripts: { gate: 'node ../scripts/run.mjs' },
+			}),
+			'pnpm-workspace.yaml': "packages:\n  - 'pkg'\n",
+			...extra,
+		})
+	);
+const uninvoked = (script) =>
+	new RegExp(
+		`runner script ${script.replaceAll('.', '\\.')} is not invoked by any workflow or hook`
+	);
+
+// One test per command, so each can be run on its own by name.
+for (const [script, step, extra] of [
+	['scripts/run.py', 'echo scripts/run.py'],
+	['scripts/run.py', 'ls scripts/run.py'],
+	['scripts/run.py', 'git diff --exit-code scripts/run.py'],
+	['scripts/run.py', 'python -c "print(1)" scripts/run.py'],
+	['scripts/run.py', 'python3 -cpass scripts/run.py'],
+	['scripts/run.py', 'python3 -W ignore -c scripts/run.py'],
+	['scripts/run.py', 'python3 - scripts/run.py'],
+	['scripts/run.py', 'python -m pydoc scripts/run.py'],
+	['scripts/run.mjs', 'node -e "1" scripts/run.mjs'],
+	['scripts/run.mjs', 'node --eval=0 scripts/run.mjs'],
+	['scripts/run.mjs', 'node --check scripts/run.mjs'],
+	['scripts/run.mjs', 'node - scripts/run.mjs'],
+	['scripts/run.sh', 'bash -n scripts/run.sh'],
+	['scripts/run.sh', 'bash -s scripts/run.sh'],
+	['scripts/run.mjs', 'bash -nc "node scripts/run.mjs"'],
+	['scripts/run.sh', 'bash -c "" scripts/run.sh'],
+	['scripts/run.sh', 'command -v scripts/run.sh'],
+	['scripts/run.mjs', 'x=$(cat scripts/run.mjs)'],
+	// From pkg, scripts/run.mjs is pkg's own copy, not the root runner.
+	['scripts/run.mjs', 'cd pkg && node scripts/run.mjs', { 'pkg/scripts/run.mjs': '\n' }],
+]) {
+	test(`test discovery #4252 refuses: ${step}`, () => {
+		const result = runnerStep(script, step, extra);
+		assert.equal(result.status, 1, step);
+		assert.match(result.stderr, uninvoked(script), step);
+	});
+}
+
+for (const [script, step] of [
+	['scripts/run.py', 'python scripts/run.py'],
+	['scripts/run.py', 'python3 -u scripts/run.py'],
+	['scripts/run.py', 'python3.12 scripts/run.py'],
+	['scripts/run.py', 'uv run --frozen python scripts/run.py'],
+	['scripts/run.py', 'uv run --frozen scripts/run.py'],
+	['scripts/run.py', 'scripts/run.py'],
+	['scripts/run.py', './scripts/run.py'],
+	['scripts/run.py', 'cd scripts && python run.py'],
+	['scripts/run.mjs', 'node scripts/run.mjs'],
+	['scripts/run.mjs', 'node scripts/run.mjs --test -p'],
+	['scripts/run.mjs', 'node --import tsx scripts/run.mjs'],
+	['scripts/run.mjs', 'node --disable-warning ExperimentalWarning scripts/run.mjs'],
+	['scripts/run.mjs', 'node --env-file-if-exists .env --title t scripts/run.mjs'],
+	['scripts/run.mjs', 'FOO=1 xvfb-run -a node scripts/run.mjs'],
+	['scripts/run.mjs', 'env FOO=1 node scripts/run.mjs'],
+	['scripts/run.mjs', 'time nice -n 5 timeout 600 node scripts/run.mjs'],
+	['scripts/run.mjs', 'cat /dev/null | node scripts/run.mjs'],
+	['scripts/run.mjs', 'git diff --name-only | node scripts/run.mjs -'],
+	['scripts/run.mjs', 'if [ -f x ]; then node scripts/run.mjs; fi'],
+	['scripts/run.mjs', 'if ! node scripts/run.mjs; then exit 1; fi'],
+	['scripts/run.mjs', '! node scripts/run.mjs'],
+	['scripts/run.mjs', '{ node scripts/run.mjs; }'],
+	['scripts/run.mjs', '(cd scripts && node run.mjs)'],
+	['scripts/run.mjs', '(cd pkg && node a.mjs); node scripts/run.mjs'],
+	['scripts/run.mjs', '( node scripts/run.mjs )'],
+	['scripts/run.mjs', 'x=$(node scripts/run.mjs)'],
+	['scripts/run.mjs', 'out="$(node scripts/run.mjs --json)"'],
+	['scripts/run.mjs', 'x=$( cd pkg && pwd ); node scripts/run.mjs'],
+	['scripts/run.mjs', '(x=$(cd pkg && pwd); node scripts/run.mjs)'],
+	['scripts/run.mjs', 'while read f; do node scripts/run.mjs "$f"; done'],
+	['scripts/run.ts', 'yarn tsx scripts/run.ts'],
+	['scripts/run.ts', 'pnpm dlx tsx scripts/run.ts'],
+	['scripts/run.ts', 'deno run --inspect scripts/run.ts'],
+	['scripts/run.ts', 'deno run --env-file scripts/run.ts'],
+	['scripts/run.mjs', 'git diff --name-only | xargs -r node scripts/run.mjs'],
+	['scripts/run.sh', 'sudo -E scripts/run.sh'],
+	['scripts/run.sh', '. scripts/run.sh'],
+	['scripts/run.mjs', 'pnpm exec node scripts/run.mjs'],
+	['scripts/run.mjs', 'pnpm -F pkg gate'],
+	['scripts/run.ts', 'pnpm exec tsx scripts/run.ts'],
+	['scripts/run.ts', 'pnpm tsx scripts/run.ts'],
+	['scripts/run.ts', 'npx --yes tsx scripts/run.ts'],
+	['scripts/run.ts', 'tsx --tsconfig tsconfig.json scripts/run.ts'],
+	['scripts/run.ts', 'tsx watch scripts/run.ts'],
+	['scripts/run.ts', 'bun run scripts/run.ts'],
+	['scripts/run.ts', 'deno run --config tsconfig.json scripts/run.ts'],
+	['scripts/run.sh', 'bash scripts/run.sh'],
+	['scripts/run.sh', 'bash -eo pipefail scripts/run.sh'],
+	['scripts/run.sh', 'bash -euxo pipefail -c "scripts/run.sh"'],
+	['scripts/run.sh', 'bash -c -e "bash scripts/run.sh"'],
+	['scripts/run.sh', 'sh -ec "./scripts/run.sh"'],
+	['scripts/run.sh', 'bash < scripts/run.sh'],
+	['scripts/run.sh', 'uv run bash scripts/run.sh'],
+	['scripts/run.sh', 'source scripts/run.sh'],
+]) {
+	test(`test discovery #4252 credits: ${step}`, () => {
+		const result = runnerStep(script, step);
+		assert.equal(result.status, 0, `${step}\n${result.stderr}`);
+	});
+}

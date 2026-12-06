@@ -902,6 +902,7 @@ def test_a_branch_that_rewrites_report_test_changes_still_gets_base_s_findings(
         "check-test-discovery.mjs",
         "check-test-quarantine.mjs",
         "discovery-parsers.mjs",
+        "shell-commands.mjs",
         "report-coverage-measures.mjs",
     ):
         (repo / scripts_dir / name).write_bytes((ROOT / scripts_dir / name).read_bytes())
