@@ -77,7 +77,7 @@ def test_gh_reads_issues_as_argument_lists():
                 "--limit",
                 "2000",
                 "--json",
-                "number,title,state,labels,assignees,createdAt",
+                "number,title,state,labels,assignees,createdAt,url,parent",
             ],
             None,
         )

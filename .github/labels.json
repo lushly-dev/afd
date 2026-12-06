@@ -137,6 +137,11 @@
 		"description": "Blocked by another open issue or external dependency"
 	},
 	{
+		"name": "breaking",
+		"color": "B60205",
+		"description": "Breaks a published unit's consumers: held under its next-major epic until the window opens"
+	},
+	{
 		"name": "type:bug",
 		"color": "d73a4a",
 		"description": "Something isn't working"

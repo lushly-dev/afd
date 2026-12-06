@@ -78,6 +78,8 @@ class Issue:
     assignees: tuple[str, ...] = ()
     created_at: str = ""
     state: str = "OPEN"
+    #: The issue's parent (a sub-issue's epic), or None.
+    parent: int | None = None
 
     @property
     def assigned(self) -> bool:

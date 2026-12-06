@@ -872,7 +872,11 @@ test('pnpm version-packages versions a major only through its open window, and c
 	write(
 		f.root,
 		WINDOWS_FILE,
-		windows({ lastMajor: { version: '1.0.0', date: '2020-01-01' }, open: { major: 2, epic: 7 } })
+		windows({
+			lastMajor: { version: '1.0.0', date: '2020-01-01' },
+			epic: 7,
+			open: { major: 2, epic: 7 },
+		})
 	);
 	commit(f.root);
 	const utcDay = () => new Date().toISOString().slice(0, 10);

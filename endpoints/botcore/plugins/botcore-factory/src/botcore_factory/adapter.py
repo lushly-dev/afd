@@ -156,6 +156,13 @@ class FactoryConfig(BaseModel):
         default=None,
         description="The label definitions file intake reads (AFD: .github/labels.json)",
     )
+    major_windows: str | None = Field(
+        default=None,
+        description=(
+            "The major windows file that holds `breaking` issues until their unit's window "
+            "opens (AFD: scripts/release/major-windows.json)"
+        ),
+    )
     validate_command: Argv | None = Field(
         default=None, alias="validate", description="The full validation of a branch"
     )
@@ -347,6 +354,11 @@ class FactoryConfig(BaseModel):
     @classmethod
     def _labels_inside(cls, value: str | None) -> str | None:
         return None if value is None else _relative(value, "labels")
+
+    @field_validator("major_windows")
+    @classmethod
+    def _major_windows_inside(cls, value: str | None) -> str | None:
+        return None if value is None else _relative(value, "major_windows")
 
     @field_validator("machine_verify_record")
     @classmethod

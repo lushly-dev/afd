@@ -28,7 +28,7 @@ from botcore_factory.world import (
 )
 
 READ_LIMIT = 2000  # Issues or PRs per read; a read that reaches it may be cut short.
-ISSUE_FIELDS = "number,title,state,labels,assignees,createdAt"
+ISSUE_FIELDS = "number,title,state,labels,assignees,createdAt,url,parent"
 _GITHUB_ORIGIN = re.compile(
     r"^(?:https?://(?:[^/@\s]+@)?github\.com/|ssh://(?:[^/@\s]+@)?github\.com/"
     r"|(?:[^/@\s:]+@)?github\.com:)"
@@ -45,7 +45,26 @@ def _issue(raw: dict[str, Any]) -> Issue:
         assignees=tuple(person["login"] for person in raw.get("assignees") or []),
         created_at=raw.get("createdAt", ""),
         state=raw.get("state", "OPEN"),
+        parent=_local_parent(raw),
     )
+
+
+def _local_parent(raw: dict[str, Any]) -> int | None:
+    """The parent's number when it is an issue of the same repository, else None, as
+    scripts/issue-labels.mjs reads it: a number alone would match another repository's epic."""
+    parent = raw.get("parent") or {}
+
+    def repository(url: Any) -> str | None:
+        return re.sub(r"/issues/\d+$", "", url).lower() if isinstance(url, str) else None
+
+    own = repository(raw.get("url"))
+    if own is None or repository(parent.get("url")) != own:
+        return None
+    return _parent_number(parent.get("number"))
+
+
+def _parent_number(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def _origin_url(run: Run, cwd: str | None = None) -> str | None:
@@ -142,6 +161,8 @@ class GhGitHub(GitHubRerunMixin):
             assignees=tuple(str(person) for person in data.get("assignees") or ()),
             created_at=str(data.get("createdAt") or ""),
             state=str(data.get("state", "open")).upper(),
+            # The gateway's issue-get reports the parent as its number.
+            parent=_parent_number(data.get("parent")),
         )
 
     def comments(self, number: int) -> list[Comment]:
