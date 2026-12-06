@@ -8,7 +8,7 @@
 import { coreRules, type Finding } from './core-rules.js';
 import { loamRules, versionKeyFindings } from './loam-rules.js';
 import { toRead, toRefusal } from './read-common.js';
-import type { ManifestRead, ManifestV4 } from './types.js';
+import type { ManifestRead, ManifestV5 } from './types.js';
 import { validateManifest } from './validate.generated.js';
 import { pointerOf, type ValidatorError } from './validator-errors.js';
 
@@ -47,7 +47,7 @@ export function checkManifest(json: unknown): ManifestRead | ManifestSchemaError
 	// rules would otherwise lead, and a loader reports the first refusal.
 	const told = versionKeyFindings(json);
 	if (told.length > 0) return { ok: false, refusals: told.map(toRefusal), warnings: [] };
-	const manifest = json as ManifestV4;
+	const manifest = json as ManifestV5;
 	const core = coreRules(json as Parameters<typeof coreRules>[0]);
 	const loam = loamRules(manifest);
 	return toRead(

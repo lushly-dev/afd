@@ -6,7 +6,7 @@ import { MockAuthAdapter } from '@lushly-dev/afd-auth';
 import { type JournalEntry, MemoryJournalSink } from '@lushly-dev/afd-core';
 import { createInProcessLauncher } from '@lushly-dev/loam-copilot';
 import { createTestProvider, type ModelScriptV1 } from '@lushly-dev/loam-copilot/test-provider';
-import type { IdentityV1, ManifestV4, ProjectionV4 } from '@lushly-dev/loam-manifest';
+import type { IdentityV1, ManifestV5, ProjectionV4 } from '@lushly-dev/loam-manifest';
 import {
 	defineApp,
 	type RunOwnerViewV1,
@@ -90,7 +90,7 @@ const COUNTER_MANIFEST = {
 			budget: { calls: 6, rounds: 4, inputTokens: 16_000, outputTokens: 2_000, seconds: 60 },
 		},
 	],
-} as unknown as ManifestV4;
+} as unknown as ManifestV5;
 
 const MOUNT_MANIFEST = {
 	manifest_version: 2,
@@ -104,7 +104,7 @@ const MOUNT_MANIFEST = {
 		domains: ['extmount'],
 	},
 	mount: { prefix: 'extmount', transport: 'http' },
-} as unknown as ManifestV4;
+} as unknown as ManifestV5;
 
 export function makeProject(
 	id: string,
@@ -463,7 +463,7 @@ export async function createHarness(
 		await store.create(AGENT_MEMBER_TABLE, agt as never);
 	}
 
-	const manifests: Record<string, ManifestV4> = {
+	const manifests: Record<string, ManifestV5> = {
 		'apps/counter/app-manifest.json': COUNTER_MANIFEST,
 		...(options.withMount ? { 'apps/extmount/app-manifest.json': MOUNT_MANIFEST } : {}),
 	};

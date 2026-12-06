@@ -7,7 +7,7 @@ import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import {
 	checkSettingValue,
-	type ManifestV4,
+	type ManifestV5,
 	SETTING_SECTION_MAX_BYTES,
 	type SettingKeyV1,
 	type SettingLevelV1,
@@ -210,7 +210,7 @@ export function createSettings(deps: SettingsDeps): Settings {
 		const apps = deps.apps();
 		for (const app of apps.summaries()) {
 			if (scope.workspaceApps.get(app.instance)?.overrides.enabled === false) continue;
-			let manifest: ManifestV4 | undefined;
+			let manifest: ManifestV5 | undefined;
 			try {
 				manifest = apps.port(app.instance).manifest;
 			} catch {

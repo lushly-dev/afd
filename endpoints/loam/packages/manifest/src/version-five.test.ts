@@ -1,0 +1,177 @@
+/**
+ * Manifest profile version 5 (phase 7 specification, 5.3, D194; P7-A8): `app-manifest.v5.json` extends v4 on core v2
+ * with `[view] runtime`. With `runtime = "worker"` the view's handlers and resources name built `.js` bundles; with
+ * `frame`, or no runtime, `.html` pages as before. `manifest-version-keys` refuses `view.runtime` under versions 1 to 4.
+ */
+
+import { describe, expect, it } from 'vitest';
+import { readSchema } from '../scripts/compile.mjs';
+import { VERSION_FIVE_KEYS } from './loam-rules.js';
+import { readManifest } from './read-manifest.js';
+
+/** Groceries' version 5 manifest (`kernel/scenarios/p7-drafts.ts`, D212), with a view when `view` is set. */
+const groceries = (
+	view: Record<string, unknown> = { runtime: 'worker', handlers: 'dist/handlers.js' },
+	extra: Record<string, unknown> = {}
+): Record<string, unknown> => ({
+	manifest_version: 5,
+	protocol: 1,
+	afd_contract: '1.0',
+	plugin: {
+		id: 'groceries',
+		title: 'Groceries',
+		version: '0.1.0',
+		description: 'A shopping list: add an item, and read the list back.',
+		kind: 'view',
+		domains: ['groceries'],
+	},
+	view,
+	grants: [{ name: 'store', reason: 'Keeps the list.' }],
+	commands: [
+		{
+			name: 'groceries-item-add',
+			title: 'Add an item',
+			description: 'Add an item to the shopping list by name.',
+			effects: ['store-write'],
+			input_schema: {
+				type: 'object',
+				properties: { name: { type: 'string', minLength: 1, maxLength: 200 } },
+				required: ['name'],
+				additionalProperties: false,
+			},
+		},
+	],
+	...extra,
+});
+
+const withView = (path: string, view: Record<string, unknown>) =>
+	groceries(view, {
+		ui: {
+			resources: [{ uri: 'ui://groceries/main', path, title: 'Groceries' }],
+			surfaces: { main: { resource: 'ui://groceries/main' } },
+		},
+	});
+
+const codes = (read: ReturnType<typeof readManifest>) =>
+	read.ok ? [] : read.refusals.map((refusal) => [refusal.code, refusal.key]);
+
+describe('P7-A8: manifest profile version 5 (view.runtime)', () => {
+	it('P7-A8: extends app-manifest.v4 on core v2, with view.runtime frame or worker', () => {
+		const five = readSchema('app-manifest', 5) as unknown as {
+			$ref: string;
+			properties: { manifest_version: { enum: number[] } };
+			$defs: { view: { properties: { runtime: { enum: string[] } } } };
+		};
+		expect(five.$ref).toBe('https://afd.dev/spec/plugin-manifest.core.v2.json#/$defs/manifest');
+		expect(five.properties.manifest_version.enum).toEqual([1, 2, 3, 4, 5]);
+		expect(five.$defs.view.properties.runtime.enum).toEqual(['frame', 'worker']);
+		expect(VERSION_FIVE_KEYS).toEqual([{ pointer: '/view/runtime' }]);
+	});
+
+	it('P7-A8: a headless worker app, Groceries, reads with its .js handlers', () => {
+		const read = readManifest(groceries());
+		expect(codes(read)).toEqual([]);
+		expect(read.ok && read.manifest.view).toEqual({
+			runtime: 'worker',
+			handlers: 'dist/handlers.js',
+		});
+	});
+
+	it('P7-A8: a worker app with a view names a .js resource; a frame app keeps .html', () => {
+		expect(
+			codes(
+				readManifest(withView('dist/view.js', { runtime: 'worker', handlers: 'dist/handlers.js' }))
+			)
+		).toEqual([]);
+		expect(
+			codes(readManifest(withView('dist/view.html', { handlers: 'dist/handlers.html' })))
+		).toEqual([]);
+		expect(
+			codes(
+				readManifest(
+					withView('dist/view.html', { runtime: 'frame', handlers: 'dist/handlers.html' })
+				)
+			)
+		).toEqual([]);
+	});
+
+	it('P7-A8: a worker app naming an .html entry, or a frame app naming a .js one, is refused', () => {
+		for (const manifest of [
+			groceries({ runtime: 'worker', handlers: 'dist/handlers.html' }),
+			groceries({ runtime: 'frame', handlers: 'dist/handlers.js' }),
+			groceries({ handlers: 'dist/handlers.js' }),
+			withView('dist/view.html', { runtime: 'worker', handlers: 'dist/handlers.js' }),
+			withView('dist/view.js', { runtime: 'frame', handlers: 'dist/handlers.html' }),
+		]) {
+			const read = readManifest(manifest);
+			expect(read.ok, JSON.stringify(manifest.view)).toBe(false);
+		}
+	});
+
+	it('P7-A8: an unknown runtime is refused, and so is runtime on an app that is not a view', () => {
+		expect(readManifest(groceries({ runtime: 'iframe', handlers: 'dist/handlers.js' })).ok).toBe(
+			false
+		);
+		const native = groceries(
+			{ runtime: 'worker', handlers: 'dist/handlers.js' },
+			{ native: { entry: 'dist/native.js' } }
+		);
+		(native.plugin as Record<string, unknown>).kind = 'native';
+		expect(readManifest(native).ok).toBe(false);
+	});
+
+	it('P7-A8: view.runtime under manifest_version 1 to 4 is told the version', () => {
+		for (const version of [2, 3, 4]) {
+			const read = readManifest({ ...groceries(), manifest_version: version });
+			expect(read.ok).toBe(false);
+			expect(read.ok ? [] : read.refusals).toEqual([
+				expect.objectContaining({
+					code: 'MANIFEST_SURFACE_UNAVAILABLE',
+					key: 'view.runtime',
+					message: `\`view.runtime\` is a key of version 5, and this manifest says \`manifest_version = ${version}\`.`,
+					suggestion: 'Set manifest_version = 5.',
+				}),
+			]);
+		}
+	});
+
+	it('P7-A8: view.runtime under manifest_version 1, whose refusal path is its own, is told the version', () => {
+		const one = {
+			manifest_version: 1,
+			protocol: 1,
+			plugin: {
+				id: 'groceries',
+				title: 'Groceries',
+				version: '0.1.0',
+				description: 'A shopping list: add an item.',
+				kind: 'view',
+				domains: ['groceries'],
+			},
+		};
+		for (const view of [
+			{ runtime: 'frame', handlers: 'dist/handlers.html' },
+			{ runtime: 'worker', handlers: 'dist/handlers.js' },
+		]) {
+			const read = readManifest({ ...one, view });
+			expect(read.ok ? [] : read.refusals).toEqual([
+				{
+					code: 'MANIFEST_SURFACE_UNAVAILABLE',
+					key: 'view.runtime',
+					message:
+						'`view.runtime` is a key of version 5, and this manifest says `manifest_version = 1`.',
+					suggestion: 'Set manifest_version = 5.',
+				},
+			]);
+		}
+	});
+
+	it('P7-A8: manifest_version 6 is unsupported, and the suggestion names versions 1 to 5', () => {
+		const read = readManifest({ ...groceries(), manifest_version: 6 });
+		expect(read.ok ? [] : read.refusals).toContainEqual(
+			expect.objectContaining({
+				code: 'MANIFEST_VERSION_UNSUPPORTED',
+				suggestion: 'This shell reads `manifest_version` 1 to 5.',
+			})
+		);
+	});
+});

@@ -1033,15 +1033,15 @@
 			"suggestion": "bind_space"
 		},
 		{
-			"id": "version-five",
+			"id": "version-six",
 			"base": "native",
 			"set": {
-				"/manifest_version": 5
+				"/manifest_version": 6
 			},
 			"accepted": false,
 			"code": "MANIFEST_VERSION_UNSUPPORTED",
 			"key": "manifest_version",
-			"suggestion": "1, 2, 3 or 4"
+			"suggestion": "1 to 5"
 		},
 		{
 			"id": "version-two-native",

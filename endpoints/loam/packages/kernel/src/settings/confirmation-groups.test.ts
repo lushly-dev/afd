@@ -10,7 +10,7 @@
 
 import { MemoryJournalSink } from '@lushly-dev/afd-core';
 import { createInProcessLauncher } from '@lushly-dev/loam-copilot';
-import type { ManifestV4, ProjectionV4 } from '@lushly-dev/loam-manifest';
+import type { ManifestV5, ProjectionV4 } from '@lushly-dev/loam-manifest';
 import { defineApp, failure, success } from '@lushly-dev/loam-sdk';
 import { MemoryAdapter } from '@lushly-dev/local-db';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -46,7 +46,7 @@ async function waitTurnSettled(
 
 describe('Step 11a: app-get specialists on Manifest v4', () => {
 	it('returns resolved specialists for ready apps and empty array for non-ready apps', async () => {
-		const readyManifest: ManifestV4 = {
+		const readyManifest: ManifestV5 = {
 			manifest_version: 4,
 			protocol: 1,
 			afd_contract: '1.0',
@@ -92,7 +92,7 @@ describe('Step 11a: app-get specialists on Manifest v4', () => {
 					tools: ['ledger-read'],
 				},
 			],
-		} as unknown as ManifestV4;
+		} as unknown as ManifestV5;
 
 		const deployment = {
 			deployment_version: 2,
@@ -650,7 +650,7 @@ describe('Step 11a: confirmation-group-act (T40, D180, replay parity)', () => {
 
 	it('stops cleanly on first runtime failure, leaves remaining items pending, and replays identically', async () => {
 		let callCount = 0;
-		const appManifest: ManifestV4 = {
+		const appManifest: ManifestV5 = {
 			manifest_version: 4,
 			protocol: 1,
 			afd_contract: '1.0',
@@ -680,7 +680,7 @@ describe('Step 11a: confirmation-group-act (T40, D180, replay parity)', () => {
 					},
 				},
 			],
-		} as unknown as ManifestV4;
+		} as unknown as ManifestV5;
 
 		const provider = createScenarioProvider({
 			extra: {

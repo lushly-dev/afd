@@ -35,9 +35,9 @@ function createAjv(options = {}) {
 }
 
 /**
- * An Ajv instance with the cores and the schemas added. The manifest is version 3, the one
- * schema that reads all three versions (phase 2 specification, 8.1; phase 5 specification, 9.1),
- * on core version 2; version 2 stays added for the projection's layout, and `app-manifest.v1.json`
+ * An Ajv instance with the cores and the schemas added. The manifest is version 5, the one
+ * schema that reads all five versions (phase 2 specification, 8.1; phase 5 specification, 9.1; phase 7
+ * specification, 5.3), on core version 2; version 2 stays added for the projection's layout, and `app-manifest.v1.json`
  * stays committed and is added by the test that holds every valid version 1 case valid.
  */
 export function schemaAjv(options = {}) {
@@ -47,6 +47,7 @@ export function schemaAjv(options = {}) {
 	ajv.addSchema(readSchema('app-manifest', 2));
 	ajv.addSchema(readSchema('app-manifest', 3));
 	ajv.addSchema(readSchema('app-manifest', 4));
+	ajv.addSchema(readSchema('app-manifest', 5));
 	for (const name of ['deployment', 'projection']) ajv.addSchema(readSchema(name));
 	// Version 2 of the deployment file and the projection (phase 2 specification, 2.2 and 4.2).
 	for (const name of ['deployment', 'projection']) ajv.addSchema(readSchema(name, 2));
@@ -118,7 +119,7 @@ export function compileValidators() {
 		// `messageOf`'s rebuilding of Ajv's (`src/validator-messages.ts`, #3141).
 		'validate.generated.js': toModule(
 			standalone(schemaAjv({ code, messages: false }), {
-				validateManifest: readSchema('app-manifest', 4).$id,
+				validateManifest: readSchema('app-manifest', 5).$id,
 				// Version 2's: `checkProjection` reads a version 3 projection's `identity` and a version 4 one's
 				// `host` by hand, as stage A does, and the rest with this (phase 3 specification, 2.2 and 13; phase 6
 				// specification, 14). `dist` and its projection are written together.
@@ -283,6 +284,7 @@ export async function generateTypes() {
 		['app-manifest', 2, 'ManifestV2'],
 		['app-manifest', 3, 'ManifestV3'],
 		['app-manifest', 4, 'ManifestV4'],
+		['app-manifest', 5, 'ManifestV5'],
 		['deployment', 1, 'DeploymentV1'],
 		['projection', 1, 'ProjectionV1'],
 		['deployment', 2, 'DeploymentV2'],
@@ -302,7 +304,10 @@ export async function generateTypes() {
 			withoutRefused(flatten(document, document, core))
 		);
 		const compileOptions =
-			name === 'PackManifestV1' || name === 'ProjectionV5' || name === 'ManifestV4'
+			name === 'PackManifestV1' ||
+			name === 'ProjectionV5' ||
+			name === 'ManifestV4' ||
+			name === 'ManifestV5'
 				? { ...options, maxItems: -1 }
 				: options;
 		parts.push(await compile(flat, name, compileOptions));
@@ -351,7 +356,7 @@ export function generateAdmittedKeys() {
 	const core = readCore();
 	const admitted = {};
 	for (const [schema, schemaVersion, name] of [
-		['app-manifest', 4, 'manifest'],
+		['app-manifest', 5, 'manifest'],
 		['deployment', 1, 'deployment'],
 		// Version 3's keys are version 2's and `identity`'s, which `readDeployment` reports itself, so the
 		// page's `apps` row carries no table of them (phase 3 specification, 13).

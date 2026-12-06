@@ -247,7 +247,8 @@ export type LoamKernelErrorCode =
 	| 'APP_ARTIFACT_INSTALLED'
 	| 'APP_NOT_OWNER'
 	| 'APP_INPUT_TOO_LARGE'
-	| 'APP_RUNTIME_REFUSED';
+	| 'APP_RUNTIME_REFUSED'
+	| 'APP_WORKER_UNAVAILABLE';
 
 /**
  * In a failure's `details`: the page decided this and not a command, as an import or a frame's deadline

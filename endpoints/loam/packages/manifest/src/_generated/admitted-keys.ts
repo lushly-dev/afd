@@ -355,7 +355,8 @@ export const ADMITTED_KEYS: Record<string, Record<string, readonly string[]>> = 
 			"entry"
 		],
 		"/view": [
-			"handlers"
+			"handlers",
+			"runtime"
 		],
 		"/app": [
 			"scope_levels",

@@ -14,7 +14,7 @@ import {
 	createInProcessLauncher,
 } from '@lushly-dev/loam-copilot';
 import { createTestProvider, type ModelScriptV1 } from '@lushly-dev/loam-copilot/test-provider';
-import type { IdentityV1, ManifestV4, ProjectionV4 } from '@lushly-dev/loam-manifest';
+import type { IdentityV1, ManifestV5, ProjectionV4 } from '@lushly-dev/loam-manifest';
 import { defineApp, success } from '@lushly-dev/loam-sdk';
 import { MemoryAdapter } from '@lushly-dev/local-db';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -121,7 +121,7 @@ const COUNTER_MANIFEST = {
 			tools: ['counter-get'],
 		},
 	],
-} as unknown as ManifestV4;
+} as unknown as ManifestV5;
 
 const EXT_MANIFEST = {
 	manifest_version: 2,
@@ -135,7 +135,7 @@ const EXT_MANIFEST = {
 		domains: ['extfeed'],
 	},
 	mount: { prefix: 'extfeed', transport: 'http' },
-} as unknown as ManifestV4;
+} as unknown as ManifestV5;
 
 const READER_MANIFEST = {
 	manifest_version: 4,
@@ -175,7 +175,7 @@ const READER_MANIFEST = {
 			tools: ['reader-peek'],
 		},
 	],
-} as unknown as ManifestV4;
+} as unknown as ManifestV5;
 
 function extfeedTransport(): MountTransport {
 	const itemSchema = {
@@ -422,9 +422,9 @@ async function createHarness(
 		? ({
 				...COUNTER_MANIFEST,
 				agents: [...(COUNTER_MANIFEST.agents ?? []), ...options.extraCounterAgents],
-			} as unknown as ManifestV4)
+			} as unknown as ManifestV5)
 		: COUNTER_MANIFEST;
-	const manifests: Record<string, ManifestV4> = {
+	const manifests: Record<string, ManifestV5> = {
 		'apps/counter/app-manifest.json': counterManifest,
 		'apps/extfeed/app-manifest.json': EXT_MANIFEST,
 		'apps/reader/app-manifest.json': READER_MANIFEST,

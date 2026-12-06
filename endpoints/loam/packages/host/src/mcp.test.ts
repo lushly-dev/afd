@@ -1150,6 +1150,38 @@ describe('Phase 5 step 12: serverPorts pack-manifest serving, traversal refusal,
 		expect(await lookup.caller('unknown')).toBeUndefined();
 	});
 
+	it('P7-A8: createRelayCallerLookup reads no grants from a worker app, even one its projection does not refuse (phase 7, step 3)', async () => {
+		const { createRelayCallerLookup } = await import('./mcp.js');
+		const root = await temporaryDirectory();
+		const site = join(root, 'site');
+		await mkdir(join(site, 'apps', 'groceries'), { recursive: true });
+		await writeFile(
+			join(site, 'apps', 'groceries', 'app-manifest.json'),
+			JSON.stringify({
+				manifest_version: 5,
+				protocol: 1,
+				plugin: {
+					id: 'groceries',
+					title: 'Groceries',
+					version: '0.1.0',
+					description: 'A shopping list.',
+					kind: 'view',
+					domains: ['groceries'],
+				},
+				view: { runtime: 'worker', handlers: 'dist/handlers.js' },
+				grants: [{ name: 'calls', reason: 'Calls a mounted command.' }],
+				calls: [{ app: 'mail', commands: ['mail-send'] }],
+			})
+		);
+		const baseUrl = 'https://loam.example/acme/';
+		const lookup = createRelayCallerLookup(
+			{ apps: [{ instance: 'groceries', app: 'groceries', package: 'apps/groceries/' }] as never },
+			serverPorts(site, baseUrl),
+			baseUrl
+		);
+		expect(await lookup.caller('groceries')).toBeUndefined();
+	});
+
 	it('createRelayCallerLookup flags experiment-gated callers and callees', async () => {
 		const { createRelayCallerLookup } = await import('./mcp.js');
 		const root = await temporaryDirectory();

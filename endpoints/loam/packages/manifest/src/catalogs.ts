@@ -288,16 +288,6 @@ export function keybindingWhenProblem(when: string): string | undefined {
 	return new Set(terms).size === terms.length ? undefined : 'repeats a term';
 }
 
-/** What `app check`, `app-get` and an app's README say of each kind (D54). */
-export const TRUST_LINES_V1 = {
-	native: {
-		code: 'TRUSTED_NOT_SANDBOXED',
-		line: "Trusted, not sandboxed. Native apps share the shell's page, so this app's grants are a contract, not a boundary. Ship untrusted code as a view.",
-	},
-	view: { code: 'SANDBOXED', line: 'Sandboxed: its grants are enforced.' },
-	mounted: { code: 'EXTERNAL', line: 'External: its results are labeled untrusted.' },
-} as const;
-
 /** The notices `app check`, `deployment check` and the console show (D55, D56, D65). */
 export const NOTICES_V1 = {
 	MOUNT_ANNOTATIONS_UNTRUSTED:

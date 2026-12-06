@@ -47,9 +47,10 @@ export type TreeOperation =
 	| readonly ['m', callId: number, id: NodeId, method: string];
 
 /**
- * A batch on the tree port (4.1, D203): the operations made in one task, with a `seq` that rises with every batch the
- * worker posts. A resync names its `part` of `parts`, which must arrive with consecutive `seq`s: the renderer applies
- * each to a detached tree as it arrives, and when the last arrives that tree replaces the live one.
+ * A batch on the tree port (4.1, D203): the operations made in one task, with a `seq` that is 1 for the worker's first
+ * batch and one more for each next. A repeat, a fall or a gap is refused with `batch` and changes nothing. A resync
+ * names its `part` of `parts`, which arrive with consecutive `seq`s: the renderer applies each to a detached tree as it
+ * arrives, and when the last arrives that tree replaces the live one.
  */
 export interface TreeBatch {
 	seq: number;
@@ -109,4 +110,24 @@ export interface HostContextUpdate {
 export interface WorkerViewHandoff {
 	kind: typeof WORKER_VIEW_MESSAGE;
 	context: RendererHostContext;
+}
+
+/**
+ * The parent's message that starts a handler worker (3.4), to the hidden handler frame `handlers.html`, with one
+ * transferred port: the app port. The frame has no tree and no host context.
+ */
+export const WORKER_HANDLERS_MESSAGE = 'loam.worker-handlers';
+
+export interface WorkerHandlersStart {
+	kind: typeof WORKER_HANDLERS_MESSAGE;
+	/** The version's handlers bundle, as text: it runs as the worker's own script. */
+	code: string;
+}
+
+/**
+ * What the handler frame posts to the worker it starts, once: this message, transferring the app port alone
+ * (`event.ports[0]`). Over that port the worker speaks phase 1's handler protocol (6.3), each call on its own port (D201).
+ */
+export interface WorkerHandlersHandoff {
+	kind: typeof WORKER_HANDLERS_MESSAGE;
 }

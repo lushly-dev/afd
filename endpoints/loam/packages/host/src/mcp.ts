@@ -40,7 +40,7 @@ import type { KernelEnvironment, KernelPorts } from '@lushly-dev/loam-kernel';
 import type { CallsV1, ProjectV1, WorkspaceAppV1 } from '@lushly-dev/loam-kernel/mounted';
 import {
 	type IdentityV1,
-	type ManifestV4,
+	type ManifestV5,
 	type ProjectionV4,
 	type ProjectionV5,
 	SERVED_GRANTS_V2,
@@ -706,14 +706,14 @@ export function createRelayCallerLookup(
 	);
 	let loaded:
 		| Promise<{
-				manifests: Map<string, ManifestV4>;
+				manifests: Map<string, ManifestV5>;
 				experimentStages: Map<string, string>;
 		  }>
 		| undefined;
 	const loadAll = () => {
 		if (!loaded) {
 			loaded = (async () => {
-				const manifests = new Map<string, ManifestV4>();
+				const manifests = new Map<string, ManifestV5>();
 				const experimentStages = new Map<string, string>();
 				await Promise.all(
 					[...entries.entries()].map(async ([instance, entry]) => {
@@ -721,6 +721,8 @@ export function createRelayCallerLookup(
 							const url = new URL('app-manifest.json', new URL(entry.package, baseUrl)).href;
 							const read = readManifest(await ports.fetchJson(url));
 							if (!read.ok || read.manifest.plugin.id !== entry.app) return;
+							// A worker app runs nowhere yet (phase 7's step 6), so it calls nothing (fail closed).
+							if (read.manifest.view?.runtime === 'worker') return;
 							manifests.set(instance, read.manifest);
 							for (const exp of read.manifest.ui?.experiments ?? []) {
 								experimentStages.set(`${read.manifest.plugin.id}.${exp.id}`, exp.stage);
@@ -736,7 +738,7 @@ export function createRelayCallerLookup(
 		return loaded;
 	};
 	const isUnenableableGate = (
-		manifest: ManifestV4,
+		manifest: ManifestV5,
 		stages: ReadonlyMap<string, string>
 	): boolean => {
 		const req = manifest.app?.requires_experiment;
@@ -796,7 +798,7 @@ function openRelay(options: {
 				entry,
 				url: mount.url,
 				...(mount.bearer !== undefined ? { bearer: mount.bearer } : {}),
-				async manifest(): Promise<ManifestV4> {
+				async manifest(): Promise<ManifestV5> {
 					const url = new URL('app-manifest.json', new URL(entry.package, baseUrl)).href;
 					const read = readManifest(await ports.fetchJson(url));
 					if (!read.ok) throw new Error(`The manifest of ${entry.instance} is refused`);

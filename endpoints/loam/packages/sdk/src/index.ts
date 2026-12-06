@@ -5,7 +5,7 @@
  */
 
 import type { Actor, CommandResult } from '@lushly-dev/afd-core';
-import type { ManifestV4 } from '@lushly-dev/loam-manifest';
+import type { ManifestV5 } from '@lushly-dev/loam-manifest';
 
 export type { Actor, CommandError, CommandResult } from '@lushly-dev/afd-core';
 export { failure, success } from '@lushly-dev/afd-core/result';
@@ -14,6 +14,7 @@ export type {
 	ManifestV2,
 	ManifestV3,
 	ManifestV4,
+	ManifestV5,
 	SpecialistBudgetV1,
 	SpecialistManifestV1,
 } from '@lushly-dev/loam-manifest';
@@ -592,7 +593,7 @@ export interface RouteReaderResultV1 {
  * view app's `main` resource) through a surface port fixed to the workspace. Its handlers see the caller as
  * `context.actor`, never an email, a session or a credential.
  */
-export type AccountSectionV1 = NonNullable<NonNullable<ManifestV4['ui']>['account']>[number];
+export type AccountSectionV1 = NonNullable<NonNullable<ManifestV5['ui']>['account']>[number];
 
 /** A project as an app sees it: no members, and no one who wrote it (phase 2 specification, 4.3). */
 export interface AppProjectV1 {
@@ -822,6 +823,27 @@ export const KIT_ELEMENT_NAMES_V1 = [
 ] as const;
 
 export type KitElementNameV1 = (typeof KIT_ELEMENT_NAMES_V1)[number];
+
+/**
+ * The kit elements a worker view may draw (phase 7 specification, 4.2): `KIT_ELEMENT_NAMES_V1`'s 11 Violet elements,
+ * without `loam-list`, `loam-status-item` and `loam-embed` (0.5). The renderer's allow-list holds exactly these; one
+ * joins by an SDK minor, after a check that each of its inputs has an attribute or JSON form.
+ */
+export const WORKER_KIT_ELEMENT_NAMES_V1 = [
+	'violet-badge',
+	'violet-button',
+	'violet-checkbox',
+	'violet-divider',
+	'violet-empty-state',
+	'violet-icon',
+	'violet-option',
+	'violet-select',
+	'violet-switch',
+	'violet-text-area',
+	'violet-text-field',
+] as const satisfies readonly KitElementNameV1[];
+
+export type WorkerKitElementNameV1 = (typeof WORKER_KIT_ELEMENT_NAMES_V1)[number];
 
 export interface KitV1 {
 	/** Defines the named kit elements in this app's scoped registry. */

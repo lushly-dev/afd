@@ -15,7 +15,7 @@ import {
 	type DeploymentWorkspaceV2,
 	type HostKindV1,
 	type IdentityV1,
-	type ManifestV4,
+	type ManifestV5,
 	mountedKeyOf,
 	NOTICES_V1,
 	nativeEntryProblem,
@@ -100,7 +100,7 @@ export function desktopOrigins(platform: NodeJS.Platform = process.platform): {
 interface PackageState {
 	/** The kind the package says, read as data even when the manifest is refused. */
 	rawKind?: unknown;
-	manifest?: ManifestV4;
+	manifest?: ManifestV5;
 }
 
 export interface InstanceEffect {
@@ -114,7 +114,7 @@ export interface InstanceEffect {
 	transport?: 'http' | 'stdio';
 	rawKind?: unknown;
 	/** The manifest, when `readManifest` accepted it: what its boot record is read from. */
-	manifest?: ManifestV4;
+	manifest?: ManifestV5;
 }
 
 export interface DeploymentAnalysis {
@@ -168,7 +168,7 @@ async function readPackage(directory: string): Promise<{ state: PackageState; fo
 function configFindings(
 	id: string,
 	entry: InstanceEffect['entry'],
-	manifest: ManifestV4
+	manifest: ManifestV5
 ): DeploymentFinding[] {
 	const schema = manifest.config?.schema;
 	const refuse = (message: string): DeploymentFinding[] => [
@@ -210,7 +210,7 @@ const MOUNTED_KEYS = [
 function kindFindings(
 	id: string,
 	entry: InstanceEffect['entry'],
-	manifest: ManifestV4
+	manifest: ManifestV5
 ): DeploymentFinding[] {
 	const found: DeploymentFinding[] = [];
 	if (manifest.plugin.id !== entry.app) {
@@ -219,6 +219,17 @@ function kindFindings(
 			key: appKey(id, '/app'),
 			message: `\`app\` says \`${entry.app}\`, and the package is \`${manifest.plugin.id}\`.`,
 			suggestion: 'Name the app the package holds, or point `package` at the right one.',
+		});
+	}
+	// A worker app (manifest version 5, phase 7's 3.3 and 3.4): no shell runs one before phase 7's step 6, so it is
+	// refused here as the kernel refuses it at boot, and nothing reads its grants (`kindRefusal` in the kernel).
+	if (manifest.view?.runtime === 'worker') {
+		found.push({
+			code: 'APP_WORKER_UNAVAILABLE',
+			key: appKey(id, '/package'),
+			message: `\`${manifest.plugin.id}\` is a worker app (\`[view] runtime = "worker"\`), and this shell does not run worker apps yet.`,
+			suggestion:
+				'Leave it out of the deployment until the shell runs worker apps, or pack it with `runtime = "frame"` and `.html` entries.',
 		});
 	}
 	const { kind } = manifest.plugin;
