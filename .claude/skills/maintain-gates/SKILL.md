@@ -137,7 +137,10 @@ written as a condition instead and needs no entry, because it runs again wheneve
 condition stops holding: `it.skipIf(...)`, `it.runIf(...)` and Playwright's bare
 `test.skip(condition, reason)`, which counts as Playwright's only in a file that binds `test`
 itself (imports, declares or takes it as a parameter: Playwright has no globals) and does not import `vitest` or
-`node:test` without Playwright. A condition that always holds (`true`, `!0`) counts as none,
+`node:test` without Playwright. Its second argument is a reason unless it names a body: a
+member reference (`test.skip(c.title, c.run)`), or a name the file declares as a function,
+imports or binds by destructuring (`for (const { title, run } of cases)`), declares a skipped
+test, so a reason held in a member (`reasons.mobile`) must be a literal or a plain name. A condition that always holds (`true`, `!0`) counts as none,
 and a condition covers only itself, so `it.runIf(key).only(...)` still fails. Any called
 `.skip(...)` on `it`, `describe`, `suite`, `bench` or a chained form (`test.describe.skip`),
 and on a global `test` (Vitest's `globals`, Jest) or one from `vitest` or `node:test`, is
@@ -145,10 +148,11 @@ unconditional even when both title and body are references. Optional and parenth
 read as plain ones: `it?.only(...)`, `it.skip?.(...)`, `(it.concurrent).only(...)`, `(it.runIf(x)).only(...)`. An entry covers its whole
 file, so a second skip added to a quarantined file needs no new entry: review it as you would
 the first. Not seen, by design: aliases, element access (`it['skip']`), option objects
-(`{ skip: true }`), a test's own context (`t.skip()`), a variable title with its body passed by
-name on a Playwright `test.skip(title, run)`, and other languages' skips. The scan masks
-comments, strings and regular expressions rather than parsing, so a backtick in JSX text can
-hide what follows it in that file. A tracked test file deleted from the working tree is
+(`{ skip: true }`), a test's own context (`t.skip()`), a body passed to Playwright's
+`test.skip(title, run)` under a plain parameter's name or a value a call returns, and other
+languages' skips. The scan masks comments, strings, regular expressions and, outside
+`.ts` files, JSX text rather than parsing; a template literal or block comment that never closes
+fails its file, since nothing after it would be read. A tracked test file deleted from the working tree is
 skipped; any other read error fails, and so does an unscoped scan whose every file was deleted.
 Paths after the options limit the scan to those directories.
 
@@ -202,6 +206,19 @@ parse. A malformed or duplicate entry fails, and so does one whose config git do
 or no active runner uses. A scoped run lists only the runners started at, above or below one
 of its paths. Every other config stays lexical, so a check run without an install is
 unchanged.
+
+A `"vitest"` binding or an `"include"` list is taken on trust: nothing confirms that a driver
+reached through a chain of scripts starts that config, or that a list kept in code still holds
+a file. Bind such a driver as `{"script": "scripts/run-final-validation.mjs", "list": ["node",
+"scripts/run-final-validation.mjs", "--list"]}` and it claims what that command prints, one
+path per line relative to the root, run from the root with no shell (`node` is the Node running
+the check; any other program must be an executable, so on Windows a `.cmd` shim such as `pnpm`
+cannot start). A command that cannot run, exits non-zero or prints nothing fails, as does a
+printed file that does not exist; it never falls back, and the script itself is not read for
+test paths. Set `"failUntracked": true` to fail a test file git does not track even when a
+runner claims it, and any file a listed runner prints, by the path it prints, that git does not
+track (untracked, ignored, outside the root or reached through an untracked link): written but
+never added, CI never sees it.
 
 **`scripts/report-test-changes.mjs`: what a branch did to its tests.** It compares each
 changed test file at the merge base with the branch (`--base`, default `origin/main`;

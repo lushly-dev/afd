@@ -72,7 +72,8 @@ function countJsSkips(text) {
 		}
 	}
 	const unconditional =
-		findSuppressions(text).filter((entry) => entry.kind !== 'only').length + xPrefixed;
+		findSuppressions(text).filter((entry) => entry.kind !== 'only' && entry.kind !== 'unread')
+			.length + xPrefixed;
 	return { skips, unconditional };
 }
 
