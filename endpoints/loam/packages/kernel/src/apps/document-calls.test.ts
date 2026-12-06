@@ -409,6 +409,68 @@ describe('cross-app document lifecycle under [[calls]].documents (#882)', () => 
 			})
 		);
 		expect(taint.take(exportTrace)).toMatchObject({ mode: 'whole', sources: ['mailfix'] });
+		// So do a document's links, by the other end of each, and the palette's document rows (#4363). The asked document,
+		// and a row that is not a document, mark nothing.
+		const other = (
+			(await kernel.call<DocumentRecordV1>('document-create', { type: 'probe', title: 'Plain' }))
+				.data as DocumentRecordV1
+		).id;
+		const marked = async (name: string, data: unknown, call: string) => {
+			const at = { session: 'cps_0000000000000a01', turn: 1, call };
+			await taint.record(
+				name,
+				{ document: other, query: 'x' },
+				{ trace: at } as never,
+				async () => ({
+					success: true,
+					data,
+				})
+			);
+			return taint.take(at);
+		};
+		const row = (document: string, from: string) => ({
+			link: { from, to: document },
+			document: { id: document, title: 'Mail' },
+		});
+		// The asked document is `other`, a person's.
+		expect(
+			await marked('document-link-list', { out: [row(id, other)], in: [] }, 'cpc_0003')
+		).toMatchObject({ mode: 'whole', sources: ['mailfix'] });
+		const third = (
+			(await kernel.call<DocumentRecordV1>('document-create', { type: 'probe', title: 'Third' }))
+				.data as DocumentRecordV1
+		).id;
+		expect(
+			(
+				await marked(
+					'document-link-list',
+					{ out: [], in: [{ link: { from: third, to: other }, document: { id: third } }] },
+					'cpc_0004'
+				)
+			)?.sources
+		).toEqual([]);
+		// A link added to an app-written document gives no title: it marks nothing.
+		expect(
+			(await marked('document-link-add', { from: other, to: id }, 'cpc_0007'))?.sources
+		).toEqual([]);
+		// Nor does an id the person types into the palette's query.
+		const typed = { session: 'cps_0000000000000a01', turn: 1, call: 'cpc_0008' };
+		await taint.record('palette-search', { query: id }, { trace: typed } as never, async () => ({
+			success: true,
+			data: { items: [] },
+		}));
+		expect(taint.take(typed)?.sources).toEqual([]);
+		expect(
+			await marked(
+				'palette-search',
+				{ items: [{ name: id, kind: 'document', title: 'Mail' }] },
+				'cpc_0005'
+			)
+		).toMatchObject({ mode: 'whole', sources: ['mailfix'] });
+		expect(
+			(await marked('palette-search', { items: [{ name: other, kind: 'document' }] }, 'cpc_0006'))
+				?.sources
+		).toEqual([]);
 		// The driver's tags, then the person's title: the tags' writer stays; the person's title has none.
 		await driver.call('document-update', { document: id, tags: ['driven'] });
 		await kernel.call('document-rename', { document: id, title: 'Mine' });

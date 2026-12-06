@@ -246,6 +246,8 @@ export interface AttachedContentV1 {
 	source: string;
 	link: ResourceLinkV1;
 	content: unknown;
+	/** The app instances that wrote an attached document's title or tags (D200, #4363), whose taint it carries too. */
+	writers?: string[];
 }
 
 /**

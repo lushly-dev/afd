@@ -216,7 +216,8 @@ function snapshotAttachment(
 		);
 	}
 	const parsed = JSON.parse(serialized.text) as { link: ResourceLinkV1; content: unknown };
-	return { source: item.source, link: parsed.link, content: parsed.content };
+	// The rest of the item kept, `writers` among it (#4363).
+	return { ...item, link: parsed.link, content: parsed.content };
 }
 
 /** Read one link bounded by {@link ATTACHMENT_READ_DEADLINE_MS}. */

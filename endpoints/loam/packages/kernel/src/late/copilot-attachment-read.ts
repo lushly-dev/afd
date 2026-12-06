@@ -140,7 +140,7 @@ export async function readAttachment(
 			if ('success' in read) return read;
 			content.content = read.content;
 		}
-		return { source: record.instance, link, content };
+		return { source: record.instance, link, content, writers: Object.values(record.writers ?? {}) };
 	}
 	if (context.traceId !== undefined && link.scope.project !== undefined)
 		deps.recordOrder?.(context.traceId, 'record:project')?.read();

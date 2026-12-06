@@ -1171,9 +1171,11 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 				if (!releaseSlot) return runs.activeCapFailure();
 				const read = await readAttachments(validated, context, deps.readAttachment, fail);
 				if (!Array.isArray(read)) return read;
-				// An app that holds a mount's content may give it in what it attaches too (5.3, T20).
+				// What an attached app, or one that wrote its title or tags, holds may be in it too (5.3, T20, D200).
 				const attached = read.map((each) => each.source);
-				const held = await Promise.all(attached.map((source) => taint.heldBy(source)));
+				const held = await Promise.all(
+					read.flatMap((each) => [each.source, ...(each.writers ?? [])]).map(taint.heldBy)
+				);
 				const attachedSources = [...attached, ...held.flat()];
 				if (epoch !== startedAt || deps.person() !== session.person) return changed();
 				attachments = read;

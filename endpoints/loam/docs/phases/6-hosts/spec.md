@@ -1295,6 +1295,13 @@ The `budget` script's closures gain `late-hosted` after `late-identity`. P6-E9 h
 - **`lateCopilotMinified`, the kernel's `late-copilot` chunk: from 131,800 to 132,200** (measured 132,050; 131,588 on `main`). The taint middleware labels an outside agent's top-level call as it would a copilot call, its nested calls' sources included.
 - First paint (365,984 and 109,662 gzip) and the kernel alone (177,567) stay within their ceilings.
 
+### 14.7 Amended 2026-12-05: app-written titles read without their records (#4363)
+
+**Approved by the owner on 2026-12-05** ([the approval](https://github.com/lushly-dev/afd/pull/4380#issuecomment-7450998874)) for [#4363](https://github.com/lushly-dev/afd/issues/4363), phase 5's 5.3 (D200):
+
+- **`lateCopilotMinified`, the kernel's `late-copilot` chunk: from 132,200 to 132,400** (measured 132,282; 132,125 on `main`). A copilot read of `document-export`, `document-link-list` or `palette-search` is marked from the stored record of each document it names, and an attached document's writers taint its turn. A lazily loaded module would still count toward the chunk, so none was split off.
+- First paint and the kernel alone are unchanged.
+
 ## 15. Accessibility
 
 Phase 6 adds no chrome to the browser, so phases 0 to 3's rules and tests stand unchanged. In addition:
