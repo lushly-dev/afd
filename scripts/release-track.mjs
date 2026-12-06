@@ -31,6 +31,7 @@ import {
 	checkMajorWindows,
 	closeShippedWindows,
 	parseDay,
+	readMajorWindows,
 	WINDOWS_FILE,
 } from './release/major-windows.mjs';
 import {
@@ -161,18 +162,32 @@ export function checkTracks({
 			problem
 		);
 		const fragments = parseFragments(root, inventory);
+		// The major a unit's window admits, as written. Whether the window may be open at all (its
+		// gap, epic and shape) is checkMajorWindows' rule below; this only lets a track's `major`
+		// to 1.0.0 reach it.
+		let windows = null;
+		try {
+			windows = readMajorWindows(root);
+		} catch {
+			// Not JSON: checkMajorWindows names it, and nothing is open.
+		}
+		const openMajor = (unit) => {
+			const major = windows?.units?.[unit]?.open?.major;
+			return Number.isInteger(major) ? major : undefined;
+		};
 		for (const fragment of fragments) {
 			try {
 				assertTrackEntry(fragment.file, fragment.packages, read(root, fragment.file), {
 					tracks,
 					stubVersion,
+					openMajor,
 				});
 			} catch (error) {
 				problem(error.message, 'Fix the fragment (prepare-pr step 3 has the format)');
 			}
 		}
 		// A major lands only while its unit's window is open (scripts/release/major-windows.mjs).
-		for (const held of checkMajorWindows({ root, inventory, fragments, today }))
+		for (const held of checkMajorWindows({ root, inventory, fragments, today, tracks }))
 			problem(held.message, held.suggestion);
 	} catch (error) {
 		problem(error.message, 'Fix the fragment or the release inventory');
@@ -301,7 +316,7 @@ export function checkTracks({
 			else if (unreleased.body)
 				problem(
 					`${changelogPath}:${unreleased.line} has an entry under "## [Unreleased]"`,
-					`Move it to a fragment: a file in .changeset/ that opens with ---, "${track.package}": patch|minor, --- and holds the entry under "### Added", "### Changed" or "### Fixed" (prepare-pr step 3)`
+					`Move it to a fragment: a file in .changeset/ that opens with ---, "${track.package}": patch|minor, --- and holds the entry under "### Added", "### Changed" or "### Fixed"; a breaking entry goes under "### Breaking changes", and from 1.0 its bump is major (prepare-pr step 3)`
 				);
 			// An entry under a `## ` heading of its own, or a whole section written by hand, would
 			// otherwise sit below an empty Unreleased: every section is a release, the newest the stub's.

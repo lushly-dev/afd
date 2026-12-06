@@ -571,3 +571,37 @@ test('the version step leaves alone a file with nothing shipped, and one it cann
 		assert.equal(readFileSync(join(broken.root, WINDOWS_FILE), 'utf8'), text);
 	}
 });
+
+test('the track map the caller passes decides which units a stub stands for', (t) => {
+	// checkTracks passes its own map, the one it ties the version files to their stubs with.
+	const units = {
+		schemaVersion: 1,
+		units: [
+			{
+				...unit('native', ['@fixture/native']),
+				state: 'admitted',
+				distributions: [
+					{
+						name: '@fixture/native',
+						registry: 'npm',
+						manifest: 'packages/native/package.json',
+						format: 'npm',
+						initialVersion: '0.1.0',
+					},
+				],
+			},
+		],
+	};
+	const f = fixture(t, { units, versions: { native: '1.0.0' }, windows: file({}) });
+	const run = (tracks) =>
+		checkMajorWindows({
+			root: f.root,
+			inventory: units,
+			fragments: [],
+			today: AFTER_GAP,
+			tracks,
+		}).map((found) => found.message);
+	assert.match(run(undefined).join('\n'), /native is at 1\.0\.0, past its baseline major 0/);
+	const tracks = { native: { versionFiles: [{ file: 'packages/native/package.json' }] } };
+	assert.deepEqual(run(tracks), []);
+});
