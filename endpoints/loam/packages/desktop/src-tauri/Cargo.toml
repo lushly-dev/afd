@@ -16,7 +16,7 @@ name = "loam-desktop"
 path = "src/main.rs"
 
 [build-dependencies]
-sha2 = "=0.11.2"
+sha2 = "=0.11.3"
 tauri-build = { version = "=2.7.6", features = [] }
 
 # Phase 6 specification, section 2: every crate exactly pinned. No `devtools` feature, and no plugin whose
@@ -46,7 +46,7 @@ getrandom = "=0.4.3"
 # The headless materializer's projection `generation` (phase 5 no-terminal amendment, 9.2), and
 # constant-time HMAC-SHA256 for pre-bearer `/health` proof verification (5.2), at the versions `Cargo.lock`
 # and `loam-mail` already pin.
-sha2 = "=0.11.2"
+sha2 = "=0.11.3"
 hmac = "=0.13.0"
 # Canonical `.loam-plugin` archive inspection (phase 5 no-terminal amendment, 4.4 & 7.1): raw deflate
 # inflation, CRC-32, and Unicode NFC/NFKC/GeneralCategory parity with `@lushly-dev/loam-manifest`,
