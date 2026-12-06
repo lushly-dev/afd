@@ -751,7 +751,9 @@ UTC on 2026-12-02.
 - **The pass line was sent, not used:** the host applies it only to a step that exits 0, so this
   run judged validate by its exit code as before. As of 2026-12-04, a validate that exits 0 with
   the pass line set has not run on a real runtime. (Superseded 2026-12-05: still not, after
-  [the run with only its own load](#2026-12-05-the-run-with-only-its-own-load).)
+  [the run with only its own load](#2026-12-05-the-run-with-only-its-own-load).) (Superseded 2026-12-06:
+  for `real_validate` only; the lane's machine validations had passed with it on 2026-12-05, and
+  `real_validate` first did in [the 2026-12-06 run](#2026-12-06-real_validate-passes-its-pass-line-read).)
 
 ### 2026-12-05: the run with only its own load
 
@@ -784,8 +786,36 @@ container. The Loam OS run ran 18:08 to 22:44 UTC on 2026-12-05.
   quiet: a full pass waits on #4109's fix, not on an emptier host.
 - **The pass line was sent, not used:** validate exited 1 again, so the host judged it by its
   exit code. As of 2026-12-05, a validate that exits 0 with the pass line set has not run on a
-  real runtime.
+  real runtime. (Superseded 2026-12-06: that was already untrue for the lane, whose machine
+  validations send the pass line and had passed on 2026-12-05
+  ([below](#2026-12-05-a-passed-runs-expired-machine-paused-the-lane-4321)); `real_validate` first
+  passed with it read in [the 2026-12-06 run](#2026-12-06-real_validate-passes-its-pass-line-read).)
 - `rail.test.ts` and both keychain tests passed.
+
+### 2026-12-06: real_validate passes, its pass line read
+
+The same machine and image as [the run with only its own load](#2026-12-05-the-run-with-only-its-own-load),
+`real_validate` at `main`'s `b7322dce8`, which has [#4344](https://github.com/lushly-dev/afd/pull/4344)'s
+fix for [#4109](https://github.com/lushly-dev/afd/issues/4109) and
+[#4354](https://github.com/lushly-dev/afd/pull/4354)'s for [#4351](https://github.com/lushly-dev/afd/issues/4351).
+The launcher waited for the host's 5-minute load to stay under 4 for 15 minutes before it started.
+The Loam OS run ran from about 13:03 to 17:52 UTC on 2026-12-06, and its state is `passed`.
+
+| | |
+| --- | --- |
+| Install, under `registries` | 63 s, 244 connections, none refused |
+| Validate, under `none` with `UV_OFFLINE=1` | 197 of 197 steps passed in 4 h 48 min; it exited 0 and printed its summary |
+| Refused under `none` | 30 connections: 1 to `registry.npmjs.org`, the rest to test hosts; no step failed for one |
+| Host load (1 min, 58 samples 5 min apart, the run's own machine the only container) | median 5.2, peak 19.2 |
+
+- **The pass line decided the result.** The validate step exited 0 with
+  `"passLine": "[verify] summary"`, so the host read the step's log for that line before taking
+  the exit for a pass, found it, and passed the step. It is the first `real_validate` (the whole
+  workspace's `pnpm verify --all`, validate under `none`) to pass; the lane's machine validations,
+  which also send the pass line, had passed before it.
+- **The two fixes held:** umbel.yml's workspace `cargo test` passed (808 s, at a 1-minute load
+  of 7 to 19, the run's peak, against the 11.6 to 20.2 that broke it on 2026-12-05), and so did
+  `check (ci.yml)`, the real-griffe test included, with no network.
 
 ### 2026-12-02: the Linux lane host
 
@@ -1255,3 +1285,4 @@ exception; D208 chose a sink-level write-ahead log for the journal, which M1 bui
 | 2026-12-05 | Expired machine session ([#4321](https://github.com/lushly-dev/afd/issues/4321), [#4348](https://github.com/lushly-dev/afd/pull/4348)) | Fixed the three gaps behind the lane's `MACHINE_HELD` pause on a passed run's expired machine ([the fault](#2026-12-05-a-passed-runs-expired-machine-paused-the-lane-4321)): `run-start`'s `MACHINE_EXPIRED`, a stop refused for a removal in progress confirmed once the container is gone, and the lane's expiry-aware reuse and recovery. Each new test seen failing on the code before, except the lane's test that a held machine within its time still pauses, which keeps the existing behaviour. GPT-6.2 Astra's review found eight: seven fixed, and one mitigated (the removal wait, under the lifecycle lock, is 8 s, inside a call's deadline, instead of being moved outside the lock; a follow-up below). Fixed: `run-start` reads the clock under the lock, a start whose restart finds the container being removed starts nothing, only the in-progress error line counts as a removal, and the lane keeps an unused machine across refused starts and judges expiry on the clock when it reads the machine. A focused re-check (Opus 5.5, high) found four more, all fixed: the rebuild does not try a stop refused for a removal twice, and leaves a machine whose container went that way broken, not ready, on its run's path too (from a third, focused check of those fixes, which also corrected three comments; its request for a test of a removal that outlasts the wait was declined, an 8 s test for the hold that was already the behaviour) |
 | 2026-12-05 | Own-load run session ([#3475](https://github.com/lushly-dev/afd/issues/3475)) | At the owner's decision, with the host's other builds and browser tests paused, ran `real_validate` at `main`'s `0d17466b7`: 192 of 194 steps; `check (ci.yml)` failed on griffe fetched at test time ([#4351](https://github.com/lushly-dev/afd/issues/4351), its fix open as [#4354](https://github.com/lushly-dev/afd/pull/4354)) and umbel.yml on [#4109](https://github.com/lushly-dev/afd/issues/4109)'s deadline, under validate's own load ([the run](#2026-12-05-the-run-with-only-its-own-load)). The pass line again did not decide the result |
 | 2026-12-05 | M1 follow-ups session ([#2595](https://github.com/lushly-dev/afd/issues/2595)) | Found #2925 held by the live step 13 session and left it there. At the owner's decision, planned [#3262](https://github.com/lushly-dev/afd/issues/3262) and [#3409](https://github.com/lushly-dev/afd/issues/3409) for M2 (their blockers, steps 7 and 8, had merged) and split [#3167](https://github.com/lushly-dev/afd/issues/3167): its step 8 item was settled by step 8, its `run-wait`, doctor and `fault: host` items went to [#4276](https://github.com/lushly-dev/afd/issues/4276) for M2, and its remote-source items to [#4277](https://github.com/lushly-dev/afd/issues/4277) for M3. The labels, issues and comments went through the lane host's foreman route, whose running gateway does not yet serve `issue-state` (on `main` since #4091), so #3167 is still open |
+| 2026-12-06 | Pass line decides session ([#3475](https://github.com/lushly-dev/afd/issues/3475)) | At the owner's decision, after #4344 and #4354 merged, ran `real_validate` at `main`'s `b7322dce8`: 197 of 197 steps passed under `none`, its first pass, with the pass line read before the exit of 0 counted ([the run](#2026-12-06-real_validate-passes-its-pass-line-read)) |
