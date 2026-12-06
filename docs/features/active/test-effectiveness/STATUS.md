@@ -48,12 +48,33 @@ the decisions taken since.
 
 ## Findings
 
+### 2026-12-06: the collectors on 0.19.0
+
+- 0.16.0 to 0.18.0 paired local runs by asking git once per pair, about 52,000 times over the
+  three machines' records, and the hourly step stopped after 300 silent seconds every hour. All
+  three collectors went back to 0.15.0 (no pairing) on 2026-12-05. #4250 answers every pair from
+  two git processes, and 0.19.0 (versioned 2026-12-05 in #4281, on PyPI 2026-12-06) carries it
+  with #4066's escape-sequence flag. random,
+  Hero and shadow-1 moved to 0.19.0 together at 08:12 UTC on 2026-12-06, between hourly runs,
+  since a machine on 0.15.0 writes lines the others read again from GitHub.
+- The first hourly runs: shadow-1's succeeded (09:17 UTC). random's first stopped at the step's
+  40-minute limit (09:48 UTC); its next finished at 11:15 UTC with the step passing and the `ci`
+  source `partly`, stopped at its 1,000-request limit after adding 2,379 lines: the one-time pull
+  request lookups #4186 brought, which it saves as it goes. Its local
+  pairing takes 33 s on a copy of its record.
+- Hero's runs stop at the 40-minute limit every hour. Its checkout is a partial clone whose
+  promisor remote is `microsoft/fast.git`, so git fetched each commit and blob it lacked from
+  there when pairing asked (about 1 s each, sending the commit id out). #4435 (in the merge queue
+  on 2026-12-06) stops pairing from lazy-fetching; on a copy of Hero's record a full collection
+  then takes 165 s. 0.20.0, versioned in #4391, does not carry it: it reaches Hero with the first
+  Botcore release after it merges, or sooner if the promisor setting is removed from the checkout.
+
 ### 2026-12-04: three collecting machines, the same week read again
 
 - Hero and shadow-1 now collect hourly (both from 2026-12-04 UTC), beside random: each one's
   `disk.toml` names its afd checkout in `gate_outcome_checkouts` and shares through
   `skill_usage_shared` (Google Drive; shadow-1 syncs its folder with rclone before and after
-  `disk-run`). All three run Botcore 0.18.0.
+  `disk-run`). All three run Botcore 0.18.0 (superseded: see the finding of 2026-12-06).
 - `gate-outcome-report --by class` over the same window as the finding of 2026-12-03 (26 Nov to
   2 Dec), read on 2026-12-04 with all three records: the findings, escapes and dispositions are
   unchanged, and what the checks did is now partly known. The report does not split the gains by
@@ -402,7 +423,9 @@ the decisions taken since.
   MacBook Air, shadow-1 and shadow-3, and on 2026-12-02 on shadow-2. Ghostwheel has no
   installed Botcore; the lane environments in its checkout run the checkout's own (0.17.0). On
   2026-12-04 random, Hero and shadow-1, the three machines that collect hourly, were all on
-  0.18.0, shadow-1 first and the other two later that day (see the finding of 2026-12-04).
+  0.18.0, shadow-1 first and the other two later that day (see the finding of 2026-12-04). All
+  three went back to 0.15.0 on 2026-12-05 and moved together to 0.19.0 at 08:12 UTC on
+  2026-12-06 (see the finding of 2026-12-06).
 
 - Naming the verdict in this repository's `botcore.toml`: `[gate_outcome] verdict_workflows =
   ["ci-ok.yml"]` added on 2026-12-02, once no machine ran a Botcore before 0.10.0; those
