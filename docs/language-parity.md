@@ -347,6 +347,7 @@ Ordered by how much an agent or a security boundary is affected.
     - **Rust** skipped every step for `timeoutMs: 0`, where TypeScript fails step 0. It also failed the step after one that overran the deadline, instead of skipping it.
 
     Fixed in the candidate: TypeScript MCP `afd-batch` and POST `/batch` return the canonical failed `BatchResult` for malformed AFD envelopes (#314). Non-object MCP arguments are rejected earlier as JSON-RPC `-32602`.
+    - **Core-only runs (open, [#4414](https://github.com/lushly-dev/afd/issues/4414)).** `spec/registry.json`'s `profileSetup` names the `contexts` setup in `dispatch.json` and `tool-strategies.json`, and the `confirmations` setup in `tool-strategies.json` (#4373). TypeScript runs both files a second time with that setup stripped, and every core case keeps its expected result; Python, Rust and C++ run them only with the full setup, so a core case there that depends on a profile's setup goes unnoticed.
 10. **Add a stream executor to Python** (Rust's landed in [#1601](https://github.com/lushly-dev/afd/issues/1601)), and a public batch executor to Python. Python consolidation across the core registry, SimpleRegistry, MockServer and DirectClient.pipe is tracked in [#1535](https://github.com/lushly-dev/afd/issues/1535), split from #545.
 11. **Rust single-command engine:**
     - result metadata stamping;

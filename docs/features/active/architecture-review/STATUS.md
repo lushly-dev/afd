@@ -51,7 +51,7 @@ These keep their own work; this review only cross-references them.
 
 - [#1927](https://github.com/lushly-dev/afd/issues/1927) mcp: { version, profiles } advertised on server/discover and initialize by all four languages
 
-- [#2904](https://github.com/lushly-dev/afd/issues/2904) spec: vector loading driven by the registry, and core cases without a profile's setup: option 2 decided 2026-12-05 ([decisions.md](decisions.md), AR5)
+- [#2904](https://github.com/lushly-dev/afd/issues/2904) spec: vector loading driven by the registry, and core cases without a profile's setup: option 2 decided 2026-12-05 ([decisions.md](decisions.md), AR5); merged in #4373. Core-only runs in Python, Rust and C++ follow in [#4414](https://github.com/lushly-dev/afd/issues/4414)
 
 ### TypeScript core and server
 
