@@ -1,0 +1,9 @@
+---
+"lushly-botcore": minor
+---
+
+### Added
+
+- **`factory-gateway-admin token owner` reports the gateway's owner tokens, and hands a new one to the owner on the terminal only when asked** (#4175). Without a flag it issues nothing: it lists the active owner tokens' ids and creates the token store, empty, if there is none. `--issue` issues the first owner token and refuses while one is active. `--rotate` issues a new one and, once Enter is pressed, revokes every other active one. Either flag shows the token once on the controlling terminal, never on standard output, standard error or in a file, then clears the screen and scrollback. A token not acknowledged with Enter is revoked, whether input ended, an error occurred or a signal arrived (Ctrl-C, Ctrl-\\, a hang-up or a termination by SIGTERM, one or several). No core file is written while the token exists. The gateway's `install.sh`, `install-linux.sh` and `import-data-linux.sh` call it without a flag, so they no longer write `~/.config/factory-gateway/owner.token`, `owner.token.prev` or `owner.token.before-import-<time>`, and they name any such file an earlier run left. The import checks that the installed release has `token owner` before it stops anything. It also accepts an empty token store.
+- **`TokenStore.issue_first` and `TokenStore.ensure`.** `issue_first` issues a token only while its route has none active, checking and issuing under one lock. `ensure` creates an empty store.
+- **`lane-host-probe` lists an owner token left on the machine among what the machine lacks.** Each `owner.token` or `owner.token.*` under `~/.config/factory-gateway` is named, and so is the directory when it cannot be listed. The probe never reads these files, so a machine holding one is not ready to host the lane. `Machine.owner_token_files()` is new.

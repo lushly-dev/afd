@@ -7,18 +7,18 @@
 # uploads and the bare mirrors), packed with the gateway there stopped.
 #
 # It checks the archive before anything changes: no member outside the directory, no link, no
-# device; state.json parses; tokens.json is a token store with at least one token, each of
-# which parses. Each mirror is rebuilt in a new bare repository from the archive's objects, refs
+# device; state.json parses; tokens.json is a token store, possibly empty, each of whose tokens
+# parses. Each mirror is rebuilt in a new bare repository from the archive's objects, refs
 # and HEAD alone, so no configuration, hook or alternate from the other host comes with it.
 # Then it stops the service, keeps this host's data as data.before-import-<time>, moves the
 # rebuilt data into place owned by the service account, and enables and starts the service. The
-# owner's token here is issued again when the imported tokens do not open it, and the one it
-# replaces is kept as owner.token.before-import-<time>. Claims are GitHub's, so they come back as they
-# were; the rest is the other host's data as it was when it stopped.
+# owner's token from the other host still opens the imported data, and none is issued or written
+# here (#4175). Claims are GitHub's, so they come back as they were; the rest is the other host's
+# data as it was when it stopped.
 #
 # To go back: sudo systemctl stop factory-gateway, move data.before-import-<time> back to
-# /var/lib/factory-gateway, move owner.token.before-import-<time> back over owner.token, and
-# start it.
+# /var/lib/factory-gateway and start it. The owner token that opened this host's data before
+# opens it again.
 set -euo pipefail
 umask 077
 unset CDPATH
@@ -39,11 +39,29 @@ OWNER_HOME=$(getent passwd "$OWNER_USER" | cut -d: -f6)
 [ -n "$OWNER_HOME" ] && [ -d "$OWNER_HOME" ] ||
   { echo "No home directory found for $OWNER_USER" >&2; exit 2; }
 as_owner() { sudo -u "$OWNER_USER" "$@"; }
+# Names the files an earlier install or import left holding the owner's token, without reading
+# or removing them: the owner deletes them once the token is in a password manager (#4169).
+stray_owner_tokens() {
+  local found
+  found=$(as_owner find "$OWNER_HOME/.config/factory-gateway" -maxdepth 1 \
+    \( -name owner.token -o -name 'owner.token.*' \) 2>/dev/null | sort || true)
+  [ -z "$found" ] || {
+    echo "   These files hold an owner token on this host. Keep the token in your password" \
+      "manager, then delete them:" >&2
+    printf '%s\n' "$found" | sed 's/^/     /' >&2
+  }
+}
 PY=$OPT/app/venv/bin/python
 [ -x "$PY" ] && [ -s "$UNIT" ] && getent passwd $SVC >/dev/null ||
   { echo "No gateway is installed here: run install-linux.sh first" >&2; exit 2; }
 as_owner test -r "$ARCHIVE" || { echo "$OWNER_USER cannot read $ARCHIVE" >&2; exit 2; }
-OWNER_TOKEN=$OWNER_HOME/.config/factory-gateway/owner.token
+# Step 3 runs the installed release's `token owner`; one from before it would fail with the
+# service stopped and the data swapped, so it is asked for here, before anything changes.
+(cd / && sudo -u $SVC "$OPT/app/venv/bin/factory-gateway-admin" token owner --help) \
+  >/dev/null 2>&1 || {
+  echo "The installed gateway has no \`token owner\` (#4175): update it with install-linux.sh first" >&2
+  exit 2
+}
 # What starts is what systemd has loaded, with its drop-ins: the unit file is what step 4 reads,
 # so the two must be the same. install-linux.sh refuses the same drop-ins.
 [ "$(systemctl show -p NeedDaemonReload --value $UNIT_NAME)" != yes ] || {
@@ -57,7 +75,7 @@ DROP_INS=$({ systemctl show -p DropInPaths --value $UNIT_NAME 2>/dev/null | tr '
 } | grep -v -e '^$' -e '/service\.d/[^/]*$' || true)
 [ -z "$DROP_INS" ] || { echo "systemd would change $UNIT_NAME with drop-ins: $DROP_INS" >&2; exit 2; }
 
-LOCKED='' STAGED='' STOPPED='' MOVED='' KEPT='' TOKEN_KEPT=''
+LOCKED='' STAGED='' STOPPED='' MOVED='' KEPT=''
 cleanup() {
   local rc=$?
   [ -z "$STAGED" ] || rm -rf "$STAGED"
@@ -67,8 +85,6 @@ cleanup() {
       echo "Failed after the imported data was moved into place." >&2
       echo "This host's data before the import is $KEPT: to go back, stop the service," \
         "move $DATA aside, move $KEPT to $DATA and start it." >&2
-      [ -z "$TOKEN_KEPT" ] ||
-        echo "The owner's token for that data is $TOKEN_KEPT: move it back too." >&2
     elif [ -n "$STOPPED" ]; then
       echo "Failed with the service stopped and its data unchanged:" \
         "sudo systemctl start $UNIT_NAME" >&2
@@ -82,7 +98,7 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# install-linux.sh's lock: an install that switches the code or issues the owner's token while
+# install-linux.sh's lock: an install that switches the code or issues an owner token while
 # the data moves would start a gateway on data being replaced.
 mkdir "$LOCK" 2>/dev/null || {
   echo "An install is running, or one was killed: remove $LOCK once none runs" >&2; exit 2
@@ -131,8 +147,10 @@ def load(name):
 if not (unpacked / "tokens.json").is_file():
     sys.exit("The archive holds no tokens.json: it is not a gateway's data directory")
 store = load("tokens.json")
-if not isinstance(store.get("tokens"), dict) or not store["tokens"]:
-    sys.exit("tokens.json holds no tokens: a gateway's store holds at least the owner's")
+# Empty is a store too: since #4175 no install issues a token, so a gateway nobody was given
+# a token for has none.
+if not isinstance(store.get("tokens"), dict):
+    sys.exit("tokens.json holds no map of tokens: it is not a gateway's token store")
 try:
     records = TokenStore(unpacked / "tokens.json").list()
 except (KeyError, TypeError, ValueError) as exc:
@@ -206,33 +224,11 @@ mv "$STAGED/data" "$DATA"
 chmod 0700 "$DATA"
 echo "   this host's data before the import is kept as $KEPT"
 
-echo "3. The owner's token, against the imported tokens"
-as_owner sh -c 'umask 077; mkdir -p "$1" && chmod 700 "$1"' _ "$(dirname "$OWNER_TOKEN")"
-# The token is read by the owner's account and handed over on a pipe, never as an argument.
-opens() {
-  as_owner cat "$OWNER_TOKEN" 2>/dev/null |
-    sudo -u $SVC $PY -I -c '
-import sys
-from pathlib import Path
-from botcore.host_tokens import TokenStore
-record = TokenStore(Path(sys.argv[1]) / "tokens.json").verify(sys.stdin.read().strip())
-sys.exit(0 if record is not None and record.route == "owner" else 1)' "$DATA"
-}
-if opens; then
-  echo "   $OWNER_TOKEN opens the imported gateway"
-else
-  # Written to a new file only the owner can read, which replaces the old one only once it
-  # holds a token; the old one is kept beside it for going back.
-  sudo -u $SVC "$OPT/app/venv/bin/factory-gateway-admin" token issue \
-    --data $DATA --route owner --kind human --actor owner --label "owner on $(hostname -s)" |
-    $PY -I -c 'import json,sys; print(json.load(sys.stdin)["token"], end="")' |
-    as_owner sh -c 'umask 077; rm -f "$1.new" && cat > "$1.new" && [ -s "$1.new" ] &&
-      { [ ! -e "$1" ] || mv -f "$1" "$2"; } && mv -f "$1.new" "$1"' _ "$OWNER_TOKEN" \
-      "$OWNER_TOKEN.before-import-$STAMP"
-  ! as_owner test -e "$OWNER_TOKEN.before-import-$STAMP" ||
-    TOKEN_KEPT=$OWNER_TOKEN.before-import-$STAMP
-  echo "   issued again (written to $OWNER_TOKEN, not printed)"
-fi
+echo "3. The owner's token: kept off this host"
+# The other host's owner token opens the imported data. None is issued or written here
+# (#4175): with none active, the owner runs `token owner --issue` from a terminal of their own.
+sudo -u $SVC "$OPT/app/venv/bin/factory-gateway-admin" token owner --data $DATA | sed 's/^/   /'
+stray_owner_tokens
 
 echo "4. Start the service, and at boot"
 URL=$($PY -I -m botcore_factory.gateway.listen url --unit "$UNIT")

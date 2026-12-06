@@ -1454,6 +1454,16 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
     `tests/test_lane_git.py`'s two tests of `scripts/review-record.mjs` now take the evidence mode
     from AFD's adapter explicitly, since AFD's adapter no longer names it.
 
+- 2026-12-05: the owner's token off disk (#4175, under #4142; the owner's decision on #4169).
+  Install and import no longer issue an owner token or write `~/.config/factory-gateway/owner.token`
+  or its copies; they report the data's active owner tokens through a new admin command,
+  `token owner`. The owner issues or rotates one with its `--issue` or `--rotate`, from a terminal
+  of their own: shown there once, never on standard output, in a log or in a file, and revoked
+  unless acknowledged with Enter. `lane-host-probe` lists any `owner.token*` left in that
+  directory among what the machine lacks. The runbook's owner-route calls take a token file given for that call. Not live until
+  the gateway is reinstalled from `main`. A file already on a host stays until the owner
+  deletes it, and the probe names it until then.
+
 ## Follow-ups not yet issues
 
 | Raised | By | Follow-up |

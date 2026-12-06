@@ -53,6 +53,14 @@ def readiness(factory: Factory) -> list[str]:
             missing.append(program)
     if not world.machine.symlinks():
         missing.append("symlinks")
+    # The gateway owner's token belongs in a password manager, not on a machine whose agents run
+    # as the owner (#4169): a file holding it makes the machine unfit to host the lane.
+    missing += [
+        f"the owner token off disk ({name} holds one)"
+        if name.rsplit("/", 1)[-1].startswith("owner.token")
+        else f"the owner token off disk ({name} cannot be listed)"
+        for name in world.machine.owner_token_files()
+    ]
     missing += toolchain_mismatches(factory)
     return missing
 

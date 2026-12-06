@@ -938,6 +938,10 @@ class FixtureMachine:
     def symlinks(self) -> bool:
         return "symlinks" not in self.store.this_machine().get("missing", [])
 
+    def owner_token_files(self) -> list[str]:
+        """``host.ownerTokenFiles``, else none."""
+        return sorted(self.store.data.get("host", {}).get("ownerTokenFiles", []))
+
     def tool_version(self, tool: str, path: Sequence[str] = ()) -> str | None:
         """``nodeToolchains.<bin>.<tool>`` for the first directory of ``path`` that has the
         tool, else ``toolchains.<tool>`` (the host's PATH)."""
