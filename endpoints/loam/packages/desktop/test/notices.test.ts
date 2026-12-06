@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { afterAll, describe, expect, it } from 'vitest';
 // Both builds' record writer (#3064), so a change to how it writes shows here, not first at `build:notices`.
-import { writeModuleRecord } from '../../copilot/scripts/module-record.mjs';
+import { writeModuleRecord } from '../../renderer/scripts/module-record.mjs';
 import {
 	APPIMAGE_SYSTEM_NOTICES_FILE,
 	appImageBundledFiles,

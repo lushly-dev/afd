@@ -49,6 +49,8 @@ export const CEILINGS = Object.freeze({
 	copilotPanelGzip: 72_800,
 	copilotRuntimeAnthropicGzip: 120_000,
 	copilotRuntimeOpenaiGzip: 120_000,
+	rendererBootstrapMinified: 17_000, // After D115 (D161): phase 7's new row, 14.2's 8,000 from a prototype before D202; step 2 measured 16,231 (its 14.4), and 16,942 with its review's fixes.
+	rendererKitGzip: 36_000, // Phase 7's new row (14.2), measured 33,526 by step 2.
 	authMinified: 73_200,
 	signInMinified: 12_300,
 	accountMenuMinified: 6_000,
@@ -508,6 +510,8 @@ const ROWS = [
 	['copilotPanelGzip', 'The `copilot-panel` chunk and its imports, gzip'],
 	['copilotRuntimeAnthropicGzip', 'The copilot runtime for `anthropic` and `test`, gzip'],
 	['copilotRuntimeOpenaiGzip', 'The copilot runtime for the OpenAI kinds, gzip'],
+	['rendererBootstrapMinified', "The renderer frame's `bootstrap.js`, minified"],
+	['rendererKitGzip', "The renderer frame's `kit.js`, the 11 Violet elements, gzip"],
 	['authMinified', "The `auth` chunk, Better Auth's client and `SessionSync`, minified"],
 	['signInMinified', 'The `sign-in` chunk, `loam-sign-in-dialog`, minified'],
 	['accountMenuMinified', 'The `account-menu` chunk, `loam-account-menu`, minified'],
@@ -558,11 +562,18 @@ export async function measure() {
 	const kernel = await measureKernel();
 	// The runtime frame's chunks, built by `@lushly-dev/loam-copilot` and copied to `sandbox/copilot/` (16).
 	const frame = JSON.parse(readFileSync(resolve(ROOT, '../copilot/dist/frame/sizes.json'), 'utf8'));
+	// The renderer frame's two scripts, built by `@lushly-dev/loam-renderer` and copied to `sandbox/renderer/`
+	// (phase 7 specification, 14.2).
+	const renderer = JSON.parse(
+		readFileSync(resolve(ROOT, '../renderer/dist/sandbox/renderer/sizes.json'), 'utf8')
+	);
 	const values = {
 		...page,
 		kernelMinified: kernel.kernelMinified,
 		copilotRuntimeAnthropicGzip: frame['runtime-anthropic.js'].gzipBytes,
 		copilotRuntimeOpenaiGzip: frame['runtime-openai.js'].gzipBytes,
+		rendererBootstrapMinified: renderer['bootstrap.js'].minBytes,
+		rendererKitGzip: renderer['kit.js'].gzipBytes,
 	};
 	const rows = ROWS.map(([key, label]) => ({
 		key,

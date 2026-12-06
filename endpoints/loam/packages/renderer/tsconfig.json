@@ -1,0 +1,12 @@
+{
+	"extends": "../../../../tsconfig.json",
+	"compilerOptions": {
+		// Frame and worker code: no Node globals or `node:` modules (#811).
+		"types": [],
+		"lib": ["ES2024", "DOM", "DOM.Iterable"],
+		"outDir": "./dist",
+		"rootDir": "./src"
+	},
+	"include": ["src/**/*", "src/**/*.json"],
+	"exclude": ["node_modules", "dist", "**/*.test.ts"]
+}

@@ -39,8 +39,10 @@ import {
 	copilotFramePolicy,
 	INERT_POLICY,
 	isCopilotFramePath,
+	isRendererFramePath,
 	isScriptOrStyle,
 	metaPolicy,
+	rendererFramePolicy,
 	SHELL_PERMISSIONS_POLICY,
 	sandboxPolicy,
 	shellPagePolicy,
@@ -508,14 +510,16 @@ function shellApp(options: {
 }
 
 /**
- * `sandbox/` on the sandbox origin: its pages framed only by the shell (D62), and every file under the copilot's path,
- * its scripts included, with the copilot frame's own policy (phase 5 specification, 3.2), decided on the path once
+ * `sandbox/` on the sandbox origin: its pages framed only by the shell (D62), every file under the copilot's path,
+ * its scripts included, with the copilot frame's own policy (phase 5 specification, 3.2), and every file under the
+ * renderer's path with the renderer frame's (phase 7 specification, 3.2 and 3.6), each decided on the path once
  * decoded so no spelling of it escapes that policy.
  */
 function sandboxApp(options: { site: string; origin: string; sandboxOrigin: string }): Hono<Env> {
 	const site = serveSite(join(options.site, 'sandbox'));
 	const policy = sandboxPolicy(options.origin);
 	const copilot = copilotFramePolicy(options.sandboxOrigin, options.origin);
+	const renderer = rendererFramePolicy(options.sandboxOrigin, options.origin);
 	const app = new Hono<Env>();
 	app.all('*', async (c) => {
 		const path = rawPath(c.env.incoming);
@@ -531,13 +535,18 @@ function sandboxApp(options: { site: string; origin: string; sandboxOrigin: stri
 		if (answer.status !== 200) return notFound();
 		const requestedCopilot = isCopilotFramePath(`/sandbox/${requested}`);
 		const resolvedCopilot = isCopilotFramePath(`/sandbox/${answer.path}`);
-		// Refuse any symlink or case variant crossing the copilot frame's boundary (#1866).
+		// Refuse any symlink or case variant crossing the copilot frame's boundary (#1866), or the renderer frame's.
 		if (requestedCopilot !== resolvedCopilot) return notFound();
+		const requestedRenderer = isRendererFramePath(`/sandbox/${requested}`);
+		const resolvedRenderer = isRendererFramePath(`/sandbox/${answer.path}`);
+		if (requestedRenderer !== resolvedRenderer) return notFound();
 		const own = resolvedCopilot
 			? copilot
-			: extname(answer.file).toLowerCase() === '.html'
-				? policy
-				: undefined;
+			: resolvedRenderer
+				? renderer
+				: extname(answer.file).toLowerCase() === '.html'
+					? policy
+					: undefined;
 		return fileResponse(answer, c.req.method, {
 			'cache-control': 'no-cache',
 			...(own ? { 'content-security-policy': own } : {}),

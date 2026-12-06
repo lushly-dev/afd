@@ -1,7 +1,7 @@
 import { cpSync, existsSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
-import { recordModules } from '../copilot/scripts/module-record.mjs';
+import { recordModules } from '../renderer/scripts/module-record.mjs';
 import { narrowZodFromJsonSchema, zodJitlessByDefault } from './scripts/narrow-zod.mjs';
 
 /**
@@ -18,6 +18,29 @@ function copilotFrame(): Plugin {
 			if (!existsSync(from))
 				throw new Error(`Build @lushly-dev/loam-copilot first: ${from} is missing`);
 			const to = fileURLToPath(new URL('./dist/sandbox/copilot/', import.meta.url));
+			rmSync(to, { recursive: true, force: true });
+			cpSync(from, to, {
+				recursive: true,
+				filter: (path) => !path.endsWith('sizes.json') && !path.endsWith('modules.json'),
+			});
+		},
+	};
+}
+
+/**
+ * The renderer frame for worker views (phase 7 specification, 3.2 and 3.6): `@lushly-dev/loam-renderer`'s
+ * `dist/sandbox/renderer/`, copied to `sandbox/renderer/`, which every host serves on its sandbox origin under
+ * `rendererFramePolicy`. Not part of the shell's graph: it loads only when a worker app opens (14.1).
+ */
+function rendererFrame(): Plugin {
+	const from = fileURLToPath(new URL('../renderer/dist/sandbox/renderer/', import.meta.url));
+	return {
+		name: 'loam-renderer-frame',
+		apply: 'build',
+		closeBundle() {
+			if (!existsSync(from))
+				throw new Error(`Build @lushly-dev/loam-renderer first: ${from} is missing`);
+			const to = fileURLToPath(new URL('./dist/sandbox/renderer/', import.meta.url));
 			rmSync(to, { recursive: true, force: true });
 			cpSync(from, to, {
 				recursive: true,
@@ -48,6 +71,7 @@ export default defineConfig({
 		zodJitlessByDefault(),
 		narrowZodFromJsonSchema(),
 		copilotFrame(),
+		rendererFrame(),
 		// What the shell ships, for the desktop's third-party notices (#2808); beside `dist/`, not in it.
 		recordModules(
 			fileURLToPath(new URL('./build-record/modules.json', import.meta.url)),

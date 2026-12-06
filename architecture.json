@@ -567,6 +567,7 @@
 			"assign": [
 				{ "match": "@lushly-dev/loam-manifest", "sublayer": "contract" },
 				{ "match": "@lushly-dev/loam-theme", "sublayer": "contract" },
+				{ "match": "@lushly-dev/loam-renderer", "sublayer": "contract" },
 				{ "match": "@lushly-dev/loam-sdk", "sublayer": "sdk" },
 				{ "match": "@lushly-dev/loam-kernel", "sublayer": "kernel" },
 				{ "match": "@lushly-dev/loam-console", "sublayer": "kernel" },

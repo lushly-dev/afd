@@ -306,10 +306,10 @@ export function isFirstPartyLicense(text) {
 
 /**
  * A build's module record as `npmPackages` reads it. Its paths are written relative to the record's own folder
- * (`copilot/scripts/module-record.mjs`, which writes the shell's and the copilot frame's), so it names no machine's
- * paths; here they are made absolute again, with forward slashes, and `outputs` keyed by those absolute paths. A
- * virtual module (`\0...`) stays as it is. Pass a record through this, never `JSON.parse` of the file: its relative
- * paths would resolve against the working directory (#3064).
+ * (`renderer/scripts/module-record.mjs`, which writes the shell's, the copilot frame's and the renderer frame's), so
+ * it names no machine's paths; here they are made absolute again, with forward slashes, and `outputs` keyed by those
+ * absolute paths. A virtual module (`\0...`) stays as it is. Pass a record through this, never `JSON.parse` of the
+ * file: its relative paths would resolve against the working directory (#3064).
  */
 export function readModuleRecord(file) {
 	const base = dirname(resolve(file));

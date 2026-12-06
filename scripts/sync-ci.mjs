@@ -205,23 +205,21 @@ const SUITE_CONFIG = [
 			requireStepRun(wf, 'loam', 'test:conformance');
 			requireStepRun(wf, 'chromium', 'test:browser:shard --shard=');
 			steps.push({ gate: 'run', run: 'pnpm -F @lushly-dev/loam-web test:browser' });
+			// The renderer frame's own suite (phase 7's P7-A2) shares the `loam` job's Chromium step.
+			requireStepRun(wf, 'loam', 'loam-renderer test:browser --project chromium');
+			steps.push({
+				gate: 'run',
+				run: 'pnpm -F @lushly-dev/loam-renderer test:browser --project chromium',
+			});
 			requireStepRun(wf, 'walk', 'test:walk');
 			steps.push({ gate: 'run', run: 'pnpm -F @lushly-dev/loam-web test:walk' });
-			steps.push(
-				local(
-					find('firefox', (s) => s.run.includes('test:firefox')),
-					{ gate: 'run' }
-				)
-			);
-			steps.push(
-				local(
-					find('webkit', (s) => s.run.includes('test:webkit')),
-					{
-						gate: 'run',
-						platform: 'darwin',
-					}
-				)
-			);
+			// Each engine's step runs the web host's suite, then the renderer frame's: a local step for each line.
+			const firefox = find('firefox', (s) => s.run.includes('test:firefox'));
+			for (const line of splitCommands(firefox.run))
+				steps.push(local(firefox, { gate: 'run', run: line }));
+			const webkit = find('webkit', (s) => s.run.includes('test:webkit'));
+			for (const line of splitCommands(webkit.run))
+				steps.push(local(webkit, { gate: 'run', platform: 'darwin', run: line }));
 			steps.push(
 				local(
 					find('loam', (s) => s.run.includes('budget')),

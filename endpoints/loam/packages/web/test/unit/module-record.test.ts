@@ -1,6 +1,6 @@
 /**
- * #2808: the shell build's module record (`@lushly-dev/loam-copilot`'s `scripts/module-record.mjs`, which writes the
- * copilot frame's too), from which the desktop's third-party notices learn
+ * #2808: the shell build's module record (`@lushly-dev/loam-renderer`'s `scripts/module-record.mjs`, which writes the
+ * copilot frame's and the renderer frame's too), from which the desktop's third-party notices learn
  * what the shell ships. Each chunk's modules and each asset's source files, as absolute paths with forward
  * slashes and no query; the bundler's virtual modules kept as they are, for the notices to name.
  */
@@ -13,7 +13,7 @@ import {
 	bundleModules,
 	recordModules,
 	writeModuleRecord,
-} from '../../../copilot/scripts/module-record.mjs';
+} from '../../../renderer/scripts/module-record.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'loam-module-record-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));

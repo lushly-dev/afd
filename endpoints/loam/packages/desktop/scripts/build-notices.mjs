@@ -5,7 +5,7 @@
  * for the standard library compiled into the app), and `tauri.notices.json`, the `--config` that `build-installers`
  * passes `tauri build` to bundle both as resources beside the app on every target.
  *
- * Expects `@lushly-dev/loam-web` and `@lushly-dev/loam-copilot` built (their module records) and the crate's
+ * Expects `@lushly-dev/loam-web`, `@lushly-dev/loam-copilot` and `@lushly-dev/loam-renderer` built (their module records) and the crate's
  * dependencies fetched; any gap stops it.
  */
 import { spawnSync } from 'node:child_process';
@@ -54,6 +54,11 @@ const RECORDS = [
 		file: join(PACKAGE, '../copilot/dist/frame/modules.json'),
 		build: '@lushly-dev/loam-copilot',
 		entry: join(PACKAGE, '../copilot/src/frame/bootstrap.ts'),
+	},
+	{
+		file: join(PACKAGE, '../renderer/dist/sandbox/renderer/modules.json'),
+		build: '@lushly-dev/loam-renderer',
+		entry: join(PACKAGE, '../renderer/src/bootstrap.ts'),
 	},
 ];
 

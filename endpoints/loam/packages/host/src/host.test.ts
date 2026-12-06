@@ -401,6 +401,57 @@ describe('the sandbox on another site (3.2, 3.4, D62)', () => {
 		).toBe("sandbox; default-src 'none'; frame-ancestors 'none'");
 	});
 
+	it("P7-A3: serves every file under sandbox/renderer/ with the renderer frame's path-scoped policy (phase 7's 3.2 and 3.6)", async () => {
+		const { port, data } = await start({
+			body,
+			server: { sandbox: { origin: SANDBOX_ORIGIN } },
+			dist: async (dist) => {
+				await mkdir(join(dist, 'sandbox', 'renderer'), { recursive: true });
+				await writeFile(
+					join(dist, 'sandbox', 'renderer', 'index.html'),
+					'<!doctype html><script src="bootstrap.js"></script><script src="kit.js"></script>\n'
+				);
+				await writeFile(join(dist, 'sandbox', 'renderer', 'bootstrap.js'), '// bootstrap\n');
+				await writeFile(join(dist, 'sandbox', 'renderer-other.html'), '<p>other</p>\n');
+			},
+		});
+		// Symlinks crossing the renderer/ boundary in either direction are refused, as the copilot's are (#1866).
+		const sandboxDir = join(data, 'public', 'site', 'sandbox');
+		await symlink(join(sandboxDir, 'proxy.html'), join(sandboxDir, 'renderer', 'escape.html'));
+		await symlink(
+			join(sandboxDir, 'renderer', 'index.html'),
+			join(sandboxDir, 'alias-renderer.html')
+		);
+		const policy = `default-src 'none'; script-src ${SANDBOX_ORIGIN}/sandbox/renderer/; worker-src blob:; connect-src 'none'; img-src data:; font-src data:; frame-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors https://localhost:8443`;
+		for (const path of [
+			'/sandbox/renderer/index.html',
+			'/sandbox/renderer/bootstrap.js',
+			'/sandbox/%72enderer/index.html',
+		]) {
+			const answer = await raw(port, path, { host: SANDBOX_HOST, accept: HTML });
+			expect(answer.status, path).toBe(200);
+			expect(answer.headers['content-security-policy'], path).toBe(policy);
+			expect(answer.headers, path).toMatchObject(common);
+		}
+		expect(
+			(await raw(port, '/sandbox/renderer-other.html', { host: SANDBOX_HOST, accept: HTML }))
+				.headers['content-security-policy']
+		).toBe('frame-ancestors https://localhost:8443');
+		for (const path of [
+			'/sandbox//renderer/index.html',
+			'/sandbox/./renderer/index.html',
+			'/sandbox/renderer/escape.html',
+			'/sandbox/alias-renderer.html',
+		])
+			expect((await raw(port, path, { host: SANDBOX_HOST, accept: HTML })).status, path).toBe(404);
+		// The shell's origin serves sandbox/ inert, the renderer's path among it (P6-E2).
+		expect(
+			(await raw(port, '/sandbox/renderer/index.html', { host: SHELL_HOST, accept: HTML })).headers[
+				'content-security-policy'
+			]
+		).toBe("sandbox; default-src 'none'; frame-ancestors 'none'");
+	});
+
 	it('serves sandbox/ on its own listener, and nothing of the shell there', async () => {
 		const { port, sandboxPort } = await start({
 			body,

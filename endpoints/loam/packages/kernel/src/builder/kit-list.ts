@@ -2,10 +2,12 @@
  * @fileoverview Worker-view kit allow-list contract for `app-kit-list` (phase 7 specification,
  * sections 4.2, 4.3, 4.4 and 6).
  *
- * Step 2 (`@lushly-dev/loam-renderer`) builds in parallel and generates `allow.generated.json` from
- * Violet's custom-elements manifest. `app-kit-list` reads from an injected {@link KitAllowListSource}
- * when provided and falls back to {@link DEFAULT_KIT_ELEMENTS}, which matches 4.2's 11 Violet
- * elements (without `autocomplete`) and 16 plain HTML tags with 4.3's events and 4.4's methods.
+ * {@link DEFAULT_KIT_ELEMENTS} is what the renderer frame applies (`@lushly-dev/loam-renderer`'s
+ * `RENDERER_ALLOW_LIST`, generated from Violet's custom-elements manifest) in section 6's shape: 4.2's
+ * 11 Violet elements (without `autocomplete`) and 16 plain HTML tags, with 4.3's events and the methods
+ * of 4.4 each element has. P7-A2 holds the two equal (`kit-list.test.ts`); the list is written out here
+ * because the kernel's bundle has no room for the generated file. An injected {@link KitAllowListSource}
+ * replaces it.
  */
 
 /** One element entry returned by `app-kit-list` (section 6). */
@@ -16,36 +18,18 @@ export interface KitElementV1 {
 	methods: string[];
 }
 
-/** Injected source for `app-kit-list`, wired to the renderer's generated allow-list once step 2 lands. */
+/** An injected source for `app-kit-list`, in place of {@link DEFAULT_KIT_ELEMENTS}. */
 export type KitAllowListSource = () => readonly KitElementV1[];
 
-/** Global attributes allowed on every worker-view tag (4.2): never `class`, `style`, `on*`, `href`, `src`. */
+/**
+ * Global attributes allowed on every worker-view tag (4.2), as the renderer's generated allow-list has them
+ * (`@lushly-dev/loam-renderer`'s `global`, which P7-A2 holds this equal to in `kit-list.test.ts`): never `class`,
+ * `style`, `on*`, `href` or `src`.
+ */
 const GLOBAL_ATTRIBUTES: readonly string[] = Object.freeze([
-	'aria-activedescendant',
-	'aria-atomic',
-	'aria-busy',
-	'aria-controls',
-	'aria-current',
-	'aria-describedby',
-	'aria-description',
-	'aria-details',
-	'aria-disabled',
-	'aria-errormessage',
-	'aria-expanded',
-	'aria-flowto',
-	'aria-haspopup',
-	'aria-hidden',
-	'aria-invalid',
-	'aria-keyshortcuts',
-	'aria-label',
-	'aria-labelledby',
-	'aria-live',
-	'aria-owns',
-	'aria-pressed',
-	'aria-readonly',
-	'aria-required',
-	'aria-roledescription',
-	'aria-selected',
+	...'activedescendant atomic autocomplete braillelabel brailleroledescription busy checked colcount colindex colspan controls current describedby description details disabled errormessage expanded flowto haspopup hidden invalid keyshortcuts label labelledby level live modal multiline multiselectable orientation owns placeholder posinset pressed readonly relevant required roledescription rowcount rowindex rowspan selected setsize sort valuemax valuemin valuenow valuetext'
+		.split(' ')
+		.map((name) => `aria-${name}`),
 	'data-part',
 	'dir',
 	'hidden',
@@ -199,7 +183,7 @@ export const DEFAULT_KIT_ELEMENTS: readonly KitElementV1[] = Object.freeze([
 	entry('strong', [], ['click'], ['focus']),
 	entry('em', [], ['click'], ['focus']),
 	entry('label', ['for'], ['click'], ['focus']),
-	entry('form', [], ['click'], ['focus']),
+	entry('form', [], ['click'], ['checkValidity', 'focus', 'reportValidity']),
 ]);
 
 /** Clone an allow-list into fresh mutable arrays for command output. */

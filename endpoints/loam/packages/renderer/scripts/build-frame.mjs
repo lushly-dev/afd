@@ -1,0 +1,78 @@
+#!/usr/bin/env node
+/**
+ * Builds the renderer frame (phase 7 specification, 3.2 and 14.2) into `dist/sandbox/renderer/`: `index.html`,
+ * `bootstrap.js` (the protocol, the allow-list and the worker start) and `kit.js` (the 11 Violet elements), each a
+ * classic IIFE script, since a module script in an opaque-origin frame is fetched in CORS mode (0.3).
+ * `dist/sandbox/renderer/sizes.json` records each script's size for `budget` (14.2), and `modules.json` every source
+ * file the scripts hold and a digest of each file the frame ships, for the desktop's third-party notices (#2808).
+ * A host copies `dist/sandbox/renderer/` but those two to its sandbox origin's `sandbox/renderer/`.
+ */
+import { copyFile, mkdir, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
+import { build } from 'vite';
+import { bundleModules, writeModuleRecord } from './module-record.mjs';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const out = join(root, 'dist/sandbox/renderer');
+const modules = new Set();
+
+/**
+ * Each Violet `define` entry ends in `await defineViolet<Name>();`, a top-level await no classic script can hold;
+ * `kit.ts` calls each definition itself, so the line goes. An entry without it fails the build, so a changed entry
+ * is looked at rather than defined twice or not at all.
+ */
+const DEFINE_ENTRY = /violet-elements\/dist\/[\w-]+\/violet-[\w-]+\.define\.js$/;
+const definesWithoutAwait = {
+	name: 'loam-renderer-defines',
+	transform(code, id) {
+		if (!DEFINE_ENTRY.test(id.replaceAll('\\', '/'))) return undefined;
+		const line = /^await defineViolet\w+\(\);$/m;
+		if (!line.test(code)) throw new Error(`${id}: no top-level definition to drop`);
+		return { code: code.replace(line, ''), map: null };
+	},
+};
+
+async function bundle(entry, name) {
+	const result = await build({
+		configFile: false,
+		root,
+		logLevel: 'warn',
+		plugins: [definesWithoutAwait],
+		define: { 'process.env.NODE_ENV': '"production"' },
+		build: {
+			write: false,
+			minify: true,
+			target: 'es2022',
+			lib: { entry: join(root, entry), formats: ['iife'], name: 'loamRenderer', fileName: name },
+			rolldownOptions: { output: { codeSplitting: false } },
+		},
+	});
+	const outputs = (Array.isArray(result) ? result : [result]).flatMap((item) => item.output);
+	for (const id of bundleModules(outputs, root)) modules.add(id);
+	return outputs.find((item) => item.type === 'chunk').code;
+}
+
+await rm(out, { recursive: true, force: true });
+await mkdir(out, { recursive: true });
+const sizes = {};
+for (const [entry, name] of [
+	['src/bootstrap.ts', 'bootstrap.js'],
+	['src/kit.ts', 'kit.js'],
+]) {
+	const code = await bundle(entry, name);
+	await writeFile(join(out, name), code);
+	sizes[name] = {
+		minBytes: Buffer.byteLength(code),
+		gzipBytes: gzipSync(code, { level: 9 }).length,
+	};
+}
+await copyFile(join(root, 'static/index.html'), join(out, 'index.html'));
+await writeFile(join(out, 'sizes.json'), `${JSON.stringify(sizes, null, '\t')}\n`);
+writeModuleRecord(
+	join(out, 'modules.json'),
+	root,
+	[...modules].sort(),
+	[...Object.keys(sizes), 'index.html'].map((name) => join(out, name))
+);

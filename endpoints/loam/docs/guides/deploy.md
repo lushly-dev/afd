@@ -24,7 +24,7 @@ loam deployment write \
   --host static
 ```
 
-Configure your static file host with four rules:
+Configure your static file host with five rules:
 
 1. **SPA fallback (D74).** Serve the requested file if it exists; otherwise, for requests whose
    `Accept` header names `text/html`, serve `index.html` with status `200` so workspace and project
@@ -46,6 +46,15 @@ Configure your static file host with four rules:
    frame, serve `sandbox/` from a **different registrable site** (for example
    `https://loam-sandbox.example.net` when the shell is on `https://loam.example.com`) with
    `Content-Security-Policy: ...; frame-ancestors https://loam.example.com`.
+5. **Path-scoped frame policies (sections 3.5 and 17).** `sandbox/copilot/` and `sandbox/renderer/`
+   are frames with their own policies, which replace rule 4's for every file under them. With the
+   sandbox on `https://loam-sandbox.example.net` and the shell on `https://loam.example.com`:
+   - `sandbox/copilot/`: `default-src 'none'; script-src https://loam-sandbox.example.net/sandbox/copilot/; worker-src blob:; connect-src 'none'; frame-ancestors https://loam.example.com`
+   - `sandbox/renderer/`: `default-src 'none'; script-src https://loam-sandbox.example.net/sandbox/renderer/; worker-src blob:; connect-src 'none'; img-src data:; font-src data:; frame-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors https://loam.example.com`
+
+   `copilotFramePolicy` and `rendererFramePolicy` in `@lushly-dev/loam-cli/frame-policy` write them
+   for your origins. Match each by the path the browser asked for, and do not let a link or rewrite
+   move a file into or out of either directory: `loam-host` and the desktop app refuse one that does.
 
 ## 2. Hosted server (`loam-host`)
 

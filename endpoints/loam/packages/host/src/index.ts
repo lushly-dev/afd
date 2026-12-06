@@ -60,6 +60,7 @@ export {
 	INERT_POLICY,
 	isCopilotFramePath,
 	isFormPage,
+	isRendererFramePath,
 	isScriptOrStyle,
 	type MetaPolicy,
 	metaPolicy,
