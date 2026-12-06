@@ -36,6 +36,12 @@ pre-commit:
       glob: "*.{ts,tsx,js,mjs,cjs,rs,py,cpp,hpp}"
       run: node scripts/check-file-size.mjs {staged_files}
 
+    # No copy spread to a third file, or a further one, by this commit: only copies it creates or
+    # widens count (owner decision on #1098, 2026-12-06). No glob: the script measures what the
+    # bloat sweep measures (botcore.toml [sweep]) and checks the register when it is staged.
+    clone-spread:
+      run: node scripts/check-clone-spread.mjs --staged
+
     # No tailnet address in a tracked file: the repository is public (#2472).
     tailnet-literals:
       run: node scripts/check-tailnet-literals.mjs {staged_files}
@@ -83,6 +89,11 @@ pre-push-checks:
 
     file-size:
       run: node scripts/check-file-size.mjs
+
+    # The commits being pushed against their merge base, not the working tree: a commit made with
+    # --no-verify is caught here.
+    clone-spread:
+      run: node scripts/check-clone-spread.mjs --head HEAD
 
     orphan-files:
       run: node scripts/check-orphan-files.mjs
@@ -203,6 +214,11 @@ check:
 
     file-size:
       run: node scripts/check-file-size.mjs
+
+    # The working tree against its merge base (AFD_BASE in CI, where the checkout is the commit
+    # under test): a commit made with --no-verify is caught here.
+    clone-spread:
+      run: node scripts/check-clone-spread.mjs
 
     orphan-files:
       run: node scripts/check-orphan-files.mjs
