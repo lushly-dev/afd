@@ -8,6 +8,7 @@ or file content is ever returned or written to the record.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from dataclasses import dataclass, field
@@ -361,12 +362,20 @@ def _rust_test_classification(
     return False, False
 
 
+def _git_env() -> dict[str, str]:
+    """The environment for git here: a commit another machine recorded is often missing, and in
+    a partial clone git would fetch each missing object from its promisor remote, one request at
+    a time, sending the commit ids out. Pairing only asks whether this checkout holds them."""
+    return {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
+
+
 def _git_run(root: Path, args: list[str]) -> str | None:
     try:
         with command("running git in", root, _GIT_TIMEOUT):
             done = subprocess.run(  # noqa: S603 - fixed git executable with repo-local refs
                 ["git", *args],
                 cwd=root,
+                env=_git_env(),
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -501,7 +510,7 @@ def head_ancestry(root: Path, heads: Iterable[str]) -> Callable[[str, str], bool
         with command("running git in", root, _ANCESTRY_TIMEOUT):
             checked = subprocess.run(  # noqa: S603 - fixed git executable, object names on stdin
                 ["git", "cat-file", "--batch-check=%(objectname) %(objecttype)"],
-                cwd=root, input="".join(f"{head}^{{commit}}\n" for head in wanted),
+                cwd=root, env=_git_env(), input="".join(f"{head}^{{commit}}\n" for head in wanted),
                 capture_output=True, text=True, encoding="utf-8", errors="replace",
                 timeout=_ANCESTRY_TIMEOUT, check=False,
             )  # fmt: skip
@@ -522,8 +531,8 @@ def head_ancestry(root: Path, heads: Iterable[str]) -> Callable[[str, str], bool
         with command("running git in", root, _ANCESTRY_TIMEOUT):
             walked = subprocess.run(  # noqa: S603 - fixed git executable with commit ids we read
                 ["git", "rev-list", "--parents", "--topo-order", "--reverse", *commits],
-                cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=_ANCESTRY_TIMEOUT, check=False,
+                cwd=root, env=_git_env(), capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=_ANCESTRY_TIMEOUT, check=False,
             )  # fmt: skip
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -562,6 +571,7 @@ def git_is_ancestor(root: Path, earlier: str, later: str) -> bool | None:
             done = subprocess.run(  # noqa: S603 - fixed git executable
                 ["git", "merge-base", "--is-ancestor", earlier, later],
                 cwd=root,
+                env=_git_env(),
                 capture_output=True,
                 timeout=_GIT_TIMEOUT,
                 check=False,
@@ -748,6 +758,8 @@ def _compute_local_git_diff(  # noqa: PLR0913 - local git diff helper
         diff_text = _git_run(
             root, ["diff", "--unified=0", "-M", failed_ref, passed_ref, "--", *inspect_paths]
         )
+        if diff_text is None:  # unreadable, e.g. blobs a partial clone lacks: not "no change"
+            return None
         if diff_text:
             for fpath, fpatch in split_unified_diff_by_file(diff_text):
                 patches_by_file[fpath] = fpatch
