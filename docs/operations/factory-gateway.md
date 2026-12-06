@@ -809,6 +809,10 @@ token never pause or stop the lane loop.
 
 ### Handing off from an interactive session (`/session`)
 
+Since the owner's decision of 2026-12-06, interactive sessions in AFD land their own pull
+requests through GitHub's merge queue (`prepare-pr` full mode) instead of this hand-off. Use it
+only for a Loam OS test branch that must validate in a lane machine, or when the owner asks.
+
 Interactive sessions do not register a fleet cell and never write to `main` directly: GitHub's
 merge queue remains the only writer to `main`.
 
