@@ -139,6 +139,8 @@ def _unwatched(child: subprocess.Popen[bytes], exc: WorldError) -> int:
     id can name another process, and the leader is reaped within ``REAP_SECONDS``. The step is
     never a pass. A leader that outlives its group's kill (EPERM) is a member ``kill_session``
     cannot kill, so it spends its whole ``SESSION_SECONDS`` and gives up."""
+    if sys.platform == "win32":  # POSIX only: Windows has no sessions (job.run_step)
+        raise WorldError("process sessions exist only on POSIX")
     _cannot_clear(exc)
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(child.pid, 9)
@@ -158,6 +160,8 @@ def exited(pid: int, timeout: float | None) -> bool:
     state instead, polled less often the longer the step runs. Raises ``LeaderGone`` when the
     leader was reaped elsewhere, and ``WorldError`` when ``ps`` cannot answer.
     """
+    if sys.platform == "win32":  # POSIX only: Windows has no sessions (job.run_step)
+        raise WorldError("process sessions exist only on POSIX")
     waitid = hasattr(os, "waitid")
     if timeout is None and waitid:
         try:
@@ -188,6 +192,8 @@ def exited(pid: int, timeout: float | None) -> bool:
 
 
 def _zombie(pid: int, probe: float) -> bool:
+    if sys.platform == "win32":  # POSIX only: Windows has no sessions (job.run_step)
+        raise WorldError("process sessions exist only on POSIX")
     if hasattr(os, "waitid"):
         try:
             return os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT | os.WNOHANG) is not None

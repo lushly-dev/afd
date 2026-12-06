@@ -347,10 +347,11 @@ def _signals_noted() -> Iterator[_Noted]:
             noted.armed = False
             raise _Interrupted
 
-    with contextlib.suppress(ImportError, ValueError, OSError):
-        import resource
+    if sys.platform != "win32":  # Windows has no resource module and writes no core
+        with contextlib.suppress(ImportError, ValueError, OSError):
+            import resource
 
-        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     previous = {signum: signal.signal(signum, note) for signum in _WATCHED}
     try:
         yield noted
