@@ -8,13 +8,17 @@
 import { isLoopbackHost } from '@lushly-dev/loam-manifest/server';
 
 /**
- * The copilot frame's policy is phase 5's, which a local server of the shell sends too, so it lives in
+ * The copilot frame's policy is phase 5's, and the renderer frame's phase 7's (3.2), which a local server of the shell
+ * sends too, so they live in
  * `@lushly-dev/loam-deployment/frame-policy` and the hosted server re-exports it (D162).
  */
 export {
 	COPILOT_FRAME_PATH,
 	copilotFramePolicy,
 	isCopilotFramePath,
+	isRendererFramePath,
+	RENDERER_FRAME_PATH,
+	rendererFramePolicy,
 } from '@lushly-dev/loam-deployment/frame-policy';
 
 export const FRAME_ANCESTORS_NONE = "frame-ancestors 'none'";

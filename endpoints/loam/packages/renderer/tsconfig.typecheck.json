@@ -1,0 +1,18 @@
+{
+	"extends": "./tsconfig.json",
+	"compilerOptions": {
+		// Tests and the Vitest configs run under Node; the build (tsconfig.json) has no Node types.
+		"types": ["node"],
+		"noEmit": true,
+		"rootDir": "."
+	},
+	"include": [
+		"src/**/*",
+		"src/**/*.json",
+		"test/**/*",
+		"scripts/*.d.mts",
+		"vitest.config.ts",
+		"vitest.browser.config.ts"
+	],
+	"exclude": ["node_modules", "dist"]
+}

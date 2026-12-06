@@ -370,6 +370,10 @@ export const SUITES = [
 			},
 			{
 				"gate": "run",
+				"run": "pnpm -F @lushly-dev/loam-renderer test:browser --project chromium"
+			},
+			{
+				"gate": "run",
 				"run": "pnpm -F @lushly-dev/loam-web test:walk"
 			},
 			{
@@ -383,8 +387,27 @@ export const SUITES = [
 			},
 			{
 				"gate": "run",
+				"run": "pnpm -F @lushly-dev/loam-renderer test:browser --project firefox",
+				"origin": {
+					"job": "Firefox suites",
+					"leg": "Firefox suites",
+					"step": "The mount, the view and the chord in Firefox"
+				}
+			},
+			{
+				"gate": "run",
 				"platform": "darwin",
 				"run": "pnpm -F @lushly-dev/loam-web test:webkit",
+				"origin": {
+					"job": "WebKit suites",
+					"leg": "WebKit suites",
+					"step": "The mount, the view and the chord in WebKit"
+				}
+			},
+			{
+				"gate": "run",
+				"platform": "darwin",
+				"run": "pnpm -F @lushly-dev/loam-renderer test:browser --project webkit",
 				"origin": {
 					"job": "WebKit suites",
 					"leg": "WebKit suites",

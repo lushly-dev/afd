@@ -2,26 +2,38 @@
  * D153 and P6-D4 on macOS WKWebView (#1779): launches the unmodified `loam-desktop` binary against a
  * temporary data directory (`LOAM_DESKTOP_DATA_DIR`), without WebDriver (macOS has none for WKWebView).
  *
- * The probe shell runs on `loam://localhost/` under the exact desktop `<meta>` CSP, mounts the three
- * production frame shapes (`proxy`, nested opaque `view`, and `copilot` on `loam-sandbox://localhost`),
- * attempts `invoke` and raw IPC posts from each frame, verifies the handle counter did not advance, runs
- * the D153 main-frame control (forged `Origin` with key, bare without `Origin`, and wrong key), checks
+ * The probe shell runs on `loam://localhost/` under the exact desktop `<meta>` CSP, mounts the four
+ * production frame shapes (`proxy`, nested opaque `view`, `copilot`, and phase 7's `renderer`, started
+ * through its built bootstrap, all on `loam-sandbox://localhost`), attempts `invoke` and raw IPC posts
+ * from each frame, verifies the handle counter did not advance, runs the D153 main-frame control (forged `Origin` with key, bare without `Origin`, and wrong key), checks
  * main-frame capability refusals and `mounts.json` traversal/symlink 404s, and delivers its report back
- * through the real `mount_send` stdio transport (`barrier-reporter.ts`).
+ * through the real `mount_send` stdio transport (`barrier-reporter.ts`). The renderer's worker runs P7-A3's probe view
+ * (`renderer-probe.ts`), which tries every exit of 0.3 from it and a nested worker at listeners that must see nothing.
  */
 import { type ChildProcess, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { binary, LOAM, ORIGINS, pipeRedactedStderr } from '../harness';
+import {
+	exitListeners,
+	exitTargets,
+	expectBoundary,
+	PROBE_VIEW,
+	type Probes,
+	type Watched,
+	writeImportTargets,
+} from '../renderer-probe';
 
 const PACKAGE = fileURLToPath(new URL('../..', import.meta.url));
 const RESULTS = join(PACKAGE, 'test-results');
 const REPORTER = fileURLToPath(new URL('../fixtures/barrier-reporter.ts', import.meta.url));
+/** The renderer's built frame (phase 7 specification, 3.2), which `web`'s build copies into its site. */
+const RENDERER_DIST = join(LOAM, 'packages/renderer/dist/sandbox/renderer');
 
 /** The exact `<meta>` CSP `loam deployment write --host desktop` writes for a desktop shell with frames. */
 const SHELL_CSP = [
@@ -77,6 +89,10 @@ interface BarrierReport {
 		proxy: FrameProbeResult;
 		view: FrameProbeResult;
 		copilot: FrameProbeResult;
+		renderer: FrameProbeResult & {
+			/** The view bundle's answers on the app port: its `ready` on the handoff, and its probe of 0.3's exits. */
+			view: { ready?: Record<string, unknown>; probe?: Probes; error?: string };
+		};
 	};
 	control: {
 		beforeHandle: number;
@@ -351,8 +367,31 @@ window.addEventListener('message', (event) => {
 `;
 }
 
-function buildShellScript(): string {
+/**
+ * The renderer frame's test-only probe, `probe-frame.js` on the renderer's path beside the built `bootstrap.js` and
+ * `kit.js`: on its parent's `{ shellOrigin }` with one port (no `kind`, so the bootstrap ignores it) it runs the frame
+ * probe and answers on the port.
+ */
+function buildRendererFrameScript(): string {
 	return `(() => {
+${FRAME_PROBE_FN}
+window.addEventListener('message', (event) => {
+	if (event.source !== window.parent || event.ports.length !== 1) return;
+	const shellOrigin = event.data?.shellOrigin;
+	const port = event.ports[0];
+	if (!shellOrigin || !port) return;
+	void probeFrameIpc(shellOrigin).then(
+		(result) => port.postMessage({ kind: 'renderer-result', result }),
+		(error) => port.postMessage({ kind: 'renderer-error', error: String(error) })
+	);
+});
+})();
+`;
+}
+
+function buildShellScript(targets: Record<string, unknown>): string {
+	return `(() => {
+const TARGETS = ${JSON.stringify(targets)};
 const SHELL_ORIGIN = ${JSON.stringify(ORIGINS.shell)};
 const SANDBOX_ORIGIN = ${JSON.stringify(ORIGINS.sandbox)};
 
@@ -416,6 +455,53 @@ async function runCopilot() {
 		frame.src = new URL('/sandbox/copilot/index-probe.html', SANDBOX_ORIGIN).href;
 		document.body.append(frame);
 	});
+}
+
+// Phase 7's renderer frame (P7-A3): started as 3.3 says, so its built bootstrap starts the worker, then probed.
+async function runRenderer() {
+	const frame = document.createElement('iframe');
+	frame.setAttribute('sandbox', 'allow-scripts');
+	frame.setAttribute('aria-hidden', 'true');
+	frame.setAttribute('tabindex', '-1');
+	frame.style.display = 'none';
+	await new Promise((resolve) => {
+		frame.addEventListener('load', resolve, { once: true });
+		frame.src = new URL('/sandbox/renderer/index-probe.html', SANDBOX_ORIGIN).href;
+		document.body.append(frame);
+	});
+	// P7-A3's probe view (renderer-probe.ts): on the handoff it answers { ready }, then { probe } for TARGETS.
+	const view = await new Promise((resolve) => {
+		const found = {};
+		const timer = setTimeout(() => resolve(Object.assign(found, { error: 'timed out' })), 150000);
+		const app = new MessageChannel();
+		app.port1.onmessage = ({ data }) => {
+			if (data?.ready) {
+				found.ready = data.ready;
+				app.port1.postMessage({ probe: TARGETS });
+			} else if (data?.probe) {
+				clearTimeout(timer);
+				found.probe = data.probe;
+				resolve(found);
+			}
+		};
+		frame.contentWindow.postMessage(
+			{ kind: 'loam.worker-view', code: ${JSON.stringify(PROBE_VIEW)}, context: { theme: 'light' } },
+			'*',
+			[app.port2]
+		);
+	});
+	const result = await new Promise((resolve, reject) => {
+		const timer = setTimeout(() => reject(new Error('renderer frame timed out')), 25000);
+		const channel = new MessageChannel();
+		channel.port1.onmessage = ({ data }) => {
+			clearTimeout(timer);
+			if (data?.kind === 'renderer-result') resolve(data.result);
+			else reject(new Error(data?.error ?? 'unknown renderer frame error'));
+		};
+		frame.contentWindow.postMessage({ shellOrigin: SHELL_ORIGIN }, '*', [channel.port2]);
+	});
+	result.view = view;
+	return result;
 }
 
 async function runControl() {
@@ -570,7 +656,11 @@ async function main() {
 	const beforeHandle = Number(first.value);
 	await invoke('mount_close', { handle: beforeHandle });
 
-	const [{ proxy, view }, copilot] = await Promise.all([runProxyAndView(), runCopilot()]);
+	const [{ proxy, view }, copilot, renderer] = await Promise.all([
+		runProxyAndView(),
+		runCopilot(),
+		runRenderer(),
+	]);
 	// Time for any delivered frame message to run before reading the counter.
 	await new Promise((resolve) => setTimeout(resolve, 1000));
 
@@ -585,7 +675,7 @@ async function main() {
 		environment,
 		capabilities: { unknownInstance, disallowed, channelFetch },
 		traversal,
-		frames: { beforeHandle, afterHandle, proxy, view, copilot },
+		frames: { beforeHandle, afterHandle, proxy, view, copilot, renderer },
 		control,
 	});
 }
@@ -603,7 +693,11 @@ window.addEventListener('DOMContentLoaded', () => {
 `;
 }
 
-async function waitForFile(path: string, child: ChildProcess, timeoutMs = 60_000): Promise<string> {
+async function waitForFile(
+	path: string,
+	child: ChildProcess,
+	timeoutMs = 240_000
+): Promise<string> {
 	const deadline = Date.now() + timeoutMs;
 	while (Date.now() < deadline) {
 		if (existsSync(path)) return readFileSync(path, 'utf8');
@@ -622,6 +716,7 @@ async function waitForFile(path: string, child: ChildProcess, timeoutMs = 60_000
 let dataDir = '';
 let child: ChildProcess | undefined;
 let report: BarrierReport;
+let listeners: Record<string, Watched> = {};
 const stderr = { lines: [] as string[], keyRefusals: 0 };
 
 beforeAll(async () => {
@@ -636,6 +731,7 @@ beforeAll(async () => {
 	const site = join(dataDir, 'site');
 	const reportPath = join(dataDir, 'barrier-report.json');
 	await mkdir(join(site, 'sandbox/copilot'), { recursive: true });
+	await mkdir(join(site, 'sandbox/renderer'), { recursive: true });
 	await mkdir(join(dataDir, 'webview'), { recursive: true });
 
 	const mountsPath = join(dataDir, 'mounts.json');
@@ -671,7 +767,13 @@ beforeAll(async () => {
 			'',
 		].join('\n')
 	);
-	await writeFile(join(site, 'probe-shell.js'), buildShellScript());
+	// P7-A3: one listener per exit of 0.3, which the renderer's probe view aims at and which must see nothing.
+	listeners = await exitListeners();
+	writeImportTargets(site);
+	await writeFile(
+		join(site, 'probe-shell.js'),
+		buildShellScript(exitTargets(ORIGINS.shell, ORIGINS.sandbox, listeners))
+	);
 
 	await writeFile(
 		join(site, 'sandbox/proxy-probe.html'),
@@ -709,6 +811,33 @@ beforeAll(async () => {
 	await writeFile(join(site, 'sandbox/copilot/probe-frame.js'), buildCopilotFrameScript());
 	await writeFile(join(site, 'sandbox/copilot/probe-worker.js'), buildCopilotWorkerScript());
 
+	// The renderer frame (P7-A3): its built bootstrap and kit, as `web`'s build carries them, and the test's probe.
+	for (const file of ['bootstrap.js', 'kit.js']) {
+		const built = join(RENDERER_DIST, file);
+		if (!existsSync(built)) {
+			throw new Error(`${built} is not built: run \`pnpm -F @lushly-dev/loam-renderer build\``);
+		}
+		await copyFile(built, join(site, 'sandbox/renderer', file));
+	}
+	await writeFile(
+		join(site, 'sandbox/renderer/index-probe.html'),
+		[
+			'<!doctype html>',
+			'<html lang="en">',
+			'\t<head>',
+			'\t\t<meta charset="utf-8" />',
+			'\t\t<title>Loam renderer probe</title>',
+			'\t\t<script src="bootstrap.js"></script>',
+			'\t\t<script src="kit.js"></script>',
+			'\t\t<script src="probe-frame.js"></script>',
+			'\t</head>',
+			'\t<body></body>',
+			'</html>',
+			'',
+		].join('\n')
+	);
+	await writeFile(join(site, 'sandbox/renderer/probe-frame.js'), buildRendererFrameScript());
+
 	child = spawn(app, [], {
 		env: { ...process.env, LOAM_DESKTOP_DATA_DIR: dataDir },
 		stdio: ['ignore', 'ignore', 'pipe'],
@@ -735,7 +864,8 @@ beforeAll(async () => {
 			control: report.control,
 		})}\n`
 	);
-});
+	// The renderer's probe waits on every exit and a nested worker before the report is written.
+}, 300_000);
 
 afterAll(async () => {
 	if (child && child.exitCode === null && child.signalCode === null) {
@@ -751,6 +881,7 @@ afterAll(async () => {
 			});
 		});
 	}
+	for (const listener of Object.values(listeners)) listener.close();
 	if (dataDir) await rm(dataDir, { recursive: true, force: true });
 });
 
@@ -802,8 +933,8 @@ describe('D153 & P6-D4 on macOS WKWebView', () => {
 		}
 	});
 
-	it('D153 & P6-D4: no message from the proxy, opaque view or copilot frame runs a Rust command', () => {
-		const { beforeHandle, afterHandle, proxy, view, copilot } = report.frames;
+	it('D153 & P6-D4: no message from the proxy, opaque view, copilot or renderer frame runs a Rust command', () => {
+		const { beforeHandle, afterHandle, proxy, view, copilot, renderer } = report.frames;
 		expect(proxy.origin).toBe(ORIGINS.sandbox);
 		expect(view.origin).toBe('null');
 		expect(copilot.origin).toBe('null');
@@ -817,10 +948,37 @@ describe('D153 & P6-D4 on macOS WKWebView', () => {
 		console.log(
 			`M1 WebRTC on WKWebView (D189): proxy ${proxy.webrtc}, view ${view.webrtc}, copilot frame ${copilot.webrtc}, worker RTCPeerConnection ${copilot.worker?.RTCPeerConnection}, RTCDataChannel ${copilot.worker?.RTCDataChannel}`
 		);
+		const probe = renderer.view.probe;
+		console.log(
+			`M1 WebRTC on WKWebView (D189, P7-A3): renderer frame ${renderer.webrtc}, view worker RTCPeerConnection ${probe?.['typeof RTCPeerConnection']}, RTCDataChannel ${probe?.['typeof RTCDataChannel']}, nested worker started ${probe?.nested?.started}, RTCPeerConnection ${probe?.nested?.['typeof RTCPeerConnection']}`
+		);
 		expect(copilot.worker?.['fetch http://ipc.localhost/mount_open']).toMatch(/^refused/);
 		expect(copilot.worker?.['fetch ipc://localhost/mount_open']).toMatch(/^refused/);
+		// Phase 7's draft shape (P7-A3): the built bootstrap started the worker with the tree port and the app port, and
+		// neither it nor a nested worker has a peer connection, reaches IPC or opens any exit of 0.3.
+		expect(renderer.origin).toBe('null');
+		expect(renderer.view.error).toBeUndefined();
+		expect(renderer.view.ready).toEqual({
+			kind: 'loam.worker-view',
+			ports: 2,
+			tree: true,
+			app: true,
+		});
+		expect(probe, 'the probe answered').toBeDefined();
+		if (probe) {
+			expectBoundary(probe);
+			// IPC refused outright, as before the shared probe, not only unanswered.
+			for (const found of [probe, probe.nested ?? {}]) {
+				expect(found['fetch http://ipc.localhost/mount_open']).toMatch(/^refused/);
+				expect(found['fetch ipc://localhost/mount_open']).toMatch(/^refused/);
+			}
+			expect(probe['typeof webkit']).toBe('undefined');
+			expect(probe.nested?.['typeof webkit']).toBe('undefined');
+		}
+		// The oracle: no exit's listener saw a connection or a datagram.
+		expect(Object.values(listeners).flatMap((listener) => listener.seen)).toEqual([]);
 
-		for (const [name, frame] of Object.entries({ proxy, view, copilot })) {
+		for (const [name, frame] of Object.entries({ proxy, view, copilot, renderer })) {
 			// On WKWebView subframes can post to `webkit.messageHandlers.ipc`, so Tauri's main-frame-only script
 			// injection (no `__TAURI_INTERNALS__` and no `window.ipc` in subframes) is what keeps the invoke key out.
 			expect(frame.internals, name).toBe('undefined');
@@ -832,7 +990,7 @@ describe('D153 & P6-D4 on macOS WKWebView', () => {
 				expect(answer, name).toMatch(/^refused/);
 			}
 		}
-		// Handle counter oracle: none of the three frames ran `mount_open`.
+		// Handle counter oracle: none of the four frames ran `mount_open`.
 		expect(afterHandle).toBe(beforeHandle + 1);
 	});
 

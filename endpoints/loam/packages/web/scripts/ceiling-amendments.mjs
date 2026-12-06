@@ -139,4 +139,29 @@ export const CEILING_AMENDMENTS = Object.freeze([
 		approval: 'https://github.com/lushly-dev/afd/pull/4380#issuecomment-7450998874',
 		approvedOn: '2026-12-05',
 	},
+	{
+		row: 'rendererBootstrapMinified',
+		from: null,
+		to: 17_000,
+		measured: 16_942,
+		reason:
+			"Phase 7 step 2: the renderer frame's bootstrap with D202's generated allow-list of closed attribute types, D203's ordered batches and resync, 4.6's host context and 4.1's limits; 14.2's 8,000 came from a prototype without them",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#144-amended-2026-12-05-the-renderer-bootstraps-ceiling',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7453901264',
+		approvedOn: '2026-12-05',
+	},
+	{
+		row: 'rendererKitGzip',
+		from: null,
+		to: 36_000,
+		measured: 33_526,
+		reason:
+			"Phase 7 step 2: the renderer frame's kit chunk, the 11 Violet elements a worker app's view may use, as 14.2 set it with the specification's approval",
+		amendment: 'endpoints/loam/docs/phases/7-builder/spec.md#142-new-rows',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/pull/4298',
+		approvedOn: '2026-12-05',
+	},
 ]);

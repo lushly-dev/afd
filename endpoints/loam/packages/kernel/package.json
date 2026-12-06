@@ -72,7 +72,8 @@
 		"typescript": "^7.0.2",
 		"vitest": "^5.1.2",
 		"@lushly-dev/loam-copilot": "workspace:*",
-		"@lushly-dev/afd-testing": "workspace:*"
+		"@lushly-dev/afd-testing": "workspace:*",
+		"@lushly-dev/loam-renderer": "workspace:*"
 	},
 	"repository": {
 		"type": "git",

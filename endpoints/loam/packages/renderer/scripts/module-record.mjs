@@ -3,9 +3,10 @@
  * (`@lushly-dev/loam-desktop`'s `build:notices`, #2808) cover exactly the packages the app ships, and a SHA-256 of
  * each output file, so the notices refuse a record that no longer describes the build beside it (#3064).
  *
- * Both records' writer: the copilot frame's (`build-frame.mjs`) and, through `recordModules`, the shell's
- * (`@lushly-dev/loam-web`'s `vite.config.ts`). It lives here, the lower of the two packages, because a build-time
- * import may run from a host package down to the copilot but not back up (`architecture.json`'s loam rules).
+ * The records' writer: the renderer frame's (`build-frame.mjs` here), the copilot frame's
+ * (`@lushly-dev/loam-copilot`'s `build-frame.mjs`) and, through `recordModules`, the shell's
+ * (`@lushly-dev/loam-web`'s `vite.config.ts`). It lives here, the lowest of the three packages, because a build-time
+ * import may run from a host or kernel package down to a contract but not back up (`architecture.json`'s loam rules).
  * `readModuleRecord` (`desktop/scripts/notices.mjs`) reads it back.
  *
  * Each chunk's `moduleIds` and each asset's `originalFileNames` (a font, the scoped-registry polyfill), with

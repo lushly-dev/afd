@@ -16,7 +16,12 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { appPack } from '@lushly-dev/loam-cli';
 import { writeDeployment } from '@lushly-dev/loam-cli/deployment';
-import { copilotFramePolicy, isCopilotFramePath } from '@lushly-dev/loam-cli/frame-policy';
+import {
+	copilotFramePolicy,
+	isCopilotFramePath,
+	isRendererFramePath,
+	rendererFramePolicy,
+} from '@lushly-dev/loam-cli/frame-policy';
 import {
 	startTestAuthHost,
 	type TestAuthHost,
@@ -288,7 +293,7 @@ export interface DeploymentSite extends HeldRequests {
 }
 
 /** A certificate for `localhost`, made per run as 5.1's development profile makes its own (phase 3 specification, 2.4). */
-async function localhostCertificate(
+export async function localhostCertificate(
 	directory: string
 ): Promise<{ cert: Buffer; key: Buffer; spki: string }> {
 	const cert = join(directory, 'cert.pem');
@@ -353,7 +358,7 @@ function authProxy(prefix: string, host: () => TestAuthHost | undefined) {
  * section 14). `config` is the file's text: a relative `package` is relative to that directory, so a
  * test names an absolute one. `sandbox: true` serves `sandbox/` on a second loopback origin, with
  * `frame-ancestors` naming the shell's, as a deployer does (6.1), and `sandbox/copilot/` with the copilot frame's
- * path-scoped policy (phase 5 specification, 3.2). `mounts: true` serves the test-only
+ * path-scoped policy (phase 5 specification, 3.2) and `sandbox/renderer/` with the renderer frame's (phase 7's 3.2). `mounts: true` serves the test-only
  * relay at `mounts/<instance>/mcp` (7.1), with `writeDeployment`'s `mounts`, held in memory.
  */
 export async function serveDeployment(options: {
@@ -379,15 +384,17 @@ export async function serveDeployment(options: {
 	const out = join(directory, 'site');
 	let shellOrigin = '';
 	let sandboxOrigin = '';
-	// A port is known before the file is written, and the shell's only after it is served. The copilot's path
-	// carries its frame's own policy (phase 5 specification, 3.2), as every host serves it.
+	// A port is known before the file is written, and the shell's only after it is served. The copilot's and the
+	// renderer's paths carry their frames' own policies (phase 5's and phase 7's 3.2), as every host serves them.
 	const sandbox = options.sandbox
 		? await serveDirectory(out, {
 				only: '/sandbox/',
 				headers: (path) => ({
 					'content-security-policy': isCopilotFramePath(path)
 						? copilotFramePolicy(sandboxOrigin, shellOrigin)
-						: `frame-ancestors ${shellOrigin}`,
+						: isRendererFramePath(path)
+							? rendererFramePolicy(sandboxOrigin, shellOrigin)
+							: `frame-ancestors ${shellOrigin}`,
 				}),
 			})
 		: undefined;

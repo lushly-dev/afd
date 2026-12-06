@@ -129,10 +129,10 @@ jobs:
       # `theme:check` below scans every `.ts` file of violet-elements' source, specs included, and a
       # spec reaches no dependent, so the path is named: no other workflow runs that check.
       - id: run
-        run: node scripts/affected.mjs gate --package @lushly-dev/loam-app-checklist --package @lushly-dev/loam-app-hello --package @lushly-dev/loam-app-notes --package @lushly-dev/loam-app-tally --package @lushly-dev/loam-app-tasks --package @lushly-dev/loam-chrome --package @lushly-dev/loam-cli --package @lushly-dev/loam-console --package @lushly-dev/loam-copilot --package @lushly-dev/loam-deployment --package @lushly-dev/loam-desktop --package @lushly-dev/loam-identity --package @lushly-dev/loam-kernel --package @lushly-dev/loam-manifest --package @lushly-dev/loam-sdk --package @lushly-dev/loam-testing --package @lushly-dev/loam-theme --package @lushly-dev/loam-web --package @lushly-dev/violet-server --path foundations/fast-af/packages/violet-elements/src/ --path .cargo/config.toml --path .github/workflows/loam.yml --path .github/actions/setup-node-pnpm/ --path .github/actions/playwright-install/
+        run: node scripts/affected.mjs gate --package @lushly-dev/loam-app-checklist --package @lushly-dev/loam-app-hello --package @lushly-dev/loam-app-notes --package @lushly-dev/loam-app-tally --package @lushly-dev/loam-app-tasks --package @lushly-dev/loam-chrome --package @lushly-dev/loam-cli --package @lushly-dev/loam-console --package @lushly-dev/loam-copilot --package @lushly-dev/loam-deployment --package @lushly-dev/loam-desktop --package @lushly-dev/loam-identity --package @lushly-dev/loam-kernel --package @lushly-dev/loam-manifest --package @lushly-dev/loam-renderer --package @lushly-dev/loam-sdk --package @lushly-dev/loam-testing --package @lushly-dev/loam-theme --package @lushly-dev/loam-web --package @lushly-dev/violet-server --path foundations/fast-af/packages/violet-elements/src/ --path .cargo/config.toml --path .github/workflows/loam.yml --path .github/actions/setup-node-pnpm/ --path .github/actions/playwright-install/
       # The same packages, and an Umbel or `afd` crate change, which reaches this job and not the ones below.
       - id: mounted
-        run: node scripts/affected.mjs gate --package @lushly-dev/loam-app-checklist --package @lushly-dev/loam-app-hello --package @lushly-dev/loam-app-notes --package @lushly-dev/loam-app-tally --package @lushly-dev/loam-app-tasks --package @lushly-dev/loam-chrome --package @lushly-dev/loam-cli --package @lushly-dev/loam-console --package @lushly-dev/loam-copilot --package @lushly-dev/loam-deployment --package @lushly-dev/loam-desktop --package @lushly-dev/loam-identity --package @lushly-dev/loam-kernel --package @lushly-dev/loam-manifest --package @lushly-dev/loam-sdk --package @lushly-dev/loam-testing --package @lushly-dev/loam-theme --package @lushly-dev/loam-web --path .cargo/config.toml --path .github/workflows/loam.yml --path .github/actions/setup-node-pnpm/ --path .github/actions/playwright-install/ --path endpoints/umbel/ --except endpoints/umbel/docs/ --path packages/rust/
+        run: node scripts/affected.mjs gate --package @lushly-dev/loam-app-checklist --package @lushly-dev/loam-app-hello --package @lushly-dev/loam-app-notes --package @lushly-dev/loam-app-tally --package @lushly-dev/loam-app-tasks --package @lushly-dev/loam-chrome --package @lushly-dev/loam-cli --package @lushly-dev/loam-console --package @lushly-dev/loam-copilot --package @lushly-dev/loam-deployment --package @lushly-dev/loam-desktop --package @lushly-dev/loam-identity --package @lushly-dev/loam-kernel --package @lushly-dev/loam-manifest --package @lushly-dev/loam-renderer --package @lushly-dev/loam-sdk --package @lushly-dev/loam-testing --package @lushly-dev/loam-theme --package @lushly-dev/loam-web --path .cargo/config.toml --path .github/workflows/loam.yml --path .github/actions/setup-node-pnpm/ --path .github/actions/playwright-install/ --path endpoints/umbel/ --except endpoints/umbel/docs/ --path packages/rust/
       # The frozen hosted lane (Loam's D162 and D164): `@lushly-dev/loam-host`, the hosted criterion and the OCI image
       # (`Hosted development profile` and `OCI image`), whose packages and paths architecture.json's `lanes` lists once.
       # Its packages are named in neither gate above, and the jobs above leave them out of their builds and suites, so a
@@ -184,11 +184,13 @@ jobs:
         timeout-minutes: 10
       # The first of the Chromium suite's four shards, and browser conformance; the other three are the "Chromium suite"
       # jobs below (#3996, #902). The step keeps its name, which the exit check's Chromium place reads with theirs
-      # (scripts/loam-exit-check-config.mjs). Its files need no Specimen host: test/browser/shards.ts.
+      # (scripts/loam-exit-check-config.mjs). Its files need no Specimen host: test/browser/shards.ts. The renderer frame's
+      # own suite (phase 7's P7-A2) runs here in Chromium, and in the Firefox and WebKit jobs in theirs.
       - name: Chromium suite against the built shell (phase 0's E1 to E10, phase 1's so far, A1 to A3; the walk is its own job)
         run: |
           pnpm -F @lushly-dev/loam-web test:browser:shard --shard=1/4
           pnpm -F @lushly-dev/loam-web test:conformance
+          pnpm -F @lushly-dev/loam-renderer test:browser --project chromium
       - name: Bundle budget
         run: pnpm -F @lushly-dev/loam-web budget
       - name: Build leaves tracked files unchanged
@@ -316,8 +318,11 @@ jobs:
           package: '@lushly-dev/loam-web'
           browsers: firefox
         timeout-minutes: 10
+      # The renderer frame's own suite (phase 7's P7-A2) beside the web host's, in this job's engine.
       - name: The mount, the view and the chord in Firefox
-        run: pnpm -F @lushly-dev/loam-web test:firefox
+        run: |
+          pnpm -F @lushly-dev/loam-web test:firefox
+          pnpm -F @lushly-dev/loam-renderer test:browser --project firefox
       - name: The run leaves tracked files unchanged
         run: test -z "$(git status --porcelain)"
       - name: Upload test results
@@ -350,8 +355,11 @@ jobs:
           package: '@lushly-dev/loam-web'
           browsers: webkit
         timeout-minutes: 10
+      # The renderer frame's own suite (phase 7's P7-A2) beside the web host's, in this job's engine.
       - name: The mount, the view and the chord in WebKit
-        run: pnpm -F @lushly-dev/loam-web test:webkit
+        run: |
+          pnpm -F @lushly-dev/loam-web test:webkit
+          pnpm -F @lushly-dev/loam-renderer test:browser --project webkit
       - name: The run leaves tracked files unchanged
         run: test -z "$(git status --porcelain)"
       - name: Upload test results

@@ -25,3 +25,22 @@ export function copilotFramePolicy(sandboxOrigin: string, shellOrigin: string): 
 	const path = new URL(COPILOT_FRAME_PATH, sandboxOrigin).href;
 	return `default-src 'none'; script-src ${path}; worker-src blob:; connect-src 'none'; frame-ancestors ${shellOrigin}`;
 }
+
+/** The renderer frame for worker views and its scripts, on the sandbox origin (phase 7 specification, 3.2). */
+export const RENDERER_FRAME_PATH = '/sandbox/renderer/';
+
+/** Whether a request's path on the sandbox origin is under the renderer's path, which carries its own policy. */
+export function isRendererFramePath(path: string): boolean {
+	return path.startsWith(RENDERER_FRAME_PATH);
+}
+
+/**
+ * The renderer frame's header policy (phase 7 specification, 3.2, D191), on every file under its path: the copilot
+ * frame's, scripts only from the renderer's path (never `'self'`), workers only from `blob:`, no connection, plus
+ * `data:` images and faces for the kit and the shell's fonts, no frames, no form target and no `<base>`. No
+ * `style-src`: the kit styles itself through constructable stylesheets (0.5).
+ */
+export function rendererFramePolicy(sandboxOrigin: string, shellOrigin: string): string {
+	const path = new URL(RENDERER_FRAME_PATH, sandboxOrigin).href;
+	return `default-src 'none'; script-src ${path}; worker-src blob:; connect-src 'none'; img-src data:; font-src data:; frame-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors ${shellOrigin}`;
+}

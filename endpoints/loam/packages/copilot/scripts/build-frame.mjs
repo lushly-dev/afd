@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { build } from 'vite';
-import { bundleModules, writeModuleRecord } from './module-record.mjs';
+import { bundleModules, writeModuleRecord } from '../../renderer/scripts/module-record.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const out = join(root, 'dist/frame');
