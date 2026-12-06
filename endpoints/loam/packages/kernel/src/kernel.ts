@@ -454,13 +454,12 @@ export async function createKernelParts(
 	// Name refusal comes first: a bad name never reaches a registry.
 	checkNames([...bootCommands, ...extra]);
 
-	// A shell command is the shell's exposure, but one that keeps itself from agents keeps that: the copilot's queries
-	// are the palette's alone (phase 5 specification, 3.5).
+	// A shell command starts from `SHELL_EXPOSE` and keeps any explicit flags it declares
+	// (such as `agent: false` on copilot queries or `mcp`/`cli: true` on builder reads).
 	const shellExposed = (commands: readonly ZodCommandDefinition[]): ZodCommandDefinition[] =>
 		commands.map((command) => ({
 			...command,
-			expose:
-				command.expose?.agent === false ? { ...SHELL_EXPOSE, agent: false } : { ...SHELL_EXPOSE },
+			expose: { ...SHELL_EXPOSE, ...command.expose },
 		}));
 	// A host's own commands join with `late/` in `provider` mode, so its auth gate and line 0 decide them:
 	// stage A's chain lets through what it holds (phase 3 specification, 2.1; the step 1 review's I8). Any host

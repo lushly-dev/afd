@@ -54,6 +54,7 @@ import type {
 	ProjectionV5,
 } from '@lushly-dev/loam-manifest';
 import { type DataAdapter, MemoryAdapter } from '@lushly-dev/local-db';
+import { ARTIFACT_TABLE, type StoredAppArtifactV1 } from '../src/builder/records.js';
 import { type CopilotHostV1, createCopilotHost } from '../src/copilot/host.js';
 import type { CopilotOptionsV1, CopilotProviderV1 } from '../src/copilot/types.js';
 import { DOCUMENT_TABLE, documentContentKey } from '../src/documents/document-types.js';
@@ -74,6 +75,7 @@ import {
 	mountedMailfix,
 } from './mailfix-mount.js';
 import { createScenarioProvider } from './model-scripts.js';
+import { GROCERIES } from './p7-drafts.js';
 
 export interface SeededKernel {
 	kernel: LoamKernel;
@@ -529,9 +531,45 @@ export async function p5Base(options: {
 	};
 }
 
+/**
+ * `p7-base` from phase 7's step 4: `p5-base` plus the seeded Groceries draft (`art_groceriesaaaaaaaaaaa`,
+ * checked headless at revision 3, owned by Ada). `P7_AUTONOMY` (`groceries-item-add` -> `act`) waits for
+ * step 6 because `autonomy-set` requires `groceries` to be a loaded worker app instance.
+ */
+export async function p7Base(): Promise<SeededKernel> {
+	const seeded = await p5Base({ provider: true });
+	if (!seeded.store) throw new Error('p7-base: p5-base provided no store');
+	const at = new Date(3).toISOString();
+	const groceries: StoredAppArtifactV1 = {
+		id: GROCERIES.id,
+		workspace: 'personal',
+		instance: GROCERIES.instance,
+		title: GROCERIES.title,
+		owner: GROCERIES.owner,
+		draft: 'checked',
+		publication: 'none',
+		revision: GROCERIES.revision,
+		files: { ...GROCERIES.files },
+		check: {
+			ok: true,
+			kind: 'view',
+			refusals: [],
+			warnings: [],
+			exposure: {},
+			bundles: {},
+		},
+		versions: 0,
+		createdAt: at,
+		updatedAt: at,
+	};
+	await seeded.store.create(ARTIFACT_TABLE, groceries as never);
+	return seeded;
+}
+
 export const SEEDS: Readonly<Record<string, () => Promise<SeededKernel>>> = Object.freeze({
 	'p4-base': p4Base,
 	'p5-base': () => p5Base({ provider: true }),
 	'p5-no-provider': () => p5Base({ provider: false }),
 	'p5-two-mounts': () => p5Base({ provider: true, mailfixb: true }),
+	'p7-base': p7Base,
 });

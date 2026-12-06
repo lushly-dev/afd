@@ -397,6 +397,40 @@ describe("Loam's runner: phase 7's jobs and seeds", () => {
 		expect(manifest).toMatch(/^description = ".+"$/m);
 		expect(Object.keys(GROCERIES.files).filter((path) => path.startsWith('dist/'))).toEqual([]);
 	});
+
+	it('registers p7-base in SEEDS with the Groceries draft readable through artifact commands', async () => {
+		expect(SEEDS['p7-base']).toBeDefined();
+		seeded = await (SEEDS['p7-base'] as () => Promise<SeededKernel>)();
+		const { kernel } = seeded;
+		const got = await kernel.call<{
+			artifact: {
+				id: string;
+				instance: string;
+				draft: string;
+				publication: string;
+				revision: number;
+				owner: string;
+				files?: unknown;
+			};
+		}>('app-artifact-get', { artifact: GROCERIES.id });
+		expect(got.success, JSON.stringify(got.error)).toBe(true);
+		expect(got.data?.artifact).toMatchObject({
+			id: GROCERIES.id,
+			instance: 'groceries',
+			draft: 'checked',
+			publication: 'none',
+			revision: 3,
+			owner: P4_PERSON,
+		});
+		expect('files' in (got.data?.artifact ?? {})).toBe(false);
+		const read = await kernel.call<{ revision: number; files: Record<string, string> }>(
+			'app-draft-read',
+			{ artifact: GROCERIES.id }
+		);
+		expect(read.success, JSON.stringify(read.error)).toBe(true);
+		expect(read.data?.revision).toBe(3);
+		expect(read.data?.files).toEqual(GROCERIES.files);
+	});
 });
 
 describe("Loam's runner: the p4-base seed", () => {

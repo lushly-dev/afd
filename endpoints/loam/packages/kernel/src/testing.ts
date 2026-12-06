@@ -31,6 +31,7 @@ import { type DataAdapter, MemoryAdapter } from '@lushly-dev/local-db';
 import * as z from 'zod/mini';
 import type { AppearanceV0 } from './appearance.js';
 import { oversizedInput } from './apps/mounted.js';
+import { redactDraftReadData } from './builder/redact.js';
 import { BOOT_ONLY } from './commands.js';
 import type { CopilotOptionsV1 } from './copilot/types.js';
 import { DOCUMENT_INPUT_MAX_BYTES } from './documents/document-types.js';
@@ -436,7 +437,14 @@ export function nestedReplay(
 			const label = isNestedWrite ? `The nested write '${name}'` : `The notice's action '${name}'`;
 			const done = (result: CommandResult) => {
 				rerunning.delete(traceId);
-				if (!sameJson(stripPaths(result, ignore), stripPaths(next.result, ignore)))
+				const shown =
+					name === 'app-draft-read' &&
+					result.success === true &&
+					typeof result.data === 'object' &&
+					result.data !== null
+						? { ...result, data: redactDraftReadData(result.data as Record<string, unknown>) }
+						: result;
+				if (!sameJson(stripPaths(shown, ignore), stripPaths(next.result, ignore)))
 					problems.set(traceId, `${label} answered other than its entry`);
 				finish(traceId);
 			};
@@ -1074,6 +1082,49 @@ export async function replayKernel(
 						if (typeof instance === 'string') parts.applyCatalog(instance, catalog);
 					}
 					return result;
+				}
+				if (result.success === true && typeof result.data === 'object' && result.data !== null) {
+					const data = result.data as Record<string, unknown>;
+					if (
+						name === 'app-draft-read' ||
+						(name === 'palette-run' &&
+							(input as { command?: unknown } | null)?.command === 'app-draft-read' &&
+							!('prompt' in data))
+					) {
+						result = { ...result, data: redactDraftReadData(data) };
+					} else if (
+						name === 'notification-act' &&
+						entry?.traceId !== undefined &&
+						ordered.some(
+							(child) =>
+								child.context?.parent === entry.traceId && child.command === 'app-draft-read'
+						)
+					) {
+						const nestedResult = data.result as Record<string, unknown> | null | undefined;
+						if (typeof nestedResult === 'object' && nestedResult !== null) {
+							if ('files' in nestedResult) {
+								result = {
+									...result,
+									data: { ...data, result: redactDraftReadData(nestedResult) },
+								};
+							} else if (
+								nestedResult.success === true &&
+								typeof nestedResult.data === 'object' &&
+								nestedResult.data !== null
+							) {
+								result = {
+									...result,
+									data: {
+										...data,
+										result: {
+											...nestedResult,
+											data: redactDraftReadData(nestedResult.data as Record<string, unknown>),
+										},
+									},
+								};
+							}
+						}
+					}
 				}
 				if (context.traceId !== undefined) nested.finish(context.traceId);
 				return result;

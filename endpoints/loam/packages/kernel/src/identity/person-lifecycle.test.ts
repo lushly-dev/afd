@@ -142,6 +142,87 @@ describe('D184: purgePersonStore and collectPersonExport', () => {
 		expect(project?.updatedBy).toBe(BEA);
 	});
 
+	it('D220: purges personal app artifacts, self versions and artifact store namespaces while retaining team versions and others data', async () => {
+		const store = new MemoryAdapter();
+		await store.create('app_artifact', {
+			id: 'art_beaaaaaaaaaaaaaaaaaa',
+			workspace: 'acme',
+			instance: 'beadraft',
+			title: 'Bea Draft',
+			owner: BEA,
+		});
+		await store.create('app_artifact', {
+			id: 'art_oluaaaaaaaaaaaaaaaaa',
+			workspace: 'acme',
+			instance: 'oludraft',
+			title: 'Olu Draft',
+			owner: OLU,
+		});
+		await store.create('app_artifact_version', {
+			id: 'art_beaaaaaaaaaaaaaaaaaa/v1',
+			workspace: 'acme',
+			artifact: 'art_beaaaaaaaaaaaaaaaaaa',
+			version: 1,
+			publishedBy: BEA,
+			audience: 'self',
+		});
+		await store.create('app_artifact_version', {
+			id: 'art_beaaaaaaaaaaaaaaaaaa/v2',
+			workspace: 'acme',
+			artifact: 'art_beaaaaaaaaaaaaaaaaaa',
+			version: 2,
+			publishedBy: BEA,
+			audience: 'team',
+		});
+		await store.create('app_artifact_store', {
+			id: 'acme/art_beaaaaaaaaaaaaaaaaaa/bea/installed/w/k',
+			workspace: 'acme',
+			artifact: 'art_beaaaaaaaaaaaaaaaaaa',
+			person: BEA,
+			copy: 'installed',
+			key: 'k',
+			value: 1,
+		});
+		await store.create('app_artifact_store', {
+			id: 'acme/art_beaaaaaaaaaaaaaaaaaa/bea/preview/w/k',
+			workspace: 'acme',
+			artifact: 'art_beaaaaaaaaaaaaaaaaaa',
+			person: BEA,
+			copy: 'preview',
+			key: 'k',
+			value: 2,
+		});
+		await store.create('app_artifact_store', {
+			id: 'acme/art_beaaaaaaaaaaaaaaaaaa/olu/installed/w/k',
+			workspace: 'acme',
+			artifact: 'art_beaaaaaaaaaaaaaaaaaa',
+			person: OLU,
+			copy: 'installed',
+			key: 'k',
+			value: 3,
+		});
+
+		const result = await purgePersonStore(store, BEA, {
+			workspace: 'acme',
+			stripProjectAccess: false,
+		});
+		expect(result.deletedRecords).toBe(4);
+		expect((await store.list<{ id: string }>('app_artifact')).data.map((r) => r.id)).toEqual([
+			'art_oluaaaaaaaaaaaaaaaaa',
+		]);
+		const remainingVersions = (
+			await store.list<{ id: string; publishedBy: string }>('app_artifact_version')
+		).data;
+		expect(remainingVersions).toHaveLength(1);
+		expect(remainingVersions[0]).toMatchObject({
+			id: 'art_beaaaaaaaaaaaaaaaaaa/v2',
+			publishedBy: BEA,
+		});
+		expect((await store.list<{ id: string }>('app_artifact_store')).data.map((r) => r.id)).toEqual([
+			'acme/art_beaaaaaaaaaaaaaaaaaa/olu/installed/w/k',
+		]);
+	});
+
 	it('collectPersonExport returns only own personal records (without kernel-only fields) and own redacted journal entries', async () => {
 		const store = new MemoryAdapter();
 		const journal = new MemoryJournalSink();

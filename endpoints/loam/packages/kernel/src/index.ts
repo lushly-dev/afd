@@ -1,7 +1,7 @@
 /**
  * @lushly-dev/loam-kernel: the registries with name refusal, current kernel interface (version 5),
  * shell and domain commands organized by domain (`scope/`, `overlays/`, `apps/`, `documents/`,
- * `identity/`, `settings/`, `copilot/`, `inbound/`, `server/`), the layout model, the palette index
+ * `identity/`, `settings/`, `copilot/`, `inbound/`, `server/`, `builder/`), the layout model, the palette index
  * and the journal options. Replay, the journal diff and the reference workspace are in
  * `@lushly-dev/loam-kernel/testing`. No DOM dependency.
  */
@@ -22,6 +22,19 @@ export {
 	validateAppearancePatch,
 } from './appearance.js';
 export { type AppCommandRowV1, type BootAppsOptions, bootApps } from './apps-runtime.js';
+export type {
+	AppArtifactMetadataV1,
+	AppArtifactSummaryV1,
+	AppArtifactV1,
+	AppCheckFindingV1,
+	AppCheckReportV1,
+	AppDraftStateV1,
+	AppPublicationStateV1,
+	AppVersionV1,
+	ArtifactStoreRecordV1,
+	KitAllowListSource,
+	KitElementV1,
+} from './builder/index.js';
 export {
 	BOOT_ONLY,
 	INTERNAL_COMMANDS,

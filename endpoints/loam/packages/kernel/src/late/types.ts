@@ -128,7 +128,10 @@ export type LateCommandDeps = ShellCommandDeps &
 		journal?: KernelOptions['journal'] | undefined;
 	} & Pick<ProjectSummaryDeps, 'summaries' | 'run' | 'deadlineMs'> &
 	/** What stage B reads of the apps, from the kernel's options (phase 2 specification, 2.2). */
-	Pick<KernelOptions, 'boot' | 'appsLoader' | 'deployment' | 'identityPorts' | 'overlayAnchors'>;
+	Pick<
+		KernelOptions,
+		'boot' | 'appsLoader' | 'deployment' | 'identityPorts' | 'overlayAnchors' | 'kitAllowList'
+	>;
 
 /** What the late chunk gives the kernel (phase 2 specification, 2.2 and 3.4). */
 export interface LateParts {

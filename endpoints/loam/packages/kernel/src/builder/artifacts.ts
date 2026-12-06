@@ -1,0 +1,832 @@
+/**
+ * @fileoverview Step 4's seven artifact commands (phase 7 specification, sections 5 and 6;
+ * D193, D194, D212, D215, D219): `app-create`, `app-artifact-list`, `app-artifact-get`,
+ * `app-draft-read`, `app-draft-write`, `app-artifact-delete`, and `app-kit-list`.
+ *
+ * Loaded dynamically from `late/index.ts` in its own chunk so first paint and `late` carry none
+ * of the builder's definitions, redaction SHA-256, or default kit allow-list.
+ */
+
+import type { CommandContext, CommandResult, JournalRecord } from '@lushly-dev/afd-core';
+import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type { BatchOperation, DataAdapter } from '@lushly-dev/local-db';
+import { regex as zRegex } from 'zod/mini';
+import type { AppsRuntime } from '../apps-runtime.js';
+import type { LoamKernelErrorCode } from '../errors.js';
+import { type KernelLimits, LIMIT_DEFAULTS, measureJson, utf8Bytes } from '../limits.js';
+import type { DocumentKit } from '../scope/command-kit.js';
+import type { ScopeRuntime } from '../scope/runtime.js';
+import type { AppSummary } from '../types.js';
+import {
+	cloneKitElements,
+	DEFAULT_KIT_ELEMENTS,
+	type KitAllowListSource,
+	type KitElementV1,
+} from './kit-list.js';
+import {
+	type AppArtifactMetadataV1,
+	type AppArtifactSummaryV1,
+	type AppArtifactV1,
+	ARTIFACT_ID_PATTERN,
+	ARTIFACT_LIMITS,
+	ARTIFACT_STORE_TABLE,
+	ARTIFACT_TABLE,
+	ARTIFACT_VERSION_TABLE,
+	type ArtifactStoreRecordV1,
+	deriveInstanceId,
+	generateArtifactId,
+	type StoredAppArtifactV1,
+	type StoredAppVersionV1,
+	starterFiles,
+	validateDraftPath,
+	validateMetadataText,
+} from './records.js';
+import { artifactTaintSources, redactBuilderRecord, redactBuilderResultData } from './redact.js';
+
+/** Per-store serialization queue so multiple kernels sharing a store never interleave artifact mutations. */
+const storeQueues = new WeakMap<object, Promise<unknown>>();
+
+interface WebLocksLike {
+	request<T>(name: string, callback: () => Promise<T>): Promise<T>;
+}
+
+function webLocks(): WebLocksLike | undefined {
+	const nav = (globalThis as { navigator?: { locks?: WebLocksLike } }).navigator;
+	return nav && typeof nav.locks?.request === 'function' ? nav.locks : undefined;
+}
+
+export type ArtifactKit = Pick<
+	DocumentKit,
+	'define' | 'success' | 'kernelFailure' | 'z' | 'callNow' | 'personOf' | 'markOversized'
+>;
+
+export interface ArtifactCommandDeps {
+	store: DataAdapter;
+	scope: ScopeRuntime;
+	apps(): AppsRuntime;
+	summaries(): AppSummary[];
+	limits?: KernelLimits | undefined;
+	/** Whether `person` is a workspace owner on the hosted (`provider`) lane (section 6). */
+	isHostedOwner(person: string | undefined, call: { actor?: unknown }): boolean;
+	replaying?(): boolean;
+	kitAllowList?: KitAllowListSource | undefined;
+	kit: ArtifactKit;
+}
+
+export interface BuilderParts {
+	commands: ZodCommandDefinition[];
+	redactResultData(
+		command: unknown,
+		data: Record<string, unknown> | undefined
+	): Record<string, unknown> | undefined;
+	redactRecord(record: JournalRecord): JournalRecord;
+	taintSources(command: string, input: unknown, result: CommandResult): string[];
+	preflight(
+		name: string,
+		input: unknown,
+		context: CommandContext
+	): Promise<CommandResult<never> | undefined>;
+}
+
+const shownArtifact = ({ workspace: _w, ...artifact }: StoredAppArtifactV1): AppArtifactV1 =>
+	structuredClone(artifact);
+
+const shownMetadata = ({
+	workspace: _w,
+	files: _f,
+	...meta
+}: StoredAppArtifactV1): AppArtifactMetadataV1 => structuredClone(meta);
+
+const shownSummary = (row: StoredAppArtifactV1): AppArtifactSummaryV1 => ({
+	id: row.id,
+	title: row.title,
+	draft: row.draft,
+	publication: row.publication,
+	owner: row.owner,
+	versions: row.versions,
+	updatedAt: row.updatedAt,
+});
+
+const canSeeRecord = (row: StoredAppArtifactV1, person: string, workspaceOwner: boolean): boolean =>
+	row.owner === person || workspaceOwner || row.publication === 'team';
+
+const READ_EXPOSE = Object.freeze({
+	palette: true,
+	agent: true,
+	mcp: true,
+	cli: true,
+});
+
+const WRITE_EXPOSE = Object.freeze({
+	palette: true,
+	agent: true,
+	mcp: false,
+	cli: false,
+});
+
+/** Build step 4's seven artifact commands plus D215 redaction and 3.7 taint helpers. */
+export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
+	const { store, scope, kit } = deps;
+	const { z } = kit;
+	const workspace = scope.workspace.id;
+
+	const fail = (
+		code: LoamKernelErrorCode,
+		message: string,
+		suggestion: string,
+		details?: Record<string, unknown>
+	): CommandResult<never> =>
+		kit.kernelFailure(code, message, suggestion, details ? { details } : {});
+
+	const notFound = (): CommandResult<never> =>
+		fail(
+			'APP_ARTIFACT_NOT_FOUND',
+			'No app artifact with that id is visible to you',
+			'List artifacts with app-artifact-list'
+		);
+
+	const notOwner = (): CommandResult<never> =>
+		fail(
+			'APP_NOT_OWNER',
+			'Only the artifact owner may access or modify this draft',
+			'Ask its owner, or create your own with app-create'
+		);
+
+	const missingArtifactId = (): CommandResult<never> =>
+		fail(
+			'VALIDATION_ERROR',
+			'An artifact id is required outside a bound builder session',
+			'Pass artifact, or list artifacts with app-artifact-list'
+		);
+
+	// Serialize mutations across kernels sharing a store and across browser tabs via Web Locks
+	// (matching settings/settings.ts:274-287; skipped during replay so replay never blocks on live tabs).
+	const lockName = `loam-artifacts:${workspace}`;
+	const serial = <T>(work: () => Promise<T>): Promise<T> => {
+		const prev = storeQueues.get(store) ?? Promise.resolve();
+		const run = prev.then(() => {
+			const locks = deps.replaying?.() ? undefined : webLocks();
+			return locks ? locks.request(lockName, work) : work();
+		});
+		storeQueues.set(
+			store,
+			run.catch(() => undefined)
+		);
+		return run;
+	};
+
+	const listWorkspaceArtifacts = async (): Promise<StoredAppArtifactV1[]> =>
+		(await store.list<StoredAppArtifactV1>(ARTIFACT_TABLE)).data.filter(
+			(row) => row.workspace === workspace
+		);
+
+	const findArtifact = async (id: string): Promise<StoredAppArtifactV1 | undefined> => {
+		if (!ARTIFACT_ID_PATTERN.test(id)) return undefined;
+		const row = await store.get<StoredAppArtifactV1>(ARTIFACT_TABLE, id);
+		return row && row.workspace === workspace ? row : undefined;
+	};
+
+	const maxInputBytes = (): number => deps.limits?.values().inputBytes ?? LIMIT_DEFAULTS.inputBytes;
+
+	const idSchema = z.string().check(zRegex(ARTIFACT_ID_PATTERN));
+	const ID_JSON: JsonSchema = { type: 'string', pattern: ARTIFACT_ID_PATTERN.source };
+	const objectSchema = (properties: Record<string, JsonSchema>, required?: string[]): JsonSchema =>
+		({
+			type: 'object',
+			properties,
+			...(required && required.length > 0 ? { required } : {}),
+			additionalProperties: false,
+		}) as JsonSchema;
+
+	// ─── 1. app-create ──────────────────────────────────────────────────────────
+
+	const createInput = z.strictObject({
+		title: z.string().check(z.minLength(1), z.maxLength(ARTIFACT_LIMITS.maxTitleLength)),
+		description: z.optional(z.string().check(z.maxLength(ARTIFACT_LIMITS.maxDescriptionLength))),
+		headless: z.optional(z.boolean()),
+	});
+
+	const validateCreateInput = (input: {
+		title: string;
+		description?: string | undefined;
+		headless?: boolean | undefined;
+	}): { refusal: CommandResult<never> } | { title: string } => {
+		const bound = maxInputBytes();
+		if (measureJson(input, bound).over) {
+			return {
+				refusal: fail(
+					'APP_INPUT_TOO_LARGE',
+					`Input exceeds the ${bound}-byte input limit`,
+					'Shorten the title or description so the call fits within loam.limits.inputBytes',
+					{ limit: 'inputBytes', max: bound }
+				),
+			};
+		}
+		const title = input.title.trim();
+		if (title.length === 0) {
+			return {
+				refusal: fail(
+					'VALIDATION_ERROR',
+					'An app title must contain visible characters',
+					'Provide a non-empty title between 1 and 80 characters'
+				),
+			};
+		}
+		const titleProblem = validateMetadataText(title, 'title');
+		if (titleProblem) {
+			return {
+				refusal: fail(
+					'VALIDATION_ERROR',
+					titleProblem,
+					'Remove control characters or unpaired surrogates from title'
+				),
+			};
+		}
+		if (input.description !== undefined) {
+			const descProblem = validateMetadataText(input.description, 'description');
+			if (descProblem) {
+				return {
+					refusal: fail(
+						'VALIDATION_ERROR',
+						descProblem,
+						'Remove control characters or unpaired surrogates from description'
+					),
+				};
+			}
+		}
+		return { title };
+	};
+
+	const appCreate = kit.define<typeof createInput, { artifact: AppArtifactV1 }>({
+		name: 'app-create',
+		title: 'Create app artifact',
+		description: 'Create a new draft worker app artifact with starter files',
+		category: 'builder',
+		mutation: true,
+		undoable: true,
+		executionTime: 'instant',
+		expose: WRITE_EXPOSE,
+		input: createInput,
+		jsonSchema: objectSchema(
+			{
+				title: { type: 'string', minLength: 1, maxLength: ARTIFACT_LIMITS.maxTitleLength },
+				description: { type: 'string', maxLength: ARTIFACT_LIMITS.maxDescriptionLength },
+				headless: { type: 'boolean' },
+			},
+			['title']
+		),
+		handler: (input, context) =>
+			serial(async () => {
+				const checked = validateCreateInput(input);
+				if ('refusal' in checked) return checked.refusal;
+				const { title } = checked;
+				const owner = kit.personOf(context);
+				const existing = await listWorkspaceArtifacts();
+				const taken = new Set<string>();
+				for (const row of existing) taken.add(row.instance);
+				for (const app of deps.summaries()) {
+					taken.add(app.instance);
+					taken.add(app.app);
+				}
+				for (const app of deps.apps().summaries()) {
+					taken.add(app.instance);
+					taken.add(app.app);
+				}
+				for (const app of scope.workspaceApps.all()) {
+					if (app.listed !== null) {
+						taken.add(app.id);
+						taken.add(app.app);
+					}
+				}
+				const instance = deriveInstanceId(title, taken);
+				const nextRandom = () => context.random?.next() ?? Math.random();
+				let id = generateArtifactId(nextRandom);
+				while (await store.get<StoredAppArtifactV1>(ARTIFACT_TABLE, id)) {
+					id = generateArtifactId(nextRandom);
+				}
+				const now = new Date(kit.callNow(context)).toISOString();
+				const files = starterFiles({
+					instance,
+					title,
+					description: input.description,
+					headless: input.headless === true,
+				});
+				const stored: StoredAppArtifactV1 = {
+					id,
+					workspace,
+					instance,
+					title,
+					owner,
+					draft: 'editing',
+					publication: 'none',
+					revision: 1,
+					files,
+					check: null,
+					versions: 0,
+					createdAt: now,
+					updatedAt: now,
+				};
+				await store.create(ARTIFACT_TABLE, stored as never);
+				return kit.success(
+					{ artifact: shownArtifact(stored) },
+					{
+						undoCommand: 'app-artifact-delete',
+						undoArgs: { artifact: id, onlyUnversioned: true },
+					}
+				);
+			}),
+	});
+
+	// ─── 2. app-artifact-list ───────────────────────────────────────────────────
+
+	const listInput = z.strictObject({
+		owner: z.optional(z.enum(['me', 'all'])),
+		publication: z.optional(z.enum(['none', 'self', 'team', 'revoked'])),
+	});
+
+	const appArtifactList = kit.define<typeof listInput, { artifacts: AppArtifactSummaryV1[] }>({
+		name: 'app-artifact-list',
+		title: 'List app artifacts',
+		description: 'List app artifacts visible to you, filtered by owner or publication state',
+		category: 'builder',
+		mutation: false,
+		executionTime: 'instant',
+		expose: READ_EXPOSE,
+		input: listInput,
+		jsonSchema: objectSchema({
+			owner: { type: 'string', enum: ['me', 'all'] },
+			publication: { type: 'string', enum: ['none', 'self', 'team', 'revoked'] },
+		}),
+		async handler(input, context) {
+			const person = kit.personOf(context);
+			const workspaceOwner = deps.isHostedOwner(person, context);
+			const rows = (await listWorkspaceArtifacts())
+				.filter((row) => canSeeRecord(row, person, workspaceOwner))
+				.filter((row) => (input.owner === 'me' ? row.owner === person : true))
+				.filter((row) =>
+					input.publication === undefined ? true : row.publication === input.publication
+				)
+				.sort((a, b) =>
+					a.updatedAt > b.updatedAt
+						? -1
+						: a.updatedAt < b.updatedAt
+							? 1
+							: a.id < b.id
+								? -1
+								: a.id > b.id
+									? 1
+									: 0
+				);
+			return kit.success({ artifacts: rows.map(shownSummary) });
+		},
+	});
+
+	// ─── 3. app-artifact-get ────────────────────────────────────────────────────
+
+	const getInput = z.strictObject({
+		artifact: z.optional(idSchema),
+	});
+
+	const appArtifactGet = kit.define<typeof getInput, { artifact: AppArtifactMetadataV1 }>({
+		name: 'app-artifact-get',
+		title: 'Get app artifact',
+		description: 'Read one app artifact record without its draft files',
+		category: 'builder',
+		mutation: false,
+		executionTime: 'instant',
+		expose: READ_EXPOSE,
+		input: getInput,
+		jsonSchema: objectSchema({ artifact: ID_JSON }),
+		async handler(input, context) {
+			if (input.artifact === undefined) return missingArtifactId();
+			const person = kit.personOf(context);
+			const workspaceOwner = deps.isHostedOwner(person, context);
+			const row = await findArtifact(input.artifact);
+			if (!row || !canSeeRecord(row, person, workspaceOwner)) return notFound();
+			return kit.success({ artifact: shownMetadata(row) });
+		},
+	});
+
+	// ─── 4. app-draft-read ──────────────────────────────────────────────────────
+
+	const readInput = z.strictObject({
+		artifact: z.optional(idSchema),
+		paths: z.optional(
+			z
+				.array(z.string().check(z.minLength(1), z.maxLength(ARTIFACT_LIMITS.maxPathLength)))
+				.check(z.maxLength(ARTIFACT_LIMITS.maxFiles))
+		),
+	});
+
+	const appDraftRead = kit.define<
+		typeof readInput,
+		{ revision: number; files: Record<string, string> }
+	>({
+		name: 'app-draft-read',
+		title: 'Read app draft files',
+		description: 'Read the files of an app draft owned by you',
+		category: 'builder',
+		mutation: false,
+		executionTime: 'instant',
+		expose: READ_EXPOSE,
+		input: readInput,
+		jsonSchema: objectSchema({
+			artifact: ID_JSON,
+			paths: {
+				type: 'array',
+				maxItems: ARTIFACT_LIMITS.maxFiles,
+				items: { type: 'string', minLength: 1, maxLength: ARTIFACT_LIMITS.maxPathLength },
+			},
+		}),
+		async handler(input, context) {
+			if (input.artifact === undefined) return missingArtifactId();
+			const person = kit.personOf(context);
+			const workspaceOwner = deps.isHostedOwner(person, context);
+			const row = await findArtifact(input.artifact);
+			if (!row || !canSeeRecord(row, person, workspaceOwner)) return notFound();
+			if (row.owner !== person) return notOwner();
+			const files: Record<string, string> = {};
+			if (input.paths === undefined) {
+				for (const path of Object.keys(row.files).sort()) {
+					files[path] = row.files[path] as string;
+				}
+			} else {
+				for (const path of input.paths) {
+					if (Object.hasOwn(row.files, path)) {
+						files[path] = row.files[path] as string;
+					}
+				}
+			}
+			return kit.success({ revision: row.revision, files });
+		},
+	});
+
+	// ─── 5. app-draft-write ─────────────────────────────────────────────────────
+
+	const writeInput = z.strictObject({
+		artifact: z.optional(idSchema),
+		expectedRevision: z.number().check(z.int(), z.minimum(1)),
+		files: z.record(z.string(), z.nullable(z.string())),
+	});
+
+	type WriteInput = {
+		artifact?: string | undefined;
+		expectedRevision: number;
+		files: Record<string, string | null>;
+	};
+	type WritePlan =
+		| { refusal: CommandResult<never> }
+		| {
+				row: StoredAppArtifactV1;
+				nextFiles: Record<string, string>;
+				inverseFiles: Record<string, string | null>;
+				bound: number;
+		  };
+
+	const validateDraftWrite = async (
+		input: WriteInput,
+		context: CommandContext,
+		markOversizedOnFail: boolean
+	): Promise<WritePlan> => {
+		const bound = maxInputBytes();
+		const overInput = measureJson(input, bound).over;
+		const refuse = (refusal: CommandResult<never>): WritePlan => {
+			if (markOversizedOnFail && overInput) kit.markOversized(scope, context);
+			return { refusal };
+		};
+		if (input.artifact === undefined) return refuse(missingArtifactId());
+		const person = kit.personOf(context);
+		const workspaceOwner = deps.isHostedOwner(person, context);
+		const row = await findArtifact(input.artifact);
+		if (!row || !canSeeRecord(row, person, workspaceOwner)) return refuse(notFound());
+		if (row.owner !== person) return refuse(notOwner());
+		if (row.revision !== input.expectedRevision) {
+			return refuse(
+				fail(
+					'APP_REVISION_CONFLICT',
+					`Expected revision ${input.expectedRevision}, but the draft is at revision ${row.revision}`,
+					'Read the draft again with app-draft-read and reapply the change',
+					{ expectedRevision: input.expectedRevision, currentRevision: row.revision }
+				)
+			);
+		}
+		const entries = Object.entries(input.files);
+		for (const [path, value] of entries) {
+			const problem = validateDraftPath(path);
+			if (problem) {
+				return refuse(
+					fail(
+						'VALIDATION_ERROR',
+						problem,
+						'Use normalized relative file paths outside dist/ (for example src/view.js)'
+					)
+				);
+			}
+			if (typeof value === 'string') {
+				if (value.includes('\0')) {
+					return refuse(
+						fail(
+							'VALIDATION_ERROR',
+							`Draft file '${path}' contains a NUL byte; drafts hold UTF-8 text only`,
+							'Remove binary data or NUL bytes from the file'
+						)
+					);
+				}
+				const bytes = utf8Bytes(value);
+				if (bytes > ARTIFACT_LIMITS.maxFileBytes) {
+					return refuse(
+						fail(
+							'APP_ARTIFACT_LIMIT',
+							`File '${path}' is ${bytes} bytes, over the ${ARTIFACT_LIMITS.maxFileBytes}-byte (224 KiB) per-file limit`,
+							'Shorten or split the file into smaller modules with app-draft-write',
+							{
+								limit: 'fileBytes',
+								max: ARTIFACT_LIMITS.maxFileBytes,
+								actual: bytes,
+								path,
+							}
+						)
+					);
+				}
+			}
+		}
+		if (overInput) {
+			return refuse(
+				fail(
+					'APP_INPUT_TOO_LARGE',
+					`Encoded write input exceeds the ${bound}-byte input limit`,
+					'Split the change across smaller app-draft-write calls so each fits within loam.limits.inputBytes',
+					{ limit: 'inputBytes', max: bound }
+				)
+			);
+		}
+		const nextFiles: Record<string, string> = { ...row.files };
+		const inverseFiles: Record<string, string | null> = {};
+		for (const [path, value] of entries) {
+			inverseFiles[path] = Object.hasOwn(row.files, path) ? (row.files[path] as string) : null;
+			if (value === null) {
+				delete nextFiles[path];
+			} else {
+				nextFiles[path] = value;
+			}
+		}
+		const fileCount = Object.keys(nextFiles).length;
+		if (fileCount > ARTIFACT_LIMITS.maxFiles) {
+			return {
+				refusal: fail(
+					'APP_ARTIFACT_LIMIT',
+					`Draft would hold ${fileCount} files, over the ${ARTIFACT_LIMITS.maxFiles}-file limit`,
+					'Remove unused files with app-draft-write by setting their paths to null',
+					{ limit: 'files', max: ARTIFACT_LIMITS.maxFiles, actual: fileCount }
+				),
+			};
+		}
+		let totalBytes = 0;
+		for (const text of Object.values(nextFiles)) totalBytes += utf8Bytes(text);
+		if (totalBytes > ARTIFACT_LIMITS.maxDraftBytes) {
+			return {
+				refusal: fail(
+					'APP_ARTIFACT_LIMIT',
+					`Draft would total ${totalBytes} bytes, over the ${ARTIFACT_LIMITS.maxDraftBytes}-byte (2 MiB) draft limit`,
+					'Remove or shorten files with app-draft-write to stay within 2 MiB',
+					{ limit: 'draftBytes', max: ARTIFACT_LIMITS.maxDraftBytes, actual: totalBytes }
+				),
+			};
+		}
+		return { row, nextFiles, inverseFiles, bound };
+	};
+
+	const appDraftWrite = kit.define<typeof writeInput, { revision: number }>({
+		name: 'app-draft-write',
+		title: 'Write app draft files',
+		description:
+			'Apply file updates or deletions (null) to a draft at its current revision; returns the new revision',
+		category: 'builder',
+		mutation: true,
+		undoable: true,
+		executionTime: 'instant',
+		expose: WRITE_EXPOSE,
+		input: writeInput,
+		jsonSchema: objectSchema(
+			{
+				artifact: ID_JSON,
+				expectedRevision: {
+					type: 'integer',
+					minimum: 1,
+					maximum: Number.MAX_SAFE_INTEGER,
+				},
+				files: {
+					type: 'object',
+					propertyNames: { type: 'string' },
+					additionalProperties: { type: ['string', 'null'] },
+				} as unknown as JsonSchema,
+			},
+			['expectedRevision', 'files']
+		),
+		handler: (input, context) =>
+			serial(async () => {
+				const checked = await validateDraftWrite(input, context, true);
+				if ('refusal' in checked) return checked.refusal;
+				const { row, nextFiles, inverseFiles, bound } = checked;
+				const nextRevision = row.revision + 1;
+				const updated: StoredAppArtifactV1 = {
+					...row,
+					draft: 'editing',
+					revision: nextRevision,
+					files: nextFiles,
+					check: null,
+					updatedAt: new Date(kit.callNow(context)).toISOString(),
+				};
+				const path = `/${ARTIFACT_TABLE}/${encodeURIComponent(row.id)}`;
+				const { summary } = await store.batch([
+					{ method: 'DELETE', path },
+					{ method: 'PUT', path, body: updated },
+				]);
+				if (summary.failed > 0) {
+					throw new Error(`The store could not update artifact '${row.id}'`);
+				}
+				const undoArgs = {
+					artifact: row.id,
+					expectedRevision: nextRevision,
+					files: inverseFiles,
+				};
+				return kit.success(
+					{ revision: nextRevision },
+					measureJson(undoArgs, bound).over
+						? undefined
+						: { undoCommand: 'app-draft-write', undoArgs }
+				);
+			}),
+	});
+
+	// ─── 6. app-artifact-delete ─────────────────────────────────────────────────
+
+	const deleteInput = z.strictObject({
+		artifact: z.optional(idSchema),
+		onlyUnversioned: z.optional(z.boolean()),
+	});
+
+	type DeletePlan =
+		| { refusal: CommandResult<never> }
+		| { row: StoredAppArtifactV1; versions: StoredAppVersionV1[] };
+
+	const validateArtifactDelete = async (
+		input: { artifact?: string | undefined; onlyUnversioned?: boolean | undefined },
+		context: CommandContext
+	): Promise<DeletePlan> => {
+		if (input.artifact === undefined) return { refusal: missingArtifactId() };
+		const person = kit.personOf(context);
+		const workspaceOwner = deps.isHostedOwner(person, context);
+		const row = await findArtifact(input.artifact);
+		if (!row || !canSeeRecord(row, person, workspaceOwner)) return { refusal: notFound() };
+		if (row.owner !== person) return { refusal: notOwner() };
+		const versions = (await store.list<StoredAppVersionV1>(ARTIFACT_VERSION_TABLE)).data.filter(
+			(v) => v.workspace === workspace && v.artifact === row.id
+		);
+		if (input.onlyUnversioned === true && (row.versions > 0 || versions.length > 0)) {
+			return {
+				refusal: fail(
+					'VALIDATION_ERROR',
+					'Cannot undo app-create after a version has been published',
+					'Call app-artifact-delete without onlyUnversioned to delete the artifact'
+				),
+			};
+		}
+		const hasLiveTeamVersion =
+			versions.some(
+				(v) => v.audience === 'team' && v.approval?.state === 'approved' && v.revoked === undefined
+			) ||
+			(versions.length === 0 && row.publication === 'team');
+		if (hasLiveTeamVersion) {
+			return {
+				refusal: fail(
+					'APP_ARTIFACT_INSTALLED',
+					'Cannot delete an artifact while an approved team version is live',
+					'Ask an owner to revoke it with app-revoke'
+				),
+			};
+		}
+		return { row, versions };
+	};
+
+	const appArtifactDelete = kit.define<typeof deleteInput, Record<string, never>>({
+		name: 'app-artifact-delete',
+		title: 'Delete app artifact',
+		description:
+			"Delete an app artifact, its author's store namespaces and previews; refused while an approved team version is live",
+		category: 'builder',
+		mutation: true,
+		destructive: true,
+		undoable: false,
+		executionTime: 'instant',
+		expose: WRITE_EXPOSE,
+		input: deleteInput,
+		jsonSchema: objectSchema({
+			artifact: ID_JSON,
+			onlyUnversioned: { type: 'boolean' },
+		}),
+		handler: (input, context) =>
+			serial(async () => {
+				const checked = await validateArtifactDelete(input, context);
+				if ('refusal' in checked) return checked.refusal;
+				const { row, versions } = checked;
+				const ops: BatchOperation[] = [
+					{ method: 'DELETE', path: `/${ARTIFACT_TABLE}/${encodeURIComponent(row.id)}` },
+				];
+				for (const v of versions) {
+					if (v.audience === 'self') {
+						ops.push({
+							method: 'DELETE',
+							path: `/${ARTIFACT_VERSION_TABLE}/${encodeURIComponent(v.id)}`,
+						});
+					}
+				}
+				// 3.7: delete author's store namespaces and previews; keep other people's installed copy namespaces.
+				const storeRows = (
+					await store.list<ArtifactStoreRecordV1>(ARTIFACT_STORE_TABLE)
+				).data.filter(
+					(r) =>
+						r.workspace === workspace &&
+						r.artifact === row.id &&
+						(r.person === row.owner || r.copy === 'preview')
+				);
+				for (const r of storeRows) {
+					ops.push({
+						method: 'DELETE',
+						path: `/${ARTIFACT_STORE_TABLE}/${encodeURIComponent(r.id)}`,
+					});
+				}
+				const { summary } = await store.batch(ops);
+				if (summary.failed > 0) {
+					throw new Error(`The store could not delete artifact '${row.id}'`);
+				}
+				return kit.success({});
+			}),
+	});
+
+	// ─── 7. app-kit-list ────────────────────────────────────────────────────────
+
+	const kitListInput = z.strictObject({});
+
+	const appKitList = kit.define<typeof kitListInput, { elements: KitElementV1[] }>({
+		name: 'app-kit-list',
+		title: 'List worker view kit elements',
+		description: 'List the tags, attributes, events and methods a worker view may use',
+		category: 'builder',
+		mutation: false,
+		executionTime: 'instant',
+		expose: READ_EXPOSE,
+		input: kitListInput,
+		jsonSchema: objectSchema({}),
+		async handler() {
+			const source = deps.kitAllowList ?? (() => DEFAULT_KIT_ELEMENTS);
+			return kit.success({ elements: cloneKitElements(source()) });
+		},
+	});
+
+	/** Read-only preflight before autonomy enforcement so invalid/unowned targets never prompt the user. */
+	const preflight = async (
+		name: string,
+		input: unknown,
+		context: CommandContext
+	): Promise<CommandResult<never> | undefined> => {
+		if (name === 'app-create') {
+			const parsed = createInput.safeParse(input);
+			if (!parsed.success) return undefined;
+			const checked = validateCreateInput(parsed.data);
+			return 'refusal' in checked ? checked.refusal : undefined;
+		}
+		if (name === 'app-artifact-delete') {
+			const parsed = deleteInput.safeParse(input);
+			if (!parsed.success) return undefined;
+			const checked = await validateArtifactDelete(parsed.data, context);
+			return 'refusal' in checked ? checked.refusal : undefined;
+		}
+		if (name === 'app-draft-write') {
+			const parsed = writeInput.safeParse(input);
+			if (!parsed.success) return undefined;
+			const checked = await validateDraftWrite(parsed.data, context, true);
+			return 'refusal' in checked ? checked.refusal : undefined;
+		}
+		return undefined;
+	};
+
+	return {
+		commands: [
+			appCreate,
+			appArtifactList,
+			appArtifactGet,
+			appDraftRead,
+			appDraftWrite,
+			appArtifactDelete,
+			appKitList,
+		] as unknown as ZodCommandDefinition[],
+		redactResultData: redactBuilderResultData,
+		redactRecord: redactBuilderRecord,
+		taintSources: artifactTaintSources,
+		preflight,
+	};
+}
+
+/** Convenience type alias for tests checking redacted journal entries. */
+export type RedactedJournalRecord = JournalRecord;
