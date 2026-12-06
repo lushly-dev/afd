@@ -67,7 +67,7 @@ These keep their own work; this review only cross-references them.
 
 - [#1748](https://github.com/lushly-dev/afd/issues/1748) packages: zod as a peer dependency of server, testing and view-state; merged in #2645
 
-- [#4184](https://github.com/lushly-dev/afd/issues/4184) spec: the active context on /rpc, /batch and /stream without a session, with /stream conformance cases (from #1749's review)
+- [#4184](https://github.com/lushly-dev/afd/issues/4184) spec: the active context on /rpc, /batch and /stream without a session, with /stream conformance cases (from #1749's review); server half merged in #4406, client half in #4433
 
 ### TypeScript packages around the core
 
