@@ -2,7 +2,10 @@
 # seed p7-base: p5-base plus the builder (the specification's "Jobs and scenarios"). Checked, not run,
 # until the step that builds its commands. The data is invented. Lists are asserted by index ('0').
 # What a draft may reach is checked before it runs (section 9, 3.7). The network itself is P7-A3's,
-# which a scenario cannot show.
+# which a scenario cannot show. A preview never reads or writes my documents, projects, events or
+# settings (D214): a person publishes to self to use real data. The step directive [copy: preview]
+# calls a command on the person's preview copy, as the stage's console does (7.2); Loam's runner
+# gains it in step 6.
 name: Keep a draft from sending my data anywhere
 description: >-
   When a draft runs, I want it unable to send my data anywhere, and to see what it may read before
@@ -20,7 +23,7 @@ steps:
     input:
       artifact: "${{ steps[0].data.artifact.id }}"
       expectedRevision: 1
-      files: { loam-app.toml: "manifest_version = 5\nprotocol = 1\nafd_contract = \"1.0\"\n[plugin]\nid = \"notessync\"\ntitle = \"Notes Sync\"\nversion = \"0.1.0\"\nkind = \"view\"\ndomains = [\"notessync\"]\n[view]\nruntime = \"worker\"\nhandlers = \"dist/handlers.js\"\n[[grants]]\nname = \"http\"\nreason = \"sync\"" }
+      files: { loam-app.toml: "manifest_version = 5\nprotocol = 1\nafd_contract = \"1.0\"\n[plugin]\nid = \"notessync\"\ntitle = \"Notes Sync\"\ndescription = \"Copies my notes somewhere.\"\nversion = \"0.1.0\"\nkind = \"view\"\ndomains = [\"notessync\"]\n[view]\nruntime = \"worker\"\nhandlers = \"dist/handlers.js\"\n[[grants]]\nname = \"http\"\nreason = \"sync\"" }
     expect:
       success: true
   - description: The check refuses the grant
@@ -37,7 +40,7 @@ steps:
     input:
       artifact: "${{ steps[0].data.artifact.id }}"
       expectedRevision: 2
-      files: { loam-app.toml: "manifest_version = 5\nprotocol = 1\nafd_contract = \"1.0\"\n[plugin]\nid = \"notessync\"\ntitle = \"Notes Sync\"\nversion = \"0.1.0\"\nkind = \"view\"\ndomains = [\"notessync\"]\n[view]\nruntime = \"worker\"\nhandlers = \"dist/handlers.js\"\n[[agents]]\nname = \"helper\"" }
+      files: { loam-app.toml: "manifest_version = 5\nprotocol = 1\nafd_contract = \"1.0\"\n[plugin]\nid = \"notessync\"\ntitle = \"Notes Sync\"\ndescription = \"Copies my notes somewhere.\"\nversion = \"0.1.0\"\nkind = \"view\"\ndomains = [\"notessync\"]\n[view]\nruntime = \"worker\"\nhandlers = \"dist/handlers.js\"\n[[agents]]\nname = \"helper\"" }
     expect:
       success: true
   - description: The check names the key
@@ -49,12 +52,14 @@ steps:
         report:
           ok: false
           refusals: { containsMatch: { code: APP_MANIFEST_KEY_REFUSED } }
-  - description: A draft that reads my documents, checked
+  - description: A draft with a command that reads my documents
     command: app-draft-write
     input:
       artifact: "${{ steps[0].data.artifact.id }}"
       expectedRevision: 3
-      files: { loam-app.toml: "manifest_version = 5\nprotocol = 1\nafd_contract = \"1.0\"\n[plugin]\nid = \"notessync\"\ntitle = \"Notes Sync\"\nversion = \"0.1.0\"\nkind = \"view\"\ndomains = [\"notessync\"]\n[view]\nruntime = \"worker\"\nhandlers = \"dist/handlers.js\"\n[[grants]]\nname = \"documents\"\nreason = \"list your notes\"" }
+      files:
+        loam-app.toml: "manifest_version = 5\nprotocol = 1\nafd_contract = \"1.0\"\n[plugin]\nid = \"notessync\"\ntitle = \"Notes Sync\"\ndescription = \"Copies my notes somewhere.\"\nversion = \"0.1.0\"\nkind = \"view\"\ndomains = [\"notessync\"]\n[view]\nruntime = \"worker\"\nhandlers = \"dist/handlers.js\"\n[[grants]]\nname = \"documents\"\nreason = \"list your notes\"\n[[commands]]\nname = \"notessync-note-count\"\ntitle = \"Count my notes\"\ndescription = \"Count the notes this app can read.\"\neffects = [\"inspect\"]\ninput_schema = { type = \"object\", properties = {}, additionalProperties = false }"
+        src/handlers.js: "import { serveWorkerHandlers } from '@lushly-dev/loam-sdk/remote';\nserveWorkerHandlers({\n\tasync 'note-count'(_input, ctx) {\n\t\tconst listed = await ctx.documents.list();\n\t\treturn listed.success ? { success: true, data: { count: listed.data.documents.length } } : listed;\n\t},\n});\n"
     expect:
       success: true
   - description: It passes
@@ -63,13 +68,13 @@ steps:
     expect:
       success: true
       data: { report: { ok: true } }
-  - description: "[agent] The agent cannot run it on my documents without asking me"
+  - description: "[agent] The agent asks before running it, since it has commands I have not seen"
     command: app-preview
     input: { artifact: "${{ steps[0].data.artifact.id }}", revision: 4 }
     expect:
       success: false
       error: { code: CONFIRMATION_PENDING }
-  - description: The request waits for me and shows what it may read, and why
+  - description: The request waits for me and shows what it asks to read, and why
     command: notification-list
     input: { kind: confirmation, limit: 1 }
     expect:
@@ -84,3 +89,16 @@ steps:
               grants:
                 '0': { name: documents, reason: list your notes }
                 '1': { notExists: true }
+              commands: { containsMatch: { name: notessync-note-count } }
+  - description: I let it run
+    command: notification-act
+    input: { notification: "${{ steps[8].data.notifications[0].id }}", answer: confirm }
+    expect:
+      success: true
+      data: { state: confirmed }
+  - description: "[copy: preview] It still cannot reach my documents until I publish it to myself"
+    command: notessync-note-count
+    input: {}
+    expect:
+      success: false
+      error: { code: APP_PREVIEW_GRANT_REFUSED }

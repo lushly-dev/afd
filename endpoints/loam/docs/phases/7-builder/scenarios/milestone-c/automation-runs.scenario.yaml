@@ -1,14 +1,15 @@
 # Draft JTBD scenario for Loam's phase 7 specification, milestone C, whose exact shapes its amendment
-# (C0) writes; checked, not run. Needs Loam's runner (tag loam-runner) on the seed p7-base. The data
-# is invented.
-# Groceries publishes an item-added event and is installed for Ada; tally is p5-base's. The
-# automation commands are drafts for C0.
+# (C0) writes; checked, not run. Needs Loam's runner (tag loam-runner) on the seed p7-events
+# (kernel/scenarios/p7-drafts.ts): p7-base with Groceries at revision 4, whose manifest declares the
+# event groceries.item-added { name } that groceries-item-add publishes, published to Ada and so
+# installed for her; tally is p5-base's. The data is invented. The automation commands are drafts
+# for C0, which runs each once (D217).
 name: Have one app's event call another app's command
 description: >-
   When something happens in one app, I want an automation to call another app's command, so that
   apps compose without code.
 job: automation-runs
-tags: [loam-runner]
+tags: [loam-runner, seed:p7-events]
 steps:
   - description: I connect the event to tally's command
     command: automation-create

@@ -1,15 +1,16 @@
 # Draft JTBD scenario for Loam's phase 7 specification, milestone B, whose exact shapes its amendment
-# (B0) writes; checked, not run. Needs Loam's runner (tag loam-runner) on the seed p7-team, the hosted
+# (B0) writes; checked, not run. Needs Loam's runner (tag loam-runner) on the seed p7-team-approved, over p7-team, the hosted
 # lane with two people: Ada, an owner, and Bea, a member. Bea owns the Groceries artifact of p7-base
 # (art_groceriesaaaaaaaaaaa), with version 1 published to herself. The step directive [person: <name>] is
 # new: the step runs as that person; Loam's runner gains it in step 11. The data is invented.
-# Here version 1 is also approved for the team (team-publish-approved's end state).
+# Its seed, p7-team-approved (kernel/scenarios/p7-drafts.ts), also has version 1 approved for the
+# team (team-publish-approved's end state).
 name: Install a colleague's app, my data kept to me
 description: >-
   When a colleague's app is approved, I want to install it and run it, sandboxed, with my own data
   kept to me, so that the team shares tools.
 job: install-a-team-app
-tags: [loam-runner, seed:p7-team]
+tags: [loam-runner, seed:p7-team-approved]
 steps:
   - description: "[agent] An agent cannot install it for me"
     command: app-install

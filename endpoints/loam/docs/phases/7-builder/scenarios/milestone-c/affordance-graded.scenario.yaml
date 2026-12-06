@@ -1,15 +1,15 @@
 # Draft JTBD scenario for Loam's phase 7 specification, milestone C, whose exact shapes its amendment
-# (C0) writes; checked, not run. Needs Loam's runner (tag loam-runner) on the seed p7-base. The data
-# is invented.
-# The Groceries draft ships tests/affordance.json with prompts; the grade runs on phase 5's test
-# provider with scripted answers, so it is deterministic (13.3): the script picks right for three of
-# the four prompts and the wrong command for the fourth.
+# (C0) writes; checked, not run. Needs Loam's runner (tag loam-runner) on the seed p7-affordance
+# (kernel/scenarios/p7-drafts.ts): p7-base with Groceries at revision 4 holding four prompts in
+# tests/affordance.json. The data is invented. The grade runs on phase 5's test provider with the
+# script grade-groceries (kernel/scenarios/model-scripts.ts), so it is deterministic (13.3): it picks
+# right for three of the four prompts and the wrong command for the fourth.
 name: Grade whether a model can find my commands
 description: >-
   When I write an app's commands, I want a test that grades whether a model picks them from what it
   is shown of them, so that agents can use my app.
 job: affordance-graded
-tags: [loam-runner]
+tags: [loam-runner, seed:p7-affordance]
 steps:
   - description: The check grades the draft's prompts
     command: app-check
