@@ -8,6 +8,7 @@ import {
 	globMatches,
 	ownerStatus,
 	resolveEntries,
+	selectSetup,
 } from './check-spec-registry.mjs';
 
 const tempDirs = [];
@@ -428,5 +429,211 @@ describe('globMatches', () => {
 		assert.ok(globMatches('spec/vectors/generate-*.mjs', 'spec/vectors/generate-validation.mjs'));
 		assert.ok(!globMatches('spec/capabilities/*', 'spec/capabilities/deep/rust.json'));
 		assert.ok(!globMatches('spec/vectors/generate-*.mjs', 'spec/vectors/validation.json'));
+	});
+});
+
+describe('check-spec-registry: #2904', () => {
+	test('a vectors entry may name the capabilities it exercises, all owned by its owner', () => {
+		const root = fixture((files) => {
+			files['spec/registry.json'].profiles[0].vectors = [
+				{ path: 'spec/vectors/gates.json', capabilities: ['gates.two', 'core.one'] },
+			];
+		});
+		const problems = problemsOf(root);
+		assert.ok(
+			problems.includes(
+				'gates vectors: spec/vectors/gates.json names capability core.one, which gates does not own'
+			)
+		);
+		assert.equal(problems.length, 1);
+	});
+
+	test('only a vectors entry takes capabilities, and it needs some', () => {
+		const root = fixture((files) => {
+			files['spec/vectors/fixture.json'] = {};
+			files['spec/registry.json'].profiles[0].fixtures = [
+				{ path: 'spec/vectors/fixture.json', capabilities: ['gates.one'] },
+			];
+			files['spec/registry.json'].profiles[0].vectors = [
+				{ path: 'spec/vectors/gates.json', capabilities: [] },
+			];
+		});
+		const problems = problemsOf(root);
+		assert.ok(
+			problems.includes(
+				'gates fixtures: spec/vectors/fixture.json is a path; only vectors take capabilities'
+			)
+		);
+		assert.ok(
+			problems.includes(
+				'gates vectors: spec/vectors/gates.json needs a non-empty "capabilities" list'
+			)
+		);
+	});
+
+	test('entries nested in an item another owner holds must have that owner', () => {
+		const root = fixture((files) => {
+			files['spec/registry.json'].profiles.push({
+				...files['spec/registry.json'].profiles[0],
+				id: 'locks',
+				title: 'Locks',
+				pages: ['spec/locks.md'],
+				vectors: [],
+				errorCodes: [],
+				capabilities: [],
+			});
+			files['spec/locks.md'] = '# Locks\n\nProfile: `locks`.\n';
+			files['spec/vectors/error-codes.json'].servers = [
+				{ id: 'a', calls: [{ tool: 'x' }] },
+				{ id: 'b', calls: [{ tool: 'x' }] },
+			];
+			files['spec/vectors/error-codes.json'].shared = [{ tool: 'y' }];
+			files['spec/registry.json'].parts = [
+				{
+					file: 'spec/vectors/error-codes.json',
+					sections: { shared: 'locks' },
+					entries: [
+						{ path: 'servers', key: 'id', owners: { gates: ['a'] } },
+						{ path: 'servers[id=a]/calls', key: 'tool', owners: { locks: ['x'] } },
+						{ path: 'servers[id=b]/calls', key: 'tool', owners: { locks: ['x'] } },
+						{ path: 'shared', key: 'tool', owners: { gates: ['y'] } },
+					],
+				},
+			];
+		});
+		const problems = problemsOf(root);
+		assert.ok(
+			problems.includes(
+				'parts: spec/vectors/error-codes.json "servers[id=a]/calls" gives entries to locks inside "servers" entry "a", which gates owns'
+			)
+		);
+		assert.ok(
+			problems.includes(
+				'parts: spec/vectors/error-codes.json "shared" gives entries to gates inside section "shared", which locks owns'
+			)
+		);
+		assert.ok(!problems.some((p) => p.includes('servers[id=b]')));
+	});
+
+	test('a key that matches several items must say how many', () => {
+		const make = (counts) =>
+			fixture((files) => {
+				files['spec/vectors/error-codes.json'].calls = [{ tool: 'x' }, { tool: 'x' }];
+				files['spec/registry.json'].parts = [
+					{
+						file: 'spec/vectors/error-codes.json',
+						entries: [{ path: 'calls', key: 'tool', owners: { gates: ['x'] }, ...counts }],
+					},
+				];
+			});
+		assert.ok(
+			problemsOf(make({})).includes(
+				'parts: spec/vectors/error-codes.json "calls" entry "x" matches 2 items; say so with "counts": { "x": 2 }'
+			)
+		);
+		assert.deepEqual(problemsOf(make({ counts: { x: 2 } })), []);
+		assert.ok(
+			problemsOf(make({ counts: { x: 2, z: 1 } })).includes(
+				'parts: spec/vectors/error-codes.json "calls" counts 1 for "z", which matches 0 item(s) and is not listed'
+			)
+		);
+	});
+
+	test('profileSetup paths must pick something in a contract file', () => {
+		const root = fixture((files) => {
+			files['spec/vectors/error-codes.json'].setup = {
+				gates: ['g'],
+				commands: [{ gates: ['g'] }, {}],
+			};
+			files['spec/registry.json'].profileSetup = [
+				{
+					file: 'spec/vectors/error-codes.json',
+					profile: 'gates',
+					remove: ['setup/gates', 'setup/commands[*]/gates', 'setup/absent'],
+				},
+				{ file: 'spec/vectors/error-codes.json', profile: 'nobody', remove: ['setup'] },
+				{ file: 'spec/stray.json', profile: 'gates', remove: ['x'] },
+			];
+		});
+		const problems = problemsOf(root);
+		assert.ok(
+			problems.includes(
+				'profileSetup: spec/vectors/error-codes.json (gates): "setup/absent" picks nothing'
+			)
+		);
+		assert.ok(
+			problems.includes(
+				'profileSetup: spec/vectors/error-codes.json (nobody): "nobody" is not a profile'
+			)
+		);
+		assert.ok(
+			problems.includes(
+				'profileSetup: spec/stray.json (gates): the file is not owned by the core or a profile'
+			)
+		);
+		assert.ok(!problems.some((p) => p.includes('commands[*]')));
+	});
+
+	test('a nested entry in an item another record owns must have that owner', () => {
+		const root = fixture((files) => {
+			files['spec/registry.json'].profiles.push({
+				...files['spec/registry.json'].profiles[0],
+				id: 'locks',
+				title: 'Locks',
+				pages: ['spec/locks.md'],
+				vectors: [],
+				errorCodes: [],
+				capabilities: [],
+			});
+			files['spec/locks.md'] = '# Locks\n\nProfile: `locks`.\n';
+			files['spec/vectors/error-codes.json'].servers = [{ id: 'a', calls: [{ tool: 'x' }] }];
+			files['spec/registry.json'].parts = [
+				{
+					file: 'spec/vectors/error-codes.json',
+					entries: [{ path: 'servers', key: 'id', owners: { gates: ['a'] } }],
+				},
+				{
+					file: 'spec/vectors/error-codes.json',
+					entries: [{ path: 'servers[id=a]/calls', key: 'tool', owners: { locks: ['x'] } }],
+				},
+			];
+		});
+		assert.ok(
+			problemsOf(root).includes(
+				'parts: spec/vectors/error-codes.json "servers[id=a]/calls" gives entries to locks inside "servers" entry "a", which gates owns'
+			)
+		);
+	});
+
+	test('a file under spec/vectors/ is listed as a vector, and a core one names no capabilities', () => {
+		const root = fixture((files) => {
+			files['spec/vectors/fixture.json'] = {};
+			files['spec/registry.json'].core.fixtures.push('spec/vectors/fixture.json');
+			files['spec/registry.json'].core.vectors = [
+				{ path: 'spec/vectors/error-codes.json', capabilities: ['core.one'] },
+			];
+		});
+		const problems = problemsOf(root);
+		assert.ok(
+			problems.includes(
+				'spec/vectors/fixture.json: is under spec/vectors/, so list it in its owner\'s "vectors"'
+			)
+		);
+		assert.ok(
+			problems.includes(
+				'core vectors: spec/vectors/error-codes.json is a path; every language loads every core file, so it names no capabilities'
+			)
+		);
+	});
+
+	test('selectSetup walks [*] and returns only values that exist', () => {
+		const json = { a: [{ b: 1 }, {}, { b: 2 }], c: { d: [3, 4] } };
+		assert.deepEqual(
+			selectSetup(json, 'a[*]/b').map(([parent, key]) => parent[key]),
+			[1, 2]
+		);
+		assert.equal(selectSetup(json, 'c/d[*]').length, 2);
+		assert.equal(selectSetup(json, 'c/d').length, 1);
+		assert.equal(selectSetup(json, 'missing/x').length, 0);
 	});
 });

@@ -1,5 +1,5 @@
 /**
- * @fileoverview Conformance tests loading every section of `spec/authorization-client.json`
+ * @fileoverview Conformance tests loading every section of `spec/vectors/authorization-client.json`
  * (`spec/authorization.md`, M9).
  */
 
@@ -60,7 +60,7 @@ interface ClientCases {
 }
 
 const raw = JSON.parse(
-	readFileSync(new URL('../../../spec/authorization-client.json', import.meta.url), 'utf8')
+	readFileSync(new URL('../../../spec/vectors/authorization-client.json', import.meta.url), 'utf8')
 ) as ClientCases & Record<string, unknown>;
 
 const EXPECTED_SECTIONS = [
@@ -73,7 +73,7 @@ const EXPECTED_SECTIONS = [
 	'wwwAuthenticate',
 ];
 
-describe('spec/authorization-client.json (M9)', () => {
+describe('spec/vectors/authorization-client.json (M9)', () => {
 	it('loads every section in the vector file', () => {
 		const arrayKeys = Object.entries(raw)
 			.filter(([, v]) => Array.isArray(v))

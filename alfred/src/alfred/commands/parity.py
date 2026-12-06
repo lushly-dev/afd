@@ -9,8 +9,9 @@ Four checks:
   that the TypeScript, Python, Rust and C++ round-trip test suites exist and
   reference it. The suites themselves assert that each language parses and
   re-serializes the fixture unchanged (see ``spec/wire/README.md``).
-- **Behavior vectors.** For every vector in ``spec/vectors/*.json``, verifies
-  that a test loader in each language's vector suite reads it.
+- **Behavior vectors.** For every vector file ``spec/registry.json`` assigns to the core, or to a
+  profile a language claims in ``spec/capabilities/<lang>.json``, verifies that a test loader in
+  that language reads it.
 - **Contract version.** Reads ``spec/VERSION`` and the contract version constant
   each language declares, and reports a constant that is missing or differs
   (see ``spec/CHANGELOG.md``).
@@ -25,6 +26,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from afd.core.result import CommandResult, error, success
+
+from alfred.commands.parity_source import _skip_string, _strip_comments
+from alfred.commands.parity_vectors import VECTOR_TEST_GLOBS, check_vectors
 
 
 @dataclass
@@ -143,79 +147,6 @@ _TS_ONLY_NAMES = {
     # rule 7), and their shared vectors check the result.
     "with_readable_recovery",
 }
-
-
-# ─── Source scanning helpers ─────────────────────────────────────────────────
-
-
-def _strip_comments(content: str, *, rust: bool = False) -> str:
-    """Blank out ``//`` and ``/* */`` comments, keeping string literals intact.
-
-    Comment characters are replaced with spaces (newlines are kept), so
-    offsets and line numbers do not change. With ``rust=True``, block comments
-    nest and character literals such as ``'"'`` are skipped.
-    """
-    out = list(content)
-    i = 0
-    n = len(content)
-    while i < n:
-        ch = content[i]
-        nxt = content[i + 1] if i + 1 < n else ""
-        if ch == "/" and nxt == "/":
-            end = content.find("\n", i)
-            end = n if end == -1 else end
-            for j in range(i, end):
-                out[j] = " "
-            i = end
-        elif ch == "/" and nxt == "*":
-            depth = 0
-            j = i
-            while j < n:
-                if content.startswith("/*", j):
-                    depth += 1 if rust or depth == 0 else 0
-                    j += 2
-                elif content.startswith("*/", j):
-                    depth -= 1
-                    j += 2
-                    if depth == 0:
-                        break
-                else:
-                    j += 1
-            for k in range(i, min(j, n)):
-                if out[k] != "\n":
-                    out[k] = " "
-            i = j
-        elif ch in "\"'`" and not (rust and ch in "'`"):
-            i = _skip_string(content, i, multiline=rust)
-        elif rust and ch == "'":
-            # A char literal ('a', '\n', '"'); a lifetime ('a) is left alone.
-            m = re.match(r"'(?:\\.|[^\\'])'", content[i:])
-            i += len(m.group(0)) if m else 1
-        else:
-            i += 1
-    return "".join(out)
-
-
-def _skip_string(content: str, start: int, *, multiline: bool = False) -> int:
-    """Index just past the string literal that starts at ``start``.
-
-    JavaScript ``'``/``"`` strings end at a newline; template literals and,
-    with ``multiline=True``, Rust strings may span lines.
-    """
-    quote = content[start]
-    i = start + 1
-    n = len(content)
-    while i < n:
-        ch = content[i]
-        if ch == "\\":
-            i += 2
-            continue
-        if ch == quote:
-            return i + 1
-        if quote != "`" and not multiline and ch == "\n":
-            return i  # unterminated single-line string
-        i += 1
-    return n
 
 
 # ─── TypeScript ──────────────────────────────────────────────────────────────
@@ -871,285 +802,6 @@ def check_wire_fixtures(root: Path) -> dict:
     return report
 
 
-# ─── Behavior vector coverage ───────────────────────────────────────────────
-
-VECTOR_DIR = Path("spec") / "vectors"
-
-# Only test files that exercise the shared vectors count. This avoids treating
-# documentation, production code, or unrelated tests as vector-loader evidence.
-VECTOR_TEST_GLOBS = {
-    "typescript": (
-        "packages/core/src/*-vectors.test.ts",
-        "packages/core/src/errors.test.ts",
-        "packages/server/src/*-vectors.test.ts",
-    ),
-    "python": (
-        "python/tests/test_*_vectors.py",
-        "python/tests/test_error_codes.py",
-    ),
-    "rust": (
-        "packages/rust/tests/*vectors.rs",
-        "packages/rust/tests/error_codes.rs",
-    ),
-    "cpp": ("packages/cpp/tests/*vectors_test.cpp",),
-}
-
-# Rust's shared vector loader (`spec_vectors::load`): a suite that calls it loads the file only
-# while the module itself reads and parses the path.
-RUST_SHARED_VECTOR_LOADER = Path("packages/rust/tests/spec_vectors/mod.rs")
-
-
-def _test_sources(root: Path, language: str) -> list[Path]:
-    """The language's test files designated to exercise shared behavior vectors."""
-    paths = {
-        path
-        for pattern in VECTOR_TEST_GLOBS[language]
-        for path in root.glob(pattern)
-        if path.is_file()
-    }
-    return sorted(paths)
-
-
-PYTHON_VECTOR_SUPPORT = "tests.vector_support"
-"""The module holding Python's shared vector loader, ``load(file)``."""
-
-
-def _literal_matches_vector(value: str, fixture: str) -> bool:
-    normalized = value.replace("\\", "/")
-    return normalized == fixture or normalized.endswith(f"/{fixture}")
-
-
-def _python_loads_vector(source: str, fixture: str) -> bool:
-    """Find a vector path that is read by Python test code, ignoring comments/docstrings."""
-    try:
-        tree = ast.parse(source)
-    except SyntaxError:
-        return False
-
-    def contains_vector(node: ast.AST) -> bool:
-        return any(
-            isinstance(child, ast.Constant)
-            and isinstance(child.value, str)
-            and _literal_matches_vector(child.value, fixture)
-            for child in ast.walk(node)
-        )
-
-    def names(node: ast.AST) -> set[str]:
-        return {child.id for child in ast.walk(node) if isinstance(child, ast.Name)}
-
-    # A few suites bind the path once (for example CATALOG = Path(...) / "...json")
-    # and read it from a test below. Track only names assigned a path containing the
-    # fixture, then require a read call on that path.
-    path_names: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Assign) and contains_vector(node.value):
-            path_names.update(target.id for target in node.targets if isinstance(target, ast.Name))
-        elif (
-            isinstance(node, ast.AnnAssign)
-            and node.value is not None
-            and contains_vector(node.value)
-            and isinstance(node.target, ast.Name)
-        ):
-            path_names.add(node.target.id)
-
-    # The shared loader in python/tests/vector_support.py (#3156), called by the name it is
-    # imported as with the fixture's file name: ``from tests.vector_support import load``.
-    loaders = {
-        alias.asname or alias.name
-        for node in ast.walk(tree)
-        if isinstance(node, ast.ImportFrom) and node.module == PYTHON_VECTOR_SUPPORT
-        for alias in node.names
-        if alias.name == "load"
-    }
-
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        function = node.func
-        if (
-            isinstance(function, ast.Name)
-            and function.id in loaders
-            and node.args
-            and isinstance(node.args[0], ast.Constant)
-            and isinstance(node.args[0].value, str)
-            and _literal_matches_vector(node.args[0].value, fixture)
-        ):
-            return True
-        if (
-            isinstance(function, ast.Attribute)
-            and function.attr == "read_text"
-            and (contains_vector(function.value) or names(function.value) & path_names)
-        ):
-            return True
-        if (
-            isinstance(function, ast.Name)
-            and function.id == "open"
-            and node.args
-            and (contains_vector(node.args[0]) or names(node.args[0]) & path_names)
-        ):
-            return True
-    return False
-
-
-TYPESCRIPT_VECTOR_SUPPORT = "test-support/vectors"
-"""The module holding TypeScript's shared vector loader, ``loadVectors(name)``
-(``packages/core/test-support/vectors.ts``), imported by a relative path ending in it."""
-
-_TS_NAMED_IMPORT = re.compile(
-    r"\bimport\s+(?:type\s+)?\{([^}]*)\}\s*from\s*(['\"])(\.{1,2}/[^'\"]*)\2"
-)
-_TS_NAMESPACE_IMPORT = re.compile(
-    r"\bimport\s+\*\s+as\s+([A-Za-z_$][\w$]*)\s+from\s*(['\"])(\.{1,2}/[^'\"]*)\2"
-)
-
-
-def _is_typescript_vector_support(specifier: str) -> bool:
-    stem = re.sub(r"\.(?:js|ts|mjs|mts)$", "", specifier)
-    return stem.endswith(f"/{TYPESCRIPT_VECTOR_SUPPORT}")
-
-
-def _typescript_loader_names(code: str) -> list[str]:
-    """The names ``loadVectors`` is called by in ``code``: each alias it is imported as from the
-    shared vector support module, and ``<namespace>.loadVectors`` for a namespace import of it.
-    A type-only import does not count, since it cannot be called."""
-    names: list[str] = []
-    for match in _TS_NAMED_IMPORT.finditer(code):
-        if match.group(0).split("{", 1)[0].split()[-1] == "type":
-            continue
-        if not _is_typescript_vector_support(match.group(3)):
-            continue
-        for member in match.group(1).split(","):
-            parts = member.split()
-            if parts[:1] == ["type"]:
-                continue
-            if parts[:1] == ["loadVectors"]:
-                names.append(parts[2] if len(parts) == 3 and parts[1] == "as" else "loadVectors")
-    for match in _TS_NAMESPACE_IMPORT.finditer(code):
-        if _is_typescript_vector_support(match.group(3)):
-            names.append(f"{match.group(1)}.loadVectors")
-    return names
-
-
-def _typescript_loads_vector(code: str, fixture: str) -> bool:
-    """Find a TypeScript read of a vector file, in ``code`` with its comments blanked.
-
-    Either ``readFileSync(new URL('<path to the file>', ...))``, or a call of the shared loader
-    (#3156) by a name it is imported as, with the file's name, ``.json`` optional, as its literal
-    first argument: ``loadVectors('app-calls')`` or ``loadVectors<Vectors>('app-calls.json')``.
-    Type arguments that hold parentheses are not followed."""
-    literal = rf"(['\"`])(?:[^'\"`]*[/\\])?{re.escape(fixture)}\1"
-    if re.search(rf"\breadFileSync\s*\(\s*new\s+URL\s*\(\s*{literal}", code):
-        return True
-    stem = fixture.removesuffix(".json")
-    name = rf"(['\"`]){re.escape(stem)}(?:\.json)?\1"
-    return any(
-        re.search(
-            rf"(?<![\w$.]){re.escape(loader)}\s*(?:<[^()]*?>)?\s*\(\s*{name}", code, re.DOTALL
-        )
-        for loader in _typescript_loader_names(code)
-    )
-
-
-def _rust_shared_loader_reads(root: Path) -> bool:
-    """Whether Rust's shared vector loader reads and parses the `spec/vectors/` file it is given."""
-    path = root / RUST_SHARED_VECTOR_LOADER
-    if not path.is_file():
-        return False
-    code = _strip_comments(path.read_text(encoding="utf-8"), rust=True)
-    return all(
-        needle in code
-        for needle in ("pub fn load(", "spec/vectors", "read_to_string", "serde_json::from_str")
-    )
-
-
-def _loads_vector(
-    language: str, source: str, fixture: str, *, rust_shared_loader: bool = False
-) -> bool:
-    """Whether a designated test suite actually invokes its language's vector loader.
-
-    ``rust_shared_loader`` says Rust's shared loader reads what it is given, so a Rust suite may
-    load a file through ``spec_vectors::load`` instead of reading it itself.
-    """
-    if language == "python":
-        return _python_loads_vector(source, fixture)
-
-    code = _strip_comments(source, rust=language == "rust")
-    if language == "typescript":
-        return _typescript_loads_vector(code, fixture)
-    literal = rf"(['\"`])(?:[^'\"`]*[/\\])?{re.escape(fixture)}\1"
-    if language == "rust":
-        path_load = re.search(rf"\.join\s*\(\s*{literal}", code) is not None
-        helper_load = re.search(rf"\bload_vectors\s*\(\s*{literal}", code) is not None
-        shared_load = re.search(rf"\bspec_vectors::load\s*\(\s*{literal}", code) is not None
-        return (rust_shared_loader and shared_load) or (
-            (path_load or helper_load)
-            and "read_to_string" in code
-            and "serde_json::from_str" in code
-        )
-    if language == "cpp":
-        return (
-            re.search(rf"\b(?:load_vectors|[A-Za-z_]\w*::load)\s*\(\s*{literal}", code) is not None
-        )
-    raise ValueError(f"Unknown vector-test language: {language}")
-
-
-def check_vectors(root: Path) -> dict:
-    """Check that every behavior vector is loaded by a test suite in all four languages.
-
-    Only designated vector test paths are scanned, and a filename must appear in
-    the language's loader expression. Each missing language/vector pair, invalid
-    JSON file, missing vector directory, or empty vector directory is one gap.
-    """
-    vector_dir = root / VECTOR_DIR
-    test_files = {lang: _test_sources(root, lang) for lang in VECTOR_TEST_GLOBS}
-    report: dict = {
-        "vector_dir": VECTOR_DIR.as_posix(),
-        "fixtures": [],
-        "suites": {
-            lang: [path.relative_to(root).as_posix() for path in paths]
-            for lang, paths in test_files.items()
-        },
-        "missing_suites": [lang for lang, paths in test_files.items() if not paths],
-        "invalid_fixtures": [],
-        "uncovered": {lang: [] for lang in VECTOR_TEST_GLOBS},
-        "gaps": 0,
-    }
-    if not vector_dir.is_dir():
-        report["missing_vector_dir"] = True
-        report["gaps"] = 1
-        return report
-
-    fixtures = sorted(path.name for path in vector_dir.glob("*.json"))
-    report["fixtures"] = fixtures
-    for fixture in fixtures:
-        try:
-            json.loads((vector_dir / fixture).read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            report["invalid_fixtures"].append(fixture)
-
-    sources = {
-        language: [path.read_text(encoding="utf-8") for path in paths]
-        for language, paths in test_files.items()
-    }
-    rust_shared_loader = _rust_shared_loader_reads(root)
-    for language, test_sources in sources.items():
-        report["uncovered"][language] = [
-            fixture
-            for fixture in fixtures
-            if not any(
-                _loads_vector(language, source, fixture, rust_shared_loader=rust_shared_loader)
-                for source in test_sources
-            )
-        ]
-
-    report["gaps"] = (
-        (0 if fixtures else 1)
-        + len(report["invalid_fixtures"])
-        + sum(len(names) for names in report["uncovered"].values())
-    )
-    return report
-
-
 # ─── Contract version ────────────────────────────────────────────────────────
 
 CONTRACT_VERSION_FILE = Path("spec") / "VERSION"
@@ -1286,9 +938,10 @@ async def alfred_parity(path: str | None = None) -> CommandResult[dict]:
     Parses public exports from each language's entry point (TS, Python, Rust,
     C++), normalizes naming conventions (camelCase → snake_case), and reports
     gaps. Also checks that every golden fixture in ``spec/wire`` is
-    round-tripped by the TypeScript, Python, Rust and C++ test suites, and that
-    every behavior vector in ``spec/vectors`` is loaded by a test in all four
-    languages, and that each language's contract version constant equals
+    round-tripped by the TypeScript, Python, Rust and C++ test suites, that each
+    language loads every behavior vector the contract registry requires of it (the
+    core's, and those of each profile it claims), and that each language's contract
+    version constant equals
     ``spec/VERSION``.
 
     Args:
@@ -1335,7 +988,7 @@ async def alfred_parity(path: str | None = None) -> CommandResult[dict]:
     total_checks = max(
         len(ts_exports)
         + len(wire["fixtures"]) * len(WIRE_ROUND_TRIP_TESTS)
-        + len(vectors["fixtures"]) * len(VECTOR_TEST_GLOBS)
+        + sum(len(names) for names in vectors["required"].values())
         + len(CONTRACT_VERSION_SOURCES),
         1,
     )
@@ -1377,7 +1030,8 @@ async def alfred_parity(path: str | None = None) -> CommandResult[dict]:
             f"Parsed {len(ts_exports)} TS, {len(py_exports)} Python, {len(rs_exports)} Rust, "
             f"{len(cpp_exports)} C++ exports: {name_gaps} name gaps. Checked {len(wire['fixtures'])} wire fixtures "
             f"against {len(WIRE_ROUND_TRIP_TESTS)} round-trip suites: {wire['gaps']} gaps. "
-            f"Checked {len(vectors['fixtures'])} behavior vectors across {len(VECTOR_TEST_GLOBS)} languages: "
+            f"Checked {len(vectors['fixtures'])} behavior vectors across {len(VECTOR_TEST_GLOBS)} languages "
+            f"({sum(len(names) for names in vectors['required'].values())} required loads): "
             f"{vectors['gaps']} gaps. "
             f"{contract_summary}."
         ),

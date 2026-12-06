@@ -1,6 +1,6 @@
 /**
  * The shared plugin manifest (spec/plugin-manifest.md): the core compiles, every case in
- * spec/plugin-manifest.json gets its answer from Ajv's 2020-12 build, and Umbel's and Loam's profiles
+ * spec/vectors/plugin-manifest.json gets its answer from Ajv's 2020-12 build, and Umbel's and Loam's profiles
  * conform to the core. The rules beyond the schema run through a reference check here; Loam's reader,
  * `@lushly-dev/loam-manifest`, runs the same sections in its own test.
  *
@@ -35,7 +35,7 @@ const read = (path) => readFileSync(join(root, path), 'utf8');
 const json = (path) => JSON.parse(read(path));
 const core = json('spec/plugin-manifest.core.v1.json');
 const core2 = json('spec/plugin-manifest.core.v2.json');
-const spec = json('spec/plugin-manifest.json');
+const spec = json('spec/vectors/plugin-manifest.json');
 
 function ajvWith(options = {}) {
 	const ajv = new Ajv2020({ strict: true, allErrors: true, ...options });

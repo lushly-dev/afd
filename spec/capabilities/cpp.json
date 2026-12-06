@@ -289,9 +289,9 @@
 			"status": "yes",
 			"evidence": ["packages/cpp/include/afd/middleware.hpp"]
 		},
-		"middleware.retry-ratelimit-telemetry": {
+		"middleware.retry-ratelimit": {
 			"status": "yes",
-			"note": "(#547): `create_retry_middleware`, `create_rate_limit_middleware`, `create_telemetry_middleware`",
+			"note": "(#547): `create_retry_middleware`, `create_rate_limit_middleware`",
 			"evidence": [
 				"packages/cpp/include/afd/middleware.hpp",
 				"packages/cpp/src/middleware.cpp",

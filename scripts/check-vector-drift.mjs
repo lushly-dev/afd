@@ -29,6 +29,8 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
  */
 export const VECTOR_MANIFEST = Object.freeze({
 	'app-calls.json': { kind: 'authored' },
+	'authorization-client.json': { kind: 'authored' },
+	'authorization.json': { kind: 'authored' },
 	'approval-tokens.json': {
 		kind: 'format-generated',
 		generator: 'generate-approval-tokens.mjs',
@@ -52,6 +54,7 @@ export const VECTOR_MANIFEST = Object.freeze({
 	'dispatch.json': { kind: 'authored' },
 	'error-codes.json': { kind: 'authored' },
 	'execution-controls.json': { kind: 'authored' },
+	'http.json': { kind: 'authored' },
 	'human-relay.json': { kind: 'authored' },
 	'idempotency.json': { kind: 'authored' },
 	'journal-context-cap.json': {
@@ -66,6 +69,7 @@ export const VECTOR_MANIFEST = Object.freeze({
 	'journal-seams.json': { kind: 'authored' },
 	'mcp-resources.json': { kind: 'authored' },
 	'output-budgets.json': { kind: 'authored' },
+	'plugin-manifest.json': { kind: 'authored' },
 	'output-schema.json': {
 		kind: 'reference-generated',
 		generator: 'generate-output-schema.mjs',

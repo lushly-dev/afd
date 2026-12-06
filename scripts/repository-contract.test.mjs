@@ -1067,6 +1067,9 @@ test('Umbel is a private, route-less endpoint over the afd crate', async () => {
 		'working-directory: endpoints/umbel\n',
 		'workspaces: endpoints/umbel\n',
 	];
+	// Alfred's parity gate reads Umbel's plugin-manifest test as Rust's evidence for a profile's
+	// vectors (#2904): one trigger path, read and never built or run, only.
+	const alfredParityEvidence = ["- 'endpoints/umbel/tests/it/manifest_core.rs'"];
 	for (const workflow of readdirSync(join(repoRoot, '.github/workflows'))) {
 		if (workflow === 'umbel.yml') continue;
 		let text = read(`.github/workflows/${workflow}`);
@@ -1085,6 +1088,12 @@ test('Umbel is a private, route-less endpoint over the afd crate', async () => {
 		if (workflow === 'loam-desktop.yml') {
 			for (const allowed of loamDesktopHelloMcp) {
 				assert.ok(text.includes(allowed), `loam-desktop.yml has lost ${allowed}`);
+				text = text.replaceAll(allowed, '');
+			}
+		}
+		if (workflow === 'alfred.yml') {
+			for (const allowed of alfredParityEvidence) {
+				assert.ok(text.includes(allowed), `alfred.yml has lost ${allowed}`);
 				text = text.replaceAll(allowed, '');
 			}
 		}

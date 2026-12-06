@@ -52,7 +52,7 @@ never edited; a change of status goes in the index.
   verification rules with a closed list of rule codes, the audience, `credentials`, the 401 and 403 forms and bodies,
   static scopes and the `ScopeResolver` with the 403 before dispatch, `INSUFFICIENT_SCOPE` after routing, list
   filtering with `cacheScope: "private"`, RFC 9728 metadata, the principal binding) and its cases in
-  [`spec/authorization.json`](../../../spec/authorization.json) (13 sections, 184 cases, beside `spec/vectors/`
+  [`spec/vectors/authorization.json`](../../../spec/vectors/authorization.json) (13 sections, 184 cases, beside `spec/vectors/`
   because no language loads them yet); [`spec/command-metadata.md`](../../../spec/command-metadata.md) gains
   `scopes`, `confirmationMode: "host-verified"` and `task`, #532's binding of confirmation and approval-relay
   state, the host-verified mode with `HumanRelay`, relay evidence and Tasks; `INSUFFICIENT_SCOPE` and
@@ -84,7 +84,7 @@ never edited; a change of status goes in the index.
   languages, 47 codes), and filters listings with `cacheScope: "private"`. In the core crate: `afd::Credentials`,
   `CommandDefinition::with_scopes` (in `_meta`, grouped actions and `afd-detail`), `is_scope_token`,
   `principal_binding` and `credentials_binding` (M8, for 0c). `rust.yml` and `suites.mjs` gain the `server-auth`
-  clippy and test legs, and `rust.yml` triggers on `spec/authorization.json` (and, in the
+  clippy and test legs, and `rust.yml` triggers on `spec/vectors/authorization.json` (and, in the
   coordinator's follow-up commit, on every spec case file the Rust tests load). Twenty choices are in the
   specification's [Amendments from step 0b](phases/5-auth-hosted/spec.md#amendments-from-step-0b), the
   cross-language ones written back into `spec/authorization.md`; none changes the trust model. An
@@ -108,7 +108,7 @@ never edited; a change of status goes in the index.
   `principalBinding`, `credentialsBinding` and `PrincipalCredentials` exported. Python: the SDK's sealed state,
   through `RequestStateSecurity(bind_principal=...)` with the server's `actor` and the SDK-verified token, so a
   mismatch is the SDK's `-32602`, as tampering is; `afd.server.principal_binding`, `credentials_binding` and
-  `PrincipalCredentials`. TypeScript and Python load the `principalBindings` cases of `spec/authorization.json`.
+  `PrincipalCredentials`. TypeScript and Python load the `principalBindings` cases of `spec/vectors/authorization.json`.
   Each language's suite proves a state issued to one actor (and, where credentials exist, one issuer, subject and
   client) is refused for another with the tampered answer, that the same caller still succeeds, and that a state
   minted before the change fails closed; each fails with the binding removed. Credentials with a missing or empty

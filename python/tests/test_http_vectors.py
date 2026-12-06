@@ -1,4 +1,4 @@
-"""Specification-authored HTTP profile vectors (spec/http.md, spec/http.json)."""
+"""Specification-authored HTTP profile vectors (spec/http.md, spec/vectors/http.json)."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ class _SharedNonceStore:
 
 
 ROOT = Path(__file__).resolve().parents[2]
-VECTORS = json.loads((ROOT / "spec" / "http.json").read_text(encoding="utf-8"))
+VECTORS = json.loads((ROOT / "spec" / "vectors" / "http.json").read_text(encoding="utf-8"))
 
 
 class _EchoInput(BaseModel):

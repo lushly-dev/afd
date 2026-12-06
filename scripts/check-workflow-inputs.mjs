@@ -91,7 +91,7 @@ export const SPEC_WORKFLOWS = ['python.yml', 'rust.yml', 'cpp.yml', 'conformance
 const SPEC_PROBES = [
 	'spec/VERSION',
 	'spec/meta-tools.json',
-	'spec/authorization.json',
+	'spec/vectors/authorization.json',
 	'spec/protocol-conformance.json',
 	'spec/wire/__probe__.json',
 	'spec/vectors/__probe__.json',

@@ -103,7 +103,7 @@ _RESERVED_APPROVED_KEYS = _RESERVED_NAMES | frozenset(
 def input_digest(value: Any) -> str:
     """Compute the relay input digest (``spec/confirmations.md``, "Host-verified confirmation",
     step 2): unpadded base64url SHA-256 of the canonical JSON (``spec/approvals.md``,
-    "Approvals", rule 3) of ``value``. ``spec/authorization.json`` (``inputDigests``) pins it.
+    "Approvals", rule 3) of ``value``. ``spec/vectors/authorization.json`` (``inputDigests``) pins it.
 
     Raises:
         TypeError: When ``value`` has no exact canonical JSON form.
