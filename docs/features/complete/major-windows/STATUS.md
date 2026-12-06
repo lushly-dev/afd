@@ -1,6 +1,6 @@
 # Major windows: status
 
-Epic: [#4141](https://github.com/lushly-dev/afd/issues/4141). File new work for this area as its sub-issue.
+Epic: [#4141](https://github.com/lushly-dev/afd/issues/4141), complete. File new major-window work as a standalone issue that links this file.
 
 Read this before the [proposal](./major-windows.proposal.md). A major version of a published unit
 is released because the owner decided to, with its breaking changes landed together: a `major`
@@ -61,16 +61,18 @@ and deterministic checks keep a break from landing as a minor.
   question and files the epic. A window or epic keyed on a unit that keeps no fragments fails the
   check.
 
-## Not done
-
 - **Detect, TypeScript preview units** ([#4335](https://github.com/lushly-dev/afd/issues/4335)):
-  the exported-API report covers only the nine `afd-npm` packages; `fast-element` and the
-  Specimen packages are next.
+  `fast-element` and the Specimen packages `specimen`, `specimen-afd` and `specimen-cli` have
+  committed reports in `docs/api/` and the same bump rule as the `afd-npm` packages; Specimen's
+  native-host packages export no API and are left out.
 
 ## Known gaps
 
 - A behaviour change behind an unchanged signature passes every detect check; review is the one
   check on it.
+- The TypeScript report lists a package's exports, not its global augmentations: removing
+  fast-element's `HTMLElementEventMap` entry for `context-request` leaves the report unchanged,
+  though consumers lose that event's type. Review is the check on a `declare global` change.
 - The Python check accepts any pending `afd-python` fragment with a breaking entry, not one this
   change added, so once one is pending a further break passes until the next Python release.
 - The two npm checks read a renamed fragment differently: the API report credits its bump under
