@@ -14,7 +14,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { after } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { findings, relativeImports } from './check-test-configs.mjs';
 import { globToRegExp, parseVitestConfig } from './check-test-discovery.mjs';
 import { findSuppressions, maskSource } from './check-test-quarantine.mjs';
@@ -856,7 +856,7 @@ test('quarantine #4254 F2: an alias type-parameter group nests deeper than three
 });
 
 test('quarantine #4254 F3: a blank line before a method does not hang the check', () => {
-	const code = `import { findSuppressions } from ${JSON.stringify(join(scripts, 'check-test-quarantine.mjs'))};
+	const code = `import { findSuppressions } from ${JSON.stringify(pathToFileURL(join(scripts, 'check-test-quarantine.mjs')).href)};
 console.log(JSON.stringify(findSuppressions(${JSON.stringify(pw('class C {\n\n register({run}) { test.skip(title, run); } }'))})));`;
 	const result = spawnSync(process.execPath, ['--input-type=module', '-e', code], {
 		encoding: 'utf8',
