@@ -12,6 +12,7 @@
  *     "units": {
  *       "afd-npm": {
  *         "lastMajor": { "version": "3.0.0", "date": "2026-11-29" },
+ *         "epic": 1234,
  *         "open": { "major": 4, "epic": 1234, "waiver": "why the gap is cut short" }
  *       }
  *     }
@@ -68,7 +69,7 @@ export const GAP_FLOOR_DAYS = 56;
  */
 export const GAP_CEILING_DAYS = 3650;
 const DAY_MS = 86_400_000;
-const UNIT_KEYS = new Set(['lastMajor', 'open']);
+const UNIT_KEYS = new Set(['lastMajor', 'epic', 'open']);
 const OPEN_KEYS = new Set(['major', 'epic', 'waiver']);
 const LAST_KEYS = new Set(['version', 'date']);
 const TOP_KEYS = new Set(['schemaVersion', 'minimumGapDays', 'units']);
@@ -156,6 +157,9 @@ export function checkMajorWindows({
 	// A file that cannot be read opens nothing: every major below is refused.
 	const units = shape ? windows.units : {};
 	const open = new Map();
+	const storedProtocols = new Set(
+		(inventory.storages ?? [{ protocol: 'npm-changesets' }]).map((storage) => storage.protocol)
+	);
 	const missing = !existsSync(join(root, WINDOWS_FILE));
 	const pastMajor = (unit, major, named, entry) => {
 		const current = unitVersion(root, unit);
@@ -204,8 +208,30 @@ export function checkMajorWindows({
 		}
 		if (!isRecord(entry) || extraKeys(entry, UNIT_KEYS).length) {
 			problem(
-				`${where} takes "lastMajor" and "open" only`,
+				`${where} takes "lastMajor", "epic" and "open" only`,
 				'Remove the other keys: an unread key decides nothing'
+			);
+			continue;
+		}
+		// A window holds a unit's `major` fragments, so it is keyed on the unit that keeps them:
+		// afd-python-changes, never afd-python, whose key would hold nothing and say so nowhere.
+		if (!storedProtocols.has(unit.protocol)) {
+			problem(
+				`${where} keeps no fragments (its protocol is ${unit.protocol}), so a window or epic there holds nothing`,
+				`Key it on the unit whose fragments name it: for a track, its stub's unit (${Object.values(
+					tracks
+				)
+					.map((track) => track.unit)
+					.join(', ')})`
+			);
+			continue;
+		}
+		// The unit's next-major epic: triage files breaking work under it while the window is
+		// closed, and dispatch holds that work until the window opens (scripts/issue-labels.mjs).
+		if (entry.epic !== undefined && !positiveInteger(entry.epic)) {
+			problem(
+				`${where} has an epic that is not an issue number`,
+				"Name the issue that collects the unit's breaking work for its next major"
 			);
 			continue;
 		}
@@ -252,6 +278,16 @@ export function checkMajorWindows({
 			problem(
 				`${where} has an open that is not { "major": N, "epic": <issue number> }, with an optional "waiver" that says why`,
 				'Name the major the window admits and the epic that collects its breaking changes'
+			);
+			continue;
+		}
+		// Dispatch finds a breaking issue's unit through `epic`, so a window names the same one.
+		if (window.epic !== entry.epic) {
+			problem(
+				entry.epic === undefined
+					? `${where} is open with epic #${window.epic}, but records no next-major epic of its own`
+					: `${where} is open with epic #${window.epic}, but the unit's next-major epic is #${entry.epic}`,
+				`Set "epic" beside "open" to the epic that collects the unit's breaking work, and name the same one in "open"`
 			);
 			continue;
 		}
@@ -311,6 +347,17 @@ export function checkMajorWindows({
 		}
 		open.set(id, target);
 	}
+	// One epic, one unit: dispatch would otherwise read the issue's unit from the file's key order.
+	const byEpic = new Map();
+	for (const [id, entry] of Object.entries(units))
+		if (isRecord(entry) && positiveInteger(entry.epic))
+			byEpic.set(entry.epic, [...(byEpic.get(entry.epic) ?? []), id]);
+	for (const [epic, ids] of byEpic)
+		if (ids.length > 1)
+			problem(
+				`${WINDOWS_FILE}: #${epic} is the next-major epic of ${ids.join(' and ')}`,
+				'Give each unit its own epic: a breaking issue names its unit through its parent'
+			);
 	// A unit the file does not name is held to its baseline too. A file that cannot be read is
 	// already refused, and against it every unit would read as unrecorded, afd-npm included. A
 	// missing file is the closed default and is read: a unit past its baseline then fails, and the

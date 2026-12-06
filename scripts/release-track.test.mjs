@@ -308,7 +308,7 @@ test("a major fragment is held until its unit's major window opens", (t) => {
 	// Recording the last major opens nothing.
 	f.write(WINDOWS_FILE, windows({}));
 	assert.deepEqual(messages(f.root, { today }), [held]);
-	f.write(WINDOWS_FILE, windows({ open: { major: 2, epic: 1 } }));
+	f.write(WINDOWS_FILE, windows({ epic: 1, open: { major: 2, epic: 1 } }));
 	assert.deepEqual(messages(f.root, { today }), []);
 	// The same window, read inside the minimum gap, admits nothing.
 	assert.deepEqual(messages(f.root, { today: new Date('2026-12-10T12:00:00Z') }), [
@@ -343,7 +343,11 @@ function botcoreMajor(t) {
 	const open = () => {
 		f.write(
 			WINDOWS_FILE,
-			windows({ lastMajor: { version: '1.0.0', date: '2026-06-01' }, open: { major: 2, epic: 7 } })
+			windows({
+				lastMajor: { version: '1.0.0', date: '2026-06-01' },
+				epic: 7,
+				open: { major: 2, epic: 7 },
+			})
 		);
 		commit(f.root, 'open the window');
 	};
@@ -698,13 +702,16 @@ test('a track reaches 1.0 through a window for 1, and from then on a breaking en
 	assert.deepEqual(at({ b: fragment('afd-python', 'minor', breaking) }), []);
 	// 1.0.0 is a major, admitted by the owner's window for 1 on the track's unit, and only by it.
 	const toOne = { b: fragment('afd-python', 'major', breaking) };
-	assert.deepEqual(at(toOne, { 'afd-python-changes': { open: { major: 1, epic: 7 } } }), []);
+	assert.deepEqual(
+		at(toOne, { 'afd-python-changes': { epic: 7, open: { major: 1, epic: 7 } } }),
+		[]
+	);
 	assert.match(
-		at(toOne, { 'afd-python-changes': { open: { major: 2, epic: 7 } } }).join('\n'),
+		at(toOne, { 'afd-python-changes': { epic: 7, open: { major: 2, epic: 7 } } }).join('\n'),
 		/would release 1\.0\.0; before 1\.0 a breaking change is minor/
 	);
 	assert.match(
-		at(toOne, { 'botcore-changes': { open: { major: 1, epic: 7 } } }).join('\n'),
+		at(toOne, { 'botcore-changes': { epic: 7, open: { major: 1, epic: 7 } } }).join('\n'),
 		/would release 1\.0\.0/
 	);
 	// From 1.0, a breaking entry is a major, and the major then waits for its window.
@@ -724,7 +731,7 @@ test('a track reaches 1.0 through a window for 1, and from then on a breaking en
 		at(major, { 'botcore-changes': released }, '1.4.0').join('\n'),
 		/bumps lushly-botcore by major, and the botcore-changes major window is closed \(1\.4\.0 would become 2\.0\.0\)/
 	);
-	const open = { ...released, open: { major: 2, epic: 7 } };
+	const open = { ...released, epic: 7, open: { major: 2, epic: 7 } };
 	assert.deepEqual(at(major, { 'botcore-changes': open }, '1.4.0'), []);
 	// A major with no breaking entry is the owner's to admit too: the window decides, not the heading.
 	assert.deepEqual(

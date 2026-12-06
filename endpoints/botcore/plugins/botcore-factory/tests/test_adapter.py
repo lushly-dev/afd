@@ -174,6 +174,7 @@ def test_every_key_of_the_proposal_parses():
         ({"labels": "/etc/labels.json"}, "inside the repository"),
         ({"labels": "../labels.json"}, "inside the repository"),
         ({"labels": "C:/labels.json"}, "inside the repository"),
+        ({"major_windows": "../major-windows.json"}, "inside the repository"),
         ({"gate_paths": [" "]}, "non-empty"),
         ({"slot_clean_paths": [""]}, "non-empty"),
         ({"slot_clean_paths": ["/etc/target"]}, "inside the repository"),

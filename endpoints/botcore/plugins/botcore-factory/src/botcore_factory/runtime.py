@@ -18,7 +18,7 @@ from afd import CommandError, CommandResult, Recovery, error, failure
 
 from botcore_factory.adapter import FactoryConfig
 from botcore_factory.changes import ChangeStore
-from botcore_factory.labels import DefinitionsError, load_definitions
+from botcore_factory.labels import DefinitionsError, load_definitions, load_windows
 from botcore_factory.state import StateError, StateLocked, StateStore
 from botcore_factory.world import GatewayUnavailable, World, WorldError
 
@@ -169,6 +169,12 @@ class Factory:
                 "Fix the label definitions file the adapter names, then retry",
                 recovery=EXTERNAL,
             ) from exc
+
+    def windows(self) -> dict[str, Any] | None:
+        """The major windows file the adapter names, as written; None when it names none, or the
+        file is missing or unreadable: every ``breaking`` issue is then held."""
+        path = self.config.major_windows
+        return load_windows(self.target / path if path else None)
 
 
 def guarded(run: Callable[[], CommandResult[Any]]) -> CommandResult[Any]:

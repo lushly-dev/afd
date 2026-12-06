@@ -97,6 +97,8 @@ exclude = [
 # the lane's slots).
 [plugins.factory]
 labels = ".github/labels.json"
+# A `breaking` issue waits until the window of the unit whose next-major epic is its parent opens.
+major_windows = "scripts/release/major-windows.json"
 install = ["pnpm", "install", "--frozen-lockfile"]
 # pnpm verify writes the record pre-push accepts for the exact commit, so the lane's push runs
 # no checks twice (scripts/verify-record.mjs). --keep-going runs every suite after one fails, and

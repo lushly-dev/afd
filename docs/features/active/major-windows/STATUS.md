@@ -54,13 +54,15 @@ and deterministic checks keep a break from landing as a minor.
   refused at any version. `scripts/release/tracks.mjs`, which holds the rule, is a factory gate
   path, beside `scripts/release/inventory.json` (#4293).
 
+- **Cluster** ([#4144](https://github.com/lushly-dev/afd/issues/4144)): a `breaking` issue is
+  filed under its unit's next-major epic, which `units.<unit>.epic` in the window file names;
+  `dispatch` and the factory's `issue-check` hold it until that unit's window, naming the same
+  epic, is open, and hold one under no unit's epic until it is filed there. The triage skill asks the
+  question and files the epic. A window or epic keyed on a unit that keeps no fragments fails the
+  check.
+
 ## Not done
 
-- **Cluster** ([#4144](https://github.com/lushly-dev/afd/issues/4144)): the `breaking` label, the
-  triage question, a next-major epic per unit and `dispatch` leaving breaking work out until the
-  window opens. Until it lands, a cell that takes a breaking issue learns of the hold at the gate.
-  Its approach (the unit is named by the issue's parent epic, recorded per unit in the window
-  file) is agreed on the issue.
 - **Detect, TypeScript preview units** ([#4335](https://github.com/lushly-dev/afd/issues/4335)):
   the exported-API report covers only the nine `afd-npm` packages; `fast-element` and the
   Specimen packages are next.

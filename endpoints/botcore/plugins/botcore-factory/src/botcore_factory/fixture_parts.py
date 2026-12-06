@@ -45,6 +45,7 @@ def _issue(data: dict[str, Any]) -> Issue:
         assignees=tuple(data.get("assignees", [])),
         created_at=data.get("createdAt", ""),
         state=data.get("state", "OPEN"),
+        parent=data.get("parent"),
     )
 
 

@@ -18,11 +18,13 @@ from botcore_factory.labels import (
     RULE_LABELS,
     Candidate,
     DefinitionsError,
+    breaking_hold,
     dispatch_order,
     is_untriaged,
     issue_violations,
     label_differences,
     load_definitions,
+    load_windows,
     parse_definitions,
 )
 
@@ -248,6 +250,101 @@ def test_python_and_javascript_agree_on_every_case():
     assert {"ready": [c.number for c in ready], "held": held} == js["order"]
 
 
+def _windows(**entry):
+    last = {"version": "3.0.0", "date": "2026-11-29"}
+    return {
+        "schemaVersion": 1,
+        "minimumGapDays": 56,
+        "units": {"afd-npm": {"lastMajor": last, **entry}},
+    }
+
+
+#: (parent, windows) cases the two implementations must answer alike.
+BREAKING_CASES = [
+    (4321, _windows(epic=4321)),
+    (4321, _windows(epic=4321, open={"major": 4, "epic": 4321})),
+    (4321, _windows(epic=4321, open={"major": 4, "epic": 12})),
+    (99, _windows(epic=4321, open={"major": 4, "epic": 4321})),
+    (None, _windows(epic=4321)),
+    (4321, None),
+    (5, {"schemaVersion": 1, "minimumGapDays": 90, "units": {"specimen": {"epic": 5}}}),
+    (5, {"schemaVersion": 1, "units": {"specimen": {"epic": 5, "lastMajor": {"date": "x"}}}}),
+    (5, {"units": []}),
+    # Shapes the release check refuses: read without throwing, the same in both, never as open.
+    (1, {"units": [{"epic": 1, "open": {"epic": 1, "major": 2}}]}),
+    (1, {"units": {"a": {"epic": 1, "open": {"epic": True, "major": 2}}}}),
+    (1, {"units": {"a": {"epic": True, "open": {"epic": 1, "major": 2}}}}),
+    (1, {"units": {"a": {"epic": 1, "open": {"epic": 1, "major": 0}}}}),
+    (1234, {"units": {"a": {"epic": 1234.0, "open": {"epic": 1234, "major": 4}}}}),
+    (
+        1,
+        {"minimumGapDays": 10**9, "units": {"a": {"epic": 1, "lastMajor": {"date": "2026-11-29"}}}},
+    ),
+    (1, {"minimumGapDays": 90.0, "units": {"a": {"epic": 1, "lastMajor": {"date": "2026-11-29"}}}}),
+    (1, {"minimumGapDays": 90.5, "units": {"a": {"epic": 1, "lastMajor": {"date": "2026-11-29"}}}}),
+    (1, {"minimumGapDays": 0, "units": {"a": {"epic": 1, "lastMajor": {"date": "2026-11-29"}}}}),
+    (1, {"units": {"a": {"epic": 1, "lastMajor": {"date": "2026-02-30"}}}}),
+    (1, {"units": {"a": {"epic": 1, "lastMajor": {"date": "20261201"}}}}),
+    (1, {"units": {"a": {"epic": 1, "lastMajor": {"date": "2026-W48-7"}}}}),
+    (1, {"units": {"a": {"epic": 1}, "b": {"epic": 1}}}),
+]
+
+JS_BREAKING = """
+import { pathToFileURL } from 'node:url';
+const lib = await import(pathToFileURL(process.argv[2]).href);
+const cases = JSON.parse(process.argv[1]);
+const holds = cases.map(([parent, windows]) => lib.breakingHold({ parent }, windows));
+console.log(JSON.stringify(holds));
+"""
+
+
+def test_breaking_holds_agree_with_javascript():
+    node = shutil.which("node")
+    assert node, "Node is required to compare the rules with scripts/issue-labels.mjs"
+    script = REPO_ROOT / "scripts/issue-labels.mjs"
+    done = subprocess.run(  # noqa: S603 - an argument list, no shell
+        [node, "--input-type=module", "-e", JS_BREAKING, json.dumps(BREAKING_CASES), str(script)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+        timeout=60,
+    )
+    assert [breaking_hold(p, w) for p, w in BREAKING_CASES] == json.loads(done.stdout)
+
+
+def test_dispatch_holds_a_breaking_issue_until_its_unit_s_window_opens():
+    labels = ("status:planned", "execution:bounded", "breaking")
+    issue = Candidate(30, labels, False, "2030-01-01", parent=4321)
+    ready, held = dispatch_order([issue], DEFINITIONS, windows=_windows(epic=4321))
+    assert ready == []
+    assert held == [
+        {
+            "number": 30,
+            "reasons": ["breaking: afd-npm's major window is closed; it may open from 2027-01-24"],
+        }
+    ]
+    opened = _windows(epic=4321, open={"major": 4, "epic": 4321})
+    assert dispatch_order([issue], DEFINITIONS, windows=opened) == ([issue], [])
+    # No windows file read at all holds it; an issue without the label is untouched.
+    assert dispatch_order([issue], DEFINITIONS)[1][0]["reasons"] == [
+        "breaking: scripts/release/major-windows.json cannot be read, so every breaking issue waits"
+    ]
+    plain = Candidate(31, labels[:2], False, "2030-01-01")
+    assert dispatch_order([plain], DEFINITIONS) == ([plain], [])
+
+
+def test_the_windows_file_reads_as_none_when_missing_or_not_an_object(tmp_path):
+    assert load_windows(None) is None
+    assert load_windows(tmp_path / "absent.json") is None
+    (tmp_path / "list.json").write_text("[]", encoding="utf-8")
+    assert load_windows(tmp_path / "list.json") is None
+    (tmp_path / "bad.json").write_text("{", encoding="utf-8")
+    assert load_windows(tmp_path / "bad.json") is None
+    (tmp_path / "ok.json").write_text('{"units": {}}', encoding="utf-8")
+    assert load_windows(tmp_path / "ok.json") == {"units": {}}
+
+
 LIVE = [
     {"name": e["name"], "color": e["color"].lower(), "description": e["description"]}
     for e in DEFINITIONS
@@ -273,3 +370,18 @@ def test_labels_report_missing_extra_and_changed():
 def test_labels_compare_colors_without_regard_to_case():
     entry = DEFINITIONS[0]
     assert label_differences([entry], [{**entry, "color": entry["color"].upper()}])["changed"] == []
+
+
+def test_a_parent_in_another_repository_is_no_parent():
+    from botcore_factory.real_github import _issue
+
+    def raw(parent_url):
+        return {
+            "number": 7,
+            "url": "https://github.com/lushly-dev/afd/issues/7",
+            "parent": {"number": 4321, "url": parent_url},
+        }
+
+    assert _issue(raw("https://github.com/lushly-dev/afd/issues/4321")).parent == 4321
+    assert _issue(raw("https://github.com/lushly-dev/lushly/issues/4321")).parent is None
+    assert _issue({"number": 7, "url": "https://github.com/lushly-dev/afd/issues/7"}).parent is None

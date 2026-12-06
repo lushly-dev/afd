@@ -17,8 +17,10 @@
  * `dispatch` lists the issues a factory cell may take, in dispatch order:
  * `priority:0`, then `priority:1`, then the rest, oldest first. It leaves out
  * anything not planned, `execution:expert-escalation`, assigned issues (the
- * owner's lane), claimed issues, issues breaking a rule, and issues an open PR
- * would close. The factory plugin's `issue-check` shares these rules and messages
+ * owner's lane), claimed issues, issues breaking a rule, issues an open PR
+ * would close, and a `breaking` issue until its unit's major window is open: the
+ * unit is the one whose next-major epic (`units.<unit>.epic` in
+ * scripts/release/major-windows.json) is the issue's parent. The factory plugin's `issue-check` shares these rules and messages
  * (endpoints/botcore/plugins/botcore-factory/src/botcore_factory/labels.py); change both.
  *
  * `labels` compares the repository's labels with the file: missing, extra, and
@@ -44,6 +46,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
 export const DEFINITIONS_PATH = fileURLToPath(new URL('../.github/labels.json', import.meta.url));
+export const WINDOWS_PATH = fileURLToPath(new URL('./release/major-windows.json', import.meta.url));
+const WINDOWS_FILE = 'scripts/release/major-windows.json';
 const ISSUE_LIMIT = 2000;
 const EXIT_FAIL = 1;
 const EXIT_ERROR = 2;
@@ -58,6 +62,22 @@ const P1 = 'priority:1';
 const EXPERT = 'execution:expert-escalation';
 const NEEDS_OWNER = ['needs:decision', 'needs:operator'];
 const NOT_PLANNABLE = ['needs:decision', 'needs:operator', 'blocked'];
+const BREAKING = 'breaking';
+const DAY_MS = 86_400_000;
+// The window file's bounds, as scripts/release/major-windows.mjs reads them; a value outside
+// them gives the same answer here as in the factory's labels.py, and never throws.
+const GAP_FLOOR_DAYS = 56;
+const GAP_CEILING_DAYS = 3650;
+const isRecord = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
+const positiveInteger = (value) => Number.isInteger(value) && value > 0;
+const gapDays = (value) =>
+	Number.isInteger(value) && value >= GAP_FLOOR_DAYS && value <= GAP_CEILING_DAYS;
+/** A `YYYY-MM-DD` that names a real day, as UTC milliseconds; null for anything else. */
+function realDay(text) {
+	if (typeof text !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(text)) return null;
+	const time = Date.parse(`${text}T00:00:00Z`);
+	return Number.isNaN(time) || new Date(time).toISOString().slice(0, 10) !== text ? null : time;
+}
 
 /** Every label a rule names; the test keeps each one defined and current in the file. */
 export const RULE_LABELS = [
@@ -68,6 +88,7 @@ export const RULE_LABELS = [
 	'risk:medium',
 	EXPERT,
 	...NOT_PLANNABLE,
+	BREAKING,
 ];
 
 /** Parse and validate the definitions file text. */
@@ -148,6 +169,44 @@ export function isUntriaged(labels) {
 	return statuses.length === 0 || (statuses.length === 1 && statuses[0] === TRIAGE);
 }
 
+/**
+ * The major windows file as written, or null when it is missing or not JSON: then every
+ * `breaking` issue is held, as the release check closes every window.
+ */
+export function loadWindows(path = WINDOWS_PATH) {
+	try {
+		const windows = JSON.parse(readFileSync(path, 'utf8'));
+		return isRecord(windows) ? windows : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Why a `breaking` issue waits, or null once its unit's window is open. The unit is the one whose
+ * next-major epic is the issue's parent. The window's own rules (its gap, its major) are the
+ * release check's, which keeps an invalid window off main; here an `open` naming that epic opens.
+ * @param {{ parent?: number | null }} issue
+ */
+export function breakingHold(issue, windows) {
+	if (!windows) return `${BREAKING}: ${WINDOWS_FILE} cannot be read, so every breaking issue waits`;
+	const units = isRecord(windows.units) ? windows.units : {};
+	const found = Object.entries(units).filter(
+		([, entry]) => isRecord(entry) && positiveInteger(entry.epic) && entry.epic === issue.parent
+	);
+	if (found.length === 0)
+		return `${BREAKING}: file it under its unit's next-major epic (units.<unit>.epic in ${WINDOWS_FILE})`;
+	if (found.length > 1)
+		return `${BREAKING}: #${issue.parent} is the next-major epic of ${found.map(([unit]) => unit).join(' and ')}; ${WINDOWS_FILE} must name one`;
+	const [[unit, entry]] = found;
+	const window = entry.open;
+	if (isRecord(window) && window.epic === entry.epic && positiveInteger(window.major)) return null;
+	const last = realDay(isRecord(entry.lastMajor) ? entry.lastMajor.date : null);
+	const gap = gapDays(windows.minimumGapDays) ? windows.minimumGapDays : GAP_FLOOR_DAYS;
+	const from = last === null ? null : new Date(last + gap * DAY_MS).toISOString().slice(0, 10);
+	return `${BREAKING}: ${unit}'s major window is closed; ${from ? `it may open from ${from}` : "opening it is the owner's decision"}`;
+}
+
 function priorityRank(labels) {
 	if (labels.includes(P0)) return 0;
 	if (labels.includes(P1)) return 1;
@@ -156,10 +215,11 @@ function priorityRank(labels) {
 
 /**
  * The issues a cell may take, in dispatch order, and why each other planned issue is held back.
- * @param {{ number: number, labels: string[], assigned: boolean, createdAt: string }[]} issues
+ * @param {{ number: number, labels: string[], assigned: boolean, createdAt: string, parent?: number | null }[]} issues
  * @param {Set<number>} withOpenPr issue numbers an open PR would close
+ * @param {object | null} windows scripts/release/major-windows.json as `loadWindows` reads it
  */
-export function dispatchOrder(issues, definitions, withOpenPr = new Set()) {
+export function dispatchOrder(issues, definitions, withOpenPr = new Set(), windows = null) {
 	const dispatchable = [];
 	const held = [];
 	for (const issue of issues) {
@@ -171,6 +231,10 @@ export function dispatchOrder(issues, definitions, withOpenPr = new Set()) {
 		if (withOpenPr.has(issue.number)) reasons.push('an open PR would close it');
 		const problems = issueViolations(issue, definitions);
 		if (problems.length > 0) reasons.push(`breaks a rule: ${problems.join('; ')}`);
+		if (issue.labels.includes(BREAKING)) {
+			const hold = breakingHold(issue, windows);
+			if (hold) reasons.push(hold);
+		}
 		if (reasons.length > 0) held.push({ number: issue.number, reasons });
 		else dispatchable.push(issue);
 	}
@@ -211,7 +275,21 @@ function defaultGh(args) {
 	});
 }
 
-const FIELDS = 'number,title,state,labels,assignees,createdAt';
+const FIELDS = 'number,title,state,labels,assignees,createdAt,url,parent';
+
+/**
+ * The parent's number when it is an issue of the same repository, else null: a parent's number
+ * alone would match another repository's epic of the same number. The gateway's issue-get names
+ * such a parent `owner/name#N`, which the factory reads as none too.
+ */
+function localParent(raw) {
+	const repository = (url) =>
+		typeof url === 'string' ? url.replace(/\/issues\/\d+$/, '').toLowerCase() : null;
+	const own = repository(raw.url);
+	return Number.isInteger(raw.parent?.number) && own && repository(raw.parent.url) === own
+		? raw.parent.number
+		: null;
+}
 
 function toIssue(raw) {
 	return {
@@ -221,6 +299,7 @@ function toIssue(raw) {
 		labels: (raw.labels ?? []).map((label) => label.name),
 		assigned: (raw.assignees ?? []).length > 0,
 		createdAt: raw.createdAt ?? '',
+		parent: localParent(raw),
 	};
 }
 
@@ -307,7 +386,12 @@ function runCheck(ctx, values, positionals) {
 
 function runDispatch(ctx, values) {
 	const issues = readIssues(ctx);
-	const { dispatchable, held } = dispatchOrder(issues, ctx.definitions, readOpenPrIssues(ctx));
+	const { dispatchable, held } = dispatchOrder(
+		issues,
+		ctx.definitions,
+		readOpenPrIssues(ctx),
+		ctx.windows()
+	);
 	if (values.json) {
 		const rows = dispatchable.map(({ number, title, labels }) => ({ number, title, labels }));
 		ctx.log(JSON.stringify({ dispatchable: rows, held }, null, 2));
@@ -362,6 +446,8 @@ export function run(argv, deps = {}) {
 		gh: deps.gh ?? defaultGh,
 		log: deps.log ?? console.log,
 		error: deps.error ?? console.error,
+		// Read only by dispatch; a test passes null for a file that cannot be read.
+		windows: () => ('windows' in deps ? deps.windows : loadWindows()),
 	};
 	try {
 		const { values, positionals } = parseArgs({

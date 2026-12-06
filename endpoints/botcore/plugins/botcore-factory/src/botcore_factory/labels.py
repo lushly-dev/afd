@@ -11,6 +11,7 @@ import json
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -25,9 +26,11 @@ EXPERT = "execution:expert-escalation"
 NEEDS_DECISION = "needs:decision"
 NEEDS_OWNER = (NEEDS_DECISION, "needs:operator")
 NOT_PLANNABLE = (NEEDS_DECISION, "needs:operator", "blocked")
+BREAKING = "breaking"
+WINDOWS_FILE = "scripts/release/major-windows.json"
 
 #: Every label a rule names; the tests keep each one defined and current in the file.
-RULE_LABELS = (*STATUSES, P0, P1, "risk:high", "risk:medium", EXPERT, *NOT_PLANNABLE)
+RULE_LABELS = (*STATUSES, P0, P1, "risk:high", "risk:medium", EXPERT, *NOT_PLANNABLE, BREAKING)
 
 _COLOR = re.compile(r"[0-9a-fA-F]{6}")
 
@@ -159,6 +162,89 @@ class Candidate:
     labels: tuple[str, ...]
     assigned: bool
     created_at: str
+    #: The issue's parent, which names a ``breaking`` issue's unit through its next-major epic.
+    parent: int | None = None
+
+
+def load_windows(path: Path | None) -> dict[str, Any] | None:
+    """The major windows file as written, or None when it is missing, unread or not an object:
+    then every ``breaking`` issue is held, as the release check closes every window."""
+    if path is None:
+        return None
+    try:
+        windows = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return windows if isinstance(windows, dict) else None
+
+
+GAP_FLOOR_DAYS = 56
+GAP_CEILING_DAYS = 3650
+_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _positive(value: Any) -> int | None:
+    """A positive integer as JSON gives one (``4321`` or ``4321.0``), never a boolean."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    if isinstance(value, float) and not value.is_integer():
+        return None
+    return int(value) if value > 0 else None
+
+
+def _real_day(text: Any) -> date | None:
+    """A ``YYYY-MM-DD`` that names a real day; None for anything else, as the release check."""
+    if not isinstance(text, str) or not _DAY.fullmatch(text):
+        return None
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        return None
+
+
+def breaking_hold(
+    parent: int | None, windows: dict[str, Any] | None, source: str = WINDOWS_FILE
+) -> str | None:
+    """Why a ``breaking`` issue waits, or None once its unit's window is open.
+
+    The unit is the one whose next-major epic (``units.<unit>.epic``) is the issue's parent. The
+    window's own rules (its gap, its major) are the release check's, which keeps an invalid
+    window off main; here an ``open`` that names that epic opens. ``source`` is the file the
+    messages name.
+    """
+    if windows is None:
+        return f"{BREAKING}: {source} cannot be read, so every breaking issue waits"
+    units = windows.get("units")
+    units = units if isinstance(units, dict) else {}
+    found = [
+        (unit, entry)
+        for unit, entry in units.items()
+        if isinstance(entry, dict)
+        and _positive(entry.get("epic")) is not None
+        and _positive(entry.get("epic")) == parent
+    ]
+    if not found:
+        return (
+            f"{BREAKING}: file it under its unit's next-major epic (units.<unit>.epic in {source})"
+        )
+    if len(found) > 1:
+        names = " and ".join(unit for unit, _ in found)
+        return f"{BREAKING}: #{parent} is the next-major epic of {names}; {source} must name one"
+    unit, entry = found[0]
+    window = entry.get("open")
+    if (
+        isinstance(window, dict)
+        and _positive(window.get("epic")) == _positive(entry.get("epic"))
+        and _positive(window.get("major")) is not None
+    ):
+        return None
+    last = entry.get("lastMajor")
+    released = _real_day(last.get("date")) if isinstance(last, dict) else None
+    gap = _positive(windows.get("minimumGapDays"))
+    days = gap if gap is not None and GAP_FLOOR_DAYS <= gap <= GAP_CEILING_DAYS else GAP_FLOOR_DAYS
+    opens = (released + timedelta(days=days)).isoformat() if released else None
+    when = f"it may open from {opens}" if opens else "opening it is the owner's decision"
+    return f"{BREAKING}: {unit}'s major window is closed; {when}"
 
 
 def held_reasons(
@@ -166,6 +252,8 @@ def held_reasons(
     definitions: list[dict[str, Any]],
     with_open_pr: frozenset[int] | set[int] = frozenset(),
     claimed: frozenset[int] | set[int] = frozenset(),
+    windows: dict[str, Any] | None = None,
+    windows_source: str = WINDOWS_FILE,
 ) -> list[str]:
     """Why a planned issue may not be dispatched; empty when a cell may take it.
 
@@ -184,6 +272,10 @@ def held_reasons(
     problems = issue_violations(issue.labels, issue.assigned, definitions)
     if problems:
         reasons.append(f"breaks a rule: {'; '.join(problems)}")
+    if BREAKING in issue.labels:
+        hold = breaking_hold(issue.parent, windows, windows_source)
+        if hold:
+            reasons.append(hold)
     return reasons
 
 
@@ -192,6 +284,8 @@ def dispatch_order(
     definitions: list[dict[str, Any]],
     with_open_pr: frozenset[int] | set[int] = frozenset(),
     claimed: frozenset[int] | set[int] = frozenset(),
+    windows: dict[str, Any] | None = None,
+    windows_source: str = WINDOWS_FILE,
 ) -> tuple[list[Candidate], list[dict[str, Any]]]:
     """The issues a cell may take, in dispatch order, and why each other planned issue is held.
 
@@ -203,7 +297,7 @@ def dispatch_order(
     for issue in issues:
         if PLANNED not in issue.labels:
             continue
-        reasons = held_reasons(issue, definitions, with_open_pr, claimed)
+        reasons = held_reasons(issue, definitions, with_open_pr, claimed, windows, windows_source)
         if reasons:
             held.append({"number": issue.number, "reasons": reasons})
         else:

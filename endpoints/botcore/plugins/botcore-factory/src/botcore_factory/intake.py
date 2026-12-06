@@ -16,6 +16,7 @@ from botcore_factory.claims import Claim, current_claim
 from botcore_factory.labels import (
     IN_PROGRESS,
     PLANNED,
+    WINDOWS_FILE,
     Candidate,
     dispatch_order,
     held_reasons,
@@ -39,13 +40,18 @@ class Backlog:
     open_prs: dict[int, tuple[PullRequest, ...]] = field(default_factory=dict)
     #: The branch the lane merges into.
     base_branch: str = "main"
+    #: The major windows file (``labels.load_windows``), which holds ``breaking`` issues; None
+    #: when it is missing or unreadable, which holds every one.
+    windows: dict[str, Any] | None = None
+    #: The file the hold messages name: the adapter's ``major_windows``.
+    windows_source: str = WINDOWS_FILE
 
     @property
     def claimed(self) -> frozenset[int]:
         return frozenset(self.claims)
 
     def candidate(self, issue: Issue) -> Candidate:
-        return Candidate(issue.number, issue.labels, issue.assigned, issue.created_at)
+        return Candidate(issue.number, issue.labels, issue.assigned, issue.created_at, issue.parent)
 
     def open_issues(self) -> list[Issue]:
         return [issue for issue in self.issues if issue.state == "OPEN"]
@@ -111,6 +117,8 @@ def read_backlog(factory: Factory, numbers: Sequence[int] | None = None) -> Back
         now,
         {n: tuple(found) for n, found in open_prs.items()},
         factory.config.base_branch,
+        factory.windows(),
+        factory.config.major_windows or "major_windows (not set in [plugins.factory])",
     )
 
 
@@ -120,6 +128,8 @@ def dispatchable(backlog: Backlog) -> list[int]:
         backlog.definitions,
         backlog.with_open_pr,
         backlog.claimed,
+        backlog.windows,
+        backlog.windows_source,
     )
     return [issue.number for issue in ready]
 
@@ -143,6 +153,8 @@ def check(backlog: Backlog) -> dict[str, Any]:
         backlog.definitions,
         backlog.with_open_pr,
         backlog.claimed,
+        backlog.windows,
+        backlog.windows_source,
     )
     return {
         "untriaged": [issue.number for issue in issues if is_untriaged(issue.labels)],
@@ -182,7 +194,14 @@ def not_dispatchable_reasons(
             statuses = [label for label in issue.labels if label.startswith("status:")]
             return [f"#{issue.number} is not planned ({', '.join(statuses) or 'no status label'})"]
         candidate = backlog.candidate(issue)
-        return held_reasons(candidate, backlog.definitions, with_open_pr, backlog.claimed)
+        return held_reasons(
+            candidate,
+            backlog.definitions,
+            with_open_pr,
+            backlog.claimed,
+            backlog.windows,
+            backlog.windows_source,
+        )
     if PLANNED not in issue.labels and IN_PROGRESS not in issue.labels:
         statuses = [label for label in issue.labels if label.startswith("status:")]
         return [f"#{issue.number} is not planned ({', '.join(statuses) or 'no status label'})"]
@@ -194,9 +213,16 @@ def not_dispatchable_reasons(
         if "status label" in p or "left beside" in p
     ]
     labels = tuple(PLANNED if label == IN_PROGRESS else label for label in issue.labels)
-    candidate = Candidate(issue.number, labels, issue.assigned, issue.created_at)
+    candidate = Candidate(issue.number, labels, issue.assigned, issue.created_at, issue.parent)
     claimed = backlog.claimed - {issue.number}
-    reasons = held_reasons(candidate, backlog.definitions, with_open_pr, claimed)
+    reasons = held_reasons(
+        candidate,
+        backlog.definitions,
+        with_open_pr,
+        claimed,
+        backlog.windows,
+        backlog.windows_source,
+    )
     if orig_status_problems:
         reasons.append(f"breaks a rule: {'; '.join(orig_status_problems)}")
     return reasons

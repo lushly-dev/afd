@@ -69,7 +69,7 @@ const HELD = /break\.md bumps @fixture\/auth by major, and the group major windo
 const withGap = (t, gap) =>
 	fixture(t, {
 		fragments: MAJOR,
-		windows: file({ group: { lastMajor: LAST, open: { major: 4, epic: 12 } } }, gap),
+		windows: file({ group: { lastMajor: LAST, epic: 12, open: { major: 4, epic: 12 } } }, gap),
 	}).check(day('2026-12-04'));
 
 test('with no major fragment there is nothing to hold, with or without the file', (t) => {
@@ -108,7 +108,7 @@ test('a unit with only its last major recorded is closed', (t) => {
 test('an open window admits the major it names, for every package of the unit', (t) => {
 	const f = fixture(t, {
 		fragments: { ...MAJOR, 'core.md': fragment('@fixture/core', 'major') },
-		windows: file({ group: { lastMajor: LAST, open: { major: 4, epic: 12 } } }),
+		windows: file({ group: { lastMajor: LAST, epic: 12, open: { major: 4, epic: 12 } } }),
 	});
 	assert.deepEqual(f.check(), []);
 });
@@ -116,7 +116,7 @@ test('an open window admits the major it names, for every package of the unit', 
 test("one unit's window does not admit another unit's major", (t) => {
 	const f = fixture(t, {
 		fragments: { 'young.md': fragment('@fixture/young', 'major') },
-		windows: file({ group: { lastMajor: LAST, open: { major: 4, epic: 12 } } }),
+		windows: file({ group: { lastMajor: LAST, epic: 12, open: { major: 4, epic: 12 } } }),
 	});
 	assert.deepEqual(f.messages(), [
 		'.changeset/young.md bumps @fixture/young by major, and the young major window is closed (0.4.0 would become 1.0.0)',
@@ -124,7 +124,7 @@ test("one unit's window does not admit another unit's major", (t) => {
 });
 
 test('a window that opens inside the minimum gap is refused, and admits nothing, without a waiver', (t) => {
-	const windows = file({ group: { lastMajor: LAST, open: { major: 4, epic: 12 } } });
+	const windows = file({ group: { lastMajor: LAST, epic: 12, open: { major: 4, epic: 12 } } });
 	const f = fixture(t, { fragments: MAJOR, windows });
 	const [gap, held, ...rest] = f.check(day('2026-12-10'));
 	assert.deepEqual(rest, []);
@@ -141,7 +141,7 @@ test('a window that opens inside the minimum gap is refused, and admits nothing,
 	const waived = fixture(t, {
 		fragments: MAJOR,
 		windows: file({
-			group: { lastMajor: LAST, open: { major: 4, epic: 12, waiver: 'A security fix.' } },
+			group: { lastMajor: LAST, epic: 12, open: { major: 4, epic: 12, waiver: 'A security fix.' } },
 		}),
 	});
 	assert.deepEqual(waived.check(day('2026-12-10')), []);
@@ -150,7 +150,7 @@ test('a window that opens inside the minimum gap is refused, and admits nothing,
 test("the file can raise the gap, and the check measures by the file's number", (t) => {
 	const f = fixture(t, {
 		fragments: MAJOR,
-		windows: file({ group: { lastMajor: LAST, open: { major: 4, epic: 12 } } }, 90),
+		windows: file({ group: { lastMajor: LAST, epic: 12, open: { major: 4, epic: 12 } } }, 90),
 	});
 	// 90 days after LAST.date is 2027-02-27; eight weeks would have opened it on 2027-01-24.
 	assert.match(f.messages(day('2027-02-26'))[0], /89 days after 3\.0\.0 .*the minimum is 90/);
@@ -188,7 +188,7 @@ test('a gap past ten years is refused: no day lies that far ahead to compare tod
 test('a window needs the date of the major before it', (t) => {
 	const none = fixture(t, {
 		fragments: MAJOR,
-		windows: file({ group: { open: { major: 4, epic: 12 } } }),
+		windows: file({ group: { epic: 12, open: { major: 4, epic: 12 } } }),
 	});
 	const [missing, held, ...rest] = none.check();
 	assert.deepEqual(rest, []);
@@ -203,7 +203,11 @@ test('a window needs the date of the major before it', (t) => {
 	);
 	const stale = fixture(t, {
 		windows: file({
-			group: { lastMajor: { version: '2.0.0', date: '2026-10-12' }, open: { major: 4, epic: 12 } },
+			group: {
+				lastMajor: { version: '2.0.0', date: '2026-10-12' },
+				epic: 12,
+				open: { major: 4, epic: 12 },
+			},
 		}),
 	});
 	// A lastMajor behind the unit's version is also named: 3.x was reached with no window for it.
@@ -216,7 +220,8 @@ test('a window needs the date of the major before it', (t) => {
 test('a unit first published above 1.0 opens its first window with a waiver, and only then', (t) => {
 	// Specimen began at 2.2.0-preview and never released 2.0.0, so no lastMajor can be written.
 	const major = { 'preview.md': fragment('@fixture/preview', 'major') };
-	const seeded = (open) => fixture(t, { fragments: major, windows: file({ preview: { open } }) });
+	const seeded = (open) =>
+		fixture(t, { fragments: major, windows: file({ preview: { epic: 12, open } }) });
 	assert.deepEqual(
 		seeded({
 			major: 3,
@@ -240,7 +245,11 @@ test('a unit first published above 1.0 opens its first window with a waiver, and
 	const unreadable = fixture(t, {
 		fragments: major,
 		windows: file({
-			preview: { lastMajor: { version: '2.0.0' }, open: { major: 3, epic: 12, waiver: 'x' } },
+			preview: {
+				lastMajor: { version: '2.0.0' },
+				epic: 12,
+				open: { major: 3, epic: 12, waiver: 'x' },
+			},
 		}),
 	}).messages(day('2026-12-05'));
 	assert.match(unreadable[0], /has a lastMajor that is not/);
@@ -274,7 +283,7 @@ test('a version written past the last major with no window for it is refused', (
 	assert.deepEqual(
 		fixture(t, {
 			versions: { group: '4.0.0-preview.0' },
-			windows: file({ group: { lastMajor: LAST, open: { major: 4, epic: 12 } } }),
+			windows: file({ group: { lastMajor: LAST, epic: 12, open: { major: 4, epic: 12 } } }),
 		}).check(),
 		[]
 	);
@@ -322,7 +331,10 @@ test('with no lastMajor, the major a unit entered the inventory at holds a hand-
 	);
 	// Named in the file with only a window, the baseline still holds, and the window admits its major.
 	assert.match(
-		at({ preview: '4.0.0' }, file({ preview: { open: { major: 5, epic: 12, waiver: 'x' } } }))
+		at(
+			{ preview: '4.0.0' },
+			file({ preview: { epic: 12, open: { major: 5, epic: 12, waiver: 'x' } } })
+		)
 			.messages()
 			.join('\n'),
 		/preview is at 4\.0\.0, past its baseline major 2/
@@ -331,7 +343,10 @@ test('with no lastMajor, the major a unit entered the inventory at holds a hand-
 		at(
 			{ preview: '3.0.0-preview.0' },
 			file({
-				preview: { open: { major: 3, epic: 12, waiver: 'First published at 2.2.0-preview.' } },
+				preview: {
+					epic: 12,
+					open: { major: 3, epic: 12, waiver: 'First published at 2.2.0-preview.' },
+				},
 			})
 		).check(day('2026-12-05')),
 		[]
@@ -406,7 +421,7 @@ test('a window for a major the unit has reached is spent, and admits no further 
 	const f = fixture(t, {
 		versions: { group: '4.0.0' },
 		fragments: MAJOR,
-		windows: file({ group: { lastMajor: LAST, open: { major: 4, epic: 12 } } }),
+		windows: file({ group: { lastMajor: LAST, epic: 12, open: { major: 4, epic: 12 } } }),
 	});
 	const [spent, held, ...rest] = f.check();
 	assert.deepEqual(rest, []);
@@ -420,7 +435,7 @@ test('a window for a major the unit has reached is spent, and admits no further 
 
 test('a window that names a major beyond the next one is refused', (t) => {
 	const f = fixture(t, {
-		windows: file({ group: { lastMajor: LAST, open: { major: 5, epic: 12 } } }),
+		windows: file({ group: { lastMajor: LAST, epic: 12, open: { major: 5, epic: 12 } } }),
 	});
 	assert.deepEqual(f.messages(), [
 		`${WINDOWS_FILE}: group is open for 5.0.0, but the next major from 3.1.0 is 4.0.0`,
@@ -430,7 +445,7 @@ test('a window that names a major beyond the next one is refused', (t) => {
 test('from 0.x a window declares 1.0.0 and has no earlier major to measure from', (t) => {
 	const f = fixture(t, {
 		fragments: { 'young.md': fragment('@fixture/young', 'major') },
-		windows: file({ young: { open: { major: 1, epic: 12 } } }),
+		windows: file({ young: { epic: 12, open: { major: 1, epic: 12 } } }),
 	});
 	assert.deepEqual(f.check(day('2026-12-10')), []);
 });
@@ -441,7 +456,11 @@ test('a prerelease counts toward the major it previews', (t) => {
 	assert.equal(nextMajor('3.0.0-preview.2'), 3);
 	assert.equal(nextMajor('0.4.0'), 1);
 	const windows = file({
-		preview: { lastMajor: { version: '2.0.0', date: '2026-06-01' }, open: { major: 3, epic: 12 } },
+		preview: {
+			lastMajor: { version: '2.0.0', date: '2026-06-01' },
+			epic: 12,
+			open: { major: 3, epic: 12 },
+		},
 	});
 	const major = { 'preview.md': fragment('@fixture/preview', 'major') };
 	assert.deepEqual(fixture(t, { fragments: major, windows }).check(), []);
@@ -458,7 +477,7 @@ test('a prerelease counts toward the major it previews', (t) => {
 test('a file the check cannot read as written opens nothing', (t) => {
 	const refused = (windows) => fixture(t, { fragments: MAJOR, windows }).messages();
 	const held = /break\.md bumps @fixture\/auth by major, and the group major window is closed/;
-	const open = { lastMajor: LAST, open: { major: 4, epic: 12 } };
+	const open = { lastMajor: LAST, epic: 12, open: { major: 4, epic: 12 } };
 
 	const broken = refused('{ "schemaVersion": 1, ');
 	assert.match(broken[0], /major-windows\.json is not JSON/);
@@ -490,13 +509,19 @@ test('an entry the check cannot read as written opens nothing', (t) => {
 	const held = /break\.md bumps @fixture\/auth by major, and the group major window is closed/;
 	for (const [group, expected] of [
 		// A misspelt key would otherwise read as a window that is simply not there.
-		[{ lastMajor: LAST, opened: { major: 4, epic: 12 } }, /takes "lastMajor" and "open" only/],
+		[
+			{ lastMajor: LAST, opened: { major: 4, epic: 12 } },
+			/takes "lastMajor", "epic" and "open" only/,
+		],
 		[{ lastMajor: LAST, open: true }, /has an open that is not/],
 		[{ lastMajor: LAST, open: { major: 4 } }, /has an open that is not/],
 		[{ lastMajor: LAST, open: { major: '4', epic: 12 } }, /has an open that is not/],
-		[{ lastMajor: LAST, open: { major: 4, epic: 12, waiver: ' ' } }, /has an open that is not/],
 		[
-			{ lastMajor: LAST, open: { major: 4, epic: 12, until: '2027-03-01' } },
+			{ lastMajor: LAST, epic: 12, open: { major: 4, epic: 12, waiver: ' ' } },
+			/has an open that is not/,
+		],
+		[
+			{ lastMajor: LAST, epic: 12, open: { major: 4, epic: 12, until: '2027-03-01' } },
 			/has an open that is not/,
 		],
 	]) {
@@ -535,8 +560,8 @@ test('the version step closes a window whose major shipped, and the check then p
 	const f = fixture(t, {
 		versions: { group: '4.0.0' },
 		windows: file({
-			group: { lastMajor: LAST, open: { major: 4, epic: 12, waiver: 'A security fix.' } },
-			young: { open: { major: 1, epic: 13 } },
+			group: { lastMajor: LAST, epic: 12, open: { major: 4, epic: 12, waiver: 'A security fix.' } },
+			young: { epic: 13, open: { major: 1, epic: 13 } },
 		}),
 	});
 	assert.deepEqual(f.messages(), [
@@ -549,16 +574,17 @@ test('the version step closes a window whose major shipped, and the check then p
 		schemaVersion: 1,
 		minimumGapDays: 56,
 		units: {
+			// Its epic goes with the window: the next major gets an epic of its own.
 			group: { lastMajor: { version: '4.0.0', date: '2027-02-02' } },
 			// Still on 0.4.0: its window stays open.
-			young: { open: { major: 1, epic: 13 } },
+			young: { epic: 13, open: { major: 1, epic: 13 } },
 		},
 	});
 	assert.deepEqual(f.check(today), []);
 });
 
 test('the version step leaves alone a file with nothing shipped, and one it cannot read', (t) => {
-	const windows = `${JSON.stringify(file({ group: { lastMajor: LAST, open: { major: 4, epic: 12 } } }))}\n`;
+	const windows = `${JSON.stringify(file({ group: { lastMajor: LAST, epic: 12, open: { major: 4, epic: 12 } } }))}\n`;
 	const f = fixture(t, { windows });
 	assert.deepEqual(closeShippedWindows({ root: f.root, inventory, today: AFTER_GAP }), []);
 	assert.equal(readFileSync(join(f.root, WINDOWS_FILE), 'utf8'), windows);
@@ -604,4 +630,48 @@ test('the track map the caller passes decides which units a stub stands for', (t
 	assert.match(run(undefined).join('\n'), /native is at 1\.0\.0, past its baseline major 0/);
 	const tracks = { native: { versionFiles: [{ file: 'packages/native/package.json' }] } };
 	assert.deepEqual(run(tracks), []);
+});
+
+test("a unit's next-major epic is an issue, and an open window names the same one", (t) => {
+	const at = (group) => fixture(t, { windows: file({ group }) }).messages();
+	// Recorded while the window is closed: triage files breaking work under it.
+	assert.deepEqual(at({ lastMajor: LAST, epic: 4321 }), []);
+	assert.deepEqual(at({ lastMajor: LAST, epic: 4321, open: { major: 4, epic: 4321 } }), []);
+	assert.deepEqual(at({ lastMajor: LAST, epic: 4321, open: { major: 4, epic: 12 } }), [
+		`${WINDOWS_FILE}: group is open with epic #12, but the unit's next-major epic is #4321`,
+	]);
+	assert.match(
+		at({ lastMajor: LAST, epic: '4321' }).join('\n'),
+		/has an epic that is not an issue number/
+	);
+});
+
+test('a window or epic keyed on a unit that keeps no fragments is named', (t) => {
+	// afd-python where afd-python-changes was meant: the key would hold nothing and say nothing.
+	const units = {
+		schemaVersion: 1,
+		storages: [{ path: '.changeset', protocol: 'npm-changesets' }],
+		units: [{ ...unit('native', ['@fixture/native']), protocol: 'language-tag-v1' }],
+	};
+	const [found, ...rest] = fixture(t, {
+		units,
+		versions: { native: '0.4.0' },
+		windows: file({ native: { epic: 7 } }),
+	}).check();
+	assert.deepEqual(rest, []);
+	assert.equal(
+		found.message,
+		`${WINDOWS_FILE}: native keeps no fragments (its protocol is language-tag-v1), so a window or epic there holds nothing`
+	);
+	assert.match(found.suggestion, /afd-python-changes/);
+});
+
+test("an open window needs the unit's own epic, and no two units share one", (t) => {
+	const at = (units) => fixture(t, { windows: file(units) }).messages();
+	assert.deepEqual(at({ group: { lastMajor: LAST, open: { major: 4, epic: 12 } } }), [
+		`${WINDOWS_FILE}: group is open with epic #12, but records no next-major epic of its own`,
+	]);
+	assert.deepEqual(at({ group: { lastMajor: LAST, epic: 12 }, preview: { epic: 12 } }), [
+		`${WINDOWS_FILE}: #12 is the next-major epic of group and preview`,
+	]);
 });
