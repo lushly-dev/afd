@@ -12,9 +12,12 @@ import {
 	analyzeCompliance,
 	analyzeDeviations,
 	analyzeHealth,
+	analyzeTokenMatrix,
 	analyzeTrends,
 	analyzeViolations,
 	checkInterface,
+	computeTokenMatrix,
+	countTokenMatrix,
 	nodeViolations,
 	parseAuditTime,
 	recordCheckSnapshot,
@@ -383,5 +386,89 @@ describe('violet-core/analysis', () => {
 			);
 			expect(refused).toMatchObject({ code: 'VALIDATION_ERROR' });
 		}
+	});
+
+	it('builds the token matrix inside the bound branch, naming no other branch', async () => {
+		const db = await borrowed();
+		const unbound = await analyzeTokenMatrix({ db });
+		expect(unbound.nodes.map((node) => node.id)).toEqual([
+			'base',
+			'product-a',
+			'a-dark',
+			'product-b',
+		]);
+
+		const bound = await resolveBoundSubtree(db, 'product-a');
+		const scope = { db, bound };
+		const matrix = await analyzeTokenMatrix(scope, { filter: 'brand.*' });
+		expect(matrix.nodes.map((node) => node.id)).toEqual(['product-a', 'a-dark']);
+		const mark = matrix.tokens.find((row) => row.id === 'brand.mark');
+		expect(mark?.cells['product-a']).toMatchObject({ state: 'copy', outsideScope: true });
+		expect(JSON.stringify(matrix)).not.toContain('product-b');
+
+		expect(
+			(await refusal(analyzeTokenMatrix(scope, { nodeIds: ['a-dark', 'product-b'] }))).nodeId,
+		).toBe('product-b');
+		expect((await refusal(analyzeTokenMatrix(scope, { rootId: 'base' }))).nodeId).toBe('base');
+		expect((await refusal(analyzeTokenMatrix({ db }, { nodeIds: ['gone'] }))).nodeId).toBe('gone');
+
+		for (const [input, code] of [
+			[{ rootId: 'base', nodeIds: ['base'] }, 'VALIDATION_ERROR'],
+			[{ cursor: 'not-a-cursor' }, 'VALIDATION_ERROR'],
+			[{ around: 'color.surface' }, 'VALIDATION_ERROR'],
+			[{ around: 'color.none', limit: 10 }, 'TOKEN_NOT_FOUND'],
+		] as const) {
+			const refused = await analyzeTokenMatrix({ db }, input).then(
+				() => null,
+				(thrown: unknown) => thrown,
+			);
+			expect(refused).toMatchObject({ code });
+		}
+	});
+
+	it('refuses a matrix column outside the bound branch, and names no source a mix-in brings from it', async () => {
+		const db = await borrowed();
+		await addOp(db, 'product-b', {
+			type: 'add',
+			tokenId: 'space.b',
+			value: JSON.stringify('4px'),
+			metadata: JSON.stringify({ category: 'spacing' }),
+		});
+		await db.createNode(
+			NodeSchema.parse({
+				id: 'a-mix',
+				name: 'a-mix',
+				parentId: 'product-a',
+				type: 'theme',
+				includes: ['product-b'],
+				createdAt: NOW,
+				updatedAt: NOW,
+			}),
+		);
+		const bound = await resolveBoundSubtree(db, 'product-a');
+		const scope = { db, bound };
+		const sibling = await db.getNode('product-b');
+		const own = await db.getNode('a-mix');
+		if (!sibling || !own) throw new Error('fixture');
+
+		expect((await refusal(countTokenMatrix(scope, [own, sibling]))).nodeId).toBe('product-b');
+		expect((await refusal(computeTokenMatrix(scope, [sibling]))).nodeId).toBe('product-b');
+
+		const { rows } = await computeTokenMatrix(scope, [own], { tokenIds: ['space.b'] });
+		expect(rows[0]?.cells['a-mix']).toMatchObject({
+			resolvedValue: '4px',
+			source: null,
+			outsideScope: true,
+		});
+		const unbound = await computeTokenMatrix({ db }, [own], { tokenIds: ['space.b'] });
+		expect(unbound.rows[0]?.cells['a-mix']).toMatchObject({ source: 'product-b' });
+
+		// A copy loop inside the branch: the column is unresolved, without naming the chain
+		await addOp(db, 'a-dark', { type: 'copy', tokenId: 'loop', fromNode: 'a-mix' });
+		await addOp(db, 'a-mix', { type: 'copy', tokenId: 'loop', fromNode: 'a-dark' });
+		const dark = await db.getNode('a-dark');
+		if (!dark) throw new Error('fixture');
+		const looped = await countTokenMatrix(scope, [dark]);
+		expect(looped.nodes[0]?.error).toBe('Circular token inheritance or copy dependency detected');
 	});
 });

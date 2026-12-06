@@ -1,8 +1,8 @@
 /**
  * Analysis over a Violet store, with no AFD: the bound-subtree rules a node-bound key follows,
  * subtree selection, token resolution as a caller sees it, constraint violations and compliance,
- * node health, deviations from an ancestor, token interface checks, recorded rule checks and
- * trends. Worker-safe: no Node built-ins.
+ * node health, deviations from an ancestor, token interface checks, recorded rule checks, trends
+ * and the token matrix. Worker-safe: no Node built-ins.
  *
  * @module analysis
  */
@@ -18,3 +18,4 @@ export * from './compliance.js';
 export * from './snapshot.js';
 export * from './time.js';
 export * from './trends.js';
+export * from './matrix.js';
