@@ -4,15 +4,20 @@
  */
 import { describe, expect, it } from 'vitest';
 import { createMemoryDatabase } from '../db/memory.js';
+import { TokenDomainError } from '../tokens.js';
 import { NodeSchema } from '../types/node.js';
 import type { OperationRecord } from '../types/operation.js';
 import {
 	NodeNotFoundError,
+	analyzeCompliance,
 	analyzeDeviations,
 	analyzeHealth,
+	analyzeTrends,
 	analyzeViolations,
 	checkInterface,
 	nodeViolations,
+	parseAuditTime,
+	recordCheckSnapshot,
 	resolveBoundSubtree,
 	resolveNodeTokens,
 } from './index.js';
@@ -275,6 +280,108 @@ describe('violet-core/analysis', () => {
 				expect(token).not.toHaveProperty('metadata');
 				expect(token.resolvedAt).toBe('product-a');
 			}
+		}
+	});
+
+	it('scores compliance, refusing a node outside the bound branch and a loop it cannot validate', async () => {
+		const db = await branches();
+		const report = await analyzeCompliance({ db }, { nodeId: 'product-a' });
+		expect(report).toMatchObject({ nodeId: 'product-a', compliant: true, score: 100 });
+
+		const bound = await resolveBoundSubtree(db, 'product-a');
+		expect((await refusal(analyzeCompliance({ db, bound }, { nodeId: 'product-b' }))).nodeId).toBe(
+			'product-b',
+		);
+		expect((await refusal(analyzeCompliance({ db }, { nodeId: 'gone' }))).suggestion).toBe(
+			"Use 'violet node list' to see available nodes",
+		);
+
+		await addOp(db, 'product-b', { type: 'copy', tokenId: 'loop', fromNode: 'product-a' });
+		await addOp(db, 'product-a', { type: 'copy', tokenId: 'loop', fromNode: 'product-b' });
+		const failed = await analyzeCompliance({ db }, { nodeId: 'product-a' }).then(
+			() => null,
+			(thrown: unknown) => thrown,
+		);
+		expect(failed).toBeInstanceOf(TokenDomainError);
+		expect(failed).toMatchObject({
+			code: 'VALIDATION_FAILED',
+			message: 'Failed to validate tokens',
+		});
+	});
+
+	it('records rule checks on the bound branch and compares each with the one before', async () => {
+		const db = await borrowed();
+		await db.addConstraint('product-a', {
+			id: 'white-ish',
+			name: 'white-ish',
+			config: { type: 'pattern', pattern: '^#[ef]' },
+			severity: 'error',
+			applyTo: 'color.*',
+			enabled: true,
+		});
+		await addOp(db, 'a-dark', {
+			type: 'override',
+			tokenId: 'color.surface',
+			value: JSON.stringify('#000000'),
+		});
+		const bound = await resolveBoundSubtree(db, 'product-a');
+		const scope = { db, bound };
+		const first = await recordCheckSnapshot(scope, { takenAt: NOW, id: 'snap-1', actor: 'ci' });
+		expect(first.snapshot).toMatchObject({
+			id: 'snap-1',
+			rootId: 'product-a',
+			nodes: 2,
+			actor: 'ci',
+		});
+		expect(first.snapshot.counts.total).toBeGreaterThan(1);
+		expect(first.change).toBeNull();
+
+		const later = '2026-10-30T00:00:00.000Z';
+		await addOp(db, 'a-dark', {
+			type: 'override',
+			tokenId: 'color.surface',
+			value: JSON.stringify('#ffffff'),
+		});
+		const second = await recordCheckSnapshot(scope, { takenAt: later, id: 'snap-2' });
+		expect(second.change).toMatchObject({ previousAt: NOW, introduced: 0, fixed: 1 });
+		expect(second.snapshot.counts.total).toBe(first.snapshot.counts.total - 1);
+
+		// A refused check draws no id, so a host's id source stays where a replay expects it
+		let drawn = 0;
+		const id = () => `snap-${++drawn}`;
+		expect(
+			(await refusal(recordCheckSnapshot(scope, { rootId: 'product-b', takenAt: later, id })))
+				.nodeId,
+		).toBe('product-b');
+		expect(drawn).toBe(0);
+		expect((await recordCheckSnapshot(scope, { takenAt: later, id })).snapshot.id).toBe('snap-1');
+	});
+
+	it('reports trends inside the bound branch on the given clock', async () => {
+		const db = await borrowed();
+		const bound = await resolveBoundSubtree(db, 'product-a');
+		await recordCheckSnapshot({ db, bound }, { takenAt: NOW, id: 'snap-1' });
+		const now = Date.parse('2026-10-31T12:00:00.000Z');
+		const report = await analyzeTrends({ db, bound }, { since: '7d' }, { now });
+		expect(report.since).toBe(parseAuditTime('7d', now));
+		expect(report.days).toHaveLength(8);
+		expect(report.summary.nodes).toBe(2);
+		expect(report.summary.history).toMatchObject({ days: 1, first: NOW });
+		expect(report.summary.violations?.open.total).toBe(report.summary.violations?.undated);
+
+		// Without the violation check, which refuses on its own, trends still names no other branch
+		for (const include of [true, false]) {
+			const input = { rootId: 'product-b', includeViolations: include, includeHistory: include };
+			expect((await refusal(analyzeTrends({ db, bound }, input, { now }))).nodeId).toBe(
+				'product-b',
+			);
+		}
+		for (const input of [{ since: 'soon' }, { since: '2026-10-31', until: '2026-10-01' }]) {
+			const refused = await analyzeTrends({ db }, input, { now }).then(
+				() => null,
+				(thrown: unknown) => thrown,
+			);
+			expect(refused).toMatchObject({ code: 'VALIDATION_ERROR' });
 		}
 	});
 });

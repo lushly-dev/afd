@@ -247,4 +247,18 @@ describe('rule check history: violet-analyze-snapshot and violet-analyze-trends 
 		);
 		expect(off.data?.summary.history).toBeUndefined();
 	});
+
+	it('draws no id from the random source for a refused snapshot (#1781)', async () => {
+		let draws = 0;
+		const random = () => {
+			draws++;
+			return 0.5;
+		};
+		const refused = await recordCheckSnapshot({ ...context, random }, 'nowhere', at('20'));
+		expect(refused.error?.code).toBe('NODE_NOT_FOUND');
+		expect(draws).toBe(0);
+		const recorded = await recordCheckSnapshot({ ...context, random }, undefined, at('20'));
+		expect(recorded.success).toBe(true);
+		expect(draws).toBeGreaterThan(0);
+	});
 });
