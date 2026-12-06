@@ -1,3 +1,4 @@
+import { daysUntil } from '@lushly-dev/violet-core/analysis';
 import type { Node } from '@lushly-dev/violet-core/types';
 import type { CommandError, Warning } from '../../types/command-result.js';
 import { ErrorCodes } from '../../types/command-result.js';
@@ -12,13 +13,7 @@ export interface DeprecationPlan {
 /** An unusable plan stops the write; a doubtful one is stored with warnings */
 export type PlanCheck = { error: CommandError } | { warnings: Warning[] };
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-/** Whole days from today (UTC) to a `YYYY-MM-DD` date; negative once it has passed */
-export function daysUntil(date: string, now = Date.now()): number {
-	const today = Date.parse(new Date(now).toISOString().slice(0, 10));
-	return Math.round((Date.parse(date) - today) / DAY_MS);
-}
+export { daysUntil };
 
 /**
  * Check the plan a node will have after a write (#117). The replacement must

@@ -207,6 +207,7 @@ assert.deepEqual(Object.keys(core.exports), [
 	'./css',
 	'./types',
 	'./engine',
+	'./analysis',
 	'./keys',
 	'./keys/seeds',
 	'./webhooks',
@@ -302,7 +303,7 @@ registerHooks({
 		return next(specifier, context);
 	},
 });
-for (const path of ['', '/worker', '/css', '/types', '/engine', '/keys', '/keys/seeds', '/webhooks'])
+for (const path of ['', '/worker', '/css', '/types', '/engine', '/analysis', '/keys', '/keys/seeds', '/webhooks'])
 	assert(Object.keys(await import('@lushly-dev/violet-core' + path)).length > 0, path);
 const runtime = await import('@lushly-dev/violet-runtime');
 assert.equal(typeof runtime.VioletRuntime, 'function');
@@ -311,26 +312,31 @@ assert.equal(typeof runtime.ThemeManager, 'function');
 );
 run(violetRoot, 'cold.mjs');
 passed(
-	'cold imports of core root, worker, css, types, engine, keys, key seeds, webhooks and runtime load no AFD or driver'
+	'cold imports of core root, worker, css, types, engine, analysis, keys, key seeds, webhooks and runtime load no AFD or driver'
 );
 
 await writeFile(
-	join(violetRoot, 'keys-cold.mjs'),
+	join(violetRoot, 'worker-safe.mjs'),
 	`import assert from 'node:assert/strict';
-import { registerHooks } from 'node:module';
+import { isBuiltin, registerHooks } from 'node:module';
 registerHooks({
 	resolve(specifier, context, next) {
-		assert(!/^node:|^(?:crypto|fs|path|os|buffer)$/.test(specifier) || !/violet-core.dist.keys/.test(context.parentURL ?? ''), 'Node built-in in violet-core/keys: ' + specifier + ' from ' + context.parentURL);
+		assert(!isBuiltin(specifier) || !/violet-core.dist/.test(context.parentURL ?? ''), 'Node built-in in violet-core: ' + specifier + ' from ' + context.parentURL);
 		return next(specifier, context);
 	},
 });
 const keys = await import('@lushly-dev/violet-core/keys');
 assert.equal(typeof keys.createMemoryKeyStore, 'function');
 assert.equal(typeof keys.hashKeyToken, 'function');
+const analysis = await import('@lushly-dev/violet-core/analysis');
+assert.equal(typeof analysis.analyzeHealth, 'function');
+assert.equal(typeof analysis.analyzeViolations, 'function');
 `
 );
-run(violetRoot, 'keys-cold.mjs');
-passed('cold import of violet-core/keys loads no Node built-in, so it runs in a worker');
+run(violetRoot, 'worker-safe.mjs');
+passed(
+	'cold imports of violet-core/keys and /analysis load no Node built-in, so they run in a worker'
+);
 
 await writeFile(
 	join(violetRoot, 'native.mjs'),
@@ -622,6 +628,7 @@ import { createMemoryKeyStore, type KeyStore } from '@lushly-dev/violet-core/key
 import { checkApiKeySeeds, type SeedCheck } from '@lushly-dev/violet-core/keys/seeds';
 import type * as Types from '@lushly-dev/violet-core/types';
 import * as Engine from '@lushly-dev/violet-core/engine';
+import { analyzeHealth, analyzeViolations, NodeNotFoundError, type AnalysisScope, type HealthReport, type ViolationsReport } from '@lushly-dev/violet-core/analysis';
 import { VioletRuntime, ThemeManager, type VioletConfig, type VioletHttpConfig, type VioletSourceConfig, type VioletTokenSource, type SourceToken, type Token } from '@lushly-dev/violet-runtime';
 export type NativeTypes = [${nativeTypes.map((name) => `Native.${name}`).join(', ')}];
 export type Contracts = [Types.Node, Types.OperationRecord, Types.ResolvedToken, Types.Constraint, Types.Webhook, Types.CheckSnapshot, Types.ErrorCode, Native.Database, Worker.Database, Engine.ResolutionScope];
@@ -629,6 +636,7 @@ export const api = [Native.resolveTokens, Native.exportTokens, Native.createMemo
 export const webhooks: [typeof WebhookDispatcher, DispatcherOptions?] = [WebhookDispatcher];
 export const keys: KeyStore = createMemoryKeyStore();
 export const seeds: SeedCheck = checkApiKeySeeds('[]');
+export const analysis: [(scope: AnalysisScope) => Promise<HealthReport>, (scope: AnalysisScope) => Promise<ViolationsReport>, typeof NodeNotFoundError] = [analyzeHealth, analyzeViolations, NodeNotFoundError];
 export const runtime: [typeof VioletRuntime, typeof ThemeManager, VioletConfig?, Token?] = [VioletRuntime, ThemeManager];
 export const preloaded: VioletSourceConfig = { nodeId: 'brand-dark', source: { tokens: [{ id: 'color.text', value: '#fff' }] satisfies SourceToken[] } };
 export const http: VioletHttpConfig = { nodeId: 'brand-dark', apiUrl: 'https://violet.example.com', apiKey: 'key' };
