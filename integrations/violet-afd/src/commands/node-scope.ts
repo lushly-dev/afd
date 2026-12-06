@@ -14,6 +14,7 @@
  */
 
 import {
+	type AnalysisScope,
 	NodeNotFoundError,
 	type ResolvedBoundScope,
 	boundRootOrInput,
@@ -72,6 +73,17 @@ export async function resolveBoundScope(
 		return context.boundScope;
 	}
 	return resolveBoundSubtree(context.db, boundRoot);
+}
+
+/**
+ * The store, resolution cache and bound branch a violet-core function takes. Read property by
+ * property, not spread, so a host whose context defines them as getters still passes them.
+ */
+export function coreScope(
+	context: CommandContext,
+	bound: ResolvedBoundScope | null,
+): AnalysisScope {
+	return { db: context.db, resolutionCache: context.resolutionCache, bound };
 }
 
 /**

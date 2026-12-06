@@ -552,4 +552,68 @@ describe('import commands', () => {
 			});
 		});
 	});
+
+	describe('a direct call', () => {
+		const content = JSON.stringify({ color: { x: { $value: '#000000' } } });
+
+		beforeEach(async () => {
+			for (const name of ['product-a', 'product-b']) {
+				await nodeCreateCommand.handler({ name, type: 'product', parentId: 'test-root' }, context);
+			}
+		});
+
+		it('from a node-bound key refuses a sibling exactly as a missing node, and writes nothing', async () => {
+			for (const scopes of [['tokens:write', 'tokens:read', 'nodes:read'], ['tokens:write']]) {
+				// No cached boundScope: each handler resolves the key's branch itself
+				const bound: CommandContext = {
+					db,
+					actor: 'test',
+					scope: { key: 'bound-a', node: 'product-a', scopes },
+				};
+				const auditBefore = (await db.queryAuditEvents({ limit: 100, offset: 0 })).events.length;
+				for (const handler of [importJsonCommand.handler, importValidateCommand.handler]) {
+					const answers = [];
+					for (const targetNode of ['product-b', 'gone']) {
+						const result = await handler({ content, targetNode }, bound);
+						expect(result.success).toBe(false);
+						answers.push(JSON.stringify(result.error).replaceAll(targetNode, '<id>'));
+					}
+					expect(answers[0]).toBe(answers[1]);
+				}
+				expect(await db.getOperations('product-b')).toEqual([]);
+				expect((await db.queryAuditEvents({ limit: 100, offset: 0 })).events.length).toBe(
+					auditBefore,
+				);
+
+				// Its own node imports as usual
+				const own = await importJsonCommand.handler(
+					{ content, targetNode: 'product-a', merge: true },
+					bound,
+				);
+				expect(own.success).toBe(true);
+			}
+		});
+
+		it('reads the store from a context that defines it as a getter', async () => {
+			class HostContext {
+				actor = 'host';
+				get db() {
+					return db;
+				}
+			}
+			const host = new HostContext() as unknown as CommandContext;
+			const missing = await importJsonCommand.handler({ content, targetNode: 'gone' }, host);
+			expect(missing.error).toMatchObject({
+				code: 'NODE_NOT_FOUND',
+				message: "Target node 'gone' not found",
+			});
+			const checked = await importValidateCommand.handler(
+				{ content, targetNode: 'product-a' },
+				host,
+			);
+			expect(checked.data?.diff).toEqual({ add: 1, update: 0, unchanged: 0 });
+			const imported = await importJsonCommand.handler({ content, targetNode: 'product-a' }, host);
+			expect(imported.data?.tokensImported).toBe(1);
+		});
+	});
 });

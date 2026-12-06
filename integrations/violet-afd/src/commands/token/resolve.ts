@@ -6,7 +6,7 @@ import {
 } from '@lushly-dev/violet-core/analysis';
 import { success } from '../../types/command-result.js';
 import { isThemeOnlyScope } from '../call-scope.js';
-import { analysisFailure, collectRefs, resolveBoundScope } from '../node-scope.js';
+import { analysisFailure, collectRefs, coreScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
@@ -33,7 +33,7 @@ export const tokensResolveCommand = defineVioletCommand<typeof InputSchema, Outp
 		let resolved: Output;
 		let nodeName: string;
 		try {
-			const found = await resolveNode({ ...context, bound }, rawInput, { themeOnly });
+			const found = await resolveNode(coreScope(context, bound), rawInput, { themeOnly });
 			resolved = found.resolved;
 			nodeName = found.node.name;
 		} catch (error) {

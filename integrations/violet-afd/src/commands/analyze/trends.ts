@@ -7,7 +7,7 @@ import {
 } from '@lushly-dev/violet-core/analysis';
 import { success } from '../../types/command-result.js';
 import { contextMillis } from '../context-sources.js';
-import { analysisFailure, collectRefs, resolveBoundScope } from '../node-scope.js';
+import { analysisFailure, collectRefs, coreScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
@@ -40,7 +40,7 @@ export const analyzeTrendsCommand = defineVioletCommand<typeof InputSchema, Outp
 		const bound = await resolveBoundScope(context);
 		try {
 			// The host's clock, the one analyze.snapshot stamps checks with (#3932)
-			const report = await analyzeTrends({ ...context, bound }, rawInput, {
+			const report = await analyzeTrends(coreScope(context, bound), rawInput, {
 				now: contextMillis(context),
 			});
 			return success(report, { reasoning: describeTrendsReport(report) });

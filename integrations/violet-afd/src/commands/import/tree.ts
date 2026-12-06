@@ -159,20 +159,22 @@ export const importTreeCommand = defineVioletCommand<typeof InputSchema, Output>
 			await refuseBeforeWriting(ordered, context, bound);
 
 			// All planned nodes are verified to sit inside the bound subtree; run nested handlers
-			// with boundScope refreshed as each new node lands so child nodes see their new parents.
+			// with boundScope refreshed as each new node lands, so its token import and its
+			// children see it. The sets are this call's own copies.
 			const nodes: Output['nodes'] = [];
 			const liveIds = bound ? new Set(bound.liveIds) : null;
 			const allIds = bound ? new Set(bound.allIds) : null;
+			const stepContext: CommandContext =
+				bound && liveIds && allIds
+					? { ...context, boundScope: { ...bound, liveIds, allIds } }
+					: context;
 			for (const node of ordered) {
-				const stepContext: CommandContext =
-					bound && liveIds && allIds
-						? { ...context, boundScope: { ...bound, liveIds, allIds } }
-						: context;
-				nodes.push(await createNodeFromFile(node, stepContext));
-				if (liveIds && allIds) {
-					liveIds.add(node.id);
-					allIds.add(node.id);
-				}
+				nodes.push(
+					await createNodeFromFile(node, stepContext, () => {
+						liveIds?.add(node.id);
+						allIds?.add(node.id);
+					}),
+				);
 			}
 
 			const tokenCount = nodes.reduce((sum, node) => sum + node.tokensImported, 0);
@@ -526,8 +528,9 @@ async function storedTypes(
 async function createNodeFromFile(
 	node: PlannedNode,
 	context: CommandContext,
+	created: () => void,
 ): Promise<Output['nodes'][number]> {
-	const created = await nodeCreateCommand.handler(
+	const made = await nodeCreateCommand.handler(
 		{
 			id: node.id,
 			name: node.id,
@@ -538,13 +541,15 @@ async function createNodeFromFile(
 		},
 		context,
 	);
-	if (!created.success) {
+	if (!made.success) {
 		throw new TreeImportError({
-			code: created.error?.code ?? ErrorCodes.INTERNAL_ERROR,
-			message: `Failed to create node from '${node.file}': ${created.error?.message}`,
-			suggestion: created.error?.suggestion,
+			code: made.error?.code ?? ErrorCodes.INTERNAL_ERROR,
+			message: `Failed to create node from '${node.file}': ${made.error?.message}`,
+			suggestion: made.error?.suggestion,
 		});
 	}
+	// The import keeps a bound caller inside its branch, which now holds the node just created
+	created();
 
 	const imported = await importJsonCommand.handler(
 		{ targetNode: node.id, content: node.content, tiers: node.tiers },

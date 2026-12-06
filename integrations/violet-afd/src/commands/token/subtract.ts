@@ -6,7 +6,7 @@ import {
 } from '@lushly-dev/violet-core/engine';
 import { success } from '../../types/command-result.js';
 import { mutationStamp } from '../context-sources.js';
-import { collectRefs, resolveBoundScope } from '../node-scope.js';
+import { collectRefs, coreScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { tokenChangeFailure } from './change-failure.js';
@@ -30,7 +30,7 @@ export const tokenSubtractCommand = defineVioletCommand<typeof InputSchema, Outp
 		const bound = await resolveBoundScope(context);
 		try {
 			const { change, node } = await subtractToken(
-				{ ...context, bound },
+				coreScope(context, bound),
 				rawInput,
 				mutationStamp(context),
 			);

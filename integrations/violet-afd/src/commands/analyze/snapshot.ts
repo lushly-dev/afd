@@ -11,6 +11,7 @@ import {
 	analysisFailure,
 	boundRootOrInput,
 	collectRefs,
+	coreScope,
 	resolveBoundScope,
 } from '../node-scope.js';
 import type { CommandContext } from '../registry.js';
@@ -38,10 +39,12 @@ export async function recordCheckSnapshot(
 ): Promise<CommandResult<Output>> {
 	const bound = await resolveBoundScope(context);
 	try {
-		const record = await recordIn(
-			{ ...context, bound },
-			{ rootId, takenAt, id: () => contextId(context), actor: context.actor ?? null },
-		);
+		const record = await recordIn(coreScope(context, bound), {
+			rootId,
+			takenAt,
+			id: () => contextId(context),
+			actor: context.actor ?? null,
+		});
 		return success(record, { reasoning: describeCheckSnapshot(record) });
 	} catch (error) {
 		return analysisFailure(error, context, bound);

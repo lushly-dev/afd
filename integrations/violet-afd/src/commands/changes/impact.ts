@@ -12,6 +12,7 @@ import {
 	type ResolvedBoundScope,
 	analysisFailure,
 	collectRefs,
+	coreScope,
 	resolveBoundScope,
 } from '../node-scope.js';
 import type { CommandContext } from '../registry.js';
@@ -82,7 +83,7 @@ export const changesImpactCommand = defineVioletCommand<typeof InputSchema, Outp
 		const bound = await resolveBoundScope(context);
 		try {
 			const { report, node } = await analyzeChangeImpact(
-				{ ...context, bound },
+				coreScope(context, bound),
 				input,
 				mutationStamp(context),
 			);
