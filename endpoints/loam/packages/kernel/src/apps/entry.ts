@@ -7,7 +7,7 @@ import type { CommandError } from '@lushly-dev/afd-core';
 import {
 	type ManifestRefusal,
 	type ManifestRefusalCode,
-	type ManifestV4,
+	type ManifestV5,
 	mountedKeyOf,
 	nativeEntryProblem,
 	type ProjectionAppV1,
@@ -59,7 +59,7 @@ export const errorOf = (
 /** What fixes a record's shape: the manifest, when one was read, else only the entry. */
 export function baseRecord(
 	entry: ProjectionAppV1,
-	manifest: ManifestV4 | undefined,
+	manifest: ManifestV5 | undefined,
 	rawKind: unknown
 ): AppRecord {
 	const rail = manifest?.ui?.surfaces?.rail;
@@ -87,7 +87,11 @@ export function baseRecord(
 		detail: {
 			version: manifest?.plugin.version ?? '',
 			trust: TRUST[kind],
-			trustLine: TRUST_LINES_V1[kind].line,
+			// A worker app's line is D212's, as `checkApp` reports it, even while this shell refuses it.
+			trustLine: (manifest?.view?.runtime === 'worker'
+				? TRUST_LINES_V1.worker
+				: TRUST_LINES_V1[kind]
+			).line,
 			surfaces: Object.keys(manifest?.ui?.surfaces ?? {}),
 			compositions: [...(manifest?.ui?.compositions ?? [])],
 			grants: (manifest?.grants ?? []).map((grant) => ({
@@ -174,13 +178,22 @@ export function refusalError(refusals: readonly ManifestRefusal[]): CommandError
 /** Each kind's own refusal of an entry, as `loam deployment check` names them. */
 export function kindRefusal(
 	entry: ProjectionAppV1,
-	manifest: ManifestV4
+	manifest: ManifestV5
 ): CommandError | undefined {
 	if (manifest.plugin.id !== entry.app) {
 		return errorOf(
 			'DEPLOYMENT_APP_MISMATCH',
 			`\`app\` says \`${entry.app}\`, and the package is \`${manifest.plugin.id}\`.`,
 			'Name the app the package holds, or point `package` at the right one.'
+		);
+	}
+	// A worker app (phase 7 specification, 3.1, D190): its code runs only in workers, which this shell does not start
+	// yet (step 6), so it is never loaded as a frame app; `APP_WORKER_UNAVAILABLE`, as where a worker cannot start (3.6).
+	if (manifest.view?.runtime === 'worker') {
+		return errorOf(
+			'APP_WORKER_UNAVAILABLE',
+			`\`${entry.instance}\` is a worker app, which this shell does not run yet.`,
+			'Pack it with `runtime = "frame"`.'
 		);
 	}
 	const { kind } = manifest.plugin;
@@ -205,12 +218,12 @@ export function kindRefusal(
 	return problem && errorOf('DEPLOYMENT_INSTANCE_MISMATCH', problem.message, problem.suggestion);
 }
 
-export const transportOf = (entry: ProjectionAppV1, manifest: ManifestV4): 'http' | 'stdio' =>
+export const transportOf = (entry: ProjectionAppV1, manifest: ManifestV5): 'http' | 'stdio' =>
 	entry.transport ?? manifest.mount?.transport ?? 'http';
 
 export function parseAppConfig(
 	entry: ProjectionAppV1,
-	manifest: ManifestV4
+	manifest: ManifestV5
 ): { ok: true; config: Readonly<Record<string, unknown>> } | { ok: false; error: CommandError } {
 	const suggestion = "Match the manifest's `config.schema`.";
 	const schema = manifest.config?.schema;
@@ -258,20 +271,20 @@ export function parseAppConfig(
 
 export function configRefusal(
 	entry: ProjectionAppV1,
-	manifest: ManifestV4
+	manifest: ManifestV5
 ): CommandError | undefined {
 	const result = parseAppConfig(entry, manifest);
 	return result.ok ? undefined : result.error;
 }
 
 /** The parts a manifest's surfaces declare, which a boot record's `parts` says too. */
-export function declaredPartsOf(manifest: ManifestV4 | undefined): LayoutPart[] {
+export function declaredPartsOf(manifest: ManifestV5 | undefined): LayoutPart[] {
 	const surfaces = manifest?.ui?.surfaces ?? {};
 	return PARTS.filter((part) => surfaces[part] !== undefined);
 }
 
 /** An instance's first layout: the defaults, undeclared parts closed, with the preset over them (4.5). */
-export function firstLayout(manifest: ManifestV4 | undefined): {
+export function firstLayout(manifest: ManifestV5 | undefined): {
 	initial: LayoutStateV0;
 	declared: Set<LayoutPart>;
 } {
@@ -284,7 +297,7 @@ export function firstLayout(manifest: ManifestV4 | undefined): {
  */
 export function scopeLevelsOf(
 	entry: ProjectionAppV1,
-	manifest: ManifestV4 | undefined,
+	manifest: ManifestV5 | undefined,
 	mounted: boolean
 ): Array<'workspace' | 'project'> {
 	if (mounted && entry.projects !== undefined) return ['project'];
@@ -292,7 +305,7 @@ export function scopeLevelsOf(
 }
 
 /** `false` for a rail-less plugin: `ui.documents` with no rail, sidebar or main (8.3). */
-export function railOf(manifest: ManifestV4 | undefined): boolean {
+export function railOf(manifest: ManifestV5 | undefined): boolean {
 	const surfaces = manifest?.ui?.surfaces ?? {};
 	const documents = (manifest?.ui as { documents?: unknown } | undefined)?.documents !== undefined;
 	return !(documents && !surfaces.rail && !surfaces.sidebar && !surfaces.main);
@@ -321,7 +334,7 @@ export class DomainHolders {
 	}
 
 	/** Claim a mounted instance's prefix, as `deployment check` does (3.1). */
-	claimPrefix(entry: ProjectionAppV1, manifest: ManifestV4 | undefined): CommandError | undefined {
+	claimPrefix(entry: ProjectionAppV1, manifest: ManifestV5 | undefined): CommandError | undefined {
 		const { instance, app } = entry;
 		const named = entry.prefix !== undefined;
 		const first = !this.appsSeen.has(app);

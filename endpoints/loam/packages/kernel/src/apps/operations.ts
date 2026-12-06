@@ -6,7 +6,7 @@
 import { type CommandError, type CommandResult, failure, success } from '@lushly-dev/afd-core';
 import { callNotGranted } from '@lushly-dev/afd-core/internal/app-calls';
 import { defineCommand, type ZodCommandDefinition } from '@lushly-dev/afd-server/define';
-import type { ManifestRefusal, ManifestV4, ProjectionAppV1 } from '@lushly-dev/loam-manifest';
+import type { ManifestRefusal, ManifestV5, ProjectionAppV1 } from '@lushly-dev/loam-manifest';
 import { z } from 'zod';
 import {
 	type AppCommandRowV1,
@@ -43,7 +43,7 @@ export interface AppRecord {
 	readonly rail: boolean;
 	readonly entry: ProjectionAppV1;
 	/** Absent when the manifest was refused or could not be read. */
-	readonly manifest?: ManifestV4;
+	readonly manifest?: ManifestV5;
 	port?: AppPort;
 	/** A mounted `http` instance's discovery and calls. */
 	mounted?: MountedHost;

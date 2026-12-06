@@ -8,7 +8,7 @@
 
 import { MockAuthAdapter } from '@lushly-dev/afd-auth';
 import { type CommandResult, MemoryJournalSink } from '@lushly-dev/afd-core';
-import type { ManifestV4, ProjectionV4 } from '@lushly-dev/loam-manifest';
+import type { ManifestV5, ProjectionV4 } from '@lushly-dev/loam-manifest';
 import { MemoryAdapter } from '@lushly-dev/local-db';
 import { describe, expect, it } from 'vitest';
 import { createKernel } from '../index.js';
@@ -29,7 +29,7 @@ function baseOptions() {
 	};
 }
 
-function plainManifest(extraMount: Partial<NonNullable<ManifestV4['mount']>> = {}): ManifestV4 {
+function plainManifest(extraMount: Partial<NonNullable<ManifestV5['mount']>> = {}): ManifestV5 {
 	return {
 		manifest_version: 4,
 		protocol: 1,
@@ -84,7 +84,7 @@ function makePlainTransport(options: {
 }
 
 async function bootPlain(options: {
-	manifest?: ManifestV4;
+	manifest?: ManifestV5;
 	entry?: Partial<ProjectionV4['apps'][number]> & {
 		labels?: 'whole' | 'per-part';
 		views?: boolean;

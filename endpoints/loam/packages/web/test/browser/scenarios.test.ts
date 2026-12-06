@@ -30,7 +30,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { CommandResult } from '@lushly-dev/afd-core';
 import { appPack } from '@lushly-dev/loam-cli';
-import type { ManifestV4 } from '@lushly-dev/loam-manifest';
+import type { ManifestV5 } from '@lushly-dev/loam-manifest';
 import { type Browser, chromium, type Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -174,9 +174,9 @@ beforeAll(async () => {
 	interface AppOverlay {
 		manifest_version?: 3 | 4;
 		expose_apps?: string[];
-		grants?: NonNullable<ManifestV4['grants']>;
-		calls?: NonNullable<ManifestV4['calls']>;
-		agents?: NonNullable<ManifestV4['agents']>;
+		grants?: NonNullable<ManifestV5['grants']>;
+		calls?: NonNullable<ManifestV5['calls']>;
+		agents?: NonNullable<ManifestV5['agents']>;
 	}
 	const overlayFile = JSON.parse(await readFile(join(PHASE_5, 'p5-base.overlay.json'), 'utf8')) as {
 		apps: Record<string, AppOverlay>;
@@ -188,8 +188,8 @@ beforeAll(async () => {
 		const dir = join(packages, `${name}-package`);
 		await cp(basePkg, dir, { recursive: true });
 		const manifestPath = join(dir, 'app-manifest.json');
-		const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as ManifestV4;
-		const updated: ManifestV4 = {
+		const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as ManifestV5;
+		const updated: ManifestV5 = {
 			...manifest,
 			...(change.manifest_version !== undefined
 				? { manifest_version: change.manifest_version }
@@ -202,7 +202,7 @@ beforeAll(async () => {
 			...(change.grants ? { grants: [...(manifest.grants ?? []), ...change.grants] } : {}),
 			...(change.calls ? { calls: [...(manifest.calls ?? []), ...change.calls] } : {}),
 			...(change.agents
-				? { agents: [...(manifest.agents ?? []), ...change.agents] as ManifestV4['agents'] }
+				? { agents: [...(manifest.agents ?? []), ...change.agents] as ManifestV5['agents'] }
 				: {}),
 		};
 		await writeFile(manifestPath, `${JSON.stringify(updated, null, '\t')}\n`);

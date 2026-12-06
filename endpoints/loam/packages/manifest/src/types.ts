@@ -13,6 +13,7 @@ import type {
 	ManifestV2,
 	ManifestV3,
 	ManifestV4,
+	ManifestV5,
 	PackManifestV1,
 	ProjectionV1,
 	ProjectionV2,
@@ -32,6 +33,7 @@ export type {
 	ManifestV2,
 	ManifestV3,
 	ManifestV4,
+	ManifestV5,
 	PackManifestV1,
 	ProjectionV1,
 	ProjectionV2,
@@ -118,7 +120,7 @@ export type ProjectionBootV2 = NonNullable<ProjectionAppV2['boot']>;
 export type ProjectionMountedV1 = ProjectionAppV1 & { prefix: string; transport: 'http' | 'stdio' };
 
 /** A specialist declared under `[[agents]]` in a version 4 manifest (phase 5 specification, 9.5). */
-export type SpecialistManifestV1 = NonNullable<ManifestV4['agents']>[number];
+export type SpecialistManifestV1 = NonNullable<ManifestV5['agents']>[number];
 
 /** Per-delegation budget ceiling for a manifest specialist (phase 5 specification, 9.5). */
 export type SpecialistBudgetV1 = NonNullable<SpecialistManifestV1['budget']>;
@@ -247,7 +249,7 @@ export type ManifestRefusal = Refusal<ManifestRefusalCode>;
 export type DeploymentRefusal = Refusal<DeploymentRefusalCode>;
 
 export type ManifestRead =
-	| { ok: true; manifest: ManifestV4; warnings: ManifestRefusal[] }
+	| { ok: true; manifest: ManifestV5; warnings: ManifestRefusal[] }
 	| { ok: false; refusals: ManifestRefusal[]; warnings: ManifestRefusal[] };
 
 /** A deployment's workspace (phase 2 specification, 4.2). */

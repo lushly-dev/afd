@@ -1764,3 +1764,32 @@ describe('plain http bearer refusal in deployment write (#3862)', () => {
 		}
 	);
 });
+
+describe('P7-A8: a worker app is refused until a shell runs one (phase 7, step 3)', () => {
+	it('P7-A8: a deployment listing a worker app refuses it with APP_WORKER_UNAVAILABLE, so its boot record is refused and nothing reads its grants', async () => {
+		const worker = {
+			manifest_version: 5,
+			protocol: 1,
+			plugin: { ...PLUGIN, id: 'groceries', kind: 'view', domains: ['groceries'] },
+			view: { runtime: 'worker', handlers: 'dist/handlers.js' },
+			grants: [{ name: 'calls', reason: 'Asks another app.' }],
+			calls: [{ app: 'umbel', commands: ['umbel-search'] }],
+		};
+		const paths = await layout(
+			'deployment_version = 4\n\n[sandbox]\norigin = "https://sandbox.example.com"\n\n[apps.groceries]\napp = "groceries"\npackage = "groceries"\n',
+			{ groceries: worker }
+		);
+		await write(paths.root, 'deploy/groceries/dist/handlers.js', 'self.x = 1;\n');
+		const analysis = await analyzeDeployment(paths.config);
+		expect(analysis.instanceRefusals).toMatchObject([
+			{
+				code: 'APP_WORKER_UNAVAILABLE',
+				key: 'apps.groceries.package',
+				suggestion: expect.stringContaining('runtime = "frame"'),
+			},
+		]);
+		expect(await write_(paths)).toMatchObject({ ok: true });
+		const projection = JSON.parse(readFileSync(join(paths.out, 'deployment.json'), 'utf8'));
+		expect(projection.apps[0].boot.refusal.code).toBe('APP_WORKER_UNAVAILABLE');
+	});
+});

@@ -7,7 +7,7 @@
 
 import { defaultExpose } from '@lushly-dev/afd-server/define';
 import { parseManifestToml } from '@lushly-dev/loam-deployment/toml';
-import { type ManifestV4, NOTICES_V1, TRUST_LINES_V1 } from '@lushly-dev/loam-manifest';
+import { type ManifestV5, NOTICES_V1, TRUST_LINES_V1 } from '@lushly-dev/loam-manifest';
 import { fromJsonSchema, keyOf, readManifest } from '@lushly-dev/loam-manifest/validate';
 import type { z } from 'zod';
 import { type AppTree, builtFileFindings, type FileFinding, inlineSchemas } from './file-rules.js';
@@ -38,7 +38,7 @@ export interface Trust {
  * as the reader reads the schema (documents specification, 2.1): `DOCUMENT_TEMPLATE_INVALID`. The kernel
  * reads no content, so this is `app check`'s and `app pack`'s alone.
  */
-function templateFindings(manifest: ManifestV4): Finding[] {
+function templateFindings(manifest: ManifestV5): Finding[] {
 	return (manifest.ui?.documents ?? []).flatMap((type, index) => {
 		let schema: z.ZodType;
 		try {
@@ -90,7 +90,7 @@ const ONE_DAY_MS = 86_400_000;
  * phase 4 specification 5.1, #2110). Matches `kernel/src/late/experiment-rules.ts`'s UTC-day boundary:
  * overdue starting the UTC day after `ends`.
  */
-function overdueExperimentFindings(manifest: ManifestV4, now: number): Finding[] {
+function overdueExperimentFindings(manifest: ManifestV5, now: number): Finding[] {
 	if (!Number.isFinite(now)) return [];
 	return (manifest.ui?.experiments ?? []).flatMap((experiment, index) => {
 		if (experiment.stage === 'graduated' || experiment.stage === 'removed') return [];
@@ -121,7 +121,7 @@ export interface AppCheckReport {
 	ok: boolean;
 	kind?: 'native' | 'view' | 'mounted';
 	/** The manifest with its schemas inlined, when it was read. */
-	manifest?: ManifestV4;
+	manifest?: ManifestV5;
 	refusals: Finding[];
 	warnings: Finding[];
 	/** The effective flags of each command, a flag left out taking AFD's default (L3). */
@@ -135,9 +135,9 @@ const asFinding = ({ pointer, ...rest }: FileFinding): Finding => ({
 	key: keyOf(pointer),
 });
 
-function trustOf(kind: AppCheckReport['kind']): Trust | undefined {
+function trustOf(kind: AppCheckReport['kind'], worker: boolean): Trust | undefined {
 	if (kind === undefined) return undefined;
-	const { code, line } = TRUST_LINES_V1[kind];
+	const { code, line } = TRUST_LINES_V1[kind === 'view' && worker ? 'worker' : kind];
 	return {
 		code,
 		line,
@@ -162,7 +162,7 @@ function kindOf(raw: Record<string, unknown>): AppCheckReport['kind'] {
 	return kind === 'native' || kind === 'view' || kind === 'mounted' ? kind : undefined;
 }
 
-function exposureOf(manifest: ManifestV4): AppCheckReport['exposure'] {
+function exposureOf(manifest: ManifestV5): AppCheckReport['exposure'] {
 	return Object.fromEntries(
 		(manifest.commands ?? []).map((command) => [
 			command.name,
@@ -173,7 +173,7 @@ function exposureOf(manifest: ManifestV4): AppCheckReport['exposure'] {
 
 /** Surface findings warn, but for an injection finding in a description, which fails. */
 function surfaceFindings(
-	manifest: ManifestV4,
+	manifest: ManifestV5,
 	surface: SurfaceCheck
 ): { refusals: Finding[]; warnings: Finding[] } {
 	const commands = manifest.commands ?? [];
@@ -257,8 +257,12 @@ export function checkApp(
 	];
 	const warnings: Finding[] = [...read.warnings, ...built.warnings.map(asFinding)];
 	const kind = kindOf(raw);
-	const trust = trustOf(kind);
-	const report = (manifest?: ManifestV4): AppCheckReport => ({
+	// A worker app is a view by kind; its trust line is the worker's (D212).
+	const trust = trustOf(
+		kind,
+		(raw.view as { runtime?: unknown } | undefined)?.runtime === 'worker'
+	);
+	const report = (manifest?: ManifestV5): AppCheckReport => ({
 		ok: refusals.length === 0,
 		...(kind ? { kind } : {}),
 		...(manifest ? { manifest } : {}),

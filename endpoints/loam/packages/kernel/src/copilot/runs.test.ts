@@ -12,7 +12,7 @@ import { MockAuthAdapter } from '@lushly-dev/afd-auth';
 import { MemoryJournalSink } from '@lushly-dev/afd-core';
 import { createInProcessLauncher } from '@lushly-dev/loam-copilot';
 import { createTestProvider, type ModelScriptV1 } from '@lushly-dev/loam-copilot/test-provider';
-import type { IdentityV1, ManifestV4, ProjectionV4 } from '@lushly-dev/loam-manifest';
+import type { IdentityV1, ManifestV5, ProjectionV4 } from '@lushly-dev/loam-manifest';
 import {
 	defineApp,
 	type EventV1,
@@ -100,7 +100,7 @@ const COUNTER_MANIFEST = {
 			budget: { calls: 6, rounds: 4, inputTokens: 16_000, outputTokens: 2_000, seconds: 60 },
 		},
 	],
-} as unknown as ManifestV4;
+} as unknown as ManifestV5;
 
 const WATCHER_MANIFEST = {
 	manifest_version: 4,
@@ -125,7 +125,7 @@ const WATCHER_MANIFEST = {
 			input_schema: { type: 'object', properties: {}, additionalProperties: false },
 		},
 	],
-} as unknown as ManifestV4;
+} as unknown as ManifestV5;
 
 function makeProject(
 	id: string,
@@ -212,7 +212,7 @@ async function createHarness(
 		projects.map((p) => ({ method: 'PUT' as const, path: `/project/${p.id}`, body: p }))
 	);
 
-	const manifests: Record<string, ManifestV4> = {
+	const manifests: Record<string, ManifestV5> = {
 		'apps/counter/app-manifest.json': COUNTER_MANIFEST,
 		'apps/watcher/app-manifest.json': WATCHER_MANIFEST,
 	};

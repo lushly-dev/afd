@@ -272,7 +272,7 @@ function refusalFor(pointer: string, error: ValidatorError, document: unknown): 
 			return {
 				code: 'MANIFEST_VERSION_UNSUPPORTED',
 				message: said,
-				suggestion: 'This shell reads `manifest_version` 1, 2, 3 or 4.',
+				suggestion: 'This shell reads `manifest_version` 1 to 5.',
 			};
 		case '/commands/*/effects/*':
 		case '/mount/tools/*/effects/*':

@@ -23,7 +23,10 @@ export {
 	type RendererMessage,
 	type TreeBatch,
 	type TreeOperation,
+	WORKER_HANDLERS_MESSAGE,
 	WORKER_VIEW_MESSAGE,
+	type WorkerHandlersHandoff,
+	type WorkerHandlersStart,
 	type WorkerViewHandoff,
 	type WorkerViewStart,
 } from './protocol.js';

@@ -18,7 +18,7 @@ import type {
 	BootProjectionV2,
 	IdentityV1,
 	ManifestRefusal,
-	ManifestV4,
+	ManifestV5,
 	ProjectionMountedV1,
 	ProjectionV4,
 	ProjectionV5,
@@ -530,7 +530,7 @@ export interface SurfacePort {
 export interface AppPort {
 	readonly instance: string;
 	/** The validated manifest: what the chrome renders from. */
-	readonly manifest: ManifestV4;
+	readonly manifest: ManifestV5;
 	readonly config: Readonly<Record<string, unknown>>;
 	readonly packageUrl: string;
 	/** Imports the native module once. Rejects with `APP_HANDLER_MISSING` and sets `failed`. */

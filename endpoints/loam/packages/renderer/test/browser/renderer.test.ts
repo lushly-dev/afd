@@ -194,7 +194,7 @@ describe(`P7-A2: the renderer in ${ENGINE} (phase 7 specification, section 4)`, 
 			['i', 0, box, null],
 			['i', box, inner, null]
 		);
-		await view.post([o.batch(10)]);
+		await view.post([o.batch(5)]);
 		const hostile: Array<[string, unknown[]]> = [
 			// Tags that load, and names a lookup on a plain object would find.
 			...[
@@ -285,7 +285,7 @@ describe(`P7-A2: the renderer in ${ENGINE} (phase 7 specification, section 4)`, 
 			['batch', ['c', 3000]],
 			['batch', ['a', field, 'title']],
 		];
-		await view.post([{ seq: 11, ops: [...hostile.map(([, op]) => op), 'not an op', 42] }]);
+		await view.post([{ seq: 6, ops: [...hostile.map(([, op]) => op), 'not an op', 42] }]);
 		await expect.poll(async () => (await refusals(view)).length - before).toBe(hostile.length + 2);
 		const seen = (await refusals(view)).slice(before);
 		expect(seen.map(([reason]) => reason)).toEqual([
@@ -339,7 +339,7 @@ describe(`P7-A2: the renderer in ${ENGINE} (phase 7 specification, section 4)`, 
 		for (const callId of [1, 2, 3, 4, 5]) expect(answers).toContainEqual(['mr', callId, null]);
 		await view.post([
 			{
-				seq: 12,
+				seq: 7,
 				ops: [
 					['r', field],
 					['r', button],
@@ -350,29 +350,63 @@ describe(`P7-A2: the renderer in ${ENGINE} (phase 7 specification, section 4)`, 
 		]);
 	});
 
-	it('P7-A2: batches are ordered (D203): a malformed batch, one without seq and one whose seq does not rise are refused whole', async () => {
+	it('P7-A2: batches are ordered (D203): a malformed batch, one without seq and one whose seq repeats or falls are refused whole', async () => {
 		const before = (await refusals(view)).length;
+		// The last batch applied was 7. A malformed batch leaves 8 expected, and a batch over the limit is read in order.
 		await view.post([
 			['c', 1, 'div'],
 			{ ops: [['c', 1, 'div']] },
-			{ seq: 12, ops: [['c', 1, 'div']] },
-			{ seq: 13, ops: 'x' },
-			{ seq: 14, ops: [], part: 1 },
-			{ seq: 15, ops: [], part: 2, parts: 1 },
-			{ seq: 16, ops: Array.from({ length: 1001 }, (_, index) => ['c', 5000 + index, 'span']) },
+			{ seq: 7, ops: [['c', 1, 'div']] },
+			{ seq: 6, ops: [['c', 1, 'div']] },
+			{ seq: 8, ops: 'x' },
+			{ seq: 8, ops: [], part: 1 },
+			{ seq: 8, ops: [], part: 2, parts: 1 },
+			{ seq: 8, ops: Array.from({ length: 1001 }, (_, index) => ['c', 5000 + index, 'span']) },
 		]);
 		await expect
 			.poll(async () => (await refusals(view)).slice(before))
 			.toEqual([
 				['batch', { seq: null }],
 				['batch', { seq: null }],
-				['batch', { seq: 12 }],
-				['batch', { seq: 13 }],
-				['batch', { seq: 14 }],
-				['batch', { seq: 15 }],
-				['limit', { seq: 16 }],
+				['batch', { seq: 7 }],
+				['batch', { seq: 6 }],
+				['batch', { seq: 8 }],
+				['batch', { seq: 8 }],
+				['batch', { seq: 8 }],
+				['limit', { seq: 8 }],
 			]);
 		expect(await markup(view)).toBe('');
+	});
+
+	it('P7-A2: a batch that skips a seq is refused with batch, as a repeat or a fall is, and the next in order still applies (D203, decided 2026-12-06)', async () => {
+		const before = (await refusals(view)).length;
+		// 8 was the last read; 10 skips 9. It changes nothing, so 9 is still the one expected, then 10.
+		await view.post([
+			{
+				seq: 10,
+				ops: [
+					['c', 1, 'div'],
+					['i', 0, 1, null],
+				],
+			},
+		]);
+		await expect
+			.poll(async () => (await refusals(view)).slice(before))
+			.toEqual([['batch', { seq: 10 }]]);
+		expect(await markup(view)).toBe('');
+		await view.post([
+			{
+				seq: 9,
+				ops: [
+					['c', 1, 'p'],
+					['i', 0, 1, null],
+				],
+			},
+		]);
+		await expect.poll(() => markup(view)).toBe('<p></p>');
+		await view.post([{ seq: 10, ops: [['r', 1]] }]);
+		await expect.poll(() => markup(view)).toBe('');
+		expect((await refusals(view)).slice(before)).toEqual([['batch', { seq: 10 }]]);
 	});
 
 	it('P7-A2: scoped ids: id, for and every ARIA IDREF are prefixed with the tree’s own prefix, so labels work inside the tree and name nothing outside it', async () => {
@@ -385,7 +419,7 @@ describe(`P7-A2: the renderer in ${ENGINE} (phase 7 specification, section 4)`, 
 		});
 		const help = o.el('p', { id: 'qty-help' }, 'How many');
 		o.push(['i', 0, label, null], ['i', 0, field, null], ['i', 0, help, null]);
-		await view.post([o.batch(20)]);
+		await view.post([o.batch(11)]);
 		await expect
 			.poll(() =>
 				view.frame.evaluate(() => ({
@@ -405,7 +439,7 @@ describe(`P7-A2: the renderer in ${ENGINE} (phase 7 specification, section 4)`, 
 			});
 		await view.post([
 			{
-				seq: 21,
+				seq: 12,
 				ops: [
 					['r', label],
 					['r', field],
@@ -419,7 +453,7 @@ describe(`P7-A2: the renderer in ${ENGINE} (phase 7 specification, section 4)`, 
 		const before = (await refusals(view)).length;
 		await view.post([
 			{
-				seq: 30,
+				seq: 13,
 				ops: [
 					['c', 300, 'div'],
 					['c', 301, 'span'],
@@ -434,7 +468,7 @@ describe(`P7-A2: the renderer in ${ENGINE} (phase 7 specification, section 4)`, 
 			.poll(async () => (await refusals(view)).slice(before))
 			.toEqual([['insert', ['i', 0, 301, null]]]);
 		expect(await markup(view)).toBe('<div>plain</div>');
-		await view.post([{ seq: 31, ops: [['r', 300]] }]);
+		await view.post([{ seq: 14, ops: [['r', 300]] }]);
 		await expect.poll(() => markup(view)).toBe('');
 	});
 
@@ -447,7 +481,7 @@ describe(`P7-A2: the renderer in ${ENGINE} (phase 7 specification, section 4)`, 
 			(window as unknown as { loamRenderer: { app: MessagePort } }).loamRenderer.app.postMessage({
 				post: [
 					{
-						seq: 32,
+						seq: 15,
 						ops: [op, ['c', 320, 'p'], ['i', 0, 320, null]],
 					},
 				],
@@ -457,7 +491,7 @@ describe(`P7-A2: the renderer in ${ENGINE} (phase 7 specification, section 4)`, 
 			.poll(async () => (await refusals(view)).slice(before))
 			.toEqual([['node', ['a', 99_999, 'title', 'x']]]);
 		await expect.poll(() => markup(view)).toBe('<p></p>');
-		await view.post([{ seq: 33, ops: [['r', 320]] }]);
+		await view.post([{ seq: 16, ops: [['r', 320]] }]);
 		await expect.poll(() => markup(view)).toBe('');
 	});
 
@@ -788,7 +822,7 @@ describe(`P7-A2: the 11 kit elements’ events, methods and properties in ${ENGI
 		await view.page.locator('#shell-button').focus();
 		expect(await view.frame.evaluate(() => document.hasFocus())).toBe(false);
 		const before = (await refusals(view)).length;
-		await view.post([{ seq: 12, ops: [['i', 0, 800, null]] }]);
+		await view.post([{ seq: 10, ops: [['i', 0, 800, null]] }]);
 		await expect
 			.poll(async () => (await refusals(view)).slice(before))
 			.toEqual([['focus', ['i', 0, 800, null]]]);
@@ -800,21 +834,21 @@ describe(`P7-A2: the 11 kit elements’ events, methods and properties in ${ENGI
 		expect(
 			await view.frame.evaluate(() => document.querySelectorAll('main violet-select').length)
 		).toBe(1);
-		await view.post([{ seq: 13, ops: [['r', 800]] }]);
+		await view.post([{ seq: 11, ops: [['r', 800]] }]);
 	});
 
 	it('P7-A2: focus is refused while the frame does not have focus (T13), and runs when it does', async () => {
 		await view.page.locator('#shell-button').focus();
 		expect(await view.frame.evaluate(() => document.hasFocus())).toBe(false);
 		const before = (await refusals(view)).length;
-		await view.post([{ seq: 20, ops: [['m', 500, ids.field, 'focus']] }]);
+		await view.post([{ seq: 12, ops: [['m', 500, ids.field, 'focus']] }]);
 		await expect
 			.poll(async () => (await refusals(view)).slice(before))
 			.toEqual([['focus', ['m', 500, ids.field, 'focus']]]);
 		expect(await view.answers()).toContainEqual(['mr', 500, null]);
 		await view.frame.locator('violet-button[data-part=button]').click();
 		expect(await view.frame.evaluate(() => document.hasFocus())).toBe(true);
-		await view.post([{ seq: 21, ops: [['m', 501, ids.field, 'focus']] }]);
+		await view.post([{ seq: 13, ops: [['m', 501, ids.field, 'focus']] }]);
 		await expect
 			.poll(async () =>
 				(await view.answers()).some((message) => message[0] === 'mr' && message[1] === 501)
@@ -843,7 +877,7 @@ describe(`P7-A2: the 11 kit elements’ events, methods and properties in ${ENGI
 		});
 		const before = (await refusals(view)).length;
 		o.push(['i', 0, card, null], ['i', 0, secret, null], ['a', card, 'autocomplete', 'cc-number']);
-		await view.post([o.batch(22)]);
+		await view.post([o.batch(14)]);
 		await view.frame.waitForSelector('[data-part=secret]');
 		await expect
 			.poll(async () => (await refusals(view)).slice(before))
@@ -881,7 +915,7 @@ describe(`P7-A2: the 11 kit elements’ events, methods and properties in ${ENGI
 		expect(record.some((field) => field.autofilled)).toBe(false);
 		await view.post([
 			{
-				seq: 23,
+				seq: 15,
 				ops: [
 					['r', card],
 					['r', secret],
@@ -920,6 +954,9 @@ describe(`P7-A2: the 11 kit elements’ events, methods and properties in ${ENGI
 
 describe(`P7-A2: limits, rate and resync in ${ENGINE} (4.5, D203, T9)`, () => {
 	let view: RendererPage;
+	/** The last `seq` posted: each batch read in order is one more (D203), refused or not. */
+	let seq = 0;
+	const next = () => ++seq;
 	beforeAll(async () => {
 		view = await openRenderer(browser, origins);
 	}, 60_000);
@@ -930,7 +967,7 @@ describe(`P7-A2: limits, rate and resync in ${ENGINE} (4.5, D203, T9)`, () => {
 	it('P7-A2: 64 batches a second are applied and the rest refused with rate until the next second', async () => {
 		const before = (await refusals(view)).length;
 		const batches = Array.from({ length: 100 }, (_, index) => ({
-			seq: 1 + index,
+			seq: next(),
 			ops:
 				index === 0
 					? [
@@ -953,7 +990,7 @@ describe(`P7-A2: limits, rate and resync in ${ENGINE} (4.5, D203, T9)`, () => {
 		await view.post(
 			[
 				{
-					seq: 201,
+					seq: next(),
 					ops: Array.from({ length: 150 }, (_, index) => ['c', 10_000 + index, 'script']),
 				},
 			],
@@ -972,7 +1009,7 @@ describe(`P7-A2: limits, rate and resync in ${ENGINE} (4.5, D203, T9)`, () => {
 		const ops = Array.from({ length: 5001 }, (_, index) => ['c', index + 1, 'span']);
 		for (let part = 0; part < 6; part += 1)
 			parts.push({
-				seq: 300 + part,
+				seq: next(),
 				ops: ops.slice(part * 1000, part * 1000 + 1000),
 				part: part + 1,
 				parts: 6,
@@ -987,7 +1024,7 @@ describe(`P7-A2: limits, rate and resync in ${ENGINE} (4.5, D203, T9)`, () => {
 		await new Promise((done) => setTimeout(done, 1_100));
 		const before = (await refusals(view)).length;
 		const burst = Array.from({ length: 1000 }, (_, index) => ({
-			seq: 400 + index,
+			seq: next(),
 			ops:
 				index === 0
 					? [
@@ -996,7 +1033,8 @@ describe(`P7-A2: limits, rate and resync in ${ENGINE} (4.5, D203, T9)`, () => {
 						]
 					: [['t', 1, `render ${index + 1}`]],
 		}));
-		await view.post([...burst, { seq: 1400, ops: {} }], true);
+		// A malformed batch is not read in order, so the resync below still follows the burst.
+		await view.post([...burst, { seq: seq + 1, ops: {} }], true);
 		// 936 batches over the rate and the malformed one are refused, and each batch's refusal is reported (D203): the
 		// worker must learn which batches were not applied, so 4.5's cap of 100 a second counts operations' refusals only.
 		await expect
@@ -1016,7 +1054,7 @@ describe(`P7-A2: limits, rate and resync in ${ENGINE} (4.5, D203, T9)`, () => {
 		);
 		const parts = Math.ceil(ops.length / 1000);
 		const chunks = Array.from({ length: parts }, (_, part) => ({
-			seq: 2000 + part,
+			seq: next(),
 			ops: ops.slice(part * 1000, part * 1000 + 1000),
 			part: part + 1,
 			parts,
@@ -1043,15 +1081,15 @@ describe(`P7-A2: limits, rate and resync in ${ENGINE} (4.5, D203, T9)`, () => {
 		// 100 refused operations fill the second's reports; then 64 more batches, the last over the rate.
 		const batches = [
 			{
-				seq: 3000,
+				seq: next(),
 				ops: Array.from({ length: 100 }, (_, index) => ['c', 20_000 + index, 'script']),
 			},
-			...Array.from({ length: 64 }, (_, index) => ({ seq: 3001 + index, ops: [] })),
+			...Array.from({ length: 64 }, () => ({ seq: next(), ops: [] })),
 		];
 		await view.post(batches, true);
 		await expect
 			.poll(async () => (await refusals(view)).slice(before).at(-1))
-			.toEqual(['rate', { seq: 3064 }]);
+			.toEqual(['rate', { seq }]);
 		expect((await refusals(view)).length - before).toBe(101);
 	});
 
@@ -1066,7 +1104,7 @@ describe(`P7-A2: limits, rate and resync in ${ENGINE} (4.5, D203, T9)`, () => {
 		const ops = o.ops;
 		expect(ops).toHaveLength(66);
 		const parts = ops.map((op, index) => ({
-			seq: 4000 + index,
+			seq: next(),
 			ops: [op],
 			part: index + 1,
 			parts: ops.length,
@@ -1093,7 +1131,7 @@ describe(`P7-A2: limits, rate and resync in ${ENGINE} (4.5, D203, T9)`, () => {
 		expect(await view.frame.evaluate(() => document.hasFocus())).toBe(true);
 		await view.post([
 			{
-				seq: 4500,
+				seq: next(),
 				ops: [
 					['c', 1, 'violet-select'],
 					['a', 1, 'label', 'Later'],
@@ -1110,7 +1148,7 @@ describe(`P7-A2: limits, rate and resync in ${ENGINE} (4.5, D203, T9)`, () => {
 		await view.page.locator('#shell-button').focus();
 		expect(await view.frame.evaluate(() => document.hasFocus())).toBe(false);
 		const before = (await refusals(view)).length;
-		await view.post([{ seq: 4501, ops: [['i', 0, 1, null]], part: 2, parts: 2 }]);
+		await view.post([{ seq: next(), ops: [['i', 0, 1, null]], part: 2, parts: 2 }]);
 		await expect
 			.poll(async () => (await refusals(view)).slice(before))
 			.toEqual([['focus', ['a', 1, 'open', '']]]);
@@ -1133,7 +1171,7 @@ describe(`P7-A2: limits, rate and resync in ${ENGINE} (4.5, D203, T9)`, () => {
 		const live = await markup(view);
 		await view.post([
 			{
-				seq: 5000,
+				seq: next(),
 				ops: [
 					['c', 1, 'div'],
 					['c', 2, 'script'],

@@ -257,6 +257,48 @@ describe('section 10: a bad app is reported and never stops the kernel', () => {
 		expect((await statusOf(kernel, 'probe'))?.error?.code).toBe('APP_PACKAGE_UNAVAILABLE');
 	});
 
+	it('P7-A8: refuses a worker app (runtime = "worker") with APP_WORKER_UNAVAILABLE, never loading it as a frame app', async () => {
+		const view = probeViewManifest('workerapp');
+		// Read as valid version 5 by `readManifest`: its handlers and its resource are built `.js` bundles.
+		const worker = {
+			...view,
+			manifest_version: 5,
+			view: { runtime: 'worker', handlers: 'dist/handlers.js' },
+			ui: {
+				...view.ui,
+				resources: [{ uri: 'ui://workerapp/main', path: 'dist/view.js', title: 'Probe' }],
+			},
+		};
+		const { kernel } = await boot([entry('workerapp')], {
+			'apps/workerapp/': { manifest: worker as unknown as ManifestV1 },
+		});
+		const status = await statusOf(kernel, 'workerapp');
+		expect(status?.state).toBe('refused');
+		expect(status?.error?.code).toBe('APP_WORKER_UNAVAILABLE');
+		expect(status?.error?.suggestion).toContain('runtime = "frame"');
+		expect(() => kernel.appPort('workerapp')).toThrow(/no port/);
+	});
+
+	it('P7-A8: a refused worker app’s detail carries the worker trust line (D212), as checkApp reports it', async () => {
+		const view = probeViewManifest('workerapp');
+		const worker = {
+			...view,
+			manifest_version: 5,
+			view: { runtime: 'worker', handlers: 'dist/handlers.js' },
+			ui: {
+				...view.ui,
+				resources: [{ uri: 'ui://workerapp/main', path: 'dist/view.js', title: 'Probe' }],
+			},
+		};
+		const { kernel } = await boot([entry('workerapp')], {
+			'apps/workerapp/': { manifest: worker as unknown as ManifestV1 },
+		});
+		const detail = (await kernel.call<AppDetail>('app-get', { instance: 'workerapp' })).data;
+		expect(detail?.trustLine).toBe(
+			'Sandboxed in workers: its code has no page and no network, its view is drawn from the kit, and its grants are enforced.'
+		);
+	});
+
 	it('refuses an entry whose app is not the package', async () => {
 		const { kernel } = await boot([entry('other')], {
 			'apps/other/': { manifest: PROBE_MANIFEST },

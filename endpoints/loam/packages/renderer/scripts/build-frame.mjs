@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
  * Builds the renderer frame (phase 7 specification, 3.2 and 14.2) into `dist/sandbox/renderer/`: `index.html`,
- * `bootstrap.js` (the protocol, the allow-list and the worker start) and `kit.js` (the 11 Violet elements), each a
- * classic IIFE script, since a module script in an opaque-origin frame is fetched in CORS mode (0.3).
+ * `bootstrap.js` (the protocol, the allow-list and the worker start) and `kit.js` (the 11 Violet elements), and the
+ * handler frame (3.4), `handlers.html` with `handlers.js` (the handler worker's start), each script a classic IIFE,
+ * since a module script in an opaque-origin frame is fetched in CORS mode (0.3).
  * `dist/sandbox/renderer/sizes.json` records each script's size for `budget` (14.2), and `modules.json` every source
  * file the scripts hold and a digest of each file the frame ships, for the desktop's third-party notices (#2808).
  * A host copies `dist/sandbox/renderer/` but those two to its sandbox origin's `sandbox/renderer/`.
@@ -60,6 +61,7 @@ const sizes = {};
 for (const [entry, name] of [
 	['src/bootstrap.ts', 'bootstrap.js'],
 	['src/kit.ts', 'kit.js'],
+	['src/handlers.ts', 'handlers.js'],
 ]) {
 	const code = await bundle(entry, name);
 	await writeFile(join(out, name), code);
@@ -69,10 +71,11 @@ for (const [entry, name] of [
 	};
 }
 await copyFile(join(root, 'static/index.html'), join(out, 'index.html'));
+await copyFile(join(root, 'static/handlers.html'), join(out, 'handlers.html'));
 await writeFile(join(out, 'sizes.json'), `${JSON.stringify(sizes, null, '\t')}\n`);
 writeModuleRecord(
 	join(out, 'modules.json'),
 	root,
 	[...modules].sort(),
-	[...Object.keys(sizes), 'index.html'].map((name) => join(out, name))
+	[...Object.keys(sizes), 'index.html', 'handlers.html'].map((name) => join(out, name))
 );

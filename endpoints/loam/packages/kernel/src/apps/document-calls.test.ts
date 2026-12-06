@@ -7,7 +7,7 @@
 
 import type { CommandResult, JournalEntry } from '@lushly-dev/afd-core';
 import { callNotGranted } from '@lushly-dev/afd-core/internal/app-calls';
-import type { ManifestV4, ProjectionV4 } from '@lushly-dev/loam-manifest';
+import type { ManifestV5, ProjectionV4 } from '@lushly-dev/loam-manifest';
 import {
 	type AppCallContextV1,
 	type DocumentRecordV1,
@@ -29,9 +29,9 @@ import { documentCallGranted, documentExposeAllows } from './document-calls.js';
 const ALL_ACTIONS = ['create', 'rename', 'update', 'move', 'trash', 'restore'] as const;
 
 type ManifestDocExposeApps = NonNullable<
-	NonNullable<NonNullable<ManifestV4['ui']>['documents']>[number]['expose']
+	NonNullable<NonNullable<ManifestV5['ui']>['documents']>[number]['expose']
 >['apps'];
-type ManifestCallDocuments = NonNullable<NonNullable<ManifestV4['calls']>[number]['documents']>;
+type ManifestCallDocuments = NonNullable<NonNullable<ManifestV5['calls']>[number]['documents']>;
 
 interface FixtureOptions {
 	probeExpose?: ManifestDocExposeApps;
@@ -71,7 +71,7 @@ function buildFixture(options: FixtureOptions = {}) {
 	} = options;
 	const hasProbeExpose = 'probeExpose' in options ? options.probeExpose : probeExpose;
 
-	const probeManifest: ManifestV4 = {
+	const probeManifest: ManifestV5 = {
 		...PROBE_DOCUMENTS_MANIFEST,
 		manifest_version: 4,
 		ui: {
@@ -88,7 +88,7 @@ function buildFixture(options: FixtureOptions = {}) {
 		},
 	};
 
-	const driverManifest: ManifestV4 = {
+	const driverManifest: ManifestV5 = {
 		manifest_version: 4,
 		protocol: 1,
 		plugin: {
@@ -143,7 +143,7 @@ function buildFixture(options: FixtureOptions = {}) {
 					},
 	};
 
-	const secondManifest: ManifestV4 = {
+	const secondManifest: ManifestV5 = {
 		manifest_version: 4,
 		protocol: 1,
 		plugin: {
@@ -209,7 +209,7 @@ function buildFixture(options: FixtureOptions = {}) {
 
 	const packages: Record<
 		string,
-		{ manifest: ManifestV4; definition?: unknown; files?: Record<string, string> }
+		{ manifest: ManifestV5; definition?: unknown; files?: Record<string, string> }
 	> = {
 		'fixtures/probe/': {
 			manifest: probeManifest,

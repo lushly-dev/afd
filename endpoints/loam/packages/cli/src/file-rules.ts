@@ -269,7 +269,9 @@ function externalReferences(html: string): boolean {
 
 /**
  * Loam's built files: inside the root, and `ENTRY_NOT_BUILT` when not there yet. An HTML file that is
- * there is one file, since a view's frame has nothing else to load.
+ * there is one file, since a view's frame has nothing else to load. A worker app's entries (`[view] runtime =
+ * "worker"`, phase 7 specification, 5.3) are `.js` bundles a worker runs as one script, with no page to reference
+ * anything, so the single-file rule is not theirs; what a worker may import is `app-check`'s rule in the shell (9).
  */
 export function builtFileFindings(
 	raw: unknown,
@@ -277,6 +279,7 @@ export function builtFileFindings(
 ): { refusals: FileFinding[]; warnings: FileFinding[] } {
 	const refusals: FileFinding[] = [];
 	const warnings: FileFinding[] = [];
+	const worker = table(table(raw).view).runtime === 'worker';
 	for (const { path, pointer } of builtPaths(raw)) {
 		const checked = checkPath(tree, path, pointer);
 		if ('finding' in checked) {
@@ -291,7 +294,7 @@ export function builtFileFindings(
 				message: `\`${path}\` does not exist yet.`,
 				suggestion: 'Build the app; `loam app pack` refuses a file that is not there.',
 			});
-		} else if (pointer !== '/native/entry' && externalReferences(text)) {
+		} else if (pointer !== '/native/entry' && !worker && externalReferences(text)) {
 			refusals.push({
 				code: 'VIEW_NOT_SINGLE_FILE',
 				pointer,

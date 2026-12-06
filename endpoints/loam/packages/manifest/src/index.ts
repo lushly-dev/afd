@@ -17,7 +17,6 @@ export {
 	SHELL_RESERVED_CHORDS_V1,
 	SURFACE_CATALOG_V1,
 	type SurfaceEntry,
-	TRUST_LINES_V1,
 } from './catalogs.js';
 // Phase 4's experiments (its 5.1, 5.3): the declaration, the gated surfaces and every gate a manifest declares.
 export {
@@ -69,6 +68,7 @@ export {
 	type SettingSectionV1,
 } from './settings.js';
 export { saysShellName } from './shell-name.js';
+export { TRUST_LINES_V1 } from './trust-lines.js';
 export {
 	type CandidateConnectorV1,
 	type DeploymentRead,
@@ -88,6 +88,7 @@ export {
 	type ManifestV2,
 	type ManifestV3,
 	type ManifestV4,
+	type ManifestV5,
 	type PackCommandParameterV1,
 	type PackCommandV1,
 	type PackDetailV1,

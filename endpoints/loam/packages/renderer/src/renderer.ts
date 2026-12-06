@@ -178,7 +178,8 @@ export function startRenderer(
 	let live = makeTree(root);
 	/** The tree operations apply to: the live one, or a resync's while its parts arrive. */
 	let tree = live;
-	let lastSeq = -1;
+	/** The last batch read in order: the first batch is `seq` 1, and each next is one more (D203). */
+	let lastSeq = 0;
 	let batchWindow = 0;
 	let batchCount = 0;
 	let refusalWindow = 0;
@@ -431,7 +432,9 @@ export function startRenderer(
 			const seq = (data as { seq?: unknown } | null)?.seq;
 			return refuseBatch('batch', Number.isSafeInteger(seq) ? (seq as number) : null);
 		}
-		if (batch.seq <= lastSeq) return refuseBatch('batch', batch.seq);
+		// A repeat, a fall and a gap are each out of order: refused whole, and the `seq` expected next is unchanged, so a
+		// stray post cannot move the SDK's stream (D203; a gap refused by the owner's decision of 2026-12-06).
+		if (batch.seq !== lastSeq + 1) return refuseBatch('batch', batch.seq);
 		lastSeq = batch.seq;
 		const second = Math.floor(now() / 1000);
 		if (second !== batchWindow) {

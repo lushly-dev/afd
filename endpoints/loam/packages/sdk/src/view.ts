@@ -4,21 +4,29 @@
  * use it, such as one built on `@modelcontextprotocol/ext-apps`, still works.
  */
 
-import type { CommandError, CommandResult } from '@lushly-dev/afd-core';
+import type { CommandResult } from '@lushly-dev/afd-core';
 import { failure } from '@lushly-dev/afd-core/result';
+import {
+	clientFor,
+	type HandlerCallParams,
+	mulberry32,
+	refusal,
+	resultOf,
+	storeFor,
+} from './handler-call.js';
 import {
 	type AppCallContextV1,
 	type AppDefinitionV1,
-	type AppStoreV1,
 	type DocumentChangeV1,
 	type DocumentRefV1,
 	type LoamClientV1,
 	type OverlayResultV1,
 	projectsOver,
-	type ScopeV1,
 	settingsOver,
 } from './index.js';
-import { createPeer, createPortPeer, RpcAborted, RpcFailure, type RpcPeer } from './rpc.js';
+import { createPeer, createPortPeer, RpcFailure, type RpcPeer } from './rpc.js';
+
+export { mulberry32 };
 
 /** The MCP Apps version a view and the shell speak. */
 const PROTOCOL_VERSION = '2026-01-26';
@@ -74,82 +82,6 @@ export interface ViewConnectionV1 {
 	reportDirty(dirty: boolean): void;
 	/** `dev.loam/editor-selection`, `{ selection }`: the selection in the type's binding, or null. */
 	reportSelection(selection: unknown): void;
-}
-
-interface ToolsCallResult {
-	content?: Array<{ type?: string; text?: string }>;
-	structuredContent?: unknown;
-}
-
-function isCommandResult(value: unknown): value is CommandResult {
-	return (
-		typeof value === 'object' &&
-		value !== null &&
-		typeof (value as CommandResult).success === 'boolean'
-	);
-}
-
-/** A host that refuses a call by JSON-RPC names the code in `data.code`, as the handler frame does. */
-function refusal(cause: RpcFailure): CommandError {
-	const data = cause.data as
-		| { code?: unknown; suggestion?: unknown; details?: unknown }
-		| undefined;
-	const details = data?.details;
-	return {
-		code: typeof data?.code === 'string' ? data.code : 'VIEW_CALL_REFUSED',
-		message: cause.message,
-		suggestion:
-			typeof data?.suggestion === 'string'
-				? data.suggestion
-				: 'The shell answers only commands of this app and the shell commands an app may call.',
-		...(typeof details === 'object' && details !== null && !Array.isArray(details)
-			? { details: details as Record<string, unknown> }
-			: {}),
-	};
-}
-
-function resultOf(answer: unknown): CommandResult {
-	const { structuredContent, content } = (answer ?? {}) as ToolsCallResult;
-	if (isCommandResult(structuredContent)) return structuredContent;
-	try {
-		const parsed: unknown = JSON.parse(content?.[0]?.text ?? '');
-		if (isCommandResult(parsed)) return parsed;
-	} catch {}
-	return failure({
-		code: 'VIEW_RESULT_INVALID',
-		message: 'The host answered a tool call with no CommandResult.',
-		suggestion: "Read the call's result in the host; this is not the view's fault.",
-	});
-}
-
-function clientFor(peer: RpcPeer, meta?: Record<string, unknown>): LoamClientV1 {
-	return {
-		async call<T>(
-			name: string,
-			input?: unknown,
-			options?: { signal?: AbortSignal; level?: 'workspace' }
-		) {
-			// `dev.loam/level` is the only scope a view names: the shell binds the rest (phase 2 specification, 3.2).
-			const held =
-				options?.level === 'workspace' ? { ...meta, 'dev.loam/level': 'workspace' } : meta;
-			const params = { name, arguments: input ?? {}, ...(held ? { _meta: held } : {}) };
-			try {
-				return resultOf(
-					await peer.request('tools/call', params, options?.signal)
-				) as CommandResult<T>;
-			} catch (cause) {
-				if (cause instanceof RpcFailure) return failure(refusal(cause));
-				if (cause instanceof RpcAborted) {
-					return failure({
-						code: 'CALL_ABORTED',
-						message: cause.message,
-						suggestion: 'Call again if the result is still wanted.',
-					});
-				}
-				throw cause;
-			}
-		},
-	};
 }
 
 /** Holds what arrives before anyone listens: a view may await something else first. */
@@ -299,55 +231,6 @@ export async function connectView(info?: {
 		// Wrapped, as JSON-RPC's params are an object, so a cleared selection arrives as null.
 		reportSelection: (selection) =>
 			peer.notify('dev.loam/editor-selection', { selection: selection ?? null }),
-	};
-}
-
-/** The frame's `context.random()`: deterministic from one value on the journal's tape. */
-export function mulberry32(seed: number): () => number {
-	let state = seed >>> 0;
-	return () => {
-		state = (state + 0x6d2b79f5) >>> 0;
-		let t = state;
-		t = Math.imul(t ^ (t >>> 15), t | 1);
-		t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-		return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-	};
-}
-
-interface HandlerCallParams {
-	callId: string;
-	command: string;
-	input: unknown;
-	context: {
-		traceId: string;
-		now?: number;
-		randomSeed?: number;
-		config: Readonly<Record<string, unknown>>;
-		grants: string[];
-		/** The call's effective scope (phase 2 specification, 3.2). */
-		scope?: ScopeV1;
-	};
-}
-
-function storeFor(peer: RpcPeer, callId: string): AppStoreV1 {
-	const store = (op: string, rest: Record<string, unknown>): Promise<unknown> =>
-		peer.request('dev.loam/store', { callId, op, ...rest });
-	return {
-		async get<T>(key: string) {
-			return (await store('get', { key })) as T | undefined;
-		},
-		async put(key, value) {
-			await store('put', { key, value });
-		},
-		async delete(key) {
-			await store('delete', { key });
-		},
-		async list(prefix) {
-			return (await store('list', prefix === undefined ? {} : { prefix })) as Array<{
-				key: string;
-				value: unknown;
-			}>;
-		},
 	};
 }
 
