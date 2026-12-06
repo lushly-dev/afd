@@ -139,7 +139,8 @@ condition stops holding: `it.skipIf(...)`, `it.runIf(...)` and Playwright's bare
 itself (imports, declares or takes it as a parameter: Playwright has no globals) and does not import `vitest` or
 `node:test` without Playwright. Its second argument is a reason unless it names a body: a
 member reference (`test.skip(c.title, c.run)`), or a name the file declares as a function,
-imports or binds by destructuring (`for (const { title, run } of cases)`), declares a skipped
+imports, or binds by destructuring where the skip can see it (`for (const { title, run } of cases)`, a
+whole destructured parameter of the enclosing function), declares a skipped
 test, so a reason held in a member (`reasons.mobile`) must be a literal or a plain name. A condition that always holds (`true`, `!0`) counts as none,
 and a condition covers only itself, so `it.runIf(key).only(...)` still fails. Any called
 `.skip(...)` on `it`, `describe`, `suite`, `bench` or a chained form (`test.describe.skip`),

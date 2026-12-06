@@ -211,7 +211,8 @@ function maskCode(text, { jsx = false } = {}) {
 				regexMayFollow() &&
 				JSX_START.test(text.slice(i, i + 2)) &&
 				!failedElements.has(i) &&
-				!TYPE_POSITION.test(text.slice(Math.max(0, i - 300), i))
+				!TYPE_POSITION.test(out.slice(Math.max(0, i - 300), i).join('')) &&
+				!annotatesType(i)
 			) {
 				const start = i;
 				const savedUnterminated = unterminated;
@@ -253,6 +254,52 @@ function maskCode(text, { jsx = false } = {}) {
 				if (!/\s/.test(c)) previous = /[\w$)\]]/.test(c) ? 'x' : c;
 				i++;
 			}
+		}
+		return false;
+	}
+
+	/**
+	 * Whether the `<` at `at` follows a `:` that annotates a type, where it opens type parameters:
+	 * in a parameter list (`function g(cb: <R>(r: R) => R)`) or in an interface, class or type
+	 * alias body (`interface I { map: <R>(r: R) => R }`). In parentheses the `:` is a ternary's
+	 * only after a `?` at the same depth (`(c ? a : <B />)`); an object literal's `{ a: <b /> }`
+	 * and a ternary outside parentheses stay JSX. Reads the code masked so far, so strings and
+	 * comments are already blank (#4254).
+	 */
+	function annotatesType(at) {
+		let k = at - 1;
+		while (k >= 0 && /\s/.test(out[k])) k--;
+		if (out[k] !== ':' || out[k - 1] === ':') return false;
+		let depth = 0;
+		// Within the `:`'s own member or parameter: a ternary's `?`, or an initializer's `=`.
+		let expression = false;
+		let own = true;
+		let angles = 0;
+		for (let j = k - 1; j >= 0 && j >= at - TYPE_LOOKBACK; j--) {
+			const c = out[j];
+			if (c === ')' || c === ']' || c === '}') depth++;
+			else if (c === '(' || c === '[' || c === '{') {
+				if (depth > 0) {
+					depth--;
+					continue;
+				}
+				// A `>` left unpaired was a comparison (`(c ? d > e : <p>...)`).
+				if (expression || angles > 0 || c === '[') return false;
+				if (c === '(') return true;
+				return TYPE_BODY.test(out.slice(Math.max(0, j - 300), j).join(''));
+			} else if (depth > 0 || !own) continue;
+			// A ternary's `?`, not `?.`, `??` or an optional member's `x?:`, even between angles.
+			else if (c === '?' && !/[.?:]/.test(out[j + 1]) && out[j - 1] !== '?') expression = true;
+			// A type parameter list (`m<T = string>(x: T): <U>...`): its `=` is a default and its
+			// `,` separates parameters, not members.
+			else if (c === '>' && out[j - 1] !== '=' && out[j + 1] !== '=') angles++;
+			else if (c === '<' && angles > 0) angles--;
+			else if (angles > 0) continue;
+			// An earlier parameter or member (`(a = c ? x : y, cb: <T>...)`, `{ id: string; map: <T>...`).
+			else if (c === ',' || c === ';') own = false;
+			// An initializer's `=`, not `==`, `=>`, `<=` or `>=`.
+			else if (c === '=' && !/[=>]/.test(out[j + 1]) && !/[=!<>]/.test(out[j - 1]))
+				expression = true;
 		}
 		return false;
 	}
@@ -415,9 +462,24 @@ const JSX_START = /^<[\s\p{L}_$>]/u;
 // exhaust the stack.
 const JSX_DEPTH = 256;
 // Code before a `<` that puts it in a type, where it opens type parameters and never JSX:
-// `type F = <T>(x: T) => T`, `const f: <T>(x: T) => T = ...`.
-const TYPE_POSITION =
-	/(?:(?:^|[;{}\n]|\bexport\s|\bdeclare\s)\s*type\s+[\w$]+\s*(?:<[^;]*?>)?\s*=|(?<![\w$.])(?:const|let|var)\s+[\w$]+\s*:)\s*$/;
+// `type F = <T>(x: T) => T`, `const f: <T>(x: T) => T = ...`. An alias's own type parameters
+// are a balanced group, nested up to nine deep, so one cannot reach across lines to a later `<`;
+// deeper ones are read on one line (#4254). It is read in masked code, so a `<` or `;` in a
+// comment or string cannot unbalance it.
+// Disjoint alternatives (`=>`, a lone `=`, anything else), so a run of arrows cannot backtrack.
+const TYPE_PARAMETERS = Array.from({ length: 8 }).reduce(
+	(inner) => `<(?:=>|=(?!>)|[^<>;=]|${inner})*>`,
+	'<(?:=>|=(?!>)|[^<>;=])*>'
+);
+const TYPE_POSITION = new RegExp(
+	`(?:(?:^|[;{}\\n]|\\bexport\\s|\\bdeclare\\s)\\s*type\\s+[\\w$]+\\s*(?:${TYPE_PARAMETERS}|<[^;\\n]*?>)?\\s*=|(?<![\\w$.])(?:const|let|var)\\s+[\\w$]+\\s*:)\\s*$`
+);
+
+// How far back `annotatesType` looks for the bracket a `:` sits in.
+const TYPE_LOOKBACK = 4000;
+// Code before a `{` that opens a type's body, where a member's `:` annotates a type.
+const TYPE_BODY =
+	/(?:(?<![\w$.])interface\s+[\w$]+[^{};()]*|(?<![\w$.])class\b(?!\s*:)[^{};=()]*|(?<![\w$.])type\s+[\w$]+\s*(?:<[^;{}]*>)?\s*=\s*)$/;
 
 /** The trimmed top-level arguments of the call whose `(` is at `open` in masked code. */
 function callArguments(code, open) {
@@ -502,23 +564,24 @@ const NEVER = /^\(*\s*(false|0|!1|!true|null|undefined)\s*\)*$/;
  * Whether Playwright's `test.skip(a, b)` / `test.fixme(a, b)` skips unconditionally: a call with
  * no condition, a title, a condition that always holds, or a body (see `namesBody`).
  */
-function unconditionalSkip(args, code) {
+function unconditionalSkip(args, code, at) {
 	if (args.length === 0) return true;
 	if (/^['"`]/.test(args[0])) return true; // a title: `it.skip('title', fn)`
 	if (ALWAYS.test(args[0])) return true; // a condition that always holds
 	// A variable title still declares a test when a function follows.
 	if (args.slice(1).some((arg) => /=>|^(async\s+)?function\b/.test(arg))) return true;
-	return args.length >= 2 && namesBody(args[1], code);
+	return args.length >= 2 && namesBody(args[1], code, at);
 }
 
 /**
  * Whether the second argument of `test.skip(a, b)` names a test body rather than a reason: a
  * member reference (`test.skip(c.title, c.run)`), or a name masked `code` declares as a function,
- * imports, or binds by destructuring (`for (const { title, run } of cases)`). Any other name, a
+ * imports, or binds by destructuring in a scope that holds the skip at `at`
+ * (`for (const { title, run } of cases)`). Any other name, a
  * plain parameter or a value a call returns, reads as a reason, so a body passed under such a
  * name is missed.
  */
-function namesBody(arg, code) {
+function namesBody(arg, code, at) {
 	if (/^[A-Za-z_$][\w$]*(?:\s*\??\.\s*[A-Za-z_$][\w$]*)+$/.test(arg)) return true;
 	if (!/^[A-Za-z_$][\w$]*$/.test(arg)) return false;
 	const name = arg.replaceAll('$', '\\$');
@@ -530,42 +593,153 @@ function namesBody(arg, code) {
 		`(?<![\\w$.])(?:(?:async\\s+)?function\\b\\s*\\*?\\s*${name}(?![\\w$])|(?:const|let|var)\\s+${name}\\s*${annotation}=(?![=>])\\s*(?:async\\b\\s*)?(?:function\\b|${params}\\s*${annotation}=>|[A-Za-z_$][\\w$]*\\s*=>))`
 	);
 	if (declaresFunction.test(code)) return true;
-	return importedNames(code).has(arg) || destructuredNames(code).has(arg);
+	if (importedNames(code).has(arg)) return true;
+	return (destructuredBindings(code).get(arg) ?? []).some(({ from, to }) => from <= at && at <= to);
 }
 
 /**
- * The names masked `code` binds by destructuring, at a binding site only: a declaration or loop
- * variable (`const { run } = c`, `for (const { title, run } of cases)`) or a pattern anywhere in
- * a parameter list (`({ title, run }) =>`, `function f(t, { run }) {`, `define({ run }) {`). An
- * object or array literal passed as an argument binds nothing. Scope is not read: a name
- * destructured anywhere in the file counts.
+ * For each `(`, `[` and `{` in masked `code`, the offset of its match, and for each offset the
+ * innermost bracket open there (-1 at the top level). Null when the brackets do not balance, so
+ * no scope is read from a misplaced one.
  */
-function destructuredNames(code) {
-	const names = new Set();
+function bracketMap(code) {
+	const close = new Int32Array(code.length).fill(-1);
+	const parent = new Int32Array(code.length).fill(-1);
+	const stack = [];
+	const pairs = { ')': '(', ']': '[', '}': '{' };
+	for (let i = 0; i < code.length; i++) {
+		parent[i] = stack.length ? stack[stack.length - 1] : -1;
+		const c = code[i];
+		if (c === '(' || c === '[' || c === '{') stack.push(i);
+		else if (pairs[c]) {
+			if (!stack.length || code[stack[stack.length - 1]] !== pairs[c]) return null;
+			close[stack.pop()] = i;
+		}
+	}
+	return stack.length ? null : { close, parent };
+}
+
+/** The whole-parameter patterns of a parameter list: `{ a }` in `(t, { a } = {})`, not a default. */
+function parameterPatterns(list) {
+	const params = [];
+	let depth = 0;
+	// Type arguments (`Map<K, V>`): a `<` right after a name, closed by the next `>`.
+	let angles = 0;
+	let from = 0;
+	for (let i = 0; i <= list.length; i++) {
+		const c = list[i];
+		if (c === '=' && list[i + 1] === '>') i++;
+		else if (c === '(' || c === '[' || c === '{') depth++;
+		else if (c === ')' || c === ']' || c === '}') depth--;
+		else if (c === '<' && /[\w$]/.test(list[i - 1] ?? '')) angles++;
+		else if (c === '>' && angles > 0) angles--;
+		else if ((c === ',' && depth === 0 && angles === 0) || i === list.length) {
+			params.push(
+				list
+					.slice(from, i)
+					.trim()
+					.replace(/^\.\.\./, '')
+			);
+			from = i + 1;
+		}
+	}
 	const patterns = [];
-	for (const match of code.matchAll(
-		/(?<![\w$.])(?:const|let|var)\s*([{[][^;]{0,400}?[}\]])\s*(?:=(?![=>])|of\b|in\b)/g
-	))
-		patterns.push(match[1]);
-	// Parameter lists: an arrow's, a function's, and a method's (`define({ run }) {`); every
-	// pattern in the list counts, not only the first.
-	const lists = [
-		/\(([^()]{0,600})\)\s*(?::[^=;{}()]{0,200})?=>/g,
-		/(?<![\w$.])function\b[^(]{0,200}\(([^()]{0,600})\)/g,
-		/(?<![\w$.])(?!(?:if|for|while|switch|catch|with|return)\b)[A-Za-z_$][\w$]*\s*\(([^()]{0,600})\)\s*(?::[^=;{}()]{0,200})?\{/g,
-	];
-	for (const list of lists)
-		for (const match of code.matchAll(list))
-			for (const pattern of match[1].matchAll(/[{[](?:[^{}[\]]|[{[][^{}[\]]*[}\]]){0,400}[}\]]/g))
-				patterns.push(pattern[0]);
-	for (const pattern of patterns)
+	for (const param of params) {
+		if (!/^[{[]/.test(param)) continue;
+		let level = 0;
+		for (let i = 0; i < param.length; i++) {
+			if (param[i] === '{' || param[i] === '[') level++;
+			else if ((param[i] === '}' || param[i] === ']') && --level === 0) {
+				patterns.push(param.slice(0, i + 1));
+				break;
+			}
+		}
+	}
+	return patterns;
+}
+
+// A method's name may follow these, as in `static async run({ a }) {`.
+const MEMBER_MODIFIERS =
+	/(?:\b(?:async|static|get|set|public|private|protected|readonly|override)\s+|\*\s*)*$/;
+
+/** Whether the name at `at` stands where a class or object member starts. */
+function memberPosition(code, at) {
+	let k = at - MEMBER_MODIFIERS.exec(code.slice(Math.max(0, at - 80), at))[0].length - 1;
+	let newline = false;
+	for (; k >= 0 && /\s/.test(code[k]); k--) if (code[k] === '\n') newline = true;
+	if (k < 0 || /[{,;}]/.test(code[k])) return true;
+	// A member on its own line after a property without a semicolon, not a continued expression.
+	return (
+		newline &&
+		/[\w$)\]'"`]/.test(code[k]) &&
+		!/\b(?:case|return|await|yield|typeof)$/.test(code.slice(Math.max(0, k - 8), k + 1))
+	);
+}
+
+const bindingsCache = { code: null, bindings: null };
+
+/**
+ * The names masked `code` binds by destructuring, each with the span where it may be in scope
+ * (`name -> [{ from, to }]`), at a binding site only: a declaration or loop variable
+ * (`const { run } = c`, `for (const { title, run } of cases)`), or a whole parameter
+ * (`({ title, run }) =>`, `function f(t, { run }) {`, a member's `define({ run }) {`). A literal
+ * passed as an argument, a default value or an annotation binds nothing. A span errs wide, since
+ * a name read out of scope only reports a skip that is not one, while one missed hides a skip: a
+ * `const` or `let` covers its whole block (a function above it may run later), a loop variable
+ * the block holding the loop, a `var` the file, and a parameter its function's block, or the
+ * block holding the function when the body is an expression or follows a return annotation.
+ * Brackets that do not balance make every span the file. Computed once per file (#4254).
+ */
+function destructuredBindings(code) {
+	if (bindingsCache.code === code) return bindingsCache.bindings;
+	const map = bracketMap(code);
+	const block = (open) => {
+		if (!map) return [0, code.length];
+		let k = open;
+		while (k !== -1 && code[k] !== '{') k = map.parent[k];
+		return k === -1 ? [0, code.length] : [k, map.close[k]];
+	};
+	const bindings = new Map();
+	const bind = (pattern, [from, to]) => {
 		for (const spec of pattern.replace(/[{}[\]]/g, ',').split(',')) {
 			const local = /^(?:\.\.\.)?(?:[\w$]+\s*:\s*)?([A-Za-z_$][\w$]*)\s*(?:=.*)?$/s.exec(
 				spec.trim()
 			);
-			if (local) names.add(local[1]);
+			if (!local) continue;
+			if (!bindings.has(local[1])) bindings.set(local[1], []);
+			bindings.get(local[1]).push({ from, to });
 		}
-	return names;
+	};
+	for (const match of code.matchAll(
+		/(?<![\w$.])(const|let|var)\s*([{[][^;]{0,400}?[}\]])\s*(?:=(?![=>])|of\b|in\b)/g
+	))
+		bind(
+			match[2],
+			match[1] === 'var' ? [0, code.length] : block(map ? map.parent[match.index] : -1)
+		);
+	// Parameter lists: an arrow's, a function's, and a member's (with its type parameters).
+	const lists = [
+		/\(([^()]{0,600})\)\s*(?::[^=;{}()]{0,200})?=>/dg,
+		/(?<![\w$.])function\b[^(]{0,200}\(([^()]{0,600})\)/dg,
+		/(?<![\w$.#])(?!(?:if|for|while|switch|catch|with|return|function)\b)#?[A-Za-z_$][\w$]*\s*(?:<(?:[^<>()]|<[^<>()]*>){0,200}>\s*)?\(([^()]{0,600})\)\s*(?::[^=;{}()]{0,200})?\{/dg,
+	];
+	lists.forEach((list, kind) => {
+		for (const match of code.matchAll(list)) {
+			if (kind === 2 && !memberPosition(code, match.index)) continue;
+			const patterns = parameterPatterns(match[1]);
+			if (patterns.length === 0) continue;
+			const open = match.indices[1][0] - 1;
+			// Only a block right after the list (`) {` or `) => {`) is surely the function's own.
+			const rest = map ? code.slice(match.indices[1][1] + 1).match(/^\s*(?:=>\s*)?\{/) : null;
+			const span = rest
+				? [open, map.close[match.indices[1][1] + rest[0].length]]
+				: block(map ? map.parent[open] : -1);
+			for (const pattern of patterns) bind(pattern, span);
+		}
+	});
+	bindingsCache.code = code;
+	bindingsCache.bindings = bindings;
+	return bindings;
 }
 
 /** The local names masked `code` imports or requires into a destructuring declaration. */
@@ -784,7 +958,8 @@ export function findSuppressions(text, { jsx = true } = {}) {
 			const conditionalForm = root === 'test' && members.length === 1 && playwrightTest;
 			if (
 				call &&
-				(!conditionalForm || unconditionalSkip(callArguments(code, end + call[0].length - 1), code))
+				(!conditionalForm ||
+					unconditionalSkip(callArguments(code, end + call[0].length - 1), code, at))
 			)
 				found.push({ line, kind });
 		});
