@@ -52,10 +52,22 @@ branch, and installs straight after staging.
 
 ## Check it
 
+The owner route's token comes from the owner's password manager for this one call, never
+from a file kept on the machine ([Callers and tokens](#callers-and-tokens)). The client reads
+only a regular file, so it goes in a private one, which the subshell removes however it ends. An
+agent gets that file from the owner through T3 Code's secret request with file delivery, and
+removes it once the call is done.
+
 ```bash
-export FACTORY_GATEWAY_ROUTE=owner
-export FACTORY_GATEWAY_TOKEN_FILE=~/.config/factory-gateway/owner.token
-uv run --frozen --project endpoints/botcore/plugins/botcore-factory factory-gateway call gateway-status
+(
+  umask 077
+  TOKEN_FILE=$(mktemp "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/gateway-token.XXXXXX")
+  trap 'rm -f "$TOKEN_FILE"' EXIT
+  trap 'exit 1' INT TERM HUP
+  read -rsp 'Owner token: ' token && printf '%s' "$token" > "$TOKEN_FILE"; unset token; echo
+  FACTORY_GATEWAY_ROUTE=owner FACTORY_GATEWAY_TOKEN_FILE=$TOKEN_FILE \
+    uv run --frozen --project endpoints/botcore/plugins/botcore-factory factory-gateway call gateway-status
+)
 ```
 
 A healthy answer has `success: true`, `identity` `lushly-factory-gateway[bot]`, both repositories,
@@ -66,9 +78,12 @@ checkout, the same call
 is one request:
 
 ```bash
-printf 'Authorization: Bearer %s\n' "$(cat ~/.config/factory-gateway/owner.token)" |
-  curl -s -H @- -H 'Content-Type: application/json' -d '{"command":"gateway-status"}' \
-    "$FACTORY_GATEWAY_URL/owner/call"
+(
+  read -rsp 'Owner token: ' token; echo
+  printf 'Authorization: Bearer %s\n' "$token" |
+    curl -s -H @- -H 'Content-Type: application/json' -d '{"command":"gateway-status"}' \
+      "$FACTORY_GATEWAY_URL/owner/call"
+)
 ```
 
 The header goes in on standard input so the token is never an argument another process can
@@ -163,8 +178,19 @@ nothing more, but it takes nothing away either: while the lane runs as the owner
 that code can also read the owner's gateway token and `gh` sign-in. Only a separate OS user
 for the lane (G4) closes that. The gateway keeps a digest of each token, never the token.
 
-The owner's token was written at install to `~/.config/factory-gateway/owner.token` on the gateway
-host, mode 0600. Issue any other token there, straight into a file only its user can read, so it
+**The owner's token is kept in the owner's password manager**, never in a file on any machine
+(the owner's decision on [#4169](https://github.com/lushly-dev/afd/issues/4169)). Agents on a
+gateway or lane host run as the owner's account and can read any file it can. No install or
+import issues one, since its output may be an agent's: each says which owner tokens the data
+holds. The owner issues the first, or replaces them, from a terminal of their own that no agent
+records, as below; the token is shown there once and the screen cleared when Enter is pressed,
+and one not acknowledged with Enter is revoked. An agent that needs the owner
+route asks the owner for the token for that one command (in T3 Code, the secret request with
+file delivery), passes the file it gets as `FACTORY_GATEWAY_TOKEN_FILE` and never keeps it.
+`lane-host-probe` lists any `~/.config/factory-gateway/owner.token` or `owner.token.*` among what
+the machine lacks, so a machine holding one is not ready to host the lane.
+
+Issue every other token on the gateway host, straight into a file only its user can read, so it
 is never printed. The commands below name the service account, the release's tools and the data
 by three variables; set them for the host first:
 
@@ -176,6 +202,7 @@ SVC=factorygw GW=/opt/factory-gateway/app/venv/bin DATA=/var/lib/factory-gateway
 ```
 
 ```bash
+(umask 077; mkdir -p ~/.config/factory-gateway)
 sudo -u $SVC $GW/factory-gateway-admin token issue \
   --data $DATA --route lane --kind service --actor "lane@$(hostname -s)" \
   --label "the lane on $(hostname -s)" |
@@ -208,6 +235,20 @@ sudo -u $SVC $GW/factory-gateway-admin token revoke --data $DATA <token id>
 A revoked token is refused from the gateway's next call; no restart is needed for a new or a
 revoked token. To rotate one, issue its replacement into a new file as above, move that file
 over the caller's, then revoke the old token by the id `token list` shows for its label.
+
+The owner's token, from your own terminal on the gateway host. `--issue` issues the first one
+and refuses while any owner token is active. `--rotate` issues a new one, and once you press
+Enter revokes every other active owner token, those another host's data brought along included.
+Either shows the new token once: save it in your password manager before you press Enter. Then
+[check it](#check-it) with the new token. A host whose sudoers sets `log_output` or
+`log_ttyout` keeps what `sudo` shows in its I/O log: run these with it off for the call, or
+rotate the token once it is. Without a flag, `token owner` only lists the active
+owner tokens' ids.
+
+```bash
+sudo -u $SVC $GW/factory-gateway-admin token owner --data $DATA --issue --label "owner on $(hostname -s)"
+sudo -u $SVC $GW/factory-gateway-admin token owner --data $DATA --rotate --label "owner on $(hostname -s)"
+```
 
 ## Enable MCP on a machine
 
@@ -463,7 +504,8 @@ sudo bash "$STAGE/install-linux.sh" "$STAGE"   # Linux
 
 The script installs what is staged and keeps the rest: with no key file passed and no
 `gateway.json` staged, the installed key and configuration stay. It always keeps `data` (state,
-journal, tokens, mirrors) and the owner's token. Then [check it](#check-it).
+journal, tokens, mirrors), and issues no owner token and writes none to a file. Then
+[check it](#check-it).
 
 It builds the new code in a release of its own. That code then checks the configuration it will
 read (the staged `gateway.json`, or the installed one when none is staged) and a key file
@@ -472,7 +514,9 @@ the placeholders `LISTEN_ADDRESS` and `LISTEN_PORT`, which the new code replaces
 `etc/listen` says; with none staged, the installed one must bind what `etc/listen` says. The
 script refuses an `etc/listen` that is missing, a link, not root's, writable by anyone else (by
 its mode or an access control list, which `chmod -N` clears), or not one line `<address>
-<port>` with a loopback or tailnet address. The owner's token is issued if there is none. If
+<port>` with a loopback or tailnet address. It lists the data's active owner tokens and issues
+none; a gateway with none gets its first from `token owner --issue`
+([Callers and tokens](#callers-and-tokens)). If
 the build fails (it downloads Python packages) or a check does, the script removes the new
 release and ends with the old code still running; a first install has by then created the
 account and the directories. One install runs at a time: a run that finds `.install.lock` held
@@ -485,9 +529,9 @@ access control list there. The account check refuses a `factorygw` that has a lo
 home directory, is in other groups or has a password that is not locked, is not a system
 account, shares its user or group ID, or has other members in its group. With no key file
 passed, the installed `app.pem` must already be `factorygw`'s at mode 600 or 400, as the gateway
-needs, or the run ends before the stop. An `owner.token` that this
-gateway's tokens do not open (one copied from the Mac, say) is kept as `owner.token.prev` and
-a new one issued. The build compiles the release's bytecode, since the sandboxed service
+needs, or the run ends before the stop. Any `owner.token` or `owner.token.*` that an earlier
+install left in `~/.config/factory-gateway` is named, never read or removed: save the token in
+your password manager, then delete the files. The build compiles the release's bytecode, since the sandboxed service
 cannot write in it.
 
 Only then does it stop the daemon, switch `app` to the new release, install what was staged
@@ -615,11 +659,12 @@ configuration change. A Linux install has had `etc/listen` from its first run.
    ```
 
    The script creates the account, builds the code, checks the configuration, the key and
-   the service definition, has the owner's account write the owner's token, then installs them
+   the service definition, then installs them
    and starts the service. Its first start fetches each repository's history before it
    answers. It refuses
    to go on if another account holds the service's ID or sits in its group. Delete the
-   downloaded key afterwards.
+   downloaded key afterwards, then issue the owner's token from your own terminal with
+   `token owner --issue` ([Callers and tokens](#callers-and-tokens)).
 
 ## Replace the App's key
 
@@ -669,7 +714,9 @@ on the machine its heading names, from an AFD checkout where it stages.
    ```
 
    It starts a second gateway with empty data, which fetches the mirrors from GitHub and
-   answers. [Check it](#check-it) on the Linux host with the owner's token it wrote and
+   answers. Issue it an owner token from your own terminal (`token owner --issue`,
+   [Callers and tokens](#callers-and-tokens)), then [check it](#check-it) on the Linux host
+   with that token and
    `FACTORY_GATEWAY_URL` set to the Linux address: `gateway-status` as
    `lushly-factory-gateway[bot]` proves the key, the App, the unit and the address. No caller
    knows that address or holds a token for it yet. Delete the downloaded key, then keep the new
@@ -711,9 +758,12 @@ on the machine its heading names, from an AFD checkout where it stages.
    alone, so none of the Mac's git configuration (`core.ignorecase` among it), hooks or
    alternates comes with it. Then it stops the service, keeps this host's data as
    `/var/lib/factory-gateway.before-import-<time>`, moves the new data into place owned by
-   `factorygw`, and enables and starts the service. The owner's token on this host is issued
-   again when the imported tokens do not open it; the one it replaces is kept as
-   `owner.token.before-import-<time>`.
+   `factorygw`, and enables and starts the service. The Mac's owner token opens the imported
+   data, so none is issued and no file is written. The token you issued in step 4 opened only
+   the data the import replaced: delete it from your password manager, and keep the Mac's,
+   which opens the gateway now. Run it on the Linux host's `/opt/factory-gateway` release from
+   this change on: an older one has no `token owner`, which the script refuses before it
+   changes anything.
 9. **Linux host: check it**, then run step 5's `claim-list` calls against the Linux address:
    they list the same claims. `gateway-audit` shows the Mac's writes before the move.
 10. **Repoint the callers.** Every place in
@@ -840,6 +890,7 @@ merge queue remains the only writer to `main`.
 |---|---|---|
 | `GATEWAY_UNAVAILABLE`, or the connection is refused | The daemon is down, or Tailscale is, on either machine | `launchctl print` and the log on the gateway host (`systemctl status factory-gateway` and `journalctl -u factory-gateway` on Linux); the Tailscale app, or `tailscale status`, on both |
 | `UNAUTHORIZED` (HTTP 401) | No token, or one that was revoked or never issued here | Check the token file; issue a new token |
+| `lane-host-probe` lists "the owner token off disk (`~/.config/factory-gateway/owner.token` holds one)" | An install or import from before [#4175](https://github.com/lushly-dev/afd/issues/4175) wrote the owner's token there, or someone saved it there | Save the token in your password manager, delete each file it names, then probe again. If an agent may have read the file, [rotate the token](#callers-and-tokens) |
 | `FORBIDDEN`: "This token opens /cell, not /lane" | A token used on another route | Use the token's own route, or issue one for the route |
 | `GITHUB_UNAVAILABLE` | GitHub did not answer, or one of the App's rate limits is spent | Retry when the answer says `retryable`; an `issue-create` or `issue-comment` without a `dedupe_key` says not to, because GitHub may have made it, so look for it first. `gateway-status` shows both GitHub's REST (`rateLimit`) and GraphQL (`rateLimit.graphql`) budgets and when each resets |
 | `GITHUB_REFUSED` | GitHub refused the write; the message is GitHub's own | Fix what it names: a permission the App lacks, a rule on the branch |
@@ -871,7 +922,7 @@ sudo rm /Library/LaunchDaemons/dev.lushly.factory-gateway.plist
 sudo rm -rf /Library/FactoryGateway          # the journal, state and tokens go with it
 sudo dscl . -delete /Users/_factorygw
 sudo dscl . -delete /Groups/_factorygw
-rm -rf ~/.config/factory-gateway             # the owner's token and any issued beside it
+rm -rf ~/.config/factory-gateway             # tokens issued beside the gateway
 ```
 
 On Linux:
@@ -885,9 +936,11 @@ sudo rm -rf /opt/factory-gateway /var/lib/factory-gateway /etc/factory-gateway
 sudo rm -rf /var/lib/factory-gateway.before-import-* /var/lib/factory-gateway.import.*
 sudo userdel factorygw
 ! getent group factorygw >/dev/null || sudo groupdel factorygw
-rm -f ~/.config/factory-gateway/owner.token  # keep the lane's tokens if it still runs here
+rm -f ~/.config/factory-gateway/owner.token*  # copies an older install left; keep the lane's tokens
 ```
 
-Then delete the App's key under Credentials, then Key pairs, and uninstall the App if nothing
-else uses it. Tokens copied to other machines open nothing once the gateway is gone; delete
+Then delete the owner's token from your password manager, unless another gateway's data still
+holds it (after [a move](#move-the-gateway-to-the-linux-host) the Mac's token opens the Linux
+gateway: keep it). Delete the App's key under Credentials, then Key pairs, and uninstall the App
+if nothing else uses it. Tokens copied to other machines open nothing once the gateway is gone; delete
 them there too.

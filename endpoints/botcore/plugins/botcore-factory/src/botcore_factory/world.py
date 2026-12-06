@@ -772,6 +772,13 @@ class Machine(Protocol):
         """Whether this user can create symlinks (Windows needs Developer Mode)."""
         ...
 
+    def owner_token_files(self) -> list[str]:
+        """Files in ``~/.config/factory-gateway`` that hold, or once held, the gateway owner's
+        token (``owner.token`` and its copies ``owner.token.*``), as ``~/...`` names, sorted;
+        the directory itself when it cannot be listed. The owner keeps that token in a password
+        manager, never on a host (#4169)."""
+        ...
+
     def tool_version(self, tool: str, path: Sequence[str] = ()) -> str | None:
         """The installed version of ``tool`` (node, pnpm, ...), or None when it is missing.
         ``path`` (directories) is searched before ``PATH`` and put first on the ``PATH`` the

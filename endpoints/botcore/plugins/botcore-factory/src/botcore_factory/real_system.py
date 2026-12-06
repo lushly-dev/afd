@@ -33,6 +33,10 @@ from botcore_factory.real_run import Run, make_runner, path_env, resolve_program
 from botcore_factory.world import TAIL_LINES, Clock, Completed, Plan, WorldError, nvmrc_version
 
 GIB = 1024**3
+#: The gateway owner's token file, as the gateway's installs wrote it before #4175.
+OWNER_TOKEN_FILE = "owner.token"
+#: Where it was written, as readiness records name it (never the home directory's own path).
+OWNER_TOKEN_DIRECTORY = "~/.config/factory-gateway"
 _VERSION = re.compile(r"\d+\.\d+\.\d+")
 
 
@@ -125,6 +129,23 @@ class LocalMachine:
             return disk_warnings()
         except (OSError, ValueError):
             return []
+
+    def owner_token_files(self) -> list[str]:
+        """Named, never read: ``owner.token`` and ``owner.token.*`` under
+        ``~/.config/factory-gateway``. No directory holds none; one that cannot be listed is
+        named itself, since a file in it could still be opened by its known name."""
+        directory = Path.home() / ".config" / "factory-gateway"
+        try:
+            names = [entry.name for entry in directory.iterdir()]
+        except FileNotFoundError:
+            return []
+        except OSError:
+            return [OWNER_TOKEN_DIRECTORY]
+        return sorted(
+            f"~/.config/factory-gateway/{name}"
+            for name in names
+            if name == OWNER_TOKEN_FILE or name.startswith(f"{OWNER_TOKEN_FILE}.")
+        )
 
     def symlinks(self) -> bool:
         """Try one: Windows refuses without Developer Mode (or elevation)."""

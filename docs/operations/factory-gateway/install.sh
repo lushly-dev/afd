@@ -5,11 +5,11 @@
 # The staging dir (the runbook's "Update the code") holds src.tar, src.rev and uv, and may hold
 # gateway.json and the launch daemon's plist; a first install needs both. Pass the key file on
 # the first install and when replacing the key. Whatever is not staged or passed stays as
-# installed, and so do data/ (state, journal, tokens, mirrors) and the owner's token.
+# installed, and so do data/ (state, journal, tokens, mirrors).
 #
 # The new code is built in a release of its own beside the running one, while the old code keeps
 # serving. It checks the configuration it will read, a key passed to it and a staged plist, and
-# the owner's token is issued if there is none. Only then does the daemon stop, `app` switch to
+# the data's owner tokens are reported (none is issued). Only then does the daemon stop, `app` switch to
 # the new release and the daemon start again. A failed build or check removes the new release
 # and leaves the running gateway as it was. The last release that answered is kept, so going
 # back is a switch.
@@ -42,6 +42,18 @@ OWNER_USER=${SUDO_USER:?run this with sudo}
 OWNER_HOME=$(dscl . -read "/Users/$OWNER_USER" NFSHomeDirectory | sed 's/^NFSHomeDirectory: //')
 [ -d "$OWNER_HOME" ] || { echo "No home directory found for $OWNER_USER" >&2; exit 2; }
 as_owner() { sudo -u "$OWNER_USER" "$@"; }
+# Names the files an earlier install or import left holding the owner's token, without reading
+# or removing them: the owner deletes them once the token is in a password manager (#4169).
+stray_owner_tokens() {
+  local found
+  found=$(as_owner find "$OWNER_HOME/.config/factory-gateway" -maxdepth 1 \
+    \( -name owner.token -o -name 'owner.token.*' \) 2>/dev/null | sort || true)
+  [ -z "$found" ] || {
+    echo "   These files hold an owner token on this host. Keep the token in your password" \
+      "manager, then delete them:" >&2
+    printf '%s\n' "$found" | sed 's/^/     /' >&2
+  }
+}
 
 running_revision() { cat $ROOT/app/REVISION 2>/dev/null || echo "no release"; }
 # Starts the daemon whether launchd still holds it or not: kickstart needs it loaded.
@@ -300,18 +312,12 @@ for key, want in (("Label", sys.argv[2]), ("UserName", sys.argv[3]), ("GroupName
 PYEOF
 echo "   the launch daemon parses; the daemon will answer at $URL"
 
-echo "5. The owner's token, written by $OWNER_USER, never by root"
-OWNER_DIR=$OWNER_HOME/.config/factory-gateway
-as_owner sh -c 'umask 077; mkdir -p "$1" && chmod 700 "$1"' _ "$OWNER_DIR"
-if as_owner test -s "$OWNER_DIR/owner.token"; then
-  echo "   kept $OWNER_DIR/owner.token"
-else
-  sudo -u $SVC "$REL/venv/bin/factory-gateway-admin" token issue \
-    --data $ROOT/data --route owner --kind human --actor owner --label "owner on $(hostname -s)" |
-    $PY -I -c 'import json,sys; print(json.load(sys.stdin)["token"], end="")' |
-    as_owner sh -c 'umask 077; cat > "$1"' _ "$OWNER_DIR/owner.token"
-  echo "   issued (written to $OWNER_DIR/owner.token, not printed)"
-fi
+echo "5. The owner's token: kept off this host"
+# Never issued here, never written to a file (#4175): this run's output may be an agent's. It
+# says which owner tokens are active; with none, the owner runs `token owner --issue` from a
+# terminal of their own, which shows the token there once.
+sudo -u $SVC "$REL/venv/bin/factory-gateway-admin" token owner --data $ROOT/data | sed 's/^/   /'
+stray_owner_tokens
 
 echo "6. Stop the daemon and switch app to the new release"
 STOPPED=1

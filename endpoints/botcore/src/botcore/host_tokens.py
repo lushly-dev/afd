@@ -70,6 +70,23 @@ class TokenRecord:
         }
 
 
+def _new_token(route: str, kind: str, actor: str, label: str | None) -> tuple[TokenRecord, str]:
+    if kind not in ACTOR_KINDS:
+        raise ValueError(f"kind must be one of {', '.join(ACTOR_KINDS)}, not {kind!r}")
+    if not route or not actor:
+        raise ValueError("A token needs a route and an actor id")
+    secret = PREFIX + secrets.token_urlsafe(32)
+    record = TokenRecord(
+        id=secrets.token_hex(4),
+        route=route,
+        kind=kind,
+        actor=actor,
+        label=label,
+        issued_at=_now(),
+    )
+    return record, secret
+
+
 class TokenStore:
     """Tokens in ``path``: issue, verify, list and revoke."""
 
@@ -210,24 +227,32 @@ class TokenStore:
     ) -> tuple[TokenRecord, str]:
         """A new token for ``route`` naming ``kind``/``actor``; returns it once, with its
         record. Only its digest is stored."""
-        if kind not in ACTOR_KINDS:
-            raise ValueError(f"kind must be one of {', '.join(ACTOR_KINDS)}, not {kind!r}")
-        if not route or not actor:
-            raise ValueError("A token needs a route and an actor id")
-        secret = PREFIX + secrets.token_urlsafe(32)
-        record = TokenRecord(
-            id=secrets.token_hex(4),
-            route=route,
-            kind=kind,
-            actor=actor,
-            label=label,
-            issued_at=_now(),
-        )
+        record, secret = _new_token(route, kind, actor, label)
         with self._exclusive():
             tokens = self._read()
             tokens[_digest(secret)] = record.public()
             self._write(tokens)
         return record, secret
+
+    def issue_first(
+        self, route: str, kind: str, actor: str, label: str | None = None
+    ) -> tuple[TokenRecord, str] | None:
+        """Like :meth:`issue`, but only while ``route`` has no active token, checked and issued
+        under one lock; None when one is active. Two callers cannot both issue the first."""
+        record, secret = _new_token(route, kind, actor, label)
+        with self._exclusive():
+            tokens = self._read()
+            if any(row["route"] == route and not row.get("revokedAt") for row in tokens.values()):
+                return None
+            tokens[_digest(secret)] = record.public()
+            self._write(tokens)
+        return record, secret
+
+    def ensure(self) -> None:
+        """Create the store, empty, if it does not exist yet."""
+        with self._exclusive():
+            if not self._stamp():
+                self._write({})
 
     def verify(self, secret: str | None) -> TokenRecord | None:
         """The active record ``secret`` names, or None."""

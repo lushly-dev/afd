@@ -265,7 +265,21 @@ def test_install_checks_everything_before_it_stops_the_service():
     for step in ("check_config ", "serialization.load_pem_private_key", "systemd-analyze verify"):
         assert text.index(step) < stop, step
     assert _offset(text, 'ln -sfn "$REL" $OPT/app\n') > stop
+    assert _offset(text, 'factory-gateway-admin" token owner') < stop
     _bash_n(INSTALL)
+
+
+@pytest.mark.parametrize("script", ["install.sh", "install-linux.sh", "import-data-linux.sh"])
+def test_no_script_writes_the_owners_token_to_a_file(script):
+    """#4175: the owner token is handed over on the terminal by `token owner`; the only
+    mention of the file is the search that names copies an earlier run left."""
+    text = (GATEWAY_DOCS / script).read_text(encoding="utf-8")
+    assert "token owner" in text
+    assert "token issue" not in text
+    lines = [line for line in text.splitlines() if "owner.token" in line]
+    assert lines == [
+        "    \\( -name owner.token -o -name 'owner.token.*' \\) 2>/dev/null | sort || true)"
+    ]
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
@@ -400,6 +414,9 @@ class Root:
             env=env,
             cwd=cwd,
             check=False,
+            # No controlling terminal, as under an agent: `token owner` must not find the one
+            # pytest runs in, and never waits on one.
+            start_new_session=True,
         )
 
     def called(self) -> list[str]:
@@ -474,15 +491,17 @@ def _mirror(path: Path, *, macos: bool) -> str:
     return commit
 
 
-def _other_hosts_data(tmp_path: Path) -> tuple[Path, str, str]:
+def _other_hosts_data(tmp_path: Path, *, route: str | None = "owner") -> tuple[Path, str, str]:
     """Another host's data directory, packed as the runbook packs it: tokens with an owner
-    token, state, a day of journal, a mirror from macOS with an upload's ref, a hook and a
-    setting that runs a command, and an AppleDouble file."""
+    token (or one for ``route``), state, a day of journal, a mirror from macOS with an upload's
+    ref, a hook and a setting that runs a command, and an AppleDouble file."""
     from botcore.host_tokens import TokenStore
 
     data = tmp_path / "mac-data"
     data.mkdir()
-    _, owner = TokenStore(data / "tokens.json").issue("owner", "human", "owner", "on the Mac")
+    store = TokenStore(data / "tokens.json")
+    store.ensure()
+    owner = store.issue(route, "human", route, "on the Mac")[1] if route else ""
     (data / "state.json").write_text(json.dumps({"uploads": {}, "lanes": {}}), encoding="utf-8")
     (data / "journal").mkdir()
     (data / "journal" / "2026-12-01.jsonl").write_text('{"seq": 1}\n', encoding="utf-8")
@@ -546,22 +565,39 @@ def test_import_moves_the_other_hosts_data_into_place(tmp_path):
             [*git, "rev-parse", ref], capture_output=True, text=True, check=True
         ).stdout.strip()
         assert got == main, ref
-    # This host's token opened only the store the import replaced, so the owner's is issued
-    # again, into a file only the owner can read, and the Mac's tokens still open the gateway.
+    # The Mac's owner token opens the imported data, so none is issued and no file is written
+    # (#4175). The file an earlier install left is named for the owner to delete, never read,
+    # moved or copied.
     from botcore.host_tokens import TokenStore
 
     store = TokenStore(root.data / "tokens.json")
-    reissued = (token_dir / "owner.token").read_text("utf-8")
-    assert reissued != "issued-by-this-host-before-the-import"
-    assert (token_dir / "owner.token").stat().st_mode & 0o077 == 0
-    assert store.verify(reissued) is not None
     assert store.verify(mac_owner) is not None
-    assert "issued again" in done.stdout and reissued not in done.stdout + done.stderr
-    stamp = kept[0].name.removeprefix("var-lib.before-import-")
-    kept_token = token_dir / f"owner.token.before-import-{stamp}"
-    assert kept_token.is_file(), sorted(path.name for path in token_dir.iterdir())
-    assert kept_token.read_text("utf-8") == "issued-by-this-host-before-the-import"
+    assert [r.route for r in store.list()] == ["owner"]
+    assert "kept: 1 active owner token(s)" in done.stdout
+    assert sorted(path.name for path in token_dir.iterdir()) == ["owner.token"]
+    assert (token_dir / "owner.token").read_text("utf-8") == "issued-by-this-host-before-the-import"
+    assert f"     {token_dir}/owner.token\n" in done.stderr
     assert not (root.opt / ".install.lock").exists()
+
+
+@linux_only
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+@pytest.mark.parametrize("route", ["lane", None])
+def test_an_import_with_no_owner_token_and_no_terminal_issues_none_and_writes_none(tmp_path, route):
+    # None: a gateway nobody was ever given a token for, whose store is empty (#4175).
+    root = Root(tmp_path)
+    (root.data / "tokens.json").write_text('{"version": 1, "tokens": {}}', encoding="utf-8")
+    archive, _, _ = _other_hosts_data(tmp_path, route=route)
+    done = root.run(IMPORT, str(archive))
+    assert done.returncode == 0, done.stderr
+    from botcore.host_tokens import TokenStore
+
+    routes = [r.route for r in TokenStore(root.data / "tokens.json").list()]
+    assert routes == ([route] if route else [])
+    assert "none: this gateway has no active owner token, and none is issued" in done.stdout
+    token_dir = root.owner_home / ".config" / "factory-gateway"
+    assert not token_dir.exists() or list(token_dir.iterdir()) == []
+    assert "These files hold an owner token" not in done.stderr
 
 
 @linux_only
@@ -613,8 +649,7 @@ _MIRROR = "mirrors/example-org__example-repo.git"
 @pytest.mark.parametrize(
     ("files", "says"),
     [
-        ({"tokens.json": b'{"tokens": []}'}, "holds no tokens"),
-        ({"tokens.json": b'{"tokens": {}}'}, "holds no tokens"),
+        ({"tokens.json": b'{"tokens": []}'}, "holds no map of tokens"),
         ({"tokens.json": b'{"tokens": {"d": {"id": "x"}}}'}, "does not parse"),
         ({"tokens.json": b"[1]"}, "tokens.json is not an object"),
         ({"tokens.json": b"{"}, "tokens.json does not parse"),
@@ -666,6 +701,76 @@ def _refused_before_anything(root: Root, done: subprocess.CompletedProcess[str],
     assert done.returncode != 0
     assert says in done.stderr
     assert [call for call in root.called() if not call.startswith("systemctl show ")] == []
+
+
+@linux_only
+def test_import_refuses_a_release_without_token_owner_before_anything_changes(tmp_path):
+    root = Root(tmp_path)
+    # An admin from before #4175: it has no `token owner`, as click answers an unknown command.
+    admin = root.opt / "app" / "venv" / "bin" / "factory-gateway-admin"
+    Root._script(admin, "echo \"Error: No such command 'owner'.\" >&2; exit 2")
+    archive, _, _ = _other_hosts_data(tmp_path)
+    done = root.run(IMPORT, str(archive))
+    _refused_before_anything(root, done, "The installed gateway has no `token owner` (#4175)")
+    assert not list(tmp_path.glob("var-lib.before-import-*"))
+    assert not (root.opt / ".install.lock").exists()
+
+
+def _token_step(script: Path) -> str:
+    """The install script's owner-token step, from its echo to the next step's."""
+    text = script.read_text(encoding="utf-8")
+    start = text.index("echo \"5. The owner's token")
+    return text[start : text.index('echo "6. ', start)]
+
+
+def _owner_functions(script: Path) -> str:
+    text = script.read_text(encoding="utf-8")
+    start = text.index("as_owner() {")
+    return text[start : text.index("\n}\n", start) + 3]
+
+
+@linux_only
+@pytest.mark.parametrize(
+    ("script", "data"), [(INSTALL, "DATA"), (GATEWAY_DOCS / "install.sh", "ROOT")]
+)
+@pytest.mark.parametrize("left", [False, True])
+def test_a_fresh_install_leaves_no_owner_token_on_disk(tmp_path, script, data, left):
+    """#4175's acceptance: the install's token step, run in the fixture home, issues no token
+    and writes no file; a file an earlier install left is named, not read or removed."""
+    root = Root(tmp_path)
+    token_dir = root.owner_home / ".config" / "factory-gateway"
+    if left:
+        token_dir.mkdir(parents=True)
+        (token_dir / "owner.token.prev").write_text("left-by-an-older-install", "utf-8")
+    store_dir = root.data if data == "DATA" else root.data.parent / "data"
+    step = root.base / "token-step.sh"
+    step.write_text(
+        "set -euo pipefail\n"
+        f"SVC=factorygw REL={root.opt / 'app'} OWNER_USER=someone OWNER_HOME={root.owner_home}\n"
+        f"DATA={root.data} ROOT={root.data.parent}\n"
+        + _owner_functions(script)
+        + _token_step(script),
+        encoding="utf-8",
+    )
+    done = subprocess.run(  # noqa: S603
+        ["bash", str(step)],  # noqa: S607
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PATH": f"{root.bin}:{os.environ['PATH']}"},
+        check=False,
+        start_new_session=True,
+    )
+    assert done.returncode == 0, done.stderr
+    assert "none: this gateway has no active owner token, and none is issued" in done.stdout
+    from botcore.host_tokens import TokenStore
+
+    assert TokenStore(store_dir / "tokens.json").list() == []
+    if left:
+        assert sorted(p.name for p in token_dir.iterdir()) == ["owner.token.prev"]
+        assert f"     {token_dir}/owner.token.prev\n" in done.stderr
+    else:
+        assert not token_dir.exists()
+        assert "These files hold an owner token" not in done.stderr
 
 
 @linux_only
@@ -757,22 +862,15 @@ def test_import_reads_an_archive_named_from_where_it_ran(tmp_path):
 
 @linux_only
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
-@pytest.mark.parametrize("had_token", [True, False])
-def test_a_failed_import_names_the_owner_token_it_kept(tmp_path, had_token):
+def test_a_failed_import_points_back_to_the_data_alone(tmp_path):
     root = Root(tmp_path)
     (root.data / "tokens.json").write_text('{"version": 1, "tokens": {}}', encoding="utf-8")
     archive, _, _ = _other_hosts_data(tmp_path)
-    token_dir = root.owner_home / ".config" / "factory-gateway"
-    if had_token:
-        token_dir.mkdir(parents=True)
-        (token_dir / "owner.token").write_text("issued-here-before-the-import", "utf-8")
     root.main_pid.write_text("0\n", encoding="ascii")
     done = root.run(IMPORT, str(archive))
     assert done.returncode == 1, done.stdout + done.stderr
-    kept = list(token_dir.glob("owner.token.before-import-*"))
-    if had_token:
-        assert len(kept) == 1
-        assert f"The owner's token for that data is {kept[0]}: move it back too." in done.stderr
-    else:
-        assert kept == []
-        assert "The owner's token for that data" not in done.stderr
+    # The data kept holds the tokens that opened it, so there is no token file to move back.
+    assert "to go back, stop the service" in done.stderr
+    assert "The owner's token for that data" not in done.stderr
+    token_dir = root.owner_home / ".config" / "factory-gateway"
+    assert not token_dir.exists() or list(token_dir.iterdir()) == []

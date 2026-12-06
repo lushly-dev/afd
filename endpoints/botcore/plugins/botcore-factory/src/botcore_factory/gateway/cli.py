@@ -5,14 +5,19 @@
   or ``FACTORY_GATEWAY_TOKEN_FILE``) and reports ``GATEWAY_UNAVAILABLE`` when it cannot reach
   the gateway. Never fall back to ``gh`` for a write.
 - ``factory-gateway-admin``: the operator's, on the gateway's machine only: ``serve`` and
-  ``token issue|list|revoke``. It is not served over any route.
+  ``token issue|owner|list|revoke``. It is not served over any route.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
+import signal
 import sys
+from collections.abc import Iterator
 from pathlib import Path
+from typing import NoReturn
 
 import click
 from botcore.host_client import create_remote_cli
@@ -192,6 +197,205 @@ def token_issue(data_dir: Path, route: str, kind: str, actor_id: str, label: str
         )
     record, secret = token_store(data_dir).issue(route, kind, actor_id, label)
     click.echo(json.dumps({**record.public(), "token": secret}, indent=2))
+
+
+#: Clears the screen and, where the terminal supports it, its scrollback, then homes the cursor.
+_CLEAR = "\033[2J\033[3J\033[H"
+
+
+class _Interrupted(Exception):
+    """A signal arrived while the token was on the screen."""
+
+
+@token.command("owner")
+@_data_option
+@click.option("--label", default=None)
+@click.option(
+    "--issue",
+    "action",
+    flag_value="issue",
+    help="Issue the first owner token and show it on your terminal (none may be active)",
+)
+@click.option(
+    "--rotate",
+    "action",
+    flag_value="rotate",
+    help="Issue a new owner token, show it, and once you press Enter revoke every other one",
+)
+@click.option(
+    "--terminal",
+    default="/dev/tty",
+    show_default=True,
+    type=click.Path(dir_okay=False, path_type=Path),
+    hidden=True,
+    help="The terminal to hand the token over on (tests pass a pseudo-terminal)",
+)
+def token_owner(data_dir: Path, label: str | None, action: str | None, terminal: Path) -> None:
+    """Report the gateway's owner tokens, or hand a new one to the owner on the terminal.
+
+    The owner keeps the owner token in a password manager, never in a file on a host (#4169).
+    Without --issue or --rotate nothing is issued: it says which owner tokens are active, and
+    creates the store, empty, if there is none. Install and import run it so. --issue and
+    --rotate are run by the owner, from a terminal no agent records: the token is shown there
+    once, never on standard output, standard error or in a file, and the screen is cleared when
+    Enter is pressed. A token not acknowledged with Enter (end of input, an error, a signal) is
+    revoked, so nobody holds a token nobody saved.
+    """
+    from botcore_factory.gateway.server import token_store
+
+    store = token_store(data_dir)
+    store.ensure()
+    active = [r for r in store.list() if r.route == "owner" and r.active]
+    ids = ", ".join(r.id for r in active)
+    if action is None:
+        if active:
+            click.echo(f"kept: {len(active)} active owner token(s), none issued ({ids})")
+        else:
+            click.echo(
+                "none: this gateway has no active owner token, and none is issued here. From "
+                "your own terminal on this host, not an agent's, run this command with --issue."
+            )
+        return
+    if action == "issue" and active:
+        _refuse(
+            f"This gateway already has {len(active)} active owner token(s) ({ids}); "
+            "--rotate replaces them"
+        )
+    fd = _open_terminal(terminal)
+    with _signals_noted() as noted:
+        record = None
+        acknowledged = False
+        try:
+            # A signal here is only noted: the token is issued whole, shown and cleared, and
+            # revoked below unless Enter was pressed with no signal before it.
+            if action == "issue":
+                issued = store.issue_first("owner", "human", "owner", label)
+            else:
+                issued = store.issue("owner", "human", "owner", label)
+            if issued is not None:
+                record, secret = issued
+                acknowledged = _hand_over(fd, secret, noted)
+        finally:
+            # The revoke first: a failure to close the terminal must not keep the token active.
+            try:
+                if record is not None and (not acknowledged or noted.signals):
+                    store.revoke(record.id)
+            finally:
+                os.close(fd)
+    if record is None:
+        _refuse("Another run issued an owner token first; --rotate replaces it")
+    if not acknowledged or noted.signals:
+        _refuse(
+            f"Not acknowledged with Enter, so {record.id} is revoked and nothing else changed; "
+            "run it again from your own terminal"
+        )
+    replaced = []
+    if action == "rotate":
+        for old in active:
+            store.revoke(old.id)
+            replaced.append(old.id)
+    tail = f"; revoked {', '.join(replaced)}" if replaced else ""
+    click.echo(f"issued {record.id}: shown on the terminal and cleared, never written{tail}")
+
+
+def _refuse(message: str) -> NoReturn:
+    click.secho(message, fg="red", err=True)
+    sys.exit(1)
+
+
+def _open_terminal(terminal: Path) -> int:
+    try:
+        # O_NOCTTY is POSIX's; Windows has no controlling terminal to take.
+        fd = os.open(terminal, os.O_RDWR | getattr(os, "O_NOCTTY", 0))
+    except OSError:
+        _refuse("No terminal to show the token on: run this from your own terminal on this host")
+    if not os.isatty(fd):
+        os.close(fd)
+        _refuse(f"{terminal} is not a terminal: run this from your own terminal on this host")
+    return fd
+
+
+class _Noted:
+    """The signals that arrived while the owner token was being handed over. ``armed`` is set
+    only while the handover waits for Enter: there, the first signal ends the wait."""
+
+    def __init__(self) -> None:
+        self.signals: list[int] = []
+        self.armed = False
+
+
+#: What a person can send from the terminal, or a system to end a run: Ctrl-C, Ctrl-\, a
+#: hang-up, a termination (SIGTERM). Ctrl-\ would otherwise end it with the token on the screen
+#: and in a core. Ctrl-Z (SIGTSTP) is not watched: it suspends the run, token still shown.
+_WATCHED = tuple(
+    getattr(signal, name)
+    for name in ("SIGINT", "SIGQUIT", "SIGTERM", "SIGHUP")
+    if hasattr(signal, name)
+)
+
+
+@contextlib.contextmanager
+def _signals_noted() -> Iterator[_Noted]:
+    """While the token exists unacknowledged, a watched signal never ends the process: it is
+    noted, and raised only where the handover waits for Enter, so the cleanup and the revoke
+    always run. No core is written meanwhile: it would hold the token."""
+    noted = _Noted()
+
+    def note(signum: int, frame: object) -> None:
+        noted.signals.append(signum)
+        if noted.armed:
+            noted.armed = False
+            raise _Interrupted
+
+    with contextlib.suppress(ImportError, ValueError, OSError):
+        import resource
+
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    previous = {signum: signal.signal(signum, note) for signum in _WATCHED}
+    try:
+        yield noted
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+
+def _hand_over(fd: int, secret: str, noted: _Noted) -> bool:
+    """Show ``secret`` on the terminal ``fd`` until Enter, then clear the screen. False when
+    it was not acknowledged: end of input, an error or a signal. The screen is cleared on every
+    way out. Raw reads and writes: a terminal is not seekable, so it cannot be one buffered
+    read-write file."""
+    acknowledged = False
+    try:
+        _write_all(
+            fd,
+            "\nThe owner's token for this gateway, shown once and kept nowhere on this host:"
+            f"\n\n  {secret}\n\nSave it in your password manager now, then press Enter to "
+            "clear it from the screen. ",
+        )
+        if not noted.signals:
+            noted.armed = True
+            while True:
+                key = os.read(fd, 1)
+                if key in (b"\n", b"\r"):
+                    acknowledged = True
+                    break
+                if not key:
+                    break
+            noted.armed = False
+    except (OSError, _Interrupted):
+        noted.armed = False
+        acknowledged = False
+    finally:
+        noted.armed = False
+        with contextlib.suppress(OSError):
+            _write_all(fd, _CLEAR)
+    return acknowledged
+
+
+def _write_all(fd: int, text: str) -> None:
+    data = text.encode("utf-8")
+    while data:
+        data = data[os.write(fd, data) :]
 
 
 @token.command("list")

@@ -1,12 +1,16 @@
-"""Call the deployed gateway's owner route through its CLI, as the runbook's Check it does."""
+"""Call the deployed gateway's owner route through its CLI, as the runbook's Check it does: the
+owner's token comes from a file given for this run (FACTORY_GATEWAY_TOKEN_FILE), never a stored
+one (#4175)."""
 import json, os, subprocess, sys, time
 ROOT = subprocess.run(['git', 'rev-parse', '--show-toplevel'], cwd=os.path.dirname(os.path.abspath(__file__)),
                       capture_output=True, text=True, check=True).stdout.strip()
 if not os.environ.get('FACTORY_GATEWAY_URL'):
     sys.exit('Set FACTORY_GATEWAY_URL to the gateway\'s http://<address>:<port>; the runbook\'s '
              '"Where callers keep the address" says where it lives.')
-ENV = dict(os.environ, FACTORY_GATEWAY_ROUTE='owner',
-           FACTORY_GATEWAY_TOKEN_FILE=os.path.expanduser('~/.config/factory-gateway/owner.token'))
+if not os.environ.get('FACTORY_GATEWAY_TOKEN_FILE'):
+    sys.exit('Set FACTORY_GATEWAY_TOKEN_FILE to a private file holding the owner\'s token for this '
+             'run, as the runbook\'s "Check it" makes one, and remove it afterwards.')
+ENV = dict(os.environ, FACTORY_GATEWAY_ROUTE='owner')
 BIN = None
 def _bin():
     global BIN

@@ -2617,6 +2617,32 @@ def test_this_machine_s_programs_symlinks_and_versions():
     assert machine.tool_version("botcore-factory-no-such-program") is None
 
 
+def test_this_machine_names_owner_token_files_without_reading_them(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    machine = LocalMachine()
+    assert machine.owner_token_files() == []  # no ~/.config/factory-gateway at all
+    directory = tmp_path / ".config" / "factory-gateway"
+    directory.mkdir(parents=True)
+    for name in (
+        "owner.token",
+        "owner.token.before-import-20261205T000000Z",
+        "lane.env",
+        "owner.tokens",
+    ):
+        (directory / name).write_text("x", encoding="utf-8")
+    assert machine.owner_token_files() == [
+        "~/.config/factory-gateway/owner.token",
+        "~/.config/factory-gateway/owner.token.before-import-20261205T000000Z",
+    ]
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        # Searchable but not listable: a file in it opens by its known name, so it is named.
+        directory.chmod(0o300)
+        try:
+            assert machine.owner_token_files() == ["~/.config/factory-gateway"]
+        finally:
+            directory.chmod(0o700)
+
+
 def suite_run(conclusion, name, suite, started="2030-01-01T09:00:00Z"):
     return {**check_run(conclusion, started, name), "check_suite": {"id": suite}}
 

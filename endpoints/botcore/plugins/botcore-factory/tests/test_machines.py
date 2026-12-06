@@ -155,6 +155,21 @@ async def test_a_probe_names_what_a_machine_lacks(make_run):
     assert missing == ["gh sign-in"]
 
 
+async def test_a_probe_names_each_owner_token_file_left_on_the_machine(make_run):
+    # #4175: the owner keeps the gateway's owner token in a password manager. A file holding
+    # it, or an install's or import's copy, makes the machine unfit to host the lane.
+    files = ["~/.config/factory-gateway/owner.token", "~/.config/factory-gateway/owner.token.prev"]
+    run = make_run(host={"ownerTokenFiles": files})
+    missing = (await run.call("lane_host_probe")).data["record"]["missing"]
+    assert missing == [f"the owner token off disk ({name} holds one)" for name in files]
+    unlisted = make_run(host={"ownerTokenFiles": ["~/.config/factory-gateway"]})
+    missing = (await unlisted.call("lane_host_probe")).data["record"]["missing"]
+    assert missing == ["the owner token off disk (~/.config/factory-gateway cannot be listed)"]
+    refused = await run.call("lane_host_set", id="workstation")
+    assert not refused.success and refused.error.code == "HOST_NOT_READY"
+    assert "~/.config/factory-gateway/owner.token holds one" in refused.error.message
+
+
 async def test_the_list_decides_reachable_by_a_record_s_age(make_run):
     run = make_run("host-offline", **OFFLINE)
     machines = (await run.call("lane_host_list")).data["machines"]
