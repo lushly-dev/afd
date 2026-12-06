@@ -3,6 +3,7 @@
 
 pub(crate) mod fakes;
 pub(crate) mod fixture;
+pub(crate) mod held_cleanup;
 pub(crate) mod network;
 
 use std::fs;

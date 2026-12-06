@@ -27,8 +27,14 @@ impl From<String> for CheckoutFailed {
 /// Replace the machine's `work` volume and its container: a later run starts from neither what
 /// the last run's code left in its checkout's git directory nor what it left in the container's
 /// own layer (its home directory's git settings among them). `build` and the shared cache stay.
-fn replace_work(job: &Job, container: &str) -> Result<(), CheckoutFailed> {
+fn replace_work(
+    job: &Job,
+    supervision: &Supervision,
+    container: &str,
+) -> Result<(), CheckoutFailed> {
     let runtime = &job.runtime;
+    let guard = supervision.step_guard(&job.machine.id);
+    let _guarded = locked(&guard);
     let _held = locked(&job.lifecycle);
     // A machine destroyed while this run waited for the one before it is not made again.
     let active = job
@@ -80,7 +86,7 @@ pub(super) fn check_out(
     observed: &mut Observed,
 ) -> Result<(), CheckoutFailed> {
     if job.replace_work {
-        replace_work(job, container).map_err(|failed| CheckoutFailed {
+        replace_work(job, supervision, container).map_err(|failed| CheckoutFailed {
             reason: format!(
                 "the machine's work volume was not replaced: {}",
                 failed.reason
@@ -155,20 +161,26 @@ pub(super) fn check_out(
         // The runtime ended only the checkout's `exec` at its timeout: what it left in the
         // container is stopped here.
         if let Some(error) = &exit.stop_error {
-            observed.stop_failed_now(job, supervision, &RuntimeError::new(error.clone()), false);
+            observed.stop_failed_now(
+                job,
+                supervision,
+                &RuntimeError::new(error.clone()),
+                Held::Nothing,
+            );
         } else if exit.timed_out {
-            // The restart and the hold its failure sets share one hold of the lifecycle lock.
-            let _held = locked(&job.lifecycle);
-            if let Err(error) = supervision.restart_for_step(
-                job.runtime.as_ref(),
-                None,
-                container,
-                &job.spec.host,
-                &job.run.id,
-                supervision.step_number(&job.run.id).unwrap_or(0),
-            ) {
-                observed.stop_failed_now(job, supervision, &error, true);
-            }
+            // The restart and the hold its failure sets share one hold of the step guard.
+            super::under_restart_locks(job, supervision, |held| {
+                if let Err(error) = supervision.restart_for_step(
+                    job.runtime.as_ref(),
+                    None,
+                    container,
+                    &job.spec.host,
+                    &job.run.id,
+                    supervision.step_number(&job.run.id).unwrap_or(0),
+                ) {
+                    observed.stop_failed_now(job, supervision, &error, held);
+                }
+            });
         }
         if exit.code != Some(0) {
             return Err(format!(

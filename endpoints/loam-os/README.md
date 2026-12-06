@@ -557,8 +557,9 @@ fills the disk, and an operator never reaches for the runtime's own tools to cle
   rebuild) and the rebuild itself (a stop it could not inspect, whose runtime went away, or that
   took only at its second try). The hold is set on both the run (`stopUnconfirmed`) and the
   machine (`stopPending`, kept on a `broken` one too) at the moment the stop does not go ahead
-  (#3675), in the same hold of the lifecycle lock as the try that failed, so no `run-stop` finds
-  the run in between, and a stop of a run held on one of the two alone (a record from before the
+  (#3675), under the same hold of the locks as the try that failed (the supervisor's under its
+  machine's step guard, which `run-stop` takes too, and the rebuild's under the shared lifecycle
+  lock), so no `run-stop` finds the run in between, and a stop of a run held on one of the two alone (a record from before the
   machine's own flag, or a write that did not take) puts it on the other, a `run-stop` that takes
   among them (its answer then says `changed: true`). A retried `run-stop` acts only while the
   machine's last run is that run: a machine that has taken a later run is that run's, neither held
@@ -579,7 +580,10 @@ fills the disk, and an operator never reaches for the runtime's own tools to cle
   the container is (`CONTAINER_UNOWNED` or `CONTAINER_FOREIGN`); an inspection that fails is
   `RUNTIME_UNAVAILABLE`, and the rebuild is tried again. A restart the runtime refuses because the
   container is already being removed (Docker's "marked for removal", or "removal of container ...
-  is already in progress") is waited on, for up to 8 seconds under the lifecycle lock (inside a call's 25-second deadline), until an
+  is already in progress") is waited on, for up to 8 seconds (inside a call's 25-second deadline;
+  a supervisor's stop of a run still active waits under its machine's step guard alone, while
+  `run-stop`'s, `run-start`'s restart of a stopped container, the rebuild's and a supervisor's
+  stop of a run already stopped from outside wait under the shared lifecycle lock), until an
   inspection by its name answers it missing (or, for a run's own container, another at the
   name): that is the same positive evidence, so the stop is confirmed and holds nothing; a removal
   that outlasts the wait holds as any unconfirmed stop (#4321). `machine-create` for the branch of a held
@@ -892,10 +896,22 @@ cannot be written (M1 step 7, `src/recover.rs`; the proposal's
   ended (tests start a step's process after its stop, at a timeout and after a `run-stop` with a
   normal exit, and see nothing outlive the run). What must not happen is a restart for one step landing on the next: every
   restart (the watcher's, the timeout's, `run-stop`'s, the step boundary's, the run's end) runs
-  under the machine's lifecycle lock and names the step it is for
-  (`Supervision::restart_for_step`), and each step begins under that lock, so one for a step that
+  under the machine's own step guard and names the step it is for
+  (`Supervision::restart_for_step`), and each step begins under that guard, so one for a step that
   is no longer current, or a run that has moved on, is dropped (a test asks for a restart for the
-  first of two steps once the second has begun). What asked first decides the verdict: a breach
+  first of two steps once the second has begun). The supervisor's restarts and step
+  starts hold the guard alone, not the host's shared lifecycle lock, so one machine's slow restart
+  holds up no other machine's step (#3409); `run-start`, `run-stop`, `machine-destroy` and the
+  remake of a machine's `work` take the guard before the shared lock, never after it, and a
+  failed stop's hold takes the shared lock only for its records' writes. Two kinds of restart
+  still run under both: `run-stop`'s own, and the supervisor's of a run already stopped from
+  outside, which has left the active index `run-start` admits against, so a start (in that
+  machine, or one whose policy conflicts) that comes while that restart is under way waits for
+  its outcome to be held. One that comes between the `run-stop` and the worker's last restart is
+  not held up, as before #3409; the next run's remake of `work` removes the container in any
+  case. A
+  slow one of those can delay another machine's `run-start` or `run-stop`, though not its steps;
+  the rebuild, under the shared lock, waits for them. What asked first decides the verdict: a breach
   recorded before the timeout is `over-limit` and not `timedOut`, and a timeout seen before any
   breach is `timed-out`, whatever a later measure finds. A stop that fails for a reason that may
   pass is tried again at the watcher's next look (every 200 ms) once its wait is over, 100 ms at

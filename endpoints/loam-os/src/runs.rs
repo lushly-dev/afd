@@ -671,6 +671,17 @@ impl Runs<'_> {
             ));
         };
 
+        // The machine's step guard before the shared lock (#3409): a stopped run's last restart
+        // in this machine holds it until its outcome is held on the records, so a start never
+        // takes the machine as its `last_run` in between.
+        let guard = self
+            .supervision
+            .map(|supervision| supervision.step_guard(&machine.id));
+        let _guarded = guard.as_deref().map(|guard| {
+            guard
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        });
         let _held = self
             .lock
             .lock()

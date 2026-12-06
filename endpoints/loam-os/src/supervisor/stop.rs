@@ -2,7 +2,7 @@
 //! inspection answered, is safe to repeat: a second one is wasted, never wrong, so nothing here
 //! tries to prevent it, and the step's end and the run's end restart the container again whatever
 //! an earlier stop did. What must not happen is a restart for one step landing on the next: every
-//! restart runs under the machine's lifecycle lock and names the step it is for
+//! restart runs under the machine's step guard and names the step it is for
 //! ([`super::Supervision::restart_for_step`]), and one for a step that is no longer current, or a
 //! run that has moved on, is dropped.
 //!
@@ -20,7 +20,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::{Job, Supervision};
+use super::{Held, Job, Supervision};
 use crate::runtime::RuntimeError;
 
 /// The first wait before a failed stop is tried again; the watcher looks every 200 ms, so the
@@ -106,9 +106,22 @@ impl StepStop {
         if Instant::now() < next {
             return;
         }
-        // The try and the hold a failure sets share one hold of the lifecycle lock, so no
-        // `run-stop` finds the run between the two (#3675).
-        let _held = super::locked(&job.lifecycle);
+        // The try and the hold a failure sets share one hold of the machine's step guard, which
+        // `run-stop` takes too, so no `run-stop` finds the run between the two (#3675).
+        super::under_restart_locks(job, supervision, |held| {
+            self.try_once(job, supervision, container, wait, held);
+        });
+    }
+
+    /// [`Self::drive`]'s try, under the locks `held` names.
+    fn try_once(
+        &mut self,
+        job: &Job,
+        supervision: &Supervision,
+        container: &str,
+        wait: Duration,
+        held: Held,
+    ) {
         match supervision.restart_for_step(
             job.runtime.as_ref(),
             None,
@@ -117,7 +130,7 @@ impl StepStop {
             &job.run.id,
             self.step,
         ) {
-            Ok(_) => self.settle(job, supervision, Settled::Stopped, true),
+            Ok(_) => self.settle(job, supervision, Settled::Stopped, held),
             Err(error) if error.warning().is_some() => {
                 let code = error.warning().unwrap_or("STOP_UNCONFIRMED");
                 self.settle(
@@ -127,7 +140,7 @@ impl StepStop {
                         code,
                         message: error.message,
                     },
-                    true,
+                    held,
                 );
             }
             Err(error) => {
@@ -138,7 +151,7 @@ impl StepStop {
                     supervision,
                     "STOP_UNCONFIRMED",
                     format!("the runtime did not confirm the stop: {error}"),
-                    true,
+                    held,
                 );
                 self.last_error = Some(error);
                 self.pending = Some((Instant::now() + wait, (wait * 2).min(STOP_RETRY_MAX)));
@@ -168,17 +181,17 @@ impl StepStop {
                     code: "STOP_UNCONFIRMED",
                     message,
                 },
-                false,
+                Held::Nothing,
             );
         }
     }
 
-    /// Settle it: from [`Self::drive`] under the lifecycle lock (`lock_held`), or from
+    /// Settle it: from [`Self::drive`] under the locks `held` names, or from
     /// [`Self::finish`] once no try is left.
-    fn settle(&mut self, job: &Job, supervision: &Supervision, settled: Settled, lock_held: bool) {
+    fn settle(&mut self, job: &Job, supervision: &Supervision, settled: Settled, held: Held) {
         self.pending = None;
         if let Settled::NotStopped { code, message } = settled {
-            self.refused(job, supervision, code, message, lock_held);
+            self.refused(job, supervision, code, message, held);
         }
     }
 
@@ -191,10 +204,10 @@ impl StepStop {
         supervision: &Supervision,
         code: &'static str,
         message: String,
-        lock_held: bool,
+        held: Held,
     ) {
         if self.refusal.is_none() {
-            job.hold_now(supervision, code, &message, lock_held);
+            job.hold_now(supervision, code, &message, held);
             self.refusal = Some((code, message));
         }
     }

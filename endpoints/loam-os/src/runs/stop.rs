@@ -16,6 +16,22 @@ impl Runs<'_> {
             Ok(now) => now,
             Err(refusal) => return refusal,
         };
+        // The run's machine's step guard first, as every restart of its container takes it, then
+        // the lock run-start and run-settle hold (never the other way round, #3409). A run's
+        // machine never changes, so a read before either lock finds the guard to take; one that
+        // finds no run, or cannot read it, is answered as the read under the locks would be.
+        let guard = match self.supervision {
+            Some(supervision) => match self.read_run(&input.id) {
+                Ok(run) => Some(supervision.step_guard(&run.machine)),
+                Err(refusal) => return refusal,
+            },
+            None => None,
+        };
+        let _guarded = guard.as_deref().map(|guard| {
+            guard
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        });
         // Read under the lock run-start and run-settle hold: a run that ended meanwhile, and the
         // next run in its machine, are never touched by a late stop.
         let _held = self
@@ -165,8 +181,8 @@ impl Runs<'_> {
         // again. A machine whose record names no container is held: nothing shows its run gone.
         // One that carries no id of this workspace is never stopped by name: the stop is
         // unconfirmed, and held, as any the runtime does not confirm.
-        // Under the lifecycle lock this call holds, for the step the run is in now, as every
-        // restart of a run's container is (`Supervision::restart_for_step`).
+        // Under the machine's step guard this call holds, for the step the run is in now, as
+        // every restart of a run's container is (`Supervision::restart_for_step`).
         let step = self
             .supervision
             .and_then(|supervision| supervision.step_number(&run.id));

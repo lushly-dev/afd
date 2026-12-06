@@ -166,6 +166,8 @@ struct RuntimeState {
     /// held now.
     hold_next_stop: bool,
     next_stop_held: bool,
+    /// How many stops from outside go on before the one [`FakeRuntime::hold_a_later_stop`] holds.
+    stops_before_hold: usize,
     /// How many of the next stops from outside lose their connection while the runtime answers.
     stops_to_drop: usize,
     /// Whether the next stop from outside finds its container gone (removed since it was seen).
@@ -848,6 +850,14 @@ impl FakeRuntime {
         locked(&self.state).hold_next_stop = true;
     }
 
+    /// Let the next `skip` stops from outside go on, and hold the one after them as
+    /// [`Self::hold_the_next_stop`] does.
+    pub(crate) fn hold_a_later_stop(&self, skip: usize) {
+        let mut state = locked(&self.state);
+        state.stops_before_hold = skip;
+        state.hold_next_stop = true;
+    }
+
     /// Wait until the stop [`Self::hold_the_next_stop`] holds has come, or `within` passes.
     pub(crate) fn wait_for_the_held_stop(&self, within: Duration) -> bool {
         let state = locked(&self.state);
@@ -1527,7 +1537,9 @@ impl Runtime for FakeRuntime {
             }
             state.held_stops -= 1;
         }
-        if state.hold_next_stop {
+        if state.hold_next_stop && state.stops_before_hold > 0 {
+            state.stops_before_hold -= 1;
+        } else if state.hold_next_stop {
             state.hold_next_stop = false;
             state.next_stop_held = true;
             self.wake.notify_all();

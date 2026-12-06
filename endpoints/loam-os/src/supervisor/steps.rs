@@ -1,5 +1,5 @@
 //! Which step of a run a restart is for (M1 step 8): each step begins under the machine's
-//! lifecycle lock with a number of its own, and a restart names the step it is for, so one for a
+//! step guard ([`Supervision::step_guard`]) with a number of its own, and a restart names the step it is for, so one for a
 //! step that is over never lands on the next (`src/supervisor/stop.rs`).
 
 use std::sync::Mutex;
@@ -14,7 +14,7 @@ impl Supervision {
         locked(&self.shared).numbers.insert(id.to_owned(), 0);
     }
 
-    /// Begin the step `label` of the run `id`, under the machine's lifecycle lock: from now on a
+    /// Begin the step `label` of the run `id`, under the machine's step guard: from now on a
     /// restart is for it, and one for an earlier step is dropped. Its number.
     pub(super) fn begin_step(&self, id: &str, label: &str) -> u64 {
         let mut shared = locked(&self.shared);
@@ -34,7 +34,7 @@ impl Supervision {
 
     /// Restart the run `run`'s container `container` for its step `step` (stopping what runs in
     /// it, by the id its inspection answered, only when it is the workspace `host`'s), under the
-    /// machine's lifecycle `lifecycle` (`None` when the caller holds it already). `Ok(false)` and
+    /// lock `lifecycle` (`None` when the caller holds the machine's step guard already). `Ok(false)` and
     /// no restart when that step is no longer the run's current one, or the run has moved on: a
     /// restart for one step never lands on the next. A restart of the workspace's own container
     /// is safe to repeat, so nothing else is prevented.
@@ -63,7 +63,7 @@ impl Supervision {
     }
 }
 
-/// The run's last restart, once its worker has finished with it, under the lifecycle lock: of the
+/// The run's last restart, once its worker has finished with it, under the step guard: of the
 /// very container its steps used (`id`, as an inspection answered it at its checkout), whatever
 /// run the machine's record names last. A container that is gone, or another at the name (a later
 /// run made the container again), counts as done: nothing of this run runs on, and a later run's
@@ -81,17 +81,18 @@ pub(super) fn restart_at_end(
     let Some(id) = id else {
         return Ok(());
     };
-    let _held = locked(&job.lifecycle);
-    let restarted = restart_same(job, container, id);
-    if let Err(error) = &restarted {
-        job.hold_now(
-            supervision,
-            error.warning().unwrap_or("STOP_UNCONFIRMED"),
-            &error.message,
-            true,
-        );
-    }
-    restarted
+    super::under_restart_locks(job, supervision, |held| {
+        let restarted = restart_same(job, container, id);
+        if let Err(error) = &restarted {
+            job.hold_now(
+                supervision,
+                error.warning().unwrap_or("STOP_UNCONFIRMED"),
+                &error.message,
+                held,
+            );
+        }
+        restarted
+    })
 }
 
 /// [`restart_at_end`]'s restart, under the lock it holds.
