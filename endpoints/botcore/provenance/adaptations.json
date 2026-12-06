@@ -5691,11 +5691,11 @@
       "path": "src/botcore/skills/code-reviewer/SKILL.md",
       "upstream_sha256": "3813666b152b84308385b64514bddffc80fdfaef3eb48124c97bffecc74c1465",
       "staged_sha256": "3813666b152b84308385b64514bddffc80fdfaef3eb48124c97bffecc74c1465",
-      "current_import_sha256": "46057115e71c45a658b70cdb713be62cf8b445f60cdd350782d1df2b59f41549",
+      "current_import_sha256": "32f88567f87633dfbe71c9dd45ba9612a03447af32bae0521d856927d3beeaf4",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "Rewrite for current models and merge the review skill into it; code-reviewer 2.1.0: a test deleted, skipped or loosened with no stated reason is a blocker, and a bug fix with no test seen failing is an improvement; reads the test-change report (lushly-dev/afd#1387, step 4).; Add opt-in --prove-added mode and proof helper module to report-test-changes.mjs, plus reviewer guidance for passed-without-the-change cases (lushly-dev/afd#3494); Versioned by pnpm version-track botcore (lushly-botcore 0.16.0); Bump skill versions for lushly-botcore 0.16.0"
+      "import_reason": "Rewrite for current models and merge the review skill into it; code-reviewer 2.1.0: a test deleted, skipped or loosened with no stated reason is a blocker, and a bug fix with no test seen failing is an improvement; reads the test-change report (lushly-dev/afd#1387, step 4).; Add opt-in --prove-added mode and proof helper module to report-test-changes.mjs, plus reviewer guidance for passed-without-the-change cases (lushly-dev/afd#3494); Versioned by pnpm version-track botcore (lushly-botcore 0.16.0); Bump skill versions for lushly-botcore 0.16.0; Name the factory gateway's review-record in code-reviewer (factory gateway G2, #3470)"
     },
     {
       "path": "src/botcore/skills/code-reviewer/references/feedback-format.md",

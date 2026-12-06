@@ -74,3 +74,5 @@ BLOCKER src/store.ts:42 — what is wrong and its impact. Evidence: what you rea
 End with a verdict: approve, or revise with the blockers listed. Return the review in your reply or on the PR, not as a file in the working tree, where it gets committed or anchors the next reviewer.
 
 The author fixes every blocker, decides each improvement (recording why one is skipped), and re-reviews as above.
+
+**Record the verdict where the merge reads it.** When a branch goes to botcore-factory's merge lane through the factory gateway, the author records each lane's verdict with `factory-cell call review-record` (`{worktree, lanes: [{lane, model, effort, verdict, fixed?, deferred?}]}`, adding `"session": true` when an interactive session hands its branch to the lane). It records the worktree's clean, committed head, so commit the fixes first; a new commit needs a new record. The lane and the `factory/review` check read that record, not the pull request body. A lane with an unresolved blocker is `fail`, a lane named twice is refused, and so is a passing self-review with no independent lane.
