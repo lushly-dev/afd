@@ -15,6 +15,7 @@ vi.mock('../connection.js', async (importOriginal) => ({
 }));
 
 import { createCli } from '../cli.js';
+import { retryableIfReadOnly } from './call.js';
 
 describe('afd call invocation', () => {
 	afterEach(() => vi.restoreAllMocks());
@@ -43,7 +44,13 @@ describe('afd call invocation', () => {
 
 		expect(mocks.requireClient).toHaveBeenCalledWith(
 			expect.objectContaining({ header: ['Authorization: Bearer abc'] }),
-			{ url: 'http://localhost:3100/mcp', transport: 'http', timeout: undefined }
+			{
+				url: 'http://localhost:3100/mcp',
+				transport: 'http',
+				timeout: undefined,
+				oneShot: true,
+				format: 'json',
+			}
 		);
 		expect(call).toHaveBeenCalledWith('todo-create', { title: 'From scenario' });
 	});
@@ -70,7 +77,7 @@ describe('afd call invocation', () => {
 			from: 'user',
 		});
 
-		expect(process.exit).toHaveBeenCalledWith(1);
+		expect(process.exit).toHaveBeenCalledWith(2);
 		expect(mocks.requireClient).not.toHaveBeenCalled();
 	});
 
@@ -81,7 +88,7 @@ describe('afd call invocation', () => {
 
 		await createCli().parseAsync(['call', 'todo-create', 'title'], { from: 'user' });
 
-		expect(process.exit).toHaveBeenCalledWith(1);
+		expect(process.exit).toHaveBeenCalledWith(2);
 		expect(mocks.requireClient).not.toHaveBeenCalled();
 		expect(vi.mocked(console.error).mock.calls.flat().join(' ')).toContain(
 			'Expected key=value, got "title"'
@@ -141,13 +148,18 @@ describe('afd call approvals (#417)', () => {
 		const tty = [process.stdin.isTTY, process.stderr.isTTY] as const;
 		process.stdin.isTTY = false;
 		process.stderr.isTTY = false;
+		// A result sets process.exitCode (so piped output is written in full) instead of exiting.
+		process.exitCode = undefined;
+		const settled = () => exitCode ?? (process.exitCode as number | undefined);
 		try {
 			await createCli().parseAsync(['call', ...args], { from: 'user' });
-			await vi.waitFor(() => expect(exitCode).toBeDefined());
+			await vi.waitFor(() => expect(settled()).toBeDefined());
 		} finally {
 			[process.stdin.isTTY, process.stderr.isTTY] = tty;
 		}
-		return { code: exitCode as number, stdout: stdout.join('\n'), stderr: stderr.join('') };
+		const code = settled() as number;
+		process.exitCode = undefined;
+		return { code, stdout: stdout.join('\n'), stderr: stderr.join('') };
 	}
 
 	it('without a terminal or --approve, prints a token-free APPROVAL_REQUIRED and exits 1', async () => {
@@ -208,7 +220,7 @@ describe('afd call approvals (#417)', () => {
 			createCli().parseAsync(['call', ...args, '-H', 'Authorization Bearer sk-SECRET'], {
 				from: 'user',
 			})
-		).rejects.toThrow('exit 1');
+		).rejects.toThrow('exit 2');
 		expect(deleted).toEqual([]);
 		expect(printed.join('')).toContain('--header 1: Invalid header');
 		expect(printed.join('')).not.toContain('SECRET');
@@ -224,7 +236,7 @@ describe('afd call approvals (#417)', () => {
 	it('rejects --approve without --module before connecting', async () => {
 		mocks.requireClient.mockClear();
 		const { code, stderr } = await run('todo-delete', '{"id":42}', '--approve');
-		expect(code).toBe(1);
+		expect(code).toBe(2);
 		expect(stderr).toContain('--approve needs --module');
 		expect(mocks.requireClient).not.toHaveBeenCalled();
 	});
@@ -238,7 +250,7 @@ describe('afd call approvals (#417)', () => {
 			'--connect',
 			'http://localhost:3100/mcp'
 		);
-		expect(code).toBe(1);
+		expect(code).toBe(2);
 		expect(stderr).toContain('--module and --connect cannot be used together');
 	});
 
@@ -274,5 +286,49 @@ describe('afd call approvals (#417)', () => {
 
 		expect(code).toBe(1);
 		expect(stderr).toContain('The CLI cannot approve a call over MCP');
+	});
+});
+
+describe('retryableIfReadOnly (#1751)', () => {
+	const lost = (details?: Record<string, unknown>) => ({
+		success: false as const,
+		error: {
+			code: 'OUTCOME_UNKNOWN',
+			message: 'No command result was received (timed out). The server may have run the command.',
+			suggestion: 'Check the effect of the command before retrying',
+			retryable: false,
+			...(details && { details }),
+		},
+	});
+	const client = (tools: unknown[]) =>
+		({
+			refreshTools: vi.fn().mockResolvedValue(tools),
+			getTools: vi.fn().mockReturnValue(tools),
+		}) as unknown as McpClient;
+	const readOnly = [{ name: 'todo-list', _meta: { mutation: false } }];
+
+	it("reports a read-only tool's lost result with the transport's code, as a string or an error", async () => {
+		for (const cause of ['TIMEOUT', { code: 'TIMEOUT', message: 'timed out' }]) {
+			const result = await retryableIfReadOnly(client(readOnly), 'todo-list', lost({ cause }));
+			expect(result.error).toMatchObject({ code: 'TIMEOUT', retryable: true });
+		}
+	});
+
+	it('keeps OUTCOME_UNKNOWN for a write, for a server that sent it, and when the list fails', async () => {
+		const write = [{ name: 'todo-list', _meta: { mutation: true } }];
+		expect(
+			(await retryableIfReadOnly(client(write), 'todo-list', lost({ cause: 'TIMEOUT' }))).error
+				?.code
+		).toBe('OUTCOME_UNKNOWN');
+		expect((await retryableIfReadOnly(client(readOnly), 'todo-list', lost())).error?.code).toBe(
+			'OUTCOME_UNKNOWN'
+		);
+		const failing = {
+			refreshTools: vi.fn().mockRejectedValue(new Error('closed')),
+			getTools: vi.fn().mockReturnValue(readOnly),
+		} as unknown as McpClient;
+		expect(
+			(await retryableIfReadOnly(failing, 'todo-list', lost({ cause: 'TIMEOUT' }))).error?.code
+		).toBe('OUTCOME_UNKNOWN');
 	});
 });

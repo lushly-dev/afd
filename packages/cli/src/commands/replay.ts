@@ -15,10 +15,10 @@ import { pathToFileURL } from 'node:url';
 import { type JournalEntry, parseJournal } from '@lushly-dev/afd-core';
 import type { JournalReplayTarget, ReplayJournalOptions } from '@lushly-dev/afd-server';
 import chalk from 'chalk';
-import { type Command, InvalidArgumentError, Option } from 'commander';
+import { type Command, InvalidArgumentError } from 'commander';
 import { type OutputFormat, printError } from '../output.js';
 import { terminalText } from '../terminal.js';
-import { collectValues } from './options.js';
+import { collectValues, formatOption } from './options.js';
 import { printReplayReport } from './replay-output.js';
 
 /** Default bounds on the journal file, so an untrusted file cannot exhaust memory. */
@@ -274,9 +274,7 @@ export function registerReplayCommand(program: Command): void {
 			positiveInteger,
 			REPLAY_LIMITS.maxLineBytes
 		)
-		.addOption(
-			new Option('-f, --format <format>', 'Output format').choices(['json', 'text']).default('text')
-		)
+		.addOption(formatOption())
 		.option('-v, --verbose', 'Also list entries that replayed the same')
 		.addHelpText(
 			'after',
@@ -292,8 +290,9 @@ replay only journals you trust, or give the registry fake dependencies.
 --from/--to start from a fresh registry, so state from earlier entries is
 missing and may cause divergence.
 
-Exit codes: 0 every entry is the same, 1 an entry differed or threw (or the
-command line was invalid), 2 the journal or the module could not be loaded.`
+Exit codes: 0 every entry is the same, 1 an entry differed or threw, 2 the
+journal or the module could not be loaded. An invalid command line exits 2
+with AFD_FORMAT set, and 1 without it.`
 		)
 		.action(async (file: string, options: ReplayCliOptions) => {
 			const code = await runReplay(file, options);
@@ -352,7 +351,14 @@ function printSetupError(error: unknown, format: OutputFormat): void {
 	if (format === 'json') {
 		console.log(
 			JSON.stringify(
-				{ error: { code: 'REPLAY_SETUP_FAILED', message, ...(suggestion ? { suggestion } : {}) } },
+				{
+					success: false,
+					error: {
+						code: 'REPLAY_SETUP_FAILED',
+						message,
+						suggestion: suggestion ?? 'Check the journal file, --module and --export',
+					},
+				},
 				null,
 				2
 			)

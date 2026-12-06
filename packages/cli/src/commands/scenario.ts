@@ -25,7 +25,18 @@ import {
 	inferTransport,
 	setClient,
 } from '../connection.js';
-import { printError, printInfo, printSuccess, printWarning } from '../output.js';
+import {
+	errorFromException,
+	exitCodes,
+	exitWithFailure,
+	exitWithUsageError,
+	type OutputFormat,
+	printError,
+	printInfo,
+	printSuccess,
+	printWarning,
+	progress,
+} from '../output.js';
 import { sanitizeDeep, terminalText } from '../terminal.js';
 import { CLI_VERSION } from '../version.js';
 import { headerOption, transportOption } from './options.js';
@@ -207,7 +218,7 @@ async function runScenarios(path: string, options: RunOptions): Promise<void> {
 	const cwd = process.cwd();
 	// Checked before any spinner starts, so its error is not printed under a live frame.
 	const headers = headersOrExit(options.header);
-	const spinner = ora('Finding scenarios...').start();
+	const spinner = progress('Finding scenarios...', scenarioFormat(options));
 
 	try {
 		const scenarios = await loadScenarios(path, cwd, spinner);
@@ -223,11 +234,14 @@ async function runScenarios(path: string, options: RunOptions): Promise<void> {
 		});
 
 		if (!options.server) {
-			printError('Server URL required. Use --server <url> option.');
-			return process.exit(1);
+			return exitWithUsageError(
+				'Server URL required',
+				scenarioFormat(options),
+				'Pass --server <url>'
+			);
 		}
 
-		const connectSpinner = ora('Connecting to server...').start();
+		const connectSpinner = progress('Connecting to server...', scenarioFormat(options));
 		let client: McpClient;
 
 		try {
@@ -244,8 +258,16 @@ async function runScenarios(path: string, options: RunOptions): Promise<void> {
 			connectSpinner.succeed('Connected to server');
 		} catch (error) {
 			connectSpinner.fail('Failed to connect to server');
-			printError('Could not connect to MCP server', error instanceof Error ? error : undefined);
-			return process.exit(1);
+			return exitWithFailure(
+				errorFromException(
+					'Could not connect to MCP server',
+					error,
+					'CONNECTION_ERROR',
+					'Check --server, --transport and any --header the server needs'
+				),
+				exitCodes().notConnected,
+				scenarioFormat(options)
+			);
 		}
 
 		// The scenario whose steps are running. Steps are attributed to it
@@ -359,8 +381,11 @@ async function validateScenariosCommand(
 	options: ValidateScenarioOptions
 ): Promise<void> {
 	if (options.requireCoverage && !options.commands) {
-		printError('--require-coverage requires --commands <list-or-file>');
-		process.exit(1);
+		exitWithUsageError(
+			'--require-coverage requires --commands <list-or-file>',
+			scenarioFormat(options),
+			'Pass --commands <list-or-file> with --require-coverage'
+		);
 		return;
 	}
 
@@ -464,8 +489,11 @@ async function coverageScenariosCommand(
 	options: CoverageScenarioOptions
 ): Promise<void> {
 	if (options.commands && options.server) {
-		printError('Cannot combine --commands and --server; choose one source of expected commands.');
-		process.exit(1);
+		exitWithUsageError(
+			'Cannot combine --commands and --server',
+			scenarioFormat(options),
+			'Choose one source of expected commands: --commands or --server'
+		);
 		return;
 	}
 	if (
@@ -473,10 +501,11 @@ async function coverageScenariosCommand(
 		!options.commands &&
 		!options.server
 	) {
-		printError(
-			'--fail-under and --require-full require --commands <list-or-file> or --server <url>.'
+		exitWithUsageError(
+			'--fail-under and --require-full require --commands <list-or-file> or --server <url>',
+			scenarioFormat(options),
+			'Pass --commands <list-or-file> or --server <url>'
 		);
-		process.exit(1);
 		return;
 	}
 
@@ -485,8 +514,11 @@ async function coverageScenariosCommand(
 		try {
 			failUnder = parseFailUnder(options.failUnder);
 		} catch (error) {
-			printError(error instanceof Error ? error.message : String(error));
-			process.exit(1);
+			exitWithUsageError(
+				error instanceof Error ? error.message : String(error),
+				scenarioFormat(options),
+				'Pass --fail-under a percentage from 0 to 100'
+			);
 			return;
 		}
 	}
@@ -603,4 +635,9 @@ async function coverageScenariosCommand(
 		);
 		process.exit(1);
 	}
+}
+
+/** A scenario command prints JSON only with its own --json flag, its failures included. */
+function scenarioFormat(options: { json?: boolean }): OutputFormat {
+	return options.json ? 'json' : 'text';
 }

@@ -3,11 +3,17 @@
  */
 
 import type { Command } from 'commander';
-import ora from 'ora';
 import { type ConnectFlags, requireClient } from '../connection.js';
-import { type OutputFormat, printError, printTools } from '../output.js';
+import {
+	errorFromException,
+	exitCodes,
+	exitWithFailure,
+	type OutputFormat,
+	printTools,
+	progress,
+} from '../output.js';
 import { matchesCategory } from '../tool-category.js';
-import { headerOption } from './options.js';
+import { formatOption, headerOption } from './options.js';
 
 interface ToolsOptions extends ConnectFlags {
 	category?: string;
@@ -23,13 +29,13 @@ export function registerToolsCommand(program: Command): void {
 		.command('tools')
 		.description('List available tools from the connected server')
 		.option('-c, --category <name>', 'Filter by _meta.category (or "<name>-" name prefix)')
-		.option('-f, --format <format>', 'Output format (json, text)', 'text')
+		.addOption(formatOption())
 		.option('--refresh', 'Force refresh from server')
 		.addOption(headerOption())
 		.action(async (options: ToolsOptions) => {
-			const client = await requireClient(options);
+			const client = await requireClient(options, { format: options.format });
 
-			const spinner = ora('Fetching tools...').start();
+			const spinner = progress('Fetching tools...', options.format);
 
 			try {
 				let tools = options.refresh ? await client.refreshTools() : client.getTools();
@@ -49,8 +55,16 @@ export function registerToolsCommand(program: Command): void {
 				printTools(tools, { format: options.format });
 			} catch (error) {
 				spinner.fail('Failed to fetch tools');
-				printError('Could not retrieve tools', error instanceof Error ? error : undefined);
-				process.exit(1);
+				exitWithFailure(
+					errorFromException(
+						'Could not retrieve tools',
+						error,
+						'COMMAND_EXECUTION_ERROR',
+						'Check the connection with "afd status", then run "afd tools --refresh"'
+					),
+					exitCodes().failure,
+					options.format
+				);
 			}
 		});
 }

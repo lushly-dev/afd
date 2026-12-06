@@ -3,23 +3,39 @@
  */
 
 import { Writable } from 'node:stream';
-import { type CommandResult, isIdempotencyKey } from '@lushly-dev/afd-core';
+import type { McpClient } from '@lushly-dev/afd-client';
+import { type CommandResult, failure, isIdempotencyKey } from '@lushly-dev/afd-core';
 import { createDirectApprovalExchange } from '@lushly-dev/afd-core/internal/direct-approval';
 import chalk from 'chalk';
 import type { Command } from 'commander';
-import ora from 'ora';
 import { approvalDetails, callWithApproval, interactiveApproval } from '../approval.js';
-import { describeArgsError, parseMetaFlags, parseToolArgs } from '../args.js';
+import { CONTEXT_META_KEY, describeArgsError, parseMetaFlags, parseToolArgs } from '../args.js';
 import type { CliTransport } from '../config.js';
 import {
 	type ConnectFlags,
 	callWithOAuthRetry,
 	headersOrExit,
+	isReadOnlyListedTool,
 	requireClient,
 } from '../connection.js';
-import { type OutputFormat, printError, printResult } from '../output.js';
+import {
+	errorFromException,
+	exitCodeFor,
+	exitCodes,
+	exitWithFailure,
+	exitWithUsageError,
+	type OutputFormat,
+	printResult,
+	progress,
+} from '../output.js';
 import { terminalText } from '../terminal.js';
-import { contextOption, headerOption, metaOption, transportOption } from './options.js';
+import {
+	contextOption,
+	formatOption,
+	headerOption,
+	metaOption,
+	transportOption,
+} from './options.js';
 import { loadReplayTarget, ReplaySetupError } from './replay.js';
 
 interface CallOptions extends ConnectFlags {
@@ -55,7 +71,7 @@ export function registerCallCommand(program: Command): void {
 		)
 		.option('--timeout <ms>', 'Connection timeout in milliseconds')
 		.addOption(headerOption())
-		.option('-f, --format <format>', 'Output format (json, text)', 'text')
+		.addOption(formatOption())
 		.option('-v, --verbose', 'Show detailed output including reasoning and sources')
 		.option(
 			'-m, --module <path>',
@@ -91,63 +107,82 @@ it, and MCP has no trusted channel for it yet. The result is printed unchanged.`
 			try {
 				parsedArgs = parseToolArgs(args);
 			} catch (error) {
-				printError(describeArgsError(error));
-				return process.exit(1);
+				return exitWithUsageError(
+					describeArgsError(error),
+					options.format,
+					'Pass the arguments as a JSON object or as key=value pairs'
+				);
 			}
 
 			let meta: Record<string, unknown> | undefined;
 			try {
 				meta = parseMetaFlags(options.meta, options.context);
 			} catch (error) {
-				printError(error instanceof Error ? error.message : String(error));
-				return process.exit(1);
+				const message = error instanceof Error ? error.message : String(error);
+				return exitWithUsageError(
+					message,
+					options.format,
+					message === `--context and --meta ${CONTEXT_META_KEY} disagree`
+						? 'Give the context once: drop the --meta dev.afd/context entry, or make it match --context'
+						: 'Pass each --meta as key=value, once per key, and --context with a context name'
+				);
 			}
 
 			if (options.idempotencyKey !== undefined && !isIdempotencyKey(options.idempotencyKey)) {
-				printError(
-					'--idempotency-key must be 1 to 200 characters, each one of A-Z a-z 0-9 . _ ~ -'
+				return exitWithUsageError(
+					'--idempotency-key must be 1 to 200 characters, each one of A-Z a-z 0-9 . _ ~ -',
+					options.format
 				);
-				return process.exit(1);
 			}
 
 			if (options.module !== undefined) {
 				if (options.connect !== undefined) {
-					printError('--module and --connect cannot be used together');
-					return process.exit(1);
+					return exitWithUsageError(
+						'--module and --connect cannot be used together',
+						options.format,
+						'Pass --module to run in-process, or --connect to call a server, not both'
+					);
 				}
 				if (meta !== undefined) {
-					printError(
-						'--meta and --context are sent as MCP _meta, so they need a server: drop --module, or set the context in the module'
+					return exitWithUsageError(
+						'--meta and --context are sent as MCP _meta, so they need a server',
+						options.format,
+						'Drop --module to call a server (--connect, or the one saved by afd connect), or drop --meta and --context'
 					);
-					return process.exit(1);
 				}
 				// --module never reaches requireClient, which checks -H for the MCP branch, so a
 				// malformed header is refused here before the module loads.
-				headersOrExit(options.header);
+				headersOrExit(options.header, options.format);
 				const result = await callInProcess(name, parsedArgs, options);
-				if (!result) return process.exit(1);
 				printResult(result, { format: options.format, verbose: options.verbose });
 				// Exit explicitly, since the loaded module may hold handles open.
-				process.stdout.write('', () => process.exit(result.success ? 0 : 1));
+				process.stdout.write('', () =>
+					process.exit(
+						result.error?.code === 'MODULE_LOAD_FAILED' ? exitCodes().usage : exitCodeFor(result)
+					)
+				);
 				return;
 			}
 			if (options.approve) {
-				printError(
-					'--approve needs --module: over MCP the CLI cannot deliver approval evidence (tool arguments never carry it)'
+				return exitWithUsageError(
+					'--approve needs --module: over MCP the CLI cannot deliver approval evidence (tool arguments never carry it)',
+					options.format,
+					'Drop --approve, or run the command in-process with --module'
 				);
-				return process.exit(1);
 			}
 
 			const client = await requireClient(options, {
 				url: options.connect,
 				transport: options.transport,
 				timeout: options.timeout ? Number.parseInt(options.timeout, 10) : undefined,
+				oneShot: true,
+				format: options.format,
 			});
 
-			const spinner = ora(`Calling ${terminalText(name)}...`).start();
+			const spinner = progress(`Calling ${terminalText(name)}...`, options.format);
 
 			try {
-				const result = await callWithOAuthRetry(
+				const raw = await callWithOAuthRetry(
 					client,
 					name,
 					parsedArgs,
@@ -161,6 +196,7 @@ it, and MCP has no trusted channel for it yet. The result is printed unchanged.`
 							}
 						: undefined
 				);
+				const result = await retryableIfReadOnly(client, name, raw);
 				spinner.stop();
 
 				printResult(result, {
@@ -175,36 +211,47 @@ it, and MCP has no trusted channel for it yet. The result is printed unchanged.`
 					);
 				}
 
-				// Exit with error code if command failed
-				if (!result.success) {
-					process.exit(1);
-				}
+				// exitCode, not exit(): a large result piped to stdout must be written in full first.
+				if (!result.success) process.exitCode = exitCodeFor(result);
 			} catch (error) {
 				spinner.fail(`Failed to call ${terminalText(name)}`);
-				printError('Command execution failed', error instanceof Error ? error : undefined);
-				process.exit(1);
+				exitWithFailure(
+					errorFromException(
+						'Command execution failed',
+						error,
+						'COMMAND_EXECUTION_ERROR',
+						'Check the connection with "afd status", then repeat the call if it is safe to'
+					),
+					exitCodes().failure,
+					options.format
+				);
 			}
 		});
 }
 
 /**
- * Run the call on the registry `options.module` exports, through the approval flow. Returns
- * `undefined` after printing the error when the module cannot be loaded.
+ * Run the call on the registry `options.module` exports, through the approval flow. A module
+ * that cannot be loaded, or a call that throws, is a failure result.
  */
 async function callInProcess(
 	name: string,
 	input: Record<string, unknown>,
 	options: CallOptions
-): Promise<CommandResult | undefined> {
+): Promise<CommandResult> {
 	let registry: Awaited<ReturnType<typeof loadReplayTarget>>;
 	try {
 		registry = await loadReplayTarget(options.module as string, options.export);
 	} catch (error) {
-		printError(error instanceof Error ? error.message : String(error));
-		if (error instanceof ReplaySetupError) {
-			console.error(chalk.dim('Suggestion:'), terminalText(error.suggestion));
-		}
-		return undefined;
+		return failure(
+			errorFromException(
+				'Could not load --module',
+				error,
+				'MODULE_LOAD_FAILED',
+				error instanceof ReplaySetupError
+					? error.suggestion
+					: 'Check the --module path and --export name'
+			)
+		);
 	}
 
 	const prompt = options.approve ? undefined : interactiveApproval();
@@ -235,9 +282,52 @@ async function callInProcess(
 			}
 		);
 	} catch (error) {
-		printError('Command execution failed', error instanceof Error ? error : undefined);
-		return undefined;
+		return failure(
+			errorFromException(
+				'Command execution failed',
+				error,
+				'COMMAND_EXECUTION_ERROR',
+				'Check the command and its input, then run it again'
+			)
+		);
 	} finally {
 		exchange.dispose();
 	}
+}
+
+/**
+ * The CLI connects without listing tools (one call needs no list), so the client cannot tell a
+ * read-only command from a write and reports a lost result as `OUTCOME_UNKNOWN`. List the tools
+ * now, and when the command is read-only, report the transport's error instead: repeating it is
+ * safe. If the list cannot be fetched, the result stays as it was.
+ */
+export async function retryableIfReadOnly(
+	client: McpClient,
+	name: string,
+	result: CommandResult<unknown>
+): Promise<CommandResult<unknown>> {
+	if (result.success || result.error?.code !== 'OUTCOME_UNKNOWN') return result;
+	// The client records the transport's error as details.cause (a code, or the error itself on
+	// the OAuth path). Without one the server itself answered OUTCOME_UNKNOWN: keep it.
+	const cause = result.error.details?.cause as unknown;
+	const code =
+		typeof cause === 'string'
+			? cause
+			: typeof (cause as { code?: unknown } | undefined)?.code === 'string'
+				? (cause as { code: string }).code
+				: undefined;
+	if (code === undefined) return result;
+	try {
+		await client.refreshTools();
+	} catch {
+		return result;
+	}
+	if (!isReadOnlyListedTool(client, name)) return result;
+	return failure({
+		code,
+		message: result.error.message.replace(/ The server may have run the command\.$/, ''),
+		suggestion: `${name} is read-only, so repeating the call is safe`,
+		retryable: true,
+		details: result.error.details,
+	});
 }

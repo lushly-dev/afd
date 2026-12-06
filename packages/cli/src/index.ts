@@ -4,7 +4,14 @@
  * @packageDocumentation
  */
 
-export { createCli } from './cli.js';
+export {
+	type CreateCliOptions,
+	createCli,
+	defaultFormat,
+	EXIT_CODES,
+	requestedFormat,
+	runCli,
+} from './cli.js';
 export {
 	clearConfig,
 	deleteConfig,

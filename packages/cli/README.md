@@ -244,7 +244,7 @@ afd:connected> exit
 ### Batch and Stream
 
 ```bash
-# Several commands in one request (exit code 2 on partial failure)
+# Several commands in one request (exit code 2 if any command failed; 1 with AFD_FORMAT set)
 afd batch '[{"command":"todo-create","input":{"title":"A"}},{"command":"todo-list"}]'
 
 # Stream a command's results with progress
@@ -365,7 +365,7 @@ comparison.
 | Option | Description |
 |--------|-------------|
 | `-c, --category <name>` | Filter by `_meta.category` (or `<name>-` name prefix) |
-| `-f, --format <format>` | Output format (json, text). Default: text |
+| `-f, --format <format>` | Output format (json, text). Default: text, or `AFD_FORMAT` ([Output Formats](#output-formats)) |
 | `--refresh` | Force refresh from server |
 
 ### call
@@ -376,7 +376,7 @@ comparison.
 | `--transport <type>` | Transport for `--connect` (streamable-http, sse, http). Default: inferred from the URL |
 | `--timeout <ms>` | Connection timeout for this call |
 | `-H, --header <header>` | Request header `"Name: value"`, repeatable |
-| `-f, --format <format>` | Output format (json, text). Default: text |
+| `-f, --format <format>` | Output format (json, text). Default: text, or `AFD_FORMAT` ([Output Formats](#output-formats)) |
 | `-v, --verbose` | Show detailed output |
 | `-m, --module <path>` | Run the command in-process on the registry this module exports, instead of over MCP |
 | `--export <name>` | Export to use from `--module`. Default: `default` |
@@ -390,7 +390,7 @@ comparison.
 | Option | Description |
 |--------|-------------|
 | `-t, --timeout <ms>` | Timeout for the whole stream. Default: 60000 |
-| `-f, --format <format>` | Output format (json, text). Default: text |
+| `-f, --format <format>` | Output format (json, text). Default: text, or `AFD_FORMAT` ([Output Formats](#output-formats)) |
 | `--no-progress` | Hide progress updates |
 | `-H, --header <header>` | Request header `"Name: value"`, repeatable |
 | `--meta <key=value>` | Send a `_meta` value in the stream's body, repeatable. `/stream` takes its context only from an MCP session and ignores `dev.afd/context` in `_meta`, so that key is refused (#4184) |
@@ -438,7 +438,7 @@ comparison.
 | `--from <seq>`, `--to <seq>` | Replay only entries in this `seq` range (inclusive) |
 | `--max-entries <n>` | Most journal entries accepted. Default: 10000 |
 | `--max-line-bytes <n>` | Longest journal line accepted. Default: 1048576 |
-| `-f, --format <format>` | Output format (json, text). Default: text |
+| `-f, --format <format>` | Output format (json, text). Default: text, or `AFD_FORMAT` ([Output Formats](#output-formats)) |
 | `-v, --verbose` | Also list entries that replayed the same |
 
 ## Configuration
@@ -472,7 +472,14 @@ its input.
 
 ## Output Formats
 
-### Text (Default)
+`-f text` or `-f json`; the default is text. `AFD_FORMAT=json` or
+`AFD_FORMAT=text` changes that default and turns on the exit codes below, so an
+agent sets `AFD_FORMAT=json` once. The next major release makes JSON the
+default whenever stdout is not a terminal. `afd stream` prints one JSON chunk per
+line; a failure before the stream starts (a refused argument, no connection) is
+a single `CommandResult` failure line instead, so read `success` or `type`.
+
+### Text
 
 Human-readable output with colors and formatting. Text that comes from the
 server (data strings, reasoning, warnings, error messages and suggestions, tool
@@ -524,15 +531,41 @@ Error: [VALIDATION_ERROR] Title is required
 Suggestion: Provide a title in the arguments
 ```
 
+With JSON, every failure is a `CommandResult` failure on stdout with a `code`
+and a `suggestion`, including the ones the CLI raises before anything reaches
+a server: a refused argument or option is `INVALID_COMMAND_ARGS`, no saved
+server is `NOT_CONNECTED`, and a server that cannot be reached is
+`CONNECTION_ERROR` (or `UNAUTHORIZED`). These are printed on one line:
+
+```json
+{"success":false,"error":{"code":"NOT_CONNECTED","message":"Not connected: no server URL is saved or given","suggestion":"Run \"afd connect <url>\" first (afd call also takes --connect <url> for one call)","retryable":false}}
+```
+
 ## Exit Codes
+
+With `AFD_FORMAT` set (`json` or `text`), every command uses the same codes, so
+a script or an agent can branch on them without reading the output:
 
 | Code | Meaning |
 |------|---------|
 | 0 | Success |
-| 1 | Command failed or error occurred |
-| 1 | `replay`: an entry was `different` or `error`, or the command line was invalid |
-| 2 | `batch` completed with some failed commands; `replay` could not load the journal or the module |
+| 1 | The command failed: a failed result, or a batch in which any command failed; `replay`: an entry was `different` or `error` |
+| 2 | Usage: an argument or option was refused before anything was sent (`INVALID_COMMAND_ARGS`); `call --module` and `replay`: the module (or journal) could not be loaded |
+| 3 | Not connected: no server is saved, or the connection failed (`NOT_CONNECTED`, `CONNECTION_ERROR`, `UNAUTHORIZED`) |
+| 4 | Outcome unknown (`OUTCOME_UNKNOWN`): the request may have been applied, so check before repeating it, or repeat it with the same `--idempotency-key` |
 | 130 | `stream` cancelled with Ctrl+C |
+
+Without `AFD_FORMAT`, the CLI keeps its earlier codes: every failure exits 1,
+except a batch in which some commands failed, which exits 2 (`replay` keeps
+0, 1 and 2 as above, and a cancelled stream 130). The next major release drops
+these, and the codes above become the only ones.
+
+`afd call`, `afd batch` and `afd stream` make one request and exit, so they
+skip the `tools/list` request when they connect. When `afd call` then loses a
+result, it lists the tools: for a read-only tool it reports the transport's
+error (`retryable: true`), since repeating the call is safe; otherwise, or if
+the list cannot be fetched, it reports `OUTCOME_UNKNOWN`.
+`afd batch` and `afd stream` report `OUTCOME_UNKNOWN` for a lost result.
 
 ## Examples
 
@@ -558,9 +591,10 @@ afd shell
 ### CI/CD Integration
 
 ```bash
-# JSON output for parsing
+# AFD_FORMAT=json: JSON output and the agent exit codes for every command
+export AFD_FORMAT=json
 afd connect http://localhost:3100/mcp
-afd call document-list --format json | jq '.data'
+afd call document-list | jq '.data'
 afd validate --strict || exit 1
 
 # Regression check: replay a recorded session against the current build

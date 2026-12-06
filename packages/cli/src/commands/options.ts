@@ -2,9 +2,10 @@
  * @fileoverview Commander options shared by several commands.
  */
 
-import { Option } from 'commander';
+import { InvalidArgumentError, Option } from 'commander';
 import type { CliTransport } from '../config.js';
 import { HEADERS_ENV } from '../credentials.js';
+import { defaultFormat, exitCodesOptedIn, FORMAT_ENV } from '../output.js';
 
 export const TRANSPORTS: readonly CliTransport[] = ['streamable-http', 'sse', 'http'];
 
@@ -37,6 +38,24 @@ export function headerOption(): Option {
 		'-H, --header <header>',
 		`Request header "Name: value", repeatable (never saved; also read from ${HEADERS_ENV})`
 	).argParser((value: string, previous: string[] = []) => collectValues(value, previous));
+}
+
+/**
+ * `-f, --format <format>`: `json` or `text`, by default `text` or `AFD_FORMAT`. With `AFD_FORMAT`
+ * set, any other value is a usage error; without it, any value but `json` means `text`, as it
+ * did before the option was checked (the 4.0.0 release refuses them always, #4265).
+ */
+export function formatOption(): Option {
+	return new Option(
+		'-f, --format <format>',
+		`Output format: json or text (default: text, or ${FORMAT_ENV})`
+	)
+		.argParser((value: string) => {
+			if (value === 'json' || value === 'text') return value;
+			if (exitCodesOptedIn()) throw new InvalidArgumentError(`Allowed choices are json, text.`);
+			return 'text';
+		})
+		.default(defaultFormat());
 }
 
 /** `--meta <key=value>`, repeatable: a `_meta` value for the request. */

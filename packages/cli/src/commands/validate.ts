@@ -12,9 +12,15 @@ import {
 } from '@lushly-dev/afd-testing';
 import chalk from 'chalk';
 import type { Command } from 'commander';
-import ora from 'ora';
 import { type ConnectFlags, requireClient } from '../connection.js';
-import { printError, printInfo, printSuccess, printWarning } from '../output.js';
+import {
+	exitWithUsageError,
+	printError,
+	printInfo,
+	printSuccess,
+	printWarning,
+	progress,
+} from '../output.js';
 import { terminalText } from '../terminal.js';
 import { matchesCategory } from '../tool-category.js';
 import { collectValues, headerOption } from './options.js';
@@ -73,8 +79,11 @@ advertises one, otherwise {}.`
 		)
 		.action(async (options) => {
 			if (options.surface && options.execute) {
-				printError('--surface and --execute cannot be used together');
-				process.exit(1);
+				exitWithUsageError(
+					'--surface and --execute cannot be used together',
+					undefined,
+					'Run afd validate --surface to lint the surface, or afd validate --execute to call read-only tools'
+				);
 				return;
 			}
 			if (options.surface) {
@@ -251,7 +260,7 @@ async function validateTool(
 async function runPerCommandValidation(options: PerCommandOptions): Promise<void> {
 	const client = await requireClient(options);
 
-	const spinner = ora('Fetching tools...').start();
+	const spinner = progress('Fetching tools...', undefined);
 	const execute = options.execute === true;
 
 	try {

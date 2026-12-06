@@ -25,7 +25,13 @@ import { type CliTransport, getConfig } from './config.js';
 import { HEADERS_ENV, hasAuthorizationHeader, redactUrl, resolveHeaders } from './credentials.js';
 import { interactiveElicitation } from './elicitation.js';
 import { OAuthFlowError, resolveOAuthBearerToken } from './oauth-client.js';
-import { printError, printInfo } from './output.js';
+import {
+	exitCodes,
+	exitWithFailure,
+	exitWithUsageError,
+	type OutputFormat,
+	redactUrlsIn,
+} from './output.js';
 import { getStoredToken, tryDefaultTokenStorePath } from './token-store.js';
 
 interface ActiveClientAuthContext {
@@ -35,6 +41,7 @@ interface ActiveClientAuthContext {
 	autoReconnect: boolean;
 	headers?: Record<string, string>;
 	onElicitation?: ElicitationHandler;
+	refreshToolsOnConnect?: boolean;
 	storePath?: string;
 	usedOAuth: boolean;
 	hasRefreshToken: boolean;
@@ -79,6 +86,8 @@ export interface ClientSettings {
 	headers?: Record<string, string>;
 	/** Answers server elicitations (confirmations). */
 	onElicitation?: ElicitationHandler;
+	/** `false` skips `tools/list` on connect, for a command that makes one call and exits. */
+	refreshToolsOnConnect?: boolean;
 }
 
 /** Create a client; request headers are passed only when there are any. */
@@ -121,6 +130,13 @@ export interface ConnectionOptions {
 	 * posting to `/stream/<command>`) instead of the exact RFC 8707 MCP resource URL.
 	 */
 	derivedRoute?: boolean;
+	/**
+	 * The command makes one request and exits, so the client skips `tools/list` on connect. A
+	 * call whose outcome is unknown is then `OUTCOME_UNKNOWN` even for a read-only tool.
+	 */
+	oneShot?: boolean;
+	/** How `requireClient` prints a failure to connect: JSON prints a `CommandResult` failure. */
+	format?: OutputFormat;
 }
 
 /**
@@ -323,7 +339,8 @@ function parseToolCallResult(result: McpToolCallResult): CommandResult {
 	return success(text ?? '');
 }
 
-function isReadOnlyListedTool(client: McpClient, name: string): boolean {
+/** Whether `client`'s tool list marks `name` read-only, with no contradicting marker. */
+export function isReadOnlyListedTool(client: McpClient, name: string): boolean {
 	const tools = typeof client.getTools === 'function' ? client.getTools() : [];
 	const tool = tools.find((item) => item.name === name);
 	if (!tool) return false;
@@ -505,6 +522,7 @@ export async function callWithOAuthRetry(
 				autoReconnect: authCtx.autoReconnect,
 				headers: authCtx.headers,
 				onElicitation: authCtx.onElicitation,
+				...(authCtx.refreshToolsOnConnect === false && { refreshToolsOnConnect: false }),
 			},
 			{ storePath: authCtx.storePath, forceRefresh: true }
 		);
@@ -567,6 +585,7 @@ export async function tryConnect(options: ConnectionOptions = {}): Promise<Conne
 				// At a terminal, confirmations are asked; otherwise the server's error explains how to
 				// acknowledge, which keeps scripts from hanging on a prompt.
 				onElicitation,
+				...(options.oneShot && { refreshToolsOnConnect: false }),
 			},
 			{ derivedRoute: options.derivedRoute }
 		);
@@ -580,6 +599,7 @@ export async function tryConnect(options: ConnectionOptions = {}): Promise<Conne
 			autoReconnect: false,
 			headers: options.headers,
 			onElicitation,
+			...(options.oneShot && { refreshToolsOnConnect: false }),
 			usedOAuth,
 			hasRefreshToken,
 		};
@@ -609,15 +629,18 @@ export interface ConnectFlags {
 }
 
 /**
- * Resolve `--header` and `AFD_HEADERS`, exiting with an error before any
+ * Resolve `--header` and `AFD_HEADERS`, exiting with a usage error (2, or 1 without `AFD_FORMAT`) before any
  * connection is attempted if a header is malformed.
  */
-export function headersOrExit(flags?: string[]): Record<string, string> {
+export function headersOrExit(flags?: string[], format?: OutputFormat): Record<string, string> {
 	try {
 		return resolveHeaders(flags);
 	} catch (error) {
-		printError(error instanceof Error ? error.message : String(error));
-		return process.exit(1);
+		return exitWithUsageError(
+			error instanceof Error ? error.message : String(error),
+			format,
+			`Pass each header as "Name: value" in --header or ${HEADERS_ENV}`
+		);
 	}
 }
 
@@ -629,17 +652,35 @@ export async function requireClient(
 	flags: ConnectFlags,
 	options: Omit<ConnectionOptions, 'headers'> = {}
 ): Promise<McpClient> {
-	const headers = headersOrExit(flags.header);
+	const headers = headersOrExit(flags.header, options.format);
 	const attempt = await tryConnect({ ...options, headers });
 	if (attempt.client) return attempt.client;
 
 	if (attempt.url === undefined) {
-		printError('Not connected. Run "afd connect <url>" first.');
-	} else {
-		printError(`Could not connect to ${redactUrl(attempt.url)}`, attempt.error);
-		printInfo(
-			`If the server requires authentication, run "afd auth login ${redactUrl(attempt.url)}", pass --header "Name: value", or set ${HEADERS_ENV}.`
+		return exitWithFailure(
+			{
+				code: 'NOT_CONNECTED',
+				message: 'Not connected: no server URL is saved or given',
+				suggestion:
+					'Run "afd connect <url>" first (afd call also takes --connect <url> for one call)',
+				retryable: false,
+			},
+			exitCodes().notConnected,
+			options.format
 		);
 	}
-	return process.exit(1);
+	const url = redactUrl(attempt.url);
+	const unauthorized = isUnauthorizedError(attempt.error);
+	return exitWithFailure(
+		{
+			code: unauthorized ? 'UNAUTHORIZED' : 'CONNECTION_ERROR',
+			message: `Could not connect to ${url}${attempt.error?.message ? `: ${redactUrlsIn(attempt.error.message)}` : ''}`,
+			suggestion: unauthorized
+				? `Run "afd auth login ${url}", pass --header "Name: value", or set ${HEADERS_ENV}`
+				: `Check that the server is running at ${url}. If it requires authentication, run "afd auth login ${url}", pass --header "Name: value", or set ${HEADERS_ENV}`,
+			retryable: !unauthorized,
+		},
+		exitCodes().notConnected,
+		options.format
+	);
 }

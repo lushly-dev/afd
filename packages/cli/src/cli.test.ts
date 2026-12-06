@@ -12,7 +12,7 @@ import { stripVTControlCharacters } from 'node:util';
 import type { CommandResult } from '@lushly-dev/afd-core';
 import { describe, expect, it, vi } from 'vitest';
 import packageJson from '../package.json' with { type: 'json' };
-import { createCli } from './cli.js';
+import { commandPath, createCli } from './cli.js';
 import {
 	getConfidenceBar,
 	getProgressBar,
@@ -531,5 +531,87 @@ describe('Terminal safety of text output', () => {
 		});
 		expect(output).toContain('Not connected');
 		expect(output).toContain('afd v2');
+	});
+});
+
+describe('output format and exit codes for agents (#1751)', () => {
+	it('reads the requested format before Commander parses', async () => {
+		const { requestedFormat } = await import('./cli.js');
+		vi.stubEnv('AFD_FORMAT', 'text');
+		expect(requestedFormat(['call', 'x'])).toBe('text');
+		expect(requestedFormat(['call', 'x', '-f', 'json'])).toBe('json');
+		expect(requestedFormat(['call', 'x', '--format=json'])).toBe('json');
+		expect(requestedFormat(['call', 'x', '-fjson'])).toBe('json');
+		expect(requestedFormat(['call', 'x', '--format', 'json', '-f', 'text'])).toBe('text');
+		expect(requestedFormat(['call', 'x', '--', '-f', 'json'])).toBe('text');
+		vi.unstubAllEnvs();
+	});
+
+	it('defaults to text, terminal or not, and follows AFD_FORMAT', async () => {
+		const { defaultFormat } = await import('./output.js');
+		const tty = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
+		try {
+			vi.stubEnv('AFD_FORMAT', '');
+			Object.defineProperty(process.stdout, 'isTTY', { value: undefined, configurable: true });
+			expect(defaultFormat()).toBe('text');
+			Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true });
+			expect(defaultFormat()).toBe('text');
+			vi.stubEnv('AFD_FORMAT', 'JSON');
+			expect(defaultFormat()).toBe('json');
+			vi.stubEnv('AFD_FORMAT', 'yaml');
+			expect(defaultFormat()).toBe('text');
+		} finally {
+			if (tty) Object.defineProperty(process.stdout, 'isTTY', tty);
+			else delete (process.stdout as { isTTY?: boolean }).isTTY;
+			vi.unstubAllEnvs();
+		}
+	});
+
+	it('maps results to the exit codes AFD_FORMAT opts in to (#1751)', async () => {
+		const { exitCodeFor, partialBatchExitCode } = await import('./output.js');
+		try {
+			for (const format of ['json', 'text']) {
+				vi.stubEnv('AFD_FORMAT', format);
+				expect(exitCodeFor({ success: true })).toBe(0);
+				expect(exitCodeFor({ success: false, error: { code: 'NOT_FOUND' } })).toBe(1);
+				expect(exitCodeFor({ success: false })).toBe(1);
+				expect(exitCodeFor({ success: false, error: { code: 'NOT_CONNECTED' } })).toBe(3);
+				expect(exitCodeFor({ success: false, error: { code: 'OUTCOME_UNKNOWN' } })).toBe(4);
+				expect(partialBatchExitCode()).toBe(1);
+			}
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+
+	it('keeps the earlier exit codes without AFD_FORMAT, until 4.0.0 (#4265)', async () => {
+		const { exitCodeFor, exitCodes, partialBatchExitCode } = await import('./output.js');
+		try {
+			for (const value of ['', 'yaml']) {
+				vi.stubEnv('AFD_FORMAT', value);
+				expect(exitCodeFor({ success: true })).toBe(0);
+				expect(exitCodeFor({ success: false, error: { code: 'NOT_CONNECTED' } })).toBe(1);
+				expect(exitCodeFor({ success: false, error: { code: 'OUTCOME_UNKNOWN' } })).toBe(1);
+				expect(exitCodes().usage).toBe(1);
+				expect(partialBatchExitCode()).toBe(2);
+			}
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+});
+
+describe('commandPath', () => {
+	const program = createCli([]);
+
+	it.each([
+		[['auth'], { path: ['auth'] }],
+		[['-f', 'text', 'auth'], { path: ['auth'] }],
+		[['--format=json', 'auth', 'login', '--bogus'], { path: ['auth', 'login'] }],
+		[['nope'], { path: [], next: 'nope' }],
+		[['help', 'nope'], { path: [], next: 'nope' }],
+		[['auth', 'nope'], { path: ['auth'], next: 'nope' }],
+	])('resolves %j', (args, expected) => {
+		expect(commandPath(program, args)).toEqual(expected);
 	});
 });
