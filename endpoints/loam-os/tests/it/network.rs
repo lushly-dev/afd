@@ -17,6 +17,9 @@ use serde_json::{Value, json};
 use crate::support::call_as;
 use crate::support::fakes::StepScript;
 use crate::support::fixture::{self, Seeded};
+use crate::support::held_cleanup::{
+    LetGo, start_waits_for_the_held_stop, stopped_with_its_cleanup_held,
+};
 use crate::support::network::{FakeDialer, RELAY_PORT, connect};
 
 const HEAD: &str = "3f9a2c4e5b6d7081928374a5b6c7d8e9f0a1b2c3";
@@ -1045,4 +1048,42 @@ async fn a_broken_machine_with_pending_stop_keeps_policy_conflict_until_it_is_de
     )
     .await;
     assert_eq!(admitted["run"]["state"], "running");
+}
+
+#[tokio::test]
+async fn another_machines_start_waits_for_a_stopped_runs_last_restart() {
+    // #3409, from review: a stopped run has left the active index policy admission reads, so its
+    // worker's last restart holds the shared lock: a start in another machine of the repository
+    // waits for it, then sees the failed stop held. A conflicting policy is refused; an agreeing
+    // one starts.
+    let seeded = seeded();
+    let stopped = machine(&seeded, "fix/stopped-policy").await;
+    let other = machine(&seeded, "fix/other-policy").await;
+    let _let_go = LetGo(Arc::clone(&seeded.runtime));
+    let run = stopped_with_its_cleanup_held(&seeded, &stopped, "registries").await;
+    let refused = start_waits_for_the_held_stop(&seeded, &other, "none").await;
+    let error = refused.error.expect("refused");
+    assert_eq!(error.code, "POLICY_CONFLICT", "{error:?}");
+    assert_eq!(error.details.unwrap()["runs"], json!([run]));
+    let agreeing = ok(
+        &seeded.host,
+        "run-start",
+        json!({
+            "machine": other,
+            "head": HEAD,
+            "steps": [{ "label": "validate", "args": ["pnpm", "verify"], "network": "registries", "timeoutSeconds": 600 }],
+        }),
+    )
+    .await["run"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    seeded.runtime.release_steps();
+    let ended = ok(
+        &seeded.host,
+        "run-wait",
+        json!({ "id": agreeing, "timeoutMs": 10_000 }),
+    )
+    .await;
+    assert_eq!(ended["run"]["state"], "passed", "{ended}");
 }

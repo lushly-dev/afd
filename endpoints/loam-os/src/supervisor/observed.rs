@@ -34,17 +34,17 @@ impl Observed {
     }
 
     /// A stop that did not go ahead, held on the run's and its machine's records at once
-    /// ([`Job::hold_now`]), not only when the run settles. `lock_held` when the caller holds the
-    /// machine's lifecycle lock.
+    /// ([`Job::hold_now`]), not only when the run settles. `held` names the locks the caller
+    /// holds.
     pub(super) fn stop_failed_now(
         &mut self,
         job: &Job,
         supervision: &Supervision,
         error: &RuntimeError,
-        lock_held: bool,
+        held: super::hold::Held,
     ) {
         let code = error.warning().unwrap_or("STOP_UNCONFIRMED");
-        job.hold_now(supervision, code, &error.message, lock_held);
+        job.hold_now(supervision, code, &error.message, held);
         self.stop_not_done(code, error.message.clone());
     }
 

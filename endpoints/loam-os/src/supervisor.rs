@@ -50,6 +50,7 @@ mod steps;
 mod stop;
 
 use checkout::check_out;
+use hold::Held;
 use observed::{Observed, REASON_MAX, bounded};
 use steps::restart_at_end;
 use stop::{Cause, StepStop};
@@ -162,8 +163,12 @@ pub(crate) struct Job {
     pub(crate) replace_work: bool,
     /// The container a replaced machine gets, as `machine-create` made it.
     pub(crate) spec: crate::runtime::ContainerSpec,
-    /// The lock `machine-create` and `machine-destroy` hold, held while the machine's container
-    /// and `work` volume are replaced, so a destroy never runs in the middle of a remake.
+    /// The host's shared lifecycle lock, which `machine-create`, `machine-destroy`, `run-start`,
+    /// `run-stop`, `run-settle` and the rebuild hold: held while the machine's container and
+    /// `work` volume are replaced, so a destroy never runs in the middle of a remake, and while a
+    /// failed stop's hold is written. Held across a supervisor's restart only once the run has
+    /// been stopped from outside ([`under_restart_locks`]); otherwise the machine's own step
+    /// guard covers it ([`Supervision::step_guard`], #3409).
     pub(crate) lifecycle: Arc<Mutex<()>>,
 }
 
@@ -177,6 +182,8 @@ struct Settle {
 struct Shared {
     cancelled: BTreeSet<String>,
     machines: BTreeMap<String, Arc<Mutex<()>>>,
+    /// Each machine's step guard ([`Supervision::step_guard`]), by machine.
+    guards: BTreeMap<String, Arc<Mutex<()>>>,
     generation: u64,
     /// What each machine used at the supervisor's last measure of it.
     usage: BTreeMap<String, UsageRecord>,
@@ -436,6 +443,20 @@ impl Supervision {
         locked(&self.shared).usage.insert(machine.to_owned(), usage);
     }
 
+    /// The machine `machine`'s step guard (#3409): held by every restart of its container and
+    /// every change of its step, alone, so one machine's slow restart holds up no other machine.
+    /// Whatever else changes the machine's lifecycle (`run-stop`, `machine-destroy`, the hold a
+    /// failed stop sets, a remake of its `work`) takes this guard before the host's shared
+    /// lifecycle lock, never after it, so the two never wait on each other.
+    pub(crate) fn step_guard(&self, machine: &str) -> Arc<Mutex<()>> {
+        Arc::clone(
+            locked(&self.shared)
+                .guards
+                .entry(machine.to_owned())
+                .or_default(),
+        )
+    }
+
     fn machine_lock(&self, machine: &str) -> Arc<Mutex<()>> {
         Arc::clone(
             locked(&self.shared)
@@ -535,6 +556,26 @@ fn unseen(
 
 fn length(path: &Path) -> u64 {
     std::fs::metadata(path).map_or(0, |meta| meta.len())
+}
+
+/// Run `work` under the locks a supervisor's restart of `job`'s container takes (#3409): its
+/// machine's step guard, which every change of the machine's steps and every other restart of
+/// its container takes too, and, once the run has been stopped from outside (a `run-stop` or a
+/// forced `machine-destroy`), the host's shared lifecycle lock as well. Such a run has left the
+/// active index `run-start` admits against, so only that lock makes a `run-start` (in this
+/// machine, or one whose policy conflicts with the run's) that comes while the restart is under
+/// way wait until its outcome is held on the records. A run still active is named in that index, so its restart
+/// holds up no other machine. Whether it was stopped cannot change under the guard, which both
+/// of those take.
+fn under_restart_locks<T>(job: &Job, supervision: &Supervision, work: impl FnOnce(Held) -> T) -> T {
+    let guard = supervision.step_guard(&job.machine.id);
+    let _guarded = locked(&guard);
+    if stopped(job, supervision) {
+        let _held = locked(&job.lifecycle);
+        work(Held::Both)
+    } else {
+        work(Held::Guard)
+    }
 }
 
 /// Whether the run has been stopped from outside: marked so, or its record already final (a
@@ -750,7 +791,7 @@ fn watched(
                         supervision,
                         "STOP_UNCONFIRMED",
                         format!("the runtime did not confirm the stop: {error}"),
-                        false,
+                        Held::Nothing,
                     );
                 }
                 // The runtime ended only the step's `exec` at its timeout: what it left in the
@@ -1119,10 +1160,12 @@ fn run_metered(job: &Job, supervision: &Supervision, meter: &mut Meter, observed
         // Nothing a step left running goes on into the next: a process started under one step's
         // policy would otherwise reach out under the next one's, counted as its. Stopping from
         // outside restarts the container, which ends every process in it; volumes stay. Always,
-        // whatever the step's own stop did, and under the lifecycle lock with this step's
-        // start, so no restart for the step before lands on this one.
+        // whatever the step's own stop did, and under the machine's step guard with this step's
+        // start, so no restart for the step before lands on this one. Not under the host's
+        // shared lock: another machine's slow restart never holds up this start (#3409).
         let number = {
-            let _held = locked(&job.lifecycle);
+            let guard = supervision.step_guard(&job.machine.id);
+            let _held = locked(&guard);
             if stopped(job, supervision) {
                 return;
             }
@@ -1138,7 +1181,7 @@ fn run_metered(job: &Job, supervision: &Supervision, meter: &mut Meter, observed
                 ) {
                     Ok(_) => {}
                     Err(error) => {
-                        observed.stop_failed_now(job, supervision, &error, true);
+                        observed.stop_failed_now(job, supervision, &error, Held::Guard);
                         observed.failed = Some(step.label.clone());
                         observed.host_fault(format!(
                             "what the step before `{}` left running could not be stopped, so it did not run: {error}",

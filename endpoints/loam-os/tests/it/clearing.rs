@@ -17,6 +17,9 @@ use serde_json::{Value, json};
 
 use crate::support::call_as;
 use crate::support::fixture::{self, Seeded};
+use crate::support::held_cleanup::{
+    LetGo, start_waits_for_the_held_stop, stopped_with_its_cleanup_held,
+};
 
 /// A head whose steps pass, one whose validate step never ends, and the base branch's head.
 const PASSES: &str = "3f9a2c4e5b6d7081928374a5b6c7d8e9f0a1b2c3";
@@ -2861,4 +2864,92 @@ async fn records_that_stop_answering_after_a_removal_leave_the_mirror_with_a_war
     seeded.records.set_unreadable(None);
     let pruned = ok(&seeded.host, "host-prune", json!({})).await;
     assert_eq!(pruned["removed"]["commits"], 2, "{pruned}");
+}
+
+#[tokio::test]
+async fn one_machines_held_restart_holds_up_no_other_machines_step() {
+    // #3409: a restart between one machine's steps runs under that machine's step guard alone,
+    // not the host's shared lifecycle lock, so while it is held another machine's run starts,
+    // runs its step and settles.
+    let seeded = seeded();
+    let slow = machine(
+        &seeded,
+        json!({ "repository": "example-repo", "for": "fix/slow-restart" }),
+    )
+    .await;
+    let other = machine(
+        &seeded,
+        json!({ "repository": "example-repo", "for": "fix/other-machine" }),
+    )
+    .await;
+    struct LetGo(Arc<crate::support::fakes::FakeRuntime>);
+    impl Drop for LetGo {
+        fn drop(&mut self) {
+            self.0.let_the_held_stop_go();
+        }
+    }
+    let _let_go = LetGo(Arc::clone(&seeded.runtime));
+    // The first stop from outside is the restart between the slow machine's two steps.
+    seeded.runtime.hold_the_next_stop();
+    let held = ok(
+        &seeded.host,
+        "run-start",
+        json!({
+            "machine": slow,
+            "head": PASSES,
+            "steps": [
+                { "label": "build", "args": ["pnpm", "build"], "network": "none", "timeoutSeconds": 600 },
+                { "label": "validate", "args": ["pnpm", "verify"], "network": "none", "timeoutSeconds": 600 },
+            ],
+        }),
+    )
+    .await["run"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    seeded.runtime.release_steps();
+    assert!(
+        tokio::task::spawn_blocking({
+            let runtime = Arc::clone(&seeded.runtime);
+            move || runtime.wait_for_the_held_stop(Duration::from_secs(10))
+        })
+        .await
+        .unwrap()
+    );
+    // While that restart is held, the other machine's run starts and its step runs to the end.
+    let passed = tokio::time::timeout(Duration::from_secs(10), async {
+        let run = start(&seeded, &other, PASSES).await;
+        wait(&seeded, &run).await
+    })
+    .await
+    .expect("the other machine's run waited for the held restart");
+    assert_eq!(passed["state"], "passed", "{passed}");
+    assert!(
+        seeded.runtime.wait_for_the_held_stop(Duration::ZERO),
+        "the slow machine's restart was let go before the other run ended"
+    );
+    // Let go, the slow machine's second step runs as usual.
+    seeded.runtime.let_the_held_stop_go();
+    assert_eq!(wait(&seeded, &held).await["state"], "passed");
+}
+
+#[tokio::test]
+async fn a_start_in_the_machine_waits_for_a_stopped_runs_last_restart() {
+    // #3409, from review: a run-stop leaves the machine ready, and its worker's last restart runs
+    // after it. A start in the machine that comes while that restart is under way waits for it,
+    // so when it fails, its hold is set on the machine before the start takes it as its
+    // `last_run`.
+    let seeded = seeded();
+    let id = machine(
+        &seeded,
+        json!({ "repository": "example-repo", "for": "fix/stopped-cleanup" }),
+    )
+    .await;
+    let _let_go = LetGo(Arc::clone(&seeded.runtime));
+    let run = stopped_with_its_cleanup_held(&seeded, &id, "none").await;
+    let started = start_waits_for_the_held_stop(&seeded, &id, "none").await;
+    assert!(!started.success, "{started:?}");
+    let held = seeded.records.machine(&id).unwrap().unwrap();
+    assert!(held.stop_pending, "the failed stop was not held: {held:?}");
+    assert_eq!(held.last_run.as_deref(), Some(run.as_str()));
 }

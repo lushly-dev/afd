@@ -929,6 +929,22 @@ impl Machines<'_> {
         if !is_record_id(&input.id) {
             return Err(not_found(&input.id));
         }
+        // The machine's step guard before the shared lock, as every restart of its container
+        // takes it: no restart's check that the machine is active meets a destroy midway (#3409).
+        // Only for a machine there is: an id that names none makes no guard.
+        let guard = match self.supervision {
+            Some(supervision) => match self.records.machine(&input.id) {
+                Ok(Some(_)) => Some(supervision.step_guard(&input.id)),
+                Ok(None) => return Err(not_found(&input.id)),
+                Err(error) => return Err(records_unreadable(&error)),
+            },
+            None => None,
+        };
+        let _guarded = guard.as_deref().map(|guard| {
+            guard
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        });
         let _held = self
             .lock
             .lock()

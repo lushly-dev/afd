@@ -7,11 +7,23 @@
 use super::{Job, REASON_MAX, Supervision, bounded, locked};
 use crate::records::{MachineState, RecordsError, StopRecord};
 
+/// The locks a caller of [`Job::hold_now`] holds already, taken in this order: the machine's
+/// step guard, then the host's shared lifecycle lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Held {
+    Nothing,
+    Guard,
+    Both,
+}
+
 impl Job {
     /// Hold the run and its machine for a stop that did not go ahead (`code`, `message`), under
-    /// the lifecycle lock `run-stop`, `run-settle` and the rebuild take. `lock_held` when the
-    /// caller holds it already, as it should whenever the stop that failed was tried under it, so
-    /// no `run-stop` finds the run between the failure and its hold. A write that fails leaves the
+    /// the shared lifecycle lock `run-stop`, `run-settle` and the rebuild take, after the
+    /// machine's step guard. `held` says which of the two the caller holds already: the guard
+    /// at least whenever the stop that failed was tried under it, so no `run-stop` (which takes
+    /// the guard too) finds the run between the failure and its hold. Only a run stopped from
+    /// outside has its restart under the shared lock too ([`super::under_restart_locks`],
+    /// #3409); otherwise that lock is held here only for the records' writes. A write that fails leaves the
     /// hold to the run's settle (or a `run-stop`), which [`Supervision::stop_unconfirmed`] tells
     /// to hold the machine whatever it carries.
     pub(super) fn hold_now(
@@ -19,9 +31,11 @@ impl Job {
         supervision: &Supervision,
         code: &str,
         message: &str,
-        lock_held: bool,
+        held: Held,
     ) {
-        let _held = (!lock_held).then(|| locked(&self.lifecycle));
+        let guard = (held == Held::Nothing).then(|| supervision.step_guard(&self.machine.id));
+        let _guarded = guard.as_deref().map(locked);
+        let _held = (held != Held::Both).then(|| locked(&self.lifecycle));
         if let Err(error) = self.write_hold(code, message) {
             eprintln!(
                 "loam-os: run `{}`'s stop did not go ahead and its hold is not written yet, so its settle holds it: {error}",

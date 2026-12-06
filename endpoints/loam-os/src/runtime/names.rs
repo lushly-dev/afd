@@ -177,8 +177,9 @@ pub fn stop_owned(
 }
 
 /// How long a stop refused because its container is being removed waits for the removal to
-/// finish before it is held as unconfirmed (#4321). It runs under the lifecycle lock, so one stop's
-/// wait is well inside a call's 25-second deadline (the rebuild does not try such a stop twice);
+/// finish before it is held as unconfirmed (#4321). A supervisor's stop of a run still active waits
+/// under its machine's step guard alone, holding up no other machine (#3409); the others wait
+/// under the host's lifecycle lock, so one stop's wait is well inside a call's 25-second deadline (the rebuild does not try such a stop twice);
 /// a removal that outlives it holds, as any stop the runtime does not confirm, and a destroy
 /// releases it.
 pub(crate) const REMOVAL_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
