@@ -356,6 +356,266 @@ describe("violet-gantt UX regression contract", () => {
     expect(mark.getBoundingClientRect().left).toBeLessThan(viewport.getBoundingClientRect().right);
   });
 
+  it("keeps the leading date in view when the scale changes while scrolled right (#4016)", async () => {
+    const element = await mount({
+      viewport: { start: "2026-01-01", endExclusive: "2028-01-01", scale: "week" },
+    });
+    element.style.width = "1440px";
+    await settle();
+    const viewport = element.shadowRoot!.querySelector<HTMLElement>('[part~="viewport"]')!;
+    viewport.scrollLeft = (viewport.scrollWidth - viewport.clientWidth) / 2;
+    viewport.dispatchEvent(new Event("scroll"));
+    await settle();
+    const leading = element.renderedDays.find(
+      (day) => Number.parseFloat(day.style.split("--_day-left:")[1]!) >= viewport.scrollLeft,
+    )!.date;
+    const dayMs = 86_400_000;
+    const leadingDay = Date.parse(leading) / dayMs;
+
+    element.viewport = { ...element.viewport, scale: "month" };
+    await settle();
+    expect(element.shadowRoot!.querySelectorAll('[part~="day"]').length).toBeGreaterThan(0);
+    expect(viewport.scrollLeft).toBe(element.scrollLeft);
+    const shownDay =
+      Date.parse(element.viewport.start) / dayMs +
+      Math.floor(viewport.scrollLeft / element.dayWidth);
+    expect(Math.abs(shownDay - leadingDay)).toBeLessThanOrEqual(1);
+
+    element.viewport = { ...element.viewport, scale: "day" };
+    await settle();
+    expect(element.shadowRoot!.querySelectorAll('[part~="day"]').length).toBeGreaterThan(0);
+    const shownAgain =
+      Date.parse(element.viewport.start) / dayMs +
+      Math.floor(viewport.scrollLeft / element.dayWidth);
+    expect(Math.abs(shownAgain - leadingDay)).toBeLessThanOrEqual(1);
+  });
+
+  it("keeps a window rendered when a same-scale viewport shrinks while scrolled right (#4017)", async () => {
+    const element = await mount({
+      viewport: { start: "2026-01-01", endExclusive: "2028-01-01", scale: "day" },
+    });
+    element.style.width = "1440px";
+    await settle();
+    const viewport = element.shadowRoot!.querySelector<HTMLElement>('[part~="viewport"]')!;
+    viewport.scrollLeft = viewport.scrollWidth;
+    viewport.dispatchEvent(new Event("scroll"));
+    await settle();
+    expect(element.scrollLeft).toBeGreaterThan(0);
+
+    element.viewport = { start: "2027-12-01", endExclusive: "2028-01-01", scale: "day" };
+    await settle();
+    expect(element.shadowRoot!.querySelectorAll('[part~="day"]').length).toBeGreaterThan(0);
+    expect(viewport.scrollLeft).toBe(element.scrollLeft);
+    // The user can still scroll to the last day of the narrower chart.
+    viewport.scrollLeft = viewport.scrollWidth;
+    viewport.dispatchEvent(new Event("scroll"));
+    await settle();
+    expect(element.renderedDays.at(-1)?.date).toBe("2027-12-31");
+  });
+
+  it("keeps the scroll offset when a same-scale pan is applied while scrolled", async () => {
+    const element = await mount({
+      viewport: { start: "2026-01-01", endExclusive: "2028-01-01", scale: "day" },
+    });
+    element.style.width = "1440px";
+    await settle();
+    const viewport = element.shadowRoot!.querySelector<HTMLElement>('[part~="viewport"]')!;
+    viewport.scrollLeft = 3000;
+    viewport.dispatchEvent(new Event("scroll"));
+    await settle();
+    const before = viewport.scrollLeft;
+    let panned: VioletGantt["viewport"] | undefined;
+    element.addEventListener("viewport-change", (event) => {
+      panned = (event as CustomEvent<{ viewport: VioletGantt["viewport"] }>).detail.viewport;
+    });
+    expect(element.panBy(7)).toBe(true);
+    element.viewport = panned!;
+    await settle();
+    expect(viewport.scrollLeft).toBe(before);
+    expect(element.scrollLeft).toBe(before);
+    expect(element.shadowRoot!.querySelectorAll('[part~="day"]').length).toBeGreaterThan(0);
+  });
+
+  it("lets a scroll or date reveal after a viewport change win over the re-anchor", async () => {
+    const element = await mount({
+      viewport: { start: "2026-01-01", endExclusive: "2028-01-01", scale: "week" },
+    });
+    element.style.width = "1440px";
+    await settle();
+    const viewport = element.shadowRoot!.querySelector<HTMLElement>('[part~="viewport"]')!;
+    viewport.scrollLeft = (viewport.scrollWidth - viewport.clientWidth) / 2;
+    viewport.dispatchEvent(new Event("scroll"));
+    await settle();
+
+    element.viewport = { ...element.viewport, scale: "day" };
+    viewport.scrollLeft = 200;
+    viewport.dispatchEvent(new Event("scroll"));
+    await settle();
+    expect(viewport.scrollLeft).toBe(200);
+    expect(element.scrollLeft).toBe(200);
+
+    element.viewport = { ...element.viewport, scale: "week" };
+    expect(element.scrollToDate("2026-01-15")).toBe(true);
+    const revealed = viewport.scrollLeft;
+    await settle();
+    expect(viewport.scrollLeft).toBe(revealed);
+    expect(element.renderedDays.some((day) => day.date === "2026-01-15")).toBe(true);
+  });
+
+  it("lets an item reveal or an out-of-range date reveal win over the re-anchor", async () => {
+    const early: VioletGanttItem = {
+      ...items[0]!,
+      id: "early",
+      time: { kind: "day-point", at: "2026-02-10" },
+      presentation: "milestone",
+    };
+    const element = await mount({
+      rows: [{ id: "one", label: "First record", itemIds: ["early"] }],
+      items: [early],
+      viewport: { start: "2026-01-01", endExclusive: "2028-01-01", scale: "week" },
+    });
+    element.style.width = "1440px";
+    element.addEventListener("viewport-change", (event) => {
+      element.viewport = (
+        event as CustomEvent<{ viewport: VioletGantt["viewport"] }>
+      ).detail.viewport;
+    });
+    await settle();
+    const viewport = element.shadowRoot!.querySelector<HTMLElement>('[part~="viewport"]')!;
+    viewport.scrollLeft = (viewport.scrollWidth - viewport.clientWidth) / 2;
+    viewport.dispatchEvent(new Event("scroll"));
+    await settle();
+
+    element.viewport = { ...element.viewport, scale: "day" };
+    expect(element.focusItem("early")).toBe(true);
+    const focused = viewport.scrollLeft;
+    await settle();
+    expect(viewport.scrollLeft).toBe(focused);
+    expect(element.shadowRoot!.querySelector('[data-item-id="early"]')).toBeTruthy();
+
+    element.viewport = { ...element.viewport, scale: "week" };
+    expect(element.scrollToDate("2029-06-01")).toBe(true);
+    expect(element.viewport.start > "2028-01-01").toBe(true);
+    const revealed = viewport.scrollLeft;
+    await settle();
+    expect(viewport.scrollLeft).toBe(revealed);
+    expect(element.renderedDays.some((day) => day.date === "2029-06-01")).toBe(true);
+  });
+
+  it("keeps the re-anchor when an item reveal finds the item already in the new window", async () => {
+    const inside: VioletGanttItem = {
+      ...items[0]!,
+      id: "inside",
+      time: { kind: "day-point", at: "2026-05-11" },
+      presentation: "milestone",
+    };
+    const element = await mount({
+      rows: [{ id: "one", label: "First record", itemIds: ["inside"] }],
+      items: [inside],
+      viewport: { start: "2026-01-01", endExclusive: "2028-01-01", scale: "week" },
+    });
+    element.style.width = "1440px";
+    await settle();
+    const viewport = element.shadowRoot!.querySelector<HTMLElement>('[part~="viewport"]')!;
+    viewport.scrollLeft = 2000;
+    viewport.dispatchEvent(new Event("scroll"));
+    await settle();
+
+    // 2000 px at week scale is day 125 (2026-05-06), 5000 px at day scale.
+    element.viewport = { ...element.viewport, scale: "day" };
+    expect(element.focusItem("inside")).toBe(true);
+    await settle();
+    expect(viewport.scrollLeft).toBe(5000);
+    expect(element.scrollLeft).toBe(5000);
+    expect(element.shadowRoot!.querySelector('[data-item-id="inside"]')).toBeTruthy();
+  });
+
+  it("reveals an item past the old chart's end right after a zoom in", async () => {
+    const late: VioletGanttItem = {
+      ...items[0]!,
+      id: "late",
+      time: { kind: "day-point", at: "2027-06-01" },
+      presentation: "milestone",
+    };
+    const element = await mount({
+      rows: [{ id: "one", label: "First record", itemIds: ["late"] }],
+      items: [late],
+      viewport: { start: "2026-01-01", endExclusive: "2028-01-01", scale: "month" },
+    });
+    element.style.width = "1440px";
+    await settle();
+    const viewport = element.shadowRoot!.querySelector<HTMLElement>('[part~="viewport"]')!;
+
+    element.viewport = { ...element.viewport, scale: "day" };
+    expect(element.focusItem("late")).toBe(true);
+    await settle();
+    expect(viewport.scrollLeft).toBe(element.scrollLeft);
+    expect(viewport.scrollLeft).toBeGreaterThan(500 * 40 - 1440);
+    expect(element.shadowRoot!.querySelector('[data-item-id="late"]')).toBeTruthy();
+  });
+
+  it("keeps a revealed window inside a chart that shrank in the same task", async () => {
+    const element = await mount({
+      viewport: { start: "2026-01-01", endExclusive: "2028-01-01", scale: "day" },
+    });
+    element.style.width = "1440px";
+    element.addEventListener("viewport-change", (event) => {
+      element.viewport = (
+        event as CustomEvent<{ viewport: VioletGantt["viewport"] }>
+      ).detail.viewport;
+    });
+    await settle();
+    const viewport = element.shadowRoot!.querySelector<HTMLElement>('[part~="viewport"]')!;
+
+    element.viewport = { ...element.viewport, scale: "month" };
+    expect(element.scrollToDate("2027-12-25")).toBe(true);
+    const name = element.shadowRoot!.querySelector<HTMLElement>(".name-header")!;
+    const chartViewport = element.viewportWidth - name.getBoundingClientRect().width;
+    expect(element.scrollLeft).toBeLessThanOrEqual(element.chartWidth - chartViewport);
+    await settle();
+    expect(viewport.scrollLeft).toBe(element.scrollLeft);
+    expect(element.renderedDays.some((day) => day.date === "2027-12-25")).toBe(true);
+  });
+
+  it("syncs the window at once when an in-range date reveal moves the chart", async () => {
+    const element = await mount({
+      viewport: { start: "2026-01-01", endExclusive: "2028-01-01", scale: "week" },
+    });
+    element.style.width = "1440px";
+    await settle();
+    const viewport = element.shadowRoot!.querySelector<HTMLElement>('[part~="viewport"]')!;
+    expect(element.scrollToDate("2026-09-01")).toBe(true);
+    expect(element.scrollLeft).toBe(viewport.scrollLeft);
+    expect(element.scrollLeft).toBeGreaterThan(0);
+  });
+
+  it("keeps a re-anchor across a vertical scroll before it applies", async () => {
+    const tall = Array.from({ length: 40 }, (_, index) => ({
+      id: `row-${index}`,
+      label: `Record ${index}`,
+      itemIds: [] as string[],
+    }));
+    const element = await mount({
+      rows: tall,
+      items: [],
+      viewport: { start: "2026-01-01", endExclusive: "2028-01-01", scale: "week" },
+    });
+    element.style.width = "1440px";
+    await settle();
+    const viewport = element.shadowRoot!.querySelector<HTMLElement>('[part~="viewport"]')!;
+    viewport.scrollLeft = 2000;
+    viewport.dispatchEvent(new Event("scroll"));
+    await settle();
+
+    element.viewport = { ...element.viewport, scale: "day" };
+    viewport.scrollTop = 120;
+    viewport.dispatchEvent(new Event("scroll"));
+    await settle();
+    expect(viewport.scrollTop).toBe(120);
+    expect(viewport.scrollLeft).toBe(5000);
+    expect(element.scrollLeft).toBe(5000);
+  });
+
   it("keeps chronological scrolling coherent under inherited RTL and preserves RTL names", async () => {
     const element = await mount({
       viewport: {

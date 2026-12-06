@@ -395,6 +395,9 @@ struct MockServer {
     port: u16,
     requests: Arc<StdMutex<Vec<RecordedRequest>>>,
     stop: tokio::sync::watch::Sender<bool>,
+    /// The accept loop of a server started with [`start_mock_engine_on`], which hands its
+    /// listener back when stopped so the next server can take the same port without releasing it.
+    accept_loop: Option<tokio::task::JoinHandle<tokio::net::TcpListener>>,
 }
 
 impl Drop for MockServer {
@@ -404,6 +407,18 @@ impl Drop for MockServer {
 }
 
 impl MockServer {
+    /// Stops this server, closing its connections, and returns its still-bound listener (#4377):
+    /// a test that replaces the peer on the same port passes it on, so no other process can
+    /// take the port between the two servers.
+    async fn stop_keeping_port(mut self) -> tokio::net::TcpListener {
+        let accept_loop = self
+            .accept_loop
+            .take()
+            .expect("only a server started with start_mock_engine_on hands back its listener");
+        let _ = self.stop.send(true);
+        accept_loop.await.unwrap()
+    }
+
     fn mcp_url(&self) -> String {
         format!("http://127.0.0.1:{}/mcp", self.port)
     }
@@ -623,6 +638,7 @@ async fn start_mock_engine(mode: HealthMode, expected_bearer: Option<String>) ->
         port,
         requests,
         stop,
+        accept_loop: None,
     }
 }
 
@@ -987,10 +1003,10 @@ async fn p5_s9_3_unclosed_health_body_fails_closed_and_failed_opens_release_hand
     assert!(!bad.any_authorization_header());
 }
 
-/// Starts a mock engine bound to an explicit loopback port (used to simulate a port squatter
-/// taking over the exact same port after the verified engine exits).
-async fn start_mock_engine_on_port(
-    port: u16,
+/// Starts a mock engine serving on `listener`, which [`MockServer::stop_keeping_port`] hands
+/// back, so a port squatter can take over the exact port after the verified engine exits.
+async fn start_mock_engine_on(
+    listener: tokio::net::TcpListener,
     mode: HealthMode,
     expected_bearer: Option<String>,
     session_id: Option<String>,
@@ -999,19 +1015,16 @@ async fn start_mock_engine_on_port(
     use http_body_util::Full;
     use hyper::Response;
 
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
-        .await
-        .unwrap();
     let port = listener.local_addr().unwrap().port();
     let requests = Arc::new(StdMutex::new(Vec::new()));
     let (stop, mut stopped) = tokio::sync::watch::channel(false);
     let record = requests.clone();
 
-    tokio::spawn(async move {
+    let accept_loop = tokio::spawn(async move {
         loop {
             let accepted = tokio::select! {
                 res = listener.accept() => res,
-                _ = stopped.changed() => return,
+                _ = stopped.changed() => return listener,
             };
             let Ok((stream, _)) = accepted else {
                 continue;
@@ -1109,6 +1122,7 @@ async fn start_mock_engine_on_port(
         port,
         requests,
         stop,
+        accept_loop: Some(accept_loop),
     }
 }
 
@@ -1119,8 +1133,9 @@ async fn p5_s9_3_bearer_is_bound_to_verified_connection_and_re_proves_after_peer
     let notify: Notify = Arc::new(|_, _| {});
 
     // 1. Legitimate engine passes proof on `mount_open` and binds its TCP connection.
-    let engine = start_mock_engine_on_port(
-        0,
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let engine = start_mock_engine_on(
+        listener,
         HealthMode::Valid(proof_key.clone()),
         Some(token.into()),
         Some("sess-1".into()),
@@ -1140,9 +1155,11 @@ async fn p5_s9_3_bearer_is_bound_to_verified_connection_and_re_proves_after_peer
     let handle = mounts.open("mail", notify.clone()).await.unwrap();
 
     // 2. Engine exits before the first authenticated POST; a port squatter takes the same port.
-    drop(engine);
+    // Each replacement inherits the bound listener, so no other process takes the port (#4377).
+    let listener = engine.stop_keeping_port().await;
     tokio::time::sleep(Duration::from_millis(25)).await;
-    let squatter = start_mock_engine_on_port(port, HealthMode::WrongProof, None, None).await;
+    let squatter = start_mock_engine_on(listener, HealthMode::WrongProof, None, None).await;
+    assert_eq!(squatter.port, port);
 
     // 3. `mount_send` detects the lost verified connection, runs a fresh `/health` proof on
     // the new connection, aborts with `MOUNT_UNREACHABLE`, and sends ZERO `Authorization` header.
@@ -1168,10 +1185,10 @@ async fn p5_s9_3_bearer_is_bound_to_verified_connection_and_re_proves_after_peer
 
     // 4. Legitimate engine returns on the same port: `mount_send` re-proves and succeeds,
     // establishing a session on the new verified connection.
-    drop(squatter);
+    let listener = squatter.stop_keeping_port().await;
     tokio::time::sleep(Duration::from_millis(25)).await;
-    let engine_restarted = start_mock_engine_on_port(
-        port,
+    let engine_restarted = start_mock_engine_on(
+        listener,
         HealthMode::Valid(proof_key.clone()),
         Some(token.into()),
         Some("sess-2".into()),
@@ -1189,9 +1206,9 @@ async fn p5_s9_3_bearer_is_bound_to_verified_connection_and_re_proves_after_peer
 
     // 5. Engine exits again and a squatter takes the port before `mount_close`: `close` must
     // NOT open an unverified connection to send `DELETE` with the bearer.
-    drop(engine_restarted);
+    let listener = engine_restarted.stop_keeping_port().await;
     tokio::time::sleep(Duration::from_millis(25)).await;
-    let squatter_close = start_mock_engine_on_port(port, HealthMode::WrongProof, None, None).await;
+    let squatter_close = start_mock_engine_on(listener, HealthMode::WrongProof, None, None).await;
     mounts.close(handle).await.unwrap();
     assert!(
         !squatter_close.any_authorization_header(),

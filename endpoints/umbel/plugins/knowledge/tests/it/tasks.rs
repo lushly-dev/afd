@@ -25,9 +25,15 @@ struct Workspace {
 /// the operator and not yet indexed; `private` (bo's alone) left out when `hidden` is false.
 async fn workspace(kit: &TestIdp, clock: &ManualClock, hidden: bool) -> Workspace {
     let dir = tempfile::tempdir().unwrap();
+    // `settled` polls `tasks/get` every 10 ms for up to 30 s, which a slow `knowledge-refresh` on
+    // a busy host takes past the default per-token and per-IP limits (#4378). No test here checks
+    // a rate limit, so lift both out of the suite's reach.
     std::fs::write(
         dir.path().join("umbel.toml"),
-        relay_kit::oauth_config(kit, ""),
+        format!(
+            "{}\n[limits]\ncalls_per_minute = 1000000\nip_requests_per_minute = 1000000\n",
+            relay_kit::oauth_config(kit, "")
+        ),
     )
     .unwrap();
     relay_kit::write_files(dir.path());

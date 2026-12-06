@@ -563,6 +563,10 @@ export class VioletGantt extends FASTElement {
   #focusFrame: number | null = null;
   #pendingFocusRowId: string | null = null;
   #pendingRevealDay: number | null = null;
+  /** Where the scroll element goes once a re-anchored viewport's chart width reaches the DOM. */
+  #pendingScrollLeft: number | null = null;
+  /** Where the scroll element was left when `#pendingScrollLeft` began waiting. */
+  #clampedScrollLeft: number | null = null;
   #pendingViewportFillRequest: PendingViewportFillRequest | null = null;
   #nameColumnWidthCache: number | null = null;
   #viewportDaysCache: {
@@ -652,7 +656,7 @@ export class VioletGantt extends FASTElement {
   public selectedItemIdChanged(): void {
     this.#scheduleRenderWindow();
   }
-  public viewportChanged(): void {
+  public viewportChanged(previous?: VioletGanttViewport): void {
     this.viewportError = this.#resolveViewport().error;
     const pending = this.#pendingViewportFillRequest;
     if (pending && !this.#sameViewport(this.viewport, pending.source)) {
@@ -660,6 +664,7 @@ export class VioletGantt extends FASTElement {
     }
     this.#rebuildRowLayouts();
     if (this.#applyPendingDateReveal(true)) return;
+    this.#reanchorScroll(previous);
     this.#scheduleRenderWindow();
   }
   public statusChanged(): void {
@@ -729,7 +734,11 @@ export class VioletGantt extends FASTElement {
     const viewport = this.#scrollElement;
     if (!viewport) return;
     this.scrollTop = viewport.scrollTop;
-    this.scrollLeft = viewport.scrollLeft;
+    // The `scroll` a clamped move fires keeps its pending move; any other scroll supersedes it.
+    if (this.#pendingScrollLeft === null || viewport.scrollLeft !== this.#clampedScrollLeft) {
+      this.#pendingScrollLeft = null;
+      this.scrollLeft = viewport.scrollLeft;
+    }
     this.#scheduleRenderWindow();
   }
 
@@ -938,12 +947,8 @@ export class VioletGantt extends FASTElement {
       this.#applyPendingDateReveal();
       return true;
     }
-    const viewport = this.#scrollElement;
-    if (viewport)
-      viewport.scrollLeft = Math.max(
-        0,
-        (day - range.start) * this.dayWidth - this.#nameColumnWidth,
-      );
+    if (this.#scrollChartTo((day - range.start) * this.dayWidth - this.#nameColumnWidth))
+      this.#scheduleRenderWindow();
     return true;
   }
 
@@ -1066,10 +1071,77 @@ export class VioletGantt extends FASTElement {
     if (!viewport) return false;
     const available = Math.max(this.dayWidth, this.viewportWidth - this.#nameColumnWidth);
     const left = (day - range.start) * this.dayWidth;
-    viewport.scrollLeft = Math.max(0, left - available / 2 + this.dayWidth / 2);
-    this.scrollLeft = viewport.scrollLeft;
+    this.#scrollChartTo(left - available / 2 + this.dayWidth / 2);
     this.#pendingRevealDay = null;
     this.#renderWindow();
+    return true;
+  }
+
+  /**
+   * Keeps the window inside the chart after a viewport change (#4016, #4017). A scale change
+   * keeps the leading visible date; any change leaves the scroll offset no further right than
+   * the new chart allows. The scroll element does not fire `scroll` for this, and until the
+   * window is rendered again the previous window's cells still widen its scroll area, so the
+   * offset is rendered first and the element moved after that render reaches the DOM, where the
+   * browser applies its exact bound and the offset is read back.
+   */
+  #reanchorScroll(previous: VioletGanttViewport | undefined): void {
+    const range = this.#viewportDays;
+    const previousStart = previous ? ganttDateToDay(previous.start) : null;
+    if (!range || previousStart === null || !this.$fastController.isConnected) return;
+    const previousDayWidth = SCALE_DAY_WIDTH[previous!.scale] ?? SCALE_DAY_WIDTH.day;
+    const target =
+      previousDayWidth === this.dayWidth
+        ? this.scrollLeft
+        : (previousStart + this.scrollLeft / previousDayWidth - range.start) * this.dayWidth;
+    const available = Math.max(this.dayWidth, this.viewportWidth - this.#nameColumnWidth);
+    const rendered = Math.max(0, Math.min(target, this.chartWidth - available));
+    if (rendered === this.scrollLeft && target === this.scrollLeft) return;
+    this.scrollLeft = rendered;
+    this.#pendingScrollLeft = Math.max(0, target);
+    this.#clampedScrollLeft = this.#scrollElement?.scrollLeft ?? null;
+  }
+
+  /** Moves the scroll element to a re-anchored offset once the window rendered for it is in the DOM. */
+  #applyPendingScroll(): void {
+    if (this.#pendingScrollLeft === null) return;
+    void Updates.next().then(() => {
+      const left = this.#pendingScrollLeft;
+      const viewport = this.#scrollElement;
+      this.#pendingScrollLeft = null;
+      if (left === null || !viewport || !this.$fastController.isConnected) return;
+      viewport.scrollLeft = left;
+      if (viewport.scrollLeft === this.scrollLeft) return;
+      this.scrollLeft = viewport.scrollLeft;
+      this.#scheduleRenderWindow();
+    });
+  }
+
+  /**
+   * Moves the scroll element to `left`, superseding any pending re-anchor, and returns whether it
+   * had an element to move. Until the window is rendered for a new viewport, the element is
+   * still sized for the previous chart: it may clamp the move (a zoom in) or allow one past the
+   * new chart's end (a zoom out or shrink). Then, or at the end of the chart, where the computed
+   * bound may differ from the browser's by the name column's measurement, the window is rendered
+   * within the new chart and the element moved again after that render, where the browser's
+   * bound wins.
+   */
+  #scrollChartTo(left: number): boolean {
+    const viewport = this.#scrollElement;
+    if (!viewport) return false;
+    const target = Math.max(0, left);
+    viewport.scrollLeft = target;
+    const available = Math.max(this.dayWidth, this.viewportWidth - this.#nameColumnWidth);
+    const end = Math.max(0, this.chartWidth - available);
+    if (Math.abs(viewport.scrollLeft - target) < 1 && target <= end) {
+      this.#pendingScrollLeft = null;
+      this.scrollLeft = viewport.scrollLeft;
+      return true;
+    }
+    // Clamped by a chart not yet widened, or past the end of one not yet narrowed.
+    this.scrollLeft = Math.min(target, end);
+    this.#pendingScrollLeft = target;
+    this.#clampedScrollLeft = viewport.scrollLeft;
     return true;
   }
 
@@ -1290,6 +1362,7 @@ export class VioletGantt extends FASTElement {
       };
     });
     this.#requestViewportFill(range);
+    this.#applyPendingScroll();
   }
 
   #renderRow(row: PresentedRow): RenderedRow {
@@ -1446,19 +1519,21 @@ export class VioletGantt extends FASTElement {
     const viewport = this.#scrollElement;
     const range = this.#viewportDays;
     if (!viewport || !range) return;
+    let moved = false;
     if (!item.time) {
-      viewport.scrollLeft = 0;
+      moved = this.#scrollChartTo(0);
     } else {
       const bounds = ganttTimeBounds(item.time);
       if (bounds) {
         const left = (bounds.start - range.start) * this.dayWidth;
         const available = Math.max(this.dayWidth, this.viewportWidth - this.#nameColumnWidth);
         if (left < this.scrollLeft || left > this.scrollLeft + available - this.dayWidth) {
-          viewport.scrollLeft = Math.max(0, left - available / 2);
+          moved = this.#scrollChartTo(left - available / 2);
         }
       }
     }
-    this.scrollLeft = viewport.scrollLeft;
+    // Left in place, the window stays where a pending re-anchor put it (#4016).
+    if (!moved && this.#pendingScrollLeft === null) this.scrollLeft = viewport.scrollLeft;
     this.#renderWindow();
   }
 
