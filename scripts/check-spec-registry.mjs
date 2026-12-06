@@ -94,6 +94,15 @@ export function globMatches(glob, path) {
 	return new RegExp(`^${pattern}$`).test(path);
 }
 
+/**
+ * The path of an entry in an owner's file list. A `vectors` entry is a path, or
+ * `{ path, capabilities }` for a file that exercises only some of its owner's capabilities, so a
+ * language that has none of them (all `na`) need not load it (#2904).
+ */
+export function entryPath(entry) {
+	return typeof entry === 'string' ? entry : entry?.path;
+}
+
 /** Every owner in registry order: the core first, then each profile. */
 export function owners(registry) {
 	return [{ id: 'core', ...registry.core }, ...(registry.profiles ?? [])];
@@ -146,7 +155,31 @@ function checkFiles(root, registry, problems) {
 	const ownerOf = new Map();
 	for (const owner of owners(registry)) {
 		for (const list of OWNER_LISTS) {
-			for (const file of owner[list]) {
+			for (const entry of owner[list]) {
+				const file = entryPath(entry);
+				if (typeof file !== 'string' || !file) {
+					problems.push(`${owner.id} ${list}: an entry needs a path`);
+					continue;
+				}
+				if (typeof entry !== 'string') {
+					const caps = entry.capabilities;
+					if (list !== 'vectors') {
+						problems.push(`${owner.id} ${list}: ${file} is a path; only vectors take capabilities`);
+					} else if (owner.id === 'core') {
+						problems.push(
+							`core vectors: ${file} is a path; every language loads every core file, so it names no capabilities`
+						);
+					} else if (!Array.isArray(caps) || caps.length === 0) {
+						problems.push(`${owner.id} vectors: ${file} needs a non-empty "capabilities" list`);
+					} else {
+						for (const id of caps) {
+							if (!owner.capabilities.includes(id))
+								problems.push(
+									`${owner.id} vectors: ${file} names capability ${id}, which ${owner.id} does not own`
+								);
+						}
+					}
+				}
 				if (!existsSync(join(root, file)))
 					problems.push(`${owner.id} ${list}: ${file} does not exist`);
 				if (ownerOf.has(file)) {
@@ -156,8 +189,16 @@ function checkFiles(root, registry, problems) {
 			}
 		}
 	}
+	const vectorFiles = new Set(
+		owners(registry).flatMap((owner) => (owner.vectors ?? []).map(entryPath))
+	);
 	const outside = registry.outsideContract?.files ?? [];
 	for (const file of specFiles(root, 'spec')) {
+		// Every JSON file under spec/vectors/ is a vector file: alfred parity requires only what a
+		// `vectors` list holds, so listing one as a fixture would drop it from every language.
+		if (/^spec\/vectors\/[^/]+\.json$/.test(file) && ownerOf.has(file) && !vectorFiles.has(file)) {
+			problems.push(`${file}: is under spec/vectors/, so list it in its owner's "vectors"`);
+		}
 		const isOutside = outside.some((glob) => globMatches(glob, file));
 		if (isOutside && ownerOf.has(file)) {
 			problems.push(`${file}: owned by ${ownerOf.get(file)} and listed outside the contract`);
@@ -185,6 +226,98 @@ export function resolveEntries(json, path) {
 		}
 	}
 	return node;
+}
+
+/**
+ * The part that already owns an enclosing item of an entries path, if any: a section owned by
+ * the first segment's name, or the entry a `name[key=value]` segment picks in another rule for
+ * the same file, in any of the file's `parts` records. Entries nested inside an owned item must
+ * have that owner too.
+ */
+function enclosingOwner(records, path) {
+	const segments = path.split('/');
+	const top = /^([^[\]]+)/.exec(segments[0])?.[1];
+	for (const record of records) {
+		if (top && record.sections?.[top] !== undefined) {
+			return { owner: record.sections[top], where: `section "${top}"` };
+		}
+	}
+	for (let i = 0; i < segments.length - 1; i++) {
+		const match = /^([^[\]]+)\[([^=\]]+)=([^\]]+)\]$/.exec(segments[i]);
+		if (!match) continue;
+		const [, name, key, value] = match;
+		const prefix = [...segments.slice(0, i), name].join('/');
+		for (const other of records.flatMap((record) => record.entries ?? [])) {
+			if (other.path !== prefix || other.key !== key) continue;
+			for (const [owner, list] of Object.entries(other.owners ?? {})) {
+				if (list.includes(value)) return { owner, where: `"${prefix}" entry "${value}"` };
+			}
+		}
+	}
+	return null;
+}
+
+/**
+ * The values a profile-setup path picks in a vector file: segments split by `/`, where `name[*]`
+ * walks every element of array `name`. Returns `[parent, key]` pairs for the values that exist.
+ */
+export function selectSetup(json, path) {
+	let nodes = [json];
+	const segments = path.split('/');
+	const last = segments.length - 1;
+	const picked = [];
+	segments.forEach((segment, index) => {
+		const match = /^([^[\]]+)(\[\*\])?$/.exec(segment);
+		const next = [];
+		for (const node of nodes) {
+			if (!match || node === null || typeof node !== 'object' || !Object.hasOwn(node, match[1]))
+				continue;
+			if (index === last && !match[2]) picked.push([node, match[1]]);
+			const value = node[match[1]];
+			if (match[2]) {
+				if (Array.isArray(value)) {
+					if (index === last) picked.push(...value.map((_, i) => [value, i]));
+					next.push(...value);
+				}
+			} else next.push(value);
+		}
+		nodes = next;
+	});
+	return picked;
+}
+
+/**
+ * Check `profileSetup`: each record names a profile and a file the core or a profile owns, and
+ * every path it removes picks at least one value there, so a runner that does not claim the
+ * profile can leave that profile's setup out (#2904).
+ */
+function checkProfileSetup(root, registry, ownerOf, problems) {
+	const profiles = new Set((registry.profiles ?? []).map((p) => p.id));
+	for (const record of registry.profileSetup ?? []) {
+		const where = `profileSetup: ${record.file} (${record.profile})`;
+		if (!profiles.has(record.profile))
+			problems.push(`${where}: "${record.profile}" is not a profile`);
+		if (!ownerOf.has(record.file)) {
+			problems.push(`${where}: the file is not owned by the core or a profile`);
+			continue;
+		}
+		const json = readJson(root, record.file, problems);
+		if (!json) continue;
+		const paths = record.remove ?? [];
+		if (!Array.isArray(paths) || (paths.length === 0 && !record.removeNames?.length))
+			problems.push(`${where}: needs "remove" paths or "removeNames"`);
+		for (const path of paths) {
+			if (selectSetup(json, path).length === 0) problems.push(`${where}: "${path}" picks nothing`);
+		}
+		for (const rule of record.removeNames ?? []) {
+			const lists = selectSetup(json, rule.from ?? '').map(([parent, key]) => parent[key]);
+			if (lists.length === 0 || !lists.every(Array.isArray))
+				problems.push(`${where}: removeNames "${rule.from}" must pick arrays`);
+			const names = json[rule.listedIn];
+			if (!Array.isArray(names) || !names.every((name) => typeof name === 'string'))
+				problems.push(`${where}: removeNames "listedIn" must name a top-level list of names`);
+		}
+	}
 }
 
 /** Check `parts`; returns the owners each file's parts give work to. */
@@ -222,16 +355,40 @@ function checkParts(root, registry, ownerOf, problems) {
 				problems.push(`parts: ${part.file} "${rule.path}" is not an array`);
 				continue;
 			}
-			const names = new Set(items.map((item) => item?.[rule.key]));
+			const enclosing = enclosingOwner(
+				(registry.parts ?? []).filter((record) => record.file === part.file),
+				rule.path ?? ''
+			);
+			const counts = rule.counts ?? {};
 			for (const [owner, list] of Object.entries(rule.owners ?? {})) {
 				if (!ids.has(owner))
 					problems.push(`parts: ${part.file} "${rule.path}" names unknown owner "${owner}"`);
 				if (owner === fileOwner)
 					problems.push(`parts: ${part.file} "${rule.path}" repeats the file's owner`);
+				if (enclosing && enclosing.owner !== owner) {
+					problems.push(
+						`parts: ${part.file} "${rule.path}" gives entries to ${owner} inside ${enclosing.where}, which ${enclosing.owner} owns`
+					);
+				}
 				for (const name of list) {
-					if (!names.has(name))
+					const matched = items.filter((item) => item?.[rule.key] === name).length;
+					if (matched === 0)
 						problems.push(`parts: ${part.file} "${rule.path}" has no entry "${name}"`);
+					else if (matched > 1 && counts[name] !== matched) {
+						problems.push(
+							`parts: ${part.file} "${rule.path}" entry "${name}" matches ${matched} items; say so with "counts": { "${name}": ${matched} }`
+						);
+					}
 					claim(`${part.file} "${rule.path}" entry "${name}"`, owner);
+				}
+			}
+			for (const [name, count] of Object.entries(counts)) {
+				const listed = Object.values(rule.owners ?? {}).some((list) => list.includes(name));
+				const matched = items.filter((item) => item?.[rule.key] === name).length;
+				if (!listed || matched !== count) {
+					problems.push(
+						`parts: ${part.file} "${rule.path}" counts ${count} for "${name}", which matches ${matched} item(s)${listed ? '' : ' and is not listed'}`
+					);
 				}
 			}
 		}
@@ -306,9 +463,10 @@ function checkCapabilities(registry, catalog, problems) {
 
 function checkProfiles(root, registry, problems) {
 	for (const profile of registry.profiles ?? []) {
-		for (const file of ['vectors', 'fixtures', 'conformance'].flatMap(
-			(list) => profile[list] ?? []
-		)) {
+		for (const file of ['vectors', 'fixtures', 'conformance']
+			.flatMap((list) => profile[list] ?? [])
+			.map(entryPath)
+			.filter((file) => typeof file === 'string')) {
 			const name = file.startsWith('spec/vectors/') ? file.slice('spec/vectors/'.length) : null;
 			if (name && VECTOR_MANIFEST[name]?.kind === 'reference-generated') {
 				problems.push(
@@ -410,6 +568,7 @@ export function checkSpecRegistry(root = REPO_ROOT, { write = false } = {}) {
 	loaded.version = existsSync(versionPath) ? readFileSync(versionPath, 'utf8').trim() : '?';
 	const ownerOf = checkFiles(root, registry, problems);
 	const partOwners = checkParts(root, registry, ownerOf, problems);
+	checkProfileSetup(root, registry, ownerOf, problems);
 	checkEvidence(registry, partOwners, problems);
 	checkErrorCodes(registry, errorCodes, problems);
 	checkCapabilities(registry, catalog, problems);

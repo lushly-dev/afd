@@ -296,7 +296,7 @@
 			"status": "yes",
 			"evidence": ["packages/server/src/middleware.ts"]
 		},
-		"middleware.retry-ratelimit-telemetry": {
+		"middleware.retry-ratelimit": {
 			"status": "yes",
 			"evidence": ["packages/server/src/middleware.ts"]
 		},
@@ -517,7 +517,7 @@
 		},
 		"mcp.auth.verification": {
 			"status": "yes",
-			"note": "(#934): `createMcpHandler({ auth })` on `/mcp`, `/sse`, `/message`, `/rpc`, `/batch`, `/stream`, `/health`; `JwtVerifier` (`jose`), `KeySource`, `jwksKeySource`, `createIntrospectionVerifier`, frozen branded `context.credentials`, 401 challenges, RFC 9728 metadata; loads `spec/authorization.json`",
+			"note": "(#934): `createMcpHandler({ auth })` on `/mcp`, `/sse`, `/message`, `/rpc`, `/batch`, `/stream`, `/health`; `JwtVerifier` (`jose`), `KeySource`, `jwksKeySource`, `createIntrospectionVerifier`, frozen branded `context.credentials`, 401 challenges, RFC 9728 metadata; loads `spec/vectors/authorization.json`",
 			"views": {
 				"auth-m1-m4": "(Loam phase 3 step 0a; `createMcpHandler({ auth })`, `JwtVerifier` on `jose`, `KeySource`, `jwksKeySource`, `createIntrospectionVerifier`, `TokenVerifier`, `context.credentials`)",
 				"auth-m5": "(step 0a; 401 and 403 challenges and bodies; rule codes to `auth.onRefusal`)",
@@ -642,7 +642,7 @@
 		},
 		"mcp.auth.cli-client": {
 			"status": "yes",
-			"note": "([#912](https://github.com/lushly-dev/afd/issues/912)): `afd auth` (`login`, `status`, `refresh`, `logout`), RFC 9728/8414 discovery, CIMD and pre-registration, PKCE S256 loopback flow, separate `tokens.json` with refresh rotation and URL/header redaction; loads `spec/authorization-client.json`",
+			"note": "([#912](https://github.com/lushly-dev/afd/issues/912)): `afd auth` (`login`, `status`, `refresh`, `logout`), RFC 9728/8414 discovery, CIMD and pre-registration, PKCE S256 loopback flow, separate `tokens.json` with refresh rotation and URL/header redaction; loads `spec/vectors/authorization-client.json`",
 			"evidence": [
 				"packages/cli/src/oauth-protocol.ts",
 				"packages/cli/src/oauth-client.ts",

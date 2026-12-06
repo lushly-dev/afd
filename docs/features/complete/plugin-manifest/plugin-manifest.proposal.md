@@ -124,7 +124,7 @@ hosts' documents, and the format must resolve each one before a second meaning s
 ```text
 spec/plugin-manifest.md                 rules: keys, meanings, the profile contract, rules beyond the schema
 spec/plugin-manifest.core.v1.json       $defs only, host-neutral, objects left open
-spec/plugin-manifest.json               cases: accepted and refused fragments, each refusal naming its key
+spec/vectors/plugin-manifest.json               cases: accepted and refused fragments, each refusal naming its key
 
 endpoints/umbel/schemas/plugin-manifest.vN.json             Umbel's profile (exists, closed, unchanged)
 endpoints/loam/packages/<pkg>/schemas/app-manifest.v1.json  Loam's profile (Loam's phase 1, closed)
@@ -1077,7 +1077,7 @@ validator.
 
 **Cases and drift.**
 
-- Every reader runs `spec/plugin-manifest.json`.
+- Every reader runs `spec/vectors/plugin-manifest.json`.
 - A package test outside `spec/` that reads it is declared in `EXTRA_INPUTS`
   (`scripts/affected/scope.mjs` lines 34 to 39, which map `spec/` only to core, server and cli today).
   Step 1's `scripts/plugin-manifest.test.mjs` needs no entry: `pnpm check` runs the tooling tests whole.
@@ -1220,7 +1220,7 @@ and they stand when it is approved; see [STATUS.md](STATUS.md#resolutions-of-l1-
 | Step | What | Packages | Gate |
 |---|---|---|---|
 | 0 | This proposal and its status | `docs/` | Independent review and approval (question 4) |
-| 1 | `spec/plugin-manifest.md`: the keys, meanings, profile contract, rules beyond the schema, shared grant names, instance rules, collisions and the AFD mapping. Also `spec/plugin-manifest.core.v1.json`, `spec/plugin-manifest.json`, `spec/CHANGELOG.md`, and the Python and C++ row in `docs/language-parity.md` | `spec/`, `docs/` | Lands before Loam's phase 1 specification is approved, or in the same pull request ("spec first", Loam's architecture line 774) |
+| 1 | `spec/plugin-manifest.md`: the keys, meanings, profile contract, rules beyond the schema, shared grant names, instance rules, collisions and the AFD mapping. Also `spec/plugin-manifest.core.v1.json`, `spec/vectors/plugin-manifest.json`, `spec/CHANGELOG.md`, and the Python and C++ row in `docs/language-parity.md` | `spec/`, `docs/` | Lands before Loam's phase 1 specification is approved, or in the same pull request ("spec first", Loam's architecture line 774) |
 | 2 | Loam's profile `app-manifest.v1.json`, generated types, standalone validators, a JSON-only kernel reader, `app check` running the core cases, the mounted loader's hybrid discovery, and instance entries (L6). The mounted loader is proven against a real Umbel instance (question 7). Also `loam.yml`, `EXTRA_INPUTS` and `suites.mjs` | `endpoints/loam/packages/` (Loam's phase 1) | `loam.yml` |
 | 3 | Optional, Umbel's choice: the core cases and an examples-conform check in `tests/schemas.rs`; the D37 and "Room for Loam" annotations; later, a manifest version that `$ref`s the core; `ui` per question 2 | `endpoints/umbel/` | `umbel.yml` |
 | 4 | `expose.apps` as core version 2, with Loam D30's AFD proposal | `spec/`, then each language's `ExposeOptions` | Loam's phase 5 |

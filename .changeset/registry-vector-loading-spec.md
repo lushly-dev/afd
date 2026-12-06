@@ -1,0 +1,7 @@
+---
+"afd-spec": patch
+---
+
+The profile vector files `authorization.json`, `authorization-client.json`, `http.json` and `plugin-manifest.json` move from `spec/` into `spec/vectors/`, unchanged, so every vector file sits in one directory ([#2904](https://github.com/lushly-dev/afd/issues/2904)). Which of them a language must load is now read from the registry: every core file, and each file of a profile the language claims in its capability manifest ([`spec/registry.md`](https://github.com/lushly-dev/afd/blob/main/spec/registry.md#loading-the-vectors), "Loading the vectors"). A registry entry may name the capabilities its file exercises, and a language that marks all of them `na` need not load it, so `authorization-client.json` is not required of a server-only crate. `protocol-conformance.json` is listed as the core's conformance cases rather than a vector file.
+
+A new section, "Running the core alone", says that an implementation without a profile runs the core's `dispatch.json` and `tool-strategies.json` with that profile's setup left out and gets the same results. `registry.json`'s `profileSetup` lists that setup (contexts in both files, the enforced confirmations in `tool-strategies.json`), and no vector changes, so the core stays at 1.0 (AR5). The capability `middleware.retry-ratelimit-telemetry` is renamed `middleware.retry-ratelimit`, since telemetry is not specified; its statuses are unchanged.

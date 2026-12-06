@@ -80,13 +80,50 @@ part when some capability is `yes` or `partial`.
 
 ## Loading the vectors
 
-Today every language loads every file in [`vectors/`](./vectors/README.md#contract), profile files
-included, and `alfred parity` checks it. A profile's vector file that some language does not load
-sits beside `vectors/` instead (`authorization.json`, `authorization-client.json`,
-`plugin-manifest.json`), and those profiles' own suites load it. Making the gate read this registry,
-so that a language loads every core file and the files of each profile it implements wholly or in
-part, wherever they sit, is [#2904](https://github.com/lushly-dev/afd/issues/2904). A language that
-implements a profile in part loads its cases for the parts it has.
+Every file the registry lists as a vector sits in [`vectors/`](./vectors/README.md#contract), the
+profiles' included, and
+`alfred parity` reads this registry and the [capability manifests](./capabilities/README.md) to
+decide which a language must load ([#2904](https://github.com/lushly-dev/afd/issues/2904)):
+
+- **Claims.** A language claims the core, and each profile it implements wholly or in part: at
+  least one of the profile's capabilities is `yes` or `partial` in its manifest. This is the rule
+  the parity matrix above uses, so the gate and the matrix agree. A profile whose capabilities are
+  all `no`, `planned`, `deferred` or `na` is not claimed.
+- **Required files.** Every core vector file, and every vector file of each claimed profile. A
+  file that exercises only some of its profile's capabilities names them in its entry,
+  `{ "path": ..., "capabilities": [...] }`, and is not required of a language that marks all of
+  them `na` (`authorization-client.json`, the CLI OAuth client, of a server-only crate); a core
+  file names none, since every language loads it. A file of a profile a language does not claim is
+  not a gap, even when the language loads it. Every JSON file in `vectors/` is listed in its
+  owner's `vectors`, and a language whose manifest is missing is a gap, not a language that
+  claims nothing.
+- **Loaders.** A language's designated vector suites, or a test file in that language its
+  manifest names as evidence for a capability the file exercises, reading the file by its path in
+  `vectors/` (Umbel's `tests/it/manifest_core.rs` for Rust's plugin manifest).
+
+A language that implements a profile in part loads its cases for the parts it has. The shared
+protocol cases, `protocol-conformance.json`, are conformance cases rather than vectors: the
+conformance runner drives every backend through them.
+
+## Running the core alone
+
+The core's [`vectors/dispatch.json`](./vectors/dispatch.json) and
+[`vectors/tool-strategies.json`](./vectors/tool-strategies.json) are written against a setup that
+also exercises profiles: contexts, and a server that enforces confirmations. `registry.json`'s
+`profileSetup` names, for each such file and profile, the setup that belongs to the profile:
+
+- `remove`: paths to leave out, segments split by `/`, where `name[*]` is every element of the
+  array `name` (`setup/commands[*]/contexts`).
+- `removeNames`: names to drop from the lists `from` picks, the ones in the file's top-level list
+  `listedIn` (the context tools from each expected `tools/list`).
+
+A runner's own setup that belongs to a profile is left off too: the MCP cases of `dispatch.json`
+run on a server that enforces confirmations, which is the `confirmations` profile's, so a core-only
+run serves them without it. An implementation that does not claim a profile runs those files with
+that profile's setup left out, and without the sections and entries `parts` gives the profile, and gets the expected results
+unchanged: the core's cases never depend on a profile. The TypeScript suites run each file both
+ways, so a core case whose result changes without a profile fails there. `check-spec-registry.mjs`
+checks that each path picks something in its file.
 
 ## What owns what
 
@@ -99,10 +136,11 @@ implements a profile in part loads its cases for the parts it has.
   required, confirmations) and `vectors/tool-strategies.json` (the contexts server and its
   context tools, the confirmation calls), the approval summary in `vectors/journal-seams.json`, the
   `toolMetaKeys` of `vectors/mcp-resources.json`, and the streaming cases and the `context_*` tests
-  of `protocol-conformance.json`. Each part has one owner across every `parts` record. One loader
-  reads each file. The core's dispatch and tool-strategy cases still run against a setup that
-  configures contexts; making them independent of it is
-  [#2904](https://github.com/lushly-dev/afd/issues/2904).
+  of `protocol-conformance.json`. Each part has one owner across every `parts` record, and an
+  entry inside an item that another part owns has that item's owner. An entry key that matches
+  several items says how many in the rule's `counts` (`no-contexts`'s two `note-delete` calls).
+  One loader reads each file. The setup a profile adds to a core file is in `profileSetup`
+  ([Running the core alone](#running-the-core-alone)).
 - **Shared cases.** Every profile has cases a language runs: a vector file, a fixture, conformance
   cases or a part of another owner's file. A profile without them names the issue that adds them
   in `pendingVectors`; `http` names [#2905](https://github.com/lushly-dev/afd/issues/2905).

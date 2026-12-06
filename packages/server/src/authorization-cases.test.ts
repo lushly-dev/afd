@@ -1,5 +1,5 @@
 /**
- * @fileoverview The shared MCP authorization cases (`spec/authorization.json`) that verification
+ * @fileoverview The shared MCP authorization cases (`spec/vectors/authorization.json`) that verification
  * covers (`spec/authorization.md`, M2, M3, M3.1, M3.2, M3.3, M4, M5 and M7): `bearer`, `challenges`,
  * `metadataUrls`, `metadataDocuments`, `audience`, `scopeClaims`, `jwtHeaders`, `keys` and
  * `claims`. `principal-binding.test.ts` loads `principalBindings`; scopes (M6) load
@@ -94,7 +94,7 @@ interface Cases {
 }
 
 const cases = JSON.parse(
-	readFileSync(new URL('../../../spec/authorization.json', import.meta.url), 'utf8')
+	readFileSync(new URL('../../../spec/vectors/authorization.json', import.meta.url), 'utf8')
 ) as Cases;
 
 /** A rule outcome in the cases' shape: the value, or `{ refused }`. */
@@ -102,7 +102,7 @@ function outcome<T>(result: { ok: true; value: T } | { ok: false; rule: string }
 	return result.ok ? result.value : { refused: result.rule };
 }
 
-describe('P3-E9: spec/authorization.json: bearer (M2)', () => {
+describe('P3-E9: spec/vectors/authorization.json: bearer (M2)', () => {
 	it.each(cases.bearer)('$description', ({ authorization, query, formBody, expected }) => {
 		expect(extractBearer(authorization, query, formBody)).toEqual(expected);
 	});
@@ -132,7 +132,7 @@ describe('P3-E9: M2, the bearer parser runs in linear time', () => {
 	});
 });
 
-describe('P3-E9: spec/authorization.json: challenges (M5)', () => {
+describe('P3-E9: spec/vectors/authorization.json: challenges (M5)', () => {
 	it.each(cases.challenges)('$description', (entry) => {
 		const metadata = createProtectedResource({
 			resource: entry.resource,
@@ -151,7 +151,7 @@ describe('P3-E9: spec/authorization.json: challenges (M5)', () => {
 	});
 });
 
-describe('P3-E9: spec/authorization.json: metadataUrls (M7)', () => {
+describe('P3-E9: spec/vectors/authorization.json: metadataUrls (M7)', () => {
 	it.each(cases.metadataUrls)('$resource', ({ resource, urls }) => {
 		const metadata = createProtectedResource({
 			resource,
@@ -163,19 +163,19 @@ describe('P3-E9: spec/authorization.json: metadataUrls (M7)', () => {
 	});
 });
 
-describe('P3-E9: spec/authorization.json: metadataDocuments (M7)', () => {
+describe('P3-E9: spec/vectors/authorization.json: metadataDocuments (M7)', () => {
 	it.each(cases.metadataDocuments)('$description', ({ options, expected }) => {
 		expect(createProtectedResource(options).document()).toEqual(expected);
 	});
 });
 
-describe('P3-E9: spec/authorization.json: audience (M3.1)', () => {
+describe('P3-E9: spec/vectors/authorization.json: audience (M3.1)', () => {
 	it.each(cases.audience)('$description', ({ resource, aud, accepted }) => {
 		expect(audienceAccepts(aud, resource)).toBe(accepted);
 	});
 });
 
-describe('P3-E9: spec/authorization.json: scopeClaims (M3.2)', () => {
+describe('P3-E9: spec/vectors/authorization.json: scopeClaims (M3.2)', () => {
 	it.each(cases.scopeClaims)('$description', (entry) => {
 		const parsed = parseScopeClaim(
 			entry.scope,
@@ -189,14 +189,14 @@ describe('P3-E9: spec/authorization.json: scopeClaims (M3.2)', () => {
 	});
 });
 
-describe('P3-E9: spec/authorization.json: jwtHeaders (M3 rule 2)', () => {
+describe('P3-E9: spec/vectors/authorization.json: jwtHeaders (M3 rule 2)', () => {
 	it.each(cases.jwtHeaders)('$description', ({ header, algorithms, profile, expected }) => {
 		const result = checkJwsHeader(header, algorithms, profile as ClaimProfileOptions | undefined);
 		expect(result.ok ? 'accepted' : { refused: result.rule }).toEqual(expected);
 	});
 });
 
-describe('P3-E9: spec/authorization.json: keys (M3 rule 3)', () => {
+describe('P3-E9: spec/vectors/authorization.json: keys (M3 rule 3)', () => {
 	it.each(cases.keys)('$description', ({ header, key, expected }) => {
 		const result = checkKeyFit(header, key ?? undefined);
 		expect(result.ok ? 'accepted' : { refused: result.rule }).toEqual(expected);
@@ -212,7 +212,7 @@ function rulesOf(config: Record<string, unknown>) {
 	});
 }
 
-describe('P3-E9: spec/authorization.json: claims (M3 rules 5 to 10, M4)', () => {
+describe('P3-E9: spec/vectors/authorization.json: claims (M3 rules 5 to 10, M4)', () => {
 	it.each(cases.claims)('$description', (entry) => {
 		const config = { ...cases.config, ...entry.config };
 		const result = checkClaims(
@@ -261,7 +261,7 @@ describe('P3-E9: spec/authorization.json: claims (M3 rules 5 to 10, M4)', () => 
 	});
 });
 
-describe('spec/authorization.json: inputDigests (Host-verified confirmation)', () => {
+describe('spec/vectors/authorization.json: inputDigests (Host-verified confirmation)', () => {
 	it.each(cases.inputDigests)(
 		'$description',
 		async ({ input, canonical, inputDigest: expected }) => {

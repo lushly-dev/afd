@@ -792,7 +792,7 @@ scheme and `ProtectedResource::with_scope_source` for its suggestion).
 
 ## Conformance
 
-[`authorization.json`](./authorization.json) pins the language-neutral parts: the `Authorization`
+[`authorization.json`](./vectors/authorization.json) pins the language-neutral parts: the `Authorization`
 header and query rules, the challenges and bodies, the metadata URLs and document, the audience
 comparison, the scope claim, the JWT header and key rules on decoded JSON, the claim rules after the
 signature, the static scope decisions, the batch aggregation of decisions, the principal binding
@@ -801,9 +801,9 @@ from the rules as stated; no reference implementation exists yet, so no generato
 Signatures, key fetching and introspection need keys and servers, so each language's own suite
 covers them, one test per rule.
 
-It sits beside [`vectors/`](./vectors/README.md), not in it, because `alfred parity` requires
-every file in `vectors/` to be loaded by all four languages, and C++ has no HTTP server. It moves
-to `vectors/` only if every language comes to load it.
+It sits in [`vectors/`](./vectors/README.md#contract) with the other profiles' files. `alfred parity`
+requires it of each language that claims the `authorization` profile ([registry](./registry.md#loading-the-vectors)),
+so not of C++, which has no HTTP server.
 
 The file's sections and what a loader checks:
 
@@ -833,14 +833,16 @@ The file's sections and what a loader checks:
   relay evidence's `credentialsBinding`, both compared as strings.
 - **`inputDigests`:** the validated input gives its `canonical` JSON and the relay `inputDigest`.
 
-[`authorization-client.json`](./authorization-client.json) pins the language-neutral client parts
+[`authorization-client.json`](./vectors/authorization-client.json) pins the language-neutral client parts
 of [M9](#m9-the-oauth-client-cli): `WWW-Authenticate` challenge parsing (`wwwAuthenticate`),
 RFC 9728 protected-resource metadata URLs (`protectedResourceMetadataUrls`), RFC 8414 and OIDC
 Discovery authorization-server metadata URLs (`authorizationServerMetadataUrls`), RFC 7636 PKCE
 S256 challenges (`pkceS256`), Client ID Metadata Document URL checks (`clientIdMetadataDocuments`),
 canonical resource and same-origin metadata validation (`resourceValidation`), and URL/header
-redaction (`redaction`). It sits beside `authorization.json` so server-only implementations without
-a CLI (such as Rust) keep loading every server section unchanged.
+redaction (`redaction`). It is a file of its own so server-only implementations without
+a CLI (such as Rust) keep loading every server section unchanged: its registry entry names
+`mcp.auth.cli-client`, so `alfred parity` does not require it of a language that marks that
+capability `na`.
 
 ## Implementation status
 
@@ -954,7 +956,7 @@ via `ResourceCaller` on Streamable HTTP (both eras), SSE and host-admitted reque
 `cacheScope: "private"` on modern-era `resources/list` and provider-backed `resources/read` while
 keeping static `SkillCatalog` reads `"public"` ([#2266](https://github.com/lushly-dev/afd/issues/2266)).
 `python/tests/test_authorization_cases.py` loads all twelve verification, scope and `inputDigests`
-sections of `spec/authorization.json` (with `test_principal_binding.py` loading `principalBindings`
+sections of `spec/vectors/authorization.json` (with `test_principal_binding.py` loading `principalBindings`
 for all 13/13 sections); `test_human_relay.py` covers host-verified confirmation, `HumanRelay` and
 private relay evidence; `test_auth_verifier.py` covers every M3 rule with signed tokens;
 `test_mcp_auth.py` covers the HTTP bearer layer, header stripping, journal redaction, fail-closed
@@ -977,7 +979,7 @@ The CLI OAuth 2.1 client ([M9](#m9-the-oauth-client-cli)) is implemented in Type
 `afd auth status`, `afd auth logout` and `afd auth refresh`, plus transparent token attachment and
 expiry refresh across Streamable HTTP `connect`, `status`, `tools`, `call`, `batch`, `validate`,
 `shell` and `scenario run`. `packages/cli/src/oauth-cases.test.ts` loads every section of
-[`authorization-client.json`](./authorization-client.json); `oauth.test.ts` and `token-store.test.ts`
+[`authorization-client.json`](./vectors/authorization-client.json); `oauth.test.ts` and `token-store.test.ts`
 cover discovery, transport security, CIMD and pre-registration, PKCE/state/RFC 9207 `iss`
 validation, owner-only token storage outside `config.json`, refresh rotation and redaction; and
 `oauth.e2e.test.ts` runs the built CLI against an auth-protected AFD MCP server
@@ -987,7 +989,7 @@ canary. Python implements the same M9 client ([#2491](https://github.com/lushly-
 refresh and 403 step-up hints across Streamable HTTP `connect`, `tools`, `call`, `batch`,
 `validate` and `shell` (refusing automatic attachment on derived routes such as `stream` and
 legacy `sse`/`http`). `python/tests/test_oauth_cases.py` loads every section of
-[`authorization-client.json`](./authorization-client.json), `test_oauth_client.py`,
+[`authorization-client.json`](./vectors/authorization-client.json), `test_oauth_client.py`,
 `test_token_store.py` and `test_cli_auth_commands.py` cover discovery, registration, loopback
 callbacks, token storage, refresh rotation and redaction, and `test_oauth_e2e.py` exercises the
 CLI subprocess end to end against an auth-protected Python AFD server and loopback authorization
@@ -1005,5 +1007,5 @@ server with a zero-leak secret canary. Rust and C++ have no CLI.
 | Issuer claim profiles and scope qualifier ([M3.2](#m32-the-scope-claim), [M3.3](#m33-the-claim-profile), M5 to M7) | Yes ([#3623](https://github.com/lushly-dev/afd/issues/3623), step A3; `createClaimProfile`, `JwtIssuer.profile`, the `profile` argument of `checkJwsHeader` and `checkClaims`, `scopeQualifier` on `TokenRulesOptions`, `ProtectedResourceOptions` and `McpAuthOptions`) | Yes ([#3623](https://github.com/lushly-dev/afd/issues/3623), step A4; `ClaimProfile`, `JwtIssuer(profile=...)`, the `profile` argument of `check_jws_header` and `check_claims`, `scope_qualifier` on `create_token_rules`, `create_protected_resource` and `McpAuthOptions`) | Yes ([#3623](https://github.com/lushly-dev/afd/issues/3623), step A2; `ClaimProfile`, `JwtIssuer::with_profile`, `check_jws_header_for`, `check_claims_for`, `TokenRules::with_scope_qualifier`, `ProtectedResource::with_scope_qualifier`) | N/A: no HTTP server |
 | The principal binding in confirmation state ([#532](https://github.com/lushly-dev/afd/issues/532), M8) | Yes (step 0c; `principalBinding`, with `createContext`'s `actor` and `credentials`; loads `principalBindings`) | Yes (step 0c, [#800](https://github.com/lushly-dev/afd/issues/800), [#2154](https://github.com/lushly-dev/afd/issues/2154); `afd.server.principal_binding`, with AFD's verified credentials or the SDK token; loads `principalBindings`) | Yes (step 0c; `afd::principal_binding` in the gate's associated data; step 0d: the approval-relay state, `RelayCall::principal_binding` and relay evidence too) | Partial: `afd::mcp_stdio` binds `requestState` to command, input and actor; stdio carries no HTTP credentials |
 | `tasks/*` and task owners ([M6, other methods](#other-methods); M8; [tasks](./tasks.md)) | Yes ([#1971](https://github.com/lushly-dev/afd/issues/1971)): `tasks/get`, `tasks/update` and `tasks/cancel` fail closed, bind verified credentials as owner, enforce M6 command scopes and hidden commands, preserve verified credentials inside running tasks, and stop at `credentials.expiresAt` (`TASK_TOKEN_EXPIRED`); `tasks.test.ts` | Yes ([#1972](https://github.com/lushly-dev/afd/issues/1972), [#2154](https://github.com/lushly-dev/afd/issues/2154), [#2155](https://github.com/lushly-dev/afd/issues/2155)): `tasks/*` fail closed, require `required_scopes`, bind AFD verified credentials as owner, stop at `credentials.expires_at`, preserve cloned verified credentials and `ScopeView`, enforce command scopes and hidden commands on `tasks/get` and `tasks/update` (not `tasks/cancel`) | Yes (Umbel phase 5 step 0e): `tasks/get`, `tasks/update` and `tasks/cancel` fail closed, need required scopes and run the context hook; owner is principal binding, checked by `TaskStore` and server; owner must still hold command `scopes` (`visible`/`known`); stops at `credentials.expiresAt` | N/A: not planned for C++ |
-| CLI OAuth 2.1 client ([M9](#m9-the-oauth-client-cli)): PKCE S256 loopback flow, RFC 9728/8414 discovery, CIMD and pre-registration, separate owner-only token store with expiry refresh, and URL/header redaction ([#912](https://github.com/lushly-dev/afd/issues/912)) | Yes ([#912](https://github.com/lushly-dev/afd/issues/912)): `afd auth` (`login`, `status`, `refresh`, `logout`), RFC 9728/8414 discovery, CIMD and pre-registration, PKCE S256 loopback flow, separate `tokens.json` with refresh rotation and URL/header redaction; loads `spec/authorization-client.json` | Yes ([#2491](https://github.com/lushly-dev/afd/issues/2491)): `afd auth` (`login`, `status`, `refresh`, `logout`), RFC 9728/8414 discovery, CIMD and pre-registration, PKCE S256 loopback flow, separate `tokens.json` with refresh rotation and URL/header redaction; loads `spec/authorization-client.json` | N/A: no Rust CLI | N/A: no C++ CLI |
+| CLI OAuth 2.1 client ([M9](#m9-the-oauth-client-cli)): PKCE S256 loopback flow, RFC 9728/8414 discovery, CIMD and pre-registration, separate owner-only token store with expiry refresh, and URL/header redaction ([#912](https://github.com/lushly-dev/afd/issues/912)) | Yes ([#912](https://github.com/lushly-dev/afd/issues/912)): `afd auth` (`login`, `status`, `refresh`, `logout`), RFC 9728/8414 discovery, CIMD and pre-registration, PKCE S256 loopback flow, separate `tokens.json` with refresh rotation and URL/header redaction; loads `spec/vectors/authorization-client.json` | Yes ([#2491](https://github.com/lushly-dev/afd/issues/2491)): `afd auth` (`login`, `status`, `refresh`, `logout`), RFC 9728/8414 discovery, CIMD and pre-registration, PKCE S256 loopback flow, separate `tokens.json` with refresh rotation and URL/header redaction; loads `spec/vectors/authorization-client.json` | N/A: no Rust CLI | N/A: no C++ CLI |
 <!-- generated:capabilities:spec.authorization.status:end -->

@@ -15,7 +15,6 @@
 			"spec/validation.md"
 		],
 		"vectors": [
-			"spec/protocol-conformance.json",
 			"spec/vectors/batch-controls.json",
 			"spec/vectors/contract-advertisement.json",
 			"spec/vectors/dispatch.json",
@@ -42,6 +41,7 @@
 			"spec/wire/result-success-minimal.json"
 		],
 		"conformance": [
+			"spec/protocol-conformance.json",
 			"packages/examples/todo/spec/commands.schema.json",
 			"packages/examples/todo/spec/test-cases.json"
 		],
@@ -108,7 +108,7 @@
 			"single.context-fields-discovery",
 			"single.dispatch-id",
 			"middleware.chain",
-			"middleware.retry-ratelimit-telemetry",
+			"middleware.retry-ratelimit",
 			"exec.batch",
 			"exec.pipeline-variables",
 			"exec.pipeline-when",
@@ -139,7 +139,13 @@
 			"version": "1.1",
 			"optIn": "A server that verifies bearer tokens on HTTP",
 			"pages": ["spec/authorization.md"],
-			"vectors": ["spec/authorization.json", "spec/authorization-client.json"],
+			"vectors": [
+				"spec/vectors/authorization.json",
+				{
+					"path": "spec/vectors/authorization-client.json",
+					"capabilities": ["mcp.auth.cli-client"]
+				}
+			],
 			"fixtures": [],
 			"conformance": [],
 			"errorCodes": ["INSUFFICIENT_SCOPE"],
@@ -226,7 +232,7 @@
 			"version": "1.0",
 			"optIn": "A host that reads or checks the shared plugin manifest",
 			"pages": ["spec/plugin-manifest.md"],
-			"vectors": ["spec/plugin-manifest.json"],
+			"vectors": ["spec/vectors/plugin-manifest.json"],
 			"fixtures": ["spec/plugin-manifest.core.v1.json", "spec/plugin-manifest.core.v2.json"],
 			"conformance": [],
 			"errorCodes": [],
@@ -330,7 +336,7 @@
 			"version": "1.0",
 			"optIn": "A server that serves MCP on Streamable HTTP",
 			"pages": ["spec/http.md"],
-			"vectors": ["spec/http.json"],
+			"vectors": ["spec/vectors/http.json"],
 			"fixtures": [],
 			"conformance": [],
 			"errorCodes": [],
@@ -413,7 +419,8 @@
 					"key": "tool",
 					"owners": {
 						"confirmations": ["note-delete"]
-					}
+					},
+					"counts": { "note-delete": 2 }
 				},
 				{
 					"path": "constructionFailures",
@@ -423,6 +430,34 @@
 					}
 				}
 			]
+		}
+	],
+	"profileSetup": [
+		{
+			"file": "spec/vectors/dispatch.json",
+			"profile": "contexts",
+			"remove": [
+				"setup/contextCommands",
+				"setup/contexts",
+				"setup/commands[*]/contexts",
+				"cases[*]/call/activeContext"
+			]
+		},
+		{
+			"file": "spec/vectors/tool-strategies.json",
+			"profile": "contexts",
+			"removeNames": [{ "from": "servers[*]/lists[*]/tools", "listedIn": "contextTools" }],
+			"remove": [
+				"commands[*]/contexts",
+				"servers[*]/config/contexts",
+				"servers[*]/lists[*]/context",
+				"constructionFailures[*]/config/contexts"
+			]
+		},
+		{
+			"file": "spec/vectors/tool-strategies.json",
+			"profile": "confirmations",
+			"remove": ["servers[*]/config/confirmations"]
 		}
 	],
 	"outsideContract": {

@@ -281,7 +281,7 @@
 			"status": "yes",
 			"evidence": ["python/src/afd/server/middleware.py"]
 		},
-		"middleware.retry-ratelimit-telemetry": {
+		"middleware.retry-ratelimit": {
 			"status": "yes",
 			"evidence": ["python/src/afd/server/middleware.py"]
 		},
@@ -528,7 +528,7 @@
 		},
 		"mcp.auth.verification": {
 			"status": "yes",
-			"note": "([#2154](https://github.com/lushly-dev/afd/issues/2154)): `create_server(..., auth=McpAuthOptions(...))` ASGI bearer layer on `streamable_http_app` and `sse_app` (fail-closed M1, `trusted_transport()`, stdio unaffected); `JwtVerifier` (`cryptography`), `KeySource`, `create_introspection_verifier`, frozen redacted `credentials`, 401/403 builders, RFC 9728 metadata; loads `spec/authorization.json`",
+			"note": "([#2154](https://github.com/lushly-dev/afd/issues/2154)): `create_server(..., auth=McpAuthOptions(...))` ASGI bearer layer on `streamable_http_app` and `sse_app` (fail-closed M1, `trusted_transport()`, stdio unaffected); `JwtVerifier` (`cryptography`), `KeySource`, `create_introspection_verifier`, frozen redacted `credentials`, 401/403 builders, RFC 9728 metadata; loads `spec/vectors/authorization.json`",
 			"views": {
 				"auth-m1-m4": "([#2154](https://github.com/lushly-dev/afd/issues/2154); `create_server(auth=McpAuthOptions(...))`, `JwtVerifier` on `cryptography`, `KeySource`, `jwks_key_source`, `create_introspection_verifier`, `TokenVerifier`, `context.credentials`, `is_verified_credentials`)",
 				"auth-m5": "([#2154](https://github.com/lushly-dev/afd/issues/2154), [#2155](https://github.com/lushly-dev/afd/issues/2155); 401 and 403 sent; rule codes to `auth.on_refusal`)",
@@ -650,7 +650,7 @@
 		},
 		"mcp.auth.cli-client": {
 			"status": "yes",
-			"note": "([#2491](https://github.com/lushly-dev/afd/issues/2491)): `afd auth` (`login`, `status`, `refresh`, `logout`), RFC 9728/8414 discovery, CIMD and pre-registration, PKCE S256 loopback flow, separate `tokens.json` with refresh rotation and URL/header redaction; loads `spec/authorization-client.json`",
+			"note": "([#2491](https://github.com/lushly-dev/afd/issues/2491)): `afd auth` (`login`, `status`, `refresh`, `logout`), RFC 9728/8414 discovery, CIMD and pre-registration, PKCE S256 loopback flow, separate `tokens.json` with refresh rotation and URL/header redaction; loads `spec/vectors/authorization-client.json`",
 			"evidence": [
 				"python/src/afd/cli/oauth_protocol.py",
 				"python/src/afd/cli/oauth_client.py",

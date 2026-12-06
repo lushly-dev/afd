@@ -1,4 +1,4 @@
-"""Shared MCP authorization conformance cases (``spec/authorization.json``) covering
+"""Shared MCP authorization conformance cases (``spec/vectors/authorization.json``) covering
 M2, M3 (rules 2–3 and 5–10), M3.1, M3.2, M4, M5, M6 (``staticScopes`` and ``batches``), M7
 and ``inputDigests`` (``spec/confirmations.md``, "Host-verified confirmation").
 
@@ -36,7 +36,7 @@ from afd.server import (
 from afd.server.approval import _canonical_json
 from afd.server.auth_rules import _ABSENT
 
-CASES_PATH = Path(__file__).resolve().parents[2] / "spec" / "authorization.json"
+CASES_PATH = Path(__file__).resolve().parents[2] / "spec" / "vectors" / "authorization.json"
 CASES: dict[str, Any] = json.loads(CASES_PATH.read_text(encoding="utf-8"))
 
 

@@ -1,4 +1,4 @@
-//! Specification-authored HTTP profile vectors (`spec/http.md`, `spec/http.json`).
+//! Specification-authored HTTP profile vectors (`spec/http.md`, `spec/vectors/http.json`).
 #![cfg(all(feature = "server", feature = "approval"))]
 
 use std::path::PathBuf;
@@ -18,9 +18,9 @@ use serde_json::{json, Value};
 use tower::ServiceExt;
 
 fn vectors() -> Value {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spec/http.json");
-    let text = std::fs::read_to_string(&path).expect("read spec/http.json");
-    serde_json::from_str(&text).expect("parse spec/http.json")
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spec/vectors/http.json");
+    let text = std::fs::read_to_string(&path).expect("read spec/vectors/http.json");
+    serde_json::from_str(&text).expect("parse spec/vectors/http.json")
 }
 
 struct SharedNonceStore;

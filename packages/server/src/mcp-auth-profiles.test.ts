@@ -1,7 +1,7 @@
 /**
  * @fileoverview A JWT issuer's claim profile and the scope qualifier (`spec/authorization.md`,
  * M3.2 and M3.3): the settings construction refuses, naming each, and the rules on signed tokens
- * through `JwtVerifier` and on introspection responses, beyond what `spec/authorization.json`'s
+ * through `JwtVerifier` and on introspection responses, beyond what `spec/vectors/authorization.json`'s
  * decoded cases cover. The qualifier on the wire (M5 to M7) is in `mcp-auth-host.test.ts`.
  */
 
