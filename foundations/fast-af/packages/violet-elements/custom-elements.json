@@ -30204,6 +30204,17 @@
               ]
             },
             {
+              "kind": "method",
+              "name": "#applyPendingScroll",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "Moves the scroll element to a re-anchored offset once the window rendered for it is in the DOM."
+            },
+            {
               "kind": "field",
               "name": "#bodyHeight",
               "privacy": "private",
@@ -30235,6 +30246,16 @@
                   }
                 }
               ]
+            },
+            {
+              "kind": "field",
+              "name": "#clampedScrollLeft",
+              "privacy": "private",
+              "type": {
+                "text": "number | null"
+              },
+              "default": "null",
+              "description": "Where the scroll element was left when `#pendingScrollLeft` began waiting."
             },
             {
               "kind": "method",
@@ -30642,6 +30663,16 @@
             },
             {
               "kind": "field",
+              "name": "#pendingScrollLeft",
+              "privacy": "private",
+              "type": {
+                "text": "number | null"
+              },
+              "default": "null",
+              "description": "Where the scroll element goes once a re-anchored viewport's chart width reaches the DOM."
+            },
+            {
+              "kind": "field",
               "name": "#pendingViewportFillRequest",
               "privacy": "private",
               "type": {
@@ -30657,6 +30688,25 @@
                 "text": "PresentedRow[]"
               },
               "default": "[]"
+            },
+            {
+              "kind": "method",
+              "name": "#reanchorScroll",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "previous",
+                  "type": {
+                    "text": "VioletGanttViewport | undefined"
+                  }
+                }
+              ],
+              "description": "Keeps the window inside the chart after a viewport change (#4016, #4017). A scale change\nkeeps the leading visible date; any change leaves the scroll offset no further right than\nthe new chart allows. The scroll element does not fire `scroll` for this, and until the\nwindow is rendered again the previous window's cells still widen its scroll area, so the\noffset is rendered first and the element moved after that render reaches the DOM, where the\nbrowser applies its exact bound and the offset is read back."
             },
             {
               "kind": "method",
@@ -30900,6 +30950,25 @@
                   "text": "void"
                 }
               }
+            },
+            {
+              "kind": "method",
+              "name": "#scrollChartTo",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "boolean"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "left",
+                  "type": {
+                    "text": "number"
+                  }
+                }
+              ],
+              "description": "Moves the scroll element to `left`, superseding any pending re-anchor, and returns whether it\nhad an element to move. Until the window is rendered for a new viewport, the element is\nstill sized for the previous chart: it may clamp the move (a zoom in) or allow one past the\nnew chart's end (a zoom out or shrink). Then, or at the end of the chart, where the computed\nbound may differ from the browser's by the name column's measurement, the window is rendered\nwithin the new chart and the element moved again after that render, where the browser's\nbound wins."
             },
             {
               "kind": "field",
@@ -31537,7 +31606,16 @@
                 "type": {
                   "text": "void"
                 }
-              }
+              },
+              "parameters": [
+                {
+                  "name": "previous",
+                  "optional": true,
+                  "type": {
+                    "text": "VioletGanttViewport"
+                  }
+                }
+              ]
             },
             {
               "kind": "field",
