@@ -651,6 +651,7 @@ function createHttpRuntime(core: ServerCore, options: McpHandlerOptions) {
 		executeStream: httpEngine.executeStream,
 		isMutation: (commandName) => mutationNames.has(commandName),
 		sessions,
+		contextNames: core.modernDeps.contexts?.map((context) => context.name),
 		createContext: options.createContext,
 		contextFields: core.contextFields,
 		onError,

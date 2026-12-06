@@ -96,6 +96,8 @@ Over stdio there is no HTTP request to read.
 TypeScript also serves AFD's own routes beside MCP: `/rpc`, `/batch` and `/stream`
 ([streaming](./streaming.md#surfaces)), and the deprecated MCP 2024-11-05 `/sse` and `/message`
 lane. They run the same exposure, confirmation, approval, scope and validation checks as MCP.
+The routes take the active context from the request's MCP session, or without one from
+`_meta["dev.afd/context"]` for that request only ([contexts](./contexts.md#the-active-context)).
 
 ## Error codes
 

@@ -12,6 +12,7 @@
 
 import type { CommandContext } from '@lushly-dev/afd-core';
 import { hostState, withHostState } from './host-state.js';
+import { CONTEXT_META_KEY } from './meta-argument.js';
 
 /** Default maximum depth of a context stack. */
 export const DEFAULT_CONTEXT_MAX_DEPTH = 16;
@@ -26,6 +27,12 @@ export interface ContextState {
 	 * `afd-context-exit` validate but never change it. Omitted (persistent) otherwise.
 	 */
 	persistent?: boolean;
+	/**
+	 * `true` for the per-request state of an AFD HTTP route (`/rpc`, `/batch`, `/stream`) called
+	 * without an MCP session: `_meta["dev.afd/context"]` is active, and `afd-context-enter` and
+	 * `afd-context-exit` still fail with `SESSION_REQUIRED`, as they do with no `_meta` at all.
+	 */
+	sessionless?: boolean;
 	getActive(): string | null;
 	enter(name: string): void;
 	exit(): string | null;
@@ -63,6 +70,33 @@ export function createContextState(
 		exit() {
 			return stack.pop() ?? null;
 		},
+	};
+}
+
+/**
+ * Read `_meta["dev.afd/context"]` of one request against the configured context names: absent
+ * (`undefined`), a configured name, or refused with the message and suggestion every lane
+ * that reads it gives (`spec/contexts.md`). Each lane wraps a refusal in its own error.
+ */
+export function readMetaContext(
+	meta: unknown,
+	names: ReadonlySet<string>
+):
+	| { kind: 'absent' }
+	| { kind: 'context'; name: string }
+	| { kind: 'unknown'; message: string; suggestion: string } {
+	const requested =
+		typeof meta === 'object' && meta !== null && !Array.isArray(meta)
+			? (meta as Record<string, unknown>)[CONTEXT_META_KEY]
+			: undefined;
+	if (requested === undefined) return { kind: 'absent' };
+	if (typeof requested === 'string' && names.has(requested)) {
+		return { kind: 'context', name: requested };
+	}
+	return {
+		kind: 'unknown',
+		message: `Unknown context in _meta["${CONTEXT_META_KEY}"]`,
+		suggestion: `Use one of: ${[...names].join(', ')}`,
 	};
 }
 

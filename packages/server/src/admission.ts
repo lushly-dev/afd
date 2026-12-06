@@ -159,6 +159,17 @@ function shallowCopy(value: unknown): unknown {
 	return isRecord(value) ? { ...value } : value;
 }
 
+/**
+ * Thrown by a lane's `state()` to refuse the call with a `CommandResult` failure (such as
+ * `CONTEXT_NOT_FOUND` on the HTTP routes) rather than the lane's protocol error.
+ */
+export class AdmissionRefusal extends Error {
+	constructor(readonly error: CommandError) {
+		super(error.message);
+		this.name = 'AdmissionRefusal';
+	}
+}
+
 /** Create the admission pipeline every lane of one server shares. */
 export function createAdmission(deps: AdmissionDeps): AdmissionPipeline {
 	const metaKeys = metaArgumentKeys(deps.contextFields);
@@ -174,7 +185,15 @@ export function createAdmission(deps: AdmissionDeps): AdmissionPipeline {
 
 		// 3. principal. Declared fields from `_meta` first, so a value `createContext` sets wins.
 		// Neither `actor` nor `credentials` can be a declared field: only `createContext` sets them.
-		const state = call.state(lifted.meta);
+		let state: ContextState | null | undefined;
+		try {
+			state = call.state(lifted.meta);
+		} catch (error) {
+			if (error instanceof AdmissionRefusal) {
+				return { kind: 'refused', stage: 'principal', error: error.error };
+			}
+			throw error;
+		}
 		const values = await call.values();
 		const callValues: CommandContext = withMetaOutputBudget(
 			{
