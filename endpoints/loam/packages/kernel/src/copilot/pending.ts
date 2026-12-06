@@ -30,7 +30,7 @@ export const SUGGESTIONS = {
  * commands; and the overlays and the inbox, the agent's channels to the person, which phase 4 governs per path (its 6.1
  * table, 10.2) with their own agent rates, and whose handlers refuse an agent what it may not do (a modal, an answer).
  * Asking whether an agent may tell the person something would put the question in place of the message, except a
- * tainted session's `toast-show` (`enforce.ts`).
+ * tainted session's `toast-show` and `notification-push` (`enforce.ts`, D200).
  */
 export const AGENT_CHANNELS: readonly string[] = [
 	'view-state-set',

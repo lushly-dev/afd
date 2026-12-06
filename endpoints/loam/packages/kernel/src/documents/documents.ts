@@ -90,13 +90,13 @@ export function createDocumentCommands(
 		define: defineWithSchema,
 		success,
 		kernelFailure,
-		personOf,
 		projectNotFound,
 		archivedRefusal,
 		documentContentKey,
 		scopeKeyOf,
 		storeRecordId,
 		callNow,
+		stampOf,
 		sameScope,
 		table: DOCUMENT_TABLE,
 		markOversized,
@@ -276,8 +276,9 @@ export function createDocumentCommands(
 		tags: string[],
 		context: CommandContext
 	): DocumentRecordV1 {
-		const when = callNow(context);
-		const actor = personOf(context);
+		// Its stamp names a calling app as the writer of its title, and of its tags when it has some (phase 5's 5.3, D200).
+		const stamp = stampOf({}, { title, tags }, context);
+		const actor = stamp.updatedBy;
 		return {
 			id: documentId(context),
 			workspace,
@@ -294,10 +295,9 @@ export function createDocumentCommands(
 			contentVersion: type.contentVersion,
 			binding: { ...type.binding },
 			epoch: 0,
-			createdAt: when,
-			updatedAt: when,
+			createdAt: stamp.updatedAt,
 			createdBy: actor,
-			updatedBy: actor,
+			...stamp,
 		};
 	}
 
@@ -308,11 +308,10 @@ export function createDocumentCommands(
 		context: CommandContext,
 		undo: { command: string; args: Record<string, unknown> }
 	): Promise<CommandResult<DocumentRecordV1>> {
-		const next = {
+		const next: DocumentRecordV1 = {
 			...record,
 			...changes,
-			updatedAt: callNow(context),
-			updatedBy: personOf(context),
+			...stampOf(record, changes, context),
 		};
 		await check.put(next, [], context.traceId);
 		return success(next, { undoCommand: undo.command, undoArgs: undo.args });
@@ -608,8 +607,7 @@ export function createDocumentCommands(
 					scope: to,
 					scopeKey: scopeKeyOf(to),
 					epoch: record.epoch + 1,
-					updatedAt: callNow(context),
-					updatedBy: personOf(context),
+					...stampOf(record, {}, context),
 				};
 				// The content row whole, read only to move it: the shell does not look inside it (3).
 				const key = documentContentKey(record.id);

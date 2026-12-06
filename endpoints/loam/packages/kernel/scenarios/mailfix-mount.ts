@@ -259,6 +259,8 @@ export const MAILFIXAPP_MANIFEST = {
 	},
 	native: { entry: 'dist/native.js' },
 	app: { scope_levels: ['workspace', 'project'] },
+	// Its own status item, which it alone sets: a copilot read of it is the app's words (phase 5's 5.3, D200).
+	ui: { surfaces: { status: { items: [{ id: 'unread', label: 'Unread' }] } } },
 	grants: [
 		{ name: 'calls', reason: "Drafts and sends the person's replies through mailfix." },
 		// Milestone B's (9.4's second amendment): it catches up on what changed in its engine (9.2).
