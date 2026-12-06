@@ -346,6 +346,19 @@ Rules, each held by a scenario unless marked:
 - A refusal's suggestion names a scope or a command the caller could use, never a command its
   scopes forbid.
 - An unbound key behaves as today.
+- A node a bound key creates, with `violet-node-create` or `violet-import-tree`, takes an id
+  that starts with the bound node's id and a `.`: a key bound to `client-a` makes
+  `client-a.web`. `violet-node-create` makes an id left out that way from the name; an import
+  takes it from the file name as it is, so the file name or `$extensions` node must carry the
+  prefix already. Any other id is refused with `VALIDATION_ERROR` before the id is looked up
+  (what is read first is only the caller's own subtree, its ancestors and its input), so the answer is the same
+  whether a node with that id exists elsewhere or not, and two branches never compete for a short name.
+  Node ids stay one flat set (`nodes.id`); the prefix is a rule on new ids, not a namespace in
+  the schema. `.` because a generated id never holds one (they use `-`, which would let a key
+  bound to `client` own `client-b`), the service's routes already carry dotted token ids in a
+  path segment, and export file names keep it (`client-a.web.tokens.json` imports back as
+  `client-a.web`). Decided by the owner on 2026-12-05 in
+  [#3858](https://github.com/lushly-dev/afd/issues/3858).
 
 **How the rule is enforced** is the main design question, because most of the 49 commands take
 a node (one reviewer counted 39), under at least sixteen input names: `nodeId`, `id`,
@@ -821,6 +834,18 @@ These fixes added no job and no command, so the paths were not walked a third ti
   choice is a protection that a write in another branch gets past, or an approver deciding an
   effect it was not shown. Only the root key, an unbound key, or a key bound to a node above
   both branches can make such a copy or include.
+- **A node id outside the branch under the caller's prefix answers one bit.** A bound key may only
+  create ids under its own node's prefix (5.2), and that refusal comes before the id is looked up, so it
+  cannot probe another branch's ids. One case remains: a node outside the caller's branch whose id
+  already starts with the caller's prefix. Creating that id answers `NODE_ALREADY_EXISTS` with a
+  suggestion that names no command for the node, where a free id succeeds, so the caller learns
+  that such a node exists. No bound key can make the first such node: it takes the root key or an
+  unbound key giving a node outside `client-a`'s branch an id like `client-a.web` (or a key
+  bound above both branches, when `client-a`'s own id starts with that key's prefix). A key later
+  bound to such a node can extend it: one bound to an out-of-branch `client-a.x` makes
+  `client-a.x.*`. The plan accepts it
+  ([#3858](https://github.com/lushly-dev/afd/issues/3858)); a deployment avoids it by not giving
+  nodes ids under another branch's prefix.
 - **A key's token passes through whoever creates it.** `violet-key-create` returns the token
   once, as `violet-key-seed` does today. When an agent makes the call, the token is in the
   agent's context. Phase B1 decides whether the command can hand the token to a secret store

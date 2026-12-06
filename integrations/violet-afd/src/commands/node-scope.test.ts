@@ -421,8 +421,8 @@ const COMMAND_CASES: Record<string, CommandCase> = {
 	// --- Node commands ---
 	'violet-node-create': {
 		mutates: true,
-		inBranch: () => ({ id: 'client-a-mobile', name: 'Client A Mobile', type: 'product' }),
-		targetInput: (target) => ({ id: 'client-a-new', name: 'New', parentId: target }),
+		inBranch: () => ({ id: 'client-a.mobile', name: 'Client A Mobile', type: 'product' }),
+		targetInput: (target) => ({ id: 'client-a.new', name: 'New', parentId: target }),
 	},
 	'violet-node-get': {
 		inBranch: () => ({ id: 'client-a', includeOperations: true }),
@@ -559,7 +559,7 @@ const COMMAND_CASES: Record<string, CommandCase> = {
 					content: JSON.stringify({
 						$extensions: {
 							'dev.lushly.violet': {
-								node: 'client-a-ios',
+								node: 'client-a.ios',
 								type: 'product',
 								parent: 'client-a',
 							},
@@ -576,7 +576,7 @@ const COMMAND_CASES: Record<string, CommandCase> = {
 					content: JSON.stringify({
 						$extensions: {
 							'dev.lushly.violet': {
-								node: 'client-a-sub',
+								node: 'client-a.sub',
 								type: 'product',
 								parent: target,
 							},
@@ -904,6 +904,7 @@ describe('node-bound scope enforcement (registry-wide)', () => {
 						JSON.stringify(base)
 							.replaceAll('"client-a"', '"client-b"')
 							.replaceAll('"client-a-web"', '"client-b-web"')
+							.replaceAll('"client-a.', '"client-b.')
 							.replaceAll(placeholder, target),
 					) as Record<string, unknown>;
 				};
@@ -989,7 +990,7 @@ describe('node-bound scope enforcement (registry-wide)', () => {
 			const created = await exec(
 				fixture,
 				'violet-node-create',
-				{ id: 'client-a-app', name: 'App' },
+				{ id: 'client-a.app', name: 'App' },
 				KEY_A,
 			);
 			expect(created.success).toBe(true);
@@ -1003,16 +1004,147 @@ describe('node-bound scope enforcement (registry-wide)', () => {
 			);
 			expect(rootAttempt.success).toBe(false);
 			expect(rootAttempt.error?.code).toBe('OPERATION_NOT_ALLOWED');
+		});
 
-			const collision = await exec(
+		it('refuses node ids outside the bound prefix the same way whether or not they exist (#3858)', async () => {
+			const fixture = await seedTwoBranchFixture();
+			const create = (id: string) =>
+				exec(fixture, 'violet-node-create', { id, name: 'Probe' }, KEY_A);
+
+			// A sibling's id, a deleted sibling's id, the base and a free id answer word for word alike
+			const free = await create('client-z');
+			expect(free.error?.code).toBe('VALIDATION_ERROR');
+			for (const taken of ['client-b', 'client-b-web', 'client-b-del', 'base']) {
+				const res = await create(taken);
+				expect({ taken, env: normalizeEnvelope(res, taken) }).toEqual({
+					taken,
+					env: normalizeEnvelope(free, 'client-z'),
+				});
+			}
+			// The sibling's own prefix is not the caller's, and the bare prefix names no node
+			expect((await create('client-b.web')).error?.code).toBe('VALIDATION_ERROR');
+			expect((await create('client-a.')).error?.code).toBe('VALIDATION_ERROR');
+			expect(await fixture.db.getNode('client-z')).toBeNull();
+
+			// An omitted id is made under the prefix, so short names never collide across branches
+			const generated = await exec(fixture, 'violet-node-create', { name: 'Web' }, KEY_A);
+			expect((generated.data as { node: { id: string } }).node.id).toBe('client-a.web');
+			const siblingGenerated = await exec(fixture, 'violet-node-create', { name: 'Web' }, KEY_B);
+			expect((siblingGenerated.data as { node: { id: string } }).node.id).toBe('client-b.web');
+
+			// Under the prefix, an in-branch collision still answers NODE_ALREADY_EXISTS
+			const again = await create('client-a.web');
+			expect(again.error?.code).toBe('NODE_ALREADY_EXISTS');
+			expect(again.error?.suggestion).toContain('violet-node-update');
+		});
+
+		it("names no command for an out-of-branch node under the caller's prefix, the case section 10 accepts (#3858)", async () => {
+			const fixture = await seedTwoBranchFixture();
+			// Only a key outside the branch guarantees can do this: the root key puts client-a.x under client-b
+			await mustSucceed(fixture, 'violet-node-create', {
+				id: 'client-a.x',
+				name: 'Under A prefix',
+				parentId: 'client-b',
+			});
+			const created = await exec(
 				fixture,
 				'violet-node-create',
-				{ id: 'client-b', name: 'Collision' },
+				{ id: 'client-a.x', name: 'Probe' },
 				KEY_A,
 			);
-			expect(collision.success).toBe(false);
-			expect(collision.error?.code).toBe('NODE_ALREADY_EXISTS');
-			expect(collision.error?.suggestion).not.toContain('violet-node-update');
+			expect(created.error?.code).toBe('NODE_ALREADY_EXISTS');
+			expect(created.error?.suggestion).not.toContain('violet-node-update');
+			const imported = await exec(
+				fixture,
+				'violet-import-tree',
+				{
+					files: [
+						{
+							name: 'client-a.x.tokens.json',
+							content: JSON.stringify({
+								$extensions: { 'dev.lushly.violet': { parent: 'client-a' } },
+							}),
+						},
+					],
+				},
+				KEY_A,
+			);
+			expect(imported.error?.code).toBe('NODE_ALREADY_EXISTS');
+			expect(imported.error?.suggestion).not.toContain('violet-node-delete');
+			expect((await fixture.db.getNode('client-a.x'))?.parentId).toBe('client-b');
+		});
+
+		it('refuses a bound create whose name makes no id with a refusal about the name (#3858)', async () => {
+			const fixture = await seedTwoBranchFixture();
+			const res = await exec(fixture, 'violet-node-create', { name: '!!!' }, KEY_A);
+			expect(res.error?.code).toBe('VALIDATION_ERROR');
+			expect(res.error?.message).toContain('No node id can be made');
+			expect(res.error?.suggestion).toContain("'client-a.'");
+		});
+
+		it('advises only the $extensions node when an import file names its node there (#3858)', async () => {
+			const fixture = await seedTwoBranchFixture();
+			const res = await exec(
+				fixture,
+				'violet-import-tree',
+				{
+					files: [
+						{
+							name: 'n.json',
+							content: JSON.stringify({
+								$extensions: { 'dev.lushly.violet': { node: 'web', parent: 'client-a' } },
+							}),
+						},
+					],
+				},
+				KEY_A,
+			);
+			expect(res.error?.code).toBe('VALIDATION_ERROR');
+			// The $extensions node wins over the file name, so renaming the file would not help
+			expect(res.error?.suggestion).toContain("to 'client-a.web'");
+			expect(res.error?.suggestion).not.toContain('.tokens.json');
+		});
+
+		it('refuses violet-import-tree node ids outside the bound prefix before the id is looked up (#3858)', async () => {
+			const fixture = await seedTwoBranchFixture();
+			const importAs = (file: string, node?: string) =>
+				exec(
+					fixture,
+					'violet-import-tree',
+					{
+						files: [
+							{
+								name: file,
+								content: JSON.stringify({
+									$extensions: {
+										'dev.lushly.violet': { ...(node ? { node } : {}), parent: 'client-a' },
+									},
+								}),
+							},
+						],
+					},
+					KEY_A,
+				);
+
+			for (const byFileName of [false, true]) {
+				const run = (id: string) =>
+					byFileName ? importAs(`${id}.tokens.json`) : importAs('n.json', id);
+				const free = await run('client-z');
+				expect(free.error?.code).toBe('VALIDATION_ERROR');
+				for (const taken of ['client-b', 'client-b-del', 'base']) {
+					expect(normalizeEnvelope(await run(taken), taken)).toEqual(
+						normalizeEnvelope(free, 'client-z'),
+					);
+				}
+			}
+			// The advice names an id the import would take: the file name or $extensions node, prefixed
+			const refused = await importAs('web.tokens.json');
+			expect(refused.error?.suggestion).toContain("'client-a.web.tokens.json'");
+			expect(refused.error?.suggestion).not.toContain('leave the id out');
+
+			const named = await importAs('client-a.ios.tokens.json');
+			expect(named.success).toBe(true);
+			expect(await fixture.db.getNode('client-a.ios')).not.toBeNull();
 		});
 
 		it('enforces violet-import-tree boundaries before writing any node', async () => {
@@ -1046,7 +1178,7 @@ describe('node-bound scope enforcement (registry-wide)', () => {
 							content: JSON.stringify({
 								$extensions: {
 									'dev.lushly.violet': {
-										node: 'client-a-sub',
+										node: 'client-a.sub',
 										parent: 'client-a',
 										includes: ['client-b'],
 									},
@@ -1067,7 +1199,7 @@ describe('node-bound scope enforcement (registry-wide)', () => {
 							content: JSON.stringify({
 								$extensions: {
 									'dev.lushly.violet': {
-										node: 'client-a-sub',
+										node: 'client-a.sub',
 										parent: 'client-a',
 										includes: ['client-z'],
 									},
@@ -1082,7 +1214,7 @@ describe('node-bound scope enforcement (registry-wide)', () => {
 			expect(normalizeError(extInclude, 'client-b')).toEqual(
 				normalizeError(missingInclude, 'client-z'),
 			);
-			expect(await fixture.db.getNode('client-a-sub')).toBeNull();
+			expect(await fixture.db.getNode('client-a.sub')).toBeNull();
 		});
 
 		it('cuts root specimen map to in-branch tokens and refuses violet-specimen-set below tree root', async () => {
