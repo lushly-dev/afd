@@ -1,6 +1,10 @@
 use super::*;
+#[cfg(not(unix))]
+use crate::keyring::files::epoch_map_key;
 use crate::keyring::files::{StoredEpochLifecycle, StoredEpochRecord};
 use crate::keyring::files_ops::{load_state, save_state};
+#[cfg(not(unix))]
+use crate::keyring::{ATTEST_KEY, NAMING_KEY, STATE_LOOKUP_KEY};
 use crate::keyring::{KeyringBackend, PeriodAllocation};
 
 #[test]

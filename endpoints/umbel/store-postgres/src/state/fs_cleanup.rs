@@ -4,6 +4,7 @@
 use umbel_store::StoreError;
 
 /// Prefix used for private `0700` staging directories created by [`safe_unlink_verified_in_dir`].
+#[cfg(unix)]
 const UNLINK_STAGE_PREFIX: &str = ".umbel-unlink-";
 
 #[cfg(windows)]

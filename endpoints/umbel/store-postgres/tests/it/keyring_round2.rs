@@ -9,6 +9,7 @@
 //! - Interrupted forced rekey retiring unused `E+1` without stalling subsequent scheduled rotation
 //! - Cleanup-first ordering in `rekey_on_demand` at `FilesKeyring` `MAX_STATE_JSON_BYTES`
 
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -727,6 +728,7 @@ fn round2_scheduled_skip_after_interrupted_forced_rekey_rekey_cleanup_first_and_
     let bytes = serde_json::to_vec_pretty(&st).expect("ser final");
     assert!(bytes.len() <= max_bytes - 40 && bytes.len() >= max_bytes - 220);
     std::fs::write(&state_path, &bytes).expect("write state");
+    #[cfg(unix)]
     std::fs::set_permissions(&state_path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
 
     fk_clock.advance_days(2);
@@ -1393,6 +1395,7 @@ fn round4_regressions_upgrade_retired_at_destroyed_epoch_skip_active_hsm_mismatc
         over_bytes.len()
     );
     std::fs::write(&state_path, &over_bytes).expect("write oversized");
+    #[cfg(unix)]
     std::fs::set_permissions(&state_path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
 
     // Reopen oversized upgrade fixture -> must succeed!
