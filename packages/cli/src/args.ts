@@ -127,3 +127,38 @@ export function describeArgsError(error: unknown): string {
 	const reason = error instanceof Error ? error.message : String(error);
 	return `Invalid arguments (${reason}). Use a JSON object or key=value pairs.`;
 }
+
+/** The `_meta` key of the active context (`spec/contexts.md`). */
+export const CONTEXT_META_KEY = 'dev.afd/context';
+
+/**
+ * The `_meta` values of `--meta key=value` (repeatable) and `--context <name>`, or `undefined` when
+ * neither was given. A value is parsed as JSON when it can be, as tool arguments are. `--context`
+ * is `--meta dev.afd/context=<name>`; giving both with different values is an error.
+ */
+export function parseMetaFlags(
+	pairs: readonly string[] | undefined,
+	context: string | undefined
+): Record<string, unknown> | undefined {
+	const entries: Array<[string, unknown]> = [];
+	for (const pair of pairs ?? []) {
+		const equals = pair.indexOf('=');
+		if (equals <= 0) throw new Error(`--meta expects key=value, got "${pair}"`);
+		const key = pair.slice(0, equals);
+		if (entries.some(([seen]) => seen === key)) {
+			throw new Error(`--meta ${key} is given more than once`);
+		}
+		entries.push([key, parseValue(pair.slice(equals + 1))]);
+	}
+	// fromEntries defines own properties, so a `__proto__` key stays a `_meta` key.
+	const meta: Record<string, unknown> = Object.fromEntries(entries);
+	if (context !== undefined) {
+		if (context.trim() === '') throw new Error('--context needs a context name');
+		// Compared as text: `--meta dev.afd/context=1` parses to the number 1, which names the same context.
+		if (Object.hasOwn(meta, CONTEXT_META_KEY) && String(meta[CONTEXT_META_KEY]) !== context) {
+			throw new Error(`--context and --meta ${CONTEXT_META_KEY} disagree`);
+		}
+		meta[CONTEXT_META_KEY] = context;
+	}
+	return Object.keys(meta).length > 0 ? meta : undefined;
+}

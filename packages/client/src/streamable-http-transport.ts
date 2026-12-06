@@ -26,7 +26,7 @@ import {
 } from '@modelcontextprotocol/client';
 import { raceWithAbort } from './request-abort.js';
 import type { Transport } from './transport.js';
-import type { ElicitationHandler } from './types.js';
+import type { ElicitationHandler, McpAuthProvider } from './types.js';
 
 /** How the transport negotiates the protocol revision. */
 export type StreamableHttpMode = 'auto' | 'legacy' | 'modern';
@@ -232,6 +232,11 @@ export interface StreamableHttpTransportOptions {
 	 * what it reads, since the SDK reads a response whole and holds an event stream open with no deadline.
 	 */
 	fetch?: typeof fetch;
+	/**
+	 * Bearer token source: asked before every request; on a 401 the SDK awaits `onUnauthorized` and
+	 * retries once.
+	 */
+	authProvider?: McpAuthProvider;
 }
 
 /**
@@ -302,6 +307,7 @@ export class StreamableHttpTransport implements Transport {
 		const transport = new SdkHttpTransport(new URL(this.url), {
 			...(this.options.headers && { requestInit: { headers: this.options.headers } }),
 			...(this.options.fetch && { fetch: this.options.fetch }),
+			...(this.options.authProvider && { authProvider: this.options.authProvider }),
 		});
 		// Capture handshake `_meta` on the wire before the SDK processes it: `@modelcontextprotocol/client`
 		// v2.4.0 discards `InitializeResult._meta` during legacy negotiation (#1927).

@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { describeArgsError, parseKeyValuePairs, parseToolArgs, splitPairs } from './args.js';
+import {
+	describeArgsError,
+	parseKeyValuePairs,
+	parseMetaFlags,
+	parseToolArgs,
+	splitPairs,
+} from './args.js';
 
 describe('parseToolArgs', () => {
 	it('returns {} for missing or blank arguments', () => {
@@ -83,5 +89,37 @@ describe('describeArgsError', () => {
 			'Invalid arguments (Expected key=value, got "x"). Use a JSON object or key=value pairs.'
 		);
 		expect(describeArgsError('odd')).toContain('(odd)');
+	});
+});
+
+describe('parseMetaFlags', () => {
+	it('is undefined when neither flag is given', () => {
+		expect(parseMetaFlags(undefined, undefined)).toBeUndefined();
+		expect(parseMetaFlags([], undefined)).toBeUndefined();
+	});
+
+	it('parses values as JSON when it can and keeps __proto__ as a key', () => {
+		const meta = parseMetaFlags(
+			['dev.example/n=2', 'dev.example/s=acme', '__proto__=1'],
+			undefined
+		);
+		expect(meta).toEqual({ 'dev.example/n': 2, 'dev.example/s': 'acme', ['__proto__']: 1 });
+		expect(Object.getPrototypeOf(meta)).toBe(Object.prototype);
+	});
+
+	it('sends --context as dev.afd/context', () => {
+		expect(parseMetaFlags(undefined, 'reading')).toEqual({ 'dev.afd/context': 'reading' });
+	});
+
+	it('accepts --context and --meta dev.afd/context that name the same context', () => {
+		expect(parseMetaFlags(['dev.afd/context=1'], '1')).toEqual({ 'dev.afd/context': '1' });
+	});
+
+	it('refuses a pair without a key, a repeated key, an empty context and a disagreement', () => {
+		expect(() => parseMetaFlags(['novalue'], undefined)).toThrow('--meta expects key=value');
+		expect(() => parseMetaFlags(['=1'], undefined)).toThrow('--meta expects key=value');
+		expect(() => parseMetaFlags(['a=1', 'a=2'], undefined)).toThrow('more than once');
+		expect(() => parseMetaFlags(undefined, ' ')).toThrow('needs a context name');
+		expect(() => parseMetaFlags(['dev.afd/context=writing'], 'reading')).toThrow('disagree');
 	});
 });

@@ -9,7 +9,7 @@ import chalk from 'chalk';
 import type { Command } from 'commander';
 import ora from 'ora';
 import { approvalDetails, callWithApproval, interactiveApproval } from '../approval.js';
-import { describeArgsError, parseToolArgs } from '../args.js';
+import { describeArgsError, parseMetaFlags, parseToolArgs } from '../args.js';
 import type { CliTransport } from '../config.js';
 import {
 	type ConnectFlags,
@@ -19,7 +19,7 @@ import {
 } from '../connection.js';
 import { type OutputFormat, printError, printResult } from '../output.js';
 import { terminalText } from '../terminal.js';
-import { headerOption, transportOption } from './options.js';
+import { contextOption, headerOption, metaOption, transportOption } from './options.js';
 import { loadReplayTarget, ReplaySetupError } from './replay.js';
 
 interface CallOptions extends ConnectFlags {
@@ -32,6 +32,8 @@ interface CallOptions extends ConnectFlags {
 	export: string;
 	approve?: boolean;
 	idempotencyKey?: string;
+	meta?: string[];
+	context?: string;
 }
 
 /**
@@ -68,6 +70,8 @@ export function registerCallCommand(program: Command): void {
 			'--idempotency-key <key>',
 			'Send the call with this idempotency key (1 to 200 of A-Z a-z 0-9 . _ ~ -). Repeat a call whose outcome you do not know with the same key: a server that keeps keys answers it without applying it twice'
 		)
+		.addOption(metaOption())
+		.addOption(contextOption())
 		.addHelpText(
 			'after',
 			`
@@ -91,6 +95,14 @@ it, and MCP has no trusted channel for it yet. The result is printed unchanged.`
 				return process.exit(1);
 			}
 
+			let meta: Record<string, unknown> | undefined;
+			try {
+				meta = parseMetaFlags(options.meta, options.context);
+			} catch (error) {
+				printError(error instanceof Error ? error.message : String(error));
+				return process.exit(1);
+			}
+
 			if (options.idempotencyKey !== undefined && !isIdempotencyKey(options.idempotencyKey)) {
 				printError(
 					'--idempotency-key must be 1 to 200 characters, each one of A-Z a-z 0-9 . _ ~ -'
@@ -101,6 +113,12 @@ it, and MCP has no trusted channel for it yet. The result is printed unchanged.`
 			if (options.module !== undefined) {
 				if (options.connect !== undefined) {
 					printError('--module and --connect cannot be used together');
+					return process.exit(1);
+				}
+				if (meta !== undefined) {
+					printError(
+						'--meta and --context are sent as MCP _meta, so they need a server: drop --module, or set the context in the module'
+					);
 					return process.exit(1);
 				}
 				// --module never reaches requireClient, which checks -H for the MCP branch, so a
@@ -134,8 +152,13 @@ it, and MCP has no trusted channel for it yet. The result is printed unchanged.`
 					name,
 					parsedArgs,
 					undefined,
-					options.idempotencyKey !== undefined
-						? { idempotencyKey: options.idempotencyKey }
+					options.idempotencyKey !== undefined || meta !== undefined
+						? {
+								...(options.idempotencyKey !== undefined && {
+									idempotencyKey: options.idempotencyKey,
+								}),
+								...(meta !== undefined && { meta }),
+							}
 						: undefined
 				);
 				spinner.stop();
