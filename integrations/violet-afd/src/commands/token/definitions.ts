@@ -1,3 +1,4 @@
+import { operationTarget } from '@lushly-dev/violet-core/analysis';
 import type { OperationRecord } from '@lushly-dev/violet-core/types';
 import { type TokenMetadata, TokenMetadataSchema } from '@lushly-dev/violet-core/types';
 
@@ -76,7 +77,4 @@ export function definitionOrder(
 	return [...unique.filter((id) => !mixins.has(id)), ...unique.filter((id) => mixins.has(id))];
 }
 
-/** The token an operation changes on its node (a copy may rename it). */
-export function operationTarget(op: OperationRecord): string {
-	return op.type === 'copy' && op.asTokenId ? op.asTokenId : op.tokenId;
-}
+export { operationTarget };
