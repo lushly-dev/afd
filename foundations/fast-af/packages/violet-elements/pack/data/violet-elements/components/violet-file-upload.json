@@ -304,7 +304,7 @@
 			},
 			{
 				"basis": "declared",
-				"description": "Emitted when a selected file is removed. Detail: `{ file, index, files }`.",
+				"description": "Emitted when a selected file is removed, before `input` and `change`. Detail: `{ file, index }`.",
 				"name": "remove"
 			}
 		],
@@ -379,7 +379,7 @@
 		{
 			"basis": "authored",
 			"id": "file-upload.events",
-			"text": "input and change carry detail.files, a copy of the File array. Removing a file also fires remove with detail { file, index, files }."
+			"text": "input and change carry detail.files, a copy of the File array. Removing a file first fires remove with detail { file, index }. clearFiles() with no file chosen fires nothing."
 		},
 		{
 			"basis": "authored",

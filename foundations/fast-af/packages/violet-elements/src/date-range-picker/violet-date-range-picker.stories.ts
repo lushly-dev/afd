@@ -1,4 +1,5 @@
-import { expect } from "@lushly-dev/specimen/test";
+import { claim, person, script } from "@lushly-dev/specimen/evidence";
+import { expect, userEvent, waitFor } from "@lushly-dev/specimen/test";
 import type { Meta, StoryObj } from "@lushly-dev/specimen/types";
 
 import "./violet-date-range-picker.define";
@@ -120,5 +121,28 @@ export const Disabled: Story = {
     start: "2026-03-20",
     end: "2026-03-27",
     supportingText: "This range is inherited from the parent greenhouse template.",
+  },
+};
+
+export const State: Story = {
+  play: async ({ canvasElement }) => {
+    const picker = canvasElement.querySelector("violet-date-range-picker") as VioletDateRangePicker;
+    const trigger = picker.shadowRoot?.querySelector(".trigger") as HTMLButtonElement;
+    const calendar = picker.shadowRoot?.querySelector("violet-calendar");
+    const day = (iso: string) =>
+      calendar?.shadowRoot?.querySelector(`[data-date="${iso}"]`) as HTMLButtonElement;
+    await userEvent.click(trigger);
+    await waitFor(() => expect(picker.open).toBe(true));
+    // A new start clears the end, so one emission holds both.
+    await person(picker, "start", () => userEvent.click(day("2026-03-10")));
+    await person(picker, "end", () => userEvent.click(day("2026-03-12")));
+    await script(picker, "start", "2026-03-05");
+    await claim(picker, "state:start", "shows-the-start", () =>
+      expect(trigger).toHaveTextContent("Mar 5, 2026"),
+    );
+    await script(picker, "end", "2026-03-16");
+    await claim(picker, "state:end", "shows-the-end", () =>
+      expect(trigger).toHaveTextContent("Mar 16, 2026"),
+    );
   },
 };

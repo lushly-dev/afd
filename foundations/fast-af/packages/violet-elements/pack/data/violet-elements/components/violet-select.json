@@ -268,7 +268,7 @@
 		{
 			"basis": "authored",
 			"id": "select.events",
-			"text": "Choosing an option fires input then change, each with detail.value, even when the same option is chosen again. selectValue(value) fires them too; assigning the value property does not."
+			"text": "Choosing an option fires input then change, each with detail.value; choosing the chosen option again fires nothing. selectValue(value) acts as a person and fires them too; assigning the value property does not."
 		},
 		{
 			"basis": "authored",

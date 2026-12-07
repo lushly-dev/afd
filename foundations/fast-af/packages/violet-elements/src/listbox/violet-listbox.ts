@@ -98,7 +98,7 @@ const template = html<VioletListbox>`
         @focus="${(x) => x.handleFocus()}"
         @keydown="${(x, c) => x.handleKeydown(c.event as KeyboardEvent)}"
     >
-        <slot @slotchange="${(x) => x.handleSlotChange()}"></slot>
+        <slot @slotchange="${(x) => x.handleSlotChange()}" @request-select="${(x, c) => x.handleRequestSelect(c.event as CustomEvent<{ value?: string }>)}"></slot>
     </div>
 `;
 
@@ -180,12 +180,10 @@ export class VioletListbox extends FASTElement {
     } else if (this.#explicitValue !== null) {
       this.#reflectValueAttribute(this.#explicitValue);
     }
-    this.addEventListener("request-select", this.handleRequestSelect as EventListener);
     this.handleSlotChange();
   }
 
   public disconnectedCallback(): void {
-    this.removeEventListener("request-select", this.handleRequestSelect as EventListener);
     super.disconnectedCallback();
   }
 
@@ -337,16 +335,21 @@ export class VioletListbox extends FASTElement {
     }
   }
 
-  public handleRequestSelect(event: CustomEvent<{ value?: string }>): void {
+  /**
+   * Takes a slotted option's `request-select` at the slot and stops it there, so the option's
+   * own event never leaves the list; returns `true` so the template keeps its default.
+   */
+  public handleRequestSelect(event: CustomEvent<{ value?: string }>): true {
     event.stopPropagation();
 
     const origin = findOriginatingOption(event, this.options);
     if (origin) {
       this.multiple ? this.#toggleOption(origin) : this.#selectOption(origin);
-      return;
+      return true;
     }
     const nextValue = event.detail?.value ?? "";
     this.multiple ? this.toggleValue(nextValue) : this.selectValue(nextValue);
+    return true;
   }
 
   public activeValueChanged(): void {
@@ -418,6 +421,12 @@ export class VioletListbox extends FASTElement {
   }
 
   #selectOption(option: VioletOption, emit = true): void {
+    // Choosing the option already chosen, and only it, announces nothing.
+    const changed = !(
+      this.#selectedOptions.length === 1 &&
+      this.#selectedOptions[0] === option &&
+      this.value === option.value
+    );
     this.#selectedOptions = [option];
     this.#syncingSelection = true;
     try {
@@ -428,7 +437,7 @@ export class VioletListbox extends FASTElement {
     }
     this.#applyActiveOption(option);
 
-    if (emit) {
+    if (emit && changed) {
       this.$emit("input", { value: this.value });
       this.$emit("change", { value: this.value });
     }

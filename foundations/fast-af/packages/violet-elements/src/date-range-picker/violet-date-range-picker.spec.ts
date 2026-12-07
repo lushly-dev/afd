@@ -597,8 +597,8 @@ describe("violet-date-range-picker", () => {
       expect(picker.start).toBe("2026-03-22");
       expect(picker.end).toBe("");
       expect(picker.open).toBe(true);
-      expect(eventDetails(input)).toEqual([{ start: "2026-03-22", end: null }]);
-      expect(eventDetails(change)).toEqual([{ start: "2026-03-22", end: null }]);
+      expect(eventDetails(input)).toEqual([{ start: "2026-03-22", end: "" }]);
+      expect(eventDetails(change)).toEqual([{ start: "2026-03-22", end: "" }]);
     });
 
     it("emits the complete range, closes and returns focus to the trigger", async () => {
@@ -636,7 +636,7 @@ describe("violet-date-range-picker", () => {
       expect(outer).toHaveBeenCalledTimes(1);
       expect((outer.mock.calls[0]![0] as CustomEvent).detail).toEqual({
         start: "2026-03-05",
-        end: null,
+        end: "",
       });
     });
 
@@ -828,6 +828,26 @@ describe("violet-date-range-picker", () => {
       const picker = await renderDateRangePicker();
 
       expect(triggerKeydown(picker, "Escape").defaultPrevented).toBe(false);
+    });
+  });
+
+  describe("the state contract (#4224)", () => {
+    it("emits one input per pick; the calendar's own input does not leak", async () => {
+      const picker = await renderDateRangePicker();
+      const inputs = vi.fn();
+      document.body.addEventListener("input", inputs);
+      picker.show();
+      await nextFrame();
+
+      calendarDay(picker, "2026-03-05").click();
+      await nextFrame();
+      document.body.removeEventListener("input", inputs);
+
+      expect(inputs).toHaveBeenCalledTimes(1);
+      expect((inputs.mock.calls[0]![0] as CustomEvent).detail).toEqual({
+        start: "2026-03-05",
+        end: "",
+      });
     });
   });
 });

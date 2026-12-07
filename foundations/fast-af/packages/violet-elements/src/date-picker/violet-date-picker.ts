@@ -292,6 +292,7 @@ const template = html<VioletDatePicker>`
                     min="${(x) => x.min}"
                     max="${(x) => x.max}"
                     @input="${(x, c) => x.handleCalendarInput(c.event)}"
+                    @pick="${(x, c) => x.handleCalendarPick(c.event)}"
                     @change="${(x, c) => x.handleCalendarChange(c.event as CustomEvent<{ value?: string }>)}"
                 ></violet-calendar>
             </div>
@@ -654,14 +655,15 @@ export class VioletDatePicker extends FASTElement {
   }
 
   /** The picker emits its own `input`; keep the calendar's composed one from escaping the shadow root. */
-  public handleCalendarInput(event: Event): void {
+  public handleCalendarInput(event: Event): true {
     event.stopPropagation();
+    return true;
   }
 
   public handleCalendarChange(event: CustomEvent<{ value?: string }>): void {
     event.stopPropagation();
     const nextValue = event.detail?.value ?? "";
-    if (!nextValue) {
+    if (!nextValue || nextValue === this.value) {
       return;
     }
 
@@ -671,6 +673,15 @@ export class VioletDatePicker extends FASTElement {
     this.$emit("input", { value: this.value });
     this.$emit("change", { value: this.value });
     this.inputElement?.focus();
+  }
+
+  /** A pick of the chosen day changes nothing, so the calendar's `pick` closes the panel. */
+  public handleCalendarPick(_event: Event): true {
+    if (this.open) {
+      this.hide();
+      this.inputElement?.focus();
+    }
+    return true;
   }
 
   public show(): void {

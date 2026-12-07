@@ -300,7 +300,7 @@
 		{
 			"basis": "authored",
 			"id": "date-picker.events",
-			"text": "input and change carry detail.value. Picking a day fires both, closes the calendar and returns focus to the input."
+			"text": "input and change carry detail.value. Picking a day fires both, closes the calendar and returns focus to the input; picking the chosen day again only closes it."
 		},
 		{
 			"basis": "authored",

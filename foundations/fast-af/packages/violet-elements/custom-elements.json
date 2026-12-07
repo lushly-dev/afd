@@ -2178,12 +2178,16 @@
           ],
           "events": [
             {
-              "description": "Emitted when the focused selection changes. Detail: `{ value }` or `{ start, end }`.",
+              "description": "Emitted when a person's pick changes the selection. Detail: `{ value }` or `{ start, end }`, read as the properties are (an empty end is `\"\"`).",
               "name": "input"
             },
             {
-              "description": "Emitted when a date or range is committed. Detail: `{ value }` or `{ start, end }`.",
+              "description": "Emitted with `input`, with the same detail; picking the chosen day again emits neither.",
               "name": "change"
+            },
+            {
+              "description": "Emitted for every day a person picks, the chosen one included. Detail: `{ date }`. Not composed.",
+              "name": "pick"
             }
           ],
           "superclass": {
@@ -5927,6 +5931,30 @@
             },
             {
               "kind": "method",
+              "name": "#announceCommit",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "type",
+                  "type": {
+                    "text": "\"change\""
+                  }
+                },
+                {
+                  "name": "detail",
+                  "type": {
+                    "text": "object"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "method",
               "name": "#applyActiveOption",
               "privacy": "private",
               "return": {
@@ -5942,6 +5970,16 @@
                   }
                 }
               ]
+            },
+            {
+              "kind": "method",
+              "name": "#committedKey",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "string"
+                }
+              }
             },
             {
               "kind": "field",
@@ -5998,6 +6036,28 @@
               "default": "\"\""
             },
             {
+              "kind": "method",
+              "name": "#detail",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "{ value: string; selectedOptionValue: string }"
+                }
+              },
+              "description": "The detail of `input` and `change`: the text, and the chosen option's value."
+            },
+            {
+              "kind": "method",
+              "name": "#dismiss",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "A person's close: Escape, Tab, Alt+ArrowUp, focus leaving or a press outside. It puts back\nthe chosen option's label, or clears text no option matched, which is a person's edit of\n`value`, so a text it changes is announced and committed."
+            },
+            {
               "kind": "field",
               "name": "#handleDocumentPointerDown",
               "privacy": "private",
@@ -6026,6 +6086,16 @@
                 "text": "ElementInternals"
               },
               "readonly": true
+            },
+            {
+              "kind": "field",
+              "name": "#lastCommitted",
+              "privacy": "private",
+              "type": {
+                "text": "string"
+              },
+              "default": "\"\"",
+              "description": "The text and choice the last `change` carried, so a commit that changes neither is quiet."
             },
             {
               "kind": "method",
@@ -6465,7 +6535,7 @@
               "privacy": "public",
               "return": {
                 "type": {
-                  "text": "void"
+                  "text": "true"
                 }
               },
               "parameters": [
@@ -6475,7 +6545,8 @@
                     "text": "CustomEvent<{ value?: string }>"
                   }
                 }
-              ]
+              ],
+              "description": "Takes a slotted option's `request-select` at the slot and stops it there, so the option's\nown event never leaves the list; returns `true` so the template keeps its default."
             },
             {
               "kind": "method",
@@ -6797,11 +6868,11 @@
           ],
           "events": [
             {
-              "description": "Emitted while the text changes, with the text and the chosen option's value.",
+              "description": "Emitted when a person types or chooses. Detail: `{ value }`, the text, for a keystroke that leaves the choice as it was; `{ value, selectedOptionValue }` when the choice changes, with `label` when an option is chosen.",
               "name": "input"
             },
             {
-              "description": "Emitted when an option is chosen or the text is committed.",
+              "description": "Emitted with `input` when the choice changes, with the same detail, and when typed text is committed, with `{ value }`; a commit that changes nothing emits nothing.",
               "name": "change"
             }
           ],
@@ -24015,7 +24086,7 @@
               "privacy": "public",
               "return": {
                 "type": {
-                  "text": "void"
+                  "text": "true"
                 }
               },
               "parameters": [
@@ -24027,6 +24098,25 @@
                 }
               ],
               "description": "The picker emits its own `input`; keep the calendar's composed one from escaping the shadow root."
+            },
+            {
+              "kind": "method",
+              "name": "handleCalendarPick",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "true"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "_event",
+                  "type": {
+                    "text": "Event"
+                  }
+                }
+              ],
+              "description": "A pick of the chosen day changes nothing, so the calendar's `pick` closes the panel."
             },
             {
               "kind": "method",
@@ -24771,6 +24861,25 @@
             },
             {
               "kind": "method",
+              "name": "handleCalendarInput",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "true"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "event",
+                  "type": {
+                    "text": "Event"
+                  }
+                }
+              ],
+              "description": "The picker emits its own `input`; keep the calendar's composed one from escaping the shadow root."
+            },
+            {
+              "kind": "method",
               "name": "handlePanelKeydown",
               "privacy": "public",
               "return": {
@@ -25036,11 +25145,11 @@
           ],
           "events": [
             {
-              "description": "Emitted when the partial or complete range changes.",
+              "description": "Emitted when a person's pick changes the partial or complete range. Detail: `{ start, end }`, an empty date as `\"\"`.",
               "name": "input"
             },
             {
-              "description": "Emitted when the partial or complete range changes.",
+              "description": "Emitted with `input`, with the same detail.",
               "name": "change"
             },
             {
@@ -29176,7 +29285,7 @@
               "name": "change"
             },
             {
-              "description": "Emitted when a selected file is removed. Detail: `{ file, index, files }`.",
+              "description": "Emitted when a selected file is removed, before `input` and `change`. Detail: `{ file, index }`.",
               "name": "remove"
             }
           ],
@@ -32811,7 +32920,7 @@
               "privacy": "public",
               "return": {
                 "type": {
-                  "text": "void"
+                  "text": "true"
                 }
               },
               "parameters": [
@@ -32821,7 +32930,8 @@
                     "text": "CustomEvent<{ value?: string }>"
                   }
                 }
-              ]
+              ],
+              "description": "Takes a slotted option's `request-select` at the slot and stops it there, so the option's\nown event never leaves the list; returns `true` so the template keeps its default."
             },
             {
               "kind": "method",
@@ -38769,7 +38879,7 @@
               "privacy": "public",
               "return": {
                 "type": {
-                  "text": "void"
+                  "text": "true"
                 }
               },
               "parameters": [
@@ -38779,7 +38889,8 @@
                     "text": "CustomEvent<{ value?: string }>"
                   }
                 }
-              ]
+              ],
+              "description": "Takes a slotted option's `request-select` at the slot and stops it there, so the option's\nown event never leaves the list; returns `true` so the template keeps its default."
             },
             {
               "kind": "method",

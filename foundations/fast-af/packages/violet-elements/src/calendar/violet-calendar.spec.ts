@@ -416,7 +416,7 @@ describe("violet-calendar", () => {
       expect(change).toHaveBeenCalledTimes(2);
       expect((change.mock.calls[0]![0] as CustomEvent).detail).toEqual({
         start: "2026-03-10",
-        end: null,
+        end: "",
       });
       expect((change.mock.calls[1]![0] as CustomEvent).detail).toEqual({
         start: "2026-03-10",
@@ -788,6 +788,22 @@ describe("violet-calendar", () => {
 
       expect(press(calendar, "Tab", { shiftKey: true }).defaultPrevented).toBe(false);
       expect(press(calendar, "x").defaultPrevented).toBe(false);
+    });
+  });
+
+  describe("the state contract (#4224)", () => {
+    it("announces nothing when the chosen day is picked again, and still reports the pick", async () => {
+      const calendar = await renderCalendar();
+      const events: string[] = [];
+      for (const type of ["input", "change", "pick"]) {
+        calendar.addEventListener(type, () => events.push(type));
+      }
+
+      requireDayButton(calendar, "2026-03-23").click();
+      expect(events).toEqual(["pick"]);
+
+      requireDayButton(calendar, "2026-03-24").click();
+      expect(events).toEqual(["pick", "input", "change", "pick"]);
     });
   });
 });

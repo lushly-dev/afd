@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import { userEvent } from "vitest/browser";
 
 import "../option-group/violet-option-group.define";
@@ -331,6 +331,33 @@ describe("violet-listbox", () => {
       parsed.selectedValues = ["a", "warm"];
       await nextFrame();
       expect(parsed.options.filter((option) => option.selected).length).toBeLessThanOrEqual(1);
+    });
+  });
+
+  describe("the state contract (#4224)", () => {
+    it("announces nothing when the chosen option is chosen again, and lets no option's event out", async () => {
+      const listbox = await renderListbox();
+      const events: string[] = [];
+      const listening = new AbortController();
+      onTestFinished(() => listening.abort());
+      for (const type of ["input", "change", "request-select"]) {
+        // On the host itself, as a listener there hears even an event the host stops.
+        listbox.addEventListener(type, () => events.push(type), { signal: listening.signal });
+      }
+      const press = (value: string) =>
+        listbox
+          .querySelector(`violet-option[value="${value}"]`)
+          ?.shadowRoot?.querySelector<HTMLElement>('[part="control"]')
+          ?.click();
+
+      press("direct");
+      await nextFrame();
+      expect(events).toEqual([]);
+
+      press("transplant");
+      await nextFrame();
+      expect(listbox.value).toBe("transplant");
+      expect(events).toEqual(["input", "change"]);
     });
   });
 });

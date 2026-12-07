@@ -126,7 +126,7 @@
 				"name": "change"
 			},
 			"field": "description",
-			"answer": "Emitted when an option is chosen or the text is committed."
+			"answer": "Emitted with `input` when the choice changes, with the same detail, and when typed text is committed, with `{ value }`; a commit that changes nothing emits nothing."
 		},
 		{
 			"id": "combobox-filter",

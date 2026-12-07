@@ -156,12 +156,12 @@
 		"events": [
 			{
 				"basis": "declared",
-				"description": "Emitted when an option is chosen or the text is committed.",
+				"description": "Emitted with `input` when the choice changes, with the same detail, and when typed text is committed, with `{ value }`; a commit that changes nothing emits nothing.",
 				"name": "change"
 			},
 			{
 				"basis": "declared",
-				"description": "Emitted while the text changes, with the text and the chosen option's value.",
+				"description": "Emitted when a person types or chooses. Detail: `{ value }`, the text, for a keystroke that leaves the choice as it was; `{ value, selectedOptionValue }` when the choice changes, with `label` when an option is chosen.",
 				"name": "input"
 			}
 		],
@@ -251,7 +251,7 @@
 		{
 			"basis": "authored",
 			"id": "combobox.script",
-			"text": "To choose from script call selectValue(optionValue). Assigning the value property later changes only the text, not selectedOptionValue. An initial value may be an option's value or its label."
+			"text": "To choose from script, assign selectedOptionValue: the input shows that option's label and nothing fires. selectValue(optionValue) chooses as a person does and fires input and change. Assigning value changes only the text."
 		},
 		{
 			"basis": "authored",
@@ -261,7 +261,7 @@
 		{
 			"basis": "authored",
 			"id": "combobox.events",
-			"text": "Choosing fires only change, with detail { value, selectedValue, label }. Typing fires input and a native commit fires change, each with { value, selectedValue }; selectedValue is empty for unchosen text."
+			"text": "Details name what changed: a new choice fires input then change with { value, selectedOptionValue, label } (no label if typing drops it); new text alone fires input { value }, and change on commit, a pick or a person's close that alters it."
 		},
 		{
 			"basis": "authored",

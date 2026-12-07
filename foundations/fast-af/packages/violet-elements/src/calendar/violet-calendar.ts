@@ -267,8 +267,9 @@ const template = html<VioletCalendar>`
  * Calendar grid primitive for date and range selection.
  *
  * @summary Locale-aware month calendar with keyboard navigation and single/range selection support.
- * @fires input - Emitted when the focused selection changes. Detail: `{ value }` or `{ start, end }`.
- * @fires change - Emitted when a date or range is committed. Detail: `{ value }` or `{ start, end }`.
+ * @fires input - Emitted when a person's pick changes the selection. Detail: `{ value }` or `{ start, end }`, read as the properties are (an empty end is `""`).
+ * @fires change - Emitted with `input`, with the same detail; picking the chosen day again emits neither.
+ * @fires pick - Emitted for every day a person picks, the chosen one included. Detail: `{ date }`. Not composed.
  * @csspart root - Calendar surface wrapper.
  * @csspart header - Header row with title and nav buttons.
  * @csspart previous-month - Previous month navigation button.
@@ -419,7 +420,9 @@ export class VioletCalendar extends FASTElement {
       return;
     }
 
+    this.focusedDate = iso;
     if (this.selectionMode === "range") {
+      const previous = `${this.start}\u0000${this.end}`;
       if (!this.start || (this.start && this.end)) {
         this.start = iso;
         this.end = "";
@@ -430,16 +433,18 @@ export class VioletCalendar extends FASTElement {
         this.end = iso;
       }
 
-      this.focusedDate = iso;
-      this.$emit("input", { start: this.start || null, end: this.end || null });
-      this.$emit("change", { start: this.start || null, end: this.end || null });
-      return;
+      // The detail reads as the properties do, an empty end as "".
+      if (`${this.start}\u0000${this.end}` !== previous) {
+        this.$emit("input", { start: this.start, end: this.end });
+        this.$emit("change", { start: this.start, end: this.end });
+      }
+    } else if (this.value !== iso) {
+      this.value = iso;
+      this.$emit("input", { value: this.value });
+      this.$emit("change", { value: this.value });
     }
-
-    this.value = iso;
-    this.focusedDate = iso;
-    this.$emit("input", { value: this.value });
-    this.$emit("change", { value: this.value });
+    // Every pick, the chosen day again included, so a picker can close on it.
+    this.$emit("pick", { date: iso }, { composed: false });
   }
 
   public handleDaySelectEvent(event: Event): void {

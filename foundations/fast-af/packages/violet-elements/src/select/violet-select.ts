@@ -265,7 +265,7 @@ const template = html<VioletSelect>`
                     aria-labelledby="${(x) => (x.label ? `${x.labelId} ${x.valueId}` : x.valueId)}"
                     @keydown="${(x, c) => x.handleListboxKeydown(c.event as KeyboardEvent)}"
                 >
-                    <slot @slotchange="${(x) => x.handleSlotChange()}"></slot>
+                    <slot @slotchange="${(x) => x.handleSlotChange()}" @request-select="${(x, c) => x.handleRequestSelect(c.event as CustomEvent<{ value?: string }>)}"></slot>
                 </div>
             </div>
         </div>
@@ -440,7 +440,6 @@ export class VioletSelect extends FASTElement {
     if (this.name && this.getAttribute("name") !== this.name) {
       this.setAttribute("name", this.name);
     }
-    this.addEventListener("request-select", this.handleRequestSelect as EventListener);
     this.addEventListener("focusout", this.#handleFocusOut);
     this.ownerDocument.addEventListener("pointerdown", this.#handleDocumentPointerDown, true);
     window.addEventListener("resize", this.#handleViewportChange);
@@ -460,7 +459,6 @@ export class VioletSelect extends FASTElement {
 
   public disconnectedCallback(): void {
     this.#optionsObserver.disconnect();
-    this.removeEventListener("request-select", this.handleRequestSelect as EventListener);
     this.removeEventListener("focusout", this.#handleFocusOut);
     this.ownerDocument.removeEventListener("pointerdown", this.#handleDocumentPointerDown, true);
     window.removeEventListener("resize", this.#handleViewportChange);
@@ -689,15 +687,20 @@ export class VioletSelect extends FASTElement {
     return true;
   }
 
-  public handleRequestSelect(event: CustomEvent<{ value?: string }>): void {
+  /**
+   * Takes a slotted option's `request-select` at the slot and stops it there, so the option's
+   * own event never leaves the list; returns `true` so the template keeps its default.
+   */
+  public handleRequestSelect(event: CustomEvent<{ value?: string }>): true {
     event.stopPropagation();
     const origin = findOriginatingOption(event, this.options);
     if (origin) {
       this.#selectOption(origin);
-      return;
+      return true;
     }
     const nextValue = event.detail?.value ?? "";
     this.selectValue(nextValue);
+    return true;
   }
 
   public activeValueChanged(): void {
@@ -797,6 +800,9 @@ export class VioletSelect extends FASTElement {
   }
 
   #selectOption(option: VioletOption): void {
+    // Choosing the option already chosen closes the list and announces nothing; choosing an
+    // empty-valued option when none was chosen is still a choice.
+    const changed = this.#selectedOption !== option || this.#explicitValue !== option.value;
     this.#selectedOption = option;
     this.#explicitValue = option.value;
     this.#reflectValueAttribute(this.#explicitValue);
@@ -805,8 +811,10 @@ export class VioletSelect extends FASTElement {
     this.#syncFormState();
     Observable.notify(this, "value");
     Observable.notify(this, "selectedLabel");
-    this.$emit("input", { value: this.value });
-    this.$emit("change", { value: this.value });
+    if (changed) {
+      this.$emit("input", { value: this.value });
+      this.$emit("change", { value: this.value });
+    }
     this.#focusTrigger();
   }
 

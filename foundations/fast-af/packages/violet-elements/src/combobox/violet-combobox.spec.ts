@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 
 import "../option/violet-option.define";
@@ -486,8 +486,9 @@ describe("violet-combobox", () => {
       expect(combobox.value).toBe("coo");
       const custom = handler.mock.calls
         .map(([event]) => event as CustomEvent)
-        .find((event) => event.detail && "selectedValue" in event.detail);
-      expect(custom?.detail).toEqual({ value: "coo", selectedValue: "" });
+        .find((event) => event.detail && "value" in event.detail);
+      // Nothing was chosen, so the keystroke changes only the text and names only it.
+      expect(custom?.detail).toEqual({ value: "coo" });
     });
 
     it("clears the committed selection once the text no longer matches the selected label", async () => {
@@ -523,7 +524,7 @@ describe("violet-combobox", () => {
       getInput(combobox).dispatchEvent(new Event("change", { bubbles: true }));
 
       const event = handler.mock.calls.at(-1)?.[0] as CustomEvent;
-      expect(event.detail).toEqual({ value: "custom seed", selectedValue: "" });
+      expect(event.detail).toEqual({ value: "custom seed" });
     });
   });
 
@@ -636,7 +637,7 @@ describe("violet-combobox", () => {
       expect(handler).toHaveBeenCalledTimes(1);
       expect((handler.mock.calls[0]![0] as CustomEvent).detail).toEqual({
         value: "Local co-op",
-        selectedValue: "coop",
+        selectedOptionValue: "coop",
         label: "Local co-op",
       });
     });
@@ -1238,10 +1239,11 @@ describe("violet-combobox", () => {
 
     it("activates, chooses with Enter, shows its label and submits empty string", async () => {
       const { form, combobox, none } = await renderEmptyValueForm();
-      const changes: Array<{ value: string; selectedValue: string; label: string }> = [];
+      const changes: Array<{ value: string; selectedOptionValue?: string; label?: string }> = [];
       combobox.addEventListener("change", (event) =>
         changes.push(
-          (event as CustomEvent<{ value: string; selectedValue: string; label: string }>).detail,
+          (event as CustomEvent<{ value: string; selectedOptionValue?: string; label?: string }>)
+            .detail,
         ),
       );
 
@@ -1263,7 +1265,8 @@ describe("violet-combobox", () => {
       expect(combobox.value).toBe("None");
       expect(getInput(combobox).value).toBe("None");
       expect(none.selected).toBe(true);
-      expect(changes).toEqual([{ value: "None", selectedValue: "", label: "None" }]);
+      // selectedOptionValue reads "" before and after, so only the text is announced.
+      expect(changes).toEqual([{ value: "None" }]);
       expect(new FormData(form).has("source")).toBe(true);
       expect(new FormData(form).get("source")).toBe("");
 
@@ -1404,6 +1407,130 @@ describe("violet-combobox", () => {
       expect(caret.borderRightStyle).toBe("solid");
       expect(caret.borderBottomStyle).toBe("solid");
       expect(caret.borderLeftStyle).toBe("none");
+    });
+  });
+
+  describe("the state contract (#4224)", () => {
+    it("shows the label of a choice a script assigns, and announces nothing", async () => {
+      const combobox = await renderCombobox();
+      const events: string[] = [];
+      for (const type of ["input", "change"]) {
+        combobox.addEventListener(type, () => events.push(type));
+      }
+
+      combobox.selectedOptionValue = "coop";
+      await nextFrame();
+      expect(getInput(combobox).value).toBe("Local co-op");
+
+      combobox.selectedOptionValue = "";
+      await nextFrame();
+      expect(getInput(combobox).value).toBe("");
+      expect(events).toEqual([]);
+    });
+
+    it("announces a choice once on input and change with selectedOptionValue, and nothing when it is chosen again", async () => {
+      const combobox = await renderCombobox();
+      const details: Array<[string, unknown]> = [];
+      const listening = new AbortController();
+      onTestFinished(() => listening.abort());
+      for (const type of ["input", "change", "request-select"]) {
+        combobox.addEventListener(
+          type,
+          (event) => details.push([type, (event as CustomEvent).detail]),
+          {
+            signal: listening.signal,
+          },
+        );
+      }
+
+      combobox.show();
+      getOption(combobox, "coop")
+        .shadowRoot?.querySelector<HTMLElement>('[part="control"]')
+        ?.click();
+      await nextFrame();
+      const detail = { value: "Local co-op", selectedOptionValue: "coop", label: "Local co-op" };
+      expect(details).toEqual([
+        ["input", detail],
+        ["change", detail],
+      ]);
+
+      combobox.show();
+      getOption(combobox, "coop")
+        .shadowRoot?.querySelector<HTMLElement>('[part="control"]')
+        ?.click();
+      await nextFrame();
+      expect(details).toHaveLength(2);
+    });
+
+    it("announces only the text for a keystroke that leaves the choice as it was", async () => {
+      const combobox = await renderCombobox();
+      const details: Array<[string, unknown]> = [];
+      for (const type of ["input", "change"]) {
+        combobox.addEventListener(type, (event) =>
+          details.push([type, (event as CustomEvent).detail]),
+        );
+      }
+
+      await typeText(combobox, "co");
+      expect(details).toEqual([["input", { value: "co" }]]);
+
+      getInput(combobox).dispatchEvent(new Event("change", { bubbles: true }));
+      expect(details.at(-1)).toEqual(["change", { value: "co" }]);
+    });
+
+    it("announces the keystroke that leaves no option chosen on input and change", async () => {
+      const combobox = await renderCombobox();
+      combobox.selectValue("coop");
+      await nextFrame();
+      const details: Array<[string, unknown]> = [];
+      for (const type of ["input", "change"]) {
+        combobox.addEventListener(type, (event) =>
+          details.push([type, (event as CustomEvent).detail]),
+        );
+      }
+
+      await typeText(combobox, "Local co-ops");
+
+      const detail = { value: "Local co-ops", selectedOptionValue: "" };
+      expect(details).toEqual([
+        ["input", detail],
+        ["change", detail],
+      ]);
+    });
+
+    it("announces the text that Escape puts back as an edit and a commit", async () => {
+      const combobox = await renderCombobox();
+      combobox.selectValue("coop");
+      await nextFrame();
+      await typeText(combobox, "Local co-op");
+      const details: Array<[string, unknown]> = [];
+      for (const type of ["input", "change"]) {
+        combobox.addEventListener(type, (event) =>
+          details.push([type, (event as CustomEvent).detail]),
+        );
+      }
+
+      await typeText(combobox, "Local");
+      details.length = 0;
+      pressKey(combobox, "Escape");
+      await nextFrame();
+
+      // Nothing is chosen after typing past the label, so Escape clears the unmatched text.
+      expect(combobox.value).toBe("");
+      expect(details).toEqual([
+        ["input", { value: "" }],
+        ["change", { value: "" }],
+      ]);
+    });
+
+    it("commits nothing when the text and the choice are as last committed", async () => {
+      const combobox = await renderCombobox();
+      const handler = vi.fn();
+      combobox.addEventListener("change", handler);
+
+      getInput(combobox).dispatchEvent(new Event("change", { bubbles: true }));
+
+      expect(handler).not.toHaveBeenCalled();
     });
   });
 });

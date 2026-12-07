@@ -259,7 +259,10 @@ const template = html<VioletCombobox>`
                     role="listbox"
                     aria-label="${(x) => x.label || x.placeholder || "Options"}"
                 >
-                    <slot @slotchange="${(x) => x.handleSlotChange()}"></slot>
+                    <slot
+                        @slotchange="${(x) => x.handleSlotChange()}"
+                        @request-select="${(x, c) => x.handleRequestSelect(c.event as CustomEvent<{ value?: string }>)}"
+                    ></slot>
                 </div>
                 ${when(
                   (x) => x.visibleOptions.length === 0,
@@ -290,8 +293,8 @@ const template = html<VioletCombobox>`
  *
  * @summary Editable field that filters a popup list of options as the user types; the form receives the chosen option's value.
  * @slot - The options: violet-option and violet-option-group elements.
- * @fires input - Emitted while the text changes, with the text and the chosen option's value.
- * @fires change - Emitted when an option is chosen or the text is committed.
+ * @fires input - Emitted when a person types or chooses. Detail: `{ value }`, the text, for a keystroke that leaves the choice as it was; `{ value, selectedOptionValue }` when the choice changes, with `label` when an option is chosen.
+ * @fires change - Emitted with `input` when the choice changes, with the same detail, and when typed text is committed, with `{ value }`; a commit that changes nothing emits nothing.
  * @csspart field - Field wrapper.
  * @csspart label - Label text element.
  * @csspart control-shell - Wrapper around the input frame and the popup panel.
@@ -317,6 +320,8 @@ export class VioletCombobox extends FASTElement {
   #pendingInitialEmptyValue = false;
   #syncingActive = false;
   #syncingSelection = false;
+  /** The text and choice the last `change` carried, so a commit that changes neither is quiet. */
+  #lastCommitted = "";
 
   readonly #handleViewportChange = () => {
     if (this.open) {
@@ -333,7 +338,7 @@ export class VioletCombobox extends FASTElement {
       return;
     }
 
-    this.hide(true);
+    this.#dismiss();
   };
 
   // The slot's slotchange misses options nested in groups and edits to an
@@ -414,7 +419,6 @@ export class VioletCombobox extends FASTElement {
 
   public connectedCallback(): void {
     super.connectedCallback();
-    this.addEventListener("request-select", this.handleRequestSelect as EventListener);
     this.ownerDocument.addEventListener("pointerdown", this.#handleDocumentPointerDown, true);
     window.addEventListener("resize", this.#handleViewportChange);
     window.addEventListener("scroll", this.#handleViewportChange, true);
@@ -430,13 +434,13 @@ export class VioletCombobox extends FASTElement {
     this.handleSlotChange();
     this.#defaultValue = this.getAttribute("value") ?? this.value;
     this.#defaultSelectedOptionValue = this.#selectedOption ? this.#selectedOption.value : null;
+    this.#lastCommitted = this.#committedKey();
     this.#syncFormState();
     this.openChanged();
   }
 
   public disconnectedCallback(): void {
     this.#optionsObserver.disconnect();
-    this.removeEventListener("request-select", this.handleRequestSelect as EventListener);
     this.ownerDocument.removeEventListener("pointerdown", this.#handleDocumentPointerDown, true);
     window.removeEventListener("resize", this.#handleViewportChange);
     window.removeEventListener("scroll", this.#handleViewportChange, true);
@@ -514,6 +518,7 @@ export class VioletCombobox extends FASTElement {
       this.#pendingInitialEmptyValue = state === "";
       this.value = state;
       this.handleSlotChange();
+      this.#lastCommitted = this.#committedKey();
     }
   }
 
@@ -541,6 +546,7 @@ export class VioletCombobox extends FASTElement {
       this.value = this.#defaultValue;
     }
     this.handleSlotChange();
+    this.#lastCommitted = this.#committedKey();
   }
 
   public handleSlotChange(): void {
@@ -592,12 +598,19 @@ export class VioletCombobox extends FASTElement {
       ) {
         this.value = selected.labelText;
       }
+      // Options arriving late resolve a script's choice: that is the committed state, not news.
+      if (!this.open) {
+        this.#lastCommitted = this.#committedKey();
+      }
     } else if (
       this.#selectedOption !== null ||
       this.#committedValue !== null ||
       (!this.open && !this.value)
     ) {
       this.#setSelectedOption(null);
+      if (!this.open) {
+        this.#lastCommitted = this.#committedKey();
+      }
     }
 
     const visible = this.visibleOptions;
@@ -634,7 +647,7 @@ export class VioletCombobox extends FASTElement {
   public handleFocusOut(event: FocusEvent): boolean {
     const next = event.relatedTarget as Node | null;
     if (this.open && next && !this.contains(next) && !this.shadowRoot?.contains(next)) {
-      this.hide(true);
+      this.#dismiss();
     }
     return true;
   }
@@ -647,6 +660,7 @@ export class VioletCombobox extends FASTElement {
     this.value = control?.value ?? "";
     this.open = true;
 
+    const chosenBefore = this.selectedOptionValue;
     const selectedLabel = this.#selectedOption?.labelText ?? "";
     if (
       !this.#selectedOption ||
@@ -657,14 +671,26 @@ export class VioletCombobox extends FASTElement {
 
     this.#applyActiveOption(this.visibleOptions[0] ?? null);
     this.#syncFormState();
-    this.$emit("input", { value: this.value, selectedValue: this.selectedOptionValue });
+    if (this.selectedOptionValue !== chosenBefore) {
+      // The keystroke that leaves no option chosen announces the choice with the text.
+      const detail = this.#detail();
+      this.$emit("input", detail);
+      this.#announceCommit("change", detail);
+      return;
+    }
+    // Any other keystroke changes only the text, so its `input` names only `value`.
+    this.$emit("input", { value: this.value });
   }
 
   public handleCommit(event: Event): void {
     const control = event.currentTarget as HTMLInputElement | null;
     this.value = control?.value ?? "";
     this.#syncFormState();
-    this.$emit("change", { value: this.value, selectedValue: this.selectedOptionValue });
+    // Commits the typed text since the last `change`; a choice is announced as it is made, so
+    // the commit names only `value`, and a commit that changes nothing is quiet.
+    if (this.#committedKey() !== this.#lastCommitted) {
+      this.#announceCommit("change", { value: this.value });
+    }
   }
 
   public handleKeydown(event: KeyboardEvent): boolean {
@@ -682,7 +708,7 @@ export class VioletCombobox extends FASTElement {
         event.preventDefault();
         if (event.altKey) {
           if (this.open) {
-            this.hide(true);
+            this.#dismiss();
           }
         } else {
           this.show();
@@ -704,13 +730,13 @@ export class VioletCombobox extends FASTElement {
       case "Tab":
         // Focus is leaving: close without blocking the native focus move.
         if (this.open) {
-          this.hide(true);
+          this.#dismiss();
         }
         break;
       case "Escape":
         if (this.open) {
           event.preventDefault();
-          this.hide(true);
+          this.#dismiss();
           return false;
         }
         break;
@@ -720,15 +746,20 @@ export class VioletCombobox extends FASTElement {
     return true;
   }
 
-  public handleRequestSelect(event: CustomEvent<{ value?: string }>): void {
+  /**
+   * Takes a slotted option's `request-select` at the slot and stops it there, so the option's
+   * own event never leaves the list; returns `true` so the template keeps its default.
+   */
+  public handleRequestSelect(event: CustomEvent<{ value?: string }>): true {
     event.stopPropagation();
     const origin = findOriginatingOption(event, this.options);
     if (origin) {
       this.#selectOption(origin);
-      return;
+      return true;
     }
     const nextValue = event.detail?.value ?? "";
     this.selectValue(nextValue);
+    return true;
   }
 
   public valueChanged(): void {
@@ -768,6 +799,12 @@ export class VioletCombobox extends FASTElement {
         this.#committedValue === null
           ? null
           : getSelectedOption(this.options, this.#committedValue);
+      // A script's choice shows its option's text, and clearing it clears the text; a value
+      // no option has yet keeps the text until the options arrive (handleSlotChange).
+      if (this.#selectedOption || this.#committedValue === null) {
+        this.value = this.#selectedOption?.labelText ?? "";
+      }
+      this.#lastCommitted = this.#committedKey();
       this.#syncVisibleState();
       this.#syncFormState();
     }
@@ -838,11 +875,31 @@ export class VioletCombobox extends FASTElement {
 
     if (commitSelection) {
       this.value = this.#selectedOption?.labelText ?? "";
+      // The binding updates the input on the next frame; write it now, so the native `change`
+      // that focus leaving fires commits this text, not the text it replaced.
+      const input = this.#input;
+      if (input && input.value !== this.value) {
+        input.value = this.value;
+      }
     }
 
     this.#syncVisibleState();
     this.#syncFormState();
     Observable.notify(this, "visibleOptions");
+  }
+
+  /**
+   * A person's close: Escape, Tab, Alt+ArrowUp, focus leaving or a press outside. It puts back
+   * the chosen option's label, or clears text no option matched, which is a person's edit of
+   * `value`, so a text it changes is announced and committed.
+   */
+  #dismiss(): void {
+    const before = this.value;
+    this.hide(true);
+    if (this.value !== before) {
+      this.$emit("input", { value: this.value });
+      this.#announceCommit("change", { value: this.value });
+    }
   }
 
   public selectValue(nextValue: string): void {
@@ -857,17 +914,38 @@ export class VioletCombobox extends FASTElement {
 
   #selectOption(option: VioletOption): void {
     this.#pendingInitialEmptyValue = false;
+    // Announced by what it changes: the choice, with the text, or only the text; choosing the
+    // option already chosen, with its text shown, changes neither and announces nothing.
+    const choiceChanged = this.selectedOptionValue !== option.value;
+    const unchanged = !choiceChanged && this.value === option.labelText;
     this.#setSelectedOption(option);
     this.value = option.labelText;
     this.#applyActiveOption(option);
     this.hide(false);
     this.#syncVisibleState();
     this.#syncFormState();
-    this.$emit("change", {
-      value: this.value,
-      selectedValue: option.value,
-      label: option.labelText,
-    });
+    if (unchanged) {
+      return;
+    }
+    const detail = choiceChanged
+      ? { ...this.#detail(), label: option.labelText }
+      : { value: this.value };
+    this.$emit("input", detail);
+    this.#announceCommit("change", detail);
+  }
+
+  /** The detail of `input` and `change`: the text, and the chosen option's value. */
+  #detail(): { value: string; selectedOptionValue: string } {
+    return { value: this.value, selectedOptionValue: this.selectedOptionValue };
+  }
+
+  #committedKey(): string {
+    return `${this.value}\u0000${this.selectedOptionValue}`;
+  }
+
+  #announceCommit(type: "change", detail: object): void {
+    this.#lastCommitted = this.#committedKey();
+    this.$emit(type, detail);
   }
 
   #setSelectedOption(option: VioletOption | null): void {

@@ -1,3 +1,4 @@
+import { claim, person, script } from "@lushly-dev/specimen/evidence";
 import { expect, userEvent, waitFor } from "@lushly-dev/specimen/test";
 import type { Meta, StoryObj } from "@lushly-dev/specimen/types";
 
@@ -227,5 +228,28 @@ export const RemoveInteraction: Story = {
     await waitFor(() => {
       expect(upload.files).toHaveLength(1);
     });
+  },
+};
+
+export const State: Story = {
+  args: { appearance: "button", size: "natural", multiple: true, disabled: false, required: false },
+  render: (args) =>
+    renderUpload(args, [
+      createFile("field-map.pdf", "application/pdf", "field-map", 800),
+      createFile("north-bed.jpg", "image/jpeg", "north-bed", 1200),
+    ]),
+  play: async ({ canvasElement }) => {
+    const upload = canvasElement.querySelector("violet-file-upload") as VioletFileUpload;
+    const removeFirst = () =>
+      userEvent.click(
+        upload.shadowRoot
+          ?.querySelector("violet-icon-button")
+          ?.shadowRoot?.querySelector("button") as HTMLButtonElement,
+      );
+    await person(upload, "files", removeFirst);
+    await script(upload, "files", [createFile("soil-test.png", "image/png", "soil", 400)]);
+    await claim(upload, "state:files", "lists-the-file", () =>
+      expect(upload.shadowRoot?.querySelector(".filename")).toHaveTextContent("soil-test.png"),
+    );
   },
 };

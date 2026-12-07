@@ -538,7 +538,7 @@ let violetFileUploadCount = 0;
  * @summary Form-associated file upload primitive that keeps the native file input as the source of truth while adding Violet trigger, drag-and-drop, selection list, and validation UI.
  * @fires input - Emitted when the selected files change. Detail: `{ files }`.
  * @fires change - Emitted when the selected files are committed. Detail: `{ files }`.
- * @fires remove - Emitted when a selected file is removed. Detail: `{ file, index, files }`.
+ * @fires remove - Emitted when a selected file is removed, before `input` and `change`. Detail: `{ file, index }`.
  * @csspart field - Overall field wrapper.
  * @csspart label - Field label.
  * @csspart native-input - Visually hidden native file input.
@@ -747,15 +747,23 @@ export class VioletFileUpload extends FASTElement {
       this.#invalidFromRejection = false;
       this.invalid = false;
     }
-    this.#lastNativeSelectionKey = this.#selectionIdentity(nextFiles);
+    const nextKey = this.#selectionIdentity(nextFiles);
+    // The same files again, such as a duplicate dropped in multiple mode, announce nothing.
+    const changed = nextKey !== this.#selectionIdentity(this.files);
+    this.#lastNativeSelectionKey = nextKey;
     this.files = nextFiles;
     this.#clearNativeInputValue();
+    if (!changed) {
+      return true;
+    }
     this.$emit("input", { files: [...this.files] });
     this.$emit("change", { files: [...this.files] });
     return true;
   }
 
   public clearFiles(): void {
+    // Clearing nothing announces nothing.
+    const changed = this.files.length > 0;
     this.files = [];
     this.customValidationMessage = "";
     if (this.#invalidFromRejection) {
@@ -764,8 +772,10 @@ export class VioletFileUpload extends FASTElement {
     }
     this.#lastNativeSelectionKey = "";
     this.#clearNativeInputValue();
-    this.$emit("input", { files: [] });
-    this.$emit("change", { files: [] });
+    if (changed) {
+      this.$emit("input", { files: [] });
+      this.$emit("change", { files: [] });
+    }
   }
 
   public removeFileAt(index: number): void {
@@ -782,7 +792,8 @@ export class VioletFileUpload extends FASTElement {
     }
     this.#lastNativeSelectionKey = this.#selectionIdentity(this.files);
     this.#clearNativeInputValue();
-    this.$emit("remove", { file, index, files: [...this.files] });
+    // `files` is announced once, by `input` and `change`, not by `remove` as well.
+    this.$emit("remove", { file, index });
     this.$emit("input", { files: [...this.files] });
     this.$emit("change", { files: [...this.files] });
   }

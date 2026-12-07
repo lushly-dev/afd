@@ -11,12 +11,20 @@
   "contract": {
     "state": {
       "error": [
+        "violet-calendar",
         "violet-chat-composer",
         "violet-checkbox",
+        "violet-color-picker",
+        "violet-combobox",
+        "violet-date-picker",
+        "violet-date-range-picker",
+        "violet-file-upload",
+        "violet-listbox",
         "violet-radio",
         "violet-radio-group",
         "violet-range-slider",
         "violet-segmented-control",
+        "violet-select",
         "violet-slider",
         "violet-switch",
         "violet-text-area",

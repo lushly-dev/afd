@@ -1,6 +1,28 @@
 {
   "tag": "violet-combobox",
   "summary": "Text input that filters a popup list of violet-option children; use when the list is long enough that the user should search it.",
+  "state": [
+    {
+      "binds": "control",
+      "property": "selectedOptionValue",
+      "event": "change",
+      "also": ["input"],
+      "kind": "choice",
+      "label": { "property": "label" },
+      "choices": { "selector": "violet-option", "labelProperty": "labelText" },
+      "personMethods": ["selectValue"],
+      "descriptionProperty": "supportingText",
+      "errorProperty": "displayErrorText",
+      "disabledProperty": "effectiveDisabled",
+      "requiredProperty": "required"
+    },
+    {
+      "binds": "view",
+      "property": "value",
+      "event": "input",
+      "also": ["change"]
+    }
+  ],
   "usage": [
     {
       "id": "combobox.value",
@@ -9,7 +31,7 @@
     },
     {
       "id": "combobox.script",
-      "text": "To choose from script call selectValue(optionValue). Assigning the value property later changes only the text, not selectedOptionValue. An initial value may be an option's value or its label.",
+      "text": "To choose from script, assign selectedOptionValue: the input shows that option's label and nothing fires. selectValue(optionValue) chooses as a person does and fires input and change. Assigning value changes only the text.",
       "members": ["value", "selectedOptionValue"]
     },
     {
@@ -18,7 +40,7 @@
     },
     {
       "id": "combobox.events",
-      "text": "Choosing fires only change, with detail { value, selectedValue, label }. Typing fires input and a native commit fires change, each with { value, selectedValue }; selectedValue is empty for unchosen text."
+      "text": "Details name what changed: a new choice fires input then change with { value, selectedOptionValue, label } (no label if typing drops it); new text alone fires input { value }, and change on commit, a pick or a person's close that alters it."
     },
     {
       "id": "combobox.open",
