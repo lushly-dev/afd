@@ -81,7 +81,14 @@ lane-enqueue and before it validates. Each push of that head through branch-push
 factory/review check. A pushed head with no record of its own carries the record of the commit it
 was made from by clean merges of main (a merge lane merges main in before it pushes): only when each
 merge's second parent is on main and git's own merge writes exactly its tree, so a hand resolution
-or an edit carries nothing. review-get still answers only for the head recorded. The verdicts are
+or an edit carries nothing. A head of one commit with no record carries instead the record of the
+newest reviewed head of the same branch it is a clean rebase of onto main (a lane that rebases):
+only when the head's parent is on main, the reviewed commit's parent is an ancestor of it, and git's
+own three-way merge of the reviewed commit onto the head's parent writes exactly the head's tree,
+and never from a reviewed commit main already holds.
+A head reviewed before its upload expires stays in the gateway's mirror after (the newest 256
+per repository), so the lane may push its rebase hours later. review-get still answers only for the
+head recorded. The verdicts are
 the caller's own report of its reviewers: bound to the head, not proven.
 
 ## Claims

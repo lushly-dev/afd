@@ -32,6 +32,10 @@ def lane_name(name: str) -> str:
     return _TRIMMED.sub("", name).lower()
 
 
+#: The check the gateway publishes from a review record.
+REVIEW = "factory/review"
+
+
 def review_key(repo: str, head: str) -> str:
     """Where the gateway keeps the review of ``head`` in ``repo``."""
     return f"{repo.lower()}@{head}"

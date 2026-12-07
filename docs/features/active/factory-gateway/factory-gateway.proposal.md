@@ -307,7 +307,10 @@ the bundle steps are in the `factory` docs topic and in `branch-push`'s descript
   report of its reviewers, as today; the record makes them typed and visible, not proven. A head
   made from a reviewed commit by clean merges of main (a lane merging main in before it pushes)
   carries that commit's review: each merge's second parent is on main and git's own merge writes
-  exactly its tree, so nothing in it is unreviewed but what main already holds.
+  exactly its tree, so nothing in it is unreviewed but what main already holds. A head made by a
+  clean rebase of a reviewed one-commit branch onto main (AFD's lane rebases) carries the review
+  the same way: its parent is on main and git's own three-way merge of the reviewed commit onto
+  that parent writes exactly its tree ([#4595](https://github.com/lushly-dev/afd/issues/4595)).
 
 ### The journal and the audit
 

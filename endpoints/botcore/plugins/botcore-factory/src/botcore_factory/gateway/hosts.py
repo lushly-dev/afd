@@ -38,6 +38,7 @@ def build_gateway_host(  # noqa: PLR0913 - the host and the mirror reads it shar
     contains: Callable[[str, str, str], bool] | None = None,
     inspect: Callable[[str, str, int, int], dict[str, Any] | None] | None = None,
     merged_from: Callable[[str, str, Callable[[str], bool]], list[str]] | None = None,
+    rebased_from: Callable[[str, str, list[str]], str | None] | None = None,
 ) -> CommandHost:
     """Build ``gateway-<route>``. ``context`` must use the ``remote-caller`` profile, whose
     target is the gateway's data directory; ``actor`` is who a call without its own
@@ -48,7 +49,9 @@ def build_gateway_host(  # noqa: PLR0913 - the host and the mirror reads it shar
     if context.profile != "remote-caller":
         raise ValueError("A gateway host runs on the remote-caller profile")
     name = f"gateway-{route}"
-    gateway = Gateway(github, config, state, route, clock, contains, inspect, merged_from)
+    gateway = Gateway(
+        github, config, state, route, clock, contains, inspect, merged_from, rebased_from
+    )
     host = CommandHost(name, context, actor=actor)
     for command, handler in make_commands(route, lambda: gateway, name).items():
         host.register(command, handler, POLICIES[command])

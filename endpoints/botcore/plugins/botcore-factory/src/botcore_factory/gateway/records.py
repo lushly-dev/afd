@@ -25,8 +25,8 @@ from botcore_factory.gateway.claims import (
 )
 from botcore_factory.gateway.claims import markers as claim_markers
 from botcore_factory.gateway.github import FEED_SIZE
-from botcore_factory.gateway.reviews import lane_name, lane_refusal, review_key
-from botcore_factory.gateway.service import REVIEW, Gateway, refuse
+from botcore_factory.gateway.reviews import REVIEW, lane_name, lane_refusal, review_key
+from botcore_factory.gateway.service import Gateway, refuse
 from botcore_factory.gateway.state import read_journal
 
 #: The commands that write, which the audit lists.
@@ -490,6 +490,8 @@ def review_record(
     if base is not None:  # The commit the review's diff began at; a record without one is valid.
         record["base"] = base
     reviews = dict(gateway.state.get("reviews", {}))
+    # Recorded again, a review moves to the end: the order breaks ties of one second.
+    reviews.pop(review_key(repo, head), None)
     reviews[review_key(repo, head)] = record
     gateway.spend("review-record")
     gateway.state.put("reviews", reviews)

@@ -10,7 +10,10 @@ the gateway pushes.
 
 Git runs under a lock per mirror, never the gateway's state lock, with one deadline for the
 whole upload. A caller holds at most ``MAX_LIVE_UPLOADS`` live uploads. An upload lasts an hour;
-when it expires its refs are deleted and the mirror is pruned of what nothing references.
+when it expires its refs are deleted and the mirror is pruned of what nothing references. A
+head the gateway holds a review of is kept under ``refs/reviewed/<sha>`` (the newest
+``MAX_KEPT_REVIEWED`` per mirror), so a review can still carry to a rebase of it that a lane
+pushes hours later (``mirror_rebased_from``, #4595): the lane's bundle holds only its own head.
 
 The author check keeps credit honest; it authenticates no one, since anyone can set an
 author email. Nothing treats it as an authorization control.
@@ -35,9 +38,13 @@ from afd import Actor, CommandResult, error, success
 
 from botcore_factory.gateway.claims import iso
 from botcore_factory.gateway.github import GitHubUnavailable
+from botcore_factory.gateway.reviews import review_key
 from botcore_factory.gateway.service import Gateway, unavailable
 
 UPLOAD_LIFETIME = timedelta(hours=1)
+#: Where an expired upload's reviewed heads stay in the mirror, and how many stay per mirror.
+REVIEWED_PREFIX = "refs/reviewed/"
+MAX_KEPT_REVIEWED = 256
 #: Seconds one upload's git work may take in all.
 UPLOAD_GIT_SECONDS = 300.0
 #: Live uploads one caller may hold.
@@ -198,6 +205,77 @@ def mirror_merged_from(
                 break
             commit = ours
     return chain
+
+
+#: The most of a branch's recorded heads ``mirror_rebased_from`` tries, newest first.
+MAX_REBASE_CANDIDATES = 8
+
+
+def _on(mirror: Path, commit: str, base: str, deadline: float) -> bool:
+    """Whether ``commit`` is an ancestor of ``base`` (not an ancestor, or any git failure, is
+    False: the checks after it refuse what this lets through)."""
+    try:
+        git(mirror, "merge-base", "--is-ancestor", commit, base, deadline=deadline)
+    except GitError:
+        return False
+    return True
+
+
+def mirror_rebased_from(data_dir: Path, repo: str, head: str, candidates: list[str]) -> str | None:
+    """The first of ``candidates`` (a branch's reviewed heads, newest first) that ``head`` is a
+    clean rebase of onto main (#4595), or None. ``head`` must have one parent, on the mirror's
+    ``main``; the candidate must have one parent, an ancestor of ``head``'s; and git's own
+    three-way merge of the candidate onto ``head``'s parent, from the candidate's parent, must
+    be clean and write exactly ``head``'s tree. So ``head`` changes main by exactly what the
+    candidate changed its base by: an edit, a hand resolution or a base not on main carries
+    nothing, as does a candidate main already holds (it has landed: a re-application after its
+    revert is not the change reviewed). AFD's lane and queue rebase a branch's one commit
+    where Lushly's lane merges (``mirror_merged_from``). Any git failure, or running out of
+    ``CARRY_GIT_SECONDS``, ends the search with what it has found: nothing."""
+    mirror = mirror_path(data_dir, repo)
+    if not (mirror / "HEAD").exists():
+        return None
+    deadline = time.monotonic() + CARRY_GIT_SECONDS
+
+    def only_parent(commit: str) -> str:
+        # A refusal (not a commit, not in the mirror, a merge or a root) is GitError.
+        if git(mirror, "cat-file", "-t", commit, deadline=deadline).strip() != "commit":
+            raise GitError(f"{commit} is not a commit")
+        parents = git(mirror, "rev-list", "--parents", "-n", "1", commit, deadline=deadline)
+        found = parents.split()[1:]
+        if len(found) != 1:
+            raise GitError(f"{commit} has {len(found)} parents")
+        return found[0]
+
+    with contextlib.suppress(GitError, IndexError, OSError), mirror_lock(mirror):
+        # Not an ancestor is a non-zero exit, so GitError: nothing carries.
+        base = only_parent(head)
+        git(mirror, "merge-base", "--is-ancestor", base, MAIN, deadline=deadline)
+        tree = git(mirror, "rev-parse", f"{head}^{{tree}}", deadline=deadline).strip()
+        for candidate in candidates[:MAX_REBASE_CANDIDATES]:
+            if time.monotonic() >= deadline:
+                break
+            if candidate == head or _on(mirror, candidate, base, deadline):
+                # A candidate main already holds has landed: a re-application after its
+                # revert, or an empty head, is not the change it reviewed.
+                continue
+            # Each refusal (a candidate the mirror lacks, a merge, a base main has not reached,
+            # a conflict, which merge-tree reports by exiting non-zero) passes to the next.
+            with contextlib.suppress(GitError, IndexError):
+                reviewed_base = only_parent(candidate)
+                git(mirror, "merge-base", "--is-ancestor", reviewed_base, base, deadline=deadline)
+                merged = git(
+                    mirror,
+                    "merge-tree",
+                    "--write-tree",
+                    f"--merge-base={reviewed_base}",
+                    base,
+                    candidate,
+                    deadline=deadline,
+                )
+                if merged.split()[0] == tree:
+                    return candidate
+    return None
 
 
 def mirror_commit(
@@ -392,8 +470,11 @@ class BundleUploads:
             "branch-push within the hour",
         )
 
-    def discard(self, upload_id: str, record: dict[str, Any]) -> None:
-        """Delete an upload's mirror refs. A ref left behind costs disk, not correctness:
+    def discard(
+        self, upload_id: str, record: dict[str, Any], keep: frozenset[str] = frozenset()
+    ) -> None:
+        """Delete an upload's mirror refs, first keeping each head in ``keep`` (a reviewed
+        head) under ``refs/reviewed/<sha>``. A ref left behind costs disk, not correctness:
         nothing pushes from an upload the state no longer holds."""
         mirror = mirror_path(self.data_dir, record.get("repo", ""))
         if not (mirror / "HEAD").exists():
@@ -401,9 +482,15 @@ class BundleUploads:
         try:
             with mirror_lock(mirror):
                 refs = git(
-                    mirror, "for-each-ref", "--format=%(refname)", f"refs/uploads/{upload_id}/"
+                    mirror,
+                    "for-each-ref",
+                    "--format=%(objectname) %(refname)",
+                    f"refs/uploads/{upload_id}/",
                 )
-                for ref in refs.split():
+                for line in refs.splitlines():
+                    sha, _, ref = line.partition(" ")
+                    if sha in keep:
+                        git(mirror, "update-ref", f"{REVIEWED_PREFIX}{sha}", sha)
                     git(mirror, "update-ref", "-d", ref)
         except GitError:
             pass
@@ -416,6 +503,15 @@ class BundleUploads:
             return
         try:
             with mirror_lock(mirror):
+                kept = git(
+                    mirror,
+                    "for-each-ref",
+                    "--sort=-committerdate",
+                    "--format=%(refname)",
+                    REVIEWED_PREFIX,
+                )
+                for ref in kept.split()[MAX_KEPT_REVIEWED:]:
+                    git(mirror, "update-ref", "-d", ref)
                 git(mirror, "repack", "-a", "-d", "-q")
                 git(mirror, "prune", "--expire=now")
         except GitError:
@@ -435,7 +531,12 @@ class BundleUploads:
                 self.gateway.state.put(
                     "uploads", {k: v for k, v in uploads.items() if k not in expired}
                 )
+            reviews = dict(self.gateway.state.get("reviews", {}))
         for upload_id, record in expired.items():
-            self.discard(upload_id, record)
+            repo = record.get("repo", "")
+            reviewed = frozenset(
+                head for head in record.get("heads", []) if review_key(repo, head) in reviews
+            )
+            self.discard(upload_id, record, reviewed)
         for repo in {record.get("repo", "") for record in expired.values()}:
             self.prune(repo)

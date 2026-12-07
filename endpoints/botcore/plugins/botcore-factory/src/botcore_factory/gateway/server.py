@@ -33,6 +33,7 @@ from botcore_factory.gateway.uploads import (
     mirror_commit,
     mirror_contains,
     mirror_merged_from,
+    mirror_rebased_from,
 )
 
 #: The largest bundle the gateway accepts. A branch's own commits are far smaller; a bundle
@@ -70,6 +71,9 @@ def build_gateway_app(
     def merged_from(repo: str, head: str, found: Callable[[str], bool]) -> list[str]:
         return mirror_merged_from(data_dir, repo, head, found)
 
+    def rebased_from(repo: str, head: str, candidates: list[str]) -> str | None:
+        return mirror_rebased_from(data_dir, repo, head, candidates)
+
     hosts = {
         route: build_gateway_host(
             route,
@@ -81,6 +85,7 @@ def build_gateway_app(
             contains=contains,
             inspect=inspect,
             merged_from=merged_from,
+            rebased_from=rebased_from,
         )
         for route in ROUTES
     }

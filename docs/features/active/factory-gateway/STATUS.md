@@ -313,7 +313,7 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
 |---|---|---|---|
 | G0: stand it up | Landed in AFD 2026-11-30 (`process.json`, [#3529](https://github.com/lushly-dev/afd/pull/3529)); Lushly's half landed 2026-11-30 in [lushly#3214](https://github.com/lushly-dev/lushly/pull/3214). Before that: the App created and installed 2026-11-15; the adapter ([#1290](https://github.com/lushly-dev/afd/pull/1290)); the service on the gateway host with its key, service user and start at boot, installed 2026-11-19; test writes for every write permission 2026-11-20 and 2026-11-21; credit settled 2026-11-21 (rebase, done in Lushly; AFD in [#1809](https://github.com/lushly-dev/afd/issues/1809)); the runbook; exit met 2026-11-21 (`gateway-status` on each route from the gateway host, the laptop and the Windows machine after a restart of the gateway host); the rate-limit replay 2026-11-23; ~~open: the two process checks, which G1 builds, so `process.json` keeps G0 unlanded~~ (superseded: both run in both repositories since 2026-11-27, so G0 is marked landed without waiting for G1, by the owner's decision of 2026-11-30) | — | AFD: `docs/operations/factory-gateway.md` and `SETUP.md` ([#1834](https://github.com/lushly-dev/afd/pull/1834)). Lushly: `SETUP.md` ([lushly#2707](https://github.com/lushly-dev/lushly/pull/2707), [lushly#2782](https://github.com/lushly-dev/lushly/pull/2782), [lushly#2809](https://github.com/lushly-dev/lushly/pull/2809), which names `gateway-status`; merged by the gateway by rebase as `482ee117`, the owner its author) |
 | G1: one writer (MVP) | Landed 2026-12-04 (`process.json`, [#4124](https://github.com/lushly-dev/afd/pull/4124) for [#3469](https://github.com/lushly-dev/afd/issues/3469)); Lushly's half merged 2026-12-04 in [lushly#3416](https://github.com/lushly-dev/lushly/pull/3416) (`e378522a`). Exit runs: Lushly's 2026-12-03, AFD's 2026-12-04 with [#3279](https://github.com/lushly-dev/afd/issues/3279) (session log). Before that: in progress since 2026-11-14: botcore host changes ([#1230](https://github.com/lushly-dev/afd/pull/1230)) and the command skeleton against a fake GitHub ([#1232](https://github.com/lushly-dev/afd/pull/1232)), all fifteen jobs passing, both merged 2026-11-15; job 16 (a stopped lane) added and passing 2026-11-24; job 17 (issue types and parents, `issue-set`) added and passing 2026-11-27; Lushly side tracked in [lushly#2392](https://github.com/lushly-dev/lushly/issues/2392); AFD's pieces in [#3464](https://github.com/lushly-dev/afd/issues/3464) to [#3469](https://github.com/lushly-dev/afd/issues/3469) | `mvp` (01–11, 15–17) | AFD: `AGENTS.md` (`factory gateway`), `.claude/skills/triage-issues/SKILL.md`, `.claude/skills/triage-issues/references/epics.md`, `.claude/skills/prepare-pr/SKILL.md`, `.claude/skills/start-session/SKILL.md`, `.claude/skills/run-fleet/SKILL.md`, `endpoints/botcore/plugins/botcore-factory/src/botcore_factory/docs.py` and `scripts/issue-claim.mjs` ([#3684](https://github.com/lushly-dev/afd/pull/3684), for #3468); `.claude/settings.json` ([#3557](https://github.com/lushly-dev/afd/pull/3557), with [#4019](https://github.com/lushly-dev/afd/pull/4019)); `.mcp.json` ([#3525](https://github.com/lushly-dev/afd/pull/3525)). Lushly: the sixteen files its manifest lists for G1, moved onto the gateway in [lushly#3248](https://github.com/lushly-dev/lushly/pull/3248) (the claim script, the lane's steps, the skills, `AGENTS.md`), with `epics.md` added to the list in lushly#3416 |
-| G2: review as a record | In progress since 2026-12-05 ([#3470](https://github.com/lushly-dev/afd/issues/3470)): the gateway's `review-record` refuses a passing self-review alone and serves the session route; `factory-cell`'s `review-record`; the lane and `lane-enqueue` read `review-get` with `review_source = "gateway"` (merged 2026-12-05 as [#4257](https://github.com/lushly-dev/afd/pull/4257), `85d815b`; the gateway on the lane host runs it). AFD's `botcore.toml` sets `review_source = "gateway"` and `prepare-pr` records only through the gateway (merged 2026-12-06 as [#4376](https://github.com/lushly-dev/afd/pull/4376), `7687042`). `review-code` names `review-record` through Botcore's code-reviewer skill (merged 2026-12-06 as [#4420](https://github.com/lushly-dev/afd/pull/4420), `f9f2d4f`). Lushly's side merged 2026-12-06 (lushly#3789, `22c7fb0`), and the first live `factory/review` was published 14:39:53Z. A review carries across a lane's clean merge of main (branch `t3/factory-gateway-g2-review-carry`). Open: `factory/review` required in Lushly (AFD held until its lane pushes through the gateway, owner 2026-12-06), `prepare-pr`'s pull-request body review section (G2's exit: no skill asks for the hand-written table) and the exit run | `records` (12) | — |
+| G2: review as a record | In progress since 2026-12-05 ([#3470](https://github.com/lushly-dev/afd/issues/3470)): the gateway's `review-record` refuses a passing self-review alone and serves the session route; `factory-cell`'s `review-record`; the lane and `lane-enqueue` read `review-get` with `review_source = "gateway"` (merged 2026-12-05 as [#4257](https://github.com/lushly-dev/afd/pull/4257), `85d815b`; the gateway on the lane host runs it). AFD's `botcore.toml` sets `review_source = "gateway"` and `prepare-pr` records only through the gateway (merged 2026-12-06 as [#4376](https://github.com/lushly-dev/afd/pull/4376), `7687042`). `review-code` names `review-record` through Botcore's code-reviewer skill (merged 2026-12-06 as [#4420](https://github.com/lushly-dev/afd/pull/4420), `f9f2d4f`). Lushly's side merged 2026-12-06 (lushly#3789, `22c7fb0`), and the first live `factory/review` was published 14:39:53Z. A review carries across a lane's clean merge of main (branch `t3/factory-gateway-g2-review-carry`), and across a clean rebase onto main, as AFD's lane makes ([#4595](https://github.com/lushly-dev/afd/issues/4595), branch `t3/gateway-carry-rebase-4595`). Open: `factory/review` required in Lushly (AFD held until its lane pushes through the gateway, owner 2026-12-06), `prepare-pr`'s pull-request body review section (G2's exit: no skill asks for the hand-written table) and the exit run | `records` (12) | — |
 | G3: events, not polling | Open ([#3471](https://github.com/lushly-dev/afd/issues/3471)) | `events` (13–14) | — |
 | G4: no credential outside the door | Open ([#3472](https://github.com/lushly-dev/afd/issues/3472)). An amendment is proposed at Loam OS M1's exit, pending the owner's acceptance: Loam OS meets the validation half's install, tests and coverage, and the hook-free push (superseded 2026-12-06: accepted by the owner as worded for AFD's lane, see [Owner decisions](#owner-decisions); [the proposal](factory-gateway.proposal.md#g4-no-credential-outside-the-door), [the report](../loam-os/STATUS.md#2026-12-06-step-13s-report-the-exit-on-the-lane-host)) | unit tests and the exit | — |
 | G5: sessions through the door | Not specified; specified when G4 exits unless the owner ranks it earlier | — | — |
@@ -1513,6 +1513,51 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   the base is the recorder's word, bound to the head like the verdicts.
   - **Checks:** `tests/test_gateway_reviews.py` (kept and returned, absent stays valid, a base
     equal to the head or not a full SHA refused).
+
+- 2026-12-07: the review carries across a clean rebase onto main
+  ([#4595](https://github.com/lushly-dev/afd/issues/4595), branch `t3/gateway-carry-rebase-4595`).
+  AFD's first lane push after the carry was deployed, afd#4490 at `c86d3e823` (18:06Z), got no
+  `factory/review`: AFD's lane rebases a branch's one commit onto main where Lushly's merges, and
+  the walk above follows merges only. `c86d3e823` is a clean rebase of the reviewed `bd49b6db1`
+  (the same patch-id, and `git merge-tree --write-tree --merge-base=9e718dfa9 68627ebaf bd49b6db1`
+  writes its tree exactly; reported by the Factory Manager). `branch-push` now carries, for a
+  head of one commit with no record and no merge to walk, the record of the newest reviewed head
+  of the same branch (the record's `branch`, from `refs/heads/<branch>` or the lane's
+  `refs/factory/queue/<branch>`) it is a clean rebase of
+  (`uploads.mirror_rebased_from`, at most `MAX_REBASE_CANDIDATES` = 8 tried). The head's parent
+  must be on the mirror's `main`, the reviewed commit's parent an ancestor of it, and
+  `git merge-tree --write-tree --merge-base=<reviewed parent> <head parent> <reviewed>` clean
+  and equal to the head's tree. The summary says "carried across a clean rebase onto main". It
+  runs under the mirror's lock with its own `CARRY_GIT_SECONDS` deadline after the merge walk's,
+  so a push without a record of its own spends at most twice that in git; a candidate the mirror
+  lacks passes to the next, and any other failure carries nothing and leaves the push standing.
+  `merge-tree --merge-base` needs git 2.40 on the gateway host (ghostwheel has 2.43). The lane
+  pushes the rebase from a bundle that holds only it (`^origin/main H`), hours after the cell's
+  queue push, whose upload has expired and been pruned by then, so an expiring upload's heads
+  with a review record are kept under `refs/reviewed/<sha>` (the newest `MAX_KEPT_REVIEWED` =
+  256 per mirror, by commit date). On the live commits (a bare mirror over this clone's objects)
+  the merge walk finds nothing and the rebase check finds `bd49b6db1`.
+  - **Review:** Opus 5.5 (high) found the blocker the keep fixes: the reviewed commit was pruned
+    before the lane pushed, which the first tests missed by uploading it just before; also the
+    untested parent-ancestry rule, the record order and the deadline wording, all now covered.
+    It traced the soundness questions (a head with unreviewed content cannot carry; `main` is
+    only fetched from GitHub; records are per repository; a forged record's `branch` carries
+    only onto content equal to what it names) and found them sound. Gemini 4 Neon (high) stood
+    in for GPT-6.2 Astra, whose usage limit was reached: no blocker; from it, a candidate `main`
+    already holds carries nothing (a re-application after its revert wrote the reviewed tree),
+    records of one second are read newest first (a record made again moves to the end), and the
+    expiry reads the records under the state lock. Noted, not changed: the keep's bound orders
+    by commit date, not record time (it fails closed), and the rebase tests share the carry
+    tests' fixture by import, with `noqa` lines, rather than moving it.
+  - **Split:** merged with main's #4552, `service.py` reached 1527 lines, past the 1500-line
+    gate, so the review's publication and carry (`publish_review`, `review_for`) moved to
+    `gateway/service_reviews.py`, beside `service_refs.py`, and `REVIEW` to `reviews.py`.
+  - **Checks:** `tests/test_gateway_review_rebase.py` (22 tests against a real bare mirror; the
+    three carry tests fail without the rebase check, the expiry test without the keep, and the
+    one-second and landed-candidate tests without their fixes) and
+    `tests/test_gateway_review_carry.py`.
+  - **Open:** the Botcore release and the gateway update on ghostwheel are the owner's; then an
+    AFD lane push shows the carried check, which G2's exit waits on.
 
 ## Follow-ups not yet issues
 
