@@ -387,14 +387,21 @@ mod with_feature {
                 announcements_cb.lock().unwrap().push(line.to_string());
             },
         ));
+        // `serve` writes `server.json` before it announces, so wait for its
+        // last line, "serving on", which follows the banner (#4309).
+        let serving = |lines: &[String]| lines.iter().any(|l| l.starts_with("serving on "));
         for _ in 0..200 {
-            if running(&home).is_some() {
+            if running(&home).is_some() && serving(&announcements.lock().unwrap()) {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         assert!(running(&home).is_some(), "serve started on released store");
         let lines = announcements.lock().unwrap().clone();
+        assert!(
+            serving(&lines),
+            "serve never said where it serves: {lines:?}"
+        );
         assert!(
             lines.iter().any(|l| l.contains("test build: scripted servers and file sign-ins are available")),
             "missing test build banner: {lines:?}"
