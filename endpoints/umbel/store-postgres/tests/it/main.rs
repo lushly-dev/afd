@@ -71,6 +71,7 @@ mod state;
 mod state_authority;
 mod state_authority_fence;
 mod state_hardening;
+mod state_hardening_expiry;
 mod state_move;
 mod tamper;
 mod verify_backup;
