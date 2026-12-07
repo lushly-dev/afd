@@ -9,7 +9,62 @@
 //! This is the crate's only `unsafe` code: three foreign calls, each given NUL-terminated strings
 //! that outlive the call and a buffer with its true length.
 
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+/// Give `<db>-wal` and `<db>-shm`, where they exist, the exclusion state `db` itself has, set or
+/// not, whatever the setting. Best effort, as [`apply`]: nothing when `db` is missing or its
+/// attribute cannot be read.
+///
+/// For a read-write open of `memory.sqlite3` outside the memory store's pool (the documents
+/// store's freeze-mark sync, a freeze or thaw, a move or an import's clean-up): its queries create
+/// the WAL and shared-memory files when they are missing, as after an older release's clean
+/// shutdown, and both now outlive the last close (#4070), so without this they would stay
+/// unmarked until the next memory open.
+///
+/// A memory open can change the database's mark while this runs (both hold `move.lock` shared),
+/// and a stale pass would then undo its sidecars' marks: the database's state is read again after
+/// each pass, and the pass repeated until one ends with the state it started from. It repeats
+/// only while every re-read finds the other state (another open applying its own setting, which
+/// two handles with opposite settings can do); a read that fails ends it, and a sidecar it cannot
+/// mark does not make it repeat.
+pub(crate) fn match_sidecars(db: &Path) {
+    let Ok(mut excluded) = is_excluded(db) else {
+        return;
+    };
+    loop {
+        for suffix in ["-wal", "-shm"] {
+            let _ = apply(&sidecar(db, suffix), excluded);
+        }
+        match is_excluded(db) {
+            Ok(now) if now != excluded => excluded = now,
+            _ => return,
+        }
+    }
+}
+
+/// `db` with `suffix` appended to its file name, as SQLite names its WAL and shared-memory files.
+fn sidecar(db: &Path, suffix: &str) -> PathBuf {
+    let mut name = OsString::from(db.as_os_str());
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// [`match_sidecars`] for `db` when dropped. Declared before the connection, it runs after the
+/// connection has closed, on every return path, early ones included.
+pub(crate) struct SidecarsFollow<'a>(&'a Path);
+
+impl<'a> SidecarsFollow<'a> {
+    pub(crate) fn new(db: &'a Path) -> Self {
+        Self(db)
+    }
+}
+
+impl Drop for SidecarsFollow<'_> {
+    fn drop(&mut self) {
+        match_sidecars(self.0);
+    }
+}
 
 /// Mark `path` excluded from machine backups when `exclude`, or remove the mark when not, in
 /// each case only where it is needed. A missing file is not an error.

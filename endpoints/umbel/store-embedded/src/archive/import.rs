@@ -1066,6 +1066,22 @@ impl PendingMemTx {
         exclude_machine_backup: bool,
         timeout: Duration,
     ) -> Result<Self, StoreError> {
+        let existed = mem_path.is_file();
+        let opened = Self::open_inner(store_dir, mem_path, exclude_machine_backup, timeout);
+        // A refusal before `Self` exists closes the connection here, without the drop that
+        // matches the sidecars: match them now, as that drop does when the file existed (#4070).
+        if opened.is_err() && existed {
+            crate::memory::exclusion::match_sidecars(mem_path);
+        }
+        opened
+    }
+
+    fn open_inner(
+        store_dir: &Path,
+        mem_path: &Path,
+        exclude_machine_backup: bool,
+        timeout: Duration,
+    ) -> Result<Self, StoreError> {
         std::fs::create_dir_all(store_dir)
             .map_err(|e| StoreError::Io(format!("{}: {e}", store_dir.display())))?;
         let existed = mem_path.is_file();
@@ -1209,7 +1225,10 @@ impl Drop for PendingMemTx {
         if let Some(conn) = self.conn.take() {
             let _ = conn.execute_batch("ROLLBACK");
             drop(conn);
-            if !self.existed {
+            if self.existed {
+                // The sidecars this open created take the database's mark (#4070).
+                crate::memory::exclusion::match_sidecars(&self.mem_path);
+            } else {
                 let _ = remove_memory_files(&self.mem_path);
             }
         }

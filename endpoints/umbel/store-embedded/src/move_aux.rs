@@ -465,8 +465,11 @@ pub fn import_embedded_move_aux_for_move(
                 timeout,
             )?;
         }
+        // Runs after `mem_conn` closes: the sidecars this open created take the database's mark
+        // (#4070).
+        let _sidecars = crate::memory::exclusion::SidecarsFollow::new(&mem_db);
         let mut mem_conn =
-            crate::connection::connect(&mem_db, timeout).map_err(StoreError::from)?;
+            crate::memory::pool::connect(&mem_db, timeout).map_err(StoreError::from)?;
         let mem_tx = mem_conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| StoreError::from(Fail::Sql(e)))?;

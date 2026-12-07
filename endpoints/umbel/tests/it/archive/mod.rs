@@ -1105,10 +1105,22 @@ async fn refusing_non_empty_memory_only_embedded_target_creates_no_store_db() {
         !target_store_dir.join("store.sqlite3").exists(),
         "test setup requires memory-only target without store.sqlite3"
     );
-    let files_before: std::collections::BTreeSet<String> = std::fs::read_dir(&target_store_dir)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
+    // The shared-memory file and an empty WAL are left out on both sides: memory keeps them after
+    // its last connection closes (#4070), and a refused restore's reads may create them. A WAL
+    // holding frames still counts, as does any other new file, a `-journal` included.
+    let store_files = || -> std::collections::BTreeSet<String> {
+        std::fs::read_dir(&target_store_dir)
+            .unwrap()
+            .map(|e| e.unwrap())
+            .filter(|e| match e.file_name().to_str() {
+                Some("memory.sqlite3-shm") => false,
+                Some("memory.sqlite3-wal") => e.metadata().unwrap().len() != 0,
+                _ => true,
+            })
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect()
+    };
+    let files_before = store_files();
 
     copy_dir_recursive(
         &ws_a.path().join("backups/snap"),
@@ -1127,11 +1139,7 @@ async fn refusing_non_empty_memory_only_embedded_target_creates_no_store_db() {
         res.stdout
     );
 
-    let files_after: std::collections::BTreeSet<String> = std::fs::read_dir(&target_store_dir)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| !name.starts_with("memory.sqlite3-"))
-        .collect();
+    let files_after = store_files();
     assert!(
         !target_store_dir.join("store.sqlite3").exists(),
         "refusing a memory-only target must not create store.sqlite3"

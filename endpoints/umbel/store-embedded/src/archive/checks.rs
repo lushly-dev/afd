@@ -162,6 +162,8 @@ pub(super) fn clear_memory(
     pre_erasure_seq: i64,
     timeout: Duration,
 ) -> Result<(), StoreError> {
+    // Runs after `conn` closes: the sidecars this open created take the database's mark (#4070).
+    let _sidecars = crate::memory::exclusion::SidecarsFollow::new(mem_path);
     let mut conn = crate::memory::pool::connect(mem_path, timeout).map_err(StoreError::from)?;
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
