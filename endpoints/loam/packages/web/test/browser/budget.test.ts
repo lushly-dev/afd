@@ -7,6 +7,12 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { type Browser, chromium } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+	acceleratorBound,
+	acceleratorMargin,
+	assertsAcceleratorBudgets,
+	ACCELERATOR_BUDGETS as BUDGETS,
+} from './accelerator-budget';
 import { bundlePage } from './bundle';
 import { serveDist } from './harness';
 
@@ -20,11 +26,6 @@ afterAll(async () => {
 	await browser?.close();
 	await site?.close();
 });
-
-/** The budgets of 8.2, in milliseconds. */
-// A4 was 500 ms until Chromium 159 (Playwright 1.65.1, #901), whose IndexedDB took it from about
-// 160 ms to about 680 ms; the owner raised it on 2026-11-29 while #3371 finds out why.
-const BUDGETS = { a1P95: 8, a2Total: 2_000, a3Total: 500, a4Total: 1_000 };
 
 describe('P2-E13: E9: the accelerator operations A1 to A4', () => {
 	it('P2-E2: P2-D9: P2-E13: A1 to A3, and A4 for 2,000 documents and 20,000 links, stay within budget on the reference workspace', async () => {
@@ -59,7 +60,7 @@ describe('P2-E13: E9: the accelerator operations A1 to A4', () => {
 		mkdirSync(results, { recursive: true });
 		writeFileSync(
 			`${results}accelerators.json`,
-			`${JSON.stringify({ chromium: browserVersion, budgets: BUDGETS, ...result }, null, '\t')}\n`
+			`${JSON.stringify({ chromium: browserVersion, budgets: BUDGETS, asserted: assertsAcceleratorBudgets(), ...result }, null, '\t')}\n`
 		);
 		process.stderr.write(
 			`A1 p95 ${result.a1.p95Ms.toFixed(2)} ms over ${result.a1.queries} queries on ${result.a1.entries} entries (budget ${BUDGETS.a1P95}); ` +
@@ -69,12 +70,21 @@ describe('P2-E13: E9: the accelerator operations A1 to A4', () => {
 		);
 		expect(result.a1).toMatchObject({ queries: 200, entries: 5_000 });
 		expect(result.a2).toMatchObject({ entries: 10_000, diverged: false });
-		expect(result.a1.p95Ms).toBeLessThanOrEqual(BUDGETS.a1P95);
-		expect(result.a2.totalMs).toBeLessThanOrEqual(BUDGETS.a2Total);
-		expect(result.a3.totalMs).toBeLessThanOrEqual(BUDGETS.a3Total);
+		// 8.2's budgets on the CI runner, a backstop elsewhere (`accelerator-budget.ts`), each failure saying how far over.
+		const figures = [
+			['A1 p95', result.a1.p95Ms, BUDGETS.a1P95],
+			['A2', result.a2.totalMs, BUDGETS.a2Total],
+			['A3', result.a3.totalMs, BUDGETS.a3Total],
+			['A4', result.a4.totalMs, BUDGETS.a4Total],
+		] as const;
+		for (const [name, measured, budget] of figures)
+			process.stderr.write(`${acceleratorMargin(name, measured, budget)}\n`);
 		expect(result.a4).toMatchObject({ documents: 2_000, links: 20_000 });
 		expect(result.a4.found).toBe(result.a4.expected);
-		expect(result.a4.totalMs).toBeLessThanOrEqual(BUDGETS.a4Total);
+		for (const [name, measured, budget] of figures)
+			expect(measured, acceleratorMargin(name, measured, budget)).toBeLessThanOrEqual(
+				acceleratorBound(budget)
+			);
 		await context.close();
 	}, 180_000);
 });

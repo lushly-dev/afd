@@ -140,7 +140,10 @@ async fn input_and_result_json_are_each_capped_at_four_mebibytes() {
 #[tokio::test(flavor = "multi_thread")]
 async fn stdout_and_stderr_are_capped_at_64_kib_per_call_and_tagged() {
     logs::install();
-    let (_dir, host) = host("");
+    // This test is about the output cap, not wall time: 400,000 bytes of output ran past the
+    // default 5 s timeout on a loaded host (#4597), so the timeout is high enough that only a
+    // hang trips it.
+    let (_dir, host) = host("timeout_ms = 60000");
     let result = host.call("probe-output", json!({ "bytes": 400_000 })).await;
     assert!(result.success, "{result:?}");
     let lines = logs::lines(&"y".repeat(127));

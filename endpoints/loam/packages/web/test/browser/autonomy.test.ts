@@ -211,6 +211,86 @@ describe('P4-E4: the autonomy section', () => {
 		await page.close();
 	});
 
+	it('keeps the command typed to explain, and its chain asked again, when another write reads the section again (#4569)', async () => {
+		const { page } = await inAtlas();
+		const panel = autonomy(page);
+		const input = panel.locator('#explain-command');
+		/** Mark the cap's select, write the cap, and wait until the section is drawn anew without the mark. */
+		const capAnew = async (cap: string) => {
+			await panel.locator('#autonomy-cap').evaluate((element) => {
+				element.dataset.before = '';
+			});
+			expect(await kernelCall(page, 'autonomy-set', { level: 'person', cap })).toMatchObject({
+				success: true,
+			});
+			await expect.poll(() => panel.locator('#autonomy-cap[data-before]').count(), POLL).toBe(0);
+		};
+		// Typed and not yet explained: the text survives the redraw.
+		await input.fill('tally-get');
+		await capAnew('act');
+		expect(await input.inputValue()).toBe('tally-get');
+		// Explained: the chain stays, asked again, so it shows the write that drew the section anew.
+		await panel.getByRole('button', { name: 'Explain' }).click();
+		await expect
+			.poll(() => panel.locator('#autonomy-explained p').first().textContent(), POLL)
+			.toMatch(/^tally-get:/);
+		await capAnew('suggest');
+		await expect
+			.poll(() => panel.locator('#autonomy-explained').innerText(), POLL)
+			.toContain('Your own cap: Suggest only');
+		expect(await input.inputValue()).toBe('tally-get');
+		await page.close();
+	});
+
+	/** Hold every `autonomy-get` from here until `releaseGets()`, so an explain is still on its way. */
+	const holdGets = (page: Page) =>
+		page.evaluate(() => {
+			const kernel = (
+				document.querySelector('loam-shell') as unknown as {
+					kernel: { call(name: string, ...rest: unknown[]): Promise<unknown> };
+				}
+			).kernel;
+			const call = kernel.call.bind(kernel);
+			const held: Array<() => void> = [];
+			(globalThis as { releaseGets?: () => void }).releaseGets = () => {
+				for (const release of held.splice(0)) release();
+			};
+			kernel.call = async (name: string, ...rest: unknown[]) => {
+				if (name === 'autonomy-get') await new Promise<void>((resolve) => held.push(resolve));
+				return call(name, ...rest);
+			};
+		});
+	const releaseGets = (page: Page) =>
+		page.evaluate(() => (globalThis as { releaseGets?: () => void }).releaseGets?.());
+
+	it('shows the command explained last when a redraw lands while its answer is on its way (#4569)', async () => {
+		const { page } = await inAtlas();
+		const panel = autonomy(page);
+		const input = panel.locator('#explain-command');
+		await input.fill('tally-add');
+		await panel.getByRole('button', { name: 'Explain' }).click();
+		await expect
+			.poll(() => panel.locator('#autonomy-explained p').first().textContent(), POLL)
+			.toMatch(/^tally-add:/);
+		// Another command asked, its answer held, and a write draws the section anew before it comes.
+		await holdGets(page);
+		await input.fill('tally-get');
+		await panel.getByRole('button', { name: 'Explain' }).click();
+		await panel.locator('#autonomy-cap').evaluate((element) => {
+			element.dataset.before = '';
+		});
+		expect(await kernelCall(page, 'autonomy-set', { level: 'person', cap: 'act' })).toMatchObject({
+			success: true,
+		});
+		await expect.poll(() => panel.locator('#autonomy-cap[data-before]').count(), POLL).toBe(0);
+		await settle(page);
+		await releaseGets(page);
+		await expect
+			.poll(() => panel.locator('#autonomy-explained p').first().textContent(), POLL)
+			.toMatch(/^tally-get:/);
+		await page.close();
+	});
+
 	it('keeps the chosen command across two reads again while its list is still coming, and nothing into another project (#2843)', async () => {
 		const { page } = await inAtlas();
 		const panel = autonomy(page);

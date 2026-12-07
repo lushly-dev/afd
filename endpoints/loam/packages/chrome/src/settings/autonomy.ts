@@ -49,6 +49,9 @@ const REASONS: Record<string, string> = {
 	UNREAD: 'The rules could not be read, so nothing here can change yet.',
 };
 
+/** The explain form's name, its heading and its section's. */
+const EXPLAIN = 'Why a command gets its mode';
+
 const failed = (answer: Answer): string =>
 	[answer.error?.message ?? 'That did not work', answer.error?.suggestion]
 		.filter(Boolean)
@@ -98,6 +101,21 @@ export class LoamAutonomySection extends SettingsElement {
 	#explained = el('div', { class: 'section', id: 'autonomy-explained' });
 	/** By scope and level, the add-rule form's choices not yet sent (#2843). */
 	#drafts = new Map<string, AddDraft>();
+	/** The command to explain, one input across redraws, so what is typed survives a write's redraw (#4569). */
+	#command = el('input', {
+		id: 'explain-command',
+		type: 'text',
+		autocomplete: 'off',
+	}) as HTMLInputElement;
+	/**
+	 * The scope and project the explain form is for, the command asked last, and a count of asks: a redraw asks again
+	 * for that command, and an answer a later ask or another scope overtook draws nothing (#4569).
+	 */
+	#explaining: { key: string | undefined; asked: string; asks: number } = {
+		key: '',
+		asked: '',
+		asks: 0,
+	};
 	/** Approval health for the scope shown (phase 5 specification, 6.3), read beside the rules. */
 	#health = el('div', { class: 'section', id: 'autonomy-health' });
 	/** Per-row health containers populated beside each autonomy row when `#readHealth` settles (6.3). */
@@ -516,50 +534,61 @@ export class LoamAutonomySection extends SettingsElement {
 		);
 	}
 
-	/** Why a command gets its mode here: `autonomy-get`'s chain, in words (4.2). */
+	/**
+	 * Why a command gets its mode here: `autonomy-get`'s chain, in words (4.2). A redraw keeps what was typed and asks
+	 * again for the command asked last, since the write that caused it may have changed its chain; a move to another
+	 * scope or project starts the form empty (#4569).
+	 */
 	#explain(scope: PanelScope): HTMLElement {
-		const command = el('input', {
-			id: 'explain-command',
-			type: 'text',
-			autocomplete: 'off',
-		}) as HTMLInputElement;
-		const show = async () => {
-			const name = command.value.trim();
-			if (!name) return;
+		// `read` sets `#listedFor` to the scope and project before every draw; `#more` keeps it.
+		const key = this.#listedFor;
+		const explaining = this.#explaining;
+		const command = this.#command;
+		if (explaining.key !== key) {
+			explaining.key = key;
+			explaining.asked = command.value = '';
+		}
+		const projectName = this.project?.name;
+		const show = async (name: string) => {
+			const ask = ++explaining.asks;
+			explaining.asked = name;
+			if (!name) return this.#explained.replaceChildren();
 			const got = await this.#call<{
 				mode: Mode;
 				chain: Array<{ id: string; mode: Mode; as: 'mode' | 'ceiling' | 'cap' }>;
 			}>('autonomy-get', { command: name }, scope);
-			if (!got.success || !got.data) {
-				this.#explained.replaceChildren(el('p', { class: 'error' }, failed(got)));
-				return;
-			}
+			if (ask !== explaining.asks) return;
 			this.#explained.replaceChildren(
-				el('p', {}, `${name}: ${MODE_WORDS[got.data.mode]}`),
-				el(
-					'ol',
-					{ class: 'list' },
-					...got.data.chain.map((step) =>
-						el('li', {}, chainWords(step, this.#title, this.project?.name))
-					)
-				)
+				...(got.success && got.data
+					? [
+							el('p', {}, `${name}: ${MODE_WORDS[got.data.mode]}`),
+							el(
+								'ol',
+								{ class: 'list' },
+								...got.data.chain.map((step) =>
+									el('li', {}, chainWords(step, this.#title, projectName))
+								)
+							),
+						]
+					: [el('p', { class: 'error' }, failed(got))])
 			);
 		};
+		const typed = () => show(command.value.trim());
 		const form = el(
 			'form',
-			{ 'aria-label': 'Why a command gets its mode' },
+			{ 'aria-label': EXPLAIN },
 			el('label', { for: command.id }, 'Command', command),
-			button('Explain', show)
+			button('Explain', typed)
 		);
 		form.addEventListener('submit', (event) => {
 			event.preventDefault();
-			void show();
+			void typed();
 		});
-		this.#explained.replaceChildren();
+		void show(explaining.asked);
 		return el(
 			'section',
-			{ class: 'section', 'aria-label': 'Why a command gets its mode' },
-			el('h3', {}, 'Why a command gets its mode'),
+			{ class: 'section', 'aria-label': EXPLAIN },
+			el('h3', {}, EXPLAIN),
 			form,
 			this.#explained
 		);
