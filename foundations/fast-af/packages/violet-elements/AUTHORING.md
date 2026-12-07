@@ -72,11 +72,12 @@ cost. The code that embodies each is named so a change can be checked against it
   its width and the column jitters.
 - **Test the editor hand-off, not only edit entry.** A grid that enters edit mode but loses focus
   before the editor's shadow root takes it is still broken. Check both paths on a mounted grid.
-  Edit entry by a real double click is covered by one test in `violet-data-grid.spec.ts` ("opens
-  an ordinary editable cell with a real double click"; most of that file opens editors with a
-  synthetic `dblclick`), and `violet-data-grid-rich-editors.spec.ts` checks focus inside each
-  picker's shadow root after its trigger is clicked. No spec yet asserts that focus reaches the
-  editor directly after F2 or a double click.
+  `violet-data-grid.spec.ts` enters edit mode with a real double click in one test ("opens an
+  ordinary editable cell with a real double click"); most of that file opens editors with a
+  synthetic `dblclick`. In `violet-data-grid-rich-editors.spec.ts`, the "hands focus straight to
+  the editor" tests enter edit mode on each picker by F2 and by a real double click, then assert,
+  before any further input, that the picker is the grid's focused element and its trigger has
+  focus.
 - **Bind a first-class cell widget directly.** When a checkbox, pill select or similar control
   is a widget of the cell, listen on that widget rather than inferring intent from a retargeted
   click on the grid; delegated matching through shadow roots is brittle. `[data-cell-widget]`
@@ -87,7 +88,8 @@ cost. The code that embodies each is named so a change can be checked against it
   events need real pointer routing. Stories cover breadth; these behaviours are proven on a
   mounted grid with real pointer input by the Vitest browser specs
   (`pnpm -F @lushly-dev/violet-elements test:browser`): `violet-data-grid.spec.ts` ("opens an
-  ordinary editable cell with a real double click") and `violet-data-grid-fill-pointer.spec.ts`.
+  ordinary editable cell with a real double click"), `violet-data-grid-rich-editors.spec.ts` (the
+  "hands focus straight to the editor" tests) and `violet-data-grid-fill-pointer.spec.ts`.
   `violet-data-grid-pointer.spec.ts` tests only the pointer-session helpers, without a grid.
 - **Keep the default story neutral.** A component's first story is the human demo: it does not
   change itself on load. Regression-heavy scenarios get stories of their own.

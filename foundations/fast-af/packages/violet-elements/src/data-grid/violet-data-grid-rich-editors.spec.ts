@@ -466,6 +466,38 @@ describe("violet-data-grid rich editor integration", () => {
     });
   }
 
+  for (const columnId of ["tags", "linkedRecords", "assignees"] as const) {
+    for (const entry of ["F2", "double click"] as const) {
+      it(`${columnId}: hands focus straight to the editor after ${entry}`, async () => {
+        const { grid } = await renderGrid(columnId);
+        const cell = shadowElement<HTMLTableCellElement>(
+          grid,
+          `td[data-row-id="black-currant"][data-column-id="${columnId}"]`,
+        );
+        if (entry === "F2") {
+          grid.activeCell = { rowId: "black-currant", columnId };
+          await settle();
+          shadowElement<HTMLElement>(grid, ".table-scroll").focus();
+          await userEvent.keyboard("{F2}");
+        } else {
+          await userEvent.dblClick(cell);
+        }
+        await settle();
+
+        expect(grid.editingCell).toEqual({ rowId: "black-currant", columnId });
+        const editor = shadowElement<PickerElement>(
+          grid,
+          `.cell-editor[data-column-id="${columnId}"]`,
+        );
+        // No click, key or focus() call between edit entry and these checks: the grid alone must
+        // have moved focus into the editor's shadow root.
+        expect(document.activeElement).toBe(grid);
+        expect(grid.shadowRoot?.activeElement).toBe(editor);
+        expect(editor.shadowRoot?.activeElement).toBe(shadowElement(editor, ".trigger"));
+      });
+    }
+  }
+
   for (const columnId of ["tags", "linkedRecords", "assignees", "attachments", "rating"] as const) {
     it(`${columnId}: cancels an editor without emitting cell-change`, async () => {
       const { grid, changes } = await renderGrid(columnId);
