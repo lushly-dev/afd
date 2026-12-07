@@ -92,6 +92,7 @@ fn log_while_a_step_ends(input: Value, before_b: &str, then: &'static str) -> (V
         dirs: Some(dirs),
         lock: &lock,
         host: "h-0000000000000001",
+        waits: &crate::runs::WaitTurns::default(),
     };
     let made = crate::supervisor::LOG_PATHS.with(std::cell::Cell::get);
     let result = runs.log(input).into_value();
@@ -195,4 +196,20 @@ fn a_log_is_paged_and_tailed_by_byte_position() {
     std::fs::write(&path, format!("{long}\n")).unwrap();
     let (lines, _) = page(&path, 0, std::fs::metadata(&path).unwrap().len(), 1);
     assert_eq!(lines[0].chars().count(), LINE_MAX + 1);
+}
+
+#[test]
+fn waits_leave_one_turn_and_give_their_place_back() {
+    // One turn, which run-settle needs: no wait waits (#4276).
+    assert_eq!(WaitTurns::leaving_one_of(1).take().err(), Some(0));
+    // Two turns: one wait waits, a second is refused while it does, and its place comes back.
+    let two = WaitTurns::leaving_one_of(2);
+    let first = two.take().expect("the first wait waits");
+    assert_eq!(two.take().err(), Some(1));
+    drop(first);
+    assert!(two.take().is_ok());
+    // A plugin not installed in a workspace has no bound.
+    let free = WaitTurns::default();
+    let _one = free.take().expect("unbounded");
+    let _two = free.take().expect("unbounded");
 }

@@ -208,6 +208,50 @@ async fn an_unreachable_runtime_is_shown_not_refused_and_the_doctor_warns() {
 }
 
 #[tokio::test]
+async fn the_doctor_warns_when_mcp_first_class_tools_is_unset() {
+    // The example sets the list, so the operator's choice wins and the doctor passes.
+    let (_dir, root) = workspace(EXAMPLE);
+    let found = check(
+        &doctor(&host(&root, reachable())).await,
+        "plugins.first_class",
+    )
+    .clone();
+    assert_eq!(found["status"], "pass", "{found}");
+    assert!(
+        found["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("mcp.first_class_tools is set and wins"),
+        "{found}"
+    );
+
+    // Without it, Umbel puts workspace-show and event-list first, and the cap of eight leaves the
+    // manifest's last two suggestions, run-wait and run-stop, to discovery: the doctor warns.
+    let start = EXAMPLE.find("[mcp]\n").unwrap();
+    let end = start + EXAMPLE[start..].find("]\n\n").unwrap() + 3;
+    let unset = format!("{}{}", &EXAMPLE[..start], &EXAMPLE[end..]);
+    assert!(!unset.contains("first_class_tools"));
+    let (_dir, root) = workspace(&unset);
+    let report = doctor(&host(&root, reachable())).await;
+    let found = check(&report, "plugins.first_class");
+    assert_eq!(found["status"], "warn", "{found}");
+    assert_eq!(
+        found["message"],
+        "the cap of 8 first-class tools dropped 2 suggestion(s): run-wait, run-stop",
+        "{found}"
+    );
+    assert!(
+        found["suggestion"]
+            .as_str()
+            .unwrap()
+            .starts_with("Set mcp.first_class_tools"),
+        "{found}"
+    );
+    // A warning, not a failure: the host still serves, with the two reached through discovery.
+    assert_eq!(report["healthy"], true, "{report}");
+}
+
+#[tokio::test]
 async fn the_doctor_fails_what_the_schema_cannot_see() {
     let config = r#"[plugins.loamos.config.images.session]
 reference = "loam-os-session:latest"

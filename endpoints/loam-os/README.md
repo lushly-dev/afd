@@ -160,7 +160,10 @@ Over MCP, the first-class tools are the proposal's eight (`host-status`, `machin
 `machine-list`, `machine-inspect`, `run-log` and `host-prune` are reached through discovery. MCP's cap is eight first-class tools
 and Umbel puts `workspace-show` and `event-list` first, so the eight need the operator's
 `mcp.first_class_tools`, which the example sets; without it `run-wait` and `run-stop` are left
-to discovery (Umbel D31, D45). The manifest's
+to discovery (Umbel D31, D45). `workspace-doctor` then warns: Umbel's `plugins.first_class`
+check names the two suggestions the cap dropped and says to set the list. A test pins the
+warning, and pins the pass with the example's list
+([#4276](https://github.com/lushly-dev/afd/issues/4276)). The manifest's
 `instructions` paragraph (Umbel D211) gives the order of calls, that every step names its
 network policy, which run states are final and that `for` is a branch.
 
@@ -237,6 +240,21 @@ A run is a record (`state/loamos/records/runs/<id>.json`), a log
   `outputs.max_bytes`, or `not-collected`) with its size when seen. An omitted file has no
   hash: hashing it would copy it out of the machine. One deadline covers the copy's stream and
   its program.
+- A run that passed but whose final stop the runtime did not confirm stays `passed`, with no
+  `fault` ([#4276](https://github.com/lushly-dev/afd/issues/4276)): its verdict was read from
+  the steps' exit codes before the stop. The unconfirmed stop says a process may outlive the
+  run, so the machine is held, not returned to ready (`run-settle`'s `unstopped`,
+  [Held machines](#clearing)), and no output is copied, since such a process could change a
+  file mid-copy (every output is `not-collected`). `run-get` and `run-wait` show
+  `stopUnconfirmed: true` and the stop's warning (`stop`). `botcore-factory`'s lane cannot push
+  such a pass, which carries no verify record, so for the lane it is the host's fault. It
+  destroys the held machine itself, which releases the hold only once the container is shown
+  gone. It then validates the branch again in a new machine (`rerun` `stop-unconfirmed`),
+  counted with the host's other faults for that head. When the destroy cannot confirm the
+  container gone, the branch cannot validate again (one machine per branch), so the lane emits a
+  `machine-held` event naming the machine and the run and pauses until the operator releases it.
+  A test settles a pass whose last stop the runtime refused and
+  reads both commands.
 - The supervisor settles the run by calling `run-settle` as the `service` actor `supervisor`
   through the host's registry, so the call has a dispatch id and is in the journal and the event
   log. `run-settle` is on no surface (`expose` all false), refuses any other actor with
@@ -253,8 +271,16 @@ A run is a record (`state/loamos/records/runs/<id>.json`), a log
   the lists. `run-wait` returns the same at the end, or with `waitExpired: true` after at most
   20 s a call (under Umbel's 25 s compiled-call deadline). A wait holds one of Umbel's
   `limits.compiled_calls` turns (16 by default) for as long as it waits, and the supervisor's
-  `run-settle` needs a turn too, so waits must always leave one free: with every turn taken by
-  waits, a settle waits for one of them to answer `waitExpired`. `run-log` pages through the whole log
+  `run-settle` needs a turn too, so waits never take every turn
+  ([#4276](https://github.com/lushly-dev/afd/issues/4276)). `install` reads
+  `limits.compiled_calls` from the workspace, and at most one fewer waits wait at once. A wait
+  past that answers at once with the run as it stands (`waitExpired: true` unless it has
+  ended) and a `WAITS_BUSY` warning whose details give `retryAfterMs` (2,000), after which the
+  caller calls again. With `compiled_calls = 1`, no
+  wait waits. This bounds the waits alone: other calls (`host-status`, `run-get`, the reaper's)
+  share the same turns, and a settle may still wait for one of them to finish. A test with two
+  turns has a wait refused while another waits, the supervisor's settle end the run in the
+  turn left, and a later wait wait again. `run-log` pages through the whole log
   or one step's part of it by byte position, labelled `trust: "content"`. Every command is
   journaled in digest mode, so no log line or output enters the journal ([Seeing](#seeing)).
 - `run-stop` reads the run under the lock `run-start` and `run-settle` hold, so a stop that comes

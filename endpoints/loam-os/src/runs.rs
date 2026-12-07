@@ -14,6 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -38,6 +39,60 @@ use crate::supervisor::{Dirs, Job, SUPERVISOR, Supervision};
 /// (`limits.compiled_timeout_ms`), so a wait answers `waitExpired` and is never cut short. A
 /// caller that wants longer calls again.
 pub const RUN_WAIT_MAX_MS: u64 = 20_000;
+
+/// How many `run-wait` calls may wait at once. A wait holds one of Umbel's compiled-call turns
+/// (`limits.compiled_calls`) for as long as it waits, and the supervisor's `run-settle` needs a
+/// turn too, so waits never take the last one: [`install`](crate::install) bounds them at one
+/// fewer than the workspace's turns. The bound is on waits alone: other calls share the turns. A wait past the bound answers at once, as an expired wait
+/// does, with a [`WAITS_BUSY`] warning. With no bound (a plugin not installed in a workspace)
+/// every wait waits.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct WaitTurns {
+    bound: Option<u64>,
+    held: Arc<AtomicU64>,
+}
+
+/// The warning a wait past the bound answers with.
+pub const WAITS_BUSY: &str = "WAITS_BUSY";
+
+/// How long a wait refused with [`WAITS_BUSY`] is told to pause before it calls again, so a
+/// caller does not spin while every place is taken.
+pub(crate) const WAITS_BUSY_RETRY_MS: u64 = 2_000;
+
+/// One wait's place under the bound, given back when it is dropped.
+pub(crate) struct WaitTurn<'a>(&'a AtomicU64);
+
+impl Drop for WaitTurn<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+impl WaitTurns {
+    /// Waits bounded to leave one of `compiled_calls` turns free: at most `compiled_calls - 1`
+    /// wait at once, so with one turn no wait waits.
+    #[must_use]
+    pub(crate) fn leaving_one_of(compiled_calls: u64) -> Self {
+        Self {
+            bound: Some(compiled_calls.saturating_sub(1)),
+            held: Arc::default(),
+        }
+    }
+
+    /// A place for one more wait, or the bound when every place is taken.
+    pub(crate) fn take(&self) -> Result<WaitTurn<'_>, u64> {
+        let Some(bound) = self.bound else {
+            self.held.fetch_add(1, Ordering::AcqRel);
+            return Ok(WaitTurn(&self.held));
+        };
+        self.held
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |held| {
+                (held < bound).then_some(held + 1)
+            })
+            .map(|_| WaitTurn(&self.held))
+            .map_err(|_| bound)
+    }
+}
 
 /// How many of the failing step's last log lines a run's result carries.
 pub const TAIL_LINES: usize = 20;
@@ -177,6 +232,8 @@ pub(crate) struct Runs<'a> {
     pub(crate) lock: &'a Arc<Mutex<()>>,
     /// The workspace's id, on everything a run's machine is made again with.
     pub(crate) host: &'a str,
+    /// How many `run-wait` calls may wait at once.
+    pub(crate) waits: &'a WaitTurns,
 }
 
 fn run_not_found(id: &str) -> Outcome {
@@ -411,6 +468,11 @@ pub(crate) fn view(run: &RunRecord, machine: Option<&MachineRecord>) -> Value {
     // Why a stop of its machine's container did not go ahead, apart from its verdict.
     if let Some(stop) = &run.stop {
         value["stop"] = json!({ "code": stop.code, "message": stop.message });
+    }
+    // A stop the runtime did not confirm holds the machine: a process it missed may outlive the
+    // run, so no output was copied, a pass's included (#4276).
+    if run.stop_unconfirmed == Some(true) {
+        value["stopUnconfirmed"] = json!(true);
     }
     // Where the fault lay, as far as the host can tell: what was recorded, or by the proposal's
     // rule for a record that kept none, the host's for a lost run and otherwise the branch's.
@@ -913,7 +975,9 @@ impl Runs<'_> {
         }
     }
 
-    /// `run-wait`: until the run ends or the wait passes, at most [`RUN_WAIT_MAX_MS`].
+    /// `run-wait`: until the run ends or the wait passes, at most [`RUN_WAIT_MAX_MS`]. A wait
+    /// that would pass [`WaitTurns`]' bound answers at once instead, so waits never take every
+    /// turn.
     pub(crate) fn wait(&self, input: Value) -> Outcome {
         let input: WaitInput = match parse(input) {
             Ok(input) => input,
@@ -924,6 +988,7 @@ impl Runs<'_> {
             .unwrap_or(RUN_WAIT_MAX_MS)
             .min(RUN_WAIT_MAX_MS);
         let until = Instant::now() + Duration::from_millis(wait);
+        let mut turn = None;
         loop {
             let seen = self.supervision.map(|supervision| supervision.generation());
             let run = match self.read_run(&input.id) {
@@ -933,6 +998,26 @@ impl Runs<'_> {
             let ended = run.state.is_final();
             if ended || Instant::now() >= until {
                 return success(json!({ "run": self.view_of(&run), "waitExpired": !ended }));
+            }
+            if turn.is_none() {
+                match self.waits.take() {
+                    Ok(taken) => turn = Some(taken),
+                    Err(bound) => {
+                        let why = if bound == 0 {
+                            "the host has one compiled-call turn (limits.compiled_calls = 1), which a wait would take from run-settle, so no run-wait waits; this one answered at once. Call run-wait again after retryAfterMs, or raise limits.compiled_calls.".to_owned()
+                        } else {
+                            format!(
+                                "{bound} run-wait call(s) already wait, the most the host lets wait at once so that waits never take every compiled-call turn (limits.compiled_calls) and run-settle can get one; this one answered at once. Call run-wait again after retryAfterMs."
+                            )
+                        };
+                        return success(json!({ "run": self.view_of(&run), "waitExpired": true }))
+                            .with_warning_details(
+                                WAITS_BUSY,
+                                &why,
+                                json!({ "waiting": bound, "retryAfterMs": WAITS_BUSY_RETRY_MS }),
+                            );
+                    }
+                }
             }
             match (self.supervision, seen) {
                 (Some(supervision), Some(seen)) => supervision.wait_for_an_end(seen, until),

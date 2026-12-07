@@ -676,6 +676,90 @@ def _record_passed_validation(
     step.actions.append(f"validated {entry['branch']} in machine ({run_id})")
 
 
+def _count_host_fault(step: Step, entry: dict[str, Any], run_id: str, why: str) -> None:
+    """Count a host fault against ``entry``'s queued head and base; the second for the same pair
+    requeues it and pauses the lane, since the host keeps failing it."""
+    qkey = f"{entry.get('head') or entry.get('validatedHead')}@{entry.get('base')}"
+    count = int(entry.get("hostFaultCount", 0)) if entry.get("hostFaultKey") == qkey else 0
+    count += 1
+    entry["hostFaultKey"] = qkey
+    entry["hostFaultCount"] = count
+    if count >= MAX_CHECKOUT_FAILED_RETRIES:
+        step.requeue(entry, "host-fault", detail=f"{run_id}: {why}")
+        raise LaneTrouble(
+            f"Loam OS host fault repeated {count} times for {entry['branch']} at "
+            f"{entry.get('head')} ({run_id}: {why}): check the host mirror, "
+            "checkout and runtime, then lane-resume"
+        )
+
+
+def _rerun_unconfirmed_pass(
+    step: Step, entry: dict[str, Any], host: LoamOsHost, run_id: str
+) -> None:
+    """Validate again a run that passed but whose final stop Loam OS did not confirm.
+
+    The run stays ``passed`` on the host (``stopUnconfirmed``), but the host copied none of its
+    outputs, the verify record the hook-free push needs included: a process the stop missed
+    could change a file mid-copy. The lane cannot push such a pass, so it is the host's fault:
+    the branch is validated again in a new machine, counted with the other host faults for its
+    queued head (lushly-dev/afd#4276).
+
+    The held machine is destroyed first, the release Loam OS documents: the destroy releases the
+    hold only once it confirms the container gone, which also ends anything the stop missed.
+    When it cannot confirm that, or the call fails, the machine may still be held, and Loam OS
+    gives a branch one machine, so the branch cannot validate again until the operator releases
+    it: a ``machine-held`` event names the machine and the run, and the lane pauses.
+    """
+    machine_id = entry.pop("machineId", None)
+    entry.pop("laneRuns", None)
+    released = True
+    res: HostCallResult | None = None
+    if machine_id:
+        try:
+            res = host.machine_destroy(str(machine_id), reason="stop-unconfirmed", force=True)
+        except WorldError:
+            res = None
+        released = res is not None and (
+            res.error_code == "NOT_FOUND"
+            or (res.success and res.data.get("destroyed") is not False)
+        )
+    if not released:
+        if res is None:
+            how = "the lane's machine-destroy call failed"
+        elif not res.success:
+            how = f"the lane's machine-destroy call failed ({_result_detail(res)})"
+        else:
+            how = "the lane's destroy could not confirm its container gone"
+        step.event(
+            "machine-held",
+            branch=entry["branch"],
+            machineId=machine_id,
+            machineRun=run_id,
+            detail=(
+                f"Loam OS machine {machine_id} may still be held: the final stop of run {run_id}, "
+                f"which passed, was not confirmed, and {how}. Loam OS gives a branch one machine, "
+                "so the branch cannot validate again until it is released: check it with "
+                "machine-inspect, release it with machine-destroy, then lane-resume"
+            ),
+        )
+        step.requeue(
+            entry,
+            "stop-unconfirmed",
+            detail=f"Loam OS run {run_id} passed but its final stop was not confirmed",
+        )
+        raise LaneTrouble(
+            f"Loam OS machine {machine_id} for {entry['branch']} may still be held: run {run_id} "
+            f"passed but its final stop was not confirmed, and {how}. Check it with "
+            "machine-inspect, release it with machine-destroy, then lane-resume"
+        )
+    _count_host_fault(step, entry, run_id, "a passed run's final stop was not confirmed")
+    step.requeue(
+        entry,
+        "stop-unconfirmed",
+        detail=f"Loam OS run {run_id} passed but its final stop was not confirmed",
+    )
+
+
 def poll_validation(step: Step, entry: dict[str, Any]) -> None:
     """Poll one validating branch's Loam OS run and apply the proposal's answer table."""
     if not _due_to_poll(step, entry):
@@ -716,8 +800,11 @@ def poll_validation(step: Step, entry: dict[str, Any]) -> None:
         entry.get("logPath") or ""
     )
 
-    # 1. Passed
+    # 1. Passed; one whose final stop was not confirmed has no verify record to push with.
     if state == "passed":
+        if run.get("stopUnconfirmed") is True:
+            _rerun_unconfirmed_pass(step, entry, host, run_id)
+            return
         _record_passed_validation(step, entry, host, run_id, log_loc, memory)
         return
 
@@ -763,18 +850,7 @@ def poll_validation(step: Step, entry: dict[str, Any]) -> None:
     if state in ("lost", "cancelled") or fault == "host":
         destroy_machine(step.world, entry, reason=reason or state or "host-fault", force=True)
         if state == "lost" or fault == "host":
-            qkey = f"{entry.get('head') or entry.get('validatedHead')}@{entry.get('base')}"
-            count = int(entry.get("hostFaultCount", 0)) if entry.get("hostFaultKey") == qkey else 0
-            count += 1
-            entry["hostFaultKey"] = qkey
-            entry["hostFaultCount"] = count
-            if count >= MAX_CHECKOUT_FAILED_RETRIES:
-                step.requeue(entry, "host-fault", detail=f"{run_id}: {reason or state}")
-                raise LaneTrouble(
-                    f"Loam OS host fault repeated {count} times for {entry['branch']} at "
-                    f"{entry.get('head')} ({run_id}: {reason or state}): check the host mirror, "
-                    "checkout and runtime, then lane-resume"
-                )
+            _count_host_fault(step, entry, run_id, reason or state)
         step.requeue(entry, "restart", detail=f"Loam OS {state} ({reason or fault})")
         return
 

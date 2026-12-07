@@ -348,7 +348,13 @@ pub(crate) fn config(fixture: &Value) -> Value {
 /// The workspace's `umbel.toml` for the fixture: one space and the plugin with its
 /// configuration.
 pub(crate) fn umbel_toml(fixture: &Value) -> String {
-    umbel_toml_of(&config(fixture))
+    let mut toml = umbel_toml_of(&config(fixture));
+    // Umbel's own tables, such as `[limits]`, when a test's fixture gives them.
+    if let Some(umbel) = fixture["umbel"].as_str() {
+        toml.push('\n');
+        toml.push_str(umbel);
+    }
+    toml
 }
 
 /// The workspace's `umbel.toml` for the plugin's configuration `config`.

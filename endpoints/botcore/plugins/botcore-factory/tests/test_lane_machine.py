@@ -28,7 +28,7 @@ from conftest import example_repository
 from botcore_factory import lane_process, loam_os
 from botcore_factory.adapter import MAX_MACHINE_TIMEOUT_SECONDS, FactoryConfig
 from botcore_factory.cells import drop
-from botcore_factory.events import lane_resume
+from botcore_factory.events import lane_resume, open_events, view
 from botcore_factory.lane import step
 from botcore_factory.real_world import CliGit, OsProcesses, make_runner
 from botcore_factory.runtime import Refusal
@@ -679,6 +679,116 @@ def test_machine_happy_path_polls_on_slower_beat_pushes_hook_free_and_destroys(
     # Next step merges PR 600 cleanly.
     actions3 = _step_machine(run, host, advance=15)
     assert any("merged feat/export-csv (PR 600)" in a for a in actions3)
+
+
+def test_a_pass_whose_final_stop_was_not_confirmed_is_validated_again_in_a_new_machine(
+    make_run, tmp_path: Path
+):
+    # lushly-dev/afd#4276: Loam OS copies no output once a run's final stop is not confirmed, so
+    # the pass has no verify record to push with. The lane destroys the held machine (Loam OS
+    # releases the hold only once the container is gone) and validates the branch again.
+    run = make_run("running")
+    _single_branch(run)
+    host = FakeLoamOsHost(tmp_path)
+    _step_machine(run, host)
+    host.runs["run-1"].update(
+        {
+            "stopUnconfirmed": True,
+            "outputs": [{"name": loam_os.VERIFY_RECORD_OUTPUT, "omitted": "not-collected"}],
+        }
+    )
+    actions = _step_machine(run, host, advance=15)
+    assert any("rerun feat/export-csv (stop-unconfirmed)" in a for a in actions)
+    assert not [r for r in run.store.read_records() if r["kind"] == "validated"]
+    [rerun] = [r for r in run.store.read_records() if r["kind"] == "rerun"]
+    assert rerun["reason"] == "stop-unconfirmed"
+    assert ("mach-1", "stop-unconfirmed", True) in host.destroyed
+    # Released: nothing for the operator, no pause, no ejection, and no log read for a pass
+    # that cannot be pushed.
+    assert not [e for e in run.state()["events"] if e["type"] in ("machine-held", "ejected")]
+    assert not run.state()["lane"].get("paused")
+    assert not [name for name, _ in host.calls if name == "run-log"]
+    # It is validated again at once, in a new machine.
+    entry = run.state()["queue"][0]
+    assert (entry["state"], entry["machineId"]) == ("validating", "mach-2")
+    assert [args["machine"] for name, args in host.calls if name == "run-start"] == [
+        "mach-1",
+        "mach-2",
+    ]
+
+    # A second such pass for the same head and base is the host failing it again, which pauses
+    # the lane.
+    host.runs["run-2"]["stopUnconfirmed"] = True
+    _step_machine(run, host, advance=15)
+    lane = run.state()["lane"]
+    assert lane.get("paused") and "host fault repeated 2 times" in lane["pauseReason"]
+    assert ("mach-2", "stop-unconfirmed", True) in host.destroyed
+    assert not [r for r in run.store.read_records() if r["kind"] == "validated"]
+
+
+@pytest.mark.parametrize(
+    ("destroy", "how"),
+    [
+        # Loam OS keeps the machine held when it cannot confirm the container gone.
+        (
+            HostCallResult(
+                success=True,
+                data={"destroyed": False, "changed": False},
+                warnings=("CONTAINER_UNOWNED",),
+            ),
+            "could not confirm its container gone",
+        ),
+        (WorldError("loam-os host unreachable"), "machine-destroy call failed"),
+        (
+            HostCallResult(
+                success=False,
+                error_code="RUNTIME_UNAVAILABLE",
+                error_message="the container runtime did not answer",
+            ),
+            "machine-destroy call failed (RUNTIME_UNAVAILABLE",
+        ),
+    ],
+)
+def test_a_held_machine_the_lanes_destroy_cannot_release_pauses_the_lane_and_is_named(
+    make_run, tmp_path: Path, destroy: HostCallResult | Exception, how: str
+):
+    run = make_run("running")
+    _single_branch(run)
+    host = FakeLoamOsHost(tmp_path)
+    _step_machine(run, host)
+    host.runs["run-1"]["stopUnconfirmed"] = True
+    host.destroy_queue.append(destroy)
+    _step_machine(run, host, advance=15)
+    # As the foreman reads it (lane-status, lane-wait).
+    [event] = [view(e) for e in open_events(run.state()) if e["type"] == "machine-held"]
+    assert (event["branch"], event["machineId"], event["machineRun"]) == (
+        "feat/export-csv",
+        "mach-1",
+        "run-1",
+    )
+    assert how in event["detail"] and "machine-destroy" in event["detail"]
+    # Loam OS gives a branch one machine, so the branch cannot validate again until the operator
+    # releases this one: the lane pauses, naming it, instead of meeting it on the rerun.
+    lane = run.state()["lane"]
+    assert lane.get("paused") and "mach-1" in lane["pauseReason"]
+    assert how in lane["pauseReason"]
+    [rerun] = [r for r in run.store.read_records() if r["kind"] == "rerun"]
+    assert rerun["reason"] == "stop-unconfirmed"
+    [entry] = run.state()["queue"]
+    assert entry["state"] == "queued" and "machineId" not in entry
+    # Nothing else started: the paused step validates nothing in the held machine's place.
+    assert len([c for c in host.calls if c[0] == "run-start"]) == 1
+    # Not a host fault: the pause already brings the operator in.
+    assert "hostFaultCount" not in entry
+
+    # The operator releases the machine and resumes: the branch validates in a new machine.
+    host.machines.pop("mach-1", None)
+    lane_resume(_machine_factory(run, host), "released mach-1")
+    _step_machine(run, host, advance=15)
+    assert not run.state()["lane"].get("paused")
+    [entry] = run.state()["queue"]
+    assert entry["state"] == "validating" and entry["machineId"] == "mach-2"
+    assert len([c for c in host.calls if c[0] == "run-start"]) == 2
 
 
 # ---------------------------------------------------------------------------
