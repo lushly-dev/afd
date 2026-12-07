@@ -318,7 +318,12 @@ def checked(line: object) -> dict | None:  # noqa: C901, PLR0911, PLR0912 - one 
         return None
     if not _opt(facts["started"], parse_time) or not _opt(facts["updated"], parse_time):
         return None
+    tested = line.get("tested_base")
+    if not _opt(tested, _SHA.fullmatch):
+        return None
     out = {**base, "run": run, "attempt": attempt, **facts}
+    if tested is not None:  # the base its checkout printed: a pull request run's (#4470)
+        out["tested_base"] = tested
     if line.get("unreadable") is True:  # read once, and GitHub no longer has it
         out["unreadable"] = True
     return out
@@ -540,13 +545,13 @@ def save_state(folder: Path, state: dict) -> None:
 def _rank(line: dict, machine: str) -> tuple:
     """Which of two lines for one id wins: the newer rules, then the one that knows the
     attempt's steps (a line that could not read them never displaces one that did), then
-    for a run what GitHub last updated and then one that knows its pull request and base
-    (GitHub forgets them once the branch is gone, #4186), then the later written, then the
-    machine by name."""
+    for a run what GitHub last updated and then one that knows its pull request, its tested base
+    (#4470) and its base (GitHub forgets them once the branch is gone, #4186), then the later
+    written, then the machine by name."""
     if line["kind"] in EVIDENCE:
         from botcore.commands.gate_outcome.evidence import evidence_rank
 
-        return (line["v"], evidence_rank(line), "", (False, False), line["at"], machine)
+        return (line["v"], evidence_rank(line), "", (False, False, False), line["at"], machine)
     if line["kind"] == "commit":  # one that read GitHub outranks one that could not
         known = line["issues"] is not None
     elif line["kind"] == "steps":
@@ -564,9 +569,13 @@ def _rank(line: dict, machine: str) -> tuple:
     else:
         known = line.get("status") != "unreadable"
     if line["kind"] == "run":  # of two reads of one update, one that knows its pull request
-        held = (line.get("pr") is not None, line.get("base") is not None)
+        held = (
+            line.get("pr") is not None,
+            line.get("tested_base") is not None,  # read from a log, never listed again (#4470)
+            line.get("base") is not None,
+        )
         return (line["v"], known, line.get("updated") or "", held, line["at"], machine)
-    return (line["v"], known, "", (False, False), line["at"], machine)
+    return (line["v"], known, "", (False, False, False), line["at"], machine)
 
 
 @dataclass
@@ -601,6 +610,8 @@ class Record:
             self.shapes.setdefault(line["id"].removeprefix("shape:"), line)
             return
         held = self._ranks.get(line["id"])
+        if line["kind"] == "run":
+            line = self._keep_tested_base(line, rank, held)
         if held is None or rank > held:
             self._ranks[line["id"]] = rank
             kept = self.folds if line["kind"] in FOLDED else {
@@ -612,6 +623,20 @@ class Record:
             kept[line["id"]] = line
             if line["kind"] == "verify":
                 self.verify_machines[line["id"]] = machine
+
+    def _keep_tested_base(self, line: dict, rank: tuple, held_rank: tuple | None) -> dict:
+        """A run attempt's tested base is read from its log (#4470), never listed again, so of
+        two lines for one attempt and head, the one that wins keeps it from the other: a line
+        that knows the pull request, or one an older botcore wrote, would otherwise drop it."""
+        held = self.runs.get(line["id"])
+        if held is None or held.get("head") != line.get("head"):
+            return line
+        if held_rank is not None and rank > held_rank:
+            if held.get("tested_base") and not line.get("tested_base"):
+                return {**line, "tested_base": held["tested_base"]}
+        elif line.get("tested_base") and not held.get("tested_base"):
+            self.runs[line["id"]] = {**held, "tested_base": line["tested_base"]}
+        return line
 
     def folded_days(self) -> set[str]:
         """The days (`YYYY-MM-DD`) any machine has folded."""

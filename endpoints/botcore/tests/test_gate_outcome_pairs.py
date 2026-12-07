@@ -179,7 +179,9 @@ def _add_pr_run(  # noqa: PLR0913 - test helper for PR workflow runs
         }
     ]
     if log is not None:
-        bench.github.logs[job_id] = log
+        # the checkout's merge line: the base the run tested, which the collector reads (#4470)
+        checkout = f"2026-07-01T00:00:00.5000000Z HEAD is now at 0000000 Merge {head_sha} into "
+        bench.github.logs[job_id] = f"{checkout}{base_sha}\n{log}"
     return run_id
 
 
@@ -578,12 +580,15 @@ def test_all_ten_pair_labels_and_streak_attempts(bench: Bench) -> None:
 
     # 6. PR 17: base-moved (base SHA changed between failure and pass)
     h17a, h17b = sha(171), sha(172)
+    # each with a log, whose checkout names the base the run tested (#4470)
     _add_pr_run(
-        bench, pr=17, head_sha=h17a, base_sha=base1, conclusion="failure", created=day(3, minute=20)
-    )
+        bench, pr=17, head_sha=h17a, base_sha=base1, conclusion="failure",
+        created=day(3, minute=20), log="",
+    )  # fmt: skip
     _add_pr_run(
-        bench, pr=17, head_sha=h17b, base_sha=base2, conclusion="success", created=day(3, minute=30)
-    )
+        bench, pr=17, head_sha=h17b, base_sha=base2, conclusion="success",
+        created=day(3, minute=30), log="",
+    )  # fmt: skip
     bench.github.compares[(h17a, h17b)] = {
         "status": "ahead",
         "files": [{"filename": "packages/beds/src/rows.py", "status": "modified"}],

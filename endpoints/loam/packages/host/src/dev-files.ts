@@ -16,6 +16,7 @@ import { restrictAcls } from './acl.js';
 import { HostError } from './errors.js';
 import { bindServer } from './internal.js';
 import { accessFindings } from './secrets.js';
+import { devPortPickForTests } from './testing-only.js';
 
 export const DEV_FILE = 'dev.json';
 export const MAIL_FILE = 'mail.jsonl';
@@ -366,7 +367,11 @@ export async function bindFreeDevPort(
 	server: Server,
 	options: BindFreeDevPortOptions = {}
 ): Promise<number> {
-	const { exclude, localhost, pick = () => randomInt(DEV_PORT_MIN, DEV_PORT_MAX + 1) } = options;
+	const {
+		exclude,
+		localhost,
+		pick = devPortPickForTests() ?? (() => randomInt(DEV_PORT_MIN, DEV_PORT_MAX + 1)),
+	} = options;
 	const tried = new Set<number>();
 	for (
 		let attempt = 0;

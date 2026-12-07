@@ -36,7 +36,7 @@ from afd import CommandResult, error, success
 from botcore.commands.disk.lock import LockHeld, RunLock
 from botcore.commands.disk.settings import SettingsError
 from botcore.commands.disk.steps import run_blocking
-from botcore.commands.gate_outcome import fold, github, record
+from botcore.commands.gate_outcome import fold, github, head_paths, record
 from botcore.commands.gate_outcome import main as main_source
 from botcore.commands.gate_outcome.checks import Job, Known, read_known
 from botcore.commands.gate_outcome.github import GitHub, NotFound, Stop
@@ -44,16 +44,12 @@ from botcore.commands.gate_outcome.pairs import (
     collect_pairs,
     extract_ci_failing_tests,
     extract_runner_image_digest,
+    extract_tested_base,
     runner_digest,
-)
-from botcore.commands.gate_outcome.pairs_diff import (
-    GITHUB_COMPARE_FILE_CAP,
-    normalize_repo_path,
 )
 from botcore.commands.gate_outcome.pull_numbers import PullNumbers
 from botcore.commands.gate_outcome.record import (
     LOCK_FILE,
-    MAX_HEAD_PATHS,
     RULES,
     RUN_FACTS,
     Record,
@@ -65,7 +61,6 @@ from botcore.commands.gate_outcome.record import (
     publish,
     repo_folder,
     repo_parts,
-    repo_path_ok,
     save_state,
     shape_digest,
     stamp,
@@ -88,7 +83,10 @@ PAGE = 100
 # again: a run rerun later than this is seen by a rebuild only
 SETTLE = timedelta(days=2)
 FRESH = timedelta(hours=1)  # a span listed this recently is not listed again either
-NOT_RUN = ("action_required", "skipped")
+NOT_RUN = head_paths.NOT_RUN  # an attempt that ran no step
+# A failed job's log GitHub would not give is asked for again this long after (#4472): gh
+# before 2.104's flag refused logs with escape sequences, and a refusal is not an answer
+UNREADABLE_RETRY = timedelta(hours=6)
 REBUILD_KEYS = {"ci": "rebuild", "main": "main_rebuild"}  # where a source's rebuild is kept
 _QUEUE_BRANCH = re.compile(r"/pr-(\d+)-([0-9a-f]{40})$")
 _NAME_MAX = 300
@@ -331,6 +329,20 @@ def run_line(run: dict, at: str, attempt: int | None = None) -> dict | None:
     return checked(line)
 
 
+def keep_tested(line: dict, held: dict | None) -> dict:
+    """The line with the tested base the same attempt's line holds: it was read from the
+    attempt's log (#4470), which a run list never gives."""
+    if (
+        held is not None
+        and held.get("tested_base") is not None
+        and line.get("tested_base") is None
+        and held.get("id") == line["id"]
+        and held.get("head") == line.get("head")
+    ):
+        return {**line, "tested_base": held["tested_base"]}
+    return line
+
+
 def _same(line: dict, held: dict | None) -> bool:
     return (
         held is not None
@@ -476,10 +488,38 @@ class Collection:
         self.step = "lists"
         self.listed_now = 0  # spans listed whole by this collection
         self._log_cache: dict[int, tuple[str | None, str | None]] = {}
+        self._job_runs: dict[int, str] | None = None  # job id -> its attempt's run line id
         self.numbers = PullNumbers(gh, record)  # pull request numbers kept and found (#4186)
 
+    def _note_jobs(self, line: dict) -> None:
+        if self._job_runs is not None and line["kind"] == "steps":
+            # a steps line made before `job_ids` names its jobs in `failed_jobs` and `groups`
+            named = [
+                pair[1] for pair in (line.get("failed_jobs") or []) + (line.get("groups") or [])
+            ]
+            for job_id in [*(line.get("job_ids") or []), *named]:
+                if job_id is not None:
+                    self._job_runs[job_id] = f"run:{line['run']}:{line['attempt']}"
+
+    def note_tested_base(self, job_id: int, log_text: str) -> None:
+        """Keep on a pull request run's line the base its checkout printed in one of its jobs'
+        logs, the base it tested: the run API gives the base branch's tip when asked (#4470)."""
+        if self._job_runs is None:
+            self._job_runs = {}
+            for steps in self.record.steps.values():
+                self._note_jobs(steps)
+        held = self.record.runs.get(self._job_runs.get(job_id, ""))
+        if held is None or held["event"] != "pull_request" or held.get("tested_base"):
+            return
+        tested = extract_tested_base(log_text, held.get("head"))
+        if tested is not None:
+            line = checked({**held, "at": self._at(), "tested_base": tested})
+            if line is not None:
+                self._write([line])
+
     def get_job_log(self, job_id: int) -> tuple[str | None, str | None]:
-        """Fetch a CI job log at most once per collection, caching `(text, err_status)`."""
+        """Fetch a CI job log at most once per collection, caching `(text, err_status)`. A pull
+        request run's tested base is noted from it, whoever asked for it."""
         cached = self._log_cache.get(job_id)
         if cached is not None:
             return cached
@@ -490,6 +530,8 @@ class Collection:
         except github.LogUnreadable:
             result = (None, "unreadable")
         self._log_cache[job_id] = result
+        if result[0] is not None:
+            self.note_tested_base(job_id, result[0])
         return result
 
     def _at(self) -> str:
@@ -499,6 +541,7 @@ class Collection:
         append_lines(self.folder, lines)
         for line in lines:
             self.record.add(line, self.state["machine"])
+            self._note_jobs(line)
         self.added += len(lines)
 
     def _stale(self, line: dict | None) -> bool:
@@ -568,7 +611,7 @@ class Collection:
             if line is None:
                 continue
             held = self.record.runs.get(line["id"])
-            line = self.numbers.fill(line, run, held)
+            line = keep_tested(self.numbers.fill(line, run, held), held)
             if not _same(line, held):
                 fresh.append(line)
         self._write(fresh)
@@ -622,7 +665,8 @@ class Collection:
                 body = self.gh.get(f"actions/runs/{latest['run']}/attempts/{attempt}")
                 line = run_line(body, at, attempt)
                 if line is not None:
-                    line = self.numbers.fill(line, body, self.record.runs.get(identifier), latest)
+                    held = self.record.runs.get(identifier)
+                    line = keep_tested(self.numbers.fill(line, body, held, latest), held)
             except NotFound:
                 line = None
             if line is None:  # GitHub no longer has it
@@ -659,8 +703,15 @@ class Collection:
         )
 
     def jobs(self) -> None:
+        """Each attempt's jobs, those that did not pass first. The failed jobs' logs are read
+        between the two: a window holds thousands of passed attempts, and a collection that
+        read them all first never reached a failed job's test names (#4472)."""
         self.step = "jobs"
+        failed_read = False
         for run in self.steps_left():
+            if not failed_read and run["conclusion"] == "success":
+                self.failed_logs()
+                self.step, failed_read = "jobs", True
             held = self.record.steps.get(f"steps:{run['run']}:{run['attempt']}")
             try:
                 jobs = _read_jobs(self.gh, run)
@@ -682,6 +733,34 @@ class Collection:
             # A failed group step: its job's log, read once, now
             for job in self.groups_left(run, failed_only=True):
                 self._read_summary(run, *job)
+        if not failed_read:
+            self.failed_logs()
+            self.step = "jobs"
+
+    def failed_logs(self) -> None:
+        """The failed jobs' logs not yet read for their test names."""
+        self.step = "logs"
+        retries = self._log_retries()
+        cutoff = stamp(self.start - timedelta(days=1))
+        for key in [
+            key
+            for key, entry in retries.items()
+            if not isinstance(entry, dict) or str(entry.get("at")) < cutoff
+        ]:
+            retries.pop(key)  # a job long out of the window is not asked about again
+        for run, _place, job_id, job_name in self.failed_test_logs_left():
+            self._read_failed_job_tests(run, job_id, job_name)
+            tests = self.record.tests.get(f"tests:{run['run']}:{run['attempt']}")
+            ended = {entry[0]: entry[1] for entry in tests["jobs"]} if tests else {}
+            if ended.get(job_name) == "unreadable":
+                held = retries.get(str(job_id))
+                tries = held.get("tries") if isinstance(held, dict) else 0
+                retries[str(job_id)] = {
+                    "at": self._at(),
+                    "tries": (tries if type(tries) is int else 0) + 1,
+                }
+            else:
+                retries.pop(str(job_id), None)
 
     # ── Group steps' summaries ──────────────────────────────────────────────
 
@@ -803,8 +882,12 @@ class Collection:
                 self._write_job_tests(run, job_name, log_err, 0, [])
 
     def failed_test_logs_left(self) -> list[tuple[dict, int, int, str]]:
-        """Failed CI jobs in the window whose failing test names have not been extracted yet."""
+        """Failed CI jobs in the window whose failing test names have not been extracted yet,
+        newest first, then those whose log GitHub would not give, asked for again
+        `UNREADABLE_RETRY` after (#4472). A log GitHub no longer has is not asked for again."""
         left: list[tuple[dict, int, int, str]] = []
+        again: list[tuple[str, tuple[dict, int, int, str]]] = []  # (last asked, job)
+        retries = self._log_retries()
         for run in self.record.runs.values():
             if not (self.in_window(run) and run["status"] == "completed"):
                 continue
@@ -815,18 +898,46 @@ class Collection:
             if shape is None:
                 continue
             held = self.record.tests.get(f"tests:{run['run']}:{run['attempt']}")
-            done = {entry[0] for entry in held["jobs"]} if held and not self._stale(held) else set()
+            status = {entry[0]: entry[1] for entry in held["jobs"]} if held and not self._stale(
+                held
+            ) else {}  # fmt: skip
             for place, job_id in steps["failed_jobs"]:
                 if place >= len(shape["jobs"]):
                     continue
                 job_name = shape["jobs"][place][0]
-                if job_name not in done:
+                if job_name not in status:
                     left.append((run, place, job_id, job_name))
+                elif status[job_name] == "unreadable" and held is not None:
+                    asked = self._asked_at(retries.get(str(job_id)), held["at"])
+                    if asked is not None:
+                        again.append((asked, (run, place, job_id, job_name)))
         left.sort(
             key=lambda item: (item[0]["created"], item[0]["run"], item[0]["attempt"], item[1]),
             reverse=True,
         )
-        return left
+        again.sort(key=lambda item: item[0])  # the longest waiting first
+        return left + [item for _, item in again]
+
+    def _log_retries(self) -> dict:
+        """This machine's asks of failed jobs' logs GitHub would not give, by job id: when last
+        asked and how many times. Each wait doubles, so a log GitHub keeps refusing costs a
+        handful of requests in a week's window, not one every six hours (#4472)."""
+        kept = self.state.get("log_retries")
+        if not isinstance(kept, dict):
+            kept = self.state["log_retries"] = {}
+        return kept
+
+    def _asked_at(self, entry: object, written: str) -> str | None:
+        """When a job's unreadable log was last asked for, if another ask is due, else None. A
+        job this machine has not asked about goes by its tests line's time, once."""
+        if isinstance(entry, dict) and isinstance(entry.get("at"), str):
+            at, tries = entry["at"], entry.get("tries")
+            tries = tries if type(tries) is int and tries >= 1 else 1
+        else:
+            at, tries = written, 1
+        asked = parse_time(at)
+        wait = UNREADABLE_RETRY * 2 ** min(tries - 1, 6)
+        return at if asked is not None and self.now - asked >= wait else None
 
     def _read_failed_job_tests(self, run: dict, job_id: int, job_name: str) -> None:
         log_text, log_err = self.get_job_log(job_id)
@@ -858,160 +969,19 @@ class Collection:
         for run, job in summaries:
             if job[4]:
                 self._read_summary(run, *job)
-        for run, _place, job_id, job_name in self.failed_test_logs_left():
-            self._read_failed_job_tests(run, job_id, job_name)
+        self.failed_logs()
+        self.step = "logs"
         for run, job in summaries:
             if not job[4]:
                 self._read_summary(run, *job)
 
     def paths_left(self) -> list[tuple[str, str]]:
-        """Unique `(base, head)` pairs for completed change-triggered runs in the window whose
-        changed paths are not yet on record (or stale on rebuild), newest first."""
-        head_bases: dict[str, set[str]] = {}
-        for line in self.record.runs.values():
-            if line.get("head") and line.get("base"):
-                head_bases.setdefault(line["head"], set()).add(line["base"])
-        inferred_base = {
-            head: next(iter(bases)) for head, bases in head_bases.items() if len(bases) == 1
-        }
-        wanted: dict[tuple[str, str], str] = {}
-        for run in self.record.runs.values():
-            if not (
-                self.in_window(run)
-                and run["status"] == "completed"
-                and run["conclusion"] not in NOT_RUN
-                and run["event"] in ("pull_request", "merge_group")
-            ):
-                continue
-            head = run.get("head")
-            base = run.get("base") or (inferred_base.get(head) if head else None)
-            if not base or not head:
-                continue
-            identifier = f"paths:{base}:{head}"
-            held = self.record.paths.get(identifier)
-            if not self._stale(held):
-                continue
-            pair = (base, head)
-            created = run.get("created") or ""
-            if created > wanted.get(pair, ""):
-                wanted[pair] = created
-        return sorted(wanted, key=lambda pair: (wanted[pair], pair[1], pair[0]), reverse=True)
-
-    def _read_head_paths(self, base: str, head: str) -> None:  # noqa: C901, PLR0912 - status cases
-        identifier = f"paths:{base}:{head}"
-        held = self.record.paths.get(identifier)
-        at = self._at()
-        if base == head:
-            line = checked(
-                {
-                    "id": identifier,
-                    "kind": "paths",
-                    "v": RULES,
-                    "at": at,
-                    "base": base,
-                    "head": head,
-                    "status": "read",
-                    "files": [],
-                }
-            )
-            if line is not None:
-                self._write([line])
-            return
-        try:
-            body = self.gh.get(f"compare/{base}...{head}")
-        except NotFound:
-            if held is not None and held.get("status") == "read":
-                line = checked({**held, "at": at})
-            else:
-                line = checked(
-                    {
-                        "id": identifier,
-                        "kind": "paths",
-                        "v": RULES,
-                        "at": at,
-                        "base": base,
-                        "head": head,
-                        "status": "gone",
-                        "files": [],
-                    }
-                )
-            if line is not None:
-                self._write([line])
-            return
-        except github.SourceUnreadable as exc:
-            msg = str(exc)
-            if "answered 401 " in msg or "answered 403 " in msg:
-                raise
-            if held is not None and held.get("status") == "read":
-                line = checked({**held, "at": at})
-            else:
-                line = checked(
-                    {
-                        "id": identifier,
-                        "kind": "paths",
-                        "v": RULES,
-                        "at": at,
-                        "base": base,
-                        "head": head,
-                        "status": "unreadable",
-                        "files": [],
-                    }
-                )
-            if line is not None:
-                self._write([line])
-            return
-        raw_files = body.get("files")
-        if not isinstance(raw_files, list):
-            if held is not None and held.get("status") == "read":
-                line = checked({**held, "at": at})
-            else:
-                line = checked(
-                    {
-                        "id": identifier,
-                        "kind": "paths",
-                        "v": RULES,
-                        "at": at,
-                        "base": base,
-                        "head": head,
-                        "status": "unreadable",
-                        "files": [],
-                    }
-                )
-            if line is not None:
-                self._write([line])
-            return
-        seen: set[str] = set()
-        for item in raw_files:
-            if not isinstance(item, dict):
-                continue
-            for key in ("filename", "previous_filename"):
-                raw = item.get(key)
-                if isinstance(raw, str):
-                    norm = normalize_repo_path(raw)
-                    if repo_path_ok(norm):
-                        seen.add(norm)
-        ordered = sorted(seen)
-        truncated = len(raw_files) >= GITHUB_COMPARE_FILE_CAP or len(ordered) > MAX_HEAD_PATHS
-        payload: dict = {
-            "id": identifier,
-            "kind": "paths",
-            "v": RULES,
-            "at": at,
-            "base": base,
-            "head": head,
-            "status": "read",
-            "files": ordered[:MAX_HEAD_PATHS],
-        }
-        if truncated:
-            payload["truncated"] = True
-        line = checked(payload)
-        if line is not None:
-            self._write([line])
+        return head_paths.paths_left(self)
 
     def paths(self) -> None:
         self.step = "paths"
         for base, head in self.paths_left():
-            self._read_head_paths(base, head)
+            head_paths.read_head_paths(self, base, head)
 
     def reached(self) -> dict:
         window = (self.now - self.start).total_seconds()

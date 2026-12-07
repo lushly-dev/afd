@@ -191,7 +191,9 @@ def _add_ci_run(  # noqa: PLR0913 - recorded GitHub Actions run builder
     gh["attempts"][f"{run_id}:1"] = run
     gh["jobs"][f"{run_id}:1"] = [_job(job_id, job_name, step_name, conclusion, created, seconds)]
     if log is not None:
-        gh["logs"][str(job_id)] = log
+        # the checkout's merge line: the base the run tested, which the collector reads (#4470)
+        checkout = f"2026-03-01T00:00:01Z HEAD is now at 0000000 Merge {head} into {base}\n"
+        gh["logs"][str(job_id)] = checkout + log
 
 
 def _verify_run(  # noqa: PLR0913 - recorded verify-runs lines builder

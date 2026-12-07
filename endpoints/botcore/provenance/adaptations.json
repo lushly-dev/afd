@@ -4128,10 +4128,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "6e8511dcb9f49a68e8a371dcfcb0f18fef26f318d7461b3a41fd4856b64e8807",
+      "current_import_sha256": "8c60d4ade61c74018e1015e600370eb9a577ff132629a09e042d170939adac70",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Add gate-outcome-collect and gate-outcome-report (lushly-dev/afd#2481); Report gate outcomes by check: the checks known at the default branch's tip, a hook group step's commands from Lefthook's summary, verdict workflows left out of the totals, and scenarios 01 and 03 through the scenario runner (#2482); Add the main source of gate-outcome-collect and gate-outcome-report by area: fix commits and reverts on the default branch with their units, test paths, closed issues, Found-by lines and last-edit age; scenarios 02 and 03 through the scenario runner (#2483); Gate outcome collection in the hourly job, the record's fold at 180 days and the lower report limit (lushly-dev/afd#2484); Integrate #2547 main source with #2484 hourly collection and folding; gate-outcome-collect reads review findings, proofs, local verify runs and decision files; gate-outcome-report by class and by decision (lushly-dev/afd#3188); Harden gate_outcome free text on write and read, support where: local by check, and add resumable two-phase PR listing (#3324); Phase 3B CI failing tests, streak pairing, and pair labels (#3488); Fix Pass 1 & Pass 2 review findings on Phase 3B CI failing-test extraction, streak pairing, and diff classification (#3488); Fix Pass 3 review findings on Phase 3B (#3488); Add gate-outcome-replay, head-path collection, decision outcome tracking, and review fixes (#3491); Address Pass 3 & Pass 4 review findings for #3491; Address Pass 3 & Pass 4 review findings and extract replay_draft (#3491); Format botcore files with ruff format (#3491); Phase 4B (#3491): gate-outcome-replay and decision outcome tracking; gate-outcome-collect: retry a request that got no answer once, and split run-list spans until one page holds each so pages read are kept (#3948); gate-outcome-collect keeps and finds pull request run numbers (#4186)"
+      "import_reason": "Add gate-outcome-collect and gate-outcome-report (lushly-dev/afd#2481); Report gate outcomes by check: the checks known at the default branch's tip, a hook group step's commands from Lefthook's summary, verdict workflows left out of the totals, and scenarios 01 and 03 through the scenario runner (#2482); Add the main source of gate-outcome-collect and gate-outcome-report by area: fix commits and reverts on the default branch with their units, test paths, closed issues, Found-by lines and last-edit age; scenarios 02 and 03 through the scenario runner (#2483); Gate outcome collection in the hourly job, the record's fold at 180 days and the lower report limit (lushly-dev/afd#2484); Integrate #2547 main source with #2484 hourly collection and folding; gate-outcome-collect reads review findings, proofs, local verify runs and decision files; gate-outcome-report by class and by decision (lushly-dev/afd#3188); Harden gate_outcome free text on write and read, support where: local by check, and add resumable two-phase PR listing (#3324); Phase 3B CI failing tests, streak pairing, and pair labels (#3488); Fix Pass 1 & Pass 2 review findings on Phase 3B CI failing-test extraction, streak pairing, and diff classification (#3488); Fix Pass 3 review findings on Phase 3B (#3488); Add gate-outcome-replay, head-path collection, decision outcome tracking, and review fixes (#3491); Address Pass 3 & Pass 4 review findings for #3491; Address Pass 3 & Pass 4 review findings and extract replay_draft (#3491); Format botcore files with ruff format (#3491); Phase 4B (#3491): gate-outcome-replay and decision outcome tracking; gate-outcome-collect: retry a request that got no answer once, and split run-list spans until one page holds each so pages read are kept (#3948); gate-outcome-collect keeps and finds pull request run numbers (#4186); gate-outcome: a pull request run's tested base from its checkout, no superseded while a later run in the window is unread, failed-job logs before passed attempts and unreadable ones asked again; paths step moved to head_paths.py (#4470, #4471, #4472)"
     },
     {
       "path": "src/botcore/commands/gate_outcome/collect_evidence.py",
@@ -4200,6 +4200,17 @@
       "import_reason": "Add gate-outcome-collect and gate-outcome-report (lushly-dev/afd#2481); Report gate outcomes by check: the checks known at the default branch's tip, a hook group step's commands from Lefthook's summary, verdict workflows left out of the totals, and scenarios 01 and 03 through the scenario runner (#2482); Add the main source of gate-outcome-collect and gate-outcome-report by area: fix commits and reverts on the default branch with their units, test paths, closed issues, Found-by lines and last-edit age; scenarios 02 and 03 through the scenario runner (#2483); gate-outcome-collect reads review findings, proofs, local verify runs and decision files; gate-outcome-report by class and by decision (lushly-dev/afd#3188); gate-outcome-collect: retry a request that got no answer once, and split run-list spans until one page holds each so pages read are kept (#3948); gate-outcome: retry gh api with --allow-escape-sequences when gh 2.104+ refuses a job log"
     },
     {
+      "path": "src/botcore/commands/gate_outcome/head_paths.py",
+      "origin": "local-after-import",
+      "upstream_sha256": null,
+      "staged_sha256": null,
+      "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+      "current_import_sha256": "33fae52bb6384705a7b8076302b8c35dab896adcf582f8315b0a52673f374fa3",
+      "stage_classification": "not-in-staging",
+      "import_classification": "added-after-staging",
+      "import_reason": "gate-outcome: a pull request run's tested base from its checkout, no superseded while a later run in the window is unread, failed-job logs before passed attempts and unreadable ones asked again; paths step moved to head_paths.py (#4470, #4471, #4472)"
+    },
+    {
       "path": "src/botcore/commands/gate_outcome/hourly.py",
       "origin": "local-after-import",
       "upstream_sha256": null,
@@ -4227,10 +4238,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "8e7a60e0567f1791b2bc3e1353cb92688989e2c2766cc9934334fb370e9d7be1",
+      "current_import_sha256": "622f0d49b6b06f23461058c46087c6fca69690d624b55caeb1121e28d1e90f27",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Phase 3B CI failing tests, streak pairing, and pair labels (#3488); Fix Pass 1 & Pass 2 review findings on Phase 3B CI failing-test extraction, streak pairing, and diff classification (#3488); Split schema/log hygiene into pairs_schema.py and fix Pass 1 & Pass 2 review findings (#3488); Fix Pass 3 review findings on Phase 3B (#3488); Fix Pass 4 review findings on Phase 3B (#3488); Say the gate outcome collection is working while it reads its record and builds pairs (#4199); gate-outcome: answer local pairing ancestry from one history walk, so the hourly step finishes"
+      "import_reason": "Phase 3B CI failing tests, streak pairing, and pair labels (#3488); Fix Pass 1 & Pass 2 review findings on Phase 3B CI failing-test extraction, streak pairing, and diff classification (#3488); Split schema/log hygiene into pairs_schema.py and fix Pass 1 & Pass 2 review findings (#3488); Fix Pass 3 review findings on Phase 3B (#3488); Fix Pass 4 review findings on Phase 3B (#3488); Say the gate outcome collection is working while it reads its record and builds pairs (#4199); gate-outcome: answer local pairing ancestry from one history walk, so the hourly step finishes; gate-outcome: a pull request run's tested base from its checkout, no superseded while a later run in the window is unread, failed-job logs before passed attempts and unreadable ones asked again; paths step moved to head_paths.py (#4470, #4471, #4472)"
     },
     {
       "path": "src/botcore/commands/gate_outcome/pairs_diff.py",
@@ -4249,10 +4260,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "7ab211b3670f0b6bbf1401f15409a4dc2ef7ec2babb79d7d8e14a633ea985aa7",
+      "current_import_sha256": "3185a36e18030a3dcf8b797fd94b210ee9400314698a869a800cc0126a47823e",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Split schema/log hygiene into pairs_schema.py and fix Pass 1 & Pass 2 review findings (#3488); Fix Pass 3 review findings on Phase 3B (#3488); Phase 3C (#3489): report check failure labels, catches, findings_passed, review comparison, and Scenarios 06 & 10; Phase 3C (#3489): report check failure labels, catches, findings_passed, review comparison, Pass 1/2 review fixes, and Scenarios 06 & 10"
+      "import_reason": "Split schema/log hygiene into pairs_schema.py and fix Pass 1 & Pass 2 review findings (#3488); Fix Pass 3 review findings on Phase 3B (#3488); Phase 3C (#3489): report check failure labels, catches, findings_passed, review comparison, and Scenarios 06 & 10; Phase 3C (#3489): report check failure labels, catches, findings_passed, review comparison, Pass 1/2 review fixes, and Scenarios 06 & 10; gate-outcome: a pull request run's tested base from its checkout, no superseded while a later run in the window is unread, failed-job logs before passed attempts and unreadable ones asked again; paths step moved to head_paths.py (#4470, #4471, #4472)"
     },
     {
       "path": "src/botcore/commands/gate_outcome/pull_numbers.py",
@@ -4271,10 +4282,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "80e99e22bd1a3a16e0dbeca44b91cf05ee1ee3a471fb75ad3779586a5496725e",
+      "current_import_sha256": "2181c066b3182186d54e41d6952d8230870b6f01e6e1d32d6929a447547e7620",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Add gate-outcome-collect and gate-outcome-report (lushly-dev/afd#2481); Report gate outcomes by check: the checks known at the default branch's tip, a hook group step's commands from Lefthook's summary, verdict workflows left out of the totals, and scenarios 01 and 03 through the scenario runner (#2482); Add the main source of gate-outcome-collect and gate-outcome-report by area: fix commits and reverts on the default branch with their units, test paths, closed issues, Found-by lines and last-edit age; scenarios 02 and 03 through the scenario runner (#2483); Gate outcome collection in the hourly job, the record's fold at 180 days and the lower report limit (lushly-dev/afd#2484); Integrate #2547 main source with #2484 hourly collection and folding; Count fix commits in every touched unit and separate records from source (#2551); Resolve #2568 merge conflict in record.py and docs.py; gate-outcome-collect reads review findings, proofs, local verify runs and decision files; gate-outcome-report by class and by decision (lushly-dev/afd#3188); Phase 3B CI failing tests, streak pairing, and pair labels (#3488); Fix Pass 1 & Pass 2 review findings on Phase 3B CI failing-test extraction, streak pairing, and diff classification (#3488); Add two-period comparison, work mix, authoring-model attribution, and per-check catches_per_100_changes (#3493); Add gate-outcome-replay, head-path collection, decision outcome tracking, and review fixes (#3491); Address Pass 3 & Pass 4 review findings for #3491; Address Pass 3 & Pass 4 review findings and extract replay_draft (#3491); Format botcore files with ruff format (#3491); Phase 4B (#3491): gate-outcome-replay and decision outcome tracking; lushly-dev/afd#3665: read a proof's timed-out result, a check stopped at prove's step time limit; gate-outcome-collect keeps and finds pull request run numbers (#4186); Say the gate outcome collection is working while it reads its record and builds pairs (#4199)"
+      "import_reason": "Add gate-outcome-collect and gate-outcome-report (lushly-dev/afd#2481); Report gate outcomes by check: the checks known at the default branch's tip, a hook group step's commands from Lefthook's summary, verdict workflows left out of the totals, and scenarios 01 and 03 through the scenario runner (#2482); Add the main source of gate-outcome-collect and gate-outcome-report by area: fix commits and reverts on the default branch with their units, test paths, closed issues, Found-by lines and last-edit age; scenarios 02 and 03 through the scenario runner (#2483); Gate outcome collection in the hourly job, the record's fold at 180 days and the lower report limit (lushly-dev/afd#2484); Integrate #2547 main source with #2484 hourly collection and folding; Count fix commits in every touched unit and separate records from source (#2551); Resolve #2568 merge conflict in record.py and docs.py; gate-outcome-collect reads review findings, proofs, local verify runs and decision files; gate-outcome-report by class and by decision (lushly-dev/afd#3188); Phase 3B CI failing tests, streak pairing, and pair labels (#3488); Fix Pass 1 & Pass 2 review findings on Phase 3B CI failing-test extraction, streak pairing, and diff classification (#3488); Add two-period comparison, work mix, authoring-model attribution, and per-check catches_per_100_changes (#3493); Add gate-outcome-replay, head-path collection, decision outcome tracking, and review fixes (#3491); Address Pass 3 & Pass 4 review findings for #3491; Address Pass 3 & Pass 4 review findings and extract replay_draft (#3491); Format botcore files with ruff format (#3491); Phase 4B (#3491): gate-outcome-replay and decision outcome tracking; lushly-dev/afd#3665: read a proof's timed-out result, a check stopped at prove's step time limit; gate-outcome-collect keeps and finds pull request run numbers (#4186); Say the gate outcome collection is working while it reads its record and builds pairs (#4199); gate-outcome: a pull request run's tested base from its checkout, no superseded while a later run in the window is unread, failed-job logs before passed attempts and unreadable ones asked again; paths step moved to head_paths.py (#4470, #4471, #4472)"
     },
     {
       "path": "src/botcore/commands/gate_outcome/replay.py",
@@ -8335,10 +8346,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "d662978b5ac821b5837d01d5f2a51f460e240e2c0d397d52464331d91e7e121a",
+      "current_import_sha256": "c66eeddd8d517882b16707651cd0e000edd184ce5f56a2dfb6cb3b3ccd78dc2a",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Phase 3C (#3489): report check failure labels, catches, findings_passed, review comparison, and Scenarios 06 & 10; Phase 3C (#3489): report check failure labels, catches, findings_passed, review comparison, Pass 1/2 review fixes, and Scenarios 06 & 10; Phase 3C (#3489): apply ruff format"
+      "import_reason": "Phase 3C (#3489): report check failure labels, catches, findings_passed, review comparison, and Scenarios 06 & 10; Phase 3C (#3489): report check failure labels, catches, findings_passed, review comparison, Pass 1/2 review fixes, and Scenarios 06 & 10; Phase 3C (#3489): apply ruff format; gate-outcome: a pull request run's tested base from its checkout, no superseded while a later run in the window is unread, failed-job logs before passed attempts and unreadable ones asked again; paths step moved to head_paths.py (#4470, #4471, #4472)"
     },
     {
       "path": "tests/scenarios/gate_outcome/world_replay.py",
@@ -8346,10 +8357,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "5a1f2c87cba4a99d710cb165f3d9a1d60f27b1891fccc2c2ff2c2151d9439a53",
+      "current_import_sha256": "08aff57670c0c3f23e6a16765dfc5bb523cb71d229ec3c818fe98eed8cedc2cd",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Add gate-outcome-replay, head-path collection, decision outcome tracking, and review fixes (#3491); Address Pass 3 & Pass 4 review findings for #3491; Address Pass 3 & Pass 4 review findings and extract replay_draft (#3491); Format botcore files with ruff format (#3491); Phase 4B (#3491): gate-outcome-replay and decision outcome tracking"
+      "import_reason": "Add gate-outcome-replay, head-path collection, decision outcome tracking, and review fixes (#3491); Address Pass 3 & Pass 4 review findings for #3491; Address Pass 3 & Pass 4 review findings and extract replay_draft (#3491); Format botcore files with ruff format (#3491); Phase 4B (#3491): gate-outcome-replay and decision outcome tracking; gate-outcome: a pull request run's tested base from its checkout, no superseded while a later run in the window is unread, failed-job logs before passed attempts and unreadable ones asked again; paths step moved to head_paths.py (#4470, #4471, #4472)"
     },
     {
       "path": "tests/test_afd_aliases.py",
@@ -8697,6 +8708,17 @@
       "import_reason": "Report gate outcomes by check: the checks known at the default branch's tip, a hook group step's commands from Lefthook's summary, verdict workflows left out of the totals, and scenarios 01 and 03 through the scenario runner (#2482); Harden gate_outcome free text on write and read, support where: local by check, and add resumable two-phase PR listing (#3324)"
     },
     {
+      "path": "tests/test_gate_outcome_collect_sweep.py",
+      "origin": "local-after-import",
+      "upstream_sha256": null,
+      "staged_sha256": null,
+      "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+      "current_import_sha256": "e1ef5a4f7f0b67e28be3ecdd2f735af0e2a5f243257130b1038961a25a9d6bbd",
+      "stage_classification": "not-in-staging",
+      "import_classification": "added-after-staging",
+      "import_reason": "gate-outcome: a pull request run's tested base from its checkout, no superseded while a later run in the window is unread, failed-job logs before passed attempts and unreadable ones asked again; paths step moved to head_paths.py (#4470, #4471, #4472)"
+    },
+    {
       "path": "tests/test_gate_outcome_compare.py",
       "origin": "local-after-import",
       "upstream_sha256": null,
@@ -8779,10 +8801,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "4182fecffe8d5dfb3f56033a69f29c980f1409e3cd3d92e315eea30bf102caa6",
+      "current_import_sha256": "710e74456287d4b9757b661728613f0cf8dc5d4a56998620a0b06e8020fef075",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Phase 3B CI failing tests, streak pairing, and pair labels (#3488); Fix Pass 1 & Pass 2 review findings on Phase 3B CI failing-test extraction, streak pairing, and diff classification (#3488); gate-outcome-collect keeps and finds pull request run numbers (#4186); Say the gate outcome collection is working while it reads its record and builds pairs (#4199); Say the gate outcome collection is working while it reads its record, builds pairs and folds (#4199)"
+      "import_reason": "Phase 3B CI failing tests, streak pairing, and pair labels (#3488); Fix Pass 1 & Pass 2 review findings on Phase 3B CI failing-test extraction, streak pairing, and diff classification (#3488); gate-outcome-collect keeps and finds pull request run numbers (#4186); Say the gate outcome collection is working while it reads its record and builds pairs (#4199); Say the gate outcome collection is working while it reads its record, builds pairs and folds (#4199); gate-outcome: a pull request run's tested base from its checkout, no superseded while a later run in the window is unread, failed-job logs before passed attempts and unreadable ones asked again; paths step moved to head_paths.py (#4470, #4471, #4472)"
     },
     {
       "path": "tests/test_gate_outcome_pairs_ancestry.py",
