@@ -655,6 +655,167 @@ async fn a_forced_destroy_ends_its_run_and_wakes_its_waiter() {
 }
 
 #[tokio::test]
+async fn a_pass_whose_last_stop_was_not_confirmed_says_so_and_copies_nothing() {
+    // #4276: the verdict stands, but the machine is held and no output was copied, so a lane
+    // that needs one (the verify record) can tell why.
+    let seeded = seeded();
+    let id = machine(&seeded, "fix/held").await;
+    let mut input = validate(PASSES, &id);
+    input["outputs"] = json!([{ "name": "report", "path": "report.txt" }]);
+    let started = ok(&seeded.host, "run-start", input).await;
+    let run = started["run"]["id"].clone();
+    // Every stop is refused from here, the run's last one included.
+    seeded
+        .runtime
+        .fail_stops(Some("the engine refused the restart"));
+    seeded.runtime.release_steps();
+    let waited = ok(
+        &seeded.host,
+        "run-wait",
+        json!({ "id": run, "timeoutMs": 10_000 }),
+    )
+    .await;
+    let ended = &waited["run"];
+    assert_eq!(ended["state"], "passed", "{ended}");
+    assert!(ended.get("fault").is_none(), "{ended}");
+    assert_eq!(ended["stopUnconfirmed"], true, "{ended}");
+    assert_eq!(ended["outputs"][0]["omitted"], "not-collected", "{ended}");
+    let got = ok(&seeded.host, "run-get", json!({ "id": run })).await;
+    assert_eq!(got["run"]["stopUnconfirmed"], true, "{got}");
+    let held = ok(&seeded.host, "machine-get", json!({ "id": id })).await;
+    assert_eq!(held["machine"]["held"], true, "{held}");
+    seeded.runtime.fail_stops(None);
+
+    // A pass whose stop took says nothing of it.
+    let other = machine(&seeded, "fix/quiet").await;
+    let passed = run_to_end(&seeded, validate(PASSES, &other)).await;
+    assert_eq!(passed["state"], "passed", "{passed}");
+    assert!(passed.get("stopUnconfirmed").is_none(), "{passed}");
+}
+
+#[tokio::test]
+async fn waits_leave_run_settle_a_compiled_call_turn() {
+    // Two turns: one wait may hold one, and the other is left for run-settle and other calls.
+    let mut fixture = fixture::load("fixtures/host.json", None);
+    fixture["umbel"] = json!("[limits]\ncompiled_calls = 2\n");
+    let seeded = fixture::seed(&fixture);
+    let busy = |result: &CommandResult<Value>| {
+        result
+            .warnings
+            .iter()
+            .flatten()
+            .any(|warning| warning.code == loam_os_host::WAITS_BUSY)
+    };
+    let id = machine(&seeded, "fix/slow").await;
+    // The step waits to be let go, so the run is running until the test says.
+    let started = ok(&seeded.host, "run-start", validate(PASSES, &id)).await;
+    let run = started["run"]["id"].clone();
+
+    // The first wait: called again until it is the one that waits, whichever call got the
+    // place first on a loaded machine.
+    let first = {
+        let host = Arc::clone(&seeded.host);
+        let run = run.clone();
+        tokio::spawn(async move {
+            loop {
+                let waited = call_as(
+                    &host,
+                    "runs",
+                    "run-wait",
+                    json!({ "id": run, "timeoutMs": 15_000 }),
+                )
+                .await;
+                if !waited
+                    .warnings
+                    .iter()
+                    .flatten()
+                    .any(|warning| warning.code == loam_os_host::WAITS_BUSY)
+                {
+                    return waited;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+    };
+    // Once it waits, another wait would take the last turn: it answers at once, the run as it
+    // stands. Without the bound this never comes, since every probe gets a turn and waits.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let refused = loop {
+        let probe = call(
+            &seeded.host,
+            "run-wait",
+            // Long enough that the probe reaches the bound before its own time is up: a refused
+            // probe answers at once, whatever it asked for.
+            json!({ "id": run, "timeoutMs": 1_000 }),
+        )
+        .await;
+        assert!(probe.success, "{probe:?}");
+        if busy(&probe) {
+            break probe;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no wait was refused: every wait took a turn"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let warning = refused
+        .warnings
+        .iter()
+        .flatten()
+        .find(|warning| warning.code == loam_os_host::WAITS_BUSY)
+        .expect("the refusal says why");
+    let details = warning
+        .details
+        .as_ref()
+        .expect("the refusal says when to call again");
+    assert_eq!(details["waiting"], 1, "{details:?}");
+    // The pause the README and the cell brief name.
+    assert_eq!(details["retryAfterMs"], 2_000, "{details:?}");
+    let data = refused.data.unwrap();
+    assert_eq!(data["waitExpired"], true, "{data}");
+    assert_eq!(data["run"]["state"], "running");
+
+    // The step ends: the supervisor's run-settle gets the turn the waits left while the first
+    // still waits, and the first wait sees the end well before its 15 s.
+    let began = std::time::Instant::now();
+    seeded.runtime.release_steps();
+    let first = first.await.unwrap();
+    assert!(first.success, "{first:?}");
+    let first = first.data.unwrap();
+    assert_eq!(first["waitExpired"], false, "{first}");
+    assert_eq!(first["run"]["state"], "passed", "{first}");
+    assert!(
+        began.elapsed() < Duration::from_secs(10),
+        "the settle waited for a wait to give its turn back: {:?}",
+        began.elapsed()
+    );
+
+    // Its place is given back: a wait on another running run (one whose step hangs) waits
+    // again.
+    let other = machine(&seeded, "fix/other").await;
+    let next = ok(
+        &seeded.host,
+        "run-start",
+        validate("9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d", &other),
+    )
+    .await;
+    let next = next["run"]["id"].clone();
+    let waited = call(
+        &seeded.host,
+        "run-wait",
+        json!({ "id": next, "timeoutMs": 300 }),
+    )
+    .await;
+    assert!(waited.success, "{waited:?}");
+    assert!(!busy(&waited), "the first wait kept its place: {waited:?}");
+    let waited = waited.data.unwrap();
+    assert_eq!(waited["waitExpired"], true, "{waited}");
+    assert_eq!(waited["run"]["state"], "running", "{waited}");
+    ok(&seeded.host, "run-stop", json!({ "id": next })).await;
+}
+
+#[tokio::test]
 async fn a_process_without_a_supervisor_starts_no_run() {
     let fixture = fixture::load("fixtures/host.json", None);
     // As an embedder's process may build the plugin: no supervision.

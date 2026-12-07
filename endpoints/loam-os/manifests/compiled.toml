@@ -152,7 +152,7 @@ examples = [{ title = "Read a run", input = { id = "r-0123456789" } }]
 
 [[commands]]
 name = "run-wait"
-description = "Wait for a run to end, at most timeoutMs (and at most 20000 in one call), then return it as run-get does, with waitExpired true when it had not ended. Call again to wait longer."
+description = "Wait for a run to end, at most timeoutMs (and at most 20000 in one call), then return it as run-get does, with waitExpired true when it had not ended. Call again to wait longer. When as many waits as the host allows are already waiting, it answers at once with a WAITS_BUSY warning; call again after its retryAfterMs."
 effects = ["inspect"]
 input_schema = "schemas/run-wait.input.json"
 category = "run"

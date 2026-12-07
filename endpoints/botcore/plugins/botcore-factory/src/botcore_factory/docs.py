@@ -128,10 +128,15 @@ its launcher named none; `lane_start`), `gate-change-held` (an
 `area:factory` or improvement branch stopped checking something, or a repair after a failing
 check edits `gate_paths` by the lane's own check, held for the owner with `holdReason`
 `gate-change`; answered by `measure_approve`, `lane_enqueue` once clean,
-`lane_drop`, or `event_resolve`) and `flaky` (a validation's `validate` named suites that passed
+`lane_drop`, or `event_resolve`), `flaky` (a validation's `validate` named suites that passed
 only on their single retry, passed or not: `steps` names them, `detail` the head, with
-`logPath`; answered only by `event_resolve`, once the flake is tracked). Any open event can be
-answered with `event_resolve(id, note)`.
+`logPath`; answered only by `event_resolve`, once the flake is tracked) and `machine-held` (a
+`validate_in = "machine"` run passed but Loam OS did not confirm its final stop, so it copied
+no verify record, and the lane's destroy of the held machine, named by `machineId` and
+`machineRun`, could not confirm the container gone, or failed: one machine per branch, so the lane
+requeues the branch (`rerun` `stop-unconfirmed`, not counted as a host fault) and pauses until the
+operator's `machine-destroy` and `lane_resume`; answered only by `event_resolve`).
+Any open event can be answered with `event_resolve(id, note)`.
 `openEvents` in `lane_status` lists what is open.
 
 ## The lane
@@ -243,7 +248,8 @@ without pushing.
 A cell repairing an ejected branch whose failure does not reproduce on the host may repeat the
 failed run itself through the `loam-os` CLI (`run-get` on the ejection's `machineRun`,
 `machine-create`, `run-start` with `install` before the failing test/suite, looping `run-wait` at
-20 s per call until `waitExpired` is `false`, `run-log`, `machine-destroy`). In M1 the host cannot
+20 s per call until `waitExpired` is `false`, pausing a `WAITS_BUSY` warning's `retryAfterMs`
+first, `run-log`, `machine-destroy`). In M1 the host cannot
 distinguish a cell from the lane, and mixed-policy runs on one repository are mutually exclusive
 (`POLICY_CONFLICT`), so `lane_start` enforces `capacity.machines.max >= lane.slots + 1` (keeping
 one seat for a cell, using `sizes.cell` on the 16 GB Colima lane host) and the cell's brief limits

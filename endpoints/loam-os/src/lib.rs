@@ -50,7 +50,7 @@ use config::Config;
 pub use disk::DEFAULT_DISK_WAIT;
 pub use inspect::BUSIEST;
 use records::{FileRecords, Records};
-pub use runs::{RUN_WAIT_MAX_MS, TAIL_LINES};
+pub use runs::{RUN_WAIT_MAX_MS, TAIL_LINES, WAITS_BUSY};
 use runtime::{CliRuntime, Runtime};
 use source::{GitMirror, Source};
 use supervisor::{Dirs, Supervision};
@@ -164,6 +164,9 @@ pub struct LoamOs {
     prune_memory: Arc<Mutex<std::collections::BTreeMap<String, prune::PruneMemory>>>,
     /// Machine ids to draw before any random one, for a test that needs a known id.
     drawn: Arc<Mutex<std::collections::VecDeque<String>>>,
+    /// How many `run-wait` calls may wait at once: one fewer than the workspace's
+    /// `limits.compiled_calls`, set by [`install`].
+    waits: runs::WaitTurns,
 }
 
 impl std::fmt::Debug for LoamOs {
@@ -386,6 +389,9 @@ pub fn install(builder: HostBuilder, plugin: LoamOs, policies: JournalPolicies) 
     if plugin.state.is_none() {
         plugin.state = Some(builder.workspace().state_dir());
     }
+    // A wait holds a compiled-call turn while it waits, so waits never take every turn.
+    plugin.waits =
+        runs::WaitTurns::leaving_one_of(builder.workspace().call_limits().compiled_calls);
     let builder = if enabled(&builder) {
         plugin.journal = Some(policies.health());
         builder.with_journal_policies(policies)
@@ -523,6 +529,7 @@ impl Plugin for LoamOs {
                 dirs: self.state.as_deref().map(Dirs::in_state),
                 lock: &self.machines,
                 host: &host,
+                waits: &self.waits,
             };
             return match name {
                 "run-start" => runs.start(input, cx),

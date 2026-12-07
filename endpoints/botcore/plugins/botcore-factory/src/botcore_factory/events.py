@@ -26,6 +26,8 @@ EVENT_FIELDS = (
     "change",
     "branch",
     "machine",
+    "machineId",
+    "machineRun",
     "reason",
     "detail",
     "lines",
