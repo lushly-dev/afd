@@ -595,6 +595,16 @@ built here because the proof needs it, and phase 3 wires CI's runs to it.
   ([run](https://github.com/lushly-dev/afd/actions/runs/46547882929)) and a block that does not
   parse ([run](https://github.com/lushly-dev/afd/actions/runs/46547991271)) both fail the step,
   and a valid block passes it ([run](https://github.com/lushly-dev/afd/actions/runs/46548073546)).
+- A review too long for one body (#4497; F7k's 142,991-character block): `render --parts <dir>`
+  writes a header-only block, with `"parts": N` and a SHA-256 `digest` of the findings' lines that
+  binds the parts to it, and N `afd-findings-part` parts the author posts as comments.
+  `check-body` takes them as `--part-file`s, and `--pull-request` and `--merge-group` read only
+  the author's comments; Botcore's `reviews` source joins them the same way, reading each
+  pull request's comments whole in one collection, with no cost estimated ahead, and keeping only
+  the number, merge time and tried reads of those left, which take turns with the listing to go
+  first (`parts-failed` at the third read that records nothing). The
+  lane's `body_check` is unchanged and still refuses a parts header: the lane posting the parts
+  is #4506.
 
 - The collector reading findings, proofs and decisions, and the report by class (#3188): merged
   in #3349; three points left for #3324. `gate-outcome-collect`'s `reviews` and `runs` sources and `gate-outcome-report --by

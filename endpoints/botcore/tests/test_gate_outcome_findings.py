@@ -7,6 +7,7 @@ The jobs themselves (scenarios 04, 05 and 11) run in test_gate_outcome_scenarios
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
@@ -16,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from botcore.commands.gate_outcome import block, decisions, evidence, record, reviews, runs
+from botcore.commands.gate_outcome import block, decisions, evidence, github, record, reviews, runs
 from botcore.commands.gate_outcome.evidence_read import read_evidence, verify_checks
 from botcore.commands.gate_outcome.record import Record
 from botcore.commands.gate_outcome.report_classes import Scope, by_class
@@ -1471,3 +1472,866 @@ def test_has_check_rejects_dynamic_matrix_and_step_wildcard_injection(tmp_path: 
     assert evidence.resolve_proof_check(injected_step, known, seen) == evidence.digest_text(
         injected_step
     )
+
+
+# ── A long review in parts (lushly-dev/afd#4497) ───────────────────────────
+
+
+def part(k: int, of: int, findings: list[dict], opening: str = "```afd-findings-part") -> str:
+    head = {"format": "afd-findings-part", "version": 1, "part": k, "of": of}
+    return "\n".join([opening, *(json.dumps(line) for line in [head, *findings]), "```"])
+
+
+def bound(findings: list[dict]) -> str:
+    """A parts header's digest of these findings' lines, as `part` writes them."""
+    lines = "\n".join(json.dumps(line) for line in findings)
+    return "sha256:" + hashlib.sha256(lines.encode("utf-8")).hexdigest()
+
+
+TWO = [one("1"), one("2")]
+PARTED = fenced([header(TWO, parts=2, digest=bound(TWO))])
+GOOD = [part(1, 2, TWO[:1]), part(2, 2, TWO[1:])]
+PARTS: dict[str, tuple[str, list[str], str | None]] = {
+    # name: (body, the author's comments, oldest first, the problem; None for a read)
+    "two parts": (PARTED, GOOD, None),
+    "two parts and chatter, out of order": (PARTED, ["Thanks.", GOOD[1], "LGTM", GOOD[0]], None),
+    "one part with a blank line": (
+        fenced([header(TWO, parts=1, digest=bound(TWO))]),
+        [part(1, 1, TWO).replace("\n```", "\n\u2028\n```")],
+        None,
+    ),  # fmt: skip
+    "no comments": (PARTED, [], "part-missing"),
+    "a part missing": (PARTED, GOOD[:1], "part-missing"),
+    "a part twice": (PARTED, [*GOOD, GOOD[1]], "part-twice"),
+    "another render's part": (PARTED, [GOOD[0], part(2, 3, TWO[1:])], "part-count"),
+    "a part with prose": (PARTED, [GOOD[0], "Part two:\n" + GOOD[1]], "part-unreadable"),
+    "a loose part": (
+        PARTED,
+        [GOOD[0], part(2, 2, TWO[1:], "~~~afd-findings-part")],
+        "part-unreadable",
+    ),
+    "a part past its of": (PARTED, [GOOD[0], part(3, 2, TWO[1:])], "part-unreadable"),
+    "a part of version 2": (
+        PARTED,
+        [GOOD[0], GOOD[1].replace('"version": 1', '"version": 2')],
+        "part-unreadable",
+    ),  # fmt: skip
+    "a part header not JSON": (
+        PARTED,
+        [GOOD[0], "```afd-findings-part\n{nope\n```"],
+        "part-unreadable",
+    ),  # fmt: skip
+    "two blocks in a comment": (PARTED, [GOOD[0] + "\n" + GOOD[1]], "part-unreadable"),
+    "an id in both parts": (
+        fenced([header(TWO, parts=2, digest=bound([TWO[0], TWO[0]]))]),
+        [GOOD[0], part(2, 2, TWO[:1])],
+        "finding",
+    ),
+    "counts the parts disagree with": (
+        fenced([header(TWO[:1], parts=2, digest=bound(TWO))]),
+        GOOD,
+        "counts",
+    ),
+    "findings beside parts": (
+        fenced([header(TWO, parts=2, digest=bound(TWO)), one("1")]),
+        GOOD,
+        "header",
+    ),
+    "parts of 0": (fenced([header(TWO, parts=0, digest=bound(TWO))]), GOOD, "header"),
+    "finding 1: a part edited after render": (
+        PARTED,
+        [GOOD[0], part(2, 2, [one("2", decision="deferred", issue=5)])],
+        "part-digest",
+    ),
+    "finding 1: a header with parts and no digest": (
+        fenced([header(TWO, parts=2)]),
+        GOOD,
+        "header",
+    ),
+    "finding 1: a digest that is not one": (
+        fenced([header(TWO, parts=2, digest=bound(TWO).replace("sha256:", "md5:"))]),
+        GOOD,
+        "header",
+    ),
+    "finding 1: a digest without parts": (
+        fenced([header(TWO, digest=bound(TWO)), *TWO]),
+        [],
+        "header",
+    ),
+    "finding 8: a part closed with four backticks": (
+        PARTED,
+        [GOOD[0], GOOD[1][: -len("```")] + "````"],
+        "part-unreadable",
+    ),
+    "finding 8: an empty part block": (
+        PARTED,
+        [GOOD[0], "```afd-findings-part\n\n```"],
+        "part-unreadable",
+    ),
+    "finding 8: a part header of another format": (
+        PARTED,
+        [GOOD[0], GOOD[1].replace('"format": "afd-findings-part"', '"format": "afd-findings"')],
+        "part-unreadable",
+    ),
+}
+
+
+def node_check_parts(cases: dict[str, tuple[str, list[str], str | None]]) -> dict[str, dict]:
+    """findings-parts.mjs's `checkBodyParts` answer for each body with its comments."""
+    script = (
+        "import { checkBodyParts } from './scripts/findings-parts.mjs';"
+        "let t='';process.stdin.on('data',d=>t+=d).on('end',()=>{"
+        "const b=JSON.parse(t);const o={};for(const k in b)o[k]=checkBodyParts(b[k][0],"
+        "b[k][1].map((text,i)=>({name:'comment '+i,text})),{comments:true});"
+        "process.stdout.write(JSON.stringify(o));});"
+    )
+    done = subprocess.run(  # noqa: S603 - an argument list, no shell
+        [shutil.which("node") or "node", "--input-type=module", "-e", script],
+        cwd=ROOT, input=json.dumps(cases), capture_output=True, text=True, check=True,
+        timeout=60,
+    )  # fmt: skip
+    return json.loads(done.stdout)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs Node for findings.mjs")
+def test_a_review_in_parts_reads_as_findings_mjs_reads_it() -> None:
+    answers = node_check_parts(PARTS)
+    for name, (text, comments, problem) in PARTS.items():
+        read = block.read_body(text, lambda comments=comments: comments)
+        assert (read.status, read.why) == (
+            ("reviewed", None) if problem is None else ("unreadable", problem)
+        ), name
+        assert answers[name]["ok"] is (problem is None), (name, answers[name])
+
+
+def test_a_review_in_parts_keeps_the_record_a_single_block_would() -> None:
+    whole = block.read_body(fenced([header(TWO), *TWO]))
+    joined = block.read_body(PARTED, lambda: GOOD)
+    assert (joined.passes, joined.findings) == (whole.passes, whole.findings)
+    assert joined.digest is not None and joined.digest != whole.digest  # the parts header differs
+    # The record's digest is the body's block's, the header alone, which binds the parts.
+    assert block.read_body(PARTED).digest == joined.digest
+    asked: list[int] = []
+    plain = block.read_body(BODIES["one"], lambda: asked.append(1) or [])  # type: ignore[func-returns-value]
+    assert plain.status == "reviewed" and asked == []  # no parts, no comments read
+    assert block.read_body(PARTED).why == "parts-unread"
+    for problem in ("parts-unread", "part-missing", "part-twice", "part-count", "part-unreadable",
+                    "part-digest", "parts-failed"):  # fmt: skip
+        assert problem in evidence.BLOCK_PROBLEMS
+    assert "parts-too-costly" not in evidence.BLOCK_PROBLEMS  # no cost is estimated ahead
+
+
+def node_reasons(cases: dict[str, tuple[str, list[str], str | None]]) -> dict[str, str]:
+    """findings-parts.mjs's reason for each body with its comments."""
+    return {name: answer["reason"] for name, answer in node_check_parts(cases).items()}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs Node for findings.mjs")
+def test_finding_1_a_part_edited_after_render_is_refused() -> None:
+    cases = {name: case for name, case in PARTS.items() if name.startswith("finding 1:")}
+    reasons = node_reasons(cases)
+    edited = cases["finding 1: a part edited after render"]
+    read = block.read_body(edited[0], lambda: edited[1])
+    assert (read.status, read.why) == ("unreadable", "part-digest")
+    assert "do not match the header's digest" in reasons["finding 1: a part edited after render"]
+    for name in ("a header with parts and no digest", "a digest that is not one",
+                 "a digest without parts"):  # fmt: skip
+        text, comments, _ = cases[f"finding 1: {name}"]
+        assert block.read_body(text, lambda c=comments: c).why == "header", name
+        assert "the digest of its parts' findings" in reasons[f"finding 1: {name}"], name
+    # The same findings in the same order pass, however the parts split them.
+    assert block.read_body(fenced([header(TWO, parts=1, digest=bound(TWO))]),
+                           lambda: [part(1, 1, TWO)]).status == "reviewed"  # fmt: skip
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs Node for findings.mjs")
+def test_finding_8_part_parser_refusals_match_findings_mjs() -> None:
+    cases = {name: case for name, case in PARTS.items() if name.startswith("finding 8:")}
+    reasons = node_reasons(cases)
+    expected = {
+        "finding 8: a part closed with four backticks": 'its block closes with "````"',
+        "finding 8: an empty part block": "its block is empty",
+        "finding 8: a part header of another format": (
+            'its first line is the part\'s header, with "format":"afd-findings-part"'
+        ),
+    }
+    for name, (text, comments, _) in cases.items():
+        read = block.read_body(text, lambda c=comments: c)
+        assert (read.status, read.why) == ("unreadable", "part-unreadable"), name
+        assert expected[name] in reasons[name], (name, reasons[name])
+
+
+class Comments:
+    """GitHub for `reviews`: one pull request, #7, merged in the window, and its comments a
+    page at a time; `stop_at` raises Stop on that comments page."""
+
+    def __init__(self, body: str, comments: list[dict], stop_at: int | None = None) -> None:
+        self.body, self.comments, self.stop_at = body, comments, stop_at
+        self.asked: list[str] = []
+        self.merged = {7: NOW - timedelta(days=1)}  # a pull request's own answer, by number
+
+    def get(self, path: str, **params: object) -> dict:
+        self.asked.append(path)
+        number = int(path.removeprefix("pulls/"))
+        return {"number": number, "merged_at": record.stamp(self.merged[number]),
+                "body": self.body, "user": {"login": "author"},
+                "comments": len(self.comments)}  # fmt: skip
+
+    def get_list(self, path: str, **params: object) -> list:
+        from botcore.commands.gate_outcome import github
+
+        self.asked.append(f"{path}:{params.get('page')}")
+        page = int(params["page"])  # type: ignore[call-overload]
+        if path == "pulls":
+            pulls = [{"number": 7, "merged_at": record.stamp(NOW - timedelta(days=1)),
+                      "updated_at": record.stamp(NOW - timedelta(days=1)),
+                      "body": self.body, "user": {"login": "author"}}]  # fmt: skip
+            return pulls if page == 1 else []
+        if page == self.stop_at:
+            raise github.Stop("requests")
+        size = int(params["per_page"])  # type: ignore[call-overload]
+        return self.comments[(page - 1) * size : page * size]
+
+
+def said(text: str, login: str = "author") -> dict:
+    return {"user": {"login": login}, "body": text}
+
+
+def test_reviews_reads_the_author_s_parts_over_pages_and_skips_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(reviews.PROOF_ENV, str(tmp_path))
+    monkeypatch.setattr(reviews, "PAGE", 2)
+    forged = part(2, 2, [one("2", decision="deferred", issue=5)])
+    gh = Comments(PARTED, [said(GOOD[0]), said("Note."), said(forged, "someone"), said(GOOD[1])])
+    out = reviews.read_reviews(gh, "o/r", Record(), NOW - timedelta(days=7), NOW, AT)  # type: ignore[arg-type]
+    assert out.status == "read", out.why
+    [line] = [line for line in out.lines if line["kind"] == "review"]
+    assert line["status"] == "reviewed" and [f["id"] for f in line["findings"]] == ["1", "2"]
+    assert line["findings"][1]["decision"] == "open"  # not the forged part's
+    assert gh.asked == ["pulls:1", "issues/7/comments:1", "issues/7/comments:2",
+                        "issues/7/comments:3"]  # fmt: skip
+    gh = Comments(BODIES["one"], [said(GOOD[0])])
+    reviews.read_reviews(gh, "o/r", Record(), NOW - timedelta(days=7), NOW, AT)  # type: ignore[arg-type]
+    assert gh.asked == ["pulls:1"]  # no parts, no comments read
+
+
+def test_reviews_writes_nothing_for_parts_it_could_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(reviews.PROOF_ENV, str(tmp_path))
+    stopped = Comments(PARTED, [said(GOOD[0]), said(GOOD[1])], stop_at=1)
+    out = reviews.read_reviews(stopped, "o/r", Record(), NOW - timedelta(days=7), NOW, AT)  # type: ignore[arg-type]
+    assert out.status == "partly" and not out.listed and out.continuation is None
+    assert [line for line in out.lines if line["kind"] == "review"] == []
+    # Its number and merge time alone, one read tried, and its turn first next time.
+    merged = record.stamp(NOW - timedelta(days=1))
+    assert out.parts == {"pending": [{"pr": 7, "attempts": 1, "merged_at": merged}],
+                         "pending_first": True}  # fmt: skip
+
+    class Odd(Comments):
+        def get_list(self, path: str, **params: object) -> list:
+            listed = super().get_list(path, **params)
+            return [{"user": {"login": "author"}}] if path != "pulls" else listed
+
+    odd = reviews.read_reviews(Odd(PARTED, []), "o/r", Record(), NOW - timedelta(days=7), NOW, AT)  # type: ignore[arg-type]
+    assert odd.status == "partly" and "parts could not be read" in (odd.why or "")
+    assert [line for line in odd.lines if line["kind"] == "review"] == []
+    # Kept for the next collection to read again, before its listing, from the first page.
+    assert odd.parts == {"pending": [{"pr": 7, "attempts": 1, "merged_at": merged}],
+                         "pending_first": True}  # fmt: skip
+
+
+def test_finding_2_a_cursor_goes_on_only_with_its_own_pull_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cursor hands no page or part to a pull request: each pending one is read with its body
+    afresh and its comments from the first page, the one that has left the window too, and the
+    listing passes them over."""
+    monkeypatch.setenv(reviews.PROOF_ENV, str(tmp_path))
+    gh = Comments(PARTED, [said(GOOD[0]), said(GOOD[1])])
+    gh.merged[6] = NOW - timedelta(days=30)
+    seven = {"number": 7, "merged_at": record.stamp(NOW - timedelta(days=1)), "body": PARTED,
+             "user": {"login": "author"}}  # fmt: skip
+    gone = {**seven, "number": 6, "merged_at": record.stamp(NOW - timedelta(days=30))}
+    cursor = {"pending": [{"pr": pull["number"], "merged_at": pull["merged_at"], "attempts": 0}
+                          for pull in (gone, seven)], "pending_first": True}  # fmt: skip
+    out = reviews.read_reviews(gh, "o/r", Record(), NOW - timedelta(days=7), NOW, AT,  # type: ignore[arg-type]
+                               parts=cursor)  # fmt: skip
+    assert out.status == "read", out.why
+    lines = [line for line in out.lines if line["kind"] == "review"]
+    assert [(line["pr"], line["status"]) for line in lines] == [(6, "reviewed"), (7, "reviewed")]
+    assert gh.asked[:2] == ["pulls/6", "issues/6/comments:1"] and out.parts is None
+    assert gh.asked.count("issues/7/comments:1") == 1  # read once: the listing passes it over
+
+
+def bench_comments(
+    bench: object, monkeypatch: pytest.MonkeyPatch, pulls: list[dict], parts_of: dict[int, list]
+) -> list[str]:
+    """The bench's GitHub answering `pulls` as its closed pull requests, each pull request's own
+    answer with its `comments` count, and `parts_of` its comments: what was asked, in order."""
+    asked: list[str] = []
+    base_call = bench.github.call  # type: ignore[attr-defined]
+
+    def fake_call(endpoint: str, query: str | None = None) -> github.Answer:
+        from urllib.parse import parse_qs, urlsplit
+
+        url = urlsplit(endpoint)
+        qs = parse_qs(url.query)
+        if url.path == "repos/bench-org/beds/pulls":
+            asked.append("pulls")
+            page, size = int(qs["page"][0]), int(qs["per_page"][0])
+            return github.Answer(200, pulls[(page - 1) * size : page * size])
+        if url.path.startswith("repos/bench-org/beds/pulls/"):
+            number = int(url.path.split("/")[-1])
+            asked.append(f"pull {number}")
+            [found] = [p for p in pulls if p["number"] == number]
+            return github.Answer(200, {**found, "comments": len(parts_of.get(number, []))})
+        if url.path.startswith("repos/bench-org/beds/issues/"):
+            number = int(url.path.split("/")[-2])
+            page, size = int(qs["page"][0]), int(qs["per_page"][0])
+            asked.append(f"{number}:{page}")
+            return github.Answer(200, parts_of.get(number, [])[(page - 1) * size : page * size])
+        return base_call(endpoint) if query is None else base_call(endpoint, query)
+
+    monkeypatch.setattr(github, "call", fake_call)
+    return asked
+
+
+def test_finding_2_repeated_bounded_collections_finish(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A collection whose requests do not cover a pull request's comments leaves its number in
+    `reviews_parts`, and the next reads it whole: repeated collections at the same small limit
+    finish, and the pull requests after the one left are read too."""
+    from botcore.commands.gate_outcome import collect_evidence
+    from botcore.commands.gate_outcome import gate_outcome_collect as collect_cmd
+    from botcore.commands.skill_usage.store import local
+    from tests.test_gate_outcome import NOW as BENCH_NOW
+    from tests.test_gate_outcome import Bench, iso, ok
+
+    bench = Bench(tmp_path, monkeypatch)
+    bench.tip({".github/workflows/beds.yml": (
+        "name: Beds\non: [pull_request]\njobs:\n  t:\n    runs-on: x\n    steps:\n      - run: x\n"
+    )})  # fmt: skip
+    monkeypatch.setattr(reviews, "PAGE", 4)
+    merged = BENCH_NOW - timedelta(days=1)
+
+    def pull(number: int, body: str) -> dict:
+        return {"number": number, "state": "closed", "merged_at": iso(merged),
+                "updated_at": iso(merged), "body": body, "user": {"login": "author"}}  # fmt: skip
+
+    three = [one("1"), one("2"), one("3")]
+    parted = fenced([header(three, parts=3, digest=bound(three))])
+    chatter = [{"id": n, "user": {"login": "author"}, "body": f"Note {n}."} for n in range(1, 9)]
+    parts_of = {
+        7: [
+            *chatter[:3],
+            *(
+                {"id": 100 + k, "user": {"login": "author"}, "body": part(k, 3, three[k - 1 : k])}
+                for k in (1, 2, 3)
+            ),
+            *chatter[3:],
+        ],  # fmt: skip
+        9: [{"id": 200, "user": {"login": "author"}, "body": part(1, 1, [one("1")])}],
+    }
+    pulls = [
+        pull(7, parted),  # eleven comments: three pages at four a page
+        pull(8, BODIES["one"]),  # after the one stopped in: never read for its comments
+        pull(9, fenced([header([one("1")], parts=1, digest=bound([one("1")]))])),
+    ]
+    asked = bench_comments(bench, monkeypatch, pulls, parts_of)
+    # Each collection: one allowance check, and four requests more.
+    rounds = 0
+    while rounds < 12:  # noqa: PLR2004 - far more than the pages to read
+        rounds += 1
+        out = ok(collect_cmd(since_days=7, sources=["reviews"], requests=5))
+        if out["sources"][0]["status"] == "read":
+            break
+    loaded = record.load_record(record.state_dir(), "bench-org/beds", local())
+    lines = {line["pr"]: line for line in loaded.reviews.values()}
+    assert sorted(lines) == [7, 8, 9], (rounds, asked)
+    assert [f["id"] for f in lines[7]["findings"]] == ["1", "2", "3"], lines[7]
+    assert lines[7]["status"] == lines[9]["status"] == "reviewed"
+    assert collect_evidence.PARTS_KEY not in record.load_state(bench.folder())
+    # Each page of #7's comments was asked for once: it was read whole in one collection.
+    pages = [ask for ask in asked if ask.startswith("7:")]
+    assert pages == ["7:1", "7:2", "7:3"], asked
+    # Done: a collection asks for no comment of a pull request the record holds.
+    asked.clear()
+    assert ok(collect_cmd(since_days=7, sources=["reviews"], requests=5))["sources"][0][
+        "status"] == "read"  # fmt: skip
+    assert asked == ["pulls"], asked
+
+
+class Hub:
+    """GitHub for `reviews` held to `limit` requests as `GitHub` holds a collection, an allowance
+    check before its first request and every `github.CHECK_EVERY` after: closed pull requests
+    listed newest updated first, one pull request's own answer with its `comments` count, and its
+    comments a page at a time. The comments of those in `missing` answer 404, the own answers of
+    those in `broken` fail, and a path in `flaky` fails that many times before it answers."""
+
+    def __init__(  # noqa: PLR0913 - the hub's answers
+        self,
+        pulls: list[dict],
+        comments: dict[int, list[dict]],
+        missing: tuple[int, ...] = (),
+        broken: tuple[int, ...] = (),
+        flaky: dict[str, int] | None = None,
+    ) -> None:
+        self.pulls, self.comments, self.missing = pulls, comments, missing
+        self.broken, self.flaky = broken, dict(flaky or {})
+        self.limit, self.used, self.sent, self.checked_at = 0, 0, 0, None
+        self.asked: list[str] = []
+
+    def _spend(self, what: str) -> None:
+        if self.used >= self.limit:
+            raise github.Stop("requests")
+        self.used += 1
+        if what != "rate_limit":
+            self.sent += 1
+        self.asked.append(what)
+
+    def _ask(self, what: str) -> None:
+        if self.checked_at is None or self.used - self.checked_at >= github.CHECK_EVERY:
+            self.checked_at = self.used
+            self._spend("rate_limit")
+            if self.flaky.get("rate_limit", 0) > 0:
+                self.flaky["rate_limit"] -= 1
+                raise github.ServiceUnavailable("GitHub answered 503 for rate_limit")
+        self._spend(what)
+        path = what.split(":")[0]
+        if self.flaky.get(path, 0) > 0:
+            self.flaky[path] -= 1
+            raise github.ServiceUnavailable(f"GitHub answered 502 for {path}")
+
+    def get(self, path: str, **params: object) -> dict:
+        self._ask(path)
+        number = int(path.removeprefix("pulls/"))
+        if number in self.broken:
+            raise github.ServiceUnavailable(f"GitHub answered 502 for {path}")
+        [found] = [p for p in self.pulls if p["number"] == number]
+        return {**found, "comments": len(self.comments.get(number, []))}
+
+    def get_list(self, path: str, **params: object) -> list:
+        page, size = int(params["page"]), int(params["per_page"])  # type: ignore[call-overload]
+        self._ask(f"{path}:{page}")
+        if path == "pulls":
+            listed = sorted(self.pulls, key=lambda p: p["updated_at"], reverse=True)
+        else:
+            number = int(path.split("/")[1])
+            if number in self.missing:
+                raise github.NotFound(path)
+            listed = self.comments.get(number, [])
+        return listed[(page - 1) * size : page * size]
+
+    def collect(  # noqa: PLR0913 - one collection's inputs
+        self, held: Record, state: dict, start: datetime, now: datetime, limit: int
+    ) -> reviews.ReviewsRead:
+        """One collection of `limit` requests, its lines added to `held` and its cursors kept in
+        `state` as collect_evidence keeps them."""
+        self.limit, self.used, self.sent, self.checked_at = limit, 0, 0, None
+        out = reviews.read_reviews(self, "o/r", held, start, now, AT,  # type: ignore[arg-type]
+                                   continuation=state.get("listing"),
+                                   parts=state.get("parts"))  # fmt: skip
+        for line in out.lines:
+            if line["kind"] == "review":
+                held.add(line, "here")
+        if out.continuation is not None:
+            state["listing"] = out.continuation
+        elif out.listed:
+            state.pop("listing", None)
+        state["parts"] = out.parts
+        return out
+
+
+def merged_pull(number: int, merged: datetime, body: str) -> dict:
+    return {"number": number, "merged_at": record.stamp(merged), "updated_at": record.stamp(merged),
+            "body": body, "user": {"login": "author"}}  # fmt: skip
+
+
+def posted(ident: int, text: str, login: str = "author") -> dict:
+    return {"id": ident, "user": {"login": login}, "body": text}
+
+
+def test_finding_9_a_part_moved_to_an_earlier_page_is_still_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A collection stops in a pull request's comments; before the next, an earlier comment is
+    deleted, and a part moves to the page the stopped read had passed. The next reads every page
+    from the first and records the review, not a part missing."""
+    monkeypatch.setenv(reviews.PROOF_ENV, str(tmp_path))
+    monkeypatch.setattr(reviews, "PAGE", 2)
+    thread = [posted(1, "Note."), posted(2, "Note."), posted(3, GOOD[0]), posted(4, GOOD[1])]
+    hub = Hub([merged_pull(7, NOW - timedelta(days=1), PARTED)], {7: thread})
+    held, state, start = Record(), {}, NOW - timedelta(days=7)
+    first = hub.collect(held, state, start, NOW, limit=3)  # the listing and the first page
+    assert first.status == "partly" and "review:7" not in held.reviews, hub.asked
+    del thread[0]  # the first page is now [2, 3]: part 1 moved onto it
+    second = hub.collect(held, state, start, NOW, limit=100)
+    line = held.reviews["review:7"]
+    assert (line["status"], line["why"]) == ("reviewed", None), line
+    assert [f["id"] for f in line["findings"]] == ["1", "2"]
+    assert (second.status, second.parts) == ("read", None)
+
+
+def test_finding_10_a_re_render_is_read_against_the_current_header(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A collection stops in a pull request's comments, and the review is rendered again before
+    the next: the body's header and both parts change. The next joins the current header to the
+    current parts, and records neither the old header nor a `part-digest`."""
+    monkeypatch.setenv(reviews.PROOF_ENV, str(tmp_path))
+    monkeypatch.setattr(reviews, "PAGE", 2)
+    thread = [posted(1, GOOD[0]), posted(2, "Note."), posted(3, GOOD[1])]
+    seven = merged_pull(7, NOW - timedelta(days=1), PARTED)
+    hub = Hub([seven], {7: thread})
+    held, state, start = Record(), {}, NOW - timedelta(days=7)
+    hub.collect(held, state, start, NOW, limit=3)
+    assert "review:7" not in held.reviews, hub.asked
+    three = [one("1"), one("2"), one("3")]
+    seven["body"] = fenced([header(three, parts=2, digest=bound(three))])
+    thread[0], thread[2] = posted(1, part(1, 2, three[:2])), posted(3, part(2, 2, three[2:]))
+    hub.collect(held, state, start, NOW, limit=100)
+    line = held.reviews["review:7"]
+    assert (line["status"], line["why"]) == ("reviewed", None), line
+    assert line["block"] == block.read_body(seven["body"]).digest  # the current header's
+    assert [f["id"] for f in line["findings"]] == ["1", "2", "3"]
+
+
+def test_finding_11_a_span_covers_no_pull_request_left_unread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A listing stops on its third page with a pull request's parts unread, and by the next
+    collection the window has moved past that pull request's merge. The listing then finishes
+    from where it stopped, its span from the first window's start: every pull request merged in
+    a span a collection records has its line."""
+    monkeypatch.setenv(reviews.PROOF_ENV, str(tmp_path))
+    monkeypatch.setattr(reviews, "PAGE", 2)
+    later = NOW + timedelta(days=1)
+    pulls = [
+        merged_pull(10, NOW - timedelta(days=1), BODIES["one"]),
+        merged_pull(9, NOW - timedelta(days=2), BODIES["one"]),
+        merged_pull(8, NOW - timedelta(days=3), BODIES["one"]),
+        merged_pull(7, NOW - timedelta(days=6, hours=12), PARTED),  # inside the first window only
+        merged_pull(6, NOW - timedelta(days=9), BODIES["one"]),  # before either
+    ]
+    hub = Hub(pulls, {7: [posted(1, GOOD[0]), posted(2, GOOD[1])]})
+    held, state = Record(), {}
+    reads = [
+        hub.collect(held, state, NOW - timedelta(days=7), NOW, limit=3),
+        hub.collect(held, state, later - timedelta(days=7), later, limit=100),
+    ]
+    assert not reads[0].listed and reads[1].listed, [r.why for r in reads]
+    for read in reads:
+        if not read.listed or read.span_start is None or read.span_end is None:
+            continue
+        for pull in pulls:
+            moment = record.parse_time(pull["merged_at"])
+            assert moment is not None
+            if read.span_start <= moment <= read.span_end:
+                assert f"review:{pull['number']}" in held.reviews, (pull["number"], hub.asked)
+
+
+def test_finding_12_failing_comments_leave_the_listing_its_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two pull requests whose comments answer 404 every time: at a limit their retries would
+    use up, the listing still reaches its last page, and each is `parts-failed` at its third
+    failed read, with no more asked of it."""
+    monkeypatch.setenv(reviews.PROOF_ENV, str(tmp_path))
+    monkeypatch.setattr(reviews, "PAGE", 2)
+    pulls = [
+        merged_pull(8, NOW - timedelta(hours=1), PARTED),
+        merged_pull(7, NOW - timedelta(hours=2), PARTED),
+        *(merged_pull(n, NOW - timedelta(days=7 - n), BODIES["one"]) for n in range(6, 1, -1)),
+    ]  # four pages at two a page
+    thread = [posted(1, GOOD[0]), posted(2, GOOD[1])]
+    hub = Hub(pulls, {7: thread, 8: thread}, missing=(7, 8))
+    held, state, start = Record(), {}, NOW - timedelta(days=7)
+    hub.collect(held, state, start, NOW, limit=100)  # each fails once
+    assert [ask for ask in hub.asked if ask.startswith("issues/")] == [
+        "issues/7/comments:1", "issues/8/comments:1"]  # fmt: skip
+    assert "review:7" not in held.reviews and "review:8" not in held.reviews
+    hub.asked.clear()
+    for _ in range(4):  # an allowance check and two requests each: as much as the two retries
+        hub.collect(held, state, start, NOW, limit=3)
+    assert "pulls:4" in hub.asked, hub.asked  # the listing reached its last page
+    for _ in range(4):
+        out = hub.collect(held, state, start, NOW, limit=100)
+        if out.status == "read":
+            break
+    assert out.status == "read" and out.parts is None, out.why
+    for number in (7, 8):
+        line = held.reviews[f"review:{number}"]
+        assert (line["status"], line["why"]) == ("unreadable", "parts-failed"), line
+        assert line["block"] == block.read_body(PARTED).digest
+    asks = [ask for ask in hub.asked if ask.startswith("issues/7/")]
+    assert len(asks) == reviews.PARTS_ATTEMPTS - 1, hub.asked  # the first was in the seed
+
+
+def test_finding_12_a_review_beyond_a_whole_collection_ends_parts_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pull request whose comments need more requests than a collection's whole limit is
+    `parts-failed` at its third read cut off, and not left waiting for ever."""
+    monkeypatch.setenv(reviews.PROOF_ENV, str(tmp_path))
+    monkeypatch.setattr(reviews, "PAGE", 2)
+    thread = [posted(n, "Note.") for n in range(1, 9)] + [posted(9, GOOD[0]), posted(10, GOOD[1])]
+    hub = Hub([merged_pull(7, NOW - timedelta(days=1), PARTED)], {7: thread})
+    held, state, start = Record(), {}, NOW - timedelta(days=7)
+    for _ in range(4):  # six pages of comments (the last empty) and a body: eight of six
+        out = hub.collect(held, state, start, NOW, limit=6)
+        if out.status == "read":
+            break
+    line = held.reviews["review:7"]
+    assert (line["status"], line["why"]) == ("unreadable", "parts-failed"), hub.asked
+    assert out.status == "read" and out.parts is None
+
+
+def test_finding_13_a_stopped_collection_keeps_no_body_or_comment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A collection stopped in a pull request's comments keeps its number alone: no file it
+    writes holds the body's prose, its block or a comment."""
+    from botcore.commands.gate_outcome import collect_evidence
+    from botcore.commands.gate_outcome import gate_outcome_collect as collect_cmd
+    from tests.test_gate_outcome import NOW as BENCH_NOW
+    from tests.test_gate_outcome import Bench, iso, ok
+
+    bench = Bench(tmp_path, monkeypatch)
+    bench.tip({".github/workflows/beds.yml": (
+        "name: Beds\non: [pull_request]\njobs:\n  t:\n    runs-on: x\n    steps:\n      - run: x\n"
+    )})  # fmt: skip
+    monkeypatch.setattr(reviews, "PAGE", 2)
+    merged = BENCH_NOW - timedelta(days=1)
+    text = PARTED + "\nA reviewer's aside that is no record's: PROSE-MARK.\n"
+    pulls = [{"number": 7, "state": "closed", "merged_at": iso(merged), "updated_at": iso(merged),
+              "body": text, "user": {"login": "author"}}]  # fmt: skip
+    thread = [
+        posted(1, "The afd-findings-part comments follow. COMMENT-MARK"),
+        posted(2, GOOD[0]),
+        posted(3, GOOD[1]),
+    ]
+    bench_comments(bench, monkeypatch, pulls, {7: thread})
+    out = ok(collect_cmd(since_days=7, sources=["reviews"], requests=3))
+    assert out["sources"][0]["status"] == "partly", out
+    for path in bench.folder().rglob("*"):
+        if path.is_file():
+            kept = path.read_text(encoding="utf-8", errors="replace")
+            for mark in ("PROSE-MARK", "COMMENT-MARK", "afd-findings-part", '"digest"'):
+                assert mark not in kept, (path.name, mark)
+    state = record.load_state(bench.folder())
+    assert state[collect_evidence.PARTS_KEY] == {
+        "pending": [{"pr": 7, "attempts": 1, "merged_at": iso(merged)}],
+        "pending_first": True,
+    }
+
+
+# ── Review pass 3: attempts and alternating turns, no estimate (#4510) ─────
+
+ONE_PART = fenced([header(TWO, parts=1, digest=bound(TWO))])
+
+
+def run_until(  # noqa: PLR0913 - one bounded run's inputs
+    hub: Hub, held: Record, state: dict, limit: int, rounds: int, number: int = 7
+) -> list[reviews.ReviewsRead]:
+    """Up to `rounds` collections at `limit`, until one reads whole with nothing left: each
+    collection that records a span holds `number`'s line by then."""
+    reads: list[reviews.ReviewsRead] = []
+    for _ in range(rounds):
+        out = hub.collect(held, state, NOW - timedelta(days=7), NOW, limit=limit)
+        reads.append(out)
+        if out.listed:
+            assert f"review:{number}" in held.reviews, (len(reads), hub.asked)
+        if out.status == "read":
+            break
+    return reads
+
+
+def test_finding_14_a_pull_request_never_fetched_again_ends_parts_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pull request whose comments fail, and whose own answer then fails on every fetch, ends
+    with a `parts-failed` line, written with the merge time its listing gave, and no span is
+    recorded before that line exists."""
+    monkeypatch.setenv(reviews.PROOF_ENV, str(tmp_path))
+    monkeypatch.setattr(reviews, "PAGE", 2)
+    seven = merged_pull(7, NOW - timedelta(days=1), PARTED)
+    pulls = [seven, merged_pull(6, NOW - timedelta(days=2), BODIES["one"])]
+    hub = Hub(pulls, {7: [posted(1, GOOD[0]), posted(2, GOOD[1])]}, missing=(7,), broken=(7,))
+    held, state = Record(), {}
+    reads = run_until(hub, held, state, limit=100, rounds=8)
+    line = held.reviews["review:7"]
+    assert (line["status"], line["why"], line["merged"]) == (
+        "unreadable", "parts-failed", seven["merged_at"]), line  # fmt: skip
+    assert reads[-1].listed and reads[-1].parts is None, [r.why for r in reads]
+    assert hub.asked.count("pulls/7") == reviews.PARTS_ATTEMPTS - 1  # the first was the listing's
+
+
+def test_finding_20_a_cursor_without_merge_times_gives_no_pull_request() -> None:
+    """Only this change's cursor shape is read, every entry with its merge time, so a pending
+    pull request always has the time its `parts-failed` line needs; no released collector wrote
+    another shape, and any other gives none."""
+    merged = record.stamp(NOW - timedelta(days=1))
+    assert reviews.parts_pending({"pending": [{"pr": 7, "failures": 0}]}) == ({}, True)
+    assert reviews.parts_pending({"pulls": [{"number": 7}], "page": 3}) == ({}, True)
+    assert reviews.parts_pending({"pending": [{"pr": 7, "attempts": 1}]}) == ({}, True)
+    found, first = reviews.parts_pending(
+        {"pending": [{"pr": 7, "merged_at": merged, "attempts": 1}], "pending_first": False}
+    )
+    assert (found, first) == ({7: reviews.Left(merged, 1)}, False)
+
+
+def test_finding_24_a_failed_allowance_check_is_no_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pull request with two reads already tried, whose next read fails at the allowance check
+    before any request for it is sent, is not `parts-failed`: the failure says nothing of it, so
+    it stays waiting with its attempts unchanged and is read whole by the next collection."""
+    monkeypatch.setenv(reviews.PROOF_ENV, str(tmp_path))
+    merged = record.stamp(NOW - timedelta(days=1))
+    hub = Hub([merged_pull(7, NOW - timedelta(days=1), ONE_PART)],
+              {7: [posted(1, part(1, 1, TWO))]}, flaky={"rate_limit": 1})  # fmt: skip
+    held = Record()
+    state: dict = {"parts": {"pending": [{"pr": 7, "merged_at": merged, "attempts": 2}],
+                             "pending_first": True}}  # fmt: skip
+    hub.collect(held, state, NOW - timedelta(days=7), NOW, limit=100)
+    assert "review:7" not in held.reviews, (held.reviews.get("review:7"), hub.asked)
+    assert state["parts"]["pending"] == [{"pr": 7, "attempts": 2, "merged_at": merged}], state
+    hub.collect(held, state, NOW - timedelta(days=7), NOW, limit=100)
+    line = held.reviews["review:7"]
+    assert (line["status"], line["why"]) == ("reviewed", None), hub.asked
+
+
+def test_finding_21_an_allowance_check_alone_is_no_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At a limit of one, each collection spends it on the allowance check and the limit stops
+    the pull request's own fetch before it is sent: that is no attempt, so a readable pull
+    request is never recorded `parts-failed` without a request for it, and stays waiting."""
+    monkeypatch.setenv(reviews.PROOF_ENV, str(tmp_path))
+    merged = record.stamp(NOW - timedelta(days=1))
+    hub = Hub([merged_pull(7, NOW - timedelta(days=1), ONE_PART)],
+              {7: [posted(1, part(1, 1, TWO))]})  # fmt: skip
+    held = Record()
+    state: dict = {"parts": {"pending": [{"pr": 7, "merged_at": merged, "attempts": 0}],
+                             "pending_first": True}}  # fmt: skip
+    for _ in range(reviews.PARTS_ATTEMPTS + 2):
+        out = hub.collect(held, state, NOW - timedelta(days=7), NOW, limit=1)
+        assert "review:7" not in held.reviews, hub.asked
+        assert out.parts is not None, hub.asked
+        assert out.parts["pending"] == [{"pr": 7, "attempts": 0, "merged_at": merged}], out.parts
+    assert "pulls/7" not in hub.asked, hub.asked
+
+
+def test_finding_15_a_full_last_page_of_comments_leaves_the_listing_its_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pull request with exactly a page of comments asks for an empty page after it, so its
+    read is four requests with the allowance check and its own answer. At a limit of three,
+    which never covers it, the listing still reaches its last page and the pull request ends
+    `parts-failed`; at four, after a read cut off at three, it is read whole and `reviewed`."""
+    monkeypatch.setenv(reviews.PROOF_ENV, str(tmp_path))
+    monkeypatch.setattr(reviews, "PAGE", 2)
+    thread = [posted(1, GOOD[0]), posted(2, GOOD[1])]  # exactly a page
+    pulls = [
+        merged_pull(7, NOW - timedelta(hours=1), PARTED),
+        *(merged_pull(n, NOW - timedelta(days=6 - n), BODIES["one"]) for n in range(5, 1, -1)),
+    ]  # three pages at two a page
+    hub = Hub(pulls, {7: thread})
+    held, state = Record(), {}
+    reads = run_until(hub, held, state, limit=3, rounds=12)
+    assert "pulls:3" in hub.asked, hub.asked  # the listing reached its last page
+    line = held.reviews["review:7"]
+    assert (line["status"], line["why"]) == ("unreadable", "parts-failed"), hub.asked
+    assert reads[-1].status == "read" and reads[-1].listed, [r.why for r in reads]
+    hub = Hub(pulls[:1], {7: thread})
+    held, state = Record(), {}
+    hub.collect(held, state, NOW - timedelta(days=7), NOW, limit=3)  # cut off at the empty page
+    assert "review:7" not in held.reviews, hub.asked
+    hub.collect(held, state, NOW - timedelta(days=7), NOW, limit=4)
+    assert (held.reviews["review:7"]["status"], held.reviews["review:7"]["why"]) == (
+        "reviewed", None), hub.asked  # fmt: skip
+
+
+def test_finding_16_a_transient_failure_is_retried_at_the_same_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One failed comments request at a limit of three, which covers the read once and no more:
+    the next collection gives the retry its first requests, and the pull request is `reviewed`
+    with the limit unchanged."""
+    monkeypatch.setenv(reviews.PROOF_ENV, str(tmp_path))
+    monkeypatch.setattr(reviews, "PAGE", 2)
+    hub = Hub([merged_pull(7, NOW - timedelta(days=1), ONE_PART)],
+              {7: [posted(1, part(1, 1, TWO))]}, flaky={"issues/7/comments": 1})  # fmt: skip
+    held, state = Record(), {}
+    reads = run_until(hub, held, state, limit=3, rounds=6)
+    line = held.reviews["review:7"]
+    assert (line["status"], line["why"]) == ("reviewed", None), hub.asked
+    assert [f["id"] for f in line["findings"]] == ["1", "2"]
+    assert reads[-1].status == "read" and reads[-1].parts is None, [r.why for r in reads]
+
+
+def test_finding_17_a_two_request_limit_resolves_a_pending_pull_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At a limit of two no read of a pull request's parts fits (the allowance check, its body
+    and a page are three), yet it is resolved within a bounded number of collections, and a span
+    is recorded after its line."""
+    monkeypatch.setenv(reviews.PROOF_ENV, str(tmp_path))
+    monkeypatch.setattr(reviews, "PAGE", 2)
+    hub = Hub([merged_pull(7, NOW - timedelta(days=1), ONE_PART)],
+              {7: [posted(1, part(1, 1, TWO))]})  # fmt: skip
+    held, state = Record(), {}
+    reads = run_until(hub, held, state, limit=2, rounds=12)
+    line = held.reviews["review:7"]
+    assert (line["status"], line["why"]) == ("unreadable", "parts-failed"), hub.asked
+    assert reads[-1].listed and reads[-1].parts is None, [r.why for r in reads]
+
+
+def test_finding_18_a_read_that_fits_the_limit_exactly_completes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read of a pull request's body and two pages of comments after one allowance check fits a
+    limit of four exactly, since the next check is due only at the fifth request: it is read and
+    `reviewed`, not left waiting."""
+    monkeypatch.setenv(reviews.PROOF_ENV, str(tmp_path))
+    monkeypatch.setattr(reviews, "PAGE", 2)
+    monkeypatch.setattr(github, "CHECK_EVERY", 4)
+    pulls = [
+        merged_pull(7, NOW - timedelta(hours=1), PARTED),
+        merged_pull(6, NOW - timedelta(days=1), BODIES["one"]),
+        merged_pull(5, NOW - timedelta(days=2), BODIES["one"]),
+    ]  # two pages at two a page
+    hub = Hub(pulls, {7: [posted(1, GOOD[0]), posted(2, "Note."), posted(3, GOOD[1])]})
+    held, state = Record(), {}
+    run_until(hub, held, state, limit=4, rounds=3)
+    line = held.reviews["review:7"]
+    assert (line["status"], line["why"]) == ("reviewed", None), hub.asked
+    assert hub.asked.count("issues/7/comments:2") <= 2  # noqa: PLR2004 - once cut off, once read
+
+
+def test_finding_19_a_listed_pull_request_without_a_count_is_read_or_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pull request just listed, whose listing gives no comment count, is read straight away
+    with the listing's body and no estimate. A limit cuts the read off: it is kept with its
+    listing's merge time and nothing else, so when every later fetch of it fails it still ends
+    with its `parts-failed` line, and no span is recorded before it."""
+    monkeypatch.setenv(reviews.PROOF_ENV, str(tmp_path))
+    monkeypatch.setattr(reviews, "PAGE", 2)
+    seven = merged_pull(7, NOW - timedelta(days=1), PARTED)
+    assert "comments" not in seven
+    hub = Hub([seven], {7: [posted(1, GOOD[0]), posted(2, "Note."), posted(3, GOOD[1])]})
+    held, state = Record(), {}
+    first = hub.collect(held, state, NOW - timedelta(days=7), NOW, limit=3)
+    assert hub.asked == ["rate_limit", "pulls:1", "issues/7/comments:1"], hub.asked
+    assert not first.listed and "review:7" not in held.reviews
+    [kept] = state["parts"]["pending"]
+    assert kept == {"pr": 7, "merged_at": seven["merged_at"], "attempts": 1}, kept
+    hub.broken = (7,)
+    run_until(hub, held, state, limit=100, rounds=6)
+    line = held.reviews["review:7"]
+    assert (line["status"], line["why"], line["merged"]) == (
+        "unreadable", "parts-failed", seven["merged_at"]), line  # fmt: skip

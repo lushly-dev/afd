@@ -3,6 +3,12 @@
 `afd-findings` block inside it, its header and its findings. A body that script would refuse
 is `unreadable` here, with why from a fixed list (evidence.BLOCK_PROBLEMS); a body with no
 Review section is `unreviewed`. A test holds the two readers to the same answers.
+
+A long review's block holds its header alone, with `"parts": N`, and its findings follow in N
+`afd-findings-part` blocks, each a comment by the pull request's author: `read_body` asks for
+those comments only for such a header, and joins them as findings-parts.mjs's `joinParts` does,
+refusing parts whose findings do not match the header's `digest`. Such a record's digest is the
+body's block's, the header alone, which binds its parts.
 """
 
 from __future__ import annotations
@@ -11,6 +17,7 @@ import hashlib
 import json
 import math
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from botcore.commands.gate_outcome.record import (
@@ -26,6 +33,8 @@ from botcore.commands.gate_outcome.record import (
 
 FENCE = "afd-findings"
 BLOCK_VERSION = 1
+PART_FENCE = "afd-findings-part"
+PART_VERSION = 1
 # JavaScript's whitespace (`\s`, `trim`) and what its `.` does not match, which Python's differ
 # from: JavaScript leaves out \x1c to \x1f and \x85, and takes \ufeff
 _JS_SPACE = (
@@ -42,6 +51,7 @@ _OBJECT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _LINES = re.compile(r"([1-9]\d*)(?:-([1-9]\d*))?", re.ASCII)
 _FINDING_ID = re.compile(r"[1-9]\d{0,5}", re.ASCII)
 _SPACE = re.compile(f"[{_JS_SPACE}`:]")
+_PARTS_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 
 def js_trim(value: str) -> str:
@@ -49,7 +59,8 @@ def js_trim(value: str) -> str:
     return value.strip(_JS_SPACE)
 
 
-_HEADER_KEYS = ("format", "version", "passes", "findings", "missing_tests")
+_HEADER_KEYS = ("format", "version", "passes", "findings", "missing_tests", "parts", "digest")
+_PART_KEYS = ("format", "version", "part", "of")
 _PASS_KEYS = ("pass", "reviewer", "effort", "tree")
 _FINDING_WORDS = (*CLASSES, *TEST_REQUESTS)
 
@@ -73,6 +84,8 @@ class Read:
     passes: list[dict] = field(default_factory=list)
     findings: list[dict] = field(default_factory=list)
     digest: str | None = None  # of the block's lines, to tell a later edit
+    parts: int | None = None  # a header with parts, before its parts are joined to it
+    bound: str | None = None  # that header's digest of its parts' findings
 
 
 def _text(value: object, most: int = 200) -> bool:
@@ -208,8 +221,23 @@ def _loads(line: str) -> object:
     return json.loads(line, parse_constant=_reject_constant)
 
 
-def parse_block(content: str) -> Read:  # noqa: C901, PLR0911, PLR0912 - findings.mjs's parseBlock
-    """The header and findings of a block's lines, as findings.mjs's `parseBlock` reads them."""
+def _digest(lines: list[str]) -> str:
+    """The record's digest of a block's lines."""
+    return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()[:24]
+
+
+def parts_digest(lines: list[str]) -> str:
+    """A parts header's `digest`, as findings-parts.mjs's `partsDigest` writes it: SHA-256 of
+    the findings' lines as the parts hold them, in order, joined with a line feed."""
+    return "sha256:" + hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
+
+
+def parse_block(  # noqa: C901, PLR0911, PLR0912 - findings.mjs's parseBlock
+    content: str, *, joined: bool = False
+) -> Read:
+    """The header and findings of a block's lines, as findings.mjs's `parseBlock` reads them.
+    A header with `parts` holds no findings: it reads as status `parts`, with `parts`, and the
+    record is read once its parts are joined to it (`joined`)."""
     lines = [line for line in re.split(r"\r?\n", content) if js_trim(line) != ""]
     if not lines:
         return Read("unreadable", "header")
@@ -227,6 +255,14 @@ def parse_block(content: str) -> Read:  # noqa: C901, PLR0911, PLR0912 - finding
         return Read("unreadable", "version")
     if set(header) - set(_HEADER_KEYS):
         return Read("unreadable", "header")
+    parted = "parts" in header
+    if parted and (not _whole(header["parts"]) or (not joined and findings)):
+        return Read("unreadable", "header")
+    bound = header.get("digest")
+    if parted != ("digest" in header) or (
+        parted and not (isinstance(bound, str) and _PARTS_DIGEST.fullmatch(bound))
+    ):
+        return Read("unreadable", "header")
     passes = header.get("passes")
     if not isinstance(passes, list) or not passes:
         return Read("unreadable", "header")
@@ -239,6 +275,13 @@ def parse_block(content: str) -> Read:  # noqa: C901, PLR0911, PLR0912 - finding
             return Read("unreadable", "header")
         if not isinstance(entry.get("tree"), str) or not _OBJECT_ID.fullmatch(entry["tree"]):
             return Read("unreadable", "header")
+    if parted and not joined:
+        for key in ("findings", "missing_tests"):
+            count = _number(header.get(key))
+            if count is None or not count.is_integer() or count < 0:
+                return Read("unreadable", "header")
+        return Read("parts", parts=int(_number(header["parts"]) or 0), digest=_digest(lines),
+                    bound=str(bound))  # fmt: skip
     seen: set[str] = set()
     for finding in findings:
         if finding_problem(finding):
@@ -252,7 +295,7 @@ def parse_block(content: str) -> Read:  # noqa: C901, PLR0911, PLR0912 - finding
         len(findings) - counted
     ):
         return Read("unreadable", "counts")
-    digest = hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()[:24]
+    digest = _digest(lines)
     kept_passes = [
         {
             "pass": index + 1,
@@ -308,16 +351,107 @@ def review_sections(body: str) -> list[list[Fence]]:
     return sections
 
 
-def read_body(body: object) -> Read:
-    """A merged pull request's body as the record keeps it. It never raises: one body this
-    cannot read is `unreadable`, and the collection goes on."""
+def top_fences(text: str) -> tuple[list[Fence], list[str]]:
+    """The fences of a text outside any other, and its other lines that are not blank, as
+    findings.mjs's `topFences` finds them."""
+    fences: list[Fence] = []
+    outside: list[str] = []
+    fence: Fence | None = None
+    for line in re.split(r"\r?\n", text):
+        if fence is not None:
+            mark = re.escape(fence.marker[0])
+            if re.match(rf"^ {{0,3}}{mark}{{{len(fence.marker)},}}[ \t]*$", line):
+                fence.closed, fence.close = True, line
+                fence = None
+            else:
+                fence.lines.append(line)
+            continue
+        opened = _FENCE_OPEN.match(line)
+        if opened:
+            fence = Fence(opened.group(1), opened.group(2), line)
+            fences.append(fence)
+        elif js_trim(line) != "":
+            outside.append(line)
+    return fences, outside
+
+
+@dataclass
+class Part:
+    """One continuation part: `part` of `of`, and its findings' lines."""
+
+    part: int
+    of: int
+    lines: list[str]
+
+
+def parse_part(text: str) -> Part | str | None:  # noqa: PLR0911 - findings.mjs's parsePart
+    """A comment's part, None for a comment with no part block, or "part-unreadable" for one
+    findings.mjs's `parsePart` refuses."""
+    fences, outside = top_fences(text)
+    found = [fence for fence in fences if fence.info == PART_FENCE]
+    if not found:
+        return None
+    bad = "part-unreadable"
+    if len(found) > 1 or found[0].open != f"```{PART_FENCE}":
+        return bad
+    if not found[0].closed or found[0].close != "```" or len(fences) > 1 or outside:
+        return bad
+    lines = [line for line in found[0].lines if js_trim(line) != ""]
+    if not lines:
+        return bad
     try:
-        return _read_body(body)
+        header = _loads(lines[0])
+    except (ValueError, RecursionError):
+        return bad
+    if not isinstance(header, dict) or header.get("format") != PART_FENCE:
+        return bad
+    if _number(header.get("version")) != PART_VERSION or set(header) - set(_PART_KEYS):
+        return bad
+    part, of = header.get("part"), header.get("of")
+    if not _whole(part) or not _whole(of) or float(part) > float(of):  # type: ignore[arg-type]
+        return bad
+    return Part(int(float(part)), int(float(of)), lines[1:])  # type: ignore[arg-type]
+
+
+def join_parts(header: Read, header_line: str, comments: list[str]) -> Read:
+    """The record a header with parts (`header`, its block read alone) and the author's comments
+    make together, as findings.mjs's `joinParts` reads them: a comment with no part block is
+    passed over, and the parts' findings must match the header's digest."""
+    count = header.parts or 0
+    by_part: dict[int, list[str]] = {}
+    for text in comments:
+        part = parse_part(text)
+        if part is None:
+            continue
+        if isinstance(part, str):
+            return Read("unreadable", part)
+        if part.of != count:
+            return Read("unreadable", "part-count")
+        if part.part in by_part:
+            return Read("unreadable", "part-twice")
+        by_part[part.part] = part.lines
+    if len(by_part) != count:  # each part held is one of 1 to count, once
+        return Read("unreadable", "part-missing")
+    findings: list[str] = []
+    for number in range(1, count + 1):
+        findings += by_part[number]
+    if parts_digest(findings) != header.bound:
+        return Read("unreadable", "part-digest")
+    return parse_block("\n".join([header_line, *findings]), joined=True)
+
+
+def read_body(body: object, comments: Callable[[], list[str]] | None = None) -> Read:
+    """A merged pull request's body as the record keeps it. A block whose header has parts
+    is read with `comments()`, the bodies of the pull request author's comments, oldest first;
+    without it, it is `unreadable` (`parts-unread`). It never raises but what `comments` raises:
+    one body this cannot read is `unreadable`, and the collection goes on."""
+    try:
+        return _read_body(body, comments)
     except (ValueError, TypeError, OverflowError, RecursionError):
         return Read("unreadable", "not-json")
 
 
-def _read_body(body: object) -> Read:
+def _read_body(body: object, comments: Callable[[], list[str]] | None) -> Read:
     sections = review_sections(body if isinstance(body, str) else "")
     if not sections:
         return Read("unreviewed")
@@ -335,9 +469,17 @@ def _read_body(body: object) -> Read:
         if not found[0].closed:
             return Read("unreadable", "not-closed")
         read = parse_block("\n".join(found[0].lines))
-        if read.status != "reviewed":
+        if read.status not in ("reviewed", "parts"):
             return read
-        reads.append(read)
+        reads.append((read, found[0].lines))
     if len(reads) > 1:
         return Read("unreadable", "several-sections")
-    return reads[0]
+    read, lines = reads[0]
+    if read.parts is None:
+        return read
+    if comments is None:
+        return Read("unreadable", "parts-unread", digest=read.digest)
+    header_line = next(line for line in lines if js_trim(line) != "")
+    joined = join_parts(read, header_line, comments())
+    joined.digest = read.digest  # the body's block, the header alone, which binds its parts
+    return joined

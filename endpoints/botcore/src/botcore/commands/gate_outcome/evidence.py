@@ -65,6 +65,11 @@ _DIGEST_VALUE = re.compile(r"digest:[0-9a-f]{16}")
 BLOCK_PROBLEMS = (
     "no-block", "several-blocks", "several-sections", "fence", "not-closed", "not-json",
     "header", "version", "finding", "counts", "too-large",
+    # a header with parts (lushly-dev/afd#4497): its parts were not read, one is not among the
+    # author's comments, one is posted twice, one is of another render, one does not parse, or
+    # their findings do not match the header's digest; or three reads of them recorded nothing
+    "parts-unread", "part-missing", "part-twice", "part-count", "part-unreadable", "part-digest",
+    "parts-failed",
 )  # fmt: skip
 PROOF_SOURCES = ("review", "example")
 PROOF_KINDS = ("tests", "command")

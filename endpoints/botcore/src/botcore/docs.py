@@ -470,8 +470,19 @@ first, as the limit permits. Each log read is one counted request.
   dependency update's) and counted in the coverage; a block that does not parse, or of a version
   this botcore does not read, is `unreadable` with why (`no-block`, `several-blocks`,
   `several-sections`, `fence`, `not-closed`, `not-json`, `header`, `version`, `finding`,
-  `counts`). The block is kept as first read after the merge: a later read that finds another
-  block marks the line `edited` and keeps the first (a warning in the report), and of two
+  `counts`). A long review's header has `"parts": N` and its findings are in N
+  `afd-findings-part` comments: those of the pull request's author alone are read, a page of 100
+  at a time and only for such a body, and joined as `check-body` joins them (`parts-unread`,
+  `part-missing`, `part-twice`, `part-count`, `part-unreadable`, and `part-digest` for parts whose
+  findings do not match the header's `digest`). Each pull request's comments are read whole in
+  one collection, from a fresh body and the first page, with no cost estimated ahead; a read a
+  limit or an error stops records nothing and counts as an attempt, and the third makes it
+  `parts-failed`. Those left and the listing take turns to go first, so each is read or
+  `parts-failed` within a few collections at any limit. One already on record with the same
+  header is not asked again, since the header's digest binds its parts. The block is kept as
+  first read after the
+  merge: a later read that finds another block marks the line `edited` and keeps the first (a
+  warning in the report), and of two
   machines' lines the one read first, then the one that knows of an edit, wins. A body the
   record cannot hold whole (a line over 2 MiB, over 100 test files to one) is `unreadable`,
   `too-large`. A reviewer or effort that is not a plain name is kept as `unnamed`, and a proof
@@ -582,7 +593,10 @@ first, as the limit permits. Each log read is one counted request.
   collected. None of these is folded.
   `state.json` beside it holds the spans listed, the commits that landed each day (`main.days`),
   the spans `reviews` and `runs` read whole (`spans`), a local-only `reviews_continuation`
-  cursor when a pull request listing stopped at a limit, local-only `pr_states` and
+  cursor when a pull request listing stopped at a limit, a local-only `reviews_parts` cursor
+  (the pull requests whose parts are left, each with its merge time and the reads of it tried,
+  and whether they go before the next listing; no body or comment, and no span is recorded
+  while one is left), local-only `pr_states` and
   `pair_retries` caches, and how the last collection ended.
 - The fold. At the end of each collection, under its lock, every whole UTC day more than 180
   days before today that is wholly collected (every moment of it listed, every earlier attempt

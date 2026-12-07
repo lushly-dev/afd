@@ -701,14 +701,27 @@ describe('what the contract cannot read, or reads two ways', () => {
 		// their own, and each script imported there, so a static import of anything else fails to
 		// load. An import() loads only when its command runs, so it is not reached that way: each
 		// is named here with the command that loads it, which no ci-ok step may run, so a new one
-		// is a choice made in this file.
+		// is a choice made in this file. One named with null is in the base checkout itself, so
+		// any command may load it, and it must load there alone too.
+		const lazy = {
+			'scripts/findings.mjs': { './findings-prove.mjs': 'prove', './findings-parts.mjs': null },
+		};
+		const loadedAlone = [...run];
+		for (const [path, imports] of Object.entries(lazy))
+			for (const [name, command] of Object.entries(imports)) {
+				const target = `${dirname(path)}/${name.replace('./', '')}`;
+				if (command === null) {
+					assert.ok(taken(base, target), `${target} is not in ci-ok.yml's checkout of the base`);
+					loadedAlone.push(target);
+				} else assert.ok(!taken(base, target), `${target} loads for ${command} alone: keep it out`);
+			}
 		const alone = mkdtempSync(join(tmpdir(), 'ci-ok-base-'));
 		try {
 			for (const path of base) {
 				mkdirSync(join(alone, dirname(path)), { recursive: true });
 				copyFileSync(join(root, path), join(alone, path));
 			}
-			for (const path of run) {
+			for (const path of loadedAlone) {
 				const loaded = spawnSync(
 					process.execPath,
 					[
@@ -727,14 +740,13 @@ describe('what the contract cannot read, or reads two ways', () => {
 		} finally {
 			rmSync(alone, { recursive: true, force: true });
 		}
-		const lazy = { 'scripts/findings.mjs': { './findings-prove.mjs': 'prove' } };
 		for (const path of base) {
 			const text = readFileSync(join(root, path), 'utf8');
 			const calls = [...text.matchAll(/\bimport\s*\(\s*(['"]([^'"]+)['"])?/g)];
 			for (const call of calls)
 				assert.ok(call[2], `${path} has an import() whose name this test cannot read: ${call[0]}`);
 			assert.deepEqual(
-				calls.map((call) => call[2]).sort(),
+				[...new Set(calls.map((call) => call[2]))].sort(),
 				Object.keys(lazy[path] ?? {}).sort(),
 				`${path}'s import() calls are not the ones this test names`
 			);

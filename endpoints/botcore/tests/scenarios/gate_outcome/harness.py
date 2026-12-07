@@ -147,6 +147,11 @@ class Recorded:
             pulls = sorted(found.get("pull_list", []), key=lambda p: p["updated_at"], reverse=True)
             page, per_page = int(query["page"][0]), int(query["per_page"][0])
             return github.Answer(200, pulls[(page - 1) * per_page : page * per_page])
+        if path.startswith(f"repos/{world.REPO}/issues/") and path.endswith("/comments"):
+            number = path.removeprefix(f"repos/{world.REPO}/issues/").removesuffix("/comments")
+            listed = (found.get("comments") or {}).get(number, [])
+            page, per_page = int(query["page"][0]), int(query["per_page"][0])
+            return github.Answer(200, listed[(page - 1) * per_page : page * per_page])
         if path.startswith(f"repos/{world.REPO}/pulls/"):
             pr_num = path.removeprefix(f"repos/{world.REPO}/pulls/")
             pull_state = (found.get("pull_states") or {}).get(pr_num)

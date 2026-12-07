@@ -29,10 +29,11 @@ expected, one could not be replayed). Every parity finding and escape came befor
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import UTC, date, datetime, timedelta
 
-from world import ARCHITECTURE, BEDS, NOW, PACKAGE, at, iso
+from world import ARCHITECTURE, BEDS, NOW, PACKAGE, REPO, at, iso
 
 from botcore.commands.gate_outcome.decisions import digest_of
 
@@ -93,7 +94,30 @@ def body(trees: list[str], findings: list[dict]) -> str:
 
 def pull(number: int, merged: datetime, text: str) -> dict:
     return {"number": number, "state": "closed", "merged_at": iso(merged),
-            "updated_at": iso(merged + timedelta(minutes=5)), "body": text}  # fmt: skip
+            "updated_at": iso(merged + timedelta(minutes=5)), "body": text,
+            "user": {"login": "bench-author"}}  # fmt: skip
+
+
+def in_parts(text: str) -> tuple[str, list[str]]:
+    """A body's block split as `findings.mjs render --parts` splits it, into one part: the
+    body keeps the header, with `"parts": 1` and the findings' digest, and the part holds the
+    findings."""
+    opening = "```afd-findings\n"
+    start = text.index(opening) + len(opening)
+    end = text.index("\n```", start)
+    header, *findings = text[start:end].split("\n")
+    digest = "sha256:" + hashlib.sha256("\n".join(findings).encode("utf-8")).hexdigest()
+    parted = json.dumps({**json.loads(header), "parts": 1, "digest": digest},
+                        separators=(",", ":"))  # fmt: skip
+    part = json.dumps({"format": "afd-findings-part", "version": 1, "part": 1, "of": 1},
+                      separators=(",", ":"))  # fmt: skip
+    block = "\n".join(["```afd-findings-part", part, *findings, "```"])
+    return text[:start] + parted + text[end:], [block]
+
+
+def comment(n: int, login: str, text: str) -> dict:
+    return {"id": n, "html_url": f"https://github.com/{REPO}/pull/15#issuecomment-{n}",
+            "user": {"login": login}, "body": text}  # fmt: skip
 
 
 def proof(  # noqa: PLR0913 - a proof run's facts
@@ -229,14 +253,26 @@ def scenario_05() -> dict:
     shed = "endpoints/shed/src"
     t15, t16, t17 = tree(15), tree(16), tree(17)
     covered = {"result": "failed-as-expected", "run": run_id(1015)}
+    # Pull request 15's review is in parts: its body keeps the header, and its author's comment,
+    # on the second page past a hundred others, holds the finding. A part another login posted
+    # would be a second part 1 if it counted.
+    parted, (part,) = in_parts(body([t15], [finding("1", "interface", f"{shed}/panel.ts",
+        "12-30", decision="no-check", reason="covered",
+        covered_by="shed.yml / browser / pnpm test:browser", proof=covered)]))  # fmt: skip
+    forged = part.replace("12-30", "1-2")
+    comments = {
+        "15": [
+            *(comment(n, "bench-author", f"Note {n}.") for n in range(1, 101)),
+            comment(101, "someone-else", forged),
+            comment(102, "bench-author", part),
+        ]
+    }
     pulls = [
         pull(17, ago(20), body([t17], [finding("1", "interface", f"{shed}/tabs.ts", "4",
                                               decision="open")])),
         pull(16, ago(12), body([t16], [finding("1", "interface", f"{shed}/menu.ts", "88-90",
                                               decision="no-check", reason="judgment")])),
-        pull(15, ago(6), body([t15], [finding("1", "interface", f"{shed}/panel.ts", "12-30",
-             decision="no-check", reason="covered",
-             covered_by="shed.yml / browser / pnpm test:browser", proof=covered)])),
+        pull(15, ago(6), parted),
     ]  # fmt: skip
     proofs = [
         proof(1015, t15, "shed.yml", ["pnpm test:browser"],
@@ -250,8 +286,8 @@ def scenario_05() -> dict:
          "reason": "one-off"},
         [f"{shed}/panel.ts:44-51"],
     ))  # fmt: skip
-    return {"files": files, "github": {"now": iso(NOW), "github": no_runs(pull_list=pulls)},
-            "proofs": proofs}  # fmt: skip
+    github = no_runs(pull_list=pulls, comments=comments)
+    return {"files": files, "github": {"now": iso(NOW), "github": github}, "proofs": proofs}
 
 
 def scenario_11() -> dict:  # noqa: PLR0915 - one invented history
