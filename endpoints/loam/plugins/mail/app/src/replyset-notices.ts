@@ -1,0 +1,37 @@
+/**
+ * @fileoverview V9's notices about its changes (step F7k), apart from the view: a Save that met another writer's change,
+ * and a Cancel that met a change it could not read; a lost Save's or Cancel's is `unknownWrite`'s (finding 303). None
+ * says how a reply went:
+ * that comes only from a read of Mail, dated by it (the contract in `replyset-sending.ts`; findings 156 and 165).
+ */
+
+import type { Explained } from './errors.js';
+import { type Clock, datedNotice } from './replyset-outcome.js';
+
+export const CANCELLED_TEXT = 'Send cancelled: confirming Loam’s question now sends nothing';
+
+/**
+ * A Save's conflict, said once the set shown is the newest accepted read (finding 147), as what Mail said when the Save's
+ * answer arrived, at `at` (F7k re-check 44, finding 295).
+ */
+export const conflictNotice = (at: number, clock: Clock): Explained =>
+	datedNotice(
+		{ code: 'REPLYSET_CHANGED', offer: 'none' },
+		at,
+		clock,
+		(when) =>
+			`Mail said at ${when} that the set was changed elsewhere. Save again to replace that change with what you see here`
+	);
+
+/**
+ * Cancel met a change it could not read: confirming the question sends nothing, and Mail is to be read again. Said as
+ * what Mail said when Cancel's answer arrived, at `at` (finding 295).
+ */
+export const cancelUnreadNotice = (at: number, clock: Clock): Explained =>
+	datedNotice(
+		{ code: 'REPLYSET_CHANGED', offer: 'retry', tone: 'info' },
+		at,
+		clock,
+		(when) =>
+			`Mail said at ${when} that the set changed after Loam asked you, so confirming that question now sends nothing. Check again to see the set`
+	);

@@ -1,8 +1,8 @@
 /**
  * @fileoverview V5's templates, Stories (the app's amendment, section 4; jobs 6 and 11; step F7g): the list, each story
  * marked when it changed since the person last looked, and one story with its card, its kinds, its members, the
- * changes of 4.1 on all of it or on members chosen, Unsubscribe on a member (held for the person, 5.3) and Dismiss for
- * a proposed story. Every value from mail is bound as text, under a label that says it came from mail, apart from the
+ * changes of 4.1 on all of it or on members chosen, Unsubscribe on a member (held for the person, 5.3), Dismiss for
+ * a proposed story, and a reply set started from the story or its members chosen (F7k). Every value from mail is bound as text, under a label that says it came from mail, apart from the
  * engine's facts in the app's words (section 6).
  */
 
@@ -10,6 +10,7 @@ import { html, repeat, when } from '@lushly-dev/fast-element';
 import type { MailReply } from './elements.js';
 import type { MemberRow, StoryRow } from './stories.js';
 import { checkedOf, choiceTemplate, textLine } from './views-parts.js';
+import { answeringTemplate } from './views-replysets.js';
 
 const storyRowTemplate = html<StoryRow, MailReply>`
 	<li class="item">
@@ -153,6 +154,7 @@ export const storyTemplate = html<MailReply>`
 				)}
 				<p class="label">From mail, as received: each message's subject, sender and text</p>
 				${choiceTemplate}
+				${answeringTemplate}
 				${when(
 					(x) => x.storyMembers.length === 0 && !x.storiesLoading,
 					html<MailReply>`<violet-empty-state heading="No messages in this story now"></violet-empty-state>`

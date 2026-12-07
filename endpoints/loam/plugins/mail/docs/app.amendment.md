@@ -292,6 +292,10 @@ where `loam-mail test-world` is refused. F7a's run above passed `act-on-a-stream
 in `loam-plugins.yml` (`--tag f7i`), unchanged. Like F7g, F7i was built on Windows and did not run
 them again locally; F7a's run above passed both, and nothing either calls has changed since.
 
+**Added by F7k** on 2026-12-05: `review-reply-set`, tagged `f7k`, joins the others in
+`loam-plugins.yml` (`--tag f7k`), unchanged. F7j built the E1 and E2 it stopped at; F7k was built on
+Windows, where `loam-mail test-world` is refused, so CI is its first run.
+
 ### 3.3 Reviewed and walked
 
 Two independent readers, Gemini 4 Neon (`high`) and Claude Opus 5.5 (`high`), each given the
@@ -500,6 +504,150 @@ The app's call settles with the outcome:
 
 Confirmation groups (phase 5's 9.5) do not apply: an approval-held call stays individual.
 
+**V9's part sends are fenced by revision** (step F7k). The engine sends a part only at the revision
+its preview read, and every save, and every send that delivers anything, raises it (plugin 7), even a
+save of the shared text unchanged, so a question Loam still asks, in the shell or the inbox, can send
+nothing once the set has moved. V9 therefore holds nothing while a question waits, and says how a send
+went by dated reads, the contract at the top of `replyset-sending.ts` (the owner's decision, re-check
+40). A claim is wrong only if it is false at the time it states.
+
+1. **Every delivery fact is dated by its read.** A reply's state, the set's state words, its sent and
+   total counts, the outcome line and the list's rows are each said from one accepted read of the set
+   or the list, with when that read began: "Not sent · as of 10:42", "1 of 3 sent · as of 10:42", in
+   local time, with the date when the read is not from today, judged as it is shown, so the 60-second
+   tick says the date once midnight passes without reading Mail. The start is the safe time, since
+   delivery only grows. A reply's "Sent" needs no date: Mail never moves a reply out of `sent` (its
+   settlement changes only a reply `unknown`, `engine/src/store/settle.rs`). Nothing else of delivery
+   is said undated.
+2. **The newest accepted read wins**, by revision, then by when it began, the set's own read and the
+   list's alike. A read of a set made anew under the same id (another `createdAt`, as after a restore
+   of Mail's database) replaces what was kept of the old one. Revisions are compared only within one
+   copy: across copies, the read begun later wins.
+3. **Refreshing is best effort.** V9 reads what is on screen, the set or the list, again on each of its
+   own commands, Mail's send events, Loam's answer events, a gap in the events' stream, focus and a
+   change in Mail's status, and, after its own Send or Cancel, again at about 2, 10 and 30 seconds.
+   Nothing else polls and no read has a budget. Check again is always offered, on the set and on the
+   list. A failed read leaves the dated facts as they were, with "Couldn't refresh at 10:43" beside
+   them, true whether Mail refused, Loam refused or no usable answer came back; Retry keeps the list's rows, and the list says it is empty only while its latest read
+   succeeded and found none. One catch-up of the events per wake reads at most 20 pages, and stops on a cursor that does
+   not move or was visited, or a page with more to read that is not full; a gap or a failure reads the
+   view again and leaves the events to the next tick or wake, never at once.
+4. **A command's own result** is a dated notice, never a reply's state or a count. Every refusal V9
+   shows, on the list, a set's read, create, Save, Cancel, the preview and Send, whoever gave its code,
+   is said as what was said when its answer arrived, never by the read after it: "Mail said at 10:42:
+   This is still running (WORK_RUNNING)", and for a send "Mail reported at 10:42: …" or "Mail refused
+   at 10:42: … (code)". The time is kept as a number and said against the time the notice is shown,
+   again on the status tick, so one from before midnight shown after it has its date. Each names who
+   gave its code (`replyset-codes.ts`, matched exactly and checked equal to the sources' codes): Mail
+   only for a code Mail's engine gives and Loam does not, Loam only for one its kernel, mount or hosted
+   relay gives and Mail does not (`PROJECT_ARCHIVED`, `WORKSPACE_NOT_MEMBER` and the rest), and neither
+   for any other: one both give (`UNAUTHORIZED`, `OUTPUT_BUDGET_EXCEEDED`, the AFD runtime's) or one
+   neither is known to give, "The answer at 10:42 was CODE: …", or for a send "The send returned CODE
+   at 10:42: …". A Save's conflict is "Mail said at 10:42 that the set was changed elsewhere", and a
+   preview Loam got no usable answer to "Loam didn't get a usable answer from Mail at 10:42. Try
+   checking again". A refusal given only before anything is handed over (`ZERO_DELIVERY` in
+   `replyset-outcome.ts`) may say the send did not run. A decline is dated by Loam's report, since
+   within its decline window Loam answers a send again with the earlier decline, asking nothing: "Loam
+   reported at 10:43 that this send was declined. Nothing was sent", or worded from Loam's reason; the
+   person's own time is said only when Loam gives it. An expiry is "Loam reported at 10:42 that its
+   question expired before you answered it". A transport failure or timeout after the call was sent is
+   said as a lost answer, as in 6.
+
+   A create, Save or Cancel is said "Not done" only when its refusal proves nothing was written:
+   Mail's engine refused before its store committed, or Loam refused before the call reached Mail
+   (`NOT_WRITTEN` in `replyset-outcome.ts`). Any other answer has an unknown outcome and is said in the
+   info tone, never "Not done". One group of failures means no usable answer reached V9
+   (`MOUNT_UNREACHABLE`, `MOUNT_TIMEOUT`, `CALL_ABORTED`, `MOUNT_RESULT_INVALID`, `MOUNT_NOT_AFD`, or a
+   success without the set). Either no answer came back, or one came back that Loam could not take:
+   `MOUNT_UNREACHABLE` includes Mail's 413 for a body over its 1 MiB, and `MOUNT_RESULT_INVALID` an
+   answer over the relay's size limit. `MOUNT_NOT_AFD` is a mount-discovery failure before dispatch,
+   so the call never reached Mail's command. A code does not always tell which happened, so V9 says
+   them all alike, "Loam didn't get a usable answer from Mail at 10:42", never "Mail didn't answer" or
+   "could not be read". The same wording is used for a send, the preview and a read of the set or the
+   list. A read's ends "Try again" and the preview's "Try checking again", a success V9 cannot use
+   included. With any
+   other code it says what was said ("Mail said at 10:42: … (STORE_FAILED)"). Each is followed by what to do before trying again. For a
+   create, which could otherwise make a second set, that is "The reply set may have been made. Check
+   Reply sets before trying again", with Open Reply sets beside it. For a Save it is "Whether this was
+   saved is not known. Saving again reports a conflict if it was", and for a Cancel "Check again to
+   see the set". The page says whatever dated notice it shows again on each status tick, the story
+   view's create notice included.
+5. **A waiting question** is said only as "A send is waiting for your answer in Loam. It goes only if
+   this set hasn't changed". V9 does not look it up: it keeps each question it raised until Loam's
+   answer event names it, the events' head among them, a read shows its set past the revision it was
+   asked at, or the `expiresAt` Loam gave with it passes, seen on the status tick or Check again.
+6. **Cancel this send** (`mail-replyset-update` with the shared text as saved, which raises the
+   revision with no edit) is offered while V9 holds such a question, the newest read shows the set at
+   its revision, and no reply in that read is `sending` or `unknown`. The engine stays the guard. A lost
+   Cancel answer is said in the info tone: "Loam didn't get a usable answer from Mail at 10:42. Check
+   again to see the set", and a Cancel that met a change and could not read the set says so, each
+   only while the set it was asked on is shown at that copy and revision:
+   it goes as soon as any accepted read shows another revision or copy, a refresh begun earlier
+   included.
+7. **Locks come from the newest read**: a reply it shows `sending` or `unknown` can be neither chosen,
+   edited nor saved, its row saying so with the read's date and showing Mail's body, a draft kept on it
+   apart with its own Discard.
+8. **Every answer V9 takes passes its kind's one check**, against the request it answers
+   (`replyset-checks.ts`), whose Mail-compatible whitespace rule also decides whether a reply is
+   written, may be chosen (its checkbox, Choose next, and a choice let go once a read shows its text
+   gone) and may be saved: a set's read, a list's row, a Save's or Cancel's success (the set asked for
+   at exactly the next revision, holding exactly what it submitted), and a preview. One that fails is a
+   failed read or a lost answer, never thrown; it clears or rebases no draft. A preview is shown and
+   Send offered only while the newest read of the set, at the preview's revision, agrees with it
+   (recipient, subject, body, sender, recipients already sent to), and it is checked again against
+   each read; one it disagrees with is let go with Send off. The preview-size ceiling and part-send
+   confirmation are unchanged.
+
+A Save with an edit to submit says beside it that it cancels a waiting send, naming its replies; one
+with nothing to submit is not offered. A send refused for an earlier attempt of unknown outcome names
+that attempt and the reply to settle, as Mail's read shows it. Whether a delivered reply has a copy in
+Sent is said in Sent and on the Inbox page, not in V9. Each draft, the shared text and answers together
+and each reply apart, keeps the revision it was typed on, across a visit to the Inbox page and through
+a reply's lock, so a Save after the set moved is told of the conflict, and a conflict moves only the
+draft whose Save met it. Refresh and Retry read the set whatever is typed, a read never replacing a
+draft and a keystroke never dropping a read in flight. Every field not typed in shows Mail's newest
+accepted read; none is shown below the revision a save committed. Successful reads are ordered by
+revision, then by the order they began; a failed read is ordered apart and says nothing once a read
+begun later was accepted.
+
+**The draft rule** (re-check 15): a draft goes only by a successful Save answer for its fields or the
+person's discard. No read, no text match and no reopening of the same set lets one go, and only another
+set's opening forgets them. A reply Mail shows sent is shown as Mail's newest read has it, and a draft
+on it moves apart, labelled "Your text for reply N (Mail sent its saved version; compare in Sent)", to
+copy or discard; once Mail shows the whole set sent, its shared text and answers take no typing, and
+what was typed in them is kept apart the same way ("as typed here"). A Save whose answer was lost
+leaves its draft as typed, with its revision: never saved, never in no reply. Its outcome belongs to
+each field it submitted (the shared text, a question's answer, a reply's text), not to the Save or
+the editor (`replyset-unknown.ts`). It is kept per set and field with the set's id and the value, base
+revision and copy of the set that field was submitted with, whatever set is open when the answer
+comes, and said only while that set's draft of the field still equals them all, the text kept apart
+for a sent reply included: never on another set at the same revision and copy. A field whose draft changes or goes is no longer said, so
+a late answer for a draft that went, or was replaced by a new edit, says nothing; typed back to what
+was submitted on that base, it is said again, which is true. A later Save of the field with an
+outcome of its own (saved, or a conflict) lets its outcome go; a Save refused before it ran leaves it.
+The editor's notice is worked out from these outcomes each time it is shown, in the info tone, newest
+first, each after the fields it speaks for: "Reply 2: Loam didn't get a usable answer from Mail at
+10:42. Whether this was saved is not known. Saving again reports a conflict if it was", or "Shared
+text and answer to question 9: …". One derivation, run after typing, a Save's outcome and a read,
+puts it in the editor's notice whenever that is empty or holds a notice older than its newest outcome,
+and lets it go once no field is still as submitted; a failed read does not replace it. "Saved"
+comes only from a Save's own successful answer, and goes once that field changes again. A conflict a
+Save meets is kept against its draft (`replyset-drafts.ts`) until the person is shown it, whatever they
+opened meanwhile. The writing kept apart is the group "Your writing kept here". Drafts are bound to
+the copy of the set they were typed on (its `createdAt`): on a set made anew under the same id they
+are kept apart, applied to nothing and with Save off, until the person uses them on the set as it is
+now or discards them. A failed reply says
+"Select this reply to try again" in its row: only a send that names it tries it again. After a reload
+V9 cannot know of a question Loam still asks in the inbox: it would need the question's notification
+id, and a native surface has no store to keep it (N5), nor a command that lists an app's
+confirmations. So it offers no Cancel for that question and says no Save warning for it; Mail's engine
+still refuses the question once the set moves. That is left to Loam (F7k re-check 16, finding 109;
+#4358).
+
+History: re-checks 9 to 39 fenced delivery claims (marks, then one fence per set, lookups, sticky sent,
+per-read budgets and a token of reply-set changes); re-check 40 replaced them with dated reads, and the
+step's progress file lists the tests kept, rewritten and deleted.
+
 ## 6. Showing mail's content
 
 - **As text.** Every value in a labelled part (subjects, names, addresses, snippets, bodies, link
@@ -557,7 +705,7 @@ nothing that sends.
 | `PREVIEW_CHANGED`, `MOUNT_PREVIEW_CHANGED`, `DRAFT_CHANGED`, `REPLYSET_CHANGED` | "This changed since you looked" | The target read again; Send or Approve again |
 | `MOUNT_APPROVAL_UNAVAILABLE` | "Loam can't show all of this to confirm it" | For a draft or a reply set past the shell's ceiling: what the person can change (fewer recipients; Q4 for a set) |
 | `MOUNT_UNREACHABLE` on a send or an unsubscribe | "Whether it went is not known" (the hold's 60 seconds may have passed after the hand-over) | No Retry: `mail-status`'s `outbound` read again, and E7 to settle it |
-| `MOUNT_UNREACHABLE` on anything else | "Mail's engine isn't answering" | Retry; Loam's Plugins screen |
+| `MOUNT_UNREACHABLE` on anything else | "Mail's engine isn't answering" (V9 says "Loam didn't get a usable answer from Mail", as in its rule 4) | Retry; Loam's Plugins screen |
 | `CALL_NOT_GRANTED` | "This Loam doesn't let Mail do that" | Nothing: the deployment lacks an exposure (5.2) |
 | `POLICY_LIMIT` on a change | "Five changes are already waiting for your approval" | V6 |
 | `POLICY_LIMIT` on `mail-sender-suggest` | "Twenty suggestions are already waiting" | V6 |
@@ -627,7 +775,7 @@ E8 and E9 only narrow what a change or a selection touches and change no exposur
 | N1 | **A content frame for a native surface:** a kit element or an `AppContextV1` member that shows given HTML with no script, no network request, no navigation (a link click does nothing) and no access to its parent. Two choices are Loam's amendment's to make, named here as its questions: **its size** (a fixed height that scrolls inside, since a parent cannot measure an opaque frame without a script in it, or a measured height by a channel Loam controls), and **its style policy** (`style-src 'unsafe-inline'`, so a message reads as its sender laid it out, beside `default-src 'none'` and `data:` images only). Loam's amendment also chooses between an opaque `srcdoc` frame and the sandbox origin's frame | No. `AppContextV1` (`sdk/src/index.ts`) has `kit`, `overlays`, `documents`, `settings`, `events`, `notifications` and `confirmations`, and no frame; `loam-view-frame` (`chrome/src/view/view-frame.ts`) shows a view app's own resources and a mounted `ui://` view only | F7m (Q2 (b)) |
 | N2 | **Phase 5's 7.2 list gains `mail-sender-screen-batch`** (Q1 (c)), and its "Not listed" line says the person's decisions on senders stay at the terminal one at a time | A text amendment; the kernel releases any held command with a declared preview, so no code changes. **Built by F7f** ([#4058](https://github.com/lushly-dev/afd/issues/4058)) | F7f |
 | N3 | A way for a native app to give the person a file | No (no such member in `AppContextV1`) | Not in this plan; attachments stay at the terminal (3.1) |
-| N5 | **A store for a native surface:** `AppContextV1.store`, or app-callable store commands, journaled as any app write is | No: `AppPort.store` is "never given to an app's surface" (`kernel/src/types.ts`), and the app store reaches only a command handler (`AppCallContextV1`) | M46. Not blocking: the stories' cursor uses `localStorage` until N5 lands |
+| N5 | **A store for a native surface:** `AppContextV1.store`, or app-callable store commands, journaled as any app write is | No: `AppPort.store` is "never given to an app's surface" (`kernel/src/types.ts`), and the app store reaches only a command handler (`AppCallContextV1`) | M46. Not blocking: the stories' cursor uses `localStorage` until N5 lands. F7k's finding 109 needs it too: V9 would keep each inbox question's notification id under its set and revision, so after a reload it could still hold the question and offer Cancel and the Save warning |
 | N6 | **A preview's input that leaves out a key the held call omits:** `previewInput` drops a listed key the call does not carry, rather than reading no preview, for keys the entry marks optional (for example `preview = { command = "mail-replyset-preview", input = ["replyset", "revision", "replies"], optional = ["replies"] }`) | **Built by Loam N6** ([#4218](https://github.com/lushly-dev/afd/issues/4218)), in its own pull request before F7j: a named entry's `preview` takes `optional`, keys of its `input` a held call may leave out; `previewInput` (`kernel/src/apps/mounted-release.ts`) then leaves each out of the preview's input, and still reads nothing when a key `optional` does not name is absent. Every reader, the projection's and the desktop's installed manifest's included, refuses an `optional` key not in `input`, one listed twice, or a list of every key of `input`, naming it (`DEPLOYMENT_PREVIEW_INVALID`), and the kernel names no preview for such a declaration. Mail does not use it: F7j made E2's part send its own apps-only pair of commands, so `mail-replyset-send`'s preview keeps its input. `loam-plugin.v1.json`, `deployment.v4.json`, `deployment.v5.json` and `projection.v2.json` to `projection.v5.json` admit it in place, and the desktop's reader and consent read it | Planned for E2's `replies` in the preview's input; mail no longer needs it (F7j) |
 | N4 | Nothing else. L3 (long-running commands) and L4 (batch review), both open in Loam's status, are not needed: the app reads an operation's progress with `mail-operation-show`, and every held call is one confirmation. The reserved `mount-notified` event is not needed: M45 reads `mail-status` instead | | |
 
@@ -712,7 +860,7 @@ needs them.
 | F7i | **Writing** (V8): new messages, the drafts list, discard and restore, recipients' bases, the draft's count at the shell's ceiling pinned; snooze and the snoozed list; settling an unknown send in V1; A-T15. Built ([#4158](https://github.com/lushly-dev/afd/issues/4158)): V8 is `drafts.ts`, `draft-send.ts` and `ceiling.ts`, its markup in `views-writing.ts`; a new message reads `mail-account-list`, takes the only account or asks for one, and sends no `answers`; a save carries all three recipient lists by the revision read, and `DRAFT_CHANGED` keeps what was typed and takes the new revision for a second Save; Send saves first, reads `mail-draft-show { draft, revision }` and says each of 5.3's outcomes; one record per draft and revision sent (`Sends`), shared by V8 and F6's reply so a send asked from either is known to both, holds the draft from the held call's result itself (sent, not known, lost on the way, or waiting in the inbox), is replaced only by the call that began it, and is said only while the engine's revision and state match it; V2's reply is locked while a send holds its draft and shows each outcome a read reconciles, its fields as typed; a send asked in the shell is never said declined, and a pruned inbox question is read from the draft and `mail-status`; both views refuse a draft past the ceiling before the held call; the ceiling is pinned (5.3); V2's snooze takes a day, 8 in the morning, within the engine's year, and V1's snoozed list is unchanged; V1 lists `outbound.unknownSends` by draft, or set and reply, and account, says before the person presses it that "It went" cannot be undone, shows each attempt's id in its row, calls `mail-outbound-settle` alone, never offers a settled row again, treats a settle whose answer was lost as unconfirmed until `mail-status` says whether Mail took it, and tells the shared record, V8 and F6's reply the revision the settle left, never overwriting unsaved typing or a newer send; a snooze's return is read in an open list at the time it comes back; the grant gains `mail-thread-snooze`, `mail-outbound-settle`, `mail-draft-discard` and `-restore`, each `{ apps = true }` alone in Loam's entry; A-T15's app half is in `app/test/outbound.test.ts` and, for an unsubscribe settled either way and then asked again, `app/test/stories-races.test.ts`, and its desktop half is not built, since `loam-mail test-world` has no way to drop a send after the hand-over (the engine's `f7h_*` tests drive that in-process) | F7a, F7h |
 | Loam N6 | **A preview's optional keys** (N6), Loam's pull request | Loam's amendment |
 | F7j | **Engine: reply set list and part sends** (E1; E2 under Q4 (b)); trust review for E2. Built ([#4219](https://github.com/lushly-dev/afd/issues/4219)), with the engine's 10.3 and 11, the plugin's 5, 6, 7 and 12.3, and its tests in `engine/tests/f7j_*.rs`: the part send is `mail-replyset-part-send` and `mail-replyset-part-preview`, named in the entry for `apps` alone (M49, A11), and `mail-replyset-send` and `mail-replyset-preview` are unchanged | Q4 for E2 |
-| F7k | **Reply sets** (V9): the list, answering questions, review with `differs` and inputs, editing a reply, the preview read before Send, sending with `replies`; A-T11 | F7i, F7j |
+| F7k | **Reply sets** (V9): the list, answering questions, review with `differs` and inputs, editing a reply, the preview read before Send, sending with `replies`; A-T11. Built ([#4308](https://github.com/lushly-dev/afd/issues/4308)): V9 is `replysets.ts`, its markup in `views-replysets.ts`; the list reads `mail-replyset-list` by its cursor; a set shows its questions and answers, its shared text and every reply's recipient, subject and text as content, and its state, `differs`, writer and inputs (the message, each answer and whether it changed since) in the app's words; one Save sends the shared text and the answers, and each reply's own Save its text, by the revision read, and `REPLYSET_CHANGED` keeps what was typed and takes the new revision for a second Save; the person chooses unsent, written replies (or the next 15), and Send reads `mail-replyset-part-preview { replyset, revision, replies }` first, says its refusal before Send, and measures what it returned against the shell's ceiling as `ceiling.ts` measures a draft (11 values, 12 a reply, 1 a recipient already sent: 15 replies fit with none sent), refusing in the view with "Send fewer at a time" (Q4 (b)); Send passes the previewed revision and replies to `mail-replyset-part-send`, never sending again; Mail's engine is the guard (re-check 9, revision fencing, 5.3), and V9 says how a send went by dated reads, the contract at the top of `replyset-sending.ts` (re-check 40, the owner's decision, replacing the fences of re-checks 9 to 39): every delivery fact, a reply's state, the set's state and counts, the outcome and the list's rows, is said from the newest accepted read, by revision then by when it began, with that read's time ("Not sent · as of 10:42"), but a reply's "Sent", which Mail never takes back; what is on screen is read again on V9's own commands, Mail's send events, Loam's answer events, a gap in the events' stream, focus and a change in Mail's status, and at about 2, 10 and 30 seconds after its own Send or Cancel, with no budgets and Check again always offered; a failed read leaves the dated facts with "Couldn't refresh at 10:43" beside them; a command's own result is a dated notice, never a count; a waiting question is said only as waiting, never looked up; Cancel this send is offered while the newest read shows the question's revision and nothing `sending` or `unknown`, the engine the guard; a reply is locked only while the newest read shows it `sending` or `unknown`, Mail's body shown with a kept draft apart; a Save with an edit to submit says it cancels the waiting send, and one with none is not offered; the draft rule keeps each draft until its Save's successful answer or the person's discard, with the revision it was typed on, so a Save after the set moved is told of the conflict (re-checks 10 to 16, 23); a set's sent shared text and answers are kept apart until discarded (re-check 12); an inbox question asked before a reload is not recovered until Loam gives a native surface a store (N5) (re-check 16); V9's element code is `replysets-element.ts` and the shapes of Mail's reads `replyset-data.ts`; each draft keeps the revision it was typed on, so its Save after the set moved is told of the conflict, and a conflict moves only that draft's; a reply Mail shows sent is shown as its newest read has it, a draft on it kept apart; a set starts from V5's story or the messages chosen in V3 or V5, from one account, without questions; the grant gains `mail-replyset-list`, `-create`, `-update`, `-part-preview` and `-part-send`, and Loam's entry and the README's name `mail-replyset-create` and `-update` for `apps` alone, so the copilot gains nothing (M49, A11): 5.2's `{ agent, palette, apps }` for `mail-replyset-create`, a new copilot exposure for 3.1's proposed questions, is left to the step that builds that proposal; `--tag f7k` in `loam-plugins.yml`; A-T7 and A-T11's desktop half in `packages/desktop/test/mail.test.ts` | F7i, F7j |
 | F7l | **Engine: `mail-message-render`** (E5); trust review | Q2 (b) |
 | Loam N1 | **The content frame** (N1), Loam's pull request, with N1's two questions answered | Q2 (b); Loam's amendment |
 | F7m | **HTML in the thread view** (V2), in the content frame; A-T12, A-T13 | F7l, Loam N1 |

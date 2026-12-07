@@ -19,7 +19,7 @@ import {
 	readAppManifest,
 } from '@lushly-dev/loam-cli';
 import { afterEach, describe, expect, it } from 'vitest';
-import { CHANGES, DECISIONS, HELD, NEVER, READS, WRITES } from './grant.js';
+import { APP_READS, CHANGES, DECISIONS, HELD, NEVER, PART_SENDS, READS, WRITES } from './grant.js';
 
 const APP_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const MAIL_ROOT = join(APP_ROOT, '..');
@@ -210,7 +210,15 @@ describe('mail loam-plugin.toml', () => {
 		const calls = (appManifest.calls ?? []).flatMap((call) =>
 			call.app === 'mail' ? (call.commands ?? []) : []
 		);
-		expect(calls).toEqual([...READS, ...CHANGES, ...WRITES, ...HELD, ...DECISIONS]);
+		expect(calls).toEqual([
+			...READS,
+			...APP_READS,
+			...CHANGES,
+			...WRITES,
+			...HELD,
+			...DECISIONS,
+			...PART_SENDS,
+		]);
 		for (const command of calls) {
 			expect(mountTools.has(command), `${command} missing from mount/loam-app.toml`).toBe(true);
 			expect(plugin.get(command)?.expose.apps, `${command} needs expose.apps`).toBe(true);
@@ -289,7 +297,19 @@ describe('mail loam-plugin.toml', () => {
 			palette: true,
 			apps: true,
 		});
-		// No terminal command, no composer's, no agent's proposal (3.1).
+		// F7k: the app reads the list, starts and writes in a set, and sends part of one with its preview. The part pair
+		// stays the app's alone, and starting and writing in a set are named for the app alone, so the copilot, which an
+		// unnamed store write was never given, gains neither (M49, A11).
+		for (const command of [...APP_READS, ...PART_SENDS, 'mail-replyset-list'])
+			expect(calls, command).toContain(command);
+		for (const command of ['mail-replyset-create', 'mail-replyset-update']) {
+			expect(calls, command).toContain(command);
+			expect(plugin.get(command), command).toEqual({ expose: { apps: true } });
+			expect(copilot, command).not.toContain(command);
+		}
+		// No terminal command, no composer's, no agent's proposal, and never the whole set's send: every send the app
+		// makes names its replies (3.1, E2, A-T11).
 		for (const command of NEVER) expect(calls, command).not.toContain(command);
+		expect(calls).not.toContain('mail-replyset-send');
 	});
 });

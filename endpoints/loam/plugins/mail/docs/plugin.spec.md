@@ -550,6 +550,7 @@ does not cover them (section 7).
   another send, an edit or a settle is `PREVIEW_CHANGED`, and one begun while another send holds
   the set is `WORK_RUNNING`. A set already sent whole is checked against its revision first, then
   refused for naming a reply that is not unsent.
+- **A confirmation still asked is fenced by the revision** (step F7k, its re-check 9). A part send goes only at the revision it names, and every save, and every send that delivers anything, raises it, so a question Loam still asks, in the shell or the inbox, can send nothing once the set has moved. `mail-replyset-update` naming `sharedText` alone, unchanged, is a save that raises the revision with no edit, which V9 offers as Cancel this send. It needs no new exposure: `mail-replyset-update` stays `{ apps = true }` alone in Loam's entry, so the copilot gains nothing (M49, A11).
 - **Ids are never reused.** A token binds an id with a revision, so a draft or reply set removed and
   another made could otherwise match an old token. Drafts and reply sets take their ids from
   `AUTOINCREMENT` tables, as D3's draft table already does (its migration 15, on

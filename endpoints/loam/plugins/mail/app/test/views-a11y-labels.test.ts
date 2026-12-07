@@ -8,6 +8,10 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 const VIEWS = readFileSync(fileURLToPath(new URL('../src/views.ts', import.meta.url)), 'utf8');
+const REPLYSETS = readFileSync(
+	fileURLToPath(new URL('../src/views-replysets.ts', import.meta.url)),
+	'utf8'
+);
 const WRITING = readFileSync(
 	fileURLToPath(new URL('../src/views-writing.ts', import.meta.url)),
 	'utf8'
@@ -30,6 +34,19 @@ describe('views: distinct accessible labels on repeated action buttons', () => {
 		expect(WRITING).toContain('aria-label="${(u) => `It went: ${u.title}`}"');
 		expect(WRITING).toContain('aria-label="${(u) => `It did not go: ${u.title}`}"');
 		expect(WRITING).toContain('aria-label="${(u) => `See draft ${u.draft}`}"');
+	});
+});
+
+describe("V9's repeated controls (F7k)", () => {
+	it("names each reply's choice and Save by its id alone, and binds each field's one event", () => {
+		expect(REPLYSETS).toContain('aria-label="${(r) => `Send reply ${r.reply} now`}"');
+		expect(REPLYSETS).toContain('aria-label="${(r) => `Save reply ${r.reply}`}"');
+		for (const name of ['replyset-answer', 'reply-text', 'replyset-shared']) {
+			const start = REPLYSETS.indexOf(`class="${name}"`);
+			const field = REPLYSETS.slice(start, REPLYSETS.indexOf('</violet-text-area>', start));
+			expect(start, name).toBeGreaterThan(-1);
+			expect(field.match(/@(input|change)=/g), name).toEqual(['@input=']);
+		}
 	});
 });
 

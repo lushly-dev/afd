@@ -12,7 +12,8 @@
  * reply set's units are each composed from only their own message, and the conversation never sees either; the reply
  * set's send is asked with the engine's slim preview (D175) and sends each reply once on confirm; V4's batch of sender
  * decisions (the mail app's amendment, A-T14) is asked once in the slot with its preview, fits 19 senders and refuses
- * 20, and is never offered to the copilot; no approval token or bearer reaches the page, its storage or the app's log. What it does not prove: a model's
+ * 20, and is never offered to the copilot; V9's send of part of a reply set (A-T7, A-T11) is asked once in the slot with
+ * the part preview of the replies chosen, and sent once on confirm; no approval token or bearer reaches the page, its storage or the app's log. What it does not prove: a model's
  * judgment (its scripts choose for it), the hold's ordering or a changed preview (the kernel's units over `mailfix`),
  * the engine's own rules (its tests and scenarios), or any of this on macOS, whose suite is `test:macos`. Every wait
  * is a poll with a deadline.
@@ -74,9 +75,10 @@ const MAIL_APP_READS = [
 	'mail-replyset-show',
 	'mail-replyset-preview',
 	'mail-sender-screen-batch-show',
+	'mail-replyset-list',
 ];
 
-/** The changes the mail app makes, each exposed to apps alone (its amendment, 5.2 and M49; steps F7c, F7e and F7i). */
+/** The changes the mail app makes, each exposed to apps alone (its amendment, 5.2 and M49; steps F7c, F7e, F7i, F7k). */
 const MAIL_APP_CHANGES = [
 	'mail-selection-create',
 	'mail-archive',
@@ -94,6 +96,8 @@ const MAIL_APP_CHANGES = [
 	'mail-outbound-settle',
 	'mail-draft-discard',
 	'mail-draft-restore',
+	'mail-replyset-create',
+	'mail-replyset-update',
 ];
 
 /** The entry the mail README's step 4 gives, with this run's port and token, the mail app beside it, and the model. */
@@ -325,12 +329,23 @@ async function until<T>(
 	}
 }
 
-type MailAction = 'found' | 'ready' | 'sent' | 'type' | 'press' | 'enabled' | 'text' | 'state';
+type MailAction =
+	| 'found'
+	| 'ready'
+	| 'sent'
+	| 'type'
+	| 'check'
+	| 'press'
+	| 'enabled'
+	| 'editable'
+	| 'text'
+	| 'state';
 
 /**
  * Acts in the page on the mail app's main surface, `mail-reply`, found through every shadow root: whether it is there,
  * its To once a thread is ready, its notice once sent, a value typed into one of its fields as the person's input
- * event, a press of one of its buttons, whether a control is enabled, or its text. The shell's policy runs no `eval`,
+ * event, a checkbox checked as the person's change event, a press of one of its buttons, whether a control is enabled,
+ * whether a field takes typing (neither disabled nor read-only), or its text. The shell's policy runs no `eval`,
  * so each action is named here.
  */
 function inMailApp<T>(action: MailAction, selector = '', value = ''): Promise<T | undefined> {
@@ -402,10 +417,22 @@ function inMailApp<T>(action: MailAction, selector = '', value = ''): Promise<T 
 					!reply.changing && !reply.waitingBusy && !reply.screeningBusy && !reply.storiesBusy;
 				if (action === 'enabled')
 					return idle && !target.disabled && !target.hasAttribute('disabled') ? true : null;
+				if (action === 'editable')
+					return idle &&
+						!target.disabled &&
+						!target.hasAttribute('disabled') &&
+						!target.hasAttribute('readonly')
+						? true
+						: null;
 				if (action === 'text') return (target.textContent ?? '').trim();
 				if (action === 'type') {
 					target.value = value;
 					target.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+				} else if (action === 'check') {
+					// A click on the host reaches no control inside its shadow root: the person's change is set and sent.
+					if (target.disabled || target.hasAttribute('disabled')) return null;
+					(target as HTMLElement & { checked?: boolean }).checked = true;
+					target.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
 				} else {
 					if (!idle || target.disabled || target.hasAttribute('disabled')) return null;
 					target.click();
@@ -424,7 +451,11 @@ function inMailApp<T>(action: MailAction, selector = '', value = ''): Promise<T 
  * shell can mount a new `mail-reply` as the app opens), and saying what the app held if it never could. A press that
  * found nothing pressed nothing, so a retry never presses twice.
  */
-async function act(action: 'type' | 'press', selector: string, value = ''): Promise<void> {
+async function act(
+	action: 'type' | 'check' | 'press',
+	selector: string,
+	value = ''
+): Promise<void> {
 	await until(
 		() => inMailApp<boolean>(action, selector, value),
 		`${action} ${selector} in the mail app`,
@@ -435,6 +466,7 @@ async function act(action: 'type' | 'press', selector: string, value = ''): Prom
 
 const type = (selector: string, value: string) => act('type', selector, value);
 const press = (selector: string) => act('press', selector);
+const check = (selector: string) => act('check', selector);
 
 interface Prompt {
 	overlayId: string;
@@ -1097,6 +1129,177 @@ describe('P5-A9: mail on the desktop, against the real engine', () => {
 			await call('mail-sender-show', { sender: twenty[19] })
 		);
 		expect(left.decision?.decision ?? 'undecided').toBe('undecided');
+		expect(await prompts()).toEqual([]);
+		expect(await pending()).toEqual([]);
+	});
+
+	it('A-T7, A-T11: V9 sends only the reply chosen of two written, asked once in the slot with the part preview, and the set stays partial', async () => {
+		const sentBefore = (await engine.received()).length;
+		const salt = randomBytes(4).toString('hex');
+		const toAda = `Thursday suits me, ${salt}.`;
+		const toBea = `The invoice is on its way, ${salt}.`;
+		type Listed = { replysets: Array<{ id: number; totalReplies: number }> };
+		type Shown = {
+			replyset: {
+				state: string;
+				readyReplies: number;
+				sentReplies: number;
+				replies: Array<{
+					reply: number;
+					state: string;
+					content: { recipient: { address: string } };
+				}>;
+			};
+		};
+		const setsBefore = new Set(
+			dataOf<Listed>(await call('mail-replyset-list', {})).replysets.map((each) => each.id)
+		);
+		dataOf(await call('app-open', { instance: 'mailapp' }));
+		const state = () => inMailApp<string>('state');
+		await until(() => inMailApp<boolean>('found'), 'the mail app', 30_000, state);
+
+		// A set started in the app from Ada's and Bea's messages (the seed's 7 and 8, one account), found by one search
+		// (the ranked search matches either word), without questions.
+		await press('.nav-search');
+		await type('.query', 'Thursday invoice');
+		await press('.run-search');
+		for (const message of [7, 8]) {
+			const pick = `.choose[aria-label="Choose message ${message}"]`;
+			await until(
+				() => inMailApp<boolean>('enabled', pick),
+				`message ${message} in the search`,
+				30_000,
+				state
+			);
+			await check(pick);
+		}
+		await until(
+			() => inMailApp<boolean>('enabled', '.start-replyset'),
+			'Start to be offered for both',
+			30_000,
+			state
+		);
+		await press('.start-replyset');
+		const made = await until(
+			async () => {
+				const listed = dataOf<Listed>(await call('mail-replyset-list', {}));
+				return listed.replysets.find((each) => !setsBefore.has(each.id));
+			},
+			'the reply set the app started',
+			30_000,
+			state
+		);
+		expect(made.totalReplies).toBe(2);
+		const show = async () =>
+			dataOf<Shown>(await call('mail-replyset-show', { replyset: made.id })).replyset;
+		const replyTo = (address: string, set: Shown['replyset']) => {
+			const found = set.replies.find((each) => each.content.recipient.address === address);
+			if (!found) throw new Error(`no reply to ${address} in reply set ${made.id}`);
+			return found.reply;
+		};
+		const first = await show();
+		const ada = replyTo('ada@example.com', first);
+		const bea = replyTo('bea@example.com', first);
+		// Each reply's row, in the set's order, and its first fact: the state the app reads from Mail (F7k re-check 30).
+		const adaFact = `ol.replies > li.reply-row:nth-child(${first.replies.findIndex((each) => each.reply === ada) + 1}) .facts .fact`;
+
+		// The person writes both replies and saves each, each by its own field and button: a reply's Save is offered only
+		// once its field has an edit to submit (F7k re-check 10, finding 72), so the field is waited for first.
+		for (const [reply, text, ready] of [
+			[ada, toAda, 1],
+			[bea, toBea, 2],
+		] as const) {
+			const field = `.reply-text[label="Reply ${reply}, as written"]`;
+			const save = `.save-reply[aria-label="Save reply ${reply}"]`;
+			await until(
+				() => inMailApp<boolean>('editable', field),
+				`reply ${reply}'s field to take typing`,
+				30_000,
+				state
+			);
+			await type(field, text);
+			await until(
+				() => inMailApp<boolean>('enabled', save),
+				`reply ${reply}'s Save`,
+				30_000,
+				state
+			);
+			await press(save);
+			await until(
+				async () => ((await show()).readyReplies === ready ? true : undefined),
+				`reply ${reply} to be saved`,
+				30_000,
+				state
+			);
+		}
+
+		// Only Ada's is chosen to go now; the app reads what Loam will show for it, and the person presses Send.
+		const chooseAda = `.choose-reply[aria-label="Send reply ${ada} now"]`;
+		await until(
+			() => inMailApp<boolean>('enabled', chooseAda),
+			"Ada's reply to be choosable",
+			30_000,
+			state
+		);
+		await check(chooseAda);
+		await until(
+			async () =>
+				((await inMailApp<string>('text', '.replyset-send p.meta')) ?? '').startsWith('1 ')
+					? true
+					: undefined,
+			"Ada's reply alone to be chosen",
+			30_000,
+			state
+		);
+		await press('.review-replies');
+		await until(
+			() => inMailApp<boolean>('enabled', '.send-replies'),
+			'Send to be offered',
+			30_000,
+			state
+		);
+		expect(await prompts()).toEqual([]);
+		await press('.send-replies');
+
+		const prompt = await until(
+			async () => (await prompts())[0],
+			'the slot asking to send part of the set',
+			30_000,
+			state
+		);
+		// The part preview names Ada's reply alone, by its id: never Bea's, nor the whole set's send (E2).
+		expect(prompt.for).toMatchObject({
+			command: 'mail-replyset-part-send',
+			preview: {
+				command: 'mail-replyset-part-preview',
+				data: {
+					replyset: {
+						id: made.id,
+						replies: [{ reply: ada, content: { to: 'ada@example.com', text: toAda } }],
+					},
+				},
+			},
+		});
+		expect(JSON.stringify(prompt.for)).not.toContain(toBea);
+		expect(await engine.received()).toHaveLength(sentBefore);
+		expect(await prompts()).toHaveLength(1);
+		expect(await pending()).toEqual([]);
+
+		dataOf(await call('overlay-dismiss', { overlayId: prompt.overlayId, result: 'confirm' }));
+		// Mail's read after the send shows Ada's reply sent: its row says so (the app says no count of its own).
+		await until(
+			async () => ((await inMailApp<string>('text', adaFact)) === 'Sent' ? true : undefined),
+			"Ada's reply's row to say it was sent",
+			30_000,
+			state
+		);
+		// SMTP received Ada's reply alone; Bea's is still unsent, and the set is partial.
+		const delivered = (await engine.received()).slice(sentBefore);
+		expect(delivered.map((each) => each.to)).toEqual([['ada@example.com']]);
+		const after = await show();
+		expect(after).toMatchObject({ state: 'partial', sentReplies: 1 });
+		expect(after.replies.find((each) => each.reply === ada)?.state).toBe('sent');
+		expect(after.replies.find((each) => each.reply === bea)?.state).toBe('open');
 		expect(await prompts()).toEqual([]);
 		expect(await pending()).toEqual([]);
 	});

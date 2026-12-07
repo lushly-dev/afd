@@ -32,7 +32,8 @@ export type Offer =
 	| 'operation'
 	| 'terminal'
 	| 'copilot'
-	| 'shorten';
+	| 'shorten'
+	| 'replysets';
 
 export interface Explained {
 	code: string;
@@ -40,6 +41,8 @@ export interface Explained {
 	offer: Offer;
 	/** `info` for a view's own note that is no failure (nothing found, no inbox yet); a refusal has none. */
 	tone?: 'info';
+	/** When the answer it says arrived, for a notice dated by it (V9, F7k re-check 44). */
+	at?: number;
 }
 
 const NOT_FOUND: Record<string, string> = {
@@ -81,6 +84,9 @@ function declined(doing: Doing): string {
 
 /** Why `mail-operation-undo` said `INVALID_INPUT`, read from `mail-operation-show` and the proposals list. */
 export type UndoRefusal = 'undone' | 'stopped' | 'waiting';
+
+/** What `explain` says of a code it has no words for: V9 says it only of a code Mail's engine gives (F7k, finding 286). */
+export const COULD_NOT = "Mail couldn't do that";
 
 /**
  * A failed result in the person's words, with what the view offers. `undo` says, for an `INVALID_INPUT` from
@@ -147,5 +153,5 @@ export function explain(
 	// A defect of the app (SELECTION_SPANS_ACCOUNTS, VALIDATION_ERROR, any other INVALID_INPUT), or a code this app
 	// does not know: the engine's or Loam's own message, and Retry only when the result says it may help.
 	const retryable = (result.error as { retryable?: boolean } | undefined)?.retryable === true;
-	return said(withMessage("Mail couldn't do that"), retryable ? 'retry' : 'none');
+	return said(withMessage(COULD_NOT), retryable ? 'retry' : 'none');
 }

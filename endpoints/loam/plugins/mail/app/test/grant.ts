@@ -1,6 +1,6 @@
-/** The amendment's grant (5.1) as F7a to F7i build it, and what it must never hold, for the manifest's tests. */
+/** The amendment's grant (5.1) as F7a to F7k build it, and what it must never hold, for the manifest's tests. */
 
-/** The reads of the amendment's 5.1 that the engine has today (E1's and E5's join with their steps), and E3's preview. */
+/** The reads of the amendment's 5.1 that the engine has today (E5's joins with its step), E3's preview and E1's list. */
 export const READS = [
 	'mail-status',
 	'mail-account-list',
@@ -24,11 +24,16 @@ export const READS = [
 	'mail-replyset-show',
 	'mail-replyset-preview',
 	'mail-sender-screen-batch-show',
+	'mail-replyset-list',
 ];
+
+/** A read for the app alone (5.2, E2): the preview of a part of a reply set's send, which the copilot is not given. */
+export const APP_READS = ['mail-replyset-part-preview'];
 
 /**
  * F7c's changes of 4.1, Undo/Resume/Cancel, F7e's dismissals/withdrawals, and F7i's snooze, settling a send of
- * unknown outcome (E7) and putting drafts aside: for the app alone (5.2, M49).
+ * unknown outcome (E7) and putting drafts aside, and F7k's starting a reply set and writing in it: for the app alone
+ * (5.2, M49). Neither reply-set command was named before, so as store writes the copilot had neither (A11).
  */
 export const CHANGES = [
 	'mail-selection-create',
@@ -47,6 +52,8 @@ export const CHANGES = [
 	'mail-outbound-settle',
 	'mail-draft-discard',
 	'mail-draft-restore',
+	'mail-replyset-create',
+	'mail-replyset-update',
 ];
 
 /**
@@ -62,9 +69,13 @@ export const HELD = ['mail-draft-send', 'mail-operation-approve', 'mail-unsubscr
  */
 export const DECISIONS = ['mail-sender-screen-batch'];
 
+/** Held for a person and the app's alone (5.2, E2, Q4 (b)): F7k's send of part of a reply set, with its preview. */
+export const PART_SENDS = ['mail-replyset-part-send'];
+
 /**
  * Commands the grant never names (3.1, 5.1, A-T1): the terminal's (accounts, tokens, the policy, rebuilds, a sender
- * decision by address, files), the unit composer's, and agents' proposals.
+ * decision by address, files), the unit composer's, agents' proposals, and the whole set's send, which the copilot and
+ * the terminal make: the app sends part of a set, always naming `replies` (E2, A-T11).
  */
 export const NEVER = [
 	'mail-account-add',
@@ -80,4 +91,5 @@ export const NEVER = [
 	'mail-replyset-submit',
 	'mail-record-propose',
 	'mail-story-propose',
+	'mail-replyset-send',
 ];

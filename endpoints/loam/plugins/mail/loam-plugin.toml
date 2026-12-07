@@ -205,6 +205,15 @@ expose = { apps = true }
 [engine.mount.commands."mail-draft-restore"]
 expose = { apps = true }
 
+# Starting a reply set from a story or chosen messages, and recording answers, the shared text and an
+# edited reply (F7k), for `apps` alone (M49): neither was named before, so as store writes the copilot
+# was given neither, and naming them for the app leaves it so (A11).
+[engine.mount.commands."mail-replyset-create"]
+expose = { apps = true }
+
+[engine.mount.commands."mail-replyset-update"]
+expose = { apps = true }
+
 # The reply the copilot drafts (phase 5's P5-A9) and the mail app writes.
 [engine.mount.commands."mail-draft-create"]
 expose = { agent = true, palette = true, apps = true }

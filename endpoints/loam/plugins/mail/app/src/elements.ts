@@ -1,9 +1,10 @@
 /**
  * @fileoverview Mail's main surface (the app's amendment, section 4): its routes and navigation, V1 (home and lists),
  * V2 (a thread, read and replied to, F6's slice kept), V3 (search), V4 (screening), V5 (stories), V6 (waiting for
- * you), V7 (one operation), V8 (drafts), the changes of 4.1 from V1, V2, V3 and V5, V1's sends of unknown outcome,
+ * you), V7 (one operation), V8 (drafts), V9 (reply sets), the changes of 4.1 from V1, V2, V3 and V5, V1's sends of
+ * unknown outcome,
  * V2's snooze, and the update loop of M45. Each view's logic lives apart from this element (`changes.ts`, `drafts.ts`,
- * `lists.ts`, `operation.ts`, `outbound.ts`, `reading.ts`, `reply.ts`, `screening.ts`, `search.ts`, `snooze.ts`,
+ * `lists.ts`, `operation.ts`, `outbound.ts`, `reading.ts`, `reply.ts`, `replysets.ts`, `screening.ts`, `search.ts`, `snooze.ts`,
  * `stories.ts`, `updates.ts`, `waiting.ts`) so a test drives it with a scripted client;
  * this element routes, binds and forwards. The element keeps F6's name, `mail-reply`, and
  * F6's thread field, reply fields and `phase`, `to` and `noticeText`, which Loam's desktop suite (P5-A9) drives.
@@ -39,6 +40,18 @@ import { type Action, OperationView, POLL_RUNNING_MS } from './operation.js';
 import { settledInto, type UnknownSendRow, UnknownSends } from './outbound.js';
 import { type MessageView, Reading } from './reading.js';
 import { type Notice, type Phase, Reply, type ThreadMessage, threadOfRoute } from './reply.js';
+import {
+	MOST_SET_REPLIES,
+	type PreviewRow,
+	type QuestionRow,
+	type ReplyRow,
+	type ReplySetRow,
+	type ReplySetsMode,
+	ReplySetsView,
+	type Saving,
+	type UnsentRow,
+} from './replysets.js';
+import { REPLYSET_FIELDS, resetReplysets, syncReplysets } from './replysets-element.js';
 import { pathOf, type Route, routeOf } from './routes.js';
 import {
 	type BlockedRow,
@@ -83,6 +96,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	declare viewTone: 'info' | 'danger';
 	declare canRetry: boolean;
 	declare canOpenWaiting: boolean;
+	declare canOpenReplysets: boolean;
 	// V1.
 	declare summary: string[];
 	declare limits: string[];
@@ -180,6 +194,36 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	declare snoozeBusy: boolean;
 	declare snoozeMin: string;
 	declare snoozeMax: string;
+	// V9: Reply sets (F7k).
+	declare replysetsMode: ReplySetsMode;
+	declare replysetRows: ReplySetRow[];
+	declare replysetsMore: boolean;
+	declare replysetTitle: string;
+	declare replysetAbout: string[];
+	declare replysetState: string;
+	declare replysetQuestions: QuestionRow[];
+	declare replysetShared: string;
+	declare replysetReplies: ReplyRow[];
+	/** Shared text and answers typed and not saved before Mail sent the set: shown apart, kept (re-check 12). */
+	declare replysetUnsent: UnsentRow[];
+	declare replysetUnsentNote: string;
+	declare replysetEarlier: boolean;
+	declare replysetEmpty: boolean;
+	declare replysetChosenLine: string;
+	declare replysetMost: number;
+	declare replysetPreview: PreviewRow[];
+	declare replysetPreviewSent: string[];
+	declare replysetCeiling: string;
+	declare replysetOutcome: string;
+	declare replysetCanSend: boolean;
+	declare replysetCanRecheck: boolean;
+	declare replysetCanCancel: boolean;
+	/** Cancel's words, naming every reply its questions name when several wait (F7k re-check 13). */
+	declare replysetCancelText: string;
+	/** What each Save would submit, and the note beside it while Loam's question waits (F7k re-checks 9, 10). */
+	declare replysetSaving: Saving;
+	declare replysetLoading: boolean;
+	declare replysetBusy: boolean;
 
 	#reply: Reply | undefined;
 	#reading: Reading | undefined;
@@ -195,6 +239,11 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	#unknown: UnknownSends | undefined;
 	#sends: Sends | undefined;
 	#snooze: Snoozing | undefined;
+	#replysets: ReplySetsView | undefined;
+	/** What V9's rows were last made from, so a keystroke never rebuilds the field being typed in. */
+	#replysetShape = '';
+	/** The notice `#say` last showed, said again on the status tick when it is dated (finding 299). */
+	#said: Explained | null = null;
 	/** The timer that reads a running operation's progress again. */
 	#poll: ReturnType<typeof setTimeout> | undefined;
 	/** The path last shown, so a route the shell echoes back is not read twice. */
@@ -220,6 +269,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		this.viewTone = 'info';
 		this.canRetry = false;
 		this.canOpenWaiting = false;
+		this.canOpenReplysets = false;
 		this.summary = [];
 		this.limits = [];
 		this.waitingCount = 0;
@@ -308,6 +358,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		this.snoozeBusy = false;
 		this.snoozeMin = '';
 		this.snoozeMax = '';
+		resetReplysets(this);
 	}
 
 	get waitingNavLabel(): string {
@@ -366,6 +417,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 				sends
 			);
 			this.#unknown = new UnknownSends(client, () => this.#syncUnknown());
+			this.#replysets = new ReplySetsView(client, () => this.#syncReplysets());
 			this.#snooze = new Snoozing(
 				client,
 				() => this.#syncSnooze(),
@@ -388,6 +440,14 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 				},
 				refresh: () => this.#refresh(),
 				outstanding: () => this.#outstanding(),
+				answered: (notifications) => this.#replysets?.answered(notifications),
+				// V9 reads what is on screen again on focus (the contract in `replyset-sending.ts`, 3).
+				wakes: () => this.view.view === 'replysets' || this.view.view === 'replyset',
+				// Each tick says V9's dated facts again with the time now, and lets an expired question go (272, 270).
+				ticked: () => {
+					this.#syncReplysets();
+					this.#sayAgain();
+				},
 			});
 		}
 		window.addEventListener('focus', this.#wake);
@@ -410,6 +470,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		this.#screening?.close();
 		this.#stories?.close();
 		this.#drafts?.close();
+		this.#replysets?.close();
 		this.#shown = null;
 	}
 
@@ -444,6 +505,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		if (route.view !== 'screening') this.#screening?.close();
 		if (route.view !== 'stories' && route.view !== 'story') this.#stories?.close();
 		if (route.view !== 'drafts' && route.view !== 'draft') this.#drafts?.close();
+		if (route.view !== 'replysets' && route.view !== 'replyset') this.#replysets?.close();
 		if (route.view !== 'operation') {
 			clearTimeout(this.#poll);
 			this.#poll = undefined;
@@ -460,6 +522,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 			screening: this.#screening,
 			stories: this.#stories,
 			drafts: this.#drafts,
+			replysets: this.#replysets,
 			lists: this.#lists,
 		});
 	}
@@ -523,6 +586,10 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		}
 		if (route.view === 'drafts' || route.view === 'draft') {
 			await this.#drafts?.refresh();
+			return;
+		}
+		if (route.view === 'replysets' || route.view === 'replyset') {
+			await this.#replysets?.refresh();
 			return;
 		}
 		if (route.view === 'thread') {
@@ -592,6 +659,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 
 	/** A view's notice: a refusal as "Not done", in the danger tone, with Retry when it offers it; a note as itself. */
 	#say(notice: Explained | null): void {
+		this.#said = notice;
 		this.viewNotice = !notice
 			? ''
 			: notice.tone === 'info'
@@ -600,6 +668,15 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		this.viewTone = notice && notice.tone !== 'info' ? 'danger' : 'info';
 		this.canRetry = notice?.offer === 'retry';
 		this.canOpenWaiting = notice?.offer === 'waiting';
+		this.canOpenReplysets = notice?.offer === 'replysets';
+	}
+
+	/**
+	 * The notice on screen said again, if it is dated by its answer: its time against the time now, so past midnight it has
+	 * its date, on whichever view says it, the story view's create included (F7k re-check 45, finding 299).
+	 */
+	#sayAgain(): void {
+		if (this.#said?.at !== undefined) this.#say(this.#said);
 	}
 
 	/** Retry, for a refusal that offers it: the view's reads again. */
@@ -613,6 +690,8 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		else if (this.view.view === 'story') void this.#stories?.openStory(this.view.story);
 		else if (this.view.view === 'drafts' || this.view.view === 'draft')
 			void this.#drafts?.retry(this.view.view === 'draft' ? this.view.draft : undefined);
+		else if (this.view.view === 'replysets' || this.view.view === 'replyset')
+			void this.#replysets?.retry(this.view.view === 'replyset' ? this.view.replyset : undefined);
 		else if (this.view.view !== 'thread') void this.#lists?.open(this.view);
 	}
 
@@ -1097,6 +1176,130 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		this.snoozeMax = max;
 	}
 
+	// V9: Reply sets (F7k).
+
+	moreReplysets(): void {
+		void this.#replysets?.next();
+	}
+
+	typeReplysetShared(value: string): void {
+		this.replysetShared = value;
+		this.#replysets?.typeShared(value);
+	}
+
+	typeReplysetAnswer(question: number, value: string): void {
+		this.#replysets?.typeAnswer(question, value);
+	}
+
+	typeReplysetReply(reply: number, value: string): void {
+		this.#replysets?.typeReply(reply, value);
+	}
+
+	saveReplysetAnswers(): void {
+		void this.#replysets?.saveSet();
+	}
+
+	saveReplysetReply(reply: number): void {
+		void this.#replysets?.saveReply(reply);
+	}
+
+	chooseReply(reply: number, on: boolean): void {
+		this.#replysets?.choose(reply, on);
+	}
+
+	chooseNextReplies(): void {
+		this.#replysets?.chooseNext();
+	}
+
+	clearReplies(): void {
+		this.#replysets?.clearChosen();
+	}
+
+	reviewReplies(): void {
+		void this.#replysets?.review();
+	}
+
+	sendReplies(): void {
+		void this.#replysets?.send();
+	}
+
+	/** Discards the draft kept on a reply being sent or of unknown outcome, that draft alone (F7k finding 111). */
+	discardReplysetKept(reply: number): void {
+		this.#replysets?.discardKept(reply);
+	}
+
+	/**
+	 * Check again (a status read), cancel the send Loam's question waits on, discard the writing kept apart, or use writing
+	 * typed on an earlier copy of the set on the one shown (F7k, finding 268).
+	 */
+	replysetAct(what: 'recheck' | 'cancelSend' | 'discardUnsent' | 'useEarlier'): void {
+		void this.#replysets?.[what]();
+	}
+
+	/** Whether a reply set can be started here: from the story shown, or from messages chosen in a search or a story. */
+	get canStartReplySet(): boolean {
+		const view = this.view.view;
+		if (view !== 'story' && view !== 'search') return false;
+		if (this.chosenAll > 0) return false;
+		return this.chosen.length > 0 || (view === 'story' && !!this.storyCard);
+	}
+
+	get startReplySetText(): string {
+		const n = this.chosen.length;
+		return n > 0
+			? `Answer ${n === 1 ? 'this message' : `these ${n} messages`} as a reply set`
+			: 'Answer this story as a reply set';
+	}
+
+	/**
+	 * Starts a reply set (`mail-replyset-create`, 3.1) from the messages chosen, all of one account, or else from the
+	 * story shown, without questions, and opens it in V9.
+	 */
+	async startReplySet(): Promise<void> {
+		const view = this.#replysets;
+		if (!view || !this.canStartReplySet) return;
+		const picks = this.chosen.filter((pick) => pick.message !== undefined);
+		let from: { story: number } | { messages: number[]; account: number | null };
+		if (picks.length > 0) {
+			const accounts = new Set(picks.map((pick) => pick.account));
+			if (accounts.size > 1 || accounts.has(null)) {
+				this.#say({
+					code: 'SPANS_ACCOUNTS',
+					text: 'A reply set answers from one account: choose messages of one account',
+					offer: 'none',
+				});
+				return;
+			}
+			if (picks.length > MOST_SET_REPLIES) {
+				this.#say({
+					code: 'TOO_MANY',
+					text: `A reply set holds at most ${MOST_SET_REPLIES} replies: choose fewer messages`,
+					offer: 'none',
+				});
+				return;
+			}
+			from = {
+				messages: picks.map((pick) => pick.message as number),
+				account: picks[0]?.account ?? null,
+			};
+		} else if (this.view.view === 'story') from = { story: this.view.story };
+		else return;
+		// Opened only from where it was started: a set opened meanwhile keeps what is typed in it (re-check 3, finding 23).
+		const shown = this.#shown;
+		const made = await view.create(from, () => this.#shown === shown);
+		// A press while the first create runs is answered by that one, which navigates once (F7k review, finding 6).
+		if (made === null) return;
+		if ('failure' in made) this.#say(made.failure);
+		else if (!made.elsewhere) this.go(`replyset/${made.replyset}`);
+	}
+
+	#syncReplysets(): void {
+		const view = this.#replysets;
+		if (!view) return;
+		this.#replysetShape = syncReplysets(this, view, this.#replysetShape);
+		if (this.view.view === 'replysets' || this.view.view === 'replyset') this.#say(view.notice);
+	}
+
 	#syncWaiting(): void {
 		const waiting = this.#waiting;
 		if (!waiting) return;
@@ -1161,6 +1364,7 @@ for (const name of [
 	'viewTone',
 	'canRetry',
 	'canOpenWaiting',
+	'canOpenReplysets',
 	'summary',
 	'limits',
 	'waitingCount',
@@ -1249,6 +1453,7 @@ for (const name of [
 	'snoozeBusy',
 	'snoozeMin',
 	'snoozeMax',
+	...REPLYSET_FIELDS,
 ])
 	observable(MailReply.prototype, name);
 

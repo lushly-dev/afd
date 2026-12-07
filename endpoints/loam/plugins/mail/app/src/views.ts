@@ -2,7 +2,7 @@
  * @fileoverview The main surface's templates and styles: navigation, V1 (home and lists), V2 (a thread, read and
  * replied to), V3 (search), V6 (waiting for you), V7 (one operation), and the changes of 4.1 with the last action's
  * outcome, Undo and Approve; V4's and V5's templates are `views-screening.ts` and `views-stories.ts`, F7i's V8, V1's
- * sends of unknown outcome and V2's snooze `views-writing.ts`, and the parts
+ * sends of unknown outcome and V2's snooze `views-writing.ts`, F7k's V9 `views-replysets.ts`, and the parts
  * several views share `views-parts.ts`. Every value from mail is bound as text, which FAST sets as a text node and never parses
  * as markup; none is bound to an attribute, so no `href`, `src` or `style` carries content (the app's amendment,
  * section 6). What came from mail sits under a label that says so, apart from the engine's facts in the app's words.
@@ -23,6 +23,7 @@ import {
 	textLine,
 	typedValue,
 } from './views-parts.js';
+import { answeringTemplate, replySetsTemplate } from './views-replysets.js';
 import { screeningTemplate } from './views-screening.js';
 import { storyTemplate as openStoryTemplate, storiesTemplate } from './views-stories.js';
 import { draftsTemplate, settlingTemplate, snoozeTemplate } from './views-writing.js';
@@ -67,6 +68,7 @@ const hitTemplate = html<HitRow, MailReply>`
 	<li class="item">
 		<violet-checkbox
 			class="choose"
+			aria-label="${(h) => `Choose message ${h.message}`}"
 			?disabled="${(_, c) => c.parent.changing}"
 			?checked="${(h, c) => c.parent.isChosen(`m${h.message}`)}"
 			@change="${(h, c) => c.parent.chooseHit(h, checkedOf(c.event))}"
@@ -464,7 +466,8 @@ const searchTemplate = html<MailReply>`
 		${when(
 			(x) => x.hits.length > 0,
 			html<MailReply>`<p class="label">From mail, as received: each message's subject, sender and text</p>
-				${choiceTemplate}`
+				${choiceTemplate}
+				${answeringTemplate}`
 		)}
 		<ol class="items">
 			${repeat((x) => x.hits, hitTemplate)}
@@ -735,6 +738,13 @@ export const mainTemplate = html<MailReply>`
 				@click="${(x) => x.go('drafts')}"
 				>Drafts</violet-button
 			>
+			<violet-button
+				class="nav-replysets"
+				appearance="quiet"
+				aria-pressed="${(x) => String(x.view.view === 'replysets' || x.view.view === 'replyset')}"
+				@click="${(x) => x.go('replysets')}"
+				>Reply sets</violet-button
+			>
 		</nav>
 		<div class="row" role="group" aria-label="Open a thread">
 			<violet-text-field
@@ -771,6 +781,15 @@ export const mainTemplate = html<MailReply>`
 				>Open Waiting for you</violet-button
 			>`
 		)}
+		${when(
+			(x) => x.canOpenReplysets,
+			html<MailReply>`<violet-button
+				class="open-replysets"
+				appearance="secondary"
+				@click="${(x) => x.go('replysets')}"
+				>Open Reply sets</violet-button
+			>`
+		)}
 	</div>
 	${when((x) => x.outcomes.length > 0 || x.waiting.length > 0 || x.canUndo, changesTemplate)}
 	${when((x) => x.view.view === 'inbox' || x.view.view === 'mailbox', listsTemplate)}
@@ -782,6 +801,7 @@ export const mainTemplate = html<MailReply>`
 	${when((x) => x.view.view === 'stories', storiesTemplate)}
 	${when((x) => x.view.view === 'story', openStoryTemplate)}
 	${when((x) => x.view.view === 'drafts' || x.view.view === 'draft', draftsTemplate)}
+	${when((x) => x.view.view === 'replysets' || x.view.view === 'replyset', replySetsTemplate)}
 `;
 
 export const mainStyles = css`
@@ -831,7 +851,9 @@ export const mainStyles = css`
 	.stories,
 	.story,
 	.drafts-view,
-	.unknown-sends {
+	.unknown-sends,
+	.replysets-view,
+	.replyset-send {
 		display: grid;
 		gap: var(--violet-space-stack-group);
 	}

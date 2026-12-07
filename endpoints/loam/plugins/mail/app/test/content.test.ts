@@ -491,10 +491,11 @@ describe('A-T2: the views bind only text', () => {
 
 	it("every interpolation in the views' templates is a binding, a directive or a template, never a string", () => {
 		// `views.ts` and the templates beside it (`views-parts.ts`, F7g's `views-screening.ts` and `views-stories.ts`,
-		// F7i's `views-writing.ts`).
+		// F7i's `views-writing.ts`, F7k's `views-replysets.ts`).
 		const templates = sources.filter((source) => /^views(?:-[a-z]+)?\.ts$/.test(source.name));
 		expect(templates.map((source) => source.name).sort()).toEqual([
 			'views-parts.ts',
+			'views-replysets.ts',
 			'views-screening.ts',
 			'views-stories.ts',
 			'views-writing.ts',

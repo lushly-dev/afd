@@ -3,7 +3,7 @@
 import { fileURLToPath } from 'node:url';
 import { appCheck, readAppManifest } from '@lushly-dev/loam-cli';
 import { describe, expect, it } from 'vitest';
-import { CHANGES, DECISIONS, HELD, READS, WRITES } from './grant.js';
+import { APP_READS, CHANGES, DECISIONS, HELD, PART_SENDS, READS, WRITES } from './grant.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 
@@ -13,7 +13,7 @@ describe('mailapp', () => {
 		expect(report.refusals).toEqual([]);
 	});
 
-	it("holds the calls and events grants, calls F7a's reads, F7c's changes, F6's reply and F7g's decisions of the mounted instance `mail`, and has no command of its own", async () => {
+	it("holds the calls and events grants, calls F7a's reads, F7c's changes, F6's reply, F7g's decisions and F7k's reply sets of the mounted instance `mail`, and has no command of its own", async () => {
 		const manifest = await readAppManifest(ROOT);
 		expect(manifest.manifest_version).toBe(2);
 		expect(manifest.plugin).toMatchObject({ id: 'mailapp', title: 'Mail', kind: 'native' });
@@ -21,7 +21,15 @@ describe('mailapp', () => {
 		expect(manifest.calls).toEqual([
 			{
 				app: 'mail',
-				commands: [...READS, ...CHANGES, ...WRITES, ...HELD, ...DECISIONS],
+				commands: [
+					...READS,
+					...APP_READS,
+					...CHANGES,
+					...WRITES,
+					...HELD,
+					...DECISIONS,
+					...PART_SENDS,
+				],
 			},
 		]);
 		// No command of its own, so no agent reads mail through it unlabelled (the kernel's P5-A4; the amendment's A3).

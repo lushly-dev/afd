@@ -2540,7 +2540,9 @@ from the shared text.
   `generation` rises whenever its text or linked answers change, invalidating any open unit
   `rsu_<set>_<reply>_<gen>`. `mail-replyset-update` takes `{ replyset, revision }`
   (`REPLYSET_CHANGED` on mismatch) to record question answers, update `sharedText`, or edit a
-  reply's text (`source: "edited"`). Every create, update and submit checks both the rendered
+  reply's text (`source: "edited"`). An update naming `sharedText` alone, unchanged, still raises
+  the revision, with no reply's `generation` raised: the app's V9 sends it as Cancel this send, so
+  a part send still asked at the old revision is `PREVIEW_CHANGED` (F7k re-check 9). Every create, update and submit checks both the rendered
   `mail-replyset-show` preview and its worst-case post-send metadata expansion inside its
   transaction and refuses atomically with `PREVIEW_TOO_LARGE` if either exceeds `MOST_BUDGET`
   (1.75 MiB) or 3.5 MiB as an MCP reply (step F's M39 and §6).

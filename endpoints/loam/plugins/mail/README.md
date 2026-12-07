@@ -317,6 +317,13 @@ for the full contract.
    [apps.mail.commands."mail-draft-restore"]
    expose = { apps = true }
 
+   # Starting a reply set and writing in it, for the mail app alone: the copilot is not given either.
+   [apps.mail.commands."mail-replyset-create"]
+   expose = { apps = true }
+
+   [apps.mail.commands."mail-replyset-update"]
+   expose = { apps = true }
+
    [apps.mail.commands."mail-draft-create"]
    expose = { agent = true, palette = true, apps = true }
 
