@@ -63,7 +63,8 @@ on:
       - '.github/workflows/umbel.yml'
       - '.github/workflows/queue.yml'
       - '.github/actions/setup-node-pnpm/**'
-  # The macOS leg, the MSRV check and the Windows job run daily and on demand.
+  # The macOS leg, the MSRV check and the Windows stores job run daily and on demand; Windows
+  # clippy runs on every run that reaches the host.
   schedule:
     - cron: '53 7 * * *'
   workflow_dispatch:
@@ -279,6 +280,43 @@ jobs:
         run: cargo test --locked --no-fail-fast -p umbel-windows -p umbel-store -p umbel-store-embedded
       - name: Test (the person store)
         run: cargo test --locked --no-fail-fast -p umbel --lib shared::person
+
+  # Windows clippy on every run that reaches the host: pull requests, merge groups, pushes, a
+  # release tag's run, and the daily and manual runs, where the job
+  # above runs the same steps again before its tests (a condition on the event here would tell a
+  # pull request from its merge group, which `scripts/merge-group-contract.mjs` refuses). Code
+  # only Windows leaves unused failed the daily job unseen for days while nothing else compiled it
+  # on Windows (#4096, #4465).
+  windows-clippy:
+    name: Umbel (Windows clippy)
+    needs: scope
+    if: needs.scope.outputs.host == 'true'
+    runs-on: windows-latest
+    # The daily job's clippy steps are most of its 24-minute cold run (run 46100451303).
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: endpoints/umbel
+    env:
+      # aws-lc-sys's prebuilt NASM objects, so the runner needs no NASM.
+      AWS_LC_SYS_PREBUILT_NASM: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: endpoints/umbel
+          key: windows-clippy
+      - name: Clippy
+        run: cargo clippy --locked --workspace --exclude umbel-store-embedded --all-targets -- -D warnings
+      - name: Clippy (stores)
+        run: cargo clippy --locked -p umbel-store -p umbel-store-embedded --all-targets -- -D warnings
 
   # The knowledge stack's crates (phase 2 specification, section 12): the store traits and the
   # conformance suite, and the embedded backend with its bundled SQLite and tantivy builds. Each

@@ -464,6 +464,7 @@ impl TantivyIndex {
             && crate::move_state::read_db_meta_unlocked(
                 space_dir,
                 crate::DATABASE_FILE,
+                lock_timeout,
                 crate::move_state::read_store_id,
             )?
             .flatten()

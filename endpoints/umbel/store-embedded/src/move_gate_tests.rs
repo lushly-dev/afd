@@ -1286,3 +1286,64 @@ fn retained_handle_establishes_durability_barrier_before_serving_switched() {
         "reused move_id with fresh storeId MUST NOT hit stale durability cache entry (R8 #2)"
     );
 }
+
+/// A `meta` read waits out a held database lock for the caller's lock timeout, not a fixed 250 ms
+/// that a writer's commit or checkpoint on a slow disk outlasts (#4479), and still answers `Busy`
+/// once that timeout passes.
+#[test]
+fn a_meta_read_waits_for_the_callers_lock_timeout() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = dir.path().join(STORE_DIR);
+    std::fs::create_dir_all(&store).expect("store dir");
+    let holder = Connection::open(store.join(MEMORY_FILE)).expect("open");
+    holder
+        .execute_batch(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO meta (key, value) VALUES ('store_id', 's1');
+             BEGIN EXCLUSIVE;",
+        )
+        .expect("hold the database lock");
+
+    let short = read_db_meta_unlocked(
+        dir.path(),
+        MEMORY_FILE,
+        Duration::from_millis(50),
+        read_store_id,
+    );
+    assert!(matches!(short, Err(StoreError::Busy)), "{short:?}");
+
+    let release = std::thread::spawn(move || {
+        // Well past the former fixed 250 ms wait.
+        std::thread::sleep(Duration::from_millis(2500));
+        holder.execute_batch("COMMIT").expect("release");
+    });
+    let long = read_db_meta_unlocked(
+        dir.path(),
+        MEMORY_FILE,
+        Duration::from_secs(30),
+        read_store_id,
+    );
+    release.join().expect("holder thread");
+    assert_eq!(
+        long.expect("waits out the lock"),
+        Some(Some("s1".to_owned()))
+    );
+}
+
+/// A lock timeout past SQLite's `i32` milliseconds is bounded, not passed on to panic in rusqlite
+/// (a direct caller's `StoreOptions` is not capped by the workspace config's parser).
+#[test]
+fn a_meta_read_bounds_an_oversized_lock_timeout() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = dir.path().join(STORE_DIR);
+    std::fs::create_dir_all(&store).expect("store dir");
+    Connection::open(store.join(MEMORY_FILE))
+        .expect("open")
+        .execute_batch(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO meta (key, value) VALUES ('store_id', 's1');",
+        )
+        .expect("meta");
+    let read = read_db_meta_unlocked(dir.path(), MEMORY_FILE, Duration::MAX, read_store_id);
+    assert_eq!(read.expect("reads"), Some(Some("s1".to_owned())));
+}

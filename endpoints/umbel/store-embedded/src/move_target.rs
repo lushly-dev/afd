@@ -132,6 +132,7 @@ fn inspect_embedded_move_state_inner(
     space_dir: &Path,
     options: StoreOptions,
 ) -> Result<EmbeddedMoveState, StoreError> {
+    let timeout = Duration::from_millis(options.lock_timeout_ms);
     let store_dir = space_dir.join(STORE_DIR);
     let store_db = store_dir.join(DATABASE_FILE);
     let mem_db = store_dir.join(MEMORY_FILE);
@@ -173,21 +174,23 @@ fn inspect_embedded_move_state_inner(
     let mut store_empty = true;
     let mut mem_empty = true;
 
-    if let Some((sid, frz, is_empty)) = read_db_meta_unlocked(space_dir, DATABASE_FILE, |conn| {
-        let sid = read_store_id(conn)?;
-        let frz = read_meta_frozen(conn)?;
-        let has_changes: bool = conn.query_row(
+    if let Some((sid, frz, is_empty)) =
+        read_db_meta_unlocked(space_dir, DATABASE_FILE, timeout, |conn| {
+            let sid = read_store_id(conn)?;
+            let frz = read_meta_frozen(conn)?;
+            let has_changes: bool = conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'changes')",
             [],
             |r| r.get(0),
         )?;
-        let is_empty = if has_changes {
-            crate::archive::is_store_tx_empty(conn)?
-        } else {
-            true
-        };
-        Ok((sid, frz, is_empty))
-    })? {
+            let is_empty = if has_changes {
+                crate::archive::is_store_tx_empty(conn)?
+            } else {
+                true
+            };
+            Ok((sid, frz, is_empty))
+        })?
+    {
         has_store_db = true;
         if let Some(ref mf) = move_file
             && !mf.state.is_retiring_or_retired()
@@ -205,51 +208,58 @@ fn inspect_embedded_move_state_inner(
         store_empty = is_empty;
     }
 
-    if let Some((sid, frz, is_empty)) = read_db_meta_unlocked(space_dir, MEMORY_FILE, |conn| {
-        let sid = read_store_id(conn)?;
-        let frz = read_meta_frozen(conn)?;
-        let mut empty_mem = true;
-        for table in [
-            "records",
-            "versions",
-            "changes",
-            "tombstones",
-            "capture_erasures",
-            "idempotency",
-        ] {
-            let count: i64 =
-                conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))?;
-            if count > 0 {
-                empty_mem = false;
-                break;
-            }
-        }
-        if empty_mem {
+    if let Some((sid, frz, is_empty)) = read_db_meta_unlocked(
+        space_dir,
+        MEMORY_FILE,
+        timeout,
+        |conn| {
+            let sid = read_store_id(conn)?;
+            let frz = read_meta_frozen(conn)?;
+            let mut empty_mem = true;
             for table in [
-                "pending_wrapped_records",
-                "pending_wrapped_versions",
-                "erase_requests",
-                "erase_dry_runs",
-                "erasure_log",
-                "erasure_swept",
+                "records",
+                "versions",
+                "changes",
+                "tombstones",
+                "capture_erasures",
+                "idempotency",
             ] {
-                let exists: bool = conn.query_row(
+                let count: i64 =
+                    conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))?;
+                if count > 0 {
+                    empty_mem = false;
+                    break;
+                }
+            }
+            if empty_mem {
+                for table in [
+                    "pending_wrapped_records",
+                    "pending_wrapped_versions",
+                    "erase_requests",
+                    "erase_dry_runs",
+                    "erasure_log",
+                    "erasure_swept",
+                ] {
+                    let exists: bool = conn.query_row(
                     "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
                     [table],
                     |r| r.get(0),
                 )?;
-                if exists {
-                    let count: i64 =
-                        conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))?;
-                    if count > 0 {
-                        empty_mem = false;
-                        break;
+                    if exists {
+                        let count: i64 =
+                            conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| {
+                                r.get(0)
+                            })?;
+                        if count > 0 {
+                            empty_mem = false;
+                            break;
+                        }
                     }
                 }
             }
-        }
-        Ok((sid, frz, empty_mem))
-    })? {
+            Ok((sid, frz, empty_mem))
+        },
+    )? {
         if let Some(ref mf) = move_file
             && !mf.state.is_retiring_or_retired()
             && let Some(ref expected_mem_sid) = mf.memory_store_id
@@ -342,14 +352,14 @@ pub fn read_embedded_fast_probe_with_limit(
     let move_file_memory_store_id = move_file.as_ref().and_then(|mf| mf.memory_store_id.clone());
     let move_record_json = move_file.as_ref().and_then(|mf| mf.move_record.clone());
     let (doc_store_id, doc_frozen) =
-        match read_db_meta_unlocked(space_dir, DATABASE_FILE, |conn| {
+        match read_db_meta_unlocked(space_dir, DATABASE_FILE, timeout, |conn| {
             Ok((read_store_id(conn)?, read_meta_frozen(conn)?))
         })? {
             Some((sid, frz)) => (sid, frz.is_some()),
             None => (None, false),
         };
     let (mem_db_store_id, mem_frozen) =
-        match read_db_meta_unlocked(space_dir, MEMORY_FILE, |conn| {
+        match read_db_meta_unlocked(space_dir, MEMORY_FILE, timeout, |conn| {
             Ok((read_store_id(conn)?, read_meta_frozen(conn)?))
         })? {
             Some((sid, frz)) => (sid, frz.is_some()),
@@ -383,7 +393,9 @@ pub fn read_embedded_memory_store_id_fast(
     umbel_store::blocking::check()?;
     let timeout = Duration::from_millis(options.lock_timeout_ms);
     let _existing_lock = lock_existing_move_lock_shared(space_dir, timeout)?;
-    if let Some(id) = read_db_meta_unlocked(space_dir, MEMORY_FILE, read_store_id)?.flatten() {
+    if let Some(id) =
+        read_db_meta_unlocked(space_dir, MEMORY_FILE, timeout, read_store_id)?.flatten()
+    {
         return Ok(Some(id));
     }
     Ok(read_move_file(space_dir)?.and_then(|mf| mf.memory_store_id))
@@ -406,7 +418,7 @@ pub fn read_embedded_store_binding_fast(
     let store_id = if let Some(sid) = move_file.as_ref().and_then(|mf| mf.store_id.clone()) {
         Some(sid)
     } else {
-        read_db_meta_unlocked(space_dir, DATABASE_FILE, read_store_id)?.flatten()
+        read_db_meta_unlocked(space_dir, DATABASE_FILE, timeout, read_store_id)?.flatten()
     };
     Ok((store_id, move_record))
 }
@@ -703,7 +715,7 @@ pub fn read_embedded_store_id_fast(
     if let Some(sid) = read_move_file(space_dir)?.and_then(|mf| mf.store_id) {
         return Ok(Some(sid));
     }
-    Ok(read_db_meta_unlocked(space_dir, DATABASE_FILE, read_store_id)?.flatten())
+    Ok(read_db_meta_unlocked(space_dir, DATABASE_FILE, timeout, read_store_id)?.flatten())
 }
 
 /// Initialize `store/store.sqlite3` for a move target whose `move.json` is already durably
@@ -875,12 +887,17 @@ pub fn prepare_embedded_move_target_with(
                     "target embedded space is not empty; store-move requires an empty target",
                 ));
             }
-            let needs_init = match read_db_meta_unlocked(space_dir, DATABASE_FILE, |conn| {
-                if read_meta_frozen(conn)?.is_some() {
-                    return Err(StoreError::Frozen.into());
-                }
-                read_store_id(conn)
-            })? {
+            let needs_init = match read_db_meta_unlocked(
+                space_dir,
+                DATABASE_FILE,
+                timeout,
+                |conn| {
+                    if read_meta_frozen(conn)?.is_some() {
+                        return Err(StoreError::Frozen.into());
+                    }
+                    read_store_id(conn)
+                },
+            )? {
                 Some(Some(live_sid)) => {
                     if live_sid != expected_sid {
                         return Err(StoreError::Corrupt(format!(
@@ -911,7 +928,7 @@ pub fn prepare_embedded_move_target_with(
             {
                 let _check_turn = crate::limit::enter(limit, timeout)?;
                 if let Some(Some(_)) =
-                    read_db_meta_unlocked(space_dir, DATABASE_FILE, read_meta_frozen)?
+                    read_db_meta_unlocked(space_dir, DATABASE_FILE, timeout, read_meta_frozen)?
                 {
                     return Err(StoreError::Frozen);
                 }
@@ -1190,7 +1207,7 @@ where
     // retired`) require a provisioned live `store.sqlite3` with the matching `meta.store_id`; a
     // Step A-only target (crashed before Step B created the DB) may only retry `prepare` or abort.
     if !next_is_abort {
-        let live_store_id = read_db_meta_unlocked(space_dir, DATABASE_FILE, read_store_id)
+        let live_store_id = read_db_meta_unlocked(space_dir, DATABASE_FILE, timeout, read_store_id)
             .map_err(E::from)?
             .flatten();
         if live_store_id.as_deref() != Some(expected_store_id) {
