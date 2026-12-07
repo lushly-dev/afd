@@ -1,14 +1,13 @@
 import { daysUntil } from '@lushly-dev/violet-core/analysis';
-import type { Node } from '@lushly-dev/violet-core/types';
+import {
+	type DeprecationPlan,
+	TokenDomainError,
+	checkDeprecationPlan as checkPlan,
+} from '@lushly-dev/violet-core/engine';
 import type { CommandError, Warning } from '../../types/command-result.js';
-import { ErrorCodes } from '../../types/command-result.js';
 import type { Database } from '../registry.js';
 
-/** A node's deprecation plan: the day it goes away and the node that replaces it */
-export interface DeprecationPlan {
-	sunsetAt?: string | null;
-	replacedBy?: string | null;
-}
+export type { DeprecationPlan };
 
 /** An unusable plan stops the write; a doubtful one is stored with warnings */
 export type PlanCheck = { error: CommandError } | { warnings: Warning[] };
@@ -16,57 +15,26 @@ export type PlanCheck = { error: CommandError } | { warnings: Warning[] };
 export { daysUntil };
 
 /**
- * Check the plan a node will have after a write (#117). The replacement must
- * be another node that exists. A sunset date with no replacement, and a
- * replacement that is itself deprecated, are allowed but warned about: the
- * same cases `violet-analyze-health` flags.
+ * Check the plan a node will have after a write (#117), as violet-core's `checkDeprecationPlan`
+ * does, with its refusal as the command error. The replacement must be another node that exists.
+ * A sunset date with no replacement, and a replacement that is itself deprecated, are allowed but
+ * warned about: the same cases `violet-analyze-health` flags.
  */
 export async function checkDeprecationPlan(
 	db: Database,
 	nodeId: string,
 	plan: DeprecationPlan,
 ): Promise<PlanCheck> {
-	const warnings: Warning[] = [];
-	let replacement: Node | null = null;
-	if (plan.replacedBy) {
-		if (plan.replacedBy === nodeId) {
-			return {
-				error: {
-					code: ErrorCodes.VALIDATION_ERROR,
-					message: 'A node cannot replace itself',
-					suggestion: 'Set replacedBy to the node that takes over from this one',
-				},
-			};
-		}
-		replacement = await db.getNode(plan.replacedBy);
-		if (!replacement || replacement.deletedAt) {
-			return {
-				error: {
-					code: ErrorCodes.NODE_NOT_FOUND,
-					message: `Replacement node '${plan.replacedBy}' not found`,
-					suggestion: `Use 'violet-node-list' to see available nodes, or create the replacement first`,
-				},
-			};
-		}
-	}
-	if (plan.sunsetAt && !plan.replacedBy) {
-		warnings.push({
-			code: 'SUNSET_WITHOUT_REPLACEMENT',
-			message: `'${nodeId}' goes away on ${plan.sunsetAt}, but no node replaces it`,
-			severity: 'warning',
-			details: { sunsetAt: plan.sunsetAt },
-		});
-	}
-	if (replacement?.status === 'deprecated') {
-		warnings.push({
-			code: 'REPLACEMENT_DEPRECATED',
-			message: `The replacement '${replacement.id}' is itself deprecated`,
-			severity: 'warning',
-			details: {
-				replacedBy: replacement.id,
-				...(replacement.sunsetAt ? { replacementSunsetAt: replacement.sunsetAt } : {}),
+	try {
+		return { warnings: await checkPlan(db, nodeId, plan) };
+	} catch (error) {
+		if (!(error instanceof TokenDomainError)) throw error;
+		return {
+			error: {
+				code: error.code,
+				message: error.message,
+				...(error.suggestion ? { suggestion: error.suggestion } : {}),
 			},
-		});
+		};
 	}
-	return { warnings };
 }
