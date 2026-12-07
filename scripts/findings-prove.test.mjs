@@ -1055,6 +1055,192 @@ describe("telling a finding's failures apart", () => {
 		);
 	});
 
+	// #4526: a failing case's own output may quote a missing-file message; the case is the catch.
+	it('reads a failing case whose output quotes a missing module or file as a catch', () => {
+		const named = { reasons: [], tests: ['scripts/a.test.mjs:5:1: reads the log'] };
+		for (const [at, quote] of [
+			'No such file or directory',
+			'ENOENT: no such file',
+			'bash: x: command not found',
+			"Cannot find module 'x'",
+		].entries())
+			assert.equal(
+				commandResult(
+					{ code: 1 },
+					named,
+					`✖ reads the log\n  AssertionError: expected '${quote}' to be ''\nℹ fail 1\n`
+				).result,
+				'failed-as-expected',
+				`quote ${at}`
+			);
+		// A test file that did not load for want of a module names that file, not a case.
+		assert.equal(
+			commandResult(
+				{ code: 1 },
+				{ reasons: [], tests: ['scripts/a.test.mjs:1:1: scripts/a.test.mjs'] },
+				"Error: Cannot find module './helper.mjs'\n"
+			).result,
+			'failed-otherwise'
+		);
+	});
+
+	it('reads a missing module or file outside a quotation as failed-otherwise beside a named case', () => {
+		for (const [at, [name, log]] of [
+			// node:test's spec reporter names a file that did not load as itself; TAP, bare
+			['scripts/a.test.mjs:1:1: scripts/a.test.mjs', "Error: Cannot find module './helper.mjs'\n"],
+			['scripts/a.test.mjs', "Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/r/helper.mjs'\n"],
+			// a fixture the case could not open
+			[
+				'scripts/a.test.mjs:5:1: reads the log',
+				"✖ reads the log\n  Error: ENOENT: no such file or directory, open 'fixtures/a.json'\n",
+			],
+		].entries())
+			assert.match(
+				commandResult({ code: 1 }, { reasons: [], tests: [name] }, log).why ?? '',
+				/want of a module or file/,
+				`log ${at}`
+			);
+	});
+
+	it('reads a TAP missing-file code as failed-otherwise, a pytest diff line as a catch', () => {
+		const tap = [
+			'not ok 1 - reads the log',
+			'  ---',
+			'  error: "ENOENT: no such file or directory, open \'fixtures/a.json\'"',
+			"  code: 'ENOENT'",
+			'  ...',
+		].join('\n');
+		assert.equal(
+			commandResult({ code: 1 }, { reasons: [], tests: ['reads the log'] }, `${tap}\n`).result,
+			'failed-otherwise'
+		);
+		const pytest = [
+			"E       AssertionError: assert 'a\\nNo such file or directory\\n' == 'a\\nb\\n'",
+			'E           a',
+			'E         - b',
+			'E         + No such file or directory',
+			'FAILED scripts/py_test.py::test_eq',
+		].join('\n');
+		assert.equal(
+			commandResult(
+				{ code: 1 },
+				{ reasons: [], tests: ['scripts/py_test.py::test_eq'] },
+				`${pytest}\n`
+			).result,
+			'failed-as-expected'
+		);
+	});
+
+	it('reads an assertion about an error code as a catch, not a missing file', () => {
+		// node 26's TAP and spec output, a case titled with a code failing on a compared code
+		const tap = [
+			'TAP version 13',
+			'# Subtest: rejects with ENOENT',
+			'not ok 1 - rejects with ENOENT',
+			'  ---',
+			"  failureType: 'testCodeFailure'",
+			'  error: |-',
+			'    Expected values to be strictly deep-equal:',
+			'    + actual - expected',
+			'      Comparison {',
+			"    +   code: 'EACCES'",
+			"    -   code: 'ENOENT'",
+			'      }',
+			"  code: 'ERR_ASSERTION'",
+			'  expected:',
+			"    code: 'ENOENT'",
+			'  actual:',
+			"    code: 'EACCES'",
+			'  ...',
+		].join('\n');
+		const spec = [
+			'▶ reads ENOENT files',
+			'  ✖ compares the error (1ms)',
+			'    AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:',
+			'    + actual - expected',
+			'      {',
+			"        code: 'ENOENT',",
+			"    +   path: 'a'",
+			"    -   path: 'b'",
+			'      }',
+		].join('\n');
+		for (const [at, [name, log]] of [
+			['rejects with ENOENT', tap],
+			['scripts/a.test.mjs:5:1: compares the error', spec],
+		].entries())
+			assert.equal(
+				commandResult({ code: 1 }, { reasons: [], tests: [name] }, `${log}\n`).result,
+				'failed-as-expected',
+				`log ${at}`
+			);
+	});
+
+	it('reads a missing module in a nested TAP case by its own code', () => {
+		const tap = [
+			'TAP version 13',
+			'# Subtest: outer',
+			'    # Subtest: nested missing import',
+			'    not ok 1 - nested missing import',
+			'      ---',
+			"      failureType: 'testCodeFailure'",
+			'      error: "Cannot find module \'/r/nope.mjs\' imported from /r/n.test.mjs"',
+			"      code: 'ERR_MODULE_NOT_FOUND'",
+			'      ...',
+			'not ok 1 - outer',
+			'  ---',
+			"  error: '1 subtest failed'",
+			"  code: 'ERR_TEST_FAILURE'",
+			'  ...',
+		].join('\n');
+		assert.equal(
+			commandResult({ code: 1 }, { reasons: [], tests: ['nested missing import'] }, `${tap}\n`)
+				.result,
+			'failed-otherwise'
+		);
+	});
+
+	it('reads a test file the dot reporter names bare as one that did not load', () => {
+		assert.equal(
+			commandResult(
+				{ code: 1 },
+				{ reasons: [], tests: ['scripts/load.test.mjs'] },
+				"X\n\nFailed tests:\n\n✖ scripts/load.test.mjs (41.2ms)\n  'test failed'\n"
+			).result,
+			'failed-otherwise'
+		);
+	});
+
+	it('reads a quoted shell line, or a single-quoted python path, as a catch', () => {
+		for (const [at, log] of [
+			"'/usr/bin/python3: No module named x'\n",
+			'"/bin/sh: 1: pytest: not found"\n',
+		].entries())
+			assert.equal(
+				commandResult({ code: 1 }, { reasons: [], tests: [] }, `$ node gate.mjs\n${log}`).result,
+				'failed-as-expected',
+				`log ${at}`
+			);
+	});
+
+	it('reads a parent-relative python path with a space, and not a quoted one', () => {
+		const none = { reasons: [], tests: [] };
+		assert.equal(
+			commandResult({ code: 1 }, none, '$ x\n../a b/.venv/bin/python3: No module named pytest\n')
+				.result,
+			'failed-otherwise'
+		);
+		for (const [at, log] of [
+			'"/usr/bin/python3: No module named x"\n',
+			"'python3: No module named x'\n",
+			'`/usr/bin/python3: No module named x`\n',
+		].entries())
+			assert.equal(
+				commandResult({ code: 1 }, none, `$ node gate.mjs\n${log}`).result,
+				'failed-as-expected',
+				`log ${at}`
+			);
+	});
+
 	it('reads a failing case that quotes a could-not-start message as a catch', () => {
 		const quoted = [
 			"FAILED tests/test_a.py::test_x - AssertionError: 'error: Failed to spawn: x' not in ''\n",

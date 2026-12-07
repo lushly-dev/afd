@@ -507,12 +507,48 @@ const MISSING =
 const NOT_STARTED = new RegExp(
 	[
 		String.raw`^\s*error: Failed to spawn: `,
-		// A path may hold spaces only from its root (`C:\Program Files\...`, `/Users/a b/...`).
-		String.raw`^(?:(?:[A-Za-z]:|[~.])?[/\\][^\n:]*[/\\]|\S*[/\\])?python[\d.]*(?:\.exe)?: No module named \S`,
-		String.raw`^(?:\S*/)?(?:ba|da|z)?sh: (?:(?:line )?\d+: )?[^\n:]+: not found\b`,
+		// A path may hold spaces only from its root (`C:\Program Files\...`, `../a b/...`); a quote
+		// mark before it is a quotation, not a path (#4526).
+		String.raw`^(?:(?:[A-Za-z]:|~|\.\.?)?[/\\][^\n:]*[/\\]|[^\s'"\x60]*[/\\])?python[\d.]*(?:\.exe)?: No module named \S`,
+		String.raw`^(?:[^\s'"\x60]*/)?(?:ba|da|z)?sh: (?:(?:line )?\d+: )?[^\n:]+: not found\b`,
 	].join('|'),
 	'm'
 );
+
+/**
+ * Output without its quotations ('…', "…", `…`), diff lines (`+ …`, `- …`, pytest's `E   + …`) or
+ * lines that title a case or suite (TAP's `# Subtest: …` and `not ok 1 - …`, the spec and dot
+ * reporters' `▶ …` and `✖ …`).
+ */
+const unquoted = (text) =>
+	text
+		.split('\n')
+		.filter((line) => !/^\s*(?:(?:E\s+)?[+-] |(?:not )?ok \d+ - |# Subtest: |[✖✔▶] )/.test(line))
+		.join('\n')
+		.replace(/'[^'\n]*'|"[^"\n]*"|`[^`\n]*`/g, "''");
+
+/** The codes node gives a missing module or file. */
+const MISSING_CODES = new Set(['ENOENT', 'ERR_MODULE_NOT_FOUND', 'MODULE_NOT_FOUND']);
+
+/**
+ * Whether a failed test's own error code in node:test's TAP YAML block is a missing module's or
+ * file's. The block's keys sit at the indent of its `---` line, which grows with each `describe`
+ * around the test; a compared value's `code:` (under `expected:`/`actual:`, or in a diff) is
+ * indented further, so an assertion about an error code is not read as one.
+ */
+function missingCode(output) {
+	let indent = null;
+	for (const line of output.split('\n')) {
+		const open = /^( *)---\s*$/.exec(line);
+		if (open) indent = open[1];
+		else if (/^ *\.\.\.\s*$/.test(line)) indent = null;
+		else if (indent !== null && line.startsWith(`${indent}code: `)) {
+			const code = /^code: ['"]?([\w-]+)/.exec(line.slice(indent.length))?.[1];
+			if (MISSING_CODES.has(code)) return true;
+		}
+	}
+	return false;
+}
 
 /** How a step ended, for a result's sentence: its exit, or the time limit that stopped it. */
 export function ended(ran) {
@@ -616,6 +652,8 @@ export function ranNoTest(log) {
 function fileFailed(name) {
 	if (/\(the file failed to run\)(?: \[[^\]]*\])?$/.test(name)) return true;
 	if (/^\S+\.py$/.test(name)) return true;
+	// node:test's TAP and dot reporters name a file that did not load bare, as pytest does.
+	if (/^\S+\.[cm]?[jt]sx?$/.test(name)) return true;
 	const node = /^(.+?):1:1: (.+)$/.exec(slashed(name));
 	return Boolean(node) && (node[1] === node[2] || node[1].endsWith(`/${node[2]}`));
 }
@@ -647,7 +685,11 @@ export function commandResult(ran, reader, log, { command } = {}) {
 			result: 'failed-otherwise',
 			why: 'the command could not start: a program it runs is not installed on the reviewed state (for `uv run`, add the extra that holds it, as `--extra dev`)',
 		};
-	if (MISSING.test(output))
+	// Where the reader names a failing case, its own output (an assertion message, a diff) may quote
+	// a missing-file message (#4526): only one outside a quotation or a diff line stops the run, or
+	// an error's own code (TAP's YAML block quotes the message). An assertion's own message is
+	// printed unquoted, so a log held in one still reads as missing.
+	if (missingCode(output) || MISSING.test((reader.tests ?? []).length ? unquoted(output) : output))
 		return {
 			result: 'failed-otherwise',
 			why: 'the command failed for want of a module or file the reviewed state lacks: add it with --with, or build it in the command',
