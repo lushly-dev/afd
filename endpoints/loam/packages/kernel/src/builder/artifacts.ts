@@ -113,6 +113,8 @@ export interface BuilderParts {
 	endPreviews(): void;
 	/** The stage's view of a preview, or why not. */
 	previewView: PreviewCommands['previewView'];
+	/** The person left the builder's stage: its preview of `artifact` ends (7.2). */
+	endPreview: PreviewCommands['endPreview'];
 }
 
 const shownArtifact = ({
@@ -972,6 +974,7 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 		previewDefinitionOf: previews.definitionOf,
 		endPreviews: previews.endPreviews,
 		previewView: previews.previewView,
+		endPreview: previews.endPreview,
 	};
 }
 

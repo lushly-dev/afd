@@ -571,8 +571,8 @@ export function createPreviewRuntime(host: PreviewHost) {
 			return open.get(artifact)?.log.list(since) ?? [];
 		},
 		/**
-		 * A preview's view broker for the stage (7.2), or why not: no view, none open, or unconfirmed, whose tab stays
-		 * closed (3.7).
+		 * A preview's view broker for the stage (7.2), or why not: none open, unconfirmed, whose tab stays closed (3.7),
+		 * or no view.
 		 */
 		view(artifact: string, scope: ScopeV1): WorkerViewBroker | CommandResult<never> {
 			const copy = open.get(artifact);
@@ -582,17 +582,18 @@ export function createPreviewRuntime(host: PreviewHost) {
 					'No preview of this artifact is open',
 					'Open it with app-preview'
 				);
-			if (!copy.view)
-				return refusal(
-					'VIEW_RESOURCE_UNAVAILABLE',
-					'This draft has no view',
-					'Run its commands on the console'
-				);
+			// Unconfirmed first, so the stage can tell a copy it did not confirm from one with no view (7.2).
 			if (!copy.confirmed)
 				return refusal(
 					'APP_PREVIEW_UNCONFIRMED',
 					'The view of an unconfirmed preview stays closed',
 					'Confirm the preview on the stage'
+				);
+			if (!copy.view)
+				return refusal(
+					'VIEW_RESOURCE_UNAVAILABLE',
+					'This draft has no view',
+					'Run its commands on the console'
 				);
 			return copy.view(scope);
 		},

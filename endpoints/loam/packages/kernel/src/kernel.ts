@@ -1327,6 +1327,8 @@ export async function createKernelParts(
 			return lateFailure;
 		},
 		appPort: (instance) => apps.port(instance),
+		previewView: (artifact, scope) => lateParts?.previewView(artifact, scope),
+		previewEnd: (artifact) => lateParts?.previewEnd(artifact),
 		listKeybindings: () => keybindings.list(state.activeApp()),
 		async startInstances() {
 			await lateParts?.startInstances();

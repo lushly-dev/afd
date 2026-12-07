@@ -580,3 +580,40 @@ describe("P7-A4: step 6's review", () => {
 		).toEqual([]);
 	});
 });
+
+describe("Phase 7 step 7: the stage's seam on the kernel (7.2)", () => {
+	it("Phase 7 step 7 (7.2): previewView answers the stage's view or why not, and previewEnd ends the preview as leaving the builder does", async () => {
+		const { kernel } = await seed();
+		const scope = { workspace: 'personal' };
+		const why = (answer: ReturnType<typeof kernel.previewView>) =>
+			answer && 'success' in answer ? answer.error?.code : answer;
+		expect(why(kernel.previewView(GROCERIES.id, scope))).toBe('APP_NOT_READY');
+		await kernel.call('app-preview', { artifact: GROCERIES.id, revision: GROCERIES.revision });
+		// Groceries is headless: the stage's console runs, its View tab never shows.
+		expect(why(kernel.previewView(GROCERIES.id, scope))).toBe('VIEW_RESOURCE_UNAVAILABLE');
+		expect((await kernel.call('groceries-item-list', {}, { copy: 'preview' })).success).toBe(true);
+		kernel.previewEnd(GROCERIES.id);
+		expect((await kernel.call('groceries-item-list', {}, { copy: 'preview' })).error?.code).toBe(
+			'COMMAND_NOT_FOUND'
+		);
+		expect(why(kernel.previewView(GROCERIES.id, scope))).toBe('APP_NOT_READY');
+		// Ending what is not open is nothing.
+		kernel.previewEnd(GROCERIES.id);
+	});
+
+	it("Phase 7 step 7 (7.2): previewView tells the stage an agent's unconfirmed preview replaced the person's, before whether it has a view", async () => {
+		const { kernel } = await seed();
+		const scope = { workspace: 'personal' };
+		const { id, revision } = await probe(kernel);
+		expect((await kernel.call('app-preview', { artifact: id, revision })).success).toBe(true);
+		const why = () => {
+			const answer = kernel.previewView(id, scope);
+			return answer && 'success' in answer ? answer.error?.code : answer;
+		};
+		// Probe is headless: the person's confirmed copy has no view.
+		expect(why()).toBe('VIEW_RESOURCE_UNAVAILABLE');
+		// The agent's, its baseline matched, replaces it unconfirmed (3.7), which the stage must hear as not its own.
+		expect((await kernel.agent.call('app-preview', { artifact: id, revision })).success).toBe(true);
+		expect(why()).toBe('APP_PREVIEW_UNCONFIRMED');
+	});
+});

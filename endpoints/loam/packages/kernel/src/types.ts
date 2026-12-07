@@ -139,6 +139,17 @@ export interface LoamKernel {
 	 */
 	appPort(instance: string): AppPort;
 	/**
+	 * The builder stage's view of an open preview of `artifact` (phase 7 specification, 7.2), whose calls run in `scope`:
+	 * its worker view's broker, or why not (`APP_NOT_READY` with none open, `APP_PREVIEW_UNCONFIRMED` before the person
+	 * confirms it, `VIEW_RESOURCE_UNAVAILABLE` for a headless draft); undefined before stage B, when no preview can be.
+	 */
+	previewView(
+		artifact: string,
+		scope: ScopeV1
+	): WorkerViewBroker | CommandResult<never> | undefined;
+	/** The person left the builder's stage, or ran another artifact there (7.2): the open preview of `artifact` ends. */
+	previewEnd(artifact: string): void;
+	/**
 	 * The bindings in force, first to last by precedence (phase 4 specification, 8.1): a person's
 	 * overrides, the reserved chords, the active app's, then the active tab owner's, each `when` the
 	 * kernel decides holding.

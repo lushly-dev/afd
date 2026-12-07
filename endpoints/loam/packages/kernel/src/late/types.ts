@@ -34,6 +34,7 @@ import type {
 	KernelMcpOptions,
 	KernelOptions,
 	KernelPorts,
+	WorkerViewBroker,
 } from '../types.js';
 import type { AppliedProjection } from './apply-deployment.js';
 import type { Bus } from './events.js';
@@ -170,6 +171,10 @@ export interface LateParts {
 			held: readonly ZodCommandDefinition[]
 		) => DirectCommandRegistry
 	): DirectCommandRegistry | undefined;
+	/** The stage's view of an open preview (phase 7's 7.2), its calls in `scope`, or why not: the builder's `previewView`. */
+	previewView(artifact: string, scope: ScopeV1): WorkerViewBroker | CommandResult<never>;
+	/** The person left the builder's stage (7.2): its preview of `artifact` ends. */
+	previewEnd(artifact: string): void;
 	/** The agent interface's actor for `options.agent`, or its refusal (phase 3 specification, 3.1). */
 	agentActor: typeof agentActor;
 	/**

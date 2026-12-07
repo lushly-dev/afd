@@ -1202,6 +1202,9 @@ export async function createLateParts(
 			(name) => byName.get(name) ?? []
 		),
 		lateScope,
+		// The builder's own closures, which read no `this`.
+		previewView: builder.previewView,
+		previewEnd: builder.endPreview,
 		preview(iface, build) {
 			if (iface === 'apps') return undefined;
 			const on = iface === 'mcp' ? 'agent' : iface;

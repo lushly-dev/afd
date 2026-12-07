@@ -545,6 +545,42 @@
 			"exportName": "ProjectsSectionLongCompact"
 		},
 		{
+			"id": "builder-empty",
+			"title": "Loam/Builder/Empty",
+			"module": "./builder.specimens.ts",
+			"exportName": "BuilderEmpty"
+		},
+		{
+			"id": "builder-empty-compact",
+			"title": "Loam/Builder/EmptyCompact",
+			"module": "./builder.specimens.ts",
+			"exportName": "BuilderEmptyCompact"
+		},
+		{
+			"id": "builder-stage",
+			"title": "Loam/Builder/Stage",
+			"module": "./builder.specimens.ts",
+			"exportName": "BuilderStage"
+		},
+		{
+			"id": "builder-stage-compact",
+			"title": "Loam/Builder/StageCompact",
+			"module": "./builder.specimens.ts",
+			"exportName": "BuilderStageCompact"
+		},
+		{
+			"id": "builder-files",
+			"title": "Loam/Builder/Files",
+			"module": "./builder.specimens.ts",
+			"exportName": "BuilderFiles"
+		},
+		{
+			"id": "builder-files-compact",
+			"title": "Loam/Builder/FilesCompact",
+			"module": "./builder.specimens.ts",
+			"exportName": "BuilderFilesCompact"
+		},
+		{
 			"id": "editor-area",
 			"title": "Loam/Editor/Area",
 			"module": "./editor.specimens.ts",

@@ -159,7 +159,8 @@ const scopeSetInput = z.strictObject({
 const sectionInput = z.strictObject({
 	// The account section runs at workspace level and shows nothing of any project (phase 3 specification, 5.1).
 	// The inbox, the person's notices, from phase 4's step 5 (its 10.3): `path` names a notice to open it at.
-	section: z.enum(['projects', 'documents', 'account', 'settings', 'inbox']),
+	// The builder, from phase 7's step 7 (its 7.1): `path` names the artifact to open it on.
+	section: z.enum(['projects', 'documents', 'account', 'settings', 'inbox', 'builder']),
 	path: z.optional(z.string()),
 	// The settings section's key or section, as a palette row names it (phase 4 specification, 3.10).
 	target: z.optional(z.string().check(z.minLength(1), z.maxLength(256))),
@@ -745,7 +746,7 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 		name: 'section-open',
 		title: 'Open a section',
 		description:
-			'Show the projects, documents, account, settings or inbox section in main; the active app closes. For settings, target names a section or a key: loam.appearance.theme; for the inbox, path names a notice',
+			'Show the projects, documents, account, settings, inbox or builder section in main; the active app closes. For settings, target names a section or a key: loam.appearance.theme; for the inbox, path names a notice; for the builder, an artifact',
 		category: 'section',
 		mutation: true,
 		executionTime: 'instant',
@@ -755,7 +756,7 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 			properties: {
 				section: {
 					type: 'string',
-					enum: ['projects', 'documents', 'account', 'settings', 'inbox'],
+					enum: ['projects', 'documents', 'account', 'settings', 'inbox', 'builder'],
 				},
 				path: STRING,
 				target: { type: 'string', minLength: 1, maxLength: 256 },

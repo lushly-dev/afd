@@ -225,7 +225,9 @@ const focusedOn = (page: Page) =>
 	});
 
 const newButton = (page: Page) => page.locator('loam-titlebar .new > button');
-const menuItems = (page: Page) => page.locator('loam-new-menu violet-menu-item');
+/** The document types' items: the shell's own App, which opens the builder (phase 7's 7.1), is `builder.test.ts`'s. */
+const menuItems = (page: Page) =>
+	page.locator('loam-new-menu violet-menu-item:not([data-new="app"])');
 const tree = (page: Page) => page.locator('loam-sidebar loam-documents-sidebar loam-tree');
 const row = (page: Page, id: string) => tree(page).locator(`violet-tree-item[data-id="${id}"]`);
 
@@ -277,6 +279,9 @@ describe('P2-D8: New', () => {
 		await page.keyboard.press('Home');
 		expect((await focusedOn(page)).text).toBe('Broken memo');
 		await page.keyboard.press('End');
+		// The last item is the shell's own App (phase 7 specification, 7.1); the last template is above it.
+		expect((await focusedOn(page)).text).toBe('App');
+		await page.keyboard.press('ArrowUp');
 		expect((await focusedOn(page)).text).toBe('Blank note');
 		await page.keyboard.press('Escape');
 		await expect.poll(() => button.getAttribute('aria-expanded')).toBe('false');
@@ -289,7 +294,8 @@ describe('P2-D8: New', () => {
 		await expect.poll(async () => (await focusedOn(page)).text).toBe('New');
 		await page.keyboard.press('ArrowUp');
 		await expect.poll(() => button.getAttribute('aria-expanded')).toBe('true');
-		await expect.poll(async () => (await focusedOn(page)).text).toBe('Blank note');
+		// The last item is the shell's own App, which opens the builder (phase 7 specification, 7.1).
+		await expect.poll(async () => (await focusedOn(page)).text).toBe('App');
 		await page.keyboard.press('Escape');
 		await expect.poll(() => button.getAttribute('aria-expanded')).toBe('false');
 		// A second press of the button while it is open closes it.
@@ -307,7 +313,9 @@ describe('P2-D8: New', () => {
 		await surfacesIdle(page);
 		await newButton(page).click();
 		await menuItems(page).first().waitFor();
+		// The last template, above the shell's own App.
 		await page.keyboard.press('End');
+		await page.keyboard.press('ArrowUp');
 		await page.keyboard.press('Enter');
 		await editorIdle(page);
 		await expect
