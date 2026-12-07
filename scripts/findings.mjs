@@ -220,6 +220,22 @@ const NONE =
 const CLASS_ANYWHERE = /\bClass:\s*`?[A-Za-z-]+/i;
 const LOCATION =
 	/^:?\s*`?([^\s`]+?)`?(?::([1-9]\d*)(?:[-–]([1-9]\d*))?)?`?(?:\s+(?:—|–|--|-|:)|:)\s+(\S.*)$/;
+/**
+ * A location written as a Markdown link, `[label](target)`, as a reviewer started through
+ * T3 Code's delegate_task writes one (#4495): its target is the location, `path:line` or
+ * `path#L40` / `path#L40-L52` (a column, `C5`, is dropped), and may be absolute under the worktree,
+ * a `file://` URL or in angle brackets.
+ */
+const LINK_LOCATION =
+	/^(:?\s*)\[[^\]\n]*\]\(<?([^\s()<>]+?)(?:#L([1-9]\d*)(?:C\d+)?(?:-L?([1-9]\d*)(?:C\d+)?)?)?>?\)/;
+
+/** A finding's text after its label, with a Markdown-link location read as its plain target. */
+const plainLocation = (rest) =>
+	rest.replace(
+		LINK_LOCATION,
+		(_, lead, target, start, end) =>
+			`${lead}${target.replace(/^file:\/\/(?:\/(?=[A-Za-z]:\/))?/, '')}${start ? `:${start}${end ? `-${end}` : ''}` : ''}`
+	);
 const CLASS_END = /\s*\(?(?:\*\*|__)?\bClass:\s*`?([A-Za-z-]+)`?(?:\*\*|__)?\)?\s*\.?\s*$/i;
 
 /** Strips a quote, heading or list marker a reviewer may put before a finding's label. */
@@ -270,7 +286,7 @@ export function parseReport(report, roots) {
 			continue;
 		}
 		if (NONE.test(line) && !CLASS_ANYWHERE.test(line)) continue;
-		const rest = line.slice(label[0].length);
+		const rest = plainLocation(line.slice(label[0].length));
 		const location = LOCATION.exec(rest);
 		if (!location) {
 			refuse('expected "<LABEL> <path>:<line> — <finding> Class: <class>"');

@@ -997,6 +997,76 @@ describe("telling a finding's failures apart", () => {
 		);
 	});
 
+	// #4514: a command whose program could not start exits non-zero having run no check.
+	it('reads a command whose program cannot start as failed-otherwise', () => {
+		const reader = { reasons: [], tests: [] };
+		const couldNotStart = [
+			// uv, in an environment built without the extra that holds pytest
+			'error: Failed to spawn: `pytest`\n  Caused by: No such file or directory (os error 2)\n',
+			'error: Failed to spawn: pytest\n  cause: program not found\n',
+			'\x1b[1;31merror\x1b[0m: Failed to spawn: pytest\n',
+			'/usr/bin/python3: No module named pytest\n',
+			`${['C:', 'Python312', 'python.exe'].join('\\')}: No module named pytest\r\n`,
+			'/bin/sh: 1: pytest: not found\n',
+			'sh: line 1: pytest: not found\n',
+		];
+		for (const log of couldNotStart) {
+			const proof = commandResult({ code: 2 }, reader, `$ uv run pytest -k finding_2\n${log}`);
+			assert.equal(proof.result, 'failed-otherwise', log);
+			assert.match(proof.why, /could not start/);
+		}
+	});
+
+	it('says a uv spawn failure wants its extra, and reads a spaced or unnumbered launcher line', () => {
+		const reader = { reasons: [], tests: [] };
+		for (const [at, log] of [
+			'error: Failed to spawn: `pytest`\n  Caused by: No such file or directory (os error 2)\n',
+			`${['C:', 'Program Files', 'Python312', 'python.exe'].join('\\')}: No module named pytest\r\n`,
+			'sh: pytest: not found\n',
+		].entries()) {
+			const proof = commandResult({ code: 2 }, reader, `$ uv run pytest\n${log}`);
+			assert.equal(proof.result, 'failed-otherwise', `log ${at}`);
+			assert.match(proof.why, /could not start/, `log ${at}`);
+		}
+	});
+
+	it('reads a quoted launcher line in a gate that named no test as its catch', () => {
+		for (const [at, log] of [
+			'  expected stderr to be /usr/bin/python3: No module named x\n',
+			'+ /usr/bin/python3: No module named pytest\n',
+		].entries())
+			assert.equal(
+				commandResult({ code: 1 }, { reasons: [], tests: [] }, `$ node gate.mjs\n${log}`).result,
+				'failed-as-expected',
+				`log ${at}`
+			);
+		assert.equal(
+			commandResult(
+				{ code: 2 },
+				{ reasons: [], tests: [] },
+				'$ x\n/Users/a b/.venv/bin/python3: No module named pytest\n'
+			).result,
+			'failed-otherwise'
+		);
+	});
+
+	it('reads a failing case that quotes a could-not-start message as a catch', () => {
+		const quoted = [
+			"FAILED tests/test_a.py::test_x - AssertionError: 'error: Failed to spawn: x' not in ''\n",
+			"FAILED tests/test_a.py::test_x - AssertionError: assert 'tool: No module named foo' == ''\n",
+			"E       AssertionError: assert '/usr/bin/python3: No module named x' == ''\nFAILED tests/test_a.py::test_x\n",
+			"E       AssertionError: expected 'sh: 1: tool: not found' to be ''\nFAILED tests/test_a.py::test_x\n",
+			'✖ handles uv\n  error: Failed to spawn: pytest\nFAILED tests/test_a.py::test_x\n',
+			'python3: No module named foo\nFAILED tests/test_a.py::test_x\n',
+		];
+		for (const log of quoted)
+			assert.equal(
+				commandResult({ code: 1 }, { reasons: [], tests: ['tests/test_a.py::test_x'] }, log).result,
+				'failed-as-expected',
+				log
+			);
+	});
+
 	// #3539: a command whose runner ran no test exits non-zero, which is not a catch.
 	it('reads a command that ran no test as failed-otherwise, not failed-as-expected', () => {
 		const reader = { reasons: [], tests: [] };

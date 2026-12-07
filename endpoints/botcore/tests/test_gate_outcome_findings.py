@@ -847,10 +847,26 @@ def test_a_malformed_shared_line_is_skipped_not_fatal() -> None:
     assert [line["pr"] for line in lines] == [9, 7] and unreadable == 2
 
 
-def test_an_unchanged_block_too_large_to_hold_is_not_an_edit() -> None:
+def test_a_review_over_500_findings_is_kept_whole() -> None:
+    # #4511: a review too long for a body is carried in part comments (#4497), so a review over
+    # the old 500-finding cap is kept, every finding with it, and reads back from the record.
+    findings = [one(str(n)) for n in range(1, 1202)]
+    pull = {"number": 5, "merged_at": record.stamp(NOW),
+            "body": fenced([header(findings), *findings])}  # fmt: skip
+    line = reviews.review_line(pull, AT, None)
+    assert line is not None and (line["status"], line["why"]) == ("reviewed", None)
+    assert [f["id"] for f in line["findings"]] == [str(n) for n in range(1, 1202)]
+    lines, unreadable = record.parse_lines(json.dumps(line).encode())
+    assert unreadable == 0 and len(lines[0]["findings"]) == 1201
+
+
+def test_an_unchanged_block_too_large_to_hold_is_not_an_edit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     findings = [one(str(n)) for n in range(1, 502)]
     pull = {"number": 5, "merged_at": record.stamp(NOW),
             "body": fenced([header(findings), *findings])}  # fmt: skip
+    monkeypatch.setattr(evidence, "MAX_REVIEW_BYTES", 20_000)
     first = reviews.review_line(pull, AT, None)
     assert first is not None and (first["status"], first["why"]) == ("unreadable", "too-large")
     assert reviews.review_line(pull, AT, first) is None

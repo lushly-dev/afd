@@ -341,6 +341,23 @@ function pytestFailed(log) {
 const MISSING =
 	/\bCannot find module\b|\bERR_MODULE_NOT_FOUND\b|\bENOENT\b|No such file or directory|command not found|\bModuleNotFoundError\b|is not recognized as an internal or external command|The system cannot find the (?:file|path) specified/;
 
+/**
+ * A launcher's or shell's own line saying the program it was to run is not there (#4514): uv's
+ * `error: Failed to spawn: <name>` (an environment built without the extra that holds it),
+ * Python's `<python>: No module named <name>` and a POSIX shell's `sh: 1: <name>: not found`.
+ * Matched only at a line's start, read without terminal colours or `pnpm -r`'s package prefix, and
+ * only where the reader names no failing case, so an assertion quoting one is not read as it.
+ */
+const NOT_STARTED = new RegExp(
+	[
+		String.raw`^\s*error: Failed to spawn: `,
+		// A path may hold spaces only from its root (`C:\Program Files\...`, `/Users/a b/...`).
+		String.raw`^(?:(?:[A-Za-z]:|[~.])?[/\\][^\n:]*[/\\]|\S*[/\\])?python[\d.]*(?:\.exe)?: No module named \S`,
+		String.raw`^(?:\S*/)?(?:ba|da|z)?sh: (?:(?:line )?\d+: )?[^\n:]+: not found\b`,
+	].join('|'),
+	'm'
+);
+
 /** How a step ended, for a result's sentence: its exit, or the time limit that stopped it. */
 export function ended(ran) {
 	return ran.timedOut
@@ -395,6 +412,11 @@ export function commandResult(ran, reader, log) {
 	// Strip the leading `$ <label>\n` header runStep prepends so tokens in the command text itself
 	// (such as ENOENT or a missing-file phrase) are not mistaken for command output.
 	const output = log.replace(/^\$ [^\n]*\n/, '');
+	if ((reader.tests ?? []).length === 0 && NOT_STARTED.test(cleanOutput(log)))
+		return {
+			result: 'failed-otherwise',
+			why: 'the command could not start: a program it runs is not installed on the reviewed state (for `uv run`, add the extra that holds it, as `--extra dev`)',
+		};
 	if (MISSING.test(output))
 		return {
 			result: 'failed-otherwise',
