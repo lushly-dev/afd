@@ -872,6 +872,15 @@
 			"status": "yes",
 			"evidence": ["packages/cli/src/cli.ts"]
 		},
+		"tooling.cli-agent-contract": {
+			"status": "yes",
+			"note": "opt-in through `AFD_FORMAT` until 4.0.0 makes it the default ([#4265](https://github.com/lushly-dev/afd/issues/4265)); `McpClientConfig.refreshToolsOnConnect`",
+			"evidence": [
+				"packages/cli/src/output.ts",
+				"packages/cli/src/connection.ts",
+				"packages/cli/src/e2e.test.ts"
+			]
+		},
 		"tooling.auth-adapter": {
 			"status": "yes",
 			"evidence": ["packages/auth/src/index.ts"]

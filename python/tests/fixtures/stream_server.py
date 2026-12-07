@@ -5,6 +5,7 @@ TypeScript server would (``event: chunk`` then ``data: <json>``, see
 ``packages/server/src/http-handler.ts``). Used by ``tests/test_cli_batch_stream.py``.
 
 ``export-run`` sends progress, data and a complete chunk; ``fail-run`` an error chunk;
+``unknown-run`` an ``OUTCOME_UNKNOWN`` error chunk;
 ``cut-run`` data and then ends; ``slow-run`` sends progress and then nothing; ``escape-run``
 sends data carrying terminal escape sequences; ``session-run`` answers with the request's
 ``Mcp-Session-Id``; ``echo-run`` answers with the body's ``_meta``, the rest of the body and
@@ -12,7 +13,8 @@ the ``Afd-Confirm`` header.
 
 Under ``/locked`` (``/locked/mcp``, ``/locked/stream/<command>``) every request needs
 ``Authorization: Bearer fresh`` and is otherwise answered with HTTP 401, as a server whose
-token expired; ``/locked/stats`` counts the refusals.
+token expired; ``/locked/stats`` counts the refusals. ``/tools-list-count`` counts the
+``tools/list`` requests.
 
 Usage: stream_server.py <port> [ignored...]
 """
@@ -28,8 +30,11 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 
+tools_lists = {"count": 0}
+
 
 async def list_tools(ctx, params):
+    tools_lists["count"] += 1
     return ListToolsResult(
         tools=[Tool(name="export-run", description="Export", input_schema={"type": "object"})]
     )
@@ -81,6 +86,17 @@ async def _chunks(name, args, session_id=None):
             "chunksBeforeError": 1,
             "recoverable": True,
             "resumeFrom": 1,
+        }
+    elif name == "unknown-run":
+        yield {
+            "type": "error",
+            "error": {
+                "code": "OUTCOME_UNKNOWN",
+                "message": "The export may have been written",
+                "suggestion": "Check the export before running it again",
+            },
+            "chunksBeforeError": 0,
+            "recoverable": False,
         }
     elif name == "cut-run":
         yield {"type": "data", "data": "partial", "index": 0, "isLast": False}
@@ -163,4 +179,7 @@ def locked(app):
 if __name__ == "__main__":
     app = server.streamable_http_app()
     app.router.routes.append(Route("/stream/{name}", stream, methods=["POST"]))
+    app.router.routes.append(
+        Route("/tools-list-count", lambda request: JSONResponse(tools_lists), methods=["GET"])
+    )
     uvicorn.run(locked(app), host="127.0.0.1", port=int(sys.argv[1]), log_level="warning")

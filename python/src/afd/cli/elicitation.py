@@ -9,7 +9,11 @@ to stderr so that stdout keeps only the command's output. Mirrors
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import os
 import sys
+import threading
 import unicodedata
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -70,3 +74,40 @@ def interactive_elicitation(confirm: Confirm) -> ElicitationHandler | None:
     if sys.stdin.isatty() and sys.stderr.isatty():
         return terminal_elicitation(confirm)
     return None
+
+
+async def terminal_yes(prompt: str) -> bool:
+    """Ask a yes/no question on stderr; only ``y`` or ``yes`` is a yes.
+
+    An unanswered terminal must not keep asyncio.run's executor shutdown alive.
+    """
+    loop = asyncio.get_running_loop()
+    decision = loop.create_future()
+
+    click.echo(prompt, err=True, nl=False)
+    descriptor = sys.stdin.fileno()
+
+    def ask() -> None:
+        # Unbuffered reads avoid holding stdin's Python buffer lock during shutdown.
+        # This daemon may remain in the OS read after timeout; it owns no approval authority.
+        line = bytearray()
+        try:
+            while len(line) < 1024:
+                char = os.read(descriptor, 1)
+                if not char or char in (b"\n", b"\r"):
+                    break
+                line.extend(char)
+            answer = bytes(line).strip().lower() in (b"y", b"yes")
+        except (OSError, ValueError):
+            answer = False
+
+        def finish() -> None:
+            if not decision.done():
+                decision.set_result(answer is True)
+
+        # The call may have expired and its event loop already closed.
+        with contextlib.suppress(RuntimeError):
+            loop.call_soon_threadsafe(finish)
+
+    threading.Thread(target=ask, daemon=True).start()
+    return await decision

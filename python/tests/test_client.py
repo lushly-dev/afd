@@ -1399,3 +1399,35 @@ class TestMcpClientOutcomeUnknown:
             assert ro_rpc.error.retryable is True
         finally:
             await client.disconnect()
+
+
+class _CountingTransport(MockTransport):
+    """A mock transport that counts its tools/list requests."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.list_calls = 0
+        self.register_tool("probe-read", lambda args: {"success": True, "data": {}})
+
+    async def list_tools(self):
+        self.list_calls += 1
+        return await super().list_tools()
+
+
+@pytest.mark.parametrize(("refresh", "expected"), [(True, 1), (False, 0)])
+async def test_refresh_tools_on_connect_decides_the_tools_list_on_connect_and_reconnect(
+    refresh, expected
+):
+    transport = _CountingTransport()
+    client = McpClient(
+        McpClientConfig(refresh_tools_on_connect=refresh, reconnect_delay=0),
+        transport=transport,
+    )
+    await client.connect()
+    try:
+        assert transport.list_calls == expected
+        assert [tool.name for tool in client.get_tools()] == (["probe-read"] if refresh else [])
+        assert await client._attempt_reconnect() is True
+        assert transport.list_calls == 2 * expected
+    finally:
+        await client.disconnect()

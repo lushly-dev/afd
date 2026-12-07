@@ -427,11 +427,15 @@ async def run_batch(
 
 
 def batch_exit_code(result: dict[str, Any]) -> int:
-    """1 for a failed batch, 2 when some commands failed, else 0."""
+    """With ``AFD_FORMAT`` set: the failed batch's code (4 for ``OUTCOME_UNKNOWN``, else
+    1), 1 when some commands failed, else 0. Without it: 1 for a failed batch, 2 when
+    some commands failed, else 0."""
+    from afd.cli.agent_contract import exit_code, opted_in, result_kind
+
     if not result.get("success"):
-        return 1
+        return exit_code(result_kind(result))
     if _count((result.get("summary") or {}).get("failureCount")) > 0:
-        return EXIT_PARTIAL
+        return exit_code("failure") if opted_in() else EXIT_PARTIAL
     return 0
 
 

@@ -119,6 +119,11 @@ class McpClientConfig:
         protocol_mode: Negotiation of the ``streamable-http`` transport:
             ``"auto"`` (default), ``"legacy"`` or ``"modern"``.
         auto_reconnect: Automatically reconnect on disconnect.
+        refresh_tools_on_connect: Fetch the tools list (``tools/list``) when connecting
+            and reconnecting. ``False`` skips it, for a one-shot caller that makes one
+            call: the tools stay empty until ``list_tools()`` is called, so no tool is
+            known to be read-only and a call whose outcome is unknown always returns
+            ``OUTCOME_UNKNOWN``.
         max_reconnect_attempts: Maximum reconnection attempts.
         reconnect_delay: Base delay in seconds between attempts (exponential backoff).
         headers: Custom HTTP headers.
@@ -163,6 +168,8 @@ class McpClientConfig:
     max_stream_event_bytes: int = 1024 * 1024
     tasks: bool = False
     token_provider: TokenProvider | None = field(default=None, repr=False)
+    # Last, so the earlier fields keep their positional order.
+    refresh_tools_on_connect: bool = True
 
     @property
     def resolved_url(self) -> str:
@@ -304,7 +311,9 @@ class McpClient:
         self._set_state(TransportState.CONNECTING)
         try:
             await self._transport.connect()
-            tools = await self._transport.list_tools()
+            tools = (
+                await self._transport.list_tools() if self._config.refresh_tools_on_connect else []
+            )
             if generation != self._generation or not self._active:
                 return
             self._tools = tools
@@ -979,7 +988,11 @@ class McpClient:
                     await transport.connect()
                     self._discovery_generation += 1
                     self._tools = []
-                    tools = await transport.list_tools()
+                    tools = (
+                        await transport.list_tools()
+                        if self._config.refresh_tools_on_connect
+                        else []
+                    )
                     if not self._active or generation != self._generation:
                         await transport.disconnect()
                         return False
