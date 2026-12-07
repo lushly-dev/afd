@@ -68,6 +68,15 @@ the decisions taken since.
   on 2026-12-06) stops pairing from lazy-fetching; on a copy of Hero's record a full collection
   then takes 165 s. 0.20.0, versioned in #4391, does not carry it: it reaches Hero with the first
   Botcore release after it merges, or sooner if the promisor setting is removed from the checkout.
+- The setting was removed from Hero's checkout at about 20:15 UTC on 2026-12-06 (a missing-commit
+  check then took 0.09 s, not 0.96 s). A fetch of `microsoft/fast.git` with `--filter=blob:none`,
+  from outside this repository's tooling, wrote it back at 21:28 UTC, and the 21:00 and 22:00 runs
+  still stopped at the limit while git fetched from there. Removed again at about 22:50 UTC and not
+  re-added in the next two hours, Hero's 23:00 run finished inside the 40-minute limit at 23:36
+  UTC: 725 requests, the `ci`
+  source `partly` (stopped at half the account's hourly allowance) after adding 768 lines. A later
+  filtered fetch of FAST can bring it back; 0.21.0 (#4440, carrying #4435; merged, not yet tagged
+  or published) will make the collection independent of it once Hero runs it.
 
 ### 2026-12-04: three collecting machines, the same week read again
 
