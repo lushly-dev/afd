@@ -12,10 +12,19 @@ import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NoReturn
 
 import click
 
+from afd.cli.agent_contract import (
+    FORMAT_ENV,
+    CliFailure,
+    SubcommandGroup,
+    failure_from_exception,
+    opted_in,
+    usage_failure,
+    wants_json,
+)
 from afd.cli.credentials import redact_url
 from afd.cli.oauth_client import (
     DEFAULT_LOGIN_TIMEOUT_S,
@@ -52,6 +61,11 @@ def _resolve_target_url(url_arg: str | None) -> str:
     state = main_mod._load_state() if main_mod is not None else {}
     saved = state.get("server")
     if not saved:
+        if opted_in():
+            raise usage_failure(
+                "Server URL required, and no connection is saved",
+                'Pass <url>, or run "afd connect <url>" first',
+            )
         click.echo(
             f"{click.style('✗ Error:', fg='red')} "
             'Server URL required. Pass <url> or run "afd connect <url>" first.',
@@ -59,6 +73,29 @@ def _resolve_target_url(url_arg: str | None) -> str:
         )
         sys.exit(1)
     return str(saved)
+
+
+def _exit_oauth_failure(prefix: str, exc: Exception) -> NoReturn:
+    """Report an OAuth failure and exit 1: a ``CommandResult`` failure with ``AFD_FORMAT``."""
+    if opted_in():
+        raise failure_from_exception(
+            "failure",
+            prefix,
+            exc,
+            "TOKEN_STORE_ERROR" if isinstance(exc, TokenStoreError) else "OAUTH_FAILED",
+            'Run "afd auth status" to inspect stored sessions, or "afd auth login <url>" to '
+            "sign in again",
+        ) from exc
+    _print_oauth_failure(prefix, exc)
+    sys.exit(1)
+
+
+def _exit_usage(message: str) -> NoReturn:
+    """A refused option: ``INVALID_COMMAND_ARGS`` (2) with ``AFD_FORMAT``, else exit 1."""
+    if opted_in():
+        raise usage_failure(message)
+    click.echo(f"{click.style('✗ Error:', fg='red')} {message}.", err=True)
+    sys.exit(1)
 
 
 def _print_oauth_failure(prefix: str, exc: Exception) -> None:
@@ -125,7 +162,7 @@ def _print_summary_text(summary: StoredOAuthTokenSummary) -> None:
     )
 
 
-@click.group(name="auth")
+@click.group(name="auth", cls=SubcommandGroup)
 def auth_group() -> None:
     """Authenticate with OAuth 2.1 MCP servers (PKCE S256)."""
 
@@ -185,9 +222,8 @@ def auth_group() -> None:
     "--format",
     "output_format",
     type=click.Choice(["json", "text"]),
-    default="text",
-    show_default=True,
-    help="Output format (--json also selects json)",
+    default=None,
+    help=f"Output format, text unless {FORMAT_ENV} sets it (--json also selects json)",
 )
 @click.pass_context
 def auth_login(
@@ -201,25 +237,17 @@ def auth_login(
     browser: bool,
     offline: bool,
     timeout: int,
-    output_format: str,
+    output_format: str | None,
 ) -> None:
     """Sign in to a protected MCP server via OAuth 2.1 authorization code + PKCE (S256)."""
-    json_output = (ctx.obj or {}).get("json_output", False) or output_format == "json"
+    json_output = wants_json(ctx, output_format)
     target_url = _resolve_target_url(url)
 
     if timeout <= 0:
-        click.echo(
-            f"{click.style('✗ Error:', fg='red')} Invalid --timeout: must be a positive integer in milliseconds.",
-            err=True,
-        )
-        sys.exit(1)
+        _exit_usage("Invalid --timeout: must be a positive integer in milliseconds")
 
     if redirect_port is not None and (redirect_port < 1 or redirect_port > 65535):
-        click.echo(
-            f"{click.style('✗ Error:', fg='red')} Invalid --redirect-port: must be an integer between 1 and 65535.",
-            err=True,
-        )
-        sys.exit(1)
+        _exit_usage("Invalid --redirect-port: must be an integer between 1 and 65535")
 
     no_browser = (not browser) or (not sys.stdin.isatty()) or (not sys.stdout.isatty())
 
@@ -266,7 +294,7 @@ def auth_login(
     try:
         result = asyncio.run(_run_login())
     except KeyboardInterrupt:
-        _print_oauth_failure(
+        _exit_oauth_failure(
             "OAuth login failed",
             OAuthFlowError(
                 "OAUTH_LOGIN_CANCELLED",
@@ -274,10 +302,8 @@ def auth_login(
                 'Run "afd auth login" when you are ready to sign in.',
             ),
         )
-        sys.exit(1)
     except Exception as exc:
-        _print_oauth_failure("OAuth login failed", exc)
-        sys.exit(1)
+        _exit_oauth_failure("OAuth login failed", exc)
 
     store_path = str(get_token_store_path())
     if json_output:
@@ -303,14 +329,13 @@ def auth_login(
     "--format",
     "output_format",
     type=click.Choice(["json", "text"]),
-    default="text",
-    show_default=True,
-    help="Output format (--json also selects json)",
+    default=None,
+    help=f"Output format, text unless {FORMAT_ENV} sets it (--json also selects json)",
 )
 @click.pass_context
-def auth_status(ctx: click.Context, url: str | None, output_format: str) -> None:
+def auth_status(ctx: click.Context, url: str | None, output_format: str | None) -> None:
     """Show stored OAuth sessions (never prints token values)."""
-    json_output = (ctx.obj or {}).get("json_output", False) or output_format == "json"
+    json_output = wants_json(ctx, output_format)
     try:
         all_entries = list_stored_tokens()
         if url is not None:
@@ -348,8 +373,7 @@ def auth_status(ctx: click.Context, url: str | None, output_format: str) -> None
             _print_summary_text(entry)
             click.echo()
     except Exception as exc:
-        _print_oauth_failure("Could not read OAuth status", exc)
-        sys.exit(1)
+        _exit_oauth_failure("Could not read OAuth status", exc)
 
 
 @auth_group.command("refresh")
@@ -375,9 +399,8 @@ def auth_status(ctx: click.Context, url: str | None, output_format: str) -> None
     "--format",
     "output_format",
     type=click.Choice(["json", "text"]),
-    default="text",
-    show_default=True,
-    help="Output format (--json also selects json)",
+    default=None,
+    help=f"Output format, text unless {FORMAT_ENV} sets it (--json also selects json)",
 )
 @click.pass_context
 def auth_refresh(
@@ -385,10 +408,10 @@ def auth_refresh(
     url: str | None,
     client_secret_file: Path | None,
     issuer: str | None,
-    output_format: str,
+    output_format: str | None,
 ) -> None:
     """Refresh the stored OAuth access token for an MCP server."""
-    json_output = (ctx.obj or {}).get("json_output", False) or output_format == "json"
+    json_output = wants_json(ctx, output_format)
     target_url = _resolve_target_url(url)
 
     try:
@@ -401,10 +424,17 @@ def auth_refresh(
             )
         )
     except Exception as exc:
-        _print_oauth_failure("Could not refresh OAuth token", exc)
-        sys.exit(1)
+        _exit_oauth_failure("Could not refresh OAuth token", exc)
 
     if resolved is None:
+        if opted_in():
+            shown = redact_url(target_url)
+            raise CliFailure(
+                "failure",
+                "NOT_FOUND",
+                f"No stored OAuth session for {shown}",
+                f'Run "afd auth login {shown}" first',
+            )
         click.echo(
             f"{click.style('✗ Error:', fg='red')} "
             f"No stored OAuth session for {terminal_text(redact_url(target_url))}.",
@@ -441,6 +471,7 @@ def auth_logout(url: str | None, clear_all: bool) -> None:
             print_success(f"Removed stored OAuth session for {redact_url(target_url)}.")
         else:
             print_warning(f"No stored OAuth session found for {redact_url(target_url)}.")
+    except click.ClickException:
+        raise
     except Exception as exc:
-        _print_oauth_failure("Could not remove OAuth session", exc)
-        sys.exit(1)
+        _exit_oauth_failure("Could not remove OAuth session", exc)

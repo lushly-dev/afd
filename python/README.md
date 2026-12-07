@@ -691,6 +691,26 @@ some commands fail. `afd stream` takes a JSON object or `key=value` pairs and re
 `POST /stream/<command>` events, which the TypeScript server serves; `-f json` prints one chunk
 per line, and Ctrl+C exits 130.
 
+For an agent, set `AFD_FORMAT=json` (or `text`) once. It sets the default output format and
+turns on exit codes that are the same for every command. Each failure the CLI raises itself
+is then a `CommandResult` failure with a `code` and a `suggestion`, on one stdout line with
+JSON and on stderr with text; a server's failed result is printed as the server sent it, and
+`validate` prints its own report, as in TypeScript:
+
+| Code | Meaning |
+|------|---------|
+| 0 | Success |
+| 1 | The command failed: a failed result, or a batch in which any command failed |
+| 2 | Usage: an argument or option was refused before anything was sent (`INVALID_COMMAND_ARGS`) |
+| 3 | Not connected: no server is saved, or the connection failed (`NOT_CONNECTED`, `CONNECTION_ERROR`, `UNAUTHORIZED`) |
+| 4 | Outcome unknown (`OUTCOME_UNKNOWN`): the request may have been applied, so check before repeating it, or repeat it with the same `--idempotency-key` |
+| 130 | `stream` cancelled with Ctrl+C |
+
+Without `AFD_FORMAT` each command keeps its earlier codes, and `afd call` exits 0 even for a
+failed result. These are the TypeScript CLI's codes (`packages/cli/README.md`, "Exit Codes").
+`afd call`, `afd batch` and `afd stream` make one request and exit, so they skip `tools/list`
+when they connect.
+
 Arguments are one shell argument: a JSON object or `key=value` pairs (quote it when it holds
 several pairs or spaces), whose values are parsed as JSON when they can be (`count=2`,
 `done=true`) and kept as strings otherwise (`title=milk`). An empty argument means `{}`. `connect`, `tools`,

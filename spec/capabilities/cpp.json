@@ -861,6 +861,11 @@
 			"note": "no C++ CLI (D6)",
 			"evidence": ["docs/features/complete/parity-closure/parity-closure.plan.md"]
 		},
+		"tooling.cli-agent-contract": {
+			"status": "na",
+			"note": "no C++ CLI (D6)",
+			"evidence": ["docs/features/complete/parity-closure/parity-closure.plan.md"]
+		},
 		"tooling.auth-adapter": {
 			"status": "na",
 			"note": "built by the host",

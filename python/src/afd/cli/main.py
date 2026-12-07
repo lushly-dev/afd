@@ -11,7 +11,6 @@ import json
 import math
 import os
 import sys
-import threading
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -21,11 +20,23 @@ from urllib.parse import urlparse
 import click
 from rich.text import Text
 
+from afd.cli.agent_contract import (
+    FORMAT_ENV,
+    AgentGroup,
+    CliFailure,
+    ExitKind,
+    default_format,
+    exit_code,
+    failure_from_exception,
+    opted_in,
+    result_kind,
+    usage_failure,
+    wants_json,
+)
 from afd.cli.auth_commands import auth_group
 from afd.cli.connection import (
     ConnectedTransport,
     connect_with_auth,
-    format_auth_failure_hint,
     infer_transport,
     refresh_shell_oauth_if_needed,
     resolve_connection_auth,
@@ -36,7 +47,18 @@ from afd.cli.credentials import (
     strip_oauth_url_credentials,
     url_has_credentials,
 )
-from afd.cli.elicitation import interactive_elicitation
+from afd.cli.elicitation import interactive_elicitation, terminal_yes
+from afd.cli.failures import (
+    _ARGS_SUGGESTION,
+    _MODULE_FAILURE,
+    _call_failure,
+    _check_json_args,
+    _connection_failure,
+    _exit_error,
+    _exit_usage,
+    _fail,
+    _fail_with_hint,
+)
 from afd.cli.oauth_client import OAuthFlowError
 from afd.cli.output import (
     console,
@@ -73,6 +95,7 @@ from afd.transports import (
     StreamableHttpTransport,
     Transport,
 )
+from afd.transports._mcp_protocol import is_afd_result
 
 # State file for persistent connection info (restricted/verified strictly in _load_state/_save_state)
 STATE_FILE = Path.home() / ".afd" / "state.json"
@@ -102,8 +125,6 @@ def _load_state() -> dict[str, Any]:
 
 def _save_state(state: dict[str, Any]) -> None:
     """Atomically save CLI state to disk with owner-only permissions established before writing."""
-    import contextlib
-    import os
     import secrets
 
     from afd.cli.token_store import open_private_exclusive_file
@@ -167,13 +188,21 @@ def _get_transport(
         state = _load_state()
         server = state.get("server")
     if not server:
-        raise click.ClickException("No server connected. Use 'afd connect <url>' first.")
+        raise CliFailure(
+            "not_connected",
+            "NOT_CONNECTED",
+            "No server connected. Use 'afd connect <url>' first.",
+            'Run "afd connect <url>" first, or pass --server <url>',
+        )
 
     # Check for mock transport
     if server == "mock" or server.startswith("mock:"):
         return MockTransport()
 
-    parsed = urlparse(server)
+    try:
+        parsed = urlparse(server)
+    except ValueError:  # such as "http://[", an unclosed IPv6 host
+        parsed = urlparse("")
     if parsed.scheme in {"http", "https"} and parsed.netloc:
         options: dict[str, Any] = {} if timeout is None else {"timeout": timeout}
         if headers:
@@ -185,48 +214,21 @@ def _get_transport(
             return SseTransport(server, **options)
         return StreamableHttpTransport(server, on_elicitation=on_elicitation, **options)
 
-    raise click.ClickException(
+    raise usage_failure(
         f"'{server}' is not a server URL. Connect to a running server by URL, for example "
         "'afd connect http://localhost:3100/mcp' (MCP Streamable HTTP), or use 'afd connect mock' "
-        "for testing. Named and stdio servers are not supported by the CLI."
+        "for testing. Named and stdio servers are not supported by the CLI.",
+        "Give an http(s) URL of the server's MCP endpoint, such as http://localhost:3100/mcp",
     )
-
-
-def _fail(message: str) -> None:
-    """Print an error that may carry server text: URL credentials redacted, escapes stripped, no Rich markup."""
-    from afd.cli.credentials import redact_urls_in_text
-
-    click.echo(
-        f"{click.style('✗ Error:', fg='red')} {terminal_text(redact_urls_in_text(message))}",
-        err=True,
-    )
-
-
-def _fail_with_hint(exc: Exception, *, url: str | None = None, prefix: str | None = None) -> None:
-    """Print an error and any actionable OAuth suggestion or 401/403 step-up hint."""
-    from afd.cli.credentials import redact_urls_in_text
-
-    if isinstance(exc, (OAuthFlowError, TokenStoreError)):
-        msg = redact_urls_in_text(exc.message)
-        _fail(f"{prefix}: {msg}" if prefix else msg)
-        if exc.suggestion:
-            click.echo(
-                f"{click.style('Suggestion:', dim=True)} {terminal_text(redact_urls_in_text(exc.suggestion))}",
-                err=True,
-            )
-        return
-    redacted_exc = redact_urls_in_text(str(exc))
-    _fail(f"{prefix}: {redacted_exc}" if prefix else redacted_exc)
-    if url:
-        hint = format_auth_failure_hint(url, exc)
-        if hint:
-            click.echo(f"{click.style('ℹ', fg='blue')} {terminal_text(hint)}", err=True)
 
 
 def _is_http_url(server: str | None) -> bool:
     if not server or server == "mock" or server.startswith("mock:"):
         return False
-    parsed = urlparse(server)
+    try:
+        parsed = urlparse(server)
+    except ValueError:  # such as "http://[", which _get_transport refuses as no URL
+        return False
     return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
 
 
@@ -235,6 +237,32 @@ def _resolve_target_url(server: str | None) -> str | None:
 
 
 async def _open_connected_transport(
+    server: str | None,
+    *,
+    on_elicitation: ElicitationHandler | None = None,
+    timeout: float | None = None,
+    headers: dict[str, str] | None = None,
+    derived_route: bool = False,
+) -> tuple[ConnectedTransport, Callable[[dict[str, str] | None], Transport]]:
+    """Connect as :func:`_connect_transport` does. With ``AFD_FORMAT`` a failure to
+    connect is ``CONNECTION_ERROR`` or ``UNAUTHORIZED`` (exit 3)."""
+    try:
+        return await _connect_transport(
+            server,
+            on_elicitation=on_elicitation,
+            timeout=timeout,
+            headers=headers,
+            derived_route=derived_route,
+        )
+    except click.ClickException:
+        raise
+    except Exception as exc:
+        if not opted_in():
+            raise
+        raise _connection_failure(exc, _resolve_target_url(server)) from exc
+
+
+async def _connect_transport(
     server: str | None,
     *,
     on_elicitation: ElicitationHandler | None = None,
@@ -297,17 +325,17 @@ def _headers_option(func: Any) -> Any:
 
 
 def _resolve_headers(flags: tuple[str, ...]) -> dict[str, str]:
-    """Headers from ``AFD_HEADERS`` and ``-H``; a malformed one exits 1, as in TypeScript."""
+    """Headers from ``AFD_HEADERS`` and ``-H``; a malformed one is a usage error (2 with
+    ``AFD_FORMAT``, else 1), as in TypeScript."""
     from afd.cli.args import resolve_headers
 
     try:
         return resolve_headers(flags)
     except ValueError as e:
-        _fail(str(e))
-        sys.exit(1)
+        _exit_usage(str(e), 'Pass each header as "Name: value" in --header or AFD_HEADERS')
 
 
-@click.group()
+@click.group(cls=AgentGroup)
 @click.version_option(package_name="afd")
 @click.option("--json", "json_output", is_flag=True, help="Output raw JSON")
 @click.option("--quiet", "-q", is_flag=True, help="Suppress non-essential output")
@@ -320,13 +348,28 @@ def cli(ctx: click.Context, json_output: bool, quiet: bool) -> None:
 
     \b
     Examples:
-        afd connect http://localhost:3100/sse
+        afd connect http://localhost:3100/mcp
         afd tools
         afd call user.create '{"name": "Alice"}'
+
+    \b
+    Output and exit codes:
+        Text by default. AFD_FORMAT=json or AFD_FORMAT=text sets the default
+        format and turns on these exit codes for every command, so an agent sets
+        AFD_FORMAT=json once; each failure the CLI raises itself is then a
+        CommandResult failure with a code and a suggestion:
+          0  success
+          1  the command failed (a batch with any failed command too)
+          2  usage: an argument or option was refused (INVALID_COMMAND_ARGS)
+          3  not connected (NOT_CONNECTED, CONNECTION_ERROR, UNAUTHORIZED)
+          4  OUTCOME_UNKNOWN: the request may have been applied
+        130  stream cancelled with Ctrl+C
+        Without AFD_FORMAT each command keeps its earlier exit codes.
     """
     configure_stdio()
     ctx.ensure_object(dict)
-    ctx.obj["json_output"] = json_output
+    ctx.obj["json_flag"] = json_output
+    ctx.obj["json_output"] = json_output or default_format() == "json"
     ctx.obj["quiet"] = quiet
 
 
@@ -362,7 +405,9 @@ def connect(ctx: click.Context, server: str, timeout: float, headers: tuple[str,
         afd connect http://localhost:3100/mcp -H "Authorization: Bearer $TOKEN"
         afd connect mock
     """
-    quiet = ctx.obj.get("quiet", False)
+    # With AFD_FORMAT and JSON, stdout holds only the JSON result.
+    json_result = opted_in() and ctx.obj.get("json_output", False)
+    quiet = ctx.obj.get("quiet", False) or json_result
     if not math.isfinite(timeout):
         raise click.UsageError("--timeout must be finite")
 
@@ -402,6 +447,24 @@ def connect(ctx: click.Context, server: str, timeout: float, headers: tuple[str,
                         '(readable only by you). Prefer --header "Authorization: Bearer <token>" '
                         "or AFD_HEADERS."
                     )
+            if json_result:
+                # Stdout holds only the result, so the warnings go to stderr.
+                if sanitized.stripped:
+                    click.echo(
+                        "Warning: OAuth credentials in the URL were stripped and not saved to "
+                        'state.json. Use "afd auth login <url>" instead.',
+                        err=True,
+                    )
+                if url_has_credentials(sanitized.url):
+                    click.echo(
+                        f"Warning: the URL contains credentials and is saved in {STATE_FILE} "
+                        '(readable only by you). Prefer --header "Authorization: Bearer <token>" '
+                        "or AFD_HEADERS.",
+                        err=True,
+                    )
+                click.echo(
+                    json.dumps({"success": True, "data": {"server": redact_url(sanitized.url)}})
+                )
             if request_headers:
                 click.echo(
                     "Request headers are not saved. Pass --header again or set AFD_HEADERS "
@@ -416,6 +479,8 @@ def connect(ctx: click.Context, server: str, timeout: float, headers: tuple[str,
     except click.ClickException:
         raise
     except Exception as e:
+        if opted_in():
+            raise _connection_failure(e, server) from e
         _fail_with_hint(e, url=server)
         sys.exit(1)
 
@@ -487,7 +552,12 @@ def tools(
             if tool_name:
                 matching = [t for t in tool_list if t.name == tool_name]
                 if not matching:
-                    raise click.ClickException(f"Tool '{tool_name}' not found")
+                    raise CliFailure(
+                        "failure",
+                        "COMMAND_NOT_FOUND",
+                        f"Tool '{tool_name}' not found",
+                        'Run "afd tools" to list the tools the server offers',
+                    )
 
                 if json_output:
                     import json as json_module
@@ -526,49 +596,7 @@ def tools(
     except click.ClickException:
         raise
     except Exception as e:
-        _fail_with_hint(e, url=target_url)
-        sys.exit(1)
-
-
-async def _terminal_approval() -> bool:
-    return await _terminal_yes("Approve? [y/N] ")
-
-
-async def _terminal_yes(prompt: str) -> bool:
-    """Ask a yes/no question on stderr; only ``y`` or ``yes`` is a yes.
-
-    An unanswered terminal must not keep asyncio.run's executor shutdown alive.
-    """
-    loop = asyncio.get_running_loop()
-    decision = loop.create_future()
-
-    click.echo(prompt, err=True, nl=False)
-    descriptor = sys.stdin.fileno()
-
-    def ask() -> None:
-        # Unbuffered reads avoid holding stdin's Python buffer lock during shutdown.
-        # This daemon may remain in the OS read after timeout; it owns no approval authority.
-        line = bytearray()
-        try:
-            while len(line) < 1024:
-                char = os.read(descriptor, 1)
-                if not char or char in (b"\n", b"\r"):
-                    break
-                line.extend(char)
-            answer = bytes(line).strip().lower() in (b"y", b"yes")
-        except (OSError, ValueError):
-            answer = False
-
-        def finish() -> None:
-            if not decision.done():
-                decision.set_result(answer is True)
-
-        # The call may have expired and its event loop already closed.
-        with contextlib.suppress(RuntimeError):
-            loop.call_soon_threadsafe(finish)
-
-    threading.Thread(target=ask, daemon=True).start()
-    return await decision
+        _exit_error(e, url=target_url)
 
 
 @cli.command()
@@ -635,8 +663,7 @@ def call(
     try:
         parsed_args = parse_tool_args(args)
     except ValueError as e:
-        _fail(describe_args_error(e))
-        sys.exit(1)
+        _exit_usage(describe_args_error(e), _ARGS_SUGGESTION)
 
     if module_path is not None and server is not None:
         raise click.UsageError("--module and --server cannot be combined")
@@ -659,20 +686,38 @@ def call(
     if idempotency_key is not None:
         # The key wins over a --meta entry for it, as McpClient's idempotency_key does.
         request_meta[AFD_IDEMPOTENCY_KEY_META_KEY] = idempotency_key
+    if module_path is None:
+        _check_json_args({"args": parsed_args, "meta": request_meta})
 
-    async def _call_module() -> None:
+    async def _call_module() -> Any:
         from afd.direct import DirectCallContext, DirectClient, DirectClientOptions
 
         spec = importlib.util.spec_from_file_location(f"_afd_call_{uuid.uuid4().hex}", module_path)
         if spec is None or spec.loader is None:
-            raise click.ClickException("Could not load the command module")
+            raise CliFailure("usage", "MODULE_LOAD_FAILED", *_MODULE_FAILURE)
         module = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = module
         try:
-            spec.loader.exec_module(module)
+            try:
+                spec.loader.exec_module(module)
+            except Exception as exc:
+                if not opted_in():
+                    raise
+                raise failure_from_exception(
+                    "usage",
+                    _MODULE_FAILURE[0],
+                    exc,
+                    "MODULE_LOAD_FAILED",
+                    _MODULE_FAILURE[1],
+                ) from exc
             registry = getattr(module, "registry", None)
             if registry is None:
-                raise click.ClickException("The module must export registry")
+                raise CliFailure(
+                    "usage",
+                    "MODULE_LOAD_FAILED",
+                    "The module must export registry",
+                    "Export the CommandRegistry as `registry` from the module",
+                )
 
             async def decide(request):
                 # JSON escaping keeps command-provided control characters out of the terminal.
@@ -689,7 +734,7 @@ def call(
                     return True
                 if json_output or not sys.stdin.isatty() or not sys.stderr.isatty():
                     return False
-                return await _terminal_approval()
+                return await terminal_yes("Approve? [y/N] ")
 
             client = DirectClient(registry, DirectClientOptions(on_approval_needed=decide))
             result = await client.call(
@@ -698,16 +743,17 @@ def call(
                 DirectCallContext(timeout=timeout, idempotency_key=idempotency_key),
             )
             print_result(result, json_output=json_output)
+            return result
         finally:
             if sys.modules.get(spec.name) is module:
                 del sys.modules[spec.name]
 
     target_url = _resolve_target_url(server) if module_path is None else None
 
-    async def _call_tool() -> None:
+    async def _call_tool() -> Any:
         conn, factory = await _open_connected_transport(
             server,
-            on_elicitation=interactive_elicitation(_terminal_yes),
+            on_elicitation=interactive_elicitation(terminal_yes),
             headers=request_headers,
         )
 
@@ -719,18 +765,31 @@ def call(
             return await with_meta.call_tool(tool, parsed_args, meta=request_meta)
 
         try:
-            result, conn = await run_with_oauth_retry(conn, _invoke, factory)
+            try:
+                result, conn = await run_with_oauth_retry(conn, _invoke, factory)
+            except Exception as exc:
+                if not opted_in():
+                    raise
+                raise _call_failure(exc, tool, conn.url or target_url) from exc
+            if opted_in() and not is_afd_result(result):
+                # A tool's other content, as McpClient.call and TypeScript's client wrap it.
+                result = {"success": True, "data": result}
             print_result(result, json_output=json_output)
+            return result
         finally:
             await conn.transport.disconnect()
 
     try:
-        asyncio.run(_call_module() if module_path is not None else _call_tool())
+        result = asyncio.run(_call_module() if module_path is not None else _call_tool())
     except click.ClickException:
         raise
     except Exception as e:
-        _fail_with_hint(e, url=target_url)
-        sys.exit(1)
+        _exit_error(e, url=target_url)
+    # Without AFD_FORMAT a failed result exits 0, as before the contract.
+    if opted_in():
+        code = exit_code(result_kind(result))
+        if code:
+            sys.exit(code)
 
 
 @cli.command()
@@ -758,9 +817,8 @@ def call(
     "-f",
     "output_format",
     type=click.Choice(["json", "text"]),
-    default="text",
-    show_default=True,
-    help="Output format (--json also selects json)",
+    default=None,
+    help=f"Output format, text unless {FORMAT_ENV} sets it (--json also selects json)",
 )
 @click.option("--verbose", "-v", is_flag=True, help="Show detailed output for each command")
 @_headers_option
@@ -772,7 +830,7 @@ def batch(
     stop_on_error: bool,
     timeout: int,
     parallel: int,
-    output_format: str,
+    output_format: str | None,
     verbose: bool,
     headers: tuple[str, ...],
 ) -> None:
@@ -780,8 +838,9 @@ def batch(
     Execute multiple commands in a single batch request.
 
     COMMANDS is a JSON array, [{"command":"name","input":{}},...], or the path
-    of a .json file holding one. Exits 1 when the batch fails and 2 when some
-    of its commands fail.
+    of a .json file holding one. With AFD_FORMAT set it exits 1 when any
+    command fails and 4 when the batch's outcome is unknown; without it, 1 when
+    the batch fails and 2 when some of its commands fail.
 
     \b
     Examples:
@@ -796,11 +855,17 @@ def batch(
         run_batch,
     )
 
-    json_output = ctx.obj.get("json_output", False) or output_format == "json"
+    json_output = wants_json(ctx, output_format)
     request_headers = _resolve_headers(headers)
     try:
         parsed = parse_batch_commands(commands)
     except (ValueError, OSError) as e:
+        if opted_in():
+            raise usage_failure(
+                f"Invalid commands format: {e}",
+                'Pass a JSON array, [{"command":"name","input":{}},...], or the path of a '
+                ".json file holding one",
+            ) from e
         _fail(f"Invalid commands format: {e}")
         click.echo(
             '\nExpected format:\n  [{"command":"todo-create","input":{"title":"Task 1"}},...]'
@@ -808,6 +873,7 @@ def batch(
             err=True,
         )
         sys.exit(1)
+    _check_json_args(parsed)
 
     # The batch deadline runs on the server: wait a margin past it for the answer, and
     # never less than the default request timeout, as TypeScript's client does.
@@ -817,7 +883,7 @@ def batch(
     async def _batch() -> dict[str, Any]:
         conn, factory = await _open_connected_transport(
             server,
-            on_elicitation=interactive_elicitation(_terminal_yes),
+            on_elicitation=interactive_elicitation(terminal_yes),
             timeout=batch_timeout,
             headers=request_headers,
         )
@@ -850,8 +916,13 @@ def batch(
     except click.ClickException:
         raise
     except Exception as e:
-        _fail_with_hint(e, url=target_url, prefix="Batch execution error")
-        sys.exit(1)
+        _exit_error(
+            e,
+            url=target_url,
+            prefix="Batch execution error",
+            code="COMMAND_EXECUTION_ERROR",
+            suggestion='Check the connection with "afd status" before repeating the batch',
+        )
 
     if json_output:
         click.echo(json.dumps(result, indent=2, ensure_ascii=False))
@@ -879,9 +950,11 @@ def batch(
     "-f",
     "output_format",
     type=click.Choice(["json", "text"]),
-    default="text",
-    show_default=True,
-    help="Output format: json prints one chunk per line (--json also selects it)",
+    default=None,
+    help=(
+        f"Output format, text unless {FORMAT_ENV} sets it: json prints one chunk per line "
+        "(--json also selects it)"
+    ),
 )
 @click.option("--progress/--no-progress", default=True, help="Show or hide progress updates")
 @confirm_option
@@ -894,7 +967,7 @@ def stream(
     args: str,
     server: str | None,
     timeout: int,
-    output_format: str,
+    output_format: str | None,
     progress: bool,
     confirm: bool,
     meta_flags: tuple[str, ...],
@@ -906,8 +979,10 @@ def stream(
 
     NAME is the command; ARGS is a JSON object or key=value pairs (quote values
     with spaces). The server must serve AFD's POST /stream/<command> next to its
-    MCP endpoint, as the TypeScript server does. Exits 1 on an error chunk and
-    130 when cancelled with Ctrl+C or SIGTERM.
+    MCP endpoint, as the TypeScript server does. Exits 1 on an error chunk (4
+    for OUTCOME_UNKNOWN with AFD_FORMAT set) and 130 when cancelled with Ctrl+C
+    or SIGTERM. With JSON, a failure before the stream starts is one
+    CommandResult failure line with AFD_FORMAT set, else an error chunk.
 
     \b
     Examples:
@@ -922,19 +997,20 @@ def stream(
     from afd.client import McpClient, McpClientConfig
     from afd.client_stream import stream_error_chunk
 
-    json_output = ctx.obj.get("json_output", False) or output_format == "json"
+    json_output = wants_json(ctx, output_format)
     try:
         parsed_args = parse_tool_args(args)
     except ValueError as e:
-        _fail(describe_args_error(e))
-        sys.exit(1)
+        _exit_usage(describe_args_error(e), _ARGS_SUGGESTION)
     request_headers = _resolve_headers(headers)
     request_meta = resolve_meta(meta_flags, context)
+    _check_json_args({"args": parsed_args, "meta": request_meta})
 
     url = server or _load_state().get("server")
     if url and (url == "mock" or url.startswith("mock:")):
-        raise click.ClickException(
-            "Streaming needs an HTTP server URL; the mock transport has no stream endpoint."
+        raise usage_failure(
+            "Streaming needs an HTTP server URL; the mock transport has no stream endpoint.",
+            "Connect to a server that serves POST /stream/<command>, or pass --server <url>",
         )
     if _is_http_url(url):
         assert url is not None
@@ -950,6 +1026,8 @@ def stream(
         except Exception as e:
             from afd.cli.credentials import redact_urls_in_text
 
+            if opted_in():
+                raise _connection_failure(e, url) from e
             if json_output:
                 click.echo(
                     json.dumps(
@@ -983,10 +1061,11 @@ def stream(
 
     printer = StreamPrinter(show_progress=progress, write=lambda text: click.echo(text, nl=False))
     failed = False
+    failed_kind: ExitKind = "failure"
     cancel: asyncio.Event | None = None
 
     async def _stream() -> None:
-        nonlocal failed, cancel
+        nonlocal failed, failed_kind, cancel
         cancel = asyncio.Event()
         loop = asyncio.get_running_loop()
         handled = []
@@ -997,11 +1076,22 @@ def stream(
             except (NotImplementedError, RuntimeError, ValueError):
                 pass  # Windows: Ctrl+C arrives as KeyboardInterrupt instead.
         client = McpClient(
-            McpClientConfig(url=str(url or ""), auto_reconnect=False, headers=request_headers),
+            McpClientConfig(
+                url=str(url or ""),
+                auto_reconnect=False,
+                headers=request_headers,
+                # One request and exit: no tools/list.
+                refresh_tools_on_connect=False,
+            ),
             transport=transport,
         )
         try:
-            await client.connect()
+            try:
+                await client.connect()
+            except Exception as exc:
+                if not opted_in():
+                    raise
+                raise _connection_failure(exc, url) from exc
             if not json_output and progress:
                 click.echo(
                     click.style(f"Streaming {terminal_text(name)}... (Ctrl+C to cancel)", dim=True)
@@ -1021,9 +1111,13 @@ def stream(
                 chunk = redact_stream_chunk(chunk)
                 if json_output:
                     dump(chunk)
-                    failed = failed or chunk.get("type") == "error"
-                elif printer.handle(chunk):
+                    chunk_failed = chunk.get("type") == "error"
+                else:
+                    chunk_failed = printer.handle(chunk)
+                if chunk_failed and not failed:
                     failed = True
+                    if chunk.get("type") == "error":
+                        failed_kind = result_kind({"success": False, "error": chunk.get("error")})
         finally:
             for signum in handled:
                 loop.remove_signal_handler(signum)
@@ -1034,6 +1128,8 @@ def stream(
         asyncio.run(_stream())
     except KeyboardInterrupt:
         interrupted = True
+    except click.ClickException:
+        raise
     except Exception as e:
         from afd.cli.credentials import redact_urls_in_text
 
@@ -1059,7 +1155,7 @@ def stream(
             click.echo(click.style("⚠ Stream cancelled by user", fg="yellow"))
         sys.exit(EXIT_CANCELLED)
     if failed:
-        sys.exit(1)
+        sys.exit(exit_code(failed_kind))
 
 
 @cli.command()
@@ -1237,8 +1333,7 @@ def validate(
     except click.ClickException:
         raise
     except Exception as e:
-        _fail_with_hint(e, url=target_url)
-        sys.exit(1)
+        _exit_error(e, url=target_url)
 
 
 @cli.command()
@@ -1261,6 +1356,13 @@ def shell(ctx: click.Context, headers: tuple[str, ...]) -> None:
     server = state.get("server")
 
     if not server:
+        if opted_in():
+            raise CliFailure(
+                "not_connected",
+                "NOT_CONNECTED",
+                "No server connected. Use 'afd connect <server>' first.",
+                'Run "afd connect <url>" first',
+            )
         print_error("No server connected. Use 'afd connect <server>' first.")
         sys.exit(1)
 

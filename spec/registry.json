@@ -495,6 +495,7 @@
 			"tooling.direct-client",
 			"tooling.direct-interface",
 			"tooling.cli",
+			"tooling.cli-agent-contract",
 			"tooling.auth-adapter",
 			"tooling.testing",
 			"tooling.skill-limits",

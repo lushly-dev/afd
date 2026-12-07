@@ -876,6 +876,17 @@
 			"note": "`batch` and `stream` take TypeScript's arguments (#548); `call` and `shell` take JSON or `key=value`, and commands send `-H`/`AFD_HEADERS` (#1822); connection is `--server`; `stream` needs `/stream`. No `scenario`",
 			"evidence": ["python/src/afd/cli/main.py", "python/tests/test_cli.py"]
 		},
+		"tooling.cli-agent-contract": {
+			"status": "yes",
+			"note": "opt-in through `AFD_FORMAT` ([#4198](https://github.com/lushly-dev/afd/issues/4198)); `McpClientConfig.refresh_tools_on_connect`. A lost `afd call` result is always `OUTCOME_UNKNOWN`: the CLI does not list tools to tell a read-only one ([#4561](https://github.com/lushly-dev/afd/issues/4561))",
+			"evidence": [
+				"python/src/afd/cli/agent_contract.py",
+				"python/src/afd/cli/main.py",
+				"python/src/afd/client.py",
+				"python/tests/test_cli_agent_contract.py",
+				"python/tests/test_client.py"
+			]
+		},
 		"tooling.auth-adapter": {
 			"status": "yes",
 			"note": "(D6, #549): `afd.auth` (`AuthAdapter`, `MockAuthAdapter`, `create_auth_commands`, `create_auth_middleware`)",

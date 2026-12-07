@@ -730,8 +730,10 @@ async def test_stream_runs_against_a_stream_endpoint(tmp_path):
         assert json.loads(out.splitlines()[1])["data"] == {"row": 1, "format": "csv"}
 
 
-async def _spawn(*args, home):
+async def _spawn(*args, home, extra_env=None):
     env = dict(os.environ, PYTHONPATH=str(ROOT / "src"), HOME=str(home), NO_COLOR="1")
+    env.pop("AFD_FORMAT", None)
+    env.update(extra_env or {})
     return await asyncio.create_subprocess_exec(
         sys.executable,
         "-c",
@@ -747,13 +749,18 @@ async def _spawn(*args, home):
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
 @pytest.mark.parametrize("signum", ["SIGINT", "SIGTERM"])
 @pytest.mark.parametrize("output", ["json", "text"])
+@pytest.mark.parametrize("afd_format", [None, "json"])
 async def test_a_signal_cancels_the_stream_with_a_final_chunk_and_exit_130(
-    tmp_path, signum, output
+    tmp_path, signum, output, afd_format
 ):
     import signal
 
+    # With AFD_FORMAT the root group handles the exit too (#4198); it stays 130.
+    extra_env = {"AFD_FORMAT": afd_format} if afd_format else None
     async with protocol_server("individual", "streamable-http", fixture="stream_server.py") as url:
-        process = await _spawn("stream", "slow-run", "--server", url, "-f", output, home=tmp_path)
+        process = await _spawn(
+            "stream", "slow-run", "--server", url, "-f", output, home=tmp_path, extra_env=extra_env
+        )
         first = await asyncio.wait_for(process.stdout.read(1), 30)  # the stream has started
         await asyncio.sleep(0.2)
         process.send_signal(getattr(signal, signum))
