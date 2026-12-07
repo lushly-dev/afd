@@ -87,6 +87,17 @@ ids are in the foreman's private host notes or memory, never in this public repo
 foreman follows the same rule, and a report always names the host, command, full error, thread and
 branch.
 
+Work that needs a Mac or Windows also goes to the factory thread. A Mac is for a macOS-only check, a
+screen, a signed-in app, the keychain, OAuth or computer use. Windows is for a Windows-only check, a
+desktop session, a signed-in app, the Windows store or IPC paths, or a Windows `pnpm verify`. The Lab
+hosts cannot reach either machine, so a cell never looks for one itself. It pushes its branch first.
+Then it sends the `<factory thread>` from its brief a message whose first line is `Needs a Mac:` or
+`Needs Windows:`, followed by the branch and pushed head, what to run and why, and the result it needs
+back, and it waits for the reply. The factory thread first dispatches the repository's macOS or
+Windows CI jobs on that head and sends their result back. When the work needs the real machine rather
+than CI, the factory thread starts a session there and passes that session's result back to the cell.
+Each machine runs one such session at a time, so the request may wait.
+
 ## Events
 
 When `main` moves under a validated branch, the lane advances the branch to the new `main` without validating it again if `main`'s changes touch no shared input, merge cleanly and share no unit with the branch (a `base-advanced` record; `lane-report` counts them as `baseAdvances`); otherwise it validates again (a `rerun` record, `main-moved`, whose `detail` says why). After `lane.maxBaseReruns` such reruns of one attempt (default 2), a move that merges cleanly and touches none of the adapter's `revalidate_paths` (lockfiles, dependency manifests, toolchain pins such as `.nvmrc`; workflow and CI gate changes do not stop it) advances it anyway (a `base-advanced` record with `reason` `rerun-limit`; `lane-report` counts `rerunLimitAdvances`): the PR's `ci-ok`, run on the merge ref, stands in for the local validation, and the merge is watched on `main` like any other advance. A move after the push merges on the `ci-ok` of the older `main` (`checkBase` in the records), so a `main-broken` naming such a PR is the first place to look. A validated branch behind the front that gives its slot to it keeps its validation (a `slot-released` record; its checkout waits in `kept-<branch>-<hash>` beside the slots), and the same base checks decide at the front whether it runs again. None of these raises an event, and none needs you.
