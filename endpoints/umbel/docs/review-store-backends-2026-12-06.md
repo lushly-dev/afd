@@ -6,7 +6,7 @@
 | Asked by | The owner, 2026-12-06 |
 | Date | 2026-12-06, against `main` at `144d62267` |
 | Verdict | **Do not restructure.** Take a bounded set of targeted adjustments ([section 6](#6-recommendation)) and guard against new drift ([section 7](#7-keeping-the-backends-in-step)) |
-| Status | A review. It decides nothing; a decision it leads to goes in the [decision log](decisions.md) |
+| Status | A review. It decides nothing itself. The owner took its recommendation on 2026-12-07: the rule and the change checklist are [D245](decisions.md), and the other steps of section 6 are sub-issues of the [Umbel epic](https://github.com/lushly-dev/afd/issues/1546), listed in D245 |
 | Sources | The code of `store/`, `store-embedded/`, `store-postgres/`, `store-lexical/`, `src/archive/` and `src/moves/`; the [phase 6 specification](phases/6-backends/spec.md); the [decision log](decisions.md) (D10, D131 to D149, D235, D240); [STATUS.md](STATUS.md); the git history since 2026-11-30 |
 
 ## 1. Summary

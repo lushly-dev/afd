@@ -719,6 +719,24 @@ material, from loosest to strongest:
   names its surfaces ([D35](decisions.md)). Generic server features land in the `afd` crate first; section 9
   lists them. Authoring skills are declared in `skills/exports.json` and
   follow the repository's projection pipeline.
+- **Changing a store operation.** Two backends written separately drift unless a difference fails
+  something ([D245](decisions.md), from the
+  [store backends review](review-store-backends-2026-12-06.md)). Whoever changes or reviews code under
+  `store/`, `store-embedded/` or `store-postgres/` answers five questions:
+  1. Does the answer depend on the storage engine? If not, the rule is a pure function in `umbel-store`
+     with a test against both backends, and both backends call it. A backend owns storage, encryption
+     and atomicity.
+  2. Does the change add a default trait body that means "not supported"? It should not: a new optional
+     capability is a method each backend writes out. The ones that exist are removed with conformance
+     suite version 5 ([#4543](https://github.com/lushly-dev/afd/issues/4543)), not before.
+  3. Does every refusal, and every order under a limit, have a case that runs against both backends?
+     A new error path adds a row to its refusal table once [#4539](https://github.com/lushly-dev/afd/issues/4539) has made the tables,
+     which join the suite at its next version; until then it is an ordinary test against both backends.
+  4. Does the pull request say what the other backend does: it already behaves so, does not need it,
+     or gets it in a named issue?
+  5. Is a known difference recorded with its issue, or with the decision that makes it permanent, and
+     not only in a comment? The place is the capability register once [#4547](https://github.com/lushly-dev/afd/issues/4547) has made it,
+     and a row in [STATUS.md](STATUS.md)'s follow-ups until then.
 - **Decisions.** Architecture decisions are dated entries in the
   [decision log](decisions.md); a phase specification cites the entries it
   depends on.
