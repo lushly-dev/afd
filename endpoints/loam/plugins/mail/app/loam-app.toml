@@ -9,7 +9,7 @@ afd_contract = "1.0"
 id = "mailapp"
 title = "Mail"
 version = "0.1.0"
-description = "Read your mail across accounts, search it, archive, move, mark, snooze and trash it with Undo, review what waits for you, write and send mail once you confirm, and settle a send whose outcome is not known."
+description = "Read your mail across accounts, search it, archive, move, mark, snooze and trash it with Undo, review what waits for you, write and send mail once you confirm, answer many people at once with a reply set, and settle a send whose outcome is not known."
 kind = "native"
 domains = ["mailapp"]
 license = "MIT"
@@ -25,14 +25,17 @@ reason = "Reads, changes and sends your mail through your mail engine."
 name = "events"
 reason = "Refreshes what it shows when your mail is changed through Loam."
 
-# The amendment's grant (5.1) as far as F7i builds it: every read the engine has today, the changes of
+# The amendment's grant (5.1) as far as F7k builds it: every read the engine has today, the changes of
 # 4.1 and the operations' Undo, Resume and Cancel (F7c), dismissing proposals, suggestions and proposed
 # stories and withdrawing records (F7e), F6's reply, screening and stories (F7g): the sender decisions'
-# batch and its preview, and unsubscribing; and writing (F7i): snoozing a thread, settling a send of
-# unknown outcome (E7), and discarding and restoring drafts. Each later step adds its own commands.
-# `mail-draft-send`, `mail-operation-approve`, `mail-unsubscribe` and `mail-sender-screen-batch` are held
-# for a person: Loam asks in the slot with `mail-draft-show`'s, `mail-operation-show`'s,
-# `mail-unsubscribe-show`'s and `mail-sender-screen-batch-show`'s preview.
+# batch and its preview, and unsubscribing; writing (F7i): snoozing a thread, settling a send of
+# unknown outcome (E7), and discarding and restoring drafts; and reply sets (F7k): their list (E1),
+# starting and writing in one, and sending part of one with its preview (E2), never the whole set's
+# `mail-replyset-send` nor the composer's commands. Each later step adds its own commands.
+# `mail-draft-send`, `mail-operation-approve`, `mail-unsubscribe`, `mail-sender-screen-batch` and
+# `mail-replyset-part-send` are held for a person: Loam asks in the slot with `mail-draft-show`'s,
+# `mail-operation-show`'s, `mail-unsubscribe-show`'s, `mail-sender-screen-batch-show`'s and
+# `mail-replyset-part-preview`'s preview.
 [[calls]]
 app = "mail"
 commands = [
@@ -59,6 +62,9 @@ commands = [
 	"mail-replyset-show",
 	"mail-replyset-preview",
 	"mail-sender-screen-batch-show",
+	"mail-replyset-list",
+	# the preview of a part of a reply set's send (E2): the app's alone
+	"mail-replyset-part-preview",
 	# changing the mailbox, under the policy (F7c) and removing proposals/claims (F7e)
 	"mail-selection-create",
 	"mail-archive",
@@ -77,6 +83,9 @@ commands = [
 	"mail-outbound-settle",
 	"mail-draft-discard",
 	"mail-draft-restore",
+	# starting a reply set and writing in it (F7k): the app's alone
+	"mail-replyset-create",
+	"mail-replyset-update",
 	# writing
 	"mail-draft-create",
 	"mail-draft-update",
@@ -86,6 +95,7 @@ commands = [
 	"mail-unsubscribe",
 	# held for a person, and the app's alone: the copilot is not given it (Q1 (c), M49)
 	"mail-sender-screen-batch",
+	"mail-replyset-part-send",
 ]
 
 [ui.surfaces.rail]

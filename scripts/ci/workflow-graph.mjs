@@ -286,6 +286,8 @@ export const WORKFLOW_GRAPH = {
 			'endpoints/loam/packages/copilot/**',
 			'endpoints/loam/packages/deployment/**',
 			'endpoints/loam/packages/kernel/**',
+			// The mail app's V9 tests read the hosted relay's refusals (replyset-code-sources.ts).
+			'endpoints/loam/packages/host/src/relay/refusals.ts',
 			'endpoints/loam/packages/manifest/**',
 			'endpoints/loam/packages/sdk/**',
 			'endpoints/loam/packages/testing/**',

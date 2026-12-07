@@ -23,6 +23,14 @@ export function scripted(answers: Record<string, Answer[]>) {
 	return { client, calls, named: (name: string) => calls.filter((call) => call.name === name) };
 }
 
+/**
+ * The view's own reads of `mail-replyset-list`, without M45's reads of Mail's count of reply-set changes from its first
+ * page, one row long (`limit: 1`; F7k re-check 35, finding 229).
+ */
+export const listReads = (
+	named: (name: string) => Array<{ name: string; input: Record<string, unknown> }>
+) => named('mail-replyset-list').filter((call) => call.input.limit !== 1);
+
 export const ok = (data: unknown): CommandResult<unknown> => ({ success: true, data });
 
 export const failed = (

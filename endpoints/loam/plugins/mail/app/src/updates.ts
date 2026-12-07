@@ -5,9 +5,14 @@
  * engine's own sync brought, which Loam never journals, a read of `mail-status` and `mail-story-changes` when a view
  * opens, when the window regains focus, and every 60 seconds while the view is visible. Either path asks the view to
  * read itself again; `EVENT_CURSOR_EXPIRED` resets the events' cursor and asks for a full read.
+ *
+ * One catch-up per wakeup reads at most `MOST_PAGES` pages. A gap, a page with more to read whose cursor does not move
+ * or was visited, or that holds fewer events than asked for, or the page cap with more to read, and any failure, reads
+ * the view again whole and leaves the events to read again on the next tick or wake, never at once (F7k re-check 40,
+ * the contract at the top of `replyset-sending.ts`, 3). So does a head that could not be read after a reset.
  */
 
-import type { EventsV1 } from '@lushly-dev/loam-sdk';
+import type { EventsV1, EventV1 } from '@lushly-dev/loam-sdk';
 import type { MailClient } from './reply.js';
 
 /** How often a visible view reads the engine's status, in milliseconds. */
@@ -15,6 +20,21 @@ export const POLL_MS = 60_000;
 
 /** The event kinds that say the mail instance changed through Loam. */
 export const KINDS = ['mount-mutated', 'confirmation-answered'];
+/** The most pages one catch-up reads. */
+const MOST_PAGES = 20;
+/** The events one page asks for: Loam says there is more only once a page is this full. */
+const PAGE = 200;
+
+/** The notifications the `confirmation-answered` events among `events` name. */
+function answersIn(events: readonly EventV1[]): string[] {
+	const named: string[] = [];
+	for (const event of events) {
+		const notification = (event.subject as { notification?: unknown } | undefined)?.notification;
+		if (event.kind === 'confirmation-answered' && typeof notification === 'string')
+			named.push(notification);
+	}
+	return named;
+}
 
 /** Why the view is asked to read itself again. */
 export type Why = 'events' | 'sync' | 'full';
@@ -103,7 +123,14 @@ export class Updates {
 	readonly #environment: Environment;
 	readonly #refresh: (why: Why) => Promise<void> | void;
 	readonly #outstanding: () => boolean;
+	readonly #answered: (notifications: string[]) => void;
+	readonly #wakes: () => boolean;
+	readonly #ticked: () => void;
 	#cursor: string | null = null;
+	/** True when the events are to read again on the next tick or wake: after a gap or a failure (F7k re-check 40). */
+	#stalled = false;
+	/** True from a wake until its status check: the view on screen may want reading then whatever the status says. */
+	#woke = false;
 	#stories: string | null = null;
 	#status = '';
 	/** True when the last status read failed, so the next one that succeeds counts as a change. */
@@ -126,12 +153,24 @@ export class Updates {
 		 * again whatever the status says. Otherwise the view is read again only when the status moved.
 		 */
 		outstanding?: () => boolean;
+		/** Told the notifications each `confirmation-answered` event named, as each page is read (V9's questions). */
+		answered?: (notifications: string[]) => void;
+		/** Whether the view on screen is read again on focus whatever the status says (V9: the contract, 3). */
+		wakes?: () => boolean;
+		/**
+		 * Told on every tick, before any read: what is shown is said again with the time now, so a read's date follows the
+		 * today-or-not rule past midnight without reading Mail again (F7k re-check 41, finding 272).
+		 */
+		ticked?: () => void;
 	}) {
 		this.#client = options.client;
 		this.#events = options.events;
 		this.#environment = options.environment;
 		this.#refresh = options.refresh;
 		this.#outstanding = options.outstanding ?? (() => false);
+		this.#answered = options.answered ?? (() => {});
+		this.#wakes = options.wakes ?? (() => false);
+		this.#ticked = options.ticked ?? (() => {});
 	}
 
 	/** The events' cursor, for a test. */
@@ -160,14 +199,25 @@ export class Updates {
 		this.#want = { start: false, events: false, sync: false };
 	}
 
-	/** The 60-second tick: reads the engine's status while the view is visible. */
+	/** The 60-second tick: reads the engine's status while the view is visible, and the events after a gap. */
 	tick(): Promise<void> {
+		this.#ticked();
+		this.#retryStalled();
 		return this.#ask('sync');
 	}
 
 	/** The window regained focus, or the page became visible. */
 	wake(): Promise<void> {
+		this.#retryStalled();
+		this.#woke = true;
 		return this.#ask('sync');
+	}
+
+	/** After a gap or a failure, the events are read once more, on this tick or wake (F7k re-check 40). */
+	#retryStalled(): void {
+		if (!this.#stalled || this.#stop === null) return;
+		this.#stalled = false;
+		this.#want.events = true;
 	}
 
 	/** Loam's wakeup (`eventsChanged`): reads the events since the cursor, and the view again if any came. */
@@ -220,6 +270,7 @@ export class Updates {
 		this.#status = '';
 		this.#statusFailed = false;
 		this.#stories = null;
+		this.#stalled = false;
 		await Promise.all([this.#resetEvents(generation), this.#readSync(generation)]);
 	}
 
@@ -227,12 +278,19 @@ export class Updates {
 		if (!this.#events) return;
 		let cursor: string | null;
 		try {
-			cursor = (await this.#events.list({ limit: 1 })).cursor;
+			const head = await this.#events.list({ limit: 1 });
+			cursor = head.cursor;
+			// An answer the head names is applied, so a question it settles is not kept waiting (findings 191 and 260).
+			const answered = answersIn(head.events);
+			if (answered.length > 0 && this.#current(generation)) this.#answered(answered);
 		} catch {
-			// No events to follow (a Loam without the grant served): the status reads still keep the view current.
+			// No head read: it is read again on the next tick or wake (finding 260). A Loam without the grant served has no
+			// events to follow, and the status reads still keep the view current.
 			cursor = null;
 		}
-		if (this.#current(generation)) this.#cursor = cursor;
+		if (!this.#current(generation)) return;
+		this.#cursor = cursor;
+		if (cursor === null) this.#stalled = true;
 	}
 
 	async #catchUp(generation: number): Promise<void> {
@@ -244,23 +302,43 @@ export class Updates {
 		}
 		let cursor = this.#cursor;
 		let seen = 0;
+		let gap = false;
+		const visited = new Set<string>();
 		try {
-			for (let page = 0; page < 20; page++) {
-				const read = await this.#events.list({ since: cursor, kinds: KINDS, limit: 200 });
-				cursor = read.cursor;
+			for (let page = 0; page < MOST_PAGES; page++) {
+				visited.add(cursor);
+				const read = await this.#events.list({ since: cursor, kinds: KINDS, limit: PAGE });
+				if (!this.#current(generation)) return;
+				const answered = answersIn(read.events);
+				if (answered.length > 0) this.#answered(answered);
 				seen += read.events.length;
+				// More to read from a cursor that did not move or was visited, or a page not full, or the page cap: a gap.
+				const stuck = visited.has(read.cursor) || read.events.length < PAGE;
+				cursor = read.cursor;
 				if (!read.hasMore) break;
+				if (stuck || page === MOST_PAGES - 1) {
+					gap = true;
+					break;
+				}
 			}
 		} catch (error) {
-			if (codeOf(error) === 'EVENT_CURSOR_EXPIRED' || codeOf(error) === 'EVENT_CURSOR_INVALID') {
+			if (!this.#current(generation)) return;
+			const code = codeOf(error);
+			// A reset reads the head; a passing failure keeps the cursor reached, read on from on the next tick or wake.
+			if (code === 'EVENT_CURSOR_EXPIRED' || code === 'EVENT_CURSOR_INVALID')
 				await this.#resetEvents(generation);
-				await this.#again(generation, 'full');
+			else {
+				this.#cursor = cursor;
+				this.#stalled = true;
 			}
+			await this.#again(generation, 'full');
 			return;
 		}
-		if (!this.#current(generation)) return;
 		this.#cursor = cursor;
-		if (seen > 0) await this.#again(generation, 'events');
+		if (gap) {
+			this.#stalled = true;
+			await this.#again(generation, 'full');
+		} else if (seen > 0) await this.#again(generation, 'events');
 	}
 
 	/** Reads the status and the stories' changes, and remembers them. Says whether either moved. */
@@ -293,7 +371,10 @@ export class Updates {
 	}
 
 	async #check(generation: number): Promise<void> {
+		const woke = this.#woke;
+		this.#woke = false;
 		const moved = await this.#readSync(generation);
-		if (moved || this.#outstanding()) await this.#again(generation, 'sync');
+		if (moved || (woke && this.#wakes()) || this.#outstanding())
+			await this.#again(generation, 'sync');
 	}
 }

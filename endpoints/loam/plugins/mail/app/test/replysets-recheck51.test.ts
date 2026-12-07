@@ -1,0 +1,331 @@
+/**
+ * V9's commands after their awaits (F7k re-check 51, step F7k, #4308): findings 319 to 321, each named `recheck N:` so
+ * one `-t` pattern selects it. A command checks the ticket it took as it started after every await: once another set is
+ * open it says nothing there, and a command dropped as moot leaves no progress words; and its outcome is recorded before
+ * the element hears of it. `recheck 319b:` walks every command V9 has through the same race.
+ */
+
+import type { CommandResult } from '@lushly-dev/loam-sdk';
+import { describe, expect, it } from 'vitest';
+import type { MailClient } from '../src/reply.js';
+import { clockOf } from '../src/replyset-words.js';
+import { ReplySetsView } from '../src/replysets.js';
+import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { type Answer, failed, ok, scripted } from './scripted.js';
+
+const AT = new Date(2026, 11, 6, 10, 0).getTime();
+const NONE = `Loam didn’t get a usable answer from Mail at ${clockOf(AT, AT)}.`;
+const SAVE = 'Whether this was saved is not known. Saving again reports a conflict if it was';
+const inbox = failed('CONFIRMATION_PENDING', 'waits', { details: { notification: 'n1' } });
+const four = replysetData(1, 4, written(3));
+const savedOne = replysetData(1, 5, [{ reply: 1, text: 'One.' }, ...written(2, 2)]);
+
+/** Let every answer already given run on. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+/**
+ * V9 on a scripted client and the test's clock. Set 1 answers `shown[1]`, set 2 its own; `holdNext` holds the next call
+ * of a command (of set `replyset`, for a read) until `release` answers it. `rendered` is the notice the element heard.
+ */
+function viewOf(answers: Record<string, Answer[]> = {}) {
+	const shown: Record<number, CommandResult<unknown>> = {
+		1: ok(four),
+		2: ok(replysetData(2, 4, written(3))),
+	};
+	const script = scripted({
+		'mail-replyset-show': [(input) => shown[input.replyset as number] ?? failed('NOT_FOUND')],
+		'mail-replyset-list': [ok({ replysets: [], nextCursor: null })],
+		'mail-replyset-part-preview': [ok(partPreview(1, 4, written(2)))],
+		'mail-replyset-part-send': [inbox],
+		'mail-replyset-update': [ok(savedOne)],
+		'mail-replyset-create': [ok(replysetData(3, 1, written(1)))],
+		...answers,
+	});
+	const holding: Array<{ name: string; replyset?: number }> = [];
+	const held: Array<{ name: string; answer: (result: CommandResult<unknown>) => void }> = [];
+	const client: MailClient = {
+		call<T>(name: string, input?: unknown) {
+			const given = (input ?? {}) as Record<string, unknown>;
+			const index = holding.findIndex(
+				(each) =>
+					each.name === name && (each.replyset === undefined || each.replyset === given.replyset)
+			);
+			if (index === -1) return script.client.call<T>(name, input);
+			holding.splice(index, 1);
+			return new Promise<CommandResult<T>>((resolve) => {
+				held.push({ name, answer: (result) => resolve(result as CommandResult<T>) });
+			});
+		},
+	};
+	const holdNext = (name: string, replyset?: number) => holding.push({ name, replyset });
+	/** Answers the first call held of `name`: false when none was, as for a command that never asked. */
+	const release = (name: string, result: CommandResult<unknown>): boolean => {
+		const index = held.findIndex((each) => each.name === name);
+		if (index === -1) return false;
+		const [call] = held.splice(index, 1);
+		call?.answer(result);
+		return true;
+	};
+	const rendered: string[] = [];
+	const shell: { view?: ReplySetsView } = {};
+	const view = new ReplySetsView(
+		client,
+		() => rendered.push(shell.view?.notice?.text ?? ''),
+		() => AT,
+		() => {}
+	);
+	shell.view = view;
+	return { ...script, view, shown, holdNext, release, rendered };
+}
+
+/** What set 2's editor shows: its status and progress, notice, drafts, choice and preview. */
+function editorOf(view: ReplySetsView) {
+	return {
+		mode: view.mode,
+		set: view.set?.id,
+		outcome: view.outcome,
+		notice: view.notice?.text ?? null,
+		replies: view.replies.map((reply) => reply.text),
+		shared: view.shared,
+		questions: view.questions.map((question) => question.answer),
+		unsaved: view.unsaved,
+		chosen: view.chosen,
+		ceiling: view.ceiling?.text ?? null,
+		preview: view.preview !== null,
+	};
+}
+
+describe('V9: a Save whose read again lands after another set opened (F7k re-check 51)', () => {
+	it('recheck 319: says nothing on the set opened since', async () => {
+		const { view, shown, holdNext, release } = viewOf();
+		await view.openSet(1);
+		view.typeReply(1, 'One.');
+		shown[1] = ok(savedOne);
+		holdNext('mail-replyset-show', 1);
+		const saving = view.saveReply(1);
+		await settle();
+		await view.openSet(2);
+		const before = editorOf(view);
+		release('mail-replyset-show', ok(savedOne));
+		await saving;
+		expect(view.outcome).not.toMatch(/saved/i);
+		expect(editorOf(view)).toEqual({ ...before });
+	});
+});
+
+describe('V9: a preview dropped as moot (F7k re-check 51)', () => {
+	it('recheck 320: leaves no "Checking what Loam will ask you to confirm"', async () => {
+		const { view, holdNext, release } = viewOf();
+		await view.openSet(1);
+		view.choose(1, true);
+		view.choose(2, true);
+		// A refresh in flight returns revision 5 before the preview of revision 4 answers.
+		holdNext('mail-replyset-show', 1);
+		const refreshing = view.refresh();
+		holdNext('mail-replyset-part-preview');
+		const reviewing = view.review();
+		release('mail-replyset-show', ok(replysetData(1, 5, written(3))));
+		await settle();
+		release('mail-replyset-part-preview', ok(partPreview(1, 4, written(2))));
+		await Promise.all([refreshing, reviewing]);
+		expect(view.acting).toBe(false);
+		expect(view.outcome).not.toMatch(/Checking what Loam will ask you to confirm/);
+	});
+});
+
+describe('V9: a Save’s outcome and the element (F7k re-check 51)', () => {
+	it('recheck 321: is recorded before the element hears of it, while the read again waits', async () => {
+		const { view, holdNext, release, rendered } = viewOf({
+			'mail-replyset-update': [failed('MOUNT_TIMEOUT'), ok(savedOne)],
+		});
+		await view.openSet(1);
+		view.typeReply(1, 'One.');
+		// Lost: the element hears the field's unknown outcome while Mail is read again.
+		holdNext('mail-replyset-show', 1);
+		const lost = view.saveReply(1);
+		await settle();
+		expect(view.notice?.text).toBe(`Reply 1: ${NONE} ${SAVE}`);
+		expect(rendered.at(-1)).toBe(`Reply 1: ${NONE} ${SAVE}`);
+		release('mail-replyset-show', ok(four));
+		await lost;
+		// Saved again, Mail confirming that text: the element no longer hears it is not known.
+		holdNext('mail-replyset-show', 1);
+		const saved = view.saveReply(1);
+		await settle();
+		expect(rendered.at(-1) ?? '').not.toMatch(/not known/);
+		expect(view.notice?.text ?? '').not.toMatch(/not known/);
+		release('mail-replyset-show', ok(savedOne));
+		expect(await saved).toBe(true);
+	});
+});
+
+/** A command of the audit list: how it is made ready on set 1, started, the call held, and the answers it is given. */
+interface Command {
+	name: string;
+	held: string;
+	/** A read held is set 1's alone; set 2's own reads are not held. */
+	replyset?: number;
+	prepare?: (view: ReplySetsView) => Promise<unknown> | undefined;
+	start: (view: ReplySetsView) => Promise<unknown>;
+	answers: CommandResult<unknown>[];
+}
+
+const reads = [ok(replysetData(1, 5, written(3))), failed('MOUNT_TIMEOUT'), ok({})];
+const choose = async (view: ReplySetsView) => {
+	view.choose(1, true);
+	view.choose(2, true);
+};
+const COMMANDS: Command[] = [
+	{
+		name: 'Save',
+		held: 'mail-replyset-update',
+		prepare: async (view) => view.typeReply(1, 'One.'),
+		start: (view) => view.saveReply(1),
+		answers: [
+			ok(savedOne),
+			failed('MOUNT_TIMEOUT'),
+			failed('REPLYSET_CHANGED'),
+			failed('RATE_LIMITED'),
+		],
+	},
+	{
+		name: 'Save answers',
+		held: 'mail-replyset-update',
+		prepare: async (view) => view.typeShared('Ours.'),
+		start: (view) => view.saveSet(),
+		answers: [
+			ok(replysetData(1, 5, written(3), { sharedText: 'Ours.' })),
+			failed('MOUNT_TIMEOUT'),
+			failed('REPLYSET_CHANGED'),
+		],
+	},
+	{
+		name: 'Cancel',
+		held: 'mail-replyset-update',
+		prepare: async (view) => {
+			await choose(view);
+			await view.review();
+			await view.send();
+		},
+		start: (view) => view.cancelSend(),
+		answers: [
+			ok(replysetData(1, 5, written(3))),
+			failed('MOUNT_TIMEOUT'),
+			failed('REPLYSET_CHANGED'),
+		],
+	},
+	{
+		name: 'Preview',
+		held: 'mail-replyset-part-preview',
+		prepare: choose,
+		start: (view) => view.review(),
+		answers: [ok(partPreview(1, 4, written(2))), failed('MOUNT_TIMEOUT'), ok({})],
+	},
+	{
+		name: 'Part send',
+		held: 'mail-replyset-part-send',
+		prepare: async (view) => {
+			await choose(view);
+			await view.review();
+		},
+		start: (view) => view.send(),
+		answers: [
+			inbox,
+			failed('STORE_FAILED'),
+			ok({ sent: 2, sentCopies: 2 }),
+			failed('MOUNT_TIMEOUT'),
+		],
+	},
+	{
+		name: 'Create',
+		held: 'mail-replyset-create',
+		start: (view) => view.create({ story: 7 }),
+		answers: [ok(replysetData(3, 1, written(1))), failed('MOUNT_TIMEOUT')],
+	},
+	{
+		name: 'Check again',
+		held: 'mail-replyset-show',
+		replyset: 1,
+		start: (view) => view.recheck(),
+		answers: reads,
+	},
+	{
+		name: 'Refresh',
+		held: 'mail-replyset-show',
+		replyset: 1,
+		start: (view) => view.refresh(),
+		answers: reads,
+	},
+	{
+		name: 'Retry',
+		held: 'mail-replyset-show',
+		replyset: 1,
+		start: (view) => view.retry(),
+		answers: reads,
+	},
+	{
+		name: 'Open set',
+		held: 'mail-replyset-show',
+		replyset: 1,
+		prepare: (view) => view.openList(),
+		start: (view) => view.openSet(1),
+		answers: reads,
+	},
+	{
+		name: 'List',
+		held: 'mail-replyset-list',
+		start: (view) => view.openList(),
+		answers: [ok({ replysets: [], nextCursor: null }), failed('MOUNT_TIMEOUT')],
+	},
+	{
+		name: 'Next page',
+		held: 'mail-replyset-list',
+		prepare: (view) => view.openList(),
+		start: (view) => view.next(),
+		answers: [ok({ replysets: [], nextCursor: null }), failed('MOUNT_TIMEOUT')],
+	},
+];
+
+describe('V9: every command whose answer lands after another set opened (F7k re-check 51)', () => {
+	it('recheck 319b: leaves set 2’s status, notice, progress and drafts untouched', async () => {
+		const touched: string[] = [];
+		// A command that reads its set again after its answer is walked twice: with its own call held, and answered at
+		// once with its read again held, the race of finding 319.
+		const rereads = [
+			'mail-replyset-update',
+			'mail-replyset-part-preview',
+			'mail-replyset-part-send',
+		];
+		for (const command of COMMANDS)
+			for (const [index, answer] of command.answers.entries())
+				for (const phase of rereads.includes(command.held) ? ['call', 'read again'] : ['call']) {
+					const again = phase === 'read again';
+					const { view, holdNext, release } = viewOf({
+						// The list's first page has more, so Next page has a page to read.
+						'mail-replyset-list': [ok({ replysets: [], nextCursor: 'c' })],
+						// Read again held: the command's own call is answered at once.
+						...(again ? { [command.held]: [answer] } : {}),
+					});
+					await view.openSet(1);
+					await command.prepare?.(view);
+					if (again) holdNext('mail-replyset-show', 1);
+					else holdNext(command.held, command.replyset);
+					const running = command.start(view);
+					await settle();
+					await view.openSet(2);
+					const before = editorOf(view);
+					const given = again
+						? release('mail-replyset-show', ok(four))
+						: release(command.held, answer);
+					if (!given) touched.push(`${command.name} #${index} ${phase}: never asked`);
+					await running;
+					await settle();
+					const after = editorOf(view);
+					if (JSON.stringify(after) !== JSON.stringify(before))
+						touched.push(
+							`${command.name} #${index} ${phase}: ${JSON.stringify(before)} → ${JSON.stringify(after)}`
+						);
+				}
+		expect(touched).toEqual([]);
+	});
+});
