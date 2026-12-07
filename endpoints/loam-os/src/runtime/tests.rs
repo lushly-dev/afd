@@ -125,6 +125,7 @@ pub(super) fn runtime(script: &Script, timeout_ms: u64) -> CliRuntime {
 
 fn step(args: &[&str], timeout_ms: u64) -> StepSpec {
     StepSpec {
+        run: "r-1".to_owned(),
         label: "validate".to_owned(),
         args: args.iter().map(|arg| (*arg).to_owned()).collect(),
         env: BTreeMap::from([("CI".to_owned(), "1".to_owned())]),
@@ -350,6 +351,12 @@ fn a_missing_program_is_an_unreachable_runtime() {
     assert!(runtime.labelled("h-0000000000000001").is_err());
 }
 
+/// `image inspect`'s call for [`CliRuntime::image_has_step_wrapper`].
+fn image_inspect(image: &str) -> String {
+    format!("image inspect --format {{{{index .Config.Labels `{STEP_EXITS_LABEL}`}}}} {image}")
+}
+
+/// A machine keeps `SETUID` and `SETGID` only when its image has the step wrapper (#3262).
 #[test]
 fn a_machine_is_made_labelled_idle_with_no_network_and_no_core_files() {
     let _spawning = spawning();
@@ -357,8 +364,9 @@ fn a_machine_is_made_labelled_idle_with_no_network_and_no_core_files() {
         r#"case "$1 $2" in
   "volume inspect") case "$5" in theirs) echo h-ffffffffffffffff ;; *) echo h-0000000000000001 ;; esac ;;
   "create --name") case "$3" in loam-os-m-1) echo cid-1 ;; loam-os-m-2) echo cid-2 ;; esac ;;
+  "image inspect") case "$5" in session*) echo 1 ;; *) echo '<no value>' ;; esac ;;
 esac"#,
-        "echo %*| findstr /r /c:\"volume inspect.* theirs\" >nul\nif not errorlevel 1 (echo h-ffffffffffffffff& exit /b 0)\necho %*| findstr /c:\"volume inspect\" >nul\nif not errorlevel 1 (echo h-0000000000000001& exit /b 0)\necho %*| findstr /c:\"create --name loam-os-m-1\" >nul\nif not errorlevel 1 (echo cid-1& exit /b 0)\necho %*| findstr /c:\"create --name loam-os-m-2\" >nul\nif not errorlevel 1 (echo cid-2& exit /b 0)",
+        "echo %*| findstr /c:\"image inspect --format\" >nul\nif not errorlevel 1 (echo %*| findstr /c:\"session@\" >nul && (echo 1& exit /b 0) || (echo ^<no value^>& exit /b 0))\necho %*| findstr /r /c:\"volume inspect.* theirs\" >nul\nif not errorlevel 1 (echo h-ffffffffffffffff& exit /b 0)\necho %*| findstr /c:\"volume inspect\" >nul\nif not errorlevel 1 (echo h-0000000000000001& exit /b 0)\necho %*| findstr /c:\"create --name loam-os-m-1\" >nul\nif not errorlevel 1 (echo cid-1& exit /b 0)\necho %*| findstr /c:\"create --name loam-os-m-2\" >nul\nif not errorlevel 1 (echo cid-2& exit /b 0)",
     );
     let runtime = runtime(&script, 5000);
     runtime
@@ -387,7 +395,7 @@ esac"#,
             name: container_name("m-2"),
             machine: "m-2".to_owned(),
             host: "h-0000000000000001".to_owned(),
-            image: "session@sha256:abc".to_owned(),
+            image: "older@sha256:def".to_owned(),
             cpus: 1.0,
             memory_gb: 1.0,
             mounts: vec![Mount {
@@ -411,24 +419,26 @@ esac"#,
                  --label {MADE_BY_LABEL}=d-1 loam-os-m-1-work"
             ),
             format!("{inspect} loam-os-m-1-work"),
+            image_inspect("session@sha256:abc"),
             format!(
                 "create --name loam-os-m-1 --label {LABEL}=m-1 \
                  --label {HOST_LABEL}=h-0000000000000001 --network none --cpus 6 \
                  --memory 16384m --memory-swap 16384m --ulimit core=0 --cap-drop ALL \
                  --security-opt no-new-privileges --init --shm-size 2g --pull never \
-                 --label {MADE_BY_LABEL}=d-1 --user 1000:1000 \
+                 --label {MADE_BY_LABEL}=d-1 --cap-add SETUID --cap-add SETGID --user 1000:1000 \
                  --mount type=volume,source=loam-os-m-1-work,target=/work \
                  --entrypoint /usr/bin/sleep session@sha256:abc infinity"
             ),
             format!("{inspect} loam-os-m-1-work"),
             "start cid-1".to_owned(),
+            image_inspect("older@sha256:def"),
             format!(
                 "create --name loam-os-m-2 --label {LABEL}=m-2 \
                  --label {HOST_LABEL}=h-0000000000000001 --network none --cpus 1 \
                  --memory 1024m --memory-swap 1024m --ulimit core=0 --cap-drop ALL \
                  --security-opt no-new-privileges --init --shm-size 2g --pull never \
                  --mount type=volume,source=theirs,target=/work \
-                 --entrypoint /usr/bin/sleep session@sha256:abc infinity"
+                 --entrypoint /usr/bin/sleep older@sha256:def infinity"
             ),
             format!("{inspect} theirs"),
             "rm --force cid-2".to_owned(),
@@ -560,8 +570,257 @@ fn a_step_runs_as_arguments_and_its_output_goes_to_the_log() {
     );
     assert_eq!(
         script.calls(),
-        vec!["exec --env CI=1 --workdir /work loam-os-m-1 pnpm verify --keep-going"]
+        vec![
+            step_inspect("loam-os-m-1"),
+            "exec --env CI=1 --workdir /work loam-os-m-1 pnpm verify --keep-going".to_owned()
+        ]
     );
+}
+
+/// `container inspect`'s call for [`CliRuntime::step_wrapping`].
+fn step_inspect(container: &str) -> String {
+    format!(
+        "container inspect --format {{{{index .Config.Labels `{STEP_EXITS_LABEL}`}}}}|{{{{.Config.User}}}}|{{{{json .HostConfig.CapAdd}}}}|{{{{.Config.WorkingDir}}}} {container}"
+    )
+}
+
+/// What Docker answers [`step_inspect`] for a container made from an image with the wrapper.
+const WRAPPED: &str = r#"1|agent|["CAP_SETUID","CAP_SETGID"]|/home/agent"#;
+const WRAPPED_CMD: &str = r#"1^|agent^|[\"CAP_SETUID\",\"CAP_SETGID\"]^|/home/agent"#;
+
+#[test]
+fn a_step_runs_through_the_wrapper_as_root_in_the_root_directory_with_its_own_as_arguments() {
+    let _spawning = spawning();
+    let script = script(
+        &format!(
+            r#"case "$1" in
+  container) echo '{WRAPPED}' ;;
+  exec) echo 'line one'; exit 3 ;;
+esac"#
+        ),
+        &format!(
+            "if \"%1\"==\"container\" (echo {WRAPPED_CMD}& exit /b 0)\nif \"%1\"==\"exec\" (echo line one& exit /b 3)"
+        ),
+    );
+    let runtime = runtime(&script, 5000);
+    let log = script.dir.path().join("validate.log");
+    let exit = runtime
+        .run_step("loam-os-m-1", &step(&["pnpm", "verify"], 10_000), &log)
+        .unwrap();
+    assert_eq!(exit.code, Some(3));
+    assert!(std::fs::read_to_string(&log).unwrap().contains("line one"));
+    let mut bare = step(&["pnpm", "test"], 2_000);
+    bare.workdir = None;
+    runtime.run_step("loam-os-m-1", &bare, &log).unwrap();
+    // No `--env`, and root's Node starts in `/`: the step's environment, its timeout and its
+    // directory (the container's own when it names none) reach the wrapper as arguments.
+    assert_eq!(
+        script.calls(),
+        vec![
+            step_inspect("loam-os-m-1"),
+            format!(
+                "exec --workdir / --user 0:0 loam-os-m-1 {NODE} {STEP} r-1 validate agent 10000 \
+                 /work CI=1 -- pnpm verify"
+            ),
+            step_inspect("loam-os-m-1"),
+            format!(
+                "exec --workdir / --user 0:0 loam-os-m-1 {NODE} {STEP} r-1 validate agent 2000 \
+                 /home/agent CI=1 -- pnpm test"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn only_a_container_with_the_wrapper_its_capabilities_and_a_user_not_root_keeps_codes() {
+    let caps = r#"["CAP_SETUID","CAP_SETGID"]"#;
+    let user = |out: &str| wrapping(out).map(|wrapping| wrapping.user);
+    assert_eq!(
+        user(&format!("1|agent|{caps}|/home/agent\n")).as_deref(),
+        Some("agent")
+    );
+    assert_eq!(
+        user(&format!("1|1000:1000|{caps}|/")).as_deref(),
+        Some("1000:1000")
+    );
+    assert_eq!(
+        wrapping(&format!("1|agent|{caps}|"))
+            .map(|wrapping| wrapping.workdir)
+            .as_deref(),
+        Some("/")
+    );
+    // An older image (Docker's `<no value>`), an older host's container, or root in any spelling.
+    assert_eq!(user(&format!("<no value>|agent|{caps}|/")), None);
+    assert_eq!(user("1|agent|null|/"), None);
+    assert_eq!(user(r#"1|agent|["CAP_SETUID"]|/"#), None);
+    for root in [
+        "",
+        "root",
+        "0",
+        "00",
+        "0:0",
+        "00:0",
+        "root:agent",
+        "000000000000000000000000",
+    ] {
+        assert_eq!(user(&format!("1|{root}|{caps}|/")), None, "{root}");
+    }
+    assert_eq!(user(""), None);
+}
+
+#[test]
+fn podman_never_runs_a_step_through_the_wrapper() {
+    let _spawning = spawning();
+    let script = script(
+        &format!(
+            r#"case "$1" in
+  container) echo '{WRAPPED}' ;;
+  exec) exit 0 ;;
+esac"#
+        ),
+        &format!("if \"%1\"==\"container\" (echo {WRAPPED_CMD}& exit /b 0)\nexit /b 0"),
+    );
+    let podman = CliRuntime::new(
+        "podman",
+        script.path.to_string_lossy(),
+        Duration::from_millis(5000),
+    );
+    let log = script.dir.path().join("validate.log");
+    podman
+        .run_step("loam-os-m-1", &step(&["pnpm", "verify"], 10_000), &log)
+        .unwrap();
+    assert!(podman.kept_exits("loam-os-m-1", "r-1").unwrap().is_empty());
+    assert_eq!(
+        script.calls(),
+        vec![
+            step_inspect("loam-os-m-1"),
+            "exec --env CI=1 --workdir /work loam-os-m-1 pnpm verify".to_owned(),
+            step_inspect("loam-os-m-1"),
+        ]
+    );
+}
+
+#[test]
+fn a_kept_file_is_read_by_label_with_the_last_line_winning() {
+    assert_eq!(
+        parse_kept(
+            "loam-os:checkout\t0\ninstall\t0\nvalidate\t3\nbad line\nx\tnope\n\t1\ninstall\t1\n"
+        ),
+        BTreeMap::from([
+            ("install".to_owned(), 1),
+            ("loam-os:checkout".to_owned(), 0),
+            ("validate".to_owned(), 3),
+        ])
+    );
+    assert!(valid_run_id("r-0123456789abcdef"));
+    assert!(!valid_run_id("../r-1"));
+    assert!(!valid_run_id(".hidden"));
+    assert!(!valid_run_id(""));
+}
+
+/// One tar header of `kind` for an entry `name` holding `size` bytes.
+fn tar_header(name: &str, kind: u8, size: usize) -> Vec<u8> {
+    let mut header = vec![0_u8; 512];
+    header[..name.len()].copy_from_slice(name.as_bytes());
+    header[124..136].copy_from_slice(format!("{size:011o}\0").as_bytes());
+    header[156] = kind;
+    header
+}
+
+/// A tar stream of one file, `name`, holding `text`, as `cp <container>:<file> -` answers it,
+/// after an extended header whose bytes are not UTF-8 (a binary attribute).
+fn tar_of(name: &str, text: &str) -> Vec<u8> {
+    let pax: &[u8] = b"30 SCHILY.xattr.user.x=\xff\xfe\x00\x80\n";
+    let mut tar = tar_header("PaxHeaders/r-1", b'x', pax.len());
+    tar.extend_from_slice(pax);
+    tar.resize(tar.len().div_ceil(512) * 512, 0);
+    tar.extend(tar_header(name, b'0', text.len()));
+    tar.extend_from_slice(text.as_bytes());
+    tar.resize(tar.len().div_ceil(512) * 512 + 1024, 0);
+    tar
+}
+
+#[test]
+fn kept_exits_copies_the_runs_file_out_of_the_container_as_bytes() {
+    let _spawning = spawning();
+    let script = script(
+        &format!(
+            r#"case "$1" in
+  container) echo '{WRAPPED}' ;;
+  cp) cat "$(dirname "$0")/kept.tar" ;;
+esac"#
+        ),
+        &format!(
+            "if \"%1\"==\"container\" (echo {WRAPPED_CMD}& exit /b 0)\nif \"%1\"==\"cp\" (type \"%~dp0kept.tar\"& exit /b 0)"
+        ),
+    );
+    std::fs::write(
+        script.dir.path().join("kept.tar"),
+        tar_of("r-1", "install\t0\nvalidate\t3\n"),
+    )
+    .unwrap();
+    let runtime = runtime(&script, 5000);
+    assert_eq!(
+        runtime.kept_exits("loam-os-m-1", "r-1").unwrap(),
+        BTreeMap::from([("install".to_owned(), 0), ("validate".to_owned(), 3)])
+    );
+    assert_eq!(
+        script.calls(),
+        vec![
+            step_inspect("loam-os-m-1"),
+            format!("cp loam-os-m-1:{STEP_EXITS}/r-1 -")
+        ]
+    );
+}
+
+#[test]
+fn kept_exits_is_empty_with_no_file_and_without_the_wrapper() {
+    let _spawning = spawning();
+    // A run none of whose steps has ended with a code: Docker's answer for a missing file.
+    let script = script(
+        &format!(
+            r#"case "$1" in
+  container) echo '{WRAPPED}' ;;
+  cp) echo "Error response from daemon: Could not find the file /var/lib/loam-os/exits/r-1 in container loam-os-m-1" >&2; exit 1 ;;
+esac"#
+        ),
+        &format!(
+            "if \"%1\"==\"container\" (echo {WRAPPED_CMD}& exit /b 0)\nif \"%1\"==\"cp\" (echo Error response from daemon: Could not find the file /var/lib/loam-os/exits/r-1 in container loam-os-m-1 1>&2& exit /b 1)"
+        ),
+    );
+    let docker = runtime(&script, 5000);
+    assert!(docker.kept_exits("loam-os-m-1", "r-1").unwrap().is_empty());
+
+    // An image older than the wrapper: nothing is copied.
+    let older = script_older();
+    let docker = runtime(&older, 5000);
+    assert!(docker.kept_exits("loam-os-m-1", "r-1").unwrap().is_empty());
+    assert_eq!(older.calls(), vec![step_inspect("loam-os-m-1")]);
+}
+
+fn script_older() -> Script {
+    script(
+        r#"if [ "$1" = container ]; then echo '<no value>|agent|null|/home/agent'; fi"#,
+        "if \"%1\"==\"container\" (echo ^<no value^>^|agent^|null^|/home/agent& exit /b 0)",
+    )
+}
+
+#[test]
+fn kept_exits_fails_when_the_runtime_fails_otherwise() {
+    let _spawning = spawning();
+    let script = script(
+        &format!(
+            r#"case "$1" in
+  container) echo '{WRAPPED}' ;;
+  cp) echo "Error response from daemon: i/o timeout" >&2; exit 1 ;;
+esac"#
+        ),
+        &format!(
+            "if \"%1\"==\"container\" (echo {WRAPPED_CMD}& exit /b 0)\nif \"%1\"==\"cp\" (echo Error response from daemon: i/o timeout 1>&2& exit /b 1)"
+        ),
+    );
+    let runtime = runtime(&script, 5000);
+    assert!(runtime.kept_exits("loam-os-m-1", "r-1").is_err());
 }
 
 #[test]
@@ -843,7 +1102,7 @@ fn an_output_is_judged_by_the_images_own_stat_and_never_copied_through_a_link() 
 }
 
 #[test]
-fn a_docker_or_podman_runtime_keeps_no_steps_code_and_says_when_its_container_is_gone() {
+fn a_container_without_the_wrapper_keeps_no_steps_code_and_one_gone_says_so() {
     let _spawning = spawning();
     let script = script(
         r#"case "$1 $2" in
@@ -852,16 +1111,14 @@ esac"#,
         "echo %*| findstr /r /c:\"inspect.*gone\" >nul\nif not errorlevel 1 (echo Error: No such object: gone 1>&2& exit /b 1)",
     );
     let runtime = runtime(&script, 5000);
-    // Nothing of a step's end outlives the host's process on them: a run in flight is lost.
+    // A container whose image has no step wrapper (the script answers no label) kept nothing:
+    // a run in flight on it is lost.
     assert!(runtime.kept_exits("here", "r-1").unwrap().is_empty());
     let error = runtime.kept_exits("gone", "r-1").unwrap_err();
     assert!(error.is_missing(), "{error}");
-    // Only the container is asked about; nothing runs in it.
+    // Only the container is asked about; nothing is copied out of it.
     assert_eq!(
         script.calls(),
-        vec![
-            "container inspect --format {{.Id}} here",
-            "container inspect --format {{.Id}} gone",
-        ]
+        vec![step_inspect("here"), step_inspect("gone")]
     );
 }

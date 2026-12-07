@@ -35,6 +35,11 @@ pub const CACHE_LABEL: &str = "cache";
 /// cache, which no one call owns.
 pub const MADE_BY_LABEL: &str = "dev.lushly.loam-os.made-by";
 
+/// The label the session image carries when it has the step wrapper ([`super::STEP`], #3262):
+/// its containers carry it too, and the host runs a step through the wrapper, and reads the codes
+/// it kept, only in a container that does.
+pub const STEP_EXITS_LABEL: &str = "dev.lushly.loam-os.step-exits";
+
 /// A machine's mounts, in the order the host makes them: the checkout, build output kept while
 /// the machine lives, and package caches (the proposal's [A machine]).
 ///

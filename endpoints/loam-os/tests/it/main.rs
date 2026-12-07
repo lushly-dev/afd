@@ -15,4 +15,5 @@ mod real_runtime;
 mod recover;
 mod runs;
 mod scenarios;
+mod step_wrapper;
 mod support;

@@ -148,6 +148,7 @@ pub(super) fn check_out(
             return Ok(());
         }
         let spec = StepSpec {
+            run: job.run.id.clone(),
             label: CHECKOUT_LABEL.to_owned(),
             args: args.clone(),
             env: env.clone(),

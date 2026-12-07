@@ -243,6 +243,27 @@ It passes in about a minute: every way around the proxy fails (an address, anoth
 a name lookup, stopping or changing the relay), the proxy refuses and counts an address, another
 port and plain HTTP, reaches `registry.npmjs.org`, and refuses everything under `none`.
 
+### Check the step wrapper
+
+Since [#3262](https://github.com/lushly-dev/afd/issues/3262) the image carries the step wrapper
+(`/usr/local/lib/loam-os/step.mjs`) and the label `dev.lushly.loam-os.step-exits`, and the host
+keeps each step's exit code in the machine through it, so a run in flight when the host restarts
+is settled (`recovered`) rather than `lost`. An image without the label runs its steps as before
+and keeps no codes. A machine made before the move keeps the old container until its next run
+replaces it. Check a new image the same way:
+
+```sh
+LOAM_OS_TRIAL_IMAGE=loam-os-session@sha256:<hex> \
+  cargo test --test it real_kept_exits -- --ignored --nocapture
+```
+
+It passed in seconds on Docker 29.10.1 on Linux against a small trial image with the wrapper, a
+0750 home and the image's `WORKDIR` (2026-12-06), and has not yet run against a rebuilt session
+image: run it on the new image before pinning it. A step runs as the image's user with its own variables and no
+effective capability, its attempts to write a code for itself and for a later step, to kill the
+wrapper and to become root are refused, and the codes are read back after a stop from outside and
+from a stopped container. Podman keeps no codes: the host gives a machine no capability there.
+
 `real_exit`, run the same way, plays the five scenarios M1's exit names (01, 03, 04, 08 and 16) on
 a disposable repository. It takes about four minutes and 60 GB of free disk. Run it while nothing
 else uses the runtime: scenario 16 depends on the runtime's whole disk use holding still to within
