@@ -132,6 +132,10 @@ jobs:
     name: Umbel (fmt, clippy, test)
     needs: scope
     if: needs.scope.outputs.host == 'true'
+    # `issues: read` for the store capability register's issue states (below).
+    permissions:
+      contents: read
+      issues: read
     strategy:
       fail-fast: false
       matrix:
@@ -156,6 +160,14 @@ jobs:
           workspaces: endpoints/umbel
       - name: Format
         run: cargo fmt --all --check
+      # A store capability register entry tied to an issue stops being accepted once the issue
+      # closes (#4547). The register's shape and each backend's answers are held by Rust tests:
+      # umbel-store's in the Test step below, store-postgres's in the backends job.
+      - name: Store capability register's issues are open
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: node ../../scripts/check-store-capabilities.mjs
       # The embedded backend's own tests belong to the `knowledge` job. The host depends on the
       # backend through its default feature `store-embedded` (phase 2 step 4), so this job builds
       # SQLite and tantivy once anyway; `--exclude` only keeps the backend's tests out of it.
@@ -615,6 +627,18 @@ jobs:
         env:
           UMBEL_DIFFERENTIAL_FULL_RECALL: '1'
         run: cargo test --locked --release -p umbel-store-postgres --test it differential::differential_corpus_and_queries_match_embedded_including_mid_rotation -- --exact --nocapture
+      # The host-state and archive-import differentials (#4542) run small in Test above; the
+      # schedule runs each at ten times the size (6,000 operations; 240 seeded fault combinations).
+      - name: Full 6,000-operation host-state differential (scheduled/manual, release)
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        env:
+          UMBEL_DIFFERENTIAL_FULL_STATE: '1'
+        run: cargo test --locked --release -p umbel-store-postgres --test it differential_state::host_state_answers_match_embedded_on_a_seeded_sequence -- --exact --nocapture
+      - name: Full archive-import differential (scheduled/manual, release)
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        env:
+          UMBEL_DIFFERENTIAL_FULL_ARCHIVE: '1'
+        run: cargo test --locked --release -p umbel-store-postgres --test it differential_archive::archive_imports_answer_as_embedded_on_seeded_faults -- --exact --nocapture
 
   # The todo example's conformance suite against Umbel, and AFD's own clients (specification
   # section 13, exit runs 3 and 4 and the external client check).

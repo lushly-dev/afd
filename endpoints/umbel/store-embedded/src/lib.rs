@@ -19,6 +19,8 @@ mod admin;
 #[cfg(feature = "store")]
 mod admin_check;
 #[cfg(feature = "store")]
+mod admin_hooks;
+#[cfg(feature = "store")]
 mod archive;
 #[cfg(feature = "store")]
 mod backend;
@@ -76,6 +78,8 @@ use umbel_store::StoreError;
 
 #[cfg(feature = "store")]
 pub use admin::EmbeddedSpaceAdmin;
+#[cfg(all(feature = "store", feature = "testkit"))]
+pub use admin_hooks::{CheckFault, FreezeHook};
 #[cfg(feature = "store")]
 pub use backend::{EmbeddedBackend, EmbeddedSpace, MoveRecordVerifier};
 #[cfg(feature = "store")]

@@ -40,9 +40,12 @@ mod archive_streaming;
 mod cache;
 mod cache_hardening;
 mod canary;
+mod capability_register;
 mod conformance;
 mod connect;
 mod differential;
+mod differential_archive;
+mod differential_state;
 mod erasure_horizon;
 // Its commit-drop proxy and every test in it use Unix sockets.
 #[cfg(unix)]
@@ -51,6 +54,7 @@ mod erasure_horizon_ops;
 mod erasure_horizon_recovery;
 mod event_batching;
 mod keyring;
+mod keyring_rotate_destroy;
 mod keyring_round15;
 mod keyring_round2;
 mod keyring_round5;
@@ -64,6 +68,7 @@ mod migrate;
 mod move_core_guards;
 mod move_pass18;
 mod move_stream_guards;
+mod pair;
 mod rls;
 mod root_bootstrap;
 mod rotation;

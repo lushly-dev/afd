@@ -90,6 +90,8 @@ pub struct PostgresKeyring {
     period_finalize_commit_fault: crate::tx::CommitFaultSlot,
     #[cfg(feature = "testkit")]
     before_abort_cleanup: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    #[cfg(feature = "testkit")]
+    before_rotated_root_destroy: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl std::fmt::Debug for PostgresKeyring {
@@ -117,6 +119,31 @@ impl PostgresKeyring {
             period_finalize_commit_fault: crate::tx::new_commit_fault_slot(),
             #[cfg(feature = "testkit")]
             before_abort_cleanup: std::sync::Mutex::new(None),
+            #[cfg(feature = "testkit")]
+            before_rotated_root_destroy: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// Arm a one-shot hook that runs in the next root rotation after its transaction commits and
+    /// before it destroys the retired root, with no lock held (`testkit` only), so a test can take
+    /// the keyring root lock or change a reference there (`#4110`).
+    #[cfg(feature = "testkit")]
+    pub fn set_next_before_rotated_root_destroy(&self, hook: impl FnOnce() + Send + 'static) {
+        *self
+            .before_rotated_root_destroy
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(hook));
+    }
+
+    #[cfg(feature = "testkit")]
+    pub(super) fn run_before_rotated_root_destroy_hook(&self) {
+        let hook = self
+            .before_rotated_root_destroy
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(f) = hook {
+            f();
         }
     }
 

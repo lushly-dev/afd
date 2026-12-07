@@ -49,13 +49,11 @@ use umbel_store::{
 };
 use umbel_store_embedded::{SqliteMemoryStore, SqliteStore, StoreOptions, TantivyIndex};
 use umbel_store_postgres::{
-    DEFAULT_ROTATE_HOURS, Keyring, KeyringBackend, PgDocumentStore, PgGraphStore, PgIndex,
-    PgMemoryStore, PgSpaceAdmin, PgSpaceContext, PostgresKeyring, SchemaName, TestKeyService,
-    TxAccess, begin_read_tx, fill_random, migrate_keyring, migrate_meta, migrate_space,
+    PgDocumentStore, PgGraphStore, PgIndex, PgMemoryStore, PgSpaceAdmin, PgSpaceContext, TxAccess,
+    begin_read_tx,
 };
-use umbel_testkit_pg::PgCluster;
 
-use crate::support::open_runtime_and_admin;
+use crate::pair::PgTestEnv;
 
 const DIFFERENTIAL_SEED: u64 = 20_261_201;
 const DOC_COUNT: usize = 2_000;
@@ -167,63 +165,6 @@ const MEMORY_OWNERS: &[&str] = &[
     "human:dana",
     "human:erin",
 ];
-
-struct PgTestEnv {
-    content_cluster: PgCluster,
-    _keyring_cluster: PgCluster,
-    content_pool: umbel_store_postgres::PgPool,
-    content_admin: umbel_store_postgres::PgAdminConnection,
-    keyring: Arc<Keyring>,
-}
-
-impl PgTestEnv {
-    fn start() -> Self {
-        let content_cluster = PgCluster::start().expect("content cluster");
-        let keyring_cluster = PgCluster::start().expect("keyring cluster");
-        let (content_pool, content_admin) = open_runtime_and_admin(&content_cluster);
-        let (keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
-
-        migrate_meta(&content_admin, content_cluster.runtime().user()).expect("migrate_meta");
-        migrate_keyring(&keyring_admin, keyring_cluster.runtime().user()).expect("migrate_keyring");
-
-        let ks = Arc::new(TestKeyService::new());
-        let pg_kr = Arc::new(
-            PostgresKeyring::open_verified(&content_pool, keyring_pool, ks).expect("open keyring"),
-        );
-        let keyring = Arc::new(Keyring::new(pg_kr as Arc<dyn KeyringBackend>));
-        Self {
-            content_cluster,
-            _keyring_cluster: keyring_cluster,
-            content_pool,
-            content_admin,
-            keyring,
-        }
-    }
-
-    fn provision_space(&self, space_id: &str, cache_root: &std::path::Path) -> PgSpaceContext {
-        let mut naming_key = [0u8; 32];
-        fill_random(&mut naming_key).expect("random naming key");
-        let schema = SchemaName::for_space(&naming_key, space_id);
-        migrate_space(
-            &self.content_admin,
-            &schema,
-            self.content_cluster.runtime().user(),
-            &format!("st-{space_id}"),
-        )
-        .expect("migrate_space");
-        let ctx = PgSpaceContext::new(
-            self.content_pool.clone(),
-            Arc::clone(&self.keyring),
-            "main",
-            space_id,
-            schema,
-            DEFAULT_ROTATE_HOURS,
-        )
-        .with_index_cache_root(cache_root);
-        ctx.key_admin().initialize_epoch().expect("init epoch 1");
-        ctx
-    }
-}
 
 fn distinct_epochs(ctx: &PgSpaceContext, table: &str) -> Vec<u64> {
     let pool = ctx.pool().clone();

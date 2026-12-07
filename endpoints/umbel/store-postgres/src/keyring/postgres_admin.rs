@@ -633,6 +633,8 @@ impl PostgresKeyring {
         // `pending_key_destructions`; double-check `old_handle` is no longer active or referenced
         // before calling `KeyService::destroy`, then destroy it and mark it completed. If any
         // post-commit step fails, return the committed report so the operator does not re-rotate.
+        #[cfg(feature = "testkit")]
+        self.run_before_rotated_root_destroy_hook();
         let outcome = match self.destroy_root_if_unreferenced(&old_handle) {
             Ok(o) => o,
             Err(error) => {

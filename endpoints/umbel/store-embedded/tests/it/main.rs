@@ -11,6 +11,7 @@ fn writer_child() {
 
 mod admin_archive;
 mod admin_review;
+mod admin_seams;
 mod conformance;
 mod connection_limit;
 mod import_assurance;

@@ -46,6 +46,7 @@ pub struct EmbeddedSpaceAdmin {
     tantivy: Arc<TantivyIndex>,
     memory: Arc<SqliteMemoryStore>,
     move_record_verifier: Option<crate::MoveRecordVerifier>,
+    hooks: crate::admin_hooks::AdminHooks,
 }
 
 impl EmbeddedSpaceAdmin {
@@ -67,7 +68,31 @@ impl EmbeddedSpaceAdmin {
             tantivy,
             memory,
             move_record_verifier: None,
+            hooks: crate::admin_hooks::AdminHooks::default(),
         }
+    }
+
+    /// Finish interrupted erasures for a freeze, then run the freeze hook. One call, so moving the
+    /// roll-forward ahead of `move.lock` moves the hook with it and `#4110`'s test sees the gap.
+    /// The caller MUST hold `move.lock` exclusively.
+    fn roll_forward_for_freeze(&self) -> Result<(), StoreError> {
+        self.memory.finish_interrupted_move_locked()?;
+        self.hooks.after_roll_forward();
+        Ok(())
+    }
+
+    /// Run `hook` in every later freeze of this handle, between the roll-forward of interrupted
+    /// erasures and the freeze mark (`#4110`). Compiled in only with the `testkit` feature.
+    #[cfg(feature = "testkit")]
+    pub fn set_freeze_hook(&self, hook: crate::admin_hooks::FreezeHook) {
+        self.hooks.set_freeze(hook);
+    }
+
+    /// Answer `fault`'s error from each later check's read it names, past the check's gate
+    /// (`#4110`). Compiled in only with the `testkit` feature.
+    #[cfg(feature = "testkit")]
+    pub fn set_check_fault(&self, fault: crate::admin_hooks::CheckFault) {
+        self.hooks.set_check(fault);
     }
 
     /// Attach a cryptographic move-record verifier used by public snapshots (`#252`).
@@ -325,8 +350,11 @@ impl EmbeddedSpaceAdmin {
         let mut findings = Vec::new();
 
         // 1. SQLite integrity + dense revisions + change log agreement.
-        match self.sqlite.integrity_check_for_admin() {
-            Ok(issues) if issues.is_empty() => match check_change_log_consistency(&self.sqlite) {
+        let hooks = &self.hooks;
+        match hooks.check_read("integrity", || self.sqlite.integrity_check_for_admin()) {
+            Ok(issues) if issues.is_empty() => match hooks
+                .check_read("change-log", || check_change_log_consistency(&self.sqlite))
+            {
                 Ok(None) => findings.push(finding_pass(
                     "store.sqlite",
                     "SQLite's integrity check passed",
@@ -357,7 +385,7 @@ impl EmbeddedSpaceAdmin {
         }
 
         // 2. Tantivy index checksums.
-        match self.tantivy.check_for_admin() {
+        match hooks.check_read("index", || self.tantivy.check_for_admin()) {
             Ok(check) if check.damaged.is_empty() => findings.push(finding_pass(
                 "store.index",
                 "every index segment's checksum is valid",
@@ -379,7 +407,7 @@ impl EmbeddedSpaceAdmin {
         }
 
         // 3. Access tables.
-        match self.sqlite.access_problems_for_admin() {
+        match hooks.check_read("access", || self.sqlite.access_problems_for_admin()) {
             Ok(problems) if problems.is_empty() => findings.push(finding_pass(
                 "store.access",
                 "every document, record and change has an access token",
@@ -399,9 +427,9 @@ impl EmbeddedSpaceAdmin {
 
         // 4. Applied revisions vs head.
         let revisions = (
-            self.sqlite.head_for_admin(),
-            self.tantivy.applied_for_admin(),
-            self.sqlite.graph_applied_for_admin(),
+            hooks.check_read("head", || self.sqlite.head_for_admin()),
+            hooks.check_read("index-applied", || self.tantivy.applied_for_admin()),
+            hooks.check_read("graph-applied", || self.sqlite.graph_applied_for_admin()),
         );
         for result in [&revisions.0, &revisions.1, &revisions.2] {
             if let Err(error) = result
@@ -451,7 +479,7 @@ impl EmbeddedSpaceAdmin {
 
         // 6. Memory store checks (a transient error is returned, not turned into a false
         // corruption finding).
-        findings.extend(check_memory(&self.memory)?);
+        findings.extend(check_memory(&self.memory, &self.hooks)?);
 
         Ok(CheckReport { findings })
     }
@@ -543,7 +571,7 @@ impl StoreAdmin for EmbeddedSpaceAdmin {
         let _turn = crate::limit::enter(self.sqlite.pool().limit(), timeout)?;
         // Under the exclusive lock, so no writer can interrupt another erasure between this
         // roll-forward and the freeze mark (`#3935`).
-        self.memory.finish_interrupted_move_locked()?;
+        self.roll_forward_for_freeze()?;
         let space_dir = self.space_dir.clone();
         let store_path = space_store_path(&space_dir);
         let mem_path = space_dir.join(STORE_DIR).join(MEMORY_FILE);
