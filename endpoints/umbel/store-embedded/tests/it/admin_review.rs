@@ -781,6 +781,138 @@ fn retire_returns_busy_without_destroying_keys_when_external_handle_lock_is_held
     assert!(!space_dir.join("store/memory.keys").exists());
 }
 
+/// The environment variable that makes [`idle_child_entry`] the child of
+/// [`retire_deletes_the_files_while_another_process_keeps_the_space_open_and_idle`], naming the
+/// workspace root.
+const IDLE_CHILD_ROOT: &str = "UMBEL_ADMIN_REVIEW_IDLE_CHILD_ROOT";
+
+/// The child: opens the space, uses its documents, memory and key file so each keeps an idle
+/// connection, says so, and keeps the handle open, idle, until told to go or ten seconds pass.
+#[test]
+fn idle_child_entry() {
+    let Ok(root) = std::env::var(IDLE_CHILD_ROOT) else {
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    let backend = EmbeddedBackend::new(&root, opts());
+    let space_dir = backend.space_dir("main");
+    let space = backend.open_space("main").unwrap();
+    space
+        .documents
+        .put_document(
+            samples::document("notes/child", &["space"], "from the child", "tr-child"),
+            Expect::Any,
+        )
+        .unwrap();
+    space
+        .memory
+        .write(samples::memory_batch(
+            samples::MEMORY_AT,
+            vec![samples::memory_entry(
+                2,
+                "human:ada",
+                &["space"],
+                "Written by the child, which then stays idle",
+                "tr-child-memory",
+            )],
+        ))
+        .unwrap();
+    // The connections are kept: on Windows under a lease, `handle.lock` held shared, which a
+    // second handle of this process cannot take exclusively; elsewhere without one (#4520).
+    let probe = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(space_dir.join("handle.lock"))
+        .unwrap();
+    assert_eq!(
+        probe.try_lock().is_err(),
+        cfg!(windows),
+        "idle connections hold handle.lock shared on Windows only"
+    );
+    drop(probe);
+    std::fs::write(space_dir.join("child-idle.flag"), b"idle").unwrap();
+    let release = space_dir.join("child-release.flag");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !release.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(
+        release.exists(),
+        "the parent retired the space and released the child"
+    );
+    drop(space);
+}
+
+/// #3738 with #4520: another process that used the space and keeps it open, idle, holds its
+/// idle connections only under a lease that lapses, so a retire here still deletes the files on
+/// Windows, where an open connection would keep them.
+#[test]
+fn retire_deletes_the_files_while_another_process_keeps_the_space_open_and_idle() {
+    let dir = tempdir().unwrap();
+    let backend = EmbeddedBackend::new(dir.path(), opts());
+    let space_dir = backend.space_dir("main");
+    let space = backend.open_space("main").unwrap();
+    space
+        .documents
+        .put_document(
+            samples::document("notes/doc", &["space"], "text", "tr-1"),
+            Expect::Any,
+        )
+        .unwrap();
+    space
+        .memory
+        .write(samples::memory_batch(
+            samples::MEMORY_AT,
+            vec![samples::memory_entry(
+                1,
+                "human:ada",
+                &["space"],
+                "Written here before the child opens the space",
+                "tr-memory",
+            )],
+        ))
+        .unwrap();
+
+    // This process's idle connections are closed, so what the child finds held is its own.
+    umbel_store_embedded::close_idle_connections(&space_dir);
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "admin_review::idle_child_entry", "--nocapture"])
+        .env(IDLE_CHILD_ROOT, dir.path())
+        .spawn()
+        .unwrap();
+    let idle = space_dir.join("child-idle.flag");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !idle.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(idle.exists(), "the child opened and used the space");
+
+    let retired = space.admin.retire(RetiredMark {
+        move_id: "mv-idle-child".into(),
+        target_backend: "pg".into(),
+        retired_at: AT.into(),
+        completed: false,
+    });
+    std::fs::write(space_dir.join("child-release.flag"), b"go").unwrap();
+    let status = child.wait().unwrap();
+    retired.unwrap();
+    assert!(status.success(), "the child exits cleanly: {status}");
+    for file in [
+        "store/store.sqlite3",
+        "store/store.sqlite3-wal",
+        "store/memory.sqlite3",
+        "store/memory.sqlite3-wal",
+        "store/memory.keys",
+    ] {
+        assert!(!space_dir.join(file).exists(), "{file} is deleted");
+    }
+    let mf: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(space_dir.join("move.json")).unwrap()).unwrap();
+    assert_eq!(mf["state"], "retired");
+}
+
 #[test]
 fn document_write_waits_on_move_lock_and_fails_busy_during_exclusive_move() {
     let dir = tempdir().unwrap();

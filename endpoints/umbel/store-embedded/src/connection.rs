@@ -1,20 +1,19 @@
 //! Opening the database, its pragmas, its schema and a small pool of connections.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use umbel_store::StoreError;
 
 use crate::error::{Fail, map_sql};
+use crate::idle::Idle;
 use crate::schema::{
     CHANGE_PRINCIPAL_BACKFILL, CHANGE_PRINCIPAL_SCHEMA, CHARGES_BACKFILL, CHARGES_SCHEMA,
     HELD_SCHEMA, LANE_SCHEMA, POSTINGS_BACKFILL, POSTINGS_SCHEMA, SCHEMA, SCHEMA_VERSION,
 };
 
 /// How many idle connections the pool keeps.
-#[cfg(not(windows))]
 const MAX_IDLE: usize = 8;
 
 /// Backend settings from `[store]` in `umbel.toml`.
@@ -40,7 +39,8 @@ pub(crate) struct Pool {
     space_dir: PathBuf,
     path: PathBuf,
     timeout: Duration,
-    idle: Mutex<Vec<Connection>>,
+    /// Idle connections; on Windows, under a lease a step that deletes files closes (#4520).
+    idle: Idle<Connection>,
     /// Store identifier pinned when this pool opened so retained handles cannot write into a
     /// Space slug this pool serves (used for move-record authentication, `#265`).
     space: String,
@@ -119,7 +119,11 @@ impl Pool {
             std::fs::create_dir_all(parent)
                 .map_err(|e| StoreError::Io(format!("{}: {e}", parent.display())))?;
         }
-        let mut conn = connect(&path, timeout).map_err(StoreError::from)?;
+        // Its identity is the file this first connection opened (`crate::idle`).
+        let idle = Idle::for_file(&space_dir, crate::DATABASE_FILE, MAX_IDLE, timeout);
+        let mut conn = idle
+            .connect(&path, || connect(&path, timeout))
+            .map_err(StoreError::from)?;
         initialise(&mut conn, &space_dir, &path, space, timeout).map_err(StoreError::from)?;
         let post_ctx = crate::move_gate::GateContext::new(
             &space_dir,
@@ -128,7 +132,7 @@ impl Pool {
             limit.as_ref(),
             verifier.as_ref(),
         )
-        .with_store_conn(&conn);
+        .with_store_file(&conn, idle.file());
         let post_state = crate::move_gate::check_unlocked(&post_ctx, purpose)?;
         let bound_move_id = match post_state.space_binding() {
             crate::move_state::SpaceBinding::Bound { move_id, .. } => move_id,
@@ -136,16 +140,9 @@ impl Pool {
         };
         let bound_store_id = crate::move_state::read_store_id(&conn).map_err(StoreError::from)?;
         drop(turn);
+        // Kept under `move.lock`, which a lease needs (`crate::idle`).
+        idle.put(conn);
         drop(_move_lock);
-        // On Windows, SQLite opens database files without FILE_SHARE_DELETE, so an idle pooled
-        // connection would block retirement or rollback from unlinking the file.
-        #[cfg(not(windows))]
-        let idle = Mutex::new(vec![conn]);
-        #[cfg(windows)]
-        let idle = {
-            drop(conn);
-            Mutex::new(Vec::new())
-        };
         Ok(Self {
             space_dir,
             path,
@@ -189,9 +186,7 @@ impl Pool {
 
     /// Drop any cached idle connections (used before unlinking database files on retirement).
     pub(crate) fn close_idle(&self) {
-        if let Ok(mut idle) = self.idle.lock() {
-            idle.clear();
-        }
+        self.idle.clear();
     }
 
     /// If `store.sqlite3` has been unlinked (for example after retirement deleted `store/`),
@@ -237,7 +232,7 @@ impl Pool {
                 self.limit.as_ref(),
                 self.move_record_verifier.as_ref(),
             )
-            .with_store_conn(conn);
+            .with_store_file(conn, self.idle.file());
             crate::move_gate::check_unlocked(&ctx, purpose)?;
             work(conn)
         })
@@ -265,7 +260,7 @@ impl Pool {
                 self.limit.as_ref(),
                 self.move_record_verifier.as_ref(),
             )
-            .with_store_conn(conn);
+            .with_store_file(conn, self.idle.file());
             crate::move_gate::check_unlocked(&ctx, purpose)?;
             work(conn)
         })
@@ -285,7 +280,7 @@ impl Pool {
                 self.limit.as_ref(),
                 self.move_record_verifier.as_ref(),
             )
-            .with_store_conn(conn);
+            .with_store_file(conn, self.idle.file());
             crate::move_gate::check_unlocked(&ctx, crate::move_gate::GatePurpose::AdminOpen)?;
             Ok(())
         })
@@ -308,7 +303,7 @@ impl Pool {
                 self.limit.as_ref(),
                 self.move_record_verifier.as_ref(),
             )
-            .with_store_conn(conn);
+            .with_store_file(conn, self.idle.file());
             crate::move_gate::check_unlocked(&ctx, crate::move_gate::GatePurpose::AdminRead)?;
             work(conn)
         })
@@ -344,7 +339,7 @@ impl Pool {
                 self.limit.as_ref(),
                 self.move_record_verifier.as_ref(),
             )
-            .with_store_conn(&tx);
+            .with_store_file(&tx, self.idle.file());
             crate::move_gate::check_unlocked(&ctx, purpose)?;
             work(tx)
         })
@@ -358,18 +353,16 @@ impl Pool {
     ) -> Result<T, StoreError> {
         umbel_store::blocking::check()?;
         let _turn = crate::limit::enter(self.limit.as_ref(), self.timeout)?;
-        let pooled = self.idle.lock().ok().and_then(|mut idle| idle.pop());
-        let mut conn = match pooled {
+        let mut conn = match self.idle.take() {
             Some(conn) => conn,
-            None => connect(&self.path, self.timeout).map_err(StoreError::from)?,
+            None => self
+                .idle
+                .connect(&self.path, || connect(&self.path, self.timeout))
+                .map_err(StoreError::from)?,
         };
         let result = work(&mut conn);
-        #[cfg(not(windows))]
-        if result.is_ok()
-            && let Ok(mut idle) = self.idle.lock()
-            && idle.len() < MAX_IDLE
-        {
-            idle.push(conn);
+        if result.is_ok() {
+            self.idle.put(conn);
         }
         result.map_err(StoreError::from)
     }

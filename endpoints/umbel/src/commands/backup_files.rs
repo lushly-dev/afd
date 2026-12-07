@@ -385,6 +385,21 @@ fn stage_and_link(planned: &[Planned], state: &Path, staging: &Path) -> Result<u
 /// beside a restored database when it was opened, so the restore can be retried.
 #[cfg(feature = "store-embedded")]
 pub(super) fn undo(planned: &[Planned]) {
+    // A check that opened a restored space keeps idle connections to its databases, which on
+    // Windows would keep them from being removed (#4520): close this process's first.
+    let mut spaces: Vec<&Path> = planned
+        .iter()
+        .filter_map(|file| {
+            file.to
+                .ancestors()
+                .find(|dir| dir.parent().and_then(Path::file_name) == Some("spaces".as_ref()))
+        })
+        .collect();
+    spaces.sort();
+    spaces.dedup();
+    for space in spaces {
+        umbel_store_embedded::close_idle_connections(space);
+    }
     for file in planned {
         let _ = fs::remove_file(&file.to);
         if file.to.extension().is_some_and(|ext| ext == "sqlite3") {
@@ -453,5 +468,31 @@ mod tests {
         // A second restore over them is refused before anything is read.
         let error = place(&planned, &backup, &live, &staging).unwrap_err();
         assert_eq!(error.code, codes::STORE_RESTORE_NOT_EMPTY);
+    }
+
+    /// #4520: a restored space the restore's checks opened keeps an idle connection to its
+    /// database, which on Windows keeps the file; undo closes it, so a retry finds nothing there.
+    #[test]
+    fn undo_removes_a_restored_database_the_checks_left_open() {
+        use umbel_store::Backend as _;
+        let dir = tempfile::tempdir().unwrap();
+        let spaces = dir.path().join("state/spaces");
+        let backend = umbel_store_embedded::EmbeddedBackend::new(
+            &spaces,
+            umbel_store_embedded::StoreOptions::default(),
+        );
+        let space = backend.open_space("main").unwrap();
+        let database = backend.space_dir("main").join("store/store.sqlite3");
+        assert!(database.is_file());
+        let planned = [Planned {
+            name: "store.sqlite3".to_owned(),
+            from: dir.path().join("backup/store.sqlite3"),
+            to: database.clone(),
+            bytes: 0,
+            sha256: String::new(),
+        }];
+        undo(&planned);
+        assert!(!database.exists(), "undo left {}", database.display());
+        drop(space);
     }
 }

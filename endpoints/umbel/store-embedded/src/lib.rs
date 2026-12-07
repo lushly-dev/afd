@@ -35,6 +35,8 @@ mod files;
 #[cfg(feature = "store")]
 mod graph;
 #[cfg(feature = "store")]
+mod idle;
+#[cfg(feature = "store")]
 mod index;
 #[cfg(feature = "store")]
 mod inspect;
@@ -136,6 +138,15 @@ pub use move_target::{
 #[cfg(feature = "store")]
 pub fn new_keyfile_store_id() -> Result<String, StoreError> {
     move_state::random_hex_128()
+}
+
+/// Close this process's idle connections to the stores of the space at `space_dir`, so a caller
+/// that removes or replaces its files under the space's locks finds none of them open (on
+/// Windows an open connection keeps its file; #4520). Other processes' idle connections lapse
+/// on their own, and a step that takes `handle.lock` exclusively waits for them.
+#[cfg(feature = "store")]
+pub fn close_idle_connections(space_dir: &std::path::Path) {
+    idle::close_space(space_dir);
 }
 #[cfg(feature = "sqlite")]
 pub use migration_copy::{

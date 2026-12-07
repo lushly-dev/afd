@@ -1347,3 +1347,272 @@ fn a_meta_read_bounds_an_oversized_lock_timeout() {
     let read = read_db_meta_unlocked(dir.path(), MEMORY_FILE, Duration::MAX, read_store_id);
     assert_eq!(read.expect("reads"), Some(Some("s1".to_owned())));
 }
+
+/// A retained handle on a switched target whose `store.sqlite3` lost its `meta` table is retired,
+/// even though `move.json` still names its store: the identity check reads the database, never
+/// `move.json`, whichever connection it reads through (#4520).
+#[test]
+fn a_switched_target_without_its_meta_retires_a_retained_handle() {
+    use umbel_store::Expect;
+
+    const GOOD_MAC: &str = "hmac-sha256:meta-gone";
+    let verifier: crate::MoveRecordVerifier = std::sync::Arc::new(|_space, _sid, raw| {
+        let v: serde_json::Value =
+            serde_json::from_str(raw).map_err(|e| StoreError::Corrupt(e.to_string()))?;
+        if v.get("mac").and_then(serde_json::Value::as_str) == Some(GOOD_MAC) {
+            Ok(())
+        } else {
+            Err(StoreError::Corrupt("bad mac".to_owned()))
+        }
+    });
+    let opts = StoreOptions {
+        lock_timeout_ms: 500,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let backend = crate::EmbeddedBackend::new(dir.path(), opts)
+        .with_move_record_verifier(std::sync::Arc::clone(&verifier));
+    let sdir = backend.space_dir("main");
+    let mk_rec = |state: &str, sid: &str| {
+        serde_json::json!({
+            "version": 1,
+            "id": "mv-meta-gone",
+            "space": "main",
+            "from": { "backend": "pg1", "storeId": "pg-src" },
+            "to": { "backend": "embedded", "storeId": sid },
+            "state": state,
+            "frozenAt": "2026-12-07T00:00:00.000Z",
+            "mac": GOOD_MAC
+        })
+        .to_string()
+    };
+    let sid = crate::prepare_embedded_move_target_with(
+        &sdir,
+        "main",
+        "mv-meta-gone",
+        opts,
+        None,
+        Some(&verifier),
+        |sid| Ok(mk_rec("copying", sid)),
+    )
+    .unwrap();
+    for (from, to) in [("copying", "verified"), ("verified", "switched")] {
+        crate::transition_embedded_move_record_cas(
+            &sdir,
+            "main",
+            opts,
+            "mv-meta-gone",
+            &sid,
+            &[from],
+            &mk_rec(to, &sid),
+            None,
+            Some(&verifier),
+            |_| Ok(("mv-meta-gone".to_owned(), from.to_owned())),
+        )
+        .unwrap();
+    }
+    let retained = backend.open_space_for_move_admin(&sdir, "main").unwrap();
+    let write = |id: &str| {
+        let mut doc =
+            umbel_store::conformance::samples::document(id, &["space"], "A note", "d-meta-gone");
+        doc.space = "main".to_owned();
+        doc.envelope.space = "main".to_owned();
+        retained.handle.documents.put_document(doc, Expect::Any)
+    };
+    write("notes/before").expect("the retained handle writes while its meta stands");
+
+    let other = Connection::open(sdir.join(STORE_DIR).join(DATABASE_FILE)).unwrap();
+    other.execute_batch("DROP TABLE meta").unwrap();
+    drop(other);
+    let refused = write("notes/after");
+    assert!(
+        matches!(refused, Err(StoreError::Retired { .. })),
+        "a store without its meta must retire the retained handle: {refused:?}"
+    );
+}
+
+/// A read of `meta` by path borrows only a connection that waits as long as its caller would, so
+/// a short lock timeout holds beside a pool with a long one (#4520).
+#[test]
+fn a_borrowed_meta_read_keeps_the_callers_lock_timeout() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = dir.path().join(STORE_DIR);
+    std::fs::create_dir_all(&store).expect("store dir");
+    let path = store.join(MEMORY_FILE);
+    let holder = Connection::open(&path).expect("open");
+    holder
+        .execute_batch(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO meta (key, value) VALUES ('store_id', 's1');",
+        )
+        .expect("meta");
+    let idle = crate::idle::Idle::for_file(dir.path(), MEMORY_FILE, 2, Duration::from_secs(30));
+    let lender = idle
+        .connect(&path, || Connection::open(&path))
+        .expect("open");
+    crate::busy::set_busy_timeout(&lender, Duration::from_secs(30)).expect("timeout");
+    // A lender for the file at the path in every way but its timeout.
+    assert_eq!(
+        crate::idle::is_file_at(&path, idle.file()),
+        crate::idle::OPEN_FILES_STAY
+    );
+    idle.put(lender);
+    holder
+        .execute_batch("BEGIN EXCLUSIVE;")
+        .expect("hold the database lock");
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(3));
+        holder.execute_batch("COMMIT").expect("release");
+    });
+
+    let started = std::time::Instant::now();
+    let short = read_db_meta_unlocked(
+        dir.path(),
+        MEMORY_FILE,
+        Duration::from_millis(50),
+        read_store_id,
+    );
+    let waited = started.elapsed();
+    release.join().expect("holder thread");
+    assert!(matches!(short, Err(StoreError::Busy)), "{short:?}");
+    assert!(waited < Duration::from_secs(2), "waited {waited:?}");
+    drop(idle);
+}
+
+#[cfg(windows)]
+fn dir_link(to: &std::path::Path, at: &std::path::Path) -> std::io::Result<()> {
+    std::os::windows::fs::symlink_dir(to, at)
+}
+#[cfg(unix)]
+fn dir_link(to: &std::path::Path, at: &std::path::Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(to, at)
+}
+#[cfg(windows)]
+fn dir_unlink(at: &std::path::Path) -> std::io::Result<()> {
+    std::fs::remove_dir(at)
+}
+#[cfg(unix)]
+fn dir_unlink(at: &std::path::Path) -> std::io::Result<()> {
+    std::fs::remove_file(at)
+}
+
+/// How a space's path comes to name another store while a handle holds the first open (#4520).
+#[derive(Clone, Copy, Debug)]
+enum Swap {
+    /// `store/` is a link, pointed at another store.
+    StoreLink,
+    /// `store/` is a link, replaced by a plain directory holding another store.
+    StoreLinkForDirectory,
+    /// The space directory is a link, pointed at another space.
+    SpaceLink,
+}
+
+/// Whether a handle to a space opened through a link refuses its next document read (rule 2)
+/// and its next memory read (rule 3) once `swap` has made the path name another store's files;
+/// `None` where this account cannot make a link.
+fn refused_after(swap: Swap) -> Option<(bool, bool)> {
+    use umbel_store::Expect;
+    use umbel_store::conformance::samples;
+    use umbel_store::memory::{AsOf, ReadFlags};
+
+    let remember = |space: &crate::backend::EmbeddedSpace, text: &str| {
+        let entry = samples::memory_entry(1, "human:ada", &["space"], text, "tr-link");
+        let batch = samples::memory_batch(samples::MEMORY_AT, vec![entry]);
+        space
+            .handle
+            .memory
+            .write(batch)
+            .expect("the handle writes its memory");
+    };
+
+    let opts = StoreOptions {
+        lock_timeout_ms: 500,
+    };
+    let root = tempfile::tempdir().unwrap();
+    // Another store and memory, with their own ids, opened once and closed.
+    let other = crate::EmbeddedBackend::new(root.path().join("other"), opts);
+    let other_dir = other.space_dir("main");
+    let opened = other.open_space_concrete("main").unwrap();
+    remember(&opened, "Another memory");
+    drop(opened);
+    crate::idle::close_space(&other_dir);
+
+    let first = root.path().join("first");
+    std::fs::create_dir_all(&first).unwrap();
+    let backend = crate::EmbeddedBackend::new(root.path().join("spaces"), opts);
+    let sdir = backend.space_dir("main");
+    let store = sdir.join(STORE_DIR);
+    let link = if matches!(swap, Swap::SpaceLink) {
+        std::fs::create_dir_all(sdir.parent().unwrap()).unwrap();
+        sdir.clone()
+    } else {
+        std::fs::create_dir_all(&sdir).unwrap();
+        store.clone()
+    };
+    if dir_link(&first, &link).is_err() {
+        eprintln!("skipped: this account cannot make a directory link");
+        return None;
+    }
+    let space = backend.open_space_concrete("main").unwrap();
+    let mut doc =
+        umbel_store::conformance::samples::document("notes/before", &["space"], "A note", "d-link");
+    doc.space = "main".to_owned();
+    doc.envelope.space = "main".to_owned();
+    space
+        .handle
+        .documents
+        .put_document(doc, Expect::Any)
+        .expect("the handle writes through its own store");
+    remember(&space, "A memory");
+
+    dir_unlink(&link).unwrap();
+    match swap {
+        Swap::StoreLink => dir_link(&other_dir.join(STORE_DIR), &store).unwrap(),
+        Swap::StoreLinkForDirectory => {
+            std::fs::rename(other_dir.join(STORE_DIR), &store).unwrap();
+        }
+        Swap::SpaceLink => dir_link(&other_dir, &sdir).unwrap(),
+    }
+    let read = space
+        .handle
+        .documents
+        .get_document("notes/before", &umbel_store::ReaderFilter::derivation());
+    let reader = umbel_store::ReaderFilter::tokens(["space"]).unwrap();
+    let at = samples::MEMORY_AT;
+    let id = samples::memory_id(1);
+    let memory = space
+        .handle
+        .memory
+        .get(&id, AsOf::at(at), ReadFlags::at(at), &reader);
+    // Retired, or an error reading the other store by path: never served from the first.
+    eprintln!("{swap:?}: {read:?}; {memory:?}");
+    Some((read.is_err(), memory.is_err()))
+}
+
+/// A `store/` link pointed at another store while the first stays open: the handle is refused,
+/// not served from the first store (#4520).
+#[test]
+fn a_store_link_pointed_elsewhere_refuses_a_retained_handle() {
+    assert_eq!(
+        refused_after(Swap::StoreLink).unwrap_or((true, true)),
+        (true, true)
+    );
+}
+
+/// A `store/` link replaced by a plain directory holding another store: the path names another
+/// file, though no link is left on it to see (#4520).
+#[test]
+fn a_store_link_swapped_for_a_directory_refuses_a_retained_handle() {
+    assert_eq!(
+        refused_after(Swap::StoreLinkForDirectory).unwrap_or((true, true)),
+        (true, true)
+    );
+}
+
+/// A link above `store/`, at the space directory, pointed at another space (#4520).
+#[test]
+fn a_space_link_pointed_elsewhere_refuses_a_retained_handle() {
+    assert_eq!(
+        refused_after(Swap::SpaceLink).unwrap_or((true, true)),
+        (true, true)
+    );
+}

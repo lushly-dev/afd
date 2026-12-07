@@ -35,7 +35,8 @@ pub(crate) const FROZEN_FILE: &str = "frozen.json";
 /// NEVER unlinked while `space_dir` exists.
 pub(crate) const MOVE_LOCK_FILE: &str = "move.lock";
 /// Advisory lock file held shared by long-lived open handles that pin space files across calls
-/// (`EmbeddedSpaceSnapshot`, `CheckedWriterSession`), and acquired exclusively by retirement,
+/// (`EmbeddedSpaceSnapshot`, `CheckedWriterSession`, and on Windows a store's idle connections
+/// until they lapse, `crate::idle`), and acquired exclusively by retirement,
 /// roll-forward, and `prepare` Step 0 before unlinking files. NEVER unlinked while `space_dir`
 /// exists.
 pub(crate) const HANDLE_LOCK_FILE: &str = "handle.lock";
@@ -874,11 +875,30 @@ pub(crate) fn lock_handle_shared(
     })
 }
 
+/// Take a shared advisory lock on `<space_dir>/handle.lock` without waiting: `None` when another
+/// handle holds it exclusively. An idle connection set's lease (`crate::idle`).
+pub(crate) fn try_lock_handle_shared(
+    space_dir: &Path,
+) -> Result<Option<SpaceHandleLock>, StoreError> {
+    let file = open_lock_file(space_dir, HANDLE_LOCK_FILE)?;
+    match file.try_lock_shared() {
+        Ok(()) => Ok(Some(SpaceHandleLock { _file: file })),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(error)) => {
+            Err(StoreError::Io(format!("{HANDLE_LOCK_FILE}: {error}")))
+        }
+    }
+}
+
 /// Acquire an exclusive advisory lock on `<space_dir>/handle.lock`, or `Busy` after `timeout`.
+///
+/// This process's idle connections under `space_dir` are closed first, so their leases do not
+/// stand in the way; another process's lapse within [`crate::idle::IDLE_FOR`] (#4520).
 pub(crate) fn lock_handle_exclusive(
     space_dir: &Path,
     timeout: Duration,
 ) -> Result<SpaceHandleLock, StoreError> {
+    crate::idle::close_space(space_dir);
     Ok(SpaceHandleLock {
         _file: lock_file_within(space_dir, HANDLE_LOCK_FILE, timeout, true)?,
     })
@@ -927,10 +947,26 @@ pub(crate) fn read_db_meta_unlocked<T>(
     if !crate::admin::is_file_checked(&db)? {
         return Ok(None);
     }
+    // Where an open file stays at its path, an idle connection to it is the file at this path
+    // (`crate::idle`), and borrowing one saves opening one on every operation (#4520).
+    let read = match crate::idle::with_idle_connection(space_dir, db_file, timeout, |conn| {
+        read_meta_on(conn, read)
+    }) {
+        Ok(answer) => return answer,
+        Err(unrun) => unrun,
+    };
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn =
         Connection::open_with_flags(&db, flags).map_err(|e| StoreError::from(Fail::Sql(e)))?;
     crate::busy::set_busy_timeout(&conn, timeout).map_err(|e| StoreError::from(Fail::Sql(e)))?;
+    read(&conn)
+}
+
+/// `read` of `conn`'s `meta`, or `None` when it has no `meta` table.
+fn read_meta_on<T>(
+    conn: &Connection,
+    read: impl FnOnce(&Connection) -> Result<T, Fail>,
+) -> Result<Option<T>, StoreError> {
     let has_meta: bool = conn
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta')",
@@ -941,8 +977,8 @@ pub(crate) fn read_db_meta_unlocked<T>(
     if !has_meta {
         return Ok(None);
     }
-    check_no_legacy_meta_keys(&conn).map_err(StoreError::from)?;
-    read(&conn).map(Some).map_err(StoreError::from)
+    check_no_legacy_meta_keys(conn).map_err(StoreError::from)?;
+    read(conn).map(Some).map_err(StoreError::from)
 }
 
 /// Open-time space incarnation binding captured by `SqliteStore`, `SqliteMemoryStore`, and
@@ -1089,7 +1125,7 @@ type SpaceHandleMap = HashMap<PathBuf, Vec<RegisteredHandle>>;
 
 static SPACE_HANDLES: OnceLock<Mutex<SpaceHandleMap>> = OnceLock::new();
 
-fn space_handle_key(space_dir: &Path) -> PathBuf {
+pub(crate) fn space_handle_key(space_dir: &Path) -> PathBuf {
     fs::canonicalize(space_dir).unwrap_or_else(|_| space_dir.to_path_buf())
 }
 
@@ -1160,8 +1196,9 @@ fn has_live_matching(space_dir: &Path, pred: impl Fn(&RegisteredHandle) -> bool)
         .any(|entry| pred(entry) && entry.handle.upgrade().is_some_and(|h| h.is_active()))
 }
 
-/// Release every registered same-process handle for `space_dir`.
+/// Release every registered same-process handle for `space_dir`, and its idle connections.
 pub(crate) fn close_space_handles(space_dir: &Path) {
+    crate::idle::close_space(space_dir);
     let key = space_handle_key(space_dir);
     let handles: Vec<Arc<dyn CloseHandle>> = {
         let map = SPACE_HANDLES.get_or_init(|| Mutex::new(HashMap::new()));

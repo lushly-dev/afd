@@ -28,10 +28,11 @@ use umbel_store::{RetiredMark, StoreError};
 
 use crate::admin::{is_file_checked, retire_dir_resume_locked, symlink_exists_checked};
 use crate::archive::checks::cleanup_interrupted_import_locked;
+use crate::idle::FileId;
 use crate::move_state::{
-    MoveFile, MoveFileState, SpaceBinding, check_no_legacy_meta_keys, ensure_move_file_durable,
-    frozen_path, lock_existing_move_lock_shared, lock_space_exclusive, read_db_meta_unlocked,
-    read_meta_frozen, read_meta_import_in_progress, read_move_file, read_store_id,
+    MoveFile, MoveFileState, SpaceBinding, ensure_move_file_durable, frozen_path,
+    lock_existing_move_lock_shared, lock_space_exclusive, read_db_meta_unlocked, read_move_file,
+    read_store_id,
 };
 use crate::{
     ConnectionLimit, DATABASE_FILE, KEYS_FILE, MEMORY_FILE, MoveRecordVerifier, STORE_DIR,
@@ -233,6 +234,9 @@ pub(crate) struct GateContext<'a> {
     pub(crate) verifier: Option<&'a MoveRecordVerifier>,
     pub(crate) store_conn: Option<&'a Connection>,
     pub(crate) mem_conn: Option<&'a Connection>,
+    /// The file `store_conn` and `mem_conn` opened, when it is known ([`crate::idle::Idle::file`]).
+    pub(crate) store_file: Option<FileId>,
+    pub(crate) mem_file: Option<FileId>,
     pub(crate) side_effect_free: bool,
 }
 
@@ -253,6 +257,8 @@ impl<'a> GateContext<'a> {
             verifier,
             store_conn: None,
             mem_conn: None,
+            store_file: None,
+            mem_file: None,
             side_effect_free: false,
         }
     }
@@ -267,6 +273,20 @@ impl<'a> GateContext<'a> {
     pub(crate) fn with_mem_conn(mut self, conn: &'a Connection) -> Self {
         self.mem_conn = Some(conn);
         self
+    }
+
+    /// `conn` as the gate's store connection, to the file `file` (its pool's identity).
+    #[must_use]
+    pub(crate) fn with_store_file(mut self, conn: &'a Connection, file: Option<FileId>) -> Self {
+        self.store_file = file;
+        self.with_store_conn(conn)
+    }
+
+    /// `conn` as the gate's memory connection, to the file `file` (its pool's identity).
+    #[must_use]
+    pub(crate) fn with_mem_file(mut self, conn: &'a Connection, file: Option<FileId>) -> Self {
+        self.mem_file = file;
+        self.with_mem_conn(conn)
     }
 
     #[must_use]
@@ -792,53 +812,6 @@ pub(crate) fn sync_copying_memory_store_id(
     )
 }
 
-struct DbMetaSnapshot {
-    store_id: Option<String>,
-    frozen: bool,
-    import_in_progress: bool,
-}
-
-fn read_conn_meta_snapshot(conn: &Connection) -> Result<Option<DbMetaSnapshot>, StoreError> {
-    let has_meta: bool = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta')",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|e| StoreError::from(crate::error::Fail::Sql(e)))?;
-    if !has_meta {
-        return Ok(None);
-    }
-    check_no_legacy_meta_keys(conn).map_err(StoreError::from)?;
-    let store_id = read_store_id(conn).map_err(StoreError::from)?;
-    let frozen = read_meta_frozen(conn).map_err(StoreError::from)?.is_some();
-    let import_in_progress = read_meta_import_in_progress(conn)
-        .map_err(StoreError::from)?
-        .is_some();
-    Ok(Some(DbMetaSnapshot {
-        store_id,
-        frozen,
-        import_in_progress,
-    }))
-}
-
-/// `meta` of `db_file` (`store.sqlite3` or `memory.sqlite3`) by path; only the store has an
-/// import marker.
-fn read_path_meta_snapshot(
-    space_dir: &Path,
-    db_file: &str,
-    timeout: Duration,
-) -> Result<Option<DbMetaSnapshot>, StoreError> {
-    read_db_meta_unlocked(space_dir, db_file, timeout, |conn| {
-        Ok(DbMetaSnapshot {
-            store_id: read_store_id(conn)?,
-            frozen: read_meta_frozen(conn)?.is_some(),
-            import_in_progress: db_file == DATABASE_FILE
-                && read_meta_import_in_progress(conn)?.is_some(),
-        })
-    })
-}
-
 /// Observe and cryptographically authenticate a space's complete durable move state.
 ///
 /// Caller must hold `move.lock` (shared or exclusive), OR set `ctx.side_effect_free = true` (used
@@ -1092,17 +1065,13 @@ pub(crate) fn verify_handle_binding(
     }
 
     // Rule 2: established `store_db_id` must match the on-disk `store.sqlite3` (never disappear
-    // or swap).
+    // or swap). Rules 2 and 3 read the file at the path through the operation's own connection
+    // where it is that file, and by path otherwise (`on_disk_id`).
     if let Some(expected_store) = bound_store_id {
         if !ctx.side_effect_free {
-            let on_disk_store = if ctx.store_conn.is_none() {
-                observed_store_id.map(str::to_owned)
-            } else {
-                // Re-check on-disk path when caller passed its own open connection so a handle
-                // holding an unlinked Unix inode after Step 0 / replacement cannot pass.
-                let _turn = crate::limit::enter(ctx.limit, ctx.timeout)?;
-                read_path_meta_snapshot(ctx.space_dir, DATABASE_FILE, ctx.timeout)?
-                    .and_then(|s| s.store_id)
+            let on_disk_store = match ctx.store_conn {
+                None => observed_store_id.map(str::to_owned),
+                conn => on_disk_id(ctx, DATABASE_FILE, conn, ctx.store_file)?,
             };
             if on_disk_store.as_deref() != Some(expected_store) {
                 return Err(StoreError::Retired { to: None });
@@ -1121,10 +1090,9 @@ pub(crate) fn verify_handle_binding(
     // first-provision adoption.
     if !doc_only && let Some(expected_mem) = bound_mem_id {
         if !ctx.side_effect_free {
-            let _turn = crate::limit::enter(ctx.limit, ctx.timeout)?;
-            let on_disk_mem = read_path_meta_snapshot(ctx.space_dir, MEMORY_FILE, ctx.timeout)?
-                .and_then(|s| s.store_id);
-            if on_disk_mem.as_deref() != Some(expected_mem) {
+            if on_disk_id(ctx, MEMORY_FILE, ctx.mem_conn, ctx.mem_file)?.as_deref()
+                != Some(expected_mem)
+            {
                 return Err(StoreError::Retired { to: None });
             }
         } else if !is_file_checked(&ctx.space_dir.join(STORE_DIR).join(MEMORY_FILE))? {
@@ -1489,6 +1457,10 @@ pub(crate) fn refuse_if_transitioning_move_file(space_dir: &Path) -> Result<(), 
     }
     Ok(())
 }
+
+#[path = "move_gate_meta.rs"]
+mod meta;
+use meta::{on_disk_id, read_conn_meta_snapshot, read_path_meta_snapshot};
 
 #[cfg(test)]
 #[path = "move_gate_tests.rs"]

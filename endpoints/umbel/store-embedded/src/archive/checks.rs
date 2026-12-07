@@ -350,6 +350,8 @@ pub(crate) fn cleanup_interrupted_import_locked(
     if let Some(mem) = memory {
         mem.reset_cached_locked()?;
     }
+    // This process's idle connections to the files about to be removed (`crate::idle`).
+    crate::idle::close_space(space_dir);
     if mark.created_keys {
         remove_keys_files(&store_dir, timeout)?;
     }
