@@ -52,10 +52,26 @@ export const STATE_SUGGESTIONS: Record<StateCode, string> = {
 		"Emit nothing from the host when a script assigns the property; a lifecycle entry emits only its one echo. Announce a person's change from the person's path, not the property's change callback.",
 };
 
-/** Whether the manifest gives a tag a property or event that asks it to declare its state. */
-export function needsStateDeclaration(schema: ComponentSchema): boolean {
+/**
+ * The names of a schema's public properties: its properties less the manifest's protected fields,
+ * which the schema keeps for other channels but no page script can set.
+ */
+export function publicProperties(
+	schema: ComponentSchema,
+	protectedFields: readonly string[] = []
+): string[] {
+	return schema.properties
+		.map((item) => item.name)
+		.filter((name) => !protectedFields.includes(name));
+}
+
+/** Whether the manifest gives a tag a public property or event that asks it to declare its state. */
+export function needsStateDeclaration(
+	schema: ComponentSchema,
+	protectedFields: readonly string[] = []
+): boolean {
 	return (
-		schema.properties.some((item) => STATE_PROPERTY_NAMES.includes(item.name)) ||
+		publicProperties(schema, protectedFields).some((name) => STATE_PROPERTY_NAMES.includes(name)) ||
 		schema.events.some((item) => STATE_EVENT_NAMES.includes(item.name))
 	);
 }
@@ -129,11 +145,12 @@ export function checkComponentState(
 	schema: ComponentSchema,
 	guide: GuideComponent | undefined,
 	cases: readonly StateCase[],
-	where: { file?: string }
+	where: { file?: string },
+	protectedFields: readonly string[] = []
 ): Finding[] {
 	const component = schema.tag;
 	if (!guide?.state && guide?.stateless === undefined) {
-		if (!needsStateDeclaration(schema)) return [];
+		if (!needsStateDeclaration(schema, protectedFields)) return [];
 		return [
 			{
 				code: 'MISSING_STATE_DECLARATION',

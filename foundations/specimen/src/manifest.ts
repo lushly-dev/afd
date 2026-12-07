@@ -140,6 +140,32 @@ export function readManifest(value: unknown): Map<string, ComponentSchema> {
 }
 
 /**
+ * Each tag's protected instance fields, which `readManifest` keeps among a schema's properties but
+ * a page's script cannot set: the state checks leave them out.
+ */
+export function readManifestProtectedFields(value: unknown): Map<string, string[]> {
+	const manifest = value as Manifest;
+	const fields = new Map<string, string[]>();
+	for (const module of manifest?.modules ?? [])
+		for (const declaration of module.declarations ?? []) {
+			if (!declaration.tagName) continue;
+			fields.set(
+				declaration.tagName,
+				(declaration.members ?? [])
+					.filter(
+						(member) =>
+							member.kind === 'field' &&
+							member.name &&
+							!member.static &&
+							member.privacy === 'protected'
+					)
+					.map((member) => member.name as string)
+			);
+		}
+	return fields;
+}
+
+/**
  * Each tag's public instance methods, as the manifest lists them: what a guide's `personMethods`
  * may name. Kept apart from the schema, which describes what a capture can observe.
  */

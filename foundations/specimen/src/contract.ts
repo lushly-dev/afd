@@ -3,6 +3,7 @@ import { isAbsolute, join, relative as relativePath, resolve, sep } from 'node:p
 import { performance } from 'node:perf_hooks';
 import type { LoadedConfig } from './config.js';
 import { retryTransientInspect } from './coverage-run.js';
+import { GUIDE_SUGGESTIONS, stateMemberProblems } from './guides.js';
 import type { ComponentSchema } from './plugin.js';
 import {
 	checkComponentState,
@@ -213,7 +214,8 @@ export async function runContract(
 			schema,
 			guideOf.get(schema.tag),
 			stateCases,
-			where
+			where,
+			config.protectedFields?.[schema.tag]
 		))
 			findings.push({
 				code,
@@ -225,6 +227,53 @@ export async function runContract(
 
 	const inspectWithRetry = (id: string): Promise<InspectResult> =>
 		retryTransientInspect(() => inspect(id, request.timeoutMs));
+
+	/**
+	 * A guide's state members that loading deferred, because a plugin's schema source could add
+	 * them in the page, settled against the schema the page reports for the tag. What is still
+	 * missing is a guide problem, an error at any severity (state-contract spec, section 3); with no
+	 * story of the tag to ask, the manifest's schema is all there is.
+	 */
+	const settleState = async (schema: ComponentSchema, cases: Ran[]) => {
+		const guide = guideOf.get(schema.tag);
+		if (
+			!guide?.state ||
+			!guides?.problems.some(
+				(problem) =>
+					problem.severity === 'deferred' &&
+					problem.file === guide.file &&
+					problem.field?.startsWith('state[')
+			)
+		)
+			return;
+		let page: ComponentSchema | undefined;
+		for (const { entry } of cases) {
+			const inspected = await inspectWithRetry(entry.id);
+			if (inspected.component === schema.tag && inspected.schema) {
+				page = inspected.schema;
+				break;
+			}
+		}
+		const where = page ? 'in the page either' : 'and no story of the tag reports its page schema';
+		const suggestion = page
+			? GUIDE_SUGGESTIONS.GUIDE_UNKNOWN_MEMBER
+			: `${GUIDE_SUGGESTIONS.GUIDE_UNKNOWN_MEMBER} If a plugin adds it, give a story of the tag \`component: '${schema.tag}'\` so the page reports its schema.`;
+		for (const problem of stateMemberProblems(
+			guide,
+			page ?? schema,
+			[],
+			config.protectedFields?.[schema.tag]
+		))
+			if (problem.kind === 'member')
+				findings.push({
+					code: 'GUIDE_UNKNOWN_MEMBER',
+					severity: 'error',
+					message: `${problem.message} ${where} (${problem.field}).`,
+					suggestion,
+					component: schema.tag,
+					file: guide.file,
+				});
+	};
 
 	// The preview's own policy, not any story's: what a story that says nothing inherits.
 	const first = entries[0];
@@ -248,7 +297,10 @@ export async function runContract(
 		const file = storyFileOf(schema);
 		// A tag with no module has no story file to scope its plays, and still owes its state.
 		if (!file) {
-			if (guides) checkState(schema, [], {});
+			if (guides) {
+				checkState(schema, [], {});
+				await settleState(schema, []);
+			}
 			continue;
 		}
 		const component = schema.tag;
@@ -257,12 +309,18 @@ export async function runContract(
 				component,
 				file: relative(file),
 			});
-			if (guides) checkState(schema, [], { file: relative(file) });
+			if (guides) {
+				checkState(schema, [], { file: relative(file) });
+				await settleState(schema, []);
+			}
 			continue;
 		}
 		const cases = byFile.get(file) ?? [];
 		const where = { component, file: relative(file) };
-		if (guides) checkState(schema, cases, { file: relative(file) });
+		if (guides) {
+			checkState(schema, cases, { file: relative(file) });
+			await settleState(schema, cases);
+		}
 		if (
 			!cases.length &&
 			!config.entries.some((entry) => resolve(config.root, entry.module) === file)

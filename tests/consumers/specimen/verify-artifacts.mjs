@@ -411,7 +411,11 @@ for (const runtimeIsolation of ['in-process', 'process']) {
 		const entries = bench.list();
 		assert(entries.length > 0);
 		const first = entries[0];
-		const capture = await bench.render({ id: first.id });
+		// The first render starts the browser, which the Intel macOS runner has taken past the
+		// 10-second default (#4297); this check is of the packages, not their speed.
+		const started = performance.now();
+		const capture = await bench.render({ id: first.id, timeoutMs: 60_000 });
+		console.log(runtimeIsolation + ': first render in ' + Math.round(performance.now() - started) + ' ms');
 		assert(observationSchema.safeParse(capture).success);
 		const reused = await bench.render({ id: first.id });
 		assert(observationSchema.safeParse(reused).success);

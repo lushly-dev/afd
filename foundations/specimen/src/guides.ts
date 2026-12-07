@@ -4,6 +4,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { GuideComponent, GuideRules } from './guide-schema.js';
 import { runGuideSource } from './guide-source.js';
 import type { ComponentSchema } from './plugin.js';
+import { publicProperties } from './state-contract.js';
 import { sameFile } from './stories.js';
 import type { ValidationIssue, ValidationReport, ValidationTarget } from './types.js';
 
@@ -49,7 +50,7 @@ export interface LoadedGuides {
 	problems: GuideProblem[];
 }
 
-const SUGGESTIONS: Record<GuideProblemCode, string> = {
+export const GUIDE_SUGGESTIONS: Record<GuideProblemCode, string> = {
 	GUIDE_PATTERN_INVALID:
 		'Write the pattern inside the root using only `*`, a whole-segment `**`, `?` and `{a,b}` within one path segment.',
 	GUIDE_NO_FILES: 'Check the pattern in the `guides` key, or remove it.',
@@ -212,7 +213,8 @@ function checkGuides(
 	guides: LoadedGuides,
 	schemas: Record<string, ComponentSchema>,
 	pluginsMayAdd: boolean,
-	methods: Record<string, string[]>
+	methods: Record<string, string[]>,
+	protectedFields: Record<string, string[]>
 ): void {
 	const report = (code: GuideProblemCode, message: string, file: string, field: string) =>
 		guides.problems.push({ severity: 'error', code, message, file, field });
@@ -264,9 +266,14 @@ function checkGuides(
 					});
 			});
 		if (schema)
-			checkState(guide, schema, methods[tag] ?? [], unknownMember, (message, file, field) =>
-				report('GUIDE_UNKNOWN_MEMBER', message, file, field)
-			);
+			for (const { kind, message, field } of stateMemberProblems(
+				guide,
+				schema,
+				methods[tag] ?? [],
+				protectedFields[tag]
+			))
+				if (kind === 'final') report('GUIDE_UNKNOWN_MEMBER', message, file, field);
+				else unknownMember(message, file, field);
 	}
 	const attributes = new Set(Object.values(schemas).flatMap(attributeNames));
 	for (const rule of guides.rules) {
@@ -292,28 +299,50 @@ function checkGuides(
 	}
 }
 
+/** A member a `state` declaration names that the schema or the manifest's methods lack. */
+export interface StateMemberProblem {
+	/**
+	 * `member`: a plugin's schema source could add it in the page. `final`: no plugin can settle
+	 * it, a method (only the manifest lists them) or a field the manifest says is protected.
+	 */
+	kind: 'member' | 'final';
+	message: string;
+	/** Where in the guide file, such as `state[0].event`. */
+	field: string;
+}
+
 /**
- * A `state` declaration against the manifest: each `property`, and each of a `control` entry's
+ * A `state` declaration against a schema: each `property`, and each of a `control` entry's
  * `*Property` names and its `label.property`, a public property, each `event` and `also` an
  * event, and each of `personMethods` a public method of the tag. A plugin can add properties and
  * events, which defers those, but never methods, which only the manifest lists. Controls' binder
  * refuses a contract that names a property the element lacks, so the names are checked here.
+ * Protected fields stay among a schema's properties for other channels, and are not public here;
+ * no plugin can make one public, so naming one is never deferred.
  */
-function checkState(
-	guide: LoadedComponentGuide,
+export function stateMemberProblems(
+	guide: GuideComponent,
 	schema: ComponentSchema,
 	methods: readonly string[],
-	unknown: (message: string, file: string, field: string) => void,
-	unknownMethod: (message: string, file: string, field: string) => void
-): void {
-	const { file, tag } = guide;
-	const properties = new Set(schema.properties.map((item) => item.name));
+	protectedFields: readonly string[] = []
+): StateMemberProblem[] {
+	const { tag } = guide;
+	const problems: StateMemberProblem[] = [];
+	const unknown = (message: string, field: string) =>
+		problems.push({ kind: 'member', message, field });
+	const properties = new Set(publicProperties(schema, protectedFields));
+	/** A property the tag lacks, final when the manifest names it protected. */
+	const unknownProperty = (name: string, field: string) =>
+		problems.push({
+			kind: protectedFields.includes(name) ? 'final' : 'member',
+			message: `'${tag}' has no public property '${name}'`,
+			field,
+		});
 	const events = new Set(schema.events.map((item) => item.name));
 	const publicMethods = new Set(methods);
 	guide.state?.forEach((entry, index) => {
 		const at = `state[${index}]`;
-		if (!properties.has(entry.property))
-			unknown(`'${tag}' has no public property '${entry.property}'`, file, `${at}.property`);
+		if (!properties.has(entry.property)) unknownProperty(entry.property, `${at}.property`);
 		if (entry.binds === 'control') {
 			const named: [string, unknown][] = Object.entries(entry).filter(
 				([key]) => key.endsWith('Property') && key !== 'property'
@@ -324,23 +353,23 @@ function checkState(
 				named.push(['choices.property', entry.choices.property]);
 			for (const [key, name] of named)
 				if (typeof name === 'string' && !properties.has(name))
-					unknown(`'${tag}' has no public property '${name}'`, file, `${at}.${key}`);
+					unknownProperty(name, `${at}.${key}`);
 		}
-		if (!events.has(entry.event))
-			unknown(`'${tag}' has no event '${entry.event}'`, file, `${at}.event`);
+		if (!events.has(entry.event)) unknown(`'${tag}' has no event '${entry.event}'`, `${at}.event`);
 		entry.also?.forEach((event, position) => {
 			if (!events.has(event))
-				unknown(`'${tag}' has no event '${event}'`, file, `${at}.also[${position}]`);
+				unknown(`'${tag}' has no event '${event}'`, `${at}.also[${position}]`);
 		});
 		entry.personMethods?.forEach((method, position) => {
 			if (!publicMethods.has(method))
-				unknownMethod(
-					`'${tag}' has no public method '${method}'`,
-					file,
-					`${at}.personMethods[${position}]`
-				);
+				problems.push({
+					kind: 'final',
+					message: `'${tag}' has no public method '${method}'`,
+					field: `${at}.personMethods[${position}]`,
+				});
 		});
 	});
+	return problems;
 }
 
 type GuideMarkers = { TEXT_TOO_LONG: string; TEXT_INVALID: string };
@@ -373,7 +402,8 @@ export async function loadGuides(
 	schemas: Record<string, ComponentSchema>,
 	pluginsMayAdd: boolean,
 	sources: readonly string[] = [],
-	methods: Record<string, string[]> = {}
+	methods: Record<string, string[]> = {},
+	protectedFields: Record<string, string[]> = {}
 ): Promise<LoadedGuides> {
 	// Dynamic: a project with no guides never loads Zod.
 	const { guideComponentSchema, guideRulesSchema, guideMarkers } = await import(
@@ -444,7 +474,7 @@ export async function loadGuides(
 		}
 		guides.rules.push(...result.data.rules.map((rule, index) => ({ ...rule, file, index })));
 	}
-	checkGuides(guides, schemas, pluginsMayAdd, methods);
+	checkGuides(guides, schemas, pluginsMayAdd, methods, protectedFields);
 	return guides;
 }
 
@@ -464,7 +494,7 @@ export function withGuides(
 			severity,
 			code,
 			message,
-			suggestion: SUGGESTIONS[code],
+			suggestion: GUIDE_SUGGESTIONS[code],
 			...(file === undefined ? {} : { importPath: file }),
 			...(field === undefined ? {} : { field }),
 		}));

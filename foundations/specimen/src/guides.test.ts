@@ -660,6 +660,42 @@ describe('guide state declarations', () => {
 		]);
 	});
 
+	it('refuses a protected field as a state property', async () => {
+		const root = await mkdtemp(join(tmpdir(), 'specimen-state-guides-'));
+		projects.push(root);
+		await cp(stateFixture, root, { recursive: true });
+		const manifestFile = join(root, 'custom-elements.json');
+		const manifest = JSON.parse(await readFile(manifestFile, 'utf8'));
+		const good = manifest.modules
+			.flatMap((module: { declarations: { tagName?: string }[] }) => module.declarations)
+			.find((declaration: { tagName?: string }) => declaration.tagName === 's-good');
+		good.members.push({ kind: 'field', name: 'shown', privacy: 'protected' });
+		await writeFile(manifestFile, JSON.stringify(manifest));
+		const path = join(root, 'src', 's-good.guide.json');
+		const guide = JSON.parse(await readFile(path, 'utf8'));
+		guide.state[0].property = 'shown';
+		await writeFile(path, JSON.stringify(guide));
+		const configFile = join(root, guidesOnly);
+		const { guides, schemas } = await loadConfig({ root, configFile });
+		expect(guides?.problems.map(({ code, field, message }) => ({ code, field, message }))).toEqual([
+			{
+				code: 'GUIDE_UNKNOWN_MEMBER',
+				field: 'state[0].property',
+				message: "'s-good' has no public property 'shown'",
+			},
+		]);
+		// Other channels still read it.
+		expect(schemas['s-good']?.properties.map((item) => item.name)).toContain('shown');
+		// No plugin can make a protected field public, so it is an error even where one is configured.
+		await writeFile(join(root, 'plugin.js'), 'export default {};');
+		const config = JSON.parse(await readFile(configFile, 'utf8'));
+		await writeFile(configFile, JSON.stringify({ ...config, plugins: ['./plugin.js'] }));
+		const withPlugin = await loadConfig({ root, configFile });
+		expect(withPlugin.guides?.problems.map(({ severity, field }) => ({ severity, field }))).toEqual(
+			[{ severity: 'error', field: 'state[0].property' }]
+		);
+	});
+
 	it.each([
 		[
 			'the same property twice',

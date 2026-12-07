@@ -511,8 +511,10 @@ function driveOf(path: string): string | undefined {
 }
 
 /**
- * Whether a segment of a Windows path ends in a dot or a space. Windows drops them when it opens
- * the file, so `.env.` reads `.env`, past a deny list that matches names.
+ * Whether a segment of a Windows path ends in a dot or a space. Windows' path handling drops them,
+ * so `.env.` would read `.env`, past a deny list that matches names. Node opens a file by its
+ * namespaced (`\\?\`) path, which keeps them, so on a real Windows machine such a name is missing and passes
+ * on (#4275); refusing it guards any reader that strips them.
  */
 function windowsAlias(file: string): boolean {
 	return file.split('/').some((segment) => /[. ]$/.test(segment));

@@ -293,7 +293,14 @@ A component guide (`<tag>.guide.json`) gains `state` or `stateless`, not both.
   an event, and each of `personMethods` a public method, of the tag in the manifest; a
   property appears once per component; a `control` entry of kind `choice` or `choices` names
   its `choices`; `lifecycle` and `reasons` appear together and only on a `view` entry. A
-  failure is a guide problem, as an unknown member is today. That a tag on the 47-tag list has
+  failure is a guide problem, as an unknown member is today. A protected field is not public,
+  though the manifest's schema keeps it among the properties other channels read, and naming
+  one is an error even with a plugin configured, since no plugin can make it public
+  ([#4328](https://github.com/lushly-dev/afd/issues/4328)). With a plugin configured, an
+  unknown property or event is deferred at load, since the plugin's schema source could add it
+  in the page; the contract run settles it against the schema a story of the tag reports there,
+  or the manifest's when no story does, and reports what is still missing as
+  `GUIDE_UNKNOWN_MEMBER`, an error. That a tag on the 47-tag list has
   `state` or `stateless` is checked by the contract instead, as `MISSING_STATE_DECLARATION`,
   at the rule set's severity: a load problem is always an error, and a tag can have no guide
   file.

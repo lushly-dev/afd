@@ -1,10 +1,19 @@
-import { describe, expect, it } from 'vitest';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { LoadedConfig } from './config.js';
 import { runContract } from './contract.js';
 import type { GuideComponent } from './guide-schema.js';
 import type { ComponentSchema } from './plugin.js';
 import { checkComponentState, needsStateDeclaration, stateWatch } from './state-contract.js';
-import type { StateEventRecord, StateRecord } from './types.js';
+import type {
+	ContractRun,
+	InspectResult,
+	StateEventRecord,
+	StateRecord,
+	StoryOutcome,
+} from './types.js';
 
 // The rules on recorded windows, with no browser: `state.test.ts` runs the same codes on real plays.
 const schema = (tag: string, events = ['change']): ComponentSchema => ({
@@ -91,6 +100,16 @@ describe('checkComponentState', () => {
 		expect(
 			needsStateDeclaration({ ...schema('x-event', ['expanded-change']), properties: [] })
 		).toBe(true);
+	});
+
+	it('does not count a protected field as a state property', () => {
+		const open = { ...schema('x-open', []), properties: [{ name: 'open' }] };
+		expect(needsStateDeclaration(open, ['open'])).toBe(false);
+		expect(checkComponentState(open, undefined, [], {}, ['open'])).toEqual([]);
+		// A protected field leaves a public event's ask in place.
+		expect(needsStateDeclaration({ ...open, events: [{ name: 'open-change' }] }, ['open'])).toBe(
+			true
+		);
 	});
 
 	it('wants a person window and a script window that change it, and a claim after the script', () => {
@@ -631,6 +650,156 @@ describe('runContract with guides', () => {
 			},
 			{}
 		);
+
+	describe('a state member a plugin could add', () => {
+		const guide = {
+			tag: 'x-field',
+			file: './src/x-field.guide.json',
+			state: [{ binds: 'view', property: 'from-plugin', event: 'change' }],
+		};
+		const deferred = {
+			severity: 'deferred',
+			code: 'GUIDE_UNKNOWN_MEMBER',
+			message: "'x-field' has no public property 'from-plugin'",
+			file: './src/x-field.guide.json',
+			field: 'state[0].property',
+		};
+		let project: string;
+		beforeAll(async () => {
+			project = await mkdtemp(join(tmpdir(), 'specimen-state-settle-'));
+			await mkdir(join(project, 'src'));
+			await writeFile(join(project, 'src', 'x-field.stories.ts'), 'export default {};');
+		});
+		afterAll(() => rm(project, { recursive: true, force: true }));
+
+		/** The contract on x-field's story file, with the page's schema for it from `page`. */
+		const settle = (
+			page: ComponentSchema | null,
+			declared: Record<string, unknown> = guide,
+			problems: Record<string, unknown>[] = [deferred]
+		) =>
+			runContract(
+				{
+					config: {
+						root: project,
+						manifestDirectory: project,
+						plugins: [join(project, 'plugin.js')],
+						config: { guides: ['src/*.guide.json'] },
+						entries: [
+							{
+								id: 'x-field--default',
+								module: './src/x-field.stories.ts',
+								exportName: 'Default',
+								title: 'X Field',
+								story: { name: 'Default', tags: ['autodocs'] },
+							},
+						],
+						schemas: { 'x-field': { ...schema('x-field'), module: 'src/x-field.ts' } },
+						guides: { files: [], components: [declared], rules: [], problems },
+					} as unknown as LoadedConfig,
+					prepare: async () => {},
+					inspect: async (id) =>
+						({
+							id,
+							component: 'x-field',
+							schema: page,
+							story: { parameters: {}, projectPolicy: 'error' },
+						}) as unknown as InspectResult,
+					runStory: async () => ({
+						outcome: {
+							status: 'passed',
+							play: 'ran',
+							failures: [],
+							a11y: { policy: 'error' },
+						} as unknown as StoryOutcome,
+						observation: null,
+					}),
+				},
+				{}
+			);
+		const unknown = (run: ContractRun) =>
+			run.findings.filter((finding) => finding.code === 'GUIDE_UNKNOWN_MEMBER');
+
+		it('is settled when the page has it', async () => {
+			const page = schema('x-field');
+			page.properties.push({ name: 'from-plugin' });
+			expect(unknown(await settle(page))).toEqual([]);
+		});
+
+		it('is an error when the page lacks it too', async () => {
+			const run = await settle(schema('x-field'));
+			expect(unknown(run)).toEqual([
+				{
+					code: 'GUIDE_UNKNOWN_MEMBER',
+					severity: 'error',
+					message:
+						"'x-field' has no public property 'from-plugin' in the page either (state[0].property).",
+					suggestion: expect.any(String),
+					component: 'x-field',
+					file: './src/x-field.guide.json',
+				},
+			]);
+			expect(run.valid).toBe(false);
+		});
+
+		it('settles a deferred event the same way', async () => {
+			const declared = {
+				...guide,
+				state: [{ binds: 'view', property: 'value', event: 'value-change' }],
+			};
+			const problem = {
+				...deferred,
+				message: "'x-field' has no event 'value-change'",
+				field: 'state[0].event',
+			};
+			const page = schema('x-field');
+			expect(unknown(await settle(page, declared, [problem]))).toHaveLength(1);
+			page.events.push({ name: 'value-change' });
+			expect(unknown(await settle(page, declared, [problem]))).toEqual([]);
+		});
+
+		it('is an error when no story reports the page schema', async () => {
+			expect(
+				unknown(await settle(null)).map(({ severity, message }) => ({ severity, message }))
+			).toEqual([
+				{
+					severity: 'error',
+					message:
+						"'x-field' has no public property 'from-plugin' and no story of the tag reports its page schema (state[0].property).",
+				},
+			]);
+		});
+	});
+
+	it("does not ask for a declaration when a tag's only state property is protected", async () => {
+		const open = { ...schema('x-open', []), properties: [{ name: 'open' }] };
+		const run = (protectedFields?: Record<string, string[]>) =>
+			runContract(
+				{
+					config: {
+						root: '/project',
+						manifestDirectory: '/project',
+						config: { guides: ['src/*.guide.json'] },
+						entries: [],
+						schemas: { 'x-open': open },
+						...(protectedFields ? { protectedFields } : {}),
+						guides: { files: [], components: [], rules: [], problems: [] },
+					} as unknown as LoadedConfig,
+					prepare: async () => {},
+					inspect: async () => {
+						throw new Error('No stories here.');
+					},
+					runStory: async () => {
+						throw new Error('No stories here.');
+					},
+				},
+				{}
+			);
+		expect((await run()).findings.map((finding) => finding.code)).toEqual([
+			'MISSING_STATE_DECLARATION',
+		]);
+		expect((await run({ 'x-open': ['open'] })).findings).toEqual([]);
+	});
 
 	it('leaves the state rules off for a project with guide sources and no guides key', async () => {
 		const run = await contractOf({ guideSources: ['rules.source.mjs'] });
