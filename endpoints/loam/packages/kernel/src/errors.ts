@@ -258,7 +258,11 @@ export type LoamKernelErrorCode =
 	| 'APP_PREVIEW_GRANT_REFUSED'
 	// Its step 8: versions, publish to self and usage (5.2, section 10, section 12).
 	| 'APP_VERSION_NOT_FOUND'
-	| 'APP_INSTANCE_NOT_FOUND';
+	| 'APP_INSTANCE_NOT_FOUND'
+	// Its step 10: export and import (section 11; D215's chunked import).
+	| 'APP_IMPORT_INVALID'
+	| 'APP_IMPORT_NOT_FOUND'
+	| 'APP_IMPORT_OUT_OF_ORDER';
 
 /**
  * In a failure's `details`: the page decided this and not a command, as an import or a frame's deadline

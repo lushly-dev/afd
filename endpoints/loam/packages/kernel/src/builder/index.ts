@@ -10,6 +10,17 @@ export {
 	createArtifactParts,
 } from './artifacts.js';
 export {
+	ARTIFACT_IMPORT_TABLE,
+	type ArtifactImportV1,
+	exportPackage,
+	IMPORT_ID_PATTERN,
+	IMPORT_TTL_MS,
+	isImportedPath,
+	MAX_OPEN_IMPORTS,
+	renameManifest,
+	renameManifestText,
+} from './export.js';
+export {
 	cloneKitElements,
 	DEFAULT_KIT_ELEMENTS,
 	type KitAllowListSource,

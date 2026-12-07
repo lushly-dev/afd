@@ -5,7 +5,8 @@
  * `app-check` (section 9; D213), whose rules, linker and Acorn load in a chunk of their own.
  *
  * Loaded dynamically from `late/index.ts` in its own chunk so first paint and `late` carry none
- * of the builder's definitions, redaction SHA-256, or default kit allow-list.
+ * of the builder's definitions, redaction SHA-256, or default kit allow-list. Step 10's `app-export` and imports are
+ * in `export.ts`, in the same chunk.
  */
 
 import type {
@@ -23,6 +24,7 @@ import { type KernelLimits, LIMIT_DEFAULTS, measureJson, utf8Bytes } from '../li
 import type { DocumentKit } from '../scope/command-kit.js';
 import type { ScopeRuntime } from '../scope/runtime.js';
 import type { AppSummary } from '../types.js';
+import { createExportCommands } from './export.js';
 import {
 	cloneKitElements,
 	DEFAULT_KIT_ELEMENTS,
@@ -286,6 +288,42 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 		},
 		endPreview: (artifact) => previews.endPreview(artifact),
 	});
+
+	/** Every instance and app id a new artifact may not take (5.3): another artifact's, and each loaded app's. */
+	const takenInstances = async (): Promise<Set<string>> => {
+		const taken = new Set<string>();
+		for (const row of await listWorkspaceArtifacts()) taken.add(row.instance);
+		for (const app of deps.summaries()) {
+			taken.add(app.instance);
+			taken.add(app.app);
+		}
+		for (const app of deps.apps().summaries()) {
+			taken.add(app.instance);
+			taken.add(app.app);
+		}
+		for (const app of scope.workspaceApps.all()) {
+			if (app.listed !== null) {
+				taken.add(app.id);
+				taken.add(app.app);
+			}
+		}
+		return taken;
+	};
+
+	// Step 10: `app-export`, `app-import`, `app-import-chunk` and `app-import-finish` (section 11, D215).
+	const exported = createExportCommands({
+		store,
+		scope,
+		workspace,
+		kit,
+		appCheck: deps.appCheck,
+		maxInputBytes,
+		serial,
+		owned,
+		takenInstances,
+		shownMetadata,
+		checkUnavailable: (cause) => checkUnavailable(cause),
+	});
 	// The versions installed for the shell's person, which the apps runtime loads with the deployment's (section 10).
 	scope.installed = () => published.installedFor(() => deps.person?.());
 
@@ -382,24 +420,7 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 				if ('refusal' in checked) return checked.refusal;
 				const { title } = checked;
 				const owner = kit.personOf(context);
-				const existing = await listWorkspaceArtifacts();
-				const taken = new Set<string>();
-				for (const row of existing) taken.add(row.instance);
-				for (const app of deps.summaries()) {
-					taken.add(app.instance);
-					taken.add(app.app);
-				}
-				for (const app of deps.apps().summaries()) {
-					taken.add(app.instance);
-					taken.add(app.app);
-				}
-				for (const app of scope.workspaceApps.all()) {
-					if (app.listed !== null) {
-						taken.add(app.id);
-						taken.add(app.app);
-					}
-				}
-				const instance = deriveInstanceId(title, taken);
+				const instance = deriveInstanceId(title, await takenInstances());
 				const nextRandom = () => context.random?.next() ?? Math.random();
 				let id = generateArtifactId(nextRandom);
 				while (await store.get<StoredAppArtifactV1>(ARTIFACT_TABLE, id)) {
@@ -1006,7 +1027,9 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 			return 'refusal' in checked ? checked.refusal : undefined;
 		}
 		return (
-			(await previews.preflight(name, input, context)) ?? published.preflight(name, input, context)
+			(await previews.preflight(name, input, context)) ??
+			(await published.preflight(name, input, context)) ??
+			exported.preflight(name, input, context)
 		);
 	};
 
@@ -1022,6 +1045,7 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 			appCheck,
 			...previews.commands,
 			...published.commands,
+			...exported.commands,
 		] as unknown as ZodCommandDefinition[],
 		redactResultData: redactBuilderResultData,
 		redactRecord: redactBuilderRecord,

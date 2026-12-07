@@ -191,4 +191,9 @@ export const SHELL_COMMAND_NAMES = [
 	'app-version-list',
 	'app-version-restore',
 	'app-usage-get',
+	// Its step 10 (section 11, D215): export to a package, and import from one, whole or in parts.
+	'app-export',
+	'app-import',
+	'app-import-chunk',
+	'app-import-finish',
 ] as const;

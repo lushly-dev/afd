@@ -151,6 +151,9 @@ function withoutUnsavedWarning(entry: JournalEntry): JournalEntry {
 	return { ...entry, result: kept.length > 0 ? { ...result, warnings: kept } : result };
 }
 
+/** The reads whose files the journal keeps as digests (D215): step 4's `app-draft-read` and step 10's `app-export`. */
+const DIGESTED_READS: ReadonlySet<string> = new Set(['app-draft-read', 'app-export']);
+
 export interface ReplayKernelOptions {
 	/** The environment of the fresh kernel. Default: one that matches no media query. */
 	environment?: KernelEnvironment;
@@ -186,6 +189,11 @@ export interface ReplayKernelOptions {
 	 * `RECORDED_TAINT` (#3581).
 	 */
 	copilot?: CopilotOptionsV1;
+	/**
+	 * The recording kernel's check (phase 7's D213), so `app-check` and step 10's imports, which read a manifest with
+	 * it, run again as they ran. Absent, they answer `APP_CHECK_UNAVAILABLE`.
+	 */
+	appCheck?: import('./builder/records.js').AppCheckPortSource;
 }
 
 /** A replay's report, with the entries it answered from the record instead of running them. */
@@ -438,7 +446,7 @@ export function nestedReplay(
 			const done = (result: CommandResult) => {
 				rerunning.delete(traceId);
 				const shown =
-					name === 'app-draft-read' &&
+					DIGESTED_READS.has(name) &&
 					result.success === true &&
 					typeof result.data === 'object' &&
 					result.data !== null
@@ -781,6 +789,7 @@ export async function replayKernel(
 			...(options.gate !== undefined ? { gate: options.gate } : {}),
 			...(options.membership !== undefined ? { membership: options.membership } : {}),
 			...(options.copilot !== undefined ? { copilot: options.copilot } : {}),
+			...(options.appCheck !== undefined ? { appCheck: options.appCheck } : {}),
 		},
 		internals
 	);
@@ -1086,9 +1095,9 @@ export async function replayKernel(
 				if (result.success === true && typeof result.data === 'object' && result.data !== null) {
 					const data = result.data as Record<string, unknown>;
 					if (
-						name === 'app-draft-read' ||
+						DIGESTED_READS.has(name) ||
 						(name === 'palette-run' &&
-							(input as { command?: unknown } | null)?.command === 'app-draft-read' &&
+							DIGESTED_READS.has(String((input as { command?: unknown } | null)?.command)) &&
 							!('prompt' in data))
 					) {
 						result = { ...result, data: redactDraftReadData(data) };
@@ -1097,7 +1106,7 @@ export async function replayKernel(
 						entry?.traceId !== undefined &&
 						ordered.some(
 							(child) =>
-								child.context?.parent === entry.traceId && child.command === 'app-draft-read'
+								child.context?.parent === entry.traceId && DIGESTED_READS.has(child.command)
 						)
 					) {
 						const nestedResult = data.result as Record<string, unknown> | null | undefined;

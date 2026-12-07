@@ -214,6 +214,11 @@ export const SHELL_INPUTS: Readonly<Record<string, unknown>> = {
 	'app-version-list': { artifact: 'art_aaaaaaaaaaaaaaaaaaaa' },
 	'app-version-restore': { artifact: 'art_aaaaaaaaaaaaaaaaaaaa', version: 1 },
 	'app-usage-get': { instance: 'dual' },
+	// Its step 10 (section 11, D215): export, and import whole or in parts, of files that are no app.
+	'app-export': { artifact: 'art_aaaaaaaaaaaaaaaaaaaa' },
+	'app-import': { files: { 'README.md': 'Sweep.' } },
+	'app-import-chunk': { importId: 'sweep', seq: 2, files: {} },
+	'app-import-finish': { importId: 'sweep' },
 };
 
 /**
