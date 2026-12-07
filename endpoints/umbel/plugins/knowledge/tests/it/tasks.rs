@@ -96,11 +96,28 @@ async fn rpc(client: &Client, token: &str, method: &str, mut params: Value, task
         ("mcp-name", name.as_str()),
         ("authorization", bearer.as_str()),
     ];
-    let reply = client
-        .send(client.request("POST", "/mcp", &headers, body.to_string()))
-        .await;
-    assert_eq!(reply.status, 200, "{}", reply.text);
-    reply
+    // `settled` polls `tasks/get` with one token while an index runs, which a slow machine
+    // (Windows) can keep up long enough to reach the token's rate limit (#4130): wait as the
+    // 429's `Retry-After` says, as a client would, then ask again, for two minutes at most.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+    while tokio::time::Instant::now() < deadline {
+        let reply = client
+            .send(client.request("POST", "/mcp", &headers, body.to_string()))
+            .await;
+        if reply.status != 429 {
+            assert_eq!(reply.status, 200, "{}", reply.text);
+            return reply;
+        }
+        let seconds = reply
+            .headers
+            .get("retry-after")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(1);
+        let wake = tokio::time::Instant::now() + Duration::from_secs(seconds);
+        tokio::time::sleep_until(wake.min(deadline)).await;
+    }
+    panic!("{method} stayed rate limited");
 }
 
 async fn index(client: &Client, token: &str, tasks: bool) -> Value {
@@ -123,9 +140,11 @@ async fn task_get(client: &Client, token: &str, id: &str) -> Value {
         .clone()
 }
 
-/// Poll until the task leaves `working` (bounded: thirty seconds).
+/// Poll until the task leaves `working`. Bounded by elapsed time, waits included: polls start
+/// for two minutes, and one that is rate limited waits two minutes at most (`rpc`).
 async fn settled(client: &Client, token: &str, id: &str) -> Value {
-    for _ in 0..3000 {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+    while tokio::time::Instant::now() < deadline {
         let task = task_get(client, token, id).await;
         if task["status"] != json!("working") {
             return task;

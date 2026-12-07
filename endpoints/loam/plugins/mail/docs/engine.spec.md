@@ -2686,8 +2686,8 @@ from the shared text.
       could not be saved, `recordSaved: false`), `remaining` is `total` less `sent`, so it counts
       that accepted reply: it went, though the store does not say so, and when the send ends (or,
       failing that, when the store is next opened) it is marked of unknown outcome, for the person
-      to settle, never sent again by itself. A part send's suggestion says the provider accepted
-      that reply and no reply after it was attempted; the whole send's keeps its words;
+      to settle, never sent again by itself. The suggestion, for the whole send and a part send
+      alike, says the provider accepted that reply and no reply after it was attempted;
     - after a provider's refusal or failure (`failedReply`), `remaining` is `total` less `sent`,
       the failed reply among it, which may be sent again;
     - after `SEND_OUTCOME_UNKNOWN`, `remaining` is `total` less `sent` less one: the reply of

@@ -651,8 +651,9 @@ host = "127.0.0.1"
 port = 5432
 database = "umbel"
 user = "umbel_runtime"
-password_file = "{}"
+password_file = '{}'
 "#,
+        // A literal string: a Windows path's `\` would be an escape in a basic one (#4130).
         pw.display()
     );
     std::fs::write(pg_dir.path().join("umbel.toml"), &toml).expect("write umbel.toml");
@@ -716,14 +717,18 @@ fn the_binary_sends_its_calls_to_its_own_serve() {
     // `reachable: false` without waiting for one.
     let (_dir, root) = crate::support::workspace(crate::support::EXAMPLE);
     let missing = root.join("no-runtime");
-    let config = crate::support::EXAMPLE.replace(
+    // A tree with CRLF line endings has `\r\n` where the replace looks for `\n`, as one on
+    // Windows did (#4130); how it got them is unconfirmed, since `.gitattributes` checks TOML
+    // out with LF.
+    let example = crate::support::EXAMPLE.replace("\r\n", "\n");
+    let config = example.replace(
         "[plugins.loamos.config.runtime]\nkind = \"docker\"",
         &format!(
             "[plugins.loamos.config.runtime]\nkind = \"docker\"\ncommand = '{}'",
             missing.display()
         ),
     );
-    assert_ne!(config, crate::support::EXAMPLE);
+    assert_ne!(config, example);
     std::fs::write(root.join("umbel.toml"), config).unwrap();
 
     let refused = run_binary(&root, &["call", "machine-list"]);

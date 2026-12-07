@@ -325,7 +325,15 @@ function inMailApp<T>(action: MailAction, selector = '', value = ''): Promise<T 
 					return null;
 				};
 				const reply = deep(document, 'mail-reply') as
-					| (HTMLElement & { phase?: string; to?: string; noticeText?: string })
+					| (HTMLElement & {
+							phase?: string;
+							to?: string;
+							noticeText?: string;
+							changing?: boolean;
+							waitingBusy?: boolean;
+							screeningBusy?: boolean;
+							storiesBusy?: boolean;
+					  })
 					| null;
 				if (action === 'state') {
 					const waiting = [...(reply?.shadowRoot?.querySelectorAll('.waiting') ?? [])].map(
@@ -346,6 +354,10 @@ function inMailApp<T>(action: MailAction, selector = '', value = ''): Promise<T 
 						upgraded: reply ? reply.matches(':defined') : null,
 						phase: reply?.phase ?? null,
 						notice: reply?.noticeText ?? null,
+						changing: reply?.changing ?? null,
+						waitingBusy: reply?.waitingBusy ?? null,
+						screeningBusy: reply?.screeningBusy ?? null,
+						storiesBusy: reply?.storiesBusy ?? null,
 						waiting,
 						outcomes,
 					});
@@ -360,14 +372,20 @@ function inMailApp<T>(action: MailAction, selector = '', value = ''): Promise<T 
 					| (HTMLElement & { value?: string; disabled?: boolean })
 					| null;
 				if (!target) return null;
+				// The app's buttons are drawn on the next frame, but its actions check its busy state at once and do
+				// nothing while an action runs (`changing`, `waitingBusy`, and the screening's and stories' own, which
+				// lock changes too): a button still drawn enabled then takes a press and drops it (#4307). Ready, and
+				// pressed, only when the element's own state agrees with what is drawn.
+				const idle =
+					!reply.changing && !reply.waitingBusy && !reply.screeningBusy && !reply.storiesBusy;
 				if (action === 'enabled')
-					return !target.disabled && !target.hasAttribute('disabled') ? true : null;
+					return idle && !target.disabled && !target.hasAttribute('disabled') ? true : null;
 				if (action === 'text') return (target.textContent ?? '').trim();
 				if (action === 'type') {
 					target.value = value;
 					target.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
 				} else {
-					if (target.disabled || target.hasAttribute('disabled')) return null;
+					if (!idle || target.disabled || target.hasAttribute('disabled')) return null;
 					target.click();
 				}
 				return true;

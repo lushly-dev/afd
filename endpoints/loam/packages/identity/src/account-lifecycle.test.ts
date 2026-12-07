@@ -758,6 +758,23 @@ describe('D184: account deletion (POST /loam/account/delete)', () => {
 					);
 			}
 
+			// Another person's join whose id begins "LJ", as the provider's own bootstrap join's random id
+			// can (#4383): the delete leaves it, and the count below must not take it for a seeded row.
+			bigDb
+				.prepare(
+					'INSERT INTO loam_join (id, invitation, organizationId, email, role, tokenHash, pendingUserId, expiresAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+				)
+				.run(
+					'LJx9decoyNotSeeded',
+					'inv_decoy_other',
+					bigProvider.organizationId,
+					'someone-else@example.com',
+					'member',
+					'hash_decoy',
+					'pending_decoy',
+					future.toISOString()
+				);
+
 			const loginRes = await bigProvider.auth.handler(
 				new Request(`${ORIGIN}/api/auth/sign-in/email`, {
 					method: 'POST',
@@ -778,12 +795,18 @@ describe('D184: account deletion (POST /loam/account/delete)', () => {
 				})
 			);
 			expect(delRes.status, await delRes.clone().text()).toBe(200);
+			// GLOB, not LIKE: LIKE ignores case and reads `_` as any character, so the provider's own
+			// bootstrap join, whose random id begins with "lj" in any case about once in 960 runs,
+			// would count as a seeded row left behind (#4383).
 			const leftoverJoins = (
-				bigDb.prepare("SELECT COUNT(*) AS n FROM loam_join WHERE id LIKE 'lj_%'").get() as {
+				bigDb.prepare("SELECT COUNT(*) AS n FROM loam_join WHERE id GLOB 'lj_*'").get() as {
 					n: number;
 				}
 			).n;
 			expect(leftoverJoins).toBe(0);
+			expect(
+				bigDb.prepare("SELECT id FROM loam_join WHERE id = 'LJx9decoyNotSeeded'").get()
+			).toBeDefined();
 		} finally {
 			bigDb.close();
 		}
