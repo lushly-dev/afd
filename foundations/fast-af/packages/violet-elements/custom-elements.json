@@ -5972,6 +5972,16 @@
               ]
             },
             {
+              "kind": "field",
+              "name": "#commitOnFocusOut",
+              "privacy": "private",
+              "type": {
+                "text": "boolean"
+              },
+              "default": "false",
+              "description": "A native `change` that focus leaving fired with the list open, left for `focusout` to settle."
+            },
+            {
               "kind": "method",
               "name": "#committedKey",
               "privacy": "private",
@@ -5989,6 +5999,17 @@
                 "text": "string | null"
               },
               "default": "null"
+            },
+            {
+              "kind": "method",
+              "name": "#commitText",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "Commits the typed text since the last `change`; a choice is announced as it is made, so the\ncommit names only `value`, and a commit that changes nothing is quiet."
             },
             {
               "kind": "field",
@@ -6052,7 +6073,7 @@
               "privacy": "private",
               "return": {
                 "type": {
-                  "text": "void"
+                  "text": "boolean"
                 }
               },
               "description": "A person's close: Escape, Tab, Alt+ArrowUp, focus leaving or a press outside. It puts back\nthe chosen option's label, or clears text no option matched, which is a person's edit of\n`value`, so a text it changes is announced and committed."
@@ -6077,6 +6098,16 @@
                 "text": "HTMLInputElement | null"
               },
               "readonly": true
+            },
+            {
+              "kind": "field",
+              "name": "#inputFocused",
+              "privacy": "private",
+              "type": {
+                "text": "boolean"
+              },
+              "default": "false",
+              "description": "The input has focus, from its `focus` to its `focusout`, so its losing focus can be seen."
             },
             {
               "kind": "field",

@@ -6,7 +6,8 @@ import "./violet-combobox.define";
 import type { VioletCombobox } from "./violet-combobox";
 
 // A person's close with focus moving away (#4224): Tab or a press outside puts the text back
-// once, and the native `change` that follows the blur commits nothing more.
+// once, and the native `change` that follows the blur commits nothing more. A script's focus
+// move closes the same way (#4576).
 
 function nextFrame(): Promise<void> {
   return new Promise((resolve) => requestAnimationFrame(() => resolve()));
@@ -83,5 +84,64 @@ describe("violet-combobox closed by a person moving focus away", () => {
       ["change", { value: "" }],
     ]);
     expect(combobox.value).toBe("");
+  });
+
+  it("clears unmatched text once when a script moves focus away (#4576)", async () => {
+    const { combobox, outside, events } = await typeUnmatched();
+
+    outside.focus();
+    await nextFrame();
+
+    expect(events).toEqual([
+      ["input", { value: "" }],
+      ["change", { value: "" }],
+    ]);
+    expect(combobox.value).toBe("");
+    expect(combobox.open).toBe(false);
+  });
+
+  it("commits cleared text once when a script moves focus away and the close keeps it", async () => {
+    const { combobox, outside, events } = await typeUnmatched();
+    await userEvent.keyboard("{Enter}");
+    await userEvent.keyboard("{Backspace}{Backspace}{Backspace}");
+    await nextFrame();
+    expect(combobox.open).toBe(true);
+    events.length = 0;
+
+    outside.focus();
+    await nextFrame();
+
+    expect(events).toEqual([["change", { value: "" }]]);
+    expect(combobox.open).toBe(false);
+  });
+
+  it("commits a later edit once after a focused combobox is moved in the page", async () => {
+    // Firefox and WebKit fire no focusout when a focused element is removed.
+    const { combobox, events } = await typeUnmatched();
+    combobox.remove();
+    document.body.append(combobox);
+    await nextFrame();
+    events.length = 0;
+    const input = getInput(combobox);
+
+    input.value = "custom";
+    input.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+
+    expect(events).toEqual([
+      ["input", { value: "custom" }],
+      ["change", { value: "custom" }],
+    ]);
+  });
+
+  it("commits typed text when focus leaves for no element, keeping the list open", async () => {
+    const { combobox, events } = await typeUnmatched();
+
+    getInput(combobox).blur();
+    await nextFrame();
+
+    expect(events).toEqual([["change", { value: "xyz" }]]);
+    expect(combobox.value).toBe("xyz");
+    expect(combobox.open).toBe(true);
   });
 });
