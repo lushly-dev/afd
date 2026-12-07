@@ -773,7 +773,8 @@ pub(crate) fn sync_copying_memory_store_id(
     if mf.state != MoveFileState::Copying {
         return Ok(());
     }
-    let live_mem_sid = read_db_meta_unlocked(space_dir, MEMORY_FILE, read_store_id)?.flatten();
+    let live_mem_sid =
+        read_db_meta_unlocked(space_dir, MEMORY_FILE, timeout, read_store_id)?.flatten();
     if mf.memory_store_id == live_mem_sid {
         return Ok(());
     }
@@ -821,27 +822,19 @@ fn read_conn_meta_snapshot(conn: &Connection) -> Result<Option<DbMetaSnapshot>, 
     }))
 }
 
-fn read_path_store_meta_snapshot(space_dir: &Path) -> Result<Option<DbMetaSnapshot>, StoreError> {
-    read_db_meta_unlocked(space_dir, DATABASE_FILE, |conn| {
-        let store_id = read_store_id(conn)?;
-        let frozen = read_meta_frozen(conn)?.is_some();
-        let import_in_progress = read_meta_import_in_progress(conn)?.is_some();
+/// `meta` of `db_file` (`store.sqlite3` or `memory.sqlite3`) by path; only the store has an
+/// import marker.
+fn read_path_meta_snapshot(
+    space_dir: &Path,
+    db_file: &str,
+    timeout: Duration,
+) -> Result<Option<DbMetaSnapshot>, StoreError> {
+    read_db_meta_unlocked(space_dir, db_file, timeout, |conn| {
         Ok(DbMetaSnapshot {
-            store_id,
-            frozen,
-            import_in_progress,
-        })
-    })
-}
-
-fn read_path_mem_meta_snapshot(space_dir: &Path) -> Result<Option<DbMetaSnapshot>, StoreError> {
-    read_db_meta_unlocked(space_dir, MEMORY_FILE, |conn| {
-        let store_id = read_store_id(conn)?;
-        let frozen = read_meta_frozen(conn)?.is_some();
-        Ok(DbMetaSnapshot {
-            store_id,
-            frozen,
-            import_in_progress: false,
+            store_id: read_store_id(conn)?,
+            frozen: read_meta_frozen(conn)?.is_some(),
+            import_in_progress: db_file == DATABASE_FILE
+                && read_meta_import_in_progress(conn)?.is_some(),
         })
     })
 }
@@ -922,7 +915,7 @@ fn observe_inner(ctx: &GateContext<'_>, no_db_probes: bool) -> Result<MoveState,
         read_conn_meta_snapshot(conn)?
     } else if !no_db_probes {
         let _turn = crate::limit::enter(ctx.limit, ctx.timeout)?;
-        read_path_store_meta_snapshot(ctx.space_dir)?
+        read_path_meta_snapshot(ctx.space_dir, DATABASE_FILE, ctx.timeout)?
     } else {
         None
     };
@@ -1002,7 +995,12 @@ fn observe_inner(ctx: &GateContext<'_>, no_db_probes: bool) -> Result<MoveState,
                 {
                     if has_open_conn {
                         let _turn = crate::limit::enter(ctx.limit, ctx.timeout)?;
-                        let disk = read_db_meta_unlocked(ctx.space_dir, db_file, read_store_id)?;
+                        let disk = read_db_meta_unlocked(
+                            ctx.space_dir,
+                            db_file,
+                            ctx.timeout,
+                            read_store_id,
+                        )?;
                         if disk.as_ref().and_then(|o| o.as_deref()) == Some(exp)
                             || (disk.is_none() && mf.state == MoveFileState::Copying)
                         {
@@ -1103,7 +1101,8 @@ pub(crate) fn verify_handle_binding(
                 // Re-check on-disk path when caller passed its own open connection so a handle
                 // holding an unlinked Unix inode after Step 0 / replacement cannot pass.
                 let _turn = crate::limit::enter(ctx.limit, ctx.timeout)?;
-                read_path_store_meta_snapshot(ctx.space_dir)?.and_then(|s| s.store_id)
+                read_path_meta_snapshot(ctx.space_dir, DATABASE_FILE, ctx.timeout)?
+                    .and_then(|s| s.store_id)
             };
             if on_disk_store.as_deref() != Some(expected_store) {
                 return Err(StoreError::Retired { to: None });
@@ -1123,7 +1122,8 @@ pub(crate) fn verify_handle_binding(
     if !doc_only && let Some(expected_mem) = bound_mem_id {
         if !ctx.side_effect_free {
             let _turn = crate::limit::enter(ctx.limit, ctx.timeout)?;
-            let on_disk_mem = read_path_mem_meta_snapshot(ctx.space_dir)?.and_then(|s| s.store_id);
+            let on_disk_mem = read_path_meta_snapshot(ctx.space_dir, MEMORY_FILE, ctx.timeout)?
+                .and_then(|s| s.store_id);
             if on_disk_mem.as_deref() != Some(expected_mem) {
                 return Err(StoreError::Retired { to: None });
             }

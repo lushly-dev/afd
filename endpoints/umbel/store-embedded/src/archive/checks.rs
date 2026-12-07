@@ -272,6 +272,7 @@ pub(crate) fn cleanup_interrupted_import(
         crate::move_state::read_db_meta_unlocked(
             space_dir,
             DATABASE_FILE,
+            timeout,
             crate::move_state::read_meta_import_in_progress,
         )?
         .flatten()
@@ -417,6 +418,7 @@ pub fn recover_import_only_for_backup(
         crate::move_state::read_db_meta_unlocked(
             space_dir,
             DATABASE_FILE,
+            timeout,
             read_meta_import_in_progress,
         )?
         .flatten()

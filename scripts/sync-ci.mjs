@@ -478,7 +478,7 @@ const SUITE_CONFIG = [
 		workflow: 'umbel.yml',
 		tools: ['cargo', 'initdb', 'postgres', 'psql', 'pg_dump', 'softhsm2-util'],
 		remote:
-			'Linux (including PostgreSQL 16, 18 and 19 backends), the per-feature and wasm32-wasip2 clippy legs, plugin isolation, and daily macOS PostgreSQL 18 + SoftHSM, MSRV 1.97 and Windows store and clippy checks',
+			'Linux (including PostgreSQL 16, 18 and 19 backends), the per-feature and wasm32-wasip2 clippy legs, Windows clippy, plugin isolation, and daily macOS PostgreSQL 18 + SoftHSM, MSRV 1.97 and Windows store and clippy checks',
 		extract(wf) {
 			requireGate(wf, 'host');
 			requireGate(wf, 'loamos');

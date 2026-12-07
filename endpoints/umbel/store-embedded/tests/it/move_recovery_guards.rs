@@ -1321,6 +1321,11 @@ fn store_admin_check_propagates_busy_under_held_memory_write_lock() {
 /// R4 Blocker #7 (Astra): Once retirement deletes `store.sqlite3` and leaves `moved.json` with a
 /// tampered `moveRecord`, a retained `SpaceSnapshot`'s `export`, `archive_digest`, and
 /// `content_digest` MUST all fail with `Corrupt` (NOT `Retired`).
+///
+/// Unix only: the state under test is a snapshot still holding `store.sqlite3` open after it is
+/// unlinked. Windows refuses to delete a file with an open handle, and retirement there closes
+/// the space's handles before the delete, so the state cannot arise (#4479).
+#[cfg(unix)]
 #[test]
 fn retained_snapshot_authenticates_moved_json_after_store_db_unlinked() {
     let dir = tempfile::tempdir().unwrap();
@@ -1605,8 +1610,11 @@ fn r6_backend_open_and_freeze_thaw_respect_connection_limit() {
 fn r6_side_effect_free_probe_and_thaw_do_not_deadlock_under_max_connections_one() {
     let dir = tempfile::tempdir().expect("temp");
     let space = "r6-lock-order";
+    // The opener polls `move.lock` while this thread freezes and thaws back to back, so it can
+    // wait out most of the loop: on Windows it answered Busy at 2 s in a full suite run, and at
+    // 300 ms with the test alone, with no deadlock (#4479). A deadlock still fails, at 30 s.
     let opts = StoreOptions {
-        lock_timeout_ms: 2000,
+        lock_timeout_ms: 30_000,
     };
     let limit = ConnectionLimit::new(1);
     let backend = Arc::new(EmbeddedBackend::new(dir.path(), opts).with_connection_limit(limit));

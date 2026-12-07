@@ -768,16 +768,23 @@ fn sqlite_write_freeze_prepare_clean_close_leaves_zero_byte_diff_on_drop() {
 
     // 1. While another connection (`nonces`) still holds the DB open in WAL mode,
     //    `prepare_clean_close_for_verified_delete` MUST refuse (Timeout/Conflict) rather than
-    //    allowing deletion while another handle is open.
+    //    allowing deletion while another handle is open. On Windows the freeze itself takes
+    //    `locking_mode = EXCLUSIVE` and `BEGIN EXCLUSIVE`, and there the open connection was seen
+    //    to refuse that step, one earlier (#4479).
     let freeze_busy = umbel_store_embedded::state::SqliteWriteFreeze::lock_under_state_dir(
         &state_dir,
         "shared",
         "nonces.sqlite3",
         200,
-    )
-    .unwrap()
-    .expect("nonces.sqlite3 exists");
+    );
+    #[cfg(windows)]
     let busy_err = freeze_busy
+        .map(|_| ())
+        .expect_err("open competing SQLite connection MUST block the exclusive freeze");
+    #[cfg(not(windows))]
+    let busy_err = freeze_busy
+        .unwrap()
+        .expect("nonces.sqlite3 exists")
         .prepare_clean_close_for_verified_delete()
         .expect_err("open competing SQLite connection MUST block clean-close transition");
     assert!(
@@ -787,7 +794,6 @@ fn sqlite_write_freeze_prepare_clean_close_leaves_zero_byte_diff_on_drop() {
         ),
         "expected Timeout or Conflict with competing connection, got {busy_err:?}"
     );
-    drop(freeze_busy);
     drop(nonces);
 
     // 2. Once no other connection holds the DB open, `prepare_clean_close_for_verified_delete`

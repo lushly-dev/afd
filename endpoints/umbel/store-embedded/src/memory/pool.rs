@@ -184,8 +184,12 @@ impl MemoryPool {
         if let Ok(mut sid) = self.store_id.lock() {
             *sid = None;
         }
-        let refreshed =
-            crate::move_state::read_space_binding_unlocked(&self.space_dir, false, true);
+        let refreshed = crate::move_state::read_space_binding_unlocked(
+            &self.space_dir,
+            false,
+            true,
+            self.timeout,
+        );
         let result = match &refreshed {
             crate::move_state::SpaceBinding::Bound { .. } => Ok(()),
             crate::move_state::SpaceBinding::Busy => Err(StoreError::Busy),

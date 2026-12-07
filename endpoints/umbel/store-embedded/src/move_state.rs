@@ -360,12 +360,22 @@ fn is_transient_windows_replace_error(error: &std::io::Error) -> bool {
     error.kind() == ErrorKind::PermissionDenied || matches!(error.raw_os_error(), Some(5 | 32))
 }
 
-fn atomic_replace(temp: &Path, dest: &Path, dir: &Path, timeout: Duration) -> std::io::Result<()> {
+/// `crash_points` arms `move-file-after-rename-before-sync`, as the caller's flag arms
+/// `move-file-before-rename`: only `move.json`'s writer sets it.
+fn atomic_replace(
+    temp: &Path,
+    dest: &Path,
+    dir: &Path,
+    timeout: Duration,
+    crash_points: bool,
+) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         let _ = timeout;
         fs::rename(temp, dest)?;
-        crate::memory::points::crash("move-file-after-rename-before-sync");
+        if crash_points {
+            crate::memory::points::crash("move-file-after-rename-before-sync");
+        }
         sync_dir(dir)
     }
     #[cfg(windows)]
@@ -375,7 +385,14 @@ fn atomic_replace(temp: &Path, dest: &Path, dir: &Path, timeout: Duration) -> st
         let mut delay_ms = 5_u64;
         loop {
             match umbel_windows::atomic::replace_file_write_through(temp, dest) {
-                Ok(()) => return Ok(()),
+                Ok(()) => {
+                    // The write-through replace is the sync here; a crash just after it is the
+                    // Windows form of the Unix crash between rename and directory sync.
+                    if crash_points {
+                        crate::memory::points::crash("move-file-after-rename-before-sync");
+                    }
+                    return Ok(());
+                }
                 Err(error) if is_transient_windows_replace_error(&error) => {
                     if std::time::Instant::now() >= deadline {
                         return Err(error);
@@ -389,7 +406,7 @@ fn atomic_replace(temp: &Path, dest: &Path, dir: &Path, timeout: Duration) -> st
     }
     #[cfg(not(any(unix, windows)))]
     {
-        let _ = timeout;
+        let _ = (timeout, crash_points);
         fs::rename(temp, dest)?;
         sync_dir(dir)
     }
@@ -427,7 +444,7 @@ pub(crate) fn write_atomic_private_with_timeout(
     if enable_move_crash_points {
         crate::memory::points::crash("move-file-before-rename");
     }
-    if let Err(error) = atomic_replace(&temp, path, dir, timeout) {
+    if let Err(error) = atomic_replace(&temp, path, dir, timeout, enable_move_crash_points) {
         let _ = fs::remove_file(&temp);
         return Err(io(error));
     }
@@ -897,9 +914,13 @@ pub(crate) fn lock_existing_move_lock_shared(
 
 /// Open `store/<db_file>` read-only (under caller's `move.lock` + `ConnectionLimit` turn) to read
 /// its `meta` marks, or `None` when the file or `meta` table does not exist.
+///
+/// A lock wait lasts up to `timeout`, the caller's `store.lock_timeout_ms`: a writer's commit or
+/// checkpoint on a loaded machine can hold a reader back past a fixed short wait (#4479).
 pub(crate) fn read_db_meta_unlocked<T>(
     space_dir: &Path,
     db_file: &str,
+    timeout: Duration,
     read: impl FnOnce(&Connection) -> Result<T, Fail>,
 ) -> Result<Option<T>, StoreError> {
     let db = space_dir.join(crate::STORE_DIR).join(db_file);
@@ -909,7 +930,8 @@ pub(crate) fn read_db_meta_unlocked<T>(
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn =
         Connection::open_with_flags(&db, flags).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-    conn.busy_timeout(Duration::from_millis(250))
+    // SQLite takes the wait as an `i32` of milliseconds, and rusqlite panics past it.
+    conn.busy_timeout(timeout.min(Duration::from_millis(0x7fff_ffff)))
         .map_err(|e| StoreError::from(Fail::Sql(e)))?;
     let has_meta: bool = conn
         .query_row(
@@ -954,6 +976,7 @@ pub(crate) fn read_space_binding_unlocked(
     space_dir: &Path,
     probe_store_db: bool,
     probe_memory_db: bool,
+    timeout: Duration,
 ) -> SpaceBinding {
     let move_file = match read_move_file(space_dir) {
         Ok(mf) => mf,
@@ -964,7 +987,7 @@ pub(crate) fn read_space_binding_unlocked(
     let store_db_id = if let Some(sid) = move_file.as_ref().and_then(|mf| mf.store_id.clone()) {
         Some(sid)
     } else if probe_store_db {
-        match read_db_meta_unlocked(space_dir, crate::DATABASE_FILE, read_store_id) {
+        match read_db_meta_unlocked(space_dir, crate::DATABASE_FILE, timeout, read_store_id) {
             Ok(id) => id.flatten(),
             Err(StoreError::Busy) => return SpaceBinding::Busy,
             Err(err) => return SpaceBinding::ReadFailed(err.to_string()),
@@ -973,7 +996,7 @@ pub(crate) fn read_space_binding_unlocked(
         None
     };
     let memory_db_id = if probe_memory_db {
-        match read_db_meta_unlocked(space_dir, crate::MEMORY_FILE, read_store_id) {
+        match read_db_meta_unlocked(space_dir, crate::MEMORY_FILE, timeout, read_store_id) {
             Ok(id) => id.flatten(),
             Err(StoreError::Busy) => return SpaceBinding::Busy,
             Err(err) => return SpaceBinding::ReadFailed(err.to_string()),

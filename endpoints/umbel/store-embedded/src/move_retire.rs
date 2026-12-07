@@ -173,8 +173,9 @@ pub fn retire_embedded_space_dir_with_record(
     // ConnectionLimit`) is preserved when `handle.lock` is taken below.
     let (live_store_id, live_mem_id) = {
         let _pre_turn = crate::limit::enter(limit, timeout)?;
-        let sid = read_db_meta_unlocked(space_dir, DATABASE_FILE, read_store_id)?.flatten();
-        let mid = read_db_meta_unlocked(space_dir, MEMORY_FILE, read_store_id)?.flatten();
+        let sid =
+            read_db_meta_unlocked(space_dir, DATABASE_FILE, timeout, read_store_id)?.flatten();
+        let mid = read_db_meta_unlocked(space_dir, MEMORY_FILE, timeout, read_store_id)?.flatten();
         (sid, mid)
     };
 

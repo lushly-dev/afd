@@ -767,14 +767,14 @@ impl StoreAdmin for EmbeddedSpaceAdmin {
         let existing_mf = read_move_file(&space_dir)?;
         let expected_store_id = self.sqlite.pool().bound_store_id();
         let live_store_id =
-            read_db_meta_unlocked(&space_dir, DATABASE_FILE, read_store_id)?.flatten();
+            read_db_meta_unlocked(&space_dir, DATABASE_FILE, timeout, read_store_id)?.flatten();
         if let Some(expected) = expected_store_id
             && live_store_id.as_deref() != Some(expected)
         {
             return Err(StoreError::Busy);
         }
         let live_memory_store_id =
-            read_db_meta_unlocked(&space_dir, MEMORY_FILE, read_store_id)?.flatten();
+            read_db_meta_unlocked(&space_dir, MEMORY_FILE, timeout, read_store_id)?.flatten();
 
         // Enforce D240 transition and authentication rules BEFORE writing Step 1 (R7 #5 / Opus #1):
         // - Pre-switch `Copying`/`Verified` targets cannot be retired via standalone `StoreAdmin::retire`
@@ -1018,9 +1018,10 @@ pub(crate) fn retire_dir_resume_with_lock(
                 mf.store_id.as_deref(),
                 mf.memory_store_id.as_deref(),
                 true,
+                timeout,
             )?;
             let live_mem_id =
-                read_db_meta_unlocked(space_dir, MEMORY_FILE, read_store_id)?.flatten();
+                read_db_meta_unlocked(space_dir, MEMORY_FILE, timeout, read_store_id)?.flatten();
             let raw = mf.move_record.as_deref().ok_or_else(|| {
                 StoreError::Corrupt("aborted move.json missing signed moveRecord".to_owned())
             })?;
@@ -1076,6 +1077,7 @@ pub(crate) fn retire_dir_resume_with_lock(
                 mf.store_id.as_deref(),
                 mf.memory_store_id.as_deref(),
                 false,
+                timeout,
             )?;
             finish_retire_steps(space_dir, space, &mf, options, handle_lock, verifier)?;
             Ok(true)
@@ -1092,10 +1094,12 @@ fn verify_surviving_db_bindings(
     expected_store_id: Option<&str>,
     expected_mem_id: Option<&str>,
     allow_unstamped_memory: bool,
+    timeout: Duration,
 ) -> Result<(), StoreError> {
     let store_db = space_store_path(space_dir);
     if is_file_checked(&store_db)?
-        && let Some(live_sid) = read_db_meta_unlocked(space_dir, DATABASE_FILE, read_store_id)?
+        && let Some(live_sid) =
+            read_db_meta_unlocked(space_dir, DATABASE_FILE, timeout, read_store_id)?
     {
         match (expected_store_id, live_sid.as_deref()) {
             (Some(expected), Some(actual)) if expected == actual => {}
@@ -1114,7 +1118,7 @@ fn verify_surviving_db_bindings(
     }
     let mem_db = space_dir.join(STORE_DIR).join(MEMORY_FILE);
     if is_file_checked(&mem_db)? {
-        match read_db_meta_unlocked(space_dir, MEMORY_FILE, read_store_id)? {
+        match read_db_meta_unlocked(space_dir, MEMORY_FILE, timeout, read_store_id)? {
             Some(live_msid) => match (expected_mem_id, live_msid.as_deref()) {
                 (Some(expected), Some(actual)) if expected == actual => {}
                 (None, _) if allow_unstamped_memory => {}

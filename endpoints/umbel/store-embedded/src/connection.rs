@@ -107,6 +107,7 @@ impl Pool {
         ) && crate::move_state::read_db_meta_unlocked(
             &space_dir,
             crate::DATABASE_FILE,
+            timeout,
             crate::move_state::read_store_id,
         )?
         .flatten()
