@@ -108,9 +108,16 @@ function unlinkNodeModules(candidate, entries) {
 	if (existsSync(target)) rmSync(target, { recursive: true, force: true });
 }
 
-function githubApi(baseUrl = process.env.GITHUB_API_URL || 'https://api.github.com') {
-	async function request(method, path, token, body) {
-		const response = await fetch(`${baseUrl}${path}`, {
+/**
+ * REST and GraphQL calls with `fetch`. GraphQL goes to `graphqlUrl`, which Actions sets apart
+ * from the REST base (`/api/graphql`, not `/api/v3/graphql`, on GitHub Enterprise Server).
+ */
+export function githubApi({
+	baseUrl = process.env.GITHUB_API_URL || 'https://api.github.com',
+	graphqlUrl = process.env.GITHUB_GRAPHQL_URL || `${baseUrl}/graphql`,
+} = {}) {
+	async function request(method, path, token, body, url = `${baseUrl}${path}`) {
+		const response = await fetch(url, {
 			method,
 			headers: {
 				authorization: `Bearer ${token}`,
@@ -131,8 +138,38 @@ function githubApi(baseUrl = process.env.GITHUB_API_URL || 'https://api.github.c
 	return {
 		get: (path, token) => request('GET', path, token),
 		post: (path, token, body) => request('POST', path, token, body),
+		graphql: async (query, variables, token) => {
+			const result = await request('POST', '/graphql', token, { query, variables }, graphqlUrl);
+			if (result.errors?.length) {
+				throw new Error(`GraphQL: ${result.errors.map((error) => error.message).join('; ')}`);
+			}
+			return result.data;
+		},
 		patch: (path, token, body) => request('PATCH', path, token, body),
 	};
+}
+
+const MERGE_QUEUE_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+	repository(owner: $owner, name: $name) { pullRequest(number: $number) { isInMergeQueue } }
+}`;
+
+/**
+ * Whether open version PR `number` is in the merge queue. GitHub locks a queued PR's branch, so a
+ * refresh's force push is refused with GH006 (#4334). A lookup that fails returns `null`, and the
+ * caller tries the push as before.
+ */
+export async function versionPrQueued({ repository, number, token }, api, log = console.log) {
+	if (!api.graphql) return null;
+	const [owner, name] = repository.split('/');
+	try {
+		const data = await api.graphql(MERGE_QUEUE_QUERY, { owner, name, number }, token);
+		return data?.repository?.pullRequest?.isInMergeQueue === true;
+	} catch (error) {
+		log(
+			`::warning::release-version-pr: could not read PR #${number}'s merge queue state: ${error.message}`
+		);
+		return null;
+	}
 }
 
 export function buildPrBody({ route, distTag, selectedUnits, distributions, candidate }) {
@@ -207,6 +244,20 @@ export async function updateVersionPr({
 			return { route, branch: config.branch, status: 'skipped' };
 		}
 
+		const queuedPr = await openVersionPr(
+			{ repository, base, branch: config.branch, token: readToken },
+			api.get
+		);
+		if (
+			queuedPr &&
+			(await versionPrQueued({ repository, number: queuedPr.number, token: readToken }, api, log))
+		) {
+			log(
+				`::notice::release-version-pr (${route}): PR #${queuedPr.number} is in the merge queue, which locks ${config.branch}; skipping the refresh. The next push to ${base} refreshes it if it leaves the queue unmerged.`
+			);
+			return { route, branch: config.branch, status: 'queued', prNumber: queuedPr.number };
+		}
+
 		const chosen = await resolveAuthor(
 			{ repository, base, branch: config.branch, token: readToken, appSlug },
 			api.get
@@ -251,6 +302,7 @@ export async function updateVersionPr({
 			env: pushEnv,
 		});
 
+		// Read again after the push: the PR may have merged or closed since the queue check.
 		const openPr = await openVersionPr(
 			{ repository, base, branch: config.branch, token: readToken },
 			api.get

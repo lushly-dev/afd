@@ -9,6 +9,7 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -18,6 +19,7 @@ import { execTool } from './release/exec-tool.mjs';
 import { saveIntent, selectRelease, versionSelected } from './release-control.mjs';
 import {
 	buildPrBody,
+	githubApi,
 	pushCredentials,
 	ROUTE_PR_CONFIG,
 	routeConfig,
@@ -150,6 +152,8 @@ function fixture(t) {
 }
 
 function fakeApi({ app = { login: 'afd-release[bot]', id: 987654 }, commitAuthor } = {}) {
+	const queued = new Set();
+	const queue = { error: '' };
 	const prs = new Map();
 	let nextNumber = 100;
 	const calls = [];
@@ -160,6 +164,8 @@ function fakeApi({ app = { login: 'afd-release[bot]', id: 987654 }, commitAuthor
 	return {
 		prs,
 		calls,
+		queued,
+		queue,
 		api: {
 			async get(path) {
 				calls.push(['GET', path]);
@@ -197,6 +203,14 @@ function fakeApi({ app = { login: 'afd-release[bot]', id: 987654 }, commitAuthor
 				const pr = { number, ...body, user };
 				prs.set(number, pr);
 				return pr;
+			},
+			async graphql(query, variables) {
+				calls.push(['GRAPHQL', variables]);
+				assert.match(query, /isInMergeQueue/);
+				assert.deepEqual([variables.owner, variables.name], ['lushly-dev', 'afd']);
+				if (queue.error) throw new Error(queue.error);
+				queue.onCheck?.(variables.number);
+				return { repository: { pullRequest: { isInMergeQueue: queued.has(variables.number) } } };
 			},
 			async patch(path, _token, body) {
 				calls.push(['PATCH', path, body]);
@@ -243,6 +257,52 @@ describe('routeConfig and pushCredentials', () => {
 		assert.match(env.GIT_CONFIG_VALUE_1, /^AUTHORIZATION: basic /);
 		assert.equal(logged.length, 1);
 		assert.match(logged[0], /^::add-mask::/);
+	});
+});
+
+describe('githubApi graphql', () => {
+	it('posts to the GraphQL URL with the token and throws on GraphQL errors (#4334)', async (t) => {
+		const seen = [];
+		const server = createServer((request, response) => {
+			let body = '';
+			request.on('data', (chunk) => {
+				body += chunk;
+			});
+			request.on('end', () => {
+				const parsed = JSON.parse(body);
+				seen.push({
+					method: request.method,
+					url: request.url,
+					auth: request.headers.authorization,
+					variables: parsed.variables,
+				});
+				response.setHeader('content-type', 'application/json');
+				response.end(
+					JSON.stringify(
+						parsed.variables.number === 404
+							? { data: { repository: { pullRequest: null } }, errors: [{ message: 'NOT_FOUND' }] }
+							: { data: { repository: { pullRequest: { isInMergeQueue: true } } } }
+					)
+				);
+			});
+		});
+		await new Promise((done) => server.listen(0, '127.0.0.1', done));
+		t.after(() => server.close());
+		const origin = `http://127.0.0.1:${server.address().port}`;
+		const api = githubApi({ baseUrl: `${origin}/api/v3`, graphqlUrl: `${origin}/api/graphql` });
+
+		const data = await api.graphql('query { x }', { number: 7 }, 'token-1');
+		assert.deepEqual(data, { repository: { pullRequest: { isInMergeQueue: true } } });
+		assert.deepEqual(seen[0], {
+			method: 'POST',
+			url: '/api/graphql',
+			auth: 'Bearer token-1',
+			variables: { number: 7 },
+		});
+		await assert.rejects(
+			api.graphql('query { x }', { number: 404 }, 'token-1'),
+			/GraphQL: NOT_FOUND/
+		);
 	});
 });
 
@@ -376,6 +436,99 @@ describe('updateVersionPr', () => {
 			status: 'skipped',
 		});
 		assert.equal(github.calls.length, 0);
+	});
+
+	it('skips the refresh while the open version PR is in the merge queue (#4334)', async (t) => {
+		const f = fixture(t);
+		const github = fakeApi();
+		const options = {
+			root: f.root,
+			route: 'npm-main',
+			repository: 'lushly-dev/afd',
+			base: 'main',
+			readToken: 'gh-token',
+			appSlug: 'afd-release',
+			versionCommand: versionInWorktree('npm-main', f.evidence),
+			api: github.api,
+			log: () => {},
+		};
+		const created = await updateVersionPr(options);
+		const pushed = shell(f.remote, 'git', ['rev-parse', 'refs/heads/changeset-release/npm-main']);
+
+		github.queued.add(created.prNumber);
+		commit(f.root, 'main moves while the version PR is queued');
+		github.calls.length = 0;
+		const logged = [];
+		const result = await updateVersionPr({ ...options, log: (line) => logged.push(line) });
+
+		assert.deepEqual(result, {
+			route: 'npm-main',
+			branch: 'changeset-release/npm-main',
+			status: 'queued',
+			prNumber: created.prNumber,
+		});
+		assert.equal(
+			shell(f.remote, 'git', ['rev-parse', 'refs/heads/changeset-release/npm-main']),
+			pushed,
+			'the queued branch is not pushed'
+		);
+		assert.ok(github.calls.every(([method]) => method === 'GET' || method === 'GRAPHQL'));
+		assert.ok(logged.some((line) => /^::notice::.*#100 is in the merge queue/.test(line)));
+	});
+
+	it('opens a new PR when the queued one merges between the queue check and the push', async (t) => {
+		const f = fixture(t);
+		const github = fakeApi();
+		const options = {
+			root: f.root,
+			route: 'npm-main',
+			repository: 'lushly-dev/afd',
+			base: 'main',
+			readToken: 'gh-token',
+			appSlug: 'afd-release',
+			versionCommand: versionInWorktree('npm-main', f.evidence),
+			api: github.api,
+			log: () => {},
+		};
+		const first = await updateVersionPr(options);
+		// The queue check sees the PR open and not queued; it merges straight after.
+		github.queue.onCheck = (number) => github.prs.delete(number);
+
+		const result = await updateVersionPr(options);
+
+		assert.equal(result.status, 'created');
+		assert.notEqual(result.prNumber, first.prNumber);
+		assert.ok(
+			!github.calls.some(
+				([method, path]) => method === 'PATCH' && path.endsWith(`/${first.prNumber}`)
+			)
+		);
+	});
+
+	it('refreshes as before when the merge queue lookup fails', async (t) => {
+		const f = fixture(t);
+		const github = fakeApi();
+		const options = {
+			root: f.root,
+			route: 'npm-main',
+			repository: 'lushly-dev/afd',
+			base: 'main',
+			readToken: 'gh-token',
+			appSlug: 'afd-release',
+			versionCommand: versionInWorktree('npm-main', f.evidence),
+			api: github.api,
+		};
+		const created = await updateVersionPr({ ...options, log: () => {} });
+
+		github.queue.error = 'Resource not accessible by integration';
+		const logged = [];
+		const result = await updateVersionPr({ ...options, log: (line) => logged.push(line) });
+
+		assert.equal(result.status, 'updated');
+		assert.equal(result.prNumber, created.prNumber);
+		assert.ok(
+			logged.some((line) => /^::warning::.*merge queue state: Resource not accessible/.test(line))
+		);
 	});
 
 	it('fails when commit authorship disagrees with the PR author', async (t) => {
