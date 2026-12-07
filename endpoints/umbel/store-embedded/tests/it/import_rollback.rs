@@ -1384,9 +1384,20 @@ fn snapshot_returns_busy_while_move_lock_held_exclusively() {
         .truncate(false)
         .open(&lock_path)
         .expect("open move.lock");
-    lock_file
-        .try_lock()
-        .expect("acquire exclusive move.lock for test");
+    // `open_space` has dropped its shared `move.lock` by now, but a test in this binary that
+    // spawns a process at the same moment can still hold a copy of that descriptor between fork
+    // and exec, which on a loaded host lasts long enough for one `try_lock` to see `WouldBlock`
+    // (#4598). Wait a bounded time: a lock `open_space` kept for good still fails here.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        match lock_file.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(e) => panic!("acquire exclusive move.lock for test within 10 s: {e:?}"),
+        }
+    }
     let err = match space.admin.snapshot() {
         Ok(_) => panic!("snapshot must wait on move.lock and return Busy"),
         Err(e) => e,

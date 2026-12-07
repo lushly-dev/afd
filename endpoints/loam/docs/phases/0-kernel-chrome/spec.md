@@ -1437,6 +1437,17 @@ documents arrive in phase 2.
   [#3371](https://github.com/lushly-dev/afd/issues/3371) finds out why it slowed.
 - **Measurement.** `web`'s `test:browser` runs A1 to A3 in one measurement
   file that reports and asserts, on `ubuntu-latest`, recorded with each run.
+- **Asserted on CI only (2026-12-07,
+  [#4570](https://github.com/lushly-dev/afd/issues/4570),
+  [#4596](https://github.com/lushly-dev/afd/issues/4596)).** The budgets are
+  asserted where `CI=true`, the runner they are set for, as first contentful
+  paint's ceiling and P6-H1's cold start are. Elsewhere each figure is recorded
+  with how far it is from its budget, and the run is held to four times the
+  budget, which still catches a hang (`web/test/browser/accelerator-budget.ts`).
+  An idle developer's i7-4930K took A2 2,031 ms, and a host at a load average of 35 took
+  A4 1,241 ms; four `loam.yml` runs on the runner (one merge group and three
+  pull requests) took A2 827 to 1,261 ms and A4 499 to
+  699 ms (runs `47897554036`, `47898958818`, `47907691503`, `47907807848`).
 - **Admission.** A Rust WebAssembly module is admitted for an operation only
   when all of these hold:
   1. The operation is over budget on three consecutive runs on `main`.
