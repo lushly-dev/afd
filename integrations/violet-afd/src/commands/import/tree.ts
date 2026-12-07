@@ -1,5 +1,9 @@
 import type { CssValueMetadata } from '@lushly-dev/violet-core/css';
-import { resolveNodeTokenMap, validateTokenId } from '@lushly-dev/violet-core/engine';
+import {
+	nodeIdFromFileName,
+	resolveNodeTokenMap,
+	validateTokenId,
+} from '@lushly-dev/violet-core/engine';
 import {
 	type Constraint,
 	ConstraintSchema,
@@ -38,7 +42,8 @@ import {
 import { VIOLET_EXTENSION_KEY, findDuplicateTokenIds, flattenTokenFile } from './flatten.js';
 import { importJsonCommand } from './json.js';
 
-export { VIOLET_EXTENSION_KEY };
+/** The extension key and a file's node id, shared with violet-export-tree; violet-core's */
+export { VIOLET_EXTENSION_KEY, nodeIdFromFileName };
 
 /**
  * Strict constraint schema for DTCG tree files: rejects unrecognized top-level or nested
@@ -582,12 +587,4 @@ async function createNodeFromFile(
 		file: node.file,
 		tokensImported: imported.data.tokensImported,
 	};
-}
-
-/**
- * 'themes/vintage-dark.tokens.json' -> 'vintage-dark'
- */
-export function nodeIdFromFileName(fileName: string): string {
-	const base = fileName.split(/[\\/]/).pop() ?? fileName;
-	return base.replace(/\.tokens\.json$|\.json$/i, '');
 }
