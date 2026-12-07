@@ -160,3 +160,110 @@ describe('LoamCopilotPanel.refresh() concurrent app-list lookup (#3579)', () => 
 		expect(titleOf?.('mailfix')).toBe('Fresh Mail');
 	});
 });
+
+/**
+ * A panel on a fake kernel whose `copilot-turn-stop` waits until released, in a builder showing `shown.builder`; with
+ * `holdStarts`, `copilot-session-start` waits until released too.
+ */
+function boundPanel(holdStarts = false) {
+	const starts: unknown[] = [];
+	const startRelease: Array<() => void> = [];
+	const sends: Array<{ session: string; text: string }> = [];
+	const stops: unknown[] = [];
+	const release: Array<() => void> = [];
+	let seq = 0;
+	const kernel = {
+		call: vi.fn(async (name: string, input?: unknown) => {
+			const named = (input ?? {}) as { artifact?: string; session?: string; text?: string };
+			if (name === 'copilot-provider-list')
+				return { success: true, data: { providers: [{ id: 't', kind: 'test', model: 'm' }] } };
+			if (name === 'copilot-session-start') {
+				starts.push(input);
+				if (holdStarts) await new Promise<void>((resolve) => startRelease.push(resolve));
+				return { success: true, data: { session: { id: `cps_${named.artifact ?? 'none'}` } } };
+			}
+			if (name === 'copilot-message-send') {
+				sends.push({ session: named.session ?? '', text: named.text ?? '' });
+				seq += 1;
+				return { success: true, data: { turn: { seq } } };
+			}
+			if (name === 'copilot-turn-stop') {
+				stops.push(input);
+				await new Promise<void>((resolve) => release.push(resolve));
+			}
+			return { success: true, data: {} };
+		}),
+	};
+	const panel = new LoamCopilotPanel();
+	panel.kernel = kernel as never;
+	panel.host = { subscribe: () => () => {}, expectRun: () => {} } as never;
+	Object.defineProperty(panel, 'shadowRoot', {
+		value: { querySelector: () => null },
+		configurable: true,
+	});
+	const shown = { builder: 'A' as string | undefined };
+	(panel as unknown as { getRootNode(): unknown }).getRootNode = () => ({
+		host: { dataset: shown },
+	});
+	return { panel, shown, starts, sends, stops, release, startRelease };
+}
+
+describe('LoamCopilotPanel bound to the builder (phase 7, section 8)', () => {
+	it('sends a message only to the session of the artifact the builder shows, across a slow stop and a second rebinding', async () => {
+		const { panel, shown, starts, sends, stops, release } = boundPanel();
+		void panel.submit('one');
+		await vi.waitFor(() => expect(sends).toHaveLength(1));
+		shown.builder = 'B';
+		const two = panel.submit('two');
+		await vi.waitFor(() => expect(stops).toHaveLength(1));
+		shown.builder = 'C';
+		void panel.submit('three');
+		await vi.waitFor(() => expect(sends).toHaveLength(2));
+		for (const each of release) each();
+		// B's message waited across C's rebinding: it is no one's, and the panel stays on C's session.
+		await two;
+		expect(panel.session).toBe('cps_C');
+		expect(starts).toEqual([
+			{ profile: 'builder', artifact: 'A' },
+			{ profile: 'builder', artifact: 'C' },
+		]);
+		expect(sends).toEqual([
+			{ session: 'cps_A', text: 'one' },
+			{ session: 'cps_C', text: 'three' },
+		]);
+		expect(stops).toEqual([{ session: 'cps_A', turn: 1 }]);
+	});
+
+	it('drops a message waiting on the last stop once the builder shows another artifact, with no second message', async () => {
+		const { panel, shown, starts, sends, stops, release } = boundPanel();
+		void panel.submit('one');
+		await vi.waitFor(() => expect(sends).toHaveLength(1));
+		shown.builder = 'B';
+		const fix = panel.submit('Fix what the last check found');
+		await vi.waitFor(() => expect(stops).toHaveLength(1));
+		shown.builder = 'C';
+		for (const each of release) each();
+		await fix;
+		expect(starts).toEqual([{ profile: 'builder', artifact: 'A' }]);
+		expect(sends).toEqual([{ session: 'cps_A', text: 'one' }]);
+	});
+
+	it("drops a message whose session was still starting when the builder moved to another artifact, and the next goes to that one's", async () => {
+		const { panel, shown, starts, sends, startRelease } = boundPanel(true);
+		const fix = panel.submit('Fix A');
+		await vi.waitFor(() => expect(startRelease).toHaveLength(1));
+		shown.builder = 'B';
+		startRelease[0]?.();
+		await fix;
+		expect(sends).toEqual([]);
+		void panel.submit('About B');
+		await vi.waitFor(() => expect(startRelease).toHaveLength(2));
+		startRelease[1]?.();
+		await vi.waitFor(() => expect(sends).toHaveLength(1));
+		expect(starts).toEqual([
+			{ profile: 'builder', artifact: 'A' },
+			{ profile: 'builder', artifact: 'B' },
+		]);
+		expect(sends).toEqual([{ session: 'cps_B', text: 'About B' }]);
+	});
+});

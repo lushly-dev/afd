@@ -17,6 +17,7 @@ import type {
 	AppArtifactMetadataV1,
 	AppArtifactSummaryV1,
 	AppCheckFindingV1,
+	AppCheckReportV1,
 	AppPort,
 	KernelEvent,
 	LoamKernel,
@@ -34,7 +35,9 @@ import {
 	checkSummary,
 	consoleDetail,
 	consoleRows,
+	copilotOpening,
 	findingWhere,
+	fixMessage,
 	viewResource,
 } from './words.js';
 
@@ -285,6 +288,8 @@ const STYLES = `
 /** `loam-builder` (7.1, 7.2): the person's artifacts, a new app's title, and the stage of the one it shows. */
 export class LoamBuilder extends HTMLElement {
 	kernel: LoamKernel | null = null;
+	/** The shell, whose copilot panel is the builder agent's on the artifact it names in `data-builder` (section 8). */
+	shell: LoamShell | null = null;
 	/** The scope a preview's view runs its calls in: the person's current one (section 6). */
 	scope: ScopeV1 = { workspace: 'personal' };
 	/** The shell's resolved theme, for a preview's view (4.6). */
@@ -421,6 +426,33 @@ export class LoamBuilder extends HTMLElement {
 		this.#unsubscribe?.();
 		this.#unsubscribe = null;
 		this.leave();
+		this.#artifact = null;
+		this.#bind();
+	}
+
+	/** The copilot panel's next message starts the builder session on the artifact shown, or an ordinary one (section 8). */
+	#bind(): void {
+		const shell = this.shell;
+		if (shell && this.#artifact) shell.dataset.builder = this.#artifact;
+		else delete shell?.dataset.builder;
+	}
+
+	/** "Ask the builder to fix" (7.2): the panel opens, and the builder session is sent the check's findings. */
+	async #ask(report: AppCheckReportV1): Promise<void> {
+		// The report is this artifact's: once the stage shows another, or none, it goes to no session.
+		const artifact = this.#artifact;
+		const shell = this.shell;
+		await this.kernel?.call('layout-set', copilotOpening(shell?.dataset.layoutClass));
+		for (let tries = 0; tries < 100; tries += 1) {
+			if (this.#artifact !== artifact) return;
+			const panel = shell?.shadowRoot?.querySelector('loam-copilot-panel') as {
+				submit?(text: string): Promise<void>;
+			} | null;
+			if (panel?.submit) return panel.submit(fixMessage(report));
+			await new Promise((resolve) => setTimeout(resolve, 50));
+		}
+		// Slow to load, or no model: the panel, once open, says which.
+		this.#say('The copilot did not open: ask it in its panel');
 	}
 
 	/**
@@ -471,6 +503,7 @@ export class LoamBuilder extends HTMLElement {
 		if (artifact !== this.#artifact) {
 			this.leave();
 			this.#artifact = artifact;
+			this.#bind();
 			this.#record = null;
 			this.#files = {};
 			this.#filesNote = null;
@@ -651,7 +684,10 @@ export class LoamBuilder extends HTMLElement {
 			{ class: 'check', 'aria-labelledby': 'builder-check' },
 			el('h3', { id: 'builder-check' }, 'Check'),
 			el('p', { id: 'builder-check-summary' }, checkSummary(record)),
-			...(rows.length > 0 ? [el('ul', { 'aria-label': 'Findings' }, ...rows)] : [])
+			...(rows.length > 0 ? [el('ul', { 'aria-label': 'Findings' }, ...rows)] : []),
+			...(report && rows.length > 0 && this.shell?.copilot
+				? [this.#button('Ask the builder to fix', () => this.#ask(report))]
+				: [])
 		);
 	}
 
@@ -1020,6 +1056,7 @@ export async function syncBuilder(shell: LoamShell): Promise<void> {
 	if (!builder) {
 		builder = shell.ownerDocument.createElement(ELEMENT) as LoamBuilder;
 		builder.kernel = kernel;
+		builder.shell = shell;
 		builder.theme = () => (shell.appearance.resolved.endsWith('dark') ? 'dark' : 'light');
 		if (main.dataset.builderReady === undefined && main.shadowRoot) {
 			main.dataset.builderReady = '';

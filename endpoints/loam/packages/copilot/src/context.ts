@@ -103,15 +103,17 @@ const singleLine = (text: string, nonce: string): string =>
 	clean(text, nonce).replace(/[\r\n]+/g, ' ');
 
 /**
- * Build the main copilot's system prompt: Loam's safety preamble FIRST, followed by a
- * nonce-delimited, bounded active-scope pack skill catalog and nonce-framed `<loam-pack-skill>` bodies (9.6, T42).
+ * Build the main copilot's system prompt: Loam's safety preamble FIRST, then a profile's trusted preamble if the kernel
+ * sent one (phase 7's section 8), followed by a nonce-delimited, bounded active-scope pack skill catalog and nonce-framed `<loam-pack-skill>` bodies (9.6, T42).
  */
 export function buildSystemPrompt(
 	skills: ReadonlyArray<PackSkillContextV1> | undefined,
-	nonce: string
+	nonce: string,
+	preamble?: string
 ): string {
-	if (!skills || skills.length === 0) return SYSTEM_PROMPT;
-	const parts: string[] = [SYSTEM_PROMPT];
+	// A profile's preamble is the kernel's own text (phase 7's section 8), trusted as Loam's is: right after it.
+	const parts: string[] = preamble ? [SYSTEM_PROMPT, preamble] : [SYSTEM_PROMPT];
+	if (!skills || skills.length === 0) return parts.join('\n\n');
 	const catalog: string[] = [];
 	let catalogBytes = 0;
 	for (const s of skills) {

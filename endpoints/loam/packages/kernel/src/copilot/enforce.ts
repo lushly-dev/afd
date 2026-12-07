@@ -113,6 +113,17 @@ export interface EnforcementDeps {
 		context: CommandContext,
 		tainted: boolean
 	): Promise<string | undefined>;
+	/**
+	 * Phase 7's 3.7: a builder session's own loop on its stored artifact, tainted by that artifact alone and with a draft
+	 * granted nothing beyond `store`, `clock` and `random`, keeps its modes. True only then.
+	 */
+	loopExempt?(
+		session: string,
+		name: string,
+		input: unknown,
+		context: CommandContext,
+		sources: readonly string[]
+	): Promise<boolean>;
 	/** A command that declares a `confirm_prompt`: the confirmations' gate asks for it in `act` too. */
 	declares(name: string): boolean;
 	/**
@@ -455,7 +466,15 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 			if (session.length > 0) call.taint = [...session];
 			// A unit's submit is treated as tainted by the unit's source (7.3).
 			const tainted = [...new Set([...session, ...(unit ? [unit.source] : [])])];
-			if (tainted.length > 0 && lowers(name, input, tainted)) {
+			if (
+				tainted.length > 0 &&
+				lowers(name, input, tainted) &&
+				// 3.7's one exemption, as 5.3 lets a `per-part` source keep its own mutations.
+				!(
+					unit === undefined &&
+					(await deps.loopExempt?.(trace.session, name, input, context, tainted))
+				)
+			) {
 				sources = tainted;
 				chain.push({ id: 'taint', mode: 'ask', as: 'ceiling' });
 				if (mode === 'act') mode = 'ask';

@@ -708,6 +708,19 @@ describe("3.7: an installed copy's answers and the reads that carry its words ar
 		expect(labels?.sources).toContain(`artifact:${ART}`);
 	});
 
+	it("3.7: its notice keeps its taint after the artifact is deleted (step 9's review)", async () => {
+		const { kernel } = await seed();
+		await publish(kernel, GROCERIES.revision, 'First list.');
+		const pushed = await kernel
+			.appPort('groceries')
+			.call('notification-push', { title: 'Buy milk' });
+		expect(pushed.success, JSON.stringify(pushed.error)).toBe(true);
+		expect((await kernel.call('app-artifact-delete', { artifact: ART })).success).toBe(true);
+		const notices = await kernel.agent.call<{ notifications: unknown[] }>('notification-list', {});
+		expect(JSON.stringify(notices.data)).toContain('groceries');
+		expect((await labelsOf(kernel, 'notification-list', {}))?.sources).toContain(`artifact:${ART}`);
+	});
+
 	it('3.7: once the artifact is deleted, the catalog no longer carries its taint', async () => {
 		const { kernel } = await seed();
 		await publish(kernel, GROCERIES.revision, 'First list.');

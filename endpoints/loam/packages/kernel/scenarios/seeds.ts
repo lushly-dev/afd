@@ -275,6 +275,8 @@ async function p4Base(
 		packs?: ReadonlyArray<{ projection: ProjectionPackV5; manifest: PackManifestV1 }>;
 		/** Phase 7's builder: the CLI's `app-check` (D213) and a handler worker in Node (`worker-host.ts`, step 6). */
 		builder?: true;
+		/** Awaited each time the builder's check is loaded, before it is given: a test's turn between two awaits. */
+		appCheckGate?: () => Promise<void>;
 	} = {}
 ): Promise<SeededKernel> {
 	const { mailfix, mailfixb } = extra;
@@ -304,7 +306,7 @@ async function p4Base(
 				},
 			}
 		: served.ports;
-	const builder = extra.builder ? await builderOptions() : undefined;
+	const builder = extra.builder ? await builderOptions(extra.appCheckGate) : undefined;
 	if (builder) Object.assign(ports, { openHandlerWorker: builder.openHandlerWorker });
 	const store: DataAdapter = new MemoryAdapter();
 	const { summary } = await store.batch([
@@ -476,6 +478,8 @@ export async function p5Base(options: {
 	sandbox?: false;
 	/** Phase 7's builder (`p7-base`): the CLI's check and a Node handler worker. */
 	builder?: true;
+	/** `p4-base`'s: awaited each time the builder's check is loaded. */
+	appCheckGate?: () => Promise<void>;
 }): Promise<SeededKernel> {
 	const provider = createScenarioProvider({
 		...(options.scripts ? { extra: options.scripts } : {}),
@@ -493,6 +497,7 @@ export async function p5Base(options: {
 	const seeded = await p4Base({
 		...(options.sandbox === false ? { sandbox: false as const } : {}),
 		...(options.builder ? { builder: true as const } : {}),
+		...(options.appCheckGate ? { appCheckGate: options.appCheckGate } : {}),
 		extraProjects: [P5_RESTRICTED_PROJECT],
 		agentMembers: P5_AGENT_MEMBERS,
 		...(P5_OVERLAY_FILE.packs ? { packs: P5_OVERLAY_FILE.packs } : {}),
@@ -546,7 +551,7 @@ export async function p5Base(options: {
 }
 
 /** Phase 7's builder on a seed (step 6): the CLI's check, loaded by path (D213), and a Node handler worker. */
-async function builderOptions(): Promise<{
+async function builderOptions(gate?: () => Promise<void>): Promise<{
 	appCheck: () => Promise<AppCheckPortV1>;
 	openHandlerWorker: NonNullable<KernelPorts['openHandlerWorker']>;
 }> {
@@ -563,7 +568,10 @@ async function builderOptions(): Promise<{
 		surface: (commands) => validateCommandSurface(commands as never).findings as never,
 	};
 	return {
-		appCheck: async () => port,
+		appCheck: async () => {
+			await gate?.();
+			return port;
+		},
 		openHandlerWorker: (_instance, code, options) => openNodeHandlerWorker(code, options),
 	};
 }
@@ -573,8 +581,10 @@ async function builderOptions(): Promise<{
  * checked headless at revision 3, owned by Ada), with step 6's builder: the CLI's check runs on it as seeded, so its
  * report and bundles are the check's own, and a preview starts its handlers in a Node handler worker.
  */
-export async function p7Base(): Promise<SeededKernel> {
-	const seeded = await p5Base({ provider: true, builder: true });
+export async function p7Base(
+	options: { appCheckGate?: () => Promise<void> } = {}
+): Promise<SeededKernel> {
+	const seeded = await p5Base({ provider: true, builder: true, ...options });
 	if (!seeded.store) throw new Error('p7-base: p5-base provided no store');
 	const at = new Date(3).toISOString();
 	const groceries: StoredAppArtifactV1 = {

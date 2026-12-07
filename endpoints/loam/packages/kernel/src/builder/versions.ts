@@ -304,6 +304,8 @@ export function createVersionCommands(deps: VersionCommandDeps) {
 	/** By installed command name, its artifact, for the taint of its answers (3.7); and by instance. */
 	const installedCommands = new Map<string, string>();
 	const installedInstances = new Map<string, string>();
+	/** Deleted artifacts' instances by artifact, kept for {@link taintOf} while this shell runs (step 9's review). */
+	const departedInstances = new Map<string, string>();
 
 	const listVersions = async (artifact: string): Promise<StoredAppVersionV1[]> =>
 		(await store.list<StoredAppVersionV1>(ARTIFACT_VERSION_TABLE)).data
@@ -919,12 +921,15 @@ export function createVersionCommands(deps: VersionCommandDeps) {
 								?.artifact ?? versions?.[0]?.artifact);
 				return typeof named === 'string' ? [`artifact:${named}`] : [];
 			}
-			if (RELAY_READS.has(command) && installedInstances.size > 0) {
+			if (RELAY_READS.has(command) && installedInstances.size + departedInstances.size > 0) {
 				// Its instance anywhere in the result, any case: its own command names begin with it, and its title is the
 				// author's. A read that names it more widely is tainted more widely, which is the safe side.
 				const text = JSON.stringify(result.data ?? {}).toLowerCase();
 				const asked = (input as { instance?: unknown } | null)?.instance;
-				return [...installedInstances]
+				return [
+					...[...departedInstances].map(([artifact, instance]) => [instance, artifact] as const),
+					...installedInstances,
+				]
 					.filter(([instance]) => instance === asked || text.includes(instance))
 					.map(([, artifact]) => `artifact:${artifact}`);
 			}
@@ -940,6 +945,8 @@ export function createVersionCommands(deps: VersionCommandDeps) {
 				if (held === artifact) {
 					deps.apps().uninstallArtifact?.(instance);
 					installedInstances.delete(instance);
+					// What it wrote outlives it, a notice among them: a read naming its instance is still its (3.7).
+					departedInstances.set(held, instance);
 				}
 			for (const [name, held] of installedCommands)
 				if (held === artifact) installedCommands.delete(name);

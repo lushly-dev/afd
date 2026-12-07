@@ -12,6 +12,7 @@ import type { DataAdapter } from '@lushly-dev/local-db';
 import type { AppsRuntime } from '../apps-runtime.js';
 import { INTERNAL_COMMANDS } from '../commands.js';
 import type { CopilotConfirmationCardV1, CopilotParts } from '../copilot/commands.js';
+import type { CopilotDeps } from '../copilot/deps.js';
 import type { CopilotTurnLimitsV1 } from '../copilot/types.js';
 import { type DocumentCheck, documentNotFound } from '../documents/document-types.js';
 import type { AccessActorV1 } from '../scope/access.js';
@@ -485,7 +486,7 @@ export interface CopilotWiringRefs {
 			context: CommandContext,
 			tainted: boolean
 		): Promise<string | undefined>;
-	};
+	} & NonNullable<CopilotDeps['builder']>;
 }
 
 const DESKTOP_PROVIDER_MISSING =
@@ -663,6 +664,7 @@ export function copilotPartsOf(
 				.some((app) => app.instance === instance && app.state === 'ready'),
 		projectSlugOf: (projectId) => scope.projects.get(projectId)?.slug,
 		packSkills: (target, text) => refs.packs?.().skillsFor(target, text) ?? [],
+		builder: refs.builder,
 		...(refs.deferredToServer ? { deferredToServer: refs.deferredToServer } : {}),
 		...(refs.canWithdrawServer ? { canWithdrawServer: refs.canWithdrawServer } : {}),
 	});

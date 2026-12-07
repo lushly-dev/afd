@@ -43,7 +43,7 @@ export const CEILINGS = Object.freeze({
 	lateDocumentsMinified: 13_800,
 	lateEditorMinified: 18_300, // D115: #3087's clear naming its document, held for its person, 18,017.
 	lateIdentityMinified: 70_600, // D115: #2784 (`account-agent-update` and its refusals, against `main` at `2462564f`), 66,707 to 69,168; #2781's `agent-member-withdraw` and its one-at-a-time writes, 70,068 merged with acd726d0c.
-	lateCopilotMinified: 132_500, // After D115 (D161, `ceiling-amendments.mjs`): phase 7 step 6's preview ceilings in enforcement, 132,400 → 132,500, measured 132,445; #4181's labels on inbound results, 131,800 → 132,200, measured 132,050; #4363's app-written titles read through links, the palette and attachments, 132,200 → 132,400, measured 132,282. D115 (measured 50,487): phase 5 step 11a `copilot.turn.*` turn limits wiring; phase 5 step 11b specialists runtime, `copilot-delegate`, child ports, host exchange ledger, bidirectional taint, live revocation & adversarial trust hardening (measured 88,535); phase 5 step 14 durable `run` store, boot-only `run-settle`, retention/2,000 cap pruning, `run-list`/`run-get`/`run-share`/`run-stop`, zero-payload sanitization allowlist, scoped `agt_*` isolation & stop/startup/admission concurrency hardening (combined with step 12 measured 128,820). Phase 5 step 17c1's server copilot taint, session and A6 refusal in enforcement (measured 129,618, 2026-11-30). Phase 5 step 17c2's deferred server `sntf_*` handoff, turn-stop/`run-stop` withdrawal and cross-tab waiter wakeup (measured 131,250, 2026-11-30).
+	lateCopilotMinified: 133_900, // After D115 (D161, `ceiling-amendments.mjs`): phase 7 step 9's builder profile hooks, 132,500 → 133,900, measured 133,814 (spec 14.9); phase 7 step 6's preview ceilings in enforcement, 132,400 → 132,500, measured 132,445; #4181's labels on inbound results, 131,800 → 132,200, measured 132,050; #4363's app-written titles read through links, the palette and attachments, 132,200 → 132,400, measured 132,282. D115 (measured 50,487): phase 5 step 11a `copilot.turn.*` turn limits wiring; phase 5 step 11b specialists runtime, `copilot-delegate`, child ports, host exchange ledger, bidirectional taint, live revocation & adversarial trust hardening (measured 88,535); phase 5 step 14 durable `run` store, boot-only `run-settle`, retention/2,000 cap pruning, `run-list`/`run-get`/`run-share`/`run-stop`, zero-payload sanitization allowlist, scoped `agt_*` isolation & stop/startup/admission concurrency hardening (combined with step 12 measured 128,820). Phase 5 step 17c1's server copilot taint, session and A6 refusal in enforcement (measured 129,618, 2026-11-30). Phase 5 step 17c2's deferred server `sntf_*` handoff, turn-stop/`run-stop` withdrawal and cross-tab waiter wakeup (measured 131,250, 2026-11-30).
 	lateSettingsMinified: 150_200, // After D115 (D161): phase 7 step 6's review fixes, 150,100 → 150,200, measured 150,129; After D115 (D161): phase 7 step 6's grants and commands in a confirmation's record, 150,000 → 150,100, measured 150,018. D115 (measured 141,720): phase 5 step 11a `copilot.turn` owner section + `confirmation-group-act` with T40/D180 live TOCTOU guard and origin-bound replay; phase 5 step 12 `palette-run` two-step rendered pack prompt confirmation -> `copilot-message-send` with online/offline replay (measured 145,279); phase 5 step 14 `copilot.sessions` workspace retention section (combined measured 146,129); phase 5 step 16 server `sntf_*` confirmations, `runConfirmed` with pre-dispatch claim release, cross-tab Web Locks / shared-store `serial`, and `experiments.declaredDigest` (measured 148,718). Phase 5 step 17c1's copilot `cdkey` decline window and `sessionOfCall` (measured 149,560 with `main` at `4218c6dfc`, 2026-11-30).
 	lateHostedMinified: 16_300, // D115: phase 5 step 16 scoped atomic phase 4 `trust-record-settle`, chunked one-time `migrateLocalFor`, routing-version gating (`hostedRoutingVersion: 2` / v1 replay parity), and `sntf_*` settlement observer (measured 12,828); phase 5 step 17c2 browser copilot routing to `api/copilot/call`, single-confirmation `RAISED` scope/input verification, explicit refresh status, approval-health ask tracking and v3 replay parity (measured 15,759, 2026-11-30).
 	copilotPanelGzip: 72_800,
@@ -78,7 +78,8 @@ export const CEILINGS = Object.freeze({
 	editorMoveMinified: 7_100, // D115: #3074's move back held until done, a full area's tab held, 6,772.
 	overlaysMinified: 12_200, // D115: phase 5 step 10's 9.3 (ResourceLinkV2's links): 11,304 to 11,808.
 	inboxMinified: 13_400, // D115: #2801's cut preview, shown whole before Confirm: 12,366 to 13,076.
-	builderMinified: 20_800, // After D115 (D161): phase 7 step 7's builder section, new, measured 20,398 (spec 14.7).
+	builderMinified: 21_330, // After D115 (D161): phase 7 step 9's "Ask the builder to fix", 20,800 → 21,330, measured 21,262 (spec 14.9); step 7's builder section, new, measured 20,398 (spec 14.7).
+	copilotBuilderMinified: 20_810, // After D115 (D161): phase 7 step 9's `builder` profile and its preamble, new, measured 20,450 (spec 14.9).
 });
 
 /** Group a module id by the package it belongs to. */
@@ -378,6 +379,11 @@ async function measurePage() {
 	const builderChunk = closure(/^assets\/builder-/, afterSurfaces);
 	if (builderChunk.size === 0)
 		throw new Error('budget: the build has no `builder` chunk to measure');
+	// Phase 7's `builder` profile (its section 8 and 14.9): the copilot's tool lists, binding and preamble, loaded by a
+	// copilot session's first tool list or `app-*` call, after the late chunks.
+	const copilotBuilder = closure(/^assets\/copilot-builder-/, afterLate);
+	if (copilotBuilder.size === 0)
+		throw new Error('budget: the build has no `copilot-builder` chunk to measure');
 	const sizeOf = (files) =>
 		[...files].reduce((sum, name) => sum + Buffer.byteLength(chunks.get(name).code), 0);
 	// The copilot's panel (phase 5 specification, 16), loaded when the panel part first opens, after the surfaces:
@@ -445,6 +451,7 @@ async function measurePage() {
 		overlaysMinified: sizeOf(overlaysChunk),
 		inboxMinified: sizeOf(inboxChunk),
 		builderMinified: sizeOf(builderChunk),
+		copilotBuilderMinified: sizeOf(copilotBuilder),
 		jsMinified: js.reduce((sum, code) => sum + code.length, 0),
 		jsGzip: js.reduce((sum, code) => sum + gzipOf(code), 0),
 		cssMinified:
@@ -563,6 +570,10 @@ const ROWS = [
 	['overlaysMinified', "The chrome's `overlays` chunk, popovers and a toast's link, minified"],
 	['inboxMinified', "The chrome's `inbox` chunk, the inbox section, minified"],
 	['builderMinified', "The chrome's `builder` chunk, the builder section, minified"],
+	[
+		'copilotBuilderMinified',
+		"The kernel's `copilot-builder` chunks, the copilot's `builder` profile and its preamble, minified",
+	],
 ];
 
 export async function measure() {

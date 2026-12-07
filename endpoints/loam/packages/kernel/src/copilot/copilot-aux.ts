@@ -84,16 +84,21 @@ export const copilotScopeOf = (context: CommandContext): { project?: string } =>
 	return project ? { project } : {};
 };
 
-/** 4.5's list: agent commands (app/mounted before shell so installed tools stay within TOOLS_MAX = 128). */
+/**
+ * 4.5's list: agent commands (app/mounted before shell so installed tools stay within TOOLS_MAX = 128). A profile's own
+ * tools come first (phase 7's section 8: a builder session's `BUILDER_TOOLS`), and `drops` leaves out what the session
+ * may not list.
+ */
 export function buildCopilotTools(
 	deps: CopilotDeps,
 	toolsMax: number,
-	specialistCount = 0
+	specialistCount = 0,
+	drops: (name: string) => boolean = () => false,
+	first: readonly string[] = []
 ): ToolDescriptorV1[] {
-	const ordered = [...deps.agentCommands()].sort(
-		(a, b) =>
-			Number(deps.instanceOf(a.name) === undefined) - Number(deps.instanceOf(b.name) === undefined)
-	);
+	const rank = (name: string) =>
+		first.includes(name) ? 0 : deps.instanceOf(name) === undefined ? 2 : 1;
+	const ordered = [...deps.agentCommands()].sort((a, b) => rank(a.name) - rank(b.name));
 	return listTools(
 		ordered,
 		(name) =>
@@ -103,7 +108,8 @@ export function buildCopilotTools(
 			name.startsWith('confirmation-') ||
 			(!deps.provider &&
 				(name === 'member-list' || name === 'agent-member-list' || name === 'agent-member-get')) ||
-			CHROME_ONLY.includes(name),
+			CHROME_ONLY.includes(name) ||
+			drops(name),
 		(name) => (deps.isMounted(name) ? (deps.mountOf?.(name) ?? null) : undefined),
 		Math.max(1, toolsMax - 1 - specialistCount)
 	);
@@ -1028,22 +1034,40 @@ export function createAuxCopilotCommands(ctx: AuxCommandsDeps) {
 	const TITLE_MAX = 80;
 	const startInput = z.strictObject({
 		title: z.optional(z.string().check(z.minLength(1), z.maxLength(TITLE_MAX))),
+		profile: z.optional(z.enum(['builder'])),
+		artifact: z.optional(z.string().check(z.minLength(1), z.maxLength(64))),
 	});
 	const sessionStart = kit.define<typeof startInput, { session: CopilotSessionV1 }>({
 		name: 'copilot-session-start',
 		title: 'Start a copilot session',
-		description: 'Start a copilot conversation in the current scope',
+		description:
+			'Start a copilot conversation in the current scope, or the builder on one of your apps',
 		category: 'copilot',
 		mutation: true,
 		executionTime: 'fast',
 		input: startInput,
 		jsonSchema: {
 			type: 'object',
-			properties: { title: { type: 'string', minLength: 1, maxLength: TITLE_MAX } },
+			properties: {
+				title: { type: 'string', minLength: 1, maxLength: TITLE_MAX },
+				profile: { type: 'string', enum: ['builder'] },
+				artifact: { type: 'string', minLength: 1, maxLength: 64 },
+			},
 			additionalProperties: false,
 		},
 		async handler(input, context) {
 			const person = kit.personOf(context);
+			// Phase 7's section 8: a builder session is bound to an artifact of its person's, stored here and never changed.
+			if (input.profile ?? input.artifact) {
+				const refused = deps.builder
+					? await deps.builder.startRefusal(input, context)
+					: fail(
+							'APP_ARTIFACT_NOT_FOUND',
+							'This shell has no builder',
+							'Start a session without a profile'
+						);
+				if (refused) return refused;
+			}
 			const configured = providers();
 			const provider = configured.some((entry) => entry.id === deps.options?.default)
 				? (deps.options?.default as string)
@@ -1056,6 +1080,7 @@ export function createAuxCopilotCommands(ctx: AuxCommandsDeps) {
 				title: input.title ?? 'Untitled',
 				taint: [],
 				createdAt: kit.callNow(context),
+				...(input.artifact !== undefined ? { profile: 'builder', artifact: input.artifact } : {}),
 			};
 			await store.create(ctx.sessionTable, session);
 			return kit.success({ session });

@@ -351,7 +351,8 @@ export type ResourceLinkV2 =
 	| { kind: 'project'; project: string; scope: ScopeV1 }
 	| {
 			kind: 'section';
-			section: 'projects' | 'documents' | 'account' | 'settings' | 'inbox';
+			section: 'projects' | 'documents' | 'account' | 'settings' | 'inbox' | 'builder';
+			/** An artifact, when `section` is `builder` (phase 7's section 8). */
 			path?: string;
 			/** A settings section or key, when `section` is `settings`. */
 			target?: string;

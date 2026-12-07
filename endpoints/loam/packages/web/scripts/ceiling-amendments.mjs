@@ -450,4 +450,43 @@ export const CEILING_AMENDMENTS = Object.freeze([
 		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7480641919',
 		approvedOn: '2026-12-07',
 	},
+	{
+		row: 'lateCopilotMinified',
+		from: 132_500,
+		to: 133_900,
+		measured: 133_814,
+		reason:
+			"Phase 7 step 9's builder profile hooks in the copilot: `copilot-session-start`'s profile and artifact, the builder tools listed first, the bound call and `APP_NOT_BOUND`, 3.7's loop exemption in enforcement and the preamble sent with a turn",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#149-amended-2026-12-07-step-9s-ceilings',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7489743696',
+		approvedOn: '2026-12-07',
+	},
+	{
+		row: 'builderMinified',
+		from: 20_800,
+		to: 21_330,
+		measured: 21_262,
+		reason:
+			'Phase 7 step 9\'s "Ask the builder to fix" on the stage: the action, opening the copilot panel and the panel bound to the shown artifact',
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#149-amended-2026-12-07-step-9s-ceilings',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7489743696',
+		approvedOn: '2026-12-07',
+	},
+	{
+		row: 'copilotBuilderMinified',
+		from: null,
+		to: 20_810,
+		measured: 20_450,
+		reason:
+			"Phase 7 step 9's copilot `builder` profile, lazily loaded: its tool lists, the binding to the session's artifact, 3.7's loop conditions and the preamble of its three skills",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#149-amended-2026-12-07-step-9s-ceilings',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7489743696',
+		approvedOn: '2026-12-07',
+	},
 ]);

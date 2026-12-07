@@ -224,8 +224,53 @@ export class LoamCopilotPanel extends FASTElement {
 		clearTimeout(this.#timer);
 	}
 
+	/** The artifact this panel's session is the builder's for (phase 7's section 8), or null. */
+	#bound: string | null = null;
+	/** Moved by every rebinding and every {@link reset}: a message waiting across one is dropped. */
+	#binding = 0;
+	/** The last rebinding's stop of its session's turn. */
+	#rebinding: Promise<void> = Promise.resolve();
+
+	/** The artifact the shell's builder shows, or null. */
+	#shown(): string | null {
+		return (
+			((this.getRootNode() as ShadowRoot).host as HTMLElement | undefined)?.dataset.builder ?? null
+		);
+	}
+
+	/**
+	 * A message starts its session in the `builder` profile on the artifact the shell's builder names (`data-builder`),
+	 * and a message after that artifact changed, or the builder closed, starts a new one, stopping the last one's turn.
+	 */
 	async submit(text: string): Promise<void> {
-		await this.#ensure()?.submit(text);
+		const bound = this.#shown();
+		if (bound !== this.#bound) {
+			this.#bound = bound;
+			this.#binding += 1;
+			const mine = this.#binding;
+			// A session started, or still starting, on the last binding: its start is dropped, its turn stopped.
+			const conversation = this.#conversation;
+			if (conversation) {
+				this.#rebinding = conversation.end();
+				await this.#rebinding;
+				// A later rebinding, a change of person or of the builder's artifact while the turn stopped: this message is
+				// no one's now.
+				if (mine !== this.#binding || this.#shown() !== bound) return;
+				this.reset();
+				this.#binding = mine;
+			}
+		} else {
+			// A message sent while a rebinding stops the last session goes to the new one, once it is reset.
+			const mine = this.#binding;
+			await this.#rebinding;
+			if (mine !== this.#binding || this.#shown() !== bound) return;
+		}
+		const binding = this.#binding;
+		await this.#ensure()?.submit(
+			text,
+			bound,
+			() => binding === this.#binding && this.#shown() === bound
+		);
 	}
 
 	stop(): void {
@@ -326,6 +371,7 @@ export class LoamCopilotPanel extends FASTElement {
 
 	/** Forget the session and its thread, as a change of person does: the next person never sees it (3.2). */
 	reset(): void {
+		this.#binding += 1;
 		this.#conversation?.reset();
 		this.#reads += 1;
 		this.#polls = 0;

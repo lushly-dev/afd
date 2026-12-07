@@ -259,6 +259,8 @@ export type LoamKernelErrorCode =
 	// Its step 8: versions, publish to self and usage (5.2, section 10, section 12).
 	| 'APP_VERSION_NOT_FOUND'
 	| 'APP_INSTANCE_NOT_FOUND'
+	// Its step 9: a builder session names another artifact than its own (D219).
+	| 'APP_NOT_BOUND'
 	// Its step 10: export and import (section 11; D215's chunked import).
 	| 'APP_IMPORT_INVALID'
 	| 'APP_IMPORT_NOT_FOUND'

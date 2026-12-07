@@ -58,6 +58,12 @@ export class CopilotConversation {
 	#turn = 0;
 	/** Which client is current: a callback of an earlier one is dropped. */
 	#generation = 0;
+	/** The turn the last `copilot-message-send` started, while its answer is awaited; for {@link end}. */
+	#sending: Promise<number | undefined> | null = null;
+	/** The session's start while it is awaited. */
+	#starting: Promise<
+		Awaited<ReturnType<CopilotPanelKernelV1['call']>> & { data?: { session: { id: string } } }
+	> | null = null;
 	#detach: (() => void) | null = null;
 	readonly #desktop: boolean;
 
@@ -80,19 +86,36 @@ export class CopilotConversation {
 			this.view.notice(this.#desktop ? DESKTOP_NO_MODEL_NOTICE : NO_MODEL_NOTICE, true);
 	}
 
-	async submit(text: string): Promise<void> {
+	/** Send `text`, starting the session first; on `artifact`, in the `builder` profile (phase 7's section 8). */
+	async submit(
+		text: string,
+		artifact: string | null = null,
+		current: () => boolean = () => true
+	): Promise<void> {
 		if (text.trim() === '') return;
 		if (!this.session) {
-			const generation = this.#generation;
-			const started = await this.kernel.call<{ session: { id: string } }>(
-				'copilot-session-start',
-				{}
-			);
-			if (generation !== this.#generation) return;
-			if (!started.success || !started.data) return this.#fail(started.error);
-			this.session = started.data.session.id;
-			this.#client = this.#clientFor(this.session);
+			// Two messages before the session exists share its one start, and both are sent on it (step 9's review).
+			this.#starting ??= this.kernel
+				.call<{ session: { id: string } }>(
+					'copilot-session-start',
+					artifact === null ? {} : { profile: 'builder', artifact }
+				)
+				.catch(() => ({ success: false, error: undefined }));
+			const starting = this.#starting;
+			const started = await starting;
+			// A reset, or a failed start another message already said, since: this message is no one's.
+			if (this.#starting !== starting) return;
+			if (!started.success || !started.data) {
+				this.#starting = null;
+				return this.#fail(started.error);
+			}
+			if (!this.session) {
+				this.session = started.data.session.id;
+				this.#client = this.#clientFor(this.session);
+			}
 		}
+		// The binding the message was written for moved while its session started: it goes to no session (step 9's review).
+		if (!current()) return;
 		this.view.notice('');
 		try {
 			await this.#client?.sendMessage(text);
@@ -106,6 +129,22 @@ export class CopilotConversation {
 	}
 
 	/**
+	 * Forget the session as {@link reset} does, and stop its running turn: the builder moved to another artifact (phase
+	 * 7's section 8), so a turn on the last one must not go on writing with no thread to show it.
+	 */
+	async end(): Promise<void> {
+		const { session } = this;
+		const sending = this.#sending;
+		let turn = this.#turn;
+		this.reset();
+		if (!session) return;
+		// The last send's turn, answered or not, is the one that may still run.
+		if (sending) turn = (await sending) ?? turn;
+		if (turn > 0)
+			await this.kernel.call('copilot-turn-stop', { session, turn }).catch(() => undefined);
+	}
+
+	/**
 	 * Forget the session and its thread, as a change of person does (3.2): the client it had is detached from the
 	 * host, and any message, finish or error it still reports is dropped, so its thread is never drawn again.
 	 */
@@ -114,6 +153,8 @@ export class CopilotConversation {
 		this.#detach?.();
 		this.#detach = null;
 		this.#client = null;
+		this.#sending = null;
+		this.#starting = null;
 		this.session = null;
 		this.#turn = 0;
 		this.view.notice('');
@@ -203,11 +244,16 @@ export class CopilotConversation {
 				if (!current()) throw new Error('The conversation was reset');
 				host?.expectRun(session, run.runId);
 				this.view.status('streaming');
-				const sent = await kernel.call<{ turn: { seq: number } }>('copilot-message-send', {
+				const sending = kernel.call<{ turn: { seq: number } }>('copilot-message-send', {
 					session,
 					text,
 					wait: false,
 				});
+				this.#sending = sending.then(
+					(answer) => answer.data?.turn.seq,
+					() => undefined
+				);
+				const sent = await sending;
 				if (!current()) throw new Error('The conversation was reset');
 				if (!sent.success || !sent.data) {
 					this.#fail(sent.error);

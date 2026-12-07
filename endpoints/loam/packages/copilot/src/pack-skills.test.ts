@@ -76,4 +76,17 @@ describe('pack skill framing (9.6, T42)', () => {
 		expect(buildSystemPrompt(undefined, nonce)).toBe(SYSTEM_PROMPT);
 		expect(buildSystemPrompt([], nonce)).toBe(SYSTEM_PROMPT);
 	});
+
+	it("puts a profile's preamble right after Loam's own and before any pack skill (phase 7's section 8)", () => {
+		const preamble = '# Builder\nWrite, check, preview.';
+		expect(buildSystemPrompt(undefined, nonce, preamble)).toBe(`${SYSTEM_PROMPT}\n\n${preamble}`);
+		const withSkills = buildSystemPrompt(
+			[{ pack: 'p', id: 's', title: 'T', description: 'D', body: 'B' }],
+			nonce,
+			preamble
+		);
+		expect(
+			withSkills.startsWith(`${SYSTEM_PROMPT}\n\n${preamble}\n\n<loam-pack-skill-catalog`)
+		).toBe(true);
+	});
 });
