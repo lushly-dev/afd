@@ -1,0 +1,76 @@
+name: Site
+
+# afd.dev in a browser (#4099): no public page of site/ scrolls sideways at phone widths. The
+# browser-free site checks (scripts/check-site.mjs and its tests) run in ci.yml's tooling tests.
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/actions/playwright-install/**'
+      - 'site/**'
+      - 'scripts/check-site-width.mjs'
+      - 'scripts/check-site-width.browser.test.mjs'
+      - 'scripts/check-site.mjs'
+      - 'scripts/factory-site-server.mjs'
+      - 'foundations/specimen/package.json'
+      - '.github/workflows/site.yml'
+      - '.github/workflows/queue.yml'
+      - '.github/actions/setup-node-pnpm/**'
+  # The merge queue. No path filter applies to it: the `queue` job below does that work.
+  merge_group:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/actions/playwright-install/**'
+      - 'site/**'
+      - 'scripts/check-site-width.mjs'
+      - 'scripts/check-site-width.browser.test.mjs'
+      - 'scripts/check-site.mjs'
+      - 'scripts/factory-site-server.mjs'
+      - 'foundations/specimen/package.json'
+      - '.github/workflows/site.yml'
+      - '.github/workflows/queue.yml'
+      - '.github/actions/setup-node-pnpm/**'
+  workflow_dispatch:
+  # A push to main the merge queue already passed skips its suites (#4030), so this daily run
+  # is the backstop: it catches drift such as a new Chromium or a web font that changes widths.
+  schedule:
+    - cron: '43 8 * * *'
+
+permissions:
+  contents: read
+
+# A newer push to a pull request supersedes the checks still running on it; pushes to main all run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  queue:
+    name: Merge queue paths
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/queue.yml
+    with:
+      workflow: site.yml
+
+  width:
+    name: Page width at phone sizes (Chromium)
+    needs: queue
+    if: needs.queue.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-node-pnpm
+      # The check uses Specimen's Playwright, as scripts/build-site-og.mjs does.
+      # Under a minute as a rule; apt held this step for 50 when a runner could not resolve Ubuntu's mirrors.
+      - uses: ./.github/actions/playwright-install
+        with:
+          package: '@lushly-dev/specimen'
+        timeout-minutes: 10
+      - name: The width check on fixture sites (overflowing, fitting and clipped pages)
+        run: node --test scripts/check-site-width.browser.test.mjs
+      - name: No public page scrolls sideways at 320 or 375px, light or dark
+        run: node scripts/check-site-width.mjs

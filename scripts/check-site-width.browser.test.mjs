@@ -1,0 +1,221 @@
+/**
+ * scripts/check-site-width.mjs in Chromium (#4099): fixture sites served and measured as the real
+ * one is. site.yml runs this before the check itself; it needs Specimen's Playwright Chromium
+ * (`pnpm -F @lushly-dev/specimen exec playwright install chromium`).
+ */
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import test, { after } from 'node:test';
+import { pageUrl } from './check-site.mjs';
+import { checkSiteWidth } from './check-site-width.mjs';
+
+const temps = [];
+after(() => {
+	for (const dir of temps) rmSync(dir, { recursive: true, force: true });
+});
+
+function site(files) {
+	const dir = mkdtempSync(join(tmpdir(), 'afd-site-width-browser-'));
+	temps.push(dir);
+	for (const [path, content] of Object.entries(files)) {
+		mkdirSync(dirname(join(dir, path)), { recursive: true });
+		writeFileSync(join(dir, path), content);
+	}
+	return dir;
+}
+
+const page = (body, style = '') =>
+	`<!doctype html><html><head><meta name="viewport" content="width=device-width"><style>body{margin:0}${style}</style></head><body>${body}</body></html>`;
+
+/** Checks a fixture site whose every file git would track and whose sitemap lists its pages. */
+async function check(files) {
+	const tracked = Object.keys(files).filter((path) => path.endsWith('.html'));
+	const urls = tracked
+		.filter((path) => path !== '404.html' && !/location\.replace|noindex/.test(files[path]))
+		.map(pageUrl);
+	const siteDir = site({
+		...files,
+		'sitemap.xml': `<urlset>${urls.map((url) => `<url><loc>${url}</loc></url>`).join('')}</urlset>`,
+	});
+	return checkSiteWidth({ siteDir, tracked });
+}
+
+test('a page that fits at every width and scheme passes, and every load is measured', async () => {
+	const { pages, measurements, problems } = await check({
+		'index.html': page('<p>fits</p>'),
+		'tool/index.html': page('<nav style="display:flex;flex-wrap:wrap">a b c</nav>'),
+	});
+	assert.deepEqual(problems, []);
+	assert.deepEqual(pages, ['index.html', 'tool/index.html']);
+	assert.equal(measurements.length, 2 * 2 * 2);
+	for (const m of measurements) assert.equal(m.scrollWidth, m.width);
+});
+
+test('a page wider than a phone fails at both widths and in both schemes, naming the element', async () => {
+	const { problems } = await check({
+		'index.html': page('<p>fits</p>'),
+		'wide/index.html': page('<div class="nav-actions" style="width:382px">GitHub</div>'),
+	});
+	assert.equal(problems.length, 4);
+	for (const width of [320, 375])
+		for (const scheme of ['light', 'dark'])
+			assert.ok(
+				problems.includes(
+					`site/wide/index.html at ${width}px, ${scheme}: scrolls sideways; the page is 382px wide in a ${width}px viewport. Past the edge: div.nav-actions (to 382px).`
+				),
+				problems.join('\n')
+			);
+});
+
+test('an overflow in the dark scheme only fails in dark only', async () => {
+	const { problems } = await check({
+		'index.html': page(
+			'<div class="wide">x</div>',
+			'@media (prefers-color-scheme: dark) { .wide { width: 400px } }'
+		),
+	});
+	assert.equal(problems.length, 2);
+	assert.ok(
+		problems.every((problem) => problem.includes(', dark:')),
+		problems.join('\n')
+	);
+});
+
+test('an overflow at 320px only fails at 320px only', async () => {
+	const { problems } = await check({ 'index.html': page('<div style="min-width:340px">x</div>') });
+	assert.equal(problems.length, 2);
+	assert.ok(
+		problems.every((problem) => problem.includes(' at 320px, ')),
+		problems.join('\n')
+	);
+});
+
+test('a wide element its container clips does not widen the page, and passes', async () => {
+	const { problems } = await check({
+		'index.html': page(
+			'<div style="overflow-x:clip"><div style="width:900px">a decorative slash</div></div>'
+		),
+	});
+	assert.deepEqual(problems, []);
+});
+
+test('a page whose script widens it after load fails, naming the element in a shadow root', async () => {
+	const { problems } = await check({
+		'index.html': page(
+			// 900ms after load: after the network goes idle (500ms) and the first sample, so only the
+			// later samples can see it.
+			`<wide-card></wide-card><script>
+				addEventListener('load', () => setTimeout(() => {
+					const card = document.querySelector('wide-card');
+					card.attachShadow({ mode: 'open' }).innerHTML = '<div class="body" style="width:500px">x</div>';
+				}, 900));
+			</script>`
+		),
+	});
+	assert.equal(problems.length, 4, problems.join('\n'));
+	assert.ok(
+		problems.every((problem) => problem.endsWith('Past the edge: div.body (to 500px).')),
+		problems.join('\n')
+	);
+});
+
+test('working pages (noindex) are not measured; 404.html is', async () => {
+	const { pages, problems } = await check({
+		'index.html': page('<p>fits</p>'),
+		'404.html': page('<div style="width:400px">lost</div>'),
+		'styleguide.html': page(
+			'<meta name="robots" content="noindex"><div style="width:900px">grid</div>'
+		),
+	});
+	assert.deepEqual(pages, ['404.html', 'index.html']);
+	assert.equal(problems.length, 4);
+	assert.ok(
+		problems.every((problem) => problem.startsWith('site/404.html at ')),
+		problems.join('\n')
+	);
+});
+
+test('a redirect is not measured, and a site of nothing but redirects fails as empty', async () => {
+	const { pages, problems } = await check({
+		'old.html': '<!doctype html><html><head><script>location.replace("./")</script></head></html>',
+	});
+	assert.deepEqual(pages, []);
+	assert.equal(problems.length, 1);
+	assert.match(problems[0], /no page to measure/);
+});
+
+test('a page cannot pass by widening its own viewport (quirks mode, a wide html element)', async () => {
+	const { problems } = await check({
+		'index.html':
+			'<html style="width:500px"><head><meta name="viewport" content="width=device-width"></head><body>x</body></html>',
+	});
+	assert.equal(problems.length, 4, problems.join('\n'));
+	assert.ok(
+		problems.every((problem) => problem.includes('the page is 500px wide')),
+		problems.join('\n')
+	);
+});
+
+test('an overflow under a touch screen only (pointer: coarse) fails: the check is a phone', async () => {
+	const { problems } = await check({
+		'index.html': page(
+			'<nav class="nav">a b c</nav>',
+			'@media (any-pointer: coarse) { .nav { min-width: 500px } }'
+		),
+	});
+	assert.equal(problems.length, 4, problems.join('\n'));
+});
+
+test('a page whose name needs encoding is measured itself, not the page its unencoded URL reaches', async () => {
+	const { pages, problems } = await check({
+		'index.html': page('<p>fits</p>'),
+		'c#guide.html': page('<div style="width:500px">guide</div>'),
+	});
+	assert.deepEqual(pages, ['c#guide.html', 'index.html']);
+	assert.equal(problems.length, 4, problems.join('\n'));
+	assert.ok(
+		problems.every((problem) => problem.startsWith('site/c#guide.html at ')),
+		problems.join('\n')
+	);
+});
+
+test('a page whose request fails or leaves the server is unmeasured, and fails', async () => {
+	const { problems } = await check({
+		'index.html': page('<link rel="stylesheet" href="missing.css"><p>styled</p>'),
+		'away/index.html': page('<img src="https://example.invalid/a.png" alt="">'),
+	});
+	assert.equal(problems.length, 8, problems.join('\n'));
+	for (const problem of problems.filter((p) => p.startsWith('site/index.html ')))
+		assert.match(problem, /could not be measured: .*missing\.css answered 404/);
+	for (const problem of problems.filter((p) => p.startsWith('site/away/index.html ')))
+		assert.match(problem, /could not be measured: refused https:\/\/example\.invalid\/a\.png/);
+});
+
+test('a page whose web font does not load is unmeasured, and fails', async () => {
+	const { problems } = await check({
+		'index.html': page(
+			'<p>display type</p>',
+			"@font-face { font-family: Gone; src: url(gone.woff2) format('woff2') } p { font-family: Gone }"
+		),
+	});
+	assert.equal(problems.length, 4, problems.join('\n'));
+	for (const problem of problems) assert.match(problem, /the web font Gone did not load/);
+});
+
+test('a page that keeps polling neither fails itself nor the page measured after it', async () => {
+	const { problems, measurements } = await check({
+		'a/index.html': page(
+			// Polls, and starts one more request as it is left, which the next navigation cancels.
+			`<p>live</p><script>
+				setInterval(() => fetch('data.json?' + Math.random()), 50);
+				addEventListener('pagehide', () => fetch('data.json?leaving'));
+			</script>`
+		),
+		'a/data.json': '{}',
+		'b/index.html': page('<p>plain</p>'),
+	});
+	assert.deepEqual(problems, []);
+	assert.equal(measurements.length, 8);
+});

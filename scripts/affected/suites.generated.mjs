@@ -562,6 +562,30 @@ export const SUITES = [
 		]
 	},
 	{
+		"workflow": "site.yml",
+		"tools": [
+			"chromium"
+		],
+		"steps": [
+			{
+				"run": "node --test scripts/check-site-width.browser.test.mjs",
+				"origin": {
+					"job": "Page width at phone sizes (Chromium)",
+					"leg": "Page width at phone sizes (Chromium)",
+					"step": "The width check on fixture sites (overflowing, fitting and clipped pages)"
+				}
+			},
+			{
+				"run": "node scripts/check-site-width.mjs",
+				"origin": {
+					"job": "Page width at phone sizes (Chromium)",
+					"leg": "Page width at phone sizes (Chromium)",
+					"step": "No public page scrolls sideways at 320 or 375px, light or dark"
+				}
+			}
+		]
+	},
+	{
 		"workflow": "hosted-fixtures.yml",
 		"tools": [
 			"chromium",

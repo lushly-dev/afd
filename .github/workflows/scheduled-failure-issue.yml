@@ -32,6 +32,7 @@ on:
       - Python
       - Python newest MCP SDK
       - Rust
+      - Site
       - Specimen
       - Umbel
       - Umbel Release Build
