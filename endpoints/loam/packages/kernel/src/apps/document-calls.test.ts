@@ -485,6 +485,125 @@ describe('cross-app document lifecycle under [[calls]].documents (#882)', () => 
 		expect(own.writers).toBeUndefined();
 	});
 
+	it('keeps an app’s writers through a person’s move, trash and restore, and clears its tags writer when it writes no tags (D200, #4407)', async () => {
+		const { kernel } = await boot();
+		const project = (await kernel.call<{ id: string }>('project-create', { name: 'Alpha' }))
+			.data as { id: string };
+		await kernel.call('scope-set', { project: project.id });
+		await kernel.call('app-open', { instance: 'driver' });
+		const driver = kernel.appPort('driver');
+		const id = (
+			(await driver.call<DocumentRecordV1>('document-create', { type: 'probe', title: 'Mail' }))
+				.data as DocumentRecordV1
+		).id;
+		await driver.call('document-update', { document: id, tags: ['inbox'] });
+		const writers = async () =>
+			(
+				(await kernel.call<DocumentRecordV1>('document-get', { document: id }))
+					.data as DocumentRecordV1
+			).writers;
+		const both = { title: 'driver', tags: 'driver' };
+		expect(await writers()).toEqual(both);
+		// Neither field changes: the stored record, a moved row in a new scope among them, keeps who wrote each.
+		const moved = await kernel.call<DocumentRecordV1>('document-move', {
+			document: id,
+			project: null,
+		});
+		expect(moved.data?.scope).toEqual({ workspace: 'personal' });
+		expect(await writers()).toEqual(both);
+		expect((await kernel.call('document-trash', { document: id })).success).toBe(true);
+		expect(await writers()).toEqual(both);
+		expect((await kernel.call('document-restore', { document: id })).success).toBe(true);
+		expect(await writers()).toEqual(both);
+		// Back where the app works, the app's own empty tags hold none of its words: its tags writer goes, its title's stays.
+		await kernel.call('document-move', { document: id, project: project.id });
+		expect(await writers()).toEqual(both);
+		const emptied = await driver.call<DocumentRecordV1>('document-update', {
+			document: id,
+			tags: [],
+		});
+		expect(emptied.success, JSON.stringify(emptied.error)).toBe(true);
+		expect(await writers()).toEqual({ title: 'driver' });
+	});
+
+	it('refuses an app’s document-import, which is not among the six document calls, so no app writes a record that way (D200, #4407)', async () => {
+		const { kernel, store } = await boot();
+		await kernel.call('app-open', { instance: 'driver' });
+		const envelope = {
+			loam_document: 1,
+			type: 'probe',
+			content_version: 1,
+			title: 'Imported',
+			tags: ['in'],
+			content: {},
+		};
+		const imported = await kernel
+			.appPort('driver')
+			.call('document-import', { type: 'probe', envelope });
+		expect(imported.error?.code).toBe('CALL_NOT_GRANTED');
+		expect((await store.list('document')).data).toEqual([]);
+	});
+
+	it('marks the copilot’s read of document-link-list and palette-search, run for real, from the app that wrote each document they name (D200, #4407)', async () => {
+		const { kernel, store } = await boot();
+		await kernel.call('app-open', { instance: 'driver' });
+		const driver = kernel.appPort('driver');
+		const written = (
+			(
+				await driver.call<DocumentRecordV1>('document-create', {
+					type: 'probe',
+					title: 'Quarterly',
+				})
+			).data as DocumentRecordV1
+		).id;
+		const own = (
+			(await kernel.call<DocumentRecordV1>('document-create', { type: 'probe', title: 'Agenda' }))
+				.data as DocumentRecordV1
+		).id;
+		expect((await kernel.call('document-link-add', { from: own, to: written })).success).toBe(true);
+		await store.create(APP_TAINT_TABLE, {
+			id: 'driver~mailfix',
+			instance: 'driver',
+			source: 'mailfix',
+			at: 1,
+		});
+		await store.create('copilot-session', { id: 'cps_0000000000000b01', taint: [] } as never);
+		const taint = createTaint({
+			store,
+			sessionTable: 'copilot-session',
+			commandOf: () => ({ mounted: false, labels: 'per-part' as const }),
+			mountWordsOf: () => ({ whole: [], vouched: [] }),
+			appWordsOf: appWordsIn,
+			personOf: () => 'local',
+			now: () => 2,
+		});
+		let calls = 0;
+		// The command's own result, as the kernel answered it, is what the copilot's gate reads.
+		const read = async (name: string, input: Record<string, unknown>) => {
+			const result = await kernel.call(name, input);
+			expect(result.success, JSON.stringify(result.error)).toBe(true);
+			const trace = { session: 'cps_0000000000000b01', turn: 1, call: `cpc_${++calls}` };
+			await taint.record(name, input, { trace } as never, async () => result);
+			return taint.take(trace);
+		};
+		// The person's document's links name the app's at their other end.
+		expect(await read('document-link-list', { document: own })).toMatchObject({
+			mode: 'whole',
+			sources: ['mailfix'],
+		});
+		expect(await read('palette-search', { query: 'Quarterly', kind: 'document' })).toMatchObject({
+			mode: 'whole',
+			sources: ['mailfix'],
+		});
+		// The person's own document alone, in both reads, marks nothing.
+		expect((await read('document-link-list', { document: own, direction: 'in' }))?.sources).toEqual(
+			[]
+		);
+		expect((await read('palette-search', { query: 'Agenda', kind: 'document' }))?.sources).toEqual(
+			[]
+		);
+	});
+
 	it('enforces callee expose.apps opt-in (fail-closed when omitted/false, fine-grained action subset)', async () => {
 		const { kernel } = await boot({
 			probeExpose: ['create', 'rename'],
