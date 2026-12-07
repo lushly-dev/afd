@@ -10,7 +10,7 @@ pull request does not merge, an outside comment is not direction, and a fork's w
 | --- | --- |
 | Asked for | 2026-12-04, by the owner, before AFD is publicised |
 | Trusted authors | `scripts/policy/trusted-authors.json`: `issues` names `Falkicon` (user), `lushly-factory-gateway` and `github-actions` (Apps) for intake; `pullRequests` names who may open a pull request that merges, for `ci-ok` |
-| Last verified | 2026-12-05 |
+| Last verified | 2026-12-07 |
 
 ## Done
 
@@ -26,6 +26,9 @@ pull request does not merge, an outside comment is not direction, and a fork's w
   it up again once accepted. AFD's adapter names the list (`trusted_authors`), and the list is
   under the factory's gate paths. Both readers take the `$comment` and `pullRequests` keys
   `ci-ok` shares the file with, and count their keys for duplicates.
+  Live since 2026-12-07, when the gateway host was reinstalled from `main` (4b690249a), which
+  carries all of it; checked there: the `foreman` route's `issue-label` is refused the label with
+  `FORBIDDEN`. `intake:accepted` exists on GitHub.
 - **Pull requests** ([#4150](https://github.com/lushly-dev/afd/issues/4150), #4236): `ci-ok`
   fails a pull request from a fork or from an author off the `pullRequests` list, and one that
   changes the list without the owner's approval comment at its head.
@@ -47,14 +50,7 @@ pull request does not merge, an outside comment is not direction, and a fork's w
 ## Not done
 
 - **The author check from a workflow the change cannot edit** ([#4230](https://github.com/lushly-dev/afd/issues/4230)).
-
-## Before #4149 holds in production
-
-- Deploy the gateway from `main`, so `issue-label` and `issue-create` refuse the label and
-  `issue-get` dates it, and check that the foreman is refused it.
-
-- Then create `intake:accepted` on GitHub (`node scripts/issue-labels.mjs labels --create-missing`).
-  In the other order, the running gateway would let any route add it.
+- **Tests for a cell's own breaking issue and a breaking issue from an outside account** ([#4457](https://github.com/lushly-dev/afd/issues/4457)).
 
 ## Known gaps
 

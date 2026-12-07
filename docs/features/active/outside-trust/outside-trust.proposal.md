@@ -245,15 +245,11 @@ up again, and the deferral in the gateway job, which first left the issue in `st
 - **Whole-set label writes.** The claim and its release still write the whole label set they
   read, so an `intake:accepted` the owner removes in that moment could come back; `issue-label`
   no longer does. Writing only the status labels they change would close it.
-- **Rollout order.** The gateway's refusal, and the dates `cell-register` and `lane-enqueue` need,
-  take effect when the gateway is next deployed from `main`. Deploy it, check that the foreman is
-  refused the label, and only then create `intake:accepted` on GitHub
-  (`issue-labels.mjs labels --create-missing`): the gateway now running lets any route add a label
-  that exists. Until the label exists, even the owner's route refuses it as `LABEL_UNKNOWN`, which
-  only holds outside issues back, and an undated acceptance holds the issue too.
+- **Rollout order.** Done on 2026-12-07: the gateway was deployed from `main` (4b690249a), the
+  foreman was refused the label, and `intake:accepted` exists on GitHub. A gateway older than
+  #4375 lets any route add a label that exists, so a host restored from an older release needs
+  redeploying before it serves.
 
 ## For the owner
 
 - Rank and cut the jobs above; the order of the sub-issues is the draft ranking.
-- Once #4149 lands: deploy the gateway, check the foreman is refused `intake:accepted`, then create
-  the label on GitHub.
