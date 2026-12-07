@@ -73,7 +73,8 @@ BLOCKER src/store.ts:42 — what is wrong and its impact. Evidence: what was rea
   `Class: <word>` without such a label (a table row, `Blocker`) is refused rather than skipped.
 - The location is one path, then `:line` or `:start-end`, or no line. The whole location, or the
   path alone, may be in backticks, and the path may be absolute inside the repository, which is
-  how reviewers are briefed. A path outside the repository, with `..`, or not in the reviewed tree
+  how reviewers are briefed. A Markdown link is read as its target: `[a.ts:3](/abs/src/a.ts:3)`,
+  `[a.ts](src/a.ts#L3-L9)` (a column is dropped), in angle brackets or as a `file://` URL. A path outside the repository, with `..`, or not in the reviewed tree
   or `HEAD` (a word taken for a path, `a.mjs#L40`) is refused.
 - A dash (`—`, `–`, `--` or `-`) or a colon follows the location, then a space.
 - The line ends with `Class: <word>`, the word from the classes below or `missing-test`, in any

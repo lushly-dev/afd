@@ -180,6 +180,53 @@ describe('parseReport', () => {
 		);
 	});
 
+	// #4495: a reviewer started through delegate_task writes its location as a Markdown link.
+	it('reads a Markdown-link location as its target, relative to the repository', () => {
+		const { findings, refused } = parseReport(
+			[
+				'BLOCKER [violet-gantt.ts:1107](/repo/src/gantt/violet-gantt.ts:1107) — races. Class: concurrency',
+				'- **IMPROVEMENT** [b.ts](src/b.ts:3-9) — slow. Class: parity',
+				'IMPROVEMENT: [c.ts](<file:///repo/src/c.ts#L4-L6>) - stale. Class: claim',
+				'BLOCKER [`d.ts`](src/d.ts) — wrong. Class: logic',
+				'BLOCKER [e.ts](src/e.ts#L3C5-L4C2) — columns. Class: logic',
+				'BLOCKER [e.ts:2](/elsewhere/e.ts:2) — outside. Class: logic',
+			].join('\n'),
+			roots
+		);
+		assert.deepEqual(
+			findings.map(({ file, lines, class: cls, summary }) => [file, lines, cls, summary]),
+			[
+				['src/gantt/violet-gantt.ts', '1107', 'concurrency', 'races.'],
+				['src/b.ts', '3-9', 'parity', 'slow.'],
+				['src/c.ts', '4-6', 'claim', 'stale.'],
+				['src/d.ts', null, 'logic', 'wrong.'],
+				['src/e.ts', '3-4', 'logic', 'columns.'],
+			]
+		);
+		assert.deepEqual(
+			refused.map(({ line, reason }) => [line, reason]),
+			[[6, '/elsewhere/e.ts is outside the repository']]
+		);
+	});
+
+	it('reads a Windows file URL location as its drive path, not a rooted one', () => {
+		const { findings, refused } = parseReport(
+			'BLOCKER [c.ts](file:///C:/repo/src/c.ts:4) — stale. Class: claim',
+			[['C:', 'repo'].join('\\')]
+		);
+		if (process.platform === 'win32') {
+			assert.deepEqual(refused, []);
+			assert.deepEqual(
+				findings.map(({ file, lines }) => [file, lines]),
+				[['src/c.ts', '4']]
+			);
+		} else
+			assert.deepEqual(
+				refused.map(({ reason }) => reason),
+				['C:/repo/src/c.ts is not relative to the repository']
+			);
+	});
+
 	it('skips prose, PRAISE, a verdict, "none" and fence lines', () => {
 		const { findings, refused } = parseReport(
 			[

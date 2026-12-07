@@ -31,6 +31,7 @@ For the others the newest line wins, and a verify run's line with its end over o
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from typing import TYPE_CHECKING
 
@@ -69,7 +70,13 @@ PROOF_SOURCES = ("review", "example")
 PROOF_KINDS = ("tests", "command")
 STEP_RESULTS = ("passed", "failed", "stopped", "skipped")
 COMMAND_ENDS = ("passed", "failed", "not-run", "unknown")  # a group command, as verify reads it
-MAX_FINDINGS = 500  # a block's findings the record keeps
+# The most a review line may take in the record, as `record._serialize` writes it (ASCII, so its
+# characters are its bytes). A bound on size, not a count of findings: a review too long for a
+# pull request's body is carried in part comments (#4497), so a count cap would drop a whole
+# review's dispositions (#4511). Typical findings take 100 to 300 bytes, so this holds thousands;
+# at every field's bound (100 test paths of 400 characters) a finding takes about 41 KB.
+MAX_REVIEW_BYTES = 2 * 1024 * 1024
+_MIN_FINDING_BYTES = 90  # the smallest finding a line keeps takes more: a longer list cannot fit
 MAX_ITEMS = 200
 MAX_STEPS = 500
 _HEX = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
@@ -326,16 +333,19 @@ def _review(line: dict, base: dict) -> dict | None:  # noqa: PLR0911 - one check
     passes, findings = line.get("passes"), line.get("findings")
     if not (isinstance(passes, list) and all(_pass(p) for p in passes)):
         return None
-    if not (isinstance(findings, list) and len(findings) <= MAX_FINDINGS):
+    if not (isinstance(findings, list) and len(findings) <= MAX_REVIEW_BYTES // _MIN_FINDING_BYTES):
         return None
     kept = [checked_finding(finding) for finding in findings]
     if any(finding is None for finding in kept):
         return None
     if status != "reviewed" and (passes or kept):
         return None
-    return {**base, "pr": pr, "merged": line["merged"], "first_read": line["first_read"],
-            "status": status, "why": why if status == "unreadable" else None, "block": block,
-            "edited": line["edited"], "passes": passes, "findings": kept}  # fmt: skip
+    out = {**base, "pr": pr, "merged": line["merged"], "first_read": line["first_read"],
+           "status": status, "why": why if status == "unreadable" else None, "block": block,
+           "edited": line["edited"], "passes": passes, "findings": kept}  # fmt: skip
+    if len(json.dumps(out, separators=(",", ":"))) > MAX_REVIEW_BYTES:
+        return None
+    return out
 
 
 def checked_item(item: object) -> dict | None:

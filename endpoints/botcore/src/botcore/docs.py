@@ -473,7 +473,7 @@ first, as the limit permits. Each log read is one counted request.
   `counts`). The block is kept as first read after the merge: a later read that finds another
   block marks the line `edited` and keeps the first (a warning in the report), and of two
   machines' lines the one read first, then the one that knows of an edit, wins. A body the
-  record cannot hold whole (over 500 findings, over 100 test files to one) is `unreadable`,
+  record cannot hold whole (a line over 2 MiB, over 100 test files to one) is `unreadable`,
   `too-large`. A reviewer or effort that is not a plain name is kept as `unnamed`, and a proof
   whose run is not a UUID as `run: null`, which no proof record can answer. A rebuild does
   not read a block again. Then this machine's proof record (docs/operations/findings-proof.md:
