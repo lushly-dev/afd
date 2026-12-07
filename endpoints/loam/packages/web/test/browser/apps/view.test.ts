@@ -275,22 +275,36 @@ describe('P2-E13: E2: a view in real frames', () => {
 		await inner.waitForFunction(() =>
 			(window as unknown as { log: string[] }).log.includes('ui/notifications/tool-result')
 		);
-		expect(await logOf(inner)).toEqual([
+		// A context change made while the view was not yet initialized (a loaded machine resizes
+		// late) is sent right after initialized, ahead of the held tool input, and one can come at
+		// any time after (#4434). Those are left out after initialized and nowhere else, so the order
+		// checked is that of the calls this test is about, and nothing reaches the view before it.
+		const context = 'ui/notifications/host-context-changed';
+		const log = await logOf(inner);
+		const ready = log.indexOf('initialized');
+		expect(ready).toBeGreaterThan(-1);
+		expect(log.filter((entry, at) => at < ready || entry !== context)).toEqual([
 			'answered',
 			'initialized',
 			'ui/notifications/tool-input',
 			'ui/notifications/tool-result',
 		]);
-		const messages = await inner.evaluate(
-			() => (window as unknown as { messages: Array<{ params: Record<string, unknown> }> }).messages
+		const received = await inner.evaluate(
+			() =>
+				(
+					window as unknown as {
+						messages: Array<{ method: string; params: Record<string, unknown> }>;
+					}
+				).messages
 		);
+		const messages = received.filter(({ method }) => method !== context);
 		expect(messages[0]?.params).toEqual({ arguments: {} });
 		expect(messages[1]?.params).toMatchObject({
 			isError: false,
 			structuredContent: { success: true, data: { answered: true } },
 		});
 		// A count of every app's calls is not a view's to see.
-		expect(JSON.stringify(messages)).not.toContain('dev.loam/seq');
+		expect(JSON.stringify(received)).not.toContain('dev.loam/seq');
 		expect(opened.violations).toEqual([]);
 		expect(opened.errors).toEqual([]);
 		await opened.context.close();

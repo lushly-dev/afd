@@ -8,7 +8,7 @@
 import { type ChildProcess, execFile, spawn } from 'node:child_process';
 import { createHash, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
-import { chmod, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import {
 	createServer as createHttpServer,
 	request as httpRequest,
@@ -21,6 +21,7 @@ import {
 	request as httpsRequest,
 } from 'node:https';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { TLSSocket } from 'node:tls';
 import { fileURLToPath } from 'node:url';
@@ -133,6 +134,26 @@ export async function createTestCa(root: string): Promise<TestCa> {
 			return { certPath, keyPath, fullchainPath, serial, spki: spkiOf(leafCert) };
 		},
 	};
+}
+
+/**
+ * A fresh temporary root that only this account, SYSTEM and Administrators can reach. On Windows a mode
+ * means nothing and `%TEMP%` can grant others, so `loam-host` refuses the secrets written there with
+ * `HOST_SECRET_PERMISSIONS` unless the root's ACL, which its entries inherit, is made private (#4301).
+ */
+export async function privateTempRoot(prefix: string): Promise<string> {
+	const root = await mkdtemp(join(tmpdir(), prefix));
+	if (process.platform === 'win32') {
+		try {
+			// Loaded only here: the image suite imports this file without building loam-host.
+			const { restrictAcls } = await import('@lushly-dev/loam-host/testing');
+			restrictAcls([root]);
+		} catch (cause) {
+			await rm(root, { recursive: true, force: true });
+			throw cause;
+		}
+	}
+	return root;
 }
 
 export async function freePort(): Promise<number> {
