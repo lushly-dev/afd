@@ -1,0 +1,18 @@
+{
+  "tag": "violet-date-range-picker",
+  "summary": "Field with a range calendar popup for picking a start and an end date.",
+  "state": [
+    {
+      "binds": "view",
+      "property": "start",
+      "event": "change",
+      "also": ["input"]
+    },
+    {
+      "binds": "view",
+      "property": "end",
+      "event": "change",
+      "also": ["input"]
+    }
+  ]
+}

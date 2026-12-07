@@ -1,6 +1,22 @@
 {
   "tag": "violet-select",
   "summary": "Single-choice dropdown: a button that opens a list of violet-option children. Use when the user picks one value from a short fixed list.",
+  "state": [
+    {
+      "binds": "control",
+      "property": "value",
+      "event": "change",
+      "also": ["input"],
+      "kind": "choice",
+      "label": { "property": "label" },
+      "choices": { "selector": "violet-option", "labelProperty": "labelText" },
+      "personMethods": ["selectValue"],
+      "descriptionProperty": "supportingText",
+      "errorProperty": "displayErrorText",
+      "disabledProperty": "effectiveDisabled",
+      "requiredProperty": "required"
+    }
+  ],
   "implements": ["select"],
   "usage": [
     {
@@ -15,7 +31,7 @@
     },
     {
       "id": "select.events",
-      "text": "Choosing an option fires input then change, each with detail.value, even when the same option is chosen again. selectValue(value) fires them too; assigning the value property does not.",
+      "text": "Choosing an option fires input then change, each with detail.value; choosing the chosen option again fires nothing. selectValue(value) acts as a person and fires them too; assigning the value property does not.",
       "members": ["value"]
     },
     {

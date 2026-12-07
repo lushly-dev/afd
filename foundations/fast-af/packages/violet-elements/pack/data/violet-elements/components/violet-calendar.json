@@ -147,13 +147,18 @@
 		"events": [
 			{
 				"basis": "declared",
-				"description": "Emitted when a date or range is committed. Detail: `{ value }` or `{ start, end }`.",
+				"description": "Emitted with `input`, with the same detail; picking the chosen day again emits neither.",
 				"name": "change"
 			},
 			{
 				"basis": "declared",
-				"description": "Emitted when the focused selection changes. Detail: `{ value }` or `{ start, end }`.",
+				"description": "Emitted when a person's pick changes the selection. Detail: `{ value }` or `{ start, end }`, read as the properties are (an empty end is `\"\"`).",
 				"name": "input"
+			},
+			{
+				"basis": "declared",
+				"description": "Emitted for every day a person picks, the chosen one included. Detail: `{ date }`. Not composed.",
+				"name": "pick"
 			}
 		],
 		"slots": []
@@ -178,9 +183,6 @@
 	"format": 2,
 	"gaps": [
 		{
-			"kind": "summary"
-		},
-		{
 			"kind": "usage"
 		},
 		{
@@ -204,6 +206,7 @@
 		"theme.install"
 	],
 	"status": "stable",
+	"summary": "Month grid for picking one date, or a start and end date with selection-mode=\"range\".",
 	"tag": "violet-calendar",
 	"usage": []
 }

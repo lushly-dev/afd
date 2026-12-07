@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { cdp, server, userEvent } from "vitest/browser";
 
 const isChromium = server.browser === "chromium";
@@ -701,6 +701,35 @@ describe("violet-select", () => {
       select.handleListboxKeydown(new KeyboardEvent("keydown", { key: "Enter" }));
       await nextFrame();
       expect(select.value).toBe("transplant");
+    });
+  });
+
+  describe("the state contract (#4224)", () => {
+    it("announces nothing when the chosen option is chosen again, and lets no option's event out", async () => {
+      const select = await renderSelect();
+      const events: string[] = [];
+      const listening = new AbortController();
+      onTestFinished(() => listening.abort());
+      for (const type of ["input", "change", "request-select"]) {
+        // On the host itself, as a listener there hears even an event the host stops.
+        select.addEventListener(type, () => events.push(type), { signal: listening.signal });
+      }
+      const press = (value: string) =>
+        select
+          .querySelector(`violet-option[value="${value}"]`)
+          ?.shadowRoot?.querySelector<HTMLElement>('[part="control"]')
+          ?.click();
+
+      select.show();
+      press("direct");
+      await nextFrame();
+      expect(events).toEqual([]);
+
+      select.show();
+      press("transplant");
+      await nextFrame();
+      expect(select.value).toBe("transplant");
+      expect(events).toEqual(["input", "change"]);
     });
   });
 });

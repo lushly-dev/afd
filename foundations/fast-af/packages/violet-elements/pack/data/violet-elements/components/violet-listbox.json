@@ -175,7 +175,7 @@
 		{
 			"basis": "authored",
 			"id": "listbox.events",
-			"text": "User selection fires input and change with detail.value, plus detail.selectedValues in multiple mode. selectValue(v) and toggleValue(v) fire them too unless their second argument is false."
+			"text": "User selection fires input and change with detail.value, plus detail.selectedValues in multiple mode; choosing the chosen option again fires nothing. selectValue(v) and toggleValue(v) fire them too unless their second argument is false."
 		},
 		{
 			"basis": "authored",

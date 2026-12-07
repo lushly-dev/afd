@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { cdp, server, userEvent } from "vitest/browser";
 
 const isChromium = server.browser === "chromium";
@@ -361,4 +361,53 @@ describe("violet-file-upload", () => {
         expect(getComputedStyle(surface).borderTopColor).toBe(systemColor("GrayText"));
       });
     });
+
+  describe("the state contract (#4224)", () => {
+    it("announces files once, on input and change, not on remove", async () => {
+      const upload = await renderUpload();
+      upload.multiple = true;
+      const first = createFile("a.pdf", "application/pdf");
+      const second = createFile("b.pdf", "application/pdf");
+      upload.setFiles([first, second]);
+      const seen: [string, unknown][] = [];
+      for (const type of ["remove", "input", "change"]) {
+        upload.addEventListener(type, (event) => seen.push([type, (event as CustomEvent).detail]));
+      }
+
+      upload.removeFileAt(0);
+
+      expect(seen).toEqual([
+        ["remove", { file: first, index: 0 }],
+        ["input", { files: [second] }],
+        ["change", { files: [second] }],
+      ]);
+    });
+
+    it("announces nothing when the same files are set again", async () => {
+      const upload = await renderUpload();
+      upload.multiple = true;
+      const first = createFile("a.pdf", "application/pdf");
+      upload.setFiles([first]);
+      const events = vi.fn();
+      upload.addEventListener("input", events);
+      upload.addEventListener("change", events);
+
+      expect(upload.setFiles([first])).toBe(true);
+      upload.setFiles([]);
+      upload.setFiles([]);
+
+      expect(events).toHaveBeenCalledTimes(2);
+    });
+
+    it("clears nothing quietly", async () => {
+      const upload = await renderUpload();
+      const events = vi.fn();
+      upload.addEventListener("input", events);
+      upload.addEventListener("change", events);
+
+      upload.clearFiles();
+
+      expect(events).not.toHaveBeenCalled();
+    });
+  });
 });

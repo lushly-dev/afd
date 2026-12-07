@@ -79,7 +79,11 @@ is not, so an agent never has to scan the code to learn what is current.
   **C2 (#4223), fields and toggles,** merged in #4352:
   text-field, text-area, time-picker, chat-composer, slider, range-slider, radio, checkbox,
   switch, radio-group and segmented-control declare their state and are held at `"error"`;
-  see [Phase C2's build](#phase-c2s-build-2026-12-05-merged-in-4352-base-75e107af). C3 to C6
+  see [Phase C2's build](#phase-c2s-build-2026-12-05-merged-in-4352-base-75e107af).
+  **C3 (#4224), choices and dates,** merged in #4573:
+  select, listbox, combobox, color-picker, file-upload, calendar, date-picker and
+  date-range-picker declare their state and are held at `"error"`; see
+  [Phase C3's build](#phase-c3s-build-2026-12-05-merged-in-4573-base-ddd5c328). C4 to C6
   are next.
 
 - **Phase D, in an application, with the measure**
@@ -409,6 +413,59 @@ is not, so an agent never has to scan the code to learn what is current.
   `disabled-change` on the control, or for the composer's `input` or `change`; Loam's copilot
   panel listens only for the composer's `submit` and `stop`.
 
+### Phase C3's build, 2026-12-05, merged in #4573 (base `ddd5c328`)
+
+- **The changes:** select, listbox and combobox take a slotted option's `request-select` at
+  their slot and stop it there, in place of a listener on the host, so no option's event leaves
+  the list. Choosing the option already chosen announces nothing in select, listbox and
+  combobox. Combobox declares `selectedOptionValue` (decision 2) and its text, `value`: a
+  script's assignment of the choice shows that option's label, or clears the text, quietly; a
+  change of the choice announces `input` and `change` with one detail naming both, `{ value,
+  selectedOptionValue }` (`label` too when an option is chosen), where `change` alone carried
+  `selectedValue`; a keystroke that keeps the choice announces only `{ value }` on `input`, and
+  a commit of it `change`; a person's close that puts back the chosen label or clears unmatched
+  text announces the text the same way; and a commit that changes nothing is quiet.
+  File-upload's `remove` carries `{ file, index }`, so `files` is announced once, and
+  `clearFiles()` with no file announces nothing. The calendar's range detail gives an empty end
+  as `""`, re-picking the chosen day announces nothing, and a new `pick` event, not composed,
+  reports every pick so date-picker still closes on the chosen day, while a new day still closes
+  it before `input` and `change`, as before. Date-range-picker stops the calendar's `input` at
+  its template and announces `{ start, end }` with `""` for an empty date. Color-picker needed
+  only its declaration.
+- **The declarations:** select, listbox, combobox, color-picker and date-picker are `control`
+  entries; color-picker and date-picker use `input` with `change` under `also`, as text-field
+  does, since a person edits them and commits. Combobox's `selectedOptionValue` uses `change`
+  with `input` under `also`, and its `value` is a `view` entry using `input` with `change` under
+  `also`, so a keystroke's `{ value }` is the text's announcement and not the choice's (section
+  4.4). File-upload's `files`, the calendar's `value`, `start` and `end` and date-range-picker's
+  `start` and `end` are `view` entries (section 3). The choices are read from `violet-option`
+  with `labelText`, so an option's description is not its label.
+- **Review:** the first review found that declaring `selectedOptionValue` alone made every
+  keystroke an announcement of an unchanged choice; declaring the text as a second entry, with
+  details naming only what changed, resolves it without an exception to rule 2. The second
+  review found that file-upload's `setFiles()` announced the same files again (a duplicate
+  dropped in multiple mode), that options arriving late left combobox's last commit stale, and
+  that Umbel's facts fixture quoted combobox's old `change` text; each is fixed, the first two
+  with a test that fails without the fix. A third, focused pass found that Tab or a press outside
+  with unmatched text emitted `change` twice (the input still held the old text when the native
+  `change` fired); `hide(true)` now writes the input at once, with Tab and outside-press tests.
+  Resumed on shadow-1 on 2026-12-07: combobox's guide usage text and changeset bullet now say
+  the details name what changed (re-choosing with altered text and an empty-valued option give
+  `{ value }`), the pack is rebuilt, and the three passes are recorded with
+  `scripts/findings.mjs`, each added check shown failing on the reviewed tree.
+  A fourth, focused pass on those fixes approved them; it found the guide's list of closes
+  missing Alt+ArrowUp and focus loss (reworded), and two edge paths, a focus moved by script
+  while the list is open and a `slotchange` refreshing the last commit, filed as #4576.
+- **The stories:** each of the eight has a `State` story (the calendar a second, `StateRange`)
+  that changes every declared property in `person()` (combobox's typing with and without a
+  choice, and Escape, included), assigns it in `script()` and claims what is shown. `pnpm
+  test:stories` passes 474 of 474 stories with no `component-state@1` error; 28 tags stay at
+  `MISSING_STATE_DECLARATION` warnings for C4 to C6.
+- **Red before green:** with the seven changed components put back as on `main` and the new
+  stories kept, the contract reported 15 errors across all seven (`STATE_ANNOUNCED_UNCHANGED`,
+  `STATE_ANNOUNCED_TWICE`, `STATE_DETAIL_MISMATCH`, `STATE_NOT_ANNOUNCED`,
+  `MISSING_SCRIPT_EVIDENCE`), and the new unit tests failed.
+
 ## Follow-ups not yet issues
 
 | Date | Raised by | Follow-up | Status |
@@ -431,4 +488,5 @@ is not, so an agent never has to scan the code to learn what is current.
 | 2026-12-05 | Phase C1 (#4222) | Built Specimen's part of the state contract: the guide fields and their checks, `person()` and `script()`, the `state` channel and the nine codes at `"warning"`, with a fixture per code seen to fail before its code held. No `violet-elements` component changed |
 | 2026-12-05 | C1's review gaps (#4333) | Closed the six gaps review of C1 found, each with a test seen to fail without it: every tag's events watched (fixture `s-leaks-child`), sibling properties read in a `person` window (fixture `s-range`), the `input`/`change` pair's detail compared whole, the state rules gated on the `guides` key, an unknown tag in `contract.state.error` refused, and the recorder installed in `resolve` before a story loads (fixture `s-form-patched`). Review (Astra high, Opus high) added that an event another entry declares is that entry's announcement, a sibling's commit ends its pending edits, an inherited name is no tag, and C3 moves the option's `request-select` stops off the host |
 | 2026-12-05 | Phase C2 (#4223) | Claimed C2 once C1 merged. Declared the state of the eleven fields and toggles, fixed the five that broke a rule (checkbox, switch, radio-group, segmented-control, chat-composer), gave each a `State` story and held all eleven at `"error"` |
+| 2026-12-05 | Phase C3 (#4224) | Claimed C3 once C2 merged. Declared the state of the eight choices and dates, fixed the seven that broke a rule (select, listbox, combobox, file-upload, calendar, date-picker, date-range-picker), gave each a `State` story and held all eight at `"error"` |
 | 2026-12-06 | State check gaps (#4328), merged in #4478 | Settled state members a plugin deferred in the contract run, against the schema a story of the tag reports in the page (the manifest's when none does), with what is still missing a `GUIDE_UNKNOWN_MEMBER` error; left protected fields out of the state checks and `MISSING_STATE_DECLARATION`. Each case seen to fail before the fix. No `violet-elements` component changed |

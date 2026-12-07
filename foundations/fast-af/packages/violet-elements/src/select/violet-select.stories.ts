@@ -1,3 +1,4 @@
+import { claim, person, script } from "@lushly-dev/specimen/evidence";
 import { expect, userEvent, waitFor } from "@lushly-dev/specimen/test";
 import type { Meta, StoryObj } from "@lushly-dev/specimen/types";
 
@@ -323,4 +324,30 @@ export const PatternSelectInvalid: Story = {
     },
   },
   render: () => renderPatternSelect({ required: true }),
+};
+
+export const State: Story = {
+  args: { invalid: false, required: false, disabled: false, placeholder: "Select an option" },
+  play: async ({ canvasElement }) => {
+    const select = canvasElement.querySelector("violet-select") as VioletSelect;
+    const trigger = select.shadowRoot?.querySelector(".trigger") as HTMLButtonElement;
+    const option = (value: string) =>
+      [...select.querySelectorAll<HTMLElement & { value: string }>("violet-option")].find(
+        (item) => item.value === value,
+      ) as HTMLElement;
+    const choose = async (value: string) => {
+      await userEvent.click(trigger);
+      await waitFor(() => expect(select.open).toBe(true));
+      await userEvent.click(
+        option(value).shadowRoot?.querySelector('[part="control"]') as HTMLElement,
+      );
+      await waitFor(() => expect(select.open).toBe(false));
+    };
+    await person(select, "value", () => choose("transplant"));
+    await person(select, "value", () => choose("transplant"));
+    await script(select, "value", "broadcast");
+    await claim(select, "state:value", "shows-the-option", () =>
+      expect(trigger).toHaveTextContent("Broadcast sowing"),
+    );
+  },
 };

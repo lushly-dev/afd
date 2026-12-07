@@ -1,6 +1,22 @@
 {
   "tag": "violet-color-picker",
   "summary": "Swatch button that opens a color editor popover with a hex field, HSL sliders and preset swatches; use to choose one color as a hex value.",
+  "state": [
+    {
+      "binds": "control",
+      "property": "value",
+      "event": "input",
+      "also": ["change"],
+      "kind": "text",
+      "format": "color",
+      "label": { "property": "label" },
+      "personMethods": ["applyPreset"],
+      "descriptionProperty": "supportingText",
+      "errorProperty": "displayErrorText",
+      "disabledProperty": "effectiveDisabled",
+      "requiredProperty": "required"
+    }
+  ],
   "usage": [
     {
       "id": "color-picker.value",

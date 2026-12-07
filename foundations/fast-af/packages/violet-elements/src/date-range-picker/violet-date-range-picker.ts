@@ -251,6 +251,7 @@ const template = html<VioletDateRangePicker>`
                     end="${(x) => x.end}"
                     min="${(x) => x.min}"
                     max="${(x) => x.max}"
+                    @input="${(x, c) => x.handleCalendarInput(c.event)}"
                     @change="${(x, c) => x.handleCalendarChange(c.event as CustomEvent<{ start?: string; end?: string }>)}"
                 ></violet-calendar>
             </div>
@@ -270,8 +271,8 @@ const template = html<VioletDateRangePicker>`
  * Shared-calendar date range picker.
  *
  * @summary Violet range picker for selecting a start and end date from one calendar surface.
- * @fires input - Emitted when the partial or complete range changes.
- * @fires change - Emitted when the partial or complete range changes.
+ * @fires input - Emitted when a person's pick changes the partial or complete range. Detail: `{ start, end }`, an empty date as `""`.
+ * @fires change - Emitted with `input`, with the same detail.
  * @fires open-change - Emitted when the calendar popup opens or closes.
  * @csspart error-message - Error message element shown while invalid.
  */
@@ -513,12 +514,24 @@ export class VioletDateRangePicker extends FASTElement {
     return true;
   }
 
+  /** The picker emits its own `input`; keep the calendar's composed one from escaping the shadow root. */
+  public handleCalendarInput(event: Event): true {
+    event.stopPropagation();
+    return true;
+  }
+
   public handleCalendarChange(event: CustomEvent<{ start?: string; end?: string }>): void {
     event.stopPropagation();
-    this.start = event.detail?.start ?? "";
-    this.end = event.detail?.end ?? "";
-    this.$emit("input", this.value);
-    this.$emit("change", this.value);
+    const start = event.detail?.start ?? "";
+    const end = event.detail?.end ?? "";
+    if (start === this.start && end === this.end) {
+      return;
+    }
+    this.start = start;
+    this.end = end;
+    // The detail reads as the properties do, an empty date as "".
+    this.$emit("input", { start: this.start, end: this.end });
+    this.$emit("change", { start: this.start, end: this.end });
 
     if (this.start && this.end) {
       this.hide();

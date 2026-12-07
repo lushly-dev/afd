@@ -1,4 +1,5 @@
-import { expect } from "@lushly-dev/specimen/test";
+import { claim, person, script } from "@lushly-dev/specimen/evidence";
+import { expect, userEvent, waitFor } from "@lushly-dev/specimen/test";
 import type { Meta, StoryObj } from "@lushly-dev/specimen/types";
 
 import "./violet-date-picker.define";
@@ -133,5 +134,29 @@ export const Disabled: Story = {
     disabled: true,
     value: "2026-03-23",
     supportingText: "Date editing is inherited from the parent plan.",
+  },
+};
+
+export const State: Story = {
+  play: async ({ canvasElement }) => {
+    const picker = canvasElement.querySelector("violet-date-picker") as VioletDatePicker;
+    const toggle = picker.shadowRoot?.querySelector(".toggle") as HTMLButtonElement;
+    const pick = async (iso: string) => {
+      await userEvent.click(toggle);
+      await waitFor(() => expect(picker.open).toBe(true));
+      const calendar = picker.shadowRoot?.querySelector("violet-calendar") as HTMLElement;
+      await userEvent.click(
+        calendar.shadowRoot?.querySelector(`[data-date="${iso}"]`) as HTMLButtonElement,
+      );
+      await waitFor(() => expect(picker.open).toBe(false));
+    };
+    await person(picker, "value", () => pick("2026-03-25"));
+    // Picking the chosen day again only closes the calendar.
+    await person(picker, "value", () => pick("2026-03-25"));
+    await script(picker, "value", "2026-04-02");
+    const input = picker.shadowRoot?.querySelector<HTMLInputElement>('input[type="date"]');
+    await claim(picker, "state:value", "shows-the-date", () =>
+      expect(input?.value).toBe("2026-04-02"),
+    );
   },
 };

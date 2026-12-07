@@ -1,4 +1,5 @@
-import { expect, waitFor } from "@lushly-dev/specimen/test";
+import { claim, person, script } from "@lushly-dev/specimen/evidence";
+import { expect, userEvent, waitFor } from "@lushly-dev/specimen/test";
 import type { Meta, StoryObj } from "@lushly-dev/specimen/types";
 
 import "../option-group/violet-option-group.define";
@@ -247,5 +248,41 @@ export const GroupedOptions: Story = {
       expect(combobox.querySelectorAll("violet-option-group").length).toBe(2);
       expect(combobox.querySelectorAll("violet-option-group[disabled]").length).toBe(1);
     });
+  },
+};
+
+export const State: Story = {
+  args: { invalid: false, required: false, disabled: false, placeholder: "Search sources" },
+  play: async ({ canvasElement }) => {
+    const combobox = canvasElement.querySelector("violet-combobox") as VioletCombobox;
+    const input = combobox.shadowRoot?.querySelector('input[role="combobox"]') as HTMLInputElement;
+    const option = (value: string) =>
+      [...combobox.querySelectorAll<HTMLElement & { value: string }>("violet-option")].find(
+        (item) => item.value === value,
+      ) as HTMLElement;
+    const choose = async (value: string) => {
+      await userEvent.click(input);
+      await waitFor(() => expect(combobox.open).toBe(true));
+      await userEvent.click(
+        option(value).shadowRoot?.querySelector('[part="control"]') as HTMLElement,
+      );
+      await waitFor(() => expect(combobox.open).toBe(false));
+    };
+    await person(combobox, "selectedOptionValue", () => choose("coop"));
+    await person(combobox, "selectedOptionValue", () => choose("coop"));
+    // Typing past the chosen label leaves no option chosen: both properties change.
+    await person(combobox, "selectedOptionValue", () => userEvent.type(input, "x"));
+    // With nothing chosen, a keystroke changes only the text.
+    await person(combobox, "value", () => userEvent.type(input, "y"));
+    // Escape clears the text no option matched, an edit of the text that it commits.
+    await person(combobox, "value", () => userEvent.keyboard("{Escape}"));
+    await script(combobox, "selectedOptionValue", "reserve");
+    await claim(combobox, "state:selectedOptionValue", "shows-the-label", () =>
+      expect(input.value).toBe("Greenhouse reserve"),
+    );
+    await script(combobox, "value", "Seed swap");
+    await claim(combobox, "state:value", "shows-the-text", () =>
+      expect(input.value).toBe("Seed swap"),
+    );
   },
 };

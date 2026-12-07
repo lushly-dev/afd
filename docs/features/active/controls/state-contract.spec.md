@@ -11,7 +11,8 @@ brought to the rules, and the declared contracts shipped as one file in the libr
   after phase B ([#2488](https://github.com/lushly-dev/afd/issues/2488)) merged in #3946.
   C1 ([#4222](https://github.com/lushly-dev/afd/issues/4222)), Specimen's part, merged in
   #4288; C2 ([#4223](https://github.com/lushly-dev/afd/issues/4223)), fields and toggles,
-  merged in #4352; C3 to C6 are not built.
+  merged in #4352; C3 ([#4224](https://github.com/lushly-dev/afd/issues/4224)), choices and
+  dates, merged in #4573; C4 to C6 are not built.
 - **Approved approach:** the proposal's sections 4.5, 4.6, 8 and 10. The owner was shown the
   recommendation "I recommend yes, as a later phase" for its question 6 and answered "Agree
   with all six recommendations". On 2026-12-04 he was shown this document's five questions

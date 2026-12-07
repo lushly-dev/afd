@@ -1,0 +1,24 @@
+{
+  "tag": "violet-calendar",
+  "summary": "Month grid for picking one date, or a start and end date with selection-mode=\"range\".",
+  "state": [
+    {
+      "binds": "view",
+      "property": "value",
+      "event": "change",
+      "also": ["input"]
+    },
+    {
+      "binds": "view",
+      "property": "start",
+      "event": "change",
+      "also": ["input"]
+    },
+    {
+      "binds": "view",
+      "property": "end",
+      "event": "change",
+      "also": ["input"]
+    }
+  ]
+}

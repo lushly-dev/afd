@@ -1,6 +1,15 @@
 {
   "tag": "violet-file-upload",
   "summary": "File chooser with a browse button or a drag-and-drop zone that lists the chosen files with remove buttons and submits them with a form.",
+  "state": [
+    {
+      "binds": "view",
+      "property": "files",
+      "event": "change",
+      "also": ["input"],
+      "personMethods": ["setFiles", "clearFiles", "removeFileAt"]
+    }
+  ],
   "usage": [
     {
       "id": "file-upload.form",
@@ -9,7 +18,7 @@
     },
     {
       "id": "file-upload.events",
-      "text": "input and change carry detail.files, a copy of the File array. Removing a file also fires remove with detail { file, index, files }.",
+      "text": "input and change carry detail.files, a copy of the File array. Removing a file first fires remove with detail { file, index }. clearFiles() with no file chosen fires nothing.",
       "members": ["input", "change", "remove"]
     },
     {
@@ -43,10 +52,5 @@
       "text": "The selection summary is a polite status region, so each new choice is announced. Every listed file has its own remove button named \"Remove <file name>\"."
     }
   ],
-  "roles": [
-    {
-      "state": "selected",
-      "role": "list"
-    }
-  ]
+  "roles": [{ "state": "selected", "role": "list" }]
 }

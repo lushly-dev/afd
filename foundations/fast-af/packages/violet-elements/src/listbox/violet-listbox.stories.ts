@@ -1,3 +1,4 @@
+import { claim, person, script } from "@lushly-dev/specimen/evidence";
 import { expect, userEvent, waitFor } from "@lushly-dev/specimen/test";
 import type { Meta, StoryObj } from "@lushly-dev/specimen/types";
 
@@ -227,5 +228,26 @@ export const Disabled: Story = {
     selectionFollowsFocus: false,
     disabled: true,
     multiple: false,
+  },
+};
+
+export const State: Story = {
+  args: { selectionFollowsFocus: false, disabled: false, multiple: false },
+  play: async ({ canvasElement }) => {
+    const listbox = canvasElement.querySelector("violet-listbox") as VioletListbox;
+    const option = (value: string) =>
+      [
+        ...listbox.querySelectorAll<HTMLElement & { value: string; selected: boolean }>(
+          "violet-option",
+        ),
+      ].find((item) => item.value === value) as HTMLElement & { selected: boolean };
+    const press = (value: string) =>
+      userEvent.click(option(value).shadowRoot?.querySelector('[part="control"]') as HTMLElement);
+    await person(listbox, "value", () => press("transplant"));
+    await person(listbox, "value", () => press("transplant"));
+    await script(listbox, "value", "broadcast");
+    await claim(listbox, "state:value", "selects-the-option", () =>
+      expect([option("broadcast").selected, option("transplant").selected]).toEqual([true, false]),
+    );
   },
 };

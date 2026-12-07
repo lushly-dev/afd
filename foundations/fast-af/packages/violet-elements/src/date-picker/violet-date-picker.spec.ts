@@ -184,20 +184,34 @@ describe("violet-date-picker", () => {
     expect(picker.value).toBe("2026-03-24");
   });
 
-  it("commits calendar selection and closes the popup", async () => {
+  it("commits a calendar pick and closes the popup", async () => {
     const picker = await renderDatePicker();
+    const change = vi.fn();
+    picker.addEventListener("change", change);
 
     picker.show();
-    picker.handleCalendarChange(
-      new CustomEvent("change", {
-        detail: { value: "2026-03-30" },
-        bubbles: true,
-      }),
-    );
+    await nextFrame();
+    calendarDay(picker, "2026-03-30").click();
     await nextFrame();
 
     expect(picker.value).toBe("2026-03-30");
     expect(picker.open).toBe(false);
+    expect(change).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes on a pick of the chosen day and announces nothing", async () => {
+    const picker = await renderDatePicker();
+    const events = vi.fn();
+    picker.addEventListener("input", events);
+    picker.addEventListener("change", events);
+
+    picker.show();
+    await nextFrame();
+    calendarDay(picker, picker.value).click();
+    await nextFrame();
+
+    expect(picker.open).toBe(false);
+    expect(events).not.toHaveBeenCalled();
   });
 
   describe("rendering and ARIA", () => {

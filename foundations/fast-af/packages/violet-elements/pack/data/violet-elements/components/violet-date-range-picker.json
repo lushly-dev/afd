@@ -197,12 +197,12 @@
 		"events": [
 			{
 				"basis": "declared",
-				"description": "Emitted when the partial or complete range changes.",
+				"description": "Emitted with `input`, with the same detail.",
 				"name": "change"
 			},
 			{
 				"basis": "declared",
-				"description": "Emitted when the partial or complete range changes.",
+				"description": "Emitted when a person's pick changes the partial or complete range. Detail: `{ start, end }`, an empty date as `\"\"`.",
 				"name": "input"
 			},
 			{
@@ -232,9 +232,6 @@
 	],
 	"format": 2,
 	"gaps": [
-		{
-			"kind": "summary"
-		},
 		{
 			"kind": "usage"
 		},
@@ -275,6 +272,7 @@
 		"theme.install"
 	],
 	"status": "stable",
+	"summary": "Field with a range calendar popup for picking a start and an end date.",
 	"tag": "violet-date-range-picker",
 	"usage": []
 }

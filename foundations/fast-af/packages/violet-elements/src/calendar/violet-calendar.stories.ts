@@ -1,4 +1,5 @@
-import { expect } from "@lushly-dev/specimen/test";
+import { claim, person, script } from "@lushly-dev/specimen/evidence";
+import { expect, userEvent } from "@lushly-dev/specimen/test";
 import type { Meta, StoryObj } from "@lushly-dev/specimen/types";
 
 import "./violet-calendar.define";
@@ -80,5 +81,39 @@ export const Disabled: Story = {
     const buttons = [...(calendar?.shadowRoot?.querySelectorAll("button") ?? [])];
     await expect(buttons.length).toBeGreaterThan(0);
     await expect(buttons.filter((button) => !button.disabled)).toEqual([]);
+  },
+};
+
+const dayIn = (calendar: HTMLElement, iso: string) =>
+  calendar.shadowRoot?.querySelector(`[data-date="${iso}"]`) as HTMLButtonElement;
+
+export const State: Story = {
+  args: { locale: "en-US", value: "2026-03-23" },
+  play: async ({ canvasElement }) => {
+    const calendar = canvasElement.querySelector("violet-calendar") as VioletCalendar;
+    await person(calendar, "value", () => userEvent.click(dayIn(calendar, "2026-03-12")));
+    await person(calendar, "value", () => userEvent.click(dayIn(calendar, "2026-03-12")));
+    await script(calendar, "value", "2026-03-18");
+    await claim(calendar, "state:value", "marks-the-day", () =>
+      expect(dayIn(calendar, "2026-03-18").classList.contains("selected")).toBe(true),
+    );
+  },
+};
+
+export const StateRange: Story = {
+  args: { selectionMode: "range", locale: "en-US", start: "2026-03-20", end: "2026-03-24" },
+  play: async ({ canvasElement }) => {
+    const calendar = canvasElement.querySelector("violet-calendar") as VioletCalendar;
+    // A new start clears the end, so one emission holds both.
+    await person(calendar, "start", () => userEvent.click(dayIn(calendar, "2026-03-10")));
+    await person(calendar, "end", () => userEvent.click(dayIn(calendar, "2026-03-12")));
+    await script(calendar, "start", "2026-03-05");
+    await claim(calendar, "state:start", "marks-the-start", () =>
+      expect(dayIn(calendar, "2026-03-05").classList.contains("range-start")).toBe(true),
+    );
+    await script(calendar, "end", "2026-03-16");
+    await claim(calendar, "state:end", "marks-the-end", () =>
+      expect(dayIn(calendar, "2026-03-16").classList.contains("range-end")).toBe(true),
+    );
   },
 };

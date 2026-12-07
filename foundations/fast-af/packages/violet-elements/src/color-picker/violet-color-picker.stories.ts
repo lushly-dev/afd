@@ -1,3 +1,4 @@
+import { claim, person, script } from "@lushly-dev/specimen/evidence";
 import { expect, userEvent, waitFor } from "@lushly-dev/specimen/test";
 import type { Meta, StoryObj } from "@lushly-dev/specimen/types";
 
@@ -210,5 +211,20 @@ export const HexBlurWithoutEdit: Story = {
     });
     await expect(events).toEqual([]);
     await expect(picker.value).toBe("#1670CA");
+  },
+};
+
+export const State: Story = {
+  args: { value: "#146ba0", size: "natural", disabled: false, required: false },
+  play: async ({ canvasElement }) => {
+    const picker = await openPickerForReview(canvasElement);
+    const preset = (color: string) =>
+      picker.shadowRoot?.querySelector(`.preset-button[aria-label="Use ${color}"]`) as HTMLElement;
+    await person(picker, "value", () => userEvent.click(preset("#c42a1a")));
+    await person(picker, "value", () => userEvent.click(preset("#c42a1a")));
+    await script(picker, "value", "#2c5e4b");
+    await claim(picker, "state:value", "shows-the-color", () =>
+      expect(picker.shadowRoot?.getElementById(picker.valueId)).toHaveTextContent("#2c5e4b"),
+    );
   },
 };
