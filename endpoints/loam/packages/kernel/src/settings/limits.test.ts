@@ -663,6 +663,91 @@ describe('the trust review of step 10', () => {
 	);
 
 	it.each([
+		['hosted', 'static', 0, 1],
+		['static', 'static', 1, 2],
+		['hosted', 'hosted', 0, 0],
+	] as const)(
+		"re-reads the copilot limits row as stage B's projection names the host, a %s boot loading a %s one (R3, #4042)",
+		async (boot, projected, early, late) => {
+			class Watched extends MemoryAdapter {
+				reads = 0;
+				override async get<T>(table: string, id: string): Promise<T | null> {
+					if (table === 'setting' && id === 'personal/copilot.turn/workspace') this.reads += 1;
+					return super.get<T>(table, id);
+				}
+			}
+			const store = new Watched();
+			await store.create('setting', {
+				id: 'personal/copilot.turn/workspace',
+				workspace: 'personal',
+				section: 'copilot.turn',
+				level: 'workspace',
+				values: { calls: { value: 5, updatedAt: 1, updatedBy: 'local' } },
+				updatedAt: 1,
+				updatedBy: 'local',
+			});
+			let asked = false;
+			let answer: (load: unknown) => void = () => {};
+			const loaded = new Promise((resolve) => {
+				answer = resolve;
+			});
+			const parts = await createKernelParts({
+				store,
+				storeKind: 'memory',
+				journal: new MemoryJournalSink(),
+				auth: new MockAuthAdapter(),
+				environment: createFixedEnvironment(),
+				host: 'test',
+				identity: PROVIDER,
+				membership: ACME(),
+				boot: {
+					generation: 'g',
+					workspace: { id: 'personal', name: 'Personal' },
+					apps: [
+						{
+							instance: 'dual',
+							app: 'dual',
+							title: 'Dual',
+							kind: 'native',
+							icon: 'system/folder',
+							order: 100,
+							scopeLevels: ['workspace', 'project'],
+							rail: true,
+							parts: [],
+							layout: {},
+							refusal: null,
+						},
+					],
+					identity: PROVIDER,
+					hosted: boot === 'hosted',
+				} as never,
+				appsLoader: () => {
+					asked = true;
+					return loaded as never;
+				},
+			});
+			kernels.push(parts.kernel);
+			const started = parts.kernel.startApps();
+			// The late load reads `copilot.turn` with the host the boot named: a hosted one reads no row.
+			await expect.poll(() => asked).toBe(true);
+			expect(parts.kernel.lateFailure).toBeUndefined();
+			expect(store.reads).toBe(early);
+			answer({
+				deployment: {
+					...scopedDeployment(),
+					...(projected === 'hosted'
+						? { deployment_version: 4, host: { kind: 'hosted', kernel: 'api/kernel' } }
+						: {}),
+				},
+				ports: ports(),
+			});
+			await started;
+			// Stage B reads it again with the host its projection names, as it does `loam.limits`.
+			expect(store.reads).toBe(late);
+		}
+	);
+
+	it.each([
 		['a value over its bound', { callsPerSecond: 100_000 }, { callsPerSecond: 50 }],
 		['a value that is not a whole number', { inputBytes: 20_000.5 }, { inputBytes: 262_144 }],
 		[

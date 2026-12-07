@@ -75,7 +75,7 @@ export interface MountReleaseV1 {
 	/**
 	 * Read the preview as the call's person, now, passing a hold `holder` holds, within `signal` when given. A held input
 	 * missing one of the preview's required keys reads nothing (`preview-input`): the person would see another target.
-	 * For an entry marking keys optional (N6), so does a project's pinned space the preview's read would not receive
+	 * For every entry (#4245), so does a project's pinned space the preview's read would not receive
 	 * (`preview-pinned`) or that only the preview's read would (`preview-pinned-read`), and a call the pin refuses
 	 * carries that refusal as the send would give it (`result`).
 	 */
@@ -119,14 +119,21 @@ export function previewSpecOf(entry: ProjectionAppV1, command: string): PreviewS
 }
 
 /**
- * The input a preview is narrowed from, `pin` giving what the held command is sent in the call's scope (7.5). An entry
- * that marks no key optional reads the call as given, as before N6. One that marks some (N6's re-check) judges the
- * required keys on the call as given and takes the values from what the held command is sent, its project's pinned space
- * set, so an omitted optional key never lets the preview read another target than the send reaches: a call the pin
- * refuses carries that refusal as the send would give it, and a pin the preview's read would not receive, because
- * `preview.input` does not list `space` or the read (`readSchema`) does not take it, reads nothing (`preview-pinned`).
- * Nor does a pin `pinRead` would give the read when the held command is sent none (`preview-pinned-read`): the person
- * would see the pinned space while the send reaches the server's default.
+ * The input a preview is narrowed from, `pin` giving what the held command is sent in the call's scope (7.5), and
+ * `pinRead` what the preview's read would be sent. For every entry (#4245), a call the pin refuses carries that
+ * refusal as the send would give it, and nothing is read when the pin reaches only one of the held command and the
+ * preview's read: the person would see another target than the send reaches.
+ *
+ * An entry that marks no key optional judges its required keys on what the held command is sent, so a listed `space`
+ * the call leaves out is the pinned one. Whether the pin reaches its read is the read's own (`readSchema` takes
+ * `space`): the read is sent through the instance's call, which pins it as it pins every command, listed or not. A
+ * send the pin reaches and a read that takes no `space` reads nothing (`preview-pinned`).
+ *
+ * One that marks some (N6) judges the required keys on the call as given and takes the values from what the held
+ * command is sent, so an omitted optional key never lets the preview read another target than the send reaches; a pin
+ * the preview's read would not receive, because `preview.input` does not list `space` or the read does not take it,
+ * reads nothing (`preview-pinned`). For both, a pin `pinRead` would give the read when the held command is sent none
+ * reads nothing (`preview-pinned-read`).
  */
 export function previewSource(
 	spec: PreviewSpecV1,
@@ -139,8 +146,7 @@ export function previewSource(
 		input: unknown
 	) => { ok: true; input: unknown } | { ok: false; result: CommandResult<never> }
 ): { ok: true; input: unknown } | { ok: false; code: string; result?: CommandResult<never> } {
-	if (!spec.optional) return { ok: true, input };
-	if (!previewInput(spec, input)) return { ok: false, code: 'preview-input' };
+	if (spec.optional && !previewInput(spec, input)) return { ok: false, code: 'preview-input' };
 	const pinned = pin(input);
 	if (!pinned.ok)
 		return {
@@ -157,8 +163,11 @@ export function previewSource(
 			: { ok: false, code: 'preview-pinned-read' };
 	}
 	const properties = isRecord(readSchema) ? readSchema.properties : undefined;
+	// The read goes through the instance's call, which pins one that takes `space`; N6's input is the send's, so lists it.
 	const reaches =
-		spec.input.includes('space') && isRecord(properties) && Object.hasOwn(properties, 'space');
+		(!spec.optional || spec.input.includes('space')) &&
+		isRecord(properties) &&
+		Object.hasOwn(properties, 'space');
 	return reaches ? { ok: true, input: pinned.input } : { ok: false, code: 'preview-pinned' };
 }
 
