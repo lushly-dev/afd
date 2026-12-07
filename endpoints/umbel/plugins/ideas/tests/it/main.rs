@@ -6,6 +6,7 @@ mod support;
 
 mod archive;
 mod capture;
+mod capture_scale;
 mod hosted;
 mod instructions;
 mod journal;
