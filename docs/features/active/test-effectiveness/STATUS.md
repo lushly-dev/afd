@@ -48,6 +48,61 @@ the decisions taken since.
 
 ## Findings
 
+### 2026-12-06: phase 3 exit audit, every fifth pair read blind (#3943)
+
+- The record: the three collecting machines' shared records as Botcore's loader merges them (0.21.0
+  source, rules 3), read on 6 Dec: 1,537 pairs, 1,209 from CI and 328 local, with `failed_at` from
+  23 Nov to 6 Dec. Sorted by `failed_at` then `id`, every fifth pair (index 0, 5, …) gives 308:
+  240 CI and 68 local, every label included. The loader's own order depends on which machine's
+  record it reads first, so time order stands in for record order.
+- The readers: twelve fresh agents, each given its pairs' run ids, attempts, heads, check, workflow
+  and pull request but no label or fact, the label definitions from the proposal, and read-only
+  `gh` and `git`. Each named a label, a cause and whether a reviewer had reported the failure.
+- Agreement by recorded label (pairs read, then agreeing):
+
+  | Label | Read | Agree | Disagree |
+  | --- | --- | --- | --- |
+  | `mixed` | 117 | 40 | 66% |
+  | `base-moved` | 106 | 99 | 7% (4 of the 7 are local pairs whose commits no reader could find) |
+  | `superseded` | 46 | 37 | 20% |
+  | `repeat-passed` | 20 | 20 | 0% (all local) |
+  | `tests-changed` | 14 | 11 | 21% |
+  | `likely-catch` | 3 | 1 | too few to judge |
+  | `tests-weakened` | 2 | 0 | too few to judge |
+  | `confirmed-catch`, `skipped`, `unresolved` | 0 | | none in the record |
+
+- Wrong or missing facts, not the rules in `classify_pair`, account for almost every disagreement:
+  - A `pull_request` run's `base` is the base branch's tip when the run is fetched, not the base it
+    tested (#4470). 44 `pull_request` pairs labelled `mixed` read `base: same` where the readers
+    found `main` had moved (one `merge_group` pair also disagreed). The same fact accounts for one
+    `tests-changed` disagreement (pair 183).
+  - CI `context` is `unknown` on 192 of the 194 sampled CI pairs with facts, and only 1 of the
+    1,537 pairs names a failing test (#4472). Failed-job logs refused before #4066 were written
+    `unreadable` and are never read again; the 6 sampled CI pairs that failed after 0.19.0 reached
+    the collectors also lack both, for a reason not yet found. So `confirmed-catch` cannot be
+    given. 20 `mixed` pairs were re-runs of the same run, which the readers called
+    `repeat-passed`; 13 of them also read `base: unknown`, so they need #4470 as well.
+  - 9 `superseded` pairs had a later pass on the same pull request (#4471). For 8, the passing run
+    was listed before 0.19.0 with no PR number. #4186 now finds that number, but only for runs
+    listed since then. The ninth (pair 13) is a `merge_group` pair whose number comes from the
+    queue branch, so its missed join has another cause, not yet found.
+  - Of the other two `tests-changed` disagreements, one is a local pair whose commits no reader
+    could find (170). The other is the reader's error (202): its two heads share a parent and differ
+    only in one test file, so the recorded `source: 0` is right and the reader read the whole pull
+    request's diff.
+- `classify_pair` was not narrowed. `mixed` already is what the rules give when a fact is unknown,
+  and `superseded` is given instead of the rules when no pass joins, so rewriting a rule would
+  only hide a wrong or missing fact. The three issues fix the facts, then this audit is read again.
+  Of the labels with enough pairs, `base-moved` and `repeat-passed` hold.
+- Whether review reported the failure (the readers' answer, by the cause they found): of 31 code
+  defects, 1 had been reported, 24 had not and 6 could not be told. Of 17 test defects, none had
+  been reported. For 201 of the 308 the readers answered that there was no defect to report. By
+  recorded label, reviewers had reported 1 of 3 `likely-catch` pairs and 1 of the 117 `mixed`
+  pairs.
+- Local pairs: the readers could not establish a cause for 48 of the 68, because their commits are
+  on neither GitHub nor a clone and a local run keeps no log. 60 of the 68 are read with low
+  confidence.
+
 ### 2026-12-06: the collectors on 0.19.0
 
 - 0.16.0 to 0.18.0 paired local runs by asking git once per pair, about 52,000 times over the
@@ -588,7 +643,11 @@ Order: #3487 has no dependency on #3324 or the other phase 3 pieces. #3488 follo
 
 - The exit audit: every fifth pair in a real record read blind from logs and pull requests, with
   per-label agreement reported and any label disagreeing in more than one case in ten narrowed or
-  removed: not started; after #3489 and a collected record with pairs.
+  removed: first reading done on 2026-12-06 (#3943; see that day's finding). `mixed` and
+  `superseded` disagree because of wrong or missing facts, not because of `classify_pair`; of the
+  three `tests-changed` disagreements, one is a wrong base (#4470), one unreadable and one the
+  reader's error. Phase 3
+  stays open until #4470, #4471 and #4472 land and the audit is read again.
 
 ## Phase 4. Replay and decisions
 
