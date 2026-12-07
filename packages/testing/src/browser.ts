@@ -3,8 +3,8 @@
  *
  * Exposes the scenario run loop (`runScenario`), expectation evaluation
  * (`evaluateResult`, `evaluateStep`), fixture application (`applyFixture`),
- * step reference resolution (`resolveStepReferences`), and scenario/report/adapter
- * types without loading any Node.js built-in (`node:fs`, `node:path`,
+ * step reference resolution (`resolveStepReferences`), surface validation
+ * (`validateCommandSurface`), and scenario/report/adapter types without loading any Node.js built-in (`node:fs`, `node:path`,
  * `node:child_process`) or YAML/file-system loader.
  *
  * Import from here when driving scenarios inside a browser page, web worker,
@@ -119,6 +119,18 @@ export {
 	resolveStepReferencesInValue,
 	StepReferenceError,
 } from './runner/step-references.js';
+
+// Surface validation (browser-safe): the cross-command checks a shell runs on an app it builds without a
+// process, as Loam's `app-check` does for a draft (Loam's phase 7 specification, section 9).
+export type {
+	SurfaceCommand,
+	SurfaceFinding,
+	SurfaceRule,
+	SurfaceValidationOptions,
+	SurfaceValidationResult,
+	SurfaceValidationSummary,
+} from './surface/types.js';
+export { validateCommandSurface } from './surface/validate.js';
 
 // Matchers
 export {

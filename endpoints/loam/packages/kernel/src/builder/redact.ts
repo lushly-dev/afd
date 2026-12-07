@@ -134,6 +134,7 @@ export function redactBuilderRecord(record: JournalRecord): JournalRecord {
  * - `app-draft-read`: the artifact read
  * - `app-artifact-get`: the artifact whose metadata (title, report) was read
  * - `app-artifact-list`: every artifact listed (titles)
+ * - `app-check` (step 5): the artifact checked, whose report quotes its manifest and files
  */
 export function artifactTaintSources(
 	command: string,
@@ -144,7 +145,7 @@ export function artifactTaintSources(
 	const data = (result as { data?: unknown }).data;
 	if (typeof data !== 'object' || data === null || Array.isArray(data)) return [];
 	const record = data as Record<string, unknown>;
-	if (command === 'app-draft-read') {
+	if (command === 'app-draft-read' || command === 'app-check') {
 		const id = (input as { artifact?: unknown } | null)?.artifact;
 		return typeof id === 'string' && id.length > 0 ? [`artifact:${id}`] : [];
 	}

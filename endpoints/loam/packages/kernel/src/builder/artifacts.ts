@@ -1,7 +1,8 @@
 /**
  * @fileoverview Step 4's seven artifact commands (phase 7 specification, sections 5 and 6;
  * D193, D194, D212, D215, D219): `app-create`, `app-artifact-list`, `app-artifact-get`,
- * `app-draft-read`, `app-draft-write`, `app-artifact-delete`, and `app-kit-list`.
+ * `app-draft-read`, `app-draft-write`, `app-artifact-delete`, and `app-kit-list`; and step 5's
+ * `app-check` (section 9; D213), whose rules, linker and Acorn load in a chunk of their own.
  *
  * Loaded dynamically from `late/index.ts` in its own chunk so first paint and `late` carry none
  * of the builder's definitions, redaction SHA-256, or default kit allow-list.
@@ -27,6 +28,8 @@ import {
 	type AppArtifactMetadataV1,
 	type AppArtifactSummaryV1,
 	type AppArtifactV1,
+	type AppCheckPortSource,
+	type AppCheckReportV1,
 	ARTIFACT_ID_PATTERN,
 	ARTIFACT_LIMITS,
 	ARTIFACT_STORE_TABLE,
@@ -70,6 +73,8 @@ export interface ArtifactCommandDeps {
 	isHostedOwner(person: string | undefined, call: { actor?: unknown }): boolean;
 	replaying?(): boolean;
 	kitAllowList?: KitAllowListSource | undefined;
+	/** The check the host injects (D213); without it `app-check` answers `APP_CHECK_UNAVAILABLE`. */
+	appCheck?: AppCheckPortSource | undefined;
 	kit: ArtifactKit;
 }
 
@@ -88,12 +93,16 @@ export interface BuilderParts {
 	): Promise<CommandResult<never> | undefined>;
 }
 
-const shownArtifact = ({ workspace: _w, ...artifact }: StoredAppArtifactV1): AppArtifactV1 =>
-	structuredClone(artifact);
+const shownArtifact = ({
+	workspace: _w,
+	bundles: _b,
+	...artifact
+}: StoredAppArtifactV1): AppArtifactV1 => structuredClone(artifact);
 
 const shownMetadata = ({
 	workspace: _w,
 	files: _f,
+	bundles: _b,
 	...meta
 }: StoredAppArtifactV1): AppArtifactMetadataV1 => structuredClone(meta);
 
@@ -629,8 +638,10 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 				if ('refusal' in checked) return checked.refusal;
 				const { row, nextFiles, inverseFiles, bound } = checked;
 				const nextRevision = row.revision + 1;
+				// A write ends the last check: its report and its bundles were of the previous revision.
+				const { bundles: _checked, ...unchecked } = row;
 				const updated: StoredAppArtifactV1 = {
-					...row,
+					...unchecked,
 					draft: 'editing',
 					revision: nextRevision,
 					files: nextFiles,
@@ -784,6 +795,72 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 		},
 	});
 
+	// ─── 8. app-check (step 5) ──────────────────────────────────────────────────
+
+	const checkInput = z.strictObject({
+		artifact: z.optional(idSchema),
+	});
+
+	const checkUnavailable = (cause?: unknown): CommandResult<never> =>
+		kit.kernelFailure(
+			'APP_CHECK_UNAVAILABLE',
+			cause === undefined
+				? 'This shell was built without app-check'
+				: `This shell could not load app-check: ${cause instanceof Error ? cause.message : String(cause)}`,
+			'Reload the shell and run app-check again; the browser and desktop shells load it when it first runs',
+			{ retryable: cause !== undefined }
+		);
+
+	const appCheck = kit.define<typeof checkInput, { report: AppCheckReportV1 }>({
+		name: 'app-check',
+		title: 'Check app draft',
+		description:
+			'Check a draft and link its bundles: section 9 rules, then checkApp; a pass marks the draft checked',
+		category: 'builder',
+		mutation: true,
+		undoable: false,
+		executionTime: 'fast',
+		expose: WRITE_EXPOSE,
+		input: checkInput,
+		jsonSchema: objectSchema({ artifact: ID_JSON }),
+		handler: (input, context) =>
+			serial(async () => {
+				if (input.artifact === undefined) return missingArtifactId();
+				const person = kit.personOf(context);
+				const workspaceOwner = deps.isHostedOwner(person, context);
+				const row = await findArtifact(input.artifact);
+				if (!row || !canSeeRecord(row, person, workspaceOwner)) return notFound();
+				if (row.owner !== person) return notOwner();
+				if (!deps.appCheck) return checkUnavailable();
+				let loaded: [Awaited<ReturnType<AppCheckPortSource>>, typeof import('./check.js')];
+				try {
+					loaded = await Promise.all([deps.appCheck(), import('./check.js')]);
+				} catch (cause) {
+					return checkUnavailable(cause);
+				}
+				const [port, { checkArtifact }] = loaded;
+				const kitSource = deps.kitAllowList ?? (() => DEFAULT_KIT_ELEMENTS);
+				const { report, bundles } = checkArtifact(row.files, port, { kit: kitSource() });
+				const { bundles: _previous, ...rest } = row;
+				const updated: StoredAppArtifactV1 = {
+					...rest,
+					draft: report.ok ? 'checked' : 'editing',
+					check: report,
+					...(report.ok ? { bundles } : {}),
+					updatedAt: new Date(kit.callNow(context)).toISOString(),
+				};
+				const path = `/${ARTIFACT_TABLE}/${encodeURIComponent(row.id)}`;
+				const { summary } = await store.batch([
+					{ method: 'DELETE', path },
+					{ method: 'PUT', path, body: updated },
+				]);
+				if (summary.failed > 0) {
+					throw new Error(`The store could not record the check of artifact '${row.id}'`);
+				}
+				return kit.success({ report: structuredClone(report) });
+			}),
+	});
+
 	/** Read-only preflight before autonomy enforcement so invalid/unowned targets never prompt the user. */
 	const preflight = async (
 		name: string,
@@ -820,6 +897,7 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 			appDraftWrite,
 			appArtifactDelete,
 			appKitList,
+			appCheck,
 		] as unknown as ZodCommandDefinition[],
 		redactResultData: redactBuilderResultData,
 		redactRecord: redactBuilderRecord,

@@ -58,9 +58,10 @@
 		"@lushly-dev/afd-core": "workspace:*",
 		"@lushly-dev/afd-server": "workspace:*",
 		"@lushly-dev/afd-view-state": "workspace:*",
-		"@lushly-dev/local-db": "workspace:*",
 		"@lushly-dev/loam-manifest": "workspace:*",
 		"@lushly-dev/loam-sdk": "workspace:*",
+		"@lushly-dev/local-db": "workspace:*",
+		"acorn": "^8.19.0",
 		"zod": "^4.6.6"
 	},
 	"devDependencies": {

@@ -1414,6 +1414,58 @@ export interface StepResult {
 	skippedReason?: string;
 	follow?: StepResult[];
 }
+export interface SurfaceCommand {
+	name: string;
+	description: string;
+	category?: string;
+	jsonSchema?: JsonSchema;
+	requires?: string[];
+	examples?: CommandExample<unknown>[];
+	outputJsonSchema?: JsonSchema;
+	contexts?: string[];
+	mutation?: boolean;
+	idempotency?: string;
+}
+export interface SurfaceFinding {
+	rule: SurfaceRule;
+	severity: 'error' | 'warning' | 'info';
+	message: string;
+	commands: string[];
+	suggestion: string;
+	evidence?: Record<string, unknown>;
+	suppressed?: boolean;
+}
+export type SurfaceRule = 'similar-descriptions' | 'schema-overlap' | 'naming-convention' | 'naming-collision' | 'missing-category' | 'missing-context' | 'description-injection' | 'description-quality' | 'orphaned-category' | 'schema-complexity' | 'unresolved-prerequisite' | 'circular-prerequisite' | 'missing-output-schema' | 'missing-idempotency';
+export interface SurfaceValidationOptions {
+	similarityThreshold?: number;
+	schemaOverlapThreshold?: number;
+	detectInjection?: boolean;
+	checkDescriptionQuality?: boolean;
+	minDescriptionLength?: number;
+	enforceNaming?: boolean;
+	namingPattern?: RegExp;
+	skipCategories?: string[];
+	strict?: boolean;
+	suppressions?: string[];
+	additionalInjectionPatterns?: InjectionPattern[];
+	checkSchemaComplexity?: boolean;
+	schemaComplexityThreshold?: number;
+	configuredContexts?: string[];
+}
+export interface SurfaceValidationResult {
+	valid: boolean;
+	findings: SurfaceFinding[];
+	summary: SurfaceValidationSummary;
+}
+export interface SurfaceValidationSummary {
+	commandCount: number;
+	errorCount: number;
+	warningCount: number;
+	infoCount: number;
+	suppressedCount: number;
+	rulesEvaluated: string[];
+	durationMs: number;
+}
 export interface TestReport {
 	title: string;
 	durationMs: number;
@@ -1501,4 +1553,5 @@ export function runScenario(scenario: Scenario, config: RunConfig): Promise<Scen
 export function setGlobalRegistry(registry: AdapterRegistry): void;
 export function success<T>(data: T, options?: Omit<CommandResult<T>, 'success' | 'data' | 'error'>): CommandResult<T>;
 export const todoAdapter: AppAdapter;
+export function validateCommandSurface(commands: unknown[], options?: SurfaceValidationOptions): SurfaceValidationResult;
 ```

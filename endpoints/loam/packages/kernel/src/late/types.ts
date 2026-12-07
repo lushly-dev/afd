@@ -130,7 +130,13 @@ export type LateCommandDeps = ShellCommandDeps &
 	/** What stage B reads of the apps, from the kernel's options (phase 2 specification, 2.2). */
 	Pick<
 		KernelOptions,
-		'boot' | 'appsLoader' | 'deployment' | 'identityPorts' | 'overlayAnchors' | 'kitAllowList'
+		| 'boot'
+		| 'appsLoader'
+		| 'deployment'
+		| 'identityPorts'
+		| 'overlayAnchors'
+		| 'kitAllowList'
+		| 'appCheck'
 	>;
 
 /** What the late chunk gives the kernel (phase 2 specification, 2.2 and 3.4). */
