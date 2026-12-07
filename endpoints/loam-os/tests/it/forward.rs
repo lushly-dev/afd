@@ -653,8 +653,9 @@ database = "umbel"
 user = "umbel_runtime"
 password_file = '{}'
 "#,
-        // A literal string: a Windows path's `\` would be an escape in a basic one (#4130).
-        pw.display()
+        // With `/` separators: the workspace refuses a `\` in a file path, which a Windows path
+        // has (#4130), and reads `C:/...` as the same file.
+        pw.display().to_string().replace('\\', "/")
     );
     std::fs::write(pg_dir.path().join("umbel.toml"), &toml).expect("write umbel.toml");
     umbel::workspace::ConfigFile::parse(&toml)
