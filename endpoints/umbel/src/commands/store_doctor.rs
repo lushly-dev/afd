@@ -683,7 +683,7 @@ fn backup_check(files: &[PathBuf], exclude: bool) -> Check {
                     "memory files without the Time Machine exclusion: {}",
                     wrong.join(", ")
                 ),
-                "The next memory write sets it; a file copied into place arrives unmarked.",
+                "The next process to open memory sets it, a read included: restart the host. A file copied into place arrives unmarked.",
             )
         } else {
             Check::warn(
@@ -692,7 +692,7 @@ fn backup_check(files: &[PathBuf], exclude: bool) -> Check {
                     "memory files still excluded from Time Machine with the setting false: {}",
                     wrong.join(", ")
                 ),
-                "The next memory write removes the exclusion.",
+                "The next process to open memory removes it, a read included: restart the host. A file copied into place keeps the mark it had.",
             )
         }
     }

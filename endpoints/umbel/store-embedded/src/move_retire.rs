@@ -340,7 +340,10 @@ pub fn thaw_embedded_space_dir_checked(
         tx.commit().map_err(|e| StoreError::from(Fail::Sql(e)))?;
     }
     if is_file_checked(&mem_db)? {
-        let mut conn = crate::connection::connect(&mem_db, timeout).map_err(StoreError::from)?;
+        // Runs after `conn` closes: the sidecars this open created take the database's mark
+        // (#4070).
+        let _sidecars = crate::memory::exclusion::SidecarsFollow::new(&mem_db);
+        let mut conn = crate::memory::pool::connect(&mem_db, timeout).map_err(StoreError::from)?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| StoreError::from(Fail::Sql(e)))?;

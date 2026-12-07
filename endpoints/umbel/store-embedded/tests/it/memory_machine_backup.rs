@@ -1,9 +1,12 @@
 //! Memory kept out of Time Machine (phase 3 section 5.4, D87). On macOS: the attribute on
 //! `memory.sqlite3` at provisioning and on the temporary key file before its rename, so still there
-//! after it; set by a writer's open on the WAL and shared-memory files and on a database copied
-//! into place unmarked; removed by a writer's open with the setting `false`; `tmutil isexcluded`
-//! agrees where `tmutil` exists. It runs in the `knowledge` job's daily macOS leg and on the
-//! owner's Mac before each push. On other systems: no attribute and no error.
+//! after it; set by a handle's first read and first write on the WAL and shared-memory files and on
+//! a database copied into place unmarked; given to the WAL and shared-memory files a documents
+//! store's open of `memory.sqlite3` creates; kept on both, which outlive the last connection
+//! (#4070); removed by a reader or a writer with the setting `false`, a setting changed on a handle
+//! that has already read included; `tmutil isexcluded` agrees where `tmutil` exists. It runs in the
+//! `knowledge` job's daily macOS leg and on the owner's Mac before each push. On other systems: no
+//! attribute and no error.
 
 // Integration-test helpers fail by panicking; clippy exempts only `#[test]` bodies themselves.
 #[cfg(target_os = "macos")]
@@ -53,6 +56,65 @@ fn elsewhere_nothing_is_set_and_nothing_fails() {
     }
     let m = store(dir.path(), false);
     write(&m, 2);
+}
+
+/// The inode of each of `files`.
+#[cfg(unix)]
+fn inodes(files: &[std::path::PathBuf]) -> Vec<u64> {
+    use std::os::unix::fs::MetadataExt;
+    files
+        .iter()
+        .map(|path| {
+            std::fs::metadata(path)
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+                .ino()
+        })
+        .collect()
+}
+
+/// The WAL and shared-memory files outlive the last connection (#4070): the mark is an attribute
+/// of the file, so a file deleted when a writer closes and recreated by a later reader came back
+/// unmarked. Here the reader finds the very files the writer had, and the clean close emptied the
+/// WAL.
+#[cfg(unix)]
+#[test]
+fn the_wal_and_shared_memory_files_outlive_a_writers_close() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let m = store(dir.path(), true);
+    write(&m, 1);
+    let files = m.files();
+    let before = inodes(&files);
+    drop(m);
+    let wal = &files[1];
+    assert_eq!(
+        std::fs::metadata(wal).expect("the WAL is kept").len(),
+        0,
+        "a clean last close truncates the WAL"
+    );
+    let reader = store(dir.path(), true);
+    let _ = reader.head().expect("head");
+    assert_eq!(before, inodes(&files), "the same files, not new ones");
+}
+
+/// A space's open, as the host's is, opens the memory database too, to keep its freeze mark in
+/// step, and is then the last connection to close it: it keeps the writer's files as well.
+#[cfg(unix)]
+#[test]
+fn a_documents_store_open_keeps_the_writers_wal_and_shared_memory_files() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let m = store(dir.path(), true);
+    write(&m, 1);
+    let files = m.files();
+    let before = inodes(&files);
+    drop(m);
+    drop(
+        umbel_store_embedded::SqliteStore::open(dir.path(), "main", StoreOptions::default())
+            .expect("the store"),
+    );
+    assert!(files[1].exists(), "the WAL is kept");
+    let reader = store(dir.path(), true);
+    let _ = reader.head().expect("head");
+    assert_eq!(before, inodes(&files), "the same files, not new ones");
 }
 
 #[cfg(target_os = "macos")]
@@ -135,6 +197,137 @@ mod macos {
     }
 
     #[test]
+    fn a_reader_after_the_writer_closes_finds_every_file_marked() {
+        // The doctor's case (#4070): the host's cache drops the writer's store once its id
+        // changes, and the doctor reads through a new one that never writes.
+        let dir = included_dir();
+        let m = store(dir.path(), true);
+        write(&m, 1);
+        let files = m.files();
+        drop(m);
+        let reader = store(dir.path(), true);
+        let _ = reader.head().expect("head");
+        for path in &files {
+            assert!(path.exists(), "{}", path.display());
+            assert!(excluded(path), "{}", path.display());
+        }
+    }
+
+    /// Delete the WAL and shared-memory files among `files`, as an older release's clean
+    /// shutdown did, and check that both are gone. A release that deletes them itself left
+    /// nothing to delete.
+    fn remove_sidecars(files: &[PathBuf]) {
+        for path in &files[1..3] {
+            match std::fs::remove_file(path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => panic!("{}: {e}", path.display()),
+            }
+            assert!(!path.exists(), "{}", path.display());
+        }
+    }
+
+    #[test]
+    fn a_reader_marks_the_sidecars_an_older_release_left_none_of() {
+        // The upgrade path (#4070): an older release's clean shutdown deleted the WAL and
+        // shared-memory files, so the first open after the upgrade creates them, here a reader's
+        // that never writes. Its first open marks them.
+        let dir = included_dir();
+        let m = store(dir.path(), true);
+        write(&m, 1);
+        let files = m.files();
+        drop(m);
+        remove_sidecars(&files);
+        let reader = store(dir.path(), true);
+        let _ = reader.head().expect("head");
+        for path in &files {
+            assert!(path.exists(), "{}", path.display());
+            assert!(excluded(path), "{}", path.display());
+            tmutil_agrees(path, true);
+        }
+    }
+
+    #[test]
+    fn a_documents_store_open_marks_the_sidecars_it_creates() {
+        // The upgrade path through the documents store (#4070): its open syncs the freeze mark
+        // into `memory.sqlite3` outside the memory store, creating the WAL and shared-memory
+        // files an older release's clean shutdown deleted. They take the database's mark when
+        // that open closes, before any memory reader opens.
+        let dir = included_dir();
+        let m = store(dir.path(), true);
+        write(&m, 1);
+        let files = m.files();
+        drop(m);
+        remove_sidecars(&files);
+        drop(
+            umbel_store_embedded::SqliteStore::open(dir.path(), "main", StoreOptions::default())
+                .expect("the store"),
+        );
+        for path in &files[1..3] {
+            assert!(path.exists(), "{}", path.display());
+            assert!(excluded(path), "{}", path.display());
+            tmutil_agrees(path, true);
+        }
+    }
+
+    #[test]
+    fn the_setting_changed_on_a_handle_that_has_read_applies_at_its_next_read() {
+        // A read takes the handle's first pass over the files; a setting changed afterwards on
+        // the same handle is applied by the next read, not left behind it.
+        let dir = included_dir();
+        let m = store(dir.path(), true);
+        write(&m, 1);
+        let files = m.files();
+        drop(m);
+        let reader = store(dir.path(), true);
+        let _ = reader.head().expect("head");
+        for path in &files {
+            assert!(excluded(path), "{}", path.display());
+        }
+        let reader = reader.with_machine_backup_exclusion(false);
+        let _ = reader.head().expect("head");
+        for path in &files {
+            assert!(!excluded(path), "{}", path.display());
+            tmutil_agrees(path, false);
+        }
+    }
+
+    #[test]
+    fn a_reader_with_the_setting_off_removes_the_mark() {
+        let dir = included_dir();
+        let m = store(dir.path(), true);
+        write(&m, 1);
+        let files = m.files();
+        drop(m);
+        let reader = store(dir.path(), false);
+        let _ = reader.head().expect("head");
+        for path in &files {
+            assert!(!excluded(path), "{}", path.display());
+        }
+    }
+
+    #[test]
+    fn a_writer_after_reads_marks_a_key_file_put_back_since() {
+        // A file missing at the handle's first read, here `memory.keys` moved away and put back
+        // by hand without its mark, is marked by the handle's first write.
+        let dir = included_dir();
+        let m = store(dir.path(), true);
+        write(&m, 1);
+        let files = m.files();
+        drop(m);
+        let keys = &files[3];
+        let aside = keys.with_file_name("memory.keys.aside");
+        std::fs::rename(keys, &aside).expect("moving the key file aside");
+        let handle = store(dir.path(), true);
+        // The head needs no key file: this read opens the store and takes its first pass.
+        let _ = handle.head().expect("head");
+        std::fs::rename(&aside, keys).expect("putting the key file back");
+        unmark(keys);
+        write(&handle, 2);
+        assert!(excluded(keys), "{}", keys.display());
+    }
+
+    #[test]
     fn the_key_file_is_marked_before_its_rename() {
         // A crash right after the rename, before any writer's open: the mark the temporary file
         // carried is what the key file has.
@@ -196,10 +389,13 @@ mod macos {
         support::restore_memory(dir.path(), "main", copy.path()).expect("restore");
         let db = dir.path().join("store").join("memory.sqlite3");
         assert!(!excluded(&db), "restored by hand, unmarked");
-        // A read does not mark it.
+        // A reader's first open marks it (#4070).
         let reader = open_memory(dir.path(), "main", StoreOptions::default()).expect("opening");
         let _ = reader.head().expect("head");
-        assert!(!excluded(&db));
+        assert!(excluded(&db), "marked by the reader's first open");
+        drop(reader);
+        // And so does a writer's.
+        unmark(&db);
         let m = store(dir.path(), true);
         write(&m, 2);
         assert!(excluded(&db), "marked by the writer's open");

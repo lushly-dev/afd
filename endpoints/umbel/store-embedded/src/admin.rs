@@ -1348,6 +1348,8 @@ pub(crate) fn set_memory_frozen(
     timeout: Duration,
     mark: Option<&FreezeMark>,
 ) -> Result<(), Fail> {
+    // Runs after `conn` closes: the sidecars this open created take the database's mark (#4070).
+    let _sidecars = crate::memory::exclusion::SidecarsFollow::new(mem_path);
     let mut conn = crate::memory::pool::connect(mem_path, timeout)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let has_meta: bool = tx.query_row(

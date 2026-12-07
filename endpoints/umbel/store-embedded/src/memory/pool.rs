@@ -1,10 +1,12 @@
 //! Opening `memory.sqlite3` and its key file: the per-connection pragmas, provisioning on the first
-//! write, the rebuild of a restored copy on open, the machine-backup exclusion on a writer's open,
-//! and a small pool of connections (phase 3 sections 5.3 and 5.4). A read never creates a file.
+//! write, the rebuild of a restored copy on open, the machine-backup exclusion applied by a
+//! handle's first read and first write and again after a setting change or a reset, kept on WAL
+//! and shared-memory files that outlive the last close (#4070), and a small pool of connections
+//! (phase 3 sections 5.3 and 5.4). A read never creates a database or key file.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
@@ -22,6 +24,11 @@ use crate::error::{Fail, map_sql};
 /// How many idle connections the pool keeps.
 #[cfg(not(windows))]
 const MAX_IDLE: usize = 8;
+
+/// `PRAGMA journal_size_limit` on every memory connection, in bytes (#4070): bounded and not
+/// zero, so a commit after a WAL reset trims the log back to this size rather than to nothing,
+/// and a clean last close still truncates the persisted WAL to zero.
+const WAL_SIZE_LIMIT: i64 = 4 * 1024 * 1024;
 
 /// The connections of one `memory.sqlite3`, and its key file.
 pub(crate) struct MemoryPool {
@@ -42,8 +49,14 @@ pub(crate) struct MemoryPool {
     keys: KeyFile,
     /// `store.exclude_memory_from_machine_backup`.
     exclude: bool,
-    /// A writer's open has set or removed the exclusion.
-    marked: AtomicBool,
+    /// Gated reads have applied `exclude` to every memory file. Set by the first gated open, a
+    /// reader's or a writer's, before `opened` is published; checked on every gated read and
+    /// write; cleared by a setting change and by [`Self::reset_cached_locked`]. Held across the
+    /// attribute pass, so no caller sees it done before the marks are (#4070).
+    read_marked: Mutex<bool>,
+    /// The same for writes: a writer applies `exclude` once more after reads, so a file missing
+    /// at the first read, such as a `memory.keys` put back by hand, is marked by the next write.
+    write_marked: Mutex<bool>,
     /// The host's cap on threads at work on its stores at once, when it sets one.
     limit: Option<crate::ConnectionLimit>,
     /// Optional cryptographic move-record verifier (`#265`, `#266`).
@@ -109,7 +122,8 @@ impl MemoryPool {
             bound_space: Mutex::new(bound_space),
             keys,
             exclude: true,
-            marked: AtomicBool::new(false),
+            read_marked: Mutex::new(false),
+            write_marked: Mutex::new(false),
             limit,
             move_record_verifier: verifier,
         })
@@ -177,6 +191,8 @@ impl MemoryPool {
     /// another transition and never self-conflicts on a second `move.lock` descriptor.
     pub(crate) fn reset_cached_locked(&self) -> Result<(), StoreError> {
         self.opened.store(false, Ordering::Release);
+        // An import or a move may have put new files in place: mark them at the next open.
+        self.clear_marks();
         if let Ok(mut idle) = self.idle.lock() {
             idle.clear();
         }
@@ -205,8 +221,11 @@ impl MemoryPool {
         result
     }
 
+    /// Change the setting. The handle's next gated read and next write apply it to every memory
+    /// file, whatever was marked before.
     pub(crate) fn set_exclude(&mut self, exclude: bool) {
         self.exclude = exclude;
+        self.clear_marks();
     }
 
     pub(crate) fn exclude(&self) -> bool {
@@ -430,7 +449,7 @@ impl MemoryPool {
         } else {
             binding
         };
-        self.mark_once();
+        self.mark_once(&self.write_marked);
         self.run(conn, |conn| {
             let ctx = crate::move_gate::GateContext::new(
                 &self.space_dir,
@@ -490,9 +509,7 @@ impl MemoryPool {
     fn existing(&self) -> Result<Connection, StoreError> {
         let pooled = self.idle.lock().ok().and_then(|mut idle| idle.pop());
         if let Some(mut conn) = pooled {
-            if !self.opened.load(Ordering::Acquire) {
-                self.open_checks(&mut conn)?;
-            }
+            self.ensure_opened(&mut conn)?;
             return Ok(conn);
         }
         // The key file first and the database second (section 5.4): the database is always
@@ -513,14 +530,24 @@ impl MemoryPool {
             Err(_) if !self.path.exists() => return Err(missing()),
             Err(fail) => return Err(fail.into()),
         };
-        if !self.opened.load(Ordering::Acquire) {
-            self.open_checks(&mut conn)?;
-        }
+        self.ensure_opened(&mut conn)?;
         Ok(conn)
     }
 
-    /// The first open's checks: provisioned at a served version, the store id read, and a
-    /// restored copy's index rebuilt.
+    /// The first open's checks when they are not done yet, then the setting applied to every
+    /// memory file when a setting change or a reset left it unapplied for reads. On every gated
+    /// read and write, not only the first open.
+    fn ensure_opened(&self, conn: &mut Connection) -> Result<(), StoreError> {
+        if !self.opened.load(Ordering::Acquire) {
+            self.open_checks(conn)?;
+        }
+        self.mark_once(&self.read_marked);
+        Ok(())
+    }
+
+    /// The first open's checks: provisioned at a served version, the store id read, a restored
+    /// copy's index rebuilt and every memory file marked (best effort, as [`Self::mark_once`]),
+    /// all before `opened` is published.
     fn open_checks(&self, conn: &mut Connection) -> Result<(), StoreError> {
         let store_id = check_provisioned(conn, &self.space).map_err(StoreError::from)?;
         let version = user_version(conn).map_err(StoreError::from)?;
@@ -531,6 +558,11 @@ impl MemoryPool {
             *guard = Some(store_id);
         }
         self.rebuild_if_restored(conn)?;
+        // The queries above created the WAL and shared-memory files if they were missing, as
+        // they are after an older release's clean shutdown, which deleted both (#4070): mark
+        // them now, so a pool that only reads leaves no memory file unmarked, and before
+        // `opened`, so a concurrent reader never finds the open done and the marks missing.
+        self.mark_once(&self.read_marked);
         self.opened.store(true, Ordering::Release);
         Ok(())
     }
@@ -606,15 +638,26 @@ impl MemoryPool {
         Ok(())
     }
 
-    /// A writer's open (section 5.4, D87): set the exclusion on the database, its WAL and
-    /// shared-memory files and the key file where it is missing, or remove it when the setting
-    /// is off. Once per pool; best effort.
-    fn mark_once(&self) {
-        if self.marked.swap(true, Ordering::AcqRel) {
+    /// A handle's first gated read and first write (section 5.4, D87, #4070): set the exclusion
+    /// on the database, its WAL and shared-memory files and the key file where it is missing, or
+    /// remove it when the setting is off. Once per `flag` until a setting change or a reset
+    /// clears it; best effort. `flag` is held across the pass, so a concurrent caller waits for
+    /// the marks rather than finding the flag set before them.
+    fn mark_once(&self, flag: &Mutex<bool>) {
+        let mut done = flag.lock().unwrap_or_else(PoisonError::into_inner);
+        if *done {
             return;
         }
         for path in self.files() {
             let _ = exclusion::apply(&path, self.exclude);
+        }
+        *done = true;
+    }
+
+    /// Leave the setting unapplied for reads and writes, so each applies it again.
+    fn clear_marks(&self) {
+        for flag in [&self.read_marked, &self.write_marked] {
+            *flag.lock().unwrap_or_else(PoisonError::into_inner) = false;
         }
     }
 
@@ -655,6 +698,9 @@ impl MemoryPool {
                 .map_err(|e| StoreError::Io(format!("{}: {e}", mem_path.display())))?;
         }
         let _ = exclusion::apply(&mem_path, true);
+        // Runs after `conn` closes: the sidecars this open created take the database's mark
+        // (#4070).
+        let _sidecars = exclusion::SidecarsFollow::new(&mem_path);
         let mut conn = connect(&mem_path, timeout)?;
         initialise(&mut conn, timeout)?;
         let tx = conn
@@ -735,10 +781,31 @@ pub(crate) fn create_private(path: &Path) -> std::io::Result<()> {
 /// One connection with the memory store's pragmas, set on every connection because
 /// `secure_delete` and `synchronous` reset per connection (section 5.3): `synchronous=FULL`,
 /// `secure_delete=ON`, the lock timeout and, on macOS, full fsync. Never creates the file.
+///
+/// The WAL and shared-memory files persist (`SQLITE_FCNTL_PERSIST_WAL`, #4070). The machine-backup
+/// exclusion is an attribute of each file; when the last connection closed, SQLite deleted both,
+/// and a later reader recreated them unmarked, which the doctor reported. Kept, they keep their
+/// mark. Every read-write open of `memory.sqlite3` goes through here, the documents store's
+/// freeze-mark sync and the move paths included.
+///
+/// With [`WAL_SIZE_LIMIT`] set, a clean last close also truncates the kept WAL to nothing, best
+/// effort only: it needs a read-write connection to close last and its checkpoint to succeed,
+/// and a read-only connection closing last or a crash skips it. Erasure does not rest on it: its
+/// guarantee that no WAL frame keeps erased text is the checked `wal_checkpoint(TRUNCATE)` in
+/// `memory/erase.rs` (`truncate`).
 pub(crate) fn connect(path: &Path, timeout: Duration) -> Result<Connection, Fail> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags)?;
     conn.busy_timeout(timeout)?;
+    conn.file_control(
+        Some(rusqlite::MAIN_DB),
+        rusqlite::FileControl::PersistWal(&mut 1),
+    )?;
+    conn.query_row(
+        &format!("PRAGMA journal_size_limit = {WAL_SIZE_LIMIT}"),
+        [],
+        |r| r.get::<_, i64>(0),
+    )?;
     conn.pragma_update(None, "synchronous", "FULL")?;
     conn.query_row("PRAGMA secure_delete = ON", [], |r| r.get::<_, i64>(0))?;
     if cfg!(target_os = "macos") {

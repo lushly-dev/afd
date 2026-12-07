@@ -210,10 +210,11 @@ impl SqliteMemoryStore {
     }
 
     /// Keep memory's files out of machine backups (Time Machine) or not:
-    /// `store.exclude_memory_from_machine_backup`, `true` by default. With `true` a writer's open
-    /// sets the exclusion on `memory.sqlite3`, its WAL and shared-memory files and `memory.keys`
-    /// where it is missing; with `false` it removes it. Only macOS has the mark; elsewhere this
-    /// changes nothing.
+    /// `store.exclude_memory_from_machine_backup`, `true` by default. With `true` the handle's
+    /// first read and first write each set the exclusion on `memory.sqlite3`, its WAL and
+    /// shared-memory files and `memory.keys` where it is missing; with `false` they remove it.
+    /// Calling this again, on a handle that has read or written already, makes its next read and
+    /// next write apply the new value. Only macOS has the mark; elsewhere this changes nothing.
     #[must_use]
     pub fn with_machine_backup_exclusion(mut self, exclude: bool) -> Self {
         self.pool.set_exclude(exclude);
