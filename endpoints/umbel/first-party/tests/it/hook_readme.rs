@@ -557,13 +557,17 @@ fn every_readme_command_parses_as_written() {
     assert_eq!(code, 0);
     let merged: Value = serde_json::from_slice(&out).unwrap();
     // The added entry is what print-settings prints for the instance's workspace, quoted as it
-    // quotes it.
-    let workspace = empty.path().join("umbel-ws");
+    // quotes it. The workspace is the merge's own word, as `~/umbel-ws` expands: on Windows
+    // `empty.path().join("umbel-ws")` names the same folder but is spelled with `\` where the
+    // expansion has `/`, and the commands compare as text (#4130).
+    let at = merge.iter().position(|w| w == "--workspace").unwrap();
+    let workspace = &merge[at + 1];
+    assert_eq!(Path::new(workspace), empty.path().join("umbel-ws"));
     let args: Vec<OsString> = vec![
         "print-settings".into(),
         "claude-code".into(),
         "--workspace".into(),
-        workspace.clone().into_os_string(),
+        workspace.into(),
     ];
     let mut out = Vec::new();
     let code = umbel_hook::run(
@@ -587,7 +591,7 @@ fn every_readme_command_parses_as_written() {
         .unwrap();
     assert!(
         command.starts_with("umbel-hook claude-code stop --workspace ")
-            && command.contains(&*workspace.to_string_lossy()),
+            && command.contains(workspace.as_str()),
         "{command}"
     );
     assert_eq!(std::fs::read_to_string(&settings).unwrap(), existing);
