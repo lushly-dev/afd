@@ -35,6 +35,11 @@ export interface AppRecord {
 	readonly instance: string;
 	readonly app: string;
 	readonly kind: AppKind;
+	/**
+	 * Where its code comes from, set where it is loaded (phase 7 specification, 3.1; D190): a deployment's app list, the
+	 * desktop's owner through the trusted host, or the workspace store. An `artifact` app always runs as a worker app.
+	 */
+	readonly source: 'deployment' | 'host' | 'artifact';
 	readonly title: string;
 	readonly icon: string;
 	readonly order: number;

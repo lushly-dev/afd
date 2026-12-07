@@ -25,11 +25,17 @@ import {
 	type KitElementV1,
 } from './kit-list.js';
 import {
+	createPreviewCommands,
+	type PreviewCommands,
+	type PreviewKernelDeps,
+} from './preview-commands.js';
+import {
 	type AppArtifactMetadataV1,
 	type AppArtifactSummaryV1,
 	type AppArtifactV1,
 	type AppCheckPortSource,
 	type AppCheckReportV1,
+	ARTIFACT_BASELINE_TABLE,
 	ARTIFACT_ID_PATTERN,
 	ARTIFACT_LIMITS,
 	ARTIFACT_STORE_TABLE,
@@ -76,6 +82,10 @@ export interface ArtifactCommandDeps {
 	/** The check the host injects (D213); without it `app-check` answers `APP_CHECK_UNAVAILABLE`. */
 	appCheck?: AppCheckPortSource | undefined;
 	kit: ArtifactKit;
+	/** The kernel's dependencies step 6's preview reads (`preview-commands.ts`); without them `app-preview` refuses. */
+	preview?: PreviewKernelDeps | undefined;
+	/** The preview registry changed: `late/` builds it again from {@link BuilderParts.previewDefinitions}. */
+	previewChanged?(): void;
 }
 
 export interface BuilderParts {
@@ -91,6 +101,18 @@ export interface BuilderParts {
 		input: unknown,
 		context: CommandContext
 	): Promise<CommandResult<never> | undefined>;
+	/** Whether an agent's `app-preview` asks (3.7): the ceiling's id, or undefined. */
+	ceilingOf: PreviewCommands['ceilingOf'];
+	/** The grants and commands `app-preview`'s confirmation shows (section 6). */
+	confirmationFacts: PreviewCommands['confirmationFacts'];
+	/** The open previews' commands, for the registry `copy: 'preview'` reaches. */
+	previewDefinitions(): ZodCommandDefinition[];
+	/** An open preview's command by name, for the copilot's mutation and destructive bounds (5.3, 6.1). */
+	previewDefinitionOf(name: string): ZodCommandDefinition | undefined;
+	/** A change of person ends every preview (7.2). */
+	endPreviews(): void;
+	/** The stage's view of a preview, or why not. */
+	previewView: PreviewCommands['previewView'];
 }
 
 const shownArtifact = ({
@@ -196,6 +218,28 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 	};
 
 	const maxInputBytes = (): number => deps.limits?.values().inputBytes ?? LIMIT_DEFAULTS.inputBytes;
+
+	// Step 6: `app-preview` and `app-draft-log-list`, over the same owner rule as `app-draft-read`.
+	const previews = createPreviewCommands({
+		store,
+		workspace,
+		kit,
+		apps: deps.apps,
+		limits: deps.limits,
+		kernel: deps.preview,
+		changed: () => deps.previewChanged?.(),
+		serial,
+		findArtifact,
+		async owned(id, context) {
+			if (id === undefined) return { refusal: missingArtifactId() };
+			const person = kit.personOf(context);
+			const row = await findArtifact(id);
+			if (!row || !canSeeRecord(row, person, deps.isHostedOwner(person, context)))
+				return { refusal: notFound() };
+			if (row.owner !== person) return { refusal: notOwner() };
+			return { row, person };
+		},
+	});
 
 	const idSchema = z.string().check(zRegex(ARTIFACT_ID_PATTERN));
 	const ID_JSON: JsonSchema = { type: 'string', pattern: ARTIFACT_ID_PATTERN.source };
@@ -656,6 +700,8 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 				if (summary.failed > 0) {
 					throw new Error(`The store could not update artifact '${row.id}'`);
 				}
+				// 3.7: a write ends the running preview; the next is of a newly checked revision.
+				previews.endPreview(row.id);
 				const undoArgs = {
 					artifact: row.id,
 					expectedRevision: nextRevision,
@@ -767,10 +813,23 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 						path: `/${ARTIFACT_STORE_TABLE}/${encodeURIComponent(r.id)}`,
 					});
 				}
+				// And every person's preview baseline of it (3.7): a later artifact never inherits one.
+				for (const b of (
+					await store.list<{ id: string; workspace: string; artifact: string }>(
+						ARTIFACT_BASELINE_TABLE
+					)
+				).data) {
+					if (b.workspace === workspace && b.artifact === row.id)
+						ops.push({
+							method: 'DELETE',
+							path: `/${ARTIFACT_BASELINE_TABLE}/${encodeURIComponent(b.id)}`,
+						});
+				}
 				const { summary } = await store.batch(ops);
 				if (summary.failed > 0) {
 					throw new Error(`The store could not delete artifact '${row.id}'`);
 				}
+				previews.endPreview(row.id);
 				return kit.success({});
 			}),
 	});
@@ -885,7 +944,7 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 			const checked = await validateDraftWrite(parsed.data, context, true);
 			return 'refusal' in checked ? checked.refusal : undefined;
 		}
-		return undefined;
+		return previews.preflight(name, input, context);
 	};
 
 	return {
@@ -898,11 +957,21 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 			appArtifactDelete,
 			appKitList,
 			appCheck,
+			...previews.commands,
 		] as unknown as ZodCommandDefinition[],
 		redactResultData: redactBuilderResultData,
 		redactRecord: redactBuilderRecord,
-		taintSources: artifactTaintSources,
+		taintSources: (command, input, result) => [
+			...artifactTaintSources(command, input, result),
+			...previews.taintOf(command),
+		],
 		preflight,
+		ceilingOf: previews.ceilingOf,
+		confirmationFacts: previews.confirmationFacts,
+		previewDefinitions: previews.definitions,
+		previewDefinitionOf: previews.definitionOf,
+		endPreviews: previews.endPreviews,
+		previewView: previews.previewView,
 	};
 }
 

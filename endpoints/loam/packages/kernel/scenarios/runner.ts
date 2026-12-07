@@ -47,6 +47,8 @@ export interface ScenarioHost {
 	): Promise<CommandResult<unknown>>;
 	/** The app the person opens for `[caller: <instance>, inactive]`: never the caller. */
 	readonly inactiveApp: string;
+	/** `[copy: preview]` (phase 7's 7.2): the person's call on their preview copy, as the stage's console makes it. */
+	copy?(command: string, input: unknown, scope?: ScenarioScope): Promise<CommandResult<unknown>>;
 }
 
 /** A file's scenario, read and parsed; a file that does not parse throws with its name. */
@@ -91,6 +93,10 @@ export async function runScenario(
 				? ({ workspace: 'personal', project: directive.scope } as const)
 				: undefined;
 			const caller = directive.caller;
+			if (directive.copy) {
+				if (!host.copy) throw new Error('This host runs no [copy: preview] step');
+				return host.copy(command, input, scope);
+			}
 			if (caller && 'agent' in caller) return host.agent(command, input, scope);
 			if (caller) {
 				// "Inactive" opens another app first; the caller itself cannot be that app, or it would run active.

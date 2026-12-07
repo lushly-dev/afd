@@ -60,7 +60,8 @@ export const errorOf = (
 export function baseRecord(
 	entry: ProjectionAppV1,
 	manifest: ManifestV5 | undefined,
-	rawKind: unknown
+	rawKind: unknown,
+	source: AppRecord['source'] = 'deployment'
 ): AppRecord {
 	const rail = manifest?.ui?.surfaces?.rail;
 	const hasMountedKey = mountedKeyOf(entry, MOUNTED_KEYS) !== undefined;
@@ -75,6 +76,7 @@ export function baseRecord(
 		instance: entry.instance,
 		app: entry.app,
 		kind,
+		source,
 		scopeLevels: scopeLevelsOf(entry, manifest, kind === 'mounted'),
 		rail: railOf(manifest),
 		title: entry.title ?? rail?.label ?? manifest?.plugin.title ?? entry.instance,
@@ -87,7 +89,7 @@ export function baseRecord(
 		detail: {
 			version: manifest?.plugin.version ?? '',
 			trust: TRUST[kind],
-			// A worker app's line is D212's, as `checkApp` reports it, even while this shell refuses it.
+			// A worker app's line is D212's, as `checkApp` reports it.
 			trustLine: (manifest?.view?.runtime === 'worker'
 				? TRUST_LINES_V1.worker
 				: TRUST_LINES_V1[kind]
@@ -187,13 +189,13 @@ export function kindRefusal(
 			'Name the app the package holds, or point `package` at the right one.'
 		);
 	}
-	// A worker app (phase 7 specification, 3.1, D190): its code runs only in workers, which this shell does not start
-	// yet (step 6), so it is never loaded as a frame app; `APP_WORKER_UNAVAILABLE`, as where a worker cannot start (3.6).
-	if (manifest.view?.runtime === 'worker') {
+	// A worker app is `kind = "view"` with `runtime = "worker"` (phase 7 specification, D221): any other kind that sets
+	// it is never loaded, as a worker or otherwise.
+	if (manifest.view?.runtime === 'worker' && manifest.plugin.kind !== 'view') {
 		return errorOf(
-			'APP_WORKER_UNAVAILABLE',
-			`\`${entry.instance}\` is a worker app, which this shell does not run yet.`,
-			'Pack it with `runtime = "frame"`.'
+			'APP_RUNTIME_REFUSED',
+			`\`${entry.instance}\` sets \`runtime = "worker"\` on a ${manifest.plugin.kind} app.`,
+			'Set `kind = "view"` for a worker app, or remove `runtime`.'
 		);
 	}
 	const { kind } = manifest.plugin;

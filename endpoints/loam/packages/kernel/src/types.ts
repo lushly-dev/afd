@@ -180,6 +180,11 @@ export interface CallOptions {
 	 * to an outside agent. Not called when the call ended before the copilot's gate, or the labels could not be read.
 	 */
 	onLabels?(labels: ResultLabelsV1): void;
+	/**
+	 * The person's preview copy of a draft (phase 7 specification, 7.2): the call runs on the open preview's commands,
+	 * which no registry by name holds, as the builder's console does. Read by `call` alone.
+	 */
+	copy?: 'preview';
 }
 
 export interface CommandSummary {
@@ -351,6 +356,19 @@ export interface KernelPorts {
 	importNative(url: string): Promise<AppDefinitionV1>;
 	/** `admit`, the kernel's gate on every message the frame sends. */
 	openHandlerFrame(instance: string, html: string, admit?: FrameAdmit): Promise<HandlerFrame>;
+	/**
+	 * A worker app's handler worker (phase 7 specification, 3.4; D192): a hidden renderer frame on the sandbox origin,
+	 * `sandbox/renderer/handlers.html`, sent `{ kind: 'loam.worker-handlers', code }` with one port, the app port, over
+	 * which the worker speaks phase 1's 6.3 protocol: each `dev.loam/handler-call` with its own transferred port (D201).
+	 * `admit` gates every JSON-RPC message on the app port and on each call's port; each `{ log }` message the worker
+	 * posts on the app port goes to `onLog` raw, and the kernel cuts, counts and keeps it (3.3). Absent, or rejecting,
+	 * a worker app is not offered: `APP_WORKER_UNAVAILABLE` (3.6).
+	 */
+	openHandlerWorker?(
+		instance: string,
+		code: string,
+		options: { admit?: FrameAdmit; onLog?(line: unknown): void }
+	): Promise<HandlerFrame>;
 	/** Mounted transport whose command calls carry `_meta`. */
 	mountTransport(entry: ProjectionMountedV1, url: string): Promise<MountTransport>;
 	/**
@@ -530,6 +548,34 @@ export interface SurfacePort {
 	): Promise<CommandResult<T>>;
 	/** The view's broker, closed over this surface. Absent for any other kind. */
 	readonly view?: ViewBroker;
+	/** A worker app's view broker, closed over this surface (phase 7 specification, 3.3). Absent for any other app. */
+	readonly worker?: WorkerViewBroker;
+}
+
+/**
+ * What the chrome needs to run a worker app's view (phase 7 specification, 3.2 and 3.3): the view's bundle, which it
+ * sends the renderer frame with `loam.worker-view`, and the shell's end of the app port. Everything that arrives on the
+ * app port is the author's and untrusted: the chrome passes each message here as it came, and the kernel decides.
+ */
+export interface WorkerViewBroker {
+	/** `deployment.sandbox_origin`, whose `/sandbox/renderer/index.html` the renderer frame loads. */
+	readonly sandboxOrigin: string | null;
+	/** The view bundle a resource names (`ui.resources[].uri`), text. Rejects for any other uri. */
+	code(uri: string): Promise<string>;
+	/**
+	 * A `{ id, call: { name, input, level? } }` message's call, answered with the `result` the chrome posts back as
+	 * `{ id, result }`. A name the manifest declares (without its domain) is the app's own command; any other is a
+	 * shell command, under the app's grants (the owner's decision of 2026-12-06).
+	 */
+	call(
+		name: unknown,
+		input: unknown,
+		options?: { level?: unknown },
+		/** The whole message the frame posted, held to `messageBytes` (section 11). */
+		message?: unknown
+	): Promise<CommandResult>;
+	/** A `{ log }` message, raw: the kernel cuts it, counts what is over the rate, and keeps it for a preview (3.3). */
+	log(line: unknown): void;
 }
 
 /** The kernel's object for one app instance, which the chrome turns into the SDK's objects. */
@@ -552,6 +598,8 @@ export interface AppPort {
 	readonly store?: AppStoreV1;
 	/** A view app's broker. Absent for any other kind. */
 	readonly view?: ViewBroker;
+	/** A worker app's view broker, unbound; the chrome uses a surface's (phase 7 specification, 3.3). */
+	readonly worker?: WorkerViewBroker;
 	/**
 	 * Kernel interface 6 (phase 5 specification, 9.2): a wakeup when events this app may read are projected, filtered
 	 * by `canSeeEvent` in the kernel and coalesced within a microtask, carrying only its readable kinds, instances and

@@ -515,7 +515,7 @@ pub struct PackedAppSummary {
     pub built_paths: Vec<String>,
 }
 
-/// Validates a packed `app-manifest.json` buffer against Loam's `app-manifest.v4.json` profile
+/// Validates a packed `app-manifest.json` buffer against Loam's `app-manifest.v5.json` profile (versions 1 to 5)
 /// (amendment 4.4, rule 4) and extracts the metadata required for cross-app coherence checks and
 /// consent proposals.
 pub fn parse_packed_app_manifest(bytes: &[u8]) -> Result<PackedAppSummary, &'static str> {
@@ -527,7 +527,7 @@ pub fn parse_packed_app_manifest(bytes: &[u8]) -> Result<PackedAppSummary, &'sta
         return Err("app-manifest.json must be a JSON object");
     }
     let manifest_version = match root.get("manifest_version") {
-        Some(Json::Int(v @ 1..=4)) => *v,
+        Some(Json::Int(v @ 1..=5)) => *v,
         _ => return Err("unsupported manifest_version"),
     };
     if root.get("protocol") != Some(&Json::Int(1)) {
@@ -690,6 +690,27 @@ pub fn parse_packed_app_manifest(bytes: &[u8]) -> Result<PackedAppSummary, &'sta
         }
     };
 
+    // `[view] runtime` (manifest version 5, phase 7 specification, 5.3; D194): `frame`, the default, or `worker`, and
+    // refused under versions 1 to 4 (`manifest-version-keys`). Only a view may have a `view` table (above), so only
+    // `kind = "view"` with `runtime = "worker"` is a worker app (D221). A worker app's `view.handlers` and each
+    // `ui.resources[].path` name built `.js` bundles; a frame app's name `.html` pages (`app-manifest.v5.json`).
+    let worker = match root.get("view").and_then(|view| view.get("runtime")) {
+        None => false,
+        Some(_) if manifest_version < 5 => {
+            return Err("view.runtime requires manifest_version = 5");
+        }
+        Some(Json::Str(runtime)) if runtime == "frame" => false,
+        Some(Json::Str(runtime)) if runtime == "worker" => true,
+        Some(_) => return Err("invalid view.runtime"),
+    };
+    let entry_extension = |path: &str| {
+        if worker {
+            path.ends_with(".js")
+        } else {
+            path.ends_with(".html") || path.ends_with(".htm")
+        }
+    };
+
     let mut built_paths = Vec::new();
     if let Some(native) = root.get("native") {
         let entry = native
@@ -706,9 +727,7 @@ pub fn parse_packed_app_manifest(bytes: &[u8]) -> Result<PackedAppSummary, &'sta
     {
         let handlers = handlers_val
             .as_str()
-            .filter(|p| {
-                bundle_path_problem(p).is_none() && (p.ends_with(".html") || p.ends_with(".htm"))
-            })
+            .filter(|p| bundle_path_problem(p).is_none() && entry_extension(p))
             .ok_or("invalid view.handlers")?;
         built_paths.push(normalize_package_path(handlers));
     }
@@ -718,7 +737,7 @@ pub fn parse_packed_app_manifest(bytes: &[u8]) -> Result<PackedAppSummary, &'sta
         }
         for resource in resources {
             if let Some(p) = resource.get("path").and_then(Json::as_str) {
-                if bundle_path_problem(p).is_some() {
+                if bundle_path_problem(p).is_some() || !entry_extension(p) {
                     return Err("invalid ui.resources[].path");
                 }
                 built_paths.push(normalize_package_path(p));
@@ -1324,5 +1343,144 @@ mod v4_tests {
             }}"#
         ));
         assert!(parse_packed_app_manifest(over_limit.as_bytes()).is_err());
+    }
+}
+
+/// P7-A4 (phase 7, step 6): the desktop's packed-manifest check admits manifest version 5 and its `[view] runtime`,
+/// as `app-manifest.v5.json` does.
+#[cfg(test)]
+mod v5_tests {
+    use super::*;
+
+    fn packed_view(version: i64, view: &str, resource: &str) -> String {
+        format!(
+            r#"{{
+                "manifest_version": {version},
+                "protocol": 1,
+                "plugin": {{
+                    "id": "groceries",
+                    "title": "Groceries",
+                    "version": "0.1.0",
+                    "description": "A shopping list.",
+                    "kind": "view",
+                    "domains": ["groceries"]
+                }},
+                "view": {view},
+                "ui": {{
+                    "resources": [{{ "uri": "ui://groceries/main", "path": "{resource}", "title": "Groceries" }}],
+                    "surfaces": {{ "main": {{ "resource": "ui://groceries/main" }} }}
+                }},
+                "grants": [{{ "name": "calls", "reason": "Asks another app." }}],
+                "calls": [{{ "app": "umbel", "commands": ["umbel-search"] }}]
+            }}"#
+        )
+    }
+
+    #[test]
+    fn p7_a4_admits_a_packed_version_5_worker_app_with_js_bundles() {
+        let json = packed_view(
+            5,
+            r#"{ "runtime": "worker", "handlers": "dist/handlers.js" }"#,
+            "dist/view.js",
+        );
+        let summary = parse_packed_app_manifest(json.as_bytes()).expect("a valid worker app");
+        assert_eq!(summary.kind, "view");
+        assert_eq!(summary.grants, vec!["calls".to_owned()]);
+        assert_eq!(
+            summary.built_paths,
+            vec!["dist/handlers.js".to_owned(), "dist/view.js".to_owned()]
+        );
+    }
+
+    #[test]
+    fn p7_a4_admits_a_packed_version_5_frame_app_with_html_pages() {
+        for view in [
+            r#"{ "runtime": "frame", "handlers": "dist/handlers.html" }"#,
+            r#"{ "handlers": "dist/handlers.html" }"#,
+        ] {
+            let json = packed_view(5, view, "dist/view.html");
+            assert!(parse_packed_app_manifest(json.as_bytes()).is_ok(), "{view}");
+        }
+    }
+
+    #[test]
+    fn p7_a4_refuses_a_worker_app_whose_entries_are_html_and_a_frame_app_whose_entries_are_js() {
+        let cases = [
+            (
+                r#"{ "runtime": "worker", "handlers": "dist/handlers.html" }"#,
+                "dist/view.js",
+                "invalid view.handlers",
+            ),
+            (
+                r#"{ "runtime": "worker", "handlers": "dist/handlers.js" }"#,
+                "dist/view.html",
+                "invalid ui.resources[].path",
+            ),
+            (
+                r#"{ "runtime": "frame", "handlers": "dist/handlers.js" }"#,
+                "dist/view.html",
+                "invalid view.handlers",
+            ),
+            (
+                r#"{ "handlers": "dist/handlers.html" }"#,
+                "dist/view.js",
+                "invalid ui.resources[].path",
+            ),
+        ];
+        for (view, resource, why) in cases {
+            let json = packed_view(5, view, resource);
+            assert_eq!(
+                parse_packed_app_manifest(json.as_bytes()).err(),
+                Some(why),
+                "{view} {resource}"
+            );
+        }
+    }
+
+    #[test]
+    fn p7_a4_refuses_a_runtime_other_than_frame_or_worker_and_any_runtime_under_versions_1_to_4() {
+        for runtime in [r#""iframe""#, r#""""#, "true", r#"["worker"]"#] {
+            let json = packed_view(
+                5,
+                &format!(r#"{{ "runtime": {runtime}, "handlers": "dist/handlers.js" }}"#),
+                "dist/view.js",
+            );
+            assert_eq!(
+                parse_packed_app_manifest(json.as_bytes()).err(),
+                Some("invalid view.runtime"),
+                "{runtime}"
+            );
+        }
+        for version in 1..=4 {
+            for runtime in ["worker", "frame"] {
+                let json = packed_view(
+                    version,
+                    &format!(r#"{{ "runtime": "{runtime}", "handlers": "dist/handlers.html" }}"#),
+                    "dist/view.html",
+                );
+                assert_eq!(
+                    parse_packed_app_manifest(json.as_bytes()).err(),
+                    Some("view.runtime requires manifest_version = 5"),
+                    "{version} {runtime}"
+                );
+            }
+        }
+        // A version 4 frame app with no runtime is read as before.
+        let json = packed_view(
+            4,
+            r#"{ "handlers": "dist/handlers.html" }"#,
+            "dist/view.html",
+        );
+        assert!(parse_packed_app_manifest(json.as_bytes()).is_ok());
+        // Version 6 is still refused.
+        let json = packed_view(
+            6,
+            r#"{ "handlers": "dist/handlers.html" }"#,
+            "dist/view.html",
+        );
+        assert_eq!(
+            parse_packed_app_manifest(json.as_bytes()).err(),
+            Some("unsupported manifest_version")
+        );
     }
 }

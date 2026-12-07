@@ -20,18 +20,13 @@ import {
 	type SurfaceOptions,
 	type SurfacePort,
 	type ViewBroker,
+	type WorkerViewBroker,
 } from '../types.js';
 import { takeCall } from './call-rate.js';
 import type { AppRecord } from './operations.js';
 import { createAppStore } from './store.js';
 import type { AppsHost } from './types.js';
-
-/** Shell commands that act on the calling instance alone: an app may name only itself in them. */
-const SCOPED_TO_CALLER: ReadonlySet<string> = new Set([
-	'app-selection-get',
-	'app-selection-set',
-	'app-route-set',
-]);
+import { isWorkerManifest, SCOPED_TO_CALLER, workerNames } from './worker.js';
 
 /** A call's options as an app may give them: a signal, and `level: 'workspace'`, the only widening. */
 export type AppCallOptions = CallOptions & { level?: unknown; scope?: unknown };
@@ -59,6 +54,11 @@ export interface AppPortOptions {
 		scope?: ScopeV1,
 		waitOverlay?: (overlayId: string) => Promise<OverlayResultV1>
 	): ViewBroker;
+	/** A worker app's view broker, closed over one caller's frame call (phase 7 specification, 3.3). */
+	worker?(
+		call: LoamClientV1['call'],
+		readResource: (uri: string) => Promise<string>
+	): WorkerViewBroker;
 }
 
 /**
@@ -97,6 +97,9 @@ export function createAppPort(options: AppPortOptions): {
 } {
 	const { record, manifest, config, packageUrl, host, ports, granted } = options;
 	const { instance } = record;
+	// A worker app names its own commands without their domain, and any other name is a shell command (phase 7
+	// specification, 4.7; the owner's decision of 2026-12-06): an own command spelled in full is not its own here.
+	const worker = isWorkerManifest(manifest) ? workerNames(manifest) : undefined;
 	// `late/`'s list, which loads before any app (phase 2 specification, 11.2); with none, nothing is callable.
 	const callable =
 		host.scope.callable?.(granted, APP_CALLABLE_SHELL_COMMANDS_BASE) ?? new Set<string>();
@@ -139,7 +142,9 @@ export function createAppPort(options: AppPortOptions): {
 		callOptions: AppCallOptions | undefined,
 		binding: Binding
 	): Promise<CommandResult<T>> {
-		const command = typeof name === 'string' ? name : String(name);
+		const named = typeof name === 'string' ? name : String(name);
+		const mapped = worker?.own(named);
+		const command = mapped ?? named;
 		const { level, scope: _scope, ...rest } = callOptions ?? {};
 		const bound = binding.scope ?? host.scope.active();
 		// A workspace-only app runs at the workspace whatever is active, so it learns no project, even of
@@ -187,9 +192,11 @@ export function createAppPort(options: AppPortOptions): {
 		) {
 			return refuse('app-scope-refuse');
 		}
-		const own = host.owners().get(command)?.instance === instance;
+		const own = worker ? mapped !== undefined : host.owners().get(command)?.instance === instance;
+		// A worker app names no other app's command (4.7; the owner's decision of 2026-12-06): any other name is a shell
+		// command under its grants, so one it may not call is refused as a view frame's is, with no `[[calls]]` asked.
 		if (!own && !callable.has(command))
-			return binding.frame
+			return binding.frame || worker
 				? refuse('app-call-refuse')
 				: appsCall<T>(command, input, rest, fields, binding);
 		if (
@@ -373,6 +380,7 @@ export function createAppPort(options: AppPortOptions): {
 							),
 						}
 					: {}),
+				...(options.worker ? { worker: options.worker(frameCall, readResource) } : {}),
 			});
 		},
 		...(granted.has('store')
@@ -391,6 +399,15 @@ export function createAppPort(options: AppPortOptions): {
 						},
 						now: () => host.clock(),
 					}),
+				}
+			: {}),
+		// A worker app's, unbound, as the view's: the chrome uses a surface's.
+		...(options.worker
+			? {
+					worker: options.worker(
+						(name, input, callOptions) => checkedCall(name, input, callOptions, { frame: true }),
+						readResource
+					),
 				}
 			: {}),
 		// The port's own broker, unbound: it hears no linked call, and only tests use it (T4).

@@ -1,11 +1,12 @@
 /**
  * @fileoverview A view app's handler frame in a page (phase 1 specification, 6.3; D61): a hidden proxy and
  * inner iframe, which the kernel reaches through `HandlerFrame`. The kernel decides everything: this
- * only carries messages.
+ * only carries messages. A worker app's handler worker (`handler-worker.ts`) is the same `HandlerFrame` over
+ * its app port.
  */
 
 import type { FrameAdmit, HandlerFrame } from '@lushly-dev/loam-kernel';
-import { ChannelError, ProxyChannel } from './channel.js';
+import { ChannelError, ProxyChannel, type RpcChannel } from './channel.js';
 
 type HandlerResult = Awaited<ReturnType<HandlerFrame['call']>>;
 
@@ -18,12 +19,11 @@ export interface HandlerFrameOptions {
 	admit?: FrameAdmit;
 }
 
-export function openHandlerFrame(options: HandlerFrameOptions): HandlerFrame {
-	const channel = new ProxyChannel(options);
-	const { frame } = channel;
-	frame.hidden = true;
-	frame.setAttribute('aria-hidden', 'true');
-	frame.setAttribute('tabindex', '-1');
+/**
+ * Phase 1's 6.3 over `channel`: `ready` from `dev.loam/handlers-ready`, each `dev.loam/handler-call` with its own
+ * transferred port (#860, D201), and `close`, which `onClose` follows.
+ */
+export function handlerFrameOver(channel: RpcChannel, onClose?: () => void): HandlerFrame {
 	let announce!: (names: string[]) => void;
 	let abandon!: (cause: Error) => void;
 	const ready = new Promise<string[]>((resolve, reject) => {
@@ -33,12 +33,18 @@ export function openHandlerFrame(options: HandlerFrameOptions): HandlerFrame {
 	// The kernel may close a frame it stopped waiting for.
 	ready.catch(() => {});
 	channel.onNotification = (method, params) => {
+		// The handler frame could not start its worker (phase 7 specification, 3.6): the kernel offers the app no more.
+		if (method === 'dev.loam/worker-unavailable')
+			abandon(
+				Object.assign(new Error('The handler worker could not start'), {
+					code: 'APP_WORKER_UNAVAILABLE',
+				})
+			);
 		if (method !== 'dev.loam/handlers-ready') return;
 		const { sdk, commands } = (params ?? {}) as { sdk?: unknown; commands?: unknown };
 		// Another version's frame serves nothing this kernel can call, which the kernel reports.
 		announce(sdk === 1 && Array.isArray(commands) ? commands : []);
 	};
-	options.document.body.append(frame);
 	return {
 		ready,
 		async call(request, signal, onRequest) {
@@ -63,6 +69,18 @@ export function openHandlerFrame(options: HandlerFrameOptions): HandlerFrame {
 		close() {
 			abandon(new Error('The handler frame was closed'));
 			channel.close();
+			onClose?.();
 		},
 	};
+}
+
+export function openHandlerFrame(options: HandlerFrameOptions): HandlerFrame {
+	const channel = new ProxyChannel(options);
+	const { frame } = channel;
+	frame.hidden = true;
+	frame.setAttribute('aria-hidden', 'true');
+	frame.setAttribute('tabindex', '-1');
+	const handlers = handlerFrameOver(channel);
+	options.document.body.append(frame);
+	return handlers;
 }

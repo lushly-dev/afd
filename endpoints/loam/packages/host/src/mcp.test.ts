@@ -1150,7 +1150,7 @@ describe('Phase 5 step 12: serverPorts pack-manifest serving, traversal refusal,
 		expect(await lookup.caller('unknown')).toBeUndefined();
 	});
 
-	it('P7-A8: createRelayCallerLookup reads no grants from a worker app, even one its projection does not refuse (phase 7, step 3)', async () => {
+	it("P7-A4: createRelayCallerLookup reads a worker app's grants and calls as a view app's (phase 7, step 6)", async () => {
 		const { createRelayCallerLookup } = await import('./mcp.js');
 		const root = await temporaryDirectory();
 		const site = join(root, 'site');
@@ -1179,7 +1179,9 @@ describe('Phase 5 step 12: serverPorts pack-manifest serving, traversal refusal,
 			serverPorts(site, baseUrl),
 			baseUrl
 		);
-		expect(await lookup.caller('groceries')).toBeUndefined();
+		const caller = await lookup.caller('groceries');
+		expect(caller?.grants.has('calls')).toBe(true);
+		expect(caller?.calls).toEqual([{ app: 'mail', commands: ['mail-send'] }]);
 	});
 
 	it('createRelayCallerLookup flags experiment-gated callers and callees', async () => {

@@ -6,6 +6,7 @@
 import type { AuthAdapter } from '@lushly-dev/afd-auth';
 import type { CommandMiddleware, CommandResult } from '@lushly-dev/afd-core';
 import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type { DirectCommandRegistry } from '@lushly-dev/afd-server/direct';
 import type { IdentityV1 } from '@lushly-dev/loam-manifest';
 import type { DataAdapter } from '@lushly-dev/local-db';
 import type { AppCommandDeps } from '../apps/app-commands.js';
@@ -15,6 +16,7 @@ import type { CopilotOptionsV1, CopilotTraceV1 } from '../copilot/types.js';
 import type { agentActor } from '../identity/auth-gate.js';
 import type { StoreOrderV1 } from '../journal-order.js';
 import type { JournalFilterContext } from '../journal-redact.js';
+import type { KernelInterface } from '../kernel.js';
 import type { KeybindingRegistry, ShellKeyAction } from '../keybindings.js';
 import type { KernelLimits } from '../limits.js';
 import type { AccessActorV1 } from '../scope/access.js';
@@ -27,6 +29,7 @@ import type { Confirmations } from '../settings/confirmations.js';
 import type {
 	AppSummary,
 	AppsLoad,
+	CallOptions,
 	KernelEvent,
 	KernelMcpOptions,
 	KernelOptions,
@@ -101,7 +104,9 @@ export type LateCommandDeps = ShellCommandDeps &
 			iface: 'palette' | 'agent' | 'apps' | 'mcp',
 			name: string,
 			input: unknown,
-			fields: Record<string | symbol, unknown>
+			fields: Record<string | symbol, unknown>,
+			/** The call's options: step 6's preview names `copy: 'preview'` (7.2). */
+			options?: CallOptions
 		): Promise<CommandResult>;
 		/** Server-only hook for confirmed MCP runs (`notification-act` on `sntf_*`, phase 5, 10.1.5). */
 		runConfirmed?: import('../kernel.js').RunConfirmedHook;
@@ -154,6 +159,17 @@ export interface LateParts {
 	 * afd-auth's middleware closes over its `exclude` list.
 	 */
 	authGate(held: readonly ZodCommandDefinition[]): CommandMiddleware;
+	/**
+	 * The registry `copy: 'preview'` reaches (phase 7's 7.2): the open previews' commands, built with the kernel's chain,
+	 * again after a preview opens or ends. Undefined on the `apps` interface, which no preview is on.
+	 */
+	preview(
+		iface: KernelInterface,
+		build: (
+			iface: Exclude<KernelInterface, 'apps'>,
+			held: readonly ZodCommandDefinition[]
+		) => DirectCommandRegistry
+	): DirectCommandRegistry | undefined;
 	/** The agent interface's actor for `options.agent`, or its refusal (phase 3 specification, 3.1). */
 	agentActor: typeof agentActor;
 	/**

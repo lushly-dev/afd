@@ -21,7 +21,14 @@ window.addEventListener('message', (event) => {
 	started = true;
 	const url = URL.createObjectURL(new Blob([data.code], { type: 'text/javascript' }));
 	// The URL stays: the frame holds one worker for its life, and an engine may still be fetching it.
-	const worker = new Worker(url);
+	let worker: Worker;
+	try {
+		worker = new Worker(url);
+	} catch {
+		// No worker here (3.6): said on the app port, so the kernel refuses the app rather than waiting it out.
+		appPort.postMessage({ jsonrpc: '2.0', method: 'dev.loam/worker-unavailable' });
+		return;
+	}
 	const handoff: WorkerHandlersHandoff = { kind: WORKER_HANDLERS_MESSAGE };
 	worker.postMessage(handoff, [appPort]);
 });

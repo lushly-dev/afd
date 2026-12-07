@@ -365,8 +365,10 @@ fn p5_s9_6_nothing_of_a_location_or_credential_is_served() {
     assert!(!built.deployment.contains("loam-copilot"));
 }
 
+/// P7-A4 (phase 7, step 6): a desktop with no view app, no mounted view and no provider still frames the sandbox
+/// origin, since the builder opens a draft as a worker app, whose renderer frame is on it, in any shell.
 #[test]
-fn a_bare_desktop_frames_nothing_and_digests_as_the_cli_does() {
+fn p7_a4_a_bare_desktop_frames_the_sandbox_and_digests_as_the_cli_does() {
     let data = crate::test_dir();
     let root = data.path().join("plugins/notes").join(bundle_of("notes"));
     write(
@@ -385,7 +387,7 @@ fn a_bare_desktop_frames_nothing_and_digests_as_the_cli_does() {
         engine: None,
     });
     let built = project(data.path(), &state, &Profile::default_profile()).unwrap();
-    assert_eq!(built.frame_src, "'none'");
+    assert_eq!(built.frame_src, crate::site::sandbox_origin());
     assert_eq!(built.models, "{\n\t\"providers\": []\n}\n");
     assert_eq!(
         built.mounts,
@@ -399,6 +401,49 @@ fn a_bare_desktop_frames_nothing_and_digests_as_the_cli_does() {
         "sha256-9f8e3376661857a156b33a9b6bc4a6c46ed82be16fdda7a8d3c4169965e964df"
     );
     assert!(!built.deployment.contains("\"copilot\""));
+}
+
+/// P7-A4 (phase 7, step 6): a desktop whose only app is a worker app (manifest version 5, `kind = "view"` with
+/// `[view] runtime = "worker"`) materializes it as a view app, its `.js` bundles copied, and frames the sandbox origin.
+#[test]
+fn p7_a4_a_desktop_with_only_a_worker_app_materializes_it_and_frames_the_sandbox() {
+    let data = crate::test_dir();
+    let root = data
+        .path()
+        .join("plugins/groceries")
+        .join(bundle_of("groceries"));
+    write(
+        &root.join("plugin-manifest.json"),
+        br#"{"plugin_manifest_version":1,"plugin":{"id":"groceries","title":"Groceries","version":"0.1.0","description":"A shopping list."},"apps":[{"id":"groceries","path":"apps/groceries"}]}"#,
+    );
+    let manifest = br#"{"manifest_version":5,"protocol":1,"plugin":{"title":"Groceries","version":"0.1.0","description":"A shopping list.","id":"groceries","kind":"view","domains":["groceries"]},"view":{"runtime":"worker","handlers":"dist/handlers.js"},"ui":{"resources":[{"uri":"ui://groceries/main","path":"dist/view.js","title":"Groceries"}],"surfaces":{"main":{"resource":"ui://groceries/main"}}}}"#;
+    assert!(crate::plugin_validate::parse_packed_app_manifest(manifest).is_ok());
+    write(&root.join("apps/groceries/app-manifest.json"), manifest);
+    write(
+        &root.join("apps/groceries/dist/handlers.js"),
+        b"self.x = 1;",
+    );
+    write(&root.join("apps/groceries/dist/view.js"), b"self.y = 1;");
+    let mut state = DesktopState::fresh();
+    state.plugins.push(InstalledPlugin {
+        id: "groceries".into(),
+        bundle_sha256: bundle_of("groceries"),
+        engine: None,
+    });
+    let built = project(data.path(), &state, &Profile::default_profile()).unwrap();
+    assert_eq!(built.frame_src, crate::site::sandbox_origin());
+    let deployment = Json::parse(built.deployment.as_bytes()).unwrap();
+    let Some(Json::Arr(apps)) = deployment.get("apps") else {
+        panic!("the projection's apps")
+    };
+    assert_eq!(apps.len(), 1);
+    let boot = apps[0].get("boot").unwrap();
+    assert_eq!(boot.get("kind"), Some(&Json::str("view")));
+    assert_eq!(boot.get("refusal"), Some(&Json::Null));
+    let files = &built.packages[0].files;
+    for file in ["app-manifest.json", "dist/handlers.js", "dist/view.js"] {
+        assert!(files.iter().any(|name| name == file), "{file} in {files:?}");
+    }
 }
 
 /// The golden fixture's mounted app alone, its mount's `views` set to `views` (left out for `None`).
@@ -444,14 +489,14 @@ fn mounted_only(views: Option<bool>) -> Json {
 }
 
 #[test]
-fn a_mounted_instance_that_lets_its_views_render_carries_views_and_frames_the_sandbox() {
-    // D169 (phase 5 specification, 9.3): with no view app and no provider, only the mounted instance's opt-in puts
-    // the sandbox origin in `frame-src`, as `deployment write` does; without it a managed desktop would refuse every
-    // mounted view with `MOUNT_VIEWS_DISABLED`.
+fn p7_a4_a_mounted_instance_carries_views_on_its_opt_in_and_the_sandbox_is_framed_either_way() {
+    // D169 (phase 5 specification, 9.3): `views` is written only for the mounted instance's opt-in. The sandbox origin
+    // is in `frame-src` with or without it (phase 7, step 6), as `deployment write` does, since the builder's worker
+    // apps are framed from it; `MOUNT_VIEWS_DISABLED` follows from `views`, not from `frame-src`.
     for (views, carried, frame_src) in [
         (Some(true), true, "loam-sandbox://localhost"),
-        (Some(false), false, "'none'"),
-        (None, false, "'none'"),
+        (Some(false), false, "loam-sandbox://localhost"),
+        (None, false, "loam-sandbox://localhost"),
     ] {
         let golden = mounted_only(views);
         let data = crate::test_dir();

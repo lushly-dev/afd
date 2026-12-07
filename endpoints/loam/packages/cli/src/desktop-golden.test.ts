@@ -243,12 +243,13 @@ describe('the golden desktop projection (P5-S9-6, the CLI half)', () => {
 		expect(windows?.platform).toBe('win32');
 		expect(windows?.apps).toEqual(golden.apps);
 		expect(windows?.expected.frameSrc).toBe('http://loam-sandbox.localhost');
-		// No view, no mount whose views render and no provider: nothing is framed.
+		// No view, no mount whose views render and no provider, and still the sandbox origin is framed: the builder
+		// opens a draft as a worker app in any shell (phase 7, step 6).
 		expect(bare?.copilot).toBeUndefined();
 		expect(bare?.apps.some((app) => app.manifest.plugin.kind === 'view' || app.mount?.views)).toBe(
 			false
 		);
-		expect(bare?.expected.frameSrc).toBe("'none'");
+		expect(bare?.expected.frameSrc).toBe('loam-sandbox://localhost');
 		const mounted = bare?.apps.find((app) => app.mount);
 		expect(mounted?.mount?.auth).toBe('none');
 		expect(mounted?.mount?.labels).toBeUndefined();

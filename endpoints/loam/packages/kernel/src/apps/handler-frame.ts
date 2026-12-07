@@ -9,7 +9,7 @@ import { failure } from '@lushly-dev/afd-core';
 import type { ManifestV5 } from '@lushly-dev/loam-manifest';
 import type { AppStoreV1, LoamClientV1, ScopeV1 } from '@lushly-dev/loam-sdk';
 import { kernelFailure, LoamKernelError, PAGE_DECIDED } from '../errors.js';
-import type { HandlerFrame, KernelPorts, McpToolCallResult } from '../types.js';
+import type { FrameAdmit, HandlerFrame, KernelPorts, McpToolCallResult } from '../types.js';
 import { visibilityOf } from './definitions.js';
 import { createLimitGuard } from './limit-guard.js';
 import type { AppRecord } from './operations.js';
@@ -50,6 +50,19 @@ export interface FrameHostOptions {
 	visibleToApp(name: string): boolean;
 	/** A handler's `context.client`: its calls carry `parent`, and the call's effective scope (3.2). */
 	nestedClient(parent: string, scope: ScopeV1, actor: Actor | undefined): LoamClientV1;
+	/**
+	 * A worker app's handler worker in place of D61's frame (phase 7 specification, 3.4; D192): opens it with the
+	 * instance's gate. Absent, `ports.openHandlerFrame` with `readHandlersHtml`'s text.
+	 */
+	open?(admit: FrameAdmit): Promise<HandlerFrame>;
+	/** A worker app's name for a command, without its domain (4.7). Absent, the full name. */
+	handlerName?(name: string): string;
+	/** A worker app's command a call names without its domain, by its manifest; undefined for any other name. */
+	ownName?(name: string): string | undefined;
+	/** A call's store, in place of the instance's: an artifact's namespace (phase 7 specification, 3.7). */
+	storeFor?(context: CommandContext, mutation: boolean): AppStoreV1;
+	/** The app holds no project level, so its handlers learn the workspace alone (phase 2 specification, 4.3). */
+	workspaceOnly?: boolean;
 }
 
 export interface FrameHost {
@@ -125,6 +138,18 @@ export function createFrameHost(options: FrameHostOptions): FrameHost {
 	let calls = 0;
 	let opening: Promise<HandlerFrame> | undefined;
 	let current: HandlerFrame | undefined;
+	/** Disposed: a frame still opening is closed as it arrives, and no call reaches one. */
+	let disposed = false;
+	const scopeIn = (context: Parameters<typeof scopeOf>[0]): ScopeV1 => {
+		const scope = scopeOf(context);
+		return options.workspaceOnly ? { workspace: scope.workspace } : scope;
+	};
+	const ended = (): LoamKernelError =>
+		new LoamKernelError({
+			code: 'APP_NOT_READY',
+			message: `'${record.instance}' has ended`,
+			suggestion: 'Open it again',
+		});
 
 	/** Close `frame`, and open another on the next call if it is the current one. */
 	const discard = (frame: HandlerFrame | undefined = current): void => {
@@ -134,7 +159,8 @@ export function createFrameHost(options: FrameHostOptions): FrameHost {
 		opening = undefined;
 	};
 
-	function storeFor(context: CommandContext): AppStoreV1 {
+	function storeFor(context: CommandContext, mutation: boolean): AppStoreV1 {
+		if (options.storeFor) return options.storeFor(context, mutation);
 		return createAppStore({
 			adapter: host.store,
 			quota: host.storeQuota,
@@ -174,7 +200,7 @@ export function createFrameHost(options: FrameHostOptions): FrameHost {
 		}
 		// Bound by the per-call channel alone: any caller-supplied `callId` in `params` is ignored (#860).
 		const call = activeCall(bound);
-		const store = storeFor(call.context);
+		const store = storeFor(call.context, call.mutation);
 		const invalid = (message: string, suggestion: string) =>
 			refuseRequest({ code: 'VALIDATION_ERROR', rpcCode: -32602, message, suggestion });
 		const { op, key, prefix } = params;
@@ -230,7 +256,8 @@ export function createFrameHost(options: FrameHostOptions): FrameHost {
 				suggestion: 'Pass the command name as `name`',
 			});
 		}
-		if (commands.includes(name) && !options.visibleToApp(name)) {
+		const own = options.ownName?.(name) ?? name;
+		if (commands.includes(own) && !options.visibleToApp(own)) {
 			guard.charge();
 			throw refuseRequest({
 				code: 'VIEW_CALL_REFUSED',
@@ -252,7 +279,7 @@ export function createFrameHost(options: FrameHostOptions): FrameHost {
 		// The call's scope, or the workspace when the frame asks for that level and nothing wider (3.2).
 		const level = meta?.['dev.loam/level'] === 'workspace' ? { level: 'workspace' as const } : {};
 		const result = await options
-			.nestedClient(call.traceId ?? '', scopeOf(call), call.actor)
+			.nestedClient(call.traceId ?? '', scopeIn(call), call.actor)
 			.call(name, input.value, level);
 		return toolCallResult(result);
 	}
@@ -277,11 +304,18 @@ export function createFrameHost(options: FrameHostOptions): FrameHost {
 
 	async function open(): Promise<HandlerFrame> {
 		// Every message the frame sends passes the instance's gate first (phase 4 specification, section 11).
-		const frame = await ports.openHandlerFrame(
-			record.instance,
-			await options.readHandlersHtml(),
-			guard.admit
-		);
+		const frame = options.open
+			? await options.open(guard.admit)
+			: await ports.openHandlerFrame(
+					record.instance,
+					await options.readHandlersHtml(),
+					guard.admit
+				);
+		// Disposed while it opened (a preview that ended): closed at once, never current.
+		if (disposed) {
+			frame.close();
+			throw ended();
+		}
 		// Requests on the shared frame channel are never bound to any in-flight call (#860).
 		frame.onRequest((method, params) => handleRequest(undefined, method, params));
 		current = frame;
@@ -290,10 +324,25 @@ export function createFrameHost(options: FrameHostOptions): FrameHost {
 			names = namesOf(await withDeadline(frame.ready, HANDLER_READY_TIMEOUT_MS));
 		} catch (cause) {
 			discard(frame);
+			// The page could not start the worker (3.6): the app is unavailable here, not slow.
+			if ((cause as { code?: unknown } | null)?.code === 'APP_WORKER_UNAVAILABLE') {
+				const error = markFailed(
+					record,
+					'APP_WORKER_UNAVAILABLE',
+					'This page could not start the app’s handler worker',
+					'Use another browser or the desktop'
+				);
+				throw new LoamKernelError({
+					code: 'APP_WORKER_UNAVAILABLE',
+					message: error.message,
+					suggestion: error.suggestion ?? '',
+				});
+			}
 			throw cause;
 		}
-		const missing = commands.filter((name) => !names.includes(name));
-		const extra = names.filter((name) => !commands.includes(name));
+		const served = commands.map((name) => options.handlerName?.(name) ?? name);
+		const missing = served.filter((name) => !names.includes(name));
+		const extra = names.filter((name) => !served.includes(name));
 		if (missing.length > 0 || extra.length > 0) {
 			const error = markFailed(
 				record,
@@ -350,6 +399,10 @@ export function createFrameHost(options: FrameHostOptions): FrameHost {
 					{ retryable: true, details: pageDecided() }
 				);
 			}
+			if (disposed) {
+				const { code, message, suggestion } = ended();
+				return failure({ code, message, suggestion, retryable: false });
+			}
 			// Not the trace ID, which counts every call in the kernel (9.7). `parent` is still that.
 			const callId = `${record.instance}-${++calls}`;
 			const bound: InFlightCall = { context, mutation: host.isMutation(name), active: true };
@@ -360,13 +413,14 @@ export function createFrameHost(options: FrameHostOptions): FrameHost {
 					target.call(
 						{
 							callId,
-							command: name,
+							// A worker app's handlers serve their commands without the domain (4.7).
+							command: options.handlerName?.(name) ?? name,
 							input,
 							context: {
 								traceId: callId,
 								config,
 								grants: [...granted],
-								scope: scopeOf(context),
+								scope: scopeIn(context),
 								...(granted.has('clock') ? { now: readClock(context) } : {}),
 								...(granted.has('random')
 									? { randomSeed: Math.floor(readRandom(context) * 2 ** 32) }
@@ -400,6 +454,9 @@ export function createFrameHost(options: FrameHostOptions): FrameHost {
 				bound.active = false;
 			}
 		},
-		dispose: () => discard(),
+		dispose: () => {
+			disposed = true;
+			discard();
+		},
 	};
 }

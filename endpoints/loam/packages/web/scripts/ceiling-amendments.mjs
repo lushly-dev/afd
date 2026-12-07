@@ -203,4 +203,160 @@ export const CEILING_AMENDMENTS = Object.freeze([
 		approval: 'https://github.com/lushly-dev/afd/issues/1745#issuecomment-7272637450',
 		approvedOn: '2026-11-30',
 	},
+	{
+		row: 'jsMinified',
+		from: 366_500,
+		to: 366_600,
+		measured: 366_503,
+		reason:
+			"Phase 7 step 6: first paint's share of the copy routing to a preview's registry and the dynamic imports of a worker app's view and handler worker",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#145-amended-2026-12-06-step-6s-ceilings',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7472213851',
+		approvedOn: '2026-12-06',
+	},
+	{
+		row: 'jsGzip',
+		from: 109_900,
+		to: 109_950,
+		measured: 109_904,
+		reason:
+			"Phase 7 step 6: first paint's share of the copy routing to a preview's registry and a worker app's dynamic imports, gzip",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#145-amended-2026-12-06-step-6s-ceilings',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7472213851',
+		approvedOn: '2026-12-06',
+	},
+	{
+		row: 'kernelMinified',
+		from: 178_300,
+		to: 178_400,
+		measured: 178_325,
+		reason:
+			"Phase 7 step 6: the kernel's `execute` routes a call with `CallOptions.copy: 'preview'` to the preview's registry (3.7)",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#145-amended-2026-12-06-step-6s-ceilings',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7472213851',
+		approvedOn: '2026-12-06',
+	},
+	{
+		row: 'lateCopilotMinified',
+		from: 132_400,
+		to: 132_500,
+		measured: 132_445,
+		reason:
+			"Phase 7 step 6: the copilot's gate asks at the preview's ceiling, a changed baseline or code (3.7)",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#145-amended-2026-12-06-step-6s-ceilings',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7472213851',
+		approvedOn: '2026-12-06',
+	},
+	{
+		row: 'lateSettingsMinified',
+		from: 150_000,
+		to: 150_100,
+		measured: 150_018,
+		reason:
+			"Phase 7 step 6: a confirmation's record carries the grants and commands an agent's `app-preview` asked for (3.7, section 6)",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#145-amended-2026-12-06-step-6s-ceilings',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7472213851',
+		approvedOn: '2026-12-06',
+	},
+	{
+		row: 'viewMinified',
+		from: 30_100,
+		to: 30_900,
+		measured: 30_797,
+		reason:
+			"Phase 7 step 6: the view frame starts a worker view, and the view's port opens a worker app's handler worker",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#145-amended-2026-12-06-step-6s-ceilings',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7472213851',
+		approvedOn: '2026-12-06',
+	},
+	{
+		row: 'workerMinified',
+		from: null,
+		to: 4_400,
+		measured: 4_181,
+		reason:
+			"Phase 7 step 6: the chrome's `worker` chunk, a worker app's view and handler worker, loaded by `view` only for a worker app",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#145-amended-2026-12-06-step-6s-ceilings',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7472213851',
+		approvedOn: '2026-12-06',
+	},
+	{
+		row: 'lateMinified',
+		from: 199_800,
+		to: 199_950,
+		measured: 199_850,
+		reason:
+			"Phase 7 step 6's review fixes: the copilot's mutation and definition lookups reach a preview's commands (after the raises of #4314#issuecomment-7472213851)",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#146-amended-2026-12-06-step-6s-review-fixes',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7475461499',
+		approvedOn: '2026-12-06',
+	},
+	{
+		row: 'lateSettingsMinified',
+		from: 150_100,
+		to: 150_200,
+		measured: 150_129,
+		reason:
+			"Phase 7 step 6's review fixes: an agent's read of a confirmation shows its grants' and commands' names alone (after the raises of #4314#issuecomment-7472213851)",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#146-amended-2026-12-06-step-6s-review-fixes',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7475461499',
+		approvedOn: '2026-12-06',
+	},
+	{
+		row: 'accountMinified',
+		from: 53_500,
+		to: 53_600,
+		measured: 53_510,
+		reason:
+			"Phase 7 step 6's review fixes: the account's app tab gives a worker view the broker of the surface its view opened in",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#146-amended-2026-12-06-step-6s-review-fixes',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7475461499',
+		approvedOn: '2026-12-06',
+	},
+	{
+		row: 'surfacesMinified',
+		from: 105_300,
+		to: 105_400,
+		measured: 105_311,
+		reason:
+			"Phase 7 step 6's review fixes: an app's surface gives a worker view the broker of the surface its view opened in",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#146-amended-2026-12-06-step-6s-review-fixes',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7475461499',
+		approvedOn: '2026-12-06',
+	},
+	{
+		row: 'viewMinified',
+		from: 30_900,
+		to: 31_050,
+		measured: 30_991,
+		reason:
+			"Phase 7 step 6's review fixes: the view frame's `worker` option, a worker view's focus and its whole message to the broker (after the raise of #4314#issuecomment-7472213851)",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#146-amended-2026-12-06-step-6s-review-fixes',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7475461499',
+		approvedOn: '2026-12-06',
+	},
 ]);

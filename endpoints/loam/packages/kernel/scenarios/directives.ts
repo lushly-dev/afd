@@ -1,13 +1,14 @@
 /**
  * @fileoverview The step directives of Loam's runner (phase 4 specification, Jobs and scenarios, the grammar table):
  * at the start of a step's description, a caller (`[agent]`, `[caller: <instance>]` or `[caller: <instance>,
- * inactive]`) and then a scope (`[scope: <project id>]`). An unknown directive, two callers or a scope before a
- * caller fails the file.
+ * inactive]`) and then a scope (`[scope: <project id>]`); or phase 7's `[copy: preview]`, the person's call on their
+ * preview copy (its 7.2). An unknown directive, two callers or a scope before a caller fails the file.
  */
 
 export type Directive = {
 	caller?: { agent: true } | { instance: string; inactive: boolean };
 	scope?: string;
+	copy?: 'preview';
 };
 
 /** Read and strip a step description's directives. */
@@ -33,6 +34,9 @@ export function readDirectives(description: string): Directive {
 			if (!instance || (flag !== undefined && flag !== 'inactive'))
 				throw new Error(`A malformed caller in "${description}"`);
 			out.caller = { instance, inactive: flag === 'inactive' };
+		} else if (body === 'copy: preview') {
+			if (out.caller || out.copy) throw new Error(`A copy beside a caller in "${description}"`);
+			out.copy = 'preview';
 		} else if (body.startsWith('scope:')) {
 			const project = body.slice('scope:'.length).trim();
 			if (!project) throw new Error(`A malformed scope in "${description}"`);

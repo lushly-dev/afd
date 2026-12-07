@@ -359,7 +359,7 @@ describe('deployment write', () => {
 		expect(served).not.toContain('LOAM_TEST_TOKEN');
 	});
 
-	it('sets frame-src to the sandbox origin only when a view is listed', async () => {
+	it('P7-A4: sets frame-src to the sandbox origin whenever the deployment sets one, with a view listed or none (phase 7, step 6)', async () => {
 		const withView = await layout(SPEC_FILE, SPEC_PACKAGES);
 		await write_(withView);
 		const page = readFileSync(join(withView.out, 'index.html'), 'utf8');
@@ -380,10 +380,21 @@ package = "hello"
 			{ hello: nativePackage('hello') }
 		);
 		await write_(noView);
-		expect(readFileSync(join(noView.out, 'index.html'), 'utf8')).toContain("frame-src 'none'");
+		// The builder opens a draft as a worker app in any shell, so the renderer frame's origin is framed even here.
+		expect(readFileSync(join(noView.out, 'index.html'), 'utf8')).toContain(
+			'frame-src https://sandbox.example.com;'
+		);
+
+		// No sandbox origin, nothing to frame: `'none'`, and worker apps are unavailable.
+		const noSandbox = await layout(
+			'deployment_version = 1\n\n[apps.hello]\napp = "hello"\npackage = "hello"\n',
+			{ hello: nativePackage('hello') }
+		);
+		await write_(noSandbox);
+		expect(readFileSync(join(noSandbox.out, 'index.html'), 'utf8')).toContain("frame-src 'none'");
 	});
 
-	it('sets frame-src to the sandbox origin for a mounted entry that lets its views render, and only then (D169)', async () => {
+	it('P7-A4: sets frame-src to the sandbox origin for a mounted entry, whether or not it lets its views render (D169; phase 7, step 6)', async () => {
 		const mounted = (views: string) =>
 			layout(
 				`deployment_version = 4\n\n[sandbox]\norigin = "https://sandbox.example.com"\n\n[apps.mail]\napp = "mailfix"\npackage = "mailfix"\nprefix = "mailfix"\naudience = "person"\ntransport = "http"\nurl = "http://127.0.0.1:1/mcp"\n${views}`,
@@ -396,7 +407,9 @@ package = "hello"
 		);
 		const not = await mounted('');
 		expect(await write_(not)).toMatchObject({ ok: true });
-		expect(readFileSync(join(not.out, 'index.html'), 'utf8')).toContain("frame-src 'none'");
+		expect(readFileSync(join(not.out, 'index.html'), 'utf8')).toContain(
+			'frame-src https://sandbox.example.com;'
+		);
 	});
 
 	it("writes the site with the sandbox origin it is given, in the projection and frame-src, the file's own replaced", async () => {
@@ -1055,10 +1068,11 @@ describe('P6-E1: deployment write --host, and the version 4 projection (phase 6 
 		expect(await writeDeployment({ ...windows, platform: 'win32' })).toMatchObject({ ok: true });
 		expect(policyOf(windows.out)).toBe(desktopPolicy('http://loam-sandbox.localhost'));
 
-		// No view app, no frame; a static deployment's policy is unchanged.
+		// No view app, and still the sandbox scheme, which the builder's worker apps are framed from (phase 7, step 6);
+		// a static deployment with no sandbox origin frames nothing.
 		const bare = await layout(withHost('desktop'));
 		expect(await writeDeployment({ ...bare, platform: 'linux' })).toMatchObject({ ok: true });
-		expect(policyOf(bare.out)).toBe(desktopPolicy("'none'"));
+		expect(policyOf(bare.out)).toBe(desktopPolicy('loam-sandbox://localhost'));
 		const statics = await layout(withHost('static'));
 		await write_(statics);
 		expect(policyOf(statics.out)).toBe(
@@ -1765,31 +1779,52 @@ describe('plain http bearer refusal in deployment write (#3862)', () => {
 	);
 });
 
-describe('P7-A8: a worker app is refused until a shell runs one (phase 7, step 3)', () => {
-	it('P7-A8: a deployment listing a worker app refuses it with APP_WORKER_UNAVAILABLE, so its boot record is refused and nothing reads its grants', async () => {
-		const worker = {
-			manifest_version: 5,
-			protocol: 1,
-			plugin: { ...PLUGIN, id: 'groceries', kind: 'view', domains: ['groceries'] },
-			view: { runtime: 'worker', handlers: 'dist/handlers.js' },
-			grants: [{ name: 'calls', reason: 'Asks another app.' }],
-			calls: [{ app: 'umbel', commands: ['umbel-search'] }],
-		};
-		const paths = await layout(
-			'deployment_version = 4\n\n[sandbox]\norigin = "https://sandbox.example.com"\n\n[apps.groceries]\napp = "groceries"\npackage = "groceries"\n',
-			{ groceries: worker }
-		);
-		await write(paths.root, 'deploy/groceries/dist/handlers.js', 'self.x = 1;\n');
+describe('P7-A4: a deployment admits a worker app as a view app (phase 7, step 6)', () => {
+	const worker = {
+		manifest_version: 5,
+		protocol: 1,
+		plugin: { ...PLUGIN, id: 'groceries', kind: 'view', domains: ['groceries'] },
+		view: { runtime: 'worker', handlers: 'dist/handlers.js' },
+		ui: {
+			resources: [{ uri: 'ui://groceries/main', path: 'dist/view.js', title: 'Groceries' }],
+			surfaces: { main: { resource: 'ui://groceries/main' } },
+		},
+		grants: [{ name: 'calls', reason: 'Asks another app.' }],
+		calls: [{ app: 'umbel', commands: ['umbel-search'] }],
+	};
+	const listing = (sandbox: string) =>
+		`deployment_version = 4\n\n${sandbox}[apps.groceries]\napp = "groceries"\npackage = "groceries"\n`;
+	const bundles = async (root: string) => {
+		await write(root, 'deploy/groceries/dist/handlers.js', 'self.x = 1;\n');
+		await write(root, 'deploy/groceries/dist/view.js', 'self.y = 1;\n');
+	};
+
+	it('P7-A4: a deployment listing only a worker app admits it: no refusal, a view boot record, its .js bundles copied and the sandbox origin framed', async () => {
+		const paths = await layout(listing('[sandbox]\norigin = "https://sandbox.example.com"\n\n'), {
+			groceries: worker,
+		});
+		await bundles(paths.root);
 		const analysis = await analyzeDeployment(paths.config);
-		expect(analysis.instanceRefusals).toMatchObject([
-			{
-				code: 'APP_WORKER_UNAVAILABLE',
-				key: 'apps.groceries.package',
-				suggestion: expect.stringContaining('runtime = "frame"'),
-			},
-		]);
+		expect(analysis.refusals).toEqual([]);
+		expect(analysis.instanceRefusals).toEqual([]);
+		expect(analysis.instances[0]?.manifest?.view?.runtime).toBe('worker');
+		expect(analysis.instances[0]?.manifest?.grants).toEqual(worker.grants);
 		expect(await write_(paths)).toMatchObject({ ok: true });
 		const projection = JSON.parse(readFileSync(join(paths.out, 'deployment.json'), 'utf8'));
-		expect(projection.apps[0].boot.refusal.code).toBe('APP_WORKER_UNAVAILABLE');
+		expect(projection.apps[0].boot).toMatchObject({ kind: 'view', refusal: null });
+		expect(existsSync(join(paths.out, 'apps/groceries/dist/handlers.js'))).toBe(true);
+		expect(existsSync(join(paths.out, 'apps/groceries/dist/view.js'))).toBe(true);
+		expect(readFileSync(join(paths.out, 'index.html'), 'utf8')).toContain(
+			'frame-src https://sandbox.example.com;'
+		);
+	});
+
+	it('P7-A4: a worker app with no sandbox origin is refused as any view app is, VIEW_SANDBOX_ORIGIN_INVALID', async () => {
+		const paths = await layout(listing(''), { groceries: worker });
+		await bundles(paths.root);
+		const analysis = await analyzeDeployment(paths.config);
+		expect(analysis.instanceRefusals.map(({ code, key }) => [code, key])).toEqual([
+			['VIEW_SANDBOX_ORIGIN_INVALID', 'apps.groceries'],
+		]);
 	});
 });

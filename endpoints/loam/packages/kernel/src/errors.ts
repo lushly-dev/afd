@@ -250,7 +250,12 @@ export type LoamKernelErrorCode =
 	| 'APP_RUNTIME_REFUSED'
 	| 'APP_WORKER_UNAVAILABLE'
 	// Its step 5: the host gave the kernel no check (D213).
-	| 'APP_CHECK_UNAVAILABLE';
+	| 'APP_CHECK_UNAVAILABLE'
+	// Its step 6: worker apps and preview (3.7, 7.2; D214).
+	| 'APP_CHECK_FAILED'
+	| 'APP_INSTANCE_CONFLICT'
+	| 'APP_PREVIEW_UNCONFIRMED'
+	| 'APP_PREVIEW_GRANT_REFUSED';
 
 /**
  * In a failure's `details`: the page decided this and not a command, as an import or a frame's deadline

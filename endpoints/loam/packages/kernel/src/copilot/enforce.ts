@@ -103,6 +103,16 @@ export interface EnforcementDeps {
 	): Promise<CommandResult<never> | undefined>;
 	/** Whether the journal records a call of `name`: approval health counts only what a replay sees (6.3). */
 	journaled(name: string, context?: CommandContext): boolean;
+	/**
+	 * A ceiling of a command's own inputs (phase 7's 3.7: `app-preview` beyond the person's baseline), whether the session
+	 * is tainted given: its id, which holds the call at most `ask`, or undefined.
+	 */
+	ceilingOf?(
+		name: string,
+		input: unknown,
+		context: CommandContext,
+		tainted: boolean
+	): Promise<string | undefined>;
 	/** A command that declares a `confirm_prompt`: the confirmations' gate asks for it in `act` too. */
 	declares(name: string): boolean;
 	/**
@@ -470,6 +480,11 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 				if (mode === 'act') mode = 'ask';
 				if (mode === 'ask') reason = 'taint';
 			}
+		}
+		const ceiling = await deps.ceilingOf?.(name, input, context, (call.taint?.length ?? 0) > 0);
+		if (ceiling) {
+			chain.push({ id: ceiling, mode: 'ask', as: 'ceiling' });
+			if (mode === 'act') mode = 'ask';
 		}
 		if (replayed) mode = recorded;
 		// A unit's text never goes into a confirmation or a suggestion record (7.3): a submit that would ask or suggest is

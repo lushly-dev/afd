@@ -92,8 +92,9 @@ beforeAll(async () => {
 	listeners = await exitListeners();
 	const frame = await bundlePage('copilot-frame');
 	desktop = await openDesktop({
-		// A view app, so `deployment write` gives the shell `frame-src` the sandbox origin: with no view and no copilot
-		// it writes `'none'`, which blocks every frame here while each still fires `load`.
+		// A view app. Since phase 7's step 6 `deployment write` gives the shell `frame-src` the sandbox origin whenever
+		// the deployment has one, view or not; before, with no view and no copilot it wrote `'none'`, which blocked
+		// every frame here while each still fired `load`.
 		deployment: await viewDeployment(await fixtureTable()),
 		async prepare(data) {
 			const renderer = join(data, 'site/sandbox/renderer');

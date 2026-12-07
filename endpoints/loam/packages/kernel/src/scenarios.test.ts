@@ -125,9 +125,9 @@ const RUNS: Readonly<Record<string, string>> = Object.freeze({
  */
 const RUNS_7: Readonly<Record<string, string>> = Object.freeze({
 	// Step 6: worker apps, `app-preview`, `app-draft-log-list` and the `[copy: preview]` directive.
-	'draft-cannot-leave': 'step 6',
-	'draft-checked-before-run': 'step 6',
-	'draft-on-console': 'step 6',
+	'draft-cannot-leave': 'now',
+	'draft-checked-before-run': 'now',
+	'draft-on-console': 'now',
 	// Step 8: versions, publish to self and usage.
 	'publish-to-self': 'step 8',
 	'usage-by-surface': 'step 8',
@@ -204,6 +204,8 @@ async function runFile(
 		inactiveApp: 'console',
 		call: (command, input, scope) => kernel.call(command, input, options(scope)),
 		agent: (command, input, scope) => kernel.agent.call(command, input, options(scope)),
+		copy: (command, input, scope) =>
+			kernel.call(command, input, { ...options(scope), copy: 'preview' }),
 		port(instance, command, input, scope) {
 			const port = kernel.appPort(instance);
 			return (

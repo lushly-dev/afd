@@ -209,6 +209,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 		heldBy: (name) => deps.heldBy?.(name),
 		preflight: (name, context) => deps.preflight?.(name, context),
 		shellPreflight: deps.shellPreflight,
+		...(deps.ceilingOf ? { ceilingOf: deps.ceilingOf } : {}),
 		journaled: (name, context) => deps.journaled?.(name, context) ?? true,
 		// Marking read or archiving one notice that is a pending confirmation: refused as its handler refuses an agent
 		// (10.2), on the call's own clock, so nothing ends between the decision and a write (re-check 2, B3).

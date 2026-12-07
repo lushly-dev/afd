@@ -183,4 +183,7 @@ export const SHELL_COMMAND_NAMES = [
 	'app-kit-list',
 	// Its step 5 (section 9): app-check in the shell.
 	'app-check',
+	// Its step 6 (3.3, 7.2): the person's preview of a checked draft, and its console.
+	'app-preview',
+	'app-draft-log-list',
 ] as const;

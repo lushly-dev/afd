@@ -226,6 +226,7 @@ export {
 	type SurfaceOptions,
 	type SurfacePort,
 	type ViewBroker,
+	type WorkerViewBroker,
 	type WorkspaceAppV1,
 	type WorkspaceV1,
 } from './types.js';

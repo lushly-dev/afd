@@ -144,6 +144,18 @@ export interface ConfirmationDeps {
 		input: unknown,
 		context: CommandContext
 	): Promise<AskedPreviewV1 | CommandResult<never> | undefined>;
+	/** Phase 7's section 6: what an `app-preview` would grant, shown on its confirmation; undefined for any other call. */
+	factsFor?(
+		name: string,
+		input: unknown,
+		context: CommandContext
+	): Promise<
+		| {
+				grants: Array<{ name: string; reason: string }>;
+				commands: Array<{ name: string; title?: string }>;
+		  }
+		| undefined
+	>;
 	/**
 	 * Phase 5's 7.2: the run a person confirmed of a released command, on the instance it holds, after its preview is read
 	 * again and matches `shown`, its outcome stored by `after` before the hold ends; the kernel's `RESHOW` mark when it
