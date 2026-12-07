@@ -74,6 +74,17 @@ fn commands(settings: &Value, event: &str) -> Vec<String> {
         .collect()
 }
 
+/// `path`, a POSIX absolute path, made absolute on this platform too: Windows reads a path as
+/// absolute only with its drive, and `--workspace` refuses one that is not (#4130). `:` needs no
+/// quoting, so each command's quoting is the same on every platform.
+fn absolute(path: &str) -> String {
+    if cfg!(windows) {
+        format!("C:{path}")
+    } else {
+        path.to_owned()
+    }
+}
+
 #[test]
 fn a_merge_keeps_what_the_file_has_and_adds_the_hooks() {
     let fx = Fx::new();
@@ -160,16 +171,12 @@ fn a_second_merge_prints_its_input_unchanged() {
     // The same holds with --workspace, and a hook with another workspace is a different command.
     let file = write(&fx, "settings.json", EXISTING);
     let path = file.to_str().unwrap();
-    let first = print(&fx, &["--workspace", "/srv/umbel ws", "--merge", path]);
+    let ws = absolute("/srv/umbel ws");
+    let first = print(&fx, &["--workspace", &ws, "--merge", path]);
     let once = write(&fx, "once.json", &first.stdout);
     let second = print(
         &fx,
-        &[
-            "--merge",
-            once.to_str().unwrap(),
-            "--workspace",
-            "/srv/umbel ws",
-        ],
+        &["--merge", once.to_str().unwrap(), "--workspace", &ws],
     );
     assert_eq!((second.code, &second.stdout), (0, &first.stdout));
     let other = print(
@@ -178,15 +185,18 @@ fn a_second_merge_prints_its_input_unchanged() {
             "--merge",
             once.to_str().unwrap(),
             "--workspace",
-            "/srv/other",
+            &absolute("/srv/other"),
         ],
     );
     let other: Value = serde_json::from_str(&other.stdout).unwrap();
     assert_eq!(
         commands(&other, "SessionEnd"),
         [
-            "umbel-hook claude-code session-end --workspace '/srv/umbel ws'",
-            "umbel-hook claude-code session-end --workspace /srv/other",
+            format!("umbel-hook claude-code session-end --workspace '{ws}'"),
+            format!(
+                "umbel-hook claude-code session-end --workspace {}",
+                absolute("/srv/other")
+            ),
         ]
     );
 }
@@ -292,7 +302,8 @@ fn print_settings_refuses_a_bad_option() {
 #[test]
 fn print_settings_workspace_goes_into_each_command() {
     let fx = Fx::new();
-    let ran = print(&fx, &["--workspace", "/home/example/umbel-ws"]);
+    let ws = absolute("/home/example/umbel-ws");
+    let ran = print(&fx, &["--workspace", &ws]);
     assert_eq!(ran.code, 0, "{}", ran.stderr);
     let settings: Value = serde_json::from_str(&ran.stdout).unwrap();
     for (event, word) in [
@@ -303,17 +314,21 @@ fn print_settings_workspace_goes_into_each_command() {
     ] {
         assert_eq!(
             commands(&settings, event),
-            [format!(
-                "umbel-hook claude-code {word} --workspace /home/example/umbel-ws"
-            )]
+            [format!("umbel-hook claude-code {word} --workspace {ws}")]
         );
     }
     // A path with a space, or a quote, is one shell word.
-    let ran = print(&fx, &["--workspace", "/home/example/My Umbel's ws"]);
+    let ran = print(
+        &fx,
+        &["--workspace", &absolute("/home/example/My Umbel's ws")],
+    );
     let settings: Value = serde_json::from_str(&ran.stdout).unwrap();
     assert_eq!(
         commands(&settings, "Stop"),
-        [r"umbel-hook claude-code stop --workspace '/home/example/My Umbel'\''s ws'"]
+        [format!(
+            r"umbel-hook claude-code stop --workspace '{}/home/example/My Umbel'\''s ws'",
+            if cfg!(windows) { "C:" } else { "" }
+        )]
     );
 }
 

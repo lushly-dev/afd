@@ -455,7 +455,25 @@ pub async fn run(ws: &mut Ws) -> usize {
         assert_eq!(code(&result), "SPACE_NOT_READABLE", "{command}: {result}");
         assert!(!result.to_string().contains(BETA), "{result}");
     }
-    assert_eq!(super::files(&ws.store_dir("beta")), beta_files);
+    // On Windows, SQLite's `-shm` index and an empty `-wal` can appear and outlive a read's
+    // connection (#4130): they hold no record, so there they are the only new files allowed,
+    // and only beside a database beta already held. Elsewhere SQLite removes both when the last
+    // connection closes, so a new one means beta is still held open: the list must be exact.
+    let after = super::files(&ws.store_dir("beta"));
+    if !cfg!(windows) {
+        assert_eq!(after, beta_files);
+    }
+    if let Some(gone) = beta_files.iter().find(|p| !after.contains(p)) {
+        panic!("{} went from beta", gone.display());
+    }
+    for path in after.iter().filter(|p| !beta_files.contains(p)) {
+        let len = std::fs::metadata(path).map_or(u64::MAX, |m| m.len());
+        assert!(
+            is_bare_sidecar(path, len, &beta_files),
+            "{} was written in beta",
+            path.display()
+        );
+    }
     let sizes: Vec<u64> = beta_files
         .iter()
         .map(|p| std::fs::metadata(p).map_or(0, |m| m.len()))
@@ -590,4 +608,43 @@ pub async fn run(ws: &mut Ws) -> usize {
 
     ws.reconfigure(&original);
     groups
+}
+
+/// Whether `path`, new in a space's store, is only SQLite's side file of a database `before`
+/// already held: its `-shm` index, or a `-wal` of `len` 0, which holds no record.
+fn is_bare_sidecar(path: &std::path::Path, len: u64, before: &[std::path::PathBuf]) -> bool {
+    let text = path.to_string_lossy();
+    let (database, wal) = if let Some(database) = text.strip_suffix("-shm") {
+        (database, false)
+    } else if let Some(database) = text.strip_suffix("-wal") {
+        (database, true)
+    } else {
+        return false;
+    };
+    database.ends_with(".sqlite3")
+        && before
+            .iter()
+            .any(|held| held.as_path() == std::path::Path::new(database))
+        && (!wal || len == 0)
+}
+
+#[test]
+fn only_a_held_databases_empty_side_files_count_as_unwritten() {
+    use std::path::PathBuf;
+    let store = PathBuf::from("store");
+    let held = vec![store.join("memory.keys"), store.join("memory.sqlite3")];
+    let sidecar = |name: &str, len| is_bare_sidecar(&store.join(name), len, &held);
+    assert!(sidecar("memory.sqlite3-shm", 32_768));
+    assert!(sidecar("memory.sqlite3-wal", 0));
+    // A WAL with frames holds what was written.
+    assert!(!sidecar("memory.sqlite3-wal", 4_096));
+    // A side file of a database beta did not hold, or a file merely named like one.
+    assert!(!sidecar("other.sqlite3-shm", 0));
+    assert!(!sidecar("private-export-shm", 4_096));
+    assert!(!sidecar("memory.keys-shm", 0));
+    assert!(!is_bare_sidecar(
+        &store.join("nested").join("memory.sqlite3-shm"),
+        0,
+        &held
+    ));
 }

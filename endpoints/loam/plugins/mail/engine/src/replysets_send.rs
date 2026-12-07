@@ -33,6 +33,11 @@ use crate::store::{
 /// Bounded timeout for each best-effort IMAP `APPEND` of a sent reply copy.
 const SENT_COPY_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// The suggestion of `OUTBOUND_RECORD_FAILED`, for the whole send and a part
+/// send alike: the provider accepted the reply it names, though its record was
+/// not saved, and the send stopped before any later reply.
+const RECORD_FAILED_SUGGESTION: &str = "Check your Sent mailbox and mail-status before deciding how to proceed: the provider accepted this reply, and no reply after it was attempted.";
+
 /// Checks `mail-replyset-send` inputs, state, revision, completeness, account
 /// presence, and preview size before the approval middleware holds the call, so
 /// a missing, incomplete, orphaned, oversized, or stale reply set never issues
@@ -475,13 +480,10 @@ impl SendReplySet {
                                 ("remaining".to_string(), json!(remaining)),
                                 ("recordSaved".to_string(), json!(false)),
                             ]))
-                            .with_suggestion(if named.is_some() {
-                                // A part send's other replies were never in
-                                // it, so it names only the replies it left.
-                                "Check your Sent mailbox and mail-status before deciding how to proceed: the provider accepted this reply, and no reply after it was attempted."
-                            } else {
-                                "Check your Sent mailbox and mail-status before deciding how to proceed; remaining replies were not sent."
-                            }),
+                            // `remaining` counts this accepted reply, so the
+                            // suggestion names it rather than calling every
+                            // remaining reply unsent (#4290).
+                            .with_suggestion(RECORD_FAILED_SUGGESTION),
                         );
                     }
                     sent_this_run += 1;
