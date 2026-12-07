@@ -187,6 +187,8 @@ export function planStranded({
 		registryEvidence,
 		artifactsDirectory,
 		pack,
+		environment: credentialFree(environment),
+		command: runner,
 	});
 	// The checks `pnpm release:plan` makes after packing.
 	assertPublishersExist(plan, registryEvidence);

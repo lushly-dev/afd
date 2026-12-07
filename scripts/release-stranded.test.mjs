@@ -503,7 +503,7 @@ test('the repack runs with no credential in reach', (t) => {
 	const f = fixture(t);
 	const packs = [];
 	const runner = (program, args, directory, options) => {
-		if (program === 'pnpm' && args[0] === 'pack') packs.push(options.env);
+		if (program === 'pnpm' && ['pack', '--version'].includes(args[0])) packs.push(options.env);
 		return runTool(program, args, directory, options);
 	};
 	const environment = {
@@ -516,8 +516,21 @@ test('the repack runs with no credential in reach', (t) => {
 		GIT_CONFIG_KEY_0: 'http.extraheader',
 		GIT_CONFIG_VALUE_0: 'AUTHORIZATION: basic secret',
 	};
+	// The job's own environment holds them too, so nothing may fall back to process.env.
+	const held = ['GH_TOKEN', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN'].map((name) => [
+		name,
+		process.env[name],
+	]);
+	t.after(() => {
+		for (const [name, value] of held)
+			if (value === undefined) delete process.env[name];
+			else process.env[name] = value;
+	});
+	process.env.GH_TOKEN = 'gh';
+	process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN = 'oidc';
 	f.plan({ environment, runner });
-	assert.equal(packs.length, names.length);
+	// Every pack, and the `pnpm --version` the plan records as its toolchain.
+	assert.equal(packs.length, names.length + 1);
 	for (const env of packs) {
 		for (const name of [
 			'GH_TOKEN',
@@ -528,7 +541,7 @@ test('the repack runs with no credential in reach', (t) => {
 			'GIT_CONFIG_KEY_0',
 			'GIT_CONFIG_VALUE_0',
 		])
-			assert.equal(name in env, false, `${name} reaches pnpm pack`);
+			assert.equal(name in env, false, `${name} reaches pnpm`);
 		assert.equal(env.PATH, process.env.PATH);
 	}
 });
