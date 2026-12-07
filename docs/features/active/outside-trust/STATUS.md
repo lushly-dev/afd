@@ -37,10 +37,15 @@ pull request does not merge, an outside comment is not direction, and a fork's w
   password manager and supplied per use. On 2026-12-05 the owner replaced it and removed the file
   from the gateway host.
 
+- **Install and import keep no owner token** ([#4175](https://github.com/lushly-dev/afd/issues/4175),
+  #4419): they issue none and write none. The owner issues or rotates it with
+  `factory-gateway-admin token owner --issue` or `--rotate` from their own terminal, and
+  `lane-host-probe` names any `owner.token` or `owner.token.*` left in
+  `~/.config/factory-gateway`, or that directory when it cannot be listed. Live on the gateway
+  host since its reinstall from `main` on 2026-12-06, after which the owner rotated the token.
+
 ## Not done
 
-- **Install and import keep no owner token** ([#4175](https://github.com/lushly-dev/afd/issues/4175)):
-  until it lands, a gateway install or import writes `owner.token` back.
 - **The author check from a workflow the change cannot edit** ([#4230](https://github.com/lushly-dev/afd/issues/4230)).
 
 ## Before #4149 holds in production
@@ -60,4 +65,4 @@ the owner can add the label with `gh`; the rule runs in the caller's tree; a bra
 a repair nor a factory branch can edit the list, which `ci-ok` now holds for the owner's
 approval; and the claim's and release's label writes, which #4243 made single-label writes and
 [#4165](https://github.com/lushly-dev/afd/issues/4165) still tracks. The owner token no longer
-sits on the gateway host (#4169).
+sits on the gateway host (#4169), and install and import no longer write it back (#4175).
