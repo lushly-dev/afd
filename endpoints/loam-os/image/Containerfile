@@ -203,11 +203,21 @@ RUN set -eux; \
     chmod 0644 "$dir"/*
 ENV AFD_DEPENDENCY_CACHE=/opt/afd-dependencies
 
+# The step wrapper (#3262): the host starts each step through it as root, it runs the step as the
+# machine's user, and it keeps the step's exit code in a directory only root can use, so a host
+# that restarted can settle a run from it and a step cannot write a code of its own. The label
+# says the image has it; the host uses it only then.
+COPY step.mjs /usr/local/lib/loam-os/step.mjs
+RUN chmod 0644 /usr/local/lib/loam-os/step.mjs \
+ && /usr/local/bin/node --check /usr/local/lib/loam-os/step.mjs \
+ && install -d -o root -g root -m 0700 /var/lib/loam-os/exits
+
 USER agent
 
 LABEL org.opencontainers.image.title="loam-os-session" \
       org.opencontainers.image.description="Loam OS session image: the toolchains lushly-dev/afd main pins" \
       org.opencontainers.image.source="https://github.com/lushly-dev/afd" \
-      org.opencontainers.image.licenses="MIT"
+      org.opencontainers.image.licenses="MIT" \
+      dev.lushly.loam-os.step-exits="1"
 
 CMD ["bash"]

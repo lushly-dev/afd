@@ -16,13 +16,15 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+mod copy;
 mod measure;
 mod names;
 mod parse;
+mod step;
 
 pub use names::{
-    CACHE_LABEL, HOST_LABEL, LABEL, MADE_BY_LABEL, MOUNTS, SHARED_MOUNT, cache_volume_name,
-    container_name, machine_volumes, volume_name,
+    CACHE_LABEL, HOST_LABEL, LABEL, MADE_BY_LABEL, MOUNTS, SHARED_MOUNT, STEP_EXITS_LABEL,
+    cache_volume_name, container_name, machine_volumes, volume_name,
 };
 pub use names::{
     CONTAINER_FOREIGN, CONTAINER_UNOWNED, ContainerOwner, OwnedContainer, Owner, SameStop,
@@ -31,6 +33,9 @@ pub use names::{
 use names::{owned_by, unlabelled_value};
 pub use parse::parse_size;
 use parse::{parse_disk, parse_usage};
+use step::STEP_CAPABILITIES;
+#[cfg(test)]
+use step::{parse_kept, valid_run_id, wrapping};
 
 /// The most of a runtime's output the host reads from one call: its answers are a version, one
 /// name per line, or one JSON document of disk use.
@@ -213,8 +218,10 @@ pub struct ContainerSpec {
 /// One step to run in a machine: an argument list, never a shell line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StepSpec {
-    /// Its label: the caller's, or [`CHECKOUT_LABEL`] for the host's own checkout. The runtime
-    /// passes it nowhere.
+    /// The run it is a step of: where the step wrapper keeps its code ([`STEP`]).
+    pub run: String,
+    /// Its label: the caller's, or [`CHECKOUT_LABEL`] for the host's own checkout. The step
+    /// wrapper keeps its code under it, and the runtime passes it nowhere else.
     pub label: String,
     /// The program and its arguments.
     pub args: Vec<String>,
@@ -261,6 +268,8 @@ pub const RELAY: &str = "/usr/local/lib/loam-os/relay.mjs";
 /// Node in the session image, by its path: never through `PATH`, whose first directories the
 /// machine's user owns.
 pub const NODE: &str = "/usr/local/bin/node";
+
+pub use step::{STEP, STEP_EXITS};
 
 /// The user the relay runs as: `nobody`, not the steps' user, so a step can neither stop it nor
 /// read its memory.
@@ -629,6 +638,20 @@ impl CliRuntime {
         args: &[&str],
         timeout: Duration,
     ) -> Result<(ExitStatus, String, String), RuntimeError> {
+        let (status, stdout, stderr) = self.capture_bytes(args, timeout)?;
+        Ok((
+            status,
+            String::from_utf8_lossy(&stdout).into_owned(),
+            String::from_utf8_lossy(&stderr).into_owned(),
+        ))
+    }
+
+    /// [`Self::capture`], its outputs kept as bytes: a tar stream is read as one.
+    fn capture_bytes(
+        &self,
+        args: &[&str],
+        timeout: Duration,
+    ) -> Result<(ExitStatus, Vec<u8>, Vec<u8>), RuntimeError> {
         let mut child = self
             .command(args)
             .stdout(Stdio::piped())
@@ -641,8 +664,8 @@ impl CliRuntime {
         let mut stdout = child.stdout.take();
         let mut stderr = child.stderr.take();
         // Bounded, and read as bytes so a localized, non-UTF-8 message is kept, not lost.
-        let out = std::thread::spawn(move || read_bounded(stdout.as_mut()));
-        let err = std::thread::spawn(move || read_bounded(stderr.as_mut()));
+        let out = std::thread::spawn(move || read_bounded_bytes(stdout.as_mut()));
+        let err = std::thread::spawn(move || read_bounded_bytes(stderr.as_mut()));
         let status = match wait(&mut child, timeout) {
             Ok(Some(status)) => status,
             Ok(None) => {
@@ -1006,6 +1029,14 @@ impl Runtime for CliRuntime {
         if let Some(made) = &made {
             args.extend(["--label", made]);
         }
+        // Only what the step wrapper needs to run a step as the machine's user (#3262), and only
+        // for an image that has it, on Docker: a step that runs straight as the machine's user
+        // gets no capability to hold.
+        if self.wraps_steps() && self.image_has_step_wrapper(&spec.image)? {
+            for cap in STEP_CAPABILITIES {
+                args.extend(["--cap-add", cap]);
+            }
+        }
         if let Some(user) = &spec.user {
             args.extend(["--user", user]);
         }
@@ -1126,14 +1157,35 @@ impl Runtime for CliRuntime {
             .iter()
             .map(|(name, value)| format!("{name}={value}"))
             .collect();
+        // Through the step wrapper when the container can keep the step's code (#3262), and
+        // otherwise as the machine's user straight away, as before it.
+        let wrapping = self.step_wrapping(container)?;
+        let timeout_ms = step.timeout.as_millis().to_string();
         let mut args: Vec<&str> = vec!["exec"];
-        for pair in &env {
-            args.extend(["--env", pair]);
+        if let Some(wrapping) = &wrapping {
+            // Root runs the wrapper in `/`, and the step's environment and directory go as its
+            // arguments: through the `exec`'s own, a caller's `NODE_OPTIONS`, or a file the branch
+            // put in its checkout, would reach root's Node.
+            let workdir = step.workdir.as_deref().unwrap_or(&wrapping.workdir);
+            args.extend(["--workdir", "/", "--user", "0:0", container, NODE, STEP]);
+            args.extend([
+                step.run.as_str(),
+                &step.label,
+                &wrapping.user,
+                &timeout_ms,
+                workdir,
+            ]);
+            args.extend(env.iter().map(String::as_str));
+            args.push("--");
+        } else {
+            for pair in &env {
+                args.extend(["--env", pair]);
+            }
+            if let Some(workdir) = &step.workdir {
+                args.extend(["--workdir", workdir]);
+            }
+            args.push(container);
         }
-        if let Some(workdir) = &step.workdir {
-            args.extend(["--workdir", workdir]);
-        }
-        args.push(container);
         args.push(program);
         args.extend(rest.iter().map(String::as_str));
         // The log is a file the runtime's program writes straight into: no pipe to drain, so a
@@ -1171,19 +1223,13 @@ impl Runtime for CliRuntime {
         }
     }
 
-    /// Docker and Podman keep no exit code of an `exec` once the host's process that waited for
-    /// it is gone, and a restart of the container (every stop from outside) forgets its `exec`s,
-    /// so a step whose end the host did not see has none: every run in flight when the host
-    /// restarted is lost on them. Keeping each step's code in the machine, so a run can be settled
-    /// from it, needs a wrapper in the session image ([#3262](https://github.com/lushly-dev/afd/issues/3262)).
+    /// The codes the step wrapper kept ([`step`]).
     fn kept_exits(
         &self,
         container: &str,
-        _run: &str,
+        run: &str,
     ) -> Result<BTreeMap<String, i32>, RuntimeError> {
-        // The container must still be there to say so; nothing is read from it.
-        self.run(&["container", "inspect", "--format", "{{.Id}}", container])?;
-        Ok(BTreeMap::new())
+        self.read_kept(container, run)
     }
 
     /// An object the engine does not have is [`RuntimeError::is_missing`], as `container inspect`
@@ -1350,9 +1396,7 @@ impl Runtime for CliRuntime {
             .map(drop)
     }
 
-    /// `stat` of every directory on the path and of the file itself, none followed, then `cp` of
-    /// the file alone as a tar stream, whose one entry must be a regular file of the size `stat`
-    /// saw. `LC_ALL=C` keeps `stat`'s file types in English.
+    /// [`Self::copy_file_out`] (`src/runtime/copy.rs`).
     fn copy_out(
         &self,
         container: &str,
@@ -1361,83 +1405,7 @@ impl Runtime for CliRuntime {
         target: &Path,
         max_bytes: u64,
     ) -> Result<Copied, RuntimeError> {
-        let parts = path_prefixes(root, path);
-        let mut args: Vec<&str> = vec![
-            "exec",
-            "--env",
-            "LC_ALL=C",
-            "--env",
-            HOST_PATH,
-            container,
-            // By its path in the image, never through `PATH`: the image puts directories the
-            // machine's user owns (`~/.cargo/bin`, `~/.local/bin`) first, and a branch's code
-            // could have put a `stat` there.
-            STAT,
-            "--format=%F|%s",
-            "--",
-        ];
-        args.extend(parts.iter().map(String::as_str));
-        let (status, out, err) = self.capture(&args, self.timeout)?;
-        // `stat` exits 1 when a part is missing and still prints the parts before it; anything
-        // else that fails is the runtime's.
-        // uutils' `stat` (the session image's) names itself `stat:`, GNU's by the path it ran as.
-        let named = err.trim_start();
-        if !status.success()
-            && !named.starts_with("stat:")
-            && !named.starts_with(&format!("{STAT}:"))
-        {
-            return Err(self.failed(&args, status, &err));
-        }
-        let size = match judge_path(&out, parts.len()) {
-            Ok(size) => size,
-            Err((reason, bytes)) => return Ok(Copied::Omitted { reason, bytes }),
-        };
-        if size > max_bytes {
-            return Ok(Copied::Omitted {
-                reason: Omission::TooLarge,
-                bytes: Some(size),
-            });
-        }
-        let from = format!("{container}:{}", parts.last().map_or("", String::as_str));
-        let mut child = self
-            .command(&["cp", &from, "-"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|error| {
-                RuntimeError::new(format!("cannot start `{}`: {error}", self.program))
-            })?;
-        // The stream is read on a thread, so one deadline covers the reading and the exit: at the
-        // deadline `wait` kills the program, which ends the stream.
-        let stream = child.stdout.take();
-        let into = target.to_path_buf();
-        let reading = std::thread::spawn(move || {
-            stream
-                .ok_or_else(|| RuntimeError::new("the copy gave no output"))
-                .and_then(|stream| untar_one(stream, &into, size))
-        });
-        let status = wait(&mut child, self.timeout.max(COPY_TIMEOUT));
-        let copied = reading
-            .join()
-            .unwrap_or_else(|_| Err(RuntimeError::new("the copy's reader failed")));
-        let finished = match status {
-            Ok(Some(status)) if status.success() => Ok(()),
-            Ok(Some(status)) => Err(RuntimeError::new(format!(
-                "`{} cp` exited with {status}",
-                self.program
-            ))),
-            _ => Err(RuntimeError::new(format!(
-                "`{} cp` did not finish",
-                self.program
-            ))),
-        };
-        match (copied, finished) {
-            (Ok(copied), Ok(())) => Ok(copied),
-            (Err(error), _) | (Ok(_), Err(error)) => {
-                let _ = std::fs::remove_file(target);
-                Err(error)
-            }
-        }
+        self.copy_file_out(container, root, path, target, max_bytes)
     }
 }
 
@@ -1487,13 +1455,13 @@ fn mebibytes(gb: f64) -> u64 {
     mib
 }
 
-/// Read at most [`MAX_OUTPUT_BYTES`] of `pipe`, lossily as UTF-8.
-fn read_bounded(pipe: Option<&mut impl Read>) -> String {
+/// Read at most [`MAX_OUTPUT_BYTES`] of a pipe, as bytes.
+fn read_bounded_bytes(pipe: Option<&mut impl Read>) -> Vec<u8> {
     let mut bytes = Vec::new();
     if let Some(pipe) = pipe {
         let _ = pipe.take(MAX_OUTPUT_BYTES).read_to_end(&mut bytes);
     }
-    String::from_utf8_lossy(&bytes).into_owned()
+    bytes
 }
 
 #[cfg(test)]

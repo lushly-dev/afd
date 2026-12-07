@@ -60,7 +60,7 @@ itself as `loam-os` (Umbel D206), and the host is exempt from Umbel's principle 
   `CliRuntime` drives the Docker or Podman command line with each value as an argument of its
   own, never through a shell, and is tested against stand-in scripts. That holds for a program;
   a `runtime.command` that is a Windows batch file runs under `cmd.exe`, which Rust escapes the
-  arguments for. A machine's container gets no network ([Network](#network)), no capabilities, no new privileges, no
+  arguments for. A machine's container gets no network ([Network](#network)), no capabilities (on Docker with an image that has the step wrapper, only `SETUID` and `SETGID`, [Restart](#restart-and-a-journal-that-is-down)), no new privileges, no
   core files, an init process that reaps orphans and 2 GB of shared memory for Chromium, and is
   never pulled: its image must be on the runtime already. Its idle first process is
   `/usr/bin/sleep` by its path, since a restart (every stop from outside) starts it again and the
@@ -106,7 +106,7 @@ privilege) is a `VALIDATION_ERROR`, and every refusal carries a suggestion.
   `DISK_UNMEASURED` warning. A repeat is answered before any measure, and `machine-destroy` never
   takes one: its `freedGb` comes from the last measure, `null` with none.
 - The container is made idle with the image by digest, the size's processors and memory, no
-  network, no capabilities and no new privileges, as `CliRuntime` always makes one, under the
+  network, no capabilities but the step wrapper's two (Docker, an image that has it) and no new privileges, as `CliRuntime` always makes one, under the
   operator's `machine.user` (the image's own when unset), with the volumes at the operator's
   `machine.mounts` paths (`/loam/work`, `/loam/build` and `/loam/downloads` by default, which
   the session image makes, owned by `agent`, so a new volume mounted there is the user's). `work` and `build` are the machine's own. `downloads`, the package
@@ -832,6 +832,40 @@ cannot be written (M1 step 7, `src/recover.rs`; the proposal's
   awaits that first rebuild (or its refusal for want of the runtime) before it takes a call, so
   no caller reads a run the restart left `running` that the rebuild would settle. A rebuild clears
   only the requests made before it began: a run let go while it ran asks for another.
+- **Where the kept codes come from** ([#3262](https://github.com/lushly-dev/afd/issues/3262)).
+  Docker and Podman keep no exit code of an `exec` once the host's process that waited for it is
+  gone, so the session image carries a step wrapper, `image/step.mjs` at
+  `/usr/local/lib/loam-os/step.mjs`. On Docker the host starts each step through it with
+  `exec --workdir / --user 0:0`, passing the step's environment, timeout and working directory
+  as its arguments, never as the `exec`'s, whose environment and directory are root's Node's (a
+  caller's `NODE_OPTIONS`, or a file the branch put in its checkout, would otherwise reach it). It
+  runs the step's argument list as the machine's user with no supplementary groups, through a
+  fixed `/bin/sh` line that changes into that directory as that user (root, holding only two
+  capabilities, cannot enter the 0750 home `useradd` makes) and replaces itself with the program,
+  so no step text is shell text. When the step exits with a code at least 10 s before its timeout
+  (the wrapper's clock starts a little after the host's), it appends
+  `<label>\t<code>` to `/var/lib/loam-os/exits/<run>`, a directory only root can use, in the
+  container's own layer: a stop from outside and an engine restart keep it, and replacing the
+  container removes it. `kept_exits` reads that file with `cp <container>:<file> -`, as bytes,
+  which a stopped container answers too; a missing file kept nothing. The step runs as a user that
+  is not root, under `no-new-privileges` and with no effective capability, so it can neither write
+  a code for itself or a later step, kill the wrapper nor become root (`real_kept_exits` tries
+  each on Docker). Switching users is why such a machine keeps `SETUID` and `SETGID`, which Docker
+  leaves in the bounding set alone for a user that is not root; the host adds them only when the
+  image carries the label `dev.lushly.loam-os.step-exits`. The wrapper refuses a root user in any
+  spelling (125), since a root step could write its own code. No code is kept for a step killed by
+  a signal, stopped at its timeout, or that ended in its timeout's last 10 s or past it while the
+  host was away, so a restart never settles such a step as passed. The host uses the wrapper only in a container
+  whose inspection shows the label, both capabilities and a user that is not root, so a machine
+  made from an older image, or by an older host, runs its steps as before and keeps none. Podman
+  is left out: it gives a capability added with `--cap-add` to a container's user that is not
+  root, so on Podman a machine gets none and keeps no codes ([#4468](https://github.com/lushly-dev/afd/issues/4468)). The host goes by
+  the configured `runtime.kind`: a `docker` command that is really Podman's (`podman-docker`) must
+  be configured as `podman`. The wrapper is one more process in
+  `processCount` and in `machine-inspect`'s listing while a step runs, and that listing shows the
+  step's environment among its arguments. A step still running when the host restarted is not
+  taken up again ([#4464](https://github.com/lushly-dev/afd/issues/4464)): it is stopped, and its
+  run is lost unless every step of it had ended.
 - **What it settles.** Once the runtime answers, each run in flight that no supervisor of this
   host holds is settled. From the exit codes the runtime kept of every step its record names, it
   is marked `recovered: true`: `failed` at the first step that exited non-zero (the branch's

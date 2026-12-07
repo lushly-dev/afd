@@ -160,6 +160,24 @@ pub(crate) fn untar_one(
     })
 }
 
+/// The one regular file of a small tar stream held in memory, as `cp <container>:<file> -`
+/// answers it: extended headers (`x`, `g`) before it are skipped, and anything else is `None`.
+pub(crate) fn untar_small(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut at = 0;
+    loop {
+        let header = bytes.get(at..at + 512)?;
+        let length = usize::try_from(tar_number(&header[124..136])?).ok()?;
+        at += 512;
+        match header[156] {
+            b'x' | b'g' => at += length.div_ceil(512) * 512,
+            b'0' | 0 if header.iter().any(|b| *b != 0) => {
+                return bytes.get(at..at + length).map(<[u8]>::to_vec);
+            }
+            _ => return None,
+        }
+    }
+}
+
 /// A tar header's numeric field: octal, or base-256 when its first byte has the high bit set.
 fn tar_number(field: &[u8]) -> Option<u64> {
     if let Some((first, rest)) = field.split_first()

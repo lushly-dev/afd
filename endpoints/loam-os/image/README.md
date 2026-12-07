@@ -37,14 +37,20 @@ whose Chromium build may differ from the npm one above; install it from `endpoin
 
 ## What the host adds to it
 
-Two things for M1 step 6 ([#2918](https://github.com/lushly-dev/afd/issues/2918)), in the
-container file's last section, owned by root:
+Three things, in the container file's last section, owned by root:
 
-- **The relay**, [`relay.mjs`](relay.mjs) at `/usr/local/lib/loam-os/relay.mjs`. A machine has no
+- **The relay** (M1 step 6, [#2918](https://github.com/lushly-dev/afd/issues/2918)), [`relay.mjs`](relay.mjs) at `/usr/local/lib/loam-os/relay.mjs`. A machine has no
   network of its own; for each step the host starts this script through the runtime's `exec`, as
   `nobody`, and it carries the step's connections to the host's proxy over its standard input and
   output. It uses only Node's own modules. How it works and why a step cannot get around it is in
   the [unit's README](../README.md#network). The build checks its syntax with the image's Node.
+- **The step wrapper**, [`step.mjs`](step.mjs) at `/usr/local/lib/loam-os/step.mjs`, with
+  `/var/lib/loam-os/exits` (root's, mode 0700) and the label `dev.lushly.loam-os.step-exits="1"`
+  ([#3262](https://github.com/lushly-dev/afd/issues/3262)). On Docker the host starts each step
+  through it as root; it runs the step as the machine's user and keeps the step's exit code where
+  the step cannot write, so a host that restarted can settle a run from it. The host uses it, and
+  gives the machine the `SETUID` and `SETGID` it needs, only for an image with the label. The [unit's README](../README.md#restart-and-a-journal-that-is-down) says
+  how, and the build checks its syntax with the image's Node.
 - **The C++ build's dependencies**, the two files `packages/cpp/cmake/AfdDependencies.cmake` pins
   (`json.tar.xz` and `doctest.h`), in `/opt/afd-dependencies` with `AFD_DEPENDENCY_CACHE` pointing
   there, as CI's `.github/actions/cpp-dependencies` does. CMake's `FetchContent` then reads them

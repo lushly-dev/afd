@@ -1224,6 +1224,7 @@ fn run_metered(job: &Job, supervision: &Supervision, meter: &mut Meter, observed
         env.extend(added.clone());
         observed.steps[index]["hostEnv"] = json!(added);
         let spec = StepSpec {
+            run: job.run.id.clone(),
             label: step.label.clone(),
             args: step.args.clone(),
             env,

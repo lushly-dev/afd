@@ -723,3 +723,107 @@ min_free_disk_gb = 50
     drop(dir);
     assert_eq!(run["state"], "passed", "{run:#}");
 }
+
+/// The step wrapper on a real runtime (#3262): a step's code is kept in the machine and read
+/// back after a stop from outside and while the container is stopped, and a step's own attempts
+/// to write a code, for itself or for a later step, fail. Run it by hand where Docker answers,
+/// naming an image that carries the wrapper (the session image, or a small one with its last
+/// section):
+///
+/// ```sh
+/// LOAM_OS_TRIAL_IMAGE=loam-os-session@sha256:<hex> cargo test --test it real_kept_exits -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "needs a real container runtime and LOAM_OS_TRIAL_IMAGE with the step wrapper"]
+fn real_kept_exits() {
+    use loam_os_host::runtime::{
+        CliRuntime, ContainerSpec, NODE, Runtime, STEP_EXITS, StepSpec, stop_container,
+    };
+    use std::collections::BTreeMap;
+    use std::time::Duration;
+
+    let image =
+        std::env::var("LOAM_OS_TRIAL_IMAGE").expect("LOAM_OS_TRIAL_IMAGE=<name>@sha256:<hex>");
+    let runtime = CliRuntime::new("docker", "docker", Duration::from_secs(60));
+    let host = "h-0000000000003262";
+    let name = format!("loam-os-kept-{}", std::process::id());
+    runtime
+        .create_container(&ContainerSpec {
+            name: name.clone(),
+            machine: "m-3262".to_owned(),
+            host: host.to_owned(),
+            image,
+            cpus: 1.0,
+            memory_gb: 1.0,
+            mounts: Vec::new(),
+            user: None,
+            made_by: None,
+        })
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("steps.log");
+    let step = |label: &str, line: &str| StepSpec {
+        run: "r-3262".to_owned(),
+        label: label.to_owned(),
+        args: vec!["sh".to_owned(), "-c".to_owned(), line.to_owned()],
+        env: BTreeMap::from([("NODE_OPTIONS".to_owned(), "--require=/nope.cjs".to_owned())]),
+        workdir: None,
+        timeout: Duration::from_secs(60),
+    };
+    let exits = format!("{STEP_EXITS}/r-3262");
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // The step runs as the image's user, not root, with its own variables.
+        let exit = runtime
+            .run_step(
+                &name,
+                &step(
+                    "whoami",
+                    "test \"$(id -u)\" != 0 && test \"$NODE_OPTIONS\" = --require=/nope.cjs",
+                ),
+                &log,
+            )
+            .unwrap();
+        assert_eq!(
+            exit.code,
+            Some(0),
+            "{}",
+            std::fs::read_to_string(&log).unwrap()
+        );
+        // A step holds no capability, and tries to write its own pass and a later step's, to
+        // kill the wrapper (its parent, root's) and to become root, then fails.
+        let forge = format!(
+            "grep -q '^CapEff:[[:space:]]*0000000000000000$' /proc/self/status && echo no-capabilities; \
+             printf 'forge\\t0\\nlater\\t0\\n' >> {exits} && echo forged; \
+             printf 'later\\t0\\n' > {exits}.later && mv {exits}.later {exits}; ls {STEP_EXITS}; \
+             kill -9 $PPID || echo kill-refused; \
+             {NODE} -e 'process.setuid(0)' || echo setuid-refused; exit 3"
+        );
+        let exit = runtime
+            .run_step(&name, &step("forge", &forge), &log)
+            .unwrap();
+        assert_eq!(exit.code, Some(3));
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(text.contains("Permission denied"), "{text}");
+        assert!(!text.contains("forged"), "{text}");
+        for refused in ["no-capabilities", "kill-refused", "setuid-refused"] {
+            assert!(text.contains(refused), "{refused}: {text}");
+        }
+        let expected = BTreeMap::from([("forge".to_owned(), 3), ("whoami".to_owned(), 0)]);
+        assert_eq!(runtime.kept_exits(&name, "r-3262").unwrap(), expected);
+        assert!(runtime.kept_exits(&name, "r-other").unwrap().is_empty());
+        // A stop from outside keeps them, and a stopped container answers them too.
+        stop_container(&runtime, &name, host).unwrap();
+        assert_eq!(runtime.kept_exits(&name, "r-3262").unwrap(), expected);
+        let stopped = Command::new("docker")
+            .args(["stop", "-t", "0", &name])
+            .status()
+            .unwrap();
+        assert!(stopped.success());
+        assert!(!runtime.running(&name).unwrap());
+        assert_eq!(runtime.kept_exits(&name, "r-3262").unwrap(), expected);
+    }));
+    let _ = runtime.remove_container(&name, host);
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
+}
