@@ -4,6 +4,7 @@ import { type AddressInfo, createServer as createNetServer } from 'node:net';
 import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import config from '../vitest.config.js';
 import {
 	bindFreeDevPort,
 	claimDataDirectory,
@@ -23,7 +24,9 @@ import {
 import { HostError } from './errors.js';
 import { createHostServer } from './internal.js';
 import { resolveSecrets } from './secrets.js';
+import { bandPortAfter, DEV_PORT_BANDS, devPortBand, WORKER_PORT_BAND } from './test-setup.js';
 import { expectMode, loosen, serverConfig, temporaryDirectory } from './test-support.js';
+import { devPortPickForTests } from './testing-only.js';
 
 /** Whether this host has an IPv6 loopback to hold a port on: the `[::1]` cases need one (#3828). */
 const V6 = Object.values(networkInterfaces())
@@ -210,7 +213,7 @@ describe("the development profile's files (5.1)", () => {
 			let picks = 0;
 			const port = await bindFreeDevPort(shell, {
 				localhost: true,
-				pick: () => (picks++ === 0 ? held : DEV_PORT_MIN + picks),
+				pick: () => (picks++ === 0 ? held : bandPortAfter(WORKER_PORT_BAND.low, picks)),
 			});
 			expect(port).not.toBe(held);
 			expect(await localhostV6Taken(port)).toBe(false);
@@ -239,12 +242,7 @@ describe("the development profile's files (5.1)", () => {
 			// Skips an occupied candidate port and binds the next free one.
 			let picks = 0;
 			const portB = await bindFreeDevPort(second, {
-				pick: () => {
-					const step = picks++;
-					return step === 0
-						? portA
-						: DEV_PORT_MIN + ((portA - DEV_PORT_MIN + step) % (DEV_PORT_MAX - DEV_PORT_MIN + 1));
-				},
+				pick: () => bandPortAfter(portA, picks++),
 			});
 			expect(portB).toBeGreaterThanOrEqual(DEV_PORT_MIN);
 			expect(portB).toBeLessThanOrEqual(DEV_PORT_MAX);
@@ -261,6 +259,29 @@ describe("the development profile's files (5.1)", () => {
 				)
 			);
 		}
+	});
+
+	it("draws a new dev port from this worker's own band of the range, so no other worker takes a recorded one (#4491)", () => {
+		const pick = devPortPickForTests();
+		expect(pick).toBeDefined();
+		const drawn = Array.from({ length: 500 }, () => pick?.() ?? 0);
+		const low = Math.min(...drawn);
+		const high = Math.max(...drawn);
+		expect(low).toBeGreaterThanOrEqual(DEV_PORT_MIN);
+		expect(high).toBeLessThanOrEqual(DEV_PORT_MAX);
+		expect(low).toBeGreaterThanOrEqual(WORKER_PORT_BAND.low);
+		expect(high).toBeLessThan(WORKER_PORT_BAND.high);
+	});
+
+	it('gives every worker the configuration allows a band of its own, and refuses one more (#4491)', () => {
+		const bands = Array.from({ length: DEV_PORT_BANDS }, (_, index) => devPortBand(index + 1));
+		for (const [index, band] of bands.entries()) {
+			expect(band.low).toBeGreaterThanOrEqual(DEV_PORT_MIN);
+			expect(band.high - 1).toBeLessThanOrEqual(DEV_PORT_MAX);
+			if (index > 0) expect(band.low).toBeGreaterThanOrEqual(bands[index - 1]?.high ?? 0);
+		}
+		expect(() => devPortBand(DEV_PORT_BANDS + 1)).toThrow(/no port band/);
+		expect(config.test?.maxWorkers).toBe(DEV_PORT_BANDS);
 	});
 
 	it.each([

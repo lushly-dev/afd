@@ -1,0 +1,10 @@
+---
+"lushly-botcore": patch
+---
+
+### Fixed
+
+- **`gate-outcome-collect` takes a pull request run's base from what the run tested** (#4470). The run API's `pull_requests[0].base.sha` is the base branch's tip when the run is fetched, so two runs fetched together read `base: same` whatever they tested. A run line now keeps `tested_base`, the merge commit's first parent that `actions/checkout` prints (`HEAD is now at <merge> Merge <head> into <base>`), read from any of the run's job logs the collector or the pairing step reads. A `pull_request` pair's `base` fact compares those, and is `unknown` when one was not read, never `same`. `merge_group` runs keep the base their queue branch names.
+- **A failure is not `superseded` while a later run of its workflow on its pull request is still to be read** (#4471). A passing run that was listed but whose jobs were never read left the failure's streak open, and a closed pull request then made it `superseded`. The failure is now held, with no pair line, while such a run is in the collection's window; once it leaves the window unread, the failure is labelled as before.
+- **Failed jobs' test names and runner images are read** (#4472). A collection read the failed jobs' logs only after every passed attempt's jobs in the window, which no collection's request limit reached, so almost no CI pair had test names or `context: same`. The logs are now read between the attempts that did not pass and those that did. A failed job's log GitHub would not give (`unreadable`, as gh before `--allow-escape-sequences` left them) is asked for again six hours later, each later wait twice the one before; a log GitHub no longer has is not.
+- **What existing records get.** A run whose job logs were read before this release has no `tested_base` until a log of it is read again (a `--rebuild` reads them), so its `pull_request` pairs read `base: unknown` once they are recomputed. Pairs are now made by rules version 2, which outrank those an older collector writes for the same failure.

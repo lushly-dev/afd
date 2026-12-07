@@ -47,6 +47,7 @@ from botcore.commands.gate_outcome.pairs_schema import (
     dedupe_pairs,
     extract_ci_failing_tests,
     extract_runner_image_digest,
+    extract_tested_base,
     is_kept_test_name,
     job_id_for_place,
     local_context_state,
@@ -92,6 +93,7 @@ __all__ = [
     "dedupe_pairs",
     "extract_ci_failing_tests",
     "extract_runner_image_digest",
+    "extract_tested_base",
     "is_kept_test_name",
     "pair_id",
     "pair_rank",
@@ -128,6 +130,9 @@ class _Obs:
     clean: bool = True
     cwd: str | None = None
     tests_failed: list[str] = field(default_factory=list)
+    # The base GitHub gave the run (CI): the base branch's tip when it was fetched. Not the base
+    # it tested (#4470), but a three-dot compare from it still finds the branch's own changes
+    diff_base: str | None = None
 
 
 @dataclass
@@ -191,6 +196,9 @@ def _ci_observations(record: Record, known: Known | None) -> list[_Obs]:  # noqa
                 if isinstance(images, list) and idx_j < len(images):
                     image_by_job[entry[0]] = images[idx_j]
         runners = steps.get("runners") if isinstance(steps.get("runners"), list) else None
+        # A pull request run's base is the one its checkout printed: the run API gives the base
+        # branch's tip when asked, not the base the run tested (#4470)
+        run_base = run.get("tested_base") if run["event"] == "pull_request" else run.get("base")
 
         for place, (job_name, step_names) in enumerate(shape["jobs"]):
             job = known.job(wf_file, job_name) if known and not known.error else None
@@ -233,7 +241,8 @@ def _ci_observations(record: Record, known: Known | None) -> list[_Obs]:  # noqa
                         at_iso=at_iso,
                         end=end,
                         head=run.get("head"),
-                        base=run.get("base"),
+                        base=run_base,
+                        diff_base=run.get("base"),
                         tree=None,
                         context=runner,
                         image_digest=job_image,
@@ -326,7 +335,7 @@ def _make_resolved_pair(  # noqa: C901, PLR0912, PLR0913 - structured pair build
         gh if first.source == "ci" else None,
         failed_ref,
         passed_ref,
-        later.base or first.base,
+        later.base or first.base or later.diff_base or first.diff_base,
         first.workflow,
         known,
         streak.tests_failed,
@@ -335,6 +344,7 @@ def _make_resolved_pair(  # noqa: C901, PLR0912, PLR0913 - structured pair build
     )
 
     later_image = later.image_digest
+    later_base = later.base
     ci_pass_outcome: str | None = None
     if (
         first.source == "ci"
@@ -342,12 +352,17 @@ def _make_resolved_pair(  # noqa: C901, PLR0912, PLR0913 - structured pair build
         and log_reader is not None
         and later.job_id is not None
     ):
-        need_log = bool(streak.tests_failed) or (
-            first.image_digest is not None and later_image is None
+        need_log = (
+            bool(streak.tests_failed)
+            or (first.image_digest is not None and later_image is None)
+            or (first.where == "pull_request" and first.base is not None and later.base is None)
         )
         if need_log:
+            # the collection keeps a pull request run's tested base from the log it reads
             pass_log, _err = log_reader(later.job_id)
             if pass_log is not None:
+                if later_base is None and first.where == "pull_request":
+                    later_base = extract_tested_base(pass_log, later.head)
                 if later_image is None:
                     later_image = extract_runner_image_digest(pass_log)
                 if streak.tests_failed:
@@ -364,7 +379,7 @@ def _make_resolved_pair(  # noqa: C901, PLR0912, PLR0913 - structured pair build
         "new_tests": diff.new_tests,
         "dependencies": diff.dependencies,
         "other": diff.other,
-        "base": base_state(first.base, later.base),
+        "base": base_state(first.base, later_base),
         "context": ctx_state,
     }
 
@@ -579,6 +594,15 @@ def _pair_already_current(  # noqa: PLR0911, PLR0913 - freshness check
         return False
     if held_facts.get("base") != base_state(streak.first.base, later.base):
         return False
+    if (
+        held_facts.get("base") == "unknown"
+        and streak.first.where == "pull_request"
+        and streak.first.base is not None
+        and later.base is None
+        and later.job_id is not None
+        and (last_checked is None or now - last_checked >= DIFF_RETRY_AFTER)
+    ):
+        return False  # the passing run's log may give the base it tested (#4470)
     if held["diff_status"] == "unavailable":
         if (
             root is not None
@@ -626,6 +650,7 @@ def _finalize_open_ci_streak(  # noqa: PLR0913 - finalize one open CI streak
     rebuild: bool,
     ci_rebuild: Rebuild | None = None,
     log_reader=None,  # noqa: ANN001
+    unread: dict[tuple[str, str, int], list[tuple[datetime, int, int]]] | None = None,
 ) -> dict | None:
     first = streak.first
     ident = pair_id("ci", first.check, first.where, f"{first.run_id}:{first.attempt}")
@@ -669,6 +694,8 @@ def _finalize_open_ci_streak(  # noqa: PLR0913 - finalize one open CI streak
         pair_retries=pair_retries,
     ):
         return None
+    if pr is not None and _later_unread(streak, pr, unread):
+        return None  # its pass may be in the run still to read: neither superseded nor unresolved
     if pr is not None and _pr_is_closed(
         pr, record, gh, pr_cache, pr_states, now, at, rebuild=rebuild, ci_rebuild=ci_rebuild
     ):
@@ -676,6 +703,56 @@ def _finalize_open_ci_streak(  # noqa: PLR0913 - finalize one open CI streak
     if now - streak.last.at >= UNRESOLVED_AFTER:
         return _make_unpaired_line(streak, "unresolved", root=root, at=at)
     return None
+
+
+def _unread_runs(
+    record: Record, window_start: datetime | None
+) -> dict[tuple[str, str, int], list[tuple[datetime, int, int]]]:
+    """Each completed pull request or queue run whose jobs are not on record, as (began, run,
+    attempt), by (workflow file, event, pull request): a check's failure is not `superseded`
+    while a later run of its workflow on that pull request is still to be read (#4471). Only a
+    run created in the collection's window counts: one that left it unread is never read, and
+    holding a failure behind it would keep the failure from any label for good. A steps line
+    with no shape (GitHub no longer gave the jobs) says nothing of the run's checks either."""
+    run_pr: dict[int, int] = {
+        run["run"]: run["pr"] for run in record.runs.values() if run.get("pr") is not None
+    }
+    unread: dict[tuple[str, str, int], list[tuple[datetime, int, int]]] = {}
+    for run in record.runs.values():
+        if run.get("status") != "completed" or run.get("conclusion") in (
+            "action_required", "skipped"  # they run no step
+        ):  # fmt: skip
+            continue
+        pr = run.get("pr") if run.get("pr") is not None else run_pr.get(run["run"])
+        steps = record.steps.get(f"steps:{run['run']}:{run['attempt']}")
+        created = parse_time(run.get("created"))
+        if (
+            pr is None
+            or (steps is not None and steps.get("shape"))
+            or created is None
+            or (window_start is not None and created < window_start)
+        ):
+            continue
+        moment = parse_time(run.get("started") or run.get("created"))
+        if moment is not None:
+            key = (_wf_file(run["workflow"]), run["event"], pr)
+            unread.setdefault(key, []).append((moment, run["run"], run["attempt"]))
+    return unread
+
+
+def _later_unread(
+    streak: _Streak,
+    pr: int,
+    unread: dict[tuple[str, str, int], list[tuple[datetime, int, int]]] | None,
+) -> bool:
+    """Whether a run still to be read follows the streak's first failure, in the order the
+    observations are taken in, so it may hold the pass that ends it."""
+    if unread is None:
+        return False
+    first = streak.first
+    after = (first.at, int(first.run_id), first.attempt or 0)
+    key = (first.workflow, first.where, pr)
+    return any(item > after for item in unread.get(key, ()))
 
 
 def _group_days(items: list[_Obs]) -> set[str]:
@@ -702,8 +779,10 @@ def build_ci_pairs(  # noqa: C901, PLR0912, PLR0913 - CI streak pairing entry po
     pair_retries: dict[str, str] | None = None,
     log_reader=None,  # noqa: ANN001
     progress: dict[str, object] | None = None,
+    window_start: datetime | None = None,
 ) -> list[dict]:
-    """Build finalized CI `pair` lines from the record, newest groups first."""
+    """Build finalized CI `pair` lines from the record, newest groups first. `window_start` is
+    the collection's: a run created before it is not read again."""
     grouped: dict[tuple, list[_Obs]] = {}
     for obs in _ci_observations(record, known):
         key: tuple = (
@@ -720,6 +799,7 @@ def build_ci_pairs(  # noqa: C901, PLR0912, PLR0913 - CI streak pairing entry po
     )
     compare_cache: dict[tuple[str, str], dict | None] = {}
     pr_cache: dict[int, bool | None] = {}
+    unread = _unread_runs(record, window_start)
     made: list[dict] = out if out is not None else []
     done = 0
     if progress is not None:
@@ -791,6 +871,7 @@ def build_ci_pairs(  # noqa: C901, PLR0912, PLR0913 - CI streak pairing entry po
                     rebuild=rebuild,
                     ci_rebuild=ci_rebuild,
                     log_reader=log_reader,
+                    unread=unread,
                 )
                 if line is not None:
                     made.append(line)
@@ -981,6 +1062,7 @@ def collect_pairs(  # noqa: C901 - pair collection orchestration
                 pair_retries=pair_retries,
                 log_reader=collection.get_job_log,
                 progress=progress,
+                window_start=collection.start,
             )
         except Stop as exc:
             stop_kind = exc.why

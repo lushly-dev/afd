@@ -1,6 +1,7 @@
+import { randomInt } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:net';
+import { createServer, type Server } from 'node:net';
 import { networkInterfaces } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +17,7 @@ import {
 } from './dev-files.js';
 import type { HostError } from './errors.js';
 import { createHostServer } from './internal.js';
+import { bandPortAfter, WORKER_PORT_BAND } from './test-setup.js';
 import {
 	deploymentFile,
 	expectMode,
@@ -24,6 +26,7 @@ import {
 	raw,
 	temporaryDirectory,
 } from './test-support.js';
+import { devPortPickForTests } from './testing-only.js';
 
 const HTML = 'text/html';
 const running: DevProfile[] = [];
@@ -39,6 +42,44 @@ const V6 = Object.values(networkInterfaces())
 /** On a host with no IPv6 loopback, the `[::1]` cases hold what is left of #3828: nothing there is taken. */
 async function noLoopbackV6(): Promise<void> {
 	expect(await localhostV6Taken(DEV_PORT_MIN)).toBe(false);
+}
+
+/** Listens on `host:port`, resolving whether it could: false when the port is taken there. */
+function listenOn(server: Server, host: string, port: number, ipv6Only = false): Promise<boolean> {
+	return new Promise((done, fail) => {
+		const failed = (cause: NodeJS.ErrnoException) => {
+			if (cause.code === 'EADDRINUSE' || cause.code === 'EACCES') done(false);
+			else fail(cause);
+		};
+		server.once('error', failed);
+		server.listen({ host, port, ipv6Only }, () => {
+			server.off('error', failed);
+			done(true);
+		});
+	});
+}
+
+const closed = (server: Server) => new Promise<void>((done) => server.close(() => done()));
+
+/**
+ * A server holding a port on `[::1]` alone, which is free on `127.0.0.1` when it returns. The port is drawn from the
+ * development band, below the ephemeral range where this process's client sockets take theirs: a port the system
+ * picks on `[::1]` could be held on `127.0.0.1` already, and `dev` then names that address, not `[::1]` (#4410).
+ */
+async function holdOnV6Only(): Promise<{ blocker: Server; port: number }> {
+	const pick =
+		devPortPickForTests() ?? (() => randomInt(WORKER_PORT_BAND.low, WORKER_PORT_BAND.high));
+	for (let attempt = 0; attempt < 64; attempt++) {
+		const port = pick();
+		const blocker = createServer();
+		if (!(await listenOn(blocker, '::1', port, true))) continue;
+		const probe = createServer();
+		const free = await listenOn(probe, '127.0.0.1', port);
+		if (free) await closed(probe);
+		if (free) return { blocker, port };
+		await closed(blocker);
+	}
+	throw new Error('No development port was free on 127.0.0.1 and [::1] both.');
 }
 
 async function setup(body = '') {
@@ -219,11 +260,7 @@ describe('the development profile, in 5.1 order', () => {
 	it('refuses a --port held on [::1] by another process, naming --port (#3828)', async () => {
 		if (!V6) return noLoopbackV6();
 		const { deployment, dist } = await setup();
-		const blocker = createServer();
-		await new Promise<void>((done) =>
-			blocker.listen({ host: '::1', port: 0, ipv6Only: true }, done)
-		);
-		const taken = (blocker.address() as { port: number }).port;
+		const { blocker, port: taken } = await holdOnV6Only();
 		try {
 			const refused = (await dev({ deployment, dist, port: taken }).catch(
 				(cause) => cause
@@ -325,17 +362,12 @@ describe('the development profile, in 5.1 order', () => {
 	it('skips an excluded shell port when picking a sandbox port so bootstrap cannot assign the same port twice', async () => {
 		const server = createHostServer();
 		try {
-			const excludedPort = DEV_PORT_MIN + 7;
+			// Candidates from this worker's own band, so no other worker's recorded port is taken (#4491).
+			const excludedPort = WORKER_PORT_BAND.low + 7;
 			let picks = 0;
 			const bound = await bindFreeDevPort(server, {
 				exclude: new Set([excludedPort]),
-				pick: () => {
-					const step = picks++;
-					return step === 0
-						? excludedPort
-						: DEV_PORT_MIN +
-								((excludedPort - DEV_PORT_MIN + step) % (DEV_PORT_MAX - DEV_PORT_MIN + 1));
-				},
+				pick: () => bandPortAfter(excludedPort, picks++),
 			});
 			expect(bound).toBeGreaterThanOrEqual(DEV_PORT_MIN);
 			expect(bound).toBeLessThanOrEqual(DEV_PORT_MAX);

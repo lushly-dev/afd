@@ -18,7 +18,9 @@ from botcore.commands.gate_outcome.pairs_diff import (
 from botcore.commands.gate_outcome.record import parse_time, path_ok
 from botcore.failures import failing_tests
 
-PAIR_RULES = 1
+# 2: a pull request run's base is the one it tested (#4470), so a pair by these rules outranks
+# one an older collector wrote with the base branch's tip
+PAIR_RULES = 2
 TEST_LOG_STATUS = ("read", "none", "log-gone", "unreadable")
 UNREADABLE_REASONS = ("log-gone", "unreadable")
 DIFF_STATUS = ("same", "read", "unavailable", "none")
@@ -36,6 +38,10 @@ _HEX40 = re.compile(r"[0-9a-f]{40}")
 _HEX40_64 = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _DIGEST24 = re.compile(r"[0-9a-f]{24}")
+# What `actions/checkout` prints after checking out a pull request's merge commit
+_CHECKED_OUT_MERGE = re.compile(
+    r"HEAD is now at [0-9a-f]+ Merge ([0-9a-f]{40}) into ([0-9a-f]{40})"
+)
 _CHECK_MAX = 3 * 300 + 2 * 4000
 _NAME_MAX = 300
 
@@ -193,6 +199,23 @@ def extract_runner_image_digest(log_text: str) -> str | None:
         )
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
     return None
+
+
+def extract_tested_base(log_text: str, head: str | None) -> str | None:
+    """The base a pull request run tested: the first parent of the merge commit its checkout
+    printed (`HEAD is now at <merge> Merge <head> into <base>`), for the run's own head only.
+    None when no checkout of that head is in the log, or two of it name different bases
+    (lushly-dev/afd#4470)."""
+    if not head:
+        return None
+    found: set[str] = set()
+    for raw in log_text.splitlines():
+        if "HEAD is now at" not in raw:
+            continue
+        match = _CHECKED_OUT_MERGE.search(_ANSI.sub("", raw))
+        if match is not None and match.group(1) == head:
+            found.add(match.group(2))
+    return found.pop() if len(found) == 1 else None
 
 
 def check_tests_in_passing_log(log_text: str, tests_failed: list[str]) -> str:  # noqa: C901, PLR0912

@@ -251,6 +251,8 @@ def _seed_run_lines(  # noqa: PLR0913 - compact pre-seeded record line builder
             "created": iso(created),
             "started": iso(created),
             "updated": iso(created + timedelta(seconds=total_sec)),
+            # a pull request run's tested base, read from its checkout (#4470)
+            **({"tested_base": base} if event == "pull_request" and base else {}),
         }
     )
     ordered = sorted(job_specs, key=lambda spec: spec[0])

@@ -837,10 +837,10 @@ attributed, and what is known not to be seen.
 
 ## Limits
 
-- **A pull-request run's base is known only while its pull request is open.** GitHub drops a
-  pull-request run's link to its pull request once the pull request closes, so a run's base
-  is known for queue runs, from the group's branch, and for pull-request runs collected while
-  the pull request was open.
+- **A pull-request run's base is known only from its log.** GitHub gives a pull-request run's
+  base as the base branch's tip when the run is fetched, and drops it once the pull request
+  closes, so a pull-request run's tested base is read from its checkout in a job log the
+  collector reads (#4470). A queue run's base comes from the group's branch.
 - **A group's commands are those at the default branch's tip.** Where a group step passed
   and its summary was not read, each command the group has now is counted as passed with it,
   one added since included; a summary that was read says what ran.

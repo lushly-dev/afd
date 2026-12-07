@@ -50,3 +50,18 @@ export function hostedMcpOf(host: object): HostedMcp {
 	if (!held) throw new Error('The host mounts no MCP route: its deployment is `local`.');
 	return held;
 }
+
+let devPortPick: (() => number) | undefined;
+
+/**
+ * Where `bindFreeDevPort` draws a new development port from when its caller names none, set by this package's
+ * test setup to one band of the range per Vitest worker: a port `bootstrap --dev` records and frees is bound again by
+ * `dev` moments later, and a random draw from the whole range by another worker could take it between (#4491).
+ */
+export function setDevPortPick(pick: (() => number) | undefined): void {
+	devPortPick = pick;
+}
+
+export function devPortPickForTests(): (() => number) | undefined {
+	return devPortPick;
+}

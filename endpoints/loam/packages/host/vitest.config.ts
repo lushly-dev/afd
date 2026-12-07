@@ -4,6 +4,9 @@ export default defineConfig({
 	test: {
 		include: ['src/**/*.test.ts'],
 		environment: 'node',
+		// Each worker's own band of development ports (#4491): one band for each worker, `DEV_PORT_BANDS` of them.
+		setupFiles: ['src/test-setup.ts'],
+		maxWorkers: 32,
 		testTimeout: 60_000,
 		hookTimeout: 30_000,
 		coverage: {
@@ -15,6 +18,7 @@ export default defineConfig({
 				'src/**/*.d.ts',
 				'src/index.ts',
 				'src/test-support.ts',
+				'src/test-setup.ts',
 				// These run only in a child process of the built `dist`, so only end to end: the hosted suite
 				// (`web`'s `test:hosted`) runs them. Everything else of `startDevHost` is unit-tested in-process.
 				'src/testing/child-launcher.ts',

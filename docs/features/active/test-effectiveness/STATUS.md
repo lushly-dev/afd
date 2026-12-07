@@ -48,6 +48,24 @@ the decisions taken since.
 
 ## Findings
 
+### 2026-12-07: the audit's three causes found and fixed
+
+- Pair 13's missed join (#4471): in the shared record, its passing queue run (45554384912) has a
+  run line and no steps line. Collections read passed attempts' jobs last, oldest last, and it
+  left the window unread, so the failure's streak stayed open and the closed pull request made it
+  `superseded`. A failure is now held, with no line, while a later run of its workflow on its pull
+  request is in the window with its jobs unread.
+- #4472's second cause: the three machines' records held 16 `tests` lines in all and none
+  `unreadable`. The collector read failed jobs' logs only after every passed attempt's jobs, and
+  with about 12,000 steps left in the window no collection reached them. Failed jobs' logs are
+  now read before passed attempts' jobs, and an `unreadable` one is asked for again with a
+  doubling wait.
+- A `pull_request` run's base is now the one its checkout printed (#4470), read from any of its
+  job logs the collector reads. Pairs recorded before read `base: unknown` once recomputed, until
+  their logs are read again.
+- The fixes reach the record only through a Botcore release and a collection after it. The audit
+  is read again then.
+
 ### 2026-12-06: phase 3 exit audit, every fifth pair read blind (#3943)
 
 - The record: the three collecting machines' shared records as Botcore's loader merges them (0.21.0
@@ -646,8 +664,9 @@ Order: #3487 has no dependency on #3324 or the other phase 3 pieces. #3488 follo
   removed: first reading done on 2026-12-06 (#3943; see that day's finding). `mixed` and
   `superseded` disagree because of wrong or missing facts, not because of `classify_pair`; of the
   three `tests-changed` disagreements, one is a wrong base (#4470), one unreadable and one the
-  reader's error. Phase 3
-  stays open until #4470, #4471 and #4472 land and the audit is read again.
+  reader's error. The three causes are fixed in the branch `t3/fix-testing-bug-sweep` (see
+  2026-12-07's finding); phase 3 stays open until a release carries them to the collecting
+  machines and the audit is read again.
 
 ## Phase 4. Replay and decisions
 
