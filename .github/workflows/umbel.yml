@@ -220,17 +220,17 @@ jobs:
 
   # loam-os on Windows, on every run that reaches the Loam OS host (#4521): a Windows-only break
   # in the `loam-os` binary, as its stack overflow on `loam-os call` (#4523), was found only by a
-  # hand run on Windows (#4130). Clippy, then the test that serves and calls through the binary;
-  # the rest of the suite is not yet run on Windows. The binary's stack bound is held by the Unix
-  # test `forward::the_binary_serves_and_calls_within_half_a_mib_of_stack`, since this job runs
-  # with whatever stack the linker gives.
+  # hand run on Windows (#4130). Clippy, then the whole suite, as the Linux job runs it; its
+  # Unix-only tests are compiled out there. The binary's stack bound is held by the Unix test
+  # `forward::the_binary_serves_and_calls_within_half_a_mib_of_stack`, since this job runs with
+  # whatever stack the linker gives.
   loam-os-windows:
     name: Loam OS host (Windows)
     needs: scope
     if: needs.scope.outputs.loamos == 'true'
     runs-on: windows-latest
-    # Not yet run hosted; Umbel's Windows clippy job, which builds most of the same crates, is
-    # given 45 for a cold cache.
+    # 6 to 7 minutes with a cold cache when it ran one test (2026-12-07); Umbel's Windows clippy job,
+    # which builds most of the same crates, is given 45 for a cold cache.
     timeout-minutes: 45
     defaults:
       run:
@@ -253,8 +253,8 @@ jobs:
           key: windows
       - name: Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Test (the binary's forwarded call)
-        run: cargo test --locked --test it forward::the_binary_sends_its_calls_to_its_own_serve -- --exact
+      - name: Test
+        run: cargo test --no-fail-fast --locked
 
   msrv:
     name: Umbel (MSRV 1.97)
