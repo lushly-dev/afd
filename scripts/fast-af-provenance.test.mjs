@@ -621,7 +621,8 @@ test('upstream Git object ids match the bytes of every file imported unchanged',
 	}
 	// After retiring violet-elements from per-file FAST-AF provenance (#1783), 294 non-violet
 	// files (fast-element and root files) remained verbatim copies of the selected upstream
-	// import. NOTICE.md was then corrected for this repository, which leaves 293.
-	// A removed file's record is kept but not counted.
-	assert(checked >= 293, `only ${checked} unchanged upstream files`);
+	// import. NOTICE.md was then corrected for this repository, which leaves 293, and
+	// the scoped registry loader was adapted to map the standard attachShadow option
+	// (#4329), which leaves 292. A removed file's record is kept but not counted.
+	assert(checked >= 292, `only ${checked} unchanged upstream files`);
 });

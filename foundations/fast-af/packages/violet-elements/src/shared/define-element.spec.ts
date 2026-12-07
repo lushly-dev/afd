@@ -14,11 +14,6 @@ const { defineVioletElement } = await import("./define-element");
 
 type Observed = { observedAttributes: string[] };
 
-/** Native registries read `customElementRegistry`; the polyfill (WebKit, Firefox) reads `registry`. */
-function scopedShadow(registry: CustomElementRegistry): ShadowRootInit {
-  return { mode: "open", customElementRegistry: registry, registry } as ShadowRootInit;
-}
-
 describe("define modules (#1785)", () => {
   it("register their element globally when imported, with the class itself", () => {
     expect(customElements.get("violet-button")).toBe(VioletButton);
@@ -57,12 +52,18 @@ describe("define modules (#1785)", () => {
     await defineVioletSelect(registry);
     const host = document.createElement("div");
     document.body.append(host);
-    const root = host.attachShadow(scopedShadow(registry));
+    const root = host.attachShadow({
+      mode: "open",
+      customElementRegistry: registry,
+    } as ShadowRootInit);
     root.innerHTML = "<violet-select></violet-select>";
     const select = root.querySelector("violet-select") as HTMLElement;
 
     expect(select).toBeInstanceOf(VioletSelect);
     expect(select.constructor).toBe(registry.get("violet-select"));
+    expect((root as ShadowRoot & { customElementRegistry?: unknown }).customElementRegistry).toBe(
+      registry,
+    );
     const shadow = select.shadowRoot as ShadowRoot & {
       customElementRegistry?: unknown;
       registry?: unknown;
@@ -146,7 +147,10 @@ describe("defineVioletElement", () => {
 
     const host = document.createElement("div");
     document.body.append(host);
-    const root = host.attachShadow(scopedShadow(registry));
+    const root = host.attachShadow({
+      mode: "open",
+      customElementRegistry: registry,
+    } as ShadowRootInit);
     root.innerHTML = "<violet-scope-parent></violet-scope-parent>";
     const parent = root.querySelector("violet-scope-parent") as HTMLElement;
     const child = parent.shadowRoot?.querySelector("violet-scope-child");

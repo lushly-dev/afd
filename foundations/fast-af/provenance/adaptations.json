@@ -725,12 +725,12 @@
       "upstream_sha256": "fc59c46838c46f27fc9db904e31d5a1b487b994aa59787b6a57c1359fe168028",
       "staged_path": "packages/element/packages/fast-element/package.json",
       "staged_sha256": "fc59c46838c46f27fc9db904e31d5a1b487b994aa59787b6a57c1359fe168028",
-      "current_import_sha256": "077668dc5d36607432ea99340fb8d3a1b540e595496d86d443e067310681a4de",
-      "manifest_shape_sha256": "5a88f7d2fb3e8edd78cae50dbbc329c01036661b97d385e2f687aa7928869f2a",
+      "current_import_sha256": "a5b4aa350b209e51489f8cfbb86f8756da738ced6d3d2f43c1abd66e0efca633",
+      "manifest_shape_sha256": "78f4a811bb1e440816d1c5f6803d2957c0eec986461d09cbc9da82a23b30e369",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Reconciled to upstream 5e64a6a5 (fast-af #186, fast-af #185) from the immutable upstream Git object; the dc3a2b98 staging candidate predates this change",
       "import_classification": "modified-after-staging",
-      "import_reason": "build drops build:sizes so pnpm build does not rewrite the tracked, platform-sensitive size report; test becomes the browser-free subset run by pnpm check (lint, path-export docs, API reports in CI mode, declaration tests, export smoke); devDependency @playwright/test moves from upstream 1.56.1 to 1.64.0 because Playwright before 1.64 cannot install browsers on Ubuntu 26.04, which GitHub ubuntu-latest runners use since 2026-10-30; scripts call each other with pnpm run instead of npm run, and start vite and playwright from their bins instead of npx, so a run under pnpm does not print npm's unknown-config warnings (npm's next major version rejects that config); test:ci and all other scripts, dependencies and metadata, including the reconciled upstream devDependencies @ast-grep/cli ^0.51.0 (fast-af #186) and vite 8.3.5 (fast-af #185), are upstream and fast-af.yml runs test:ci; Admitted for the preview prerelease (owner approval 2026-11-04): fast-element's preview seed version and its repository, homepage and bugs URLs now name lushly-dev/afd, which publishes it; the consumer check reads the runtime version from its manifest; Versioned for release by pnpm version-packages (fast-element, specimen, specimen-afd, specimen-cli, specimen-fast-af); Versioned for release by pnpm version-packages (specimen, specimen-afd, specimen-cli, specimen-fast-af); #806: typescript moves from upstream ~5.9.3 to the workspace's ^7.0.2; @rollup/plugin-typescript and its tslib peer are removed because rollup.config.js now bundles tsc's dist/esm output and nothing else imports tslib; Versioned for release by pnpm version-packages (fast-element, specimen); Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; Epic #1385 runtime cleanup: removed the command and trust modules, the element behaviour hook, the scoped mixin and registry builders and the schema's manifest export; emit and $emit match Microsoft FAST Element 3.1.4 again; neutral charcoal dark theme export and grid shrink fix for violet-text-field and violet-text-area; fast-element's version names the upstream line it carries (seed 3.1.4-preview) and the README documents the version scheme, why dependents keep workspace:^ peers, and the engines (#1790); Add fast-element performance baseline benchmark harness and deferred repeat batching experiment record (#1384); Versioned for release by pnpm version-packages (fast-element, specimen, specimen-afd, specimen-cli, specimen-fast-af, violet-elements, violet-npm); Versioned for release by pnpm version-packages (fast-element, violet-elements, violet-npm); Versioned for release by pnpm version-packages (afd-npm)"
+      "import_reason": "build drops build:sizes so pnpm build does not rewrite the tracked, platform-sensitive size report; test becomes the browser-free subset run by pnpm check (lint, path-export docs, API reports in CI mode, declaration tests, export smoke); devDependency @playwright/test moves from upstream 1.56.1 to 1.64.0 because Playwright before 1.64 cannot install browsers on Ubuntu 26.04, which GitHub ubuntu-latest runners use since 2026-10-30; scripts call each other with pnpm run instead of npm run, and start vite and playwright from their bins instead of npx, so a run under pnpm does not print npm's unknown-config warnings (npm's next major version rejects that config); test:ci and all other scripts, dependencies and metadata, including the reconciled upstream devDependencies @ast-grep/cli ^0.51.0 (fast-af #186) and vite 8.3.5 (fast-af #185), are upstream and fast-af.yml runs test:ci; Admitted for the preview prerelease (owner approval 2026-11-04): fast-element's preview seed version and its repository, homepage and bugs URLs now name lushly-dev/afd, which publishes it; the consumer check reads the runtime version from its manifest; Versioned for release by pnpm version-packages (fast-element, specimen, specimen-afd, specimen-cli, specimen-fast-af); Versioned for release by pnpm version-packages (specimen, specimen-afd, specimen-cli, specimen-fast-af); #806: typescript moves from upstream ~5.9.3 to the workspace's ^7.0.2; @rollup/plugin-typescript and its tslib peer are removed because rollup.config.js now bundles tsc's dist/esm output and nothing else imports tslib; Versioned for release by pnpm version-packages (fast-element, specimen); Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; Epic #1385 runtime cleanup: removed the command and trust modules, the element behaviour hook, the scoped mixin and registry builders and the schema's manifest export; emit and $emit match Microsoft FAST Element 3.1.4 again; neutral charcoal dark theme export and grid shrink fix for violet-text-field and violet-text-area; fast-element's version names the upstream line it carries (seed 3.1.4-preview) and the README documents the version scheme, why dependents keep workspace:^ peers, and the engines (#1790); Add fast-element performance baseline benchmark harness and deferred repeat batching experiment record (#1384); Versioned for release by pnpm version-packages (fast-element, specimen, specimen-afd, specimen-cli, specimen-fast-af, violet-elements, violet-npm); Versioned for release by pnpm version-packages (fast-element, violet-elements, violet-npm); Versioned for release by pnpm version-packages (afd-npm); sideEffects changes from upstream's false to [\"./dist/esm/scoped/polyfill.js\"], because that module runs the polyfill and then maps attachShadow's standard customElementRegistry option onto it, and with false a production bundler (rolldown in Loam's build) dropped the mapping call (#4329); Guard the scoped polyfill's standard-option mapping in a production bundle and pin the external-polyfill path (#4329)"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/playwright.config.ts",
@@ -2246,11 +2246,11 @@
       "upstream_sha256": "a0f3bb06626f4c89f754d8ad93478a2c8a4dbaf7b7be4ceeb79f39ea35321f92",
       "staged_path": "packages/element/packages/fast-element/src/scoped/detection.ts",
       "staged_sha256": "a0f3bb06626f4c89f754d8ad93478a2c8a4dbaf7b7be4ceeb79f39ea35321f92",
-      "current_import_sha256": "a0f3bb06626f4c89f754d8ad93478a2c8a4dbaf7b7be4ceeb79f39ea35321f92",
+      "current_import_sha256": "9e54b7d304cc09687205109aa25894634af0bbcea022969751a94e32e0374a60",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
-      "import_classification": "unchanged-staged",
-      "import_reason": "Imported exact staged bytes"
+      "import_classification": "modified-after-staging",
+      "import_reason": "Map attachShadow's standard customElementRegistry option to the scoped registry polyfill's registry key (#4329); Guard the scoped polyfill's standard-option mapping in a production bundle and pin the external-polyfill path (#4329)"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/src/scoped/index.ts",
@@ -2304,11 +2304,11 @@
       "upstream_sha256": "e6717e55871c96595fb1b76c65d7a11519f541e81800d5397cedc251b064cb9c",
       "staged_path": "packages/element/packages/fast-element/src/scoped/scoped.pw.spec.ts",
       "staged_sha256": "e6717e55871c96595fb1b76c65d7a11519f541e81800d5397cedc251b064cb9c",
-      "current_import_sha256": "03af7105d47a6b37f95b99f07e2dff7133b17d797a9a5cb137b9b524847d8099",
+      "current_import_sha256": "23b29925f4caa0416569db6586600a6e1024c3aaf0850c8a0473b0263accc635",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "Epic #1385 runtime cleanup: removed the command and trust modules, the element behaviour hook, the scoped mixin and registry builders and the schema's manifest export; emit and $emit match Microsoft FAST Element 3.1.4 again"
+      "import_reason": "Epic #1385 runtime cleanup: removed the command and trust modules, the element behaviour hook, the scoped mixin and registry builders and the schema's manifest export; emit and $emit match Microsoft FAST Element 3.1.4 again; Map attachShadow's standard customElementRegistry option to the scoped registry polyfill's registry key (#4329); Guard the scoped polyfill's standard-option mapping in a production bundle and pin the external-polyfill path (#4329)"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/src/scoped/types.ts",
@@ -5300,11 +5300,11 @@
       "upstream_sha256": "448c49cbc2b78f4f6f4ccabc02338c7cf49161f24b71d6ec5e244f72fa65a959",
       "staged_path": "packages/element/packages/fast-element/test/main.ts",
       "staged_sha256": "448c49cbc2b78f4f6f4ccabc02338c7cf49161f24b71d6ec5e244f72fa65a959",
-      "current_import_sha256": "e1c09c4c4376aca5dd3ebeb8c6037d695658bba62714a016db6e3eb4702eecd5",
+      "current_import_sha256": "a2cea079c8210bf543599a4f67383d635aeea2748c2548a5dc7d3b6042c618ea",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; Epic #1385 runtime cleanup: removed the command and trust modules, the element behaviour hook, the scoped mixin and registry builders and the schema's manifest export; emit and $emit match Microsoft FAST Element 3.1.4 again"
+      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; Epic #1385 runtime cleanup: removed the command and trust modules, the element behaviour hook, the scoped mixin and registry builders and the schema's manifest export; emit and $emit match Microsoft FAST Element 3.1.4 again; Map attachShadow's standard customElementRegistry option to the scoped registry polyfill's registry key (#4329)"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/test/pure-declarative-main.ts",
@@ -5785,6 +5785,42 @@
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
       "import_reason": "Update fast-element benchmark harness, add batched candidate builder, and record Microsoft 3.1.4 baseline (#1384); Harden benchmark candidate builder, verify scoped-chip upgrades, and use tie-aware Wilcoxon variance (#1384); Assert local scoped-chip upgrades in bench.mjs and claim candidate dir exclusively (#1384)"
+    },
+    {
+      "path": "foundations/fast-af/packages/element/packages/fast-element/src/scoped/map.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "staged_path": null,
+      "staged_sha256": null,
+      "current_import_sha256": "4eabde61d63247819729dca3b42b719dc76a345402a6f5f1eaf885638f7337d2",
+      "stage_classification": "post-import-addition",
+      "stage_reason": "New local work with no selected upstream or staging predecessor",
+      "import_classification": "added-after-import",
+      "import_reason": "Map attachShadow's standard customElementRegistry option to the scoped registry polyfill's registry key (#4329)"
+    },
+    {
+      "path": "foundations/fast-af/packages/element/packages/fast-element/src/scoped/polyfill.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "staged_path": null,
+      "staged_sha256": null,
+      "current_import_sha256": "7813afe3c2c473cc3034d2be4dd2f8066a129e1cd4e3d35d2a53f42ee78dada9",
+      "stage_classification": "post-import-addition",
+      "stage_reason": "New local work with no selected upstream or staging predecessor",
+      "import_classification": "added-after-import",
+      "import_reason": "Map attachShadow's standard customElementRegistry option to the scoped registry polyfill's registry key (#4329)"
+    },
+    {
+      "path": "foundations/fast-af/packages/element/packages/fast-element/test/scoped-bundle.test.js",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "staged_path": null,
+      "staged_sha256": null,
+      "current_import_sha256": "91a21efecbfacae1a86c358dfc9abd2bb8f834214727f21f95773999eaa33830",
+      "stage_classification": "post-import-addition",
+      "stage_reason": "New local work with no selected upstream or staging predecessor",
+      "import_classification": "added-after-import",
+      "import_reason": "Guard the scoped polyfill's standard-option mapping in a production bundle and pin the external-polyfill path (#4329)"
     }
   ]
 }

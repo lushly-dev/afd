@@ -32,28 +32,32 @@ declare global {
  * @public
  */
 export function supportsScopedRegistries(): boolean {
+    return scopedSupport() > 0;
+}
+
+/**
+ * How a root attached with a new registry, under both keys, gets it: 2 when the root
+ * reports it as `customElementRegistry` (native, or a polyfill that maps the standard
+ * key), 1 when only as `registry` (the polyfill alone), 0 when not at all.
+ */
+function scopedSupport(): number {
     try {
         // Test 1: Can we construct a CustomElementRegistry?
         const reg = new CustomElementRegistry();
 
         // Test 2: Can we use it with attachShadow?
-        const div = document.createElement("div");
-        const shadow = div.attachShadow({
+        const shadow = document.createElement("div").attachShadow({
             mode: "open",
             customElementRegistry: reg,
             registry: reg,
-        } as ShadowRootInit);
-
-        const scopedShadow = shadow as ShadowRoot & {
+        } as ShadowRootInit) as ShadowRoot & {
             customElementRegistry?: CustomElementRegistry;
             registry?: CustomElementRegistry;
         };
 
-        return (
-            scopedShadow.customElementRegistry === reg || scopedShadow.registry === reg
-        );
+        return shadow.customElementRegistry === reg ? 2 : shadow.registry === reg ? 1 : 0;
     } catch {
-        return false;
+        return 0;
     }
 }
 
@@ -65,7 +69,10 @@ export function supportsScopedRegistries(): boolean {
  * (`window.__scopedRegistryPolyfillApplied`) to prevent double-patching
  * which could corrupt the CustomElementRegistry prototype.
  *
- * If native support is detected, returns immediately without loading the polyfill.
+ * If native support is detected, returns without loading the polyfill. If a polyfill
+ * loaded elsewhere is detected, loads only the small module that maps the standard
+ * `customElementRegistry` option onto it; a failure there rejects with the loader's own
+ * error, and nothing is cached, so a later call retries.
  * On polyfill load failure, the flag is reset to allow retry on subsequent calls.
  *
  * @throws Error if the polyfill fails to load (network error, etc.)
@@ -82,23 +89,28 @@ export function supportsScopedRegistries(): boolean {
  * @public
  */
 export async function ensureScopedRegistrySupport(): Promise<void> {
-    // Check native support first
-    if (supportsScopedRegistries()) {
-        return;
-    }
-
     const scope = globalThis as typeof globalThis & {
         __scopedRegistryPolyfillApplied?: boolean;
         __scopedRegistryPolyfillPromise?: Promise<void>;
     };
 
+    // Check native support first
+    const support = scopedSupport();
+    if (support) {
+        // A polyfill loaded elsewhere (a host script, another bundle) reads only the older
+        // key: map the standard one onto it without loading the polyfill again.
+        if (support < 2) {
+            (await import("./map.js")).default();
+        }
+        return;
+    }
+
     if (scope.__scopedRegistryPolyfillPromise) {
         return scope.__scopedRegistryPolyfillPromise;
     }
 
-    scope.__scopedRegistryPolyfillPromise = import(
-        "@webcomponents/scoped-custom-element-registry"
-    )
+    // Loads the polyfill and maps the standard key onto it (#4329).
+    scope.__scopedRegistryPolyfillPromise = import("./polyfill.js")
         .then(() => {
             scope.__scopedRegistryPolyfillApplied = true;
 

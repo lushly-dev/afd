@@ -162,7 +162,9 @@
     "./package.json": "./package.json"
   },
   "unpkg": "dist/fast-element.min.js",
-  "sideEffects": false,
+  "sideEffects": [
+    "./dist/esm/scoped/polyfill.js"
+  ],
   "scripts": {
     "clean": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true }); require('fs').rmSync('temp', { recursive: true, force: true }); require('fs').rmSync('test-results', { recursive: true, force: true })\"",
     "doc": "api-extractor run --local",
@@ -183,7 +185,7 @@
     "prepublishOnly": "pnpm run clean && pnpm run build",
     "lint": "biome lint .",
     "lint:fix": "biome lint --write .",
-    "test:node": "node --test test/metadata-compatibility.test.js",
+    "test:node": "node --test test/metadata-compatibility.test.js test/scoped-bundle.test.js",
     "test:playwright": "playwright test && pnpm run test:playwright:declarative",
     "test:exports": "node ./scripts/smoke-package-exports.js",
     "test:types": "node ./node_modules/typescript/bin/tsc -p ./test/tsconfig.types.json",

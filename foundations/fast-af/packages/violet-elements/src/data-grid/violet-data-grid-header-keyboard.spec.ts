@@ -1075,6 +1075,11 @@ describe("violet-data-grid role=grid and roving focus (#510)", () => {
       grid.selectedRowIds = ["row-0"];
       await nextFrame();
       expect(focused(grid)).toBe(row0Checkbox);
+      // WebKit reveals a focused element at the end of the rendering update that follows the
+      // focus, after rAF callbacks. `nextFrame()` resumes inside those callbacks, so a scroll set
+      // here could be undone by that reveal (#4291). Let one full update finish first.
+      await nextFrame();
+      await nextFrame();
 
       // Scroll 120px down: row-0 remains mounted in overscan above the viewport, while row-0's
       // rect is above scrollRect.top.
