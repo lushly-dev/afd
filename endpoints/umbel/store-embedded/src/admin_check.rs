@@ -3,6 +3,7 @@
 use umbel_store::{CheckFinding, CheckSeverity, MemoryStore, StoreError};
 
 use crate::SqliteStore;
+use crate::admin_hooks::AdminHooks;
 use crate::memory::SqliteMemoryStore;
 
 pub(crate) fn check_change_log_consistency(
@@ -78,10 +79,13 @@ pub(crate) fn not_a_finding(error: &StoreError) -> bool {
     )
 }
 
-pub(crate) fn check_memory(memory: &SqliteMemoryStore) -> Result<Vec<CheckFinding>, StoreError> {
+pub(crate) fn check_memory(
+    memory: &SqliteMemoryStore,
+    hooks: &AdminHooks,
+) -> Result<Vec<CheckFinding>, StoreError> {
     let mut out = Vec::new();
     let checkpoint = memory.checkpoint();
-    let check = match memory.check_for_admin() {
+    let check = match hooks.check_read("memory", || memory.check_for_admin()) {
         Ok(check) => check,
         Err(error) if not_a_finding(&error) => return Err(error),
         Err(StoreError::NotProvisioned) => {

@@ -26,6 +26,7 @@ export const testFiles = [
 	'scripts/check-doc-lines.test.mjs',
 	'scripts/check-doc-scenarios.test.mjs',
 	'scripts/check-doc-links.test.mjs',
+	'scripts/check-store-capabilities.test.mjs',
 	'scripts/check-tailnet-literals.test.mjs',
 	'scripts/generate-error-codes.test.mjs',
 	'scripts/epic-cost.test.mjs',

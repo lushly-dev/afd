@@ -19,14 +19,11 @@ use umbel_store::state::{
 };
 use umbel_store::{ActorKind, ReaderFilter, StoreError};
 use umbel_store_postgres::{
-    DEFAULT_ROTATE_HOURS, DEFAULT_STATE_LOOKUP_RETENTION_MS, Keyring, KeyringBackend, LookupDomain,
-    PgStateContext, PgStateStores, PostgresKeyring, STATE_SPACE_NAME, SchemaName, StateClockMode,
-    TestKeyService, TxAccess, all_state_tables, begin_read_tx, check_state_rls, lookup_value,
-    migrate_keyring, migrate_meta, migrate_state,
+    DEFAULT_STATE_LOOKUP_RETENTION_MS, LookupDomain, PgStateContext, PgStateStores,
+    PostgresKeyring, STATE_SPACE_NAME, StateClockMode, TxAccess, all_state_tables, begin_read_tx,
+    check_state_rls, lookup_value,
 };
 use umbel_testkit_pg::PgCluster;
-
-use crate::support::open_runtime_and_admin;
 
 fn test_event_entry(payload: &str, space: Option<&str>, access: Option<&[&str]>) -> JournalAppend {
     let payload = payload.to_owned();
@@ -144,54 +141,15 @@ fn setup_state_env(
     PgStateContext,
     PgStateStores,
 ) {
-    let content_cluster = PgCluster::start().expect("content cluster");
-    let keyring_cluster = PgCluster::start().expect("keyring cluster");
-    let (content_pool, content_admin) = open_runtime_and_admin(&content_cluster);
-    let (keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
-
-    migrate_meta(&content_admin, content_cluster.runtime().user()).expect("migrate_meta");
-    migrate_keyring(&keyring_admin, keyring_cluster.runtime().user()).expect("migrate_keyring");
-
-    let ks = Arc::new(TestKeyService::new());
-    let pg_kr = Arc::new(
-        PostgresKeyring::open_verified(&content_pool, keyring_pool, ks).expect("open keyring"),
-    );
-    pg_kr
-        .bootstrap_root_and_core_keys()
-        .expect("bootstrap core keyring keys");
-    let keyring = Arc::new(Keyring::new(Arc::clone(&pg_kr) as Arc<dyn KeyringBackend>));
-    let naming_key = keyring
-        .long_lived_key(umbel_store_postgres::NAMING_KEY)
-        .expect("naming key");
-    let schema = SchemaName::for_space(&naming_key, STATE_SPACE_NAME);
-    migrate_state(
-        &content_admin,
-        &schema,
-        content_cluster.runtime().user(),
-        "st-state-test",
-    )
-    .expect("migrate_state");
-
-    let ctx = PgStateContext::new(
-        content_pool,
-        keyring,
-        "main".to_owned(),
-        schema,
-        DEFAULT_ROTATE_HOURS,
-    )
-    .with_clock_mode(clock_mode);
-    ctx.key_admin()
-        .initialize_epoch()
-        .expect("init state epoch 1");
-    let stores = PgStateStores::new(ctx.clone(), suite_projection());
+    let env = crate::pair::PgStateEnv::start(clock_mode);
     (
-        content_cluster,
-        keyring_cluster,
-        content_admin,
-        keyring_admin,
-        pg_kr,
-        ctx,
-        stores,
+        env.content_cluster,
+        env.keyring_cluster,
+        env.content_admin,
+        env.keyring_admin,
+        env.keyring,
+        env.ctx,
+        env.stores,
     )
 }
 

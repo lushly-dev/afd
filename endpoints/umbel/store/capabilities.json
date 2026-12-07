@@ -1,0 +1,126 @@
+{
+	"$comment": "The store capability register (#4547; the store backends review of 2026-12-06, section 7; D245). Every store trait method with a default body is named here once: under a capability, whose answer each in-tree backend gives, or under conveniences, a default that is right for every backend. A backend's \"no\" names the decision that makes it permanent or the open issue that closes it. `store/tests/it/capability_register.rs` (Umbel's check job) fails on a default body this file does not name, and on a name here that has no default body. `store-postgres/tests/it/capability_register.rs` (the backends job) asks each backend and fails when its answer differs from this file. `scripts/check-store-capabilities.mjs` (the check job) fails once an issue named here is closed. The conformance suite does not read this file: it is one contract for any backend (D10, D141).",
+	"backends": ["embedded", "postgres"],
+	"capabilities": [
+		{
+			"id": "tasks.keeps_input",
+			"summary": "A task store keeps what asking sends (the input fields across two handles, the answer, the barrier against a cancel); on a store that does not, Umbel advertises tasks 1.0 and refuses the commands that ask",
+			"methods": ["TaskStore::keeps_input"],
+			"answers": {
+				"embedded": { "supports": true },
+				"postgres": { "supports": false, "issue": 4544 }
+			}
+		},
+		{
+			"id": "admin.memory_change_traces",
+			"summary": "StoreAdmin pages memory's change trace ids, which store-check compares with the journal",
+			"methods": ["StoreAdmin::memory_change_traces"],
+			"answers": {
+				"embedded": { "supports": true },
+				"postgres": { "supports": true }
+			}
+		},
+		{
+			"id": "memory.erase",
+			"summary": "memory-erase and its two-person rule: the targets, the erasure, erase requests and dry runs (phase 5 section 8.4)",
+			"methods": [
+				"MemoryStore::erase_targets",
+				"MemoryStore::erase",
+				"MemoryStore::erase_request_create",
+				"MemoryStore::erase_request",
+				"MemoryStore::erase_dry_run_record",
+				"MemoryStore::erase_dry_run",
+				"MemoryStore::erase_request_void"
+			],
+			"answers": {
+				"embedded": { "supports": true },
+				"postgres": { "supports": true }
+			}
+		},
+		{
+			"id": "memory.erasure_outbox",
+			"summary": "The erasure outbox each instance sweeps (phase 5 section 8.5)",
+			"methods": ["MemoryStore::erasures_after", "MemoryStore::erasure_swept"],
+			"answers": {
+				"embedded": { "supports": true },
+				"postgres": { "supports": true }
+			}
+		},
+		{
+			"id": "index.indexed_docs",
+			"summary": "The document ids with a committed readable chunk, independent of the document table (space moves)",
+			"methods": ["SearchIndex::indexed_docs"],
+			"answers": {
+				"embedded": { "supports": true },
+				"postgres": { "supports": true }
+			}
+		},
+		{
+			"id": "documents.unmark_own_by",
+			"summary": "Unmarking a document's own standing records the explicit effective principal (#3406); the default drops it",
+			"methods": ["DocumentStore::unmark_document_own_by"],
+			"answers": {
+				"embedded": { "supports": true },
+				"postgres": { "supports": true }
+			}
+		},
+		{
+			"id": "keys.epochs",
+			"summary": "Epoch key administration and rotation through StoreAdmin::keys, which a backend without epochs answers Unsupported. Not a default body: every backend writes keys() out",
+			"methods": [],
+			"answers": {
+				"embedded": {
+					"supports": false,
+					"decision": "D82 and D133: the embedded backend seals memory under per-record key files and has no epochs to rotate"
+				},
+				"postgres": { "supports": true }
+			}
+		}
+	],
+	"conveniences": [
+		{
+			"method": "SpaceSnapshot::digests",
+			"reason": "Both digests, from archive_digest and content_digest, which every backend writes"
+		},
+		{
+			"method": "SpaceSnapshot::memory_store_id",
+			"reason": "None says memory shares the store's id, as it does where memory lives in the space's own store (PostgreSQL); a backend with a memory database of its own overrides it (the embedded backend's memory.sqlite3)"
+		},
+		{
+			"method": "DocumentStore::last_readable_document",
+			"reason": "Pages through changes, which every backend writes; a backend answers it in one query instead, and both in-tree backends do"
+		},
+		{
+			"method": "DocumentStore::lane_state",
+			"reason": "The state of lane_status, which every backend writes; a backend with shared kind metadata overrides it to read less"
+		},
+		{
+			"method": "DocumentStore::checkpoint",
+			"reason": "Best-effort maintenance after a run that wrote; doing nothing is right for a backend with none (PostgreSQL)"
+		},
+		{
+			"method": "MemoryStore::checkpoint",
+			"reason": "Best-effort maintenance after a run that wrote; doing nothing is right for a backend with none"
+		},
+		{
+			"method": "EventView::space",
+			"reason": "Implemented by the host's event type, not by a backend: None for an event body that names no space"
+		},
+		{
+			"method": "Projection::timestamp_ms",
+			"reason": "Implemented by the host's projection, not by a backend: the time of the entry the line reads as"
+		},
+		{
+			"method": "LimitStore::hit_all",
+			"reason": "Calls hit for each pair in order, each seeing the ones before it, which is the method's whole contract; a backend overrides it to take one lock or round trip"
+		},
+		{
+			"method": "NonceStore::consume_before",
+			"reason": "Refuses a key already past valid_until_ms on now_ms, then consume, which every backend writes; a backend with a clock of its own (PostgreSQL's clock_timestamp()) overrides it to read that clock"
+		},
+		{
+			"method": "NonceStore::consume_unexpired",
+			"reason": "consume_before with one deadline for both"
+		}
+	]
+}
