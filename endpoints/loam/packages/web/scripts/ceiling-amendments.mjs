@@ -359,4 +359,43 @@ export const CEILING_AMENDMENTS = Object.freeze([
 		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7475461499',
 		approvedOn: '2026-12-06',
 	},
+	{
+		row: 'builderMinified',
+		from: null,
+		to: 20_800,
+		measured: 20_398,
+		reason:
+			"Phase 7 step 7: 14.2's builder row, set from its measure: the chrome's `builder` chunk, the section, its stage and its words, the console and the view frame imported dynamically",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#147-amended-2026-12-07-step-7s-ceilings',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7480641919',
+		approvedOn: '2026-12-07',
+	},
+	{
+		row: 'kernelMinified',
+		from: 178_400,
+		to: 178_500,
+		measured: 178_413,
+		reason:
+			"Phase 7 step 7: the kernel's `previewView` and `previewEnd`, which the builder's stage reaches a preview through, and `section-open`'s `builder`",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#147-amended-2026-12-07-step-7s-ceilings',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7480641919',
+		approvedOn: '2026-12-07',
+	},
+	{
+		row: 'lateMinified',
+		from: 199_950,
+		to: 200_100,
+		measured: 200_034,
+		reason:
+			"Phase 7 step 7: the late parts' `previewView` and `previewEnd`, the builder's own closures",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#147-amended-2026-12-07-step-7s-ceilings',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7480641919',
+		approvedOn: '2026-12-07',
+	},
 ]);

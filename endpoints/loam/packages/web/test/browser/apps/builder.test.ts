@@ -1,0 +1,435 @@
+/**
+ * Phase 7 step 7 (its section 7; implementation plan row 7): the builder section in a real shell. New's App opens the
+ * builder with focus on a new app's title, and Create runs `app-create` and opens the stage on the new artifact (7.1);
+ * the stage checks the draft, shows each finding with its suggestion, runs a checked revision with the person's
+ * confirmation, and shows its console, whose commands run on the preview copy, its worker view in a renderer frame on
+ * the sandbox origin, and its files, read only (7.2); a write ends the preview, and so does leaving the builder. Axe
+ * scans the section with the stage open. Every person's action is a press, so each is the kernel's command.
+ */
+
+import type { Browser, Page } from 'playwright';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+	agentCall,
+	axe,
+	type DeploymentSite,
+	ENGINE,
+	focused,
+	kernelCall,
+	launchEngine,
+	openShell,
+	serveDeployment,
+} from '../harness';
+
+let browser: Browser;
+let site: DeploymentSite;
+const POLL = { timeout: 15_000 };
+
+beforeAll(async () => {
+	site = await serveDeployment({ sandbox: true, config: 'deployment_version = 2\n\n[apps]\n' });
+	browser = await launchEngine();
+}, 120_000);
+
+afterAll(async () => {
+	await browser?.close();
+	await site?.close();
+});
+
+type Result = { success: boolean; data?: Record<string, unknown>; error?: { code: string } };
+
+const builder = (page: Page) => page.locator('loam-main loam-builder');
+const newButton = (page: Page) => page.locator('loam-titlebar .new > button');
+
+/** A command and its handler for a new draft, as the builder agent would write them (`app-draft-write`). */
+const command = (instance: string) => `
+[[grants]]
+name = "store"
+reason = "Keeps the shelves."
+
+[[commands]]
+name = "${instance}-item-count"
+title = "Count the items"
+description = "Count the items on the shelves."
+effects = ["inspect"]
+input_schema = { type = "object", properties = {}, additionalProperties = false }
+`;
+
+const HANDLERS = `import { serveWorkerHandlers } from '@lushly-dev/loam-sdk/remote';
+
+serveWorkerHandlers({
+	async 'item-count'(_input, ctx) {
+		const items = (await ctx.store.get('items')) ?? [];
+		return { success: true, data: { count: items.length } };
+	},
+});
+`;
+
+/** The artifact the stage shows, by the URL's last segment. */
+const shownArtifact = (page: Page) =>
+	page.evaluate(() => decodeURIComponent(location.href.split('/').pop() ?? ''));
+
+/** How many headings named `name` the page's frames on the sandbox origin show. */
+async function viewHeadings(page: Page, name: string) {
+	let count = 0;
+	for (const frame of page.frames()) {
+		if (!frame.url().includes('/sandbox/')) continue;
+		count += await frame
+			.getByRole('heading', { name })
+			.count()
+			.catch(() => 0);
+	}
+	return count;
+}
+
+/** Count the shell's `app-preview` calls from here on: a press calls it at once, so none counted is none made. */
+function countPreviews(page: Page) {
+	return page.evaluate(() => {
+		const kernel = (
+			document.querySelector('loam-shell') as unknown as {
+				kernel: { call(name: string, ...rest: unknown[]): Promise<unknown> };
+			}
+		).kernel;
+		const call = kernel.call.bind(kernel);
+		const counted = window as unknown as { previews: number };
+		counted.previews = 0;
+		kernel.call = (name, ...rest) => {
+			if (name === 'app-preview') counted.previews += 1;
+			return call(name, ...rest);
+		};
+	});
+}
+
+const previews = (page: Page) =>
+	page.evaluate(() => (window as unknown as { previews: number }).previews);
+
+/** Whether a preview of `artifact` is open, by the kernel's answer to the stage: none, unconfirmed, or the view. */
+function previewState(page: Page, artifact: string) {
+	return page.evaluate((artifact) => {
+		const shell = document.querySelector('loam-shell') as unknown as {
+			kernel: { previewView(artifact: string, scope: object): unknown };
+		};
+		const answer = shell.kernel.previewView(artifact, {}) as
+			| { success?: boolean; error?: { code: string } }
+			| undefined;
+		return answer && 'success' in answer ? (answer.error?.code ?? 'refused') : 'open';
+	}, artifact);
+}
+
+/** A call on the person's preview copy, as the stage's console makes it (7.2). */
+function previewCall(page: Page, name: string, input: unknown = {}) {
+	return page.evaluate(
+		async ({ name, input }) => {
+			const shell = document.querySelector('loam-shell') as unknown as {
+				kernel: { call(name: string, input: unknown, options: object): Promise<unknown> };
+			};
+			return shell.kernel.call(name, input, { copy: 'preview' });
+		},
+		{ name, input }
+	);
+}
+
+describe(`Phase 7 step 7: the builder section in ${ENGINE}`, () => {
+	it("7.1: New's App opens the builder on a new app's title; Create runs app-create and opens the stage on it", async () => {
+		const { page, errors } = await openShell(browser, site.origin);
+		await newButton(page).click();
+		await page.locator('loam-new-menu violet-menu-item[data-new="app"]').click();
+		await expect.poll(() => builder(page).count(), POLL).toBe(1);
+		await expect.poll(async () => (await focused(page)).label, POLL).toBe('');
+		expect((await focused(page)).tag).toBe('input');
+		expect(await builder(page).getByRole('heading', { name: 'Builder' }).count()).toBe(1);
+		await expect
+			.poll(() => builder(page).getByText('No apps yet', { exact: false }).isVisible(), POLL)
+			.toBe(true);
+
+		// An empty title is refused in words, on the field, and nothing is created.
+		await builder(page).getByRole('button', { name: 'Create' }).click();
+		await expect
+			.poll(() => builder(page).getByRole('status').first().textContent(), POLL)
+			.toBe('Give the app a title');
+		expect(await builder(page).getByLabel('Title').getAttribute('aria-invalid')).toBe('true');
+
+		await builder(page).getByLabel('Title').fill('Pantry');
+		await page.keyboard.press('Enter');
+		await expect.poll(() => shownArtifact(page), POLL).toMatch(/^art_[a-z2-7]{20}$/);
+		const id = await shownArtifact(page);
+		await expect
+			.poll(() => builder(page).getByRole('heading', { name: 'Pantry', level: 2 }).count(), POLL)
+			.toBe(1);
+		// Opening the new artifact takes focus to its stage, from the person's own Create.
+		await expect.poll(async () => (await focused(page)).label, POLL).toBe('Pantry');
+		const list = (await kernelCall(page, 'app-artifact-list', { owner: 'me' })) as Result;
+		expect(
+			((list.data?.artifacts ?? []) as Array<{ id: string; title: string }>).map((row) => row.title)
+		).toEqual(['Pantry']);
+		await expect
+			.poll(() =>
+				builder(page)
+					.getByRole('button', { name: /^Pantry/ })
+					.getAttribute('aria-current')
+			)
+			.toBe('page');
+		expect(id).toMatch(/^art_/);
+		expect(errors).toEqual([]);
+	}, 120_000);
+
+	it('7.2: the stage checks a draft, runs it with the person’s confirmation, shows its console, view and files, and a write or leaving ends the preview', async () => {
+		const { page, errors } = await openShell(browser, site.origin);
+		const created = (await kernelCall(page, 'app-create', { title: 'Shelf' })) as Result;
+		expect(created.success, JSON.stringify(created)).toBe(true);
+		const artifact = created.data?.artifact as {
+			id: string;
+			instance: string;
+			files: Record<string, string>;
+		};
+		const opened = (await kernelCall(page, 'section-open', {
+			section: 'builder',
+			path: artifact.id,
+		})) as Result;
+		expect(opened.success, JSON.stringify(opened)).toBe(true);
+		await expect
+			.poll(() => builder(page).getByRole('heading', { name: 'Shelf', level: 2 }).count(), POLL)
+			.toBe(1);
+		expect(await builder(page).getByText('Revision 1 is not checked').count()).toBe(1);
+		// Not checked: Run says why it cannot, by the check's summary.
+		const run = builder(page).getByRole('button', { name: 'Run with my confirmation' });
+		expect(await run.getAttribute('aria-disabled')).toBe('true');
+
+		// A check of the bare starter: whatever it finds is shown with its code, message and suggestion.
+		await builder(page).getByRole('button', { name: 'Check' }).click();
+		await expect
+			.poll(
+				() =>
+					builder(page)
+						.getByText(/^Revision 1 (passed|failed) its check/)
+						.count(),
+				POLL
+			)
+			.toBe(1);
+
+		// The builder agent's write, as `app-draft-write`: the stage reads it again.
+		const written = (await kernelCall(page, 'app-draft-write', {
+			artifact: artifact.id,
+			expectedRevision: 1,
+			files: {
+				'loam-app.toml': `${artifact.files['loam-app.toml']}${command(artifact.instance)}`,
+				'src/handlers.js': HANDLERS,
+			},
+		})) as Result;
+		expect(written.success, JSON.stringify(written)).toBe(true);
+		await expect
+			.poll(() => builder(page).getByText('Revision 2 is not checked').count(), POLL)
+			.toBe(1);
+		await builder(page).getByRole('button', { name: 'Check' }).click();
+		await expect
+			.poll(() => builder(page).getByText('Revision 2 passed its check').count(), POLL)
+			.toBe(1);
+		await expect.poll(() => run.getAttribute('aria-disabled'), POLL).toBe(null);
+
+		// The person's own press confirms the preview (3.7): the console lists the draft's command and runs it.
+		await run.click();
+		await expect
+			.poll(() => builder(page).getByRole('status').first().textContent(), POLL)
+			.toBe('Running revision 2');
+		const console = builder(page).getByRole('region', { name: 'Console of Shelf' });
+		await expect.poll(() => console.count(), POLL).toBe(1);
+		await expect
+			.poll(() => console.locator('loam-console').getByText('Count the items').count(), POLL)
+			.toBeGreaterThan(0);
+		// Choosing it and pressing Run calls it on the preview copy, and the console shows its result.
+		const name = `${artifact.instance}-item-count`;
+		await console.locator(`loam-console violet-option[value="${name}"]`).click();
+		await console.locator(`loam-console violet-option[value="${name}"][selected]`).waitFor();
+		await console.locator('loam-console violet-button.run').click();
+		await expect
+			.poll(() => console.locator('loam-console .result-status').textContent(), POLL)
+			.toBe(`${name} succeeded`);
+		expect(await console.locator('loam-console .output').textContent()).toContain('"count": 0');
+
+		// The view: the starter's worker view in a renderer frame on the sandbox origin, its heading the app's title.
+		await builder(page).getByRole('tab', { name: 'View' }).click();
+		await expect.poll(() => viewHeadings(page, 'Shelf'), POLL).toBe(1);
+		const frames = page.frames().filter((each) => each.url().includes('/sandbox/'));
+		expect(frames.length).toBeGreaterThan(0);
+		for (const frame of frames)
+			expect(frame.url().startsWith(site.sandbox?.origin ?? 'none')).toBe(true);
+
+		// The files, read only.
+		await builder(page).getByRole('tab', { name: 'Files' }).click();
+		await builder(page).getByRole('button', { name: 'src/handlers.js' }).click();
+		await expect
+			.poll(() => builder(page).getByLabel('src/handlers.js').textContent(), POLL)
+			.toBe(HANDLERS);
+		expect(await builder(page).locator('textarea, [contenteditable]').count()).toBe(0);
+
+		// Axe, with the stage open on its console.
+		await builder(page).getByRole('tab', { name: 'Console' }).click();
+		await expect.poll(() => console.count(), POLL).toBe(1);
+		expect(await axe(page)).toEqual([]);
+
+		// A write ends the preview (3.7, 7.2): the stage says so, and the preview copy is gone.
+		const rewritten = (await kernelCall(page, 'app-draft-write', {
+			artifact: artifact.id,
+			expectedRevision: 2,
+			files: { 'README.md': '# Shelf\n\nShelves.\n' },
+		})) as Result;
+		expect(rewritten.success, JSON.stringify(rewritten)).toBe(true);
+		await expect
+			.poll(() => builder(page).getByRole('status').first().textContent(), POLL)
+			.toBe('Revision 3 is the draft now. Run it to try it.');
+		await expect.poll(() => console.count(), POLL).toBe(0);
+		expect(((await previewCall(page, `${artifact.instance}-item-count`)) as Result).success).toBe(
+			false
+		);
+
+		// Leaving the builder ends a running preview (7.2).
+		expect(
+			((await kernelCall(page, 'app-check', { artifact: artifact.id })) as Result).success
+		).toBe(true);
+		await expect.poll(() => run.getAttribute('aria-disabled'), POLL).toBe(null);
+		await run.click();
+		await expect
+			.poll(
+				async () =>
+					((await previewCall(page, `${artifact.instance}-item-count`)) as Result).success,
+				POLL
+			)
+			.toBe(true);
+		expect(((await kernelCall(page, 'section-open', { section: 'inbox' })) as Result).success).toBe(
+			true
+		);
+		await expect.poll(() => builder(page).count(), POLL).toBe(0);
+		expect(((await previewCall(page, `${artifact.instance}-item-count`)) as Result).success).toBe(
+			false
+		);
+		expect(errors).toEqual([]);
+	}, 180_000);
+
+	it("7.2: only the person's press runs a draft; Check and Run keep focus, the tabs follow APG's keys, and opening another app ends the preview", async () => {
+		const { page, errors } = await openShell(browser, site.origin);
+		const make = async (title: string) => {
+			const created = (await kernelCall(page, 'app-create', { title })) as Result;
+			expect(created.success, JSON.stringify(created)).toBe(true);
+			return created.data?.artifact as {
+				id: string;
+				instance: string;
+				files: Record<string, string>;
+			};
+		};
+		const larder = await make('Larder');
+		const cellar = await make('Cellar');
+		const written = (await kernelCall(page, 'app-draft-write', {
+			artifact: larder.id,
+			expectedRevision: 1,
+			files: {
+				'loam-app.toml': `${larder.files['loam-app.toml']}${command(larder.instance)}`,
+				'src/handlers.js': HANDLERS,
+			},
+		})) as Result;
+		expect(written.success, JSON.stringify(written)).toBe(true);
+		const name = `${larder.instance}-item-count`;
+		const runs = async () => ((await previewCall(page, name)) as Result).success;
+		await countPreviews(page);
+
+		// The unchecked Cellar: its held-back Run, pressed from the keyboard, opens nothing.
+		expect(
+			((await kernelCall(page, 'section-open', { section: 'builder', path: cellar.id })) as Result)
+				.success
+		).toBe(true);
+		await expect
+			.poll(() => builder(page).getByRole('heading', { name: 'Cellar', level: 2 }).count(), POLL)
+			.toBe(1);
+		const run = builder(page).locator('#builder-do-run');
+		expect(await run.getAttribute('aria-disabled')).toBe('true');
+		await run.focus();
+		await page.keyboard.press('Enter');
+		expect(await previews(page)).toBe(0);
+
+		// Larder, checked from the keyboard: focus stays on Check while the stage is drawn again.
+		expect(
+			((await kernelCall(page, 'section-open', { section: 'builder', path: larder.id })) as Result)
+				.success
+		).toBe(true);
+		await expect
+			.poll(() => builder(page).getByRole('heading', { name: 'Larder', level: 2 }).count(), POLL)
+			.toBe(1);
+		await builder(page).locator('#builder-do-check').focus();
+		await page.keyboard.press('Enter');
+		await expect
+			.poll(() => builder(page).getByText('Revision 2 passed its check').count(), POLL)
+			.toBe(1);
+		expect((await focused(page)).label).toBe('Check');
+		await expect.poll(() => run.getAttribute('aria-disabled'), POLL).toBe(null);
+
+		// A script's `click()` is not the person's confirmation (3.7): nothing runs.
+		await page.evaluate(() =>
+			(
+				document
+					.querySelector('loam-main loam-builder')
+					?.shadowRoot?.querySelector('#builder-do-run') as HTMLButtonElement | null
+			)?.click()
+		);
+		expect(await previews(page)).toBe(0);
+		expect(await runs()).toBe(false);
+
+		// The person's press runs it, and focus stays on the button, now Run again.
+		await run.focus();
+		await page.keyboard.press('Enter');
+		await expect
+			.poll(() => builder(page).getByRole('status').first().textContent(), POLL)
+			.toBe('Running revision 2');
+		expect(await previews(page)).toBe(1);
+		expect(await runs()).toBe(true);
+		await expect.poll(async () => (await focused(page)).label, POLL).toBe('Run again');
+
+		// The tabs: arrows wrap, Home and End go to the ends, and each selects as it moves.
+		const tab = (label: string) => builder(page).getByRole('tab', { name: label });
+		await tab('Console').focus();
+		for (const [key, label] of [
+			['ArrowRight', 'View'],
+			['End', 'Files'],
+			['ArrowRight', 'Console'],
+			['ArrowLeft', 'Files'],
+			['Home', 'Console'],
+		]) {
+			await page.keyboard.press(key as string);
+			await expect
+				.poll(() => tab(label as string).getAttribute('aria-selected'), POLL)
+				.toBe('true');
+			expect((await focused(page)).label).toBe(label);
+		}
+
+		// Opening another app ends the running preview (7.2).
+		await builder(page)
+			.getByRole('button', { name: /^Cellar/ })
+			.click();
+		await expect
+			.poll(() => builder(page).getByRole('heading', { name: 'Cellar', level: 2 }).count(), POLL)
+			.toBe(1);
+		await expect.poll(runs, POLL).toBe(false);
+
+		// An agent's preview, which is no mutation, replaces the person's: the stage lets its run go and says so (7.2).
+		expect(
+			((await kernelCall(page, 'section-open', { section: 'builder', path: larder.id })) as Result)
+				.success
+		).toBe(true);
+		await expect.poll(() => run.getAttribute('aria-disabled'), POLL).toBe(null);
+		await run.focus();
+		await page.keyboard.press('Enter');
+		await expect.poll(runs, POLL).toBe(true);
+		const agent = (await agentCall(page, 'app-preview', {
+			artifact: larder.id,
+			revision: 2,
+		})) as Result;
+		expect(agent.success, JSON.stringify(agent)).toBe(true);
+		await expect
+			.poll(() => builder(page).getByRole('status').first().textContent(), POLL)
+			.toBe('This preview ended or was opened again without your confirmation. Run it to try it.');
+		expect(await previewState(page, larder.id)).toBe('APP_PREVIEW_UNCONFIRMED');
+		// Leaving the builder ends the agent's preview as well as the person's.
+		expect(((await kernelCall(page, 'section-open', { section: 'inbox' })) as Result).success).toBe(
+			true
+		);
+		await expect.poll(() => previewState(page, larder.id), POLL).toBe('APP_NOT_READY');
+		expect(errors).toEqual([]);
+	}, 180_000);
+});

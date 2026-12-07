@@ -781,3 +781,45 @@ describe("P4-E13: Specimen captures of phase 4's parts", () => {
 			}
 		}, 300_000);
 });
+
+/**
+ * Phase 7 step 7 (its section 7): the builder section with no apps yet, its stage on a draft whose check failed (each
+ * finding with its suggestion, Run held back by the check), and the stage's read-only files, each with an ARIA snapshot
+ * and an axe scan, in both densities. A hostile title in the list is text (3.7).
+ */
+const BUILDER_CAPTURES: [string, string[]][] = [
+	['builder-empty', ['heading "Builder" [level=1]', 'textbox "Title"', 'No apps yet']],
+	[
+		'builder-stage',
+		[
+			'navigation "Builder apps"',
+			'heading "Pantry" [level=2]',
+			'Revision 4 failed its check: 1 refusal, 1 warning',
+			'list "Findings"',
+			'GRANT_UNKNOWN',
+			'Name a grant from app-kit-list',
+			'button "Run with my confirmation" [disabled]',
+			'tab "Console" [selected]',
+		],
+	],
+	['builder-files', ['tab "Files" [selected]', 'button "README.md" [pressed]', 'Read only']],
+].flatMap(([id, expected]) => [
+	[id, expected] as [string, string[]],
+	[`${id}-compact`, expected] as [string, string[]],
+]);
+
+describe('Phase 7 step 7: Specimen captures of the builder section', () => {
+	for (const theme of ['light', 'dark', 'high-contrast'] as const)
+		it(`Phase 7 step 7 (7.1, 7.2): captures the builder empty, its stage with findings and its files in ${theme}, in both densities, each with an ARIA snapshot and axe`, async () => {
+			for (const [id, expected] of BUILDER_CAPTURES) {
+				const observation = await bench.render({ id, context: { ...CONTEXT, theme } });
+				expectClean(observation);
+				for (const each of expected) expect(observation.channels.a11y.snapshot, id).toContain(each);
+				expect(observation.channels.dom.normalized, id).not.toContain('<img src="x"');
+				const a11y = await bench.a11y({ id, context: { ...CONTEXT, theme } });
+				expect(a11y.counts.total, `${id} axe total`).toBe(1);
+				expect(a11y.counts.notRun, `${id} axe notRun`).toBe(0);
+				expect(a11y.reports[0]?.violations, `${id} axe violations`).toEqual([]);
+			}
+		}, 300_000);
+});

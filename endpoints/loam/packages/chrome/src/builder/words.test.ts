@@ -1,0 +1,138 @@
+/**
+ * Phase 7 step 7 (its section 7.2): what the builder's stage says of an artifact and its check, and what its console
+ * reads of a checked draft. The browser half, the stage in a real shell, is `web/test/browser/apps/builder.test.ts`.
+ */
+
+import type { AppCheckFindingV1, AppCheckReportV1 } from '@lushly-dev/loam-kernel';
+import { describe, expect, it } from 'vitest';
+import {
+	artifactMeta,
+	checkedManifest,
+	checkSummary,
+	consoleDetail,
+	consoleRows,
+	findingWhere,
+	viewResource,
+} from './words.js';
+
+const finding = (extra: Partial<AppCheckFindingV1> = {}): AppCheckFindingV1 => ({
+	code: 'X',
+	message: 'm',
+	...extra,
+});
+
+const report = (extra: Partial<AppCheckReportV1> = {}): AppCheckReportV1 => ({
+	ok: true,
+	refusals: [],
+	warnings: [],
+	exposure: {},
+	bundles: {},
+	...extra,
+});
+
+const MANIFEST = {
+	plugin: { id: 'pantry', title: 'Pantry', version: '0.2.0' },
+	view: { runtime: 'worker' },
+	ui: { resources: [{ uri: 'ui://pantry/main' }] },
+	grants: [
+		{ name: 'store', reason: 'Keeps the shelves.' },
+		{ name: 'documents', reason: 'Reads lists.', required: false },
+	],
+	commands: [
+		{
+			name: 'pantry-item-count',
+			title: 'Count the items',
+			effects: ['inspect'],
+			input_schema: { type: 'object', properties: {} },
+		},
+		{ name: 'pantry-item-clear', effects: ['store-write'], destructive: true },
+		{ name: 'pantry-item-sweep', effects: ['store-write'], expose: { palette: false } },
+		{ title: 'No name' },
+	],
+};
+
+describe('Phase 7 step 7: the builder stage’s words', () => {
+	it('7.2: an artifact’s line names its draft and its publication', () => {
+		expect(artifactMeta({ draft: 'editing', publication: 'none' })).toBe('Editing · Not published');
+		expect(artifactMeta({ draft: 'checked', publication: 'self' })).toBe(
+			'Checked · Published to you'
+		);
+		expect(artifactMeta({ draft: 'checked', publication: 'team' })).toBe(
+			'Checked · Published to the team'
+		);
+		expect(artifactMeta({ draft: 'editing', publication: 'revoked' })).toBe('Editing · Revoked');
+	});
+
+	it('7.2: the check’s summary is of the current revision: unchecked, passed, passed with warnings, or failed with counts', () => {
+		expect(checkSummary({ revision: 3, check: null })).toBe('Revision 3 is not checked');
+		expect(checkSummary({ revision: 3, check: report() })).toBe('Revision 3 passed its check');
+		expect(checkSummary({ revision: 3, check: report({ warnings: [finding()] }) })).toBe(
+			'Revision 3 passed its check, with 1 warning'
+		);
+		expect(
+			checkSummary({
+				revision: 4,
+				check: report({ ok: false, refusals: [finding(), finding()], warnings: [] }),
+			})
+		).toBe('Revision 4 failed its check: 2 refusals');
+		expect(
+			checkSummary({
+				revision: 4,
+				check: report({ ok: false, refusals: [finding()], warnings: [finding(), finding()] }),
+			})
+		).toBe('Revision 4 failed its check: 1 refusal, 2 warnings');
+	});
+
+	it('7.2: a finding points at its file and line, its file, its manifest key, or nothing', () => {
+		expect(findingWhere(finding({ path: 'src/view.js', line: 7 }))).toBe('src/view.js:7');
+		expect(findingWhere(finding({ path: 'src/view.js' }))).toBe('src/view.js');
+		expect(findingWhere(finding({ key: 'grants[0].name' }))).toBe('grants[0].name');
+		expect(findingWhere(finding())).toBe('');
+	});
+
+	it('7.2: only a passing check’s manifest runs, and a worker view’s first resource is the View tab’s', () => {
+		expect(checkedManifest(null)).toBeNull();
+		expect(checkedManifest(report({ ok: false, manifest: MANIFEST }))).toBeNull();
+		expect(checkedManifest(report({ manifest: 'not an object' }))).toBeNull();
+		const manifest = checkedManifest(report({ manifest: MANIFEST }));
+		expect(manifest).toBe(MANIFEST);
+		expect(viewResource(manifest)).toBe('ui://pantry/main');
+		expect(viewResource({ ...MANIFEST, ui: { resources: [] } })).toBeNull();
+		expect(viewResource({ ...MANIFEST, view: { runtime: 'module' } })).toBeNull();
+		expect(viewResource(null)).toBeNull();
+	});
+
+	it('7.2: the console lists the named commands the palette can run, mutation from effects, the rest hidden', () => {
+		expect(consoleRows(MANIFEST).hidden).toBe(1);
+		expect(consoleRows(MANIFEST).commands).toEqual([
+			{
+				name: 'pantry-item-count',
+				title: 'Count the items',
+				mutation: false,
+				destructive: false,
+				inputSchema: { type: 'object', properties: {} },
+			},
+			{
+				name: 'pantry-item-clear',
+				mutation: true,
+				destructive: true,
+				inputSchema: { type: 'object' },
+			},
+		]);
+	});
+
+	it('7.2: a grant is required unless it says not, and served unless a preview is refused it', () => {
+		expect(consoleDetail(MANIFEST, 'Pantry')).toEqual({
+			title: 'Pantry',
+			kind: 'view',
+			version: '0.2.0',
+			trust: 'artifact',
+			trustLine: 'An app built in this workspace, running as a preview',
+			state: 'ready',
+			grants: [
+				{ name: 'store', reason: 'Keeps the shelves.', required: true, served: true },
+				{ name: 'documents', reason: 'Reads lists.', required: false, served: false },
+			],
+		});
+	});
+});

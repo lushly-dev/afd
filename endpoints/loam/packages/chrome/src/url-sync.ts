@@ -116,6 +116,8 @@ export function createUrlSync(host: UrlHostV1): UrlSyncV1 {
 	let settings = false;
 	/** Whether the inbox has been shown, so the `inbox` chunk follows every later state (phase 4's 10.3). */
 	let inbox = false;
+	/** Whether the builder has been shown, so the `builder` chunk follows every later state (phase 7's 7.1). */
+	let builder = false;
 	const queued = (task: () => Promise<void>): Promise<void> => {
 		queue = queue.then(task).catch(reportError);
 		return queue;
@@ -313,7 +315,7 @@ export function createUrlSync(host: UrlHostV1): UrlSyncV1 {
 				}
 			);
 		}
-		// Account (phase 3, 5.1), settings (phase 4, 3.5) and inbox (phase 4, 10.3) sections.
+		// Account (phase 3, 5.1), settings (phase 4, 3.5), inbox (phase 4, 10.3) and builder (phase 7, 7.1) sections.
 		syncChunk(
 			account,
 			state.section === 'account' && state.active === null,
@@ -331,6 +333,12 @@ export function createUrlSync(host: UrlHostV1): UrlSyncV1 {
 			state.section === 'inbox' && state.active === null,
 			(v) => (inbox = v),
 			() => import('./inbox/inbox.js').then(({ syncInbox }) => syncInbox(shell))
+		);
+		syncChunk(
+			builder,
+			state.section === 'builder' && state.active === null,
+			(v) => (builder = v),
+			() => import('./builder/builder.js').then(({ syncBuilder }) => syncBuilder(shell))
 		);
 		// Main held busy for a persisted documents section that the route then left shows what it shows (6).
 		if (state.active === null && state.section !== 'documents') {
