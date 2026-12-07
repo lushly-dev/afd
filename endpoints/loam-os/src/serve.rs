@@ -243,11 +243,13 @@ pub async fn serve(args: ServeArgs, environment: &Environment, out: &mut dyn Wri
     // records the rebuild has yet to settle. Then the supervisor and the reaper together: either
     // ending ends the server, as the supervisor alone did.
     let mut supervisor = supervisor;
-    supervisor.start(&host).await;
+    // Each long-lived future boxed: inline, they made this function's own future and frame some
+    // hundreds of KiB in a debug build, past MSVC's default 1 MiB main-thread stack (#4523).
+    Box::pin(supervisor.start(&host)).await;
     let supervising = async {
         tokio::select! {
-            () = supervisor.run(&host) => {}
-            () = reaper.run(&host) => {}
+            () = Box::pin(supervisor.run(&host)) => {}
+            () = Box::pin(reaper.run(&host)) => {}
         }
     };
     match args.transport {
@@ -258,7 +260,7 @@ pub async fn serve(args: ServeArgs, environment: &Environment, out: &mut dyn Wri
                     () = stop_signal() => {}
                 }
             };
-            match host.serve_stdio_until(shutdown).await {
+            match Box::pin(host.serve_stdio_until(shutdown)).await {
                 Ok(()) => 0,
                 Err(error) => failed_error(error.to_command_error()),
             }

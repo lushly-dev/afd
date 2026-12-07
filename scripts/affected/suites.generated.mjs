@@ -1423,7 +1423,7 @@ export const SUITES = [
 			"pg_dump",
 			"softhsm2-util"
 		],
-		"remote": "Linux (including PostgreSQL 16, 18 and 19 backends), the per-feature and wasm32-wasip2 clippy legs, Windows clippy, plugin isolation, and daily macOS PostgreSQL 18 + SoftHSM, MSRV 1.97 and Windows store and clippy checks",
+		"remote": "Linux (including PostgreSQL 16, 18 and 19 backends), the per-feature and wasm32-wasip2 clippy legs, Windows clippy for Umbel and for the Loam OS host, with a serve-and-call test of the host, plugin isolation, and daily macOS PostgreSQL 18 + SoftHSM, MSRV 1.97 and Windows store and clippy checks",
 		"steps": [
 			{
 				"gate": "host",

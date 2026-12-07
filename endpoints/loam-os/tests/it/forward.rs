@@ -679,9 +679,18 @@ password_file = '{}'
     );
 }
 
-/// `loam-os` with the environment that could redirect it removed.
-fn binary(root: &Path, args: &[&str]) -> std::process::Command {
-    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_loam-os"));
+/// `loam-os` with the environment that could redirect it removed, on a main-thread stack of
+/// `stack_kib` through `ulimit -s` when one is given.
+fn binary_on(stack_kib: Option<u32>, root: &Path, args: &[&str]) -> std::process::Command {
+    let mut command = match stack_kib {
+        Some(kib) => {
+            let mut sh = std::process::Command::new("sh");
+            sh.args(["-c", &format!("ulimit -s {kib} && exec \"$@\""), "sh"])
+                .arg(env!("CARGO_BIN_EXE_loam-os"));
+            sh
+        }
+        None => std::process::Command::new(env!("CARGO_BIN_EXE_loam-os")),
+    };
     command
         .arg("--workspace")
         .arg(root)
@@ -694,28 +703,26 @@ fn binary(root: &Path, args: &[&str]) -> std::process::Command {
 }
 
 fn run_binary(root: &Path, args: &[&str]) -> Printed {
-    let output = binary(root, args).output().unwrap();
-    Printed {
+    run_binary_on(None, root, args).0
+}
+
+/// [`run_binary`] on [`binary_on`]'s stack, with what it wrote to stderr.
+fn run_binary_on(stack_kib: Option<u32>, root: &Path, args: &[&str]) -> (Printed, String) {
+    let output = binary_on(stack_kib, root, args).output().unwrap();
+    let printed = Printed {
         code: output.status.code().unwrap_or(-1),
         out: String::from_utf8(output.stdout).unwrap(),
-    }
+    };
+    (
+        printed,
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
 }
 
-/// A `serve` child, killed when dropped.
-struct Child(std::process::Child);
-
-impl Drop for Child {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-#[test]
-fn the_binary_sends_its_calls_to_its_own_serve() {
-    // The example workspace, on a runtime that is not there: `host-status` answers
-    // `reachable: false` without waiting for one.
-    let (_dir, root) = crate::support::workspace(crate::support::EXAMPLE);
+/// The example workspace, on a runtime that is not there: `host-status` answers
+/// `reachable: false` without waiting for one.
+fn workspace_without_a_runtime() -> (tempfile::TempDir, std::path::PathBuf) {
+    let (dir, root) = crate::support::workspace(crate::support::EXAMPLE);
     let missing = root.join("no-runtime");
     // A tree with CRLF line endings has `\r\n` where the replace looks for `\n`, as one on
     // Windows did (#4130); how it got them is unconfirmed, since `.gitattributes` checks TOML
@@ -730,17 +737,21 @@ fn the_binary_sends_its_calls_to_its_own_serve() {
     );
     assert_ne!(config, example);
     std::fs::write(root.join("umbel.toml"), config).unwrap();
+    (dir, root)
+}
 
-    let refused = run_binary(&root, &["call", "machine-list"]);
-    assert_eq!(refused.code, 1, "{}", refused.out);
-    assert_eq!(refused.json()["error"]["code"], "SERVICE_UNAVAILABLE");
-
-    let mut child = binary(&root, &["serve", "--http", "--bind", "127.0.0.1:0"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
+/// `serve --http` on a free port, on [`binary_on`]'s stack, once it printed its listening line.
+fn serve_http_on(stack_kib: Option<u32>, root: &Path) -> Child {
+    let mut child = binary_on(
+        stack_kib,
+        root,
+        &["serve", "--http", "--bind", "127.0.0.1:0"],
+    )
+    .stdin(std::process::Stdio::null())
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::piped())
+    .spawn()
+    .unwrap();
     let stderr = child.stderr.take().unwrap();
     let server = Child(child);
     let (lines, listening) = std::sync::mpsc::channel();
@@ -760,6 +771,28 @@ fn the_binary_sends_its_calls_to_its_own_serve() {
         line.starts_with("loam-os listening on http://127.0.0.1:"),
         "{line}"
     );
+    server
+}
+
+/// A `serve` child, killed when dropped.
+struct Child(std::process::Child);
+
+impl Drop for Child {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn the_binary_sends_its_calls_to_its_own_serve() {
+    let (_dir, root) = workspace_without_a_runtime();
+
+    let refused = run_binary(&root, &["call", "machine-list"]);
+    assert_eq!(refused.code, 1, "{}", refused.out);
+    assert_eq!(refused.json()["error"]["code"], "SERVICE_UNAVAILABLE");
+
+    let server = serve_http_on(None, &root);
 
     let listed = run_binary(&root, &["call", "machine-list"]);
     assert_eq!(listed.data()["machines"], json!([]), "{}", listed.out);
@@ -986,4 +1019,62 @@ async fn scenario_18_runs_through_the_command_line_as_a_cell_would() {
             .is_some_and(|s| s.contains("machine-create")),
         "expected suggestion to name machine-create: {err}"
     );
+}
+
+/// `loam-os serve`, over HTTP and stdio, and `loam-os call` each run within half the 1 MiB
+/// main-thread stack an MSVC-linked Windows program gets by default (#4523): the server's
+/// futures, inline in `main`'s and `serve`'s, overflowed 1 MiB in a debug build, and with them
+/// boxed a debug build needs under 384 KiB on Linux. Half leaves headroom for other platforms'
+/// frames. This Unix test is what holds the binary to that bound; the Windows job runs on whatever
+/// stack the linker gives.
+#[cfg(unix)]
+#[test]
+fn the_binary_serves_and_calls_within_half_a_mib_of_stack() {
+    const STACK: Option<u32> = Some(512);
+    let (_dir, root) = workspace_without_a_runtime();
+
+    let (refused, stderr) = run_binary_on(STACK, &root, &["call", "machine-list"]);
+    assert_eq!(refused.code, 1, "{} {stderr}", refused.out);
+    assert_eq!(refused.json()["error"]["code"], "SERVICE_UNAVAILABLE");
+
+    let server = serve_http_on(STACK, &root);
+    let (listed, stderr) = run_binary_on(STACK, &root, &["call", "machine-list"]);
+    assert_eq!(listed.code, 0, "{} {stderr}", listed.out);
+    assert_eq!(listed.data()["machines"], json!([]), "{}", listed.out);
+    drop(server);
+
+    // Over stdio: a client that initializes and goes away ends it as it should.
+    let (_dir, root) = workspace_without_a_runtime();
+    let mut child = binary_on(STACK, &root, &["serve", "--stdio"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let initialize = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": { "name": "forward-test", "version": "0" }
+        }
+    });
+    {
+        use std::io::Write;
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(stdin, "{initialize}").unwrap();
+    }
+    let (done, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(child.wait_with_output());
+    });
+    let output = ended
+        .recv_timeout(Duration::from_secs(60))
+        .expect("serve --stdio ended once its client went away")
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("\"serverInfo\""), "{output:?}");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
 }
