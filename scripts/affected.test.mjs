@@ -970,8 +970,8 @@ jobs:
 
 test('every pull-request workflow has a local suite, bound to its gates', () => {
 	const root = join(import.meta.dirname, '..');
-	// ci.yml is `pnpm check` itself; ci-ok.yml runs nothing locally, it waits for the others.
-	const notSuites = new Set(['ci.yml', 'ci-ok.yml']);
+	// ci.yml is `pnpm check` itself; ci-ok.yml and author-gate.yml run nothing locally.
+	const notSuites = new Set(['ci.yml', 'ci-ok.yml', 'author-gate.yml']);
 	const workflows = readdirSync(join(root, '.github/workflows')).filter(
 		(file) =>
 			!notSuites.has(file) &&
