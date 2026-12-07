@@ -231,32 +231,56 @@ pub async fn begin_read_tx_with_tx_clock_ms<'a>(
     access: &TxAccess,
     repeatable_read: bool,
 ) -> Result<(Transaction<'a>, i64, i64), StoreError> {
-    begin_read_tx_with_tx_clock_ms_inner(
+    let (tx, before, after, _) = begin_read_tx_with_tx_clock_ms_inner(
         client,
         access,
         repeatable_read,
+        false,
         #[cfg(feature = "testkit")]
         None,
     )
-    .await
+    .await?;
+    Ok((tx, before, after))
 }
 
-#[cfg(feature = "testkit")]
-pub(crate) async fn begin_read_tx_with_tx_clock_ms_hooked<'a>(
+/// The server start marker (D244): the postmaster's start time, which a restart or a failover to
+/// another server changes, and the archiver statistics' last reset, which crash recovery changes
+/// because it discards the cumulative statistics (the postmaster, and so its start time, survives
+/// a backend crash). Compared as `EXTRACT(epoch ...)` numbers, so session `TimeZone` and
+/// `DateStyle` cannot make two connections disagree.
+pub(crate) const SERVER_START_MARKER_SQL: &str = "pg_catalog.concat(\
+     EXTRACT(epoch FROM pg_catalog.pg_postmaster_start_time()), '/', \
+     EXTRACT(epoch FROM (SELECT stats_reset FROM pg_catalog.pg_stat_archiver)))";
+
+/// Like [`begin_read_tx_with_tx_clock_ms`], for a rate-limit read (D244): the same setup query
+/// also returns the [`SERVER_START_MARKER_SQL`] marker, with no added round trip.
+pub(crate) async fn begin_limit_read_tx<'a>(
     client: &'a mut Client,
     access: &TxAccess,
     repeatable_read: bool,
-    after_begin_hook: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
-) -> Result<(Transaction<'a>, i64, i64), StoreError> {
-    begin_read_tx_with_tx_clock_ms_inner(client, access, repeatable_read, after_begin_hook).await
+    #[cfg(feature = "testkit")] after_begin_hook: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+) -> Result<(Transaction<'a>, i64, i64, String), StoreError> {
+    let (tx, before, after, marker) = begin_read_tx_with_tx_clock_ms_inner(
+        client,
+        access,
+        repeatable_read,
+        true,
+        #[cfg(feature = "testkit")]
+        after_begin_hook,
+    )
+    .await?;
+    let marker =
+        marker.ok_or_else(|| StoreError::Corrupt("missing server start marker".to_owned()))?;
+    Ok((tx, before, after, marker))
 }
 
 async fn begin_read_tx_with_tx_clock_ms_inner<'a>(
     client: &'a mut Client,
     access: &TxAccess,
     repeatable_read: bool,
+    with_marker: bool,
     #[cfg(feature = "testkit")] after_begin_hook: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
-) -> Result<(Transaction<'a>, i64, i64), StoreError> {
+) -> Result<(Transaction<'a>, i64, i64, Option<String>), StoreError> {
     let (tx, mode, reader) = start_read_tx(client, access, repeatable_read).await?;
     #[cfg(feature = "testkit")]
     if let Some(hook) = after_begin_hook {
@@ -271,10 +295,15 @@ async fn begin_read_tx_with_tx_clock_ms_inner<'a>(
     // `PortalStart` before targetlist evaluation begins, so placing `clock_timestamp()` first
     // preserves `clock_before_ms <= T_snap <= clock_after_ms` while shrinking the bracket so
     // CPU-loaded runners are far less likely to straddle a 1 ms tick.
+    let marker_col = if with_marker {
+        format!(", {SERVER_START_MARKER_SQL}")
+    } else {
+        String::new()
+    };
     let sql = format!(
         "SELECT pg_catalog.floor(pg_catalog.date_part('epoch', pg_catalog.statement_timestamp()) OPERATOR(pg_catalog.*) 1000)::pg_catalog.int8, \
                 pg_catalog.floor(pg_catalog.date_part('epoch', pg_catalog.clock_timestamp()) OPERATOR(pg_catalog.*) 1000)::pg_catalog.int8, \
-                {cols}"
+                {cols}{marker_col}"
     );
     let msgs = tx.simple_query(&sql).await.map_err(|e| map_pg_error(&e))?;
     let row = msgs
@@ -292,7 +321,9 @@ async fn begin_read_tx_with_tx_clock_ms_inner<'a>(
     };
     let clock_before_ms = parse_ms(0, "statement_timestamp")?;
     let clock_after_ms = parse_ms(1, "clock_timestamp")?;
-    Ok((tx, clock_before_ms, clock_after_ms))
+    // Column 6, after the two clocks and the four `set_config` columns.
+    let marker = with_marker.then(|| row.get(6).map(str::to_owned)).flatten();
+    Ok((tx, clock_before_ms, clock_after_ms, marker))
 }
 
 /// Open a read-write transaction with transaction-local `search_path = pg_catalog, pg_temp` and
@@ -308,6 +339,30 @@ pub async fn begin_write_tx<'a>(
     client: &'a mut Client,
     mode: TxMode,
 ) -> Result<Transaction<'a>, StoreError> {
+    let (tx, _) = begin_write_tx_with_cols(client, mode, "").await?;
+    Ok(tx)
+}
+
+/// Like [`begin_write_tx`], for a rate-limit write (D244): the same setup query also sets
+/// `synchronous_commit = off` for this transaction only and reads the [`SERVER_START_MARKER_SQL`]
+/// marker, with no added round trip. Returns `(transaction, synchronous_commit now in effect,
+/// marker)`.
+pub(crate) async fn begin_limit_write_tx<'a>(
+    client: &'a mut Client,
+    mode: TxMode,
+) -> Result<(Transaction<'a>, String, String), StoreError> {
+    let extra = format!(
+        ", pg_catalog.set_config('synchronous_commit', 'off', true), {SERVER_START_MARKER_SQL}"
+    );
+    let (tx, row) = begin_write_tx_with_cols(client, mode, &extra).await?;
+    Ok((tx, row.get(3), row.get(4)))
+}
+
+async fn begin_write_tx_with_cols<'a>(
+    client: &'a mut Client,
+    mode: TxMode,
+    extra_cols: &str,
+) -> Result<(Transaction<'a>, tokio_postgres::Row), StoreError> {
     if mode == TxMode::Read {
         return Err(StoreError::invalid(
             "write transactions cannot open in umbel.mode = 'read'",
@@ -321,15 +376,18 @@ pub async fn begin_write_tx<'a>(
         .await
         .map_err(|e| map_pg_error(&e))?;
     let mode_str = mode.as_str();
-    tx.query_typed_one(
-        "SELECT pg_catalog.set_config('search_path', 'pg_catalog, pg_temp', true), \
-                pg_catalog.set_config('umbel.mode', $1, true), \
-                pg_catalog.set_config('umbel.reader', '', true)",
-        &[(&mode_str, Type::TEXT)],
-    )
-    .await
-    .map_err(|e| map_pg_error(&e))?;
-    Ok(tx)
+    let row = tx
+        .query_typed_one(
+            &format!(
+                "SELECT pg_catalog.set_config('search_path', 'pg_catalog, pg_temp', true), \
+                        pg_catalog.set_config('umbel.mode', $1, true), \
+                        pg_catalog.set_config('umbel.reader', '', true){extra_cols}"
+            ),
+            &[(&mode_str, Type::TEXT)],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+    Ok((tx, row))
 }
 
 /// Open a space write transaction and immediately acquire the `<schema>.head FOR UPDATE` lock

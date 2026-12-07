@@ -1038,6 +1038,12 @@ impl<T: Copy> VerifiedWindowCache<T> {
         guard.remove_bucket(lookup_key);
     }
 
+    /// Whether `self` and `other` are handles to the same cache.
+    #[cfg(test)]
+    pub(super) fn same_cache(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
     /// Drop every cached entry (called after full-table replacement in `replace_all`).
     pub(super) fn clear(&self) {
         let mut guard = self

@@ -29,8 +29,9 @@ use umbel_testkit_pg::PgCluster;
 use zeroize::Zeroizing;
 
 use super::fixture::{
-    SoftHsmEnv, assert_no_secrets_leaked, render_pg_backend_table, render_pg_keyring_table,
-    run_first_party_json, run_with_isolated_softhsm, runtime_pool, seed_signed_certification,
+    SoftHsmEnv, assert_no_secrets_leaked, conformance_failure_summary, render_pg_backend_table,
+    render_pg_keyring_table, run_first_party_json, run_first_party_json_redacted,
+    run_with_isolated_softhsm, runtime_pool, seed_signed_certification,
 };
 use crate::support::{self, hosted};
 
@@ -152,14 +153,18 @@ fn point1_certified_embedded_and_postgres_with_mac_and_uncertified_refusal() {
 
             // 3. `store-certify` runs the full suite as the runtime role and records the signed
             //    report in `umbel_meta.certifications`.
-            let (cert_out, cert_json) =
-                run_first_party_json(ws.path(), &["call", "store-certify", "backend=main"], &[]);
-            assert_no_secrets_leaked(&cert_out, &secrets);
-            assert!(
-                cert_out.status.success() && cert_json["success"] == json!(true),
-                "store-certify failed (output withheld: it carries the report MAC)"
+            let (suite_out, suite_json) = run_first_party_json_redacted(
+                ws.path(),
+                &["call", "store-certify", "backend=main"],
+                &[],
             );
-            let data = &cert_json["data"];
+            assert_no_secrets_leaked(&suite_out, &secrets);
+            assert!(
+                suite_out.status.success() && suite_json["success"] == json!(true),
+                "store-certify failed ({}; the rest withheld: it carries the report MAC)",
+                conformance_failure_summary(&suite_out, &suite_json)
+            );
+            let data = &suite_json["data"];
             assert_eq!(data["backend"], json!("main"));
             assert_eq!(data["outcome"], json!("passed"));
             assert_eq!(data["scope"], json!("full"));
@@ -271,7 +276,9 @@ fn point1_certified_embedded_and_postgres_with_mac_and_uncertified_refusal() {
                         "UPDATE umbel_meta.certifications SET report_json = decode('{orig_json_hex}', 'hex'), mac = set_byte(mac, 0, (get_byte(mac, 0) # 1));"
                     ),
                 )
-                .expect("tamper mac");
+                .unwrap_or_else(|_| {
+                    panic!("restoring report_json and tampering mac failed (statement withheld: it carries the signed report)")
+                });
             let (_tamper2_out, tamper2_json) =
                 run_first_party_json(ws.path(), &["call", "knowledge-list", "space=alpha"], &[]);
             assert_eq!(tamper2_json["success"], json!(false), "{tamper2_json}");
@@ -290,7 +297,9 @@ fn point1_certified_embedded_and_postgres_with_mac_and_uncertified_refusal() {
                         "UPDATE umbel_meta.certifications SET mac = decode('{orig_mac_hex}', 'hex');"
                     ),
                 )
-                .expect("restore mac");
+                .unwrap_or_else(|_| {
+                    panic!("restoring mac failed (statement withheld: it carries the report MAC)")
+                });
             let (restored_out, restored_json) =
                 run_first_party_json(ws.path(), &["call", "knowledge-list", "space=alpha"], &[]);
             assert!(
