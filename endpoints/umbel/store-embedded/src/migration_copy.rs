@@ -21,7 +21,7 @@ fn vacuum_into(path: &Path, partial: &Path) -> std::io::Result<()> {
     )
     .and_then(|conn| {
         // A live store's checkpoint can hold a lock for a moment: wait for it, not fail.
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        crate::busy::set_busy_timeout(&conn, std::time::Duration::from_secs(5))?;
         conn.execute("VACUUM INTO ?1", [partial.to_string_lossy().as_ref()])
             .map(drop)
     })

@@ -1242,8 +1242,11 @@ pub(crate) fn open_readonly(path: &Path, options: StoreOptions) -> Result<Connec
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn =
         Connection::open_with_flags(path, flags).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-    conn.busy_timeout(Duration::from_millis(options.lock_timeout_ms.min(500)))
-        .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+    crate::busy::set_busy_timeout(
+        &conn,
+        Duration::from_millis(options.lock_timeout_ms.min(500)),
+    )
+    .map_err(|e| StoreError::from(Fail::Sql(e)))?;
     Ok(conn)
 }
 

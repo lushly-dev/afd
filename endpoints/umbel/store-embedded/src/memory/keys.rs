@@ -284,7 +284,7 @@ fn connect(path: &Path, timeout: Duration) -> Result<Connection, Fail> {
 }
 
 fn pragmas(conn: &Connection, timeout: Duration) -> Result<(), rusqlite::Error> {
-    conn.busy_timeout(timeout)?;
+    crate::busy::set_busy_timeout(conn, timeout)?;
     conn.query_row("PRAGMA journal_mode = DELETE", [], |r| {
         r.get::<_, String>(0)
     })?;
@@ -662,7 +662,7 @@ fn read_keyfile_entries_inner(
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let mut conn = Connection::open_with_flags(path, flags)
         .map_err(|e| StoreError::from(not_a_key_file(&e)))?;
-    conn.busy_timeout(timeout)
+    crate::busy::set_busy_timeout(&conn, timeout)
         .map_err(|e| StoreError::from(not_a_key_file(&e)))?;
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Deferred)

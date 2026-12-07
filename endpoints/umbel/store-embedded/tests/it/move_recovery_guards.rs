@@ -1318,16 +1318,19 @@ fn store_admin_check_propagates_busy_under_held_memory_write_lock() {
     );
 }
 
-/// R4 Blocker #7 (Astra): Once retirement deletes `store.sqlite3` and leaves `moved.json` with a
-/// tampered `moveRecord`, a retained `SpaceSnapshot`'s `export`, `archive_digest`, and
-/// `content_digest` MUST all fail with `Corrupt` (NOT `Retired`).
+/// R4 Blocker #7 (Astra): once `store.sqlite3` is unlinked and a legacy `moved.json` appears, a
+/// retained `SpaceSnapshot`'s `export`, `archive_digest` and `content_digest` all fail with
+/// `Corrupt` (NOT `Retired`). The legacy marker alone answers `Corrupt` (`read_move_file`
+/// refuses it whatever its `moveRecord` holds), so this proves the marker's refusal, not MAC
+/// authentication: `retained_snapshot_authenticates_the_retired_move_record_mac` in
+/// `snapshot_move_guards.rs` proves that (#4505).
 ///
 /// Unix only: the state under test is a snapshot still holding `store.sqlite3` open after it is
 /// unlinked. Windows refuses to delete a file with an open handle, and retirement there closes
 /// the space's handles before the delete, so the state cannot arise (#4479).
 #[cfg(unix)]
 #[test]
-fn retained_snapshot_authenticates_moved_json_after_store_db_unlinked() {
+fn retained_snapshot_refuses_a_legacy_moved_json_after_store_db_unlinked() {
     let dir = tempfile::tempdir().unwrap();
     let mac = "hmac-sha256:good-b7-snap";
     let verifier = accept_verifier(mac);
@@ -1364,15 +1367,15 @@ fn retained_snapshot_authenticates_moved_json_after_store_db_unlinked() {
 
     assert!(
         matches!(snap.archive_digest(), Err(StoreError::Corrupt(_))),
-        "retained snapshot archive_digest MUST authenticate moved.json moveRecord even after store.sqlite3 is unlinked"
+        "retained snapshot archive_digest MUST refuse a legacy moved.json after store.sqlite3 is unlinked"
     );
     assert!(
         matches!(snap.content_digest(), Err(StoreError::Corrupt(_))),
-        "retained snapshot content_digest MUST authenticate moved.json moveRecord even after store.sqlite3 is unlinked"
+        "retained snapshot content_digest MUST refuse a legacy moved.json after store.sqlite3 is unlinked"
     );
     assert!(
         matches!(snap.export(&mut |_| Ok(())), Err(StoreError::Corrupt(_))),
-        "retained snapshot export MUST authenticate moved.json moveRecord even after store.sqlite3 is unlinked"
+        "retained snapshot export MUST refuse a legacy moved.json after store.sqlite3 is unlinked"
     );
 }
 

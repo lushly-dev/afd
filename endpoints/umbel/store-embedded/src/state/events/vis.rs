@@ -169,7 +169,7 @@ mod imp {
 
     fn open_rw(path: &Path) -> Result<Connection, String> {
         let conn = Connection::open(path).map_err(|e| e.to_string())?;
-        conn.busy_timeout(BUSY_TIMEOUT).map_err(|e| e.to_string())?;
+        crate::busy::set_busy_timeout(&conn, BUSY_TIMEOUT).map_err(|e| e.to_string())?;
         // DELETE mode (not WAL) ensures SQLITE_OPEN_READ_ONLY readers never create `-shm`
         // sidecars or write to the filesystem while reading.
         conn.query_row("PRAGMA journal_mode=DELETE", [], |r| r.get::<_, String>(0))
@@ -680,7 +680,7 @@ mod imp {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .ok()?;
-        conn.busy_timeout(BUSY_TIMEOUT).ok()?;
+        crate::busy::set_busy_timeout(&conn, BUSY_TIMEOUT).ok()?;
         let version: u32 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .ok()?;

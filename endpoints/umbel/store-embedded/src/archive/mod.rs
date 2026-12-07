@@ -797,8 +797,7 @@ fn open_readonly(path: &Path, timeout: Duration) -> Result<Connection, StoreErro
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(|e| StoreError::from(Fail::Sql(e)))?;
-    conn.busy_timeout(timeout)
-        .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+    crate::busy::set_busy_timeout(&conn, timeout).map_err(|e| StoreError::from(Fail::Sql(e)))?;
     Ok(conn)
 }
 

@@ -195,6 +195,8 @@ fn sweep_dead_instances(backend_dir: &CacheDirHandle) -> Result<(), StoreError> 
                 // Hold the lock across descriptor-relative removal so no sibling races it.
                 match lock_file.try_lock() {
                     Ok(()) => {
+                        #[cfg(test)]
+                        tests::inherit_sweep_lock(&lock_file);
                         drop(child);
                         let removed = backend_dir.remove_child_tree(&name);
                         // Unlock explicitly rather than by closing. A child process forked by
@@ -283,6 +285,66 @@ fn sweep_dead_instances(backend_dir: &CacheDirHandle) -> Result<(), StoreError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    thread_local! {
+        /// When set, the sweep's lock descriptor is cloned here once it is locked: a stand-in
+        /// for a child that another thread forks while the descriptor is open (#4296, #4438).
+        static INHERITED_SWEEP_LOCKS: std::cell::RefCell<Option<Vec<File>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    #[cfg(unix)]
+    pub(super) fn inherit_sweep_lock(lock: &File) {
+        INHERITED_SWEEP_LOCKS.with_borrow_mut(|held| {
+            if let Some(held) = held {
+                held.push(lock.try_clone().expect("clone sweep lock descriptor"));
+            }
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_sweep_unlocks_the_dead_sibling_whatever_still_shares_its_descriptor() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = dir.path().join("index");
+        // The dead sibling itself is read-only, so its removal fails at the first entry whatever
+        // order the directory lists them in, and `.owner.lock` survives for the next sweep.
+        let dead = base.join("pg").join("inst-888888-readonly");
+        std::fs::create_dir_all(&dead).unwrap();
+        std::fs::write(dead.join(OWNER_LOCK_FILE), b"").unwrap();
+        std::fs::write(dead.join("segment"), b"plaintext").unwrap();
+        std::fs::set_permissions(&dead, std::fs::Permissions::from_mode(0o500)).unwrap();
+        if std::fs::File::create(dead.join(".probe")).is_ok() {
+            // Permission bits do not stop this user (root), so the removal cannot be made to fail.
+            return;
+        }
+
+        INHERITED_SWEEP_LOCKS.with_borrow_mut(|held| *held = Some(Vec::new()));
+        let failed = InstanceCacheRoot::open(&base, "pg");
+        let inherited = INHERITED_SWEEP_LOCKS.with_borrow_mut(Option::take).unwrap();
+        assert!(
+            matches!(failed, Err(StoreError::Io(_))),
+            "the removal must fail in the read-only dead sibling"
+        );
+        assert_eq!(
+            inherited.len(),
+            1,
+            "the sweep must have locked the dead sibling"
+        );
+
+        std::fs::set_permissions(&dead, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let recovered = InstanceCacheRoot::open(&base, "pg").expect("open after chmod 700");
+        assert!(
+            !dead.exists(),
+            "the next sweep must take the dead sibling while a forked copy of the failed \
+             sweep's descriptor is still open"
+        );
+        drop(recovered);
+        drop(inherited);
+    }
 
     #[test]
     fn instance_cache_root_isolates_siblings_sweeps_dead_and_refuses_symlinks() {

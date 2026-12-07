@@ -50,6 +50,9 @@ use std::time::{Duration, Instant};
 
 #[cfg(feature = "sqlite")]
 use rusqlite::{Connection, ErrorCode};
+
+#[cfg(feature = "sqlite")]
+use crate::busy::set_busy_timeout;
 use umbel_store::state::{StateError, StateResult};
 
 /// Relative path under `state/` of the exclusive OS lock held across `store-move --state`.
@@ -718,7 +721,7 @@ impl SqliteWriteFreeze {
             let conn = open_patiently("state-move", lock_timeout_ms, || {
                 let conn = Connection::open_with_flags(&db_path, flags)
                     .map_err(|e| map_sql_state("state-move", &e))?;
-                conn.busy_timeout(Duration::from_millis(lock_timeout_ms.max(1)))
+                set_busy_timeout(&conn, Duration::from_millis(lock_timeout_ms.max(1)))
                     .map_err(|e| map_sql_state("state-move", &e))?;
                 Ok(conn)
             })?;
@@ -884,7 +887,7 @@ impl SqliteWriteFreeze {
             let conn = open_patiently("state-move", lock_timeout_ms, || {
                 let conn = Connection::open_with_flags(&db_path, flags)
                     .map_err(|e| map_sql_state("state-move", &e))?;
-                conn.busy_timeout(Duration::from_millis(lock_timeout_ms.max(1)))
+                set_busy_timeout(&conn, Duration::from_millis(lock_timeout_ms.max(1)))
                     .map_err(|e| map_sql_state("state-move", &e))?;
                 Ok(conn)
             })?;
@@ -1281,7 +1284,7 @@ pub(crate) fn open_readonly(
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .map_err(|e| map_sql_state(store, &e))?;
-        conn.busy_timeout(Duration::from_millis(lock_timeout_ms.max(1)))
+        set_busy_timeout(&conn, Duration::from_millis(lock_timeout_ms.max(1)))
             .map_err(|e| map_sql_state(store, &e))?;
         Ok(conn)
     })
