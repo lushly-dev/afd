@@ -4,7 +4,7 @@
  * key, surface page failures and navigations cleanly, bound stalled start/poll WebDriver requests,
  * and keep `__loamJobs` clean even when a job completes after timeout or abort (#2656, #2811).
  */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	type LeftExecutor,
 	type PageJobState,
@@ -250,11 +250,11 @@ describe('pollPageJob (sync WebDriver polling)', () => {
 
 	it('raises a poll sent late in the budget that never answers as a stall, not a pending job', async () => {
 		const { fakeWindow, browser } = createFakeBrowser();
-		const began = Date.now();
+		const began = performance.now();
 		// Quick polls, until one sent in the budget's last 80 ms, under its 100 ms stall threshold, that never answers.
 		const hanging: ScriptExecutor = {
 			execute: (script, jobId) =>
-				Date.now() - began >= 120 ? new Promise(() => {}) : browser.execute(script, jobId),
+				performance.now() - began >= 120 ? new Promise(() => {}) : browser.execute(script, jobId),
 		};
 		const failure = await pollPageJob(
 			hanging,
@@ -268,6 +268,40 @@ describe('pollPageJob (sync WebDriver polling)', () => {
 		expect(failure).toBeInstanceOf(WebDriverStallError);
 		expect((failure as WebDriverStallError).outstandingMs).toBeGreaterThanOrEqual(100);
 	});
+
+	it('times a stall by a monotonic clock, so a wall clock stepped back while a poll is out cannot hold or misstate it (run 47848425449)', async () => {
+		const { fakeWindow, browser } = createFakeBrowser();
+		const began = performance.now();
+		// The poll that never answers is sent 80 ms before the 200 ms budget ends, under its 100 ms stall threshold,
+		// so the stall is decided in the grace that follows.
+		const hanging: ScriptExecutor = {
+			execute: (script, jobId) =>
+				performance.now() - began >= 120 ? new Promise(() => {}) : browser.execute(script, jobId),
+		};
+		// The runner's wall clock is stepped back an hour while that poll is out, before its grace, and stays there.
+		const wall = Date.now();
+		const stepped = vi
+			.spyOn(Date, 'now')
+			.mockImplementation(() =>
+				performance.now() - began >= 140 ? wall - 3_600_000 : wall + (performance.now() - began)
+			);
+		try {
+			const failure = await pollPageJob(
+				hanging,
+				async () => {
+					const id = ++fakeWindow.__loamJobSeq;
+					fakeWindow.__loamJobs.set(id, { status: 'pending' });
+					return id;
+				},
+				{ label: 'copilot-session-get', timeoutMs: 200, pollMs: 0, onStall: async () => '' }
+			).catch((cause: unknown) => cause);
+			expect(failure).toBeInstanceOf(WebDriverStallError);
+			expect((failure as WebDriverStallError).outstandingMs).toBeGreaterThanOrEqual(100);
+			expect((failure as WebDriverStallError).outstandingMs).toBeLessThan(1_000);
+		} finally {
+			stepped.mockRestore();
+		}
+	}, 5_000);
 
 	it('reads the processes a stall involves without throwing, as a note or nothing', async () => {
 		const note = await processNote(10);

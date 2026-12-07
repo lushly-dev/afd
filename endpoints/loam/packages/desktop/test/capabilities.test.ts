@@ -227,25 +227,47 @@ describe('P6-D4: the capabilities', () => {
 	it("P6-D4: the store file's four commands are refused from the proxy frame and the view frame, by effect", async () => {
 		await openView(desktop);
 		const file = join(desktop.data, 'loam.sqlite');
-		const counts = () => {
+		// The counts compared, and the journal's last `seq`, read in one statement and so one snapshot: the rows written
+		// after that `seq` are exactly the ones a mismatch is about.
+		const read = () => {
 			const database = new DatabaseSync(file, { readOnly: true });
 			try {
-				const count = (sql: string) => (database.prepare(sql).get() as { n: number }).n;
+				const row = database
+					.prepare(
+						`SELECT (SELECT count(*) FROM records) AS records, (SELECT count(*) FROM journal) AS journal,
+						(SELECT count(*) FROM records WHERE tbl = 'frame-probe') AS probe, (SELECT max(seq) FROM journal) AS seq`
+					)
+					.get() as { records: number; journal: number; probe: number; seq: number | null };
 				return {
-					records: count('SELECT count(*) AS n FROM records'),
-					journal: count('SELECT count(*) AS n FROM journal'),
-					probe: count("SELECT count(*) AS n FROM records WHERE tbl = 'frame-probe'"),
+					counts: { records: row.records, journal: row.journal, probe: row.probe },
+					seq: row.seq ?? 0,
 				};
 			} finally {
 				database.close();
 			}
 		};
+		const counts = () => read().counts;
 		// The shell opened the store at its page load: from the main frame a second `store_open` is refused, so no
 		// frame can end the kernel's lease either.
 		const again = await invoke('store_open', {});
 		expect(again.ok).toBe(false);
 		expect(again.value).toContain('DESKTOP_STORE_STALE');
-		const before = counts();
+		// The shell's own kernel can still be journaling the app's opening: the counts are taken once they stand still
+		// for a second, so a row it writes after is not read as a frame's (run 47850419824).
+		const quiet = performance.now() + 15_000;
+		let { counts: before, seq: lastSeq } = read();
+		for (
+			let still = performance.now();
+			performance.now() - still < 1_000 && performance.now() < quiet;
+		) {
+			await new Promise((resolve) => setTimeout(resolve, 100));
+			const now = read();
+			if (JSON.stringify(now.counts) !== JSON.stringify(before)) {
+				before = now.counts;
+				lastSeq = now.seq;
+				still = performance.now();
+			}
+		}
 		const calls: Array<[string, Record<string, unknown>]> = [
 			['store_open', {}],
 			['store_read', { lease: 'guess', op: { snapshot: {} } }],
@@ -270,7 +292,19 @@ describe('P6-D4: the capabilities', () => {
 				expect(answer.value, frame).not.toMatch(/DESKTOP_STORE_|STORAGE_ERROR/);
 			}
 		}
-		expect(counts()).toEqual(before);
+		const written = (() => {
+			const database = new DatabaseSync(file, { readOnly: true });
+			try {
+				return (
+					database.prepare('SELECT entry FROM journal WHERE seq > ?').all(lastSeq) as Array<{
+						entry: string;
+					}>
+				).map((row) => row.entry.slice(0, 300));
+			} finally {
+				database.close();
+			}
+		})();
+		expect(counts(), `journal rows written since: ${JSON.stringify(written)}`).toEqual(before);
 		expect(before.probe).toBe(0);
 	});
 
