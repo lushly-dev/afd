@@ -3,7 +3,8 @@
  * the manifest is a version 5 worker app holding only {@link ARTIFACT_MANIFEST_KEYS} and section 9's grants, its
  * entries the two bundles `app-check` builds; the draft's modules link into those bundles with the SDK's remote entry
  * prepended; a view's code reaches for no DOM global; no code evaluates a string or imports at run time; and every kit
- * name the code writes literally is on the allow-list (a warning). Then phase 1's `checkApp`, which the host injects
+ * name the code writes literally is on the allow-list (a warning); and no command, named without its domain, is a
+ * shell command's (4.7: a view's `client.call` reaches the app's own only by its manifest's names). Then phase 1's `checkApp`, which the host injects
  * (D213), reads the files with the bundles at `dist/view.js` and `dist/handlers.js`.
  *
  * The code rules are a check of what the draft's code says, not its sandbox: the worker's policy has no
@@ -19,6 +20,7 @@ import {
 	REMOTE_ENTRY_SOURCE,
 } from '@lushly-dev/loam-sdk/remote-bundle';
 import type { Node } from 'acorn';
+import { SHELL_COMMAND_NAMES } from '../shell-command-names.js';
 import type { KitElementV1 } from './kit-list.js';
 import {
 	type AnyNode,
@@ -261,9 +263,33 @@ function manifestFindings(raw: Raw, source: string): AppCheckFindingV1[] {
 	listOf(raw.grants).forEach((grant, index) => {
 		keys(grant, K.grant, `grants[${index}].`);
 	});
+	const domains = (isTable(raw.plugin) ? listOf(raw.plugin.domains) : []).filter(
+		(domain): domain is string => typeof domain === 'string'
+	);
 	listOf(raw.commands).forEach((command, index) => {
 		if (!isTable(command)) return;
 		keys(command, K.command, `commands[${index}].`);
+		// A name a view's `client.call` gives is the app's own exactly when its manifest declares it (4.7, 3.3, the
+		// owner's decision of 2026-12-06), so an own command named, without its domain, as a shell command would take
+		// that name from the shell.
+		// The name is read whole and without each domain it begins with, since any declared domain may be the
+		// instance's.
+		const name = command.name;
+		if (typeof name === 'string') {
+			const own = [
+				name,
+				...domains
+					.filter((domain) => name.startsWith(`${domain}-`))
+					.map((domain) => name.slice(domain.length + 1)),
+			].find((each) => (SHELL_COMMAND_NAMES as readonly string[]).includes(each));
+			if (own !== undefined)
+				at(
+					`commands[${index}].name`,
+					'APP_COMMAND_CONFLICT',
+					`The command \`${name.slice(0, 80)}\` is the shell's \`${own}\` without its domain, so a view's \`client.call('${own}')\` could no longer reach the shell's (4.7)`,
+					`Rename the command so that, without its domain, it is not a shell command's name such as \`${own}\``
+				);
+		}
 		keys(command.expose, K.expose, `commands[${index}].expose.`);
 		if (typeof command.name === 'string' && !ARTIFACT_IDENTIFIER.test(command.name))
 			at(

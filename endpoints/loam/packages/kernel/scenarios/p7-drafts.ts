@@ -81,7 +81,7 @@ serveWorkerHandlers({
 		/** @type {Item[]} */
 		const items = (await ctx.store.get('items')) ?? [];
 		items.push({ name: input.name });
-		await ctx.store.set('items', items);
+		await ctx.store.put('items', items);
 		console.info(\`Added \${input.name}\`);
 		return { success: true, data: { item: { name: input.name } } };
 	},

@@ -172,6 +172,7 @@ const SHELL_ONLY = new Set([
 	'APP_GRANT_REFUSED',
 	'APP_MANIFEST_KEY_REFUSED',
 	'APP_BUNDLE_FAILED',
+	'APP_COMMAND_CONFLICT',
 ]);
 
 describe('P7-A5: app-check in the shell (section 9)', () => {
@@ -389,6 +390,56 @@ describe('P7-A5: app-check in the shell (section 9)', () => {
 			.join('');
 		const { id } = await draft(kernel, { 'loam-app.toml': manifest(allowed) }, { headless: true });
 		expect(codes((await check(kernel, id)).refusals)).not.toContain('APP_GRANT_REFUSED');
+	});
+
+	it('P7-A5: APP_COMMAND_CONFLICT for a command that, without its domain, is a shell command’s name; others pass (4.7)', async () => {
+		const { kernel } = await makeKernel();
+		const command = (name: string) =>
+			`
+[[commands]]
+name = "${name}"
+title = "A command"
+description = "A command."
+effects = ["inspect"]
+input_schema = { type = "object", properties = {}, additionalProperties = false }
+`;
+		const names = [
+			'pantry-document-list',
+			'pantry-item-count',
+			'pantry-toast-show',
+			'pantry-list',
+			// No domain: read whole.
+			'app-list',
+			// The second domain, which begins with the first: read without each.
+			'pantry-shelf-layout-get',
+		];
+		const toml = manifest(names.map(command).join('')).replace(
+			'domains = ["pantry"]',
+			'domains = ["pantry", "pantry-shelf"]'
+		);
+		const { id } = await draft(kernel, { 'loam-app.toml': toml }, { headless: true });
+		const conflicts = (await check(kernel, id)).refusals.filter(
+			(finding) => finding.code === 'APP_COMMAND_CONFLICT'
+		);
+		const lines = toml.split(/\r?\n/);
+		const lineOf = (name: string) => lines.indexOf(`name = "${name}"`) + 1;
+		expect(
+			conflicts.map(({ key, line, path }) => ({ key, line, path })),
+			JSON.stringify(conflicts)
+		).toEqual(
+			[0, 2, 4, 5].map((index) => ({
+				key: `commands[${index}].name`,
+				line: lineOf(names[index] as string),
+				path: 'loam-app.toml',
+			}))
+		);
+		for (const finding of conflicts) expect(finding.suggestion).toMatch(/Rename the command/);
+		expect(conflicts.map((finding) => finding.message)).toEqual([
+			expect.stringContaining("the shell's `document-list`"),
+			expect.stringContaining("the shell's `toast-show`"),
+			expect.stringContaining("the shell's `app-list`"),
+			expect.stringContaining("the shell's `layout-get`"),
+		]);
 	});
 
 	it('P7-A5: APP_MANIFEST_KEY_REFUSED for [[agents]], contexts, skills, pipelines, config, a plugin’s homepage and a resource’s csp', async () => {
@@ -822,7 +873,7 @@ describe('P7-A5: app-check in the shell (section 9)', () => {
 		expect(viewPassed).toBe(true);
 	});
 
-	it('P7-A5: a 2 MiB draft is checked within 2 s', async () => {
+	it('P7-A5: a 2 MiB draft is checked within 2 s', async ({ task }) => {
 		const { kernel, store } = await makeKernel();
 		const bytes = (files: Record<string, string>) =>
 			Object.values(files).reduce((sum, text) => sum + new TextEncoder().encode(text).length, 0);
@@ -883,17 +934,23 @@ describe('P7-A5: app-check in the shell (section 9)', () => {
 		).__vitest_worker__;
 		if (worker?.config?.coverage?.enabled !== true) {
 			// Uninstrumented, the spec's bound on the fastest of three runs (a run slowed by the suites sharing the
-			// machine is not the check's cost): 0.8 s on Hero.
+			// machine is not the check's cost): 0.8 s on Hero, and 0.83 s (924, 934, 832 ms) on loam.yml's Linux runner,
+			// where `scripts/p7-a5-timing.mjs` runs this test alone after the covered units (#4489).
 			const runs = [await timed(twoMiB), await timed(twoMiB), await timed(twoMiB)];
+			// The margin, in the log of loam.yml's uninstrumented step; the runs in the test's meta are how
+			// `scripts/p7-a5-timing.mjs` knows this branch ran, not the coverage backstop below.
+			(task.meta as Record<string, unknown>).p7A5UninstrumentedRuns = runs;
+			console.info(
+				`P7-A5: three checks of a 2 MiB draft took ${runs.map(Math.round).join(', ')} ms`
+			);
 			expect(Math.min(...runs), runs.join(', ')).toBeLessThan(2_000);
 			return;
 		}
-		// A WEAKENED GATE (#4489). V8's coverage, which `pnpm check` and loam.yml run the suite under, slows the
-		// check by a factor that depends on the machine and its load (1.7 s on Hero, 7 to 10 s in ci.yml's
-		// `pnpm check`), and a ratio of a 1 MiB to a 2 MiB draft was as noisy there as the gap between linear and
-		// quadratic code. So under coverage this holds only a 30 s bound on one check: it catches a hang or a
-		// catastrophic regression, not the spec's 2 s and not linear growth. The 2 s is enforced only uninstrumented,
-		// which no CI job runs until the owner decides on an uninstrumented timing run (#4489).
+		// A backstop. V8's coverage, which `pnpm check` and loam.yml's unit step run the suite under, slows the check
+		// by a factor that depends on the machine and its load (1.7 s on Hero, 7 to 10 s in ci.yml's `pnpm check`),
+		// so under coverage this holds only a 30 s bound on one check, which catches a hang. The spec's 2 s is held
+		// above, uninstrumented, by loam.yml's "P7-A5's timing, uninstrumented" step (the owner's decision of
+		// 2026-12-06, #4489, resolved).
 		expect(await timed(twoMiB)).toBeLessThan(30_000);
 	}, 120_000);
 
