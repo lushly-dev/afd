@@ -329,12 +329,13 @@ pub fn is_owner_only_secret(security: &Security, user_sid: &str) -> bool {
 }
 
 /// Open an existing directory at `path` WITHOUT following a reparse point / symlink, verify it is
-/// a real directory, and return `(handle, (volume_serial, file_index))`.
+/// a real directory, and return its handle. It returns no file identity: compare one with
+/// [`crate::file_id::file_identity`], whose 128-bit id is unique on ReFS (#4588).
 ///
 /// # Errors
 /// Returns `NotFound` if absent, `InvalidInput` if `path` is a reparse point or not a directory,
 /// or the underlying OS error.
-pub fn open_dir_no_reparse(path: &Path) -> io::Result<(File, (u64, u64))> {
+pub fn open_dir_no_reparse(path: &Path) -> io::Result<File> {
     let file = std::fs::OpenOptions::new()
         .access_mode(READ_CONTROL)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
@@ -349,11 +350,7 @@ pub fn open_dir_no_reparse(path: &Path) -> io::Result<(File, (u64, u64))> {
             "path is a reparse point or not a directory",
         ));
     }
-    let id = (
-        u64::from(info.dwVolumeSerialNumber),
-        (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
-    );
-    Ok((file, id))
+    Ok(file)
 }
 
 /// Open an existing directory at `path` WITHOUT following a reparse point / symlink, requesting

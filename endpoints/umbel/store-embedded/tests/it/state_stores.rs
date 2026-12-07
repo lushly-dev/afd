@@ -709,6 +709,53 @@ fn sqlite_write_freeze_rejects_post_freeze_file_replacement() {
     );
 }
 
+/// On Windows SQLite opens its file without `FILE_SHARE_DELETE`, so nothing can be renamed over a
+/// frozen database; what the freeze checks is that the file at the path is the one it froze. Its
+/// identity is the 128-bit one, and a different file at the path is refused (#4588).
+#[cfg(windows)]
+#[test]
+fn sqlite_write_freeze_identity_is_the_128_bit_one_and_refuses_another_file() {
+    let dir = tempdir().unwrap();
+    let seed = |root: &std::path::Path| {
+        let state_dir = root.join("state");
+        std::fs::create_dir_all(state_dir.join("shared")).unwrap();
+        let db = state_dir.join("shared/nonces.sqlite3");
+        assert!(
+            SqliteNonces::new(&db, 1_000)
+                .consume("seed", 9_000, 1_000)
+                .unwrap()
+        );
+        state_dir
+    };
+    let state_dir = seed(&dir.path().join("a"));
+    let other_state_dir = seed(&dir.path().join("b"));
+
+    let freeze = umbel_store_embedded::state::SqliteWriteFreeze::lock_under_state_dir(
+        &state_dir,
+        "shared",
+        "nonces.sqlite3",
+        1_000,
+    )
+    .expect("lock_under_state_dir")
+    .expect("nonces.sqlite3 must be frozen");
+    let file = std::fs::File::open(state_dir.join("shared/nonces.sqlite3")).unwrap();
+    assert_eq!(
+        freeze.verified_inode(),
+        umbel_windows::file_id::file_identity(&file).unwrap()
+    );
+    freeze
+        .verify_path_identity(&state_dir)
+        .expect("the frozen file must verify");
+
+    let err = freeze
+        .verify_path_identity(&other_state_dir)
+        .expect_err("another file at the path MUST fail verify_path_identity");
+    assert!(
+        matches!(&err, StateError::Invalid(m) if m.contains("replaced after freeze")),
+        "expected the replaced-file refusal, got {err:?}"
+    );
+}
+
 #[test]
 fn usage_purge_is_blocked_by_state_move_marker() {
     let dir = tempdir().unwrap();

@@ -35,7 +35,7 @@
 //! The same property saves opening a connection to check which file a path names. The move gate
 //! and the host's identity probe read a database's `meta` by its path on every operation, because
 //! elsewhere a connection can outlive its file's name. Where an open file stays at its path
-//! ([`OPEN_FILES_STAY`]), a set notes the identity (volume and file index) of the file each of its
+//! ([`OPEN_FILES_STAY`]), a set notes the identity (volume and file id) of the file each of its
 //! connections opened ([`Idle::connect`]). While the path still names that file
 //! ([`is_file_at`]), the gate takes the operation's own connection as the file at the path, and a
 //! read by path ([`crate::move_state::read_db_meta_unlocked`]) borrows one of this process's idle

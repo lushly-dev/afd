@@ -878,9 +878,8 @@ impl SqliteWriteFreeze {
                         "refusing to freeze symlink or non-regular SQLite database `state/{subdir}/{filename}`"
                     )));
                 }
-                let (vol, idx) = umbel_windows::file_id::file_id(&h)
-                    .map_err(|e| state_failed("state-move", format!("file_id: {e}")))?;
-                Ok((i128::from(vol), i128::from(idx)))
+                umbel_windows::file_id::file_identity(&h)
+                    .map_err(|e| state_failed("state-move", format!("file_id: {e}")))
             };
             #[cfg(windows)]
             let pre_id = win_file_id(&db_path)?;
@@ -935,7 +934,7 @@ impl SqliteWriteFreeze {
     }
 
     /// Verified OS file identity captured when the `BEGIN IMMEDIATE` freeze was acquired:
-    /// `(st_dev, st_ino)` on Unix or `(volume_serial, file_index)` on Windows.
+    /// `(st_dev, st_ino)` on Unix or `(volume_serial, 128-bit file_id)` on Windows.
     #[cfg(any(unix, windows))]
     #[must_use]
     pub fn verified_inode(&self) -> (i128, i128) {
@@ -1131,9 +1130,9 @@ impl SqliteWriteFreeze {
                         self.subdir, self.filename
                     )));
                 }
-                let (vol, idx) = umbel_windows::file_id::file_id(&h)
+                let id = umbel_windows::file_id::file_identity(&h)
                     .map_err(|e| state_failed("state-move", format!("file_id: {e}")))?;
-                if (i128::from(vol), i128::from(idx)) != self.identity {
+                if id != self.identity {
                     return Err(StateError::invalid(format!(
                         "SQLite database `state/{}/{}` was replaced after freeze; refusing to verify or unlink replacement",
                         self.subdir, self.filename

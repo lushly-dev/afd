@@ -6,9 +6,8 @@
 //!   metadata flush (D240).
 //! - [`delete`]: handle-bound deletion (`SetFileInformationByHandle(FileDispositionInfo)`) so
 //!   cleanup removes the exact verified file or empty directory handle rather than a pathname.
-//! - [`file_id`]: `(volume_serial_number, file_index)` of an open file handle, analogous to POSIX
-//!   `(st_dev, st_ino)` for detecting atomic stream replacements on NTFS, and its 128-bit form,
-//!   unique on ReFS too.
+//! - [`file_id`]: the volume serial number and 128-bit file id of an open file handle, analogous to
+//!   POSIX `(st_dev, st_ino)` for detecting a file replaced at its path, unique on NTFS and ReFS.
 //! - [`security`]: a file's or directory's owner and discretionary ACL, read from an open handle
 //!   so that what is judged is the object that was opened, and the SID of the user the process
 //!   runs as. Every SID is given in its string form (`S-1-5-18`), never as an account name.
