@@ -1124,3 +1124,185 @@ esac"#,
         vec![step_inspect("here"), step_inspect("gone")]
     );
 }
+
+/// What the wrapper's `--alive` prints, read: how long the step has run and the relay's port it
+/// was told, or nothing for an answer the host cannot trust (#4464).
+#[test]
+fn a_running_steps_description_is_read_only_as_the_host_wrote_its_proxy() {
+    assert_eq!(
+        parse_alive(r#"{"elapsedMs":1500,"timeoutMs":60000,"proxy":"http://127.0.0.1:40100"}"#),
+        Some(RunningStep {
+            elapsed: Duration::from_millis(1500),
+            proxy_port: Some(40_100),
+        })
+    );
+    assert_eq!(
+        parse_alive("{\"elapsedMs\":0,\"proxy\":null}\n"),
+        Some(RunningStep {
+            elapsed: Duration::ZERO,
+            proxy_port: None,
+        })
+    );
+    for out in [
+        r#"{"elapsedMs":1,"proxy":"http://10.0.0.1:40100"}"#,
+        r#"{"elapsedMs":1,"proxy":"http://127.0.0.1:99999"}"#,
+        r#"{"elapsedMs":-1,"proxy":null}"#,
+        // No such step runs.
+        "null\n",
+        "",
+        "not json",
+    ] {
+        assert_eq!(parse_alive(out), None, "{out}");
+    }
+}
+
+/// The stand-in tells the step wrapper's inspection from the follow label's by the format, which
+/// a batch file cannot read whole (it holds `|`), so this runs on Unix only.
+#[cfg(unix)]
+#[test]
+fn a_step_a_restart_left_running_is_asked_of_and_followed_through_the_wrapper_as_root() {
+    let _spawning = spawning();
+    let script = script(
+        &format!(
+            r#"case "$*" in
+  *step-wait*) echo 1 ;;
+  *State.Status*) echo running ;;
+  "container "*) echo '{WRAPPED}' ;;
+  *--alive*) echo '{{"elapsedMs":1500,"timeoutMs":60000,"proxy":"http://127.0.0.1:40100"}}' ;;
+  *--wait*) echo 'line one' ;;
+  "cp "*) cat "$(dirname "$0")/kept.tar" ;;
+esac"#
+        ),
+        "",
+    );
+    std::fs::write(
+        script.dir.path().join("kept.tar"),
+        tar_of("r-1", "install\t0\nvalidate\t3\n"),
+    )
+    .unwrap();
+    let runtime = runtime(&script, 5000);
+    assert_eq!(
+        runtime
+            .step_running("loam-os-m-1", "r-1", "validate")
+            .unwrap(),
+        Some(RunningStep {
+            elapsed: Duration::from_millis(1500),
+            proxy_port: Some(40_100),
+        })
+    );
+    let log = script.dir.path().join("validate.log");
+    let exit = runtime
+        .follow_step(
+            "loam-os-m-1",
+            "r-1",
+            "validate",
+            &log,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+    // Its code is the one its run's file of codes holds, never the follow's own.
+    assert_eq!(exit.code, Some(3));
+    assert!(!exit.timed_out);
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "line one\n");
+    let wait_inspect = format!(
+        "container inspect --format {{{{index .Config.Labels `{STEP_WAIT_LABEL}`}}}} loam-os-m-1"
+    );
+    let as_root =
+        format!("exec --workdir / --user 0:0 --env NODE_OPTIONS= loam-os-m-1 {NODE} {STEP}");
+    assert_eq!(
+        script.calls(),
+        vec![
+            step_inspect("loam-os-m-1"),
+            wait_inspect.clone(),
+            "container inspect --format {{.State.Status}} loam-os-m-1".to_owned(),
+            format!("{as_root} --alive r-1 validate"),
+            step_inspect("loam-os-m-1"),
+            wait_inspect,
+            format!("{as_root} --wait r-1 validate"),
+            step_inspect("loam-os-m-1"),
+            format!("cp loam-os-m-1:{STEP_EXITS}/r-1 -"),
+        ]
+    );
+}
+
+/// A container that is not running (stopped, or paused, which refuses an `exec`) has no step to
+/// take up and is not asked; one that is, whose `--alive` exits other than 0 (the runtime's own
+/// errors exit 1 too), is an error, never "none" (#4464).
+#[cfg(unix)]
+#[test]
+fn a_step_is_asked_of_only_in_a_running_container_and_a_failed_ask_is_an_error() {
+    let _spawning = spawning();
+    for state in ["paused", "exited"] {
+        let script = script(
+            &format!(
+                r#"case "$*" in
+  *step-wait*) echo 1 ;;
+  *State.Status*) echo {state} ;;
+  "container "*) echo '{WRAPPED}' ;;
+  *) exit 9 ;;
+esac"#
+            ),
+            "",
+        );
+        let runtime = runtime(&script, 5000);
+        assert_eq!(
+            runtime
+                .step_running("loam-os-m-1", "r-1", "validate")
+                .unwrap(),
+            None,
+            "{state}"
+        );
+        assert!(
+            !script.calls().iter().any(|call| call.contains("--alive")),
+            "{state}"
+        );
+    }
+    let script = script(
+        &format!(
+            r#"case "$*" in
+  *step-wait*) echo 1 ;;
+  *State.Status*) echo running ;;
+  "container "*) echo '{WRAPPED}' ;;
+  *--alive*) echo 'Error response from daemon: container is restarting' >&2; exit 1 ;;
+esac"#
+        ),
+        "",
+    );
+    let runtime = runtime(&script, 5000);
+    assert!(
+        runtime
+            .step_running("loam-os-m-1", "r-1", "validate")
+            .is_err()
+    );
+}
+
+/// A container from an image whose wrapper cannot follow a step, or with no wrapper, is never
+/// asked: its step is not taken up, and a follow of it is refused (#4464).
+#[test]
+fn a_container_without_the_follow_label_is_not_asked_of_its_steps() {
+    let _spawning = spawning();
+    let older = script_older();
+    let docker = runtime(&older, 5000);
+    assert_eq!(
+        docker
+            .step_running("loam-os-m-1", "r-1", "validate")
+            .unwrap(),
+        None
+    );
+    let log = older.dir.path().join("validate.log");
+    assert!(
+        docker
+            .follow_step(
+                "loam-os-m-1",
+                "r-1",
+                "validate",
+                &log,
+                Duration::from_secs(5)
+            )
+            .is_err()
+    );
+    assert_eq!(
+        older.calls(),
+        vec![step_inspect("loam-os-m-1"), step_inspect("loam-os-m-1")]
+    );
+}

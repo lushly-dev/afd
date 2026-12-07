@@ -13,7 +13,9 @@ use loam_os_host::records::{
     ActorRecord, ImageRecord, MachineRecord, MachineState, RECORD_VERSION, Records, RunRecord,
     RunState, StepRecord, instant_text,
 };
-use loam_os_host::runtime::{CACHE_LABEL, SHARED_MOUNT, container_name, machine_volumes};
+use loam_os_host::runtime::{
+    CACHE_LABEL, RunningStep, SHARED_MOUNT, container_name, machine_volumes,
+};
 use serde_json::{Map, Value, json};
 
 use super::fakes::{FakeRuntime, FakeSource, FlakyStorage, MemoryRecords, StepScript};
@@ -771,6 +773,28 @@ fn seed_from(
                         .collect();
                     for run in runs.iter().filter(|run| run.state == RunState::Running) {
                         runtime.keep_exits(name, &run.id, exits.clone());
+                    }
+                }
+                // A step of its run in flight that still runs (#4464): its label, how long it has
+                // run, the port it was told, and the code it ends with once followed.
+                if let Some(running) = machine["runtime"]["running"].as_object() {
+                    for run in runs.iter().filter(|run| run.state == RunState::Running) {
+                        runtime.keep_running(
+                            name,
+                            &run.id,
+                            running["label"].as_str().unwrap(),
+                            RunningStep {
+                                elapsed: std::time::Duration::from_millis(
+                                    running["elapsedMs"].as_u64().unwrap_or(0),
+                                ),
+                                proxy_port: running["proxyPort"]
+                                    .as_u64()
+                                    .map(|port| u16::try_from(port).unwrap()),
+                            },
+                            running["code"]
+                                .as_i64()
+                                .map(|code| i32::try_from(code).unwrap()),
+                        );
                     }
                 }
             }

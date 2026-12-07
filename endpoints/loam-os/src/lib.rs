@@ -509,6 +509,15 @@ impl Plugin for LoamOs {
                 lock: &self.machines,
                 disk: &self.disk,
                 host: &host,
+                resume: match (self.source(&config), self.state.as_deref()) {
+                    (Some(source), Some(state)) => Some(recover::Resuming {
+                        records: Arc::clone(&records_arc),
+                        source,
+                        dirs: Dirs::in_state(state),
+                        lifecycle: &self.machines,
+                    }),
+                    _ => None,
+                },
             }
             .recover(input, cx);
         }

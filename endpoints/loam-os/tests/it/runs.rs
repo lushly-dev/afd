@@ -145,6 +145,9 @@ fn the_checkout_holds_only_what_head_and_base_reach() {
         prepared.tree,
         git(&source, &["rev-parse", &format!("{head}^{{tree}}")])
     );
+    // And once fetched, the mirror gives that tree again, as a restarted host reads it (#4464).
+    assert_eq!(mirror.tree("lane", &head).unwrap(), prepared.tree);
+    assert!(mirror.tree("other", &head).is_err());
     // The mirror keeps both commits under refs of its own and fetched the base branch.
     let mirror_dir = mirror.mirror("lane");
     git(&mirror_dir, &["rev-parse", "--verify", &commit_ref(&head)]);

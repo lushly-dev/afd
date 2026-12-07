@@ -13,7 +13,7 @@ use loam_os_host::runtime::Runtime;
 use serde_json::{Value, json};
 
 use crate::support::call_as;
-use crate::support::fakes::{FlakyStorage, StepScript};
+use crate::support::fakes::{FlakyStorage, StepScript, tree_of};
 use crate::support::fixture::{self, HOST_ID, Seeded};
 
 /// A head the fixture's source holds; its steps pass.
@@ -2606,4 +2606,242 @@ async fn a_settle_built_before_an_unconfirmed_stop_failed_still_holds_the_machin
         seeded.records.run(&run).unwrap().unwrap().state,
         RunState::Cancelled
     );
+}
+
+/// A run in flight whose step still runs in its machine (#4464): `install`'s code was kept,
+/// `validate` still runs with 5 s behind it and the relay port it was told, and `report` has not
+/// started.
+fn still_running(code: i32) -> Value {
+    still_running_in(json!(code), 5_000, &["install", "validate", "report"])
+}
+
+/// [`still_running`]'s machine with a run of the steps `labels`, the second still running for
+/// `elapsed_ms` and ending with `code` (`null`: the machine keeps none).
+fn still_running_in(code: Value, elapsed_ms: u64, labels: &[&str]) -> Value {
+    left(json!([
+        {
+            "id": "m-01", "repository": "example-repo", "for": "fix/a", "size": "standard",
+            "runtime": {
+                "present": true,
+                "exits": { "loam-os:checkout": 0, "install": 0 },
+                "running": { "label": "validate", "elapsedMs": elapsed_ms, "proxyPort": 40_100, "code": code },
+            },
+            "runs": [{ "id": "r-01", "head": PASSES, "stateBeforeRestart": "running", "steps": steps(labels) }],
+        },
+    ]))
+}
+
+async fn settled(seeded: &Seeded, run: &str) -> Value {
+    eventually("the run is settled", || {
+        seeded
+            .records
+            .run(run)
+            .unwrap()
+            .is_some_and(|run| run.state != RunState::Running)
+    })
+    .await;
+    ok(&seeded.host, "run-get", json!({ "id": run })).await["run"].clone()
+}
+
+#[tokio::test]
+async fn a_step_still_running_after_a_restart_is_followed_and_its_run_carries_on() {
+    let seeded = fixture::seed(&still_running(0));
+    seeded.runtime.release_steps();
+    seeded.started().await;
+    let run = settled(&seeded, "r-01").await;
+    // Settled from the step's real end and the step after it, not lost, with the tree its
+    // checkout had, which the lane checks before it pushes.
+    assert_eq!(run["state"], "passed", "{run}");
+    assert_eq!(run["tree"], tree_of(PASSES), "{run}");
+    assert_eq!(run["steps"][0]["code"], 0, "{run}");
+    assert_eq!(run["steps"][1]["code"], 0, "{run}");
+    assert_eq!(run["steps"][2]["code"], 0, "{run}");
+    // Nothing ran again: no checkout, and of the steps only the one that had not started.
+    let container = "loam-os-m-01";
+    assert!(seeded.runtime.checkouts(container).is_empty());
+    let ran: Vec<String> = seeded
+        .runtime
+        .ran()
+        .into_iter()
+        .map(|(_, label, _)| label)
+        .collect();
+    assert_eq!(ran, ["report"]);
+    // The step was followed for the time it had left, on the port it was told.
+    let followed = seeded.runtime.followed();
+    let validate = followed
+        .iter()
+        .find(|(_, label, _)| label == "validate")
+        .unwrap();
+    // Less the time since the machine described it.
+    assert!(
+        validate.2 <= Duration::from_secs(7_200 - 5)
+            && validate.2 > Duration::from_secs(7_200 - 5 - 60),
+        "{followed:?}"
+    );
+    assert_eq!(
+        seeded.runtime.relay_ports(),
+        [(container.to_owned(), 40_100)]
+    );
+    assert_eq!(
+        run["steps"][1]["hostEnv"]["HTTPS_PROXY"], "http://127.0.0.1:40100",
+        "{run}"
+    );
+    // Its log was made again from the machine: the checkout's, then each step's, in order, with
+    // each step's place in it.
+    let record = seeded.records.run("r-01").unwrap().unwrap();
+    let log = std::fs::read_to_string(record.log.as_deref().unwrap()).unwrap();
+    assert!(
+        log.starts_with("loam-os:checkout output\ninstall output\nvalidate output\n"),
+        "{log}"
+    );
+    let part = |index: usize| {
+        let step = &record.steps[index];
+        let at = |value: Option<u64>| usize::try_from(value.unwrap()).unwrap();
+        log[at(step.log_start)..at(step.log_end)].to_owned()
+    };
+    assert_eq!(part(0), "install output\n");
+    assert_eq!(part(1), "validate output\n");
+    // The machine is ready for its next run, and the host says it restarted.
+    let machine = ok(&seeded.host, "machine-get", json!({ "id": "m-01" })).await["machine"].clone();
+    assert_eq!(machine["state"], "ready", "{machine}");
+    let status = ok(&seeded.host, "host-status", json!({})).await;
+    assert!(status["host"]["restartedAt"].is_string(), "{status}");
+}
+
+#[tokio::test]
+async fn a_taken_up_run_is_stopped_at_its_end_like_any_other() {
+    // The followed step is the run's last, so no step boundary restarts the container: only the
+    // run's own last restart stops what its steps left running.
+    let seeded = fixture::seed(&still_running_in(json!(0), 5_000, &["install", "validate"]));
+    seeded.started().await;
+    let run = settled(&seeded, "r-01").await;
+    assert_eq!(run["state"], "passed", "{run}");
+    assert_eq!(seeded.runtime.stopped(), ["loam-os-m-01"]);
+    let machine = ok(&seeded.host, "machine-get", json!({ "id": "m-01" })).await["machine"].clone();
+    assert_eq!(machine["state"], "ready", "{machine}");
+}
+
+#[tokio::test]
+async fn a_taken_up_run_whose_log_cannot_be_made_again_is_lost_and_stopped() {
+    // The machine no longer has the output of a step that ended, so the run's log cannot be made
+    // again: the step still runs, so the run goes back to the rebuild, which settles it lost and
+    // stops it, rather than freeing a machine its step still uses.
+    let seeded = fixture::seed(&still_running(0));
+    seeded.runtime.lose_output("install");
+    seeded.started().await;
+    let run = settled(&seeded, "r-01").await;
+    assert_eq!(run["state"], "lost", "{run}");
+    assert_eq!(run["fault"], "host", "{run}");
+    assert_eq!(run["reason"], "host-restarted", "{run}");
+    let followed = seeded.runtime.followed();
+    assert!(
+        !followed.iter().any(|(_, label, _)| label == "validate"),
+        "{followed:?}"
+    );
+    assert!(seeded.runtime.ran().is_empty());
+    eventually("the machine is stopped", || {
+        seeded
+            .runtime
+            .stopped()
+            .contains(&"loam-os-m-01".to_owned())
+    })
+    .await;
+    let machine = ok(&seeded.host, "machine-get", json!({ "id": "m-01" })).await["machine"].clone();
+    assert_eq!(machine["state"], "ready", "{machine}");
+}
+
+#[tokio::test]
+async fn a_followed_step_that_ended_in_its_timeouts_last_seconds_with_no_code_timed_out() {
+    // The wrapper keeps no code for a step that ends in its timeout's last 10 s; followed, such a
+    // step is the timeout's, as the host that started it would have stopped it, not a failure.
+    let seeded = fixture::seed(&still_running_in(
+        Value::Null,
+        7_195_000,
+        &["install", "validate", "report"],
+    ));
+    seeded.started().await;
+    let run = settled(&seeded, "r-01").await;
+    assert_eq!(run["state"], "timed-out", "{run}");
+    assert!(seeded.runtime.ran().is_empty());
+}
+
+#[tokio::test]
+async fn a_followed_step_already_past_its_timeout_gets_the_grace_to_copy_its_output() {
+    // Past its 2 h timeout when the rebuild found it: followed for the supervisor's minute of
+    // grace, not for nothing, so what it wrote is still copied before it is stopped.
+    let seeded = fixture::seed(&still_running_in(
+        Value::Null,
+        7_260_000,
+        &["install", "validate", "report"],
+    ));
+    seeded.started().await;
+    let run = settled(&seeded, "r-01").await;
+    assert_eq!(run["state"], "timed-out", "{run}");
+    let followed = seeded.runtime.followed();
+    let validate = followed
+        .iter()
+        .find(|(_, label, _)| label == "validate")
+        .unwrap();
+    assert_eq!(validate.2, Duration::from_secs(60), "{followed:?}");
+}
+
+#[tokio::test]
+async fn a_followed_step_that_fails_ends_its_run_there() {
+    let seeded = fixture::seed(&still_running(2));
+    seeded.started().await;
+    let run = settled(&seeded, "r-01").await;
+    assert_eq!(run["state"], "failed", "{run}");
+    assert_eq!(run["failed"], "validate", "{run}");
+    assert_eq!(run["fault"], "branch", "{run}");
+    assert_eq!(run["steps"][1]["code"], 2, "{run}");
+    assert!(seeded.runtime.ran().is_empty());
+}
+
+#[tokio::test]
+async fn a_followed_step_whose_network_is_not_given_back_fails_as_the_hosts() {
+    let mut fixture = still_running(1);
+    fixture["machines"][0]["runs"][0]["steps"][1]["network"] = json!("registries");
+    let seeded = fixture::seed(&fixture);
+    seeded
+        .runtime
+        .fail_relays(Some("the relay could not listen on its port"));
+    seeded.started().await;
+    let run = settled(&seeded, "r-01").await;
+    assert_eq!(run["state"], "failed", "{run}");
+    assert_eq!(run["failed"], "validate", "{run}");
+    assert_eq!(run["fault"], "host", "{run}");
+    assert!(
+        run["reason"]
+            .as_str()
+            .unwrap()
+            .contains("its relay was not started again after the host restarted"),
+        "{run}"
+    );
+}
+
+#[tokio::test]
+async fn a_followed_step_with_no_hosts_to_reach_fails_as_its_own_without_its_relay() {
+    // Its policy names no host, so the relay it did not get back carried nothing it could use.
+    let seeded = fixture::seed(&still_running(1));
+    seeded
+        .runtime
+        .fail_relays(Some("the relay could not listen on its port"));
+    seeded.started().await;
+    let run = settled(&seeded, "r-01").await;
+    assert_eq!(run["state"], "failed", "{run}");
+    assert_eq!(run["failed"], "validate", "{run}");
+    assert_eq!(run["fault"], "branch", "{run}");
+}
+
+#[tokio::test]
+async fn a_run_whose_step_before_failed_is_not_followed_but_settled() {
+    // A step after one that exited non-zero never starts: whatever runs is not the run's.
+    let mut fixture = still_running(0);
+    fixture["machines"][0]["runtime"]["exits"]["install"] = json!(1);
+    let seeded = fixture::seed(&fixture);
+    seeded.started().await;
+    let run = settled(&seeded, "r-01").await;
+    assert_eq!(run["state"], "lost", "{run}");
+    assert_eq!(run["reason"], LOST_AT_START, "{run}");
+    assert!(seeded.runtime.followed().is_empty());
 }

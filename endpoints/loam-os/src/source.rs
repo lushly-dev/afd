@@ -100,6 +100,14 @@ pub trait Source: Send + Sync {
         dry_run: bool,
     ) -> Result<usize, SourceError>;
 
+    /// The tree of `commit` (a full id), from `repository`'s mirror, which a run's checkout
+    /// fetched it into: how a run a restarted host takes up again (#4464) knows what it
+    /// checked out.
+    ///
+    /// # Errors
+    /// A [`SourceError`] when the mirror cannot be read or does not hold the commit.
+    fn tree(&self, repository: &str, commit: &str) -> Result<String, SourceError>;
+
     /// The repositories the host has a mirror of, configured now or not: every `<name>.git` in
     /// its mirrors' folder, a link among them, which [`Self::prune_commits`] then refuses.
     ///
@@ -375,6 +383,26 @@ impl Source for GitMirror {
             let (commit, name) = line.split_once('\t')?;
             (name == wanted && is_commit_id(commit)).then(|| commit.to_owned())
         }))
+    }
+
+    fn tree(&self, repository: &str, commit: &str) -> Result<String, SourceError> {
+        if !is_commit_id(commit) {
+            return Err(SourceError::new("a run's commits are full commit ids"));
+        }
+        // The mirror a run's checkout used ([`Self::prepare`]'s), read only.
+        let mirror = self.mirror(repository);
+        if !mirror.join("HEAD").is_file() {
+            return Err(SourceError::new(format!(
+                "the host has no mirror of `{repository}`"
+            )));
+        }
+        let mirror = mirror.to_string_lossy();
+        let tree_of = format!("{commit}^{{tree}}");
+        Ok(
+            Self::git(&["-C", &mirror, "rev-parse", "--verify", &tree_of])?
+                .trim()
+                .to_owned(),
+        )
     }
 
     /// For a source on this computer, whether it holds the commit; for any other, whether a

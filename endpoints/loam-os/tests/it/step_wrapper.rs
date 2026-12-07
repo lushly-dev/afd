@@ -9,26 +9,28 @@
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
-use loam_os_host::runtime::{STEP, STEP_EXITS, STEP_EXITS_LABEL};
+use loam_os_host::runtime::{STEP, STEP_EXITS, STEP_EXITS_LABEL, STEP_OUTPUTS, STEP_WAIT_LABEL};
 
 fn manifest() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// The wrapper, copied with its directory of codes moved to `exits`.
-fn wrapper(dir: &Path, exits: &Path) -> PathBuf {
+/// The wrapper, copied with its directories of codes and of output moved to `exits` and `steps`.
+fn wrapper(dir: &Path, exits: &Path, steps: &Path) -> PathBuf {
     let text = std::fs::read_to_string(manifest().join("image/step.mjs")).unwrap();
     let fixed = format!("const EXITS = '{STEP_EXITS}';");
+    let outputs = format!("const STEPS = '{STEP_OUTPUTS}';");
     assert!(
-        text.contains(&fixed),
-        "the wrapper's directory is the host's"
+        text.contains(&fixed) && text.contains(&outputs),
+        "the wrapper's directories are the host's"
     );
     let path = dir.join("step.mjs");
     std::fs::write(
         &path,
-        text.replace(&fixed, &format!("const EXITS = '{}';", exits.display())),
+        text.replace(&fixed, &format!("const EXITS = '{}';", exits.display()))
+            .replace(&outputs, &format!("const STEPS = '{}';", steps.display())),
     )
     .unwrap();
     path
@@ -56,18 +58,23 @@ struct Wrapped {
     _dir: tempfile::TempDir,
     step: PathBuf,
     exits: PathBuf,
+    steps: PathBuf,
 }
 
 fn wrapped() -> Wrapped {
     let dir = tempfile::tempdir().unwrap();
     let exits = dir.path().join("exits");
-    std::fs::create_dir(&exits).unwrap();
-    std::fs::set_permissions(&exits, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let step = wrapper(dir.path(), &exits);
+    let steps = dir.path().join("steps");
+    for made in [&exits, &steps] {
+        std::fs::create_dir(made).unwrap();
+        std::fs::set_permissions(made, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let step = wrapper(dir.path(), &exits, &steps);
     Wrapped {
         _dir: dir,
         step,
         exits,
+        steps,
     }
 }
 
@@ -92,6 +99,27 @@ impl Wrapped {
 
     fn kept(&self, run: &str) -> Option<String> {
         std::fs::read_to_string(self.exits.join(run)).ok()
+    }
+
+    /// The output the wrapper kept of the step `file` (its label, URL-encoded) of `r-1`.
+    fn output(&self, file: &str) -> Option<String> {
+        std::fs::read_to_string(self.steps.join("r-1").join(format!("{file}.log"))).ok()
+    }
+
+    /// [`Self::sh`], started and left running.
+    fn start(&self, label: &str, env: &[&str], line: &str) -> std::process::Child {
+        let user = user();
+        let mut args = vec!["r-1", label, user.as_str(), "60000", "/"];
+        args.extend(env);
+        args.extend(["--", "sh", "-c", line]);
+        Command::new("node")
+            .arg(&self.step)
+            .args(&args)
+            .current_dir("/")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
     }
 }
 
@@ -260,4 +288,176 @@ fn the_image_installs_the_wrapper_where_the_host_looks() {
     assert!(containerfile.contains(&format!("/usr/local/bin/node --check {STEP}")));
     assert!(containerfile.contains(&format!("install -d -o root -g root -m 0700 {STEP_EXITS}")));
     assert!(containerfile.contains(&format!("{STEP_EXITS_LABEL}=\"1\"")));
+    assert!(containerfile.contains(&format!(
+        "install -d -o root -g root -m 0700 {STEP_OUTPUTS}"
+    )));
+    assert!(containerfile.contains(&format!("{STEP_WAIT_LABEL}=\"1\"")));
+}
+
+/// The step's output and errors reach the host and its file in the machine in the order written,
+/// and `--wait` gives the file back once the step has ended (#4464).
+#[test]
+fn the_steps_output_is_kept_in_the_machine_as_the_host_saw_it() {
+    let wrapped = wrapped();
+    let out = wrapped.sh(
+        "loam-os:checkout",
+        "60000",
+        &[],
+        "echo one; echo two >&2; echo three; exit 2",
+    );
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "one\ntwo\nthree\n");
+    // The label is URL-encoded for the file's name.
+    assert_eq!(
+        wrapped.output("loam-os%3Acheckout").as_deref(),
+        Some("one\ntwo\nthree\n")
+    );
+    let mode = std::fs::metadata(wrapped.steps.join("r-1"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o077, 0, "{mode:o}");
+    let waited = wrapped.run(&["--wait", "r-1", "loam-os:checkout"]);
+    assert_eq!(waited.status.code(), Some(0), "{waited:?}");
+    assert_eq!(String::from_utf8_lossy(&waited.stdout), "one\ntwo\nthree\n");
+    // It has ended: `--alive` says so.
+    let alive = wrapped.run(&["--alive", "r-1", "loam-os:checkout"]);
+    assert_eq!(alive.status.code(), Some(0), "{alive:?}");
+    assert_eq!(String::from_utf8_lossy(&alive.stdout), "null\n");
+    // A step it knows nothing of.
+    let none = wrapped.run(&["--wait", "r-1", "never"]);
+    assert_eq!(none.status.code(), Some(3), "{none:?}");
+}
+
+/// A host that stops reading takes nothing from the step: it runs on, its file gets everything and
+/// its code is kept.
+#[test]
+fn a_host_that_stops_reading_leaves_the_step_and_its_file_whole() {
+    let wrapped = wrapped();
+    let user = user();
+    let mut child = Command::new("node")
+        .arg(&wrapped.step)
+        .args([
+            "r-1",
+            "validate",
+            user.as_str(),
+            "60000",
+            "/",
+            "--",
+            "sh",
+            "-c",
+            "sleep 1; i=0; while [ $i -lt 2000 ]; do echo line $i; i=$((i+1)); done; exit 5",
+        ])
+        .current_dir("/")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    // The host goes before the step writes anything.
+    drop(child.stdout.take());
+    let status = child.wait().unwrap();
+    assert_eq!(status.code(), Some(5));
+    let kept = wrapped.output("validate").unwrap();
+    assert_eq!(kept.lines().count(), 2000);
+    assert!(kept.ends_with("line 1999\n"), "{kept}");
+    assert_eq!(wrapped.kept("r-1").as_deref(), Some("validate\t5\n"));
+}
+
+/// A host that stays but reads nothing pauses the step once its copy is full (1 MiB); a step whose
+/// last bytes fit in the paused pipe ends there, and still has all of its output kept, its end
+/// included, and its code.
+#[test]
+fn a_host_that_reads_nothing_still_leaves_the_end_of_the_output_kept() {
+    let wrapped = wrapped();
+    let user = user();
+    let mut child = Command::new("node")
+        .arg(&wrapped.step)
+        .args([
+            "r-1",
+            "validate",
+            user.as_str(),
+            "60000",
+            "/",
+            "--",
+            "sh",
+            "-c",
+            "head -c 1175000 /dev/zero | tr '\\0' x; echo; echo last line; exit 3",
+        ])
+        .current_dir("/")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    // Held open and never read until the wrapper has ended.
+    let held = child.stdout.take();
+    let status = child.wait().unwrap();
+    drop(held);
+    assert_eq!(status.code(), Some(3));
+    let kept = wrapped.output("validate").unwrap();
+    assert_eq!(kept.len(), 1_175_000 + 1 + "last line\n".len());
+    assert!(kept.ends_with("x\nlast line\n"));
+    assert_eq!(wrapped.kept("r-1").as_deref(), Some("validate\t3\n"));
+}
+
+/// A restarted host asks whether a step still runs, and follows it: `--alive` names how long it
+/// has run and the proxy it was told, and `--wait` copies what it wrote before and after, ending
+/// only when the wrapper does (#4464).
+/// `--alive` reads `/proc`, which only Linux has; the machines are Linux.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_running_step_is_found_and_followed_to_its_end() {
+    let wrapped = wrapped();
+    let mut child = wrapped.start(
+        "validate",
+        &["HTTPS_PROXY=http://127.0.0.1:40100"],
+        "echo before; sleep 2; echo after; exit 4",
+    );
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    let alive = wrapped.run(&["--alive", "r-1", "validate"]);
+    assert_eq!(alive.status.code(), Some(0), "{alive:?}");
+    let said: serde_json::Value = serde_json::from_slice(&alive.stdout).unwrap();
+    assert_eq!(said["proxy"], "http://127.0.0.1:40100", "{said}");
+    assert_eq!(said["timeoutMs"], 60_000, "{said}");
+    let elapsed = said["elapsedMs"].as_u64().unwrap();
+    assert!((300..10_000).contains(&elapsed), "{said}");
+    // Another step of the run, or another run, is not this one.
+    let other = wrapped.run(&["--alive", "r-2", "validate"]);
+    assert_eq!(other.status.code(), Some(0), "{other:?}");
+    assert_eq!(String::from_utf8_lossy(&other.stdout), "null\n");
+    let waited = wrapped.run(&["--wait", "r-1", "validate"]);
+    assert_eq!(waited.status.code(), Some(0), "{waited:?}");
+    assert_eq!(String::from_utf8_lossy(&waited.stdout), "before\nafter\n");
+    // The wait ended with the wrapper, which kept the code.
+    assert_eq!(child.wait().unwrap().code(), Some(4));
+    assert_eq!(wrapped.kept("r-1").as_deref(), Some("validate\t4\n"));
+}
+
+#[test]
+fn the_wrappers_modes_refuse_what_the_host_would_not_send() {
+    let wrapped = wrapped();
+    for args in [
+        vec!["--alive", "../r-1", "validate"],
+        vec!["--alive", "r-1"],
+        vec!["--wait", "r-1", "validate", "extra"],
+        vec!["--wait", "r-1", "two\tparts"],
+    ] {
+        let out = wrapped.run(&args);
+        assert_eq!(out.status.code(), Some(125), "{args:?}: {out:?}");
+    }
+}
+
+/// A directory of output others could use keeps nothing, and the step runs as it would have.
+#[test]
+fn an_output_directory_others_can_use_keeps_no_output_but_the_step_runs() {
+    let wrapped = wrapped();
+    std::fs::set_permissions(&wrapped.steps, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = wrapped.sh("validate", "60000", &[], "echo hi; exit 0");
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "hi\n");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("output is not kept"),
+        "{out:?}"
+    );
+    assert_eq!(wrapped.output("validate"), None);
+    assert_eq!(wrapped.kept("r-1").as_deref(), Some("validate\t0\n"));
 }

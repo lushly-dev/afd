@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use loam_os_host::records::{MachineRecord, Records, RecordsError, RunRecord};
 use loam_os_host::runtime::{
     CHECKOUT_LABEL, ContainerOwner, ContainerSpec, Copied, Disk, DiskUsage, Labelled, MachineDisk,
-    Memory, Omission, OwnedContainer, Owner, Process, RelayIo, Runtime, RuntimeError, StepExit,
-    StepSpec, Usage,
+    Memory, Omission, OwnedContainer, Owner, Process, RelayIo, RunningStep, Runtime, RuntimeError,
+    StepExit, StepSpec, Usage,
 };
 
 use super::fixture::HOST_ID;
@@ -259,6 +259,15 @@ struct RuntimeState {
     envs: Vec<(String, String, BTreeMap<String, String>)>,
     /// The exit codes the runtime kept of a run's steps, by container and run, then label.
     kept: BTreeMap<(String, String), BTreeMap<String, i32>>,
+    /// The steps still running in a container that a restarted host finds (#4464), by container,
+    /// run and label: how the machine describes each, and the code it ends with once followed.
+    still_running: BTreeMap<(String, String, String), (RunningStep, Option<i32>)>,
+    /// Every step followed, as `(container, label, timeout)`, and every relay started on a given
+    /// port, as `(container, port)`.
+    followed: Vec<(String, String, Duration)>,
+    relay_ports: Vec<(String, u16)>,
+    /// The labels whose kept output the machine no longer has, so following them fails.
+    lost_outputs: BTreeSet<String>,
     /// The `machine-create` dispatch id each object carries as its `made-by` label.
     made_by: BTreeMap<String, String>,
     answers: Vec<(String, String, Option<u16>)>,
@@ -612,6 +621,39 @@ impl FakeRuntime {
         locked(&self.state)
             .kept
             .insert((container.to_owned(), run.to_owned()), exits);
+    }
+
+    /// Have the step `label` of the run `run` still running in `container`, as a host that
+    /// restarted finds it (#4464): `running` is how the machine describes it, and `code` what it
+    /// ends with once followed, if the machine keeps one (none for a step that ended in its
+    /// timeout's last 10 s).
+    pub(crate) fn keep_running(
+        &self,
+        container: &str,
+        run: &str,
+        label: &str,
+        running: RunningStep,
+        code: Option<i32>,
+    ) {
+        locked(&self.state).still_running.insert(
+            (container.to_owned(), run.to_owned(), label.to_owned()),
+            (running, code),
+        );
+    }
+
+    /// Every step followed, as `(container, label, timeout)`.
+    pub(crate) fn followed(&self) -> Vec<(String, String, Duration)> {
+        locked(&self.state).followed.clone()
+    }
+
+    /// Every relay started on a given port, as `(container, port)`.
+    pub(crate) fn relay_ports(&self) -> Vec<(String, u16)> {
+        locked(&self.state).relay_ports.clone()
+    }
+
+    /// Lose the kept output of every step labelled `label`, so following it fails.
+    pub(crate) fn lose_output(&self, label: &str) {
+        locked(&self.state).lost_outputs.insert(label.to_owned());
     }
 
     /// Make the label queries fail with `message` while the version still answers, or answer
@@ -1653,6 +1695,98 @@ impl Runtime for FakeRuntime {
         Ok(io)
     }
 
+    fn open_relay_at(&self, container: &str, port: u16) -> Result<RelayIo, RuntimeError> {
+        let mut state = self.reach()?;
+        if let Some(message) = &state.relay_error {
+            return Err(RuntimeError::new(message.clone()));
+        }
+        if !state.containers.contains_key(container) {
+            return Err(RuntimeError::new(format!("no such container: {container}")));
+        }
+        let (io, relay) = network::open_at(port)?;
+        state.relays.insert(container.to_owned(), relay);
+        state.relay_ports.push((container.to_owned(), port));
+        Ok(io)
+    }
+
+    fn step_running(
+        &self,
+        container: &str,
+        run: &str,
+        label: &str,
+    ) -> Result<Option<RunningStep>, RuntimeError> {
+        let state = self.reach()?;
+        if !state.containers.contains_key(container) {
+            return Err(RuntimeError::missing(format!(
+                "no such container: {container}"
+            )));
+        }
+        Ok(state
+            .still_running
+            .get(&(container.to_owned(), run.to_owned(), label.to_owned()))
+            .map(|(running, _)| running.clone()))
+    }
+
+    /// A step the fake kept a code of, or one still running, wrote `<label> output` in the
+    /// machine; one still running ends once followed, with the code it was given.
+    fn follow_step(
+        &self,
+        container: &str,
+        run: &str,
+        label: &str,
+        log: &Path,
+        timeout: Duration,
+    ) -> Result<StepExit, RuntimeError> {
+        let mut state = self.reach()?;
+        if !state.containers.contains_key(container) {
+            return Err(RuntimeError::new(format!("no such container: {container}")));
+        }
+        state
+            .followed
+            .push((container.to_owned(), label.to_owned(), timeout));
+        if state.lost_outputs.contains(label) {
+            return Err(RuntimeError::new(format!(
+                "`--wait` exited with exit status: 3: no output of `{label}` is kept"
+            )));
+        }
+        let key = (container.to_owned(), run.to_owned());
+        let running =
+            state
+                .still_running
+                .remove(&(container.to_owned(), run.to_owned(), label.to_owned()));
+        let followed_on = running.is_some();
+        if let Some((_, Some(code))) = running {
+            state
+                .kept
+                .entry(key.clone())
+                .or_default()
+                .insert(label.to_owned(), code);
+        }
+        let code = state
+            .kept
+            .get(&key)
+            .and_then(|kept| kept.get(label))
+            .copied();
+        if code.is_none() && label != CHECKOUT_LABEL && !followed_on {
+            return Err(RuntimeError::new(format!(
+                "step `{label}` and its output are gone"
+            )));
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+            .map_err(|error| RuntimeError::new(error.to_string()))?;
+        std::io::Write::write_all(&mut file, format!("{label} output\n").as_bytes())
+            .map_err(|error| RuntimeError::new(error.to_string()))?;
+        Ok(StepExit {
+            code,
+            timed_out: false,
+            duration: Duration::ZERO,
+            stop_error: None,
+        })
+    }
+
     fn copy_in(&self, container: &str, source: &Path, target: &str) -> Result<(), RuntimeError> {
         let mut state = self.reach()?;
         if let Some(message) = &state.copy_error {
@@ -2024,6 +2158,13 @@ impl Source for FakeSource {
         Ok(Prepared {
             tree: tree_of(head),
         })
+    }
+
+    fn tree(&self, repository: &str, commit: &str) -> Result<String, SourceError> {
+        if !self.contains(repository, commit)? {
+            return Err(SourceError::new(format!("the source has no {commit}")));
+        }
+        Ok(tree_of(commit))
     }
 
     fn prune_commits(

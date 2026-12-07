@@ -3,10 +3,11 @@
 // A machine runs with no network at all (`--network none`): no interface but loopback, no route,
 // no resolver. For each step the host starts this script in the machine through the runtime's
 // own `exec`, as an unprivileged user that is not the steps' user, and talks to it over its
-// standard input and output. The script listens on a port the kernel picks on 127.0.0.1, says
-// which in its first frame, and carries the bytes of each connection a step makes to that port
-// to the host and back, unread. The host's proxy reads each connection's HTTP CONNECT request,
-// allows or refuses it by the step's policy and counts both; nothing here decides anything.
+// standard input and output. The script listens on 127.0.0.1, on a port the kernel picks or the
+// one its first argument names, says which in its first frame, and carries the bytes of each
+// connection a step makes to that port to the host and back, unread. The host's proxy reads each
+// connection's HTTP CONNECT request, allows or refuses it by the step's policy and counts both;
+// nothing here decides anything.
 //
 // A frame is one byte of type, four of connection id and four of length (both big-endian), then
 // that many bytes. From the relay: `H` (hello, the port in ASCII), `O` (a connection opened), `D`
@@ -102,7 +103,22 @@ process.stdin.on('data', (bytes) => {
 process.stdin.on('end', () => process.exit(0));
 process.stdin.on('error', () => process.exit(0));
 
-server.on('error', fail);
-server.listen(0, '127.0.0.1', () => {
+// The port to listen on: the kernel's pick, or the one named, for a step a restarted host takes up
+// again (#4464), which was told that port when it started. The relay that served it before ends
+// when its host's input closes, so a port still held is tried again for a while.
+const wanted = process.argv[2] === undefined ? 0 : Number(process.argv[2]);
+if (!Number.isInteger(wanted) || wanted < 0 || wanted > 65535) fail();
+const RETRY_FOR = 5_000;
+const tried = Date.now();
+
+server.on('error', (error) => {
+	if (error.code === 'EADDRINUSE' && wanted !== 0 && Date.now() - tried < RETRY_FOR) {
+		setTimeout(() => server.listen(wanted, '127.0.0.1'), 100);
+		return;
+	}
+	fail();
+});
+server.on('listening', () => {
 	send('H', 0, Buffer.from(String(server.address().port), 'latin1'));
 });
+server.listen(wanted, '127.0.0.1');

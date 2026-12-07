@@ -904,9 +904,47 @@ cannot be written (M1 step 7, `src/recover.rs`; the proposal's
   the configured `runtime.kind`: a `docker` command that is really Podman's (`podman-docker`) must
   be configured as `podman`. The wrapper is one more process in
   `processCount` and in `machine-inspect`'s listing while a step runs, and that listing shows the
-  step's environment among its arguments. A step still running when the host restarted is not
-  taken up again ([#4464](https://github.com/lushly-dev/afd/issues/4464)): it is stopped, and its
-  run is lost unless every step of it had ended.
+  step's environment among its arguments.
+- **A step still running at a restart** ([#4464](https://github.com/lushly-dev/afd/issues/4464)).
+  Neither engine lets a new process wait for an `exec` another started, and killing the host's
+  `exec` client leaves the step running with its output discarded, so the wrapper also keeps the
+  step's output: it merges the step's standard error into its output (in the fixed `sh` line) and
+  writes each chunk first to `/var/lib/loam-os/steps/<run>/<label>.log` (the label URL-encoded,
+  the directory only root's), then to the host. A host that stops reading never holds the step
+  up: above 1 MiB waiting, the step's pipe is paused, and a host that takes nothing for 30 s, or
+  whose pipe fails, is written to no more, while the file still gets everything. Two more modes,
+  run through the same root `exec`, read it: `--alive <run> <label>` finds the step's wrapper in
+  `/proc` (all four of its uids root's, and its arguments this script, that run and that label,
+  so a process the step started cannot pass for it) and prints how long it has run, its timeout
+  and the proxy it was given, or `null` (any other exit is a failure to ask, never "none"); `--wait <run> <label>` copies the step's output from its first byte,
+  following it until the wrapper ends, and only the wrapper ending ends it, so a step cannot end
+  the wait early or write its own end. The host asks these only of a container whose image also
+  carries `dev.lushly.loam-os.step-wait`, on top of what the kept codes need.
+  When the rebuild finds a run whose every earlier step kept 0 and whose next step's wrapper is
+  alive, on a busy machine that names it last and that nothing holds (no stop asked for or
+  unconfirmed, no deferred settle), it hands the run back to the supervisor instead of stopping
+  it (`data.resumed`). The supervisor makes the run's log again from the machine (the checkout,
+  then each ended step, noting where each starts and ends once it is in place) in a new file put
+  in place of the old, reads the tree of the run's head from its mirror for the run's `tree`,
+  starts the relay again on the port the step was given (the relay retries a port still held for
+  5 s), follows the step with what is left of its timeout (the time since the rebuild found it
+  counts too, and a step already past it gets the supervisor's minute of grace to copy what it
+  wrote), and then runs the later steps as usual. A relay that does not start again leaves
+  the step running with no network, and a failure of a step whose policy names hosts is then the
+  host's; a step can hold its own port once its first relay ends, so that is a failure it can
+  make the host's, retried like any. A followed step that ends with no kept code in its timeout's
+  last 10 s is `timed-out`. The run's last restart stops what its steps left running, as for any
+  run. A log that cannot be made again (an earlier step's output gone, a disk error) sends the run
+  back to the rebuild, which settles it `lost` (`host-restarted`) and stops it, and does not take
+  it up again. What the restarted host cannot know is left out or taken from its own
+  configuration: the earlier steps' records carry their log offsets and codes, not their
+  `durationMs`, `connections` or `hostEnv`, and the followed step's `hostEnv` and policy are the
+  configuration's at the restart, not read from the machine. The kept output lives in the
+  container's own layer, which the supervisor's disk measure counts, so a step's output counts
+  against its machine's disk; replacing the container removes it. Anything else (a step before
+  that failed, one with no kept code, an older image, Podman) is settled as below.
+  `real_resumed_step` kills a `docker exec` of the wrapper mid-step and takes the step up again on
+  Docker.
 - **What it settles.** Once the runtime answers, each run in flight that no supervisor of this
   host holds is settled. From the exit codes the runtime kept of every step its record names, it
   is marked `recovered: true`: `failed` at the first step that exited non-zero (the branch's
@@ -1025,11 +1063,11 @@ cannot be written (M1 step 7, `src/recover.rs`; the proposal's
   of the runtime's own computer) is started again from outside, as a stop does, and the run goes
   on, unless it is gone by then, which is the same as gone.
 - **What a runtime keeps.** Docker and Podman keep no exit code of an `exec` once the host's
-  process that waited for it is gone, so on them `kept_exits` is always empty and every run in
-  flight at a restart is lost; only the fake runtime keeps codes, which the harness's scenario 10
-  uses. Keeping them in the machine is [#3262](https://github.com/lushly-dev/afd/issues/3262). A
-  step still running at a restart is not taken up again, as the proposal's The record asked:
-  neither engine lets a new process wait for an `exec` another started.
+  process that waited for it is gone; the codes and outputs the host reads after a restart are the
+  step wrapper's ([#3262](https://github.com/lushly-dev/afd/issues/3262),
+  [#4464](https://github.com/lushly-dev/afd/issues/4464)), so on Podman, or with an image without
+  the wrapper, every run in flight at a restart is lost. The fake runtime keeps codes and running
+  steps directly, which the harness's scenario 10 and `tests/it/recover.rs` use.
 - **The journal's intents with no outcome** (Umbel D224), after a start: each `machine-create`
   and `run-start` intent is tied to what it made by its call's dispatch id, which a machine's
   record now keeps as a run's does (`records::machine_of_dispatch`, `records::run_of_dispatch`).

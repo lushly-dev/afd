@@ -77,6 +77,23 @@ fn replace_work(
         })
 }
 
+/// The container this run's steps use, by the id an inspection answers now: the run's last
+/// restart stops that one, and never one a later run makes at the name. `None` for a container
+/// that is not this workspace's.
+///
+/// # Errors
+/// Why the container could not be inspected.
+pub(super) fn steps_container(job: &Job, container: &str) -> Result<Option<String>, String> {
+    let found = job
+        .runtime
+        .container_owner(container)
+        .map_err(|error| format!("the run's container could not be inspected: {error}"))?;
+    Ok(
+        matches!(&found.owner, crate::runtime::Owner::Workspace(owner) if *owner == job.spec.host)
+            .then_some(found.id),
+    )
+}
+
 /// Check the run out in its machine: a fresh `work` when the machine has run before, the mirror's
 /// fetch and bundle, the bundle copied in, and the checkout commands. No step has started.
 pub(super) fn check_out(
@@ -94,16 +111,8 @@ pub(super) fn check_out(
             refused: failed.refused,
         })?;
     }
-    // The container this run's steps use, by the id an inspection answers now: the run's last
-    // restart stops that one, and never one a later run makes at the name.
     // One that cannot be inspected fails the checkout, as any runtime trouble does.
-    let found = job
-        .runtime
-        .container_owner(container)
-        .map_err(|error| format!("the run's container could not be inspected: {error}"))?;
-    observed.container_id =
-        matches!(&found.owner, crate::runtime::Owner::Workspace(owner) if *owner == job.spec.host)
-            .then_some(found.id);
+    observed.container_id = steps_container(job, container)?;
     let base = job
         .run
         .base

@@ -46,14 +46,17 @@ mod hold;
 mod observed;
 mod pass_line;
 mod rebuild;
+mod resumed;
 mod steps;
 mod stop;
+mod watch;
 
 use checkout::check_out;
 use hold::Held;
 use observed::{Observed, REASON_MAX, bounded};
 use steps::restart_at_end;
-use stop::{Cause, StepStop};
+use stop::Cause;
+use watch::watched;
 
 /// Why a stop of a run's container did not go ahead, as the run keeps it.
 type StopNote = (&'static str, String);
@@ -170,6 +173,22 @@ pub(crate) struct Job {
     /// been stopped from outside ([`under_restart_locks`]); otherwise the machine's own step
     /// guard covers it ([`Supervision::step_guard`], #3409).
     pub(crate) lifecycle: Arc<Mutex<()>>,
+    /// Set for a run a restarted host takes up again (#4464): its checkout and the steps before
+    /// this one ended under the host before, and this one still runs.
+    pub(crate) resume: Option<Resume>,
+}
+
+/// Where a run a restarted host takes up again stands ([`Job::resume`]).
+#[derive(Debug, Clone)]
+pub(crate) struct Resume {
+    /// The index, in the run's steps, of the step that still runs.
+    pub(crate) index: usize,
+    /// That step, as the machine describes it.
+    pub(crate) running: crate::runtime::RunningStep,
+    /// The codes the machine kept of the steps before it, by label.
+    pub(crate) kept: BTreeMap<String, i32>,
+    /// When the machine described the step: the time since counts against its timeout too.
+    pub(crate) seen: std::time::Instant,
 }
 
 /// A `run-settle` for the loop to call, and where its answer goes.
@@ -732,124 +751,6 @@ impl Meter {
     }
 }
 
-/// How a watched step ended, and the first breach of its machine's limits its measures found.
-type Watched = (
-    Result<crate::runtime::StepExit, RuntimeError>,
-    Option<Breach>,
-    StepStop,
-);
-
-/// Run one step and watch it: a stop from outside is carried out again once the step has started
-/// (so a step that began just after a `run-stop` is stopped too), a step still running past its
-/// timeout and a grace is stopped by the supervisor itself, and the machine is measured every
-/// `meter.every`, one of these measures in flight at a time, and stopped at the first breach of
-/// its limits. A measure that has answered when the step ends is taken in too.
-fn watched(
-    job: &Job,
-    supervision: &Supervision,
-    meter: &mut Meter,
-    spec: StepSpec,
-    log: &Path,
-    number: u64,
-) -> Watched {
-    let container = meter.machine.container.clone();
-    let (sender, receiver) = std::sync::mpsc::channel();
-    let runtime = Arc::clone(&job.runtime);
-    let into = container.clone();
-    let log_path = log.to_path_buf();
-    let timeout = spec.timeout;
-    let started = Instant::now();
-    std::thread::spawn(move || {
-        let _ = sender.send(runtime.run_step(&into, &spec, &log_path));
-    });
-    let mut restopped = false;
-    let mut overdue = false;
-    let mut breach = None;
-    // The step's stop: a cancellation, its timeout and a breach each ask for one, each tried
-    // until it settles, for this step only (src/supervisor/stop.rs).
-    let mut stop = StepStop::new(number);
-    let mut in_flight: Option<std::sync::mpsc::Receiver<Sample>> = None;
-    let mut next_measure = Instant::now();
-    loop {
-        match receiver.recv_timeout(WATCH) {
-            Ok(result) => {
-                let result = result.map(|mut exit| {
-                    exit.timed_out |= overdue;
-                    exit
-                });
-                if let Some(measuring) = &in_flight
-                    && let Ok(sample) = measuring.try_recv()
-                {
-                    let found = meter.take(&sample, supervision);
-                    breach = breach.or(found);
-                }
-                // The runtime's own stop of the step at its timeout failed: not confirmed, so the
-                // run and its machine are held now, whatever the stop below does (#3675).
-                if let Ok(exit) = &result
-                    && let Some(error) = &exit.stop_error
-                {
-                    stop.refused(
-                        job,
-                        supervision,
-                        "STOP_UNCONFIRMED",
-                        format!("the runtime did not confirm the stop: {error}"),
-                        Held::Nothing,
-                    );
-                }
-                // The runtime ended only the step's `exec` at its timeout: what it left in the
-                // container is stopped now, again if an earlier stop already restarted it.
-                if matches!(&result, Ok(exit) if exit.timed_out) {
-                    stop.request(Some(Cause::Timeout));
-                }
-                stop.finish(job, supervision, &container);
-                return (result, breach, stop);
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                stop.finish(job, supervision, &container);
-                return (
-                    Err(RuntimeError::new(
-                        "the step's runner ended without an answer",
-                    )),
-                    breach,
-                    stop,
-                );
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                if !restopped && stopped(job, supervision) {
-                    restopped = true;
-                    stop.request(None);
-                }
-                if !overdue && started.elapsed() > timeout + TIMEOUT_GRACE {
-                    overdue = true;
-                    stop.request(Some(Cause::Timeout));
-                }
-                if let Some(measuring) = &in_flight {
-                    match measuring.try_recv() {
-                        Ok(sample) => {
-                            in_flight = None;
-                            let found = meter.take(&sample, supervision);
-                            if breach.is_none() && found.is_some() {
-                                breach = found;
-                                // Stopped from outside, as at a timeout: the run ends over its
-                                // limit. Only a disk breach is found while a step runs; memory
-                                // is told after a failed step exits.
-                                stop.request(Some(Cause::Breach));
-                            }
-                        }
-                        Err(std::sync::mpsc::TryRecvError::Empty) => {}
-                        Err(std::sync::mpsc::TryRecvError::Disconnected) => in_flight = None,
-                    }
-                }
-                stop.drive(job, supervision, &container);
-                if in_flight.is_none() && breach.is_none() && Instant::now() >= next_measure {
-                    in_flight = Some(meter.sample_later());
-                    next_measure = Instant::now() + meter.every;
-                }
-            }
-        }
-    }
-}
-
 /// Copy each output the run named, after stopping whatever its steps left running, so nothing
 /// moves a path between the check and the copy.
 fn collect(job: &Job, container: &str, observed: &mut Observed, quiet: bool) {
@@ -957,13 +858,50 @@ fn work(job: Job, supervision: &Supervision, settles: &mpsc::UnboundedSender<Set
                 .append(true)
                 .open(&log)
                 .map(drop)
+        })
+        .map_err(|error| format!("the run's log {} could not be made: {error}", log.display()))
+        .and_then(|()| match &job.resume {
+            // A run taken up again (#4464): the container its steps use, which the run's last
+            // restart stops, as a checkout finds it, then its log made again from the machine.
+            // And the tree it checked out, which its record names as a checkout's does.
+            Some(resume) => checkout::steps_container(&job, &container).and_then(|id| {
+                observed.container_id = id;
+                observed.tree = Some(
+                    job.source
+                        .tree(&job.machine.repository, &job.run.head)
+                        .map_err(|error| {
+                            format!("the tree of the run's head could not be read: {error}")
+                        })?,
+                );
+                resumed::rebuild_log(&job, supervision, &container, resume, &mut observed)
+            }),
+            None => Ok(()),
         });
+    // A run taken up again was checked out by the host before (#4464).
+    let checked_out = if job.resume.is_some() {
+        Ok(())
+    } else if opened.is_ok() {
+        check_out(&job, supervision, &container, &mut observed)
+    } else {
+        Ok(())
+    };
     if let Err(error) = opened {
-        observed.host_fault(format!(
-            "the run's log {} could not be made: {error}",
-            log.display()
-        ));
-    } else if let Err(failed) = check_out(&job, supervision, &container, &mut observed) {
+        observed.host_fault(error);
+        if job.resume.is_some() && !stopped(&job, supervision) {
+            // The step taken up still runs in the machine, so the run is not settled here, which
+            // would free a machine its step still uses: it goes back to the rebuild, which settles
+            // it lost and stops its container, and does not take it up again.
+            eprintln!(
+                "loam-os: run `{}` was not taken up again: {}",
+                job.run.id,
+                observed.reason.as_deref().unwrap_or_default()
+            );
+            let reason = unseen(&job, supervision, &container, &observed)
+                .unwrap_or(crate::recover::LOST_AT_START);
+            let_go(&job, supervision, reason, observed.stop.take());
+            return;
+        }
+    } else if let Err(failed) = checked_out {
         // Only the host's own refusal is an end it saw. Any other is the rebuild's, whatever the
         // runtime answers now: an engine that restarted can answer again at once, with the
         // container running.
@@ -1158,7 +1096,16 @@ fn over_disk(observed: &mut Observed, meter: &Meter, label: &str, breach: Breach
 fn run_metered(job: &Job, supervision: &Supervision, meter: &mut Meter, observed: &mut Observed) {
     let container = meter.machine.container.clone();
     let workdir = job.config.machine.mounts.work.clone();
-    for (index, step) in job.run.steps.iter().enumerate() {
+    // A run a restarted host takes up again starts at the step that still runs (#4464).
+    let first = job.resume.as_ref().map_or(0, |resume| resume.index);
+    for (index, step) in job.run.steps.iter().enumerate().skip(first) {
+        // That step was started by the host before, and runs on: it is followed, not started, and
+        // nothing stops what runs in the machine before it.
+        let resumed = job
+            .resume
+            .as_ref()
+            .filter(|resume| resume.index == index)
+            .map(|resume| &resume.running);
         // Nothing a step left running goes on into the next: a process started under one step's
         // policy would otherwise reach out under the next one's, counted as its. Stopping from
         // outside restarts the container, which ends every process in it; volumes stay. Always,
@@ -1171,7 +1118,7 @@ fn run_metered(job: &Job, supervision: &Supervision, meter: &mut Meter, observed
             if stopped(job, supervision) {
                 return;
             }
-            if index > 0 {
+            if index > 0 && resumed.is_none() {
                 let before = supervision.step_number(&job.run.id).unwrap_or(0);
                 match supervision.restart_for_step(
                     job.runtime.as_ref(),
@@ -1206,11 +1153,33 @@ fn run_metered(job: &Job, supervision: &Supervision, meter: &mut Meter, observed
             .get(&step.network)
             .map(|policy| policy.hosts.clone())
             .unwrap_or_default();
-        let tunnel = match supervision
-            .proxy
-            .open(job.runtime.as_ref(), &container, &hosts)
-        {
-            Ok(tunnel) => tunnel,
+        // A step followed again gets its network back on the port it was told when it started; one
+        // that cannot runs on without it, and a failure of one whose policy names hosts is then the
+        // host's (`unserved`). With none named, the relay carried nothing the step could use.
+        let mut unserved = None;
+        let opened = match resumed {
+            None => supervision
+                .proxy
+                .open(job.runtime.as_ref(), &container, &hosts),
+            Some(running) => match running.proxy_port {
+                Some(port) => {
+                    supervision
+                        .proxy
+                        .open_at(job.runtime.as_ref(), &container, &hosts, port)
+                }
+                None => Err("the machine did not say which port it was told".to_owned()),
+            },
+        };
+        let tunnel = match opened {
+            Ok(tunnel) => Some(tunnel),
+            Err(error) if resumed.is_some() => {
+                if !hosts.is_empty() {
+                    unserved = Some(format!(
+                        "its relay was not started again after the host restarted: {error}"
+                    ));
+                }
+                None
+            }
             Err(error) => {
                 observed.failed = Some(step.label.clone());
                 observed.host_fault(format!(
@@ -1220,7 +1189,12 @@ fn run_metered(job: &Job, supervision: &Supervision, meter: &mut Meter, observed
                 return;
             }
         };
-        let added = crate::network::host_env(tunnel.port(), hosts.is_empty());
+        let port = tunnel
+            .as_ref()
+            .map(crate::network::Tunnel::port)
+            .or_else(|| resumed.and_then(|running| running.proxy_port))
+            .unwrap_or_default();
+        let added = crate::network::host_env(port, hosts.is_empty());
         let mut env = step.env.clone().unwrap_or_default();
         // The host's variables win: a caller cannot point a step elsewhere, or put it online.
         env.extend(added.clone());
@@ -1244,7 +1218,21 @@ fn run_metered(job: &Job, supervision: &Supervision, meter: &mut Meter, observed
         let start = length(&observed.log);
         supervision.set_step(&job.run.id, Some(&step.label));
         supervision.set_step_log(&job.run.id, &step.label, start, None);
-        let (exit, polled, stop) = watched(job, supervision, meter, spec, &observed.log, number);
+        // How long it has run: as the machine said, and since.
+        let followed = job
+            .resume
+            .as_ref()
+            .filter(|_| resumed.is_some())
+            .map(|resume| resume.running.elapsed + resume.seen.elapsed());
+        let (exit, polled, stop) = watched(
+            job,
+            supervision,
+            meter,
+            spec,
+            &observed.log,
+            number,
+            followed,
+        );
         // A step any of whose stops did not go ahead holds the machine, with the first reason,
         // whatever a later stop of it did: one that took releases nothing (M1 step 8).
         if let Some((code, message)) = stop.refusal() {
@@ -1256,15 +1244,19 @@ fn run_metered(job: &Job, supervision: &Supervision, meter: &mut Meter, observed
         // id the checkout verified, so a container another client made at the name never answers.
         let lost = if matches!(&exit, Ok(exit) if !exit.timed_out && exit.code != Some(0)) {
             let verified = observed.container_id.as_deref();
-            tunnel.lost_at_step_end(Some((job.runtime.as_ref(), verified)))
+            tunnel.as_ref().map_or_else(
+                || unserved.clone(),
+                |tunnel| tunnel.lost_at_step_end(Some((job.runtime.as_ref(), verified))),
+            )
         } else {
             None
         };
         // The step has ended: until the next one starts (after the container's restart and its
         // relay's start, which can take a while), a look finds the run in no step.
         supervision.set_step(&job.run.id, None);
-        let closed = tunnel.close();
-        let connections = closed.connections;
+        let connections = tunnel
+            .map(|tunnel| tunnel.close().connections)
+            .unwrap_or_default();
         let end = length(&observed.log);
         supervision.set_step_log(&job.run.id, &step.label, start, Some(end));
         let seen = &mut observed.steps[index];

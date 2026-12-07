@@ -941,6 +941,7 @@ impl Runs<'_> {
             replace_work,
             spec,
             lifecycle: Arc::clone(self.lock),
+            resume: None,
         };
         if !supervision.submit(job) {
             // Accepted and recorded, then the supervisor went in between: the run is the host's

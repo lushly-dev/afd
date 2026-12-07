@@ -827,3 +827,150 @@ fn real_kept_exits() {
         std::panic::resume_unwind(panic);
     }
 }
+
+/// A step a restarted host takes up again, on a real runtime (#4464): the host's `exec` of a step
+/// is killed mid-step, as a host that stops takes its own with it; the step runs on, is found
+/// with how long it has run and the proxy port it was told, gets a relay on that port, and is
+/// followed to its real end with all its output and the code the wrapper kept. The step's tries
+/// to write its own output or code, to kill its wrapper, and to stand in for its wrapper all fail.
+/// Run it by hand where Docker answers, naming an image whose wrapper keeps steps' output (the
+/// session image once rebuilt, or a small one with its last section):
+///
+/// ```sh
+/// LOAM_OS_TRIAL_IMAGE=loam-os-session@sha256:<hex> cargo test --test it real_resumed_step -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "needs a real container runtime and LOAM_OS_TRIAL_IMAGE with the step wrapper's --wait"]
+fn real_resumed_step() {
+    use loam_os_host::network::{Proxy, TcpDialer};
+    use loam_os_host::runtime::{
+        CliRuntime, ContainerSpec, NODE, Runtime, STEP, STEP_EXITS, STEP_OUTPUTS,
+    };
+    use std::time::{Duration, Instant};
+
+    let image =
+        std::env::var("LOAM_OS_TRIAL_IMAGE").expect("LOAM_OS_TRIAL_IMAGE=<name>@sha256:<hex>");
+    let runtime = CliRuntime::new("docker", "docker", Duration::from_secs(60));
+    let host = "h-0000000000004464";
+    let name = format!("loam-os-resumed-{}", std::process::id());
+    runtime
+        .create_container(&ContainerSpec {
+            name: name.clone(),
+            machine: "m-4464".to_owned(),
+            host: host.to_owned(),
+            image,
+            cpus: 1.0,
+            memory_gb: 1.0,
+            mounts: Vec::new(),
+            user: None,
+            made_by: None,
+        })
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let run = "r-4464";
+        let output = format!("{STEP_OUTPUTS}/{run}/validate.log");
+        let line = format!(
+            "echo before; \
+             echo forged > {output} || echo write-refused; \
+             printf 'validate\\t0\\n' >> {STEP_EXITS}/{run} || echo code-refused; \
+             kill -9 $PPID || echo kill-refused; \
+             grep -q '^CapEff:[[:space:]]*0000000000000000$' /proc/self/status && echo no-capabilities; \
+             ({NODE} {STEP} {run} validate agent 60000 / -- sleep 30 >/dev/null 2>&1 &); \
+             sleep 4; echo after; exit 6"
+        );
+        // The host before starts the step as `run_step` does, its output to its own log.
+        let before = std::fs::File::create(dir.path().join("before.log")).unwrap();
+        let mut exec = Command::new("docker")
+            .args([
+                "exec",
+                "--workdir",
+                "/",
+                "--user",
+                "0:0",
+                &name,
+                NODE,
+                STEP,
+                run,
+                "validate",
+                "agent",
+                "60000",
+                "/home/agent",
+                "HTTPS_PROXY=http://127.0.0.1:40100",
+                "--",
+                "sh",
+                "-c",
+                &line,
+            ])
+            .stdout(before)
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+        // That host stops, its `exec` with it.
+        exec.kill().unwrap();
+        exec.wait().unwrap();
+        // The step runs on, and the new host finds it.
+        let running = runtime
+            .step_running(&name, run, "validate")
+            .unwrap()
+            .expect("the step still runs");
+        eprintln!("found: {running:?}");
+        assert_eq!(running.proxy_port, Some(40_100));
+        assert!(running.elapsed >= Duration::from_secs(1), "{running:?}");
+        // Its network comes back on the port it was told.
+        let proxy = Proxy::new(Arc::new(TcpDialer::default()));
+        let tunnel = proxy
+            .open_at(&runtime, &name, &[], 40_100)
+            .expect("a relay on the step's port");
+        assert_eq!(tunnel.port(), 40_100);
+        // Followed to its real end, with what it wrote before the host stopped and after.
+        let log = dir.path().join("after.log");
+        let started = Instant::now();
+        let exit = runtime
+            .follow_step(
+                &name,
+                run,
+                "validate",
+                &log,
+                Duration::from_secs(60).saturating_sub(running.elapsed),
+            )
+            .unwrap();
+        eprintln!("followed for {:?}: {exit:?}", started.elapsed());
+        drop(tunnel.close());
+        assert_eq!(exit.code, Some(6));
+        assert!(!exit.timed_out);
+        // It ended with the wrapper, not with the stand-in the step left running for 30 s.
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{:?}",
+            started.elapsed()
+        );
+        let text = std::fs::read_to_string(&log).unwrap();
+        eprintln!("{text}");
+        assert!(text.starts_with("before\n"), "{text}");
+        assert!(text.ends_with("after\n"), "{text}");
+        for refused in [
+            "write-refused",
+            "code-refused",
+            "kill-refused",
+            "no-capabilities",
+        ] {
+            assert!(text.contains(refused), "{refused}: {text}");
+        }
+        assert!(!text.contains("forged"), "{text}");
+        assert_eq!(
+            runtime.kept_exits(&name, run).unwrap(),
+            std::collections::BTreeMap::from([("validate".to_owned(), 6)])
+        );
+        // The host before had only the start of it.
+        let had = std::fs::read_to_string(dir.path().join("before.log")).unwrap();
+        assert!(!had.contains("after"), "{had}");
+        // It has ended: nothing runs to take up, whatever the step left behind.
+        assert_eq!(runtime.step_running(&name, run, "validate").unwrap(), None);
+    }));
+    let _ = runtime.remove_container(&name, host);
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
+}
