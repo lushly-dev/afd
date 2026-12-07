@@ -16,6 +16,60 @@ Read this before the [proposal](disk-hygiene.proposal.md). Active 2026-11-20 to 
 
 ## Findings
 
+### Receipts for the rest of the two-week window, 2026-11-30 to 2026-12-04 (#1684)
+
+All GB figures below use botcore's GB (2^30 bytes). Read on each machine on 2026-12-05 (the
+always-on Mac and the Windows machine) and 2026-12-07 (the laptop), all on `lushly-botcore`
+`0.15.0`. #3283 kept the epic open for two weeks of receipts through 2026-12-04 and #3419 closed it
+on 2026-11-30, before this week was on record. This entry records that week; the epic stays closed.
+
+- **Summary.** Every machine had at least one apply on every day of the window, every apply had
+  `0` failures and `still_low: []`, and `disk-status` reads `healthy: true` on all three. The
+  checks found no sign of a cleanup agent started by hand, though two searches were incomplete
+  (the laptop's T3 Code thread records and the Windows machine's home folder). Two volumes did
+  go below their thresholds between daily runs: the hourly job saw each one, started an apply and
+  brought it back above its threshold, so `still_low` never showed it. Strictly, the "every
+  volume stays above its threshold" criterion did not hold on the laptop and the always-on Mac;
+  the schedulers did what they were built for.
+- **The laptop:**
+  - **Applies:** daily from 2026-11-30 07:15Z through 2026-12-06 16:19Z, 10 in all (four on 12-03),
+    all tier 2, `0` failures, `still_low: []`. `/` stayed above `53.7 GB` free (threshold
+    `46 GB`). `/Volumes/Dev` fell from `420.61 GB` free (11-30) to `138.47 GB` (12-03 05:47Z).
+  - **`/Volumes/Dev` went below its `93 GB` threshold on 12-03 and 12-04.** The hourly job's log
+    reads `ran: true`, `low: ["/Volumes/Dev"]`, `still_low: []` for applies at 12-03 14:20Z,
+    16:31Z and 22:56Z and 12-04 17:59Z, which reclaimed `6.08`, `26.64`, `14.42` and `70.14 GB`
+    and left `98.97`, `118.63`, `106.42` and `161.63 GB` free. Receipts carry no before-reclaim
+    figure; free-after minus reclaimed gives roughly 91.5 to 93 GB across the four runs (other
+    writes happen between them, so this is a rough check; the log's `low` field is the direct
+    evidence). The searches found no command run by hand that lines up with any of them.
+  - **By hand:** one tier-1 dry run at 11-30 21:37Z from an agent session (`disk-status`, then a
+    plain `disk-reclaim`), which changes nothing. The forced apply at 11-29 07:42Z is the `0.12.0`
+    rollout's, recorded below. No cleanup-report folder is newer than 2026-11-21, and the
+    Claude Code session transcripts show no apply by hand after 11-29; T3 Code's own thread records
+    were not searched.
+  - **`disk-status` 2026-12-07:** `/` `54.56 GB`, `/Volumes/Dev` `193.59 GB`. Idle worktree
+    warnings: Lushly 33 (17 T3 Code), afd 28 (26 T3 Code). 17 `aged` folders kept because they
+    hold a git checkout (`/Volumes/Dev/tmp/pytest-of-<user>` and 16 more).
+- **The always-on Mac:**
+  - **Applies:** daily from 2026-11-30 through 2026-12-05, `0` failures, `still_low: []`.
+    `/Volumes/Dev` stayed between `536` and `714 GB` free (threshold `93 GB`).
+  - **`/` went below its `23 GB` threshold on 12-02.** It ran close for days (`31.76 GB` free on
+    11-30, `25.48` on 12-01). The hourly job started an apply at 12-02 12:17Z, 18 hours after the
+    one before, and its log reads `low: ["/"]`; the apply reclaimed `2.05 GB` and left `24.86 GB`
+    free with `still_low: []`, so `/` had been at about `22.8 GB` (worked out from the receipt,
+    not recorded). `/` recovered to `37.53 GB` by 12-04.
+  - **By hand:** one dry run at 12-03 07:58Z from an agent session looking at what a reclaim would
+    remove, which changes nothing. No cleanup-report folder dated 11-30 or later, and the one
+    run off the schedule (12-02) and the dry run were each traced to their source.
+- **The Windows machine:**
+  - **Applies:** daily from 2026-11-30 through 2026-12-04 at 18:06 to 18:09Z, `0` failures,
+    `still_low: []`. `C:\` never fell below `2,408 GB` free and `D:\` never below `2,612 GB`
+    (thresholds `100 GB`).
+  - **By hand:** none in the window; the only run off the schedule was the `0.12.0` rollout's forced
+    apply at 11-29 18:15Z, recorded below. No cleanup-report folders on the drives checked (the
+    home-folder search only partly finished).
+  - **Idle worktree warnings:** afd 139, Lushly 48.
+
 ### 0.12.0 rollout across all three machines, 2026-11-29 (#2968, #1684)
 
 All GB figures below use botcore's GB (2^30 bytes).
