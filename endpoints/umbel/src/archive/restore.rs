@@ -299,6 +299,7 @@ pub(crate) async fn run_archive(
     workspace: Arc<Workspace>,
     stores: Hub,
     registry: Weak<CommandRegistry>,
+    loaded: Option<Arc<crate::plugins::LoadedPlugins>>,
     space: SpaceId,
     path: String,
     backup_dir: std::path::PathBuf,
@@ -619,7 +620,13 @@ pub(crate) async fn run_archive(
     let space_check = space.to_string();
     let now_ms = context.clock().now();
     let checks = crate::commands::blocking(move || {
-        crate::commands::store_check::run(&ws_check, &stores_check, &space_check, now_ms)
+        crate::commands::store_check::run(
+            &ws_check,
+            &stores_check,
+            &space_check,
+            now_ms,
+            loaded.as_deref(),
+        )
     })
     .await?;
 

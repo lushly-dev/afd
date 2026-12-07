@@ -174,6 +174,68 @@ impl LagSuggestion {
     }
 }
 
+/// What rebuilds `space`'s index and graph, naming only commands the workspace has (#4319):
+/// `knowledge-index` where an instance that maintains the space registers it, `plugin show` for
+/// any other that does, and `plugin list` before the plugins load. `None` when no loaded instance
+/// maintains the space, so nothing rebuilds it.
+pub(crate) fn rebuild_suggestion(
+    workspace: &Workspace,
+    loaded: Option<&LoadedPlugins>,
+    space: &str,
+) -> Option<String> {
+    let Some(loaded) = loaded else {
+        return Some("Run umbel plugin list to find the plugin that indexes the space (it holds index_write or graph_write), and rebuild with its command.".to_owned());
+    };
+    let maintainers = Maintainers::of(workspace, loaded, space);
+    if maintainers.index.is_empty() && maintainers.graph.is_empty() {
+        return None;
+    }
+    let mut suggest = LagSuggestion::default();
+    suggest.add(&maintainers.index);
+    suggest.add(&maintainers.graph);
+    // The same text `stores.lag` gives, with the rebuild a failed comparison needs; any other
+    // maintaining instance stays named beside Knowledge.
+    Some(suggest.text().replace(
+        "Run knowledge-index for the space.",
+        "Run knowledge-index rebuild=true for the space.",
+    ))
+}
+
+/// `store-check`'s and `store-restore`'s `store.revisions` when the store's own check finds the
+/// index or the graph behind the head (#4319). The store admin runs below the plugin host and
+/// cannot see which instance builds what, so the host judges the lag as `stores.lag` does: only
+/// an index or graph that a loaded instance holds the write grant for is compared with the head,
+/// and the suggestion names only commands the workspace has. `loaded` is `None` before the
+/// plugins load: then both are compared, and the suggestion is `umbel plugin list`.
+pub(crate) fn revisions_behind(
+    workspace: &Workspace,
+    loaded: Option<&LoadedPlugins>,
+    space: &str,
+    (head, index, graph): (u64, u64, u64),
+) -> Check {
+    let maintainers = loaded.map(|loaded| Maintainers::of(workspace, loaded, space));
+    let counted = match &maintainers {
+        Some(m) => (!m.index.is_empty(), !m.graph.is_empty()),
+        None => (true, true),
+    };
+    let lag = SpaceLag::of(counted, head, index, graph);
+    if lag.behind() {
+        let mut suggest = LagSuggestion::default();
+        suggest.note(maintainers.as_ref(), lag, false);
+        return Check::warn(
+            "store.revisions",
+            format!("behind the head: {}", lag.detail(space, head, index, graph)),
+            &suggest.text(),
+        );
+    }
+    let message = if counted == (false, false) {
+        format!("not compared with the head ({head}): no loaded plugin indexes `{space}`")
+    } else {
+        format!("every maintained index and graph reflects the head ({head})")
+    };
+    Check::pass("store.revisions", message)
+}
+
 /// The three checks, in order. `loaded` is the host's loaded plugins, `None` before they load:
 /// then every space's index and graph is counted, and `knowledge_index` (whether the registry has
 /// `knowledge-index`) decides whether `stores.lag` suggests it.

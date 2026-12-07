@@ -22,6 +22,12 @@ use crate::support::open_runtime_and_admin;
 const T0_MS: i64 = 1_770_000_000_000;
 const ROTATE_HOURS: u64 = 24;
 const RECOVERY_DAYS: u64 = 30;
+/// The keyring cache's reload interval in these tests. The cache's idle reaper evicts its keys
+/// once this passes, and a key load the eviction overlaps is retried at most three times before
+/// it answers `Busy`. At 10 ms the T0 rekey failed with `Busy` on slow runners, and at 1 ms in
+/// every run (#4455), so the failure follows this interval. These tests advance a [`TestClock`],
+/// not real time, so nothing in them waits for the cache to expire.
+const KEYRING_RELOAD: Duration = Duration::from_secs(5);
 
 /// Move the keyring's own `retired_at` for `epochs` past the recovery window, leaving the
 /// content side's timestamps (and so the rekey pre-pass's view of other epochs) untouched.
@@ -77,7 +83,7 @@ fn rekey_reports_replayed_destructions_and_root_rotate_preserves_committed_repor
         .expect("state_lookup");
     let keyring = Arc::new(Keyring::with_reload_interval(
         pg_kr.clone() as Arc<dyn KeyringBackend>,
-        Duration::from_millis(10),
+        KEYRING_RELOAD,
     ));
 
     let (content_pool, content_admin) = open_runtime_and_admin(&content);
@@ -244,7 +250,7 @@ fn files_rekey_reports_resumed_destroying_epoch_in_destroyed_epochs() {
         .expect("state_lookup");
     let keyring = Arc::new(Keyring::with_reload_interval(
         files_kr.clone() as Arc<dyn KeyringBackend>,
-        Duration::from_millis(10),
+        KEYRING_RELOAD,
     ));
 
     let (content_pool, content_admin) = open_runtime_and_admin(&content);
@@ -527,7 +533,7 @@ fn files_two_space_scoped_recovery_preserves_sibling_space_receipt() {
         .expect("state_lookup");
     let keyring = Arc::new(Keyring::with_reload_interval(
         files_kr.clone() as Arc<dyn KeyringBackend>,
-        Duration::from_millis(10),
+        KEYRING_RELOAD,
     ));
 
     let (content_pool, content_admin) = open_runtime_and_admin(&content);
@@ -1161,7 +1167,7 @@ fn space_replay_waits_out_the_keyring_window(
     let naming = pg_kr.get_or_create_long_lived(NAMING_KEY).expect("naming");
     let keyring = Arc::new(Keyring::with_reload_interval(
         pg_kr.clone() as Arc<dyn KeyringBackend>,
-        Duration::from_millis(10),
+        KEYRING_RELOAD,
     ));
 
     let (content_pool, content_admin) = open_runtime_and_admin(&content);
@@ -1320,7 +1326,7 @@ fn state_replayed_destroy_waits_out_recovery_window_from_keyring_retired_at() {
         .expect("state_lookup");
     let keyring = Arc::new(Keyring::with_reload_interval(
         pg_kr.clone() as Arc<dyn KeyringBackend>,
-        Duration::from_millis(10),
+        KEYRING_RELOAD,
     ));
 
     let (state_pool, state_admin_conn) = open_runtime_and_admin(&state_pg);

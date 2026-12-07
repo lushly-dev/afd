@@ -19,7 +19,12 @@ itself as `loam-os` (Umbel D206), and the host is exempt from Umbel's principle 
   mode (D208, D221, D224): `journal.mode` is `required`, and `writable`, `pending` and `dropped`
   are read live from Umbel's `JournalHealth` handle. `capacity.usedGb` is the runtime's whole
   data disk as `HOST_FULL` counts it ([Limits](#limits)), `null` with a `DISK_UNMEASURED` warning
-  when the measure has not answered within its wait.
+  when the measure has not answered within its wait. On plain Docker, a kind of object that
+  `system df` gives no size for (Docker 29.10 answers `-1B` for `Containers` while one runs) is
+  read another way where the host can (`ps --all --size` for the containers' writable layers);
+  one still unknown is left out, `usedGb` is then a lower bound, and `host-status` and
+  `machine-create` warn `DISK_PARTIAL` naming it, while `HOST_FULL` still checks what was measured
+  ([#4447](https://github.com/lushly-dev/afd/issues/4447)).
 - The machine commands (M1 step 3), the run commands with their supervisor (M1 step 4), the
   limits the supervisor enforces (M1 step 5), each step's network through the host's proxy
   (M1 step 6), what a caller can see of a machine and of the host's record (M1 step 9,
@@ -339,6 +344,8 @@ Where the host measures (`src/runtime/measure.rs`):
   file to trim, and the host does not reach Docker Desktop's to trim it, so `trim` does nothing
   there.
   `host-status` and `HOST_FULL` add up the engine's own `system df`, with no free space to read.
+  A kind it gives no size for (Docker 29.10 answers `-1B` for `Containers` while one runs) is
+  read with `ps --all --size` for the containers, and is otherwise left out with `DISK_PARTIAL`.
 
 Both read the writable layer from the engine (`container inspect --size`). No measure of what a
 machine holds runs as the machine's user, whose files a branch can make unreadable to it: `du`

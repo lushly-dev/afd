@@ -231,6 +231,8 @@ struct RuntimeState {
     max_concurrent_trims: usize,
     /// Why the machine's own part of a disk measure fails, when it does.
     machine_disk_error: Option<String>,
+    /// The kinds of object a disk measure says it could not size (#4447).
+    unmeasured_disk: Vec<String>,
     /// Each container's relay while one runs, and why starting one fails, when it does.
     relays: BTreeMap<String, Relay>,
     relay_error: Option<String>,
@@ -344,6 +346,12 @@ impl FakeRuntime {
     /// disk is still read, or answer again with `None`.
     pub(crate) fn fail_machine_disk(&self, message: Option<&str>) {
         locked(&self.state).machine_disk_error = message.map(str::to_owned);
+    }
+
+    /// Make every disk measure say it could not size `kinds`, as Docker 29.10's `-1B` leaves
+    /// one (#4447); its `used_bytes` is then what was measured of the rest.
+    pub(crate) fn leave_disk_unmeasured(&self, kinds: &[&str]) {
+        locked(&self.state).unmeasured_disk = kinds.iter().map(|kind| (*kind).to_owned()).collect();
     }
 
     /// Hold every trim until [`Self::release_one_trim`] lets one pass or [`Self::release_trims`]
@@ -1751,6 +1759,7 @@ impl Runtime for FakeRuntime {
             available_bytes: state.disk_size.map(|size| size.saturating_sub(used)),
             machine_bytes: machine_bytes.filter(|_| machine_error.is_none()),
             machine_error,
+            unmeasured: state.unmeasured_disk.clone(),
         })
     }
 

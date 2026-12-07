@@ -113,8 +113,11 @@ pub(crate) fn parse_du(out: &str) -> Vec<(String, u64)> {
 }
 
 /// `system df --format json` (not verbose): one JSON object for each kind of object, whose
-/// `Size`s add up to what the engine holds. One document a line, or one array.
-pub(crate) fn parse_system_df(out: &str) -> Result<u64, String> {
+/// `Size`s add up to what the engine holds. One document a line, or one array. A negative size
+/// is the engine saying it did not size that kind (Docker 29.10 answers `-1B` for `Containers`
+/// while one runs, #4447): the kind is returned by its `Type`, left out of the total, rather
+/// than failing the whole reading.
+pub(crate) fn parse_system_df(out: &str) -> Result<(u64, Vec<String>), String> {
     let trimmed = out.trim();
     let rows: Vec<serde_json::Value> = if trimmed.starts_with('[') {
         serde_json::from_str(trimmed).map_err(|error| format!("not JSON ({error})"))?
@@ -128,14 +131,45 @@ pub(crate) fn parse_system_df(out: &str) -> Result<u64, String> {
     if rows.is_empty() {
         return Err("no kind of object".to_owned());
     }
-    rows.iter()
-        .map(|row| {
-            row["Size"]
-                .as_str()
+    let mut used: u64 = 0;
+    let mut unknown_kinds = Vec::new();
+    for row in &rows {
+        let size = row["Size"].as_str();
+        // `-1B`: a negative size, read as such, so a malformed one still fails the reading.
+        if size.is_some_and(|size| {
+            size.trim()
+                .strip_prefix('-')
                 .and_then(parse_size)
-                .ok_or_else(|| format!("a row with no size the host can read: {row}"))
+                .is_some_and(|bytes| bytes > 0)
+        }) {
+            let kind = row["Type"].as_str().unwrap_or("a kind with no Type");
+            unknown_kinds.push(kind.to_owned());
+            continue;
+        }
+        let bytes = size
+            .and_then(parse_size)
+            .ok_or_else(|| format!("a row with no size the host can read: {row}"))?;
+        used = used.saturating_add(bytes);
+    }
+    Ok((used, unknown_kinds))
+}
+
+/// `ps --all --size --format {{.Size}}`: each container's writable layer as
+/// `<size> (virtual <size>)`, summed. `None` when a row has no size the host can read, so a
+/// listing in another form is never counted as empty.
+pub(crate) fn parse_ps_sizes(out: &str) -> Option<u64> {
+    out.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .try_fold(0u64, |total, line| {
+            // Docker prints the size with its unit and no space (`1.96GB`, `0B`): a number with
+            // no unit is another form, not a count of bytes.
+            let size = line.split_whitespace().next()?;
+            if size.starts_with('-') || !size.ends_with('B') {
+                return None;
+            }
+            Some(total.saturating_add(parse_size(size)?))
         })
-        .sum()
 }
 
 /// `memory.events` then `memory.peak`, as `cat` prints them: `oom_kill <n>` among the events,
@@ -344,11 +378,11 @@ pub(super) fn disk_usage(
     machine: Option<&MachineDisk>,
 ) -> Result<DiskUsage, RuntimeError> {
     let timeout = runtime.timeout.max(DISK_TIMEOUT);
-    let (used, available) = if runtime.vm.is_some() {
+    let (used, available, unmeasured) = if runtime.vm.is_some() {
         let out = runtime.in_vm(&["df", "-B1", "--output=used,avail", DOCKER_ROOT], timeout)?;
         let (used, available) =
             parse_df(&out).ok_or_else(|| unreadable("`df` in the virtual machine", &out))?;
-        (used, Some(available))
+        (used, Some(available), Vec::new())
     } else if let Some(machine) = machine {
         let out = runtime.run_for(
             &[
@@ -367,16 +401,25 @@ pub(super) fn disk_usage(
         )?;
         let (used, available) =
             parse_df(&out).ok_or_else(|| unreadable("`df` in the machine", &out))?;
-        (used, Some(available))
+        (used, Some(available), Vec::new())
     } else {
         let out = runtime.run_for(&["system", "df", "--format", "json"], timeout)?;
-        let used = parse_system_df(&out).map_err(|message| {
+        let (mut used, mut unmeasured) = parse_system_df(&out).map_err(|message| {
             RuntimeError::new(format!(
                 "`{} system df` gave disk use the host cannot read: {message}",
                 runtime.program
             ))
         })?;
-        (used, None)
+        // The containers' writable layers, read one by one, when the engine did not total them.
+        if let Some(at) = unmeasured.iter().position(|kind| kind == "Containers")
+            && let Ok(out) =
+                runtime.run_for(&["ps", "--all", "--size", "--format", "{{.Size}}"], timeout)
+            && let Some(bytes) = parse_ps_sizes(&out)
+        {
+            used = used.saturating_add(bytes);
+            unmeasured.remove(at);
+        }
+        (used, None, unmeasured)
     };
     let measured = machine.map(|machine| {
         if runtime.vm.is_some() {
@@ -392,6 +435,7 @@ pub(super) fn disk_usage(
             .as_ref()
             .and_then(|result| result.as_ref().ok().copied()),
         machine_error: measured.and_then(|result| result.err().map(|error| error.message)),
+        unmeasured,
     })
 }
 
@@ -500,12 +544,30 @@ mod tests {
             parse_system_df(
                 "{\"Type\":\"Images\",\"Size\":\"8.44GB\"}\n{\"Type\":\"Containers\",\"Size\":\"1.5GB\"}\n{\"Type\":\"Local Volumes\",\"Size\":\"0B\"}\n"
             ),
-            Ok(9_940_000_000)
+            Ok((9_940_000_000, Vec::new()))
         );
         assert_eq!(
             parse_system_df("[{\"Type\":\"Images\",\"Size\":\"1kB\"}]"),
-            Ok(1000)
+            Ok((1000, Vec::new()))
         );
+        // Docker 29.10.1 with a container running (#4447): that kind is unknown, not the whole
+        // reading.
+        assert_eq!(
+            parse_system_df(
+                "{\"Active\":\"1\",\"Size\":\"8.44GB\",\"Type\":\"Images\"}\n{\"Active\":\"1\",\"Size\":\"-1B\",\"Type\":\"Containers\"}\n{\"Size\":\"1GB\",\"Type\":\"Local Volumes\"}\n"
+            ),
+            Ok((9_440_000_000, vec!["Containers".to_owned()]))
+        );
+        assert_eq!(
+            parse_ps_sizes("1.957GB (virtual 3.2GB)\n0B (virtual 1GB)\n"),
+            Some(1_957_000_000)
+        );
+        assert_eq!(parse_ps_sizes(""), Some(0));
+        assert_eq!(parse_ps_sizes("-1B\n"), None);
+        assert_eq!(parse_ps_sizes("1 GB (virtual 3 GB)\n"), None);
+        assert!(parse_system_df("{\"Type\":\"Containers\",\"Size\":\"-\"}").is_err());
+        assert!(parse_system_df("{\"Type\":\"Containers\",\"Size\":\"-x\"}").is_err());
+        assert_eq!(parse_ps_sizes("unknown\n"), None);
         assert!(parse_system_df("").is_err());
         assert!(parse_system_df("{\"Type\":\"Images\",\"Size\":\"?\"}").is_err());
     }
@@ -578,6 +640,7 @@ esac"#,
                 available_bytes: Some(191_000_000_000),
                 machine_bytes: Some(3300),
                 machine_error: None,
+                unmeasured: Vec::new(),
             }
         );
         assert_eq!(colima.trim().unwrap(), Some(61_312_000_000));
@@ -758,6 +821,37 @@ echo 9 50.0 4096 3 pnpm verify",
         assert_eq!(script.calls(), ["top loam-os-m-1 pid pcpu rss etime args"]);
     }
 
+    /// Docker 29.10 answers `-1B` for `Containers` while one runs (#4447): the containers are
+    /// read one by one, and a kind still unknown is named and left out, not the whole reading.
+    #[test]
+    fn a_kind_system_df_did_not_size_is_read_another_way_or_named() {
+        let _spawning = spawning();
+        let script = script(
+            r#"case "$1" in
+  system) echo '{"Type":"Images","Size":"8GB"}'; echo '{"Type":"Containers","Size":"-1B"}'; echo '{"Type":"Build Cache","Size":"-1B"}' ;;
+  ps) echo '1957MB (virtual 3GB)'; echo '0B (virtual 1GB)' ;;
+esac"#,
+            "if \"%1\"==\"ps\" (echo 1957MB& echo 0B& exit /b 0)\necho {\"Type\":\"Images\",\"Size\":\"8GB\"}\necho {\"Type\":\"Containers\",\"Size\":\"-1B\"}\necho {\"Type\":\"Build Cache\",\"Size\":\"-1B\"}",
+        );
+        assert_eq!(
+            runtime(&script, 5000).disk_usage(None).unwrap(),
+            DiskUsage {
+                used_bytes: 9_957_000_000,
+                available_bytes: None,
+                machine_bytes: None,
+                machine_error: None,
+                unmeasured: vec!["Build Cache".to_owned()],
+            }
+        );
+        assert!(
+            script
+                .calls()
+                .contains(&"ps --all --size --format {{.Size}}".to_owned()),
+            "{:?}",
+            script.calls()
+        );
+    }
+
     #[test]
     fn plain_docker_measures_through_the_engine_and_has_nothing_to_trim() {
         let _spawning = spawning();
@@ -787,6 +881,7 @@ esac"#,
                 available_bytes: Some(51_000_000_000),
                 machine_bytes: Some(4000),
                 machine_error: None,
+                unmeasured: Vec::new(),
             }
         );
         assert_eq!(
@@ -796,6 +891,7 @@ esac"#,
                 available_bytes: None,
                 machine_bytes: None,
                 machine_error: None,
+                unmeasured: Vec::new(),
             }
         );
         assert_eq!(docker.trim().unwrap(), None);

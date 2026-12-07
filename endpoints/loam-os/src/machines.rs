@@ -506,6 +506,7 @@ impl Machines<'_> {
         // The runtime's whole data disk, the host's objects and everything else on it, measured
         // where its containers write (step 5).
         let mut unmeasured = false;
+        let mut partial = None;
         if let (Some(disk_gb), Some(measured)) = (config.capacity.disk_gb, measured) {
             match measured {
                 Err(error) => return Err(runtime_unavailable(self.runtime.as_ref(), &error)),
@@ -513,6 +514,11 @@ impl Machines<'_> {
                 Ok(None) => unmeasured = true,
                 Ok(Some(measured)) => {
                     let usage = &measured.disk.usage;
+                    // A kind the runtime gave no size for is left out (#4447): the check still
+                    // runs on what was measured, and the answer says what it left out.
+                    if !usage.unmeasured.is_empty() {
+                        partial = Some(usage.unmeasured.join(", "));
+                    }
                     let used = gb(usage.used_bytes);
                     // Compared as measured; clamped and rounded only where it is reported, so a
                     // minimum of 0 still refuses a disk used past its size. A data disk smaller
@@ -522,10 +528,21 @@ impl Machines<'_> {
                     });
                     let free = round2(free_raw.max(0.0));
                     if free_raw < config.capacity.min_free_disk_gb {
+                        // Measured without some kind of object, the free space is an upper
+                        // bound, and the refusal says so.
+                        let (bound, left_out) = match &partial {
+                            Some(kinds) => (
+                                "at most ",
+                                format!(
+                                    " (the runtime gave no size for {kinds}, so they are not counted)"
+                                ),
+                            ),
+                            None => ("", String::new()),
+                        };
                         return Err(failure(
                             "HOST_FULL",
                             &format!(
-                                "the host's disk has {free} GB free of {disk_gb} GB, below its minimum of {} GB",
+                                "the host's disk has {bound}{free} GB free of {disk_gb} GB, below its minimum of {} GB{left_out}",
                                 config.capacity.min_free_disk_gb
                             ),
                             "Hold the branch and ask again later: call host-status to see the disk and what the host does not account for, and machine-destroy a machine you are done with; host-prune (dryRun first) removes what the host does not account for and what is past its keeping time.",
@@ -538,6 +555,7 @@ impl Machines<'_> {
                             "freeGb": free,
                             "minFreeDiskGb": config.capacity.min_free_disk_gb,
                             "measureStale": measured.stale,
+                            "unmeasured": usage.unmeasured,
                         })));
                     }
                 }
@@ -681,13 +699,20 @@ impl Machines<'_> {
             "machine",
             &record.id,
         );
-        Ok(if unmeasured {
+        let outcome = if unmeasured {
             outcome.with_warning(
                 "DISK_UNMEASURED",
                 "the runtime had not answered how much disk the host uses within the host's wait, so this machine was made without the disk check; the measure goes on, and the next call uses it",
             )
         } else {
             outcome
+        };
+        Ok(match partial {
+            Some(kinds) => outcome.with_warning(
+                "DISK_PARTIAL",
+                &format!("the runtime gave no size for {kinds}, so the disk check counted the host's disk without them"),
+            ),
+            None => outcome,
         })
     }
 

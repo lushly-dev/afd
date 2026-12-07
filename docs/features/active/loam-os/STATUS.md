@@ -1238,7 +1238,14 @@ branches ([#2925](https://github.com/lushly-dev/afd/issues/2925)).
     journal `required`, 0 pending, 0 dropped. It warned `DISK_UNMEASURED`, because Docker 29.10.1
     answered `-1B` for the active container, so `usedGb` was empty. The same measure is
     `machine-create`'s disk check, which then makes the machine without it, and the 30.790 GB
-    baseline came from it too ([#4447](https://github.com/lushly-dev/afd/issues/4447)).
+    baseline came from it too ([#4447](https://github.com/lushly-dev/afd/issues/4447)). Fixed on
+    `t3/afd-bug-sweep-umbel` (2026-12-06): a kind `system df` gives a negative size for is unknown
+    for that kind, not the whole reading; the containers' writable layers are then read with
+    `ps --all --size`, and a kind still unknown is left out with a `DISK_PARTIAL` warning on
+    `host-status` and `machine-create`, whose `HOST_FULL` check still runs. Unit-tested on the
+    Windows machine against a stand-in runtime; not yet run against Docker 29.10 on the lane host,
+    where `docker ps --all --size --format '{{.Size}}'` should be read once to confirm it sizes the
+    writable layers (a `0B` there would count them as empty).
   - **Disk:** images unchanged (6, 6.27 GB). One active container (1.96 GB), and three volumes
     (59.77 GB): the host's cache and the active machine's two. Build cache 34.2 GB against 23.25
     GB on 2026-12-05. Loam OS builds no images, so that growth is the host's other builds.

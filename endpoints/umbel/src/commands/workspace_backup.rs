@@ -24,6 +24,7 @@ use super::store_restore::{
 };
 use super::{Builtin, blocking, returns_object};
 use crate::doctor::CheckStatus;
+use crate::plugins::LoadedPlugins;
 use crate::store::{Hub, codes, command_error};
 use crate::workspace::{SpaceId, Workspace};
 use afd::{
@@ -35,7 +36,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use umbel_store_embedded::{KEYS_FILE, PRE_MIGRATION_SUFFIX};
 
 use crate::versions::WORKSPACE_BACKUP_VERSION;
@@ -661,6 +662,7 @@ fn restore(
     stores: &Hub,
     path: &str,
     now_ms: i64,
+    loaded: Option<&LoadedPlugins>,
 ) -> Result<Value, CommandError> {
     if !workspace.config().backends.space_backends.is_empty() {
         return Err(command_error(&umbel_store::StoreError::Unsupported(
@@ -912,7 +914,7 @@ fn restore(
         let checks = match stores
             .space(id.as_str())
             .map_err(|error| command_error(&error))
-            .and_then(|_| super::store_check::run(workspace, stores, id.as_str(), now_ms))
+            .and_then(|_| super::store_check::run(workspace, stores, id.as_str(), now_ms, loaded))
         {
             Ok(checks) => checks,
             Err(error) => {
@@ -1044,6 +1046,7 @@ impl CommandHandler for Backup {
 struct Restore {
     workspace: Arc<Workspace>,
     stores: Hub,
+    loaded: Arc<OnceLock<Arc<LoadedPlugins>>>,
 }
 
 #[async_trait]
@@ -1059,8 +1062,9 @@ impl CommandHandler for Restore {
         };
         let workspace = Arc::clone(&self.workspace);
         let stores = Arc::clone(&self.stores);
+        let loaded = self.loaded.get().cloned();
         let now = context.clock().now();
-        match blocking(move || restore(&workspace, &stores, &path, now)).await {
+        match blocking(move || restore(&workspace, &stores, &path, now, loaded.as_deref())).await {
             Ok(mut data) => {
                 let warnings: Vec<Warning> = data["warnings"]
                     .as_array()
@@ -1127,12 +1131,20 @@ pub(crate) fn workspace_backup(workspace: Arc<Workspace>, stores: Hub) -> Builti
 }
 
 /// `workspace-restore`.
-pub(crate) fn workspace_restore(workspace: Arc<Workspace>, stores: Hub) -> Builtin {
+pub(crate) fn workspace_restore(
+    workspace: Arc<Workspace>,
+    stores: Hub,
+    loaded: Arc<OnceLock<Arc<LoadedPlugins>>>,
+) -> Builtin {
     let definition = CommandDefinition::new(
         "workspace-restore",
         "Put a workspace-backup directory back into a workspace that holds none of its files, checking every file's SHA-256, then check each space's stores; key files are never in a backup and stay where they are kept",
         vec![],
-        Restore { workspace, stores },
+        Restore {
+            workspace,
+            stores,
+            loaded,
+        },
     )
     .with_category("workspace")
     .with_returns(returns_object(
