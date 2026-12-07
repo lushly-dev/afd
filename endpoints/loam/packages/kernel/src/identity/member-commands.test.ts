@@ -785,8 +785,14 @@ describe("P3-E18: no command starts another person's recovery (5.7, D97)", () =>
 			expect.arrayContaining(['account-get', 'member-remove', 'member-role-set', 'session-revoke'])
 		);
 		// The provider-route scan's words (recovery.test.ts): a command that restores a record, or resets a layout or a
-		// setting to its default, is named, and is no person's access.
-		const RECORDS = ['document-restore', 'layout-reset', 'project-restore', 'setting-reset'];
+		// setting to its default, or a draft to a version's files (phase 7's 5.2), is named, and is no person's access.
+		const RECORDS = [
+			'app-version-restore',
+			'document-restore',
+			'layout-reset',
+			'project-restore',
+			'setting-reset',
+		];
 		const named = commands.filter(
 			({ name }) => /recover|reset|restore/i.test(name) && !RECORDS.includes(name)
 		);

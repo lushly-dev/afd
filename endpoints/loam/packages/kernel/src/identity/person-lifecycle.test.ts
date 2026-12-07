@@ -242,6 +242,23 @@ describe('D184: purgePersonStore and collectPersonExport', () => {
 		).toEqual([OLU]);
 	});
 
+	it("P7-A7: purges the person's installs (app_artifact_install), and keeps another person's", async () => {
+		const store = new MemoryAdapter();
+		for (const person of [BEA, OLU])
+			await store.create('app_artifact_install', {
+				id: `acme/art_beaaaaaaaaaaaaaaaaaa/${person}`,
+				workspace: 'acme',
+				artifact: 'art_beaaaaaaaaaaaaaaaaaa',
+				person,
+				version: 1,
+				at: '1970-01-01T00:00:00.000Z',
+			});
+		await purgePersonStore(store, BEA, { workspace: 'acme', stripProjectAccess: false });
+		expect(
+			(await store.list<{ person: string }>('app_artifact_install')).data.map((r) => r.person)
+		).toEqual([OLU]);
+	});
+
 	it('collectPersonExport returns only own personal records (without kernel-only fields) and own redacted journal entries', async () => {
 		const store = new MemoryAdapter();
 		const journal = new MemoryJournalSink();

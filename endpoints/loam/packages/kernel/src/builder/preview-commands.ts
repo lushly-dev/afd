@@ -112,6 +112,8 @@ export interface PreviewCommandDeps {
 		id: string | undefined,
 		context: CommandContext
 	): Promise<{ row: StoredAppArtifactV1; person: string } | { refusal: CommandResult<never> }>;
+	/** The artifact whose installed copy holds `instance` (step 8), which a preview of that artifact runs beside (7.2). */
+	installedOf?(instance: string): string | undefined;
 }
 
 const READ_EXPOSE = Object.freeze({ palette: true, agent: true, mcp: true, cli: true });
@@ -208,8 +210,13 @@ export function createPreviewCommands(deps: PreviewCommandDeps) {
 		]);
 		// A loaded app's, or another artifact's open preview's, whose registry could not hold both.
 		const held =
-			apps.summaries().find((app) => domains.has(app.instance) || domains.has(app.app))?.instance ??
-			loaded?.holder(row.id, domains);
+			apps
+				.summaries()
+				.find(
+					(app) =>
+						(domains.has(app.instance) || domains.has(app.app)) &&
+						deps.installedOf?.(app.instance) !== row.id
+				)?.instance ?? loaded?.holder(row.id, domains);
 		if (held !== undefined)
 			return {
 				refusal: fail(

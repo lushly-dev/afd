@@ -1,0 +1,950 @@
+/**
+ * @fileoverview Step 8's commands (phase 7 specification, 5.1, 5.2, section 10's milestone A and section 12; D218):
+ * `app-publish`, which makes an immutable version of a checked revision and installs it for its owner as a worker app;
+ * `app-version-list`; `app-version-restore`, which makes a version's files the draft's; and `app-usage-get`, the
+ * caller's own calls of an app's commands, per command and surface, read from the journal. Also the installed copies the
+ * apps runtime loads at boot (`ScopeRuntime.installed`), and the taint of what an installed copy answers (3.7).
+ *
+ * In the builder's chunk, beside step 4's commands.
+ */
+
+import type {
+	CommandContext,
+	CommandResult,
+	JournalEntry,
+	JournalSink,
+} from '@lushly-dev/afd-core';
+import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type { ManifestV5 } from '@lushly-dev/loam-manifest';
+import type { DataAdapter } from '@lushly-dev/local-db';
+import { regex as zRegex } from 'zod/mini';
+import type { AppsRuntime, ArtifactInstallSpecV1 } from '../apps-runtime.js';
+import type { LoamKernelErrorCode } from '../errors.js';
+import { type KernelLimits, LIMIT_DEFAULTS, measureJson } from '../limits.js';
+import { type AccessActorV1, personOf } from '../scope/access.js';
+import type { ScopeV1 } from '../scope/records.js';
+import { SHELL_COMMAND_NAMES } from '../shell-command-names.js';
+import type { ArtifactKit } from './artifacts.js';
+import type { PreviewFactsV1 } from './preview.js';
+import {
+	type AppVersionV1,
+	ARTIFACT_ID_PATTERN,
+	ARTIFACT_INSTALL_TABLE,
+	ARTIFACT_LIMITS,
+	ARTIFACT_TABLE,
+	ARTIFACT_VERSION_TABLE,
+	type ArtifactInstallV1,
+	artifactVersionRecordId,
+	installId,
+	type StoredAppArtifactV1,
+	type StoredAppVersionV1,
+} from './records.js';
+import { sha256TextDigest } from './redact.js';
+import { createArtifactStore } from './store.js';
+
+/** A version as a read shows it (section 6, amended by step 8): without its files and bundles, which restore and export read. */
+export type AppVersionShownV1 = Omit<AppVersionV1, 'files' | 'bundles'>;
+
+/** One row of `app-usage-get` (section 12). */
+export interface AppUsageRowV1 {
+	command: string;
+	surface: AppUsageSurfaceV1;
+	calls: number;
+	failures: number;
+}
+
+export type AppUsageSurfaceV1 = 'palette' | 'copilot' | 'mcp' | 'apps' | 'console' | 'view';
+
+/** Section 12's surfaces in the order rows of one command are listed. */
+const SURFACES: readonly AppUsageSurfaceV1[] = [
+	'palette',
+	'copilot',
+	'mcp',
+	'apps',
+	'console',
+	'view',
+];
+
+/** The registry a journal entry's interface names, as `app-usage-get` reports it when no `surface` was set (section 12). */
+const SURFACE_OF_INTERFACE: Readonly<Record<string, AppUsageSurfaceV1>> = Object.freeze({
+	palette: 'palette',
+	agent: 'copilot',
+	mcp: 'mcp',
+	apps: 'apps',
+});
+
+/** The changelog's bounds (5.1). */
+const CHANGELOG_MAX = 2_000;
+
+/**
+ * The shell's reads whose result can carry an installed copy's words (3.7's second bullet): its catalog entries, by
+ * instance, command name or title, and what it set for the shell to show, its selection, notices and overlays.
+ */
+const RELAY_READS: ReadonlySet<string> = new Set([
+	'app-command-list',
+	'app-instance-list',
+	'app-instance-refresh',
+	'app-get',
+	'app-list',
+	'palette-search',
+	'app-selection-get',
+	'notification-list',
+	'overlay-list',
+]);
+
+/**
+ * Phase 5's identifier rule, as `app-check` holds an artifact's names to it (3.7; `check.ts`'s `ARTIFACT_IDENTIFIER`,
+ * repeated here so the builder's chunk does not load the check's).
+ */
+const IDENTIFIER = /^[A-Za-z0-9_.-]{1,64}$/;
+/** Keywords holding a map of subschemas by name; a name that breaks the identifier rule is dropped. */
+const SCHEMA_MAPS: ReadonlySet<string> = new Set([
+	'properties',
+	'$defs',
+	'definitions',
+	'dependentSchemas',
+]);
+/** Keywords holding one subschema, or a boolean. */
+const SCHEMA_ONE: ReadonlySet<string> = new Set([
+	'items',
+	'additionalProperties',
+	'additionalItems',
+	'unevaluatedProperties',
+	'unevaluatedItems',
+	'propertyNames',
+	'contains',
+	'not',
+	'if',
+	'then',
+	'else',
+]);
+/** Keywords holding a list of subschemas. */
+const SCHEMA_LIST: ReadonlySet<string> = new Set(['allOf', 'anyOf', 'oneOf', 'prefixItems']);
+/** Keywords holding a number (or, for the two exclusive bounds of draft 4, a boolean). */
+const SCHEMA_NUMBERS: ReadonlySet<string> = new Set([
+	'minimum',
+	'maximum',
+	'exclusiveMinimum',
+	'exclusiveMaximum',
+	'multipleOf',
+	'minLength',
+	'maxLength',
+	'minItems',
+	'maxItems',
+	'minProperties',
+	'maxProperties',
+	'minContains',
+	'maxContains',
+]);
+const SCHEMA_TYPES: ReadonlySet<string> = new Set([
+	'string',
+	'number',
+	'integer',
+	'boolean',
+	'object',
+	'array',
+	'null',
+]);
+const SCHEMA_FORMATS: ReadonlySet<string> = new Set([
+	'date-time',
+	'date',
+	'time',
+	'duration',
+	'email',
+	'uri',
+	'uri-reference',
+	'uuid',
+	'hostname',
+	'ipv4',
+	'ipv6',
+	'regex',
+]);
+const SCHEMA_REF = /^#\/(\$defs|definitions)\/[A-Za-z0-9_.-]{1,64}$/;
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+	typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** A value of `enum` or `const` that carries no prose: a number, a boolean, null, or a string of the identifier rule. */
+const plainValue = (value: unknown): boolean =>
+	value === null ||
+	typeof value === 'number' ||
+	typeof value === 'boolean' ||
+	(typeof value === 'string' && IDENTIFIER.test(value));
+
+/**
+ * A schema with only its structural keywords (3.7), at any depth: an allow-list, so an annotation, a `default`, a
+ * `pattern`, an unknown or `x-` keyword, or a string outside the identifier rule never reaches a copilot. It is only
+ * what a copilot reads: the manifest's own schema still validates each call (`ArtifactInstallSpecV1.describe`).
+ */
+export function structuralSchema(schema: unknown): unknown {
+	if (typeof schema === 'boolean') return schema;
+	if (!isObject(schema)) return {};
+	const out: Record<string, unknown> = {};
+	for (const [key, value] of Object.entries(schema)) {
+		if (SCHEMA_MAPS.has(key)) {
+			if (isObject(value))
+				out[key] = Object.fromEntries(
+					Object.entries(value)
+						.filter(([name]) => IDENTIFIER.test(name))
+						.map(([name, sub]) => [name, structuralSchema(sub)])
+				);
+		} else if (SCHEMA_ONE.has(key)) {
+			out[key] = Array.isArray(value) ? value.map(structuralSchema) : structuralSchema(value);
+		} else if (SCHEMA_LIST.has(key)) {
+			if (Array.isArray(value)) out[key] = value.map(structuralSchema);
+		} else if (SCHEMA_NUMBERS.has(key)) {
+			if (typeof value === 'number' || typeof value === 'boolean') out[key] = value;
+		} else if (key === 'uniqueItems') {
+			if (typeof value === 'boolean') out[key] = value;
+		} else if (key === 'type') {
+			const types = Array.isArray(value) ? value : [value];
+			if (types.length > 0 && types.every((type) => SCHEMA_TYPES.has(type as string)))
+				out[key] = value;
+		} else if (key === 'required') {
+			if (Array.isArray(value))
+				out[key] = value.filter((name) => typeof name === 'string' && IDENTIFIER.test(name));
+		} else if (key === 'enum') {
+			if (Array.isArray(value)) out[key] = value.filter(plainValue);
+		} else if (key === 'const') {
+			if (plainValue(value)) out[key] = value;
+		} else if (key === 'format') {
+			if (SCHEMA_FORMATS.has(value as string)) out[key] = value;
+		} else if (key === '$ref') {
+			if (typeof value === 'string' && SCHEMA_REF.test(value)) out[key] = value;
+		}
+	}
+	return out;
+}
+
+/**
+ * The manifest an installed copy loads with (3.7: "its commands carry no prose to a copilot"): each command described
+ * by the shell's line. Its title stays, which people read, and its input schema, which validates the call; a copilot
+ * reads that schema's structural keywords alone (`structuralSchema`, given to the runtime as `describe`).
+ */
+export function installedManifest(manifest: unknown, instance: string): ManifestV5 {
+	const read = manifest as ManifestV5;
+	return {
+		...read,
+		commands: (read.commands ?? []).map((command) => ({
+			...command,
+			description: `A command of ${instance}, an app built in this workspace`,
+		})),
+	};
+}
+
+/**
+ * A version's digest (5.1): `sha256-` and the base64 SHA-256 of the canonical file map (paths sorted), both bundles and
+ * the remote entry's version, as one JSON array, so a change to any of them is a new digest.
+ */
+export function versionDigest(
+	files: Readonly<Record<string, string>>,
+	bundles: { view?: string; handlers?: string },
+	remote: string | undefined
+): string {
+	const canonical = JSON.stringify([
+		Object.keys(files)
+			.sort()
+			.map((path) => [path, files[path]]),
+		bundles.view ?? null,
+		bundles.handlers ?? null,
+		remote ?? null,
+	]);
+	return sha256TextDigest(canonical).digest;
+}
+
+const shownVersion = ({
+	id: _id,
+	workspace: _workspace,
+	remote: _remote,
+	files: _files,
+	bundles: _bundles,
+	...version
+}: StoredAppVersionV1): AppVersionShownV1 => structuredClone(version);
+
+export interface VersionCommandDeps {
+	store: DataAdapter;
+	workspace: string;
+	kit: ArtifactKit;
+	apps(): AppsRuntime;
+	limits?: KernelLimits | undefined;
+	/** The kernel's journal, which `app-usage-get` reads; without one it counts nothing. */
+	journal?: Pick<JournalSink, 'read'> | undefined;
+	/** The person the shell is for, whose installs load at boot. */
+	person(): string | undefined;
+	serial<T>(work: () => Promise<T>): Promise<T>;
+	findArtifact(id: string): Promise<StoredAppArtifactV1 | undefined>;
+	/** The artifact's row when the caller may see it (an owner's, or a workspace owner's on the hosted lane). */
+	visible(
+		id: string | undefined,
+		context: CommandContext
+	): Promise<{ row: StoredAppArtifactV1; person: string } | { refusal: CommandResult<never> }>;
+	/** The artifact's row when the caller owns it. */
+	owned(
+		id: string | undefined,
+		context: CommandContext
+	): Promise<{ row: StoredAppArtifactV1; person: string } | { refusal: CommandResult<never> }>;
+	/** A restore ends the running preview (3.7). */
+	endPreview(artifact: string): void;
+}
+
+const READ_EXPOSE = Object.freeze({ palette: true, agent: true, mcp: true, cli: true });
+const WRITE_EXPOSE = Object.freeze({ palette: true, agent: true, mcp: false, cli: false });
+
+export function createVersionCommands(deps: VersionCommandDeps) {
+	const { store, workspace, kit } = deps;
+	const { z } = kit;
+	const fail = (
+		code: LoamKernelErrorCode,
+		message: string,
+		suggestion: string,
+		details?: Record<string, unknown>
+	): CommandResult<never> =>
+		kit.kernelFailure(code, message, suggestion, details ? { details } : {});
+
+	/** By installed command name, its artifact, for the taint of its answers (3.7); and by instance. */
+	const installedCommands = new Map<string, string>();
+	const installedInstances = new Map<string, string>();
+
+	const listVersions = async (artifact: string): Promise<StoredAppVersionV1[]> =>
+		(await store.list<StoredAppVersionV1>(ARTIFACT_VERSION_TABLE)).data
+			.filter((row) => row.workspace === workspace && row.artifact === artifact)
+			.sort((a, b) => a.version - b.version);
+
+	/** What the apps runtime loads for `person`'s install of `version` (section 10, 3.7). */
+	const specOf = (
+		version: StoredAppVersionV1,
+		instance: string,
+		person: string
+	): ArtifactInstallSpecV1 => {
+		const storeOf = (who: string, scope: ScopeV1 | undefined, now: () => number) =>
+			createArtifactStore({
+				adapter: store,
+				workspace,
+				artifact: version.artifact,
+				person: who,
+				copy: 'installed',
+				// An artifact holds no project level: its store is the workspace's (phase 2's 4.3).
+				scope: { workspace: scope?.workspace ?? workspace },
+				now,
+				limits: deps.limits,
+			});
+		const spec: ArtifactInstallSpecV1 = {
+			artifact: version.artifact,
+			instance,
+			version: version.version,
+			manifest: installedManifest(version.manifest, instance),
+			bundles: { ...version.bundles },
+			describe: structuralSchema,
+			// The call's person's namespace (3.7): two people never share one, whoever installed it.
+			storeFor: (context) =>
+				storeOf(kit.personOf(context), (context as { scope?: ScopeV1 }).scope, () =>
+					kit.callNow(context)
+				),
+			store: () => storeOf(person, undefined, () => Date.now()),
+			// Section 10: the owner alone runs a self version, and only while its install stands, which another window's
+			// delete or later version may have changed.
+			async admit(context) {
+				if (kit.personOf(context) !== person)
+					return fail(
+						'APP_NOT_OWNER',
+						`'${instance}' is installed for the person who published it, who alone runs it`,
+						'Build and publish your own app from the builder'
+					);
+				const install = await store.get<ArtifactInstallV1>(
+					ARTIFACT_INSTALL_TABLE,
+					installId(workspace, version.artifact, person)
+				);
+				if (install?.version !== version.version)
+					return fail(
+						'APP_VERSION_NOT_FOUND',
+						`Version ${version.version} of '${instance}' is no longer installed: another window deleted it or installed another`,
+						'Reload the shell, which loads what is installed'
+					);
+				return undefined;
+			},
+			loaded: () => remember(spec),
+		};
+		return spec;
+	};
+
+	const remember = (spec: ArtifactInstallSpecV1): void => {
+		for (const [name, artifact] of installedCommands)
+			if (artifact === spec.artifact) installedCommands.delete(name);
+		for (const command of (spec.manifest as ManifestV5).commands ?? [])
+			installedCommands.set(command.name, spec.artifact);
+		installedInstances.set(spec.instance, spec.artifact);
+	};
+
+	/**
+	 * The person's installed versions, as the apps runtime loads them at boot (section 10); each counts as installed once
+	 * the runtime has loaded it. The person is read only once a row exists: before a session settles, reading it reads
+	 * the clock.
+	 */
+	async function installedFor(
+		personOf: () => string | undefined
+	): Promise<ArtifactInstallSpecV1[]> {
+		const all = (await store.list<ArtifactInstallV1>(ARTIFACT_INSTALL_TABLE)).data.filter(
+			(row) => row.workspace === workspace
+		);
+		if (all.length === 0) return [];
+		const person = personOf();
+		if (person === undefined) return [];
+		const rows = all.filter((row) => row.person === person);
+		const specs: ArtifactInstallSpecV1[] = [];
+		for (const row of rows) {
+			const [artifact, version] = await Promise.all([
+				deps.findArtifact(row.artifact),
+				store.get<StoredAppVersionV1>(
+					ARTIFACT_VERSION_TABLE,
+					artifactVersionRecordId(row.artifact, row.version)
+				),
+			]);
+			if (!artifact || !version || version.workspace !== workspace || version.revoked) continue;
+			specs.push(specOf(version, artifact.instance, person));
+		}
+		return specs;
+	}
+
+	const idSchema = z.string().check(zRegex(ARTIFACT_ID_PATTERN));
+	const ID_JSON: JsonSchema = { type: 'string', pattern: ARTIFACT_ID_PATTERN.source };
+	const objectSchema = (properties: Record<string, JsonSchema>, required?: string[]): JsonSchema =>
+		({
+			type: 'object',
+			properties,
+			...(required && required.length > 0 ? { required } : {}),
+			additionalProperties: false,
+		}) as JsonSchema;
+	const REVISION_JSON = {
+		type: 'integer',
+		minimum: 1,
+		maximum: Number.MAX_SAFE_INTEGER,
+	} as JsonSchema;
+
+	// ─── app-publish ────────────────────────────────────────────────────────────
+
+	const publishInput = z.strictObject({
+		artifact: z.optional(idSchema),
+		revision: z.number().check(z.int(), z.minimum(1)),
+		changelog: z.string().check(z.minLength(1), z.maxLength(CHANGELOG_MAX)),
+	});
+
+	type PublishPlan =
+		| { refusal: CommandResult<never> }
+		| {
+				row: StoredAppArtifactV1;
+				person: string;
+				changelog: string;
+				versions: StoredAppVersionV1[];
+				dropped?: StoredAppVersionV1;
+		  };
+
+	/**
+	 * Section 6's order for `app-publish`: the artifact the caller owns; a stale `revision` before the check is read
+	 * (`APP_REVISION_CONFLICT`); a revision with no passing check (`APP_CHECK_FAILED`); a changelog with no visible text;
+	 * a shell that cannot install it (`APP_WORKER_UNAVAILABLE`) or a loaded app holding its id (`APP_INSTANCE_CONFLICT`);
+	 * and 5.3's limit of 20 versions, the oldest that is not an approved team version dropped first.
+	 */
+	const validatePublish = async (
+		input: { artifact?: string | undefined; revision: number; changelog: string },
+		context: CommandContext
+	): Promise<PublishPlan> => {
+		const owned = await deps.owned(input.artifact, context);
+		if ('refusal' in owned) return owned;
+		const { row, person } = owned;
+		if (row.revision !== input.revision)
+			return {
+				refusal: fail(
+					'APP_REVISION_CONFLICT',
+					`Revision ${input.revision} is not the draft's: it is at revision ${row.revision}`,
+					'Read it with app-draft-read, run app-check on the current revision, and name that revision',
+					{ revision: input.revision, currentRevision: row.revision }
+				),
+			};
+		// A pass before step 8 recorded no remote entry's version, which the digest covers (5.1): check it again.
+		if (
+			row.draft !== 'checked' ||
+			row.check?.ok !== true ||
+			!row.bundles?.handlers ||
+			row.remote === undefined
+		)
+			return {
+				refusal: fail(
+					'APP_CHECK_FAILED',
+					`Revision ${row.revision} of '${row.instance}' has no passing check`,
+					'Run app-check and fix its refusals, then publish the revision it passed'
+				),
+			};
+		const changelog = input.changelog.trim();
+		if (changelog.length === 0)
+			return {
+				refusal: fail(
+					'VALIDATION_ERROR',
+					'A changelog must contain visible characters',
+					'Say what changed in 1 to 2,000 characters'
+				),
+			};
+		// Every refusal its install would give, before anything is written (section 6).
+		const apps = deps.apps();
+		if (!apps.checkArtifactInstall)
+			return {
+				refusal: fail(
+					'APP_WORKER_UNAVAILABLE',
+					'This shell has not loaded its app runtime, so it cannot install a version',
+					'Use a deployment that lists an app, or the desktop'
+				),
+			};
+		const refused = apps.checkArtifactInstall({
+			instance: row.instance,
+			manifest: installedManifest(row.check.manifest, row.instance),
+			bundles: row.bundles,
+		});
+		if (refused) return { refusal: refused };
+		const versions = await listVersions(row.id);
+		let dropped: StoredAppVersionV1 | undefined;
+		if (versions.length >= ARTIFACT_LIMITS.maxVersions) {
+			dropped = versions.find(
+				(version) =>
+					!(
+						version.audience === 'team' &&
+						version.approval.state === 'approved' &&
+						version.revoked === undefined
+					)
+			);
+			if (!dropped)
+				return {
+					refusal: fail(
+						'APP_ARTIFACT_LIMIT',
+						`All ${ARTIFACT_LIMITS.maxVersions} kept versions are approved team versions`,
+						'An owner revokes one with app-revoke, so the oldest can be dropped',
+						{ limit: 'versions', max: ARTIFACT_LIMITS.maxVersions }
+					),
+				};
+		}
+		return { row, person, changelog, versions, ...(dropped ? { dropped } : {}) };
+	};
+
+	const appPublish = kit.define<typeof publishInput, { version: AppVersionShownV1 }>({
+		name: 'app-publish',
+		title: 'Publish an app version to yourself',
+		description:
+			'Publish a checked revision as a new immutable version with a changelog, installed for you alone',
+		category: 'builder',
+		mutation: true,
+		undoable: false,
+		executionTime: 'fast',
+		expose: WRITE_EXPOSE,
+		input: publishInput,
+		jsonSchema: objectSchema(
+			{
+				artifact: ID_JSON,
+				revision: REVISION_JSON,
+				changelog: { type: 'string', minLength: 1, maxLength: CHANGELOG_MAX },
+			},
+			['revision', 'changelog']
+		),
+		handler: (input, context) =>
+			deps.serial(async () => {
+				const plan = await validatePublish(input, context);
+				if ('refusal' in plan) return plan.refusal;
+				const { row, person, changelog, versions, dropped } = plan;
+				const bundles = { ...(row.bundles as { view?: string; handlers?: string }) };
+				const number = (versions.at(-1)?.version ?? 0) + 1;
+				const at = new Date(kit.callNow(context)).toISOString();
+				const version: StoredAppVersionV1 = {
+					id: artifactVersionRecordId(row.id, number),
+					workspace,
+					artifact: row.id,
+					version: number,
+					digest: versionDigest(row.files, bundles, row.remote),
+					manifest: structuredClone(row.check?.manifest),
+					files: { ...row.files },
+					bundles,
+					...(row.remote !== undefined ? { remote: row.remote } : {}),
+					changelog,
+					publishedBy: person,
+					audience: 'self',
+					approval: { state: 'none' },
+					at,
+				};
+				const updated: StoredAppArtifactV1 = {
+					...row,
+					// 5.2: `self` on the first version, and again after `revoked`; a live team version keeps `team`.
+					publication: row.publication === 'team' ? 'team' : 'self',
+					versions: versions.length + 1 - (dropped ? 1 : 0),
+					updatedAt: at,
+				};
+				const install: ArtifactInstallV1 = {
+					id: installId(workspace, row.id, person),
+					workspace,
+					artifact: row.id,
+					person,
+					version: number,
+					at,
+				};
+				const artifactPath = `/${ARTIFACT_TABLE}/${encodeURIComponent(row.id)}`;
+				const installPath = `/${ARTIFACT_INSTALL_TABLE}/${encodeURIComponent(install.id)}`;
+				const { summary } = await store.batch([
+					{ method: 'DELETE', path: artifactPath },
+					{ method: 'PUT', path: artifactPath, body: updated },
+					{
+						method: 'PUT',
+						path: `/${ARTIFACT_VERSION_TABLE}/${encodeURIComponent(version.id)}`,
+						body: version,
+					},
+					...(dropped
+						? [
+								{
+									method: 'DELETE' as const,
+									path: `/${ARTIFACT_VERSION_TABLE}/${encodeURIComponent(dropped.id)}`,
+								},
+							]
+						: []),
+					{ method: 'DELETE', path: installPath },
+					{ method: 'PUT', path: installPath, body: install },
+				]);
+				if (summary.failed > 0)
+					throw new Error(`The store could not publish version ${number} of '${row.id}'`);
+				// Installed for its owner by this command (section 10), in place of the version they ran before.
+				const spec = specOf(version, row.instance, person);
+				const installed = deps.apps().installArtifact?.(spec);
+				if (!installed?.success)
+					return fail(
+						installed?.error?.code === undefined
+							? 'APP_WORKER_UNAVAILABLE'
+							: (installed.error.code as LoamKernelErrorCode),
+						`Version ${number} was published, but could not be installed: ${installed?.error?.message ?? 'no app runtime'}`,
+						installed?.error?.suggestion ?? 'Reload the shell, which installs it',
+						{ version: number }
+					);
+				return kit.success({ version: shownVersion(version) });
+			}),
+	});
+
+	// ─── app-version-list ───────────────────────────────────────────────────────
+
+	const listInput = z.strictObject({ artifact: z.optional(idSchema) });
+
+	const appVersionList = kit.define<typeof listInput, { versions: AppVersionShownV1[] }>({
+		name: 'app-version-list',
+		title: "List an app's versions",
+		description:
+			"An artifact's published versions, oldest first, with their changelogs and digests; content from the artifact",
+		category: 'builder',
+		mutation: false,
+		executionTime: 'instant',
+		expose: READ_EXPOSE,
+		input: listInput,
+		jsonSchema: objectSchema({ artifact: ID_JSON }),
+		async handler(input, context) {
+			const visible = await deps.visible(input.artifact, context);
+			if ('refusal' in visible) return visible.refusal;
+			return kit.success({ versions: (await listVersions(visible.row.id)).map(shownVersion) });
+		},
+	});
+
+	// ─── app-version-restore ────────────────────────────────────────────────────
+
+	const restoreInput = z.strictObject({
+		artifact: z.optional(idSchema),
+		version: z.number().check(z.int(), z.minimum(1)),
+	});
+
+	const validateRestore = async (
+		input: { artifact?: string | undefined; version: number },
+		context: CommandContext
+	): Promise<
+		| { refusal: CommandResult<never> }
+		| {
+				row: StoredAppArtifactV1;
+				version: StoredAppVersionV1;
+				undoArgs: {
+					artifact: string;
+					expectedRevision: number;
+					files: Record<string, string | null>;
+				};
+		  }
+	> => {
+		const owned = await deps.owned(input.artifact, context);
+		if ('refusal' in owned) return owned;
+		const version = await store.get<StoredAppVersionV1>(
+			ARTIFACT_VERSION_TABLE,
+			artifactVersionRecordId(owned.row.id, input.version)
+		);
+		if (!version || version.workspace !== workspace || version.artifact !== owned.row.id)
+			return {
+				refusal: fail(
+					'APP_VERSION_NOT_FOUND',
+					`'${owned.row.instance}' has no version ${input.version}`,
+					'List versions with app-version-list'
+				),
+			};
+		// Its undo writes back what the restore changes, and deletes what it adds (section 6). A restore whose undo would
+		// not fit a call is refused before anything changes, so the draft's files are never lost without one.
+		const row = owned.row;
+		const files: Record<string, string | null> = {};
+		for (const [path, text] of Object.entries(row.files))
+			if (version.files[path] !== text) files[path] = text;
+		for (const path of Object.keys(version.files))
+			if (!Object.hasOwn(row.files, path)) files[path] = null;
+		const undoArgs = { artifact: row.id, expectedRevision: row.revision + 1, files };
+		const bound = deps.limits?.values().inputBytes ?? LIMIT_DEFAULTS.inputBytes;
+		if (measureJson(undoArgs, bound).over)
+			return {
+				refusal: fail(
+					'APP_INPUT_TOO_LARGE',
+					`Restoring version ${version.version} would replace more of the draft than its undo can carry (${bound} bytes)`,
+					'Publish the draft first with app-publish, so its files are kept as a version, or bring it closer to the version with app-draft-write, then restore',
+					{ limit: 'inputBytes', max: bound }
+				),
+			};
+		return { row, version, undoArgs };
+	};
+
+	const appVersionRestore = kit.define<typeof restoreInput, { revision: number }>({
+		name: 'app-version-restore',
+		title: "Restore an app's version to its draft",
+		description:
+			"Make a version's files the draft's, as a new revision to check again; undo restores the previous revision",
+		category: 'builder',
+		mutation: true,
+		undoable: true,
+		executionTime: 'instant',
+		expose: WRITE_EXPOSE,
+		input: restoreInput,
+		jsonSchema: objectSchema(
+			{
+				artifact: ID_JSON,
+				version: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
+			},
+			['version']
+		),
+		handler: (input, context) =>
+			deps.serial(async () => {
+				const checked = await validateRestore(input, context);
+				if ('refusal' in checked) return checked.refusal;
+				const { row, version, undoArgs } = checked;
+				const revision = row.revision + 1;
+				// A restore is a write (5.2): the draft returns to `editing`, its check and bundles gone.
+				const { bundles: _bundles, remote: _remote, ...rest } = row;
+				const updated: StoredAppArtifactV1 = {
+					...rest,
+					draft: 'editing',
+					revision,
+					files: { ...version.files },
+					check: null,
+					updatedAt: new Date(kit.callNow(context)).toISOString(),
+				};
+				const path = `/${ARTIFACT_TABLE}/${encodeURIComponent(row.id)}`;
+				const { summary } = await store.batch([
+					{ method: 'DELETE', path },
+					{ method: 'PUT', path, body: updated },
+				]);
+				if (summary.failed > 0)
+					throw new Error(`The store could not restore version ${version.version} of '${row.id}'`);
+				// 3.7: a restore ends the running preview, as a write does.
+				deps.endPreview(row.id);
+				return kit.success({ revision }, { undoCommand: 'app-draft-write', undoArgs });
+			}),
+	});
+
+	// ─── app-usage-get ──────────────────────────────────────────────────────────
+
+	const usageInput = z.strictObject({
+		instance: z.string().check(z.minLength(1), z.maxLength(64)),
+		since: z.optional(z.string().check(z.maxLength(64))),
+	});
+
+	const sameScope = (a: unknown, b: ScopeV1): boolean =>
+		isObject(a) && a.workspace === b.workspace && a.project === b.project;
+
+	/**
+	 * Whether the entry is the caller's own call: theirs as a person, or an agent's on their behalf, keyed as the kernel
+	 * keys a call's person, `local` for a call with none (section 12).
+	 */
+	const ownCall = (entry: JournalEntry, person: string): boolean =>
+		personOf({ actor: entry.actor as AccessActorV1 }) === person;
+
+	/** The shell's commands, which a call journals with its target `instance` but no app owns (section 12). */
+	const SHELL_COMMANDS: ReadonlySet<string> = new Set(SHELL_COMMAND_NAMES);
+
+	const appUsageGet = kit.define<typeof usageInput, { since: string; rows: AppUsageRowV1[] }>({
+		name: 'app-usage-get',
+		title: "Get an app's usage",
+		description:
+			"Your own calls of an app's commands in this scope, per command and surface, with their failures",
+		category: 'builder',
+		mutation: false,
+		executionTime: 'fast',
+		expose: READ_EXPOSE,
+		input: usageInput,
+		jsonSchema: objectSchema(
+			{
+				instance: { type: 'string', minLength: 1, maxLength: 64 },
+				since: { type: 'string', maxLength: 64 },
+			},
+			['instance']
+		),
+		async handler(input, context) {
+			const app = deps
+				.apps()
+				.summaries()
+				.find((each) => each.instance === input.instance);
+			if (!app)
+				return fail(
+					'APP_INSTANCE_NOT_FOUND',
+					`No app instance '${input.instance}' is visible to you`,
+					'List apps with app-list'
+				);
+			const since = input.since === undefined ? undefined : Date.parse(input.since);
+			if (since !== undefined && Number.isNaN(since))
+				return fail(
+					'VALIDATION_ERROR',
+					`'${input.since}' is not a date`,
+					'Pass since as an ISO 8601 time, such as 2026-12-01T00:00:00Z'
+				);
+			const person = kit.personOf(context);
+			// D218: keyed by person and scope, so a private project's calls never show in another scope. A workspace-only
+			// app's calls all run at the workspace (phase 2's 4.3), so they are counted from any of its projects.
+			const asked = (context as { scope?: ScopeV1 }).scope ?? { workspace };
+			const scope = app.scopeLevels.includes('project') ? asked : { workspace: asked.workspace };
+			const entries = deps.journal ? await deps.journal.read() : [];
+			const counts = new Map<string, AppUsageRowV1>();
+			let first: string | undefined;
+			for (const entry of entries) {
+				const fields = entry.context ?? {};
+				// A top-level call of one of its commands: a handler's nested call is the app's own, not the person's.
+				if (
+					fields.instance !== input.instance ||
+					fields.parent !== undefined ||
+					SHELL_COMMANDS.has(entry.command)
+				)
+					continue;
+				if (!ownCall(entry, person) || !sameScope(fields.scope, scope)) continue;
+				const at = Date.parse(entry.timestamp);
+				if (since !== undefined && !(at >= since)) continue;
+				const surface =
+					fields.surface === 'console' || fields.surface === 'view'
+						? fields.surface
+						: SURFACE_OF_INTERFACE[entry.contextDigest.interface ?? ''];
+				if (surface === undefined) continue;
+				first ??= entry.timestamp;
+				const key = `${entry.command}\u0000${surface}`;
+				const row = counts.get(key) ?? { command: entry.command, surface, calls: 0, failures: 0 };
+				row.calls += 1;
+				if (entry.result?.success !== true) row.failures += 1;
+				counts.set(key, row);
+			}
+			const rows = [...counts.values()].sort(
+				(a, b) =>
+					(a.command < b.command ? -1 : a.command > b.command ? 1 : 0) ||
+					SURFACES.indexOf(a.surface) - SURFACES.indexOf(b.surface)
+			);
+			return kit.success({
+				since: input.since ?? first ?? new Date(kit.callNow(context)).toISOString(),
+				rows,
+			});
+		},
+	});
+
+	return {
+		commands: [
+			appPublish,
+			appVersionList,
+			appVersionRestore,
+			appUsageGet,
+		] as unknown as ZodCommandDefinition[],
+		installedFor,
+		/** Section 6's refusals before any question is asked of the person (the copilot's preflight). */
+		async preflight(
+			name: string,
+			input: unknown,
+			context: CommandContext
+		): Promise<CommandResult<never> | undefined> {
+			if (name === 'app-publish') {
+				const parsed = publishInput.safeParse(input);
+				if (!parsed.success) return undefined;
+				const plan = await validatePublish(parsed.data, context);
+				return 'refusal' in plan ? plan.refusal : undefined;
+			}
+			if (name === 'app-version-restore') {
+				const parsed = restoreInput.safeParse(input);
+				if (!parsed.success) return undefined;
+				const checked = await validateRestore(parsed.data, context);
+				return 'refusal' in checked ? checked.refusal : undefined;
+			}
+			return undefined;
+		},
+		/** What `app-publish`'s confirmation shows (section 6): the grants with their reasons, and the commands. */
+		async confirmationFacts(
+			name: string,
+			input: unknown,
+			context: CommandContext
+		): Promise<Pick<PreviewFactsV1, 'grants' | 'commands'> | undefined> {
+			if (name !== 'app-publish') return undefined;
+			const parsed = publishInput.safeParse(input);
+			if (!parsed.success) return undefined;
+			const plan = await validatePublish(parsed.data, context);
+			const manifest =
+				'row' in plan ? (plan.row.check?.manifest as ManifestV5 | undefined) : undefined;
+			return (
+				manifest && {
+					grants: (manifest.grants ?? []).map((grant) => ({
+						name: grant.name,
+						reason: grant.reason,
+					})),
+					commands: (manifest.commands ?? []).map((command) => ({
+						name: command.name,
+						...(command.title !== undefined ? { title: command.title } : {}),
+					})),
+				}
+			);
+		},
+		/**
+		 * The taint of step 8's results (3.7): a version's manifest and changelog are content from the artifact, and so is
+		 * every answer of an installed copy's command, and a catalog read that names an installed copy's instance.
+		 */
+		taintOf(command: string, input: unknown, result: CommandResult): string[] {
+			// Its own command's answer, a failure too: its handler may have written the error (3.7).
+			const own = installedCommands.get(command);
+			if (own !== undefined) return [`artifact:${own}`];
+			if (!result.success) return [];
+			if (command === 'app-publish' || command === 'app-version-list') {
+				const id = (input as { artifact?: unknown } | null)?.artifact;
+				const versions = (result.data as { versions?: Array<{ artifact?: unknown }> } | undefined)
+					?.versions;
+				const named =
+					typeof id === 'string'
+						? id
+						: ((result.data as { version?: { artifact?: unknown } } | undefined)?.version
+								?.artifact ?? versions?.[0]?.artifact);
+				return typeof named === 'string' ? [`artifact:${named}`] : [];
+			}
+			if (RELAY_READS.has(command) && installedInstances.size > 0) {
+				// Its instance anywhere in the result, any case: its own command names begin with it, and its title is the
+				// author's. A read that names it more widely is tainted more widely, which is the safe side.
+				const text = JSON.stringify(result.data ?? {}).toLowerCase();
+				const asked = (input as { instance?: unknown } | null)?.instance;
+				return [...installedInstances]
+					.filter(([instance]) => instance === asked || text.includes(instance))
+					.map(([, artifact]) => `artifact:${artifact}`);
+			}
+			return [];
+		},
+		/** An installed copy's artifact by instance, so a preview of the same artifact runs beside it (7.2). */
+		installedArtifactOf(instance: string): string | undefined {
+			return installedInstances.get(instance);
+		},
+		/** Unload a deleted artifact's installed copy (3.7: another person's stays until they uninstall it). */
+		uninstall(artifact: string): void {
+			for (const [instance, held] of installedInstances)
+				if (held === artifact) {
+					deps.apps().uninstallArtifact?.(instance);
+					installedInstances.delete(instance);
+				}
+			for (const [name, held] of installedCommands)
+				if (held === artifact) installedCommands.delete(name);
+		},
+	};
+}
+
+export type VersionCommands = ReturnType<typeof createVersionCommands>;

@@ -209,6 +209,11 @@ export const SHELL_INPUTS: Readonly<Record<string, unknown>> = {
 	// Its step 6 (3.3, 7.2): the preview of a checked draft, and its console.
 	'app-preview': { artifact: 'art_aaaaaaaaaaaaaaaaaaaa', revision: 1 },
 	'app-draft-log-list': { artifact: 'art_aaaaaaaaaaaaaaaaaaaa' },
+	// Its step 8 (5.2, section 10, section 12): versions, publish to self, and usage.
+	'app-publish': { artifact: 'art_aaaaaaaaaaaaaaaaaaaa', revision: 1, changelog: 'Sweep.' },
+	'app-version-list': { artifact: 'art_aaaaaaaaaaaaaaaaaaaa' },
+	'app-version-restore': { artifact: 'art_aaaaaaaaaaaaaaaaaaaa', version: 1 },
+	'app-usage-get': { instance: 'dual' },
 };
 
 /**

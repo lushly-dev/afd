@@ -48,6 +48,7 @@ const APP_ARTIFACT_TABLE = 'app_artifact';
 const APP_ARTIFACT_VERSION_TABLE = 'app_artifact_version';
 const APP_ARTIFACT_STORE_TABLE = 'app_artifact_store';
 const APP_ARTIFACT_BASELINE_TABLE = 'app_artifact_baseline';
+const APP_ARTIFACT_INSTALL_TABLE = 'app_artifact_install';
 
 const BATCH_CHUNK = 200;
 
@@ -353,14 +354,13 @@ export async function purgePersonStore(
 			del(APP_ARTIFACT_STORE_TABLE, row.id);
 		}
 	}
-	// A person's confirmed preview baselines (3.7) go with them.
-	const baselines = await listTable<{ id: string; person?: string; workspace?: string }>(
-		store,
-		APP_ARTIFACT_BASELINE_TABLE
-	);
-	for (const row of baselines) {
-		if (row.person === person && (!options.workspace || row.workspace === options.workspace)) {
-			del(APP_ARTIFACT_BASELINE_TABLE, row.id);
+	// A person's confirmed preview baselines (3.7) and their installs (section 10) go with them.
+	for (const table of [APP_ARTIFACT_BASELINE_TABLE, APP_ARTIFACT_INSTALL_TABLE]) {
+		const rows = await listTable<{ id: string; person?: string; workspace?: string }>(store, table);
+		for (const row of rows) {
+			if (row.person === person && (!options.workspace || row.workspace === options.workspace)) {
+				del(table, row.id);
+			}
 		}
 	}
 

@@ -60,6 +60,8 @@ export interface RemoteEntryV1 {
 	global: string;
 	source: string;
 	exports: readonly string[];
+	/** Its version (`REMOTE_ENTRY_VERSION`: the SDK's version and the text's digest), which a version's digest covers (5.3). */
+	version?: string;
 }
 
 export interface LinkResultV1 {

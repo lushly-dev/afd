@@ -196,6 +196,11 @@ export interface CallOptions {
 	 * which no registry by name holds, as the builder's console does. Read by `call` alone.
 	 */
 	copy?: 'preview';
+	/**
+	 * The console's form submission (phase 7 specification, section 12): journaled as the call's `surface`, which
+	 * `app-usage-get` counts. Read by `call` alone.
+	 */
+	surface?: 'console';
 }
 
 export interface CommandSummary {

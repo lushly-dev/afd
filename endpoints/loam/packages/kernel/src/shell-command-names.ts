@@ -186,4 +186,9 @@ export const SHELL_COMMAND_NAMES = [
 	// Its step 6 (3.3, 7.2): the person's preview of a checked draft, and its console.
 	'app-preview',
 	'app-draft-log-list',
+	// Its step 8 (5.2, section 10, section 12): versions, publish to self, and usage.
+	'app-publish',
+	'app-version-list',
+	'app-version-restore',
+	'app-usage-get',
 ] as const;

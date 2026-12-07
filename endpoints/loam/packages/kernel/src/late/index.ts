@@ -37,7 +37,13 @@ import { createDefaultLayout } from '../layout.js';
 import { createOverlayCommands, openerOf, ownerTitle } from '../overlays/commands.js';
 import { AGENT_PUSH_RATE, APP_PUSH_RATE, createPushRate } from '../overlays/push-rate.js';
 import { createPaletteIndex } from '../palette-index.js';
-import { type AccessActorV1, decideAccess, personKey, personOf } from '../scope/access.js';
+import {
+	type AccessActorV1,
+	decideAccess,
+	LOCAL_ACTOR,
+	personKey,
+	personOf,
+} from '../scope/access.js';
 import { archivedRefusal, canOpen, setMain, writeThrough } from '../scope/main-state.js';
 import { sessionActor } from '../scope/middleware.js';
 import { isOwner, teamListed } from '../scope/owners.js';
@@ -193,6 +199,13 @@ export async function createLateParts(
 		previewChanged: () => {
 			previewRegistries = undefined;
 		},
+		// Step 8: whose installed versions load with the apps (phase 7's section 10): `local` when no one is signed in to
+		// a local workspace, as a call's person is keyed (3.1), and no one in an identity provider's shell until someone
+		// is, as the shell's other person reads give; the server's kernel is for no one.
+		person: () =>
+			deps.gated
+				? undefined
+				: (shellPerson() ?? (deps.identity?.mode === 'provider' ? undefined : LOCAL_ACTOR)),
 	});
 	let trust: TrustWiring | undefined; // Phase 6's trust records (6.1, 6.3, A5), wired once the commands are built.
 	// The editor owner after a call that may move it (documents specification, 5.4); built below, with its scope.
@@ -1231,9 +1244,14 @@ export async function createLateParts(
 					// A sponsor a call found no member, as `member-remove`'s: their agent members are suspended by a
 					// top-level `agent-member-settle` after its entry, and the next call waits for it (4.4, 8.3).
 					if (agentMembers.pending()) sessions?.follow(() => agentMembers.flush());
-					// A catalog installed or an instance changed: the autonomy rows it no longer backs, or backs again, are
-					// settled by a top-level `autonomy-settle` after its entry (phase 4's 4.2; step 8's blocker 1).
-					if (name === 'app-instance-refresh' || name === 'workspace-app-set')
+					// A catalog installed or an instance changed, an artifact's version installed among them (phase 7's section
+					// 10): the autonomy rows it no longer backs, or backs again, are settled by a top-level `autonomy-settle`
+					// after its entry (phase 4's 4.2; step 8's blocker 1).
+					if (
+						name === 'app-instance-refresh' ||
+						name === 'workspace-app-set' ||
+						name === 'app-publish'
+					)
 						sessions?.follow(() => settleAutonomy());
 					trust?.after(name);
 					if (rediscoverAfterAuth && (name === 'auth-sign-in' || name === 'session-settle')) {

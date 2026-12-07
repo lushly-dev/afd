@@ -7,7 +7,13 @@
 
 import { type Actor, type CommandResult, failure } from '@lushly-dev/afd-core';
 import type { ManifestV5 } from '@lushly-dev/loam-manifest';
-import type { AppDefinitionV1, LoamClientV1, OverlayResultV1, ScopeV1 } from '@lushly-dev/loam-sdk';
+import type {
+	AppDefinitionV1,
+	AppStoreV1,
+	LoamClientV1,
+	OverlayResultV1,
+	ScopeV1,
+} from '@lushly-dev/loam-sdk';
 import { ADMISSION, type AdmissionV1 } from '../call-grant.js';
 import type { KernelCallFields } from '../context-fields.js';
 import { LoamKernelError } from '../errors.js';
@@ -59,6 +65,11 @@ export interface AppPortOptions {
 		call: LoamClientV1['call'],
 		readResource: (uri: string) => Promise<string>
 	): WorkerViewBroker;
+	/**
+	 * An installed artifact's (phase 7 specification, section 10): its built files by path, read from the version, never
+	 * fetched; and its `store` grant's namespace, the artifact's and the person's (3.7), for the chrome's port.
+	 */
+	artifact?: { file(path: string): string | undefined; store?: AppStoreV1 };
 }
 
 /**
@@ -152,6 +163,8 @@ export function createAppPort(options: AppPortOptions): {
 		const wide = level === 'workspace' || !record.scopeLevels.includes('project');
 		const fields: KernelCallFields = {
 			caller: instance,
+			// A view's call, which `app-usage-get` counts under `view` (phase 7 specification, section 12).
+			...(binding.frame ? { surface: 'view' as const } : {}),
 			...(binding.parent !== undefined ? { parent: binding.parent } : {}),
 			...(binding.actor !== undefined ? { actor: binding.actor } : {}),
 			...(binding.scope !== undefined || wide
@@ -283,13 +296,17 @@ export function createAppPort(options: AppPortOptions): {
 	async function readResource(uri: string): Promise<string> {
 		const resource = manifest.ui?.resources?.find((candidate) => candidate.uri === uri);
 		const path = resource?.path ?? (uri === manifest.view?.handlers ? uri : undefined);
-		const url = path === undefined ? undefined : packageFile(packageUrl, path);
+		const artifact = options.artifact;
+		const url = path === undefined || artifact ? undefined : packageFile(packageUrl, path);
 		const unavailable = (message: string) =>
 			new LoamKernelError({
 				code: 'VIEW_RESOURCE_UNAVAILABLE',
 				message,
 				suggestion: 'Declare it under `ui.resources`, and run `loam app pack`',
 			});
+		// An installed artifact's built files are the version's, never fetched (phase 7 specification, section 10).
+		const text = path === undefined ? undefined : artifact?.file(path);
+		if (text !== undefined) return text;
 		if (url === undefined) throw unavailable(`'${uri}' is not a resource of this app`);
 		try {
 			return await ports.fetchText(url);
@@ -383,24 +400,28 @@ export function createAppPort(options: AppPortOptions): {
 				...(options.worker ? { worker: options.worker(frameCall, readResource) } : {}),
 			});
 		},
-		...(granted.has('store')
-			? {
-					store: createAppStore({
-						adapter: host.store,
-						quota: host.storeQuota,
-						app: record.app,
-						instance,
-						// The active scope at each operation; a workspace-only app's is the workspace, as its calls'.
-						scope: () => {
-							const active = host.scope.active();
-							return record.scopeLevels.includes('project')
-								? active
-								: { workspace: active.workspace };
-						},
-						now: () => host.clock(),
-					}),
-				}
-			: {}),
+		...(options.artifact
+			? options.artifact.store
+				? { store: options.artifact.store }
+				: {}
+			: granted.has('store')
+				? {
+						store: createAppStore({
+							adapter: host.store,
+							quota: host.storeQuota,
+							app: record.app,
+							instance,
+							// The active scope at each operation; a workspace-only app's is the workspace, as its calls'.
+							scope: () => {
+								const active = host.scope.active();
+								return record.scopeLevels.includes('project')
+									? active
+									: { workspace: active.workspace };
+							},
+							now: () => host.clock(),
+						}),
+					}
+				: {}),
 		// A worker app's, unbound, as the view's: the chrome uses a surface's.
 		...(options.worker
 			? {

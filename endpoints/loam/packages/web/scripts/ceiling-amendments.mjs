@@ -398,4 +398,56 @@ export const CEILING_AMENDMENTS = Object.freeze([
 		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7480641919',
 		approvedOn: '2026-12-07',
 	},
+	{
+		row: 'jsMinified',
+		from: 366_600,
+		to: 366_815,
+		measured: 366_713,
+		reason:
+			"Phase 7 step 8's console and view surfaces counted by `app-usage-get`, and the step's shell command names",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#148-amended-2026-12-07-step-8s-ceilings',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7480641919',
+		approvedOn: '2026-12-07',
+	},
+	{
+		row: 'jsGzip',
+		from: 109_950,
+		to: 110_070,
+		measured: 109_966,
+		reason:
+			"Phase 7 step 8's console and view surfaces counted by `app-usage-get`, and the step's shell command names, gzipped",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#148-amended-2026-12-07-step-8s-ceilings',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7480641919',
+		approvedOn: '2026-12-07',
+	},
+	{
+		row: 'kernelMinified',
+		from: 178_500,
+		to: 178_755,
+		measured: 178_655,
+		reason:
+			"Phase 7 step 8's journaled `surface` context field, `CallOptions.surface` on `call`, and the step's four shell command names",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#148-amended-2026-12-07-step-8s-ceilings',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7480641919',
+		approvedOn: '2026-12-07',
+	},
+	{
+		row: 'lateMinified',
+		from: 200_100,
+		to: 200_330,
+		measured: 200_228,
+		reason:
+			"Phase 7 step 8's installed versions loaded with the apps for the shell's person, the autonomy settle after `app-publish`, and `app-usage-get` checked at the call's scope",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#148-amended-2026-12-07-step-8s-ceilings',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7480641919',
+		approvedOn: '2026-12-07',
+	},
 ]);
