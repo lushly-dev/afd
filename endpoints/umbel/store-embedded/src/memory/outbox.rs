@@ -93,15 +93,15 @@ impl SqliteMemoryStore {
     /// Whether a marker in the key file is not settled while its record's row still stands: an
     /// erasure a crash left between the key file's commit and the removal of its rows.
     fn unremoved_markers(&self) -> Result<bool, StoreError> {
-        let marked: Vec<String> = self
-            .pool
-            .keys(|kc| {
+        // Under the read's `move.lock`, so no step deletes the key file while it is open.
+        let marked: Vec<String> = self.pool.read(|_| {
+            self.pool.keys(|kc| {
                 Ok(keys::unsettled(kc)?
                     .into_iter()
                     .map(|(id, _, _)| id)
                     .collect())
             })
-            .map_err(StoreError::from)?;
+        })?;
         if marked.is_empty() {
             return Ok(false);
         }

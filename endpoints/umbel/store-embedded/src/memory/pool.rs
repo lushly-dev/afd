@@ -20,9 +20,9 @@ use super::schema::{
 };
 use super::seal::random;
 use crate::error::{Fail, map_sql};
+use crate::idle::Idle;
 
 /// How many idle connections the pool keeps.
-#[cfg(not(windows))]
 const MAX_IDLE: usize = 8;
 
 /// `PRAGMA journal_size_limit` on every memory connection, in bytes (#4070): bounded and not
@@ -36,7 +36,8 @@ pub(crate) struct MemoryPool {
     path: PathBuf,
     space: String,
     timeout: Duration,
-    idle: Mutex<Vec<Connection>>,
+    /// Idle connections; on Windows, under a lease a step that deletes files closes (#4520).
+    idle: Idle<Connection>,
     /// The open's checks are done: provisioned, the version served, the index present.
     opened: AtomicBool,
     /// The store id, read at the open.
@@ -111,12 +112,13 @@ impl MemoryPool {
         if let Some(ref l) = limit {
             keys.set_limit(l.clone());
         }
+        let idle = Idle::for_file(&space_dir, crate::MEMORY_FILE, MAX_IDLE, timeout);
         Ok(Self {
             space_dir,
             path,
             space: space.to_owned(),
             timeout,
-            idle: Mutex::new(Vec::new()),
+            idle,
             opened: AtomicBool::new(false),
             store_id: Mutex::new(None),
             bound_space: Mutex::new(bound_space),
@@ -193,9 +195,7 @@ impl MemoryPool {
         self.opened.store(false, Ordering::Release);
         // An import or a move may have put new files in place: mark them at the next open.
         self.clear_marks();
-        if let Ok(mut idle) = self.idle.lock() {
-            idle.clear();
-        }
+        self.idle.clear();
         self.keys.close_idle();
         if let Ok(mut sid) = self.store_id.lock() {
             *sid = None;
@@ -326,7 +326,7 @@ impl MemoryPool {
                 self.limit.as_ref(),
                 self.move_record_verifier.as_ref(),
             )
-            .with_mem_conn(conn);
+            .with_mem_file(conn, self.idle.file());
             crate::move_gate::check_unlocked(
                 &ctx,
                 crate::move_gate::GatePurpose::Reader {
@@ -380,7 +380,7 @@ impl MemoryPool {
                 self.limit.as_ref(),
                 self.move_record_verifier.as_ref(),
             )
-            .with_mem_conn(conn);
+            .with_mem_file(conn, self.idle.file());
             crate::move_gate::check_unlocked(&ctx, crate::move_gate::GatePurpose::AdminRead)?;
             work(conn)
         })
@@ -458,7 +458,7 @@ impl MemoryPool {
                 self.limit.as_ref(),
                 self.move_record_verifier.as_ref(),
             )
-            .with_mem_conn(conn);
+            .with_mem_file(conn, self.idle.file());
             crate::move_gate::check_unlocked(
                 &ctx,
                 crate::move_gate::GatePurpose::Writer {
@@ -494,12 +494,8 @@ impl MemoryPool {
         work: impl FnOnce(&mut Connection) -> Result<T, Fail>,
     ) -> Result<T, StoreError> {
         let result = work(&mut conn);
-        #[cfg(not(windows))]
-        if result.is_ok()
-            && let Ok(mut idle) = self.idle.lock()
-            && idle.len() < MAX_IDLE
-        {
-            idle.push(conn);
+        if result.is_ok() {
+            self.idle.put(conn);
         }
         result.map_err(StoreError::from)
     }
@@ -507,8 +503,7 @@ impl MemoryPool {
     /// A pooled connection, or a new one to the existing file. The first one checks that the
     /// store is provisioned at a served version, and rebuilds a restored copy's index.
     fn existing(&self) -> Result<Connection, StoreError> {
-        let pooled = self.idle.lock().ok().and_then(|mut idle| idle.pop());
-        if let Some(mut conn) = pooled {
+        if let Some(mut conn) = self.idle.take() {
             self.ensure_opened(&mut conn)?;
             return Ok(conn);
         }
@@ -525,7 +520,10 @@ impl MemoryPool {
         if !self.path.exists() {
             return Err(missing());
         }
-        let mut conn = match connect(&self.path, self.timeout) {
+        let mut conn = match self
+            .idle
+            .connect(&self.path, || connect(&self.path, self.timeout))
+        {
             Ok(conn) => conn,
             Err(_) if !self.path.exists() => return Err(missing()),
             Err(fail) => return Err(fail.into()),
@@ -619,7 +617,9 @@ impl MemoryPool {
             // file left unmarked.
             let _ = exclusion::apply(&self.path, self.exclude);
         }
-        let mut conn = connect(&self.path, self.timeout)?;
+        let mut conn = self
+            .idle
+            .connect(&self.path, || connect(&self.path, self.timeout))?;
         initialise(&mut conn, self.timeout)?;
         create_schema(
             &mut conn,
@@ -629,12 +629,7 @@ impl MemoryPool {
             self.timeout,
         )
         .map_err(StoreError::from)?;
-        #[cfg(not(windows))]
-        if let Ok(mut idle) = self.idle.lock()
-            && idle.len() < MAX_IDLE
-        {
-            idle.push(conn);
-        }
+        self.idle.put(conn);
         Ok(())
     }
 

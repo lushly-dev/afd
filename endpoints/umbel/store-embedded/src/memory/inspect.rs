@@ -271,7 +271,7 @@ impl SqliteMemoryStore {
     /// # Errors
     /// `NotProvisioned`, `KeysMissing`, `KeysMismatch`, `Busy` or `Io`.
     pub fn keys_integrity_check(&self) -> Result<Vec<String>, StoreError> {
-        self.pool.read(|_| Ok(()))?;
-        self.pool.keys(|kc| integrity(kc)).map_err(StoreError::from)
+        // Under the read's `move.lock`, so no step deletes the key file while it is open.
+        self.pool.read(|_| self.pool.keys(|kc| integrity(kc)))
     }
 }

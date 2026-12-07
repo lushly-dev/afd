@@ -811,6 +811,10 @@ fn rollback_embedded_import(
     memory_initialized: bool,
     pre_erasure_seq: i64,
 ) -> StoreError {
+    // On Windows an idle connection of this process would keep a created file from being
+    // removed. No other process holds one: the import created them under the exclusive
+    // `move.lock` it still holds, so no other process has run an operation on them (`crate::idle`).
+    crate::idle::close_space(space_dir);
     let keys_cleaned = if created_keys {
         remove_keys_files(store_dir, timeout)
     } else {

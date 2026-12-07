@@ -10,7 +10,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::time::Duration;
 
 use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior, params, params_from_iter};
@@ -20,6 +19,7 @@ use super::exclusion;
 use super::points;
 use super::seal::{RawRecordKey, RecordKey, random};
 use crate::error::{Fail, map_sql};
+use crate::idle::Idle;
 
 /// The key file's name under a space's `store/` directory.
 pub const KEYS_FILE: &str = "memory.keys";
@@ -149,7 +149,8 @@ pub struct MemoryKeysInfo {
     pub store_id: String,
 }
 
-/// A file's identity, so a pooled connection is dropped when the file is replaced.
+/// A file's identity, so a pooled connection is dropped when the file is replaced. On Windows a
+/// file cannot be replaced while a connection holds it open, so none is needed there.
 fn file_id(meta: &std::fs::Metadata) -> (u64, u64) {
     #[cfg(unix)]
     {
@@ -167,17 +168,22 @@ fn file_id(meta: &std::fs::Metadata) -> (u64, u64) {
 pub(crate) struct KeyFile {
     path: PathBuf,
     timeout: Duration,
-    idle: Mutex<Option<(Connection, (u64, u64))>>,
+    /// The idle connection and the identity of the file it was opened on; on Windows, under a
+    /// lease a step that deletes files closes (#4520).
+    idle: Idle<(Connection, (u64, u64))>,
     /// The host's cap on threads at work on its stores at once, when it sets one.
     limit: Option<crate::ConnectionLimit>,
 }
 
 impl KeyFile {
     pub(crate) fn new(path: PathBuf, timeout: Duration) -> Self {
+        // `<space>/store/memory.keys`: the lease is on the space's `handle.lock`.
+        let space_dir = path.parent().and_then(Path::parent).unwrap_or(&path);
+        let idle = Idle::new(space_dir, 1, timeout);
         Self {
             path,
             timeout,
-            idle: Mutex::new(None),
+            idle,
             limit: None,
         }
     }
@@ -196,9 +202,7 @@ impl KeyFile {
 
     /// Drop any cached idle connection to the key file.
     pub(crate) fn close_idle(&self) {
-        if let Ok(mut idle) = self.idle.lock() {
-            *idle = None;
-        }
+        self.idle.clear();
     }
 
     /// Run `work` on a connection to the key file that belongs to `store_id`.
@@ -220,8 +224,7 @@ impl KeyFile {
             Err(e) => return Err(StoreError::Io(format!("{}: {e}", self.path.display())).into()),
         };
         let id = file_id(&meta);
-        let pooled = self.idle.lock().ok().and_then(|mut idle| idle.take());
-        let mut conn = match pooled {
+        let mut conn = match self.idle.take() {
             Some((conn, seen)) if seen == id => conn,
             _ => {
                 let conn = connect(&self.path, self.timeout)?;
@@ -232,13 +235,8 @@ impl KeyFile {
             }
         };
         let result = work(&mut conn);
-        // On Windows, SQLite opens files without FILE_SHARE_DELETE, so keeping an idle connection
-        // to `memory.keys` would block retirement or rollback from unlinking it.
-        #[cfg(not(windows))]
-        if result.is_ok()
-            && let Ok(mut idle) = self.idle.lock()
-        {
-            *idle = Some((conn, id));
+        if result.is_ok() {
+            self.idle.put((conn, id));
         }
         result
     }
