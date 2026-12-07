@@ -28,6 +28,9 @@ pub struct State {
     pub records: BTreeMap<(String, String), Value>,
     /// The error `record_match` answers.
     pub match_error: Option<HostError>,
+    /// The error a find answers when it asks for the total of a whole kind, as a capture's
+    /// count of wordings does (#4534).
+    pub count_error: Option<HostError>,
     /// Every log line.
     pub logs: Vec<String>,
     /// Draws so far.
@@ -252,6 +255,12 @@ impl RecordServices for Stub {
 
     fn record_find(&self, _space: &str, query: &RecordFind) -> Result<FindPage, HostError> {
         let state = self.state.lock().unwrap();
+        if query.total
+            && query.keys.is_empty()
+            && let Some(error) = &state.count_error
+        {
+            return Err(error.clone());
+        }
         let passes = |body: &Value| {
             query.keys.iter().all(|filter| {
                 let value = body.pointer(filter.key.as_str());

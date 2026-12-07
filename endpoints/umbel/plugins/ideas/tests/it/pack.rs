@@ -119,6 +119,38 @@ async fn each_limit_missing_or_past_its_ceiling_refuses() {
 }
 
 #[tokio::test]
+async fn capture_wordings_is_optional_and_has_a_ceiling() {
+    let fx = Fx::new();
+    let guide = fx.agent("ideas-guide", json!({})).await;
+    assert_eq!(data(&guide)["limits"]["captureWordings"], 100_000);
+    // A pack written before #4534 has no key: served, at the default.
+    let mut fx = Fx::new();
+    fx.pack_override(
+        "main",
+        "data/limits.toml",
+        Some(&without(LIMITS, "capture_wordings")),
+    );
+    let guide = fx.agent("ideas-guide", json!({})).await;
+    assert_eq!(data(&guide)["limits"]["captureWordings"], 100_000);
+    for past in ["0", "1000001", "\"many\""] {
+        refused(
+            "data/limits.toml",
+            Some(&with(LIMITS, "capture_wordings", past)),
+            "capture_wordings",
+        )
+        .await;
+    }
+    let mut fx = Fx::new();
+    fx.pack_override(
+        "main",
+        "data/limits.toml",
+        Some(&with(LIMITS, "capture_wordings", "1000000")),
+    );
+    let guide = fx.agent("ideas-guide", json!({})).await;
+    assert_eq!(data(&guide)["limits"]["captureWordings"], 1_000_000);
+}
+
+#[tokio::test]
 async fn limits_that_would_not_fit_a_part_on_the_review_page_refuse() {
     // part_max 500 at 2 items a page is 250 pages, past the host's 200 (amendment C4-11).
     refused(

@@ -1,5 +1,7 @@
-//! A whole `ideas-capture` call of 64 items through the host, timed at 25 000, 100 000 and
-//! 400 000 held ideas (#4369), beside the host's 25-second deadline for a compiled call.
+//! A whole `ideas-capture` call through the host, timed at 25 000, 100 000 and 400 000 held
+//! ideas (#4369), beside the host's 25-second deadline for a compiled call. Each call holds as
+//! many items as the pack's `capture_wordings` lets it (#4534): 64 up to 100 000 wordings, and
+//! fewer past it, where a call of 64 is first checked to be refused with the most that fit.
 //!
 //! Ignored by default; one size a run, in release:
 //! `cargo test --release --locked -p umbel-plugin-ideas --test it -- capture_scale::capture_at_25k --ignored --nocapture`
@@ -39,6 +41,8 @@ const VOCABULARY: usize = 30_000;
 const ZIPF_EXPONENT: f64 = 1.1;
 /// The most items one capture takes, the pack's `capture_max`.
 const CAPTURE_ITEMS: usize = 64;
+/// The default pack's `capture_wordings`: the wordings a capture of 64 may be matched against.
+const CAPTURE_WORDINGS: usize = 100_000;
 /// Timed calls, each of new statements, after a warm-up call.
 const RUNS: usize = 3;
 
@@ -452,13 +456,35 @@ async fn run(count: usize) {
     let mut calls: Vec<Vec<String>> = (0..=RUNS)
         .map(|_| (0..CAPTURE_ITEMS).map(|_| asked.sentence()).collect())
         .collect();
+    // The most a call may hold over `count + 1` wordings (#4534). The calls below add at most
+    // `items` wordings each, too few to lower it at these sizes.
+    let wordings = count + 1;
+    let items = CAPTURE_ITEMS.min(CAPTURE_ITEMS * CAPTURE_WORDINGS / wordings);
+    if items < CAPTURE_ITEMS {
+        let started = Instant::now();
+        let refused = fx
+            .agent("ideas-capture", capture_input(&calls[0], "scale-full"))
+            .await;
+        assert_eq!(code(&refused), "QUOTA_EXCEEDED", "{refused}");
+        assert_eq!(
+            refused["error"]["details"]["maxItems"], items as u64,
+            "{refused}"
+        );
+        println!(
+            "A capture of {CAPTURE_ITEMS} refused in {:.0} ms: at most {items} fit over {wordings} wordings",
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+    for call in &mut calls {
+        call.truncate(items);
+    }
     // The first timed call: three sightings of held ideas and one item repeated within it.
     calls[1][..3].clone_from_slice(&statements[..3]);
     calls[1][4] = calls[1][3].clone();
     let mut held_now = held.clone();
 
     // The match alone through the host, `ideas-match` of the same texts, writing nothing.
-    println!("ideas-match of {CAPTURE_ITEMS} statements, k 1:");
+    println!("ideas-match of {items} statements, k 1:");
     for run in 1..=2 {
         let started = Instant::now();
         let matched = fx
@@ -479,7 +505,7 @@ async fn run(count: usize) {
         );
     }
 
-    println!("Whole capture of {CAPTURE_ITEMS} items, words alone (deadline {DEADLINE:?}):");
+    println!("Whole capture of {items} items, words alone (deadline {DEADLINE:?}):");
     let mut times = Vec::new();
     for (run, texts) in calls.iter().enumerate() {
         let want = expected(&held_now, texts);
@@ -497,7 +523,7 @@ async fn run(count: usize) {
     times.sort();
     let median = times[times.len() / 2];
     print!("  replay of run 1");
-    let want = vec!["replayed"; CAPTURE_ITEMS];
+    let want = vec!["replayed"; items];
     let replay = timed_capture(&fx, &calls[1], "scale-1", &want, true).await;
     println!(
         "Median {:.0} ms of {RUNS}; replay {:.0} ms; deadline {} ms",
@@ -521,7 +547,7 @@ async fn capture_at_100k() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "whole ideas-capture at 400 000 ideas (#4369); run in release with --ignored --nocapture"]
+#[ignore = "whole ideas-capture at 400 000 ideas, 15 a call (#4369, #4534); run in release with --ignored --nocapture"]
 async fn capture_at_400k() {
     run(400_000).await;
 }
