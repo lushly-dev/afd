@@ -6,6 +6,7 @@ import {
 	describeHealthReport,
 } from '@lushly-dev/violet-core/analysis';
 import { success } from '../../types/command-result.js';
+import { contextMillis } from '../context-sources.js';
 import { analysisFailure, collectRefs, coreScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
@@ -52,7 +53,10 @@ export const analyzeHealthCommand = defineVioletCommand<typeof InputSchema, Heal
 	async handler(rawInput, context: CommandContext) {
 		const bound = await resolveBoundScope(context);
 		try {
-			const report = await analyzeHealth(coreScope(context, bound), rawInput);
+			// The host's clock, so a deprecation's daysLeft agrees with what the app writes (#4228)
+			const report = await analyzeHealth(coreScope(context, bound), rawInput, {
+				now: contextMillis(context),
+			});
 			return success(report, { reasoning: describeHealthReport(report) });
 		} catch (error) {
 			return analysisFailure(error, context, bound);

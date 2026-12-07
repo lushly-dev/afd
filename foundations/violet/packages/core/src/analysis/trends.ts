@@ -10,6 +10,7 @@ import { ErrorCodes } from '../types/error-codes.js';
 import type { AuditEventType } from '../types/operation.js';
 import type { CheckIssue, CheckSnapshot } from '../types/snapshot.js';
 import {
+	type AnalysisClock,
 	type AnalysisScope,
 	NodeNotFoundError,
 	type ResolvedBoundScope,
@@ -113,10 +114,7 @@ export type TrendsReport = z.infer<typeof TrendsReportSchema>;
 export type TrendDay = TrendsReport['days'][number];
 
 /** The clock trends read a span back from */
-export interface TrendsClock {
-	/** Now, in epoch milliseconds (default: the wall clock) */
-	now?: number;
-}
+export interface TrendsClock extends AnalysisClock {}
 
 function counts(): z.infer<typeof SeverityCountsSchema> {
 	return { total: 0, error: 0, warning: 0, info: 0 };

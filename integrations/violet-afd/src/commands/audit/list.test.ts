@@ -159,6 +159,28 @@ describe('violet-audit-list command', () => {
 		});
 	});
 
+	it('counts a span back from an injected clock, not the wall clock (#4228)', async () => {
+		await context.db.addAuditEvent({
+			id: 'old',
+			timestamp: '2026-01-15T10:00:00.000Z',
+			eventType: 'node_updated',
+			actor: 'carol',
+			targetNode: 'xbox',
+			targetToken: null,
+			oldValue: null,
+			newValue: null,
+			metadata: null,
+		});
+		// The host's clock reads 2026-01-20, whatever the wall clock says
+		const clocked = { ...context, now: () => Date.parse('2026-01-20T12:00:00.000Z') };
+		const week = await list(clocked, { since: '7d', until: '1d' });
+		expect(week.events.map((event) => event.id)).toEqual(['old']);
+		expect(week.summary).toMatchObject({
+			since: '2026-01-13T12:00:00.000Z',
+			until: '2026-01-19T12:00:00.000Z',
+		});
+	});
+
 	it('rejects an unreadable time and an unknown subtree', async () => {
 		const badTime = await auditListCommand.handler({ since: 'yesterday' }, context);
 		expect(badTime.error?.code).toBe('VALIDATION_ERROR');

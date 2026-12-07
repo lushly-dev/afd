@@ -15,6 +15,7 @@ import {
 	checkCommandAccess,
 	parseCallScope,
 } from './call-scope.js';
+import { deriveContext } from './context-sources.js';
 import { type JsonSchema, toJsonSchema } from './json-schema.js';
 import {
 	LEGACY_COMMAND_NAMES,
@@ -474,7 +475,7 @@ export class CommandRegistry {
 				const boundScope = await resolveBoundScope(context);
 				if (boundScope) {
 					resolvedBoundScope = boundScope;
-					execContext = { ...context, boundScope };
+					execContext = deriveContext(context, { boundScope });
 					if (command.nodeScope.refs) {
 						const validated = validation.data as Record<string, unknown>;
 						const allowDeleted = command.nodeScope.allowDeletedRefs?.(validated) ?? false;

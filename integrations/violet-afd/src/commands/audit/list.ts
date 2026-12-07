@@ -7,6 +7,7 @@ import {
 } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
+import { contextMillis } from '../context-sources.js';
 import {
 	type ResolvedBoundScope,
 	collectRefs,
@@ -188,11 +189,13 @@ function toEntry(event: AuditEvent, bound: ResolvedBoundScope | null): AuditEntr
 }
 
 /** Both time bounds as ISO timestamps, or which one could not be read */
-function resolveRange(input: {
-	since?: string;
-	until?: string;
-}): { since?: string; until?: string } | { invalid: 'since' | 'until' } {
-	const now = Date.now();
+function resolveRange(
+	input: {
+		since?: string;
+		until?: string;
+	},
+	now: number,
+): { since?: string; until?: string } | { invalid: 'since' | 'until' } {
 	const range: { since?: string; until?: string } = {};
 	for (const bound of ['since', 'until'] as const) {
 		const raw = input[bound];
@@ -251,7 +254,8 @@ export const auditListCommand = defineVioletCommand<typeof InputSchema, Output>(
 		const input = InputSchema.parse(rawInput);
 		const bound = await resolveBoundScope(context);
 
-		const range = resolveRange(input);
+		// Spans count back from the host's clock, the one audit events are stamped with (#4228)
+		const range = resolveRange(input, contextMillis(context));
 		if ('invalid' in range) {
 			return failure({
 				code: ErrorCodes.VALIDATION_ERROR,

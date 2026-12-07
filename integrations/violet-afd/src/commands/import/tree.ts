@@ -1,6 +1,8 @@
 import type { CssValueMetadata } from '@lushly-dev/violet-core/css';
 import {
+	MAX_RESOLUTION_DEPTH,
 	nodeIdFromFileName,
+	resolveChainState,
 	resolveNodeTokenMap,
 	validateTokenId,
 } from '@lushly-dev/violet-core/engine';
@@ -22,6 +24,7 @@ import {
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { findDuplicateConstraintIds, validateConstraintSemantics } from '../constraints/set.js';
+import { deriveContext } from '../context-sources.js';
 import { nodeCreateCommand } from '../node/create.js';
 import {
 	type ResolvedBoundScope,
@@ -34,7 +37,6 @@ import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import {
 	type KnownToken,
-	importedTokenType,
 	tokenIdSuggestion,
 	unsafeImportValues,
 	unsafeValueSuggestion,
@@ -171,7 +173,7 @@ export const importTreeCommand = defineVioletCommand<typeof InputSchema, Output>
 			const allIds = bound ? new Set(bound.allIds) : null;
 			const stepContext: CommandContext =
 				bound && liveIds && allIds
-					? { ...context, boundScope: { ...bound, liveIds, allIds } }
+					? deriveContext(context, { boundScope: { ...bound, liveIds, allIds } })
 					: context;
 			for (const node of ordered) {
 				nodes.push(
@@ -290,6 +292,15 @@ function planNodes(files: Array<{ name: string; content: string }>): Map<string,
 		}
 
 		const id = extension.data.node ?? nodeIdFromFileName(file.name);
+		// A name that is only an extension ('.tokens.json') leaves no id; refuse it here, before any
+		// node is written, rather than at node creation once earlier files' nodes exist (#4525)
+		if (id === '') {
+			throw new TreeImportError({
+				code: ErrorCodes.VALIDATION_ERROR,
+				message: `No node id can be made from the file name '${file.name}'`,
+				suggestion: `Rename the file (<node>.tokens.json), or set $extensions["${VIOLET_EXTENSION_KEY}"].node in it`,
+			});
+		}
 		const existing = planned.get(id);
 		if (existing) {
 			throw new TreeImportError({
@@ -426,9 +437,12 @@ function checkPlannedNodesInBoundScope(
 /**
  * Check the whole plan before any node is created, so a later file's failure
  * leaves nothing behind: no planned node may exist yet, and every value must
- * reach CSS safely for the type it will have (#1325). A token a file overrides
- * keeps the type its parent gives it; one it adds over an included token takes
- * the file's `$type`, or the included one's.
+ * reach CSS safely for the type it will have (#1325), and every node must resolve
+ * within the inheritance depth limit. A token a file overrides keeps the type the
+ * node resolves it with before the file: its parent's, or under `includePolicy:
+ * "override"` an included one's; one it adds over an included token takes the
+ * file's `$type`, or the included one's. Each node's types follow the resolver's
+ * order, so the check agrees with each file's import (#4525).
  */
 async function refuseBeforeWriting(
 	ordered: PlannedNode[],
@@ -451,6 +465,30 @@ async function refuseBeforeWriting(
 	const typesByNode = new Map<string, Map<string, CssValueMetadata | undefined>>();
 	const typesOf = async (nodeId: string) =>
 		typesByNode.get(nodeId) ?? (await storedTypes(nodeId, context));
+	// How many include levels each node's resolution needs, as the resolver counts them: a node's
+	// chain needs as many as its deepest ancestor, and one more than each node it includes (#4525)
+	const heightByNode = new Map<string, number>();
+	const heightOf = async (nodeId: string) => {
+		let height = heightByNode.get(nodeId);
+		if (height === undefined) {
+			height = await storedHeight(nodeId, context);
+			heightByNode.set(nodeId, height);
+		}
+		return height;
+	};
+	for (const node of ordered) {
+		let height = node.parentId === null ? 0 : await heightOf(node.parentId);
+		for (const id of node.includes) height = Math.max(height, 1 + (await heightOf(id)));
+		if (height >= MAX_RESOLUTION_DEPTH) {
+			throw new TreeImportError({
+				code: ErrorCodes.CIRCULAR_REFERENCE,
+				message: `'${node.file}' would make node '${node.id}' resolve through ${height} levels of includes, past the limit of ${MAX_RESOLUTION_DEPTH - 1}, so no node was created`,
+				suggestion: `Include a node with a shorter include chain in '${node.file}'`,
+			});
+		}
+		heightByNode.set(node.id, height);
+	}
+
 	const duplicateIds: string[] = [];
 	const invalidIds: string[] = [];
 	const unsafe: string[] = [];
@@ -464,9 +502,16 @@ async function refuseBeforeWriting(
 			continue;
 		}
 		const inherited = node.parentId === null ? new Map() : await typesOf(node.parentId);
-		const included = new Map<string, CssValueMetadata | undefined>();
-		for (const id of node.includes)
-			for (const [token, type] of await typesOf(id)) included.set(token, type);
+		const includedTypes: Map<string, CssValueMetadata | undefined>[] = [];
+		for (const id of node.includes) includedTypes.push(await typesOf(id));
+		// The resolver walks a node's chain, then its own operations, then its includes: under
+		// `override` each include replaces what came before, otherwise it only fills gaps (#4525)
+		const applyIncludes = (types: Map<string, CssValueMetadata | undefined>) => {
+			for (const included of includedTypes)
+				for (const [token, type] of included)
+					if (node.includePolicy === 'override' || !types.has(token)) types.set(token, type);
+			return types;
+		};
 
 		const tokens = flattenTokenFile(parsed, undefined, { tiers: node.tiers });
 		for (const duplicate of findDuplicateTokenIds(tokens)) {
@@ -476,22 +521,22 @@ async function refuseBeforeWriting(
 			const idError = validateTokenId(token.id);
 			if (idError) invalidIds.push(`${node.file}: ${idError}`);
 		}
+		// The types the node resolves before its own tokens, the ones the import checks against
+		const before = applyIncludes(new Map(inherited));
 		const known = (id: string): KnownToken => ({
-			metadata: inherited.has(id) ? inherited.get(id) : included.get(id),
+			metadata: before.get(id),
 			becomesOverride: inherited.has(id),
 		});
 		for (const problem of unsafeImportValues(tokens, known))
 			unsafe.push(`${node.file}: ${problem}`);
 
-		// Under `override` the included value (and type) wins over the inherited one
-		const resolved = new Map(
-			node.includePolicy === 'override' ? [...inherited, ...included] : [...included, ...inherited],
-		);
+		// The types it resolves after them, for its children and the nodes that include it: an
+		// inherited token is overridden and keeps its type, any other is added with the file's own
+		const after = new Map(inherited);
 		for (const token of tokens) {
-			if (!inherited.has(token.id))
-				resolved.set(token.id, importedTokenType(token, known(token.id)));
+			if (!inherited.has(token.id)) after.set(token.id, token.metadata);
 		}
-		typesByNode.set(node.id, resolved);
+		typesByNode.set(node.id, applyIncludes(after));
 	}
 	if (duplicateIds.length > 0) {
 		throw new TreeImportError({
@@ -525,6 +570,13 @@ async function storedTypes(
 	if (!(await context.db.getNode(nodeId))) return new Map();
 	const resolved = await resolveNodeTokenMap(context.db, nodeId);
 	return new Map([...resolved].map(([id, token]) => [id, token.metadata]));
+}
+
+/** The include levels a stored node's resolution needs, for a file that sits under or includes it */
+async function storedHeight(nodeId: string, context: CommandContext): Promise<number> {
+	if (!(await context.db.getNode(nodeId))) return 0;
+	const ancestry = await context.db.getAncestryChain(nodeId);
+	return (await resolveChainState(context.db, nodeId, ancestry)).height;
 }
 
 /**

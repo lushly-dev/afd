@@ -17,6 +17,7 @@ import type { OperationRecord } from '../types/operation.js';
 import type { ResolvedToken } from '../types/token.js';
 import { daysUntil, operationTarget } from './operations.js';
 import {
+	type AnalysisClock,
 	type AnalysisScope,
 	NodeNotFoundError,
 	type ResolvedBoundScope,
@@ -740,6 +741,7 @@ export function describeHealthReport(output: HealthReport): string {
 export async function analyzeHealth(
 	scope: AnalysisScope,
 	rawInput: HealthInput = {},
+	clock: AnalysisClock = {},
 ): Promise<HealthReport> {
 	const { db } = scope;
 	const input = HealthInputSchema.parse(rawInput);
@@ -781,13 +783,14 @@ export async function analyzeHealth(
 	}
 
 	const run: HealthRun = {
-		scope: { ...scope, bound },
+		// Each field by property: a spread drops a store a host defines as a getter (#4459)
+		scope: { db: scope.db, resolutionCache: scope.resolutionCache, bound },
 		bound,
 		resolve,
 		baseline: input.baseline,
 		includeViolations: input.includeViolations,
 		childrenOf,
-		now: Date.now(),
+		now: clock.now ?? Date.now(),
 	};
 	const described: HealthNode[] = [];
 	for (const node of nodes) {

@@ -339,6 +339,17 @@ describe('violet-analyze-health deprecation plans (#117)', () => {
 		]);
 	});
 
+	it('counts days left from an injected clock, not the wall clock (#4228)', async () => {
+		// The host's clock runs five days ahead of the wall clock
+		const ahead = Date.now() + 5 * 24 * 60 * 60 * 1000;
+		const data = await health({ ...context, now: () => ahead }, { includeViolations: false });
+		expect(data.summary.sunsets.map((entry) => [entry.id, entry.daysLeft])).toEqual([
+			['legacy', -8],
+			['dated', 5],
+			['planned', 25],
+		]);
+	});
+
 	it('flags a date without a replacement, a deprecated replacement and a passed sunset', async () => {
 		const data = await health(context, { includeViolations: false });
 		const kinds = (id: string) => byId(data.nodes, id).flags.map((flag) => flag.kind);
