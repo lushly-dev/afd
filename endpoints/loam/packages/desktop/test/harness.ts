@@ -242,17 +242,20 @@ export async function pollPageJob(
 		sentAt: number,
 		inFlight: Promise<unknown>
 	): Promise<Error> => {
-		const graceMs = stallMs - (Date.now() - sentAt);
-		if (stage === 'poll' && graceMs > 0) {
+		if (stage === 'poll' && Date.now() - sentAt < stallMs) {
 			let timer: ReturnType<typeof setTimeout> | undefined;
+			// A timer can fire a millisecond early by `Date.now()`, so it is re-armed until the whole grace has passed.
+			const graceOver = (resolve: (answered: boolean) => void) => {
+				const graceMs = stallMs - (Date.now() - sentAt);
+				if (graceMs <= 0) resolve(false);
+				else timer = setTimeout(() => graceOver(resolve), graceMs);
+			};
 			const answeredInGrace = await Promise.race([
 				inFlight.then(
 					() => true,
 					() => true
 				),
-				new Promise<boolean>((resolve) => {
-					timer = setTimeout(() => resolve(false), graceMs);
-				}),
+				new Promise<boolean>(graceOver),
 			]);
 			clearTimeout(timer);
 			if (answeredInGrace) return unsettled(Date.now() - sentAt);
