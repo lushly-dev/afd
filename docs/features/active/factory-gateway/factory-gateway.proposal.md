@@ -551,7 +551,7 @@ must pass, the process it changes and its exit.
 - **Exit:** a test cell that tries `gh issue edit`, `git push` or another cell's queue ref fails
   for lack of a credential, not because a hook refused it; a test branch whose tests try to read
   the lane's token finds none.
-- **Amendment proposed at Loam OS M1's exit, pending the owner's acceptance (2026-12-06,
+- **Amendment accepted by the owner at Loam OS M1's exit (2026-12-06,
   [#2925](https://github.com/lushly-dev/afd/issues/2925)):** for AFD's lane, Loam OS meets part of
   G4's validation half, not by a separate user: install, tests and coverage run in a machine, and
   the push is hook-free. Regeneration during a merge, the rest of that half, stays below, and so
@@ -620,7 +620,7 @@ changes.
 | The App key leaks from the gateway host | The file is readable only by the service user; the gateway never returns an installation token; the App has no administration permission, so it cannot remove protection; `gateway-status` reports the key's age, and rotation is in the runbook |
 | A caller's token leaks | Tokens are per caller and revoked with the operator CLI; the route listens on the tailnet only; the write budget bounds the damage before anyone notices |
 | An agent is misled by text in an issue | Issue text arrives labelled content; cells have no write but their queue ref; the foreman has no merge or push (its `pr-dequeue` only stops a merge, at the head the gateway saw it read); the lane merges only a head it recorded as validated |
-| Code under validation reaches a credential | Until G4, a branch's tests run where the lane's token and the owner's sign-in are readable, as they do today; G4 runs validation as a user with neither. With Loam OS's `validate_in = "machine"`, install, tests and coverage run in a machine with neither (G4's amendment, pending the owner's acceptance); regeneration during a merge still runs on the lane host |
+| Code under validation reaches a credential | Until G4, a branch's tests run where the lane's token and the owner's sign-in are readable, as they do today; G4 runs validation as a user with neither. With Loam OS's `validate_in = "machine"`, install, tests and coverage run in a machine with neither (G4's amendment, accepted by the owner on 2026-12-06); regeneration during a merge still runs on the lane host |
 | A caller forges a claim by writing the marker comment | Only the bot's comments count, apart from the owner's own claims during the cutover; claims are written only by the gateway |
 | An agent bypasses the gateway with the owner's sign-in | G1 makes it harder (read-only token, hooks) and visible (`gateway-audit`); G4 removes the credential; G5 removes the ambiguity |
 | A secret is posted to a public issue | Every text field is checked against secret rules before any write (`SECRET_IN_BODY`); the journal keeps only allowlisted context |
