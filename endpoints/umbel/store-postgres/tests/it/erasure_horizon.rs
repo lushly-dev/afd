@@ -43,7 +43,7 @@ use umbel_store_postgres::{
 };
 use umbel_testkit_pg::PgCluster;
 
-use crate::support::open_runtime_and_admin;
+use crate::support::{KEYRING_RELOAD, open_runtime_and_admin};
 
 const ROTATE_HOURS: u64 = 24;
 const RECOVERY_DAYS: u64 = 30;
@@ -218,7 +218,7 @@ fn root_rotate_hardening_rekey_preview_binding_and_pg_dump_insert_formats() {
     );
     let live_kr = Arc::new(Keyring::with_reload_interval(
         Arc::clone(&pg_kr) as Arc<dyn KeyringBackend>,
-        Duration::from_millis(10),
+        KEYRING_RELOAD,
     ));
     let naming_key = pg_kr
         .load_long_lived(NAMING_KEY)
@@ -559,7 +559,7 @@ fn erasure_horizon_postgres_vs_files_keyring_and_epoch_in_use() {
         .expect("bootstrap root + core keys");
     let live_keyring = Arc::new(Keyring::with_reload_interval(
         Arc::clone(&pg_kr) as Arc<dyn KeyringBackend>,
-        Duration::from_millis(20),
+        KEYRING_RELOAD,
     ));
 
     let naming_key = live_keyring.long_lived_key(NAMING_KEY).expect("naming key");
@@ -760,7 +760,7 @@ fn erasure_horizon_postgres_vs_files_keyring_and_epoch_in_use() {
     );
     let old_keyring_copy = Arc::new(Keyring::with_reload_interval(
         Arc::clone(&old_pg_kr) as Arc<dyn KeyringBackend>,
-        Duration::from_millis(10),
+        KEYRING_RELOAD,
     ));
 
     // Before recovery_days: old dump + old keyring copy opens deleted doc and forgotten memory.
@@ -840,7 +840,7 @@ fn erasure_horizon_postgres_vs_files_keyring_and_epoch_in_use() {
     {
         let mid_old_kr = Arc::new(Keyring::with_reload_interval(
             Arc::clone(&old_pg_kr) as Arc<dyn KeyringBackend>,
-            Duration::from_millis(10),
+            KEYRING_RELOAD,
         ));
         let mid_ctx = PgSpaceContext::new(
             restored_content_pool.clone(),
@@ -967,7 +967,7 @@ fn erasure_horizon_postgres_vs_files_keyring_and_epoch_in_use() {
     // Use a fresh Keyring cache over the restored old keyring DB so nothing is cached from phase 3.
     let fresh_old_copy = Arc::new(Keyring::with_reload_interval(
         Arc::clone(&old_pg_kr) as Arc<dyn KeyringBackend>,
-        Duration::from_millis(10),
+        KEYRING_RELOAD,
     ));
     {
         let old_on_old = PgSpaceContext::new(
@@ -1129,7 +1129,7 @@ fn erasure_horizon_postgres_vs_files_keyring_and_epoch_in_use() {
 
         let f_live_kr = Arc::new(Keyring::with_reload_interval(
             Arc::clone(&f_kr) as Arc<dyn KeyringBackend>,
-            Duration::from_millis(10),
+            KEYRING_RELOAD,
         ));
         let f_key_admin = PgKeyAdmin::new(
             fc_pool.clone(),

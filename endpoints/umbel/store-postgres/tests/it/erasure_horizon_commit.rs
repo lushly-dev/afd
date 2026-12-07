@@ -13,7 +13,7 @@ use umbel_store_postgres::{
 };
 use umbel_testkit_pg::PgCluster;
 
-use crate::support::open_runtime_and_admin;
+use crate::support::{KEYRING_RELOAD, open_runtime_and_admin};
 
 const T0_MS: i64 = 1_770_000_000_000;
 const ROTATE_HOURS: u64 = 24;
@@ -594,7 +594,7 @@ fn lost_commit_ack_reconciles_committed_and_unknown_without_destroying_live_keys
     // Provision epoch 1 cleanly on the direct keyring first.
     let direct_keyring = Arc::new(Keyring::with_reload_interval(
         direct_kr.clone() as Arc<dyn KeyringBackend>,
-        Duration::from_millis(10),
+        KEYRING_RELOAD,
     ));
     let init_admin = PgKeyAdmin::new(
         content_pool.clone(),
@@ -627,7 +627,7 @@ fn lost_commit_ack_reconciles_committed_and_unknown_without_destroying_live_keys
     );
     let rekey_keyring = Arc::new(Keyring::with_reload_interval(
         rekey_kr as Arc<dyn KeyringBackend>,
-        Duration::from_millis(10),
+        KEYRING_RELOAD,
     ));
     // Refresh cache BEFORE cutting reconnects so `force_refresh()` / `resume_pending_destructions`
     // run cleanly and ONLY the `ensure_epoch_key_in_allocation_detailed` COMMIT drops!
@@ -716,7 +716,7 @@ fn state_lookup_prev_retirement_reconciles_lost_commit_ack_committed_and_unknown
     // --- 1. Lost COMMIT ack reconciled via `pg_xact_status == 'committed'` -> `Ok(true)` ---
     let direct_keyring = Arc::new(Keyring::with_reload_interval(
         direct_pg_kr.clone() as Arc<dyn KeyringBackend>,
-        Duration::from_millis(10),
+        KEYRING_RELOAD,
     ));
     let state_ctx = umbel_store_postgres::PgStateContext::new(
         state_pool.clone(),
@@ -770,7 +770,7 @@ fn state_lookup_prev_retirement_reconciles_lost_commit_ack_committed_and_unknown
     );
     let blind_keyring = Arc::new(Keyring::with_reload_interval(
         blind_pg_kr as Arc<dyn KeyringBackend>,
-        Duration::from_millis(10),
+        KEYRING_RELOAD,
     ));
     let blind_state_ctx = umbel_store_postgres::PgStateContext::new(
         state_pool,

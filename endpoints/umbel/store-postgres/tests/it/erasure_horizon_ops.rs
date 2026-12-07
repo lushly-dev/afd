@@ -26,7 +26,7 @@ use umbel_store_postgres::{
 use umbel_testkit_pg::PgCluster;
 use zeroize::Zeroizing;
 
-use crate::support::open_runtime_and_admin;
+use crate::support::{KEYRING_RELOAD, open_runtime_and_admin};
 
 const T0_MS: i64 = 1_796_083_200_000;
 const ROTATE_HOURS: u64 = 24;
@@ -207,7 +207,7 @@ fn forced_rotation_never_shares_next_scheduled_period() {
         .expect("state_lookup");
     let keyring = Arc::new(Keyring::with_reload_interval(
         pg_kr.clone() as Arc<dyn KeyringBackend>,
-        Duration::from_millis(10),
+        KEYRING_RELOAD,
     ));
 
     let (content_pool, content_admin) = open_runtime_and_admin(&content);
@@ -313,7 +313,7 @@ fn pg_dump_rows_per_insert_pending_destructions_and_conditional_backup_timestamp
         .expect("state_lookup");
     let keyring = Arc::new(Keyring::with_reload_interval(
         pg_kr.clone() as Arc<dyn KeyringBackend>,
-        Duration::from_millis(10),
+        KEYRING_RELOAD,
     ));
 
     let (content_pool, content_admin) = open_runtime_and_admin(&content);
@@ -663,7 +663,7 @@ fn rekey_on_demand_preserves_committed_deletions_and_names_uncertain_epoch_on_er
         .expect("state_lookup");
     let keyring = Arc::new(Keyring::with_reload_interval(
         pg_kr.clone() as Arc<dyn KeyringBackend>,
-        Duration::from_millis(10),
+        KEYRING_RELOAD,
     ));
 
     let (content_pool, content_admin) = open_runtime_and_admin(&content);
@@ -768,7 +768,7 @@ fn pg_verify_rejects_host_key_drift_epoch_race_and_invalid_pending_destructions(
     .expect("migrate space");
     let keyring = Arc::new(Keyring::with_reload_interval(
         pg_kr.clone() as Arc<dyn KeyringBackend>,
-        Duration::from_millis(10),
+        KEYRING_RELOAD,
     ));
     let key_admin = PgKeyAdmin::new(
         content_pool,
@@ -1136,7 +1136,7 @@ fn scheduled_rotation_never_reuses_legacy_early_forced_period() {
         .expect("state_lookup");
     let keyring = Arc::new(Keyring::with_reload_interval(
         pg_kr.clone() as Arc<dyn KeyringBackend>,
-        Duration::from_millis(10),
+        KEYRING_RELOAD,
     ));
 
     let (content_pool, content_admin) = open_runtime_and_admin(&content);
@@ -1422,7 +1422,7 @@ fn rekey_on_demand_preserves_progress_when_mark_current_or_mark_retired_fails() 
     });
     let keyring = Arc::new(Keyring::with_reload_interval(
         fault_kr.clone() as Arc<dyn KeyringBackend>,
-        Duration::from_millis(10),
+        KEYRING_RELOAD,
     ));
 
     let (content_pool, content_admin) = open_runtime_and_admin(&content);
