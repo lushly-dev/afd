@@ -17,7 +17,11 @@ import test, { after } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { findings, relativeImports } from './check-test-configs.mjs';
 import { globToRegExp, parseVitestConfig } from './check-test-discovery.mjs';
-import { findSuppressions, maskSource } from './check-test-quarantine.mjs';
+import {
+	destructuredBindingsReads,
+	findSuppressions,
+	maskSource,
+} from './check-test-quarantine.mjs';
 import {
 	addedTestCases,
 	classifyAddedCasesForFile,
@@ -826,15 +830,20 @@ test('quarantine #4254: only a whole parameter in a member or function list bind
 });
 
 test('quarantine #4254: destructured names are read once per file', () => {
-	const params = Array.from(
-		{ length: 2000 },
-		(_, i) => `function f${i}(${'a, '.repeat(100)}{ b${i} }) {}`
-	);
-	const skips = Array.from({ length: 2000 }, () => 'test.skip(isMobile, reason);');
-	const started = process.hrtime.bigint();
-	assert.deepEqual(kinds(pw(`${params.join('\n')}\nconst reason = 'x';\n${skips.join('\n')}`)), []);
-	// About 15 s when each skip rebuilt the names.
-	assert.ok(process.hrtime.bigint() - started < 5_000_000_000n, 'reading the names took over 5 s');
+	// Counted, not timed: a time limit failed on machines that were busy, or merely running the
+	// other tests beside it (#4531). The defect read the names once per skip, not once per file.
+	const params = Array.from({ length: 50 }, (_, i) => `function f${i}(a, b, { c${i} }) {}`);
+	const skips = Array.from({ length: 50 }, () => 'test.skip(isMobile, reason);');
+	const text = pw(`${params.join('\n')}\nconst reason = 'x';\n${skips.join('\n')}`);
+	const before = destructuredBindingsReads();
+	assert.deepEqual(kinds(text), []);
+	const reads = destructuredBindingsReads() - before;
+	assert.equal(reads, 1, `the names were read ${reads} times, expected once`);
+	// Another file's names are read afresh, once: here `reason` is a destructured body, so each
+	// skip names a test and is reported, which the first file's names would not report.
+	const bound = pw(`const { reason } = cases;\n${skips.join('\n')}`);
+	assert.equal(kinds(bound).length, 50);
+	assert.equal(destructuredBindingsReads() - before, 2);
 });
 
 const later4254 = "\nit.only('x', fn);\nconst s = '</Row>';\n";

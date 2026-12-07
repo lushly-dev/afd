@@ -678,6 +678,15 @@ function memberPosition(code, at) {
 
 const bindingsCache = { code: null, bindings: null };
 
+let bindingsReads = 0;
+
+/**
+ * How many times `destructuredBindings` has read a file's names rather than reuse them: a test
+ * holds it to once per file (#4254), which a count shows on any machine where a time limit did
+ * not (#4531).
+ */
+export const destructuredBindingsReads = () => bindingsReads;
+
 /**
  * The names masked `code` binds by destructuring, each with the span where it may be in scope
  * (`name -> [{ from, to }]`), at a binding site only: a declaration or loop variable
@@ -692,6 +701,7 @@ const bindingsCache = { code: null, bindings: null };
  */
 function destructuredBindings(code) {
 	if (bindingsCache.code === code) return bindingsCache.bindings;
+	bindingsReads += 1;
 	const map = bracketMap(code);
 	const block = (open) => {
 		if (!map) return [0, code.length];
