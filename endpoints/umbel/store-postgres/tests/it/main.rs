@@ -92,6 +92,13 @@ pub(crate) mod support {
     pub(crate) const ENV_SOFTHSM_LABEL: &str = "UMBEL_IT_SOFTHSM_LABEL";
     pub(crate) const ENV_SOFTHSM_PIN_FILE: &str = "UMBEL_IT_SOFTHSM_PIN_FILE";
 
+    /// The keyring cache's reload interval for tests that do not check the cache's timing
+    /// (#4474). The cache's idle reaper evicts its keys once this passes, and a key load that
+    /// evictions keep overlapping answers `Busy` after three attempts. At 10 ms a rekey failed
+    /// with `Busy` on slow runners, and at 1 ms in every run (#4455). `keyring.rs` keeps its own
+    /// intervals.
+    pub(crate) const KEYRING_RELOAD: std::time::Duration = std::time::Duration::from_secs(5);
+
     pub(crate) fn runtime_tcp_config(cluster: &PgCluster) -> PgConnectConfig {
         PgConnectConfig::runtime(
             PgEndpoint::Tcp {

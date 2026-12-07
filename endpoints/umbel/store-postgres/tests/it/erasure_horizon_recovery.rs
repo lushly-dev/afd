@@ -17,17 +17,11 @@ use umbel_store_postgres::{
 use umbel_testkit_pg::PgCluster;
 
 use crate::erasure_horizon_ops::FailNthDestroyKeyService;
-use crate::support::open_runtime_and_admin;
+use crate::support::{KEYRING_RELOAD, open_runtime_and_admin};
 
 const T0_MS: i64 = 1_770_000_000_000;
 const ROTATE_HOURS: u64 = 24;
 const RECOVERY_DAYS: u64 = 30;
-/// The keyring cache's reload interval in these tests. The cache's idle reaper evicts its keys
-/// once this passes, and a key load the eviction overlaps is retried at most three times before
-/// it answers `Busy`. At 10 ms the T0 rekey failed with `Busy` on slow runners, and at 1 ms in
-/// every run (#4455), so the failure follows this interval. These tests advance a [`TestClock`],
-/// not real time, so nothing in them waits for the cache to expire.
-const KEYRING_RELOAD: Duration = Duration::from_secs(5);
 
 /// Move the keyring's own `retired_at` for `epochs` past the recovery window, leaving the
 /// content side's timestamps (and so the rekey pre-pass's view of other epochs) untouched.

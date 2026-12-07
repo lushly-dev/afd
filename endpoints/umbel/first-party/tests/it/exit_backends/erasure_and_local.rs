@@ -53,6 +53,12 @@ use crate::support::hosted::{
 };
 use crate::support::leaks::comparable;
 
+/// The keyring cache's reload interval here (#4474). Its idle reaper evicts the keys once this
+/// passes, and a key load that evictions keep overlapping answers `Busy` after three attempts: at
+/// 10 ms that happened on slow runners (#4455). This test moves the erasure horizon with a
+/// `TestClock`, so it never waits for the cache to expire.
+const KEYRING_RELOAD: Duration = Duration::from_secs(5);
+
 const ROTATE_HOURS: u64 = 24;
 const RECOVERY_DAYS: u64 = 30;
 const DELETION_DELAY_DAYS: u64 = 7;
@@ -450,7 +456,7 @@ fn point6_erasure_horizon_across_dumps_keyrings_canaries_and_files_contrast() {
         .expect("bootstrap root + core keys");
     let keyring = Arc::new(Keyring::with_reload_interval(
         pg_kr.clone() as Arc<dyn umbel_store_postgres::KeyringBackend>,
-        Duration::from_millis(10),
+        KEYRING_RELOAD,
     ));
     let naming_key = keyring.long_lived_key(NAMING_KEY).expect("naming key");
     let alpha_schema = SchemaName::for_space(&naming_key, "alpha");
@@ -739,7 +745,7 @@ fn point6_erasure_horizon_across_dumps_keyrings_canaries_and_files_contrast() {
                 PostgresKeyring::new(runtime_pool(&kr_before), Arc::clone(&ks_dyn))
                     .with_clock(Arc::clone(&clock_dyn)),
             ),
-            Duration::from_millis(10),
+            KEYRING_RELOAD,
         ));
         let c_before_pool = runtime_pool(&c_before);
         let old_alpha_ctx = PgSpaceContext::new(
@@ -846,7 +852,7 @@ fn point6_erasure_horizon_across_dumps_keyrings_canaries_and_files_contrast() {
                 PostgresKeyring::new(runtime_pool(&kr_after), Arc::clone(&ks_dyn))
                     .with_clock(Arc::clone(&clock_dyn)),
             ),
-            Duration::from_millis(10),
+            KEYRING_RELOAD,
         ));
         let c_after_pool = runtime_pool(&c_after);
         for (label, kr_ref) in [
@@ -988,10 +994,7 @@ fn point6_erasure_horizon_across_dumps_keyrings_canaries_and_files_contrast() {
         let f_naming = files_kr
             .get_or_create_long_lived(NAMING_KEY)
             .expect("naming key");
-        let f_keyring = Arc::new(Keyring::with_reload_interval(
-            files_kr,
-            Duration::from_millis(10),
-        ));
+        let f_keyring = Arc::new(Keyring::with_reload_interval(files_kr, KEYRING_RELOAD));
         let f_schema = SchemaName::for_space(&f_naming, "alpha");
 
         let f_admin = admin_connect(&f_cluster);
@@ -1105,7 +1108,7 @@ fn point6_erasure_horizon_across_dumps_keyrings_canaries_and_files_contrast() {
         // Old `files` keyring copy STILL opens both the deleted document and forgotten memory!
         let copy_kr = Arc::new(Keyring::with_reload_interval(
             Arc::new(FilesKeyring::open(kr_copy.path()).expect("open copied files keyring")),
-            Duration::from_millis(10),
+            KEYRING_RELOAD,
         ));
         let copy_ctx = PgSpaceContext::new(
             r_pool,
