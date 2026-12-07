@@ -5300,7 +5300,6 @@ dependencies = [
 name = "umbel-todo"
 version = "0.1.0"
 dependencies = [
- "tokio",
  "umbel",
  "umbel-plugin-hello",
  "umbel-plugin-todo",

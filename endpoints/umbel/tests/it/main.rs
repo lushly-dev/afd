@@ -21,6 +21,7 @@ mod auth_layers;
 mod auth_profiles_config;
 mod auth_profiles_tokens;
 mod auth_show;
+mod binary_exits;
 mod call_person;
 #[cfg(all(feature = "store-postgres", feature = "cli"))]
 mod certify;
