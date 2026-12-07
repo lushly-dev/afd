@@ -38,6 +38,7 @@ from botcore.commands.gate_outcome.collect import (
     record_unavailable,
     workspace_repo,
 )
+from botcore.commands.gate_outcome.pairs import held_since, held_unpaired
 from botcore.commands.gate_outcome.pairs_diff import PAIR_LABELS
 from botcore.commands.gate_outcome.pairs_schema import dedupe_pairs
 from botcore.commands.gate_outcome.record import (
@@ -1055,9 +1056,11 @@ def _replay_sync(  # noqa: C901, PLR0911, PLR0912, PLR0913, PLR0915 - single rep
         minutes_out = round(saved_seconds / 60)
         label_counts: Counter = Counter()
         elsewhere_counts: Counter = Counter()
+        held_from = held_since(record)
+        held_pairs = held_unpaired(record, held_from) if held_from is not None else set()
         for pair in dedupe_pairs(record.pairs).values():
-            if pair.get("source") != "ci":
-                continue
+            if pair.get("source") != "ci" or pair.get("id") in held_pairs:
+                continue  # a held pair is not counted until its later run is read (#4527)
             if _file(pair.get("workflow", "")) != wf_file:
                 continue
             in_skipped_run = pair.get("failed_run") in skipped_run_ids
