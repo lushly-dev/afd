@@ -8,15 +8,17 @@ claim comments of ``status:in-progress`` issues (``claims``).
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 
 from botcore_factory.claims import Claim, current_claim
 from botcore_factory.labels import (
+    ACCEPTED,
     IN_PROGRESS,
     PLANNED,
     WINDOWS_FILE,
+    Acceptance,
     Candidate,
     Trust,
     dispatch_order,
@@ -24,9 +26,10 @@ from botcore_factory.labels import (
     is_accepted_deferral,
     is_untriaged,
     issue_violations,
+    outside_reason,
 )
 from botcore_factory.runtime import Factory, Refusal, fix_input
-from botcore_factory.world import Issue, PullRequest
+from botcore_factory.world import GitHub, Issue, PullRequest, WorldError
 
 
 @dataclass(frozen=True)
@@ -100,7 +103,9 @@ class Backlog:
 def read_backlog(factory: Factory, numbers: Sequence[int] | None = None) -> Backlog:
     """Read issues (all open ones, or the numbered ones), open PRs and the claims of claimed issues.
 
-    Any failed read raises WorldError: the check never answers from a partial read.
+    Any failed read raises WorldError: the check never answers from a partial read. The one
+    exception is ``dated``'s second read of an accepted outside issue, whose failure holds that
+    issue instead.
     """
     if numbers and any(not isinstance(n, int) or isinstance(n, bool) or n < 1 for n in numbers):
         raise Refusal(
@@ -113,6 +118,11 @@ def read_backlog(factory: Factory, numbers: Sequence[int] | None = None) -> Back
     trust = factory.trust()
     github = factory.world.github
     issues = [github.get_issue(n) for n in numbers] if numbers else github.list_issues()
+    pairs = zip(numbers, issues, strict=True) if numbers else ()
+    wrong = [(n, issue.number) for n, issue in pairs if issue.number != n]
+    if wrong:  # A read of another issue would lend it this one's labels and acceptance.
+        raise WorldError(f"The read of issue {wrong[0][0]} returned issue {wrong[0][1]}")
+    issues = [dated(github, issue, trust) for issue in issues]
     pulls = github.open_pull_requests()
     with_open_pr = frozenset(n for pr in pulls for n in pr.closes)
     open_prs: dict[int, list[PullRequest]] = {}
@@ -145,6 +155,31 @@ def read_backlog(factory: Factory, numbers: Sequence[int] | None = None) -> Back
         factory.windows(),
         factory.config.major_windows or "major_windows (not set in [plugins.factory])",
     )
+
+
+def dated(github: GitHub, issue: Issue, trust: Trust | None) -> Issue:
+    """``issue`` with its acceptance dated when it is outside work carrying ``intake:accepted``
+    (#4343): the list read gives no dates, so it is read again by number through the gateway,
+    whose read dates the label and counts only the owner's or the App's. A read that fails
+    leaves the acceptance undated, which holds the issue, as cell-register would."""
+    if (
+        trust is None
+        or trust.trusts(issue.author)
+        or ACCEPTED not in issue.labels
+        or issue.acceptance is not None
+        or issue.state != "OPEN"
+    ):
+        return issue
+    try:
+        read = github.get_issue(issue.number)
+    except WorldError:
+        return replace(issue, acceptance=Acceptance(None, None))
+    if read.number != issue.number:  # A read of another issue dates nothing here.
+        return replace(issue, acceptance=Acceptance(None, None))
+    # Only the labels and their dates come from the second read, as in issue-labels.mjs: a label
+    # taken off since the list read is judged as it now is.
+    undated = Acceptance(None, None) if ACCEPTED in read.labels else None
+    return replace(issue, labels=read.labels, acceptance=read.acceptance or undated)
 
 
 def dispatchable(backlog: Backlog) -> list[int]:
@@ -186,7 +221,19 @@ def check(backlog: Backlog) -> dict[str, Any]:
     report: dict[str, Any] = {
         "untriaged": [issue.number for issue in issues if is_untriaged(issue.labels)],
         # Deferred, then accepted by the owner: triage classifies them again.
-        "accepted": [issue.number for issue in issues if is_accepted_deferral(issue.labels)],
+        # Outside work counts only once its acceptance stands, as dispatch judges it (#4343).
+        "accepted": [
+            issue.number
+            for issue in issues
+            if is_accepted_deferral(issue.labels)
+            and outside_reason(
+                issue.labels,
+                author=issue.author,
+                acceptance=issue.acceptance,
+                trust=backlog.trust,
+            )
+            is None
+        ],
         "violations": [
             {"number": issue.number, "rule": rule}
             for issue in issues

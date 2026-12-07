@@ -20,7 +20,8 @@ pull request does not merge, an outside comment is not direction, and a fork's w
   `dispatch`, `issue-check` and `cell-register` hold it; `lane-enqueue` and `lane-handoff` refuse
   a branch that closes one, and the lane host drops such a hand-off from another machine, so a
   session's hand-off meets the rule too. An edit to the title or body after the
-  label voids it where the gateway dates it (`cell-register`, `lane-enqueue`). The gateway refuses
+  label voids it where the gateway dates it (`cell-register`, `lane-enqueue`, and since #4343's
+  item 1 `issue-labels.mjs check`/`dispatch` and `issue-check`). The gateway refuses
   to add the label on every route but `owner`, returns the author's actor type, and `issue-label`
   writes only the labels it changes. `triage-issues` defers such an issue to the owner and takes
   it up again once accepted. AFD's adapter names the list (`trusted_authors`), and the list is
@@ -38,6 +39,17 @@ pull request does not merge, an outside comment is not direction, and a fork's w
   (as a user) or the gateway's App (as a bot) added it last, and no other actor added it in the
   same second, so a collaborator with triage permission who adds it on GitHub leaves the issue
   held.
+- **Dated reads in the reports** ([#4343](https://github.com/lushly-dev/afd/issues/4343), item 1):
+  `issue-labels.mjs check` and `dispatch`, and the plugin's `issue-check` with or without
+  numbers, read each open outside issue carrying `intake:accepted` again through the gateway's
+  `issue-get`, so an edit after the label, or a label someone else added, holds it there as in
+  `cell-register`, and the "accepted" list for triage names such work only once its acceptance
+  stands. Each read is of the repository the issues were listed from, whatever `GH_REPO` says,
+  and a read that names another issue (in `gh`, the plugin's adapter or the gateway's
+  `issue-get`) is refused. When `issue-labels.mjs` cannot make the read (no gateway configured,
+  or it does not answer), the issue is held and stderr says so. The plugin also needs the
+  gateway's `claim-list`, so a gateway outage fails its whole check; a failed second read alone
+  holds the issue.
 - **Pull requests** ([#4150](https://github.com/lushly-dev/afd/issues/4150), #4236): `ci-ok`
   fails a pull request from a fork or from an author off the `pullRequests` list, and one that
   changes the list without the owner's approval comment at its head.
@@ -58,8 +70,7 @@ pull request does not merge, an outside comment is not direction, and a fork's w
 
 ## Not done
 
-- **The rest of [#4343](https://github.com/lushly-dev/afd/issues/4343)**: undated reads in
-  `issue-labels.mjs check`/`dispatch` and the unnumbered `issue-check`; lane-host recovery that
+- **The rest of [#4343](https://github.com/lushly-dev/afd/issues/4343)**: lane-host recovery that
   does not recheck acceptance; ingest that supersedes an older hand-off before the newer one's
   check; and the dated read's 100-event timeline depth.
 - **The author check from a workflow the change cannot edit** ([#4230](https://github.com/lushly-dev/afd/issues/4230)):

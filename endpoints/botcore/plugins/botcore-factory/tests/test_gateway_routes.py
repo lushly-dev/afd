@@ -6190,3 +6190,36 @@ def test_issue_label_judges_an_acceptance_already_there_as_it_stands(run):
         "owner", "issue-label", repo=REPO, number=103, add=[ACCEPTED, "status:planned"]
     )
     assert refused.error.code == "NOT_DISPATCHABLE", refused.error
+
+
+def test_issue_get_refuses_a_read_that_names_another_issue(run, monkeypatch):
+    """GitHub answering for another issue would lend this one its labels and acceptance (#4343)."""
+    gateway = run()
+    from botcore_factory.gateway.github import FakeGitHub
+
+    read = FakeGitHub.issue
+    monkeypatch.setattr(
+        FakeGitHub,
+        "issue",
+        lambda self, repo, n: (
+            {**read(self, repo, n), "number": n + 1} if read(self, repo, n) else None
+        ),
+    )
+    result = gateway("lane", "issue-get", repo=REPO, number=101)
+    assert not result.success and result.error.code == "GITHUB_UNAVAILABLE"
+    assert "names another" in result.error.message
+    # A number that only compares equal (True == 1, 101.0 == 101) names no issue either.
+    for odd in (101.0, "101"):
+        monkeypatch.setattr(
+            FakeGitHub,
+            "issue",
+            lambda self, repo, n, odd=odd: {**read(self, repo, n), "number": odd},
+        )
+        assert (
+            gateway("lane", "issue-get", repo=REPO, number=101).error.code == "GITHUB_UNAVAILABLE"
+        )
+    # True == 1: a read of #1 answered with ``true`` is refused too, not passed on as #1.
+    monkeypatch.setattr(
+        FakeGitHub, "issue", lambda self, repo, n: {**read(self, repo, 101), "number": True}
+    )
+    assert gateway("lane", "issue-get", repo=REPO, number=1).error.code == "GITHUB_UNAVAILABLE"

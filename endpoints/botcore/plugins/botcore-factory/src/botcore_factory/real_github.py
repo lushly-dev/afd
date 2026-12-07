@@ -140,6 +140,9 @@ class GhGitHub(GitHubRerunMixin):
                     "gh",
                     "issue",
                     "list",
+                    # The repository get_issue reads too, whatever GH_REPO says (#4343).
+                    "--repo",
+                    self.repository(),
                     "--state",
                     "open",
                     "--limit",
@@ -156,8 +159,11 @@ class GhGitHub(GitHubRerunMixin):
 
     def get_issue(self, number: int) -> Issue:
         data = self._gateway.call("issue-get", {"repo": self.repository(), "number": number})
+        # A read of another issue would lend this one its labels and acceptance (#4343).
+        if type(data.get("number")) is not int or data["number"] != number:
+            raise WorldError(f"issue-get for issue {number} answered for {data.get('number')!r}")
         return Issue(
-            number=int(data.get("number", number)),
+            number=number,
             title=str(data.get("title", "")),
             labels=tuple(str(label) for label in data.get("labels") or ()),
             assignees=tuple(str(person) for person in data.get("assignees") or ()),
@@ -281,6 +287,9 @@ class GhGitHub(GitHubRerunMixin):
                     "gh",
                     "pr",
                     "list",
+                    # The repository the issues are read from, whatever GH_REPO says (#4343).
+                    "--repo",
+                    self.repository(),
                     "--state",
                     "open",
                     "--limit",

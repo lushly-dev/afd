@@ -763,3 +763,118 @@ def test_a_parent_in_another_repository_is_no_parent():
     assert _issue(raw("https://github.com/lushly-dev/afd/issues/4321")).parent == 4321
     assert _issue(raw("https://github.com/lushly-dev/lushly/issues/4321")).parent is None
     assert _issue({"number": 7, "url": "https://github.com/lushly-dev/afd/issues/7"}).parent is None
+
+
+# ── #4343 item 1: the list read's acceptance is dated before it is judged ──
+
+
+class _OneIssueReads:
+    """A GitHub whose one-issue read gives each number's issue, or fails for one in ``fail``."""
+
+    def __init__(self, issues, fail=()):
+        self.issues = {issue.number: issue for issue in issues}
+        self.fail = set(fail)
+        self.read: list[int] = []
+
+    def get_issue(self, number):
+        from botcore_factory.world import WorldError
+
+        self.read.append(number)
+        if number in self.fail:
+            raise WorldError("the gateway did not answer")
+        return self.issues[number]
+
+
+def _accepted(number, author, at, edited=None, labels=PLANNED_BOUNDED):
+    from dataclasses import replace
+
+    from botcore_factory.labels import Acceptance
+
+    issue = _issue(number, [*labels, "intake:accepted"], author)
+    return replace(issue, acceptance=Acceptance(at, edited))
+
+
+def test_issue_check_holds_an_outside_issue_edited_after_its_acceptance():
+    """The list read gives no dates; issue-check reads such an issue again by number, so it
+    agrees with cell-register instead of listing it as dispatchable."""
+    from botcore_factory.intake import check, dated
+
+    listed = _issue(41, [*PLANNED_BOUNDED, "intake:accepted"], MALLORY)
+    github = _OneIssueReads(
+        [_accepted(41, MALLORY, "2030-01-02T00:00:00Z", "2030-01-03T00:00:00Z")]
+    )
+    report = check(_backlog([dated(github, listed, TRUST)]))
+    assert github.read == [41]
+    assert report["dispatchable"] == []
+    assert "edited after intake:accepted" in report["violations"][0]["rule"]
+
+
+def test_issue_check_dispatches_an_outside_issue_whose_acceptance_stands():
+    from botcore_factory.intake import check, dated
+
+    listed = _issue(42, [*PLANNED_BOUNDED, "intake:accepted"], MALLORY)
+    github = _OneIssueReads(
+        [_accepted(42, MALLORY, "2030-01-02T00:00:00Z", "2030-01-01T00:00:00Z")]
+    )
+    report = check(_backlog([dated(github, listed, TRUST)]))
+    assert report["violations"] == [] and report["dispatchable"] == [42]
+
+
+def test_a_failed_dated_read_holds_the_issue_and_trusted_or_unlabelled_issues_are_not_read():
+    from botcore_factory.intake import check, dated
+
+    listed = _issue(43, [*PLANNED_BOUNDED, "intake:accepted"], MALLORY)
+    github = _OneIssueReads([], fail={43})
+    held = dated(github, listed, TRUST)
+    assert check(_backlog([held]))["dispatchable"] == []
+    # Only outside work carrying the label costs a read; no list means no author rule.
+    reads = _OneIssueReads([])
+    for issue, trust in (
+        (_issue(44, [*PLANNED_BOUNDED, "intake:accepted"], OWNER), TRUST),
+        (_issue(45, PLANNED_BOUNDED, MALLORY), TRUST),
+        (_issue(46, [*PLANNED_BOUNDED, "intake:accepted"], MALLORY), None),
+    ):
+        assert dated(reads, issue, trust) is issue
+    assert reads.read == []
+
+
+def test_a_label_taken_off_since_the_list_read_is_judged_as_it_now_is():
+    from botcore_factory.intake import check, dated
+
+    listed = _issue(47, [*PLANNED_BOUNDED, "intake:accepted"], MALLORY)
+    github = _OneIssueReads([_issue(47, PLANNED_BOUNDED, MALLORY)])
+    assert check(_backlog([dated(github, listed, TRUST)]))["dispatchable"] == []
+
+
+def test_the_second_read_gives_only_labels_and_dates_and_must_name_the_issue():
+    """The trust check reads the list's author: a second read naming another author, or
+    another issue, does not change who filed it or date its acceptance."""
+    from dataclasses import replace
+
+    from botcore_factory.intake import check, dated
+
+    listed = _issue(48, [*PLANNED_BOUNDED, "intake:accepted"], MALLORY)
+    by_owner = replace(_accepted(48, OWNER, "2030-01-02T00:00:00Z"), title="Renamed")
+    kept = dated(_OneIssueReads([by_owner]), listed, TRUST)
+    assert kept.author == listed.author and kept.title == listed.title
+    assert kept.acceptance == by_owner.acceptance
+    other = _OneIssueReads([])
+    other.issues[48] = _accepted(49, MALLORY, "2030-01-02T00:00:00Z")
+    assert check(_backlog([dated(other, listed, TRUST)]))["dispatchable"] == []
+
+
+def test_the_accepted_list_names_outside_work_only_once_its_acceptance_stands():
+    """Triage classifies an accepted deferral again; outside work waits until the dated read
+    shows the owner's acceptance standing, as dispatch does (#4343)."""
+    from dataclasses import replace
+
+    from botcore_factory.intake import check
+
+    deferral = ["status:deferred", "needs:decision", "intake:accepted"]
+    standing = replace(_accepted(50, MALLORY, "2030-01-02T00:00:00Z"), labels=tuple(deferral))
+    edited = replace(standing, number=51)
+    edited = replace(
+        edited, acceptance=replace(edited.acceptance, edited_at="2030-01-03T00:00:00Z")
+    )
+    trusted = _issue(52, deferral, OWNER)
+    assert check(_backlog([standing, edited, trusted]))["accepted"] == [50, 52]

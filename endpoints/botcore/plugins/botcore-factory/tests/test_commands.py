@@ -1251,6 +1251,53 @@ async def test_cell_register_holds_an_outside_issue_edited_after_the_owner_accep
     assert taken.success, taken.error
 
 
+async def test_issue_check_lists_only_an_outside_issue_whose_dated_acceptance_stands(
+    make_run, tmp_path
+):
+    """The list read gives no dates, so the unnumbered issue-check dates each accepted outside
+    issue by number and agrees with cell-register (#4343)."""
+    target = _trusting_example_owner(tmp_path)
+    run = make_run(
+        issues=[
+            _outside_issue(
+                306,
+                ACCEPTED_PLANNED,
+                accepted={"at": "2030-01-02T00:00:00Z", "editedAt": "2030-01-01T12:00:00Z"},
+            ),
+            _outside_issue(
+                307,
+                ACCEPTED_PLANNED,
+                accepted={"at": "2030-01-02T00:00:00Z", "editedAt": "2030-01-02T06:00:00Z"},
+            ),
+            _outside_issue(308, ACCEPTED_PLANNED),
+        ],
+    )
+    result = await run.call("issue_check", host=run.host(target=target))
+    assert result.success, result.error
+    assert result.data["dispatchable"] == [306]
+    held = sorted(v["number"] for v in result.data["violations"])
+    assert held == [307, 308]
+
+
+async def test_issue_check_refuses_a_numbered_read_that_returns_another_issue(
+    make_run, tmp_path, monkeypatch
+):
+    """A read of #309 answered with #310 would lend #309 the other issue's acceptance (#4343)."""
+    from dataclasses import replace
+
+    from botcore_factory.fixture_parts import FixtureGitHub
+
+    target = _trusting_example_owner(tmp_path)
+    run = make_run(issues=[_outside_issue(309, ACCEPTED_PLANNED)])
+    read = FixtureGitHub.get_issue
+    monkeypatch.setattr(
+        FixtureGitHub, "get_issue", lambda self, n: replace(read(self, n), number=n + 1)
+    )
+    result = await run.call("issue_check", host=run.host(target=target), numbers=[309])
+    assert not result.success
+    assert "returned issue 310" in result.error.message
+
+
 async def test_lane_enqueue_refuses_a_session_hand_off_of_unaccepted_outside_work(
     make_run, tmp_path
 ):

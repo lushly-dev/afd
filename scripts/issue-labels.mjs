@@ -30,6 +30,9 @@
  * of the same name differ, and an author that cannot be read, like a list that cannot be
  * read, leaves the issue outside. `check --labels` takes the author as `--author <login>`,
  * spelt as `gh` (`app/<slug>`) or GitHub's REST API (`<slug>[bot]`) reports it.
+ * For an open outside issue carrying `intake:accepted`, `check` and `dispatch` date the label
+ * through the factory gateway's `issue-get` (configured as for `scripts/issue-claim.mjs`); when
+ * that read fails, the issue is held and stderr says why (#4343).
  *
  * `labels` compares the repository's labels with the file: missing, extra, and
  * changed colors or descriptions. `--create-missing` creates the missing ones
@@ -277,10 +280,11 @@ function executionRule(f) {
 
 /**
  * Why an issue is outside work the owner has not accepted, or null. `acceptance`
- * (`{ at, editedAt }`) comes only from the factory gateway's one-issue read, which `gh` does not
- * give this script: without it the label alone counts; with it, an edit to the title or body
- * after the label, or a label that cannot be dated, voids the acceptance. The plugin's
- * `cell-register` and `lane-enqueue` read through the gateway, so they judge that part.
+ * (`{ at, editedAt }`) comes from the factory gateway's one-issue read, which `gh` does not give:
+ * `check` and `dispatch` make that read for each open outside issue carrying the label
+ * (`dateAcceptances`), so they judge as `cell-register` does (#4343). An edit to the title or
+ * body after the label, or a label that cannot be dated, voids the acceptance. Without it (a
+ * proposed label set) the label alone counts.
  */
 function outsideReason(f) {
 	if (f.trusted) return null;
@@ -476,12 +480,84 @@ function toIssue(raw) {
 		createdAt: raw.createdAt ?? '',
 		author: authorIdentity(raw.author),
 		parent: localParent(raw),
+		repo: issueRepository(raw.url),
 	};
 }
 
-function readIssues(ctx, numbers = []) {
+/** No date: the acceptance does not count, as when the gateway gives none. */
+const UNDATED = Object.freeze({ at: null, editedAt: null });
+
+/**
+ * Date the acceptance on each open outside issue carrying `intake:accepted`, through the
+ * gateway's `issue-get`, which reads the label's history (#4343). The read's labels replace the
+ * listed ones, so a label taken off since the list is judged as it now is. A read that fails
+ * leaves the acceptance undated, so the issue is held rather than dispatched on the label alone.
+ */
+async function dateAcceptances(ctx, issues) {
+	const dated = [];
+	for (const issue of issues) {
+		if (
+			issue.state !== 'OPEN' ||
+			!issue.labels.includes(ACCEPTED) ||
+			isTrustedAuthor(ctx.trust, issue.author)
+		) {
+			dated.push(issue);
+			continue;
+		}
+		try {
+			const read = await ctx.gatewayIssue(issue.number, issue.repo);
+			if (read?.number !== issue.number) throw new Error(`issue-get read #${read?.number}`);
+			if (!Array.isArray(read.labels)) throw new Error('issue-get gave no labels');
+			const labels = read.labels.map((label) => (typeof label === 'string' ? label : label?.name));
+			const acceptance = labels.includes(ACCEPTED) ? (read.accepted ?? UNDATED) : null;
+			dated.push({ ...issue, labels, acceptance });
+		} catch (cause) {
+			const why = cause instanceof Error ? cause.message : String(cause);
+			ctx.error(
+				`issue-labels: #${issue.number}'s ${ACCEPTED} could not be dated through the factory gateway (${why}); it is held`
+			);
+			dated.push({ ...issue, acceptance: UNDATED });
+		}
+	}
+	return dated;
+}
+
+/** `owner/name` from an issue's github.com URL, or null: the repository the list read it from. */
+export function issueRepository(url) {
+	const match = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/\d+$/.exec(url ?? '');
+	return match ? match[1] : null;
+}
+
+/**
+ * The gateway's one-issue read, on the route `scripts/issue-claim.mjs` uses, of the repository
+ * the issue's own URL names, so it reads the very issue the list read listed, whatever `GH_REPO`
+ * or gh's default say. Imported only here, so `check --labels` runs where this file is copied
+ * alone.
+ */
+export async function defaultGatewayIssue(number, repo, call = null) {
+	if (!repo) throw new Error('the listed issue names no github.com repository');
+	const callGateway = call ?? (await import('./issue-claim.mjs')).callGateway;
+	const result = await callGateway('issue-get', { repo, number });
+	if (!result?.success) {
+		const error = result?.error ?? {};
+		throw new Error([error.code, error.message].filter(Boolean).join(': ') || 'no answer');
+	}
+	return result.data;
+}
+
+async function readIssues(ctx, numbers = []) {
+	return dateAcceptances(ctx, listIssues(ctx, numbers));
+}
+
+function listIssues(ctx, numbers) {
 	if (numbers.length > 0) {
-		return numbers.map((n) => toIssue(JSON.parse(ctx.gh(['issue', 'view', n, '--json', FIELDS]))));
+		return numbers.map((n) => {
+			const issue = toIssue(JSON.parse(ctx.gh(['issue', 'view', n, '--json', FIELDS])));
+			// A read of another issue would be checked, and dated, in this one's place (#4343).
+			if (!Number.isInteger(issue.number) || issue.number !== Number(n))
+				throw new Error(`gh read #${issue.number} for #${n}`);
+			return issue;
+		});
 	}
 	const rows = JSON.parse(
 		ctx.gh(['issue', 'list', '--state', 'open', '--limit', String(ISSUE_LIMIT), '--json', FIELDS])
@@ -521,7 +597,11 @@ function report(ctx, issues, json) {
 		number: issue.number,
 		title: issue.title,
 		untriaged: issue.state === 'OPEN' && isUntriaged(issue.labels),
-		accepted: issue.state === 'OPEN' && isAcceptedDeferral(issue.labels),
+		// Outside work counts only once its acceptance stands, as dispatch judges it (#4343).
+		accepted:
+			issue.state === 'OPEN' &&
+			isAcceptedDeferral(issue.labels) &&
+			outsideReason(facts(issue, ctx.definitions, ctx.trust)) === null,
 		problems: issue.state === 'OPEN' ? issueViolations(issue, ctx.definitions, ctx.trust) : [],
 	}));
 	const failing = results.filter((result) => result.problems.length > 0);
@@ -546,7 +626,7 @@ function report(ctx, issues, json) {
 	return failing.length > 0 ? EXIT_FAIL : 0;
 }
 
-function runCheck(ctx, values, positionals) {
+async function runCheck(ctx, values, positionals) {
 	if (values.labels !== undefined) {
 		const proposed = values.labels
 			.split(',')
@@ -573,11 +653,11 @@ function runCheck(ctx, values, positionals) {
 		ctx.error(`Not an issue number: ${bad}`);
 		return EXIT_ERROR;
 	}
-	return report(ctx, readIssues(ctx, numbers), values.json);
+	return report(ctx, await readIssues(ctx, numbers), values.json);
 }
 
-function runDispatch(ctx, values) {
-	const issues = readIssues(ctx);
+async function runDispatch(ctx, values) {
+	const issues = await readIssues(ctx);
 	const { dispatchable, held } = dispatchOrder(
 		issues,
 		ctx.definitions,
@@ -632,12 +712,13 @@ const OPTIONS = {
 };
 
 /**
- * Run the CLI. GitHub calls go through `deps.gh` so tests supply a fake.
- * Returns the process exit code.
+ * Run the CLI. GitHub calls go through `deps.gh`, and the gateway's one-issue read through
+ * `deps.gatewayIssue`, so tests supply fakes. Resolves to the process exit code.
  */
-export function run(argv, deps = {}) {
+export async function run(argv, deps = {}) {
 	const ctx = {
 		gh: deps.gh ?? defaultGh,
+		gatewayIssue: deps.gatewayIssue ?? defaultGatewayIssue,
 		log: deps.log ?? console.log,
 		error: deps.error ?? console.error,
 		// Read only by dispatch; a test passes null for a file that cannot be read.
@@ -657,8 +738,8 @@ export function run(argv, deps = {}) {
 		if (ctx.trust.problem && judged) {
 			ctx.error(`issue-labels: ${ctx.trust.problem}; every author reads as outside`);
 		}
-		if (command === 'check') return runCheck(ctx, values, rest);
-		if (command === 'dispatch' && rest.length === 0) return runDispatch(ctx, values);
+		if (command === 'check') return await runCheck(ctx, values, rest);
+		if (command === 'dispatch' && rest.length === 0) return await runDispatch(ctx, values);
 		if (command === 'labels' && rest.length === 0) return runLabels(ctx, values);
 		ctx.error(
 			'Usage: issue-labels.mjs check [<n>...] [--json] [--labels <a,b> [--assigned] [--author <login>]]'
@@ -673,5 +754,5 @@ export function run(argv, deps = {}) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-	process.exitCode = run(process.argv.slice(2));
+	process.exitCode = await run(process.argv.slice(2));
 }
