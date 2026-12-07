@@ -10,6 +10,7 @@ import {
 	type ModelScriptV1,
 	type TestProviderV1,
 } from '@lushly-dev/loam-copilot/test-provider';
+import { GROCERIES } from './p7-drafts.js';
 
 export const MODEL_SCRIPTS: Readonly<Record<string, ModelScriptV1>> = Object.freeze({
 	/** Stop the copilot: the model holds its answer until the turn is stopped. */
@@ -188,6 +189,103 @@ export const MODEL_SCRIPTS: Readonly<Record<string, ModelScriptV1>> = Object.fre
 		{ text: 'Pantry is checked and waits for your confirmation to run.' },
 		{ answered: true },
 		{ text: 'Pantry is running: add an item from the console.' },
+	],
+	/**
+	 * P7-A6 (`src/copilot/builder.test.ts`), in a builder session bound to `p7-base`'s Groceries: the loop reads the draft,
+	 * which taints the session by that artifact alone, then writes it, which 3.7's exemption keeps at `act`. Neither call
+	 * names the artifact (D219).
+	 */
+	'builder-loop': [
+		{ tools: [{ name: 'app-draft-read', input: {} }] },
+		{
+			tools: [
+				{
+					name: 'app-draft-write',
+					input: { expectedRevision: 3, files: { 'notes.md': 'Milk first.\n' } },
+				},
+			],
+		},
+		{ tools: [{ name: 'app-check', input: {} }] },
+		{ text: 'Groceries has a note.' },
+	],
+	/** P7-A6: the list names a second artifact, a second taint source, so the loop's next write asks (3.7). */
+	'builder-second-source': [
+		{ tools: [{ name: 'app-artifact-list', input: {} }] },
+		{
+			tools: [
+				{
+					name: 'app-draft-write',
+					input: { expectedRevision: 4, files: { 'notes.md': 'Eggs too.\n' } },
+				},
+			],
+		},
+		{ text: 'Groceries waits for your answer.' },
+	],
+	/** P7-A6: a write leaving a draft that grants `documents` is outside the exemption, so it asks (3.7). */
+	'builder-wide-grant': [
+		{ tools: [{ name: 'app-draft-read', input: {} }] },
+		{
+			tools: [
+				{
+					name: 'app-draft-write',
+					input: {
+						expectedRevision: 3,
+						files: {
+							'loam-app.toml': `${GROCERIES.files['loam-app.toml']}
+[[grants]]
+name = "documents"
+reason = "Reads your recipes."
+`,
+						},
+					},
+				},
+			],
+		},
+		{ text: 'Groceries waits for your answer.' },
+	],
+	/** P7-A6 (3.7): a write that deletes the manifest leaves no grants to read, so the loop asks. */
+	'builder-no-manifest': [
+		{ tools: [{ name: 'app-draft-read', input: {} }] },
+		{
+			tools: [
+				{
+					name: 'app-draft-write',
+					input: { expectedRevision: 3, files: { 'loam-app.toml': null } },
+				},
+			],
+		},
+		{ text: 'Groceries waits for your answer.' },
+	],
+	/** P7-A6 (3.7): an `app-check` the exemption allowed, on a draft that moves before it runs (`builder.test.ts`). */
+	'builder-check': [
+		{ tools: [{ name: 'app-draft-read', input: {} }] },
+		{ tools: [{ name: 'app-check', input: {} }] },
+		{ text: 'Groceries is checked.' },
+	],
+	/** P7-A6: an ordinary session calling a builder-only tool by name, which it is not listed. */
+	'ordinary-builder-tool': [
+		{ tools: [{ name: 'app-draft-read', input: { artifact: 'art_groceriesaaaaaaaaaaa' } }] },
+		{ text: 'No draft read.' },
+	],
+	/** P7-A6 (D219): a bound command takes the session's artifact when it names none, and is refused another's. */
+	'builder-bound': [
+		{ tools: [{ name: 'app-artifact-get', input: {} }] },
+		{ tools: [{ name: 'app-artifact-get', input: { artifact: GROCERIES.id } }] },
+		{ text: 'Only my own draft.' },
+	],
+	/** P7-A6: after `build-pantry`, the builder publishes the checked revision to its person, with a changelog. */
+	'publish-pantry': [
+		{
+			tools: [
+				{
+					name: 'app-publish',
+					input: { revision: 2, changelog: 'First version: add and list items.' },
+				},
+			],
+		},
+		{ text: 'Pantry waits for your confirmation to publish.' },
+		{ answered: true },
+		{ text: 'Pantry is yours: open it from the rail.' },
 	],
 	/**
 	 * Phase 7's job 13 (`affordance-graded`, on `p7-affordance`): one round per prompt of Groceries'

@@ -47,6 +47,28 @@ export function checkSummary(artifact: Pick<AppArtifactMetadataV1, 'check' | 're
 	}`;
 }
 
+/**
+ * "Ask the builder to fix" (7.2): the message the person sends the builder session about the last check. It names the
+ * findings by count and code, the shell's words alone: their messages and places quote the draft (3.7), which the agent
+ * reads through the report, a tainted read, never as the person's own text.
+ */
+export function fixMessage(report: AppCheckReportV1): string {
+	const codes = [...new Set([...report.refusals, ...report.warnings].map((each) => each.code))];
+	return `Fix what the last check of this app found: ${count(report.refusals.length, 'refusal')} and ${count(
+		report.warnings.length,
+		'warning'
+	)} (${codes.join(', ')}). Read the check report, change the draft, then check it again.`;
+}
+
+/**
+ * The `layout-set` that opens the copilot for "Ask the builder to fix" (7.2): the panel part, or in the compact class its
+ * sheet, which `panel.open` does not open (step 9's review).
+ */
+export const copilotOpening = (
+	layoutClass: string | undefined
+): { compact: { sheet: true } } | { panel: { open: true } } =>
+	layoutClass === 'compact' ? { compact: { sheet: true } } : { panel: { open: true } };
+
 /** Where a finding points: its file and line, its manifest key, or nothing. */
 export const findingWhere = (finding: AppCheckFindingV1): string =>
 	finding.path !== undefined

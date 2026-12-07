@@ -274,8 +274,14 @@ export const ARTIFACT_LIMITS = Object.freeze({
 } as const);
 
 /**
- * Commands bound to a builder session's artifact (D219). Step 9 enforces the binding on dispatch and
- * fills an omitted `artifact` argument from the session.
+ * The grants whose preview runs unasked once its commands and grants match the baseline, and the only ones a draft under
+ * 3.7's exemption for the builder's own loop may hold (3.7).
+ */
+export const NARROW_GRANTS: ReadonlySet<string> = new Set(['store', 'clock', 'random']);
+
+/**
+ * Commands bound to a builder session's artifact (D219). The copilot's `builder.ts` keeps its own copy, which step 9's
+ * dispatcher reads to fill an omitted `artifact` from the session and refuse another (`APP_NOT_BOUND`).
  */
 export const BUILDER_BOUND_COMMANDS: readonly string[] = Object.freeze([
 	'app-artifact-get',

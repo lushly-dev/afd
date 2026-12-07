@@ -52,6 +52,7 @@ import {
 	type ArtifactStoreRecordV1,
 	deriveInstanceId,
 	generateArtifactId,
+	NARROW_GRANTS,
 	type StoredAppArtifactV1,
 	type StoredAppVersionV1,
 	starterFiles,
@@ -128,6 +129,19 @@ export interface BuilderParts {
 	previewView: PreviewCommands['previewView'];
 	/** The person left the builder's stage: its preview of `artifact` ends (7.2). */
 	endPreview: PreviewCommands['endPreview'];
+	/**
+	 * `copilot-session-start`'s profile (section 8): a builder session names its artifact, an artifact of the caller's,
+	 * and only a builder session names one. The refusal, or undefined.
+	 */
+	startRefusal(
+		input: { profile?: 'builder' | undefined; artifact?: string | undefined },
+		context: CommandContext
+	): Promise<CommandResult<never> | undefined>;
+	/**
+	 * 3.7's exemption, its third condition: the draft's manifest, at the revision a loop command writes, checks or
+	 * previews, grants nothing but `store`, `clock` and `random`. False whenever it cannot tell.
+	 */
+	narrowLoop(name: string, input: unknown, context: CommandContext): Promise<boolean>;
 }
 
 const shownArtifact = ({
@@ -972,6 +986,14 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 				const row = await findArtifact(input.artifact);
 				if (!row || !canSeeRecord(row, person, workspaceOwner)) return notFound();
 				if (row.owner !== person) return notOwner();
+				const allowed = allowedAt.get(context);
+				if (allowed !== undefined && allowed !== row.revision)
+					return fail(
+						'APP_REVISION_CONFLICT',
+						`This check was allowed at revision ${allowed}, but the draft is at revision ${row.revision}`,
+						'Run app-check again on the current revision',
+						{ currentRevision: row.revision }
+					);
 				if (!deps.appCheck) return checkUnavailable();
 				let loaded: [Awaited<ReturnType<AppCheckPortSource>>, typeof import('./check.js')];
 				try {
@@ -1033,6 +1055,43 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 		);
 	};
 
+	/**
+	 * The revision 3.7's exemption allowed a copilot's `app-check` on, by the call: `app-check` names no revision, so
+	 * the check, under the artifact's lock, refuses another one rather than check it unasked (step 9's review).
+	 */
+	const allowedAt = new WeakMap<CommandContext, number>();
+	/** 3.7's third condition, read from the manifest a write leaves, or the draft's: false when it cannot tell. */
+	const narrowLoop = async (
+		name: string,
+		input: unknown,
+		context: CommandContext
+	): Promise<boolean> => {
+		const named = input as { artifact?: unknown; files?: unknown } | null;
+		if (typeof named?.artifact !== 'string') return false;
+		const found = await owned(named.artifact, context);
+		if ('refusal' in found) return false;
+		const written = named.files as Record<string, string | null> | undefined;
+		const source =
+			name === 'app-draft-write' && written && Object.hasOwn(written, 'loam-app.toml')
+				? written['loam-app.toml']
+				: found.row.files['loam-app.toml'];
+		// No manifest is no answer: the loop asks until a readable one grants nothing wider (step 9's review).
+		if (source == null || !deps.appCheck) return false;
+		try {
+			const grants = (await deps.appCheck()).parseManifestToml(source).grants;
+			const narrow =
+				grants === undefined ||
+				(Array.isArray(grants) &&
+					grants.every((grant) =>
+						NARROW_GRANTS.has((grant as { name?: unknown })?.name as string)
+					));
+			if (narrow && name === 'app-check') allowedAt.set(context, found.row.revision);
+			return narrow;
+		} catch {
+			return false;
+		}
+	};
+
 	return {
 		commands: [
 			appCreate,
@@ -1062,6 +1121,17 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 		previewDefinitions: previews.definitions,
 		previewDefinitionOf: previews.definitionOf,
 		endPreviews: previews.endPreviews,
+		startRefusal: async ({ profile, artifact }, context) => {
+			if (artifact === undefined || profile === undefined)
+				return fail(
+					'VALIDATION_ERROR',
+					'A builder session names its artifact, and only a builder session names one',
+					"Pass both profile: 'builder' and artifact, or neither"
+				);
+			const found = await owned(artifact, context);
+			return 'refusal' in found ? found.refusal : undefined;
+		},
+		narrowLoop,
 		previewView: previews.previewView,
 		endPreview: previews.endPreview,
 	};

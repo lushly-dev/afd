@@ -47,6 +47,15 @@ import { copilotContextFields } from './fields.js';
 import { createHealth } from './health.js';
 import { forRuntime } from './labels.js';
 import {
+	COPILOT_EXPOSE,
+	COPILOT_PORT_REFUSE,
+	COPILOT_SESSION_TABLE,
+	COPILOT_TURN_SETTLE,
+	COPILOT_TURN_TABLE,
+	MESSAGE_WAIT_MS,
+	TOOLS_MAX,
+} from './names.js';
+import {
 	AGENT_CHANNELS,
 	CHROME_ONLY,
 	CONFIRMATION_OWN,
@@ -79,55 +88,19 @@ import {
 import { createUnits, unitInvalid } from './units.js';
 
 export type { CopilotDeps, CopilotParts } from './deps.js';
+export * from './names.js';
 export type { CopilotConfirmationCardV1, CopilotSuggestionCardV1 } from './types.js';
-
-/** The person's records (3.4, 9.5): sessions listed by `person`, turns and delegations by `session`. */
-export const COPILOT_SESSION_TABLE = 'copilot-session';
-export const COPILOT_TURN_TABLE = 'copilot-turn';
 export { COPILOT_DELEGATION_TABLE, RUN_SETTLE, RUN_TABLE };
-
-export const COPILOT_HUMAN_COMMANDS = Object.freeze([
-	'copilot-session-start',
-	'copilot-message-send',
-	'copilot-turn-stop',
-	'copilot-delegate',
-] as const);
-export const COPILOT_QUERIES = Object.freeze([
-	'copilot-session-list',
-	'copilot-session-get',
-	'copilot-provider-list',
-	'approval-health-get',
-] as const);
-export const COPILOT_EXPOSE = Object.freeze({
-	palette: true,
-	agent: false,
-	mcp: false,
-	cli: false,
-});
-
-/** The agent port's refusal, an internal command so it is journaled (3.2). */
-export const COPILOT_PORT_REFUSE = 'copilot-port-refuse';
-
-/** The kernel's own write of a settled turn: boot-only, so no person, app or agent reaches it. */
-export const COPILOT_TURN_SETTLE = 'copilot-turn-settle';
-
-/** 3.5: `copilot-message-send` with `wait` returns after this long with the turn still `running`. */
-export const MESSAGE_WAIT_MS = 50_000;
-
-const TURN_LIMITS = Object.freeze({
-	calls: 40,
-	iterations: 16,
-	seconds: 600,
-	inputTokens: 1_000_000,
-	outputTokens: 16_384,
-});
-
-export { TURN_LIMITS };
-export const TOOLS_MAX = 128;
 
 const TEXT_MAX = 32_768;
 const REPLY_MAX = 65_536;
 const SESSION_ID = /^cps_[0-9a-f]{16}$/;
+
+/** The `builder` profile's chunk (phase 7's section 8), loaded by the first `app-*` call or tool list. */
+const profile = () => import('./builder.js');
+/** A builder session's preamble, its skills' text (section 8); none for any other session. */
+const preambleOf = async (session: CopilotSessionV1): Promise<string | undefined> =>
+	session.profile === 'builder' ? (await profile()).preamble() : undefined;
 
 const turnId = (session: string, seq: number) => `${session}~${String(seq).padStart(6, '0')}`;
 
@@ -210,6 +183,15 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 		preflight: (name, context) => deps.preflight?.(name, context),
 		shellPreflight: deps.shellPreflight,
 		...(deps.ceilingOf ? { ceilingOf: deps.ceilingOf } : {}),
+		loopExempt: async (id, name, input, context, sources) =>
+			name.startsWith('app-') &&
+			(await profile()).exempt(
+				await store.get<CopilotSessionV1>(COPILOT_SESSION_TABLE, id),
+				name,
+				input,
+				sources,
+				() => deps.builder?.narrowLoop(name, input, context)
+			),
 		journaled: (name, context) => deps.journaled?.(name, context) ?? true,
 		// Marking read or archiving one notice that is a pending confirmation: refused as its handler refuses an agent
 		// (10.2), on the call's own clock, so nothing ends between the decision and a write (re-check 2, B3).
@@ -693,9 +675,10 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 			return;
 		}
 		const { extraContinuation } = resumedDelegation;
-		const [previous, rebuilt] = await Promise.all([
+		const [previous, rebuilt, preamble] = await Promise.all([
 			turnsOf(session.id).then((all) => all.filter((turn) => turn.seq < seq)),
 			rebuildAttachments(held.turn.attach, deps.readAttachment, fail),
+			preambleOf(session),
 		]);
 		const history = [
 			...historyOf(previous),
@@ -749,6 +732,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 					const ps = deps.packSkills?.(sessionScope, held.turn.text);
 					return ps && ps.length > 0 ? { packSkills: ps } : {};
 				})(),
+				...(preamble !== undefined ? { preamble } : {}),
 			});
 		} catch {
 			await finish(session.id, seq, {
@@ -892,12 +876,22 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 					return refuse('The turn reached its limit of calls', ['call']);
 				}
 				const trace = { session: session.id, turn: live.turn.seq, call: callId };
-				const inputDigest = await deps.digest(input ?? {});
+				// D219 on the host: a builder session's calls are bound to its artifact, and its tools are the profile's.
+				const bound = name.startsWith('app-')
+					? (await profile()).bind(session, name, input, (each) =>
+							buildCopilotTools(deps, Number.POSITIVE_INFINITY).some((tool) => tool.name === each)
+						)
+					: { input };
+				if ('tool' in bound) return refuse('Not a tool of this session', ['name']);
+				const inputDigest = await deps.digest(('input' in bound ? bound.input : input) ?? {});
 				// Again after the await, with none between this and the dispatch (the re-check's B2): a stop or a change of
 				// person while the digest was made sends nothing.
 				if (live.revoked) return refuse('The turn has ended', ['call']);
 				if (!samePerson()) return refuse('The person changed', ['call']);
-				const answered = await deps.callAsCopilot(name, input, trace, scope);
+				const answered =
+					'input' in bound
+						? await deps.callAsCopilot(name, bound.input, trace, scope)
+						: fail('APP_NOT_BOUND', ...bound.error);
 				const decided = decisions.get(traceKey(trace));
 				decisions.delete(traceKey(trace));
 				const labels = taint.take(trace);
@@ -1025,7 +1019,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 					? { workspace: deps.workspace, project: session.scope.project }
 					: { workspace: deps.workspace };
 				const specialistCount = delegations.descriptorsFor(sessionScope).length;
-				return toolsFor(specialistCount);
+				return toolsFor(specialistCount, ...(await profile()).listing(session));
 			},
 			async delegateBegin(request, liveSpent) {
 				if (live.revoked) {
@@ -1083,8 +1077,11 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 		};
 	}
 
-	const toolsFor = (specialistCount = 0): ToolDescriptorV1[] =>
-		buildCopilotTools(deps, TOOLS_MAX, specialistCount);
+	const toolsFor = (
+		specialistCount = 0,
+		drops?: (name: string) => boolean,
+		first?: readonly string[]
+	): ToolDescriptorV1[] => buildCopilotTools(deps, TOOLS_MAX, specialistCount, drops, first);
 
 	// ─── The commands (3.5) ───────────────────────────────────────────────────
 
@@ -1159,6 +1156,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 			const startedAt = epoch;
 			let attachments: AttachedContentV1[];
 			let previous: CopilotTurnV1[];
+			let preamble: string | undefined;
 			let turn: CopilotTurnV1;
 			let live: Running | undefined;
 			let published = false;
@@ -1181,7 +1179,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 				if (epoch !== startedAt || deps.person() !== session.person) return changed();
 				attachments = read;
 				await endWaiting(session.id, undefined, 'done');
-				previous = await turnsOf(session.id);
+				[previous, preamble] = await Promise.all([turnsOf(session.id), preambleOf(session)]);
 				if (epoch !== startedAt || deps.person() !== session.person) return changed();
 				const seq = (previous.at(-1)?.seq ?? 0) + 1;
 				turn = {
@@ -1301,6 +1299,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 					limits: { ...live.limits },
 					specialists: delegations.descriptorsFor(sessionScope),
 					...(packSkills && packSkills.length > 0 ? { packSkills } : {}),
+					...(preamble !== undefined ? { preamble } : {}),
 				});
 			} catch {
 				await finish(session.id, turn.seq, {

@@ -132,7 +132,7 @@ const RUNS_7: Readonly<Record<string, string>> = Object.freeze({
 	'publish-to-self': 'now',
 	'usage-by-surface': 'now',
 	// Step 9: the builder profile, whose session plays `build-pantry`.
-	'describe-an-app': 'step 9',
+	'describe-an-app': 'now',
 	// Step 10: export and import, after step 8's `app-publish` for its first version.
 	'export-and-import': 'now',
 });

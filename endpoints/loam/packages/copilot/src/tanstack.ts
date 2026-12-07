@@ -132,7 +132,7 @@ export function createTanStackRuntime(adapterFor: AdapterFactory): CopilotRuntim
 			const stream = chat({
 				adapter,
 				messages: messagesFor(input.history, input.text, input.attachments, blockValue),
-				systemPrompts: [buildSystemPrompt(input.packSkills, blockValue)],
+				systemPrompts: [buildSystemPrompt(input.packSkills, blockValue, input.preamble)],
 				tools,
 				...(subagents && subagents.agents.length > 0
 					? { subagents: { agents: subagents.agents, limits: subagents.limits } }

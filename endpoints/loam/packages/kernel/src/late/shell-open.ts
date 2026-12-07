@@ -43,7 +43,7 @@ const targetInput = z.discriminatedUnion('kind', [
 	z.strictObject({ kind: z.literal('project'), project: id, scope }),
 	z.strictObject({
 		kind: z.literal('section'),
-		section: z.enum(['projects', 'documents', 'account', 'settings', 'inbox']),
+		section: z.enum(['projects', 'documents', 'account', 'settings', 'inbox', 'builder']),
 		path: z.optional(z.string().check(z.maxLength(1024))),
 		target: z.optional(z.string().check(z.minLength(1), z.maxLength(256))),
 		scope,
@@ -95,7 +95,7 @@ const OPEN_JSON = {
 					{
 						section: {
 							type: 'string',
-							enum: ['projects', 'documents', 'account', 'settings', 'inbox'],
+							enum: ['projects', 'documents', 'account', 'settings', 'inbox', 'builder'],
 						},
 						path: { type: 'string', maxLength: 1024 },
 						target: { type: 'string', minLength: 1, maxLength: 256 },

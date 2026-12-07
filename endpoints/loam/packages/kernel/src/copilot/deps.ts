@@ -170,6 +170,16 @@ export interface CopilotDeps {
 	projectSlugOf?(projectId: string): string | undefined;
 	/** Active-scope deployer-installed pack skills for a turn (9.6, T42). */
 	packSkills?(scope: ScopeV1, text: string): PackSkillContextV1[];
+	/** Phase 7's builder (section 8, 3.7), from `late/`: a builder session's artifact, and its loop's third condition. */
+	builder?:
+		| {
+				startRefusal(
+					input: { profile?: 'builder' | undefined; artifact?: string | undefined },
+					context: CommandContext
+				): Promise<CommandResult<never> | undefined>;
+				narrowLoop(name: string, input: unknown, context: CommandContext): Promise<boolean>;
+		  }
+		| undefined;
 	/** Whether this kernel is a principal-gated hosted server (enforces MCP agent calls, phase 5, 10.1.5). */
 	gated?: boolean;
 	/** Hosted browser: defers confirmation/execution to `POST <base>api/copilot/call` (phase 5, 10.2.5). */

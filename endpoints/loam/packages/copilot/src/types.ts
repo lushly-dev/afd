@@ -171,6 +171,8 @@ export interface CopilotRuntimeV1 {
 			specialists?: ReadonlyArray<SpecialistDescriptorV1>;
 			/** Active-scope deployer-installed pack skills (9.6, T42). */
 			packSkills?: ReadonlyArray<PackSkillContextV1>;
+			/** A profile's trusted preamble, the kernel's own text (phase 7's section 8: the `builder` profile's skills). */
+			preamble?: string;
 			/** Session-scoped 128-bit nonce shared with the trusted host for content framing (5.2, 9.5). */
 			nonce?: string;
 			/** Effective turn loop limits from the kernel's `copilot.turn` settings (4.4, 9.5). */

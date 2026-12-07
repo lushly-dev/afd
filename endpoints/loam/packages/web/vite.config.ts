@@ -62,6 +62,9 @@ const STAGED_DOMAIN_CHUNKS: ReadonlyArray<readonly [suffix: string, chunkName: s
 	['kernel/dist/identity/hosted.js', 'assets/late-hosted-[hash].js'],
 	['kernel/dist/settings/settings.js', 'assets/late-settings-[hash].js'],
 	['kernel/dist/copilot/commands.js', 'assets/late-copilot-[hash].js'],
+	// Phase 7's `builder` profile and its preamble, loaded by a copilot session, named apart from the chrome's `builder`.
+	['kernel/dist/copilot/builder.js', 'assets/copilot-builder-[hash].js'],
+	['kernel/dist/copilot/builder-preamble.js', 'assets/copilot-builder-preamble-[hash].js'],
 	['chrome/dist/copilot/index.js', 'assets/copilot-panel-[hash].js'],
 ];
 

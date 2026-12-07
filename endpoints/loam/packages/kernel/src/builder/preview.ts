@@ -32,7 +32,12 @@ import type { KernelCallFields } from '../context-fields.js';
 import { LoamKernelError, type LoamKernelErrorCode } from '../errors.js';
 import { type KernelLimits, LIMIT_DEFAULTS, measureJson } from '../limits.js';
 import type { FrameAdmit, HandlerFrame, KernelPorts, WorkerViewBroker } from '../types.js';
-import { ARTIFACT_TABLE, type ArtifactBaselineV1, type StoredAppArtifactV1 } from './records.js';
+import {
+	ARTIFACT_TABLE,
+	type ArtifactBaselineV1,
+	NARROW_GRANTS,
+	type StoredAppArtifactV1,
+} from './records.js';
 import { sha256TextDigest } from './redact.js';
 import { createArtifactStore } from './store.js';
 
@@ -65,8 +70,7 @@ export const PREVIEW_GRANT_REFUSED: ReadonlySet<string> = new Set([
 	'setting-reset',
 ]);
 
-/** The grants whose preview runs unasked once its commands and grants match the baseline (3.7). */
-export const NARROW_GRANTS: ReadonlySet<string> = new Set(['store', 'clock', 'random']);
+export { NARROW_GRANTS };
 
 /** A checked revision's facts the baseline compares and a confirmation shows (3.7, section 6). */
 export interface PreviewFactsV1 {

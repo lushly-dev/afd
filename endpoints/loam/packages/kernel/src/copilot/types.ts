@@ -50,6 +50,10 @@ export interface CopilotSessionV1 {
 	taint: Array<{ source: string; at: number }>;
 	createdAt: number;
 	endedAt?: number;
+	/** Phase 7's section 8 (D195): the builder's own session, its tools and preamble the profile's. */
+	profile?: 'builder';
+	/** The artifact a builder session is bound to (D219, 3.7), stored at its start and never changed. */
+	artifact?: string;
 }
 
 export type CopilotTurnStateV1 = 'running' | 'waiting' | 'done' | 'stopped' | 'failed';
@@ -396,6 +400,8 @@ export interface CopilotRunV1 {
 	specialists?: ReadonlyArray<SpecialistDescriptorV1>;
 	/** Active-scope deployer-installed pack skills (9.6, T42). */
 	packSkills?: ReadonlyArray<PackSkillContextV1>;
+	/** A profile's trusted preamble, after Loam's own (phase 7's section 8: the `builder` profile's skills). */
+	preamble?: string;
 	/** When set, runs a single specialist delegation directly over dedicated child ports (9.5). */
 	directDelegation?: DirectDelegationRunV1;
 	/** Registers a synchronous reader for live model round/token counters so `run-stop` captures them before aborting (9.8). */

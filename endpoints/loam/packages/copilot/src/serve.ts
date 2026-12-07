@@ -28,6 +28,7 @@ interface RunMessage {
 	provider: CopilotProviderV1;
 	specialists?: SpecialistDescriptorV1[];
 	packSkills?: PackSkillContextV1[];
+	preamble?: string;
 	nonce?: string;
 	limits?: { iterations?: number; outputTokens?: number; delegations?: number; seconds?: number };
 }
@@ -79,6 +80,7 @@ export function serveRuntime(ports: RuntimePortsV1, runtime: CopilotRuntimeV1): 
 					...(message.packSkills && message.packSkills.length > 0
 						? { packSkills: message.packSkills }
 						: {}),
+					...(typeof message.preamble === 'string' ? { preamble: message.preamble } : {}),
 					...(message.nonce !== undefined ? { nonce: message.nonce } : {}),
 					...(message.limits ? { limits: message.limits } : {}),
 				},

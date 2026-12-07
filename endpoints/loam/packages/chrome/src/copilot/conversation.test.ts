@@ -134,4 +134,113 @@ describe('the copilot panel’s conversation', () => {
 		});
 		await vi.waitFor(() => expect(live.notices).toContain(DESKTOP_KEY_MISSING_NOTICE));
 	});
+
+	it('ends a builder session: the turn its unanswered send started is stopped, on that session (phase 7, section 8)', async () => {
+		const made = fakes();
+		let answer: (() => void) | undefined;
+		const call = made.kernel.call.bind(made.kernel);
+		made.kernel.call = async <T>(name: string, input?: unknown) => {
+			if (name === 'copilot-message-send') await new Promise<void>((resolve) => (answer = resolve));
+			return call<T>(name, input);
+		};
+		const conversation = new CopilotConversation(made.kernel, made.host, made.view);
+		void conversation.submit('Fix it', 'art_aaaaaaaaaaaaaaaaaaaa');
+		await vi.waitFor(() => expect(answer).toBeDefined());
+		expect(made.calls.find((each) => each.name === 'copilot-session-start')?.input).toEqual({
+			profile: 'builder',
+			artifact: 'art_aaaaaaaaaaaaaaaaaaaa',
+		});
+		const ended = conversation.end();
+		expect(conversation.session).toBeNull();
+		answer?.();
+		await ended;
+		expect(made.calls.filter((each) => each.name === 'copilot-turn-stop')).toEqual([
+			{ name: 'copilot-turn-stop', input: { session: 'cps_0000000000000001', turn: 1 } },
+		]);
+	});
+
+	it('ends a session with no turn without stopping anything', async () => {
+		const made = fakes();
+		const conversation = new CopilotConversation(made.kernel, made.host, made.view);
+		await conversation.end();
+		expect(made.calls.some((each) => each.name === 'copilot-turn-stop')).toBe(false);
+	});
+
+	it('ends a session by stopping the turn of its last send, not an earlier one, while that send is unanswered', async () => {
+		const made = fakes();
+		let answer: (() => void) | undefined;
+		let seq = 0;
+		const call = made.kernel.call.bind(made.kernel);
+		made.kernel.call = async <T>(name: string, input?: unknown) => {
+			if (name === 'copilot-message-send') {
+				seq += 1;
+				if (seq === 2) await new Promise<void>((resolve) => (answer = resolve));
+				made.calls.push({ name, input });
+				return { success: true, data: { turn: { seq } } as T };
+			}
+			return call<T>(name, input);
+		};
+		const conversation = new CopilotConversation(made.kernel, made.host, made.view);
+		void conversation.submit('One', 'art_aaaaaaaaaaaaaaaaaaaa');
+		await vi.waitFor(() => expect(conversation.turn).toBe(1));
+		const runId = made.runs[0];
+		made.emit({ type: 'RUN_STARTED', runId, threadId: 'cps_0000000000000001' });
+		made.emit({ type: 'RUN_FINISHED', runId, threadId: 'cps_0000000000000001' });
+		void conversation.submit('Two', 'art_aaaaaaaaaaaaaaaaaaaa');
+		await vi.waitFor(() => expect(answer).toBeDefined());
+		const ended = conversation.end();
+		answer?.();
+		await ended;
+		expect(made.calls.filter((each) => each.name === 'copilot-turn-stop')).toEqual([
+			{ name: 'copilot-turn-stop', input: { session: 'cps_0000000000000001', turn: 2 } },
+		]);
+	});
+
+	it('starts one session for two messages sent before it exists, and sends both on it in order', async () => {
+		const made = fakes();
+		let started: (() => void) | undefined;
+		const call = made.kernel.call.bind(made.kernel);
+		made.kernel.call = async <T>(name: string, input?: unknown) => {
+			if (name === 'copilot-session-start')
+				await new Promise<void>((resolve) => (started = resolve));
+			return call<T>(name, input);
+		};
+		const conversation = new CopilotConversation(made.kernel, made.host, made.view);
+		void conversation.submit('One');
+		void conversation.submit('Two');
+		await vi.waitFor(() => expect(started).toBeDefined());
+		started?.();
+		await vi.waitFor(() => expect(made.runs).toHaveLength(1));
+		made.emit({ type: 'RUN_STARTED', runId: made.runs[0], threadId: 'cps_0000000000000001' });
+		made.emit({ type: 'RUN_FINISHED', runId: made.runs[0], threadId: 'cps_0000000000000001' });
+		await vi.waitFor(() =>
+			expect(
+				made.calls.filter((each) => each.name === 'copilot-message-send').map((each) => each.input)
+			).toEqual([
+				{ session: 'cps_0000000000000001', text: 'One', wait: false },
+				{ session: 'cps_0000000000000001', text: 'Two', wait: false },
+			])
+		);
+		expect(made.calls.filter((each) => each.name === 'copilot-session-start')).toHaveLength(1);
+	});
+
+	it('says a start that threw, and starts again on the next message', async () => {
+		const made = fakes();
+		let throws = true;
+		const call = made.kernel.call.bind(made.kernel);
+		made.kernel.call = async <T>(name: string, input?: unknown) => {
+			if (name === 'copilot-session-start' && throws) {
+				made.calls.push({ name, input });
+				throw new Error('offline');
+			}
+			return call<T>(name, input);
+		};
+		const conversation = new CopilotConversation(made.kernel, made.host, made.view);
+		await conversation.submit('One');
+		expect(made.notices.at(-1)).toBe('The copilot did not answer.');
+		throws = false;
+		void conversation.submit('Two');
+		await vi.waitFor(() => expect(conversation.session).toBe('cps_0000000000000001'));
+		expect(made.calls.filter((each) => each.name === 'copilot-session-start')).toHaveLength(2);
+	});
 });

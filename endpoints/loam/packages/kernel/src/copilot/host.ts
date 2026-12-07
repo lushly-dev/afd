@@ -1040,6 +1040,7 @@ export function createCopilotHost(options: CopilotHostOptionsV1): CopilotHostV1 
 				...(run.packSkills && run.packSkills.length > 0
 					? { packSkills: plain(run.packSkills) }
 					: {}),
+				...(run.preamble !== undefined ? { preamble: run.preamble } : {}),
 				...(run.limits
 					? {
 							limits: {

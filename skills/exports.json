@@ -84,7 +84,7 @@
 		"afd": {
 			"root": ".claude/skills",
 			"mirror": ".agents/skills",
-			"listingBudget": 7000,
+			"listingBudget": 7300,
 			"projections": [
 				{
 					"name": "audit-security",
@@ -144,7 +144,9 @@
 				"brief-status",
 				"cut-release",
 				"end-session",
+				"loam-builder",
 				"loam-design",
+				"loam-sdk",
 				"prepare-pr",
 				"run-fleet",
 				"start-session",
