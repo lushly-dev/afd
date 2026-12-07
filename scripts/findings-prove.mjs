@@ -27,7 +27,6 @@ import {
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, posix, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { readWorkspace } from './affected/workspace.mjs';
 import {
 	checkPath,
 	currentBranch,
@@ -37,7 +36,13 @@ import {
 	USAGE_ERROR,
 	withLock,
 } from './findings.mjs';
-import { checkFor, suitesOf } from './findings-checks.mjs';
+import {
+	checkFor,
+	commandRunsIn,
+	pythonSetupSteps,
+	suitesOf,
+	touchesPythonEnv,
+} from './findings-checks.mjs';
 import { CLOCK_SAMPLE_MS, clockWatch, intervalTicker, LONG_GAP_MS } from './findings-clock.mjs';
 import {
 	canIsolateCppGroup,
@@ -62,6 +67,9 @@ import {
 	namesFile,
 	pytestErrors,
 	ranNoTest,
+	runnerNotStarted,
+	runsPytest,
+	runsPythonTool,
 	rustOwn,
 	slashed,
 	wasThere,
@@ -103,8 +111,12 @@ export {
 	MAX_STEP_TIMEOUT,
 	namesFile,
 	pytestErrors,
+	pythonSetupSteps,
 	ranNoTest,
+	runnerNotStarted,
 	runStep,
+	runsPytest,
+	runsPythonTool,
 	rustOwn,
 	slashed,
 	stepSpawnSpec,
@@ -393,13 +405,14 @@ async function proveTree({ tree, commit, jobs }, context) {
 				continue;
 			}
 			if (job.kind === 'command') {
+				const setup = pythonSetupSteps(job.command, worktree, suites);
 				const key = `command\0${job.command}\0${job.with.join(',')}`;
 				if (!groups.has(key))
 					groups.set(key, {
 						id: `command: ${job.command}`,
 						cwd: '',
 						command: true,
-						steps: [{ label: job.command, kind: 'test', shell: job.command, cwd: '' }],
+						steps: [...setup, { label: job.command, kind: 'test', shell: job.command, cwd: '' }],
 						jobs: [],
 					});
 				groups.get(key).jobs.push(job);
@@ -471,7 +484,12 @@ async function proveTree({ tree, commit, jobs }, context) {
 			if (state.interrupted) throw state.interrupted;
 		}
 		let index = 0;
-		const worktreeBuild = { restored: [], builtAt: null, cppBases: new Map() };
+		const worktreeBuild = {
+			restored: [],
+			builtAt: null,
+			cppBases: new Map(),
+			syncedPython: new Set(),
+		};
 		for (const group of groups.values()) {
 			index += 1;
 			const began = now();
@@ -680,20 +698,6 @@ function overlay(jobs, { worktree, wtGit, base }) {
 	return { written, refused };
 }
 
-/** The folders of the worktree a command runs in besides its root (`commandFolders`). */
-function commandRunsIn(command, worktree) {
-	const { dirs, packages } = commandFolders(command);
-	if (packages.length === 0 || !existsSync(join(worktree, 'pnpm-workspace.yaml'))) return dirs;
-	let workspace = [];
-	try {
-		workspace = readWorkspace(worktree);
-	} catch {}
-	return [
-		...dirs,
-		...workspace.filter((entry) => packages.includes(entry.name)).map((entry) => entry.dir),
-	];
-}
-
 /** Puts the reviewed state's files back where a group's overlay wrote. */
 function restore(written, { worktree, wtGit, base }) {
 	for (const path of new Set(written)) {
@@ -868,6 +872,11 @@ async function runGroup(
 		const shown = new Set(); // jobs whose test file the output names
 		for (const [n, step] of rest.entries()) {
 			if (pending.size === 0) break;
+			if (group.command && step.kind === 'setup' && step.cwd) {
+				const envChanged = touchesPythonEnv(written, step.cwd);
+				if (worktreeBuild?.syncedPython?.has(step.cwd) && !envChanged) continue;
+				if (envChanged) worktreeBuild?.syncedPython?.delete(step.cwd);
+			}
 			let run = step;
 			let narrowed = false;
 			if (integration && /^cargo\s+test\b/.test(step.shell ?? '')) {
@@ -891,7 +900,7 @@ async function runGroup(
 					shell: `${step.shell}${/\s--(?:\s|$)/.test(step.shell) ? '' : ' --'} ${filters.join(' ')}`,
 				};
 			// pytest -q names only failures: -rA lists each case that passed as well.
-			else if (step.kind === 'test' && /\bpytest\b/.test(step.shell ?? ''))
+			else if (!group.command && step.kind === 'test' && /\bpytest\b/.test(step.shell ?? ''))
 				run = { ...step, shell: `${step.shell} -rA` };
 			if (run.shell) run.label = run.shell;
 			steps.push(run.label);
@@ -929,16 +938,23 @@ async function runGroup(
 			const allRan = (job) =>
 				job.cases.every((name) => [...seen].some((run) => rustOwn(run, { ...job, cases: [name] })));
 			// A command that exits 0 having run no test has not run the check either.
-			if (ran.code === 0 && group.command && ranNoTest(text)) {
+			if (ran.code === 0 && group.command && step.kind === 'test' && ranNoTest(text)) {
 				for (const job of pending)
 					settle(job, {
 						result: 'failed-otherwise',
-						why: 'the command exited 0 and ran no test: its runner found no test file',
+						why: 'the command exited 0 and ran no test: its runner found no test file or matched no test',
 					});
 				pending.clear();
 				break;
 			}
 			if (ran.code === 0) {
+				if (
+					group.command &&
+					step.kind === 'setup' &&
+					step.cwd &&
+					!touchesPythonEnv(written, step.cwd)
+				)
+					worktreeBuild?.syncedPython?.add(step.cwd);
 				// A Rust job is answered once every added case has run; the others at the end.
 				for (const job of [...pending])
 					if (job.cases && allRan(job)) {
@@ -948,12 +964,15 @@ async function runGroup(
 				continue;
 			}
 			if (step.kind === 'setup' || group.command) {
-				const result = group.command
-					? commandResult(ran, await readFailures(botcore, bytes, ran), text)
-					: {
-							result: 'failed-otherwise',
-							why: `a setup step failed: ${run.label} ${ended(ran)}`,
-						};
+				const result =
+					step.kind === 'setup'
+						? {
+								result: 'failed-otherwise',
+								why: `a setup step failed: ${run.label} ${ended(ran)}`,
+							}
+						: commandResult(ran, await readFailures(botcore, bytes, ran), text, {
+								command: run.label,
+							});
 				for (const job of pending) settle(job, result);
 				pending.clear();
 				break;

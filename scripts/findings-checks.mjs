@@ -12,6 +12,7 @@ import { SUITES } from './affected/suites.generated.mjs';
 import { readWorkspace } from './affected/workspace.mjs';
 import { planSuites, pnpmArgs } from './affected.mjs';
 import { cmakeTestTarget } from './findings-cpp.mjs';
+import { commandFolders, runsPythonTool, runsUvSync } from './findings-prove-classify.mjs';
 import { integrationTarget, modulePath, packageName } from './findings-rust.mjs';
 
 /** Whether `path` is `dir` or inside it; the empty folder is the repository. */
@@ -621,4 +622,61 @@ export function checkFor(
 	const check = fromSuite(plan(), stepRuns(false));
 	if (!check) return { reason: `no step pnpm verify plans runs ${owner.name}'s tests` };
 	return own(check);
+}
+
+const PYTHON_ENV_FILE =
+	/(?:^|\/)(?:pyproject\.toml|uv\.lock|setup\.py|setup\.cfg|requirements[^/]*\.txt)$/i;
+
+/** Whether any overlaid path changes a Python project's dependency manifests under `dir`. */
+export const touchesPythonEnv = (writtenPaths, dir) =>
+	writtenPaths.some((path) => inside(path, dir) && PYTHON_ENV_FILE.test(path));
+
+function findUvSyncStep(worktree, dir, suites) {
+	for (const suite of suites ?? []) {
+		if (suite.workflow && !existsSync(join(worktree, '.github/workflows', suite.workflow)))
+			continue;
+		for (const step of suite.steps ?? []) {
+			if ((step.cwd ?? '') === dir && stepKind(step.run) === 'setup') {
+				return { label: step.run, kind: 'setup', shell: step.run, cwd: dir };
+			}
+		}
+	}
+	return null;
+}
+
+/**
+ * Python `uv sync` setup steps from the worktree's suites for a `--command` that invokes Python
+ * tooling inside a locked Python project folder (`cd python && uv run pytest ...`,
+ * `uv run --project python pytest ...`), so the proof worktree has dev/testing extras installed
+ * rather than failing to spawn pytest (#4300). Skipped when the command already runs `uv sync` or
+ * passes `--no-project`.
+ */
+export function pythonSetupSteps(command, worktree, suites) {
+	if (!runsPythonTool(command)) return [];
+	if (runsUvSync(command) || /(?:^|\s)--no-project(?:\s|$)/.test(command)) return [];
+	const { dirs } = commandFolders(command);
+	const steps = [];
+	const seen = new Set();
+	for (const dir of dirs) {
+		if (seen.has(dir) || !existsSync(join(worktree, dir, 'uv.lock'))) continue;
+		const match = findUvSyncStep(worktree, dir, suites);
+		if (!match) continue;
+		seen.add(dir);
+		steps.push(match);
+	}
+	return steps;
+}
+
+/** The folders of the worktree a command runs in besides its root (`commandFolders`). */
+export function commandRunsIn(command, worktree) {
+	const { dirs, packages } = commandFolders(command);
+	if (packages.length === 0 || !existsSync(join(worktree, 'pnpm-workspace.yaml'))) return dirs;
+	let workspace = [];
+	try {
+		workspace = readWorkspace(worktree);
+	} catch {}
+	return [
+		...dirs,
+		...workspace.filter((entry) => packages.includes(entry.name)).map((entry) => entry.dir),
+	];
 }
