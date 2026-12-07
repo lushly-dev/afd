@@ -71,25 +71,6 @@ jobs:
             scripts/findings-parts.mjs
           sparse-checkout-cone-mode: false
 
-      # Only a listed author's pull request, from a branch in this repository, merges: the list is
-      # scripts/policy/trusted-authors.json, from the base like the scripts. A merge group is judged
-      # through the pull request its branch names, and what changed is read between the event's
-      # commits. An author or head repository that cannot be read fails. A change to the list or
-      # the script also needs the owner's unedited comment approving the pull request's head
-      # commit, after which the owner re-runs this check (a comment does not start it). This file
-      # runs from the change under test, so a pull request that removes this step escapes it:
-      # the step catches a mistaken enqueue, not a hostile edit of this file. author-gate.yml runs
-      # the same step and closes that once an organization ruleset requires it from main's copy
-      # (#4230, SECURITY.md).
-      - name: Check the pull request's author
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_REF: ${{ github.event.merge_group.head_ref }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
-        run: node .verdict/scripts/check-pr-author.mjs ${{ github.event_name == 'merge_group' && '--merge-group "$HEAD_REF"' || '--pull-request "$PR_NUMBER"' }} --base "$BASE_SHA" --head "$HEAD_SHA"
-
       # The owner is the credited contributor: no commit names an agent as author or co-author,
       # and a merge group's commits, which are what main receives, name no co-author but their author.
       - name: Check commit credit
