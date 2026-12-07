@@ -469,6 +469,43 @@ def test_dispatch_holds_a_breaking_issue_until_its_unit_s_window_opens():
     assert dispatch_order([plain], DEFINITIONS, trust=None) == ([plain], [])
 
 
+def test_an_outside_account_s_breaking_issue_is_held_for_its_author_and_its_window():
+    labels = ("status:planned", "execution:bounded", "breaking")
+    issue = Candidate(32, labels, False, "2030-01-01", MALLORY, parent=4321)
+    ready, held = dispatch_order([issue], DEFINITIONS, windows=_windows(epic=4321), trust=TRUST)
+    assert ready == []
+    assert held == [
+        {
+            "number": 32,
+            "reasons": [
+                "breaks a rule: status:planned from outside account user mallory without "
+                "intake:accepted, which only the owner adds",
+                "breaking: afd-npm's major window is closed; it may open from 2027-01-24",
+            ],
+        }
+    ]
+
+
+def test_a_cell_s_own_breaking_claim_keeps_its_parent_and_passes_an_open_window():
+    """``not_dispatchable_reasons(allow_own_claim=True)`` builds its own Candidate; dropping the
+    parent there would hold the cell's issue with "file it under" though its window is open."""
+    from dataclasses import replace
+
+    from botcore_factory.intake import not_dispatchable_reasons
+    from botcore_factory.world import Issue
+
+    labels = ("status:in-progress", "execution:bounded", "breaking")
+    issue = Issue(33, "Issue 33", labels, (), "2030-01-01T09:00:00Z", "OPEN", OWNER, parent=4321)
+    open_window = _windows(epic=4321, open={"major": 4, "epic": 4321})
+    # The cell holds the claim, as on a resumed branch: the own-claim path exempts it.
+    opened = replace(_backlog([issue]), windows=open_window, claims={33: None})
+    assert not_dispatchable_reasons(opened, issue, allow_own_claim=True) == []
+    closed = replace(opened, windows=_windows(epic=4321))
+    assert not_dispatchable_reasons(closed, issue, allow_own_claim=True) == [
+        "breaking: afd-npm's major window is closed; it may open from 2027-01-24"
+    ]
+
+
 def test_the_windows_file_reads_as_none_when_missing_or_not_an_object(tmp_path):
     assert load_windows(None) is None
     assert load_windows(tmp_path / "absent.json") is None

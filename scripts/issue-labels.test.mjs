@@ -249,6 +249,19 @@ describe('breaking issues', () => {
 		]);
 	});
 
+	it("holds an outside account's breaking issue for both its author and its closed window", () => {
+		const outside = { ...issue(6, 4321), author: { kind: 'user', login: 'mallory' } };
+		assert.deepEqual(reasons([outside], windows({ epic: 4321 })), [
+			[
+				6,
+				[
+					'breaks a rule: status:planned from outside account user mallory without intake:accepted, which only the owner adds',
+					"breaking: afd-npm's major window is closed; it may open from 2027-01-24",
+				],
+			],
+		]);
+	});
+
 	it('reads a file the release check would refuse without throwing, and never as open', () => {
 		const closed = /major window is closed|file it under|must name one/;
 		for (const file of [
