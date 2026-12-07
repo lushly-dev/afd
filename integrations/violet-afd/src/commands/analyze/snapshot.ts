@@ -1,23 +1,16 @@
 import {
 	type CheckSnapshotRecord as Output,
 	CheckSnapshotRecordSchema as OutputSchema,
+	boundRootOrInput,
 	describeCheckSnapshot,
 	recordCheckSnapshot as recordIn,
 } from '@lushly-dev/violet-core/analysis';
 import { z } from 'zod';
 import { type CommandResult, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
-import {
-	analysisFailure,
-	boundRootOrInput,
-	collectRefs,
-	coreScope,
-	resolveBoundScope,
-} from '../node-scope.js';
+import { analysisFailure, collectRefs, coreScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
-
-export { compareIssues, issueKey } from '@lushly-dev/violet-core/analysis';
 
 /**
  * Input schema for violet-analyze-snapshot command

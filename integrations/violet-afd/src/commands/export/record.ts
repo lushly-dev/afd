@@ -1,6 +1,14 @@
 import {
+	type ResolvedBoundScope,
+	boundRootOrInput,
+	redactNodeForScope,
+	sanitizeResolutionError,
+} from '@lushly-dev/violet-core/analysis';
+import {
 	InheritanceResolutionError,
 	type ResolutionCache,
+	byCodePoint,
+	fileNames,
 	resolveNodeTokenMap,
 	withResolutionCache,
 } from '@lushly-dev/violet-core/engine';
@@ -9,18 +17,9 @@ import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { parseValue, scopedSourceFields } from '../node/operations.js';
 import { selectSubtree } from '../node/scope.js';
-import {
-	type ResolvedBoundScope,
-	boundRootOrInput,
-	collectRefs,
-	nodeNotFoundForScope,
-	redactNodeForScope,
-	resolveBoundScope,
-	sanitizeResolutionError,
-} from '../node-scope.js';
+import { collectRefs, nodeNotFoundForScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
-import { byCodePoint, fileNames } from './tree.js';
 
 /** The suffix of every record file, so a record never reads as token files violet-import-tree takes */
 export const RECORD_FILE_SUFFIX = '.record.json';

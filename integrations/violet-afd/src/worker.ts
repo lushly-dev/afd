@@ -5,6 +5,21 @@
  * only the command/runtime pieces they actually use.
  */
 
+// The bound-scope rules and the root scope this entry point offered through the command modules
+// before #1781 step 4, kept here so ./worker keeps its contents
+export {
+	BOUND_NODE_ID_SEPARATOR,
+	type ResolvedBoundScope,
+	boundNodeIdPrefix,
+	boundRootOrInput,
+	formatPathForScope,
+	isVisibleSource,
+	isWebhookInScope,
+	redactNodeForScope,
+	sanitizeResolutionError,
+} from '@lushly-dev/violet-core/analysis';
+export { ROOT_SCOPE } from '@lushly-dev/violet-core/keys';
+export type { Database } from '@lushly-dev/violet-core/worker';
 export * from '@lushly-dev/violet-core/worker';
 export {
 	type KeyListPage,
@@ -26,7 +41,7 @@ export {
 	legacyCommandName,
 } from './commands/legacy-names.js';
 export * from './commands/node-scope.js';
-export type { CommandContext, Database } from './commands/registry.js';
+export type { CommandContext } from './commands/registry.js';
 export { VIOLET_EXPOSE, VIOLET_HOST_EXPOSE, registry } from './commands/registry.js';
 
 import { initializeExport } from '@lushly-dev/violet-core/engine';

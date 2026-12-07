@@ -1,3 +1,4 @@
+import { daysBetween } from '@lushly-dev/violet-core/analysis';
 import { createMemoryDatabase } from '@lushly-dev/violet-core/engine';
 import type { AuditEvent } from '@lushly-dev/violet-core/types';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -6,7 +7,7 @@ import { nodeCreateCommand } from '../node/create.js';
 import type { CommandContext } from '../registry.js';
 import { tokenAddCommand } from '../token/add.js';
 import { tokenOverrideCommand } from '../token/override.js';
-import { analyzeTrendsCommand, daysBetween } from './trends.js';
+import { analyzeTrendsCommand } from './trends.js';
 
 const DAY = '2026-10-';
 

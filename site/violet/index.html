@@ -305,7 +305,8 @@
 						</div>
 						<figure class="command-source" id="code-commands" role="tabpanel" aria-labelledby="tab-commands">
 							<figcaption><span>@lushly-dev/violet-afd</span><span>In your process</span></figcaption>
-							<pre tabindex="0"><code data-code>import { createMemoryDatabase, initializeCore, registry } from '@lushly-dev/violet-afd';
+							<pre tabindex="0"><code data-code>import { initializeCore, registry } from '@lushly-dev/violet-afd';
+import { createMemoryDatabase } from '@lushly-dev/violet-core';
 
 initializeCore();
 const context = { db: createMemoryDatabase(), actor: 'build' };

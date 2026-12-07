@@ -15,15 +15,6 @@
  * recorded and never fail the write itself.
  */
 
-import {
-	ALLOW_PRIVATE_ENV,
-	DEV_LOOPBACK_HOSTS,
-	SIGNATURE_HEADER,
-	assertWebhookUrlSafe,
-	describeWebhookError,
-	postPinnedWebhook,
-	sign,
-} from '@lushly-dev/violet-afd';
 import type {
 	AuditEvent,
 	DeliveryUpdate,
@@ -33,6 +24,15 @@ import type {
 	WebhookEventData,
 	WebhookEventType,
 } from '@lushly-dev/violet-core/types';
+import {
+	ALLOW_PRIVATE_ENV,
+	DEV_LOOPBACK_HOSTS,
+	SIGNATURE_HEADER,
+	assertWebhookUrlSafe,
+	describeWebhookError,
+	postPinnedWebhook,
+	sign,
+} from '@lushly-dev/violet-core/webhooks';
 import { type Database, resolveTokens } from '@lushly-dev/violet-core/worker';
 import { isDevelopmentEnvironment } from './env.js';
 import type { Bindings } from './types.js';

@@ -12,7 +12,12 @@ import { writeFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 
 const AFD = new URL('../../../../../../integrations/violet-afd/dist/index.js', import.meta.url);
-const { createMemoryDatabase, initializeCore, registry } = await import(AFD.href);
+const CORE = new URL(
+	'../../../../../../foundations/violet/packages/core/dist/index.js',
+	import.meta.url
+);
+const { initializeCore, registry } = await import(AFD.href);
+const { createMemoryDatabase } = await import(CORE.href);
 initializeCore();
 
 // ---------------------------------------------------------------- invented ideas

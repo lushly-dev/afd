@@ -1,15 +1,13 @@
+import {
+	type ResolvedBoundScope,
+	isVisibleSource,
+	sanitizeResolutionError,
+} from '@lushly-dev/violet-core/analysis';
 import { InheritanceResolutionError, resolveInheritance } from '@lushly-dev/violet-core/engine';
 import type { ResolvedToken } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
-import {
-	type ResolvedBoundScope,
-	collectRefs,
-	isVisibleSource,
-	resolveBoundScope,
-	sanitizeResolutionError,
-	scopedSuggestion,
-} from '../node-scope.js';
+import { collectRefs, resolveBoundScope, scopedSuggestion } from '../node-scope.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 

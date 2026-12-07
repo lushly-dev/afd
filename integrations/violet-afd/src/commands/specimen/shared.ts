@@ -1,6 +1,6 @@
+import type { Database } from '@lushly-dev/violet-core';
 import type { Node, OperationRecord } from '@lushly-dev/violet-core/types';
 import { selectSubtree } from '../node/scope.js';
-import type { Database } from '../registry.js';
 import { collectDefinitions } from '../token/definitions.js';
 import { SPECIMEN_INTERFACE_COMPONENTS } from './model.js';
 

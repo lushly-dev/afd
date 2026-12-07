@@ -1,3 +1,9 @@
+import {
+	type MatrixCell,
+	MatrixCellSchema,
+	type MatrixNode,
+	type MatrixRow,
+} from '@lushly-dev/violet-core/analysis';
 import type { Node } from '@lushly-dev/violet-core/types';
 import { TokenCategorySchema } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
@@ -5,13 +11,7 @@ import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { collectRefs } from '../node-scope.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
-import {
-	type MatrixCell,
-	MatrixCellSchema,
-	type MatrixNode,
-	type MatrixRow,
-	computeTokenMatrix,
-} from './matrix.js';
+import { computeTokenMatrix } from './matrix.js';
 
 /** Fewest and most nodes one comparison takes */
 export const MIN_COMPARE_NODES = 2;

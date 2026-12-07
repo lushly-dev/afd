@@ -3,31 +3,16 @@ import {
 	ChangeImpactInputSchema as InputSchema,
 	type ChangeImpactReport as Output,
 	ChangeImpactReportSchema as OutputSchema,
+	type ResolvedBoundScope,
 	analyzeChangeImpact,
 	describeImpactSummary,
 } from '@lushly-dev/violet-core/analysis';
 import { type CommandResult, failure, success } from '../../types/command-result.js';
 import { mutationStamp } from '../context-sources.js';
-import {
-	type ResolvedBoundScope,
-	analysisFailure,
-	collectRefs,
-	coreScope,
-	resolveBoundScope,
-} from '../node-scope.js';
+import { analysisFailure, collectRefs, coreScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { tokenChangeFailure } from '../token/change-failure.js';
-
-export {
-	type ImpactChange,
-	ImpactChangeSchema,
-	type ImpactEffect,
-	ImpactEffectSchema,
-	type ImpactVia,
-	ImpactViaSchema,
-	MAX_IMPACT_CHANGES,
-} from '@lushly-dev/violet-core/analysis';
 
 /**
  * A change the preview could not stage, answered as its token change command would answer, with

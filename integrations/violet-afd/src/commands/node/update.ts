@@ -1,15 +1,14 @@
+import {
+	formatPathForScope,
+	isVisibleSource,
+	redactNodeForScope,
+} from '@lushly-dev/violet-core/analysis';
 import { findDependencyPath } from '@lushly-dev/violet-core/engine';
 import { NodeSchema, UpdateNodeInputSchema } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
-import {
-	collectRefs,
-	formatPathForScope,
-	isVisibleSource,
-	redactNodeForScope,
-	resolveBoundScope,
-} from '../node-scope.js';
+import { collectRefs, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { checkDeprecationPlan } from './deprecation.js';

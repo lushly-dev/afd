@@ -1,7 +1,8 @@
+import { isWebhookInScope } from '@lushly-dev/violet-core/analysis';
 import { z } from 'zod';
 import { failure, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
-import { isWebhookInScope, resolveBoundScope } from '../node-scope.js';
+import { resolveBoundScope } from '../node-scope.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { redactWebhook } from './redact.js';

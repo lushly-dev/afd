@@ -1,4 +1,8 @@
-import { parseAuditTime } from '@lushly-dev/violet-core/analysis';
+import {
+	type ResolvedBoundScope,
+	isVisibleSource,
+	parseAuditTime,
+} from '@lushly-dev/violet-core/analysis';
 import {
 	type AuditDayCount,
 	type AuditEvent,
@@ -8,19 +12,12 @@ import {
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { contextMillis } from '../context-sources.js';
-import {
-	type ResolvedBoundScope,
-	collectRefs,
-	isVisibleSource,
-	resolveBoundScope,
-} from '../node-scope.js';
+import { collectRefs, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
 /** Largest page `violet-audit-list` returns; page through longer histories with `offset` */
 export const MAX_AUDIT_PAGE = 500;
-
-export { parseAuditTime };
 
 /**
  * Credential lifecycle events are not node events; exclude them from node-filtered queries before

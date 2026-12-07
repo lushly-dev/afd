@@ -1,19 +1,14 @@
 import {
 	TokenTreeExportInputSchema,
 	TokenTreeExportSchema,
-	byCodePoint,
 	describeTokenTreeExport,
 	exportTokenTree,
-	fileNames,
 } from '@lushly-dev/violet-core/engine';
 import type { z } from 'zod';
 import { success } from '../../types/command-result.js';
 import { analysisFailure, collectRefs, coreScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
-
-/** Code-point order and file names for node ids, shared with violet-export-record; violet-core's */
-export { byCodePoint, fileNames };
 
 const InputSchema = TokenTreeExportInputSchema;
 const OutputSchema = TokenTreeExportSchema;

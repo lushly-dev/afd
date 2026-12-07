@@ -9,13 +9,8 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {
-	type CommandContext,
-	buildOpenApiSpec,
-	createMemoryDatabase,
-	initializeCore,
-	registry,
-} from '@lushly-dev/violet-afd';
+import { type CommandContext, initializeCore, registry } from '@lushly-dev/violet-afd';
+import { buildOpenApiSpec, createMemoryDatabase } from '@lushly-dev/violet-core';
 import { generateTools } from '@lushly-dev/violet-server';
 import chalk from 'chalk';
 import type { Command } from 'commander';

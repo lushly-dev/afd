@@ -14,7 +14,6 @@ export * from './resolve.js';
 export * from './lineage.js';
 export * from './matrix.js';
 export * from './compare.js';
-export { ResolutionCache, withResolutionCache } from '@lushly-dev/violet-core/engine';
 export * from './catalog.js';
 export * from './definitions.js';
 

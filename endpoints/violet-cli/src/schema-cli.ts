@@ -11,11 +11,10 @@ import {
 	type CommandContext,
 	type CommandRegistry,
 	type CommandResult,
-	type Database,
 	type JsonSchema,
-	createMemoryDatabase,
 	legacyCommandName,
 } from '@lushly-dev/violet-afd';
+import { type Database, createMemoryDatabase } from '@lushly-dev/violet-core';
 import type { Command } from 'commander';
 
 export interface GlobalCliOptions {

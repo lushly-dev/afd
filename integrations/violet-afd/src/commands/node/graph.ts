@@ -1,23 +1,22 @@
+import {
+	MatrixCellSchema,
+	boundRootOrInput,
+	isVisibleSource,
+	operationTarget,
+} from '@lushly-dev/violet-core/analysis';
 import { withResolutionCache } from '@lushly-dev/violet-core/engine';
 import type { Node, OperationRecord, OperationType } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
-import {
-	boundRootOrInput,
-	collectRefs,
-	isVisibleSource,
-	nodeNotFoundForScope,
-	resolveBoundScope,
-} from '../node-scope.js';
+import { collectRefs, nodeNotFoundForScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import {
 	type TokenDefinitionSite,
 	collectDefinitions,
 	definitionOrder,
-	operationTarget,
 } from '../token/definitions.js';
-import { MatrixCellSchema, countTokenMatrix } from '../token/matrix.js';
+import { countTokenMatrix } from '../token/matrix.js';
 import { GraphOperationSchema, toGraphOperations } from './operations.js';
 import { selectSubtree } from './scope.js';
 

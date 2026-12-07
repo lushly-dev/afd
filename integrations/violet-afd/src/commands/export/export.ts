@@ -1,3 +1,4 @@
+import { sanitizeResolutionError } from '@lushly-dev/violet-core/analysis';
 import { UnsafeCssValueError, checkCssToken } from '@lushly-dev/violet-core/css';
 import {
 	InheritanceResolutionError,
@@ -8,7 +9,7 @@ import {
 import type { ResolvedToken } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
-import { collectRefs, resolveBoundScope, sanitizeResolutionError } from '../node-scope.js';
+import { collectRefs, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 

@@ -2,9 +2,10 @@
  * The failure a token change command answers with when violet-core refuses the change. Shared by
  * the four token change commands and violet-change-impact, which stages the same changes.
  */
+import type { ResolvedBoundScope } from '@lushly-dev/violet-core/analysis';
 import { TokenDomainError } from '@lushly-dev/violet-core/engine';
 import { type CommandResult, ErrorCodes } from '../../types/command-result.js';
-import { type ResolvedBoundScope, analysisFailure, scopedSuggestion } from '../node-scope.js';
+import { analysisFailure, scopedSuggestion } from '../node-scope.js';
 import type { CommandContext } from '../registry.js';
 
 /** What override and subtract suggest for a missing token when the caller cannot list tokens */

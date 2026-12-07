@@ -1,3 +1,4 @@
+import { operationTarget } from '@lushly-dev/violet-core/analysis';
 import type { OperationRecord } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
@@ -5,7 +6,6 @@ import { contextId, contextNow } from '../context-sources.js';
 import { collectRefs, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
-import { operationTarget } from './definitions.js';
 
 /**
  * Input schema for violet-token-remove command: one operation by id, or every one

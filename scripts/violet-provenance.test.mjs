@@ -221,5 +221,7 @@ test('upstream Git object ids match the bytes of every file imported unchanged',
 		);
 		checked++;
 	}
-	assert(checked > 50, `only ${checked} unchanged upstream files`);
+	// A floor against a loop that checks almost nothing. It falls as integration files are
+	// adapted: 51 until #1781 step 4 adapted two moved-unchanged command indexes.
+	assert(checked >= 49, `only ${checked} unchanged upstream files`);
 });

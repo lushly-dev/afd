@@ -1,14 +1,13 @@
 import { createMemoryDatabase } from '@lushly-dev/violet-core';
-import { describe, expect, it } from 'vitest';
-import type { CommandContext } from '../registry.js';
+import { API_KEY_SCOPES } from '@lushly-dev/violet-core/keys';
 import {
-	API_KEY_SCOPES,
-	apiKeysCheckCommand,
-	apiKeysCreateCommand,
 	checkApiKeySeeds,
 	hashApiKeyToken,
 	selectApiKeySeeds,
-} from './index.js';
+} from '@lushly-dev/violet-core/keys/seeds';
+import { describe, expect, it } from 'vitest';
+import type { CommandContext } from '../registry.js';
+import { apiKeysCheckCommand, apiKeysCreateCommand } from './index.js';
 
 const context: CommandContext = { db: createMemoryDatabase(), actor: 'test', traceId: 'test' };
 

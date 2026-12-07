@@ -1,9 +1,7 @@
 import {
 	ConstraintSetInputSchema,
 	describeConstraintSet,
-	findDuplicateConstraintIds,
 	setConstraints,
-	validateConstraintSemantics,
 } from '@lushly-dev/violet-core/engine';
 import { z } from 'zod';
 import { type CommandResult, success } from '../../types/command-result.js';
@@ -11,9 +9,6 @@ import { mutationStamp } from '../context-sources.js';
 import { analysisFailure, collectRefs, coreScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
-
-/** The constraint-list checks, kept on this module's exports; the work is violet-core's */
-export { findDuplicateConstraintIds, validateConstraintSemantics };
 
 // =============================================================================
 // Input/Output Schemas

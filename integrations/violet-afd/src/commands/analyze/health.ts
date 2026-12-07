@@ -11,13 +11,6 @@ import { analysisFailure, collectRefs, coreScope, resolveBoundScope } from '../n
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
-export {
-	type HealthDeprecation,
-	type HealthFlag,
-	type HealthNode,
-	compareTokenMaps,
-} from '@lushly-dev/violet-core/analysis';
-
 /**
  * violet-analyze-health command
  *

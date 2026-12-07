@@ -14,8 +14,6 @@ import { registry } from '../registry.js';
 import { apiKeysCheckCommand } from './check.js';
 import { apiKeysCreateCommand } from './create.js';
 
-export * from './keys.js';
-export * from './store.js';
 export { StoredKeySchema } from './key-shared.js';
 export { apiKeysCreateCommand } from './create.js';
 export { apiKeysCheckCommand } from './check.js';

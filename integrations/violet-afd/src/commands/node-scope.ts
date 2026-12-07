@@ -15,33 +15,15 @@
 
 import {
 	type AnalysisScope,
-	BOUND_NODE_ID_SEPARATOR,
 	NodeNotFoundError,
 	type ResolvedBoundScope,
 	assertInBoundNamespace,
-	boundNodeIdPrefix,
-	boundRootOrInput,
-	formatPathForScope,
-	isVisibleSource,
-	isWebhookInScope,
-	redactNodeForScope,
 	resolveBoundSubtree,
-	sanitizeResolutionError,
 } from '@lushly-dev/violet-core/analysis';
 import { TokenDomainError } from '@lushly-dev/violet-core/engine';
 import { type CommandResult, ErrorCodes, failure } from '../types/command-result.js';
 import { type CallScope, scopesAllow } from './call-scope.js';
 import type { CommandContext } from './registry.js';
-
-export type { ResolvedBoundScope };
-export {
-	boundRootOrInput,
-	formatPathForScope,
-	isVisibleSource,
-	isWebhookInScope,
-	redactNodeForScope,
-	sanitizeResolutionError,
-};
 
 /**
  * How a command declares its node-scope enforcement for bound keys.
@@ -129,9 +111,6 @@ export function analysisFailure(
 	}
 	throw error;
 }
-
-/** The separator and prefix of the node ids a bound key creates (#3858); the work is violet-core's */
-export { BOUND_NODE_ID_SEPARATOR, boundNodeIdPrefix };
 
 /**
  * Refuses a new node id outside a bound key's namespace, or returns null when it is inside, as

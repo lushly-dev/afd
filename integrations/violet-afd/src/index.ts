@@ -3,24 +3,16 @@
  *
  * Token management engine with hierarchical inheritance.
  *
- * AFD command bindings for the native @lushly-dev/violet-core foundation. This root keeps the
- * pre-split @lushly-dev/violet-core root contract: native exports plus commands and results.
+ * AFD command bindings for the native @lushly-dev/violet-core foundation: the commands, their
+ * registry and results. Violet's data contracts, stores and domain functions come from
+ * @lushly-dev/violet-core itself; this root no longer re-exports them (#1781).
  */
 
-// Native foundation (types, storage, export, OpenAPI document, CSS validators)
-export * from '@lushly-dev/violet-core';
-
-// The Neon store, which the pre-split root exported
-export * from '@lushly-dev/violet-core/neon';
-
-// Types, including AFD CommandResult
-export * from './types/index.js';
+// AFD result types and helpers; violet-core's data contracts come from @lushly-dev/violet-core
+export * from './types/command-result.js';
 
 // Commands
 export * from './commands/index.js';
-
-// Webhooks (signing, URL policy, dispatcher)
-export * from './webhooks/index.js';
 
 // Demo data builders
 export * from './demo/index.js';

@@ -11,8 +11,6 @@ import { analysisFailure, collectRefs, coreScope, resolveBoundScope } from '../n
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
-export { MAX_TREND_DAYS, type TrendDay, daysBetween } from '@lushly-dev/violet-core/analysis';
-
 /**
  * violet-analyze-trends command
  *

@@ -1,4 +1,5 @@
-import { type SeedIssue, isApiKeyExpired, selectApiKeySeeds } from '@lushly-dev/violet-afd';
+import { isApiKeyExpired } from '@lushly-dev/violet-core/keys';
+import { type SeedIssue, selectApiKeySeeds } from '@lushly-dev/violet-core/keys/seeds';
 import { hashApiKey, normalizeApiKeyData } from './api-keys.js';
 import type { ApiKeyData, ApiKeySeed, ApiKeyStore, Bindings } from './types.js';
 

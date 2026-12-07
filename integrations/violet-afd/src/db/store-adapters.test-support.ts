@@ -1,3 +1,4 @@
+import type { Database } from '@lushly-dev/violet-core';
 import {
 	type PostgresClient,
 	PostgresDatabase,
@@ -27,7 +28,6 @@ import { NeonPostgresClient } from '@lushly-dev/violet-core/neon';
  */
 import { nanoid } from 'nanoid';
 import pg from 'pg';
-import type { Database } from '../commands/registry.js';
 
 export const postgresUrl = process.env.VIOLET_TEST_POSTGRES_URL;
 const neonUrl = process.env.VIOLET_NEON_DATABASE_URL;
