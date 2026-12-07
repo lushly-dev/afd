@@ -39,6 +39,7 @@ import {
 	commandFolders,
 	commandPaths,
 	commandResult,
+	executeProofSession,
 	LEFT,
 	loadFailure,
 	missingObjects,
@@ -49,9 +50,13 @@ import {
 	proofStateDir,
 	prove,
 	pytestErrors,
+	pythonSetupSteps,
 	ranNoTest,
 	readProofs,
 	repositoryOf,
+	runnerNotStarted,
+	runsPytest,
+	runsPythonTool,
 	rustCases,
 	rustOwn,
 	slashed,
@@ -1247,6 +1252,232 @@ describe("telling a finding's failures apart", () => {
 		);
 	});
 
+	// #4300: runner startup failures, pytest exit 4/5 and unmatched -k/-t filters are failed-otherwise.
+	it('reads runner startup failures and pytest exit 4/5 as failed-otherwise (#4300)', () => {
+		const empty = { reasons: [], tests: [] };
+		const startupLogs = [
+			'error: Failed to spawn: pytest\r\n  cause: program not found\r\n',
+			'error: Failed to spawn: `pytest`\n  Caused by: No such file or directory (os error 2)\n',
+			'Error: ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL\n  × Command "vitest" not found\n',
+			'ERROR: usage: pytest [options] [file_or_dir]\npytest: error: unrecognized arguments: --bogus\n',
+			'ERROR: file or directory not found: tests/missing.py\n',
+			'CACError: Unknown option `--bogus`\n',
+		];
+		for (const log of startupLogs) {
+			assert.equal(runnerNotStarted(log), true, log);
+			const proof = commandResult({ code: 2 }, empty, `$ cd python && uv run pytest\n${log}`);
+			assert.equal(proof.result, 'failed-otherwise', log);
+			assert.match(proof.why, /could not start its test runner/);
+		}
+		// A real failing test that quotes a spawn error stays failed-as-expected.
+		assert.equal(
+			commandResult(
+				{ code: 1 },
+				{ reasons: [], tests: ['tests/test_cli.py::test_spawn_error'] },
+				'FAILED tests/test_cli.py::test_spawn_error - AssertionError: expected\nerror: Failed to spawn: pytest\n'
+			).result,
+			'failed-as-expected'
+		);
+		// Silent pytest -qq exit 4 (usage) and exit 5 (no tests collected) are failed-otherwise.
+		assert.equal(
+			commandResult({ code: 4 }, empty, '$ cd python && uv run pytest -qq --bogus\n').result,
+			'failed-otherwise'
+		);
+		const exit5 = commandResult(
+			{ code: 5 },
+			empty,
+			'$ cd python && uv run --all-extras pytest -qq -k nope\n'
+		);
+		assert.equal(exit5.result, 'failed-otherwise');
+		assert.match(exit5.why, /ran no test/);
+		// Exit 4 or 5 from non-pytest commands (e.g. findings.mjs prove itself) is still a catch.
+		assert.equal(
+			commandResult({ code: 4 }, empty, '$ node scripts/findings.mjs prove\nnot proven\n').result,
+			'failed-as-expected'
+		);
+		assert.equal(
+			commandResult(
+				{ code: 5 },
+				empty,
+				'$ uv run --project pytest node -e "process.exit(5)"\nfailed\n'
+			).result,
+			'failed-as-expected'
+		);
+		// Runner detection helpers.
+		assert.equal(runsPytest('cd python && uv run pytest -q tests/test_a.py'), true);
+		assert.equal(runsPytest('FOO=1 .venv/Scripts/pytest.exe -qq'), true);
+		assert.equal(runsPytest('uv run --frozen -- pytest -q'), true);
+		assert.equal(runsPytest('python3 -m pytest -q'), true);
+		assert.equal(runsPytest('uv run --project python python -m pytest'), true);
+		assert.equal(runsPytest('node -e "console.log(\'pytest\')"'), false);
+		assert.equal(runsPytest('pnpm exec vitest run src/pytest.test.ts'), false);
+		assert.equal(runsPytest('uv run --project pytest node -e "process.exit(5)"'), false);
+		assert.equal(runsPythonTool('cd python && uv run python scripts/check.py'), true);
+		assert.equal(runsPythonTool('cd python && node scripts/check.mjs'), false);
+	});
+
+	it('reads unmatched -k/-t filters and all-skipped summaries as ranNoTest (#4300)', () => {
+		const empty = { reasons: [], tests: [] };
+		const noTestLogs = [
+			// Vitest -t matching nothing or Windows single-quoted -t 'a b' (exits 0)
+			' Test Files  1 skipped (1)\r\n      Tests  18 skipped (18)\r\n',
+			' \x1b[2m     Tests \x1b[22m \x1b[2m18 skipped\x1b[22m\x1b[90m (18)\x1b[39m\n',
+			'      Tests  17 skipped | 1 todo (18)\n',
+			'      Tests  2 todo (2)\n',
+			// Pytest -k matching nothing (verbose, -q, with warnings, long duration, --no-summary)
+			'=========================== 26 deselected in 1.78s ============================\n',
+			'26 deselected in 0.69s\r\n',
+			'26 deselected, 2 warnings in 65.12s (0:01:05)\n',
+			'=== 2 skipped, 10 deselected, 1 warning in 0.05s ===\n',
+			'collected 26 items / 26 deselected / 0 selected\n',
+			// Jest all-skipped or 0 total
+			'Tests:       18 skipped, 18 total\n',
+			'Tests:       0 total\n',
+			// node:test all-skipped
+			'ℹ tests 3\nℹ suites 0\nℹ pass 0\nℹ fail 0\nℹ skipped 3\nℹ todo 0\n',
+			// pnpm -F matching no workspace project
+			'Scope: 0 of 70 workspace projects\nNo projects matched the filters in "/repo"\n',
+			// cargo test with every binary running 0 passed and 0 failed
+			'running 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 25 filtered out; finished in 0.00s\nrunning 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n',
+		];
+		for (const log of noTestLogs) {
+			assert.equal(ranNoTest(log), true, log);
+			assert.equal(commandResult({ code: 1 }, empty, log).result, 'failed-otherwise', log);
+		}
+		// Partial skips / partial deselections / multi-binary cargo with a passing binary ran real tests.
+		const realTestLogs = [
+			'      Tests  1 passed | 17 skipped (18)\n',
+			'      Tests  1 failed | 17 skipped (18)\n',
+			'=== 1 passed, 25 deselected in 0.12s ===\n',
+			'1 failed, 25 deselected in 0.12s\n',
+			'=== 1 warning in 0.01s ===\n',
+			'Tests:       1 passed, 17 skipped, 18 total\n',
+			'ℹ tests 3\nℹ pass 1\nℹ fail 0\nℹ skipped 2\n',
+			'test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out;\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out;\n',
+			'AssertionError: expected "26 deselected in 0.69s" in output\n',
+		];
+		for (const log of realTestLogs) assert.equal(ranNoTest(log), false, log);
+	});
+
+	it('reads uv --project/--directory in commandFolders and plans Python setup steps (#4300)', () => {
+		assert.deepEqual(commandFolders('uv run --project python pytest -q'), {
+			dirs: ['python'],
+			packages: [],
+		});
+		assert.deepEqual(commandFolders('uv run --directory endpoints/botcore pytest -q'), {
+			dirs: ['endpoints/botcore'],
+			packages: [],
+		});
+		// Vitest's --project names a workspace project, not a folder.
+		assert.deepEqual(commandFolders('pnpm exec vitest run --project unit src/a.test.ts'), {
+			dirs: [],
+			packages: [],
+		});
+		const dir = mkdtempSync(join(tmpdir(), 'afd-py-setup-'));
+		temporary.push(dir);
+		mkdirSync(join(dir, 'python'), { recursive: true });
+		mkdirSync(join(dir, '.github/workflows'), { recursive: true });
+		writeFileSync(join(dir, 'python/uv.lock'), '');
+		writeFileSync(join(dir, '.github/workflows/python.yml'), '');
+		const suites = [
+			{
+				workflow: 'python.yml',
+				steps: [{ cwd: 'python', run: 'uv sync --frozen --all-extras' }],
+			},
+		];
+		assert.deepEqual(pythonSetupSteps('cd python && uv run pytest -q tests/a.py', dir, suites), [
+			{
+				label: 'uv sync --frozen --all-extras',
+				kind: 'setup',
+				shell: 'uv sync --frozen --all-extras',
+				cwd: 'python',
+			},
+		]);
+		assert.deepEqual(pythonSetupSteps('uv run --project python pytest -q', dir, suites), [
+			{
+				label: 'uv sync --frozen --all-extras',
+				kind: 'setup',
+				shell: 'uv sync --frozen --all-extras',
+				cwd: 'python',
+			},
+		]);
+		assert.deepEqual(
+			pythonSetupSteps('cd python && uv sync --frozen --all-extras && uv run pytest', dir, suites),
+			[]
+		);
+		assert.deepEqual(pythonSetupSteps('cd python && uv run --no-project pytest', dir, suites), []);
+		assert.deepEqual(pythonSetupSteps('cd python && node scripts/check.mjs', dir, suites), []);
+	});
+
+	it('recognizes uv run boolean -m/--script, valued -w/--no-extra and embedded quotes in runsPytest (#4300)', () => {
+		assert.equal(runsPytest('uv run -w foo pytest -qq'), true);
+		assert.equal(runsPytest('uv run -m --frozen pytest -qq'), true);
+		assert.equal(runsPytest('uv run --module --frozen pytest -qq'), true);
+		assert.equal(runsPytest('uv run --no-extra dev pytest -qq'), true);
+		assert.equal(runsPytest('uv run --with="a, b" pytest -qq'), true);
+		assert.equal(runsPytest('FOO="a b" uv run pytest -qq'), true);
+		assert.equal(runsPytest('uv run -s --frozen pytest -qq'), true);
+		assert.equal(runsPytest('uv run --script --frozen pytest -qq'), true);
+		// Unclosed quotes and repeated escaped quotes must tokenize in linear time (no ReDoS).
+		assert.equal(runsPytest(`uv run "${'\\!'.repeat(200)}`), false);
+		assert.equal(runsPytest(`uv run ${'\\"'.repeat(2000)}`), false);
+		assert.equal(ranNoTest(`${'\n'.repeat(1000)}X`), false);
+		assert.equal(ranNoTest(`1 skipped in 0.1s${' '.repeat(2000)}X`), false);
+		assert.equal(runnerNotStarted(`${'\n'.repeat(1000)}X`), false);
+	});
+
+	it('does not match runnerNotStarted or ranNoTest patterns across line breaks (#4300)', () => {
+		assert.equal(runnerNotStarted('ERROR:\nusage: pytest\n'), false);
+		assert.equal(runnerNotStarted('error:\nFailed to spawn: pytest\n'), false);
+		assert.equal(ranNoTest('Tests\n18 skipped (18)\n'), false);
+		assert.equal(ranNoTest('Tests:\n0 total\n'), false);
+	});
+
+	it('strips quotes from --flag="value" arguments in commandFolders (#4300)', () => {
+		assert.deepEqual(commandFolders('uv run --project="python" pytest -q'), {
+			dirs: ['python'],
+			packages: [],
+		});
+		assert.deepEqual(commandFolders("uv run --directory='endpoints/botcore' pytest -q"), {
+			dirs: ['endpoints/botcore'],
+			packages: [],
+		});
+		assert.deepEqual(commandFolders('pnpm --dir="packages/core" test'), {
+			dirs: ['packages/core'],
+			packages: [],
+		});
+	});
+
+	it('recognizes python -m pytest usage and error prefixes in runnerNotStarted (#4300)', () => {
+		const logs = [
+			'ERROR: usage: python -m pytest [options] [file_or_dir]\n',
+			'python -m pytest: error: unrecognized arguments: --bogus\n',
+			'ERROR: usage: python3.12 -m pytest [options]\n',
+			'py -3 -m pytest: error: unrecognized arguments: --bogus\n',
+		];
+		for (const log of logs) {
+			assert.equal(runnerNotStarted(log), true, log);
+			assert.equal(
+				commandResult({ code: 4 }, { reasons: [], tests: [] }, log).result,
+				'failed-otherwise',
+				log
+			);
+		}
+	});
+
+	it('does not misread a crashing cargo binary or cancelled node:test run as ranNoTest (#4300)', () => {
+		const crashLog =
+			'running 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s\nrunning 1 test\nfatal runtime error: stack overflow\n';
+		assert.equal(ranNoTest(crashLog), false);
+		assert.equal(
+			commandResult({ code: 101 }, { reasons: [], tests: [] }, crashLog).result,
+			'failed-as-expected'
+		);
+		const cancelledNodeLog =
+			'ℹ tests 2\nℹ suites 0\nℹ pass 0\nℹ fail 0\nℹ cancelled 1\nℹ skipped 1\nℹ todo 0\n';
+		assert.equal(ranNoTest(cancelledNodeLog), false);
+	});
+
 	it('spawns Windows .cmd shims through cmd.exe and stops Windows process trees with taskkill', () => {
 		const install = {
 			file: 'pnpm',
@@ -1521,6 +1752,7 @@ async function proveIn(fx, argv, options = {}) {
 		proofRoot: join(fx.root, '..', `${basename(fx.root)}-proofs`),
 		err: () => {},
 		sleep: options.sleep,
+		...(options.env ? { env: options.env } : {}),
 	});
 	temporary.push(join(fx.root, '..', `${basename(fx.root)}-proofs`));
 	const record = proofRecordPath(state, 'fixture/repo');
@@ -2267,6 +2499,318 @@ describe('prove', () => {
 		const { lines } = await proveIn(fx, []);
 		assert.equal(lines[0].items[0].result, 'failed-otherwise', lines[0].items[0].why);
 		assert.match(lines[0].items[0].why, /ran no test/);
+	});
+
+	// #4300: unmatched -t/-k filters and uv spawn failures are failed-otherwise end to end.
+	it('records vitest all-skipped, pytest deselected and uv spawn failure as failed-otherwise (#4300)', async () => {
+		const fx = fixture();
+		reviewed(fx, [
+			{
+				amend: [
+					'--decision',
+					'check-added',
+					'--command',
+					`node -e "console.log(' Test Files  1 skipped (1)\\n      Tests  18 skipped (18)')"`,
+				],
+			},
+			{
+				amend: [
+					'--decision',
+					'check-added',
+					'--command',
+					`node -e "console.error('error: Failed to ' + 'spawn: pytest\\n  cause: program not found'); process.exit(2)"`,
+				],
+			},
+			{
+				amend: [
+					'--decision',
+					'check-added',
+					'--command',
+					`node -e "console.log('26 deselected in 0.69s'); process.exit(5)"`,
+				],
+			},
+		]);
+		const { result, lines } = await proveIn(fx, []);
+		assert.equal(result.code, NOT_PROVEN, result.out);
+		const items = Object.fromEntries(
+			lines.flatMap((line) => line.items).map((item) => [item.finding, item])
+		);
+		assert.equal(items['1'].result, 'failed-otherwise', items['1'].why ?? '');
+		assert.match(items['1'].why, /ran no test/);
+		assert.equal(items['2'].result, 'failed-otherwise', items['2'].why ?? '');
+		assert.match(items['2'].why, /could not start its test runner/);
+		assert.equal(items['3'].result, 'failed-otherwise', items['3'].why ?? '');
+		assert.match(items['3'].why, /ran no test/);
+	});
+
+	it('runs a locked Python suite setup step once per proof worktree for --command (#4300)', async () => {
+		const fx = fixture();
+		mkdirSync(join(fx.root, 'py'), { recursive: true });
+		mkdirSync(join(fx.root, '.github/workflows'), { recursive: true });
+		mkdirSync(join(fx.root, 'scripts/affected'), { recursive: true });
+		writeFileSync(join(fx.root, 'py/uv.lock'), '');
+		writeFileSync(join(fx.root, '.github/workflows/python.yml'), '');
+		// Stand-in `uv` on PATH: `uv sync ...` writes a marker file (and increments a count);
+		// `uv run pytest ...` succeeds only once the marker exists, exiting 1 as a real failure.
+		const bin = mkdtempSync(join(tmpdir(), 'afd-fake-uv-'));
+		temporary.push(bin);
+		const fakeUvJs = join(bin, 'uv-stub.mjs');
+		writeFileSync(
+			fakeUvJs,
+			`import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+if (args[0] === 'sync') {
+	if (process.env.FAIL_UV_SYNC) process.exit(2);
+	appendFileSync('.synced', '1\\n');
+	writeFileSync('.ready', 'ok');
+	process.exit(0);
+}
+if (args[0] === 'run') {
+	if (!existsSync('.ready')) {
+		console.error('error: Failed to spawn: pytest\\n  cause: program not found');
+		process.exit(2);
+	}
+	console.log('FAILED tests/test_a.py::test_x - assert False');
+	process.exit(1);
+}
+process.exit(1);
+`
+		);
+		if (process.platform === 'win32') {
+			writeFileSync(join(bin, 'uv.cmd'), `@echo off\r\n"${process.execPath}" "${fakeUvJs}" %*\r\n`);
+		} else {
+			writeFileSync(join(bin, 'uv'), `#!/bin/sh\nexec "${process.execPath}" "${fakeUvJs}" "$@"\n`, {
+				mode: 0o755,
+			});
+		}
+		writeFileSync(
+			join(fx.root, 'scripts/affected/suites.generated.mjs'),
+			`export const SUITES = [{ workflow: 'python.yml', steps: [{ cwd: 'py', run: 'uv sync --frozen --all-extras' }] }];\n`
+		);
+		fx.git([
+			'add',
+			'py/uv.lock',
+			'.github/workflows/python.yml',
+			'scripts/affected/suites.generated.mjs',
+		]);
+		fx.git(['commit', '--quiet', '-m', 'add python suite']);
+		reviewed(fx, [
+			{ amend: ['--decision', 'check-added', '--command', 'cd py && uv run pytest -q -k one'] },
+			{ amend: ['--decision', 'check-added', '--command', 'cd py && uv run pytest -q -k two'] },
+		]);
+		const pathSep = process.platform === 'win32' ? ';' : ':';
+		const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === 'path') ?? 'PATH';
+		const env = { ...process.env, [pathKey]: `${bin}${pathSep}${process.env[pathKey] ?? ''}` };
+		const ok = await proveIn(fx, ['--json'], { env });
+		assert.equal(ok.result.code, 0, ok.result.out);
+		assert.deepEqual(ok.lines[0].steps, [
+			'uv sync --frozen --all-extras',
+			'cd py && uv run pytest -q -k one',
+		]);
+		// Second command group in the same worktree reuses the synced Python environment.
+		assert.deepEqual(ok.lines[1].steps, ['cd py && uv run pytest -q -k two']);
+		assert.equal(ok.lines[0].items[0].result, 'failed-as-expected');
+		assert.equal(ok.lines[1].items[0].result, 'failed-as-expected');
+
+		// When uv sync fails, the proof is failed-otherwise ("a setup step failed"), never failed-as-expected.
+		const bad = await proveIn(fx, ['--finding', '1', '--json'], {
+			env: { ...env, FAIL_UV_SYNC: '1' },
+		});
+		assert.equal(bad.result.code, NOT_PROVEN, bad.result.out);
+		const badRun = bad.lines.at(-1);
+		assert.equal(badRun.items[0].result, 'failed-otherwise');
+		assert.match(badRun.items[0].why, /a setup step failed/);
+	});
+
+	it('reuses synced Python env when --with writes only test files under the suite folder (#4300)', async () => {
+		const fx = fixture();
+		mkdirSync(join(fx.root, 'py/tests'), { recursive: true });
+		mkdirSync(join(fx.root, '.github/workflows'), { recursive: true });
+		mkdirSync(join(fx.root, 'scripts/affected'), { recursive: true });
+		writeFileSync(join(fx.root, 'py/uv.lock'), '');
+		writeFileSync(join(fx.root, '.github/workflows/python.yml'), '');
+		const bin = mkdtempSync(join(tmpdir(), 'afd-fake-uv-reuse-'));
+		temporary.push(bin);
+		const fakeUvJs = join(bin, 'uv-stub.mjs');
+		writeFileSync(
+			fakeUvJs,
+			`import { existsSync, writeFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+if (args[0] === 'sync') { writeFileSync('.ready', 'ok'); process.exit(0); }
+if (args[0] === 'run') {
+	if (!existsSync('.ready')) { console.error('error: Failed to spawn: pytest'); process.exit(2); }
+	console.log('FAILED tests/test_a.py::test_x - assert False');
+	process.exit(1);
+}
+process.exit(1);
+`
+		);
+		if (process.platform === 'win32') {
+			writeFileSync(join(bin, 'uv.cmd'), `@echo off\r\n"${process.execPath}" "${fakeUvJs}" %*\r\n`);
+		} else {
+			writeFileSync(join(bin, 'uv'), `#!/bin/sh\nexec "${process.execPath}" "${fakeUvJs}" "$@"\n`, {
+				mode: 0o755,
+			});
+		}
+		writeFileSync(
+			join(fx.root, 'scripts/affected/suites.generated.mjs'),
+			`export const SUITES = [{ workflow: 'python.yml', steps: [{ cwd: 'py', run: 'uv sync --frozen --all-extras' }] }];\n`
+		);
+		fx.git([
+			'add',
+			'py/uv.lock',
+			'.github/workflows/python.yml',
+			'scripts/affected/suites.generated.mjs',
+		]);
+		fx.git(['commit', '--quiet', '-m', 'add python suite']);
+		reviewed(fx, [
+			{
+				amend: [
+					'--decision',
+					'check-added',
+					'--command',
+					'cd py && uv run pytest -q tests/test_extra.py -k one',
+				],
+			},
+			{
+				amend: [
+					'--decision',
+					'check-added',
+					'--command',
+					'cd py && uv run pytest -q tests/test_extra.py -k two',
+				],
+			},
+		]);
+		writeFileSync(join(fx.root, 'py/tests/test_extra.py'), 'def test_x(): assert False\n');
+		const pathSep = process.platform === 'win32' ? ';' : ':';
+		const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === 'path') ?? 'PATH';
+		const env = { ...process.env, [pathKey]: `${bin}${pathSep}${process.env[pathKey] ?? ''}` };
+		const ok = await proveIn(fx, ['--with', 'py/tests/test_extra.py', '--json'], { env });
+		assert.equal(ok.result.code, 0, ok.result.out);
+		assert.deepEqual(ok.lines[0].steps, [
+			'uv sync --frozen --all-extras',
+			'cd py && uv run pytest -q tests/test_extra.py -k one',
+		]);
+		// Test file overlay inside `py/` must not invalidate the synced Python environment.
+		assert.deepEqual(ok.lines[1].steps, ['cd py && uv run pytest -q tests/test_extra.py -k two']);
+	});
+
+	it('invalidates cached Python sync before spawning a failing manifest overlay sync (#4300)', async () => {
+		const fx = fixture();
+		mkdirSync(join(fx.root, 'py'), { recursive: true });
+		mkdirSync(join(fx.root, '.github/workflows'), { recursive: true });
+		mkdirSync(join(fx.root, 'scripts/affected'), { recursive: true });
+		writeFileSync(join(fx.root, 'py/uv.lock'), '');
+		writeFileSync(join(fx.root, 'py/pyproject.toml'), '[project]\nname = "ok"\n');
+		writeFileSync(join(fx.root, '.github/workflows/python.yml'), '');
+		const bin = mkdtempSync(join(tmpdir(), 'afd-fake-uv-inv-'));
+		temporary.push(bin);
+		const fakeUvJs = join(bin, 'uv-stub.mjs');
+		writeFileSync(
+			fakeUvJs,
+			`import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+if (args[0] === 'sync') {
+	if (readFileSync('pyproject.toml', 'utf8').includes('broken')) {
+		rmSync('.ready', { force: true });
+		process.exit(2);
+	}
+	writeFileSync('.ready', 'ok');
+	process.exit(0);
+}
+if (args[0] === 'run') {
+	if (!existsSync('.ready')) { console.error('error: Failed to spawn: pytest'); process.exit(2); }
+	console.log('FAILED tests/test_a.py::test_x - assert False');
+	process.exit(1);
+}
+process.exit(1);
+`
+		);
+		if (process.platform === 'win32') {
+			writeFileSync(join(bin, 'uv.cmd'), `@echo off\r\n"${process.execPath}" "${fakeUvJs}" %*\r\n`);
+		} else {
+			writeFileSync(join(bin, 'uv'), `#!/bin/sh\nexec "${process.execPath}" "${fakeUvJs}" "$@"\n`, {
+				mode: 0o755,
+			});
+		}
+		writeFileSync(
+			join(fx.root, 'scripts/affected/suites.generated.mjs'),
+			`export const SUITES = [{ workflow: 'python.yml', steps: [{ cwd: 'py', run: 'uv sync --frozen --all-extras' }] }];\n`
+		);
+		fx.git([
+			'add',
+			'py/uv.lock',
+			'py/pyproject.toml',
+			'.github/workflows/python.yml',
+			'scripts/affected/suites.generated.mjs',
+		]);
+		fx.git(['commit', '--quiet', '-m', 'add python suite']);
+		const tree = fx.git(['rev-parse', 'HEAD^{tree}']).trim();
+		const brokenToml = Buffer.from('[project]\nname = "broken"\n');
+		const jobs = [
+			{
+				finding: '1',
+				source: 'review',
+				kind: 'command',
+				tests: [],
+				command: 'cd py && uv run pytest -q -k one',
+				overlay: true,
+				with: [],
+				files: new Map(),
+				tree,
+				commit: null,
+			},
+			{
+				finding: '2',
+				source: 'review',
+				kind: 'command',
+				tests: [],
+				command: 'cd py && uv run pytest -q -k two',
+				overlay: true,
+				with: ['py/pyproject.toml'],
+				files: new Map([['py/pyproject.toml', brokenToml]]),
+				tree,
+				commit: null,
+			},
+			{
+				finding: '3',
+				source: 'review',
+				kind: 'command',
+				tests: [],
+				command: 'cd py && uv run pytest -q -k three',
+				overlay: true,
+				with: [],
+				files: new Map(),
+				tree,
+				commit: null,
+			},
+		];
+		const pathSep = process.platform === 'win32' ? ';' : ':';
+		const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === 'path') ?? 'PATH';
+		const env = { ...process.env, [pathKey]: `${bin}${pathSep}${process.env[pathKey] ?? ''}` };
+		const proofRoot = join(fx.root, '..', `${basename(fx.root)}-proofs`);
+		temporary.push(proofRoot);
+		const calls = [];
+		const session = await executeProofSession(
+			new Map([[`${tree}\0`, { tree, commit: null, jobs }]]),
+			{
+				root: fx.root,
+				git: fx.git,
+				botcore: fakeBotcore(fx.root, calls),
+				proofRoot,
+				env,
+				err: () => {},
+				repository: 'fixture/repo',
+			}
+		);
+		assert.equal(session.lines[0].items[0].result, 'failed-as-expected');
+		assert.equal(session.lines[1].items[0].result, 'failed-otherwise');
+		// After group 2's manifest overlay broke and failed `uv sync`, group 3 must re-run `uv sync`.
+		assert.deepEqual(session.lines[2].steps, [
+			'uv sync --frozen --all-extras',
+			'cd py && uv run pytest -q -k three',
+		]);
+		assert.equal(session.lines[2].items[0].result, 'failed-as-expected');
 	});
 
 	it('installs dependencies and proves a tooling test when pnpm-lock.yaml is present', async () => {

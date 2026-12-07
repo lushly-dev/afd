@@ -238,17 +238,158 @@ export function commandPaths(command) {
 		.filter((word) => /^[\w.@-]+(?:\/[\w.@-]+)+\.[A-Za-z0-9]+$/.test(word) && !checkPath(word));
 }
 
+/** Splits a shell command on unquoted `;`, `|`, `||`, `&`, `&&` while preserving quoted tokens. */
+function shellSegments(command) {
+	const segments = [];
+	let current = '';
+	let quote = null;
+	const text = command ?? '';
+	for (let i = 0; i < text.length; i++) {
+		const ch = text[i];
+		if (quote) {
+			current += ch;
+			if (ch === '\\' && quote === '"' && i + 1 < text.length) current += text[++i];
+			else if (ch === quote) quote = null;
+			continue;
+		}
+		if (ch === "'" || ch === '"') {
+			quote = ch;
+			current += ch;
+			continue;
+		}
+		if (ch === ';' || ch === '|' || ch === '&') {
+			if (current.trim()) segments.push(current.trim());
+			current = '';
+			if ((ch === '|' || ch === '&') && text[i + 1] === ch) i += 1;
+			continue;
+		}
+		current += ch;
+	}
+	if (current.trim()) segments.push(current.trim());
+	return segments;
+}
+
+const stripQuotes = (token) => token.replace(/^["']|["']$/g, '');
+
+const exeName = (token) => {
+	const base = gitPath(stripQuotes(token)).split('/').at(-1) ?? '';
+	return base.replace(/\.exe$/i, '').toLowerCase();
+};
+
+const UV_VALUED_FLAGS = new Set([
+	'-p',
+	'-w',
+	'--python',
+	'--project',
+	'--directory',
+	'--with',
+	'--with-editable',
+	'--with-requirements',
+	'--extra',
+	'--no-extra',
+	'--group',
+	'--only-group',
+	'--no-group',
+	'--package',
+	'--index',
+	'--default-index',
+	'--index-url',
+	'--extra-index-url',
+	'--env-file',
+	'--python-preference',
+	'--link-mode',
+	'--cache-dir',
+	'--config-file',
+	'--color',
+	'-C',
+]);
+
+const TOKEN = /(?:[^\s"']|"(?:\\.|[^"\\])*"?|'[^']*'?)+/g;
+
+const isPythonExe = (name) => /^python(?:3(?:\.\d+)?)?$|^py$/.test(name);
+
+/** Checks whether a python invocation passes `-m pytest` before its target script/module. */
+function pythonRunsPytest(tokens, startIndex) {
+	for (let i = startIndex; i < tokens.length; i++) {
+		const tok = tokens[i];
+		if (tok === '-m') {
+			const mod = tokens[i + 1];
+			return mod !== undefined && !/^["']/.test(mod) && mod.toLowerCase() === 'pytest';
+		}
+		if (tok === '-c' || tok === '--') return false;
+		if (tok.startsWith('-')) {
+			if ((tok === '-W' || tok === '-X') && i + 1 < tokens.length) i += 1;
+			continue;
+		}
+		return false;
+	}
+	return false;
+}
+
+/** Classifies a single shell segment as `{ runner, python }` based on its executable. */
+function inspectSegment(segment) {
+	const tokens = segment.match(TOKEN) ?? [];
+	let i = 0;
+	while (i < tokens.length && /^[A-Za-z_]\w*=/.test(tokens[i])) i += 1;
+	if (i >= tokens.length) return { runner: '', python: false };
+	const first = exeName(tokens[i]);
+	if (first === 'pytest') return { runner: 'pytest', python: true };
+	if (isPythonExe(first)) {
+		return { runner: pythonRunsPytest(tokens, i + 1) ? 'pytest' : 'python', python: true };
+	}
+	if (first === 'uv') {
+		let j = i + 1;
+		while (j < tokens.length && tokens[j].startsWith('-')) {
+			const flag = tokens[j];
+			if (!flag.includes('=') && UV_VALUED_FLAGS.has(flag)) j += 1;
+			j += 1;
+		}
+		const sub = tokens[j] ? stripQuotes(tokens[j]).toLowerCase() : '';
+		if (sub === 'sync') return { runner: 'uv-sync', python: true };
+		if (sub !== 'run') return { runner: 'uv', python: false };
+		j += 1;
+		while (j < tokens.length) {
+			const tok = tokens[j];
+			if (tok === '--') {
+				j += 1;
+				break;
+			}
+			if (!tok.startsWith('-')) break;
+			if (!tok.includes('=') && UV_VALUED_FLAGS.has(tok)) j += 1;
+			j += 1;
+		}
+		if (j >= tokens.length) return { runner: 'uv', python: true };
+		const target = exeName(tokens[j]);
+		if (target === 'pytest') return { runner: 'pytest', python: true };
+		if (isPythonExe(target) && pythonRunsPytest(tokens, j + 1))
+			return { runner: 'pytest', python: true };
+		return { runner: 'uv', python: true };
+	}
+	return { runner: first, python: false };
+}
+
+/** Whether any shell segment in `command` invokes pytest (directly, via `python -m`, or `uv run`). */
+export function runsPytest(command) {
+	return shellSegments(command).some((segment) => inspectSegment(segment).runner === 'pytest');
+}
+
+/** Whether any shell segment in `command` invokes Python tooling (`uv run`, `pytest`, or `python`). */
+export function runsPythonTool(command) {
+	return shellSegments(command).some((segment) => inspectSegment(segment).python);
+}
+
+/** Whether any shell segment in `command` explicitly runs `uv sync`. */
+export function runsUvSync(command) {
+	return shellSegments(command).some((segment) => inspectSegment(segment).runner === 'uv-sync');
+}
+
 /**
  * The folders a command runs in besides the repository's root, from which it may name a file by
- * its path there: `cd <dir>` (cmd's `cd /d` too), vitest's `--root <dir>` and pnpm's `--dir` /
- * `-C <dir>` (`dirs`), and the workspace packages pnpm's `-F` / `--filter <name>` picks
- * (`packages`, by name; a `./<dir>` filter is a folder).
+ * its path there: `cd <dir>` (cmd's `cd /d` too), vitest's `--root <dir>`, pnpm's `--dir` /
+ * `-C <dir>`, uv's `--directory <dir>` / `--project <dir>` (`dirs`), and the workspace packages
+ * pnpm's `-F` / `--filter <name>` picks (`packages`, by name; a `./<dir>` filter is a folder).
  */
 export function commandFolders(command) {
-	const words = (command ?? '')
-		.split(/\s+/)
-		.map((word) => word.replace(/^["']|["']$/g, '').replace(/[;&|)]+$/, ''))
-		.filter(Boolean);
 	const dirs = [];
 	const packages = [];
 	const folder = (word) => {
@@ -263,28 +404,39 @@ export function commandFolders(command) {
 		)
 			dirs.push(path);
 	};
-	for (let i = 0; i < words.length; i++) {
-		const word = words[i];
-		const value = (flags) => {
-			const eq = flags.find((flag) => word.startsWith(`${flag}=`));
-			if (eq) return word.slice(eq.length + 1);
-			return flags.includes(word) ? words[i + 1] : undefined;
-		};
-		if (word.toLowerCase() === 'cd') {
-			const next = words[i + 1]?.toLowerCase() === '/d' ? words[i + 2] : words[i + 1];
-			if (next) folder(next);
-			continue;
+	for (const segment of shellSegments(command)) {
+		const words = (segment.match(TOKEN) ?? [])
+			.map((word) => stripQuotes(word).replace(/[;&|)]+$/, ''))
+			.filter(Boolean);
+		const isUv = words.some((word) => exeName(word) === 'uv');
+		const dirFlags = isUv
+			? ['--root', '--dir', '-C', '--directory', '--project']
+			: ['--root', '--dir', '-C', '--directory'];
+		for (let i = 0; i < words.length; i++) {
+			const word = words[i];
+			const value = (flags) => {
+				const eq = flags.find((flag) => word.startsWith(`${flag}=`));
+				if (eq) return stripQuotes(word.slice(eq.length + 1));
+				return flags.includes(word) && words[i + 1] !== undefined
+					? stripQuotes(words[i + 1])
+					: undefined;
+			};
+			if (word.toLowerCase() === 'cd') {
+				const next = words[i + 1]?.toLowerCase() === '/d' ? words[i + 2] : words[i + 1];
+				if (next) folder(next);
+				continue;
+			}
+			const dir = value(dirFlags);
+			if (dir) {
+				folder(dir);
+				continue;
+			}
+			const filter = value(['-F', '--filter']);
+			if (!filter) continue;
+			const plain = filter.replace(/^\{(.*)\}$/, '$1').replace(/\.{3}$|^\.{3}/g, '');
+			if (/^\.{1,2}[\\/]/.test(plain)) folder(plain);
+			else packages.push(plain);
 		}
-		const dir = value(['--root', '--dir', '-C']);
-		if (dir) {
-			folder(dir);
-			continue;
-		}
-		const filter = value(['-F', '--filter']);
-		if (!filter) continue;
-		const plain = filter.replace(/^\{(.*)\}$/, '$1').replace(/\.{3}$|^\.{3}/g, '');
-		if (/^\.{1,2}[\\/]/.test(plain)) folder(plain);
-		else packages.push(plain);
 	}
 	return { dirs: [...new Set(dirs)], packages: [...new Set(packages)] };
 }
@@ -309,15 +461,19 @@ const ANSI = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07/g;
  * `pnpm -r`'s prefix on a package's output: its directory, then the script (Botcore's `_PNPM`,
  * without matching `:` in a path token such as `src/foo.test.ts:42: AssertionError:`).
  */
-const PNPM_PREFIX = /^((?:[A-Za-z]:)?[^\s:]*[/\\][^\s:]*) [\w:.-]+: /gm;
+const PNPM_PREFIX = /^((?:[A-Za-z]:)?[^\s:/\\]*[/\\][^\s:]*) [\w:.-]+: /gm;
 
-/** Output stripped of its leading `$ <label>` header, ANSI escapes and `pnpm -r` package prefixes. */
+/** Output stripped of its leading `$ <label>` header, ANSI escapes, CRLF and `pnpm -r` prefixes. */
 function cleanOutput(log) {
 	return log
+		.replace(/\r\n?/g, '\n')
 		.replace(/^\$ [^\n]*\n/, '')
 		.replace(ANSI, '')
 		.replace(PNPM_PREFIX, '');
 }
+
+/** The command recorded on `runStep`'s leading `$ <label>` line, or empty when absent. */
+const headerCommand = (log) => /^\$ ([^\r\n]*)/.exec(log)?.[1] ?? '';
 
 /** The names pytest's short summary gives an `ERROR` row: a setup or collection error, not a case. */
 export function pytestErrors(log) {
@@ -366,32 +522,91 @@ export function ended(ran) {
 }
 
 /**
+ * Output showing the test runner itself never started or refused its CLI arguments, so no test
+ * ran: uv's `error: Failed to spawn: <program>` (#4300), pnpm exec's `Command "<name>" not found`,
+ * pytest's usage / missing-path errors, and vitest's `CACError` option errors. Matched at the
+ * start of a cleaned line so an assertion quoting one is not mistaken for it.
+ */
+const PYTEST_PROG = String.raw`(?:(?:python(?:3(?:\.\d+)?)?|py(?:[ \t]+-\S+)*)[ \t]+-m[ \t]+)?pytest`;
+
+const RUNNER_NOT_STARTED = new RegExp(
+	[
+		String.raw`^[ \t]*error:[ \t]+Failed to spawn:[ \t]+\S`,
+		String.raw`^[ \t]*(?:[×x][ \t]+)?Command[ \t]+"[^"\n]+"[ \t]+not found\b`,
+		String.raw`^[ \t]*ERROR:[ \t]+usage:[ \t]+${PYTEST_PROG}\b`,
+		String.raw`^[ \t]*ERROR:[ \t]+file or directory not found:`,
+		String.raw`^[ \t]*${PYTEST_PROG}:[ \t]+error:`,
+		String.raw`^[ \t]*CACError:[ \t]+`,
+	].join('|'),
+	'm'
+);
+
+/** Whether a step's output shows its test runner failed to start or parse its CLI options. */
+export function runnerNotStarted(log) {
+	return RUNNER_NOT_STARTED.test(cleanOutput(log));
+}
+
+/**
  * A runner's own line saying it ran no test, or that a test file did not load, which proves
- * nothing: vitest's `No test files found` (a filter it resolved from another folder) and its
- * `Tests  no tests` summary, vite's `Failed to resolve import` / `Failed to load url` (a package
- * the tree has not built), jest's `No tests found`, Playwright's `Error: No tests found`, pytest's
- * `no tests ran` and collection errors, and node:test's `tests 0` and `Could not find '<file>'`.
+ * nothing: vitest's `No test files found` (a filter it resolved from another folder), its
+ * `Tests  no tests` summary and its all-skipped/todo summary (e.g. `-t` matching nothing or
+ * Windows single-quoted `-t 'a b'`, #4300), vite's `Failed to resolve import` / `Failed to load
+ * url` (a package the tree has not built), jest's `No tests found` and all-skipped/0-total
+ * summary, Playwright's `Error: No tests found`, pytest's `no tests ran`, all-deselected/skipped
+ * summaries (`-k` matching nothing) and collection errors, node:test's `tests 0` and `Could not
+ * find '<file>'`, and pnpm's `No projects matched the filters`.
  * Each is matched only at the start of a line (after stripping terminal colours and `pnpm -r`'s
  * package prefix), so an assertion's message or a diff quoting one is not read as it.
  */
 const NO_TESTS = new RegExp(
 	[
-		String.raw`^\s*No test files found\b`,
-		String.raw`^\s*Test(?:s| Files)\s+no tests\b`,
-		String.raw`^\s*(?:\S*Error: )?Failed to (?:resolve import|load url)\b`,
-		String.raw`^\s*(?:Error:\s+)?No tests found\b`,
-		String.raw`^\s*=*\s*no tests ran\b`,
-		String.raw`^[\s_]*ERROR collecting\b`,
-		String.raw`^[\s=!]*Interrupted: \d+ errors? during collection\b`,
-		String.raw`^\s*[#ℹ] tests 0\s*$`,
-		String.raw`^\s*Could not find ['"][^'"]+['"]\s*$`,
+		String.raw`^[ \t]*No test files found\b`,
+		String.raw`^[ \t]*Test(?:s| Files)[ \t]+no tests\b`,
+		String.raw`^[ \t]*Tests[ \t]+\d+[ \t]+(?:skipped|todo)(?:[ \t]*\|[ \t]*\d+[ \t]+(?:skipped|todo))*[ \t]*\(\d+\)[ \t]*$`,
+		String.raw`^[ \t]*(?:\S*Error: )?Failed to (?:resolve import|load url)\b`,
+		String.raw`^[ \t]*(?:Error:[ \t]+)?No tests found\b`,
+		String.raw`^[ \t]*Tests:[ \t]+\d+[ \t]+(?:skipped|todo)(?:,[ \t]+\d+[ \t]+(?:skipped|todo))*,[ \t]+\d+[ \t]+total[ \t]*$`,
+		String.raw`^[ \t]*Tests:[ \t]+0[ \t]+total[ \t]*$`,
+		String.raw`^[ \t]*(?:=+[ \t]*)?no tests ran\b`,
+		String.raw`^[ \t]*collected[ \t]+\d+[ \t]+items?[ \t]*/[ \t]*\d+[ \t]+deselected[ \t]*/[ \t]*0[ \t]+selected[ \t]*$`,
+		String.raw`^[ \t]*(?:=+[ \t]*)?\d+[ \t]+(?:skipped|deselected)(?:,[ \t]*\d+[ \t]+(?:skipped|deselected|warnings?))*[ \t]+in[ \t]+\d+(?:\.\d+)?s(?:[ \t]+\([^)\n]+\))?(?:[ \t]*=+)?[ \t]*$`,
+		String.raw`^[ \t_]*ERROR collecting\b`,
+		String.raw`^[ \t=!]*Interrupted: \d+ errors? during collection\b`,
+		String.raw`^[ \t]*[#ℹ] tests 0[ \t]*$`,
+		String.raw`^[ \t]*Could not find ['"][^'"\n]+['"][ \t]*$`,
+		String.raw`^[ \t]*No projects matched the filters\b`,
 	].join('|'),
 	'm'
 );
 
 /** Whether a step's output shows its runner ran no test, read without its `$ <label>` header. */
 export function ranNoTest(log) {
-	return NO_TESTS.test(cleanOutput(log));
+	const clean = cleanOutput(log);
+	if (NO_TESTS.test(clean)) return true;
+	// node:test when every test was skipped or todo (0 passed, 0 failed, 0 cancelled, >= 1 skipped/todo).
+	if (
+		/^[ \t]*[#ℹ] pass 0[ \t]*$/m.test(clean) &&
+		/^[ \t]*[#ℹ] fail 0[ \t]*$/m.test(clean) &&
+		/^[ \t]*[#ℹ] (?:skipped|todo) [1-9]\d*[ \t]*$/m.test(clean) &&
+		!/^[ \t]*[#ℹ] (?:pass|fail|cancelled) [1-9]\d*[ \t]*$/m.test(clean)
+	)
+		return true;
+	// cargo test when every test binary ran 0 passed and 0 failed (e.g. a filter matched nothing).
+	// Also require every `running N test(s)` banner to be 0 and matched by a `test result:` line,
+	// so a binary that aborts mid-test (stack overflow, SIGABRT, process::exit) is not misread as
+	// having run no tests.
+	const cargoResults = [
+		...clean.matchAll(/^[ \t]*test result: \w+\. (\d+) passed; (\d+) failed;/gm),
+	];
+	const cargoRunning = [...clean.matchAll(/^[ \t]*running (\d+) tests?[ \t]*$/gm)];
+	if (
+		cargoResults.length > 0 &&
+		cargoResults.every((match) => match[1] === '0' && match[2] === '0') &&
+		cargoRunning.every((match) => match[1] === '0') &&
+		(cargoRunning.length === 0 || cargoRunning.length === cargoResults.length)
+	)
+		return true;
+	return false;
 }
 
 /**
@@ -406,9 +621,24 @@ function fileFailed(name) {
 }
 
 /** A command's result from its exit: it must fail, and not for want of starting. */
-export function commandResult(ran, reader, log) {
+export function commandResult(ran, reader, log, { command } = {}) {
 	if (ran.code === null || ran.code === 126 || ran.code === 127 || ran.code === 9009)
 		return { result: 'failed-otherwise', why: 'the command could not be started or was not found' };
+	// A case the reader names failing is a catch, even beside another runner's empty run or a
+	// teardown ERROR on the same case. A run that names only files that did not load or pure
+	// pytest setup errors, or none beside a runner's own "ran no test" or startup error, is not.
+	const failed = new Set([...pytestFailed(log)].map(slashed));
+	const setup = [...pytestErrors(log)].map(slashed).filter((error) => !failed.has(error));
+	const cases = (reader.tests ?? []).filter((name) => {
+		if (fileFailed(name)) return false;
+		const clean = slashed(name);
+		return !setup.some((error) => clean === error || clean.endsWith(`/${error}`));
+	});
+	if (cases.length === 0 && runnerNotStarted(log))
+		return {
+			result: 'failed-otherwise',
+			why: 'the command could not start its test runner',
+		};
 	// Strip the leading `$ <label>\n` header runStep prepends so tokens in the command text itself
 	// (such as ENOENT or a missing-file phrase) are not mistaken for command output.
 	const output = log.replace(/^\$ [^\n]*\n/, '');
@@ -422,20 +652,19 @@ export function commandResult(ran, reader, log) {
 			result: 'failed-otherwise',
 			why: 'the command failed for want of a module or file the reviewed state lacks: add it with --with, or build it in the command',
 		};
-	// A case the reader names failing is a catch, even beside another runner's empty run or a
-	// teardown ERROR on the same case. A run that names only files that did not load or pure
-	// pytest setup errors, or none beside a runner's own "ran no test", is not.
-	const failed = new Set([...pytestFailed(log)].map(slashed));
-	const setup = [...pytestErrors(log)].map(slashed).filter((error) => !failed.has(error));
-	const cases = (reader.tests ?? []).filter((name) => {
-		if (fileFailed(name)) return false;
-		const clean = slashed(name);
-		return !setup.some((error) => clean === error || clean.endsWith(`/${error}`));
-	});
+	const cmd = command ?? headerCommand(log);
+	if (cases.length === 0 && (ran.code === 4 || ran.code === 5) && runsPytest(cmd))
+		return {
+			result: 'failed-otherwise',
+			why:
+				ran.code === 4
+					? 'the command could not start its test runner: pytest exited 4 (usage error)'
+					: 'the command ran no test: pytest exited 5 (no tests collected)',
+		};
 	if (cases.length === 0 && ((reader.tests ?? []).length > 0 || ranNoTest(log)))
 		return {
 			result: 'failed-otherwise',
-			why: 'the command ran no test: its runner found no test file, or the test file did not load or set up on the reviewed state',
+			why: 'the command ran no test: its runner found no test file, matched no test, or the test file did not load or set up on the reviewed state',
 		};
 	if (reader.reasons.some((reason) => reason.startsWith('the disk is full')))
 		return { result: 'failed-otherwise', why: 'the disk is full' };
