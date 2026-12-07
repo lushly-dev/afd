@@ -154,6 +154,7 @@ mod smoke;
 mod space_visibility;
 mod store_commands;
 mod store_grants;
+mod store_memory_journal;
 mod store_truncate_wal;
 mod tasks;
 mod testkit;

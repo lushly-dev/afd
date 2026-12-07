@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use tokio_postgres::Transaction;
 use umbel_store::admin::{
-    CheckFinding, CheckReport, CheckSeverity, FreezeMark, IndexShow, KeyAdmin, MemoryShow,
-    RetiredMark, SpaceCounts, SpaceShow, SpaceSnapshot, StoreAdmin,
+    CheckFinding, CheckReport, CheckSeverity, FreezeMark, IndexShow, KeyAdmin, MemoryChangeTrace,
+    MemoryShow, RetiredMark, SpaceCounts, SpaceShow, SpaceSnapshot, StoreAdmin,
 };
 use umbel_store::archive::{ArchiveItem, SpaceDigests};
 use umbel_store::memory::format_instant;
@@ -1393,6 +1393,14 @@ impl StoreAdmin for PgSpaceAdmin {
     fn keys(&self) -> Result<Box<dyn KeyAdmin>, StoreError> {
         umbel_store::blocking::check()?;
         Ok(Box::new(self.ctx.key_admin()))
+    }
+
+    fn memory_change_traces(
+        &self,
+        after: Rev,
+        limit: u32,
+    ) -> Result<Vec<MemoryChangeTrace>, StoreError> {
+        crate::memory::traces::change_traces(&self.ctx, after, limit)
     }
 }
 

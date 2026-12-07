@@ -272,12 +272,8 @@ pub(crate) fn run_opened(
             return Ok(checks);
         }
     };
-    let mut memory_checked_rows = false;
     let mut memory_checks = Vec::new();
     for finding in report.findings {
-        if finding.id == "store.memory_rows" {
-            memory_checked_rows = true;
-        }
         if finding.id.starts_with("store.memory") {
             memory_checks.push(finding_to_check(finding));
         } else if finding.id == "store.revisions" {
@@ -315,9 +311,19 @@ pub(crate) fn run_opened(
             "Run workspace-doctor.",
         )),
     }
+    // A memory store that did not open (its check failed before reporting its rows) already has
+    // a line saying what to do; a journal line read from it would only repeat that failure. A store
+    // that opened gets the comparison whatever else failed, and PostgreSQL reports no memory
+    // findings at all.
+    let memory_unopened = memory_checks
+        .iter()
+        .any(|check| check.status == CheckStatus::Fail)
+        && memory_checks
+            .iter()
+            .all(|check| check.id != "store.memory_rows");
     checks.extend(memory_checks);
-    if memory_checked_rows {
-        checks.push(super::store_memory::journal_check(
+    if !memory_unopened {
+        checks.extend(super::store_memory::journal_check(
             opened.admin.as_ref(),
             journaled.as_ref().map_err(String::as_str),
             now_ms,
