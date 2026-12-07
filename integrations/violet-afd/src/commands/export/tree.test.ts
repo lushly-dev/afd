@@ -616,4 +616,36 @@ describe('violet-export-tree command', () => {
 		expect(node?.parentId).toBe('example');
 		expect((await resolvedTree(imported))[long]?.['size.gap']).toBe('6px');
 	});
+
+	it('called directly from a node-bound key, refuses a root outside its branch as a missing node', async () => {
+		const db = createMemoryDatabase();
+		const root: CommandContext = { db, actor: 'test' };
+		for (const [id, parentId] of [
+			['base', null],
+			['client-a', 'base'],
+			['client-b', 'base'],
+		] as const) {
+			await nodeCreateCommand.handler({ id, name: id, parentId }, root);
+		}
+		for (const scopes of [['tokens:read', 'nodes:read'], ['tokens:read']]) {
+			// No cached boundScope: the handler resolves the key's branch itself
+			const bound: CommandContext = {
+				db,
+				actor: 'key-a',
+				scope: { key: 'key-a', node: 'client-a', scopes },
+			};
+			for (const rootId of ['client-b', 'base', 'gone']) {
+				const result = await exportTreeCommand.handler({ rootId }, bound);
+				expect(JSON.parse(JSON.stringify(result.error).replaceAll(rootId, '<id>'))).toEqual({
+					code: 'NODE_NOT_FOUND',
+					message: "Node '<id>' not found",
+					suggestion: scopes.includes('nodes:read')
+						? "Use 'violet-node-list' to see available nodes"
+						: 'Check the node id and try again',
+					retryable: false,
+				});
+			}
+			expect((await exportFiles(bound)).files.map((f) => f.node)).toEqual(['client-a']);
+		}
+	});
 });
