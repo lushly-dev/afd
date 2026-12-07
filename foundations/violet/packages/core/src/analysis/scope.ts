@@ -30,6 +30,12 @@ export interface AnalysisScope extends ResolutionScope {
 	bound?: ResolvedBoundScope | null;
 }
 
+/** The clock an analysis measures time from, so a host's injected clock reaches it */
+export interface AnalysisClock {
+	/** Now, in epoch milliseconds (default: the wall clock) */
+	now?: number;
+}
+
 /**
  * A node a request named does not exist, is deleted, or lies outside the caller's bound subtree.
  * `reference` names the input it came from when that is not the node the request is about, such

@@ -4,7 +4,9 @@ import { listCommand as constraintsListCommand } from '../constraints/list.js';
 import { validateCommand as constraintsValidateCommand } from '../constraints/validate.js';
 import { exportCommand } from '../export/export.js';
 import { exportTreeCommand } from '../export/tree.js';
+import { nodeCreateCommand } from '../node/create.js';
 import type { CommandContext } from '../registry.js';
+import { tokenAddCommand } from '../token/add.js';
 import { tokensResolveCommand } from '../token/resolve.js';
 import { importTreeCommand, nodeIdFromFileName } from './tree.js';
 
@@ -283,6 +285,141 @@ describe('violet-import-tree command', () => {
 		expect(res.error?.message).toContain('color.field.border.focus');
 		expect(res.error?.suggestion).toBeTruthy();
 		expect(await context.db.listNodes()).toEqual([]);
+	});
+
+	describe('refusals that come before any node is written (#4525)', () => {
+		it('refuses a file name that leaves no node id', async () => {
+			const res = await importTreeCommand.handler(
+				{
+					files: [
+						file('base.json', { color: { $type: 'color', bg: { $value: '#ffffff' } } }),
+						file('.tokens.json', { color: { fg: { $value: '#000000' } } }),
+					],
+				},
+				context,
+			);
+			expect(res.success).toBe(false);
+			expect(res.error?.code).toBe('VALIDATION_ERROR');
+			expect(res.error?.message).toContain("'.tokens.json'");
+			expect(res.error?.suggestion).toBeTruthy();
+			expect(await context.db.listNodes()).toEqual([]);
+		});
+
+		it('holds an override to the included type under includePolicy "override"', async () => {
+			const res = await importTreeCommand.handler(
+				{
+					files: [
+						file('p.json', { size: { x: { $type: 'dimension', $value: '1px' } } }),
+						file('c.json', { size: { x: { $type: 'color', $value: '#ff0000' } } }),
+						file(
+							'k.json',
+							{ size: { x: { $value: '2px' } } },
+							{ parent: 'p', includes: ['c'], includePolicy: 'override' },
+						),
+					],
+				},
+				context,
+			);
+			expect(res.success).toBe(false);
+			expect(res.error?.code).toBe('INVALID_TOKEN_VALUE');
+			expect(res.error?.message).toContain('k.json');
+			expect(await context.db.listNodes()).toEqual([]);
+		});
+
+		it('holds a token two includes share to the first include\'s type under "merge"', async () => {
+			const files = (value: string) => [
+				file('a.json', { size: { x: { $type: 'dimension', $value: '1px' } } }),
+				file('b.json', { size: { x: { $type: 'color', $value: '#ff0000' } } }),
+				file('k.json', { size: { x: { $value: value } } }, { includes: ['a', 'b'] }),
+			];
+			// The resolver gives size.x the first include's type, a dimension: a colour is refused...
+			const res = await importTreeCommand.handler({ files: files('#00ff00') }, context);
+			expect(res.success).toBe(false);
+			expect(res.error?.code).toBe('INVALID_TOKEN_VALUE');
+			expect(res.error?.message).toContain('k.json');
+			expect(await context.db.listNodes()).toEqual([]);
+
+			// ...and a length is accepted
+			const ok = await importTreeCommand.handler({ files: files('2px') }, context);
+			expect(ok.success, JSON.stringify(ok.error)).toBe(true);
+		});
+
+		it("gives a node's children the types its includes leave it with", async () => {
+			// Under "override" the include replaces k's own dimension with a colour, so a child's
+			// length is refused before anything is written
+			const overridden = await importTreeCommand.handler(
+				{
+					files: [
+						file('c.json', { size: { x: { $type: 'color', $value: '#ff0000' } } }),
+						file(
+							'k.json',
+							{ size: { x: { $type: 'dimension', $value: '2px' } } },
+							{ includes: ['c'], includePolicy: 'override' },
+						),
+						file('child.json', { size: { x: { $value: '3px' } } }, { parent: 'k' }),
+					],
+				},
+				context,
+			);
+			expect(overridden.success).toBe(false);
+			expect(overridden.error?.code).toBe('INVALID_TOKEN_VALUE');
+			expect(overridden.error?.message).toContain('child.json');
+			expect(await context.db.listNodes()).toEqual([]);
+
+			// Under "merge" k's own untyped token wins over the include, so a child's length is taken
+			const merged = await importTreeCommand.handler(
+				{
+					files: [
+						file('c.json', { size: { x: { $type: 'color', $value: '#ff0000' } } }),
+						file('k.json', { size: { x: { $value: '#00ff00' } } }, { includes: ['c'] }),
+						file('child.json', { size: { x: { $value: '3px' } } }, { parent: 'k' }),
+					],
+				},
+				context,
+			);
+			expect(merged.success, JSON.stringify(merged.error)).toBe(true);
+		});
+
+		it('refuses a node whose includes would pass the depth limit', async () => {
+			// s63 includes s62 ... includes s0: it resolves through 63 levels, the most allowed
+			for (let i = 0; i < 64; i++) {
+				const made = await nodeCreateCommand.handler(
+					{ id: `s${i}`, name: `s${i}`, includes: i === 0 ? [] : [`s${i - 1}`] },
+					context,
+				);
+				expect(made.success, JSON.stringify(made.error)).toBe(true);
+			}
+			await tokenAddCommand.handler(
+				{ nodeId: 's0', tokenId: 'color.bg', value: '#ffffff' },
+				context,
+			);
+			const stored = (await context.db.listNodes()).length;
+
+			const deep = await importTreeCommand.handler(
+				{
+					files: [
+						file('ok.json', { color: { fg: { $value: '#000000' } } }),
+						file('deep.json', { color: { fg: { $value: '#000000' } } }, { includes: ['s63'] }),
+					],
+				},
+				context,
+			);
+			expect(deep.success).toBe(false);
+			expect(deep.error?.code).toBe('CIRCULAR_REFERENCE');
+			expect(deep.error?.message).toContain('deep.json');
+			expect(await context.db.listNodes()).toHaveLength(stored);
+
+			// One level shallower fits
+			const shallow = await importTreeCommand.handler(
+				{
+					files: [
+						file('deep.json', { color: { fg: { $value: '#000000' } } }, { includes: ['s62'] }),
+					],
+				},
+				context,
+			);
+			expect(shallow.success, JSON.stringify(shallow.error)).toBe(true);
+		});
 	});
 
 	describe('tier groups', () => {
@@ -662,5 +799,42 @@ describe('violet-import-tree command', () => {
 		);
 		expect(explicitRoot.success).toBe(false);
 		expect(explicitRoot.error?.code).toBe('OPERATION_NOT_ALLOWED');
+	});
+
+	it('imports a bound tree through a context whose store is a getter (#4459)', async () => {
+		const { initializeCore, registry } = await import('../../index.js');
+		initializeCore();
+		const localDb = createMemoryDatabase();
+		await registry.execute(
+			'violet-node-create',
+			{ id: 'client-a', name: 'Client A' },
+			{ db: localDb, actor: 'root', scope: { key: 'root', node: null, scopes: ['*'] } },
+		);
+
+		class HostContext {
+			readonly #db = localDb;
+			readonly actor = 'key-a';
+			readonly scope = { key: 'key-a', node: 'client-a', scopes: ['read', 'write'] };
+			get db() {
+				return this.#db;
+			}
+		}
+		// The handler directly, as a host that runs commands without the registry would call it
+		const imported = await importTreeCommand.handler(
+			{
+				files: [
+					file('client-a.web.json', { color: { bg: { $value: '#102030', $type: 'color' } } }),
+					file(
+						'client-a.web-dark.json',
+						{ color: { bg: { $value: '#000000' } } },
+						{ parent: 'client-a.web' },
+					),
+				],
+			},
+			new HostContext(),
+		);
+		expect(imported.success, JSON.stringify(imported.error)).toBe(true);
+		expect((await localDb.getNode('client-a.web-dark'))?.parentId).toBe('client-a.web');
+		expect(await localDb.getOperations('client-a.web-dark')).toHaveLength(1);
 	});
 });

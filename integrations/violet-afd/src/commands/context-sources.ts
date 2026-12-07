@@ -53,3 +53,40 @@ export function mutationStamp(context: Pick<CommandContext, 'now' | 'random' | '
 		actor: context.actor ?? null,
 	};
 }
+
+/** Every `CommandContext` field, so `deriveContext` reads each one even when a host defines it as a getter */
+const CONTEXT_FIELDS: Record<keyof CommandContext, true> = {
+	db: true,
+	actor: true,
+	traceId: true,
+	scope: true,
+	keys: true,
+	now: true,
+	random: true,
+	resolutionCache: true,
+	boundScope: true,
+};
+
+/**
+ * A copy of `context` with `overrides` applied. A spread copies only own enumerable properties, so
+ * a host whose context defines `db`, `now` or another field as a class getter or method would lose
+ * it (#4459); this reads every `CommandContext` field from the context itself, binding methods to
+ * it, and keeps any other own fields the host added.
+ * Internal to violet-afd: this module is not part of the package's exports.
+ */
+export function deriveContext(
+	context: CommandContext,
+	overrides: Partial<CommandContext>,
+): CommandContext {
+	const derived: Record<string, unknown> = { ...context };
+	for (const key of Object.keys(CONTEXT_FIELDS) as (keyof CommandContext)[]) {
+		const value: unknown = context[key];
+		if (value === undefined) continue;
+		// Only the clock and random source are methods; bind them so a class's private fields hold
+		derived[key] =
+			(key === 'now' || key === 'random') && typeof value === 'function'
+				? value.bind(context)
+				: value;
+	}
+	return Object.assign(derived, overrides) as CommandContext;
+}

@@ -115,9 +115,8 @@ export function resolutionCacheFor(context: ResolutionScope): ResolutionCache | 
 export function withResolutionCache<TContext extends ResolutionScope>(
 	context: TContext,
 ): TContext & { resolutionCache: ResolutionCache } {
-	const cache = resolutionCacheFor(context);
-	if (cache) {
-		return { ...context, resolutionCache: cache };
-	}
-	return { ...context, resolutionCache: new ResolutionCache(context.db) };
+	// `db` by property: a spread drops a store a host defines as a getter (#4459)
+	const db = context.db;
+	const cache = resolutionCacheFor(context) ?? new ResolutionCache(db);
+	return { ...context, db, resolutionCache: cache };
 }

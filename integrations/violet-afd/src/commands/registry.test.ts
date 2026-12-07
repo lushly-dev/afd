@@ -97,6 +97,42 @@ describe('CommandRegistry mutation metadata', () => {
 		}
 		expect((await db.getNode('client-a-web'))?.deletedAt).toBeNull();
 	});
+
+	it('keeps a getter-defined store and a clock method on a bound call (#4459)', async () => {
+		const { createMemoryDatabase } = await import('@lushly-dev/violet-core/engine');
+		initializeCore();
+		const db = createMemoryDatabase();
+		const rootCtx = { db, actor: 'root', scope: { key: 'root', node: null, scopes: ['*'] } };
+		await registry.execute('violet-node-create', { id: 'client-a', name: 'Client A' }, rootCtx);
+
+		// A host whose context keeps the store and clock behind a class's private fields: a spread
+		// copies neither the getter nor the method, and a method called on a copy loses its fields.
+		class HostContext {
+			readonly #db = db;
+			readonly #at = Date.parse('2030-01-02T03:04:05.000Z');
+			readonly actor = 'key-a';
+			readonly scope = { key: 'key-a', node: 'client-a', scopes: ['read', 'write'] };
+			get db() {
+				return this.#db;
+			}
+			now() {
+				return this.#at;
+			}
+		}
+		const host = new HostContext();
+
+		const read = await registry.execute('violet-node-get', { id: 'client-a' }, host);
+		expect(read.success, JSON.stringify(read.error)).toBe(true);
+
+		const added = await registry.execute(
+			'violet-token-add',
+			{ nodeId: 'client-a', tokenId: 'color.host', value: '#123456' },
+			host,
+		);
+		expect(added.success, JSON.stringify(added.error)).toBe(true);
+		const { events } = await db.queryAuditEvents({ limit: 1, offset: 0 });
+		expect(events[0]?.timestamp).toBe('2030-01-02T03:04:05.000Z');
+	});
 });
 
 describe('command names (#1781)', () => {

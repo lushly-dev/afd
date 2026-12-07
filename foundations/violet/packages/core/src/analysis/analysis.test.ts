@@ -123,6 +123,30 @@ async function refusal(run: Promise<unknown>): Promise<NodeNotFoundError> {
 }
 
 describe('violet-core/analysis', () => {
+	it('reads a store a host defines as a getter, and counts days left from its clock (#4459, #4228)', async () => {
+		const db = await branches();
+		await db.updateNode('product-b', { status: 'deprecated', sunsetAt: '2026-11-08' });
+		// A spread copies neither a class getter nor anything behind its private fields
+		class HostScope {
+			readonly #db = db;
+			get db() {
+				return this.#db;
+			}
+		}
+		const health = await analyzeHealth(
+			new HostScope(),
+			{ includeViolations: false },
+			{ now: Date.parse(NOW) },
+		);
+		expect(health.nodes.map((node) => node.id).sort()).toEqual([
+			'a-dark',
+			'base',
+			'product-a',
+			'product-b',
+		]);
+		expect(health.nodes.find((node) => node.id === 'product-b')?.deprecation?.daysLeft).toBe(10);
+	});
+
 	it('reports every tree to an unbound caller', async () => {
 		const db = await branches();
 		const health = await analyzeHealth({ db }, { includeViolations: false });

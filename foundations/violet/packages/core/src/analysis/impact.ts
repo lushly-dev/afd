@@ -626,7 +626,12 @@ export async function analyzeChangeImpact(
 
 	// Every change is staged by now, so each side can cache its resolutions
 	// for the rest of this run (the matrix and the violation diff share them)
-	const beforeScope = withResolutionCache({ ...scope, bound });
+	// Each field by property: a spread drops a store a host defines as a getter (#4459)
+	const beforeScope = withResolutionCache({
+		db: scope.db,
+		resolutionCache: scope.resolutionCache,
+		bound,
+	});
 	const afterScope = withResolutionCache<AnalysisScope>({ db: overlay, bound });
 	const before = await computeTokenMatrix(beforeScope, columns);
 	const after = await computeTokenMatrix(afterScope, columns);

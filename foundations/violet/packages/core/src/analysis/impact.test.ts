@@ -76,6 +76,26 @@ async function operationCount(db: Awaited<ReturnType<typeof tree>>) {
 }
 
 describe('violet-core change impact', () => {
+	it('reads a store a host defines as a getter (#4459)', async () => {
+		const db = await tree();
+		// A spread copies neither a class getter nor anything behind its private fields
+		class HostScope {
+			readonly #db = db;
+			get db() {
+				return this.#db;
+			}
+		}
+		const { report } = await analyzeChangeImpact(
+			new HostScope(),
+			{
+				nodeId: 'base',
+				changes: [{ type: 'override', tokenId: 'color.surface', value: '#000000' }],
+			},
+			recorder(),
+		);
+		expect(report.nodes.find((entry) => entry.id === 'base')?.effect).toBe('changes');
+	});
+
 	it('previews a change across the graph, drawing from the stamp and writing nothing', async () => {
 		const db = await tree();
 		const before = await operationCount(db);
