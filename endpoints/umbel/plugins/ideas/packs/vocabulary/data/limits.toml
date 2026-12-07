@@ -2,6 +2,9 @@
 
 statement_chars = 600
 capture_max = 64
+# The wordings a full capture may be matched against in time (#4534); past it, the most items a
+# capture may hold falls in proportion. Optional: 100000 when absent, at most 1000000.
+capture_wordings = 100000
 stage_max = 500
 review_max = 2000
 part_max = 500

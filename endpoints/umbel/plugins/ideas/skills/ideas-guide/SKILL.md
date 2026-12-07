@@ -12,6 +12,8 @@ description: How to keep a person's ideas with the ideas plugin - capture as the
 - After a brainstorm, send all its ideas in one call. Mark each with `said`: `person` when the
   person said these words, `agent` when you did. It is a claim and decides nothing.
 - Send `idempotencyKey` so a call sent twice writes once.
+- A large store fits fewer ideas a call: a capture refused `QUOTA_EXCEEDED` with
+  `details.maxItems` wrote nothing. Send at most that many a call, each with its own key.
 - Facts about the person, or how to work with them, are not ideas: keep them with
   `memory-remember` where the instance has it.
 

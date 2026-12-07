@@ -4,6 +4,7 @@
 //! 1. Every item is checked; any fault refuses the call and writes nothing.
 //! 2. Items with the same match digest are one: the first is captured, the rest are sightings.
 //! 3. One `record_match` of every distinct statement; a failed match captures without candidates.
+//!    Before it, a call too large for the space's wordings to match in time is refused (#4534).
 //! 4. An item identical to a wording of a live or declined idea is a sighting of that idea.
 //! 5. Every other item becomes an idea and its first wording, held.
 //!
@@ -20,8 +21,9 @@ use umbel_store::lane::{MatchPage, RecordRef, match_digest};
 use crate::bands::{meaning_name, reading};
 use crate::label::pass;
 use crate::match_::{HitBodies, candidates, k_of, query};
+use crate::pack::Limits;
 use crate::pack::Pack;
-use crate::pending::pending;
+use crate::pending::{count, pending};
 use crate::records::{
     IDEA, IDEA_PREFIX, Idea, SEEN_MAX, StoredIdea, WORDING, Wording, now, origin_of, put,
     put_absent_about, read, read_idea, split_wording_id, wording_id,
@@ -242,6 +244,18 @@ fn offered(found: &[Value]) -> Value {
     )
 }
 
+/// The most items one capture may hold when the space holds `wordings`: `capture_max` up to
+/// `capture_wordings`, then falling in proportion, as a match's work grows with the statements
+/// times the wordings they are matched against (#4534).
+pub(crate) fn most_items(limits: &Limits, wordings: u64) -> u64 {
+    if wordings <= limits.capture_wordings {
+        return limits.capture_max;
+    }
+    let most =
+        u128::from(limits.capture_max) * u128::from(limits.capture_wordings) / u128::from(wordings);
+    u64::try_from(most).unwrap_or(limits.capture_max)
+}
+
 /// `ideas-capture`.
 pub(crate) fn run(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Outcome> {
     let pack = Pack::read(cx)?;
@@ -250,6 +264,46 @@ pub(crate) fn run(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Outcom
     let k = k_of(input, &pack)?;
     let observed_at = now(cx)?;
     let host = |error: HostError| fail::host(&error);
+
+    // A call too large to match in time is refused before anything is drawn or written (#4534).
+    // Its match runs over the distinct statements, so those are what count. A keyed call whose
+    // first call wrote an idea is let through to finish as a replay: refusing it would leave
+    // its ideas stored behind a refusal that says nothing was. A count the host cannot answer
+    // leaves the match to answer for itself (step 3).
+    let distinct_items = items
+        .iter()
+        .map(|item| item.digest)
+        .collect::<BTreeSet<_>>()
+        .len();
+    if let Ok(wordings) = count(cx, call, WORDING, Vec::new(), Vec::new()) {
+        let most = most_items(&pack.limits, wordings);
+        if distinct_items as u64 > most {
+            // Any distinct item's derived idea shows the key landed; an item that ended a
+            // sighting wrote none, so each is read until one is found (on this path alone).
+            let mut landed = false;
+            if let Some(key) = key {
+                let mut seen = BTreeSet::new();
+                for (index, item) in items.iter().enumerate() {
+                    if !seen.insert(item.digest) {
+                        continue;
+                    }
+                    let own = format!("{IDEA_PREFIX}{}", ids::derived(call, key, index));
+                    if read_idea(cx, call, &own).map_err(host)?.is_some() {
+                        landed = true;
+                        break;
+                    }
+                }
+            }
+            if !landed {
+                return Err(fail::capture_too_large(
+                    distinct_items,
+                    most,
+                    wordings,
+                    pack.limits.capture_wordings,
+                ));
+            }
+        }
+    }
 
     // 2. Items with the same match digest are one.
     let mut first_of: BTreeMap<[u8; 32], usize> = BTreeMap::new();

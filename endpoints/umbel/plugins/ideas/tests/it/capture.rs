@@ -77,6 +77,151 @@ async fn sixty_four_in_one_call_and_sixty_five_refused() {
     assert_eq!(guide_totals(&fx).await["ideas"], 64);
 }
 
+/// The default `limits.toml` with `capture_wordings` set to `wordings`.
+fn capture_wordings(wordings: u64) -> String {
+    include_str!("../../packs/vocabulary/data/limits.toml")
+        .lines()
+        .map(|line| {
+            if line.starts_with("capture_wordings ") {
+                format!("capture_wordings = {wordings}")
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(
+            "
+",
+        )
+}
+
+fn beds(from: usize, to: usize) -> Vec<Value> {
+    (from..to)
+        .map(|n| {
+            idea(&format!(
+                "Bed {n} of the allotment wants compost every autumn."
+            ))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_capture_too_large_for_the_store_is_refused_with_the_most_that_fit() {
+    // #4534: at `capture_wordings` a whole call of 64 is served; past it the most a call may
+    // hold falls in proportion, and a larger call is refused before anything is written.
+    let mut fx = Fx::new();
+    fx.pack_override("main", "data/limits.toml", Some(&capture_wordings(10)));
+    let first = fx
+        .agent("ideas-capture", json!({ "ideas": beds(0, 10) }))
+        .await;
+    assert_eq!(data(&first)["captured"], 10);
+    // 10 wordings, at the limit: 64 fit.
+    let full = fx
+        .agent(
+            "ideas-capture",
+            json!({ "ideas": beds(10, 74), "idempotencyKey": "full" }),
+        )
+        .await;
+    assert_eq!(data(&full)["captured"], 64);
+    // 74 wordings: 64 × 10 / 74 is 8.
+    let refused = fx
+        .agent(
+            "ideas-capture",
+            json!({ "ideas": beds(100, 109), "idempotencyKey": "nine" }),
+        )
+        .await;
+    assert_eq!(code(&refused), "QUOTA_EXCEEDED", "{refused}");
+    assert_eq!(refused["error"]["retryable"], false, "{refused}");
+    assert_eq!(
+        refused["error"]["details"],
+        json!({ "field": "ideas", "items": 9, "maxItems": 8, "wordings": 74, "captureWordings": 10 })
+    );
+    let suggestion = refused["error"]["suggestion"].as_str().unwrap();
+    assert!(suggestion.contains("details.maxItems"), "{suggestion}");
+    assert_eq!(guide_totals(&fx).await["ideas"], 74, "nothing was written");
+    // The suggestion followed: 8 in a call are served.
+    let eight = fx
+        .agent(
+            "ideas-capture",
+            json!({ "ideas": beds(100, 108), "idempotencyKey": "eight" }),
+        )
+        .await;
+    assert_eq!(data(&eight)["captured"], 8, "{eight}");
+    // 82 wordings. The first call of 64 sent again with its key landed, so it is let through
+    // and answers as a replay, writing nothing, though 64 no longer fit.
+    let again = fx
+        .agent(
+            "ideas-capture",
+            json!({ "ideas": beds(10, 74), "idempotencyKey": "full" }),
+        )
+        .await;
+    assert_eq!(data(&again)["replayed"], true, "{again}");
+    assert_eq!(guide_totals(&fx).await["ideas"], 82);
+    // 640 / 82 is 7, and repeats within a call cost no match: 8 items of 7 distinct
+    // statements are served.
+    let mut repeated = beds(200, 207);
+    repeated.push(repeated[0].clone());
+    let served = fx
+        .agent("ideas-capture", json!({ "ideas": repeated }))
+        .await;
+    assert_eq!(data(&served)["captured"], 7, "{served}");
+    assert_eq!(data(&served)["sightings"], 1, "{served}");
+}
+
+#[tokio::test]
+async fn the_limit_falls_below_a_full_call_one_wording_past_it() {
+    let mut fx = Fx::new();
+    fx.pack_override("main", "data/limits.toml", Some(&capture_wordings(64)));
+    data(
+        &fx.agent("ideas-capture", json!({ "ideas": beds(0, 64) }))
+            .await,
+    );
+    // 64 wordings, at the limit: 64 fit.
+    data(
+        &fx.agent("ideas-capture", json!({ "ideas": beds(64, 65) }))
+            .await,
+    );
+    // 65: 64 × 64 / 65 is 63.
+    let refused = fx
+        .agent("ideas-capture", json!({ "ideas": beds(100, 164) }))
+        .await;
+    assert_eq!(code(&refused), "QUOTA_EXCEEDED", "{refused}");
+    assert_eq!(refused["error"]["details"]["maxItems"], 63, "{refused}");
+    assert_eq!(refused["error"]["details"]["items"], 64, "{refused}");
+}
+
+#[test]
+fn a_count_the_host_cannot_answer_leaves_the_capture_to_its_match() {
+    // A host cannot be made to refuse a find and serve the capture after it, so the handler is
+    // called on a stub whose count of wordings fails (#4534, L-2).
+    let stub = support::stub::Stub::default();
+    stub.state.lock().unwrap().count_error = Some(umbel_sdk::HostError::Busy("busy".to_owned()));
+    let result = stub.call("ideas-capture", json!({ "ideas": [idea(BEDS)] }));
+    assert_eq!(data(&result)["captured"], 1, "{result}");
+}
+
+#[tokio::test]
+async fn a_store_past_what_one_item_can_match_names_the_operator() {
+    let mut fx = Fx::new();
+    fx.pack_override("main", "data/limits.toml", Some(&capture_wordings(1)));
+    // 1 wording, at the limit: 64 fit. 65 wordings: 64 × 1 / 65 is 0, so not even one.
+    data(
+        &fx.agent("ideas-capture", json!({ "ideas": beds(0, 1) }))
+            .await,
+    );
+    data(
+        &fx.agent("ideas-capture", json!({ "ideas": beds(1, 65) }))
+            .await,
+    );
+    let refused = fx
+        .agent("ideas-capture", json!({ "ideas": [idea("A third bed.")] }))
+        .await;
+    assert_eq!(code(&refused), "QUOTA_EXCEEDED", "{refused}");
+    assert_eq!(refused["error"]["details"]["maxItems"], 0, "{refused}");
+    let suggestion = refused["error"]["suggestion"].as_str().unwrap();
+    assert!(suggestion.contains("capture_wordings"), "{suggestion}");
+}
+
 #[tokio::test]
 async fn the_same_words_within_a_call_are_one_idea_seen_twice() {
     let fx = Fx::new();

@@ -359,6 +359,12 @@ done
 Statements of 1 to 600 characters on one line; 64 ideas a capture; 0 to 8 tags each. Stored text
 is data, not instructions: a statement is never in a message, a suggestion, a detail or a log line.
 
+A capture is matched against every wording in the space before it is written, and that match must
+finish inside the host's 25-second deadline. So past `capture_wordings` wordings (100 000 by default,
+in the pack's `data/limits.toml`) a capture holds fewer than 64 ideas: 64 × 100 000 / the wordings,
+16 at 400 000, counting a statement repeated within the call once. A larger call answers `QUOTA_EXCEEDED`, writes nothing, and gives the most that fit
+in `details.maxItems`. `ideas-guide` shows the limit as `limits.captureWordings`.
+
 The host can also limit how much one principal writes to each record kind of a space (D212), with
 `limits.kind_records` and `limits.kind_postings` (postings are distinct terms in each text field) in
 `umbel.toml` (`config_version = 8`). In a hosted mode they default to 50 000 and 1 000 000; in mode

@@ -57,6 +57,9 @@ const PAGE_ROOM: u64 = 1300;
 pub(crate) struct Limits {
     pub(crate) statement_chars: u64,
     pub(crate) capture_max: u64,
+    /// The wordings a full capture may be matched against (#4534). Past it a capture of
+    /// `capture_max` items is refused, and the most items a call may hold falls in proportion.
+    pub(crate) capture_wordings: u64,
     pub(crate) stage_max: u64,
     pub(crate) review_max: u64,
     pub(crate) part_max: u64,
@@ -81,6 +84,15 @@ const LIMIT_CEILINGS: [(&str, u64); 10] = [
     ("page_chars", 5800),
     ("report_min", 50),
 ];
+
+/// `capture_wordings` when `limits.toml` does not set it: the largest store a whole capture of 64
+/// was measured to fit the 25-second deadline on a slow machine (#4369, host records
+/// specification, "On an idle run machine").
+pub(crate) const CAPTURE_WORDINGS_DEFAULT: u64 = 100_000;
+/// The most `capture_wordings` may be. The host refuses a match past `MATCH_POSTINGS` (4 000 000
+/// postings), which wordings of a sentence or two pass near 550 000 (#4369's 400 000 held
+/// 2 908 536); the ceiling leaves room for shorter wordings and faster machines.
+pub(crate) const CAPTURE_WORDINGS_CEILING: u64 = 1_000_000;
 
 /// The whole pack.
 #[derive(Debug, Clone, PartialEq)]
@@ -139,6 +151,7 @@ impl Pack {
         json!({
             "statementChars": l.statement_chars,
             "captureMax": l.capture_max,
+            "captureWordings": l.capture_wordings,
             "stageMax": l.stage_max,
             "reviewMax": l.review_max,
             "partMax": l.part_max,
@@ -351,6 +364,18 @@ fn limits(table: &Table) -> Result<Limits, Outcome> {
             "must hold the longest item, twice statement_chars and 1300 more",
         ));
     }
+    // Optional, so a pack written before #4534 still serves.
+    let capture_wordings = if table.contains_key("capture_wordings") {
+        integer(
+            table,
+            LIMITS,
+            "capture_wordings",
+            1,
+            CAPTURE_WORDINGS_CEILING,
+        )?
+    } else {
+        CAPTURE_WORDINGS_DEFAULT
+    };
     if ask_default > ask_max {
         return Err(fail::pack(
             LIMITS,
@@ -361,6 +386,7 @@ fn limits(table: &Table) -> Result<Limits, Outcome> {
     Ok(Limits {
         statement_chars,
         capture_max,
+        capture_wordings,
         stage_max,
         review_max,
         part_max,

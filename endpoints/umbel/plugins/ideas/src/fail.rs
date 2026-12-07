@@ -68,6 +68,31 @@ pub(crate) fn key_reused(index: usize) -> Outcome {
     .with_error_details(json!({ "field": "idempotencyKey", "index": index }))
 }
 
+/// `QUOTA_EXCEEDED`: a capture of `items` ideas into a space holding `wordings`, when at most
+/// `most` fit in time (#4534; specification, sections 5 and 7.1). Nothing was written.
+pub(crate) fn capture_too_large(items: usize, most: u64, wordings: u64, limit: u64) -> Outcome {
+    let suggestion = if most == 0 {
+        "This space holds more wordings than one capture can be matched against in time; ask the operator to raise capture_wordings in the vocabulary pack's data/limits.toml (ideas-guide shows it as limits.captureWordings)."
+    } else {
+        "Send at most details.maxItems ideas a call and the rest in further calls, each with its own idempotencyKey; nothing of this call was written."
+    };
+    failure(
+        "QUOTA_EXCEEDED",
+        &format!(
+            "a capture of {items} ideas is too large for a space holding {wordings} wordings: at most {most} fit in one call"
+        ),
+        suggestion,
+    )
+    .with_retryable(false)
+    .with_error_details(json!({
+        "field": "ideas",
+        "items": items,
+        "maxItems": most,
+        "wordings": wordings,
+        "captureWordings": limit,
+    }))
+}
+
 /// A command the manifest does not declare.
 pub(crate) fn unknown_command(command: &str) -> Outcome {
     failure(
