@@ -7,7 +7,20 @@ deferred to.
   window has its body read for its Review section (block.py) and kept as a `review` line. A
   body with no Review section is `unreviewed`, counted in the coverage. The block is kept as
   first read after the merge: a later read that finds another block marks the line `edited`
-  and keeps the first.
+  and keeps the first. A block whose header has `parts` is joined to the parts its author
+  posted as comments, read through REST a page of 100 at a time, and only for such a body
+  the record does not hold yet: no GraphQL query reads bodies, so none changes cost
+  (lushly-dev/afd#4497). Every other pull request listed is read first, and those comments
+  after, each whole within one collection: a fresh body (the listing's, or its own answer's),
+  then every page from the first. No cost is estimated ahead: the read is tried, and one a limit
+  or an error stops records nothing. One not read is kept in the `reviews_parts` cursor with its
+  merge time, as its listing gave it, and the reads of it tried; at the third it is
+  `parts-failed`, a line its merge time can always write. The cursor's pull requests and the
+  listing take turns to go first, so a retry gets the next collection's first requests and the
+  listing every other collection's: with a limit that leaves a request for the pull request
+  after the allowance check, each is read or `parts-failed` within a few collections. A pull
+  request in the cursor is finished even once it has left the window, and no span is recorded
+  while one is left.
 - The proof's own record on this machine (docs/operations/findings-proof.md: `proofs.jsonl`
   in `<state>/<owner>/<name>/`, `<state>` being BOTCORE_PROOF_STATE or botcore's state
   folder's `proofs`) is read whole, each run once into a `proof` line. Only a machine that ran a
@@ -21,15 +34,17 @@ from __future__ import annotations
 import json
 import os
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from botcore.commands.disk.steps import doing
 from botcore.commands.gate_outcome import github
 from botcore.commands.gate_outcome import main as main_source
-from botcore.commands.gate_outcome.block import read_body
+from botcore.commands.gate_outcome.block import PART_FENCE, Read, read_body
 from botcore.commands.gate_outcome.evidence import (
     ISSUE_RULES,
     PROOF_RULES,
@@ -53,6 +68,7 @@ PROOF_VERSION = 1  # the proof record's version this botcore reads
 PAGE = 100
 BATCH = 40  # issues asked for in one GraphQL request
 HEAD_OVERLAP = timedelta(minutes=1)  # buffer against clock skew in a resumed head sweep
+PARTS_ATTEMPTS = 3  # reads of a pull request's parts tried before it is `parts-failed`
 
 
 def proof_dir() -> Path:
@@ -81,6 +97,7 @@ class ReviewsRead:
     listed: bool = False  # every pull request merged in the window was read
     reached: dict | None = None  # how far a listing a limit stopped got
     continuation: dict | None = None  # local cursor to resume a stopped listing
+    parts: dict | None = None  # local cursor: those whose parts are left, and whose turn is first
     span_start: datetime | None = None
     span_end: datetime | None = None
 
@@ -102,25 +119,116 @@ def _harden_findings(
     return hardened
 
 
-def review_line(
+def needs_parts(pull: dict) -> bool:
+    """Whether a merged pull request's body is a header with parts, whose comments must be read."""
+    return read_body(pull.get("body")).why == "parts-unread"
+
+
+@dataclass
+class Left:
+    """A pull request whose parts are left for a later collection: when it merged, as its
+    listing gave it, and how many reads of it were tried."""
+
+    merged_at: str | None
+    attempts: int = 0
+
+
+def parts_pending(raw: object) -> tuple[dict[int, Left], bool]:
+    """The pull requests a saved `reviews_parts` cursor leaves, in order, and whether they go
+    before the listing: `{"pending": [{"pr", "merged_at", "attempts"}], "pending_first"}`. Only
+    metadata is kept; the body and comments are read afresh. An entry without a merge time,
+    and any other shape, gives none: no released collector wrote one."""
+    found: dict[int, Left] = {}
+    if not isinstance(raw, dict):
+        return found, True
+    pending = raw.get("pending")
+    for entry in pending if isinstance(pending, list) else []:
+        number = entry.get("pr") if isinstance(entry, dict) else None
+        if type(number) is not int or number <= 0 or number in found:
+            continue
+        merged, attempts = entry.get("merged_at"), entry.get("attempts")
+        if parse_time(merged) is None:
+            continue
+        found[number] = Left(
+            merged, attempts if type(attempts) is int and 0 <= attempts <= PARTS_ATTEMPTS else 0
+        )
+    first = raw.get("pending_first")
+    return found, first if isinstance(first, bool) else True
+
+
+def author_comments(gh: GitHub, pull: dict) -> list[str]:
+    """The bodies of the comments the pull request's author wrote on it that may hold a part,
+    oldest first, every page from the first: only the author's may. It raises as
+    `GitHub.get_list` does, and keeps nothing of a read a limit stopped."""
+    user = pull.get("user")
+    author = user.get("login") if isinstance(user, dict) else None
+    if not isinstance(author, str):
+        raise github.SourceUnreadable(
+            f"pull request #{pull['number']} has no user.login to tell its parts by"
+        )
+    held: list[str] = []
+    page = 1
+    while True:
+        listed = gh.get_list(f"issues/{pull['number']}/comments", per_page=PAGE, page=page)
+        for comment in listed:
+            if not isinstance(comment, dict) or not isinstance(comment.get("body"), str):
+                raise github.SourceUnreadable(
+                    f"a comment on pull request #{pull['number']} has no body"
+                )
+            writer = comment.get("user")
+            if isinstance(writer, dict) and writer.get("login") == author:
+                if PART_FENCE in comment["body"]:  # a comment that holds no part is passed over
+                    held.append(comment["body"])
+        if len(listed) < PAGE:
+            return held
+        page += 1
+
+
+def review_line(  # noqa: PLR0913 - the line's inputs
     pull: dict,
     at: str,
     held: dict | None,
     known: Known | None = None,
     seen: dict[str, set[str]] | None = None,
+    comments: Callable[[], list[str]] | None = None,
 ) -> dict | None:
-    """The line to write for a merged pull request, or None when the record has it already."""
+    """The line to write for a merged pull request, or None when the record has it already.
+    `comments` reads the author's comments, asked only for a header with parts the record does
+    not hold yet: that header's digest binds its parts, so the same header is the same record."""
     number, merged = pull.get("number"), pull.get("merged_at")
     if type(number) is not int or parse_time(merged) is None:
         return None
     read = read_body(pull.get("body"))
+    if held is not None and held["block"] is None and held["why"] == "parts-failed":
+        return None  # written with no body read: there is no first block to tell an edit from
     if held is not None:  # the same block, whether the record could hold it whole or not
         same = held["block"] == read.digest and (
-            held["status"] == read.status or held["why"] == "too-large"
+            held["status"] == read.status
+            or held["why"] == "too-large"
+            or read.why == "parts-unread"
         )
         if same or held["edited"]:
             return None
         return {**held, "at": at, "edited": True}  # the first read stays; the edit is noted
+    if read.why == "parts-unread" and comments is not None:
+        read = read_body(pull.get("body"), comments)
+    return _line(pull, at, read, known, seen)
+
+
+def parts_failed(pull: dict, at: str) -> dict | None:
+    """The line for a header with parts whose comments PARTS_ATTEMPTS reads could not read:
+    `parts-failed`. Its block is the header's, as a read would keep it, or none when no body was
+    read; `pull` needs only its number and merge time."""
+    header = read_body(pull.get("body"))
+    return _line(pull, at, Read("unreadable", "parts-failed", digest=header.digest), None, None)
+
+
+def _line(
+    pull: dict, at: str, read: Read, known: Known | None, seen: dict[str, set[str]] | None
+) -> dict | None:
+    number, merged = pull.get("number"), pull.get("merged_at")
+    if type(number) is not int or parse_time(merged) is None:
+        return None
     line = {
         "id": f"review:{number}", "kind": "review", "v": REVIEW_RULES, "at": at,
         "pr": number, "merged": merged, "first_read": at, "status": read.status,
@@ -400,37 +508,56 @@ def read_reviews(  # noqa: PLR0913 - the source's inputs
     known: Known | None = None,
     seen: dict[str, set[str]] | None = None,
     continuation: object = None,
+    parts: object = None,
 ) -> ReviewsRead:  # fmt: skip
-    """The `reviews` source, start to end."""
+    """The `reviews` source, start to end. `parts` is the `reviews_parts` cursor an earlier
+    collection left: the pull requests whose parts are still to read, each read whole and afresh
+    in one collection, and whether they go before the listing this time. Each is finished even
+    if it has since left the window, as the listing that left it took it in, so a span is only
+    recorded with none of them left."""
     proofs, proof_entry = read_proofs(repo, record, at, known, seen)
     out = ReviewsRead("read", proofs=proof_entry, lines=list(proofs))
-    stopped: Stop | None = None
-    try:
-        pulls, out.listed, out.span_start, out.span_end = _pulls(gh, start, now, continuation)
-    except Stop as stop:  # what was listed is read; the next collection goes on
-        pulls, stopped = getattr(stop, "listed", []), stop
-    except github.ServiceUnavailable as exc:
-        out.status, out.why = "absent", f"gh: GitHub could not be read ({exc})"
+    left, pending_first = parts_pending(parts)
+    pending_first = pending_first and bool(left)  # with none left, the listing's turn is first
+    reading = _Parts(gh, record, at, known, seen, [], dict(left))
+
+    def pending_turn() -> bool:
+        for number in left:
+            reading.again(number)
+        return reading.stop is None and not reading.pending.keys() & left.keys()
+
+    def listing_turn() -> _Listing:
+        return _list(reading, start, now, continuation, set(left))
+
+    if pending_first:
+        pending_done = pending_turn()
+        listing = listing_turn()
+    else:
+        listing = listing_turn()
+        pending_done = listing.absent is None and pending_turn()
+    # Whichever turn did not finish goes first next time; the cursor keeps none once both did.
+    reading.first = pending_first if pending_done and listing.finished else not pending_first
+    if listing.absent is not None:
+        return _absent(out, reading, listing.absent)
+    out.found = len(listing.pulls)
+    out.parts = reading.cursor()
+    out.lines += reading.reviews
+    out.reviews_added = len(reading.reviews)
+    out.edited += reading.edited
+    out.listed = listing.whole and not reading.pending
+    out.span_start, out.span_end = listing.span_start, listing.span_end
+    if listing.stopped is not None:  # the listing's own cursor goes on from where it stopped
+        out.status, out.why = "partly", _stopped(listing.stopped)
+        out.reached = getattr(listing.stopped, "reached",
+                              {"pages": 0, "pull_requests": len(listing.pulls)})  # fmt: skip
+        out.continuation = getattr(listing.stopped, "continuation", None)
         return out
-    except (github.SourceUnreadable, github.NotFound) as exc:
-        out.status, out.why = "absent", f"github: GitHub's pull requests could not be read ({exc})"
+    if reading.stop is not None:  # no request after it; a listing not run is run again next time
+        out.status, out.why = "partly", _stopped(reading.stop)
+        out.reached = {"pages": 0, "pull_requests": len(reading.done),
+                       "parts_left": len(reading.pending)}  # fmt: skip
         return out
-    out.found = len(pulls)
-    reviews = []
-    for pull in sorted(pulls, key=lambda p: p["number"]):
-        line = review_line(pull, at, record.reviews.get(f"review:{pull['number']}"), known, seen)
-        if line is not None:
-            reviews.append(line)
-            if line["edited"]:
-                out.edited.append(line["pr"])
-    out.lines += reviews
-    out.reviews_added = len(reviews)
-    if stopped is not None:
-        out.status, out.why = "partly", _stopped(stopped)
-        out.reached = getattr(stopped, "reached", {"pages": 0, "pull_requests": len(pulls)})
-        out.continuation = getattr(stopped, "continuation", None)
-        return out
-    numbers = sorted({*deferred_issues(record, reviews), *(extra_issues or [])})
+    numbers = sorted({*deferred_issues(record, reading.reviews), *(extra_issues or [])})
     issues, failure = read_issues(gh, repo, record, numbers, at)
     out.lines += issues
     out.issues = {"found": len(numbers), "added": len(issues)}
@@ -441,6 +568,214 @@ def read_reviews(  # noqa: PLR0913 - the source's inputs
             if isinstance(failure, Stop)
             else f"github: the issues deferred findings name could not all be read ({failure})"
         )
+    elif reading.pending:
+        out.status, out.why = "partly", reading.unread or _LEFT
+    return out
+
+
+_LEFT = "requests: a review's parts are left for the next collection's requests"
+
+
+@dataclass
+class _Listing:
+    """The listing's turn: the pull requests it listed, whether it reached its end and its span,
+    the limit that stopped it, why GitHub could not be read at all, and whether the turn finished:
+    every pull request it took was read or recorded."""
+
+    pulls: list[dict] = field(default_factory=list)
+    whole: bool = False
+    span_start: datetime | None = None
+    span_end: datetime | None = None
+    stopped: Stop | None = None
+    absent: str | None = None
+    finished: bool = False
+
+
+def _list(
+    reading: _Parts, start: datetime, now: datetime, continuation: object, left: set[int]
+) -> _Listing:
+    """The listing's turn: none once a limit has stopped the collection. Every pull request
+    listed that needs no comment is read first, and costs nothing more; those whose parts are to
+    read come after, each with the listing's body. Those in the cursor are passed over: theirs is
+    the other turn."""
+    found = _Listing()
+    if reading.stop is not None:
+        return found
+    try:
+        found.pulls, found.whole, found.span_start, found.span_end = _pulls(
+            reading.gh, start, now, continuation
+        )
+    except Stop as stop:  # what was listed is read; the next collection goes on
+        found.pulls, found.stopped = getattr(stop, "listed", []), stop
+    except github.ServiceUnavailable as exc:
+        found.absent = f"gh: GitHub could not be read ({exc})"
+        return found
+    except (github.SourceUnreadable, github.NotFound) as exc:
+        found.absent = f"github: GitHub's pull requests could not be read ({exc})"
+        return found
+    ordered = sorted(found.pulls, key=lambda p: p["number"])
+    listed = [p for p in ordered if p["number"] not in reading.done and p["number"] not in left]
+    waiting = [p for p in listed if needs_parts(p)
+               and f"review:{p['number']}" not in reading.record.reviews]  # fmt: skip
+    later = {p["number"] for p in waiting}
+    for pull in listed:
+        if pull["number"] not in later:
+            reading.plain(pull)
+    if found.stopped is not None:  # the limit is reached: they wait for the next collection
+        reading.stop = found.stopped
+    for pull in waiting:
+        reading.listed(pull)
+    found.finished = reading.stop is None and not later & reading.pending.keys()
+    return found
+
+
+@dataclass
+class _Parts:
+    """One collection's reading of the pull requests whose parts it reads, each whole in it or
+    not at all: their lines go to `reviews`, and `pending` is the `reviews_parts` cursor, those
+    still to read with their merge time and the reads of each tried."""
+
+    gh: GitHub
+    record: Record
+    at: str
+    known: Known | None
+    seen: dict[str, set[str]] | None
+    reviews: list[dict]
+    pending: dict[int, Left]
+    first: bool = True  # the cursor's pull requests go before the next listing
+    done: set[int] = field(default_factory=set)
+    edited: list[int] = field(default_factory=list)
+    unread: str | None = None  # why a pull request's parts were left for the next collection
+    stop: Stop | None = None  # the limit that stopped it: no request is made after it
+
+    def cursor(self) -> dict | None:
+        """The `reviews_parts` cursor to keep, metadata alone; None for none left."""
+        if not self.pending:
+            return None
+        pending = []
+        for number, left in self.pending.items():
+            entry: dict = {"pr": number, "attempts": left.attempts}
+            if left.merged_at is not None:
+                entry["merged_at"] = left.merged_at
+            pending.append(entry)
+        return {"pending": pending, "pending_first": self.first}
+
+    def plain(self, pull: dict) -> None:
+        """A pull request whose comments are not needed."""
+        number = pull["number"]
+        self._write(review_line(pull, self.at, self.record.reviews.get(f"review:{number}"),
+                                self.known, self.seen))  # fmt: skip
+        self.done.add(number)
+
+    def listed(self, pull: dict) -> None:
+        """A pull request just listed whose header has parts, read with the listing's body, or
+        kept for a later collection once a limit has stopped this one."""
+        left = Left(pull["merged_at"])  # the listing took only a pull request with a merge time
+        if self.stop is not None:
+            self._keep(pull["number"], left)
+        else:
+            self._read(pull, left, self._used())
+
+    def again(self, number: int) -> None:
+        """A pull request left by an earlier collection: its body read afresh, then every page of
+        its comments."""
+        if self.stop is not None:
+            return
+        left = self.pending[number]
+        if f"review:{number}" in self.record.reviews:  # another machine's line came first
+            self.pending.pop(number, None)
+            return
+        used = self._used()
+        try:
+            pull = self.gh.get(f"pulls/{number}")
+            if pull.get("number") != number:
+                raise github.SourceUnreadable(f"GitHub's answer for #{number} is another's")
+        except Stop as stop:
+            self._stopped(number, left, None, stop, used)
+            return
+        except (github.ServiceUnavailable, github.SourceUnreadable, github.NotFound) as exc:
+            self._failed(number, left, None, exc, used)
+            return
+        if parse_time(pull.get("merged_at")) is None:  # no merge to record: nothing to read
+            self.pending.pop(number, None)
+            self.done.add(number)
+            return
+        left.merged_at = left.merged_at or pull["merged_at"]
+        if not needs_parts(pull):  # its body changed: no comment is needed now
+            self.pending.pop(number, None)
+            self.plain(pull)
+            return
+        self._read(pull, left, used)
+
+    def _used(self) -> int | None:
+        """Requests sent for pull requests and comments so far: allowance checks are not, so a
+        read that only checked the allowance before the limit stopped it was not tried."""
+        sent = getattr(self.gh, "sent", None)
+        return sent if type(sent) is int else None
+
+    def _read(self, pull: dict, left: Left, used: int | None) -> None:
+        number = pull["number"]
+        try:
+            line = review_line(pull, self.at, None, self.known, self.seen,
+                               partial(author_comments, self.gh, pull))  # fmt: skip
+        except Stop as stop:  # a read cut off records nothing
+            self._stopped(number, left, pull, stop, used)
+            return
+        except (github.ServiceUnavailable, github.SourceUnreadable, github.NotFound) as exc:
+            self._failed(number, left, pull, exc, used)
+            return
+        self.pending.pop(number, None)
+        self.done.add(number)
+        self._write(line)
+
+    def _stopped(  # noqa: PLR0913 - the read and what stopped it
+        self, number: int, left: Left, pull: dict | None, stop: Stop, used: int | None
+    ) -> None:
+        """A read a limit stopped. It is an attempt when it made a request and the collection's
+        own limit stopped it: one the account's allowance stopped, or that could not start, is
+        not, as it says nothing of the pull request."""
+        self.stop = stop
+        tried = stop.why == "requests" and (used is None or self._used() != used)
+        self._attempted(number, left, pull, tried=tried)
+
+    def _failed(  # noqa: PLR0913 - the read and what failed it
+        self, number: int, left: Left, pull: dict | None, exc: Exception, used: int | None
+    ) -> None:
+        """A read an error stopped: an attempt only when it sent a request for the pull request
+        or its comments, so a failed allowance check alone is not one."""
+        self.unread = f"github: a review's parts could not be read ({exc})"
+        self._attempted(number, left, pull, tried=used is None or self._used() != used)
+
+    def _attempted(self, number: int, left: Left, pull: dict | None, *, tried: bool) -> None:
+        """A read that recorded nothing: kept for a later collection, and `parts-failed` at the
+        PARTS_ATTEMPTS-th tried, with its body's header when one was read. One with no merge time
+        to write the line with is kept, so no span is recorded while it is."""
+        if tried:
+            left.attempts = min(left.attempts + 1, PARTS_ATTEMPTS)
+        merged = left.merged_at if pull is None else pull.get("merged_at")
+        if not tried or left.attempts < PARTS_ATTEMPTS or parse_time(merged) is None:
+            self._keep(number, left)
+            return
+        self.pending.pop(number, None)
+        self.done.add(number)
+        self._write(parts_failed(pull or {"number": number, "merged_at": merged}, self.at))
+
+    def _keep(self, number: int, left: Left) -> None:
+        self.pending[number] = left
+        self.unread = self.unread or _LEFT
+
+    def _write(self, line: dict | None) -> None:
+        if line is not None:
+            self.reviews.append(line)
+            if line["edited"]:
+                self.edited.append(line["pr"])
+
+
+def _absent(out: ReviewsRead, reading: _Parts, why: str) -> ReviewsRead:
+    out.status, out.why = "absent", why
+    out.lines += reading.reviews
+    out.reviews_added, out.parts = len(reading.reviews), reading.cursor()
+    out.edited += reading.edited
     return out
 
 

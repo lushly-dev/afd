@@ -127,6 +127,7 @@ class GitHub:
     repo: str  # owner/name
     limit: int
     used: int = 0
+    sent: int = 0  # requests other than allowance checks
     allowance: dict | None = None  # the account's core allowance as last seen
     checked_at: int | None = None  # requests made when the allowance was last asked for
     graphql_allowance: dict | None = None  # the account's GraphQL allowance as last seen
@@ -137,6 +138,8 @@ class GitHub:
             raise Stop("requests")
         doing("reading GitHub's API for", self.repo)
         self.used += 1
+        if endpoint != "rate_limit":
+            self.sent += 1
         try:
             return call(endpoint) if query is None else call(endpoint, query)
         except NoAnswer:

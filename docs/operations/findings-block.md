@@ -19,6 +19,8 @@ node scripts/findings.mjs render            # the block, for the Review section
 node scripts/findings.mjs check-body --body-file body.md
 ```
 
+A review too long for one body is rendered in parts instead ([A long review in parts](#a-long-review-in-parts)).
+
 - **`snapshot`** writes the working tree's objects (tracked, modified and untracked files that are
   not ignored) into the repository through a temporary index and records the tree's id. It makes
   no ref and does not touch the index or the working tree. Git keeps the unreferenced objects for
@@ -38,21 +40,28 @@ node scripts/findings.mjs check-body --body-file body.md
 - **`prove`** shows each check added (and each `covered` reason) failing on the reviewed state, in
   a worktree of its own, and writes the result into the finding's `proof` slot:
   [findings-proof.md](findings-proof.md).
-- **`render`** prints the block. **`check-body`** refuses a body whose Review section has no block,
-  or a block that does not parse, and prints the form. A body with no Review section passes.
-  `prepare-pr` runs it before it opens the pull request and before an edit of the body. The factory lane runs
-  it from its checkout of `main` on the body it is about to post (the adapter's `body_check` in
-  `botcore.toml`), and `lane-enqueue` on the cell's body file first.
+- **`render`** prints the block. When the block is longer than about 60,000 characters it says so
+  on standard error and names `render --parts <dir>`. **`check-body`** refuses a body whose Review
+  section has no block, or a block that does not parse, and prints the form. A body with no Review
+  section passes, and a body or part file over GitHub's 65,536 characters is refused, naming
+  `render --parts`. `prepare-pr` runs it before it opens the pull request and before an edit of the
+  body. The factory lane runs it from its checkout of `main` on the body it is about to post (the
+  adapter's `body_check` in `botcore.toml`), and `lane-enqueue` on the cell's body file first. The
+  lane does not post parts yet (lushly-dev/afd#4506), so there a header with `parts` is refused,
+  as it is without its part files anywhere: a factory cell cannot ship a review that long yet.
 - **`check-body --pull-request <n>`** and **`check-body --merge-group <branch>`** check the body
   GitHub holds for that pull request, or for the one a merge group's branch
   (`gh-readonly-queue/<base>/pr-<n>-<sha>`) names, with `GITHUB_TOKEN` and `GITHUB_REPOSITORY` set
   (and `GITHUB_API_URL` where it is not github.com). A pull request opened before
   `FINDINGS_SINCE` (2026-12-01) is not asked; one that cannot be read exits 1, never 0. It needs
-  no other module than `findings-lists.mjs` and no git, so `ci-ok` runs it from its checkout of
+  no other module than `findings-lists.mjs` (and `findings-parts.mjs`, loaded only for a header with
+  `parts`) and no git, so `ci-ok` runs it from its checkout of
   the base, which holds only the scripts it names, in the pull request (`--pull-request`) and the
   merge group (`--merge-group`). Its `edited` trigger reruns it on a new body. `prove`'s module,
   which only `prove` loads, is not in that checkout; `merge-group-contract.test.mjs` names that
-  `import()` and refuses a `ci-ok` step that runs `prove`.
+  `import()` and refuses a `ci-ok` step that runs `prove`. A block whose header has `parts` is
+  checked with the pull request's comments, read a page of 100 at a time with the same token;
+  only for such a header are comments read.
 - **`show`** prints the record's state as JSON.
 
 Exit codes: 0 done, 3 refused (a line, word, body or state the script will not take), 2 a usage
@@ -159,11 +168,85 @@ the block claims and no machine's record holds is `claimed`, apart from `recorde
 collector's to tell. The block holds no finding's prose: the Review section's text says what each
 finding was.
 
+## A long review in parts
+
+GitHub refuses a body or a comment longer than 65,536 characters, and a finding's line is a few
+hundred, so a review of a few hundred findings cannot fit in the body. Its block then holds the
+header alone, with `"parts": N`, and the findings follow in N comments on the pull request.
+
+```bash
+node scripts/findings.mjs render --parts review-parts   # writes body-block.md and part-1.md ... part-N.md
+node scripts/findings.mjs check-body --body-file body.md   --part-file review-parts/part-1.md --part-file review-parts/part-2.md
+```
+
+Then, in this order: open the pull request with the body, post each part as its own comment with
+its file as the comment's body, and then start `ci-ok` again, by editing the body or re-running it
+(`prepare-pr`'s step 7 has the commands; the fold and push that follows the opening does it too). A
+comment starts no check: the run the pull request's opening started read the comments before the
+parts were there and failed, and posting, replacing or deleting a part leaves the last verdict
+standing until the next run. The merge group's run reads the parts again, so a part deleted or
+edited after the pull request's last run is caught before it merges.
+
+The parts form lives in `scripts/findings-parts.mjs`, which `findings.mjs` loads only when it is
+asked for.
+
+- **`render --parts <dir>`** writes `body-block.md`, the block for the Review section, and
+  `part-1.md` to `part-N.md`. Each part is a whole number of finding lines, and every file it
+  writes stays within 60,000 characters: a header too long for that (hundreds of passes) or a
+  finding's line too long for a part is refused, and nothing is written. Neither has a
+  continuation form, since no review comes near them. A `part-<k>.md` an earlier, longer render
+  left in the folder is removed.
+- **The header** is the one the whole block would have, with `"parts": N` (a whole number from 1)
+  and `"digest": "sha256:<64 hexadecimal characters>"` added: `findings` and `missing_tests` still
+  count every finding, and the block holds no finding line. The digest is SHA-256 of the findings'
+  lines exactly as the parts hold them (blank lines left out), part 1's, then part 2's and so on,
+  joined with a line feed, so a part edited after render, or one of another render, does not
+  match it. A header has `digest` only with `parts`. A header without `parts` is the block above,
+  unchanged.
+- **A part** is a comment that holds exactly one block, opened with exactly three backticks and
+  `afd-findings-part` and closed with three backticks, and nothing else. Its first line is
+  `{"format":"afd-findings-part","version":1,"part":k,"of":N}`, and each line after it is one
+  finding as in the block. Together the parts hold every finding once, and the record they make
+  with the header (the header's line, then each part's findings in order of `part`) must pass every
+  check the block's would: the counts, each id once, each pass in the header.
+- **`check-body --body-file <body> --part-file <part> ...`** checks the body and its parts before
+  either is sent. A header with `parts` and no part files is refused, and so are part files for a
+  header without `parts`.
+- **`check-body --pull-request` and `--merge-group`** read the pull request's comments, every page,
+  and take as parts only those whose author is the pull request's author (`user.login`), so nobody
+  else can add or replace a part. A comment of that author with no `afd-findings-part` block is
+  passed over. It refuses, with which and why: a part missing; a part posted twice (delete the
+  older comment, which it names); a part whose `of` is not the header's `parts`; a part block that
+  does not parse; parts whose findings do not match the header's digest; and a joined record that
+  does not parse. The author check keeps others from adding a part; the digest keeps an edited
+  part, which another writer to the repository can make in the author's comment, from changing
+  the record.
+- **On a new render**, the header and the parts change together. Edit each part's comment in place
+  to the new file, or delete the old ones and post the new; post a part the old render did not have, and delete one
+  the new render no longer has. Then edit the body, which starts `ci-ok` again (or re-run it).
+
+Botcore's collector reads the parts the same way: the author's comments on each merged pull
+request whose header has `parts`, through the REST API, and only for such a body the record does
+not hold yet (the digest binds the parts to the header, so the same header is the same record). A
+body it cannot join is `unreadable`, with why: `parts-unread`, `part-missing`, `part-twice`,
+`part-count`, `part-unreadable` or `part-digest` (evidence.py's `BLOCK_PROBLEMS`). It reads every
+other pull request listed before these comments, and reads each pull request's comments whole
+within one collection: a fresh body, then every page from the first. It estimates no cost ahead;
+it tries the read, and one its request limit or an error stops records nothing. A pull request
+left is kept in the local `reviews_parts` state with its merge time and how many reads of it were
+tried, and no body or comment; the third makes it `parts-failed`, a line its merge time can always
+write. Those left and the listing take turns to go first, so a retry has the next collection's
+first requests and the listing every other collection's: at any limit, each is read or
+`parts-failed` within a few collections. One left is read even once it has left the window, and
+no span counts as read while one is left.
+
 ### Changing the format
 
 Any change to a key, a list or what a value means is a new version. `check-body` refuses a version
 it does not know, so a new version reaches the script, and the collector, before any pull request
-uses it.
+uses it. `parts` and `digest` came within version 1 because a block without them reads as
+before, and a reader from before them refuses a header with them as keys it does not know, which
+is the same refusal a new version would get.
 
 ## The record behind it
 

@@ -29,6 +29,8 @@ import {
 	FINDINGS_SINCE,
 	FORM,
 	main,
+	PART_BUDGET,
+	PART_FENCE,
 	parseBlock,
 	parseReport,
 	REFUSED,
@@ -40,6 +42,8 @@ import {
 	withLock,
 } from './findings.mjs';
 import { FINDING_WORDS } from './findings-lists.mjs';
+import * as partsModule from './findings-parts.mjs';
+import { checkBodyParts, parsePart, renderParts } from './findings-parts.mjs';
 
 const script = join(dirname(fileURLToPath(import.meta.url)), 'findings.mjs');
 const NOW = Date.parse('2030-01-02T00:00:00Z');
@@ -100,6 +104,7 @@ function fixture() {
 			git,
 			root,
 			now: NOW,
+			parts: partsModule,
 			readInput: (name) => inputs[name] ?? readFileSync(name, 'utf8'),
 		});
 	const state = () => readState(recordPath(git, root, git(['branch', '--show-current']).trim()));
@@ -1117,12 +1122,20 @@ describe('the command line', () => {
 	});
 });
 
+/** A parts header's digest of its findings' lines, as docs/operations/findings-block.md has it. */
+const bound = (...lines) => `sha256:${createHash('sha256').update(lines.join('\n')).digest('hex')}`;
+
 describe('check-body on GitHub, as ci-ok runs it', () => {
 	const TREE = 'e'.repeat(40);
 	const BLOCK = `\`\`\`${FENCE}\n${JSON.stringify({ format: FENCE, version: BLOCK_VERSION, passes: [{ pass: 1, reviewer: 'm', effort: 'high', tree: TREE }], findings: 0, missing_tests: 0 })}\n\`\`\``;
 	const GOOD = `## Summary\n\nWhy.\n\n## Review\n\nOne pass.\n\n${BLOCK}\n`;
 	const NO_BLOCK = '## Summary\n\nWhy.\n\n## Review\n\nOne pass, no findings.\n';
 	const BROKEN = `## Review\n\n\`\`\`${FENCE}\n{"format":"${FENCE}","version":2}\n\`\`\`\n`;
+	const PARTED = GOOD.replace(
+		'"missing_tests":0}',
+		`"missing_tests":0,"parts":1,"digest":"${bound()}"}`
+	);
+	const PART = `\`\`\`${PART_FENCE}\n{"format":"${PART_FENCE}","version":1,"part":1,"of":1}\n\`\`\``;
 	const AFTER = '2026-12-02T10:00:00Z';
 	const env = { GITHUB_REPOSITORY: 'lushly-dev/afd', GITHUB_TOKEN: 'tok' };
 	const github =
@@ -1241,16 +1254,22 @@ describe('check-body on GitHub, as ci-ok runs it', () => {
 		assert.equal(none.code, USAGE_ERROR);
 	});
 
-	it('runs from the command line against GITHUB_API_URL, also from a folder holding only it and its lists', async () => {
+	it('runs from the command line against GITHUB_API_URL, also from a folder holding only what ci-ok checks out', async () => {
 		const server = createServer((request, response) => {
 			const number = /\/repos\/lushly-dev\/afd\/pulls\/(\d+)$/.exec(request.url)?.[1];
-			const body = { 5: NO_BLOCK, 6: GOOD }[number];
-			if (body === undefined || request.headers.authorization !== 'Bearer tok') {
+			const listed = /\/repos\/lushly-dev\/afd\/issues\/10\/comments\?per_page=100&page=1$/.test(
+				request.url
+			);
+			const body = { 5: NO_BLOCK, 6: GOOD, 10: PARTED }[number];
+			if ((body === undefined && !listed) || request.headers.authorization !== 'Bearer tok') {
 				response.writeHead(404).end('Not Found');
 				return;
 			}
 			response.writeHead(200, { 'content-type': 'application/json' });
-			response.end(JSON.stringify({ body, created_at: AFTER }));
+			const comments = [{ id: 1, user: { login: 'author' }, body: PART }];
+			response.end(
+				JSON.stringify(listed ? comments : { body, created_at: AFTER, user: { login: 'author' } })
+			);
 		});
 		await new Promise((done) => server.listen(0, '127.0.0.1', done));
 		const api = `http://127.0.0.1:${server.address().port}`;
@@ -1258,7 +1277,7 @@ describe('check-body on GitHub, as ci-ok runs it', () => {
 		// repository: check-body must need no other module and no git.
 		const alone = mkdtempSync(join(tmpdir(), 'findings-alone-'));
 		mkdirSync(join(alone, 'scripts'));
-		for (const name of ['findings.mjs', 'findings-lists.mjs'])
+		for (const name of ['findings.mjs', 'findings-lists.mjs', 'findings-parts.mjs'])
 			cpSync(join(dirname(script), name), join(alone, 'scripts', name));
 		const cli = (...args) =>
 			new Promise((done) => {
@@ -1292,9 +1311,631 @@ describe('check-body on GitHub, as ci-ok runs it', () => {
 			assert.equal(lone.status, REFUSED, lone.out);
 			assert.match(lone.out, /pull request #5: the Review section has no afd-findings block/);
 			assert.equal((await cli('alone', '--pull-request', '6')).status, 0);
+			// A header with parts loads findings-parts.mjs, which ci-ok checks out beside it.
+			const parted = await cli('alone', '--pull-request', '10');
+			assert.equal(parted.status, 0, parted.out);
+			assert.match(parted.out, /pull request #10: the Review block parses: .*in 1 parts/);
 		} finally {
 			await new Promise((done) => server.close(done));
 			rmSync(alone, { recursive: true, force: true });
+		}
+	});
+});
+
+describe('a long record in parts', () => {
+	const TREE = 'c'.repeat(40);
+	const PASSES = [{ pass: 1, reviewer: 'm', effort: 'high', tree: TREE }];
+	/** A finding as the record holds it, with an added command to make its line long. */
+	const recorded = (id) => ({
+		v: 1,
+		type: 'finding',
+		rev: 1,
+		id: String(id),
+		pass: 1,
+		label: 'improvement',
+		class: id % 7 === 0 ? 'missing-test' : 'logic',
+		file: 'scripts/a.mjs',
+		lines: String(id),
+		disposition: 'valid',
+		...(id % 7 === 0
+			? {}
+			: {
+					decision: 'check-added',
+					added: { command: `node --test x ${'y'.repeat(250)}` },
+					proof: null,
+				}),
+		summary: 'prose',
+		at: '2030-01-01T00:00:00.000Z',
+	});
+	const stateOf = (count) => ({
+		passes: PASSES,
+		findings: new Map(Array.from({ length: count }, (_, i) => [String(i + 1), recorded(i + 1)])),
+	});
+	const body = (block) =>
+		`## Summary\n\nWhy.\n\n## Review\n\nPasses.\n\n${block}\n\n## Test plan\n\nRan.\n`;
+	const files = (parts) => parts.map((text, i) => ({ name: `part-${i + 1}.md`, text }));
+	const header = (over = {}) =>
+		JSON.stringify({
+			format: FENCE,
+			version: BLOCK_VERSION,
+			passes: PASSES,
+			findings: 2,
+			missing_tests: 0,
+			parts: 2,
+			digest: bound(line(1), line(2)),
+			...over,
+		});
+	const line = (id, over = {}) =>
+		JSON.stringify({
+			id: String(id),
+			pass: 1,
+			label: 'blocker',
+			class: 'logic',
+			file: 'a.mjs',
+			lines: '4',
+			disposition: 'valid',
+			decision: 'open',
+			...over,
+		});
+	const part = (k, of, ...lines) =>
+		[
+			`\`\`\`${PART_FENCE}`,
+			JSON.stringify({ format: PART_FENCE, version: 1, part: k, of }),
+			...lines,
+			'```',
+		].join('\n');
+	const headerBody = (over) => body(`\`\`\`${FENCE}\n${header(over)}\n\`\`\``);
+	const GOOD_PARTS = [part(1, 2, line(1)), part(2, 2, line(2))];
+
+	it('splits the findings into parts within the budget, whole lines, and joins back to the same record', () => {
+		const state = stateOf(40);
+		const whole = renderBlock(state).block;
+		const split = renderParts(state, 2_000);
+		assert.equal(split.reason, undefined, split.reason);
+		assert.ok(split.parts.length > 3, `${split.parts.length} parts`);
+		for (const text of split.parts) assert.ok(text.length <= 2_000, `a part of ${text.length}`);
+		const headerLine = JSON.parse(split.block.split('\n')[1]);
+		assert.equal(headerLine.parts, split.parts.length);
+		assert.deepEqual(
+			[headerLine.findings, headerLine.missing_tests],
+			[JSON.parse(whole.split('\n')[1]).findings, JSON.parse(whole.split('\n')[1]).missing_tests]
+		);
+		const lines = split.parts.flatMap((text) => text.split('\n').slice(2, -1));
+		assert.deepEqual(lines, whole.split('\n').slice(2, -1), 'every finding once, in order, whole');
+		for (const [index, text] of split.parts.entries())
+			assert.deepEqual(parsePart(text), {
+				part: index + 1,
+				of: split.parts.length,
+				lines: text.split('\n').slice(2, -1),
+			});
+		const checked = checkBodyParts(body(split.block), files(split.parts));
+		assert.ok(checked.ok, checked.reason);
+		assert.match(checked.reason, /35 findings, 5 missing tests, 0 open, in \d+ parts/);
+	});
+
+	it('renders one part with only its header for a record with no findings', () => {
+		const split = renderParts(stateOf(0));
+		assert.equal(split.parts.length, 1);
+		assert.ok(checkBodyParts(body(split.block), files(split.parts)).ok);
+	});
+
+	it('writes the parts from the command line, warns of a block too long, and the files check', () => {
+		const { root, git, call } = fixture();
+		call('snapshot');
+		const path = recordPath(git, root, 'work');
+		const lines = [
+			{ v: 1, type: 'pass', pass: 1, reviewer: 'm', effort: 'high', tree: TREE, at: 'x' },
+		];
+		for (let id = 1; id <= 300; id += 1) lines.push(recorded(id));
+		writeFileSync(
+			path,
+			`${readFileSync(path, 'utf8')}${lines.map((l) => JSON.stringify(l)).join('\n')}\n`
+		);
+		const plain = call('render');
+		assert.equal(plain.code, 0);
+		assert.ok(plain.out.length > PART_BUDGET, `${plain.out.length}`);
+		assert.match(plain.warn, /render it with --parts <dir>/);
+		const out = spawnSync(process.execPath, [script, 'render'], {
+			cwd: root,
+			encoding: 'utf8',
+			env: environment,
+		});
+		assert.equal(out.status, 0, out.stderr);
+		assert.match(out.stderr, /more than a pull request body carries.*--parts <dir>/);
+		const folder = join(root, 'out');
+		mkdirSync(folder);
+		writeFileSync(join(folder, 'part-9.md'), 'left by a longer render');
+		const written = call('render', '--parts', folder);
+		assert.equal(written.code, 0, written.out);
+		assert.match(written.out, /removed part-9\.md/);
+		assert.match(written.out, /post each part-<k>.md as its own comment/);
+		const names = readdirSync(folder).sort();
+		assert.deepEqual(names, ['body-block.md', 'part-1.md', 'part-2.md', 'part-3.md']);
+		for (const name of names)
+			assert.ok(readFileSync(join(folder, name), 'utf8').length <= PART_BUDGET, name);
+		assert.equal(call('render').warn, plain.warn, 'plain render is unchanged');
+		const bodyFile = join(folder, 'body.md');
+		writeFileSync(bodyFile, body(readFileSync(join(folder, 'body-block.md'), 'utf8')));
+		const partArgs = ['part-1.md', 'part-2.md', 'part-3.md'].flatMap((n) => [
+			'--part-file',
+			join(folder, n),
+		]);
+		const checked = call('check-body', '--body-file', bodyFile, ...partArgs);
+		assert.equal(checked.code, 0, checked.out);
+		assert.match(checked.out, /258 findings, 42 missing tests.*in 3 parts/);
+		const short = call('check-body', '--body-file', bodyFile, ...partArgs.slice(0, 4));
+		assert.equal(short.code, REFUSED);
+		assert.match(short.out, /part 3 is not given: pass each part's file with --part-file/);
+		const none = call('check-body', '--body-file', bodyFile);
+		assert.equal(none.code, REFUSED);
+		assert.match(none.out, /"parts":3: .*pass each part's file with --part-file/);
+	});
+
+	it('loads findings-parts.mjs through main, and run alone refuses the options that need it', async () => {
+		const readInput = (name) => ({ b: headerBody(), p1: GOOD_PARTS[0], p2: GOOD_PARTS[1] })[name];
+		const argv = ['check-body', '--body-file', 'b', '--part-file', 'p1', '--part-file', 'p2'];
+		const loaded = await main(argv, { readInput });
+		assert.equal(loaded.code, 0, loaded.out);
+		assert.match(loaded.out, /in 2 parts/);
+		assert.equal(run(argv, { readInput }).code, USAGE_ERROR);
+		const { git, root } = fixture();
+		const bare = run(['render', '--parts', join(root, 'out')], { git, root, readInput });
+		assert.equal(bare.code, USAGE_ERROR);
+		assert.match(bare.out, /run it through main\(\)/);
+	});
+
+	it('takes a header with parts and its part files', () => {
+		const checked = checkBodyParts(headerBody(), files(GOOD_PARTS));
+		assert.ok(checked.ok, checked.reason);
+		assert.ok(checkBodyParts(headerBody(), files([...GOOD_PARTS].reverse())).ok, 'in any order');
+		assert.ok(
+			checkBodyParts(headerBody({ parts: 1 }), files([part(1, 1, line(1), '', line(2))])).ok
+		);
+	});
+
+	const refusals = [
+		[
+			'no part files',
+			headerBody(),
+			undefined,
+			/"parts":2: .*pass each part's file with --part-file/,
+		],
+		['a part missing', headerBody(), [GOOD_PARTS[0]], /part 2 is not given/],
+		[
+			'two parts missing',
+			headerBody({ parts: 3 }),
+			[part(1, 3, line(1), line(2))],
+			/parts 2, 3 are not given/,
+		],
+		[
+			'a part twice',
+			headerBody(),
+			[...GOOD_PARTS, GOOD_PARTS[1]],
+			/part 2 of 2 is given twice, in part-2\.md and part-3\.md/,
+		],
+		[
+			'of disagreeing with the header',
+			headerBody(),
+			[part(1, 3, line(1)), part(2, 3, line(2))],
+			/part-1\.md is part 1 of 3, but the header has "parts":2/,
+		],
+		[
+			'a file that is no part',
+			headerBody(),
+			[GOOD_PARTS[0], 'just text'],
+			/part-2\.md holds no afd-findings-part block/,
+		],
+		[
+			'a part opened loosely',
+			headerBody(),
+			[
+				GOOD_PARTS[0],
+				`~~~${PART_FENCE}\n{"format":"${PART_FENCE}","version":1,"part":2,"of":2}\n${line(2)}\n~~~`,
+			],
+			/part-2\.md is not a part that parses: its block opens with "~~~afd-findings-part"/,
+		],
+		[
+			'a part not closed',
+			headerBody(),
+			[GOOD_PARTS[0], GOOD_PARTS[1].slice(0, -4)],
+			/its block is not closed/,
+		],
+		[
+			'a part with prose',
+			headerBody(),
+			[GOOD_PARTS[0], `Part two.\n\n${GOOD_PARTS[1]}`],
+			/holds more than its block/,
+		],
+		[
+			'two blocks in one part',
+			headerBody(),
+			[`${GOOD_PARTS[0]}\n${GOOD_PARTS[1]}`],
+			/holds 2 afd-findings-part blocks/,
+		],
+		[
+			'a part header not JSON',
+			headerBody(),
+			[GOOD_PARTS[0], `\`\`\`${PART_FENCE}\n{part 2\n\`\`\``],
+			/its first line is not JSON/,
+		],
+		[
+			'a part of version 2',
+			headerBody(),
+			[GOOD_PARTS[0], GOOD_PARTS[1].replace('"version":1', '"version":2')],
+			/it is version 2; this script reads version 1/,
+		],
+		[
+			'a part past its of',
+			headerBody(),
+			[GOOD_PARTS[0], part(3, 2, line(2))],
+			/part no more than of/,
+		],
+		[
+			'a part header with an unknown key',
+			headerBody(),
+			[GOOD_PARTS[0], GOOD_PARTS[1].replace('"of":2', '"of":2,"extra":1')],
+			/unknown keys: extra/,
+		],
+		[
+			'counts the parts disagree with',
+			headerBody({ findings: 3 }),
+			GOOD_PARTS,
+			/joined from its 2 parts: the header counts 3 findings/,
+		],
+		[
+			'an id in two parts',
+			headerBody({ digest: bound(line(1), line(1)) }),
+			[part(1, 2, line(1)), part(2, 2, line(1))],
+			/joined from its 2 parts: finding 1 appears twice/,
+		],
+		[
+			'a finding that does not parse',
+			headerBody({ digest: bound(line(1), line(2, { class: 'bug' })) }),
+			[part(1, 2, line(1)), part(2, 2, line(2, { class: 'bug' }))],
+			/joined from its 2 parts: finding 2's class must be one of/,
+		],
+		[
+			'a pass the header lacks',
+			headerBody({ digest: bound(line(1), line(2, { pass: 2 })) }),
+			[part(1, 2, line(1)), part(2, 2, line(2, { pass: 2 }))],
+			/names pass 2, which the header lacks/,
+		],
+		[
+			'findings in the header block itself',
+			body(`\`\`\`${FENCE}\n${header()}\n${line(1)}\n\`\`\``),
+			GOOD_PARTS,
+			/a header with parts holds no findings/,
+		],
+		[
+			'parts that are not a count',
+			headerBody({ parts: 0 }),
+			GOOD_PARTS,
+			/parts is the number of parts/,
+		],
+		['parts as text', headerBody({ parts: '2' }), GOOD_PARTS, /parts is the number of parts/],
+		[
+			'finding 1: a part edited after render',
+			headerBody(),
+			[GOOD_PARTS[0], part(2, 2, line(2, { decision: 'deferred', issue: 9 }))],
+			/the findings its 2 parts hold do not match the header's digest: a part was edited after render/,
+		],
+		[
+			'finding 1: a header with parts and no digest',
+			headerBody({ digest: undefined }),
+			GOOD_PARTS,
+			/a header with parts has the digest of its parts' findings/,
+		],
+		[
+			'finding 1: a digest that is not one',
+			headerBody({ digest: bound(line(1), line(2)).replace('sha256:', 'md5:') }),
+			GOOD_PARTS,
+			/a header with parts has the digest of its parts' findings/,
+		],
+		[
+			'finding 1: a digest without parts',
+			body(`\`\`\`${FENCE}\n${header({ parts: undefined, findings: 1 })}\n${line(1)}\n\`\`\``),
+			GOOD_PARTS,
+			/one without parts has none/,
+		],
+		[
+			'finding 8: a part closed with four backticks',
+			headerBody(),
+			[GOOD_PARTS[0], `${GOOD_PARTS[1].slice(0, -3)}\`\`\`\``],
+			/part-2\.md is not a part that parses: its block closes with "````": close it with exactly ```/,
+		],
+		[
+			'finding 8: an empty part block',
+			headerBody(),
+			[GOOD_PARTS[0], `\`\`\`${PART_FENCE}\n\n\`\`\``],
+			/part-2\.md is not a part that parses: its block is empty: its first line is the part's header/,
+		],
+		[
+			'finding 8: a part header of another format',
+			headerBody(),
+			[GOOD_PARTS[0], GOOD_PARTS[1].replace(`"format":"${PART_FENCE}"`, `"format":"${FENCE}"`)],
+			/part-2\.md is not a part that parses: its first line is the part's header, with "format":"afd-findings-part"/,
+		],
+		[
+			'part files for a header without parts',
+			body(
+				`\`\`\`${FENCE}\n${header({ parts: undefined, digest: undefined, findings: 1 })}\n${line(1)}\n\`\`\``
+			),
+			GOOD_PARTS,
+			/has no "parts", so it takes no part files/,
+		],
+	];
+	for (const [name, text, parts, reason] of refusals)
+		it(`refuses ${name}`, () => {
+			const result = parts ? checkBodyParts(text, files(parts)) : checkBody(text);
+			assert.equal(result.ok, false);
+			assert.match(result.reason, reason);
+		});
+
+	it("finding 3: the lane's body_check is main's plain check, which refuses a parts header and names #4506", () => {
+		const toml = readFileSync(join(dirname(script), '..', 'botcore.toml'), 'utf8');
+		const argv = [.../^body_check = \[([\s\S]*?)\]/m.exec(toml)[1].matchAll(/"([^"]*)"/g)].map(
+			(m) => m[1]
+		);
+		assert.deepEqual(argv, [
+			'node',
+			'scripts/findings.mjs',
+			'check-body',
+			'--body-file',
+			'{body_file}',
+		]);
+		const directory = realpathSync(mkdtempSync(join(tmpdir(), 'afd-findings-lane-')));
+		temporary.push(directory);
+		const file = join(directory, 'body.md');
+		writeFileSync(file, headerBody());
+		const lane = spawnSync(
+			process.execPath,
+			[script, ...argv.slice(2).map((a) => a.replace('{body_file}', file))],
+			{ encoding: 'utf8', env: environment }
+		);
+		assert.equal(lane.status, REFUSED, lane.stderr);
+		assert.match(lane.stderr, /pass each part's file with --part-file.*lushly-dev\/afd#4506/);
+		const unknown = run(['check-body', '--body-file', 'b', '--parts-from', 'comments'], {
+			readInput: () => headerBody(),
+		});
+		assert.equal(unknown.code, USAGE_ERROR, 'no --parts-from: the lane passes the part files');
+	});
+
+	it('finding 1: a part edited after render is refused', () => {
+		// Two renders that differ only in one finding's class have different headers, and the old
+		// part does not pass under the new header, nor an edited part under its own.
+		const state = stateOf(30);
+		const before = renderParts(state, 4_000);
+		const changed = stateOf(30);
+		changed.findings.set('3', { ...recorded(3), class: 'contract' });
+		const after = renderParts(changed, 4_000);
+		assert.equal(before.parts.length, after.parts.length);
+		assert.notEqual(before.block, after.block, 'the header binds the findings');
+		assert.ok(checkBodyParts(body(after.block), files(after.parts)).ok);
+		const stale = checkBodyParts(
+			body(after.block),
+			files([before.parts[0], ...after.parts.slice(1)])
+		);
+		assert.equal(stale.ok, false);
+		assert.match(stale.reason, /do not match the header's digest/);
+		const edited = after.parts[0].replace('"lines":"1",', '"lines":"7",');
+		assert.notEqual(edited, after.parts[0]);
+		const forged = checkBodyParts(body(after.block), files([edited, ...after.parts.slice(1)]));
+		assert.equal(forged.ok, false);
+		assert.match(forged.reason, /a part was edited after render, or is of another render/);
+		const header = JSON.parse(after.block.split('\n')[1]);
+		const lines = after.parts.flatMap((text) => text.split('\n').slice(2, -1));
+		assert.equal(header.digest, bound(...lines), 'over the lines as the parts hold them, in order');
+	});
+
+	it('finding 4: render --parts refuses an oversized header', () => {
+		const passes = Array.from({ length: 700 }, (_, i) => ({
+			pass: i + 1,
+			reviewer: 'Some Reviewer Model',
+			effort: 'high',
+			tree: TREE,
+		}));
+		const rendered = renderParts({ passes, findings: new Map() });
+		assert.match(
+			rendered.reason ?? '',
+			/the body's block, its header alone, is \d+ characters, more than the 60000 a body carries/
+		);
+		const { root, git, call } = fixture();
+		call('snapshot');
+		const path = recordPath(git, root, 'work');
+		const added = passes.map((pass) => ({ v: 1, type: 'pass', ...pass, at: 'x' }));
+		writeFileSync(
+			path,
+			`${readFileSync(path, 'utf8')}${added.map((l) => JSON.stringify(l)).join('\n')}\n`
+		);
+		const folder = join(root, 'out');
+		const written = call('render', '--parts', folder);
+		assert.equal(written.code, REFUSED, written.out);
+		assert.match(written.out, /its header alone/);
+		assert.equal(existsSync(folder), false, 'nothing is written');
+	});
+
+	it("finding 4b: check-body refuses a body over GitHub's limit", () => {
+		const long = body(`Notes ${'x'.repeat(66_000)}`);
+		const result = run(['check-body', '--body-file', 'b'], { readInput: () => long });
+		assert.equal(result.code, REFUSED, result.out);
+		assert.match(
+			result.out,
+			/b is \d+ characters, and GitHub takes no body or comment over 65536: render the block with --parts <dir>/
+		);
+		const part = run(['check-body', '--body-file', 'b', '--part-file', 'p'], {
+			readInput: (name) => (name === 'b' ? headerBody() : long),
+			parts: partsModule,
+		});
+		assert.equal(part.code, REFUSED, part.out);
+		assert.match(part.out, /p is \d+ characters/);
+	});
+});
+
+describe('parts on GitHub, as ci-ok reads them', () => {
+	const TREE = 'd'.repeat(40);
+	const AFTER = '2026-12-02T10:00:00Z';
+	const env = { GITHUB_REPOSITORY: 'lushly-dev/afd', GITHUB_TOKEN: 'tok' };
+	const line = (id) =>
+		JSON.stringify({
+			id: String(id),
+			pass: 1,
+			label: 'blocker',
+			class: 'logic',
+			file: 'a.mjs',
+			lines: '4',
+			disposition: 'valid',
+			decision: 'open',
+		});
+	const headerOf = (digest) =>
+		JSON.stringify({
+			format: FENCE,
+			version: BLOCK_VERSION,
+			passes: [{ pass: 1, reviewer: 'm', effort: 'high', tree: TREE }],
+			findings: 2,
+			missing_tests: 0,
+			parts: 2,
+			digest,
+		});
+	const HEADER = headerOf(bound(line(1), line(2)));
+	const bodyOf = (header) => `## Review\n\nTwo passes.\n\n\`\`\`${FENCE}\n${header}\n\`\`\`\n`;
+	const BODY = bodyOf(HEADER);
+	const part = (k, of = 2, id = k) =>
+		[
+			`\`\`\`${PART_FENCE}`,
+			JSON.stringify({ format: PART_FENCE, version: 1, part: k, of }),
+			line(id),
+			'```',
+		].join('\n');
+	let next = 1;
+	const comment = (body, login = 'author') => {
+		const id = next++;
+		return {
+			id,
+			html_url: `https://github.com/lushly-dev/afd/pull/7#issuecomment-${id}`,
+			user: { login },
+			body,
+		};
+	};
+	const chatter = (count) => Array.from({ length: count }, (_, i) => comment(`Note ${i}.`));
+	/** GitHub with one pull request, #7, and its comments a page of 100 at a time. */
+	const github =
+		(comments, { body = BODY, user = { login: 'author' } } = {}, asked = []) =>
+		async (url) => {
+			asked.push(url);
+			const listed = /\/issues\/7\/comments\?per_page=(\d+)&page=(\d+)$/.exec(url);
+			if (listed) {
+				const [size, page] = [Number(listed[1]), Number(listed[2])];
+				return Response.json(comments.slice((page - 1) * size, page * size));
+			}
+			if (/\/pulls\/7$/.test(url))
+				return Response.json({ number: 7, body, created_at: AFTER, user });
+			return new Response('Not Found', { status: 404 });
+		};
+	const check = (comments, pull, asked) =>
+		checkPullRequestBody(
+			{ 'pull-request': '7' },
+			{ env, fetchImpl: github(comments, pull, asked) }
+		);
+
+	it("joins the author's parts across pages of comments, passing over other comments", async () => {
+		const asked = [];
+		const comments = [comment(part(1)), ...chatter(150), comment(part(2)), ...chatter(48)];
+		const result = await check(comments, undefined, asked);
+		assert.equal(result.code, 0, result.out);
+		assert.match(result.out, /pull request #7: the Review block parses: .*2 findings.*in 2 parts/);
+		assert.deepEqual(
+			asked.filter((url) => url.includes('/comments')),
+			[1, 2, 3].map(
+				(page) =>
+					`https://api.github.com/repos/lushly-dev/afd/issues/7/comments?per_page=100&page=${page}`
+			)
+		);
+	});
+
+	it('reads no comments for a body without parts', async () => {
+		const asked = [];
+		const plain = `## Review\n\n\`\`\`${FENCE}\n${HEADER.replace(/,"parts":2,"digest":"[^"]+"/, '').replace('"findings":2', '"findings":0')}\n\`\`\`\n`;
+		const result = await check([comment(part(1))], { body: plain }, asked);
+		assert.equal(result.code, 0, result.out);
+		assert.deepEqual(asked, ['https://api.github.com/repos/lushly-dev/afd/pulls/7']);
+	});
+
+	const refusals = [
+		[
+			'a part missing',
+			() => [comment(part(1))],
+			/part 2 is not among the pull request author's comments: post each part-<k>.md as its own comment/,
+		],
+		[
+			'a part posted by someone else, which does not count',
+			() => [comment(part(1)), comment(part(2), 'someone')],
+			/part 2 is not among the pull request author's comments/,
+		],
+		[
+			'a part posted twice',
+			() => [comment(part(1)), comment(part(2)), comment(part(2))],
+			/part 2 of 2 is posted twice, in comment \S+issuecomment-(\d+) and comment \S+: delete the older one, comment \S+issuecomment-\1$/m,
+		],
+		[
+			'of disagreeing with the header',
+			() => [comment(part(1, 3)), comment(part(2))],
+			/is part 1 of 3, but the header has "parts":2/,
+		],
+		[
+			'a part that does not parse',
+			() => [comment(part(1)), comment(`${part(2)}\nThanks!`)],
+			/issuecomment-\d+ is not a part that parses: it holds more than its block/,
+		],
+		[
+			'finding 1: a part of another render, or edited',
+			() => [comment(part(1)), comment(part(2, 2, 1))],
+			/do not match the header's digest: a part was edited after render, or is of another render\. Edit each part comment back to the part files/,
+		],
+	];
+	for (const [name, comments, reason] of refusals)
+		it(`refuses ${name}`, async () => {
+			const result = await check(comments());
+			assert.equal(result.code, REFUSED, result.out);
+			assert.match(result.out, reason);
+			assert.match(result.out, /pull request #7: /);
+		});
+
+	it('refuses a joined record that does not parse, its digest matching', async () => {
+		const twice = bodyOf(headerOf(bound(line(1), line(1))));
+		const result = await check([comment(part(1)), comment(part(2, 2, 1))], { body: twice });
+		assert.equal(result.code, REFUSED, result.out);
+		assert.match(result.out, /joined from its 2 parts: finding 1 appears twice/);
+	});
+
+	it("a foreign author's part cannot stand in for the author's or forge a duplicate", async () => {
+		const forged = await check([
+			comment(part(1)),
+			comment(part(2)),
+			comment(part(2, 2, 1), 'someone'),
+		]);
+		assert.equal(forged.code, 0, forged.out);
+	});
+
+	it('fails, never passes, when the comments or the author cannot be read', async () => {
+		const failing = async (url) =>
+			url.includes('/comments')
+				? new Response('boom', { status: 502 })
+				: Response.json({ number: 7, body: BODY, created_at: AFTER, user: { login: 'author' } });
+		const unread = await checkPullRequestBody({ 'pull-request': '7' }, { env, fetchImpl: failing });
+		assert.equal(unread.code, 1);
+		assert.match(unread.out, /502/);
+		const anonymous = await check([comment(part(1)), comment(part(2))], { user: null });
+		assert.equal(anonymous.code, 1);
+		assert.match(anonymous.out, /no user\.login/);
+	});
+
+	it('refuses --part-file beside --pull-request', async () => {
+		for (const extra of [['--part-file', 'p']]) {
+			const result = await main(['check-body', '--pull-request', '7', ...extra], {
+				env,
+				fetchImpl: github([]),
+			});
+			assert.equal(result.code, USAGE_ERROR, result.out);
 		}
 	});
 });

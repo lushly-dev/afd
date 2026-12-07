@@ -11,7 +11,8 @@ name: CI verdict
 #
 # The verdict's code (scripts/ci-verdict.mjs, scripts/check-pr-author.mjs with the list it reads,
 # scripts/policy/trusted-authors.json, scripts/commit-credit.mjs, scripts/found-by.mjs,
-# scripts/findings.mjs and scripts/findings-lists.mjs, which found-by.mjs and findings.mjs import)
+# scripts/findings.mjs and scripts/findings-lists.mjs, which found-by.mjs and findings.mjs import,
+# and scripts/findings-parts.mjs, which findings.mjs loads only for a body whose header has parts)
 # comes from the commit the change is built on (main for a pull request; for a merge group, main with the groups
 # queued ahead of it), never from the change it judges, so an edit to any of them takes effect once
 # it has landed. A change's own run drives the base's scripts with its own copy of this file: land a new
@@ -67,6 +68,7 @@ jobs:
             scripts/found-by.mjs
             scripts/findings.mjs
             scripts/findings-lists.mjs
+            scripts/findings-parts.mjs
           sparse-checkout-cone-mode: false
 
       # Only a listed author's pull request, from a branch in this repository, merges: the list is
@@ -111,7 +113,7 @@ jobs:
       # A Review section carries an afd-findings block that parses (docs/operations/findings-block.md),
       # read from the body GitHub holds now, on pull requests opened from the rule's date on. A merge
       # group is read through the pull request its branch names. `edited` above reruns this on a
-      # new body.
+      # new body. A header with parts is checked with its author's part comments.
       - name: Check the findings block
         env:
           GITHUB_TOKEN: ${{ github.token }}

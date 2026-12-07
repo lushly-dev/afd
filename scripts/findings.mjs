@@ -10,7 +10,9 @@
  *   node scripts/findings.mjs amend --finding 2 --decision deferred --issue 1234
  *   node scripts/findings.mjs prove                          a check added fails on the reviewed state
  *   node scripts/findings.mjs render                         the fenced block for the Review section
- *   node scripts/findings.mjs check-body --body-file <file>  before the body is sent
+ *   node scripts/findings.mjs render --parts <dir>           a long record: header block and parts
+ *   node scripts/findings.mjs check-body --body-file <file> [--part-file <file>]...
+ *                                                            before the body is sent
  *
  * Unlike `review-record.mjs`, which serves lane mode and binds a passing review to a clean commit,
  * this script works in every mode on a tree that is not committed yet. Its record is a file of JSON
@@ -51,6 +53,19 @@ export const BLOCK_VERSION = 1;
 export const RECORD_VERSION = 1;
 /** The fenced block's info string. */
 export const FENCE = 'afd-findings';
+/** A continuation part's info string, and its header's format (docs/operations/findings-block.md). */
+export const PART_FENCE = 'afd-findings-part';
+/** The version of a part's format. */
+export const PART_VERSION = 1;
+/**
+ * The most characters a rendered block or part is let grow to: GitHub refuses a body or comment
+ * over 65,536, and the rest of the body needs room.
+ */
+export const PART_BUDGET = 60_000;
+/** The most characters GitHub takes in a pull request's body or a comment. */
+export const GITHUB_LIMIT = 65_536;
+/** A parts header's digest of its findings' lines (findings-parts.mjs's `partsDigest`). */
+const PARTS_DIGEST = /^sha256:[0-9a-f]{64}$/;
 /** The exit code for a refusal: a line, word, body or state this script will not take. */
 export const REFUSED = 3;
 /** The exit code for a usage error. Any other non-zero exit is the script's own trouble. */
@@ -62,15 +77,15 @@ const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const LINES = /^([1-9]\d*)(?:-([1-9]\d*))?$/;
 /** A finding's id: a plain string, given once and kept across passes and amendments. */
 const FINDING_ID = /^[1-9]\d{0,5}$/;
-const list = (words) => words.join(', ');
+export const list = (words) => words.join(', ');
 
 // ---------------------------------------------------------------------------------------------
 // One finding, as the block holds it. The same check runs when the record is written and when a
 // block is read back, so a block this script renders always parses.
 
-const text = (value, max = 200) =>
+export const text = (value, max = 200) =>
 	typeof value === 'string' && value.trim() !== '' && value.length <= max && !/[\r\n]/.test(value);
-const whole = (value) => Number.isInteger(value) && value >= 1;
+export const whole = (value) => Number.isInteger(value) && value >= 1;
 
 /** A repository-relative path a finding or check names, or why it is not one. */
 export function checkPath(path) {
@@ -500,7 +515,11 @@ each other line one finding (docs/operations/findings-block.md):
 {"id":"1","pass":1,"label":"blocker","class":"logic","file":"scripts/x.mjs","lines":"40-52","disposition":"valid","decision":"open"}
 \`\`\`
 
-With no findings the block is its header line alone. Print it with: node scripts/findings.mjs render`;
+With no findings the block is its header line alone. Print it with: node scripts/findings.mjs render
+
+A record longer than one body holds (about ${PART_BUDGET} characters) is split by
+"render --parts <dir>": the block holds the header alone, with "parts":N, and each of the N parts
+is a comment by the pull request's author holding one \`\`\`${PART_FENCE} block.`;
 
 const LISTS = `class: ${list(CLASSES)}, or ${MISSING_TEST} for a request for a test where behaviour is new
 disposition: ${list(DISPOSITIONS)} (declined needs its reason)
@@ -509,6 +528,14 @@ no-check reason: ${list(NO_CHECK_REASONS)} (covered names the check)`;
 
 /** The block for a record's state, or why there is none to print. */
 export function renderBlock(state) {
+	const record = renderRecord(state);
+	if (record.reason) return record;
+	const lines = [record.header, ...record.findings].map((line) => JSON.stringify(line));
+	return { block: [`\`\`\`${FENCE}`, ...lines, '```'].join('\n') };
+}
+
+/** The header and findings a record's state renders to, or why there are none. */
+export function renderRecord(state) {
 	if (state.passes.length === 0)
 		return {
 			reason:
@@ -530,12 +557,15 @@ export function renderBlock(state) {
 		findings: findings.filter((finding) => finding.class !== MISSING_TEST).length,
 		missing_tests: findings.filter((finding) => finding.class === MISSING_TEST).length,
 	};
-	const lines = [header, ...findings].map((line) => JSON.stringify(line));
-	return { block: [`\`\`\`${FENCE}`, ...lines, '```'].join('\n') };
+	return { header, findings };
 }
 
-/** The header and findings a block's lines hold, or why they do not parse. */
-export function parseBlock(content) {
+/**
+ * The header and findings a block's lines hold, or why they do not parse. A header with `parts`
+ * holds no findings: its block parses as `{ header, findings: [], parts }`, and the record is
+ * checked once its parts are joined to it (`joinParts`, which passes `joined`).
+ */
+export function parseBlock(content, { joined = false } = {}) {
 	const lines = content.split(/\r?\n/).filter((line) => line.trim() !== '');
 	if (lines.length === 0) return { reason: 'the block is empty: its first line is the header' };
 	const parsed = [];
@@ -553,9 +583,29 @@ export function parseBlock(content) {
 		return {
 			reason: `the block is version ${JSON.stringify(header.version)}; this script reads version ${BLOCK_VERSION}`,
 		};
-	const headerKeys = ['format', 'version', 'passes', 'findings', 'missing_tests'];
+	const headerKeys = [
+		'format',
+		'version',
+		'passes',
+		'findings',
+		'missing_tests',
+		'parts',
+		'digest',
+	];
 	const extra = Object.keys(header).filter((key) => !headerKeys.includes(key));
 	if (extra.length) return { reason: `the header has unknown keys: ${list(extra)}` };
+	const parted = 'parts' in header;
+	if (parted && !whole(header.parts))
+		return { reason: "the header's parts is the number of parts: a whole number from 1" };
+	const bound = typeof header.digest === 'string' && PARTS_DIGEST.test(header.digest);
+	if (parted !== 'digest' in header || (parted && !bound))
+		return {
+			reason: `a header with parts has the digest of its parts' findings, "sha256:" and 64 hexadecimal characters, which render --parts writes; one without parts has none`,
+		};
+	if (parted && !joined && findings.length)
+		return {
+			reason: `a header with parts holds no findings: they are in its ${PART_FENCE} parts`,
+		};
 	if (!Array.isArray(header.passes) || header.passes.length === 0)
 		return { reason: 'the header names at least one review pass' };
 	for (const [index, pass] of header.passes.entries()) {
@@ -571,6 +621,12 @@ export function parseBlock(content) {
 			return { reason: `${where} needs reviewer and effort: one line of text each` };
 		if (typeof pass.tree !== 'string' || !OBJECT_ID.test(pass.tree))
 			return { reason: `${where}'s tree is not a tree id` };
+	}
+	if (parted && !joined) {
+		for (const key of ['findings', 'missing_tests'])
+			if (!Number.isInteger(header[key]) || header[key] < 0)
+				return { reason: `the header's ${key} is a count: a whole number from 0` };
+		return { header, findings: [], parts: header.parts };
 	}
 	const ids = new Set();
 	for (const finding of findings) {
@@ -590,7 +646,7 @@ export function parseBlock(content) {
 }
 
 const HEADING = /^ {0,3}(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$/;
-const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})[ \t]*([^`\s]*)[^`]*$/;
+export const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})[ \t]*([^`\s]*)[^`]*$/;
 
 /**
  * The Review sections of a pull request's body, each with the fenced blocks inside it. A heading
@@ -630,7 +686,11 @@ export function reviewSections(body) {
 	return sections;
 }
 
-/** Whether a body may be sent: no Review section, or each holds one block that parses. */
+/**
+ * Whether a body may be sent: no Review section, or each holds one block that parses. A block
+ * whose header has `parts` is refused with `wantsParts`, its `count` and its `headerLine`, to be
+ * checked with its parts (findings-parts.mjs's `checkBodyParts`).
+ */
 export function checkBody(body) {
 	const sections = reviewSections(body);
 	if (sections.length === 0) return { ok: true, reason: 'the body has no Review section' };
@@ -657,15 +717,23 @@ export function checkBody(body) {
 		if (!found[0].closed) return { ok: false, reason: `the ${FENCE} block is not closed` };
 		const parsed = parseBlock(found[0].lines.join('\n'));
 		if (parsed.reason) return { ok: false, reason: parsed.reason };
-		blocks.push(parsed);
+		blocks.push({ ...parsed, lines: found[0].lines });
 	}
 	if (blocks.length > 1) return { ok: false, reason: 'the body has more than one Review section' };
-	const [{ header, findings }] = blocks;
+	const [block] = blocks;
+	if (block.parts === undefined) return { ok: true, reason: parsedReason(block) };
+	const { parts: count } = block;
 	return {
-		ok: true,
-		reason: `the Review block parses: ${header.passes.length} passes, ${header.findings} findings, ${header.missing_tests} missing tests, ${findings.filter((f) => f.decision === 'open').length} open`,
+		ok: false,
+		wantsParts: true,
+		count,
+		headerLine: block.lines.find((line) => line.trim() !== ''),
+		reason: `the header has "parts":${count}: its findings are in ${count} ${PART_FENCE} parts, so pass each part's file with --part-file (render --parts writes them). The factory lane cannot post parts yet (lushly-dev/afd#4506)`,
 	};
 }
+
+export const parsedReason = ({ header, findings }) =>
+	`the Review block parses: ${header.passes.length} passes, ${header.findings} findings, ${header.missing_tests} missing tests, ${findings.filter((f) => f.decision === 'open').length} open`;
 
 // ---------------------------------------------------------------------------------------------
 // The body of a pull request on GitHub, as ci-ok checks it.
@@ -716,7 +784,8 @@ export async function pullRequestBody({
 		throw new Error(`pull request #${number} could not be read: it has no body field`);
 	if (pull.body !== null && typeof pull.body !== 'string')
 		throw new Error(`pull request #${number} could not be read: its body is not text`);
-	return { body: pull.body ?? '', createdAt: pull.created_at };
+	const author = typeof pull.user?.login === 'string' ? pull.user.login : null;
+	return { body: pull.body ?? '', createdAt: pull.created_at, author };
 }
 
 /**
@@ -742,15 +811,16 @@ export async function checkPullRequestBody(
 	const repository = env.GITHUB_REPOSITORY ?? '';
 	if (!/^[\w.-]+\/[\w.-]+$/.test(repository))
 		return usage('GITHUB_REPOSITORY must name the repository, as owner/name');
+	const where = {
+		repository,
+		number: Number(number),
+		token: env.GITHUB_TOKEN,
+		api: env.GITHUB_API_URL || 'https://api.github.com',
+		fetchImpl,
+	};
 	let pull;
 	try {
-		pull = await pullRequestBody({
-			repository,
-			number: Number(number),
-			token: env.GITHUB_TOKEN,
-			api: env.GITHUB_API_URL || 'https://api.github.com',
-			fetchImpl,
-		});
+		pull = await pullRequestBody(where);
 	} catch (error) {
 		return { code: 1, out: `findings: ${error.message}` };
 	}
@@ -759,7 +829,27 @@ export async function checkPullRequestBody(
 			code: 0,
 			out: `findings: pull request #${number} was opened at ${pull.createdAt}, before the rule (${since}): not asked`,
 		};
-	const verdict = bodyVerdict(checkBody(pull.body));
+	let checked = checkBody(pull.body);
+	if (checked.wantsParts) {
+		// Only a header with parts reads the comments, and only the author's count.
+		if (pull.author === null)
+			return {
+				code: 1,
+				out: `findings: pull request #${number} could not be read: it has no user.login, so its parts cannot be told from anyone else's comments`,
+			};
+		let parts;
+		let comments;
+		try {
+			parts = await import('./findings-parts.mjs');
+			comments = await parts.pullRequestComments(where);
+		} catch (error) {
+			return { code: 1, out: `findings: ${error.message}` };
+		}
+		checked = parts.checkBodyParts(pull.body, parts.authorParts(comments, pull.author), {
+			comments: true,
+		});
+	}
+	const verdict = bodyVerdict(checked);
 	return {
 		code: verdict.code,
 		out: verdict.out.replace(/^findings: /, `findings: pull request #${number}: `),
@@ -781,9 +871,19 @@ export async function main(argv, { git, root, readInput, env, fetchImpl, since }
 		const given = BODY_SOURCES.filter((name) => parsed.options[name] !== undefined);
 		if (given.length > 1)
 			return usage(`check-body takes one of ${given.map((n) => `--${n}`).join(', ')}\n${USAGE}`);
+		if (parsed.options['part-file'].length)
+			return usage(
+				`check-body --${given[0]} reads the parts from the pull request's comments: it takes no --part-file\n${USAGE}`
+			);
 		return checkPullRequestBody(parsed.options, { env, fetchImpl, since });
 	}
-	return run(argv, { git, root, readInput });
+	// The parts form is a module of its own, loaded only when it is asked for.
+	const { command, options } = parsed;
+	const wanted =
+		(command === 'render' && options.parts !== undefined) ||
+		(command === 'check-body' && options['part-file'].length > 0);
+	const parts = wanted ? await import('./findings-parts.mjs') : undefined;
+	return run(argv, { git, root, readInput, parts });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -810,8 +910,11 @@ const COMMANDS = {
 		],
 		multi: [],
 	},
-	render: { single: [], multi: [] },
-	'check-body': { single: ['body-file', 'pull-request', 'merge-group'], multi: [] },
+	render: { single: ['parts'], multi: [] },
+	'check-body': {
+		single: ['body-file', 'pull-request', 'merge-group'],
+		multi: ['part-file'],
+	},
 	show: { single: [], multi: [] },
 };
 
@@ -829,8 +932,8 @@ export const USAGE = `Usage:
       [--json]
   node scripts/findings.mjs prove (--commit <rev> | --tree <id>) (--tests <path,path> | --command <command>)
       [--with <path,path>] [--timeout <seconds>] [--json]
-  node scripts/findings.mjs render
-  node scripts/findings.mjs check-body --body-file <file|->
+  node scripts/findings.mjs render [--parts <dir>]
+  node scripts/findings.mjs check-body --body-file <file|-> [--part-file <file>]...
   node scripts/findings.mjs check-body (--pull-request <number> | --merge-group <queue branch>)
       GITHUB_TOKEN and GITHUB_REPOSITORY set, as ci-ok runs it
   node scripts/findings.mjs show
@@ -1123,9 +1226,10 @@ function amendFinding({ options, state, now }) {
 
 /**
  * Runs one command; returns `{ code, out }` so tests need no process. `git(args, { env })` runs
- * git in `root`; `readInput(name)` reads a file or, for `-`, standard input.
+ * git in `root`; `readInput(name)` reads a file or, for `-`, standard input. `parts` is
+ * findings-parts.mjs, which `main` loads for `render --parts` and `check-body --part-file`.
  */
-export function run(argv, { git, root, readInput, now = Date.now() }) {
+export function run(argv, { git, root, readInput, parts, now = Date.now() }) {
 	const parsed = parseArguments(argv);
 	if (parsed.reason) return { code: USAGE_ERROR, out: parsed.reason };
 	const { command, options } = parsed;
@@ -1137,7 +1241,20 @@ export function run(argv, { git, root, readInput, now = Date.now() }) {
 			);
 		if (given[0] !== 'body-file')
 			return usage(`check-body --${given[0]} reads GitHub: run it through main()\n${USAGE}`);
-		return bodyVerdict(checkBody(readInput(options['body-file'])));
+		const files = options['part-file'];
+		const body = readInput(options['body-file']);
+		const sources = files.map((name) => ({ name, text: readInput(name) }));
+		const over = [{ name: options['body-file'], text: body }, ...sources].find(
+			(source) => source.text.length > GITHUB_LIMIT
+		);
+		if (over)
+			return refuse(
+				`${over.name} is ${over.text.length} characters, and GitHub takes no body or comment over ${GITHUB_LIMIT}: render the block with --parts <dir>, which keeps the body's block and each part within ${PART_BUDGET} (docs/operations/findings-block.md)`
+			);
+		if (files.length === 0) return bodyVerdict(checkBody(body));
+		if (!parts)
+			return usage('check-body --part-file loads findings-parts.mjs: run it through main()');
+		return bodyVerdict(parts.checkBodyParts(body, sources));
 	}
 	const branch = currentBranch(git);
 	if (!branch)
@@ -1163,8 +1280,18 @@ export function run(argv, { git, root, readInput, now = Date.now() }) {
 				),
 			};
 		if (command === 'render') {
+			if (options.parts !== undefined)
+				return parts
+					? parts.writeParts(state, options.parts)
+					: usage('render --parts loads findings-parts.mjs: run it through main()');
 			const rendered = renderBlock(state);
-			return rendered.reason ? refuse(rendered.reason) : { code: 0, out: rendered.block };
+			if (rendered.reason) return refuse(rendered.reason);
+			if (rendered.block.length <= PART_BUDGET) return { code: 0, out: rendered.block };
+			return {
+				code: 0,
+				out: rendered.block,
+				warn: `findings: this block is ${rendered.block.length} characters, more than a pull request body carries beside the rest of it (GitHub's limit is ${GITHUB_LIMIT}): render it with --parts <dir> instead (docs/operations/findings-block.md)`,
+			};
 		}
 		if (command === 'snapshot') {
 			const tree = snapshotTree(git, root);
@@ -1216,7 +1343,8 @@ if (process.argv[1] && isEntry()) {
 			});
 	const readInput = (name) =>
 		name === '-' ? readFileSync(0, 'utf8') : readFileSync(resolve(process.cwd(), name), 'utf8');
-	const report = ({ code, out }) => {
+	const report = ({ code, out, warn }) => {
+		if (warn) console.error(warn);
 		(code === 0 ? console.log : console.error)(out);
 		process.exitCode = code;
 	};

@@ -17,6 +17,7 @@ from botcore.commands.gate_outcome.reviews import read_reviews
 from botcore.commands.gate_outcome.runs import read_runs
 
 CONTINUATION_KEY = "reviews_continuation"
+PARTS_KEY = "reviews_parts"  # the numbers of the pull requests whose parts are left
 
 
 def _iso(moment: datetime) -> str:
@@ -58,12 +59,14 @@ def collect_reviews(
     at = stamp(record.now())
     if rebuild:
         collection.state.pop(CONTINUATION_KEY, None)
+        collection.state.pop(PARTS_KEY, None)
     continuation = collection.state.get(CONTINUATION_KEY)
     seen = observed_jobs(collection.record)
     read = read_reviews(
         collection.gh, repo, collection.record, collection.start,
         collection.now, at, extra_issues,
         known=collection.known, seen=seen, continuation=continuation,
+        parts=collection.state.get(PARTS_KEY),
     )  # fmt: skip
     collection._write(read.lines)  # noqa: SLF001 - the collection's own writer
     held = collection.state.get("reviews")
@@ -74,6 +77,10 @@ def collect_reviews(
         collection.state[CONTINUATION_KEY] = read.continuation
     elif read.listed:
         collection.state.pop(CONTINUATION_KEY, None)
+    if read.parts is not None:
+        collection.state[PARTS_KEY] = read.parts
+    else:
+        collection.state.pop(PARTS_KEY, None)
     if read.listed:
         add_span(entry, held, read.span_start or collection.start, read.span_end or collection.now)
     elif isinstance(held, dict) and held.get("spans"):
