@@ -970,6 +970,36 @@ describe('P2-D4: every record goes through the stamped write', () => {
 	});
 });
 
+describe('D200: an import names the app that called it as its writer (#4407)', () => {
+	it("stamps a caller's import as create stamps it, and a person's import with no writer, whoever wrote the envelope", async () => {
+		const envelope = (tags: string[]) => ({
+			loam_document: 1,
+			type: 'probe',
+			content_version: 1,
+			title: 'Imported',
+			tags,
+			content: {},
+		});
+		// Each import in its own store, read back from it: the fixture's random gives every record one id.
+		const imported = async (tags: string[], caller?: string) => {
+			const { store, handler, context } = directCommands(() => undefined);
+			const result = (await handler('document-import')(
+				{ type: 'probe', envelope: envelope(tags) },
+				{ ...context(), ...(caller ? { caller } : {}) }
+			)) as CommandResult<DocumentRecordV1>;
+			expect(result.success, JSON.stringify(result.error)).toBe(true);
+			const stored = await store.get<DocumentRecordV1>('document', result.data?.id as string);
+			expect(stored?.writers).toEqual(result.data?.writers);
+			return stored?.writers;
+		};
+		// No app can call document-import today (it is not among [[calls]].documents' six actions): this holds the
+		// stamp for the day one can, through the record it shares with document-create.
+		expect(await imported(['in'], 'driver')).toEqual({ title: 'driver', tags: 'driver' });
+		expect(await imported([], 'driver')).toEqual({ title: 'driver' });
+		expect(await imported(['in'])).toBeUndefined();
+	});
+});
+
 describe.each(adapters)('P2-D4: the trash expires (%s)', (_name, adapterOf) => {
 	const DAY = 86_400_000;
 
