@@ -70,7 +70,7 @@ class FakeLoamOsHost:
         self.runs: dict[str, dict[str, Any]] = {}
         self.foreign_runs: dict[str, list[str]] = {}
         self.extra_runs_total: dict[str, int] = {}
-        self.machine_usage: dict[str, dict[str, float]] = {}
+        self.machine_usage: dict[str, dict[str, float | int | None]] = {}
         self.log_lines: dict[str, list[str]] = {}
         self.log_outcomes: dict[str, list[HostCallResult | Exception]] = {}
         self._mseq = 0
@@ -153,7 +153,10 @@ class FakeLoamOsHost:
             **mach,
             "runs": runs,
             "runsTotal": total,
-            "usage": self.machine_usage.get(machine_id, {"diskGb": 1.2, "peakMemoryGb": 2.75}),
+            "usage": self.machine_usage.get(
+                machine_id,
+                {"diskGb": 1.2, "peakMemoryGb": 2.75, "peakAnonGb": 1.5, "oomKills": 0},
+            ),
         }
         return HostCallResult(success=True, data={"machine": machine_view})
 
@@ -665,10 +668,13 @@ def test_machine_happy_path_polls_on_slower_beat_pushes_hook_free_and_destroys(
     assert any(p["branch"] == "feat/export-csv" for p in run.world_data()["pushedNoVerify"])
     # Machine is destroyed as push frees the slot (never holding 2 machines on 1 slot).
     assert ("mach-1", "pushed", True) in host.destroyed
-    # Validated record carries clean logPath (from {"kind":"file","path":...}) and peakMemoryGb.
+    # Validated record carries clean logPath (from {"kind":"file","path":...}) and the machine's
+    # memory: the cgroup peak, the demand beside the page cache, and the kills at the limit.
     validated = next(r for r in run.store.read_records() if r["kind"] == "validated")
     assert validated["logPath"] == "/loam/logs/run-1.log"
     assert validated["peakMemoryGb"] == 2.75
+    assert validated["peakAnonGb"] == 1.5
+    assert validated["oomKills"] == 0
 
     # Next step merges PR 600 cleanly.
     actions3 = _step_machine(run, host, advance=15)
@@ -685,10 +691,6 @@ def test_machine_happy_path_polls_on_slower_beat_pushes_hook_free_and_destroys(
     [
         ({"state": "failed", "fault": "branch", "failed": "validate"}, "final-failed"),
         ({"state": "timed-out", "fault": "branch", "failed": "validate"}, "final-failed"),
-        (
-            {"state": "over-limit", "limit": "memory", "fault": "branch", "failed": "validate"},
-            "final-failed",
-        ),
         (
             {"state": "over-limit", "limit": "disk", "fault": "branch", "failed": "validate"},
             "final-failed",
@@ -741,6 +743,81 @@ def test_answer_table_host_disk_full_and_install_timeout_pause_without_ejection(
     _step_machine(run2, host2, advance=15, install=["pnpm", "install"])
     assert run2.state()["lane"]["paused"] is True
     assert not any(e["type"] == "ejected" for e in run2.state()["events"])
+
+
+def test_a_memory_stop_holds_the_branch_once_then_ejects_on_repeat(make_run, tmp_path: Path):
+    """lushly-dev/afd#4524: a run the host stopped at the machine's memory limit may be the lane
+    size's limit, not the branch's fault: the first stop holds it and pauses the lane, naming the
+    limit and the demand; a second at the same head ejects it as over its limit, even when main
+    moved while the lane was paused."""
+    run = make_run("running")
+    host = FakeLoamOsHost(tmp_path)
+    _step_machine(run, host)
+    host.machine_usage["mach-1"] = {
+        "diskGb": 30.0,
+        "peakMemoryGb": 17.18,
+        "peakAnonGb": 15.9,
+        "oomKills": 1,
+    }
+    stop = {
+        "state": "over-limit",
+        "limit": "memory",
+        "fault": "branch",
+        "failed": "validate",
+        "reason": "the kernel killed a process at the machine's memory limit of 16 GB",
+    }
+    host.runs["run-1"].update(stop)
+    _step_machine(run, host, advance=15)
+    lane = run.state()["lane"]
+    assert lane["paused"] is True
+    assert "memory limit of 16 GB" in lane["pauseReason"]
+    assert "15.9 GB besides the page cache" in lane["pauseReason"]
+    assert "lane-resume" in lane["pauseReason"]
+    assert not any(e["type"] == "ejected" for e in run.state()["events"])
+    entry = run.state()["queue"][0]
+    assert entry["state"] == "queued" and entry["memoryStopCount"] == 1
+    assert ("mach-1", "memory", True) in host.destroyed
+    rerun = next(r for r in run.store.read_records() if r["kind"] == "rerun")
+    assert rerun["reason"] == "memory"
+    # The held stop's demand reaches the records, not only the pause text.
+    assert rerun["peakAnonGb"] == 15.9 and rerun["oomKills"] == 1
+
+    # Main moves while the lane is paused; resumed at the same size, the same head stops for
+    # memory again: it is the branch's, whatever the base.
+    run.change_world(main={"head": "main-1"})
+    lane_resume(_machine_factory(run, host), "validate once more")
+    _step_machine(run, host, advance=15)
+    host.machine_usage["mach-2"] = host.machine_usage["mach-1"]
+    host.runs["run-2"].update(stop)
+    _step_machine(run, host, advance=15)
+    ev = next(e for e in run.state()["events"] if e["type"] == "ejected")
+    assert ev["reason"] == "final-failed" and ev["machineRun"] == "run-2"
+    failed = [r for r in run.store.read_records() if r["kind"] == "validated"]
+    assert failed[-1]["outcome"] == "failed"
+    assert failed[-1]["peakAnonGb"] == 15.9 and failed[-1]["oomKills"] == 1
+
+
+def test_a_memory_stop_in_install_is_held_not_ejected_as_invalid(make_run, tmp_path: Path):
+    """lushly-dev/afd#4524: a run stopped at the machine's memory limit while installing is the
+    machine's limit, not an invalid entry, so it is held like one in validate."""
+    run = make_run("running")
+    host = FakeLoamOsHost(tmp_path)
+    _step_machine(run, host, install=["pnpm", "install"])
+    host.runs["run-1"].update(
+        {
+            "state": "over-limit",
+            "limit": "memory",
+            "fault": "branch",
+            "failed": "install",
+            "reason": "the kernel killed a process at the machine's memory limit of 16 GB",
+            "steps": [{"label": "install", "code": 137}],
+        }
+    )
+    _step_machine(run, host, advance=15, install=["pnpm", "install"])
+    assert run.state()["lane"]["paused"] is True
+    assert not any(e["type"] == "ejected" for e in run.state()["events"])
+    entry = run.state()["queue"][0]
+    assert entry["state"] == "queued" and entry["memoryStopCount"] == 1
 
 
 def test_answer_table_network_fault_pauses_once_then_ejects_on_repeat(make_run, tmp_path: Path):
@@ -2012,7 +2089,7 @@ def test_a_failed_run_that_never_reached_validate_reads_no_validate_log(make_run
     host.runs["run-1"].update(
         {
             "state": "over-limit",
-            "limit": "memory",
+            "limit": "disk",
             "fault": "branch",
             "steps": [{"label": "install", "code": 0}, {"label": "validate"}],
         }

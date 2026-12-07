@@ -74,6 +74,7 @@ fn a_kill_is_claimed_only_against_a_count_known_before_the_step() {
     let after = Memory {
         oom_kills: 1,
         peak_bytes: None,
+        anon_bytes: None,
     };
     assert!(killed_at_limit(Some(0), Some(&after)));
     // An earlier step's kill, which that step survived.

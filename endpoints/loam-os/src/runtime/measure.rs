@@ -41,6 +41,7 @@ pub(crate) const CAT: &str = "/usr/bin/cat";
 /// The control group files a machine's memory is read from, as the container sees its own group
 /// (cgroup v2 with a private cgroup namespace, Docker's default).
 const MEMORY_EVENTS: &str = "/sys/fs/cgroup/memory.events";
+const MEMORY_STAT: &str = "/sys/fs/cgroup/memory.stat";
 const MEMORY_PEAK: &str = "/sys/fs/cgroup/memory.peak";
 
 /// The processes of an idle machine: the runtime's `--init` and the `sleep` it waits in.
@@ -172,21 +173,49 @@ pub(crate) fn parse_ps_sizes(out: &str) -> Option<u64> {
         })
 }
 
-/// `memory.events` then `memory.peak`, as `cat` prints them: `oom_kill <n>` among the events,
-/// and the peak as a line holding one number.
+/// `memory.events`, `memory.stat` then `memory.peak`, as `cat` prints them: `oom_kill <n>` among
+/// the events, the group's use by kind among the stats, and the peak as a line holding one number.
+///
+/// `memory.peak` counts the page cache, which a run's reads and writes fill to the limit and the
+/// kernel gives back on demand, so a busy machine's peak reads as its whole limit (#4524). What
+/// the cache does not cover is read from the stats: anonymous memory, shared memory (`/dev/shm`,
+/// which no swap can take) and the kernel's own for the group that it cannot give back: `kernel`
+/// less its reclaimable slab (the dentry and inode caches a run's disk traffic fills, which the
+/// kernel frees on demand as it does the page cache), or on an older kernel with no `kernel` line
+/// its stacks, page tables and unreclaimable slab.
 pub(crate) fn parse_memory(out: &str) -> Option<Memory> {
     let mut oom_kills = None;
     let mut peak_bytes = None;
+    let mut stats = std::collections::BTreeMap::<&str, u64>::new();
     for line in out.lines().map(str::trim) {
         match line.split_whitespace().collect::<Vec<_>>().as_slice() {
             ["oom_kill", count] => oom_kills = count.parse().ok(),
+            [key, value] => {
+                if let Ok(value) = value.parse() {
+                    stats.insert(key, value);
+                }
+            }
             [number] => peak_bytes = number.parse().ok(),
             _ => {}
         }
     }
+    let anon_bytes = stats.get("anon").map(|anon| {
+        let kernel = stats.get("kernel").map_or_else(
+            || {
+                ["kernel_stack", "pagetables", "slab_unreclaimable"]
+                    .iter()
+                    .filter_map(|key| stats.get(key))
+                    .fold(0u64, |total, bytes| total.saturating_add(*bytes))
+            },
+            |kernel| kernel.saturating_sub(stats.get("slab_reclaimable").copied().unwrap_or(0)),
+        );
+        anon.saturating_add(stats.get("shmem").copied().unwrap_or(0))
+            .saturating_add(kernel)
+    });
     Some(Memory {
         oom_kills: oom_kills?,
         peak_bytes,
+        anon_bytes,
     })
 }
 
@@ -471,9 +500,10 @@ pub(super) fn memory(runtime: &CliRuntime, container: &str) -> Result<Memory, Ru
         container,
         CAT,
         MEMORY_EVENTS,
+        MEMORY_STAT,
         MEMORY_PEAK,
     ];
-    // `cat` exits 1 on a kernel with no `memory.peak` and still prints the events.
+    // `cat` exits 1 on a kernel with no `memory.peak` and still prints the events and stats.
     let (status, out, err) = runtime.capture(&args, runtime.timeout)?;
     match parse_memory(&out) {
         Some(memory) => Ok(memory),
@@ -579,17 +609,39 @@ mod tests {
             parse_memory(&format!("{events}4294967296\n")),
             Some(Memory {
                 oom_kills: 1,
-                peak_bytes: Some(4_294_967_296)
+                peak_bytes: Some(4_294_967_296),
+                anon_bytes: None,
             })
         );
         assert_eq!(
             parse_memory(events),
             Some(Memory {
                 oom_kills: 1,
-                peak_bytes: None
+                peak_bytes: None,
+                anon_bytes: None,
             })
         );
         assert_eq!(parse_memory("cat: no such file\n"), None);
+    }
+
+    #[test]
+    fn the_page_cache_is_left_out_of_what_a_machine_needs() {
+        // A full validation's group: the peak is the whole 16 GiB limit, nearly all of it cache.
+        let events = "low 0\nhigh 0\nmax 40\noom 0\noom_kill 0\noom_group_kill 0\n";
+        let stat = "anon 5000000000\nfile 11500000000\nkernel 1200000000\nkernel_stack 20000000\n\
+                    pagetables 80000000\nshmem 100000000\nslab_unreclaimable 50000000\n\
+                    slab_reclaimable 900000000\nfile_dirty 0\npgfault 123456\n";
+        let memory = parse_memory(&format!("{events}{stat}17179869184\n")).unwrap();
+        assert_eq!(memory.peak_bytes, Some(17_179_869_184));
+        // anon, shmem and `kernel` (which already holds the stacks, tables and slab) less the
+        // reclaimable slab, which a run's disk traffic fills and the kernel frees on demand.
+        assert_eq!(memory.anon_bytes, Some(5_400_000_000));
+        // An older kernel has no `kernel` line: its parts are summed instead.
+        let old = "anon 5000000000\nfile 11500000000\nkernel_stack 20000000\npagetables 80000000\n\
+                   shmem 0\nslab_unreclaimable 50000000\nslab_reclaimable 900000000\n";
+        let memory = parse_memory(&format!("{events}{old}")).unwrap();
+        assert_eq!(memory.anon_bytes, Some(5_150_000_000));
+        assert_eq!(memory.peak_bytes, None);
     }
 
     #[test]

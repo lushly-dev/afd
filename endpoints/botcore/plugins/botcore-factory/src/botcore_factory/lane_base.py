@@ -387,12 +387,20 @@ class StepBase:
             lock.release(hold_id, self.world.github.repository(), self.host_lock_pid())
 
     def requeue(
-        self, entry: dict[str, Any], reason: str, *, front: bool = True, detail: str | None = None
+        self,
+        entry: dict[str, Any],
+        reason: str,
+        *,
+        front: bool = True,
+        detail: str | None = None,
+        measures: dict[str, float | int] | None = None,
     ) -> None:
         """Validate it again: its validation was lost, or the base moved since it started.
 
         It keeps its open PR and goes to the front, behind any branch already merging.
         With ``front=False`` it keeps its position while giving up a reserved slot.
+        ``measures`` (a machine's ``peakMemoryGb``, ``peakAnonGb`` and ``oomKills``) go on the
+        ``rerun`` record, so a held memory stop's demand reaches the records (#4524).
         """
         was_validating = entry.get("state") == "validating"
         slot = entry.get("slot")
@@ -412,7 +420,12 @@ class StepBase:
 
             destroy_machine(self.world, entry, reason=reason, force=True)
         self.record(
-            "rerun", branch=entry["branch"], attempt=entry["attempt"], reason=reason, detail=detail
+            "rerun",
+            branch=entry["branch"],
+            attempt=entry["attempt"],
+            reason=reason,
+            detail=detail,
+            **(measures or {}),
         )
         for key in VALIDATION_FIELDS:
             entry.pop(key, None)

@@ -801,6 +801,8 @@ async fn a_step_killed_at_the_memory_limit_is_over_it() {
     );
     let got = ok(&seeded.host, "machine-get", json!({ "id": id })).await;
     assert_eq!(got["machine"]["usage"]["peakMemoryGb"], 4.0, "{got}");
+    assert_eq!(got["machine"]["usage"]["peakAnonGb"], 4.0, "{got}");
+    assert_eq!(got["machine"]["usage"]["oomKills"], 1, "{got}");
 
     // A step that fails with no kill is the branch's failure, not a limit.
     let failed = run(
@@ -814,6 +816,29 @@ async fn a_step_killed_at_the_memory_limit_is_over_it() {
     .await;
     assert_eq!(failed["state"], "failed", "{failed}");
     assert!(failed.get("limit").is_none());
+}
+
+#[tokio::test]
+async fn a_page_cache_at_the_limit_is_not_what_the_machine_needed() {
+    // A full validation reads and writes far more than its memory: the cache fills the limit,
+    // and the group's peak reads as all of it while the run needed far less (#4524).
+    let seeded = seeded();
+    let id = machine(&seeded, "fix/cached", "small").await;
+    let ended = run(
+        &seeded,
+        &id,
+        StepScript {
+            memory_bytes: Some(1_500_000_000),
+            cache_bytes: Some(90_000_000_000),
+            ..StepScript::default()
+        },
+    )
+    .await;
+    assert_eq!(ended["state"], "passed", "{ended}");
+    let got = ok(&seeded.host, "machine-get", json!({ "id": id })).await;
+    assert_eq!(got["machine"]["usage"]["peakMemoryGb"], 4.0, "{got}");
+    assert_eq!(got["machine"]["usage"]["peakAnonGb"], 1.5, "{got}");
+    assert_eq!(got["machine"]["usage"]["oomKills"], 0, "{got}");
 }
 
 #[tokio::test]
@@ -858,7 +883,7 @@ async fn a_running_machine_counts_its_processes_and_an_idle_one_none() {
     assert_eq!(idle["machine"]["processCount"], 0);
     assert_eq!(
         idle["machine"]["usage"],
-        json!({ "diskGb": null, "peakMemoryGb": null })
+        json!({ "diskGb": null, "peakMemoryGb": null, "peakAnonGb": null, "oomKills": null })
     );
     seeded.runtime.script(
         &container_name(&id),

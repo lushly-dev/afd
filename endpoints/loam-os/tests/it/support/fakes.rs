@@ -39,6 +39,9 @@ pub(crate) struct StepScript {
     pub(crate) hangs: bool,
     /// The memory it uses while it runs.
     pub(crate) memory_bytes: Option<u64>,
+    /// The page cache its reads and writes fill, which its control group's peak counts and the
+    /// memory it needs does not (#4524).
+    pub(crate) cache_bytes: Option<u64>,
     /// Whether it writes git hooks into the checkout's git directory and git settings into the
     /// user's home, as a branch's code can: a later checkout that ran where it wrote fails.
     pub(crate) plants: bool,
@@ -83,10 +86,12 @@ struct FakeContainer {
     planted: bool,
     /// The volume mounted as its checkout.
     work: Option<String>,
-    /// Its memory limit, its control group's kills at it and the most it used.
+    /// Its memory limit, its control group's kills at it, the most it used with the page cache
+    /// and the most it used without it.
     memory_limit: u64,
     oom_kills: u64,
     peak_bytes: u64,
+    anon_bytes: u64,
     /// How many caller's steps run in it now.
     running: u64,
     /// The command lines of the caller's steps running in it now, as its process listing shows.
@@ -112,6 +117,7 @@ impl FakeContainer {
             memory_limit: 0,
             oom_kills: 0,
             peak_bytes: 0,
+            anon_bytes: 0,
             running: 0,
             commands: Vec::new(),
             down: false,
@@ -1407,9 +1413,20 @@ impl Runtime for FakeRuntime {
             if script.oom && !killed {
                 found.oom_kills += 1;
                 found.peak_bytes = found.peak_bytes.max(found.memory_limit);
+                found.anon_bytes = found.anon_bytes.max(found.memory_limit);
             }
             if let Some(memory) = script.memory_bytes {
-                found.peak_bytes = found.peak_bytes.max(memory);
+                found.anon_bytes = found.anon_bytes.max(memory);
+            }
+            let cached = script.memory_bytes.unwrap_or(0) + script.cache_bytes.unwrap_or(0);
+            if cached > 0 {
+                // The cache fills what the limit leaves, as the kernel's does.
+                let limit = if found.memory_limit > 0 {
+                    found.memory_limit
+                } else {
+                    u64::MAX
+                };
+                found.peak_bytes = found.peak_bytes.max(cached.min(limit));
             }
         }
         drop(state);
@@ -1799,6 +1816,7 @@ impl Runtime for FakeRuntime {
         Ok(Memory {
             oom_kills: found.oom_kills,
             peak_bytes: Some(found.peak_bytes),
+            anon_bytes: Some(found.anon_bytes),
         })
     }
 
