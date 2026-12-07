@@ -60,6 +60,45 @@ export function assertInBoundSubtree(
 	}
 }
 
+/**
+ * Joins a bound node's id to the local part of a node id a caller bound to it creates (#3858).
+ *
+ * `.` because generated ids never contain one (they use `-`, so `-` would let a key bound to
+ * `client` own `client-b`), the service routes already carry dotted token ids in a path segment,
+ * and export file names keep it (`client-a.web.tokens.json` imports back as `client-a.web`).
+ */
+export const BOUND_NODE_ID_SEPARATOR = '.';
+
+/** The prefix every node id a caller bound to `rootId` creates must start with: `client-a.` */
+export function boundNodeIdPrefix(rootId: string): string {
+	return `${rootId}${BOUND_NODE_ID_SEPARATOR}`;
+}
+
+/**
+ * Refuse a new node id outside a bound caller's namespace. Unbound callers pass.
+ *
+ * Runs before the id is looked up, so the answer depends only on the id given and never on whether
+ * a node with that id exists in another branch: a bound caller cannot probe for a sibling's ids
+ * (#3858).
+ */
+export function assertInBoundNamespace(
+	bound: ResolvedBoundScope | null | undefined,
+	nodeId: string,
+): void {
+	if (!bound) return;
+	const prefix = boundNodeIdPrefix(bound.rootId);
+	if (nodeId.startsWith(prefix) && nodeId.length > prefix.length) return;
+	const local = nodeId.startsWith(prefix) ? '' : nodeId;
+	throw new TokenDomainError(
+		ErrorCodes.VALIDATION_ERROR,
+		`A key bound to node '${bound.rootId}' can only create node ids that start with '${prefix}', not '${nodeId}'`,
+		local
+			? `Use '${prefix}${local}', or leave the id out to have one made from the name`
+			: `Add a name after '${prefix}', such as '${prefix}web'`,
+		{ retryable: false },
+	);
+}
+
 /** Resolve the subtree and ancestors of the node a caller is bound to. */
 export async function resolveBoundSubtree(
 	db: Database,

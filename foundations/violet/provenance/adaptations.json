@@ -1358,9 +1358,9 @@
       "path": "foundations/violet/packages/core/README.md",
       "upstream_path": "packages/core/README.md",
       "upstream_sha256": "df71c1ac465fd2dfa21b3afb536f8af6b31b58688498df9fb8a54868404fb5a1",
-      "current_import_sha256": "ffa4447f420c00a20296273e865e8c58c1a5c11aba180783c5a49341540832ae",
+      "current_import_sha256": "7660f50e506a3fee9b612d4350680afaaf33fb2cf1dd5ad28ecaedce9883293b",
       "classification": "adapted",
-      "reason": "Describe the native foundation and its entry points; the command example moved to the integration README; 2026-11-14 feature closeout: links follow the platform monorepo plan to complete/; Review of #1196 (#1192): install with @preview, since latest stays on the placeholder once the maintainer's retag is done; The violet- prefix (lushly-dev/afd#1786 phase 4): one custom property naming rule, tokenCustomProperty and VIOLET_CSS_PREFIX in violet-runtime's import-free ./property subpath, shared by the runtime, violet-core's CSS exporter (which now depends on the runtime), Loam's theme and violet-elements (copied at theme:build under Loam D50); violet-afd's interface.check accepts the interface's cssPrefix, its specimen map is checked against interface version 4 and a test holds violet-core's export under the cssPrefix to the interface's properties; zod is a peer of violet-core and violet-afd (kept as a devDependency), which the application supplies, and violet-cli depends on it as violet-server does; the install lines and the consumer check name it (#2628); #1781: names the ./webhooks subpath; #1781 step 3a review: documents and checks the ./webhooks subpath; #1781: names the ./keys and ./keys/seeds subpaths; #1781: names the ./analysis subpath; #1781: the ./analysis row names resolution, deviations and interface checks; #1781: the ./analysis row names compliance, recorded rule checks and trends; #1781: the ./analysis row names the token matrix; #1781: the root, ./worker and ./engine rows name the token changes; #1781: the ./analysis row names change impact; #1781: the root, ./worker and ./engine rows name the token files",
+      "reason": "Describe the native foundation and its entry points; the command example moved to the integration README; 2026-11-14 feature closeout: links follow the platform monorepo plan to complete/; Review of #1196 (#1192): install with @preview, since latest stays on the placeholder once the maintainer's retag is done; The violet- prefix (lushly-dev/afd#1786 phase 4): one custom property naming rule, tokenCustomProperty and VIOLET_CSS_PREFIX in violet-runtime's import-free ./property subpath, shared by the runtime, violet-core's CSS exporter (which now depends on the runtime), Loam's theme and violet-elements (copied at theme:build under Loam D50); violet-afd's interface.check accepts the interface's cssPrefix, its specimen map is checked against interface version 4 and a test holds violet-core's export under the cssPrefix to the interface's properties; zod is a peer of violet-core and violet-afd (kept as a devDependency), which the application supplies, and violet-cli depends on it as violet-server does; the install lines and the consumer check name it (#2628); #1781: names the ./webhooks subpath; #1781 step 3a review: documents and checks the ./webhooks subpath; #1781: names the ./keys and ./keys/seeds subpaths; #1781: names the ./analysis subpath; #1781: the ./analysis row names resolution, deviations and interface checks; #1781: the ./analysis row names compliance, recorded rule checks and trends; #1781: the ./analysis row names the token matrix; #1781: the root, ./worker and ./engine rows name the token changes; #1781: the ./analysis row names change impact; #1781: the root, ./worker and ./engine rows name the token files; #1781: the root, ./worker and ./engine rows name the node and constraint changes",
       "candidate": {
         "path": "packages/core/README.md",
         "sha256": "37e7e65e2aa693bd135bd4f4a012e87aca491abb28a779fa570f3ffbaa9b47d1",
@@ -1709,9 +1709,9 @@
       "path": "foundations/violet/packages/core/src/engine/index.ts",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "48011676b74d2bb69c5ac23e5ecceaf561c098d505aab0448f76e5af866ecb5a",
+      "current_import_sha256": "d5cc7bb64ac20a3f86dc489aef7038b12ff2090828e0ccf6ac173002c0067c8f",
       "classification": "afd-authored",
-      "reason": "Worker-safe ./engine barrel the integration imports instead of relative paths into core; #1781: exports the token changes; #1781: exports the token files",
+      "reason": "Worker-safe ./engine barrel the integration imports instead of relative paths into core; #1781: exports the token changes; #1781: exports the token files; #1781: exports the node and constraint changes",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -2047,9 +2047,9 @@
       "path": "foundations/violet/packages/core/src/index.ts",
       "upstream_path": "packages/core/src/index.ts",
       "upstream_sha256": "dab23df5a4eabda69a2c4f2f547af740a1396b686a21d0f999f23bad14738cca",
-      "current_import_sha256": "073f7075f773eb6ad94fede48ca3f6fcb291d9fca0de93a9d1fa0e9d8b04e313",
+      "current_import_sha256": "16ea656f05e63ef5a17af70d950aaf53b25eb56f4bf89db1b1439e3357b20921",
       "classification": "adapted",
-      "reason": "Native root: the same names minus commands, AFD results, initializeCore, demo seed and Neon; adds the native token API; #1781: exports the token changes (addToken, overrideToken, subtractToken, resetToken); #1781: exports the token files",
+      "reason": "Native root: the same names minus commands, AFD results, initializeCore, demo seed and Neon; adds the native token API; #1781: exports the token changes (addToken, overrideToken, subtractToken, resetToken); #1781: exports the token files; #1781: exports the node and constraint changes",
       "candidate": {
         "path": "packages/core/src/index.ts",
         "sha256": "7c49d1f8149bb72494c35b0e58f53a2deaa55854e493d73c804d05a850f230a7",
@@ -2099,9 +2099,9 @@
       "path": "foundations/violet/packages/core/src/tokens.ts",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "7453937c6e2c3b9eacfaa2dc6ee1e99e3555cbbb03623feaf0b9895c4843ac8c",
+      "current_import_sha256": "aa26d1ea3c311e36a4433e8bfb6fefe40b47bff294a1ad03222125a0c9a0ab6c",
       "classification": "afd-authored",
-      "reason": "Native resolveTokens/exportTokens and TokenDomainError: the tokens.resolve and export steps without a registry or AFD envelope; Scales Phase 1 (#2195): two-stage ramp constraints, ResolvedToken.reason propagation, core validateConstraints, excludePrefixes, CheckIssue.code snapshot keying, interface.check leaked guard, changes.impact reason support, import reason hygiene, violet-server docs, and Slice 1 scenario adapter/scenarios; Scales Phase 3 (#2198): optional warnUneven ramp progression check (ramp:uneven), constraints.set maxRatioSpread > 1 validation, deterministic validateConstraints ordering, and scenario 08; #1781: commands renamed to violet-<domain>-<action> with explicit expose metadata; the old names run as aliases with a COMMAND_RENAMED warning until violet-afd 0.5.0",
+      "reason": "Native resolveTokens/exportTokens and TokenDomainError: the tokens.resolve and export steps without a registry or AFD envelope; Scales Phase 1 (#2195): two-stage ramp constraints, ResolvedToken.reason propagation, core validateConstraints, excludePrefixes, CheckIssue.code snapshot keying, interface.check leaked guard, changes.impact reason support, import reason hygiene, violet-server docs, and Slice 1 scenario adapter/scenarios; Scales Phase 3 (#2198): optional warnUneven ramp progression check (ramp:uneven), constraints.set maxRatioSpread > 1 validation, deterministic validateConstraints ordering, and scenario 08; #1781: commands renamed to violet-<domain>-<action> with explicit expose metadata; the old names run as aliases with a COMMAND_RENAMED warning until violet-afd 0.5.0; #1781: TokenDomainError takes an optional retryable",
       "candidate": {
         "path": "packages/core/src/tokens.ts",
         "sha256": "48adc08f9af51a2eae74f4d170f2a70098b4e1284827ea2fa599f1da5325b774",
@@ -2125,9 +2125,9 @@
       "path": "foundations/violet/packages/core/src/types/error-codes.ts",
       "upstream_path": "packages/core/src/types/command-result.ts",
       "upstream_sha256": "b5ecfbf0832f73d88bafcaa93a977dd1b7e33f94b90f257d8cbc072899771574",
-      "current_import_sha256": "18f65faa760d7f0a66a1c4c3c80531cdf81538c6d58a58367497caee1b2dee1e",
+      "current_import_sha256": "8848bd6422ea54a2f7f9f0c7d673d7e971f3368dcb6ed53e55fdab91dc22ed21",
       "classification": "derived",
-      "reason": "The ErrorCodes constant and ErrorCode type from command-result.ts, without the AFD re-exports, and with INVALID_ANCESTOR added (#1781), which violet-analyze-deviations already answered with; #1781: VALIDATION_FAILED, which violet-analyze-compliance already answered with",
+      "reason": "The ErrorCodes constant and ErrorCode type from command-result.ts, without the AFD re-exports, and with INVALID_ANCESTOR added (#1781), which violet-analyze-deviations already answered with; #1781: VALIDATION_FAILED, which violet-analyze-compliance already answered with; #1781: DUPLICATE_CONSTRAINT_ID, which violet-constraint-set returns",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -2281,9 +2281,9 @@
       "path": "foundations/violet/packages/core/src/worker.ts",
       "upstream_path": "packages/core/src/worker.ts",
       "upstream_sha256": "debe421926624c3aa55d796064cc97e83f7d3ad567a10d40f117bed66acc3f70",
-      "current_import_sha256": "0b4b1fab764b427eb8f136f469512eed63bab30a932ebe6f2dad26d9a95df98d",
+      "current_import_sha256": "d55c3a71acc125d5ea5b21a0386f39a674148a3fdd7d35826db9e93a8773faaa",
       "classification": "adapted",
-      "reason": "Native worker entry: memory store, OpenAPI document and native token API; the registry moved to the integration; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); #1781: exports the token changes; #1781: exports the token files",
+      "reason": "Native worker entry: memory store, OpenAPI document and native token API; the registry moved to the integration; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); #1781: exports the token changes; #1781: exports the token files; #1781: exports the node and constraint changes",
       "candidate": {
         "path": "packages/core/src/worker.ts",
         "sha256": "e1ab9d7184cda0e770d115cab453c1491dc4f90d5829cf933fa0b8eb60d9c868",
@@ -3362,9 +3362,9 @@
       "path": "integrations/violet-afd/src/commands/constraints/constraints.test.ts",
       "upstream_path": "packages/core/src/commands/constraints/constraints.test.ts",
       "upstream_sha256": "c1e1148fb81a728a16237b68b4782edb6086526e73140f26f562d52b081b96d3",
-      "current_import_sha256": "e5a8ed853afe3e263f0df9f9d52d0f7264c3b0a6e9e7070c79e4663eae2679cb",
+      "current_import_sha256": "dfd7a9b2ebc7b81d036eca3c16fc8247078182ac26d4c3c4b6bfa9355ae2f727",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Add unit tests covering constraint_set audit events on replace, merge: true, failed writes, and deterministic replay (#2329); #1781: commands renamed to violet-<domain>-<action> with explicit expose metadata; the old names run as aliases with a COMMAND_RENAMED warning until violet-afd 0.5.0",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Add unit tests covering constraint_set audit events on replace, merge: true, failed writes, and deterministic replay (#2329); #1781: commands renamed to violet-<domain>-<action> with explicit expose metadata; the old names run as aliases with a COMMAND_RENAMED warning until violet-afd 0.5.0; #1781: a direct call from a node-bound key refuses a node outside its branch as a missing one",
       "candidate": {
         "path": "packages/afd/src/commands/constraints/constraints.test.ts",
         "sha256": "c1e1148fb81a728a16237b68b4782edb6086526e73140f26f562d52b081b96d3",
@@ -3440,9 +3440,9 @@
       "path": "integrations/violet-afd/src/commands/constraints/set.ts",
       "upstream_path": "packages/core/src/commands/constraints/set.ts",
       "upstream_sha256": "1bd7744a07927b154ec3797101ca37a391620c71df2b19cc7f4959f69f0e02b9",
-      "current_import_sha256": "bbcf1cc42b581e27dc480adba79b72ce5087578e7e0138f4510a075beaf0f1f3",
+      "current_import_sha256": "8e32efb92d113583350f56c078797fb72b1886b9e0bc8fb7523cf08153dbd02e",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Refuses disabledReason on an enabled rule (lushly-dev/afd#1327); Scales Phase 1 (#2195): two-stage ramp constraints, ResolvedToken.reason propagation, core validateConstraints, excludePrefixes, CheckIssue.code snapshot keying, interface.check leaked guard, changes.impact reason support, import reason hygiene, violet-server docs, and Slice 1 scenario adapter/scenarios; Record constraint_set audit events using context now()/random() (#2329) and export shared constraint semantic validation for export.tree/import.tree (#2330); Scales Phase 3 (#2198): optional warnUneven ramp progression check (ramp:uneven), constraints.set maxRatioSpread > 1 validation, deterministic validateConstraints ordering, and scenario 08; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699); #3631 (Hosted Violet B2): enforce node-bound key subtree scope, omitted-node defaulting, and cross-branch output redaction; #1781: commands renamed to violet-<domain>-<action> with explicit expose metadata; the old names run as aliases with a COMMAND_RENAMED warning until violet-afd 0.5.0; #1781: commands defined with afd-server defineCommand (defineVioletCommand), and violet-server serves over MCP and HTTP only what expose.mcp offers",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Refuses disabledReason on an enabled rule (lushly-dev/afd#1327); Scales Phase 1 (#2195): two-stage ramp constraints, ResolvedToken.reason propagation, core validateConstraints, excludePrefixes, CheckIssue.code snapshot keying, interface.check leaked guard, changes.impact reason support, import reason hygiene, violet-server docs, and Slice 1 scenario adapter/scenarios; Record constraint_set audit events using context now()/random() (#2329) and export shared constraint semantic validation for export.tree/import.tree (#2330); Scales Phase 3 (#2198): optional warnUneven ramp progression check (ramp:uneven), constraints.set maxRatioSpread > 1 validation, deterministic validateConstraints ordering, and scenario 08; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699); #3631 (Hosted Violet B2): enforce node-bound key subtree scope, omitted-node defaulting, and cross-branch output redaction; #1781: commands renamed to violet-<domain>-<action> with explicit expose metadata; the old names run as aliases with a COMMAND_RENAMED warning until violet-afd 0.5.0; #1781: commands defined with afd-server defineCommand (defineVioletCommand), and violet-server serves over MCP and HTTP only what expose.mcp offers; #1781: violet-constraint-set wraps setConstraints from @lushly-dev/violet-core; the constraint checks moved there and are re-exported",
       "candidate": {
         "path": "packages/afd/src/commands/constraints/set.ts",
         "sha256": "1bd7744a07927b154ec3797101ca37a391620c71df2b19cc7f4959f69f0e02b9",
@@ -3791,9 +3791,9 @@
       "path": "integrations/violet-afd/src/commands/node-scope.ts",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "124c8ef6673cd3288d230d9e0b780694a146ccc7c2d6ee2f85d73cdeb5ddc419",
+      "current_import_sha256": "8c26d809a58a7863732387bb1e3c4567e4878232c3ccfe8af7bd8b65ac4a8063",
       "classification": "afd-authored",
-      "reason": "#3631 (Hosted Violet B2): node-bound call scope resolution, fail-closed policy type, missing-node refusal parity, source visibility, node redaction and webhook scope helpers; #1781: commands renamed to violet-<domain>-<action> with explicit expose metadata; the old names run as aliases with a COMMAND_RENAMED warning until violet-afd 0.5.0; #3858: a bound key's new node ids start with its node's id and '.', any other id refused with VALIDATION_ERROR; #1781: the pure bound-subtree rules move to @lushly-dev/violet-core/analysis and are re-exported; analysisFailure maps analysis errors; #1781 review: analysisFailure tells a missing baseline from a missing node by the error's reference",
+      "reason": "#3631 (Hosted Violet B2): node-bound call scope resolution, fail-closed policy type, missing-node refusal parity, source visibility, node redaction and webhook scope helpers; #1781: commands renamed to violet-<domain>-<action> with explicit expose metadata; the old names run as aliases with a COMMAND_RENAMED warning until violet-afd 0.5.0; #3858: a bound key's new node ids start with its node's id and '.', any other id refused with VALIDATION_ERROR; #1781: the pure bound-subtree rules move to @lushly-dev/violet-core/analysis and are re-exported; analysisFailure maps analysis errors; #1781 review: analysisFailure tells a missing baseline from a missing node by the error's reference; #1781: the bound node-id namespace moved into @lushly-dev/violet-core; a domain error’s retryable is kept",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -3804,9 +3804,9 @@
       "path": "integrations/violet-afd/src/commands/node/create.test.ts",
       "upstream_path": "packages/core/src/commands/node/create.test.ts",
       "upstream_sha256": "0c59f9faa82e1f7c4c89733657b2a1257e18fb18ee27d46789f0b020f95db0a5",
-      "current_import_sha256": "eb7602c9bdcc83e4fa8cf6ecf91635a2492164e4e3609453fa5228763c58cbe1",
+      "current_import_sha256": "34e7fa249fa8845b8f27a3003131d9e10f4a2a16ee17f4c368ca8323ed1ea2b1",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Hosted Violet phase B2 (#3631): enforce node-bound API keys and resource scopes across commands, cascade-revoke bound keys on node.delete, redact cross-branch lineage/metadata/audit/webhook disclosures, and preserve memory-mode seeded key revocation parity; #1781: commands renamed to violet-<domain>-<action> with explicit expose metadata; the old names run as aliases with a COMMAND_RENAMED warning until violet-afd 0.5.0",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Hosted Violet phase B2 (#3631): enforce node-bound API keys and resource scopes across commands, cascade-revoke bound keys on node.delete, redact cross-branch lineage/metadata/audit/webhook disclosures, and preserve memory-mode seeded key revocation parity; #1781: commands renamed to violet-<domain>-<action> with explicit expose metadata; the old names run as aliases with a COMMAND_RENAMED warning until violet-afd 0.5.0; #1781: a direct call from a node-bound key refuses a parent, include or replacement outside its branch as a missing node",
       "candidate": {
         "path": "packages/afd/src/commands/node/create.test.ts",
         "sha256": "0c59f9faa82e1f7c4c89733657b2a1257e18fb18ee27d46789f0b020f95db0a5",
@@ -3817,9 +3817,9 @@
       "path": "integrations/violet-afd/src/commands/node/create.ts",
       "upstream_path": "packages/core/src/commands/node/create.ts",
       "upstream_sha256": "e96e1c72b6c0253354bd886c81b2938bddb209f85295fbd45ca251114f4cd2a1",
-      "current_import_sha256": "0fac8b7038b8b0e598e8acbd17ec056ac7df5c90615d2674a3d2aa2e6f6c9831",
+      "current_import_sha256": "1b71bfe48979a30754e3985caae3eb9ac7fe65a772f70179bf6c43f62d0d1701",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Context clock and ids (lushly-dev/afd#1324); Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699); #3631 (Hosted Violet B2): enforce node-bound key subtree scope, omitted-node defaulting, and cross-branch output redaction; #1781: commands renamed to violet-<domain>-<action> with explicit expose metadata; the old names run as aliases with a COMMAND_RENAMED warning until violet-afd 0.5.0; #1781: commands defined with afd-server defineCommand (defineVioletCommand), and violet-server serves over MCP and HTTP only what expose.mcp offers; #3858: a bound key's new node ids start with its node's id and '.', any other id refused with VALIDATION_ERROR",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Context clock and ids (lushly-dev/afd#1324); Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699); #3631 (Hosted Violet B2): enforce node-bound key subtree scope, omitted-node defaulting, and cross-branch output redaction; #1781: commands renamed to violet-<domain>-<action> with explicit expose metadata; the old names run as aliases with a COMMAND_RENAMED warning until violet-afd 0.5.0; #1781: commands defined with afd-server defineCommand (defineVioletCommand), and violet-server serves over MCP and HTTP only what expose.mcp offers; #3858: a bound key's new node ids start with its node's id and '.', any other id refused with VALIDATION_ERROR; #1781: violet-node-create wraps createNode from @lushly-dev/violet-core in a CommandResult",
       "candidate": {
         "path": "packages/afd/src/commands/node/create.ts",
         "sha256": "e83493ef38d11731ad2ec5f172f9b570a24dfdb5ac85cbe8316a073737f8f23f",
@@ -3869,9 +3869,9 @@
       "path": "integrations/violet-afd/src/commands/node/deprecation.ts",
       "upstream_path": "packages/core/src/commands/node/deprecation.ts",
       "upstream_sha256": "5a60cf6f8fd61f45bebff6379593c2256b4cc9fb2b531c7043aa1101ab2f07d2",
-      "current_import_sha256": "084ac10ae272abe263bf4f1111d99d2b97b9b2d37e8bff278e749a2f804feb30",
+      "current_import_sha256": "e9186a22e23ba667c8451ba6c5328d061bb29491673768d6d59fa5cb033acbce",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; #1781: commands renamed to violet-<domain>-<action> with explicit expose metadata; the old names run as aliases with a COMMAND_RENAMED warning until violet-afd 0.5.0; #1781: daysUntil comes from @lushly-dev/violet-core/analysis",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; #1781: commands renamed to violet-<domain>-<action> with explicit expose metadata; the old names run as aliases with a COMMAND_RENAMED warning until violet-afd 0.5.0; #1781: daysUntil comes from @lushly-dev/violet-core/analysis; #1781: checkDeprecationPlan moved into @lushly-dev/violet-core; this wraps its refusal as a command error",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -5299,9 +5299,9 @@
       "path": "tests/consumers/violet/verify-artifacts.mjs",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "706803576ef66d1a74afe040bf1d3482aa51e5468493a2311a482da4f7dca878",
+      "current_import_sha256": "c43fda84c5ec227bf3c6ffcec8326f757cf746918b5729a7bc22a2a945ba495b",
       "classification": "afd-authored",
-      "reason": "Packed-artifact consumers outside the workspace (Phase 3 evidence); afd-core is packed from the workspace and shared with the consumer after the move to AFD 2.x; reads the fixed-group version and the integration peer range from the workspace manifests, so a version step needs no edit; the static server answers a directory request with 404 instead of crashing on EISDIR; in Chromium, the packed runtime applies the same resolved tokens from a preloaded source with no token request, and ThemeManager follows prefers-color-scheme, prefers-contrast and forced-colors to a high-contrast theme; the declarations accept either a source or a token server, never both (Loam D50 and phase 0 spec section 3 (step 0b)); pnpm, tar and the installed bins start portably so the check runs on Windows (#1200); Reads the integration peer as the workspace range it packs as (#1192); the stdio check calls node.list and checks that validate and doctor are not listed and that node.list succeeds; The integration and the violet binary register 49 commands with export.tree, interface.check and token.remove (lushly-dev/afd#1322, #1323, #1328); under pnpm 12 the overrides go in each consumer's pnpm-workspace.yaml, the consumer pins the repository's packageManager, every install asserts its overrides reached it, and the peer checks read pnpm 12's peer-issue blocks (#1805); One runtime theming path (lushly-dev/afd#1786 phase 2): an adopted.html page whose policy forbids every style shows VioletRuntime.adopt() applying the preloaded tokens as an adopted sheet, with nothing inline and no policy violation; Review of #1786 phase 2: compares the selectors adopt() writes with those of violet-elements' createVioletThemeCss (imported from its source) for the default and a named preset, and both packages' preset-name rules on the same samples; adopted.html adds a token value that tries to end the rule (refused, one rule, the body's background unchanged) and a runtime whose adopted iframe is removed before a switch that still rewrites the document's sheet; review follow-up (#1786): removeFromDocument() restores the value the page had before the first inline write, the consumer check guards the Node version it needs for the TypeScript selector source; The violet- prefix (#1786 phase 4): core's packed dependencies are the dependency-free runtime, for the shared custom property naming rule, and zod; Review of #1786 phase 4: the adopt() selector parity compares the rules before violet-elements' deprecated alias block, and checks that block sits on the default selectors; afd-core range ^2.2.0 || ^3.0.0 (workspace:^2.2.0 || ^3.0.0 in the manifest), so the afd 3.0.0 version step keeps the lockfile current and 2.x consumers still share one afd-core (#2885); the integration's packed afd-core is checked against ^2.2.0 || ^3.0.0, not /^2\\./, so the check passes on the AFD 3 version PR (#2467, #2885); zod is a peer of violet-core and violet-afd (kept as a devDependency), which the application supplies, and violet-cli depends on it as violet-server does; the install lines and the consumer check name it (#2628); serve installed workspace packages and the packed afd-core tarball from an offline loopback registry (with writeConsumer omitting packageManager when ambient pnpm matches) and update header and receipt wording (#3251); 50 commands with export.record (#3633 (Hosted Violet E1): export.record and the record workflow template); #1781: commands renamed to violet-<domain>-<action> with explicit expose metadata; the old names run as aliases with a COMMAND_RENAMED warning until violet-afd 0.5.0; #1781: the packed check installs afd-server, which violet-afd now depends on for defineCommand; #1781: expects and cold-imports the violet-core ./webhooks subpath; #1781 step 3a review: documents and checks the ./webhooks subpath; #1781: expects, cold-imports and type-checks ./keys and ./keys/seeds, and checks violet-afd/worker loads neither the key seeds nor webhook delivery; #1781 review: a cold import of ./keys refuses Node built-ins; #1781: expects, cold-imports and type-checks ./analysis, and refuses a Node built-in from any violet-core file under ./keys and ./analysis; #1781 review: the worker-safe check refuses every Node built-in (isBuiltin); #1781: type-checks resolveNodeTokens, analyzeDeviations and checkInterface from ./analysis; #1781: type-checks analyzeCompliance, recordCheckSnapshot and analyzeTrends from ./analysis; #1781: type-checks analyzeTokenMatrix from ./analysis; #1781: checks the token changes are exported, the same functions, from the root, ./worker and ./engine; #1781: type-checks analyzeChangeImpact and ChangePreviewError from ./analysis; #1781: the token-file functions are the same across the root, ./worker and ./engine",
+      "reason": "Packed-artifact consumers outside the workspace (Phase 3 evidence); afd-core is packed from the workspace and shared with the consumer after the move to AFD 2.x; reads the fixed-group version and the integration peer range from the workspace manifests, so a version step needs no edit; the static server answers a directory request with 404 instead of crashing on EISDIR; in Chromium, the packed runtime applies the same resolved tokens from a preloaded source with no token request, and ThemeManager follows prefers-color-scheme, prefers-contrast and forced-colors to a high-contrast theme; the declarations accept either a source or a token server, never both (Loam D50 and phase 0 spec section 3 (step 0b)); pnpm, tar and the installed bins start portably so the check runs on Windows (#1200); Reads the integration peer as the workspace range it packs as (#1192); the stdio check calls node.list and checks that validate and doctor are not listed and that node.list succeeds; The integration and the violet binary register 49 commands with export.tree, interface.check and token.remove (lushly-dev/afd#1322, #1323, #1328); under pnpm 12 the overrides go in each consumer's pnpm-workspace.yaml, the consumer pins the repository's packageManager, every install asserts its overrides reached it, and the peer checks read pnpm 12's peer-issue blocks (#1805); One runtime theming path (lushly-dev/afd#1786 phase 2): an adopted.html page whose policy forbids every style shows VioletRuntime.adopt() applying the preloaded tokens as an adopted sheet, with nothing inline and no policy violation; Review of #1786 phase 2: compares the selectors adopt() writes with those of violet-elements' createVioletThemeCss (imported from its source) for the default and a named preset, and both packages' preset-name rules on the same samples; adopted.html adds a token value that tries to end the rule (refused, one rule, the body's background unchanged) and a runtime whose adopted iframe is removed before a switch that still rewrites the document's sheet; review follow-up (#1786): removeFromDocument() restores the value the page had before the first inline write, the consumer check guards the Node version it needs for the TypeScript selector source; The violet- prefix (#1786 phase 4): core's packed dependencies are the dependency-free runtime, for the shared custom property naming rule, and zod; Review of #1786 phase 4: the adopt() selector parity compares the rules before violet-elements' deprecated alias block, and checks that block sits on the default selectors; afd-core range ^2.2.0 || ^3.0.0 (workspace:^2.2.0 || ^3.0.0 in the manifest), so the afd 3.0.0 version step keeps the lockfile current and 2.x consumers still share one afd-core (#2885); the integration's packed afd-core is checked against ^2.2.0 || ^3.0.0, not /^2\\./, so the check passes on the AFD 3 version PR (#2467, #2885); zod is a peer of violet-core and violet-afd (kept as a devDependency), which the application supplies, and violet-cli depends on it as violet-server does; the install lines and the consumer check name it (#2628); serve installed workspace packages and the packed afd-core tarball from an offline loopback registry (with writeConsumer omitting packageManager when ambient pnpm matches) and update header and receipt wording (#3251); 50 commands with export.record (#3633 (Hosted Violet E1): export.record and the record workflow template); #1781: commands renamed to violet-<domain>-<action> with explicit expose metadata; the old names run as aliases with a COMMAND_RENAMED warning until violet-afd 0.5.0; #1781: the packed check installs afd-server, which violet-afd now depends on for defineCommand; #1781: expects and cold-imports the violet-core ./webhooks subpath; #1781 step 3a review: documents and checks the ./webhooks subpath; #1781: expects, cold-imports and type-checks ./keys and ./keys/seeds, and checks violet-afd/worker loads neither the key seeds nor webhook delivery; #1781 review: a cold import of ./keys refuses Node built-ins; #1781: expects, cold-imports and type-checks ./analysis, and refuses a Node built-in from any violet-core file under ./keys and ./analysis; #1781 review: the worker-safe check refuses every Node built-in (isBuiltin); #1781: type-checks resolveNodeTokens, analyzeDeviations and checkInterface from ./analysis; #1781: type-checks analyzeCompliance, recordCheckSnapshot and analyzeTrends from ./analysis; #1781: type-checks analyzeTokenMatrix from ./analysis; #1781: checks the token changes are exported, the same functions, from the root, ./worker and ./engine; #1781: type-checks analyzeChangeImpact and ChangePreviewError from ./analysis; #1781: the token-file functions are the same across the root, ./worker and ./engine; #1781: the node and constraint functions are the same across the root, ./worker and ./engine",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -5923,9 +5923,9 @@
       "path": "foundations/violet/packages/core/src/analysis/scope.ts",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "b01046cb3280aca0b70e5129c3deb38390300e13f150284b387eebf669832758",
+      "current_import_sha256": "4153a5d1caba6c13d667fbacbb3852082982fc971e62f228ec333747fa8f4dd7",
       "classification": "afd-authored",
-      "reason": "#1781: the bound-subtree rules from violet-afd node-scope.ts (resolveBoundSubtree, isVisibleSource, redaction, sanitized resolution errors), AnalysisScope and NodeNotFoundError; #1781 review: the analysis functions refuse a root, baseline or node outside a bound caller's subtree themselves",
+      "reason": "#1781: the bound-subtree rules from violet-afd node-scope.ts (resolveBoundSubtree, isVisibleSource, redaction, sanitized resolution errors), AnalysisScope and NodeNotFoundError; #1781 review: the analysis functions refuse a root, baseline or node outside a bound caller's subtree themselves; #1781: the bound node-id namespace (boundNodeIdPrefix, assertInBoundNamespace) from violet-afd node-scope.ts",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -6134,6 +6134,45 @@
       "classification": "afd-authored",
       "reason": "#1781: token-file import and check without AFD: what is written and drawn, whole-file refusals before any write, and a bound caller kept to its branch",
       "current_import_sha256": "25be9e39a801125c68b391425a3a1bd11f7e80dabe3a5a5482a31c850f8a2e9e",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "foundations/violet/packages/core/src/node-mutations.ts",
+      "upstream_path": "packages/core/src/commands/node/create.ts",
+      "upstream_sha256": "e96e1c72b6c0253354bd886c81b2938bddb209f85295fbd45ca251114f4cd2a1",
+      "classification": "adapted",
+      "reason": "The handler body of the node create command and deprecation.ts (upstream packages/core/src/commands/node/create.ts and deprecation.ts, with the node-bound rules of #3631 and #3858), moved from violet-afd (#1781) as createNode, checkDeprecationPlan and generateNodeId: functions of a store, an input and a stamp that throw NodeNotFoundError or TokenDomainError instead of returning a CommandResult, keep a bound caller to its branch and namespace, and draw the time and the audit id only once the node is valid",
+      "current_import_sha256": "7ff7798a25807abc62ab3ac6417f5197ddbb1d896b17d24b3f21a095c8f77110",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "foundations/violet/packages/core/src/constraint-mutations.ts",
+      "upstream_path": "packages/core/src/commands/constraints/set.ts",
+      "upstream_sha256": "1bd7744a07927b154ec3797101ca37a391620c71df2b19cc7f4959f69f0e02b9",
+      "classification": "adapted",
+      "reason": "The handler body and checks of the constraint set command (upstream packages/core/src/commands/constraints/set.ts, with #1327, #2195 and #2329), moved from violet-afd (#1781) as setConstraints, findDuplicateConstraintIds and validateConstraintSemantics: a function of a store, an input and a stamp that throws NodeNotFoundError or TokenDomainError instead of returning a CommandResult and refuses a node outside a bound branch",
+      "current_import_sha256": "adef43334915da2c4c2a89c7b20b06d5900db15c19a1c5c4bd9bfee2c0c536f7",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "foundations/violet/packages/core/src/node-mutations.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "classification": "afd-authored",
+      "reason": "#1781: node creation and constraint setting without AFD: what is written and drawn, refusals before any write, and a bound caller kept to its branch and namespace",
+      "current_import_sha256": "41347fcf2d82d1ade914b930e869d0f2b92410cb5937fcf4505153fd120d9ae0",
       "candidate": {
         "path": null,
         "sha256": null,

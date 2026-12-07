@@ -1,34 +1,26 @@
 import {
-	CreateNodeInputSchema,
+	NodeCreateInputSchema,
+	createNode,
+	describeNodeCreation,
+} from '@lushly-dev/violet-core/engine';
+import {
 	IncludePolicySchema,
-	type Node,
 	NodeStatusSchema,
 	NodeTypeSchema,
 } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
-import { ErrorCodes, failure, success } from '../../types/command-result.js';
-import { contextId, contextNow } from '../context-sources.js';
-import {
-	boundNodeIdPrefix,
-	collectRefs,
-	nodeNotFoundForScope,
-	refuseOutsideBoundNamespace,
-	resolveBoundScope,
-} from '../node-scope.js';
+import { success } from '../../types/command-result.js';
+import { mutationStamp } from '../context-sources.js';
+import { analysisFailure, collectRefs, coreScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
-import { checkDeprecationPlan } from './deprecation.js';
 
 /**
- * Input schema for violet-node-create command
- *
- * Overrides `parentId` to omit `.default(null)` so the handler can tell an omitted `parentId`
- * (which defaults to the bound node for bound keys, or `null` for unbound callers) apart from
- * an explicit `parentId: null` (which bound keys cannot use to create a root node).
+ * Input schema for violet-node-create command: violet-core's, whose `parentId` has no default so
+ * an omitted parent (the bound node for bound keys, or a root) is told apart from an explicit
+ * `null` (a root node, which bound keys cannot create).
  */
-const InputSchema = CreateNodeInputSchema.extend({
-	parentId: z.string().min(1).nullable().optional(),
-});
+const InputSchema = NodeCreateInputSchema;
 
 /**
  * Output schema for violet-node-create command
@@ -55,7 +47,7 @@ type Output = z.infer<typeof OutputSchema>;
 /**
  * violet-node-create command
  *
- * Creates a new node in the design system tree.
+ * Creates a new node in the design system tree. The work is violet-core's `createNode`.
  */
 export const nodeCreateCommand = defineVioletCommand<typeof InputSchema, Output>({
 	name: 'violet-node-create',
@@ -76,139 +68,26 @@ export const nodeCreateCommand = defineVioletCommand<typeof InputSchema, Output>
 	outputSchema: OutputSchema,
 
 	async handler(rawInput, context: CommandContext) {
-		const { db, actor } = context;
-
-		// Parse input to apply defaults
+		// Parse first, so the bound scope is resolved only for valid input
 		const input = InputSchema.parse(rawInput);
 		const bound = await resolveBoundScope(context);
-
-		let parentId: string | null = input.parentId ?? null;
-		if (bound) {
-			if (!bound.live) {
-				return nodeNotFoundForScope(bound.rootId, context.scope);
-			}
-			if (input.parentId === null) {
-				return failure({
-					code: ErrorCodes.OPERATION_NOT_ALLOWED,
-					message: `A key bound to node '${bound.rootId}' cannot create a root node outside its branch`,
-					suggestion: `Set parentId to '${bound.rootId}' or one of its descendants`,
-					retryable: false,
-				});
-			}
-			parentId = input.parentId ?? bound.rootId;
+		try {
+			const { node, warnings } = await createNode(
+				coreScope(context, bound),
+				input,
+				mutationStamp(context),
+			);
+			return success(
+				{ node },
+				{
+					reasoning: describeNodeCreation(node),
+					sources: [{ type: 'node', id: node.id, title: node.name }],
+					...(warnings.length > 0 ? { warnings } : {}),
+				},
+			);
+		} catch (error) {
+			return analysisFailure(error, context, bound);
 		}
-
-		// Generate ID if not provided; a bound key's ids live under its node's prefix (#3858)
-		const generated = input.id ? '' : generateNodeId(input.name);
-		if (bound && !input.id && !generated) {
-			return failure({
-				code: ErrorCodes.VALIDATION_ERROR,
-				message: `No node id can be made from the name '${input.name}'`,
-				suggestion: `Give a name with letters or digits, or an id that starts with '${boundNodeIdPrefix(bound.rootId)}'`,
-				retryable: false,
-			});
-		}
-		const nodeId =
-			input.id || (bound ? `${boundNodeIdPrefix(bound.rootId)}${generated}` : generated);
-		if (bound) {
-			const outside = refuseOutsideBoundNamespace(nodeId, bound);
-			if (outside) return outside;
-		}
-
-		// Check if node already exists
-		const existing = await db.getNode(nodeId);
-		if (existing) {
-			const canUpdate = !bound || bound.allIds.has(nodeId);
-			return failure({
-				code: ErrorCodes.NODE_ALREADY_EXISTS,
-				message: `Node '${nodeId}' already exists`,
-				suggestion: canUpdate
-					? `Use 'violet-node-update' to modify an existing node, or choose a different ID`
-					: 'Choose a different node ID',
-			});
-		}
-
-		// Validate parent exists (if provided)
-		if (parentId) {
-			const parent = await db.getNode(parentId);
-			if (!parent) {
-				return failure({
-					code: ErrorCodes.INVALID_PARENT,
-					message: `Parent node '${parentId}' not found`,
-					suggestion: 'Create the parent node first, or use null for a root node',
-				});
-			}
-
-			// Check for circular reference (shouldn't happen on create, but be safe)
-			const ancestry = await db.getAncestryChain(parentId);
-			if (ancestry.includes(nodeId)) {
-				return failure({
-					code: ErrorCodes.CIRCULAR_REFERENCE,
-					message: 'Creating this node would create a circular reference',
-					suggestion: 'Check the node hierarchy',
-				});
-			}
-		}
-
-		// Validate includes exist
-		for (const includeId of input.includes || []) {
-			const includeNode = await db.getNode(includeId);
-			if (!includeNode) {
-				return failure({
-					code: ErrorCodes.NODE_NOT_FOUND,
-					message: `Include node '${includeId}' not found`,
-					suggestion: 'Make sure all include nodes exist before creating this node',
-				});
-			}
-		}
-
-		const plan = await checkDeprecationPlan(db, nodeId, input);
-		if ('error' in plan) return failure(plan.error);
-
-		// Create the node
-		const now = contextNow(context);
-		const node: Node = {
-			id: nodeId,
-			name: input.name,
-			parentId,
-			type: input.type ?? 'custom',
-			owner: input.owner,
-			status: input.status ?? 'active',
-			...(input.sunsetAt ? { sunsetAt: input.sunsetAt } : {}),
-			...(input.replacedBy ? { replacedBy: input.replacedBy } : {}),
-			includes: input.includes ?? [],
-			includePolicy: input.includePolicy ?? 'merge',
-			tags: input.tags ?? [],
-			createdAt: now,
-			updatedAt: now,
-			deletedAt: null,
-		};
-
-		await db.createNode(node);
-
-		// Log audit event
-		await db.addAuditEvent({
-			id: contextId(context),
-			timestamp: now,
-			eventType: 'node_created',
-			actor: actor || 'system',
-			targetNode: nodeId,
-			targetToken: null,
-			oldValue: null,
-			newValue: JSON.stringify(node),
-			metadata: null,
-		});
-
-		return success(
-			{ node },
-			{
-				reasoning: `Created node '${nodeId}' ${
-					parentId ? `as child of '${parentId}'` : 'as root node'
-				}`,
-				sources: [{ type: 'node', id: nodeId, title: node.name }],
-				...(plan.warnings.length > 0 ? { warnings: plan.warnings } : {}),
-			},
-		);
 	},
 
 	examples: [
@@ -250,13 +129,3 @@ export const nodeCreateCommand = defineVioletCommand<typeof InputSchema, Output>
 		},
 	],
 });
-
-/**
- * Generate a URL-safe node ID from name
- */
-function generateNodeId(name: string): string {
-	return name
-		.toLowerCase()
-		.replace(/[^a-z0-9]+/g, '-')
-		.replace(/^-|-$/g, '');
-}

@@ -29,14 +29,18 @@ import { matchesGlob } from './utils/glob.js';
 
 /** A native failure; adapters choose their own response envelope. */
 export class TokenDomainError extends Error {
+	/** Whether trying again unchanged can succeed, when the failure says; absent when it does not */
+	declare readonly retryable?: boolean;
+
 	constructor(
 		readonly code: ErrorCode,
 		message: string,
 		readonly suggestion?: string,
-		options?: { cause?: unknown },
+		options?: { cause?: unknown; retryable?: boolean },
 	) {
-		super(message, options);
+		super(message, options && 'cause' in options ? { cause: options.cause } : undefined);
 		this.name = 'TokenDomainError';
+		if (options?.retryable !== undefined) this.retryable = options.retryable;
 	}
 }
 

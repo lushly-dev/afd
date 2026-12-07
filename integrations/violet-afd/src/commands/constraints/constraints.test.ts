@@ -446,6 +446,53 @@ describe('constraints commands', () => {
 		});
 	});
 
+	describe('violet-constraint-set called directly', () => {
+		const constraints = [
+			{
+				id: 'hex',
+				name: 'Hex colours',
+				config: { type: 'pattern' as const, pattern: '^#[0-9A-Fa-f]{6}$' },
+				applyTo: 'color.*',
+				severity: 'error' as const,
+			},
+		];
+
+		it('from a node-bound key refuses a node outside its branch exactly as a missing one', async () => {
+			await nodeCreateCommand.handler(
+				{ name: 'halo', type: 'product', parentId: 'global' },
+				context,
+			);
+			for (const scopes of [['tokens:write', 'nodes:read'], ['tokens:write']]) {
+				// No cached boundScope: the handler resolves the key's branch itself
+				const bound: CommandContext = {
+					db,
+					actor: 'test',
+					scope: { key: 'bound-xbox', node: 'xbox', scopes },
+				};
+				const answers = [];
+				for (const nodeId of ['halo', 'global', 'gone']) {
+					const result = await constraintsSetCommand.handler({ nodeId, constraints }, bound);
+					expect(result.success).toBe(false);
+					answers.push(JSON.stringify(result.error).replaceAll(nodeId, '<id>'));
+				}
+				expect(new Set(answers).size).toBe(1);
+				expect(JSON.parse(answers[0])).toEqual({
+					code: 'NODE_NOT_FOUND',
+					message: "Node '<id>' not found",
+					suggestion: scopes.includes('nodes:read')
+						? "Use 'violet-node-list' to see available nodes"
+						: 'Check the node id and try again',
+					retryable: false,
+				});
+				expect(await db.getConstraints('halo')).toEqual([]);
+				expect(await db.getConstraints('global')).toEqual([]);
+
+				const own = await constraintsSetCommand.handler({ nodeId: 'xbox-web', constraints }, bound);
+				expect(own.data).toEqual({ nodeId: 'xbox-web', constraintsSet: 1, totalConstraints: 1 });
+			}
+		});
+	});
+
 	describe('violet-constraint-list', () => {
 		beforeEach(async () => {
 			// Set constraints at global level

@@ -15,8 +15,11 @@
 
 import {
 	type AnalysisScope,
+	BOUND_NODE_ID_SEPARATOR,
 	NodeNotFoundError,
 	type ResolvedBoundScope,
+	assertInBoundNamespace,
+	boundNodeIdPrefix,
 	boundRootOrInput,
 	formatPathForScope,
 	isVisibleSource,
@@ -121,27 +124,18 @@ export function analysisFailure(
 			code: error.code,
 			message: error.message,
 			...(error.suggestion ? { suggestion: error.suggestion } : {}),
+			...(error.retryable !== undefined ? { retryable: error.retryable } : {}),
 		});
 	}
 	throw error;
 }
 
-/**
- * Joins a bound node's id to the local part of a node id a key bound to it creates (#3858).
- *
- * `.` because generated ids never contain one (they use `-`, so `-` would let a key bound to
- * `client` own `client-b`), the service routes already carry dotted token ids in a path segment,
- * and export file names keep it (`client-a.web.tokens.json` imports back as `client-a.web`).
- */
-export const BOUND_NODE_ID_SEPARATOR = '.';
-
-/** The prefix every node id a key bound to `rootId` creates must start with: `client-a.` */
-export function boundNodeIdPrefix(rootId: string): string {
-	return `${rootId}${BOUND_NODE_ID_SEPARATOR}`;
-}
+/** The separator and prefix of the node ids a bound key creates (#3858); the work is violet-core's */
+export { BOUND_NODE_ID_SEPARATOR, boundNodeIdPrefix };
 
 /**
- * Refuses a new node id outside a bound key's namespace, or returns null when it is inside.
+ * Refuses a new node id outside a bound key's namespace, or returns null when it is inside, as
+ * violet-core's `assertInBoundNamespace` decides.
  *
  * Runs before the id is looked up, so the answer depends only on the id given and never on whether
  * a node with that id exists in another branch: a bound key cannot probe for a sibling's ids (#3858).
@@ -151,17 +145,18 @@ export function refuseOutsideBoundNamespace(
 	nodeId: string,
 	bound: ResolvedBoundScope,
 ): CommandResult<never> | null {
-	const prefix = boundNodeIdPrefix(bound.rootId);
-	if (nodeId.startsWith(prefix) && nodeId.length > prefix.length) return null;
-	const local = nodeId.startsWith(prefix) ? '' : nodeId;
-	return failure({
-		code: ErrorCodes.VALIDATION_ERROR,
-		message: `A key bound to node '${bound.rootId}' can only create node ids that start with '${prefix}', not '${nodeId}'`,
-		suggestion: local
-			? `Use '${prefix}${local}', or leave the id out to have one made from the name`
-			: `Add a name after '${prefix}', such as '${prefix}web'`,
-		retryable: false,
-	});
+	try {
+		assertInBoundNamespace(bound, nodeId);
+		return null;
+	} catch (error) {
+		if (!(error instanceof TokenDomainError)) throw error;
+		return failure({
+			code: error.code,
+			message: error.message,
+			...(error.suggestion ? { suggestion: error.suggestion } : {}),
+			retryable: false,
+		});
+	}
 }
 
 /** Refusal when a bound key calls a command marked `mode: 'deny-bound'`. */

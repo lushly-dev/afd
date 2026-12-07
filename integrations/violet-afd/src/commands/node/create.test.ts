@@ -190,4 +190,52 @@ describe('violet-node-create command', () => {
 		);
 		expect(emptyUpdate.success).toBe(false);
 	});
+
+	it('called directly from a node-bound key, refuses a parent, include or replacement outside the branch as a missing node', async () => {
+		for (const [id, parentId] of [
+			['base', null],
+			['client-a', 'base'],
+			['client-b', 'base'],
+		] as const) {
+			await nodeCreateCommand.handler({ id, name: id, parentId }, context);
+		}
+		for (const scopes of [['nodes:write', 'nodes:read'], ['nodes:write']]) {
+			// No cached boundScope: the handler resolves the key's branch itself
+			const bound: CommandContext = {
+				db,
+				actor: 'key-a',
+				scope: { key: 'key-a', node: 'client-a', scopes },
+			};
+			const expected = {
+				code: 'NODE_NOT_FOUND',
+				message: "Node '<id>' not found",
+				suggestion: scopes.includes('nodes:read')
+					? "Use 'violet-node-list' to see available nodes"
+					: 'Check the node id and try again',
+				retryable: false,
+			};
+			for (const ref of ['client-b', 'base', 'gone']) {
+				for (const input of [
+					{ name: 'x', parentId: ref },
+					{ name: 'x', includes: [ref] },
+					{ name: 'x', replacedBy: ref },
+				]) {
+					const result = await nodeCreateCommand.handler(input, bound);
+					expect(JSON.parse(JSON.stringify(result.error).replaceAll(ref, '<id>'))).toEqual(
+						expected,
+					);
+				}
+			}
+			expect((await db.listNodes()).map((n) => n.id).sort()).toEqual([
+				'base',
+				'client-a',
+				'client-b',
+			]);
+		}
+		const own = await nodeCreateCommand.handler(
+			{ name: 'web' },
+			{ db, actor: 'key-a', scope: { key: 'key-a', node: 'client-a', scopes: ['nodes:write'] } },
+		);
+		expect(own.data?.node).toMatchObject({ id: 'client-a.web', parentId: 'client-a' });
+	});
 });
