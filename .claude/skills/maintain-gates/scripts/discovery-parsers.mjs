@@ -6,7 +6,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, posix, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { maskSource } from './check-test-quarantine.mjs';
 
 export const CPP_TEST_FILE = /\.(?:cpp|cc|cxx)$/;
@@ -1186,8 +1186,8 @@ function findInstalledVitest(root, dir) {
 
 /**
  * Asks the installed Vitest which files `configFile` collects when started from `invokeDir` with
- * the runner's file `filters`. Returns `{ files }` (repository-relative paths, untracked and
- * outside ones included) or `{ error }`.
+ * the runner's file `filters`. Returns `{ files, rows }` (repository-relative paths, untracked and
+ * outside ones included; `rows` keeps each listed row's printed path and project) or `{ error }`.
  */
 export function listVitestFiles(
 	root,
@@ -1251,16 +1251,29 @@ export function listVitestFiles(
 			};
 		}
 		const realRoot = realpathSync(root);
-		const files = listed.map(({ file }) => {
-			let absolute = resolve(root, invokeDir, file);
+		// One row per project and file: `file` is where the path leads, `printedAs` the path Vitest
+		// runs, which a checkout must hold, and `project` the project that collects it. Vitest starts
+		// from a resolved folder, so a root reached through a link (macOS /tmp) comes back resolved,
+		// while a link inside the root comes back as the path through it.
+		const givenRoot = resolve(root);
+		const rows = listed.map(({ file, projectName }) => {
+			const printed = resolve(root, invokeDir, file);
+			let absolute = printed;
 			try {
-				absolute = realpathSync(absolute);
+				absolute = realpathSync(printed);
 			} catch {
 				// A listed file that no longer exists stays as listed and matches nothing tracked.
 			}
-			return gitPath(relative(realRoot, absolute));
+			const fromReal = relative(realRoot, printed);
+			const underReal =
+				fromReal !== '..' && !fromReal.startsWith(`..${sep}`) && !isAbsolute(fromReal);
+			return {
+				file: gitPath(relative(realRoot, absolute)),
+				printedAs: gitPath(underReal ? fromReal : relative(givenRoot, printed)),
+				project: typeof projectName === 'string' ? projectName : '',
+			};
 		});
-		return { files };
+		return { files: rows.map(({ file }) => file), rows };
 	} finally {
 		rmSync(scratch, { recursive: true, force: true });
 	}
