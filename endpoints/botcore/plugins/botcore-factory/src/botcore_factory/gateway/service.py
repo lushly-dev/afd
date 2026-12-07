@@ -249,6 +249,8 @@ class Gateway:
                 f"{repo} has no issue {number}",
                 "Check the number; for a pull request call pr-status",
             )
+        if type(issue.get("number")) is not int or issue["number"] != number:  # #4343
+            raise Refusal(unavailable(ValueError(f"the read of {repo}#{number} names another")))
         return issue
 
     def pull_or_refuse(self, repo: str, number: int) -> dict[str, Any]:

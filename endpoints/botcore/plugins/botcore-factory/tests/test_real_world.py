@@ -64,7 +64,8 @@ def issue_row(number, labels=(), assignees=()):
 
 def test_gh_reads_issues_as_argument_lists():
     run = FakeRun({"gh issue list": json.dumps([issue_row(5, ["status:planned"], ["owner"])])})
-    issues = GhGitHub(run).list_issues()
+    # The list names the repository get_issue reads, so GH_REPO cannot point it elsewhere.
+    issues = GhGitHub(run, repository="example/repo").list_issues()
     assert issues[0].labels == ("status:planned",) and issues[0].assigned
     assert run.calls == [
         (
@@ -72,6 +73,8 @@ def test_gh_reads_issues_as_argument_lists():
                 "gh",
                 "issue",
                 "list",
+                "--repo",
+                "example/repo",
                 "--state",
                 "open",
                 "--limit",
@@ -97,7 +100,7 @@ def test_gh_and_the_gateway_read_an_issue_s_author_as_a_kind_and_a_login(tmp_pat
         {**issue_row(3), "author": None},
         issue_row(4),
     ]
-    issues = GhGitHub(FakeRun({"gh issue list": json.dumps(rows)})).list_issues()
+    issues = GhGitHub(FakeRun({"gh issue list": json.dumps(rows)}), repository="o/r").list_issues()
     assert [issue.author for issue in issues] == [
         Identity("app", "factory-bot"),
         Identity("user", "owner-person"),
@@ -128,18 +131,19 @@ def test_gh_and_the_gateway_read_an_issue_s_author_as_a_kind_and_a_login(tmp_pat
 def test_a_read_at_the_limit_is_refused_as_possibly_cut():
     rows = json.dumps([issue_row(n) for n in range(1, 2001)])
     with pytest.raises(WorldError, match="read limit"):
-        GhGitHub(FakeRun({"gh issue list": rows})).list_issues()
+        GhGitHub(FakeRun({"gh issue list": rows}), repository="o/r").list_issues()
     with pytest.raises(WorldError, match="read limit"):
         GhGitHub(
-            FakeRun({"gh pr list": json.dumps([{"number": n} for n in range(2000)])})
+            FakeRun({"gh pr list": json.dumps([{"number": n} for n in range(2000)])}),
+            repository="o/r",
         ).open_pull_requests()
 
 
 def test_a_failed_or_garbled_read_raises():
     with pytest.raises(WorldError, match="HTTP 502"):
-        GhGitHub(FakeRun(fail={"gh issue list": "HTTP 502"})).list_issues()
+        GhGitHub(FakeRun(fail={"gh issue list": "HTTP 502"}), repository="o/r").list_issues()
     with pytest.raises(WorldError, match="not JSON"):
-        GhGitHub(FakeRun({"gh issue list": "<html>"})).list_issues()
+        GhGitHub(FakeRun({"gh issue list": "<html>"}), repository="o/r").list_issues()
 
 
 def test_gh_issue_view_comments_and_prs(tmp_path):
@@ -3135,3 +3139,36 @@ def test_gh_revert_pr_handles_merge_commits_and_idempotency(tmp_path):
     assert first == second and first != 512
     assert run.calls == []
     assert [cmd for _, cmd, _ in gw.calls] == ["pr-revert", "pr-revert"]
+
+
+def test_the_issue_read_must_name_the_issue_asked_for_and_the_lists_pin_the_repository():
+    """A gateway answer without the issue's number, or with another's, is not this issue (#4343);
+    the issue and PR lists read the repository the one-issue read reads, whatever GH_REPO says."""
+    from botcore_factory.real_gateway import GatewayBridge
+
+    class Answers(GatewayBridge):
+        def __init__(self, data):
+            super().__init__(None)
+            self.data = data
+
+        def call(self, command, arguments=None):
+            return self.data
+
+    accepted = {"labels": ["intake:accepted"], "accepted": {"at": "2030-01-02T00:00:00Z"}}
+    for asked, data in (
+        (309, accepted),
+        (309, {**accepted, "number": 310}),
+        (309, {**accepted, "number": 309.0}),
+        (1, {**accepted, "number": True}),
+    ):
+        github = GhGitHub(FakeRun(), gateway=Answers(data), repository="o/r")
+        with pytest.raises(WorldError, match=f"issue-get for issue {asked}"):
+            github.get_issue(asked)
+    assert (
+        GhGitHub(FakeRun(), gateway=Answers({**accepted, "number": 309}), repository="o/r")
+        .get_issue(309)
+        .acceptance
+    )
+    run = FakeRun({"gh pr list": "[]"})
+    GhGitHub(run, repository="o/r").open_pull_requests()
+    assert run.calls[0][0][3:5] == ["--repo", "o/r"]

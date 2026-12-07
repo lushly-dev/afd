@@ -56,11 +56,36 @@ function fakeGh({ issues = [], prs = [], labels = [], fail = false } = {}) {
 	return { gh, calls };
 }
 
-function exec(argv, gh, trust = TRUST) {
+/** An acceptance added after the last edit: it stands. */
+const STANDS = { at: '2030-01-02T00:00:00Z', editedAt: '2030-01-01T00:00:00Z' };
+
+/**
+ * A fake of the gateway's `issue-get`: each number's `accepted` (null when the label is off),
+ * with its labels from `labels` or the planned set plus `intake:accepted`. Records each read.
+ */
+function gatewayReads(accepted, labels = {}) {
+	const read = [];
+	const get = async (number) => {
+		read.push(number);
+		if (!(number in accepted)) throw new Error(`unexpected issue-get ${number}`);
+		const names = labels[number] ?? ['status:planned', 'execution:bounded', 'intake:accepted'];
+		return { number, labels: names, ...(accepted[number] ? { accepted: accepted[number] } : {}) };
+	};
+	get.read = read;
+	return get;
+}
+
+/** The gateway's one-issue read is unconfigured unless a test supplies it. */
+const NO_GATEWAY = async () => {
+	throw new Error('MISSING_CONFIG: no gateway in this test');
+};
+
+async function exec(argv, gh, trust = TRUST, gatewayIssue = NO_GATEWAY) {
 	const out = [];
 	const err = [];
-	const code = run(argv, {
+	const code = await run(argv, {
 		gh,
+		gatewayIssue,
 		trust,
 		log: (line) => out.push(line),
 		error: (line) => err.push(line),
@@ -292,7 +317,7 @@ describe('breaking issues', () => {
 		assert.deepEqual(reasons([plain], null), []);
 	});
 
-	it('reads the parent from gh and the windows file through dispatch', () => {
+	it('reads the parent from gh and the windows file through dispatch', async () => {
 		const logs = [];
 		const gh = (args) =>
 			args[0] === 'issue'
@@ -321,7 +346,7 @@ describe('breaking issues', () => {
 						},
 					])
 				: '[]';
-		const code = run(['dispatch'], {
+		const code = await run(['dispatch'], {
 			gh,
 			trust: TRUST,
 			log: (line) => logs.push(line),
@@ -333,7 +358,7 @@ describe('breaking issues', () => {
 		assert.match(logs.join('\n'), /held #8: breaking: file it under its unit's next-major epic/);
 		// With the window open, #7 is listed and #8 still waits.
 		logs.length = 0;
-		run(['dispatch'], {
+		await run(['dispatch'], {
 			gh,
 			trust: TRUST,
 			log: (line) => logs.push(line),
@@ -405,7 +430,7 @@ describe('dispatchOrder', () => {
 });
 
 describe('check', () => {
-	it('reports violations and untriaged issues from one read, exit 1', () => {
+	it('reports violations and untriaged issues from one read, exit 1', async () => {
 		const { gh, calls } = fakeGh({
 			issues: [
 				issue(1, ['status:planned', 'execution:bounded']),
@@ -413,7 +438,7 @@ describe('check', () => {
 				issue(3, ['type:bug']),
 			],
 		});
-		const { code, out } = exec(['check'], gh);
+		const { code, out } = await exec(['check'], gh);
 		assert.equal(code, 1);
 		assert.ok(out.includes('#2 Issue 2\n  - needs:operator unassigned'));
 		assert.ok(out.includes('Untriaged: #3'));
@@ -421,16 +446,16 @@ describe('check', () => {
 		assert.ok(calls.every(isRead));
 	});
 
-	it('exits 0 for a clean backlog and emits JSON on request', () => {
+	it('exits 0 for a clean backlog and emits JSON on request', async () => {
 		const { gh } = fakeGh({ issues: [issue(4, ['status:planned', 'execution:deep'])] });
-		const { code, out } = exec(['check', '--json'], gh);
+		const { code, out } = await exec(['check', '--json'], gh);
 		assert.equal(code, 0);
 		assert.deepEqual(JSON.parse(out), { checked: 1, untriaged: [], accepted: [], violations: [] });
 	});
 
-	it('reads only the numbered issues when given numbers', () => {
+	it('reads only the numbered issues when given numbers', async () => {
 		const { gh, calls } = fakeGh({ issues: [issue(5, ['status:planned']), issue(6, [])] });
-		const { code, out } = exec(['check', '#5'], gh);
+		const { code, out } = await exec(['check', '#5'], gh);
 		assert.equal(code, 1);
 		assert.ok(out.includes('status:planned without an execution profile'));
 		assert.deepEqual(calls, [
@@ -444,43 +469,43 @@ describe('check', () => {
 		]);
 	});
 
-	it('checks a proposed label set without calling GitHub', () => {
+	it('checks a proposed label set without calling GitHub', async () => {
 		const { gh, calls } = fakeGh();
 		const planned = ['check', '--labels', 'status:planned,execution:bounded'];
-		assert.equal(exec([...planned, '--author', 'owner-person'], gh).code, 0);
-		const failing = exec(['check', '--labels', 'status:deferred,needs:decision'], gh);
+		assert.equal((await exec([...planned, '--author', 'owner-person'], gh)).code, 0);
+		const failing = await exec(['check', '--labels', 'status:deferred,needs:decision'], gh);
 		assert.equal(failing.code, 1);
 		assert.equal(failing.out, '- needs:decision unassigned');
 		assert.equal(
-			exec(['check', '--labels', 'status:deferred,needs:decision', '--assigned'], gh).code,
+			(await exec(['check', '--labels', 'status:deferred,needs:decision', '--assigned'], gh)).code,
 			0
 		);
-		const statusless = exec(['check', '--labels', 'type:bug'], gh);
+		const statusless = await exec(['check', '--labels', 'type:bug'], gh);
 		assert.equal(statusless.code, 1);
 		assert.equal(statusless.out, '- no status label other than status:triage');
 		assert.deepEqual(calls, []);
 	});
 
-	it('treats a failed or truncated read as an error, not a clean result', () => {
-		const failed = exec(['check'], fakeGh({ fail: true }).gh);
+	it('treats a failed or truncated read as an error, not a clean result', async () => {
+		const failed = await exec(['check'], fakeGh({ fail: true }).gh);
 		assert.equal(failed.code, 2);
 		assert.equal(failed.out, '');
 		assert.match(failed.err, /HTTP 502/);
 		const many = Array.from({ length: 2000 }, (_, i) => issue(i + 1, []));
-		assert.equal(exec(['check'], fakeGh({ issues: many }).gh).code, 2);
+		assert.equal((await exec(['check'], fakeGh({ issues: many }).gh)).code, 2);
 	});
 
-	it('rejects bad arguments with exit 2', () => {
+	it('rejects bad arguments with exit 2', async () => {
 		const { gh } = fakeGh();
-		assert.equal(exec(['check', 'seven'], gh).code, 2);
-		assert.equal(exec(['triage'], gh).code, 2);
-		assert.equal(exec(['check', '--bogus'], gh).code, 2);
-		assert.equal(exec(['dispatch', '7'], gh).code, 2);
+		assert.equal((await exec(['check', 'seven'], gh)).code, 2);
+		assert.equal((await exec(['triage'], gh)).code, 2);
+		assert.equal((await exec(['check', '--bogus'], gh)).code, 2);
+		assert.equal((await exec(['dispatch', '7'], gh)).code, 2);
 	});
 });
 
 describe('dispatch', () => {
-	it('reads issues and open PRs, and lists dispatchable and held issues without writing', () => {
+	it('reads issues and open PRs, and lists dispatchable and held issues without writing', async () => {
 		const { gh, calls } = fakeGh({
 			issues: [
 				issue(20, ['status:planned', 'execution:bounded', 'priority:1']),
@@ -489,7 +514,7 @@ describe('dispatch', () => {
 			],
 			prs: [{ number: 900, closingIssuesReferences: [{ number: 22 }] }],
 		});
-		const { code, out } = exec(['dispatch', '--json'], gh);
+		const { code, out } = await exec(['dispatch', '--json'], gh);
 		assert.equal(code, 0);
 		const result = JSON.parse(out);
 		assert.deepEqual(
@@ -500,13 +525,13 @@ describe('dispatch', () => {
 		assert.ok(calls.every(isRead));
 	});
 
-	it('treats a failed PR read as an error', () => {
+	it('treats a failed PR read as an error', async () => {
 		const { gh: base } = fakeGh({ issues: [issue(23, ['status:planned', 'execution:bounded'])] });
 		const gh = (args) => {
 			if (args[0] === 'pr') throw new Error('HTTP 502');
 			return base(args);
 		};
-		const { code, out } = exec(['dispatch'], gh);
+		const { code, out } = await exec(['dispatch'], gh);
 		assert.equal(code, 2);
 		assert.equal(out, '');
 	});
@@ -517,17 +542,17 @@ describe('labels', () => {
 		({ name, color, description }) => ({ name, color: color.toLowerCase(), description })
 	);
 
-	it('matches the file against an identical repository', () => {
+	it('matches the file against an identical repository', async () => {
 		const all = DEFINITIONS.map(({ name, color, description }) => ({ name, color, description }));
-		assert.equal(exec(['labels'], fakeGh({ labels: all }).gh).code, 0);
+		assert.equal((await exec(['labels'], fakeGh({ labels: all }).gh)).code, 0);
 	});
 
-	it('reports missing, extra and changed labels without writing', () => {
+	it('reports missing, extra and changed labels without writing', async () => {
 		const changed = live.map((label) =>
 			label.name === 'blocked' ? { ...label, description: 'Stuck' } : label
 		);
 		const { gh, calls } = fakeGh({ labels: [...changed, { name: 'stray', color: '000000' }] });
-		const { code, out } = exec(['labels'], gh);
+		const { code, out } = await exec(['labels'], gh);
 		assert.equal(code, 1);
 		assert.ok(out.includes('missing from GitHub: needs:repro'));
 		assert.ok(out.includes('not in .github/labels.json: stray'));
@@ -535,9 +560,9 @@ describe('labels', () => {
 		assert.ok(calls.every(isRead));
 	});
 
-	it('creates only the missing labels when asked', () => {
+	it('creates only the missing labels when asked', async () => {
 		const { gh, calls } = fakeGh({ labels: live });
-		assert.equal(exec(['labels', '--create-missing'], gh).code, 0);
+		assert.equal((await exec(['labels', '--create-missing'], gh)).code, 0);
 		const writes = calls.filter((call) => !isRead(call));
 		const repro = DEFINITIONS.find((entry) => entry.name === 'needs:repro');
 		assert.deepEqual(writes, [
@@ -553,10 +578,10 @@ describe('labels', () => {
 		]);
 	});
 
-	it('never recreates a legacy label', () => {
+	it('never recreates a legacy label', async () => {
 		const current = live.filter((label) => label.name !== 'priority:medium');
 		const { gh, calls } = fakeGh({ labels: current });
-		const { code, out } = exec(['labels', '--create-missing'], gh);
+		const { code, out } = await exec(['labels', '--create-missing'], gh);
 		assert.equal(code, 1);
 		assert.ok(out.includes('legacy priority:medium is gone from GitHub: remove it'));
 		assert.deepEqual(
@@ -576,9 +601,9 @@ describe('the author rule (#4149)', () => {
 	const MALLORY = { login: 'mallory', is_bot: false };
 	const planned = ['status:planned', 'execution:bounded'];
 
-	it('check fails an outside account planned issue and names the account', () => {
+	it('check fails an outside account planned issue and names the account', async () => {
 		const { gh } = fakeGh({ issues: [issue(30, planned, [], undefined, MALLORY)] });
-		const { code, out } = exec(['check', '30'], gh);
+		const { code, out } = await exec(['check', '30'], gh);
 		assert.equal(code, 1);
 		assert.ok(
 			out.includes(
@@ -602,15 +627,17 @@ describe('the author rule (#4149)', () => {
 		);
 	});
 
-	it('dispatch leaves out an outside account planned issue until intake:accepted', () => {
+	it('dispatch leaves out an outside account planned issue until intake:accepted', async () => {
 		const held = fakeGh({ issues: [issue(31, planned, [], undefined, MALLORY)] });
-		const before = JSON.parse(exec(['dispatch', '--json'], held.gh).out);
+		const before = JSON.parse((await exec(['dispatch', '--json'], held.gh)).out);
 		assert.deepEqual(before.dispatchable, []);
 		assert.match(before.held[0].reasons.join('; '), /from outside account user mallory/);
 		const accepted = fakeGh({
 			issues: [issue(31, [...planned, 'intake:accepted'], [], undefined, MALLORY)],
 		});
-		const after = JSON.parse(exec(['dispatch', '--json'], accepted.gh).out);
+		const after = JSON.parse(
+			(await exec(['dispatch', '--json'], accepted.gh, TRUST, gatewayReads({ 31: STANDS }))).out
+		);
 		assert.deepEqual(
 			after.dispatchable.map((i) => i.number),
 			[31]
@@ -618,7 +645,117 @@ describe('the author rule (#4149)', () => {
 		assert.deepEqual(after.held, []);
 	});
 
-	it('an author that cannot be read is outside', () => {
+	it('check and dispatch date the acceptance through the gateway, as cell-register does (#4343)', async () => {
+		const accepted = [...planned, 'intake:accepted'];
+		const { gh } = fakeGh({ issues: [issue(36, accepted, [], undefined, MALLORY)] });
+		const edited = { at: '2030-01-02T00:00:00Z', editedAt: '2030-01-03T00:00:00Z' };
+		const reads = gatewayReads({ 36: edited });
+		const checked = await exec(['check', '36'], gh, TRUST, reads);
+		assert.equal(checked.code, 1);
+		assert.match(checked.out, /edited after intake:accepted/);
+		const dispatched = JSON.parse((await exec(['dispatch', '--json'], gh, TRUST, reads)).out);
+		assert.deepEqual(dispatched.dispatchable, []);
+		assert.match(dispatched.held[0].reasons.join('; '), /edited after intake:accepted/);
+		assert.deepEqual(reads.read, [36, 36]);
+	});
+
+	it('a gateway that cannot be read holds the accepted outside issue and says why', async () => {
+		const { gh } = fakeGh({
+			issues: [issue(37, [...planned, 'intake:accepted'], [], undefined, MALLORY)],
+		});
+		const { code, out, err } = await exec(['dispatch', '--json'], gh);
+		assert.equal(code, 0);
+		assert.deepEqual(JSON.parse(out).dispatchable, []);
+		assert.match(err, /#37's intake:accepted could not be dated .*MISSING_CONFIG.*it is held/);
+	});
+
+	it('takes the repository only from a github.com issue URL', () => {
+		const { issueRepository } = issueLabels;
+		assert.equal(issueRepository('https://github.com/lushly-dev/afd/issues/7'), 'lushly-dev/afd');
+		for (const url of [
+			'https://example.com/lushly-dev/afd/issues/7',
+			'https://github.com/lushly-dev/afd/pull/7',
+			'https://github.com.evil/lushly-dev/afd/issues/7',
+			'',
+			undefined,
+		]) {
+			assert.equal(issueRepository(url), null, String(url));
+		}
+	});
+
+	it('asks the gateway for the given repository and number, and fails without a repository', async () => {
+		const sent = [];
+		const call = async (command, args) => {
+			sent.push([command, args]);
+			return { success: true, data: { number: args.number, labels: [] } };
+		};
+		const { defaultGatewayIssue } = issueLabels;
+		assert.deepEqual(await defaultGatewayIssue(7, 'cli/cli', call), { number: 7, labels: [] });
+		assert.deepEqual(sent, [['issue-get', { repo: 'cli/cli', number: 7 }]]);
+		await assert.rejects(defaultGatewayIssue(7, null, call), /names no github.com repository/);
+		const refused = async () => ({ success: false, error: { code: 'NOT_FOUND', message: 'no' } });
+		await assert.rejects(defaultGatewayIssue(7, 'cli/cli', refused), /NOT_FOUND: no/);
+	});
+
+	it('check refuses a numbered read that returns another issue', async () => {
+		const { gh } = fakeGh({ issues: [issue(310, planned)] });
+		const wrong = (args) =>
+			args[1] === 'view' ? gh([...args.slice(0, 2), '310', ...args.slice(3)]) : gh(args);
+		const { code, err } = await exec(['check', '309'], wrong);
+		assert.equal(code, 2);
+		assert.match(err, /gh read #310 for #309/);
+		// A number that only reads the same as text names no issue.
+		const listed = (args) =>
+			args[1] === 'view' ? JSON.stringify({ ...issue(309, planned), number: [309] }) : gh(args);
+		assert.equal((await exec(['check', '309'], listed)).code, 2);
+	});
+
+	it("reads the gateway for the repository the listed issue's own URL names", async () => {
+		const row = {
+			...issue(44, [...planned, 'intake:accepted'], [], undefined, MALLORY),
+			url: 'https://github.com/cli/cli/issues/44',
+		};
+		const asked = [];
+		const read = async (number, repo) => {
+			asked.push([number, repo]);
+			return { number, labels: [...planned, 'intake:accepted'], accepted: STANDS };
+		};
+		await exec(['dispatch'], fakeGh({ issues: [row] }).gh, TRUST, read);
+		assert.deepEqual(asked, [[44, 'cli/cli']]);
+	});
+
+	it("holds the issue when the gateway's read names another issue", async () => {
+		const { gh } = fakeGh({
+			issues: [issue(42, [...planned, 'intake:accepted'], [], undefined, MALLORY)],
+		});
+		const other = async () => ({ number: 43, labels: ['intake:accepted'], accepted: STANDS });
+		const { out, err } = await exec(['dispatch', '--json'], gh, TRUST, other);
+		assert.deepEqual(JSON.parse(out).dispatchable, []);
+		assert.match(err, /issue-get read #43/);
+	});
+
+	it('a label taken off since the list is judged as the gateway reads it now', async () => {
+		const { gh } = fakeGh({
+			issues: [issue(38, [...planned, 'intake:accepted'], [], undefined, MALLORY)],
+		});
+		const reads = gatewayReads({ 38: null }, { 38: planned });
+		const { out } = await exec(['check', '38'], gh, TRUST, reads);
+		assert.match(out, /without intake:accepted, which only the owner adds/);
+	});
+
+	it('reads the gateway only for open outside issues carrying intake:accepted', async () => {
+		const accepted = [...planned, 'intake:accepted'];
+		const closed = { ...issue(41, accepted, [], undefined, MALLORY), state: 'CLOSED' };
+		const { gh } = fakeGh({
+			issues: [issue(39, accepted), issue(40, planned, [], undefined, MALLORY), closed],
+		});
+		const reads = gatewayReads({});
+		await exec(['check', '39', '40', '41'], gh, TRUST, reads);
+		await exec(['dispatch'], gh, TRUST, reads);
+		assert.deepEqual(reads.read, []);
+	});
+
+	it('an author that cannot be read is outside', async () => {
 		const unreadable = [
 			null,
 			undefined,
@@ -644,7 +781,7 @@ describe('the author rule (#4149)', () => {
 			);
 		}
 		const { gh } = fakeGh({ issues: [issue(32, planned, [], undefined, null)] });
-		assert.equal(exec(['check', '32'], gh).code, 1);
+		assert.equal((await exec(['check', '32'], gh)).code, 1);
 	});
 
 	it('an App and a user of the same name are different identities', () => {
@@ -672,7 +809,7 @@ describe('the author rule (#4149)', () => {
 		assert.equal(isTrustedAuthor(TRUST, authorIdentity('Owner-Person')), true);
 	});
 
-	it('a missing, unreadable or misshapen list trusts no one', (t) => {
+	it('a missing, unreadable or misshapen list trusts no one', async (t) => {
 		const dir = mkdtempSync(join(tmpdir(), 'afd-trusted-authors-'));
 		t.after(() => rmSync(dir, { recursive: true, force: true }));
 		const owner = { kind: 'user', login: 'owner-person' };
@@ -719,34 +856,36 @@ describe('the author rule (#4149)', () => {
 			assert.match(trust.problem, /^cannot use the trusted-author list: /, name);
 			assert.equal(isTrustedAuthor(trust, OWNER), false, name);
 			const { gh } = fakeGh({ issues: [issue(33, planned)] });
-			const { code, err } = exec(['check', '33'], gh, trust);
+			const { code, err } = await exec(['check', '33'], gh, trust);
 			assert.equal(code, 1, name);
 			assert.match(err, /every author reads as outside/, name);
 		}
 	});
 
-	it('check --labels judges the author only when --author names one', () => {
+	it('check --labels judges the author only when --author names one', async () => {
 		const { gh, calls } = fakeGh();
 		const labels = ['check', '--labels', 'status:planned,execution:bounded'];
 		// A label set proposed before the issue exists (the defect sweep's filing) has no author.
-		assert.equal(exec(labels, gh).code, 0);
-		const outside = exec([...labels, '--author', 'mallory'], gh);
+		assert.equal((await exec(labels, gh)).code, 0);
+		const outside = await exec([...labels, '--author', 'mallory'], gh);
 		assert.equal(outside.code, 1);
 		assert.match(outside.out, /from outside account user mallory/);
-		const unread = exec([...labels, '--author', 'not a login'], gh);
+		const unread = await exec([...labels, '--author', 'not a login'], gh);
 		assert.equal(unread.code, 1);
 		assert.match(unread.out, /from an author that cannot be read/);
-		assert.equal(exec([...labels, '--author', 'app/factory-bot'], gh).code, 0);
+		assert.equal((await exec([...labels, '--author', 'app/factory-bot'], gh)).code, 0);
 		assert.equal(
-			exec(
-				[
-					'check',
-					'--labels',
-					'status:planned,execution:bounded,intake:accepted',
-					'--author',
-					'mallory',
-				],
-				gh
+			(
+				await exec(
+					[
+						'check',
+						'--labels',
+						'status:planned,execution:bounded,intake:accepted',
+						'--author',
+						'mallory',
+					],
+					gh
+				)
 			).code,
 			0
 		);
@@ -804,36 +943,51 @@ describe('the author rule (#4149)', () => {
 		assert.deepEqual([...parseTrustedAuthors(text).keys], ['user:owner-person']);
 	});
 
-	it('check --json and dispatch --json say why the list cannot be used', () => {
+	it('check --json and dispatch --json say why the list cannot be used', async () => {
 		const broken = { keys: new Set(), problem: 'cannot use the trusted-author list: x' };
 		const { gh } = fakeGh({ issues: [issue(34, planned)] });
-		const checked = JSON.parse(exec(['check', '34', '--json'], gh, broken).out);
+		const checked = JSON.parse((await exec(['check', '34', '--json'], gh, broken)).out);
 		assert.deepEqual(checked.trustedAuthors, { problem: broken.problem });
-		const dispatched = JSON.parse(exec(['dispatch', '--json'], gh, broken).out);
+		const dispatched = JSON.parse((await exec(['dispatch', '--json'], gh, broken)).out);
 		assert.deepEqual(dispatched.trustedAuthors, { problem: broken.problem });
-		assert.equal('trustedAuthors' in JSON.parse(exec(['dispatch', '--json'], gh).out), false);
+		assert.equal(
+			'trustedAuthors' in JSON.parse((await exec(['dispatch', '--json'], gh)).out),
+			false
+		);
 	});
 
-	it("check --labels --author '' warns that every author reads as outside", () => {
+	it("check --labels --author '' warns that every author reads as outside", async () => {
 		const broken = { keys: new Set(), problem: 'cannot use the trusted-author list: x' };
 		const { gh } = fakeGh();
 		const labels = ['check', '--labels', 'status:planned,execution:bounded'];
 		assert.match(
-			exec([...labels, '--author', ''], gh, broken).err,
+			(await exec([...labels, '--author', ''], gh, broken)).err,
 			/every author reads as outside/
 		);
-		assert.equal(exec(labels, gh, broken).err, '');
+		assert.equal((await exec(labels, gh, broken)).err, '');
 	});
 
-	it('check lists a deferred issue the owner has since accepted, for triage to classify', () => {
+	it('check lists a deferred issue the owner has since accepted, for triage to classify', async () => {
 		const deferral = ['status:deferred', 'needs:decision', 'intake:accepted'];
 		const stranger = { login: 'mallory', is_bot: false };
 		const { gh } = fakeGh({
 			issues: [issue(35, deferral, ['owner-person'], undefined, stranger), issue(36, planned)],
 		});
-		const out = JSON.parse(exec(['check', '--json'], gh).out);
+		const reads = gatewayReads({ 35: STANDS }, { 35: deferral });
+		const out = JSON.parse((await exec(['check', '--json'], gh, TRUST, reads)).out);
 		assert.deepEqual(out.accepted, [35]);
-		assert.match(exec(['check'], gh).out, /Deferred, then accepted, to classify: #35/);
+		const listed = (await exec(['check'], gh, TRUST, reads)).out;
+		assert.match(listed, /Deferred, then accepted, to classify: #35/);
+		// Undated (no gateway) or edited since, the owner has not accepted it yet (#4343).
+		assert.deepEqual(JSON.parse((await exec(['check', '--json'], gh)).out).accepted, []);
+		const edited = gatewayReads(
+			{ 35: { at: STANDS.at, editedAt: '2030-01-03T00:00:00Z' } },
+			{ 35: deferral }
+		);
+		assert.deepEqual(
+			JSON.parse((await exec(['check', '--json'], gh, TRUST, edited)).out).accepted,
+			[]
+		);
 		assert.equal(issueLabels.isAcceptedDeferral(['status:deferred', 'needs:decision']), false);
 	});
 
