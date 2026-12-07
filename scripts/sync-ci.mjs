@@ -496,12 +496,31 @@ const SUITE_CONFIG = [
 		workflow: 'umbel.yml',
 		tools: ['cargo', 'initdb', 'postgres', 'psql', 'pg_dump', 'softhsm2-util'],
 		remote:
-			'Linux (including PostgreSQL 16, 18 and 19 backends), the per-feature and wasm32-wasip2 clippy legs, Windows clippy for Umbel and for the Loam OS host, with the whole test suite of the Loam OS host, plugin isolation, and daily macOS PostgreSQL 18 + SoftHSM, MSRV 1.97 and Windows store and clippy checks',
+			"Linux (including PostgreSQL 16, 18 and 19 backends), the per-feature and wasm32-wasip2 clippy legs, the AVX2 check of the onnx job's runner, Windows clippy for Umbel and for the Loam OS host, with the whole test suite of the Loam OS host, plugin isolation, and daily macOS PostgreSQL 18 + SoftHSM, MSRV 1.97 and Windows store and clippy checks",
 		extract(wf) {
 			requireGate(wf, 'host');
 			requireGate(wf, 'loamos');
 			requireGate(wf, 'conformance');
+			requireGate(wf, 'embedonnx');
 			const cwd = wf.jobs.check.defaultWorkingDirectory;
+			// The `embed-onnx` job's cargo steps (#4097); its AVX2 step reads the runner's
+			// /proc/cpuinfo, which says nothing of the machine running verify.
+			const embedOnnxCwd = wf.jobs['embed-onnx']?.defaultWorkingDirectory;
+			const embedOnnxSteps = [
+				findStep(wf, 'embed-onnx', (s) =>
+					s.run.startsWith('cargo clippy --locked -p umbel-embed --features onnx')
+				),
+				findStep(wf, 'embed-onnx', (s) =>
+					s.run.startsWith(
+						'cargo clippy --locked -p umbel --lib --no-default-features --features embed-onnx'
+					)
+				),
+				findStep(wf, 'embed-onnx', (s) =>
+					s.run.startsWith('cargo test --locked --no-fail-fast -p umbel-embed --features onnx')
+				),
+			].map((step) => local(step, { gate: 'embedonnx', tools: ['cargo'], cwd: embedOnnxCwd }));
+			// The refusal itself, not the step's diagnostic line, which reads /proc/cpuinfo too
+			requireStepRun(wf, 'embed-onnx', 'grep -qw avx2 /proc/cpuinfo');
 			const loamOsCwd = wf.jobs['loam-os']?.defaultWorkingDirectory;
 			const loamOsSteps = [
 				findStep(wf, 'loam-os', (s) => s.run === 'cargo fmt --all --check'),
@@ -668,6 +687,7 @@ const SUITE_CONFIG = [
 					tools: ['cargo'],
 					cwd,
 				}),
+				...embedOnnxSteps,
 				...loamOsSteps,
 				...confSteps,
 			];

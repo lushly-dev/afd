@@ -1447,7 +1447,7 @@ export const SUITES = [
 			"pg_dump",
 			"softhsm2-util"
 		],
-		"remote": "Linux (including PostgreSQL 16, 18 and 19 backends), the per-feature and wasm32-wasip2 clippy legs, Windows clippy for Umbel and for the Loam OS host, with the whole test suite of the Loam OS host, plugin isolation, and daily macOS PostgreSQL 18 + SoftHSM, MSRV 1.97 and Windows store and clippy checks",
+		"remote": "Linux (including PostgreSQL 16, 18 and 19 backends), the per-feature and wasm32-wasip2 clippy legs, the AVX2 check of the onnx job's runner, Windows clippy for Umbel and for the Loam OS host, with the whole test suite of the Loam OS host, plugin isolation, and daily macOS PostgreSQL 18 + SoftHSM, MSRV 1.97 and Windows store and clippy checks",
 		"steps": [
 			{
 				"gate": "host",
@@ -1697,6 +1697,45 @@ export const SUITES = [
 					"job": "Umbel backends (${{ matrix.os }}, PostgreSQL ${{ matrix.pg }})",
 					"leg": null,
 					"step": "Test (phase 5 hosted exit unchanged, release)"
+				}
+			},
+			{
+				"gate": "embedonnx",
+				"tools": [
+					"cargo"
+				],
+				"cwd": "endpoints/umbel",
+				"run": "cargo clippy --locked -p umbel-embed --features onnx --all-targets -- -D warnings",
+				"origin": {
+					"job": "Umbel embed (onnx)",
+					"leg": "Umbel embed (onnx)",
+					"step": "Clippy (umbel-embed, onnx)"
+				}
+			},
+			{
+				"gate": "embedonnx",
+				"tools": [
+					"cargo"
+				],
+				"cwd": "endpoints/umbel",
+				"run": "cargo clippy --locked -p umbel --lib --no-default-features --features embed-onnx -- -D warnings",
+				"origin": {
+					"job": "Umbel embed (onnx)",
+					"leg": "Umbel embed (onnx)",
+					"step": "Clippy (host library, embed-onnx)"
+				}
+			},
+			{
+				"gate": "embedonnx",
+				"tools": [
+					"cargo"
+				],
+				"cwd": "endpoints/umbel",
+				"run": "cargo test --locked --no-fail-fast -p umbel-embed --features onnx",
+				"origin": {
+					"job": "Umbel embed (onnx)",
+					"leg": "Umbel embed (onnx)",
+					"step": "Test (umbel-embed, onnx)"
 				}
 			},
 			{
