@@ -395,13 +395,13 @@ impl Pool {
 /// whether the write-ahead log is now empty: `false` when a reader holds it or a lock was busy.
 pub(crate) fn truncate_wal(conn: &Connection, wait: bool, timeout: Duration) -> Result<bool, Fail> {
     if !wait {
-        conn.busy_timeout(Duration::ZERO)?;
+        crate::busy::set_busy_timeout(conn, Duration::ZERO)?;
     }
     let result = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
         row.get::<_, i64>(0)
     });
     if !wait {
-        conn.busy_timeout(timeout)?;
+        crate::busy::set_busy_timeout(conn, timeout)?;
     }
     match result {
         Ok(busy) => Ok(busy == 0),
@@ -417,7 +417,7 @@ pub(crate) fn truncate_wal(conn: &Connection, wait: bool, timeout: Duration) -> 
 /// macOS, full fsync, because `synchronous=FULL` alone does not flush the drive's cache there.
 pub(crate) fn connect(path: &Path, timeout: Duration) -> Result<Connection, Fail> {
     let conn = Connection::open(path)?;
-    conn.busy_timeout(timeout)?;
+    crate::busy::set_busy_timeout(&conn, timeout)?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     // `PRAGMA secure_delete = ON` answers the new value as a row, which `pragma_update` refuses.
     conn.query_row("PRAGMA secure_delete = ON", [], |row| row.get::<_, i64>(0))?;

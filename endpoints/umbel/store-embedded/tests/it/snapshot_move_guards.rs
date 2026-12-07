@@ -1285,3 +1285,96 @@ fn embedded_pass19_move_target_read_auth_aux_atomicity_and_nonpositive_rowid_sca
         "rowid = 0 record must be recalled after reindex (#294)"
     );
 }
+
+/// A snapshot retained across a real `store-move` source retirement authenticates the signed
+/// `moveRecord` that `move.json` keeps (#4505). With the record as signed it answers `Retired`;
+/// with its MAC tampered, `Corrupt`. Portable: the retirement deletes the databases itself, so
+/// no test step unlinks a file the snapshot holds open.
+#[test]
+fn retained_snapshot_authenticates_the_retired_move_record_mac() {
+    const GOOD: &str = "hmac-sha256:good-4505";
+    let verifier: umbel_store_embedded::MoveRecordVerifier = std::sync::Arc::new(|_, _, raw| {
+        let v: serde_json::Value =
+            serde_json::from_str(raw).map_err(|e| StoreError::Corrupt(e.to_string()))?;
+        if v.get("mac").and_then(serde_json::Value::as_str) == Some(GOOD) {
+            Ok(())
+        } else {
+            Err(StoreError::Corrupt("bad test move record MAC".to_owned()))
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let backend =
+        EmbeddedBackend::new(dir.path(), opts()).with_move_record_verifier(verifier.clone());
+    let space_dir = backend.space_dir("main");
+    let space = backend.open_space_concrete("main").unwrap();
+    let mut doc = samples::document("notes/r", &["space"], "body", "d1");
+    doc.space = "main".to_owned();
+    doc.envelope.space = "main".to_owned();
+    umbel_store::DocumentStore::put_document(space.sqlite.as_ref(), doc, Expect::Any).unwrap();
+    let snap = umbel_store::StoreAdmin::snapshot(space.admin.as_ref()).unwrap();
+    drop(space);
+
+    let sid = umbel_store_embedded::read_embedded_store_id_fast(&space_dir, opts())
+        .unwrap()
+        .expect("store id");
+    let record = serde_json::json!({
+        "version": 1,
+        "id": "mv-4505",
+        "space": "main",
+        "from": { "backend": "embedded", "storeId": sid },
+        "to": { "backend": "pg1", "storeId": "pg-dst-4505" },
+        "state": "switched",
+        "frozenAt": "2026-12-07T00:00:00.000Z",
+        "mac": GOOD
+    })
+    .to_string();
+    umbel_store_embedded::retire_embedded_space_dir_with_record(
+        &space_dir,
+        "main",
+        umbel_store::RetiredMark {
+            move_id: "mv-4505".to_owned(),
+            target_backend: "pg1".to_owned(),
+            retired_at: "2026-12-07T00:01:00.000Z".to_owned(),
+            completed: false,
+        },
+        Some(&sid),
+        false,
+        Some(&record),
+        opts(),
+        None,
+        Some(&verifier),
+    )
+    .expect("source retirement with a signed record");
+    assert!(!space_dir.join("store/store.sqlite3").exists());
+    assert!(!space_dir.join("moved.json").exists());
+
+    let answers = |snap: &dyn umbel_store::SpaceSnapshot| {
+        [
+            snap.archive_digest().map(drop),
+            snap.content_digest().map(drop),
+            snap.export(&mut |_| Ok(())),
+        ]
+    };
+    for answer in answers(snap.as_ref()) {
+        assert!(
+            matches!(answer, Err(StoreError::Retired { .. })),
+            "a validly signed record answers Retired, got {answer:?}"
+        );
+    }
+
+    let move_path = space_dir.join("move.json");
+    let mut move_file: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&move_path).unwrap()).unwrap();
+    let tampered = move_file["moveRecord"]
+        .as_str()
+        .expect("move.json keeps the signed record")
+        .replace(GOOD, "hmac-sha256:TAMPERED");
+    move_file["moveRecord"] = serde_json::Value::String(tampered);
+    std::fs::write(&move_path, move_file.to_string()).unwrap();
+    for answer in answers(snap.as_ref()) {
+        assert!(
+            matches!(answer, Err(StoreError::Corrupt(_))),
+            "a tampered record MAC answers Corrupt, got {answer:?}"
+        );
+    }
+}

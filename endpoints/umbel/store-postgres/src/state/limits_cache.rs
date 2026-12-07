@@ -147,7 +147,7 @@ impl BucketDeleteGens {
     /// Returns `true` and advances every overlapping bucket ONLY if every overlapping bucket in
     /// `self` satisfies `cached == post_gen - 1` (and, when `require_overlap` is `true`, at least
     /// one bucket overlapped). Otherwise leaves `self` untouched and returns `false` so the caller
-    /// drops the bucket conservatively instead of mutating rows under a stale generation.
+    /// demotes the bucket (drops its watermark) instead of advancing a stale generation.
     fn try_advance_exact(&mut self, post_gens: &[(i16, i64)], require_overlap: bool) -> bool {
         if post_gens.is_empty() {
             return !require_overlap;
@@ -508,17 +508,38 @@ impl<T: Copy> WindowCacheInner<T> {
         keyring_stamp == self.active_stamp
     }
 
+    /// Drop `key`'s watermark but keep its verified rows (#4422). Without a watermark the fast
+    /// path refuses the key, so its next read is the index reconciliation, which reuses a cached
+    /// row only when PostgreSQL still lists its exact `(id, write_xid)` and replaces the bucket
+    /// with that result. Dropping the rows too would make every reader re-fetch and re-verify the
+    /// whole window, which concurrent purges in a full window trigger on nearly every call.
+    fn demote_bucket(&mut self, key: &[u8]) {
+        let Some(old) = self
+            .buckets
+            .get_mut(key)
+            .and_then(|bucket| bucket.watermark.take())
+        else {
+            return;
+        };
+        // `bucket_to_keys` indexes watermarked keys only, which `remove_bucket` relies on.
+        self.unindex_watermark(key, &old);
+    }
+
+    fn unindex_watermark(&mut self, key: &[u8], wm: &BucketWatermark) {
+        for &(b, _) in &wm.delete_gens.0 {
+            if let Some(keys) = self.bucket_to_keys.get_mut(&b) {
+                keys.remove(key);
+                if keys.is_empty() {
+                    self.bucket_to_keys.remove(&b);
+                }
+            }
+        }
+    }
+
     fn remove_bucket(&mut self, key: &[u8]) {
         if let Some(old) = self.buckets.remove(key) {
             if let Some(wm) = old.watermark.as_ref() {
-                for &(b, _) in &wm.delete_gens.0 {
-                    if let Some(keys) = self.bucket_to_keys.get_mut(&b) {
-                        keys.remove(key);
-                        if keys.is_empty() {
-                            self.bucket_to_keys.remove(&b);
-                        }
-                    }
-                }
+                self.unindex_watermark(key, wm);
             }
             for id in old.rows.keys() {
                 self.id_to_key.remove(id);
@@ -836,9 +857,9 @@ impl<T: Copy> VerifiedWindowCache<T> {
     /// purged row IDs, and exact post-trigger `limit_delete_gen` advancements under ONE cache lock
     /// (called ONLY after durable PostgreSQL `COMMIT`).
     ///
-    /// Safety invariants (conservative drop-on-doubt):
+    /// Safety invariants (conservative demote-on-doubt, see `demote_bucket`):
     /// - If a warm key's `delete_gens` moved since this transaction read/checked it (e.g. another
-    ///   key's purge or a concurrent reconcile advanced the bucket), drop the key instead of
+    ///   key's purge or a concurrent reconcile advanced the bucket), demote the key instead of
     ///   inserting so a delayed writer can never resurrect a row deleted by another key's purge.
     /// - Never resurrects rows if a concurrent reader already observed `tx_xid` committed
     ///   (`wm.snap.sees_xid(tx_xid)`) and may have reconciled or purged past it.
@@ -846,8 +867,7 @@ impl<T: Copy> VerifiedWindowCache<T> {
     /// - Applies purged row removals and `delete_gens` advancement together, visiting ONLY keys
     ///   in the affected `limit_delete_gen` buckets (`bucket_to_keys`) or owning purged IDs; if
     ///   any affected key's `delete_gens` does not match `post_gen - 1` (e.g. a peer purge
-    ///   created a multi-generation gap), drops that key instead of removing rows under a stale
-    ///   watermark.
+    ///   created a multi-generation gap), demotes that key instead of leaving a stale watermark.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn apply_local_commit(
         &self,
@@ -920,9 +940,9 @@ impl<T: Copy> VerifiedWindowCache<T> {
                     .is_some_and(|exp| exp.matches(&wm.delete_gens));
                 if !gen_unchanged {
                     // Another key's purge or a concurrent reconcile advanced this key's delete
-                    // generation since this transaction read it; drop conservatively so we can
-                    // never resurrect a row deleted in the interim.
-                    guard.remove_bucket(lookup_key);
+                    // generation since this transaction read it. Demote the key without inserting,
+                    // so a delayed writer can never resurrect a row deleted in the interim.
+                    guard.demote_bucket(lookup_key);
                     continue;
                 }
                 if tx_xid != 0 && wm.snap.sees_xid(tx_xid) {
@@ -980,8 +1000,8 @@ impl<T: Copy> VerifiedWindowCache<T> {
 
         // 3. Apply purged row removals and `delete_gens` advancement together, restricted to keys
         //    in affected `limit_delete_gen` buckets or owning purged IDs. If `try_advance_exact`
-        //    rejects any affected key, drop that key completely rather than removing rows while
-        //    leaving an un-advanced watermark (which a pinned older snapshot could accept).
+        //    rejects any affected key, demote that key rather than removing rows while leaving an
+        //    un-advanced watermark (which a pinned older snapshot could accept).
         if !purged_ids.is_empty() || !purged_post_gens.is_empty() {
             let mut purged_by_key: HashMap<Vec<u8>, Vec<i64>> = HashMap::new();
             for &id in purged_ids {
@@ -1006,8 +1026,9 @@ impl<T: Copy> VerifiedWindowCache<T> {
                             .try_advance_exact(purged_post_gens, !key_purged_ids.is_empty())
                     });
                 if !can_fold {
-                    guard.remove_bucket(&key);
-                    continue;
+                    // Demote rather than advance: rows are still removed below, but no watermark
+                    // is left at a generation a pinned older snapshot could accept.
+                    guard.demote_bucket(&key);
                 }
                 if !key_purged_ids.is_empty() {
                     for &id in &key_purged_ids {
@@ -1055,363 +1076,5 @@ impl<T: Copy> VerifiedWindowCache<T> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const STAMP_A: (u64, u64) = (1, 1);
-    const STAMP_B: (u64, u64) = (1, 2);
-
-    fn snap(xmax: u64, xip: &[u64]) -> PgSnapshot {
-        PgSnapshot {
-            xmax,
-            xip: xip.to_vec(),
-        }
-    }
-
-    fn dgen(pairs: &[(i16, i64)]) -> BucketDeleteGens {
-        BucketDeleteGens(pairs.to_vec())
-    }
-
-    #[test]
-    fn cache_rejects_oversized_single_batch_instead_of_exceeding_cap() {
-        let cache = VerifiedWindowCache::<u64>::default();
-        let big: Vec<VerifiedRow<u64>> = (1..=(MAX_CACHED_ROWS + 10) as i64)
-            .map(|id| {
-                let sig = compute_row_sig(id, &[1; 32], 1, 100, 200, &[2; 16], &[3; 16]);
-                VerifiedRow {
-                    id,
-                    write_xid: 10,
-                    sig,
-                    at_ms: 100,
-                    expires_ms: 200,
-                    payload: 10,
-                }
-            })
-            .collect();
-        cache.replace_key(b"huge", &big, snap(11, &[]), dgen(&[(1, 0)]), STAMP_A);
-        assert!(
-            cache.watermark(b"huge", STAMP_A).is_none(),
-            "oversized key must not be cached"
-        );
-        let guard = cache.inner.lock().unwrap();
-        assert_eq!(guard.total_rows, 0);
-        assert!(guard.id_to_key.is_empty());
-    }
-
-    #[test]
-    fn replace_key_empty_drops_bucket_and_never_grows_map() {
-        let cache = VerifiedWindowCache::<u64>::default();
-        let row = VerifiedRow {
-            id: 1,
-            write_xid: 10,
-            sig: compute_row_sig(1, &[1; 32], 1, 100, 200, &[2; 16], &[3; 16]),
-            at_ms: 100,
-            expires_ms: 200,
-            payload: 10,
-        };
-        cache.replace_key(b"live", &[row], snap(11, &[]), dgen(&[(1, 0)]), STAMP_A);
-        assert!(cache.watermark(b"live", STAMP_A).is_some());
-        cache.replace_key(b"live", &[], snap(12, &[]), dgen(&[(1, 1)]), STAMP_A);
-        assert!(cache.watermark(b"live", STAMP_A).is_none());
-        for i in 0..1_000 {
-            cache.replace_key(
-                format!("empty-{i}").as_bytes(),
-                &[],
-                snap(12, &[]),
-                dgen(&[(1, 0)]),
-                STAMP_A,
-            );
-        }
-        let guard = cache.inner.lock().unwrap();
-        assert!(
-            guard.buckets.is_empty(),
-            "empty replace_key calls must not retain bucket map entries"
-        );
-        assert!(guard.id_to_key.is_empty());
-        assert_eq!(guard.total_rows, 0);
-    }
-
-    #[test]
-    fn snapshot_dominates_own_xid_in_xip_and_per_bucket_delete_gens() {
-        // `from_pg_parts` includes `own_xid` in `xip` whenever `own_xid < xmax`, preventing
-        // uncommitted own writes from appearing visible before commit.
-        let s_own = PgSnapshot::from_pg_parts("740", &[], Some("738")).expect("own xid snap");
-        assert_eq!(s_own, snap(740, &[738]));
-        assert!(!s_own.sees_xid(738));
-        assert!(s_own.sees_xid(739));
-        let s_none = PgSnapshot::from_pg_parts("740", &[], None).expect("no own xid snap");
-        assert_eq!(s_none, snap(740, &[]));
-
-        // Older snapshot at xmax=100, xip=[95].
-        let s1 = snap(100, &[95]);
-        // Newer snapshot with 95 still running and 100 started: dominates s1.
-        let s2 = snap(102, &[95, 100]);
-        assert!(s2.dominates(&s1));
-        // Snapshot taken BEFORE 98 committed (98 is in xip, but 98 was committed in s1):
-        // does NOT dominate s1.
-        let s_older_xip = snap(100, &[95, 98]);
-        assert!(!s_older_xip.dominates(&s1));
-        // Smaller xmax never dominates.
-        assert!(!snap(99, &[]).dominates(&s1));
-
-        // Per-bucket delete_gens distinguish (1, 1)+(2, 0) from (1, 0)+(2, 1) (same sum,
-        // different per-bucket counters).
-        let g_ab = dgen(&[(1, 1), (2, 0)]);
-        let g_ba = dgen(&[(1, 0), (2, 1)]);
-        assert!(!g_ab.matches(&g_ba));
-
-        // Local write with `my_xid > snap.xmax` (gap for in-progress tx 100) records `extra_xids`
-        // so an older snapshot at xmax=101 (cannot see 101) is incompatible, while xmax=102 is.
-        let mut wm = BucketWatermark {
-            keyring_stamp: STAMP_A,
-            delete_gens: dgen(&[(1, 0)]),
-            snap: snap(100, &[]),
-            extra_xids: Vec::new(),
-        };
-        wm.record_local_xid(101);
-        assert_eq!(wm.snap.xmax, 100);
-        assert_eq!(wm.extra_xids, vec![101]);
-        assert!(!wm.is_compatible_with(&dgen(&[(1, 0)]), &snap(101, &[])));
-        assert!(!wm.is_compatible_with(&dgen(&[(1, 0)]), &snap(102, &[101])));
-        assert!(wm.is_compatible_with(&dgen(&[(1, 0)]), &snap(102, &[])));
-        assert!(!wm.is_compatible_with(&dgen(&[(1, 1)]), &snap(102, &[])));
-
-        // Local write with `my_xid == snap.xmax` advances `snap.xmax` by 1 without extra_xids.
-        let mut wm_exact = BucketWatermark {
-            keyring_stamp: STAMP_A,
-            delete_gens: dgen(&[(1, 0)]),
-            snap: snap(100, &[95]),
-            extra_xids: Vec::new(),
-        };
-        wm_exact.record_local_xid(100);
-        assert_eq!(wm_exact.snap, snap(101, &[95]));
-        assert!(wm_exact.extra_xids.is_empty());
-        assert!(!wm_exact.is_compatible_with(&dgen(&[(1, 0)]), &snap(100, &[95])));
-        assert!(!wm_exact.is_compatible_with(&dgen(&[(1, 0)]), &snap(101, &[95, 100])));
-        assert!(wm_exact.is_compatible_with(&dgen(&[(1, 0)]), &snap(101, &[95])));
-
-        // `try_advance_exact` advances ONLY when EVERY overlapping bucket has
-        // `cached == post_gen - 1` (atomic: rejects the whole advance on any gap or overshoot).
-        let mut g = dgen(&[(1, 5), (2, 10)]);
-        assert!(!g.try_advance_exact(&[(1, 6), (2, 12)], false));
-        assert_eq!(g, dgen(&[(1, 5), (2, 10)]));
-        assert!(g.try_advance_exact(&[(1, 6)], true));
-        assert_eq!(g, dgen(&[(1, 6), (2, 10)]));
-        assert!(!g.try_advance_exact(&[(1, 6)], false)); // already at 6: must NOT overshoot to 7
-        assert_eq!(g, dgen(&[(1, 6), (2, 10)]));
-    }
-
-    #[test]
-    fn keyring_stamp_change_sweeps_stale_buckets_and_rejects_old_stamp() {
-        let cache = VerifiedWindowCache::<u64>::default();
-        let sig = compute_row_sig(1, &[1; 32], 1, 100, 200, &[2; 16], &[3; 16]);
-        let row = VerifiedRow {
-            id: 1,
-            write_xid: 10,
-            sig,
-            at_ms: 100,
-            expires_ms: 200,
-            payload: 10,
-        };
-        cache.replace_key(
-            b"k1",
-            std::slice::from_ref(&row),
-            snap(11, &[]),
-            dgen(&[(1, 0)]),
-            STAMP_A,
-        );
-        cache.replace_key(
-            b"k2",
-            std::slice::from_ref(&row),
-            snap(11, &[]),
-            dgen(&[(1, 0)]),
-            STAMP_A,
-        );
-        let wm_a = cache.watermark(b"k1", STAMP_A).expect("warm under STAMP_A");
-        assert!(matches!(
-            cache.prepare_fast_path(b"k1", &wm_a, &dgen(&[(1, 0)]), &snap(11, &[]), &[]),
-            FastPathRead::Ready(_)
-        ));
-        let (hits, miss) = cache.lookup_matching_xids(b"k1", &[(1, 10), (1, 0)], STAMP_A);
-        assert_eq!(hits.len(), 1);
-        // Legacy write_xid == 0 must never skip AEAD verification.
-        assert_eq!(miss, vec![1]);
-
-        // Advancing to STAMP_B sweeps every STAMP_A bucket immediately and refuses stale inserts.
-        assert!(cache.watermark(b"k1", STAMP_B).is_none());
-        let (hits_b, miss_b) = cache.lookup_matching_xids(b"k2", &[(1, 10)], STAMP_B);
-        assert!(hits_b.is_empty());
-        assert_eq!(miss_b, vec![1]);
-        {
-            let guard = cache.inner.lock().unwrap();
-            assert!(
-                guard.buckets.is_empty(),
-                "stale-stamp buckets must be swept on stamp advance"
-            );
-            assert!(guard.id_to_key.is_empty());
-            assert_eq!(guard.total_rows, 0);
-        }
-        let mut stale_writes = HashMap::new();
-        stale_writes.insert(b"k1".to_vec(), vec![row]);
-        let mut no_seeds = HashMap::new();
-        let no_expected = HashMap::new();
-        cache.apply_local_commit(
-            &stale_writes,
-            &no_expected,
-            &mut no_seeds,
-            &[],
-            11,
-            &[],
-            &[],
-            STAMP_A,
-        );
-        assert!(
-            cache.watermark(b"k1", STAMP_A).is_none(),
-            "stale stamp must not repopulate cache"
-        );
-        assert!(cache.watermark(b"k1", (0, 0)).is_none());
-        let (hits_z, miss_z) = cache.lookup_matching_xids(b"k1", &[(1, 10)], (0, 0));
-        assert!(hits_z.is_empty());
-        assert_eq!(miss_z, vec![1]);
-    }
-
-    #[test]
-    fn partial_purge_fold_and_batched_reconcile_preserve_survivor_xid_reuse() {
-        let cache = VerifiedWindowCache::<u64>::default();
-        let r1 = VerifiedRow {
-            id: 1,
-            write_xid: 10,
-            sig: compute_row_sig(1, &[1; 32], 1, 100, 200, &[2; 16], &[3; 16]),
-            at_ms: 100,
-            expires_ms: 200,
-            payload: 10,
-        };
-        let r2 = VerifiedRow {
-            id: 2,
-            write_xid: 11,
-            sig: compute_row_sig(2, &[1; 32], 1, 105, 205, &[4; 16], &[5; 16]),
-            at_ms: 105,
-            expires_ms: 205,
-            payload: 20,
-        };
-        let r3 = VerifiedRow {
-            id: 3,
-            write_xid: 12,
-            sig: compute_row_sig(3, &[1; 32], 1, 110, 210, &[6; 16], &[7; 16]),
-            at_ms: 110,
-            expires_ms: 210,
-            payload: 30,
-        };
-        cache.replace_key(
-            b"busy",
-            &[r1, r2.clone()],
-            snap(13, &[12]),
-            dgen(&[(1, 0)]),
-            STAMP_A,
-        );
-        // Atomic commit: insert r3 (xid 12), purge r1, advance bucket 1 from 0 -> 1.
-        let mut writes = HashMap::new();
-        writes.insert(b"busy".to_vec(), vec![r3]);
-        let mut expected = HashMap::new();
-        expected.insert(b"busy".to_vec(), dgen(&[(1, 0)]));
-        let mut seeds = HashMap::new();
-        cache.apply_local_commit(
-            &writes,
-            &expected,
-            &mut seeds,
-            &[],
-            12,
-            &[1, 999],
-            &[(1, 1)],
-            STAMP_A,
-        );
-
-        let wm = cache.watermark(b"busy", STAMP_A).expect("folded watermark");
-        assert_eq!(wm.delete_gens, dgen(&[(1, 1)]));
-        assert_eq!(wm.snap, snap(13, &[]));
-
-        let (survivors, missing) =
-            cache.lookup_matching_xids(b"busy", &[(2, 11), (2, 12), (3, 12)], STAMP_A);
-        assert_eq!(survivors.len(), 2);
-        assert_eq!(survivors[0].sig, r2.sig);
-        // Changed write_xid (2, 12) must miss and force AEAD verification.
-        assert_eq!(missing, vec![2]);
-
-        // Late commit for an already-seen XID (11) with matching gen must NOT resurrect a purged row.
-        let mut late_writes = HashMap::new();
-        late_writes.insert(
-            b"busy".to_vec(),
-            vec![VerifiedRow {
-                id: 1,
-                write_xid: 11,
-                sig: compute_row_sig(1, &[1; 32], 1, 100, 200, &[2; 16], &[3; 16]),
-                at_ms: 100,
-                expires_ms: 200,
-                payload: 10,
-            }],
-        );
-        let mut expected_post = HashMap::new();
-        expected_post.insert(b"busy".to_vec(), dgen(&[(1, 1)]));
-        cache.apply_local_commit(
-            &late_writes,
-            &expected_post,
-            &mut seeds,
-            &[],
-            11,
-            &[],
-            &[],
-            STAMP_A,
-        );
-        let (check_hits, check_miss) = cache.lookup_matching_xids(b"busy", &[(1, 11)], STAMP_A);
-        assert!(check_hits.is_empty());
-        assert_eq!(check_miss, vec![1]);
-
-        // Delayed writer whose `expected_delete_gens` is stale (0 vs cached 1) must drop the key
-        // conservatively instead of upserting.
-        cache.apply_local_commit(
-            &late_writes,
-            &expected,
-            &mut seeds,
-            &[],
-            99,
-            &[],
-            &[],
-            STAMP_A,
-        );
-        assert!(
-            cache.watermark(b"busy", STAMP_A).is_none(),
-            "stale expected_delete_gens must drop the bucket conservatively"
-        );
-
-        // Two-generation purge gap (cached 0 vs post_gen 2) must drop the key rather than removing
-        // a row while leaving a stale watermark at 0.
-        cache.replace_key(
-            b"gap",
-            std::slice::from_ref(&r2),
-            snap(13, &[]),
-            dgen(&[(1, 0)]),
-            STAMP_A,
-        );
-        let empty_writes = HashMap::new();
-        let empty_expected = HashMap::new();
-        cache.apply_local_commit(
-            &empty_writes,
-            &empty_expected,
-            &mut seeds,
-            &[],
-            0,
-            &[2],
-            &[(1, 2)],
-            STAMP_A,
-        );
-        assert!(
-            cache.watermark(b"gap", STAMP_A).is_none(),
-            "two-generation purge gap must drop the bucket instead of mutating under stale gen"
-        );
-        let guard = cache.inner.lock().unwrap();
-        assert!(guard.buckets.is_empty());
-        assert!(guard.bucket_to_keys.is_empty());
-        assert!(guard.id_to_key.is_empty());
-        assert_eq!(guard.total_rows, 0);
-    }
-}
+#[path = "limits_cache_tests.rs"]
+mod tests;

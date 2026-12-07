@@ -25,6 +25,7 @@ mod lane_rebuild;
 mod lane_schema;
 mod lane_standing_rows;
 mod lane_suite_detects;
+mod lock_timeouts;
 mod memory_backup;
 mod memory_conformance;
 mod memory_erase;

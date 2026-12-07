@@ -296,13 +296,13 @@ pub(crate) fn truncate(
     timeout: std::time::Duration,
 ) -> Result<bool, Fail> {
     if !wait {
-        conn.busy_timeout(std::time::Duration::ZERO)?;
+        crate::busy::set_busy_timeout(conn, std::time::Duration::ZERO)?;
     }
     let result = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
         r.get::<_, i64>(0)
     });
     if !wait {
-        conn.busy_timeout(timeout)?;
+        crate::busy::set_busy_timeout(conn, timeout)?;
     }
     match result {
         Ok(busy) => Ok(busy == 0),
@@ -319,7 +319,7 @@ pub(crate) fn truncate(
 /// Answers whether it ran.
 fn compact(conn: &mut Connection, wait: bool, timeout: std::time::Duration) -> Result<bool, Fail> {
     if !wait {
-        conn.busy_timeout(std::time::Duration::ZERO)?;
+        crate::busy::set_busy_timeout(conn, std::time::Duration::ZERO)?;
     }
     let run = |conn: &mut Connection| -> Result<(), rusqlite::Error> {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -331,7 +331,7 @@ fn compact(conn: &mut Connection, wait: bool, timeout: std::time::Duration) -> R
     };
     let result = run(conn);
     if !wait {
-        conn.busy_timeout(timeout)?;
+        crate::busy::set_busy_timeout(conn, timeout)?;
     }
     match result {
         Ok(()) => Ok(true),

@@ -236,8 +236,7 @@ pub(crate) fn read_import_mark_readonly(
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn =
         Connection::open_with_flags(store_db, flags).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-    conn.busy_timeout(timeout)
-        .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+    crate::busy::set_busy_timeout(&conn, timeout).map_err(|e| StoreError::from(Fail::Sql(e)))?;
     let has_meta: bool = conn
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta')",
@@ -292,7 +291,7 @@ pub(crate) fn cleanup_interrupted_import(
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let conn = Connection::open_with_flags(&store_db, flags)
             .map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        conn.busy_timeout(timeout)
+        crate::busy::set_busy_timeout(&conn, timeout)
             .map_err(|e| StoreError::from(Fail::Sql(e)))?;
         let has_meta: bool = conn
             .query_row(
@@ -382,7 +381,7 @@ pub(crate) fn cleanup_interrupted_import_locked(
                 OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
             )
             .map_err(|e| StoreError::from(Fail::Sql(e)))?;
-            conn.busy_timeout(timeout)
+            crate::busy::set_busy_timeout(&conn, timeout)
                 .map_err(|e| StoreError::from(Fail::Sql(e)))?;
             clear_store_conn(&mut conn).map_err(StoreError::from)?;
         }

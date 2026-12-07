@@ -110,7 +110,7 @@ impl SqliteUsage {
                 OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
             )
             .map_err(|e| map_sql_state(STORE, &e))?;
-            conn.busy_timeout(Duration::from_millis(self.lock_timeout_ms))
+            crate::busy::set_busy_timeout(&conn, Duration::from_millis(self.lock_timeout_ms))
                 .map_err(|e| map_sql_state(STORE, &e))?;
             *guard = Some(conn);
         }
@@ -170,7 +170,7 @@ impl SqliteUsage {
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .map_err(|e| map_sql_state(STORE, &e))?;
-        conn.busy_timeout(Duration::from_millis(self.lock_timeout_ms))
+        crate::busy::set_busy_timeout(&conn, Duration::from_millis(self.lock_timeout_ms))
             .map_err(|e| map_sql_state(STORE, &e))?;
         let mode: String = conn
             .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))

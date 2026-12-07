@@ -930,9 +930,7 @@ pub(crate) fn read_db_meta_unlocked<T>(
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn =
         Connection::open_with_flags(&db, flags).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-    // SQLite takes the wait as an `i32` of milliseconds, and rusqlite panics past it.
-    conn.busy_timeout(timeout.min(Duration::from_millis(0x7fff_ffff)))
-        .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+    crate::busy::set_busy_timeout(&conn, timeout).map_err(|e| StoreError::from(Fail::Sql(e)))?;
     let has_meta: bool = conn
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta')",

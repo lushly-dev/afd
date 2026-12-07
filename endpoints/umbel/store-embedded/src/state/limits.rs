@@ -40,8 +40,7 @@ impl SqliteLimits {
         }
         ensure_file_private(path).map_err(|e| state_failed(STORE, e))?;
         let connection = Connection::open(path).map_err(|e| map_sql_state(STORE, &e))?;
-        connection
-            .busy_timeout(Duration::from_millis(lock_timeout_ms))
+        crate::busy::set_busy_timeout(&connection, Duration::from_millis(lock_timeout_ms))
             .map_err(|e| map_sql_state(STORE, &e))?;
         let mode: String = connection
             .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))

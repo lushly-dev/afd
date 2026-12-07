@@ -22,6 +22,8 @@ mod admin_check;
 mod archive;
 #[cfg(feature = "store")]
 mod backend;
+#[cfg(feature = "sqlite")]
+mod busy;
 #[cfg(feature = "store")]
 mod connection;
 #[cfg(feature = "store")]

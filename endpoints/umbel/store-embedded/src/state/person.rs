@@ -115,7 +115,7 @@ impl SqlitePerson {
         }
         ensure_file_private(path).map_err(|e| state_failed(STORE, e))?;
         let conn = Connection::open(path).map_err(|e| map_sql_state(STORE, &e))?;
-        conn.busy_timeout(Duration::from_millis(self.lock_timeout_ms))
+        crate::busy::set_busy_timeout(&conn, Duration::from_millis(self.lock_timeout_ms))
             .map_err(|e| map_sql_state(STORE, &e))?;
         let mode: String = conn
             .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))

@@ -796,7 +796,7 @@ pub(crate) fn create_private(path: &Path) -> std::io::Result<()> {
 pub(crate) fn connect(path: &Path, timeout: Duration) -> Result<Connection, Fail> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags)?;
-    conn.busy_timeout(timeout)?;
+    crate::busy::set_busy_timeout(&conn, timeout)?;
     conn.file_control(
         Some(rusqlite::MAIN_DB),
         rusqlite::FileControl::PersistWal(&mut 1),
