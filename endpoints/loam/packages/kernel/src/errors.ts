@@ -248,7 +248,9 @@ export type LoamKernelErrorCode =
 	| 'APP_NOT_OWNER'
 	| 'APP_INPUT_TOO_LARGE'
 	| 'APP_RUNTIME_REFUSED'
-	| 'APP_WORKER_UNAVAILABLE';
+	| 'APP_WORKER_UNAVAILABLE'
+	// Its step 5: the host gave the kernel no check (D213).
+	| 'APP_CHECK_UNAVAILABLE';
 
 /**
  * In a failure's `details`: the page decided this and not a command, as an import or a frame's deadline

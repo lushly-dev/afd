@@ -30,7 +30,10 @@ export type AppDraftStateV1 = 'editing' | 'checked';
 /** Widest live publication state (5.2). */
 export type AppPublicationStateV1 = 'none' | 'self' | 'team' | 'revoked';
 
-/** One check finding in {@link AppCheckReportV1} (section 9). */
+/**
+ * One check finding in {@link AppCheckReportV1} (section 9): `checkApp`'s by the manifest `key` it names, the
+ * artifact's rules by the draft file `path` and `line` (section 16), with the manifest's `key` where there is one.
+ */
 export interface AppCheckFindingV1 {
 	code: string;
 	key?: string;
@@ -38,6 +41,15 @@ export interface AppCheckFindingV1 {
 	line?: number;
 	message: string;
 	suggestion?: string;
+	/** `checkApp`'s stable tag, where it gives one. */
+	reason?: string;
+}
+
+/** The trust line `checkApp` reports (phase 1, section 11; D212's worker line for an artifact). */
+export interface AppCheckTrustV1 {
+	code: string;
+	line: string;
+	notices: Array<{ code: string; message: string }>;
 }
 
 /** Check report stored on an artifact revision (section 9): `AppCheckReport` plus built bundle sizes. */
@@ -48,9 +60,63 @@ export interface AppCheckReportV1 {
 	refusals: AppCheckFindingV1[];
 	warnings: AppCheckFindingV1[];
 	exposure: Record<string, Record<string, boolean>>;
-	trust?: { code: string; line: string; notices: string[] };
+	trust?: AppCheckTrustV1;
+	/** Each bundle's size in UTF-8 bytes. */
 	bundles: { view?: number; handlers?: number };
 }
+
+/** A finding as `checkApp` (`@lushly-dev/loam-cli/check`) gives it. */
+export interface AppCheckPortFindingV1 {
+	code: string;
+	key: string;
+	message: string;
+	suggestion: string;
+	reason?: string;
+}
+
+/** What `validateCommandSurface` (`@lushly-dev/afd-testing/browser`) reads of a command. */
+export interface AppCheckSurfaceCommandV1 {
+	name: string;
+	description: string;
+	category?: string | undefined;
+	jsonSchema: unknown;
+	requires?: string[] | undefined;
+	examples?: unknown[] | undefined;
+	contexts?: string[] | undefined;
+}
+
+/** What it reports of one finding. */
+export interface AppCheckSurfaceFindingV1 {
+	rule: string;
+	severity: 'error' | 'warning' | 'info';
+	message: string;
+	commands: string[];
+	suggestion: string;
+}
+
+/**
+ * The check a host injects (D213): `@lushly-dev/loam-cli/check`'s `checkApp` and `parseManifestToml`, and the surface
+ * check from `@lushly-dev/afd-testing/browser`, so the kernel takes no package edge to the CLI.
+ */
+export interface AppCheckPortV1 {
+	checkApp(
+		files: Readonly<Record<string, string>>,
+		options: { surface?: (commands: AppCheckSurfaceCommandV1[]) => AppCheckSurfaceFindingV1[] }
+	): {
+		ok: boolean;
+		kind?: 'native' | 'view' | 'mounted';
+		manifest?: unknown;
+		refusals: AppCheckPortFindingV1[];
+		warnings: AppCheckPortFindingV1[];
+		exposure: Record<string, Record<string, boolean>>;
+		trust?: AppCheckTrustV1;
+	};
+	parseManifestToml(source: string): Record<string, unknown>;
+	surface?(commands: AppCheckSurfaceCommandV1[]): AppCheckSurfaceFindingV1[];
+}
+
+/** How a host gives the kernel its check: loaded when `app-check` first runs (D213). */
+export type AppCheckPortSource = () => Promise<AppCheckPortV1>;
 
 /** App artifact record (5.1). */
 export interface AppArtifactV1 {
@@ -122,6 +188,11 @@ export interface AppVersionV1 {
 /** Artifact row as persisted in {@link ARTIFACT_TABLE}, scoped to its workspace. */
 export interface StoredAppArtifactV1 extends AppArtifactV1 {
 	workspace: string;
+	/**
+	 * The bundles `app-check` linked at `revision` when it passed (section 9), which `app-publish` copies into a
+	 * version; never shown by a read.
+	 */
+	bundles?: { view?: string; handlers?: string };
 }
 
 /** Version row as persisted in {@link ARTIFACT_VERSION_TABLE}, with a store key and workspace. */

@@ -210,6 +210,8 @@ export async function ready(
 		...(options.initialScope ? { initialScope: options.initialScope } : {}),
 		...(options.copilot ? { copilot: options.copilot } : {}),
 		...(options.overlayAnchors ? { overlayAnchors: options.overlayAnchors } : {}),
+		// `app-check`'s check, from a chunk of its own when the command first runs (phase 7 specification, D213).
+		appCheck: () => import('./app-check.js'),
 	});
 	return { kind: 'ready', kernel, journal, inboundCommands };
 }

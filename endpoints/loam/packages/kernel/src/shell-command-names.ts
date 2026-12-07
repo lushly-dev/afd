@@ -181,4 +181,6 @@ export const SHELL_COMMAND_NAMES = [
 	'app-draft-write',
 	'app-artifact-delete',
 	'app-kit-list',
+	// Its step 5 (section 9): app-check in the shell.
+	'app-check',
 ] as const;

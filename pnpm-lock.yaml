@@ -869,6 +869,9 @@ importers:
       '@lushly-dev/local-db':
         specifier: workspace:*
         version: link:../../../../packages/local-db
+      acorn:
+        specifier: ^8.19.0
+        version: 8.19.0
       zod:
         specifier: ^4.6.6
         version: 4.6.7
@@ -993,6 +996,9 @@ importers:
       typescript:
         specifier: ^7.0.2
         version: 7.0.2
+      vite:
+        specifier: ^8.3.0
+        version: 8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)
       vitest:
         specifier: ^5.1.2
         version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/browser-playwright@5.1.2)(@vitest/browser@5.1.2)(@vitest/coverage-v8@5.1.2)(@vitest/ui@5.1.2)(happy-dom@21.0.4)(jsdom@31.0.1(@noble/hashes@2.4.0))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))
@@ -1073,9 +1079,15 @@ importers:
       '@lushly-dev/afd-core':
         specifier: workspace:*
         version: link:../../../../packages/core
+      '@lushly-dev/afd-testing':
+        specifier: workspace:*
+        version: link:../../../../packages/testing
       '@lushly-dev/loam-chrome':
         specifier: workspace:*
         version: link:../chrome
+      '@lushly-dev/loam-cli':
+        specifier: workspace:*
+        version: link:../cli
       '@lushly-dev/loam-copilot':
         specifier: workspace:*
         version: link:../copilot
@@ -1107,9 +1119,6 @@ importers:
       '@lushly-dev/afd-server':
         specifier: workspace:*
         version: link:../../../../packages/server
-      '@lushly-dev/afd-testing':
-        specifier: workspace:*
-        version: link:../../../../packages/testing
       '@lushly-dev/loam-app-checklist':
         specifier: workspace:*
         version: link:../../apps/checklist
@@ -1125,9 +1134,6 @@ importers:
       '@lushly-dev/loam-app-tasks':
         specifier: workspace:*
         version: link:../../apps/tasks
-      '@lushly-dev/loam-cli':
-        specifier: workspace:*
-        version: link:../cli
       '@lushly-dev/loam-host':
         specifier: workspace:*
         version: link:../host

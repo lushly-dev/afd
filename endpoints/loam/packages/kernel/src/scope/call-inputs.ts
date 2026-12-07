@@ -205,6 +205,7 @@ export const SHELL_INPUTS: Readonly<Record<string, unknown>> = {
 	'app-draft-write': { artifact: 'art_aaaaaaaaaaaaaaaaaaaa', expectedRevision: 1, files: {} },
 	'app-artifact-delete': { artifact: 'art_aaaaaaaaaaaaaaaaaaaa' },
 	'app-kit-list': {},
+	'app-check': { artifact: 'art_aaaaaaaaaaaaaaaaaaaa' },
 };
 
 /**

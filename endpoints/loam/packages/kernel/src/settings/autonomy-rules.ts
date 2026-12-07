@@ -84,14 +84,12 @@ export const above = (mode: AutonomyModeV1, bound: AutonomyModeV1): boolean =>
 /**
  * The default (4.2 step 3, D156): act on reads, ask before changes, ask before any tool of a mounted server, but the
  * reads of one whose entry says `labels = "per-part"` (phase 5 specification, 6.1), and `shell-open`, navigation that
- * holds no data (9.3), which acts.
+ * holds no data (9.3), and the builder's draft commands of phase 7 (`app-create`, `app-draft-write`, `app-check`), which act.
  */
 export const defaultMode = (
 	command: Pick<AutonomyCommandV1, 'mutation' | 'mounted' | 'vouched'> & { name?: string }
 ): AutonomyModeV1 =>
-	command.name === 'shell-open' ||
-	command.name === 'app-create' ||
-	command.name === 'app-draft-write'
+	['shell-open', 'app-create', 'app-draft-write', 'app-check'].includes(command.name as string)
 		? 'act'
 		: command.mutation || (command.mounted && command.vouched !== true)
 			? 'ask'

@@ -142,6 +142,7 @@ describe('@lushly-dev/afd-testing/browser', () => {
 		expect(browser.applyFixture).toBe(root.applyFixture);
 		expect(browser.resolveStepReferences).toBe(root.resolveStepReferences);
 		expect(browser.StepReferenceError).toBe(root.StepReferenceError);
+		expect(browser.validateCommandSurface).toBe(root.validateCommandSurface);
 
 		const rootExports = new Map(Object.entries(root));
 		for (const [name, value] of Object.entries(browser)) {
@@ -159,6 +160,7 @@ describe('@lushly-dev/afd-testing/browser', () => {
 		expect(inputs.some((input) => input.endsWith('src/runner/evaluator.ts'))).toBe(true);
 		expect(inputs.some((input) => input.endsWith('src/runner/fixture-applier.ts'))).toBe(true);
 		expect(inputs.some((input) => input.endsWith('src/runner/step-references.ts'))).toBe(true);
+		expect(inputs.some((input) => input.endsWith('src/surface/validate.ts'))).toBe(true);
 
 		expect(inputs.filter((input) => /^node:/.test(input))).toEqual([]);
 		expect(
@@ -166,6 +168,36 @@ describe('@lushly-dev/afd-testing/browser', () => {
 		).toEqual([]);
 		expect(inputs.filter((input) => NODE_ONLY_CORE.test(input))).toEqual([]);
 		expect(inputs.filter((input) => /\/(yaml|zod|afd-server)\//.test(input))).toEqual([]);
+	});
+
+	it('validates a command surface from the browser bundle, as the root entry does', async () => {
+		const commands = [
+			{ name: 'item-create', description: 'Create an item in the list', jsonSchema: {} },
+			{ name: 'createItem', description: 'Create an item in the list', jsonSchema: {} },
+		];
+		const result = await bundleForBrowser(`${PACKAGE_NAME}/browser`, {
+			stdin: {
+				contents: `
+					import { validateCommandSurface } from '${PACKAGE_NAME}/browser';
+					const result = validateCommandSurface(${JSON.stringify(commands)});
+					console.log(JSON.stringify(result.findings.map((finding) => finding.rule).sort()));
+				`,
+				resolveDir: packageRoot,
+				sourcefile: 'surface-smoke.js',
+			},
+		});
+
+		expect(result.errors.map((message) => message.text)).toEqual([]);
+		const code = new TextDecoder().decode(result.outputFiles?.[0]?.contents);
+		const printed = JSON.parse(
+			execFileSync(process.execPath, ['--input-type=module'], { input: code, encoding: 'utf8' })
+		) as string[];
+		const expected = root
+			.validateCommandSurface(commands)
+			.findings.map((finding) => finding.rule)
+			.sort();
+		expect(expected).toContain('naming-convention');
+		expect(printed).toEqual(expected);
 	});
 
 	it('the root entry, by contrast, cannot be bundled for the browser', async () => {

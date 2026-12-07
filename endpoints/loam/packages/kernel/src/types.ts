@@ -451,6 +451,12 @@ export interface KernelOptions {
 	 * wired to `@lushly-dev/loam-renderer`'s generated allow-list once step 2 lands.
 	 */
 	kitAllowList?: import('./builder/kit-list.js').KitAllowListSource;
+	/**
+	 * The check `app-check` runs (phase 7 specification, section 9; D213): the host loads `@lushly-dev/loam-cli/check`
+	 * and `@lushly-dev/afd-testing/browser`'s surface check when it first runs, so the kernel takes no edge to the CLI.
+	 * Absent, `app-check` answers `APP_CHECK_UNAVAILABLE`.
+	 */
+	appCheck?: import('./builder/records.js').AppCheckPortSource;
 }
 
 /** A call of one of a view app's commands, for the view its `tool_meta.ui.resourceUri` names. */
