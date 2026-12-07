@@ -1318,8 +1318,7 @@ describe('P5-A6: what the shell cannot release', () => {
 	const sendOnly = {
 		message:
 			"This project's pinned space reaches the command but not its preview `mailfix-draft-show`, so the person could see another target; nothing was asked",
-		suggestion:
-			"List `space` under the entry's `preview.input`, for a preview read that takes `space`.",
+		suggestion: 'Name a read that takes `space`; with `optional`, list it in `preview.input`.',
 	};
 
 	it("refuses before asking when a project's pinned space would reach the send but a preview whose `input` leaves `space` out (N6)", async () => {
@@ -1365,6 +1364,76 @@ describe('P5-A6: what the shell cannot release', () => {
 				suggestion: 'Name a preview read that takes no `space`, as the command takes none.',
 			}
 		);
+	});
+
+	it("refuses before asking when a project's pinned space would reach the send but not the read of an entry that marks no key optional (#4245)", async () => {
+		await refusedPinned(
+			{ preview: { command: 'mailfix-draft-show', input: ['draft'] }, readTakesSpace: false },
+			sendOnly
+		);
+	});
+
+	it("refuses before asking when a project's pinned space would reach the preview read but not the send of an entry that marks no key optional (#4245)", async () => {
+		await refusedPinned(
+			{ preview: { command: 'mailfix-draft-show', input: ['draft'] }, sendTakesSpace: false },
+			{
+				message:
+					"This project's pinned space reaches the preview `mailfix-draft-show` but not its command, so the person could see another target; nothing was asked",
+				suggestion: 'Name a preview read that takes no `space`, as the command takes none.',
+			}
+		);
+	});
+
+	/** A pinned-project call that leaves `space` out, to an entry marking no key optional, asked and sent in the pin. */
+	async function askedPinned(preview: Record<string, unknown>) {
+		const { kernel, draft, landed } = await spacedSend({
+			entry: { projects: ['atlas'], space: { atlas: 'spc_atlas' } },
+			preview,
+		});
+		await draft('default', 'Hi.');
+		await draft('spc_atlas', 'Hi.');
+		const held = await kernel.agent.call(
+			'mailfix-draft-send',
+			{ draft: 'drf_1', revision: 1 },
+			{ scope: { workspace: 'personal', project: 'prj_atlas' } }
+		);
+		expect(held.error?.code, JSON.stringify(held.error)).toBe('CONFIRMATION_PENDING');
+		const row = await unanswered(kernel);
+		expect(shownOf(row)).toEqual({ space: 'spc_atlas', draft: 'drf_1', body: 'Hi. (spc_atlas)' });
+		expect(
+			data(await kernel.call('notification-act', { notification: row.id, answer: 'confirm' }))
+		).toEqual({ state: 'confirmed' });
+		expect(await landed()).toEqual({ spc_atlas: [{ draft: 'drf_1', body: 'Hi. (spc_atlas)' }] });
+	}
+
+	it("fills a listed `space` the call leaves out with the project's pin, for an entry that marks no key optional (#4245)", async () => {
+		await askedPinned({ command: 'mailfix-draft-show', input: ['draft', 'space'] });
+	});
+
+	it('reads the preview in the pinned space when its read takes `space` though `preview.input` leaves it out (#4245)', async () => {
+		await askedPinned({ command: 'mailfix-draft-show', input: ['draft'] });
+	});
+
+	it("still asks in a pinned project when neither the send nor its preview takes `space`, as Mail's entries (#4245)", async () => {
+		const { kernel, draft, landed } = await spacedSend({
+			entry: { projects: ['atlas'], space: { atlas: 'spc_atlas' } },
+			preview: { command: 'mailfix-draft-show', input: ['draft'] },
+			readTakesSpace: false,
+			sendTakesSpace: false,
+		});
+		await draft('default', 'Hi.');
+		const held = await kernel.agent.call(
+			'mailfix-draft-send',
+			{ draft: 'drf_1', revision: 1 },
+			{ scope: { workspace: 'personal', project: 'prj_atlas' } }
+		);
+		expect(held.error?.code, JSON.stringify(held.error)).toBe('CONFIRMATION_PENDING');
+		const row = await unanswered(kernel);
+		expect(shownOf(row)).toEqual({ space: 'default', draft: 'drf_1', body: 'Hi. (default)' });
+		expect(
+			data(await kernel.call('notification-act', { notification: row.id, answer: 'confirm' }))
+		).toEqual({ state: 'confirmed' });
+		expect(await landed()).toEqual({ default: [{ draft: 'drf_1', body: 'Hi. (default)' }] });
 	});
 
 	it("refuses a call naming another space than its project's pin as the send would, `MOUNT_SPACE_PINNED`, before asking (N6)", async () => {

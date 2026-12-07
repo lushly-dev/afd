@@ -9,11 +9,13 @@ import {
 	type LeftExecutor,
 	type PageJobState,
 	pollPageJob,
+	processNote,
 	type ReloadExecutor,
 	reloadLeaving,
 	reloadPage,
 	type ScriptExecutor,
 	untilPageLeft,
+	WebDriverStallError,
 } from './harness';
 
 interface FakeWindow {
@@ -190,6 +192,87 @@ describe('pollPageJob (sync WebDriver polling)', () => {
 		resolveStart(lateId);
 		await new Promise((resolve) => setTimeout(resolve, 10));
 		expect(fakeWindow.__loamJobs.size).toBe(0);
+	});
+
+	it('names a job still pending in the page, not WebDriver, when the deadline falls during a quick poll (#4432)', async () => {
+		// Polls back to back, each out 15 ms: the deadline falls during one almost every time, and it must not read as a
+		// WebDriver stall, as a turn pending in the page for the whole budget once did.
+		const { fakeWindow, browser } = createFakeBrowser({ delayPollMs: 15 });
+		let stalled = false;
+		const failure = await pollPageJob(
+			browser,
+			async () => {
+				const id = ++fakeWindow.__loamJobSeq;
+				fakeWindow.__loamJobs.set(id, { status: 'pending' });
+				return id;
+			},
+			{
+				label: 'copilot-message-send',
+				timeoutMs: 200,
+				pollMs: 0,
+				onStall: async () => {
+					stalled = true;
+					return '';
+				},
+			}
+		).catch((cause: unknown) => cause);
+		expect(failure).not.toBeInstanceOf(WebDriverStallError);
+		expect(String(failure)).toMatch(
+			/copilot-message-send did not settle in the page within 200 ms: WebDriver answered [1-9]\d* polls, each saying it was pending/
+		);
+		expect(stalled).toBe(false);
+		await new Promise((resolve) => setTimeout(resolve, 30));
+		expect(fakeWindow.__loamJobs.size).toBe(0);
+	});
+
+	it('raises a stalled poll as a WebDriverStallError carrying what onStall says (#4461)', async () => {
+		const { fakeWindow, browser } = createFakeBrowser({ delayPollMs: 250 });
+		const failure = await pollPageJob(
+			browser,
+			async () => {
+				const id = ++fakeWindow.__loamJobSeq;
+				fakeWindow.__loamJobs.set(id, { status: 'pending' });
+				return id;
+			},
+			{
+				label: 'mail-thread-list',
+				timeoutMs: 40,
+				pollMs: 5,
+				onStall: async () => 'processes: WebKitWebDriver[7] S 0% CPU',
+			}
+		).catch((cause: unknown) => cause);
+		expect(failure).toBeInstanceOf(WebDriverStallError);
+		expect(failure).toMatchObject({ label: 'mail-thread-list', stage: 'poll', timeoutMs: 40 });
+		expect(String((failure as Error).message)).toMatch(
+			/^mail-thread-list timed out waiting on WebDriver poll after 40 ms: the poll had no answer for \d+ ms; processes: WebKitWebDriver\[7\] S 0% CPU$/
+		);
+	});
+
+	it('raises a poll sent late in the budget that never answers as a stall, not a pending job', async () => {
+		const { fakeWindow, browser } = createFakeBrowser();
+		const began = Date.now();
+		// Quick polls, until one sent in the budget's last 80 ms, under its 100 ms stall threshold, that never answers.
+		const hanging: ScriptExecutor = {
+			execute: (script, jobId) =>
+				Date.now() - began >= 120 ? new Promise(() => {}) : browser.execute(script, jobId),
+		};
+		const failure = await pollPageJob(
+			hanging,
+			async () => {
+				const id = ++fakeWindow.__loamJobSeq;
+				fakeWindow.__loamJobs.set(id, { status: 'pending' });
+				return id;
+			},
+			{ label: 'copilot-session-get', timeoutMs: 200, pollMs: 0, onStall: async () => '' }
+		).catch((cause: unknown) => cause);
+		expect(failure).toBeInstanceOf(WebDriverStallError);
+		expect((failure as WebDriverStallError).outstandingMs).toBeGreaterThanOrEqual(100);
+	});
+
+	it('reads the processes a stall involves without throwing, as a note or nothing', async () => {
+		const note = await processNote(10);
+		expect(typeof note).toBe('string');
+		if (note) expect(note).toMatch(/^processes: /);
 	});
 
 	it('bounds a stalled poll execute request within timeoutMs', async () => {

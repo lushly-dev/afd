@@ -34,8 +34,10 @@ import {
 	openDesktop,
 	packApp,
 	pageText,
+	processNote,
 	storedText,
 	untilInstance,
+	WebDriverStallError,
 } from './harness';
 
 const MAIL = join(LOAM, 'plugins/mail');
@@ -213,7 +215,13 @@ function pendingNote(): string {
 	});
 }
 
-/** `run`, failing once `COMMAND_MS` passes, and every later command at once, rather than waiting out each test. */
+/**
+ * `run`, failing once `COMMAND_MS` passes, and every later command at once, rather than waiting out each test. A call
+ * through the harness has a budget of its own, `CALL_MS`, and raises `WebDriverStallError` when WebDriver left its
+ * start or a poll unanswered: that marks the session hung too. The outer timer was meant to and never could, since the
+ * inner budget, then 2 s shorter, always ran out first (#4461); `CALL_MS` leaves room for the harness's grace on a
+ * late poll (5 s) and its process note (0.5 s), so the stall, with its stage, is what is reported.
+ */
 async function bounded<T>(what: string, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
 	if (hung !== undefined)
 		throw new Error(`the WebDriver session stopped answering at ${hung}; ${what} was not sent`);
@@ -223,21 +231,35 @@ async function bounded<T>(what: string, run: (signal: AbortSignal) => Promise<T>
 		timer = setTimeout(() => {
 			hung = what;
 			controller.abort();
-			reject(new Error(`WebDriver did not answer ${what} in ${COMMAND_MS} ms: ${pendingNote()}`));
+			void processNote().then((processes) =>
+				reject(
+					new Error(
+						`WebDriver did not answer ${what} in ${COMMAND_MS} ms: ${pendingNote()}${processes ? `; ${processes}` : ''}`
+					)
+				)
+			);
 		}, COMMAND_MS);
 	});
 	try {
 		return await Promise.race([run(controller.signal), deadline]);
+	} catch (cause) {
+		if (cause instanceof WebDriverStallError && hung === undefined) {
+			hung = what;
+			throw new Error(`${cause.message}; ${pendingNote()}`, { cause });
+		}
+		throw cause;
 	} finally {
 		clearTimeout(timer);
 	}
 }
 
+/** A harness call's own budget, under `COMMAND_MS` by more than the harness's grace and process note. */
+const CALL_MS = COMMAND_MS - 7_000;
 const call = (name: string, input?: unknown) =>
-	bounded(name, (signal) => desktop.call(name, input, { timeoutMs: COMMAND_MS - 2_000, signal }));
+	bounded(name, (signal) => desktop.call(name, input, { timeoutMs: CALL_MS, signal }));
 const agentCall = (name: string, input?: unknown) =>
 	bounded(`${name} as the agent`, (signal) =>
-		desktop.agentCall(name, input, { timeoutMs: COMMAND_MS - 2_000, signal })
+		desktop.agentCall(name, input, { timeoutMs: CALL_MS, signal })
 	);
 
 /**
@@ -1082,7 +1104,7 @@ describe('P5-A9: mail on the desktop, against the real engine', () => {
 	it('P5-A9: no approval token or bearer is in the page, its storage, the site, the app’s log or the engine’s', async () => {
 		const page = await bounded('the page text', () => pageText(desktop.browser));
 		const stored = await bounded('the stored text', (signal) =>
-			storedText(desktop.browser, { timeoutMs: COMMAND_MS - 2_000, signal })
+			storedText(desktop.browser, { timeoutMs: CALL_MS, signal })
 		);
 		const logged = desktop.stderr.lines.join('\n');
 		// The engine's own log, and every file the deployment wrote for the webview to serve.

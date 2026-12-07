@@ -13,9 +13,9 @@
  * so no CI log holds it. Each refusal is still counted, in `Desktop.stderr`.
  */
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
@@ -115,6 +115,89 @@ export interface ScriptExecutor {
 }
 
 /**
+ * A WebDriver command that went unanswered (#4432, #4461): the start or a poll of an in-page job stayed out for most of
+ * the budget, so the session, not the page's job, is what stopped. WebKitWebDriver queues every later command behind
+ * it, so a suite that keeps one session fails the rest at once on this error rather than waiting each out. `note`
+ * says, on Linux, what the app's and the drivers' processes were doing when it was raised (`processNote`).
+ */
+export class WebDriverStallError extends Error {
+	constructor(
+		readonly label: string,
+		readonly stage: 'start' | 'poll',
+		readonly timeoutMs: number,
+		readonly outstandingMs: number,
+		readonly note = ''
+	) {
+		super(
+			`${label} timed out waiting on WebDriver ${stage} after ${timeoutMs} ms: the ${stage} had no answer for ${outstandingMs} ms${note ? `; ${note}` : ''}`
+		);
+		this.name = 'WebDriverStallError';
+	}
+}
+
+/** The processes a stalled session involves, by `comm` (15 characters at most): the app, its web process, the drivers. */
+const STALL_PROCESSES = new Set([
+	'loam-desktop',
+	'WebKitWebProces',
+	'WebKitNetworkPr',
+	'WebKitWebDriver',
+	'tauri-driver',
+]);
+
+/** `/proc/<pid>/stat`'s state and CPU ticks (utime + stime), or undefined once the process is gone. */
+function procStat(pid: string): { comm: string; state: string; ticks: number } | undefined {
+	try {
+		const text = readFileSync(`/proc/${pid}/stat`, 'utf8');
+		// `comm` is in parentheses and may hold spaces or parentheses: the fields follow the last `)`.
+		const open = text.indexOf('(');
+		const close = text.lastIndexOf(')');
+		const fields = text.slice(close + 2).split(' ');
+		return {
+			comm: text.slice(open + 1, close),
+			state: fields[0] ?? '?',
+			ticks: Number(fields[11]) + Number(fields[12]),
+		};
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * On Linux, what the app, its WebKit processes and the drivers are doing, over `sampleMs`: each one's state (`R`
+ * running, `S` sleeping, `D` in I/O, `Z` gone) and its share of one CPU, with the host's load average. A web process
+ * near 100% points at a page whose main thread is busy, every one asleep at a driver that stopped answering, and a
+ * load average far over the CPUs at the runner. Empty elsewhere, or when nothing is found.
+ */
+export async function processNote(sampleMs = 500): Promise<string> {
+	if (process.platform !== 'linux') return '';
+	let pids: string[];
+	try {
+		pids = readdirSync('/proc').filter((entry) => /^\d+$/.test(entry));
+	} catch {
+		return '';
+	}
+	const first = new Map<string, { comm: string; ticks: number }>();
+	for (const pid of pids) {
+		const stat = procStat(pid);
+		if (stat && STALL_PROCESSES.has(stat.comm)) first.set(pid, stat);
+	}
+	if (first.size === 0) return '';
+	await new Promise((resolve) => setTimeout(resolve, sampleMs));
+	// USER_HZ is 100 on every Linux the runners use.
+	const rows = [...first].map(([pid, before]) => {
+		const after = procStat(pid);
+		if (!after) return `${before.comm}[${pid}] gone`;
+		const cpu = Math.round(((after.ticks - before.ticks) / 100 / (sampleMs / 1_000)) * 100);
+		return `${after.comm}[${pid}] ${after.state} ${cpu}% CPU`;
+	});
+	let load = '';
+	try {
+		load = ` load ${readFileSync('/proc/loadavg', 'utf8').split(' ').slice(0, 3).join(' ')} on ${availableParallelism()} CPUs`;
+	} catch {}
+	return `processes: ${rows.join(', ')};${load}`;
+}
+
+/**
  * Polls an in-page async job started by a synchronous `browser.execute(...)` call (`POST /execute/sync`).
  *
  * WebKitWebDriver on Linux intermittently hangs forever on `POST /execute/async` (the path WebdriverIO
@@ -125,7 +208,14 @@ export interface ScriptExecutor {
 export async function pollPageJob(
 	browser: ScriptExecutor,
 	start: () => Promise<number>,
-	options: { label: string; timeoutMs?: number; pollMs?: number; signal?: AbortSignal }
+	options: {
+		label: string;
+		timeoutMs?: number;
+		pollMs?: number;
+		signal?: AbortSignal;
+		/** What to add to a stall's message, read only once a stall is raised; `processNote` when not given. */
+		onStall?: () => Promise<string>;
+	}
 ): Promise<string> {
 	if (options.signal?.aborted) {
 		throw new Error(`${options.label} aborted before starting in the page`);
@@ -133,6 +223,44 @@ export async function pollPageJob(
 	const timeoutMs = options.timeoutMs ?? 120_000;
 	const basePollMs = options.pollMs ?? 25;
 	const deadline = Date.now() + timeoutMs;
+	// A command out this long when the budget ends is a stall of the session; one out less, a poll that happened to be
+	// running as a job still pending in the page ran out of time (#4432).
+	const stallMs = Math.min(5_000, timeoutMs / 2);
+	let answered = 0;
+	const unsettled = (lateMs?: number) =>
+		new Error(
+			`${options.label} did not settle in the page within ${timeoutMs} ms: WebDriver answered ${answered} polls, each saying it was pending${
+				lateMs !== undefined
+					? `, and one more ${lateMs} ms after it was sent, after the budget ended, which was not read`
+					: ''
+			}`
+		);
+	// A poll still out when the budget ends gets up to `stallMs` from its sending to answer: one that does was a job still
+	// pending in the page, and one that does not, a stall, however late in the budget it was sent.
+	const ranOut = async (
+		stage: 'start' | 'poll',
+		sentAt: number,
+		inFlight: Promise<unknown>
+	): Promise<Error> => {
+		const graceMs = stallMs - (Date.now() - sentAt);
+		if (stage === 'poll' && graceMs > 0) {
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			const answeredInGrace = await Promise.race([
+				inFlight.then(
+					() => true,
+					() => true
+				),
+				new Promise<boolean>((resolve) => {
+					timer = setTimeout(() => resolve(false), graceMs);
+				}),
+			]);
+			clearTimeout(timer);
+			if (answeredInGrace) return unsettled(Date.now() - sentAt);
+		}
+		const outstandingMs = Date.now() - sentAt;
+		const note = await (options.onStall ?? (() => processNote()))().catch(() => '');
+		return new WebDriverStallError(options.label, stage, timeoutMs, outstandingMs, note);
+	};
 	const cleanup = (jobId: number) =>
 		browser
 			.execute((id: number) => {
@@ -145,6 +273,7 @@ export async function pollPageJob(
 		onCancel?: () => void
 	): Promise<T> => {
 		const remaining = deadline - Date.now();
+		const sentAt = Date.now();
 		if (options.signal?.aborted) {
 			onCancel?.();
 			return Promise.reject(
@@ -153,9 +282,7 @@ export async function pollPageJob(
 		}
 		if (remaining <= 0) {
 			onCancel?.();
-			return Promise.reject(
-				new Error(`${options.label} timed out waiting on WebDriver ${stage} after ${timeoutMs} ms`)
-			);
+			return ranOut(stage, sentAt, promise).then((error) => Promise.reject(error));
 		}
 		return new Promise<T>((resolve, reject) => {
 			let settled = false;
@@ -175,11 +302,7 @@ export async function pollPageJob(
 				() =>
 					finish(() => {
 						onCancel?.();
-						reject(
-							new Error(
-								`${options.label} timed out waiting on WebDriver ${stage} after ${timeoutMs} ms`
-							)
-						);
+						void ranOut(stage, sentAt, promise).then(reject);
 					}),
 				remaining
 			);
@@ -227,7 +350,7 @@ export async function pollPageJob(
 		}
 		if (attempts > 0 && Date.now() >= deadline) {
 			await cleanup(id);
-			throw new Error(`${options.label} did not settle in the page within ${timeoutMs} ms`);
+			throw unsettled();
 		}
 		const state = (await raceBudget(
 			browser.execute((jobId: number): PageJobState => {
@@ -242,6 +365,7 @@ export async function pollPageJob(
 				void cleanup(id);
 			}
 		)) as PageJobState;
+		answered += 1;
 		if (state.status === 'done') return state.value ?? '';
 		if (state.status === 'failed')
 			throw new Error(state.failureMessage ?? `${options.label} failed`);
@@ -252,7 +376,7 @@ export async function pollPageJob(
 		}
 		if (Date.now() >= deadline) {
 			await cleanup(id);
-			throw new Error(`${options.label} did not settle in the page within ${timeoutMs} ms`);
+			throw unsettled();
 		}
 		attempts += 1;
 		await sleepBudget(attempts <= 5 ? 5 : basePollMs);

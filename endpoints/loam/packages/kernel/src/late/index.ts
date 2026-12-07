@@ -1411,7 +1411,9 @@ export async function createLateParts(
 					hostKind =
 						(loaded.deployment as { host?: { kind: 'static' | 'hosted' | 'desktop' } }).host
 							?.kind ?? 'static';
+					// Both rows, as the late load, tab sync and trust read them: the host decides each (R3, #4042).
 					await settings?.readLimits();
+					await settings?.readCopilotLimits();
 				}
 				return loaded ?? { unavailable: 'no apps loader' };
 			} catch (cause) {

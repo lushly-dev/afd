@@ -132,7 +132,7 @@ export function createMountedApprovals(deps: MountedApprovalsDeps) {
 						? "Give the call every key its entry's `preview.input` lists and `preview.optional` does not, or correct those lists in the deployment."
 						: "Give the call every key its entry's `preview.input` lists, or correct that list in the deployment."
 					: read.code === 'preview-pinned'
-						? "List `space` under the entry's `preview.input`, for a preview read that takes `space`."
+						? 'Name a read that takes `space`; with `optional`, list it in `preview.input`.'
 						: read.code === 'preview-pinned-read'
 							? 'Name a preview read that takes no `space`, as the command takes none.'
 							: read.code === 'server'
