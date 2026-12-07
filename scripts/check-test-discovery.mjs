@@ -28,12 +28,14 @@
  *   Windows rules out `.cmd` shims such as `pnpm`); a failure, an empty listing or a printed file
  *   that does not exist fails, and nothing falls back. Its script is not read for test paths.
  * - With `"failUntracked": true`, a test file git does not track fails even when a runner claims
- *   it, and so does any file a listed runner prints, by the path it prints, that git does not
- *   track: untracked, ignored, outside the root or reached through an untracked link.
+ *   it, and so does any file a listed runner prints or a list-mode Vitest config lists, by the path
+ *   it prints, that git does not track: untracked, ignored (#4551), outside the root or reached
+ *   through an untracked link.
  * - With `"exclusive": true` in the policy file, every test file in scope must be claimed by at
- *   most one logical runner (e.g. a file claimed by both `vitest.config.ts` and `node --test`, or
- *   by two different Vitest configs, fails; repeated invocations of the same config or `node --test`
- *   count as one runner).
+ *   most one logical runner (e.g. a file claimed by both `vitest.config.ts` and `node --test`, by
+ *   two different Vitest configs, or by two projects a list-mode config lists it under, fails,
+ *   test-named or not; repeated invocations of the same config, project or `node --test`, and the
+ *   browser instances of one project under the names Vitest gives them, count as one runner).
  * - An empty test-file set or empty active-runner set fails: the scanner stopped seeing the suite.
  * - A Vitest config listed under `vitest` in the policy file with `"mode": "list"` is not parsed:
  *   its runners claim what the repository's installed Vitest lists for them (`vitest list
@@ -130,6 +132,24 @@ function listRepoFiles(root) {
 	};
 }
 
+// The browsers Vitest's providers run (Playwright's and WebdriverIO's).
+const BROWSER_INSTANCE = /^(?:(.+) \()?(chromium|firefox|webkit|chrome|edge|safari)\)?$/;
+
+/**
+ * The project a Vitest browser instance belongs to: Vitest names an unnamed instance
+ * `<project> (<browser>)`, or `<browser>` when the project has no name, so one project run in
+ * several browsers lists a file under each. Any other name is its own project. A project's own
+ * name that only looks like an instance's (`web (chromium)`) is read as one too.
+ */
+function browserParent(project) {
+	const match = BROWSER_INSTANCE.exec(project);
+	if (!match) return project;
+	// `web (chromium)` and a bare `chromium`; `web chromium` or `(chromium)` alone are names.
+	if (match[1] !== undefined ? !project.endsWith(')') : project.endsWith(')')) return project;
+	// Instances of an unnamed project stay apart from the unnamed project itself.
+	return match[1] ?? 'browser instances';
+}
+
 /**
  * The part of a printed path a checkout lacks, or null: the file it resolves to must be tracked,
  * and the path as printed must be tracked too, or reach it through a tracked link to a folder
@@ -172,16 +192,20 @@ export function checkTestDiscovery({
 					(file) =>
 						`${file}: a test file git does not track, so CI never checks it out; \`git add\` it, or delete it.`
 				),
-				...local.runnerFiles
-					.map(({ script, file, printedAs }) => ({
-						script,
-						missing: untrackedPath(tracked, file, printedAs),
-					}))
-					.filter(({ missing }) => missing && !untrackedTests.has(missing))
-					.map(
-						({ script, missing }) =>
-							`${script}: its list command runs ${missing}, which git does not track; \`git add\` it, or stop running it.`
-					),
+				// Report a path once, however many invocations or projects of one config list it.
+				...new Set(
+					local.runnerFiles
+						.map(({ script, label = script, file, printedAs, runs = 'its list command runs' }) => ({
+							script: label,
+							runs,
+							missing: untrackedPath(tracked, file, printedAs),
+						}))
+						.filter(({ missing }) => missing && !untrackedTests.has(missing))
+						.map(
+							({ script, runs, missing }) =>
+								`${script}: ${runs} ${missing}, which git does not track; \`git add\` it, or stop running it.`
+						)
+				),
 			]
 		: [];
 	if (files.length === tracked.size)
@@ -910,6 +934,11 @@ function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists
 
 	const jsTestFiles = testFilesByLang.JavaScript;
 
+	// Every file a listed runner or a list-mode Vitest config runs, by the path it uses.
+	const runnerFiles = [];
+	// The projects of each list-mode config that collect each file, for files not test-named.
+	const collectedBy = new Map();
+
 	// 4a. Vitest
 	const installHint =
 		INSTALL_COMMANDS.find(([lockfile]) => listedSet.has(lockfile))?.[1] ?? 'npm install';
@@ -942,7 +971,21 @@ function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists
 			const selected = [...projects.map((name) => `--project=${name}`), ...explicitFiles];
 			const id = selected.length > 0 ? `${runnerId} [${selected.join(', ')}]` : runnerId;
 			activeRunners.push({ id, lang: 'JavaScript', claimed, dir: invokeDir });
-			for (const f of claimed) recordClaim(f, runnerId);
+			// Vitest prints a row per project and file, and runs the file once per row: each project
+			// is its own logical runner, so two projects collecting one file is an overlap. A
+			// browser config's instances are one project run in several browsers, and count as one.
+			for (const { file, printedAs, project } of listing.rows) {
+				const name = browserParent(project);
+				if (claimed.has(file))
+					recordClaim(file, runnerId, name ? `${runnerId} (project ${name})` : runnerId);
+				// Across every listing of the config, as `--project` runs list one project each.
+				const key = `${runnerId}\0${file}`;
+				const seen = collectedBy.get(key) ?? { runnerId, file, names: new Set() };
+				seen.names.add(name);
+				collectedBy.set(key, seen);
+				// A checkout must hold every file Vitest runs, test-named for this scan or not.
+				runnerFiles.push({ script: id, label: runnerId, file, printedAs, runs: 'Vitest lists' });
+			}
 			continue;
 		}
 		if (explicitFiles.length > 0) {
@@ -1230,7 +1273,6 @@ function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists
 	}
 
 	// 4h. Custom glob and listed runners declared in policy register
-	const runnerFiles = [];
 	for (const runner of policy.runners) {
 		if (runner.kind === 'vitest') continue;
 		if (!listedSet.has(runner.script)) {
@@ -1339,6 +1381,19 @@ function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists
 				issues.push(issue);
 				duplicates.push({ file, issue });
 			}
+		}
+		// A tracked file a list-mode config collects that is not test-named is outside the claim
+		// scan, but still runs once per project.
+		for (const { runnerId, file, names } of collectedBy.values()) {
+			if (names.size < 2 || allTestSet.has(file) || !listedSet.has(file) || !inScope(file))
+				continue;
+			if (duplicates.some((d) => d.file === file)) continue;
+			const named = [...names]
+				.sort()
+				.map((name) => (name ? `${runnerId} (project ${name})` : runnerId));
+			const issue = `${file} (JavaScript): collected by several projects of one Vitest config (${named.join(', ')}); change one project's include or exclude so each file has one runner.`;
+			issues.push(issue);
+			duplicates.push({ file, issue });
 		}
 	}
 

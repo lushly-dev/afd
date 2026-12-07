@@ -2086,7 +2086,7 @@ test('test discovery: enforces explicit --config, portable Lefthook hooks, Jest,
  * A stand-in for the repository's installed Vitest: lists the `vitest-listing.json` beside the
  * config it is given (paths relative to that folder) and logs each call there.
  */
-const FAKE_VITEST = `import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+const FAKE_VITEST = `import { appendFileSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 const args = process.argv.slice(2);
 const configPath = resolve(args[args.indexOf('--config') + 1]);
@@ -2098,7 +2098,16 @@ if (listing.exit) {
 	process.exit(listing.exit);
 }
 const files = listing.byConfig?.[basename(configPath)] ?? listing.files;
-const out = listing.raw ?? JSON.stringify(files.map((file) => ({ file: resolve(here, file) })));
+// A row is a path, or { file, projectName } for a config with projects. Vitest starts from the
+// resolved folder and keeps a link inside it as listed, and lists only the --project selected.
+const real = realpathSync(here);
+const row = (item) =>
+	typeof item === 'string' ? { file: resolve(real, item) } : { ...item, file: resolve(real, item.file) };
+const selected = args.filter((arg) => arg.startsWith('--project=')).map((arg) => arg.slice(10));
+const picked = (files ?? []).filter(
+	(item) => typeof item === 'string' || !selected.length || selected.includes(item.projectName)
+);
+const out = listing.raw ?? JSON.stringify(picked.map(row));
 const json = args.find((arg) => arg.startsWith('--json='));
 if (json) writeFileSync(json.slice('--json='.length), out);
 else console.log(out);
@@ -2161,6 +2170,277 @@ test('test discovery: list mode claims a computed config from the installed vite
 	assert.equal(
 		realpathSync(calls[0].args[config + 1]),
 		realpathSync(join(root, 'vitest.config.ts'))
+	);
+});
+
+test('test discovery: with failUntracked, list mode fails a gitignored test file Vitest lists (#4551)', () => {
+	const ignored = {
+		'.gitignore': 'node_modules/\nvitest-calls.log\nscripts/coverage/\n',
+		'scripts/coverage/probe.test.ts': "it('probe', () => {});\n",
+	};
+	const listing = { files: ['src/a.test.ts', 'src/b.test.ts', 'scripts/coverage/probe.test.ts'] };
+	// Control: without the option the ignored file passes, as before.
+	const lenient = run('check-test-discovery.mjs', computedVitestRepo({ listing, extra: ignored }));
+	assert.equal(lenient.status, 0, lenient.stderr);
+	const strictPolicy = discoveryPolicy({
+		vitest: [{ config: 'vitest.config.ts', mode: 'list' }],
+		failUntracked: true,
+	});
+	const strict = run(
+		'check-test-discovery.mjs',
+		computedVitestRepo({
+			listing,
+			extra: { ...ignored, 'scripts/policy/test-discovery.json': strictPolicy },
+		})
+	);
+	assert.equal(strict.status, 1, strict.stdout);
+	assert.match(
+		strict.stderr,
+		/vitest\.config\.ts: Vitest lists scripts\/coverage\/probe\.test\.ts, which git does not track/
+	);
+	assert.doesNotMatch(strict.stderr, /src\/a\.test\.ts/);
+});
+
+test('test discovery: with exclusive, list mode fails a file two projects of one config collect (#4551)', () => {
+	const policy = (exclusive) =>
+		discoveryPolicy({ exclusive, vitest: [{ config: 'vitest.config.ts', mode: 'list' }] });
+	const listing = {
+		files: [
+			{ file: 'src/a.test.ts', projectName: 'node' },
+			{ file: 'src/b.test.ts', projectName: 'node' },
+			{ file: 'src/b.test.ts', projectName: 'checks' },
+		],
+	};
+	const overlap = run(
+		'check-test-discovery.mjs',
+		computedVitestRepo({ listing, extra: { 'scripts/policy/test-discovery.json': policy(true) } })
+	);
+	assert.equal(overlap.status, 1, overlap.stdout);
+	assert.match(
+		overlap.stderr,
+		/src\/b\.test\.ts \(JavaScript\): claimed by multiple active test runners \(vitest\.config\.ts \(project checks\), vitest\.config\.ts \(project node\)\)/
+	);
+	assert.doesNotMatch(overlap.stderr, /src\/a\.test\.ts/);
+	// Control: one project per file, or no "exclusive", passes.
+	const apart = run(
+		'check-test-discovery.mjs',
+		computedVitestRepo({
+			listing: { files: listing.files.slice(0, 2) },
+			extra: { 'scripts/policy/test-discovery.json': policy(true) },
+		})
+	);
+	assert.equal(apart.status, 0, apart.stderr);
+	const lenient = run(
+		'check-test-discovery.mjs',
+		computedVitestRepo({ listing, extra: { 'scripts/policy/test-discovery.json': policy(false) } })
+	);
+	assert.equal(lenient.status, 0, lenient.stderr);
+});
+
+test('test discovery: failUntracked reads a list-mode config through a linked root (#4551)', {
+	skip: process.platform === 'win32' && 'a folder link needs privileges on Windows',
+}, () => {
+	const strictPolicy = discoveryPolicy({
+		vitest: [{ config: 'vitest.config.ts', mode: 'list' }],
+		failUntracked: true,
+	});
+	// Control: a tracked listing passes through a link to the root as through the root itself.
+	const root = computedVitestRepo({
+		extra: { 'scripts/policy/test-discovery.json': strictPolicy },
+	});
+	const linked = `${root}-link`;
+	symlinkSync(root, linked, 'dir');
+	roots.push(linked);
+	const through = run('check-test-discovery.mjs', linked);
+	assert.equal(through.status, 0, through.stderr);
+	// An ignored file is still named by its path in the repository, not one outside the link.
+	const ignoredRoot = computedVitestRepo({
+		listing: { files: ['src/a.test.ts', 'src/b.test.ts', 'scratch/probe.test.ts'] },
+		extra: {
+			'.gitignore': 'node_modules/\nvitest-calls.log\nscratch/\n',
+			'scratch/probe.test.ts': "it('probe', () => {});\n",
+			'scripts/policy/test-discovery.json': strictPolicy,
+		},
+	});
+	symlinkSync(ignoredRoot, `${ignoredRoot}-link`, 'dir');
+	roots.push(`${ignoredRoot}-link`);
+	const ignored = run('check-test-discovery.mjs', `${ignoredRoot}-link`);
+	assert.equal(ignored.status, 1, ignored.stdout);
+	assert.match(
+		ignored.stderr,
+		/vitest\.config\.ts: Vitest lists scratch\/probe\.test\.ts, which git does not track/
+	);
+});
+
+test('test discovery: failUntracked fails a file a list-mode config reaches through an untracked link (#4551)', {
+	skip: process.platform === 'win32' && 'a folder link needs privileges on Windows',
+}, () => {
+	const root = computedVitestRepo({
+		listing: { files: ['src/a.test.ts', 'src/b.test.ts', 'linked/a.test.ts'] },
+		extra: {
+			'scripts/policy/test-discovery.json': discoveryPolicy({
+				vitest: [{ config: 'vitest.config.ts', mode: 'list' }],
+				failUntracked: true,
+			}),
+		},
+	});
+	symlinkSync('src', join(root, 'linked'), 'dir');
+	const result = run('check-test-discovery.mjs', root);
+	assert.equal(result.status, 1, result.stdout);
+	assert.match(
+		result.stderr,
+		/vitest\.config\.ts: Vitest lists linked\/a\.test\.ts, which git does not track/
+	);
+});
+
+test('test discovery: failUntracked names an ignored file once across invocations of a list-mode config (#4551)', () => {
+	const strictPolicy = discoveryPolicy({
+		vitest: [{ config: 'vitest.config.ts', mode: 'list' }],
+		failUntracked: true,
+	});
+
+	// Two invocations of one config, each with its own project, list the ignored file once each.
+	const twice = run(
+		'check-test-discovery.mjs',
+		computedVitestRepo({
+			listing: {
+				files: [
+					{ file: 'src/a.test.ts', projectName: 'node' },
+					{ file: 'src/b.test.ts', projectName: 'checks' },
+					{ file: 'scratch/probe.test.ts', projectName: 'node' },
+					{ file: 'scratch/probe.test.ts', projectName: 'checks' },
+				],
+			},
+			extra: {
+				'.gitignore': 'node_modules/\nvitest-calls.log\nscratch/\n',
+				'scratch/probe.test.ts': "it('probe', () => {});\n",
+				'scripts/policy/test-discovery.json': strictPolicy,
+				'.github/workflows/ci.yml': [
+					'on: pull_request',
+					'jobs:',
+					'  test:',
+					'    steps:',
+					'      - run: vitest run --project node',
+					'      - run: vitest run --project checks',
+				].join('\n'),
+			},
+		})
+	);
+	assert.equal(twice.status, 1, twice.stdout);
+	assert.equal(
+		twice.stderr.match(/scratch\/probe\.test\.ts, which git does not track/g)?.length,
+		1,
+		twice.stderr
+	);
+});
+
+test('test discovery: with exclusive, list mode fails a collected file that is not test-named (#4551)', () => {
+	const policy = discoveryPolicy({
+		exclusive: true,
+		vitest: [{ config: 'vitest.config.ts', mode: 'list' }],
+	});
+	const tested = [
+		{ file: 'src/a.test.ts', projectName: 'node' },
+		{ file: 'src/b.test.ts', projectName: 'node' },
+	];
+	const overlap = run(
+		'check-test-discovery.mjs',
+		computedVitestRepo({
+			listing: {
+				files: [
+					...tested,
+					{ file: 'src/case.examples.js', projectName: 'node' },
+					{ file: 'src/case.examples.js', projectName: 'checks' },
+				],
+			},
+			extra: {
+				'scripts/policy/test-discovery.json': policy,
+				'src/case.examples.js': "it('example', () => {});\n",
+			},
+		})
+	);
+	assert.equal(overlap.status, 1, overlap.stdout);
+	assert.match(
+		overlap.stderr,
+		/src\/case\.examples\.js \(JavaScript\): collected by several projects of one Vitest config \(vitest\.config\.ts \(project checks\), vitest\.config\.ts \(project node\)\)/
+	);
+});
+
+test('test discovery: with exclusive, list mode fails a file not test-named that separate --project runs both collect (#4551)', () => {
+	const result = run(
+		'check-test-discovery.mjs',
+		computedVitestRepo({
+			listing: {
+				files: [
+					{ file: 'src/a.test.ts', projectName: 'node' },
+					{ file: 'src/b.test.ts', projectName: 'checks' },
+					{ file: 'src/case.examples.js', projectName: 'node' },
+					{ file: 'src/case.examples.js', projectName: 'checks' },
+				],
+			},
+			extra: {
+				'scripts/policy/test-discovery.json': discoveryPolicy({
+					exclusive: true,
+					vitest: [{ config: 'vitest.config.ts', mode: 'list' }],
+				}),
+				'src/case.examples.js': "it('example', () => {});\n",
+				'.github/workflows/ci.yml': [
+					'on: pull_request',
+					'jobs:',
+					'  test:',
+					'    steps:',
+					'      - run: vitest run --project node',
+					'      - run: vitest run --project checks',
+				].join('\n'),
+			},
+		})
+	);
+	assert.equal(result.status, 1, result.stdout);
+	assert.match(
+		result.stderr,
+		/src\/case\.examples\.js \(JavaScript\): collected by several projects of one Vitest config \(vitest\.config\.ts \(project checks\), vitest\.config\.ts \(project node\)\)/
+	);
+});
+
+test('test discovery: with exclusive, list mode counts browser instances as one project (#4551)', () => {
+	const policy = discoveryPolicy({
+		exclusive: true,
+		vitest: [{ config: 'vitest.config.ts', mode: 'list' }],
+	});
+	// One project run in several browsers is one runner, named or not.
+	const browsers = run(
+		'check-test-discovery.mjs',
+		computedVitestRepo({
+			listing: {
+				files: [
+					{ file: 'src/a.test.ts', projectName: 'web (chromium)' },
+					{ file: 'src/a.test.ts', projectName: 'web (firefox)' },
+					{ file: 'src/b.test.ts', projectName: 'chromium' },
+					{ file: 'src/b.test.ts', projectName: 'webkit' },
+				],
+			},
+			extra: { 'scripts/policy/test-discovery.json': policy },
+		})
+	);
+	assert.equal(browsers.status, 0, browsers.stderr);
+	// A browser project and a plain one still overlap.
+	const mixed = run(
+		'check-test-discovery.mjs',
+		computedVitestRepo({
+			listing: {
+				files: [
+					{ file: 'src/a.test.ts', projectName: 'web (chromium)' },
+					{ file: 'src/a.test.ts', projectName: 'node' },
+					{ file: 'src/b.test.ts', projectName: 'node' },
+				],
+			},
+			extra: { 'scripts/policy/test-discovery.json': policy },
+		})
+	);
+	assert.equal(mixed.status, 1, mixed.stdout);
+	assert.match(
+		mixed.stderr,
+		/src\/a\.test\.ts \(JavaScript\): claimed by multiple active test runners \(vitest\.config\.ts \(project node\), vitest\.config\.ts \(project web\)\)/
 	);
 });
 

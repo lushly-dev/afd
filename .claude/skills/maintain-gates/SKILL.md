@@ -7,7 +7,7 @@ description: >
   diff.
 metadata:
   source: botcore
-  version: 1.5.1
+  version: 1.6.0
   portable: true
 ---
 
@@ -188,7 +188,9 @@ with optional `"exclude"` globs, or `{"script", "vitest"}` with optional `"cwd"`
 to the config's folder — and `"projects"` when a Node driver script builds Vitest arguments
 in code). Set `"exclusive": true` in the register to fail when more than one logical runner
 claims the same test file (repeated invocations of the same config or `node --test` count as
-one runner). Not seen, by design: dynamic runtime `include` expressions and Vitest `--project`
+one runner; in list mode each project counts as its own runner, so a file two projects of one
+config collect fails, test-named or not, while the browser instances of one project, under
+the names Vitest gives them, count as that project). Not seen, by design: dynamic runtime `include` expressions and Vitest `--project`
 CLI subsets outside list mode, pytest `-k`/`-m` marker filters and Rust `src/` dead-module
 detection (the compiler checks `src/`). Paths after the options limit the scan to those
 directories.
@@ -202,8 +204,9 @@ so the check loads the config's code and costs a Vitest start per runner. When w
 hooks start that config through a driver script rather than `vitest` directly, bind the script
 under `"runners"` as `{"script": "scripts/run-test-shard.mjs", "vitest": "vitest.config.ts"}`:
 the script must still be invoked by a workflow or hook, `"cwd"` defaults to the config's
-folder, and `"projects"` requires list mode. Listed files git does not list are ignored, so a
-listing of only those fails as a runner that claims nothing. With no `node_modules/vitest`
+folder, and `"projects"` requires list mode. Listed files git does not list claim nothing, so a
+listing of only those fails as a runner that claims nothing (and `"failUntracked"` below fails
+each of them). With no `node_modules/vitest`
 from that directory up to the root, or when Vitest exits non-zero or prints no file list, the
 config fails with the reason and the command to rerun; it never falls back to the lexical
 parse. A malformed or duplicate entry fails, and so does one whose config git does not list
@@ -220,9 +223,10 @@ the check; any other program must be an executable, so on Windows a `.cmd` shim 
 cannot start). A command that cannot run, exits non-zero or prints nothing fails, as does a
 printed file that does not exist; it never falls back, and the script itself is not read for
 test paths. Set `"failUntracked": true` to fail a test file git does not track even when a
-runner claims it, and any file a listed runner prints, by the path it prints, that git does not
-track (untracked, ignored, outside the root or reached through an untracked link): written but
-never added, CI never sees it.
+runner claims it, and any file a listed runner prints or a list-mode Vitest config lists, by
+the path it prints, that git does not track (untracked, ignored, outside the root or reached
+through an untracked link), whatever paths the scan is limited to: written but never added, CI
+never sees it.
 
 **`scripts/report-test-changes.mjs`: what a branch did to its tests.** It compares each
 changed test file at the merge base with the branch (`--base`, default `origin/main`;
