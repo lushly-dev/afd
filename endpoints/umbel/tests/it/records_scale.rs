@@ -17,9 +17,9 @@
 //!
 //! Prints timings with no latency thresholds (section 16).
 //!
-//! `ideas_capture_at_25k` and `ideas_capture_at_100k` (#4022) are capture's one match of 64
-//! texts over an Ideas-shaped kind of invented short sentences with TaPaCo-like term frequencies,
-//! one size a run:
+//! `ideas_capture_at_25k`, `ideas_capture_at_100k` (#4022) and `ideas_capture_at_400k` (#4369)
+//! are capture's one match of 64 texts over an Ideas-shaped kind of invented short sentences with
+//! TaPaCo-like term frequencies, one size a run:
 //! `cargo test --release --locked -p umbel --test it -- records_scale::ideas_capture_at_25k --ignored --nocapture`.
 use std::path::Path;
 use std::sync::{Arc, Mutex, mpsc};
@@ -830,19 +830,37 @@ impl Sentences {
 }
 
 /// The 1-minute load average, printed beside the timings (the owner asked for the load next to
-/// every figure).
+/// every figure). Windows has no load average: there it is the processor's load and queue length.
 fn load_average() -> String {
-    std::process::Command::new("uptime")
-        .output()
-        .ok()
-        .and_then(|out| String::from_utf8(out.stdout).ok())
-        .map(|text| text.trim().to_owned())
+    let run = |program: &str, args: &[&str]| {
+        std::process::Command::new(program)
+            .args(args)
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .and_then(|out| String::from_utf8(out.stdout).ok())
+            .map(|text| text.trim().to_owned())
+            .filter(|text| !text.is_empty())
+    };
+    run("uptime", &[])
+        .or_else(|| {
+            run(
+                "powershell",
+                &[
+                    "-NoProfile",
+                    "-Command",
+                    "'processor ' + (Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average + '%, queue ' + (Get-CimInstance Win32_PerfFormattedData_PerfOS_System).ProcessorQueueLength",
+                ],
+            )
+        })
         .unwrap_or_else(|| "unknown".to_owned())
 }
 
 /// Seed `count` wordings, rebuild the lane, and time capture's match three times, words alone
-/// and with 256-dimension vectors. Returns the words-alone median.
-fn run_capture_suite(count: usize) -> Duration {
+/// and with 256-dimension vectors. Returns the words-alone median. With `ratio_bound`, holds
+/// step 4's chosen plan to half of step 4 by lane (#4022); a size past the measured ones
+/// (#4369) only reports the two.
+fn run_capture_suite(count: usize, ratio_bound: bool) -> Duration {
     println!("\n================================================================================");
     println!("IDEAS CAPTURE SCALE: {count} wordings (release, TaPaCo-like terms, #4022)");
     println!("================================================================================");
@@ -969,8 +987,13 @@ fn run_capture_suite(count: usize) -> Duration {
     // quarter at 25 000 records and about a third at 100 000; these medians on an Intel i9-7900X
     // gave 27% and 38% (#4022). It is a regression target for comparable quiet runs, not a ratio
     // every machine or a busy one is sure to show.
+    println!(
+        "Step 4 medians: chosen {} against by lane {}",
+        fmt_ms(chosen_step4[1]),
+        fmt_ms(by_lane_step4[1])
+    );
     assert!(
-        chosen_step4[1] * 2 <= by_lane_step4[1],
+        !ratio_bound || chosen_step4[1] * 2 <= by_lane_step4[1],
         "step 4 chosen {:?} against by lane {:?}",
         chosen_step4[1],
         by_lane_step4[1]
@@ -1021,13 +1044,26 @@ const CAPTURE_MATCH_BOUND: Duration = Duration::from_millis(12_500);
 #[test]
 #[ignore = "ideas-capture scale at 25 000 wordings (#4022); run in release with --ignored --nocapture"]
 fn ideas_capture_at_25k() {
-    let median = run_capture_suite(25_000);
+    let median = run_capture_suite(25_000, true);
     assert!(median <= CAPTURE_MATCH_BOUND, "{median:?}");
 }
 
 #[test]
 #[ignore = "ideas-capture scale at 100 000 wordings (#4022); run in release with --ignored --nocapture"]
 fn ideas_capture_at_100k() {
-    let median = run_capture_suite(100_000);
+    let median = run_capture_suite(100_000, true);
     assert!(median <= CAPTURE_MATCH_BOUND, "{median:?}");
+}
+
+#[test]
+#[ignore = "ideas-capture scale at 400 000 wordings (#4369); run in release with --ignored --nocapture"]
+fn ideas_capture_at_400k() {
+    // A measurement past the sizes #4022 bounded: it reports the match and step 4's plans and
+    // holds only their answers to agree, since nothing yet states that this size fits (#4369).
+    let median = run_capture_suite(400_000, false);
+    println!(
+        "Median {} against the bound {} at 100 000",
+        fmt_ms(median),
+        fmt_ms(CAPTURE_MATCH_BOUND)
+    );
 }

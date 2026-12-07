@@ -909,6 +909,56 @@ terms' postings grow beside a gather capped at 20 000 candidates the choice lean
 are unmeasured rather than known to fit; no new refusal was added. Both are
 [#4369](https://github.com/lushly-dev/afd/issues/4369).
 
+**The whole call, and past 100 000 (#4369, 2026-12-07).** Two cases were added. `plugins/ideas/tests/it/capture_scale.rs`
+is written to time a whole 64-item `ideas-capture` through the host at 25 000, 100 000 and 400 000 ideas
+(`capture_at_25k` and the others: ignored, release, one size a run). It seeds the space's database from one idea
+captured through the host and rebuilds both lanes with `store-records-reindex`. It then times `ideas-match` of 64
+statements, recording a miss of the deadline rather than stopping, then a warm-up capture and three timed captures. The
+first timed capture holds three statements already held and one repeated within it. Each item's outcome is checked,
+then the first timed call's key is replayed. The statements come from `records_scale.rs`'s generator with other seeds.
+`records_scale::ideas_capture_at_400k` times the store's match alone at 400 000; it reports step 4's two plans without
+#4022's ratio bound.
+
+No fleet machine was idle that day. The runs were on Hero (Windows 11, AMD Ryzen 9 7950X3D, release), with other
+sessions building beside them. Windows has no load average, so the whole-call case records the processor's load and
+queue length beside each timing: 51 to 100% throughout. `records_scale`'s runs printed no load on Windows then; its load
+reading now falls back the same way.
+
+| Ideas | Case | Result |
+| --- | --- | --- |
+| 25 000 | `ideas-match`, 64 statements, through the host | 13 026 and 13 964 ms (processor 88% and 51%) |
+| 25 000 | Whole capture | 20 857 ms (warm-up), 22 944 ms, then past the deadline (`OUTCOME_UNKNOWN`), processor 94 to 96% |
+| 25 000 | Whole capture as the case now stands, with 4 sightings in the first timed call | Two later runs passed, processor 54 to 76%: medians 17 545 and 16 533 ms of three; a replay 13 637 and 13 064 ms |
+| 25 000 | Store's match alone (`records_scale`) | 8 420 to 8 563 ms, step 4 chosen 4 333 ms against 19 261 to 21 300 ms by lane |
+| 100 000 | `ideas-match` through the host | Past the deadline |
+| 400 000 (2 908 536 postings) | `ideas-match` through the host | Past the deadline |
+| 400 000 | Store's match alone | 36 600 to 54 693 ms; step 4 chosen 25 477 ms (median) against 42 575 ms by lane, and 16 380 ms forced by term |
+
+Three findings, each in [#4534](https://github.com/lushly-dev/afd/issues/4534):
+
+1. **A fixed cost per store call.** With timing added to `Pool::with` (and then removed), each record read took about
+   10 ms and each put about 20 ms on Hero: 5 to 7 ms of it in the move gate (`move_gate::check_unlocked`) and about
+   0.3 ms in the query. A keyed capture of 64 new statements makes 323 store calls over an empty store (128 puts, 192
+   reads, a match and two finds), and up to about 390 with a candidate for each. So it took 5.4 to 7.9 s even over an
+   empty store. This has not been measured on Linux or macOS.
+2. **The host's match looked slower than the store's.** At 25 000 the store match the host called, with its reader
+   (`principal:human:ada`, `space`) and the person's standing view, took 11.6 to 17.5 s in four runs timed inside the
+   store, against 8.4 to 8.6 s for `records_scale`'s case on the same machine; most of the difference was the gather.
+   The two cases' stored and asked sentences come from different seeds, and under Zipf's law the gather depends on
+   which common words the texts hold; every wording the whole-call case seeds is held, where 90% of `records_scale`'s
+   are held and 5% declined, so 95% can match.
+   So the reader and view are not yet shown to be the cause.
+3. **Past 100 000 the plan choice drifts, as #4022 expected.** At 400 000 the chosen step 4 was 60% of step 4 by lane,
+   and forcing by term beat the chosen plan. The counts grew from about 1 s to about 20 s.
+
+**What this states.** On a busy machine the whole captures at 25 000 ideas took about 16 to 23 s: one went past the
+deadline, and the later runs' figures are medians of three. At 100 000 and 400 000 the runs, made before the case went
+on past a missed match, stopped at `ideas-match`, which passed the deadline. A capture there, which runs that match and
+more, is inferred to pass it too. The largest size measured whole is 25 000. The kind's bound admits 400 000 wordings
+of this shape, and the store's match alone takes about twice the deadline at that size on this machine. Nothing yet
+refuses earlier. Whether to add a limit with a clear refusal, or to make capture fit, is #4534. The figures on an idle
+run machine, with the 1-minute load, stay open in #4369.
+
 ### Amendments from the write quota (D212)
 
 [#2342](https://github.com/lushly-dev/afd/issues/2342) closed the B4 review's follow-up: declared kinds had no write
