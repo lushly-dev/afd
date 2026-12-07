@@ -8,7 +8,7 @@ import { importTreeCommand } from './tree.js';
 import { importValidateCommand } from './validate.js';
 
 export { importJsonCommand } from './json.js';
-export { importTreeCommand, nodeIdFromFileName, VIOLET_EXTENSION_KEY } from './tree.js';
+export { importTreeCommand } from './tree.js';
 export { importValidateCommand } from './validate.js';
 
 /**

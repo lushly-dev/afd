@@ -1,3 +1,4 @@
+import type { Database } from '@lushly-dev/violet-core';
 import type {
 	NodeStatus,
 	NodeType,
@@ -30,7 +31,7 @@ import type {
 import { recordCheckSnapshot } from '../commands/analyze/snapshot.js';
 import { setCommand as constraintsSetCommand } from '../commands/constraints/set.js';
 import { nodeCreateCommand } from '../commands/node/create.js';
-import type { CommandContext, Database } from '../commands/registry.js';
+import type { CommandContext } from '../commands/registry.js';
 import { SPECIMEN_INTERFACE_MAP } from '../commands/specimen/model.js';
 import { specimenSetCommand } from '../commands/specimen/set.js';
 import { tokenAddCommand } from '../commands/token/add.js';

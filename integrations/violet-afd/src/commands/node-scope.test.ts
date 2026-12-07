@@ -16,15 +16,14 @@
  *    input id is normalized.
  */
 
+import type { Database } from '@lushly-dev/violet-core';
 import { createMemoryDatabase } from '@lushly-dev/violet-core/engine';
-import type { Database } from '@lushly-dev/violet-core/types';
+import { type KeyStore, createMemoryKeyStore } from '@lushly-dev/violet-core/keys';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
 	type CallScope,
 	CommandRegistry,
-	type KeyStore,
-	createMemoryKeyStore,
 	initializeCore,
 	registerKeyCommands,
 	registry,

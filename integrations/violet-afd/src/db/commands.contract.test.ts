@@ -1,3 +1,4 @@
+import type { Database } from '@lushly-dev/violet-core';
 import type { OperationRecord } from '@lushly-dev/violet-core/types';
 /**
  * Command behaviour that depends on the store, run on MemoryDatabase,
@@ -9,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { analyzeHealthCommand } from '../commands/analyze/health.js';
 import { auditListCommand } from '../commands/audit/list.js';
 import { nodeCreateCommand } from '../commands/node/create.js';
-import type { CommandContext, Database } from '../commands/registry.js';
+import type { CommandContext } from '../commands/registry.js';
 import { tokenAddCommand } from '../commands/token/add.js';
 import { tokenCopyCommand } from '../commands/token/copy.js';
 import { tokenOverrideCommand } from '../commands/token/override.js';

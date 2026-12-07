@@ -6,7 +6,7 @@ export {
 	API_KEY_SCOPES as API_SCOPES,
 	DEV_API_KEY_TOKEN as DEV_API_KEY,
 	hashApiKeyToken as hashApiKey,
-} from '@lushly-dev/violet-afd';
+} from '@lushly-dev/violet-core/keys/seeds';
 
 export function isTruthyEnvValue(value: string | undefined): boolean {
 	if (!value) {

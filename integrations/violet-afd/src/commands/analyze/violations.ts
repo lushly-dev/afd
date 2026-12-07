@@ -11,9 +11,6 @@ import { analysisFailure, collectRefs, coreScope, resolveBoundScope } from '../n
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
-export { NodeViolationSchema } from '@lushly-dev/violet-core/analysis';
-export type { NodeViolation };
-
 /**
  * Violations on one node, each with where its failing value is set; null when
  * the node can't be resolved or validated (e.g. a copy/include cycle).

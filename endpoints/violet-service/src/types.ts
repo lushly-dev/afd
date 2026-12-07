@@ -2,8 +2,9 @@
  * API-specific types for Violet API server
  */
 
-import type { LookupFn, PinnedWebhookTransport, SeedIssue } from '@lushly-dev/violet-afd';
 import type { KeyStore } from '@lushly-dev/violet-afd/worker';
+import type { SeedIssue } from '@lushly-dev/violet-core/keys/seeds';
+import type { LookupFn, PinnedWebhookTransport } from '@lushly-dev/violet-core/webhooks';
 
 export interface ApiKeyStore {
 	getByToken(token: string): Promise<ApiKeyData | null>;

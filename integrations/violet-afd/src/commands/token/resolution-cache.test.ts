@@ -1,3 +1,4 @@
+import type { Database } from '@lushly-dev/violet-core';
 import {
 	InheritanceResolutionError,
 	ResolutionCache,
@@ -10,7 +11,7 @@ import type { OperationRecord } from '@lushly-dev/violet-core/types';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { seedRealisticSystem } from '../../demo/realistic-system.js';
 import { nodeCreateCommand } from '../node/create.js';
-import type { CommandContext, Database } from '../registry.js';
+import type { CommandContext } from '../registry.js';
 import { tokenAddCommand } from './add.js';
 import { tokensMatrixCommand } from './matrix.js';
 import { tokenOverrideCommand } from './override.js';

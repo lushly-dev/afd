@@ -1,7 +1,8 @@
+import { ROOT_SCOPE } from '@lushly-dev/violet-core/keys';
 import type { AuditEvent } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
 import { type CommandResult, ErrorCodes, failure, success } from '../../types/command-result.js';
-import { ROOT_SCOPE, THEME_READ_SCOPE } from '../call-scope.js';
+import { THEME_READ_SCOPE } from '../call-scope.js';
 import { contextId, contextNow } from '../context-sources.js';
 
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';

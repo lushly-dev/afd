@@ -19,11 +19,11 @@ import {
 	parseScenarioFile,
 } from '@lushly-dev/afd-testing';
 import { createMemoryDatabase } from '@lushly-dev/violet-core/engine';
+import { createMemoryKeyStore } from '@lushly-dev/violet-core/keys';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
 	type CallScope,
 	type CommandContext,
-	createMemoryKeyStore,
 	initializeCore,
 	parseCallScope,
 	registerKeyCommands,

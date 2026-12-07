@@ -684,14 +684,25 @@ import * as commands from '@lushly-dev/violet-afd/commands';
 import * as worker from '@lushly-dev/violet-afd/worker';
 import * as types from '@lushly-dev/violet-afd/types';
 import * as css from '@lushly-dev/violet-afd/css';
-const { initializeCore, registry, createMemoryDatabase, success, failure, isSuccess } = legacy;
-for (const name of Object.keys(native)) assert(name in legacy, 'violet-afd root lacks native ' + name);
-assert.equal(legacy.exportTokens, native.exportTokens);
+const { initializeCore, registry, success, failure, isSuccess } = legacy;
+const { createMemoryDatabase } = native;
+// The root offers the commands and their results, not violet-core (#1781); ErrorCodes names a result's codes
+for (const name of Object.keys(native)) {
+	if (name !== 'ErrorCodes') assert(legacy[name] !== native[name], 'violet-afd root re-exports native ' + name);
+}
+assert.equal(legacy.ErrorCodes, native.ErrorCodes);
+assert.equal(legacy.exportTokens, undefined);
 assert.equal(commands.registry, registry);
 assert.equal(typeof worker.initializeWorkerCore, 'function');
+// ./worker keeps the bound-scope rules and the root scope it offered before #1781 step 4
+const nativeAnalysis = await import('@lushly-dev/violet-core/analysis');
+for (const name of ['BOUND_NODE_ID_SEPARATOR', 'boundNodeIdPrefix', 'boundRootOrInput', 'formatPathForScope', 'isVisibleSource', 'isWebhookInScope', 'redactNodeForScope', 'sanitizeResolutionError']) {
+	assert.equal(worker[name], nativeAnalysis[name], 'violet-afd/worker lacks ' + name);
+}
+assert.equal(worker.ROOT_SCOPE, (await import('@lushly-dev/violet-core/keys')).ROOT_SCOPE);
 assert.equal(typeof types.success, 'function');
 assert.equal(css.safeCssColor, native.safeCssColor);
-assert.equal(typeof legacy.createNeonPostgresClient, 'function');
+assert.equal(legacy.createNeonPostgresClient, undefined);
 assert(isSuccess(success({ ok: true })));
 assert.equal(failure({ code: 'X', message: 'y', suggestion: 'z' }).success, false);
 initializeCore();
@@ -745,18 +756,29 @@ assert.equal(integrationFacts.afdCore, packedManifest(AFD_CORE).version);
 // The packed afd-core is the workspace's: 2.x before the AFD 3 release, 3.x after it (#2885).
 assert(semver.satisfies(integrationFacts.afdCore, '^2.2.0 || ^3.0.0'), integrationFacts.afdCore);
 passed(
-	`integration present: pre-split root/commands/worker/types/css surfaces, ${integrationFacts.commands} commands, envelopes match native export; afd-core ${integrationFacts.afdCore}`
+	`integration present: root (commands and results, no violet-core re-exports)/commands/worker/types/css surfaces, ${integrationFacts.commands} commands, envelopes match native export; afd-core ${integrationFacts.afdCore}`
 );
 await writeFile(
 	join(integrationRoot, 'consumer.ts'),
-	`import { initializeCore, registry, type CommandContext, type CommandDefinition, type CommandResult, type Database, ErrorCodes, exportTokens } from '@lushly-dev/violet-afd';
+	`import { initializeCore, registry, type CommandContext, type CommandDefinition, type CommandResult, ErrorCodes } from '@lushly-dev/violet-afd';
+import { type Database, exportTokens } from '@lushly-dev/violet-core';
 import { exportCommand, tokensResolveCommand } from '@lushly-dev/violet-afd/commands';
 import { initializeWorkerCore, registry as workerRegistry } from '@lushly-dev/violet-afd/worker';
 import type { CommandResult as TypesResult, Node } from '@lushly-dev/violet-afd/types';
+import type { ResolvedBoundScope } from '@lushly-dev/violet-afd/worker';
+// @ts-expect-error The root no longer re-exports violet-core's types (#1781)
+import type { Node as RootNode } from '@lushly-dev/violet-afd';
+// @ts-expect-error Nor its analysis types, through the commands
+import type { NodeViolation } from '@lushly-dev/violet-afd/commands';
+// @ts-expect-error The storage interface comes from violet-core, not the root
+import type { Database as RootDatabase } from '@lushly-dev/violet-afd';
+// @ts-expect-error Nor from the commands
+import type { Database as CommandsDatabase } from '@lushly-dev/violet-afd/commands';
+import type { Database as WorkerDatabase } from '@lushly-dev/violet-afd/worker';
 import { safeCssColor } from '@lushly-dev/violet-afd/css';
 import { createNeonPostgresClient } from '@lushly-dev/violet-core/neon';
 export const api = [initializeCore, registry, exportCommand, tokensResolveCommand, initializeWorkerCore, workerRegistry, safeCssColor, createNeonPostgresClient, exportTokens, ErrorCodes];
-export type Types = [CommandContext, CommandDefinition<never, unknown>, CommandResult<unknown>, TypesResult<Node>, Database];
+export type Types = [CommandContext, CommandDefinition<never, unknown>, CommandResult<unknown>, TypesResult<Node>, Database, ResolvedBoundScope, RootNode, NodeViolation, RootDatabase, CommandsDatabase, WorkerDatabase];
 `
 );
 typecheck(integrationRoot);
@@ -779,7 +801,8 @@ assert.equal(afdVersions.length, 1, sharedGraph.join('\n'));
 await writeFile(
 	join(sharedRoot, 'shared.mjs'),
 	`import assert from 'node:assert/strict';
-import { initializeCore, registry, createMemoryDatabase, success as violetSuccess, isSuccess } from '@lushly-dev/violet-afd';
+import { initializeCore, registry, success as violetSuccess, isSuccess } from '@lushly-dev/violet-afd';
+import { createMemoryDatabase } from '@lushly-dev/violet-core';
 import { success } from '@lushly-dev/afd-core';
 initializeCore();
 const context = { db: createMemoryDatabase() };

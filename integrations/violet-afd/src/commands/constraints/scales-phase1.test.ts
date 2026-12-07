@@ -8,10 +8,11 @@
  * - violet-interface-check leaked private-prefix and global-tier detection
  */
 
+import { compareIssues } from '@lushly-dev/violet-core/analysis';
 import { LEGACY_IMPORT_REASON, createMemoryDatabase } from '@lushly-dev/violet-core/engine';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { interfaceCheckCommand } from '../analyze/interface.js';
-import { compareIssues, recordCheckSnapshot } from '../analyze/snapshot.js';
+import { recordCheckSnapshot } from '../analyze/snapshot.js';
 import { analyzeViolationsCommand } from '../analyze/violations.js';
 import { changesImpactCommand } from '../changes/impact.js';
 import { importJsonCommand } from '../import/json.js';

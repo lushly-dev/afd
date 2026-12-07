@@ -1,3 +1,4 @@
+import type { HealthNode } from '@lushly-dev/violet-core/analysis';
 import { createMemoryDatabase } from '@lushly-dev/violet-core/engine';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { seedRealisticSystem } from '../../demo/realistic-system.js';
@@ -7,7 +8,7 @@ import { tokenAddCommand } from '../token/add.js';
 import { tokenCopyCommand } from '../token/copy.js';
 import { tokenOverrideCommand } from '../token/override.js';
 import { tokenSubtractCommand } from '../token/subtract.js';
-import { type HealthNode, analyzeHealthCommand } from './health.js';
+import { analyzeHealthCommand } from './health.js';
 import { analyzeViolationsCommand } from './violations.js';
 
 async function health(context: CommandContext, input = {}) {

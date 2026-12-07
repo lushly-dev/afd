@@ -11,11 +11,11 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { Database } from '@lushly-dev/violet-core';
 import { SQLiteDatabase } from '@lushly-dev/violet-core';
 import type BetterSqlite3 from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 import { nodeUpdateCommand } from '../commands/node/update.js';
-import type { Database } from '../commands/registry.js';
 import { createPostgresStore, postgresUrl } from './store-adapters.test-support.js';
 
 const LEGACY_NODES_TABLE = `CREATE TABLE nodes (

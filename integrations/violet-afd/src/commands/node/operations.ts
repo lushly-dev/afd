@@ -1,7 +1,10 @@
+import {
+	type ResolvedBoundScope,
+	isVisibleSource,
+	operationTarget,
+} from '@lushly-dev/violet-core/analysis';
 import type { OperationRecord } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
-import { type ResolvedBoundScope, isVisibleSource } from '../node-scope.js';
-import { operationTarget } from '../token/definitions.js';
 
 /**
  * A node's own operation as violet-node-graph (`includeOperations`) and violet-node-get

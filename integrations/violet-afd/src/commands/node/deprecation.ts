@@ -1,3 +1,4 @@
+import type { Database } from '@lushly-dev/violet-core';
 import { daysUntil } from '@lushly-dev/violet-core/analysis';
 import {
 	type DeprecationPlan,
@@ -5,7 +6,6 @@ import {
 	checkDeprecationPlan as checkPlan,
 } from '@lushly-dev/violet-core/engine';
 import type { CommandError, Warning } from '../../types/command-result.js';
-import type { Database } from '../registry.js';
 
 export type { DeprecationPlan };
 

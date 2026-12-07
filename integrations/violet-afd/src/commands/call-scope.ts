@@ -19,9 +19,6 @@ import { z } from 'zod';
 import type { CommandResult } from '../types/command-result.js';
 import { canonicalCommandName } from './legacy-names.js';
 
-/** The scope that grants everything; only the root key holds it (defined with the key scopes). */
-export { ROOT_SCOPE };
-
 export const CallScopeSchema = z.object({
 	/** The id of the caller's key. */
 	key: z.string().min(1),

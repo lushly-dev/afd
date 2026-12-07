@@ -11,11 +11,10 @@ import path from 'node:path';
 import {
 	type CommandContext,
 	type CommandResult,
-	type Database,
-	buildOpenApiSpec,
 	registry,
 	seedRealisticSystem,
 } from '@lushly-dev/violet-afd';
+import { type Database, buildOpenApiSpec } from '@lushly-dev/violet-core';
 import type { Command } from 'commander';
 import { stringify as stringifyYaml } from 'yaml';
 import {

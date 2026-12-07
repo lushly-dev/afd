@@ -1,3 +1,8 @@
+import {
+	boundRootOrInput,
+	isVisibleSource,
+	operationTarget,
+} from '@lushly-dev/violet-core/analysis';
 import { resolveNodeTokenMap, withResolutionCache } from '@lushly-dev/violet-core/engine';
 import type { OperationRecord } from '@lushly-dev/violet-core/types';
 import {
@@ -8,16 +13,10 @@ import {
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { selectSubtree } from '../node/scope.js';
-import {
-	boundRootOrInput,
-	collectRefs,
-	isVisibleSource,
-	nodeNotFoundForScope,
-	resolveBoundScope,
-} from '../node-scope.js';
+import { collectRefs, nodeNotFoundForScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
-import { collectDefinitions, definitionOrder, operationTarget } from './definitions.js';
+import { collectDefinitions, definitionOrder } from './definitions.js';
 
 /**
  * Input schema for violet-token-catalog command

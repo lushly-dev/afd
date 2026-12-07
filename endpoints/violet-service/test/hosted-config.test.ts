@@ -6,7 +6,8 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { apiKeysCreateCommand, createMemoryDatabase } from '@lushly-dev/violet-afd';
+import { apiKeysCreateCommand } from '@lushly-dev/violet-afd';
+import { createMemoryDatabase } from '@lushly-dev/violet-core';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
 import {

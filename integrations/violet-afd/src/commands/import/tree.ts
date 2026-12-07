@@ -2,19 +2,14 @@ import {
 	TokenTreeImportInputSchema as InputSchema,
 	type TokenTreeImport as Output,
 	TokenTreeImportSchema as OutputSchema,
-	VIOLET_EXTENSION_KEY,
 	describeTokenTreeImport,
 	importTokenTree,
-	nodeIdFromFileName,
 } from '@lushly-dev/violet-core/engine';
 import { success } from '../../types/command-result.js';
 import { mutationStamp } from '../context-sources.js';
 import { analysisFailure, coreScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
-
-/** The extension key and a file's node id, shared with violet-export-tree; violet-core's */
-export { VIOLET_EXTENSION_KEY, nodeIdFromFileName };
 
 /**
  * violet-import-tree command

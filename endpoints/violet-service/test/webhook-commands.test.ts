@@ -6,9 +6,9 @@
  * is made up for the test run.
  */
 
-import type { PinnedWebhookTransportRequest } from '@lushly-dev/violet-afd';
 import { generateKeyToken, registry } from '@lushly-dev/violet-afd/worker';
 import type { AuditEvent, Webhook } from '@lushly-dev/violet-core/types';
+import type { PinnedWebhookTransportRequest } from '@lushly-dev/violet-core/webhooks';
 import type { Database } from '@lushly-dev/violet-core/worker';
 import { createMemoryDatabase } from '@lushly-dev/violet-core/worker';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';

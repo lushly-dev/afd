@@ -10,7 +10,6 @@ export * from './list.js';
 export * from './update.js';
 export * from './delete.js';
 export * from './graph.js';
-export * from './scope.js';
 
 import { registry } from '../registry.js';
 import { nodeCreateCommand } from './create.js';

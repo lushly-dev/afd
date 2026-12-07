@@ -7,7 +7,8 @@ npm install @lushly-dev/violet-core@preview @lushly-dev/violet-afd@preview zod
 ```
 
 ```ts
-import { createMemoryDatabase, initializeCore, registry } from '@lushly-dev/violet-afd';
+import { initializeCore, registry } from '@lushly-dev/violet-afd';
+import { createMemoryDatabase } from '@lushly-dev/violet-core';
 
 initializeCore();
 const context = { db: createMemoryDatabase(), actor: 'build' };
@@ -23,7 +24,7 @@ Writes refuse, with `VALIDATION_ERROR`, token ids that cannot become safe CSS na
 
 SQLite storage needs the optional `better-sqlite3` package; in-memory storage needs nothing native.
 
-This package is the pre-split `@lushly-dev/violet-core` command surface, moved out of the native foundation [`@lushly-dev/violet-core`](../../foundations/violet/packages/core/README.md), which it requires as a peer. Its `.`, `./commands`, `./worker`, `./types` and `./css` entry points keep the earlier `@lushly-dev/violet-core` contents, so existing command users change the package name in their imports. It depends on `@lushly-dev/afd-core` `^2.2.0 || ^3.0.0`, the workspace's AFD core, in place of the `^0.1.1` the source declared; see the [transition notes](../../docs/features/complete/platform-monorepo/violet-transition.md).
+This package is the pre-split `@lushly-dev/violet-core` command surface, moved out of the native foundation [`@lushly-dev/violet-core`](../../foundations/violet/packages/core/README.md), which it requires as a peer. Its root offers the commands, their registry and results (`CommandResult`, `success`, `failure`, `ErrorCodes`), `initializeCore` and the demo seed; since #1781 it no longer re-exports `@lushly-dev/violet-core`, so stores, data contracts and Violet's domain functions (key seeds, webhook delivery, analysis, token files) are imported from violet-core itself. `./commands` holds the command definitions and their helpers, and `./worker`, `./types` and `./css` keep their earlier contents. It depends on `@lushly-dev/afd-core` `^2.2.0 || ^3.0.0`, the workspace's AFD core, in place of the `^0.1.1` the source declared; see the [transition notes](../../docs/features/complete/platform-monorepo/violet-transition.md).
 
 `@lushly-dev/violet-afd/css` re-exports the native `@lushly-dev/violet-core/css`: it holds allow-list validators for drawing token values safely: `safeCssColor`, `safeCssLength`, `safeFontFamily`, `safeShadow`, `safeDuration`, `safeEasing` and `safeCssNumber`, and `checkCssTokenValue`, the check the writes and exports run. Each validator returns a rebuilt, safe value or `null` (never the input passed through), so a token holding `url(…)`, `;` or `}` can't reach a stylesheet. The subpath has no other imports, so browser code can load it alone.
 

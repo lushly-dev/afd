@@ -1,4 +1,3 @@
-import { operationTarget } from '@lushly-dev/violet-core/analysis';
 import type { OperationRecord } from '@lushly-dev/violet-core/types';
 import { type TokenMetadata, TokenMetadataSchema } from '@lushly-dev/violet-core/types';
 
@@ -76,5 +75,3 @@ export function definitionOrder(
 	const unique = [...new Set(ids)];
 	return [...unique.filter((id) => !mixins.has(id)), ...unique.filter((id) => mixins.has(id))];
 }
-
-export { operationTarget };

@@ -1,3 +1,4 @@
+import { parseAuditTime } from '@lushly-dev/violet-core/analysis';
 import { createMemoryDatabase } from '@lushly-dev/violet-core/engine';
 import type { AuditEvent } from '@lushly-dev/violet-core/types';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -5,7 +6,7 @@ import { nodeCreateCommand } from '../node/create.js';
 import type { CommandContext } from '../registry.js';
 import { tokenAddCommand } from '../token/add.js';
 import { tokenOverrideCommand } from '../token/override.js';
-import { auditListCommand, parseAuditTime } from './list.js';
+import { auditListCommand } from './list.js';
 
 async function list(context: CommandContext, input = {}) {
 	const result = await auditListCommand.handler(input, context);

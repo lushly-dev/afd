@@ -13,23 +13,6 @@ import { analysisFailure, collectRefs, coreScope, resolveBoundScope } from '../n
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
-export {
-	MAX_MATRIX_NODES,
-	MAX_MATRIX_PAGE_SIZE,
-	type MatrixCell,
-	MatrixCellSchema,
-	type MatrixCellState,
-	MatrixCellStateSchema,
-	type MatrixGroupBy,
-	MatrixGroupBySchema,
-	type MatrixNode,
-	type MatrixRow,
-	type MatrixRowCounts,
-	type MatrixSort,
-	MatrixSortSchema,
-	type TokenMatrix,
-} from '@lushly-dev/violet-core/analysis';
-
 type MatrixOptions = Parameters<typeof countIn>[2];
 
 /**

@@ -1,12 +1,8 @@
+import { type ResolvedBoundScope, redactNodeForScope } from '@lushly-dev/violet-core/analysis';
 import { NodeSchema, type NodeTreeItem } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
 import { success } from '../../types/command-result.js';
-import {
-	type ResolvedBoundScope,
-	collectRefs,
-	redactNodeForScope,
-	resolveBoundScope,
-} from '../node-scope.js';
+import { collectRefs, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 

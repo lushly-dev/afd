@@ -10,8 +10,9 @@
 
 import { createInProcessExecutor } from '@lushly-dev/afd-testing';
 import { createMemoryDatabase } from '@lushly-dev/violet-core/engine';
+import { createMemoryKeyStore } from '@lushly-dev/violet-core/keys';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { createMemoryKeyStore, initializeCore, registerKeyCommands } from '../src/index.js';
+import { initializeCore, registerKeyCommands } from '../src/index.js';
 import {
 	ROOT_KEY,
 	phaseScenarios,

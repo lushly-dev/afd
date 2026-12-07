@@ -8,12 +8,12 @@
 
 import { createServer } from 'node:http';
 import net, { type AddressInfo } from 'node:net';
+import type { Webhook } from '@lushly-dev/violet-core/types';
 import {
 	type PinnedWebhookTransportRequest,
 	SIGNATURE_HEADER,
 	verify,
-} from '@lushly-dev/violet-afd';
-import type { Webhook } from '@lushly-dev/violet-core/types';
+} from '@lushly-dev/violet-core/webhooks';
 import type { Database } from '@lushly-dev/violet-core/worker';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.js';

@@ -7,11 +7,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import type { Database } from '@lushly-dev/violet-core';
 import { SQLiteDatabase } from '@lushly-dev/violet-core';
 import type { Constraint, Node } from '@lushly-dev/violet-core/types';
 import type BetterSqlite3 from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { Database } from '../commands/registry.js';
 import {
 	createPostgresStore,
 	isolatedStoreAdapters,

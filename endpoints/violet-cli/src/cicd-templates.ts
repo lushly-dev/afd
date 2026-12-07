@@ -15,7 +15,7 @@
  *   daily to its existing SQLite database; no checkout or file-driven tree.
  */
 
-import { HOSTED_EXPORT_FORMATS } from '@lushly-dev/violet-afd';
+import { HOSTED_EXPORT_FORMATS } from '@lushly-dev/violet-core';
 
 export const CICD_TEMPLATES = ['sync', 'validate', 'release', 'snapshot', 'record'] as const;
 export type CicdTemplate = (typeof CICD_TEMPLATES)[number];

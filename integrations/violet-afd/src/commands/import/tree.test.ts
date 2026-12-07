@@ -1,4 +1,8 @@
-import { createMemoryDatabase, initializeExport } from '@lushly-dev/violet-core/engine';
+import {
+	createMemoryDatabase,
+	initializeExport,
+	nodeIdFromFileName,
+} from '@lushly-dev/violet-core/engine';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { listCommand as constraintsListCommand } from '../constraints/list.js';
 import { validateCommand as constraintsValidateCommand } from '../constraints/validate.js';
@@ -8,7 +12,7 @@ import { nodeCreateCommand } from '../node/create.js';
 import type { CommandContext } from '../registry.js';
 import { tokenAddCommand } from '../token/add.js';
 import { tokensResolveCommand } from '../token/resolve.js';
-import { importTreeCommand, nodeIdFromFileName } from './tree.js';
+import { importTreeCommand } from './tree.js';
 
 const file = (name: string, tokens: Record<string, unknown>, violet?: Record<string, unknown>) => ({
 	name,

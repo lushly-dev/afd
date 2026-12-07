@@ -1,7 +1,8 @@
+import { redactNodeForScope } from '@lushly-dev/violet-core/analysis';
 import { NodeSchema } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
-import { collectRefs, redactNodeForScope, resolveBoundScope } from '../node-scope.js';
+import { collectRefs, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { GraphOperationSchema, toGraphOperations } from './operations.js';

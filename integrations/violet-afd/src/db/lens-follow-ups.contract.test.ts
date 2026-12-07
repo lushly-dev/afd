@@ -1,3 +1,4 @@
+import type { Database } from '@lushly-dev/violet-core';
 import type { CheckSnapshot } from '@lushly-dev/violet-core/types';
 /**
  * Storage for the lens follow-ups, run on MemoryDatabase, SQLiteDatabase and,
@@ -8,7 +9,6 @@ import type { CheckSnapshot } from '@lushly-dev/violet-core/types';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { nodeCreateCommand } from '../commands/node/create.js';
 import { nodeUpdateCommand } from '../commands/node/update.js';
-import type { Database } from '../commands/registry.js';
 import { isolatedStoreAdapters } from './store-adapters.test-support.js';
 
 const snapshot = (id: string, takenAt: string, rootId: string | null = null): CheckSnapshot => ({

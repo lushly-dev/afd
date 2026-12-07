@@ -1,8 +1,9 @@
+import { formatPathForScope } from '@lushly-dev/violet-core/analysis';
 import { findDependencyPath, validateTokenId } from '@lushly-dev/violet-core/engine';
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
-import { collectRefs, formatPathForScope, resolveBoundScope } from '../node-scope.js';
+import { collectRefs, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { tokenIdSuggestion } from '../value-checks.js';

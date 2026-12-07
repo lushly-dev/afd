@@ -5,6 +5,7 @@ import {
 	defineCommand,
 } from '@lushly-dev/afd-server/define';
 import type { Database, ResolutionCache } from '@lushly-dev/violet-core';
+import { type ResolvedBoundScope, sanitizeResolutionError } from '@lushly-dev/violet-core/analysis';
 import { InheritanceResolutionError } from '@lushly-dev/violet-core/engine';
 import type { z } from 'zod';
 import type { CommandResult } from '../types/command-result.js';
@@ -24,11 +25,9 @@ import {
 } from './legacy-names.js';
 import {
 	type CommandNodeScope,
-	type ResolvedBoundScope,
 	denyBoundCommand,
 	nodeNotFoundForScope,
 	resolveBoundScope,
-	sanitizeResolutionError,
 } from './node-scope.js';
 
 /**
@@ -288,11 +287,6 @@ export const VIOLET_HOST_EXPOSE: Readonly<ExposeOptions> = Object.freeze({
 	mcp: false,
 	cli: true,
 });
-
-/**
- * Database interface (implemented by storage layer). Native: @lushly-dev/violet-core.
- */
-export type { Database } from '@lushly-dev/violet-core';
 
 /**
  * Command Registry

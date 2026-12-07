@@ -4,10 +4,11 @@
  * concurrent token writes never share a sequence (#1958).
  */
 
+import type { Database } from '@lushly-dev/violet-core';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { importJsonCommand } from '../commands/import/json.js';
 import { nodeCreateCommand } from '../commands/node/create.js';
-import type { CommandContext, Database } from '../commands/registry.js';
+import type { CommandContext } from '../commands/registry.js';
 import { tokenAddCommand } from '../commands/token/add.js';
 import { tokenOverrideCommand } from '../commands/token/override.js';
 import { tokenRemoveCommand } from '../commands/token/remove.js';

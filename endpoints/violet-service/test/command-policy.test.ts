@@ -5,12 +5,8 @@
  * only the service registers. A new command fails here until it is given scopes or refused.
  */
 
-import {
-	KNOWN_API_KEY_SCOPES,
-	initializeCore,
-	registerKeyCommands,
-	registry,
-} from '@lushly-dev/violet-afd';
+import { initializeCore, registerKeyCommands, registry } from '@lushly-dev/violet-afd';
+import { KNOWN_API_KEY_SCOPES } from '@lushly-dev/violet-core/keys';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { API_SCOPES } from '../src/api-keys.js';
 import { COMMAND_ROUTE_POLICY, commandRoutePolicy } from '../src/command-policy.js';
