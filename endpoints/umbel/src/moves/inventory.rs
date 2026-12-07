@@ -185,9 +185,10 @@ fn hash_file_streaming(
     };
     #[cfg(windows)]
     let inode = {
-        let (vol, idx) = umbel_windows::file_id::file_id(&file)
-            .map_err(|e| StoreError::Io(format!("file_id {label} for digest: {e}")))?;
-        Some((i128::from(vol), i128::from(idx)))
+        Some(
+            umbel_windows::file_id::file_identity(&file)
+                .map_err(|e| StoreError::Io(format!("file_id {label} for digest: {e}")))?,
+        )
     };
     #[cfg(not(any(unix, windows)))]
     let inode = None;
@@ -654,7 +655,7 @@ fn inventory_flat_allowlist(
     Ok(())
 }
 
-/// Capture OS file identities (`(st_dev, st_ino)` on Unix; `(volume_serial, file_index)` on
+/// Capture OS file identities (`(st_dev, st_ino)` on Unix; `(volume_serial, 128-bit file_id)` on
 /// Windows) and content+mtime proofs (`sha256:<hex>:<sec>:<nsec>`) for removable auxiliary files
 /// (`events.vis.sqlite3` and `projection.lock`) so cleanup and crash recovery defeat Unix inode
 /// reuse and NEVER delete a replacement file at those paths (B3).
@@ -1040,9 +1041,9 @@ fn hash_regular_file_nofollow_with_identity(
                 "state path `state/{rel}` is a symlink or non-regular file"
             )));
         }
-        let (vol, idx) = umbel_windows::file_id::file_id(&file)
+        let id = umbel_windows::file_id::file_identity(&file)
             .map_err(|e| StoreError::Io(format!("file_id state/{rel}: {e}")))?;
-        (file, (i128::from(vol), i128::from(idx)), format_mtime(&hm))
+        (file, id, format_mtime(&hm))
     };
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
@@ -1101,13 +1102,10 @@ fn stat_regular_file_identity_and_meta(
                         "state path `state/{rel}` is a symlink or non-regular file"
                     )));
                 }
-                let (vol, idx) = umbel_windows::file_id::file_id(&h)
+                let id = umbel_windows::file_id::file_identity(&h)
                     .map_err(|e| StoreError::Io(format!("file_id state/{rel}: {e}")))?;
                 let (sec, nsec) = format_mtime(&hm);
-                Ok(Some((
-                    (i128::from(vol), i128::from(idx)),
-                    format!("meta:{}:{sec}:{nsec}", hm.len()),
-                )))
+                Ok(Some((id, format!("meta:{}:{sec}:{nsec}", hm.len()))))
             }
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -1196,6 +1194,47 @@ pub(crate) fn delete_verified_local_state_keys_last(
     safe_rmdir_if_empty_in_dir(&state_dir, "keys")?;
 
     Ok(())
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    /// Each identity the inventory records is the 128-bit one, which ReFS keeps unique (#4588).
+    #[test]
+    fn a_replaced_file_has_a_different_identity_on_every_capture() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("projection.lock");
+        fs::write(&path, b"same-length-body-a").expect("write original");
+        let expected = {
+            let file = fs::File::open(&path).expect("open original");
+            umbel_windows::file_id::file_identity(&file).expect("identity")
+        };
+        let captures = |path: &Path| {
+            let streamed = hash_file_streaming(path, "projection.lock")
+                .expect("hash")
+                .1
+                .expect("streamed identity");
+            let hashed = hash_regular_file_nofollow_with_identity(path, "projection.lock")
+                .expect("hash nofollow")
+                .expect("present")
+                .0;
+            let stated = stat_regular_file_identity_and_meta(path, "projection.lock")
+                .expect("stat")
+                .expect("present")
+                .0;
+            [streamed, hashed, stated]
+        };
+        let before = captures(&path);
+        assert_eq!(before, [expected; 3]);
+
+        let swap = dir.path().join("projection.lock.swap");
+        fs::write(&swap, b"same-length-body-b").expect("write swap");
+        fs::rename(&swap, &path).expect("replace file");
+        for (old, new) in before.iter().zip(captures(&path)) {
+            assert_ne!(*old, new, "a replaced file must not match");
+        }
+    }
 }
 
 #[cfg(all(test, unix))]

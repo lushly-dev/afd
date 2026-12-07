@@ -108,9 +108,13 @@ mod imp {
         }
         #[cfg(windows)]
         {
+            // The 128-bit file id, not the 64-bit index ReFS does not keep unique (#4588), folded
+            // into the two 64-bit columns: its high half into the volume serial number. The check
+            // reads one path on one volume, where the fold is one-to-one.
             let _ = meta;
-            let (vol, idx) = umbel_windows::file_id::file_id(file).map_err(|e| e.to_string())?;
-            Ok((vol as i64, idx as i64))
+            let (vol, id) = umbel_windows::file_id::file_id_128(file).map_err(|e| e.to_string())?;
+            let (high, low) = ((id >> 64) as u64, id as u64);
+            Ok(((vol ^ high).cast_signed(), low.cast_signed()))
         }
         #[cfg(not(any(unix, windows)))]
         {
@@ -963,6 +967,40 @@ mod imp {
             count,
             head: max_seq,
         }))
+    }
+
+    #[cfg(all(test, windows))]
+    mod windows_identity_tests {
+        use std::fs::{self, File};
+
+        use super::file_dev_ino;
+
+        /// A stream replaced at its path never matches the identity the index recorded, and the
+        /// fold keeps every bit of the 128-bit file id ReFS keeps unique (#4588).
+        #[test]
+        fn a_replaced_stream_has_a_different_identity() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = dir.path().join("events.jsonl");
+            fs::write(&path, b"same-length-body-a").expect("write stream");
+            let first = File::open(&path).expect("open stream");
+            let before = file_dev_ino(&first, &first.metadata().expect("meta")).expect("id");
+            let (vol, id) = umbel_windows::file_id::file_id_128(&first).expect("long id");
+            assert_eq!(
+                before,
+                (
+                    (vol ^ ((id >> 64) as u64)).cast_signed(),
+                    (id as u64).cast_signed()
+                )
+            );
+            drop(first);
+
+            let swap = dir.path().join("events.jsonl.swap");
+            fs::write(&swap, b"same-length-body-b").expect("write swap");
+            fs::rename(&swap, &path).expect("replace stream");
+            let replaced = File::open(&path).expect("open replaced");
+            let after = file_dev_ino(&replaced, &replaced.metadata().expect("meta")).expect("id");
+            assert_ne!(before, after, "a replaced stream must not match");
+        }
     }
 }
 

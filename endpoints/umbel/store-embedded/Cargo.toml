@@ -43,8 +43,9 @@ rustix = { version = "1", default-features = false, features = ["fs", "std"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = { version = "0.2.191", optional = true }
 
-# NTFS open-handle file identity (`GetFileInformationByHandle`) for event visibility stream-swap
-# invalidation (#3738); empty on non-Windows targets.
+# The Windows system calls: open-handle file identity (`GetFileInformationByHandleEx(FileIdInfo)`,
+# unique on NTFS and ReFS, #4588) for the event visibility index, the state freeze and the idle
+# connections (#3738, #4520), and write-through file replacement; empty on non-Windows targets.
 [target.'cfg(windows)'.dependencies]
 umbel-windows = { path = "../windows", optional = true }
 

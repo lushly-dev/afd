@@ -50,7 +50,7 @@ const SQLITE_WIN_LOCK_BYTE_END: u64 = 0x4000_0200;
 
 /// Snapshot of an exclusively frozen SQLite database on Windows taken after
 /// `prepare_clean_close_for_verified_delete()` while still holding SQLite's `EXCLUSIVE` lock,
-/// binding the NTFS `(volume_serial, file_index)` and exact full-file SHA-256 (skipping only
+/// binding the `(volume_serial, 128-bit file_id)` and exact full-file SHA-256 (skipping only
 /// SQLite's unused 512-byte lock-byte region `[0x4000_0000, 0x4000_0200)`) so cleanup rejects any
 /// waiting writer that holds the file open or commits in-place after the freeze handle closes.
 #[cfg(windows)]
@@ -58,11 +58,11 @@ const SQLITE_WIN_LOCK_BYTE_END: u64 = 0x4000_0200;
 pub struct WindowsFrozenSqliteSnapshot {
     /// Path relative to `state/` (e.g. `"shared/nonces.sqlite3"`).
     pub rel: String,
-    /// NTFS `(volume_serial, file_index)` captured while frozen.
+    /// `(volume_serial, 128-bit file_id)` captured while frozen.
     pub file_id: (i128, i128),
     /// Lowercase hex SHA-256 digest of the checkpointed `MEMORY`-mode SQLite file while frozen.
     pub sha256: String,
-    /// Optional NTFS `(volume_serial, file_index)` of `{rel}-shm` captured while the main DB was
+    /// Optional `(volume_serial, 128-bit file_id)` of `{rel}-shm` captured while the main DB was
     /// exclusively frozen (`None` if no `-shm` existed at snapshot time; B3).
     pub shm_file_id: Option<(i128, i128)>,
 }
@@ -212,9 +212,8 @@ pub fn capture_windows_sqlite_snapshot(
             "refusing to snapshot symlink or non-regular file `{rel}`"
         )));
     }
-    let (vol, idx) = umbel_windows::file_id::file_id(&handle)
+    let actual_id = umbel_windows::file_id::file_identity(&handle)
         .map_err(|e| StoreError::Io(format!("file_id `{rel}`: {e}")))?;
-    let actual_id = (i128::from(vol), i128::from(idx));
     if actual_id != expected_id {
         return Err(StoreError::Conflict {
             current: Some(format!(
@@ -243,9 +242,10 @@ pub fn capture_windows_sqlite_snapshot(
                     "refusing to snapshot symlink or non-regular file `{shm_rel}`"
                 )));
             }
-            let (sv, si) = umbel_windows::file_id::file_id(&shm_h)
-                .map_err(|e| StoreError::Io(format!("file_id `{shm_rel}`: {e}")))?;
-            Some((i128::from(sv), i128::from(si)))
+            Some(
+                umbel_windows::file_id::file_identity(&shm_h)
+                    .map_err(|e| StoreError::Io(format!("file_id `{shm_rel}`: {e}")))?,
+            )
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => {
@@ -343,9 +343,9 @@ pub fn safe_unlink_verified_windows_sqlite_file(
     // Check sidecars AFTER holding our write-excluding `FILE_SHARE_READ` handle on the main DB so
     // any waiting writer that opened/committed a WAL or rollback journal is caught before deletion.
     verify_sqlite_sidecars_absent_windows(&cur, leaf, rel)?;
-    let (vol, idx) = umbel_windows::file_id::file_id(&leaf_handle)
+    let actual_id = umbel_windows::file_id::file_identity(&leaf_handle)
         .map_err(|e| StoreError::Io(format!("file_id `{rel}`: {e}")))?;
-    if (i128::from(vol), i128::from(idx)) != snap.file_id {
+    if actual_id != snap.file_id {
         return Err(StoreError::Conflict {
             current: Some(format!(
                 "refusing to unlink `{rel}`: file identity changed after SQLite freeze"
@@ -385,7 +385,7 @@ pub fn safe_unlink_in_dir(root: &std::path::Path, rel: &str) -> Result<(), Store
 
 /// Safely unlink a regular file `rel` relative to `root` while additionally asserting that the
 /// file selected for deletion still matches `expected_inode` (`(st_dev, st_ino)` on Unix or
-/// `(volume_serial, file_index)` on Windows), refusing with [`StoreError::Conflict`] if the file
+/// `(volume_serial, 128-bit file_id)` on Windows), refusing with [`StoreError::Conflict`] if the file
 /// was replaced after verification.
 ///
 /// # Errors
@@ -515,9 +515,9 @@ pub fn safe_unlink_verified_in_dir(
             )));
         }
         if let Some((want_vol, want_idx)) = expected_inode {
-            let (vol, idx) = umbel_windows::file_id::file_id(&leaf_handle)
+            let actual_id = umbel_windows::file_id::file_identity(&leaf_handle)
                 .map_err(|e| StoreError::Io(format!("file_id `{rel}`: {e}")))?;
-            if (i128::from(vol), i128::from(idx)) != (want_vol, want_idx) {
+            if actual_id != (want_vol, want_idx) {
                 return Err(StoreError::Conflict {
                     current: Some(format!(
                         "refusing to unlink `{rel}`: file identity changed after verification"
@@ -1222,187 +1222,8 @@ mod tests {
 }
 
 #[cfg(all(test, windows))]
-mod windows_tests {
-    use std::os::windows::fs::OpenOptionsExt as _;
-    use std::sync::{Arc, Barrier};
-    use std::time::Duration;
-    use umbel_store::StoreError;
-    use umbel_store::state::NonceStore as _;
-    use umbel_store_embedded::state::{SqliteNonces, SqliteWriteFreeze};
-
-    use super::{capture_windows_sqlite_snapshot, safe_unlink_verified_windows_sqlite_file};
-
-    #[test]
-    fn windows_sqlite_verified_delete_rejects_waiting_writer_and_active_handle() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let state_dir = dir.path().join("state");
-        std::fs::create_dir_all(state_dir.join("shared")).expect("mkdir shared");
-        let db_path = state_dir.join("shared/nonces.sqlite3");
-
-        {
-            let store = SqliteNonces::new(&db_path, 5_000);
-            assert!(store.consume("n1", 60_000, 1_000).expect("seed n1"));
-        }
-
-        // 1. Freeze -> prepare clean close -> capture snapshot -> independent waiting SQLite writer
-        //    commits in-place after freeze drops (preserving NTFS file_id!). Verified delete MUST
-        //    fail with Conflict and preserve the committed row.
-        let freeze =
-            SqliteWriteFreeze::lock_under_state_dir(&state_dir, "shared", "nonces.sqlite3", 5_000)
-                .expect("freeze nonces")
-                .expect("nonces exists");
-        freeze
-            .prepare_clean_close_for_verified_delete()
-            .expect("prepare clean close");
-        let snap = capture_windows_sqlite_snapshot(
-            &state_dir,
-            "shared/nonces.sqlite3",
-            freeze.verified_inode(),
-        )
-        .expect("capture frozen snapshot");
-
-        let started = Arc::new(Barrier::new(2));
-        let started_bg = Arc::clone(&started);
-        let db_bg = db_path.clone();
-        let writer = std::thread::spawn(move || {
-            let w = SqliteNonces::new(&db_bg, 5_000);
-            started_bg.wait();
-            w.consume("n2-waiting-writer", 60_000, 1_000)
-                .expect("waiting writer commits after freeze drops")
-        });
-        started.wait();
-        std::thread::sleep(Duration::from_millis(50));
-        drop(freeze);
-        assert!(writer.join().expect("join waiting writer"));
-
-        let err = safe_unlink_verified_windows_sqlite_file(&state_dir, &snap)
-            .expect_err("waiting writer commit MUST block deletion with Conflict");
-        assert!(
-            matches!(err, StoreError::Conflict { .. }),
-            "expected Conflict on post-freeze in-place commit, got {err:?}"
-        );
-        assert!(db_path.is_file(), "modified DB MUST be preserved");
-        {
-            let check_store = SqliteNonces::new(&db_path, 5_000);
-            assert!(
-                !check_store
-                    .consume("n2-waiting-writer", 60_000, 1_000)
-                    .expect("check n2"),
-                "waiting writer's committed nonce MUST remain intact"
-            );
-        }
-
-        // 2. Active concurrent write handle -> MUST fail with Conflict and preserve DB.
-        let freeze2 =
-            SqliteWriteFreeze::lock_under_state_dir(&state_dir, "shared", "nonces.sqlite3", 5_000)
-                .expect("freeze2")
-                .expect("nonces exists");
-        freeze2
-            .prepare_clean_close_for_verified_delete()
-            .expect("prepare clean close 2");
-        let snap2 = capture_windows_sqlite_snapshot(
-            &state_dir,
-            "shared/nonces.sqlite3",
-            freeze2.verified_inode(),
-        )
-        .expect("capture snap2");
-        drop(freeze2);
-
-        let held_writer = std::fs::OpenOptions::new()
-            .write(true)
-            .share_mode(0x0000_0001 | 0x0000_0002)
-            .open(&db_path)
-            .expect("open competing write handle");
-        let err_busy = safe_unlink_verified_windows_sqlite_file(&state_dir, &snap2)
-            .expect_err("active write handle MUST block deletion");
-        assert!(
-            matches!(err_busy, StoreError::Conflict { .. }),
-            "expected Conflict on active write handle, got {err_busy:?}"
-        );
-        assert!(db_path.is_file());
-        drop(held_writer);
-
-        // 3. Clean unmodified DB with no competing writer -> MUST delete cleanly!
-        safe_unlink_verified_windows_sqlite_file(&state_dir, &snap2)
-            .expect("unmodified DB deletes cleanly");
-        assert!(!db_path.exists());
-    }
-
-    #[test]
-    fn windows_sqlite_snapshot_and_delete_crosses_1gib_lock_byte_page() {
-        use std::io::{Read as _, Seek as _, Write as _};
-        use umbel_store::state::NonceStore as _;
-        use umbel_store_embedded::state::{SqliteNonces, SqliteWriteFreeze};
-
-        use super::{
-            SQLITE_WIN_LOCK_BYTE_END, SQLITE_WIN_LOCK_BYTE_START, capture_windows_sqlite_snapshot,
-            safe_unlink_verified_windows_sqlite_file,
-        };
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let state_dir = dir.path().join("state");
-        std::fs::create_dir_all(state_dir.join("shared")).expect("mkdir shared");
-        let db_path = state_dir.join("shared/nonces.sqlite3");
-        {
-            let store = SqliteNonces::new(&db_path, 5_000);
-            assert!(store.consume("big-n1", 60_000, 1_000).expect("seed big-n1"));
-        }
-        // Extend the SQLite file past the 1 GiB lock-byte range (`0x4000_0000..0x4000_0200`) and
-        // write a sentinel after the lock-byte region so both sides of the boundary are hashed.
-        {
-            let mut f = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&db_path)
-                .expect("open db to extend");
-            f.set_len(SQLITE_WIN_LOCK_BYTE_END + 4096)
-                .expect("extend db past 1 GiB");
-            f.seek(std::io::SeekFrom::Start(SQLITE_WIN_LOCK_BYTE_END + 16))
-                .expect("seek past lock byte");
-            f.write_all(b"post-lock-byte-sentinel")
-                .expect("write sentinel");
-            f.sync_all().expect("sync extended db");
-        }
-
-        let freeze =
-            SqliteWriteFreeze::lock_under_state_dir(&state_dir, "shared", "nonces.sqlite3", 5_000)
-                .expect("freeze >1GiB nonces")
-                .expect("nonces exists");
-        freeze
-            .prepare_clean_close_for_verified_delete()
-            .expect("prepare clean close on >1GiB db");
-
-        // Prove SQLite's Windows VFS genuinely holds a mandatory LockFileEx lock at 0x4000_0000
-        // that denies a naive second-handle read (ERROR_LOCK_VIOLATION = 33).
-        {
-            let mut probe = std::fs::File::open(&db_path).expect("open probe handle");
-            probe
-                .seek(std::io::SeekFrom::Start(SQLITE_WIN_LOCK_BYTE_START))
-                .expect("seek to lock byte");
-            let mut byte = [0u8; 1];
-            let lock_err = probe
-                .read(&mut byte)
-                .expect_err("direct read at 0x4000_0000 MUST fail with ERROR_LOCK_VIOLATION");
-            assert_eq!(
-                lock_err.raw_os_error(),
-                Some(33),
-                "expected ERROR_LOCK_VIOLATION (33), got {lock_err:?}"
-            );
-        }
-
-        let snap = capture_windows_sqlite_snapshot(
-            &state_dir,
-            "shared/nonces.sqlite3",
-            freeze.verified_inode(),
-        )
-        .expect("capture_windows_sqlite_snapshot MUST succeed across 1 GiB lock-byte page");
-        drop(freeze);
-
-        safe_unlink_verified_windows_sqlite_file(&state_dir, &snap)
-            .expect("safe_unlink_verified_windows_sqlite_file MUST delete >1GiB DB cleanly");
-        assert!(!db_path.exists());
-    }
-}
+#[path = "fs_cleanup_windows_tests.rs"]
+mod windows_tests;
 
 #[cfg(test)]
 mod common_tests {
