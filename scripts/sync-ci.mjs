@@ -18,7 +18,7 @@ import { validateWorkflowYaml, workflowYamlProblems } from './ci/check-workflow-
 import { parseWorkflow } from './ci/parse-workflow.mjs';
 import { resolveWorkflowPaths, WORKFLOW_GRAPH } from './ci/workflow-graph.mjs';
 
-const UNFILTERED = new Set(['ci.yml', 'ci-ok.yml']);
+const UNFILTERED = new Set(['ci.yml', 'ci-ok.yml', 'author-gate.yml']);
 
 /**
  * Local suite extraction specification per path-filtered workflow.

@@ -351,7 +351,7 @@ describe("this repository's workflows", () => {
 		assert.ok(gatedOnes.length >= 18, `${gatedOnes.length} workflows have the queue job`);
 		assert.deepEqual(
 			queued.filter((file) => !gatedOnes.includes(file)),
-			['ci-ok.yml', 'ci.yml']
+			['author-gate.yml', 'ci-ok.yml', 'ci.yml']
 		);
 		// Every gated job is found: a parse that saw no jobs would pass everything.
 		for (const file of gatedOnes)
@@ -652,6 +652,37 @@ describe('what the contract cannot read, or reads two ways', () => {
 		}
 	});
 
+	it("runs ci-ok's author step from a base-only checkout in the author gate (#4230)", () => {
+		const workflows = readWorkflows(root);
+		const gate = workflows['author-gate.yml'];
+		const checkouts = gate.split('uses: actions/checkout@').slice(1);
+		// One checkout, of the base: the rule and its list never come from the change under test.
+		assert.equal(checkouts.length, 1, 'author-gate.yml checks out the base alone');
+		assert.match(
+			checkouts[0],
+			/ref: \$\{\{ github\.event\.pull_request\.base\.sha \|\| github\.event\.merge_group\.base_sha \}\}/
+		);
+		const sparse = /sparse-checkout: \|\n((?: {12}.*\n)+)/
+			.exec(checkouts[0])?.[1]
+			.split('\n')
+			.map((line) => line.trim())
+			.filter(Boolean);
+		assert.deepEqual(sparse, [
+			'scripts/check-pr-author.mjs',
+			'scripts/policy/trusted-authors.json',
+		]);
+		// The step is ci-ok's, word for word, so the two judge every change alike.
+		const step = (text) => {
+			const start = text.indexOf("      - name: Check the pull request's author");
+			assert.ok(start >= 0, 'the author step is present');
+			const end = text.indexOf('\n\n', start);
+			return text.slice(start, end < 0 ? undefined : end).trimEnd();
+		};
+		assert.equal(step(gate), step(workflows['ci-ok.yml']));
+		for (const event of ['pull_request', 'merge_group'])
+			assert.ok(readWorkflow(gate).triggers.has(event), `author-gate.yml runs on ${event}`);
+	});
+
 	it("checks out every workflow file for the verdict's list, whatever its extension", () => {
 		const verdict = readWorkflows(root)['ci-ok.yml'];
 		const checkouts = verdict.split('uses: actions/checkout@').slice(1);
@@ -818,9 +849,19 @@ describe('the merge-group contract, after the review of its last fix', () => {
 				)
 			),
 			[
-				'ci-ok.yml: job check of the verdict has a condition: "if: github.event_name == \'pull_request\'". The required check runs every step for a pull request and for its merge group',
+				'ci-ok.yml: job check of required check ci-ok.yml has a condition: "if: github.event_name == \'pull_request\'". The required check runs every step for a pull request and for its merge group',
 			]
 		);
+		// The author gate reads the event as the verdict does, and is held to the same rule (#4230).
+		const conditional = edit(
+			unfiltered,
+			'  check:\n    runs-on',
+			"  check:\n    if: github.event_name == 'pull_request'\n    runs-on"
+		);
+		assert.deepEqual(problems(reads, 'author-gate.yml'), []);
+		assert.deepEqual(problems(conditional, 'author-gate.yml'), [
+			'author-gate.yml: job check of required check author-gate.yml has a condition: "if: github.event_name == \'pull_request\'". The required check runs every step for a pull request and for its merge group',
+		]);
 		const [step] = verdict(
 			edit(
 				unfiltered,
@@ -830,7 +871,7 @@ describe('the merge-group contract, after the review of its last fix', () => {
 		);
 		assert.match(
 			step,
-			/job check of the verdict has a condition: "- if: github\.event_name != 'merge_group'"/
+			/job check of required check ci-ok\.yml has a condition: "- if: github\.event_name != 'merge_group'"/
 		);
 	});
 
@@ -905,7 +946,7 @@ describe('the verdict, held against a failure that passes', () => {
 		]) {
 			const found = verdict(edit(unfiltered, step, to));
 			assert.equal(found.length, 1, found.join('\n'));
-			assert.match(found[0], /job check of the verdict has a condition/);
+			assert.match(found[0], /job check of required check ci-ok\.yml has a condition/);
 			assert.match(found[0], named);
 		}
 		// The control: a step named for what it does, holding the words but not the keys.

@@ -62,7 +62,10 @@ pull request does not merge, an outside comment is not direction, and a fork's w
   `issue-labels.mjs check`/`dispatch` and the unnumbered `issue-check`; lane-host recovery that
   does not recheck acceptance; ingest that supersedes an older hand-off before the newer one's
   check; and the dated read's 100-event timeline depth.
-- **The author check from a workflow the change cannot edit** ([#4230](https://github.com/lushly-dev/afd/issues/4230)).
+- **The author check from a workflow the change cannot edit** ([#4230](https://github.com/lushly-dev/afd/issues/4230)):
+  `author-gate.yml` runs `ci-ok`'s author step, from the base commit, on every pull request and
+  merge group. It holds once the owner's organization ruleset requires it on `main` from `main`'s
+  copy, then a pull request that deletes the step from `ci-ok.yml` is checked to fail it.
 - **Tests for a cell's own breaking issue and a breaking issue from an outside account** ([#4457](https://github.com/lushly-dev/afd/issues/4457)).
 
 ## Before #4343's claim check holds in production

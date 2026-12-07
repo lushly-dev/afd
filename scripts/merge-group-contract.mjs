@@ -67,8 +67,12 @@ export const queueJob = (file) => `  queue:
 /** The reusable queue workflow file itself. */
 export const QUEUE_WORKFLOW = 'queue.yml';
 
-/** The verdict's own workflow, which reads the event to know which commits and runs to check. */
-const VERDICT = 'ci-ok.yml';
+/**
+ * The workflows that read the event to know which commits to check: the verdict, and the author
+ * gate, which an organization ruleset is to require from main's copy (#4230). Each runs every
+ * step for a pull request and for its merge group.
+ */
+const EVENT_READERS = new Set(['ci-ok.yml', 'author-gate.yml']);
 /** Pattern syntax GitHub reads in a path or branch filter that `filterPattern` does not. */
 const UNSUPPORTED = /[?+[\]{}\\]/;
 /** Comparisons that are false for a pull request and for its merge group alike. */
@@ -574,7 +578,7 @@ export function mergeGroupProblems(workflows) {
 
 		// Past the gate, a merge group is treated as a pull request is. A condition that names the
 		// event can run a job for the one and not the other while every rule above still holds.
-		if (file !== VERDICT) {
+		if (!EVENT_READERS.has(file)) {
 			const rest = text
 				.replace(jobs.get('queue')?.block ?? '\0', '')
 				.split('\n')
@@ -583,14 +587,14 @@ export function mergeGroupProblems(workflows) {
 			for (const line of rest.filter((candidate) => candidate.includes('merge_group')))
 				say(`names the merge_group event outside its queue job: "${line.trim()}"`);
 		}
-		// The verdict reads the event in its steps, to know which commits and runs to check, so the
-		// rule below cannot hold it. It is the required check: nothing in it may be conditional, or a
-		// merge group could pass it without the credit check or the wait having run.
-		if (file === VERDICT)
+		// The verdict and the author gate read the event in their steps, to know which commits and
+		// runs to check, so the rule below cannot hold them. Each is required: nothing in it may be
+		// conditional, or a merge group could pass it without its checks having run.
+		if (EVENT_READERS.has(file))
 			for (const [id, job] of jobs)
 				for (const line of job.block.split('\n').filter((each) => CONDITIONAL.test(each)))
 					say(
-						`job ${id} of the verdict has a condition: "${line.trim()}". The required check runs every step for a pull request and for its merge group`
+						`job ${id} of required check ${file} has a condition: "${line.trim()}". The required check runs every step for a pull request and for its merge group`
 					);
 		const doc = yamlCheck.valid ? yamlCheck.doc : null;
 		const jobsNode = doc ? resolveYamlNode(mapPair(doc.contents, 'jobs', doc)?.value, doc) : null;
@@ -604,9 +608,9 @@ export function mergeGroupProblems(workflows) {
 				jobStartLine: lineAtOffset(text, pair.key.range[0]),
 			};
 		};
-		const allowed = file === VERDICT ? {} : (PULL_REQUEST_ONLY[file] ?? {});
+		const allowed = EVENT_READERS.has(file) ? {} : (PULL_REQUEST_ONLY[file] ?? {});
 		for (const [id, job] of jobs) {
-			if (id === 'queue' || file === VERDICT) continue;
+			if (id === 'queue' || EVENT_READERS.has(file)) continue;
 			const apart = settingApart(job.block, jobAst(id));
 			const entry = allowed[id];
 			if (!entry)
