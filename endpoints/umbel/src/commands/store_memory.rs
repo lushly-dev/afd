@@ -79,37 +79,35 @@ pub(super) fn show(
 }
 
 /// D66's cross-check for memory changes: those older than a minute whose trace id the journal
-/// does not hold.
+/// does not hold. `None` when the space has no memory store yet, so there is nothing to compare;
+/// a backend that cannot list its memory change traces gets a `skip` line saying so (#4548).
 pub(super) fn journal_check(
     admin: &dyn StoreAdmin,
     journal: Result<&JournalTraceWindow, &str>,
     now: i64,
-) -> Check {
+) -> Option<Check> {
+    const ID: &str = "store.memory_journal";
+    const PAGE: u32 = 1000;
+    let unreadable =
+        |error: StoreError| Check::warn(ID, error.to_string(), "Run workspace-doctor.");
+    let mut page = match admin.memory_change_traces(0, PAGE) {
+        Ok(page) => page,
+        Err(StoreError::NotProvisioned) => return None,
+        Err(StoreError::Unsupported(message)) => {
+            return Some(Check::skip_with(
+                ID,
+                &message,
+                "Use a store backend that lists memory change traces to compare memory with the journal.",
+            ));
+        }
+        Err(error) => return Some(unreadable(error)),
+    };
     let journal = match journal {
         Ok(journal) => journal,
-        Err(message) => {
-            return Check::warn(
-                "store.memory_journal",
-                message.to_owned(),
-                "Run workspace-doctor.",
-            );
-        }
+        Err(message) => return Some(Check::warn(ID, message.to_owned(), "Run workspace-doctor.")),
     };
     let mut missing: Vec<String> = Vec::new();
-    let mut after = 0;
-    loop {
-        let page = match admin.memory_change_traces(after, 1000) {
-            Ok(page) => page,
-            Err(error) => {
-                return Check::warn(
-                    "store.memory_journal",
-                    error.to_string(),
-                    "Run workspace-doctor.",
-                );
-            }
-        };
-        let Some(last) = page.last() else { break };
-        after = last.rev;
+    while let Some(last) = page.last().map(|entry| entry.rev) {
         for entry in &page {
             let within_retention = journal
                 .retained_since_ms
@@ -123,18 +121,22 @@ pub(super) fn journal_check(
                 missing.push(trace.clone());
             }
         }
-        if page.len() < 1000 {
+        if page.len() < PAGE as usize {
             break;
         }
+        page = match admin.memory_change_traces(last, PAGE) {
+            Ok(page) => page,
+            Err(error) => return Some(unreadable(error)),
+        };
     }
-    if missing.is_empty() {
+    Some(if missing.is_empty() {
         Check::pass(
-            "store.memory_journal",
+            ID,
             "every memory change older than a minute has a journal entry",
         )
     } else {
         Check::warn(
-            "store.memory_journal",
+            ID,
             format!(
                 "{} memory change(s) older than a minute have no journal entry (trace ids: {})",
                 missing.len(),
@@ -147,5 +149,5 @@ pub(super) fn journal_check(
             ),
             "A crash between a memory write and its journal entry leaves this; nothing is lost but the audit line.",
         )
-    }
+    })
 }

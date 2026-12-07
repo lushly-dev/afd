@@ -16,6 +16,7 @@ pub(crate) mod read;
 pub(crate) mod recall;
 pub(crate) mod rotation;
 pub mod testkit_carry;
+pub(crate) mod traces;
 pub(crate) mod write;
 
 use std::path::Path;
