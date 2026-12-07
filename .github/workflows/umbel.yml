@@ -106,6 +106,7 @@ jobs:
       host: ${{ steps.host.outputs.run }}
       loamos: ${{ steps.loamos.outputs.run }}
       conformance: ${{ steps.conformance.outputs.run }}
+      embedonnx: ${{ steps.embedonnx.outputs.run }}
     env:
       AFD_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.merge_group.base_sha || github.event.before }}
       AFD_SCOPE: ${{ (github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'merge_group') && 'affected' || 'all' }}
@@ -127,6 +128,14 @@ jobs:
       # feature's scenarios and fixtures, so a change to any of them checks it.
       - id: loamos
         run: node scripts/affected.mjs gate --path endpoints/loam-os/ --path docs/features/active/loam-os/scenarios/ --path packages/cpp/cmake/AfdDependencies.cmake --path endpoints/umbel/ --except endpoints/umbel/docs/ --path packages/rust/ --path .cargo/config.toml --path .github/workflows/umbel.yml
+      # The `embed-onnx` job builds `umbel-embed` with its `onnx` feature, which no other job
+      # enables, and the host's `embed-onnx` code (src/meaning.rs) against it: so the crate, the
+      # one workspace crate it depends on (umbel-store), that host file and the `Pooling` its
+      # onnx-only match covers (src/workspace/records.rs), the workspace's manifest, lockfile,
+      # toolchain and clippy settings, and this workflow. A change elsewhere in the host that
+      # breaks only the `embed-onnx` build is found by the daily run, which always runs this job.
+      - id: embedonnx
+        run: node scripts/affected.mjs gate --path endpoints/umbel/embed/ --path endpoints/umbel/store/ --path endpoints/umbel/src/meaning.rs --path endpoints/umbel/src/workspace/records.rs --path endpoints/umbel/clippy.toml --path endpoints/umbel/Cargo.toml --path endpoints/umbel/Cargo.lock --path endpoints/umbel/rust-toolchain.toml --path .cargo/config.toml --path .github/workflows/umbel.yml
 
   check:
     name: Umbel (fmt, clippy, test)
@@ -546,6 +555,50 @@ jobs:
       - name: Test
         run: |
           cargo test --locked --no-fail-fast -p umbel-first-party --test it -- exit_hosted:: hosted_leaks:: hosted_not_request_path::
+
+  # `umbel-embed` with its `onnx` provider (#4097), which no other job builds: the workspace legs
+  # run default features and `umbel-first-party` only forwards `embed-onnx`. The provider links
+  # fastembed's ONNX Runtime, which on x86-64 needs AVX2; without it `OnnxEmbedder::from_bytes`
+  # refuses the model before the runtime starts (#4045, #4086), so the tests would pass without
+  # ever starting ONNX Runtime. The first step therefore fails the job on a CPU without AVX2
+  # instead of letting it pass that way.
+  #
+  # Cost: the build script of `ort-sys` downloads its prebuilt ONNX Runtime 1.31.0 (10.7 MB from
+  # cdn.pyke.io, 107 MB unpacked) on every run, and the job builds from cold, since it keeps no
+  # cargo cache: the repository's Actions caches were already past their 10 GB limit (10.86 GB on
+  # 2026-12-07), and another entry would evict one of main's. Cold at -j4 on the development
+  # machine the three cargo steps took 23, 62 and 20 seconds. The job runs only when the
+  # `embedonnx` gate above passes, not for every Umbel change.
+  embed-onnx:
+    name: Umbel embed (onnx)
+    needs: scope
+    if: needs.scope.outputs.embedonnx == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: endpoints/umbel
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The runner's CPU has AVX2
+        run: |
+          grep -m1 'model name' /proc/cpuinfo || true
+          if ! grep -qw avx2 /proc/cpuinfo; then
+            echo "::error::This runner's CPU has no AVX2, so the onnx provider refuses every model before ONNX Runtime starts and its tests would pass without running it. Run this job on an x86-64 runner with AVX2."
+            exit 1
+          fi
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+      - name: Clippy (umbel-embed, onnx)
+        run: cargo clippy --locked -p umbel-embed --features onnx --all-targets -- -D warnings
+      # The host's embed-onnx code, without the default features so the job builds no wasmtime,
+      # SQLite or tantivy.
+      - name: Clippy (host library, embed-onnx)
+        run: cargo clippy --locked -p umbel --lib --no-default-features --features embed-onnx -- -D warnings
+      - name: Test (umbel-embed, onnx)
+        run: cargo test --locked --no-fail-fast -p umbel-embed --features onnx
 
   # Phase 6 backends (D147): throwaway local PostgreSQL clusters and SoftHSM tokens, started from
   # the installed system binaries with no container, external service or credential. Runs against

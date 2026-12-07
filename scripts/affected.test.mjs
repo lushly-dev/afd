@@ -35,6 +35,7 @@ import {
 	suiteRemoteOnly,
 	workflowTrigger,
 } from './affected.mjs';
+import { parseWorkflow } from './ci/parse-workflow.mjs';
 import { execTool } from './release/exec-tool.mjs';
 import { releaseTestFiles, selectToolingTests, testFiles } from './run-tooling-tests.mjs';
 
@@ -1229,6 +1230,85 @@ test('stepExecution launches Windows bash steps directly via resolved non-WSL ba
 			}),
 		/Refusing to pass/
 	);
+});
+
+test("umbel.yml's embedonnx gate plans the onnx steps for umbel-embed and the host's embed-onnx code only", () => {
+	const repoRoot = dirname(import.meta.dirname);
+	const suite = SUITES.find((entry) => entry.workflow === 'umbel.yml');
+	const trigger = readSuiteTrigger(repoRoot, suite);
+	const onnx = (file) => {
+		const scope = resolveScope({ root: repoRoot, files: [file], git: () => '' });
+		if (!workflowTrigger(scope, trigger).run) return [];
+		return planSuites(scope, { root: repoRoot, suites: [suite] })
+			.filter((entry) => entry.step.gate === 'embedonnx')
+			.map((entry) => entry.step.run);
+	};
+	const steps = onnx('endpoints/umbel/embed/src/onnx.rs');
+	assert.deepEqual(steps, [
+		'cargo clippy --locked -p umbel-embed --features onnx --all-targets -- -D warnings',
+		'cargo clippy --locked -p umbel --lib --no-default-features --features embed-onnx -- -D warnings',
+		'cargo test --locked --no-fail-fast -p umbel-embed --features onnx',
+	]);
+	for (const file of [
+		'endpoints/umbel/embed/tests/providers.rs',
+		'endpoints/umbel/embed/Cargo.toml',
+		'endpoints/umbel/store/src/lib.rs',
+		'endpoints/umbel/src/meaning.rs',
+		'endpoints/umbel/src/workspace/records.rs',
+		'endpoints/umbel/clippy.toml',
+		'endpoints/umbel/Cargo.lock',
+		'endpoints/umbel/Cargo.toml',
+		'endpoints/umbel/rust-toolchain.toml',
+		'.cargo/config.toml',
+		'.github/workflows/umbel.yml',
+	])
+		assert.deepEqual(onnx(file), steps, file);
+	// Other Umbel changes run the host's jobs but not this one.
+	for (const file of [
+		'endpoints/umbel/src/lib.rs',
+		'endpoints/umbel/plugins/knowledge/src/lib.rs',
+		'endpoints/umbel/store-embedded/src/lib.rs',
+		'endpoints/umbel/docs/STATUS.md',
+		'packages/rust/src/lib.rs',
+	])
+		assert.deepEqual(onnx(file), [], file);
+});
+
+test("umbel.yml's embed-onnx job fails on a CPU without AVX2 instead of passing without ONNX Runtime", (t) => {
+	const repoRoot = dirname(import.meta.dirname);
+	const workflow = parseWorkflow(
+		readFileSync(join(repoRoot, '.github/workflows/umbel.yml'), 'utf8')
+	);
+	const steps = workflow.jobs['embed-onnx'].steps;
+	const guard = steps.findIndex((step) => step.name === "The runner's CPU has AVX2");
+	assert.ok(guard >= 0, 'the embed-onnx job has its AVX2 step');
+	// It runs before anything is built or tested.
+	assert.ok(steps.slice(0, guard).every((step) => !step.run?.includes('cargo')));
+	assert.ok(steps.slice(guard + 1).some((step) => step.run?.includes('cargo test')));
+	const dir = mkdtempSync(join(tmpdir(), 'afd-avx2-'));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const run = (flags) => {
+		const cpuinfo = join(dir, 'cpuinfo');
+		writeFileSync(cpuinfo, `model name\t: Test CPU\nflags\t\t: ${flags}\n`);
+		const script = steps[guard].run.replaceAll(
+			'/proc/cpuinfo',
+			`'${cpuinfo.replaceAll('\\', '/')}'`
+		);
+		return spawnSync('bash', ['-e', '-c', script], { encoding: 'utf8' });
+	};
+	for (const flags of ['fpu sse4_2 avx', 'fpu avx avx512f avx_vnni', '']) {
+		const result = run(flags);
+		assert.equal(result.status, 1, `${flags}: ${result.stdout}${result.stderr}`);
+		// It read the fixture: a missing file would refuse too, for the wrong reason.
+		assert.match(result.stdout, /Test CPU/);
+		assert.match(result.stdout, /::error::.*no AVX2/);
+	}
+	for (const flags of ['fpu avx avx2 fma', 'avx2']) {
+		const result = run(flags);
+		assert.equal(result.status, 0, `${flags}: ${result.stdout}${result.stderr}`);
+		assert.match(result.stdout, /Test CPU/);
+		assert.doesNotMatch(result.stdout, /::error::/);
+	}
 });
 
 test("specimen.yml's patterns gate opens for what the scenarios' two servers are built from", () => {
