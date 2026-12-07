@@ -24,6 +24,7 @@ from botcore.commands.gate_outcome.evidence_read import (
     read_evidence,
     under,
 )
+from botcore.commands.gate_outcome.pairs import held_since, held_unpaired
 from botcore.commands.gate_outcome.pairs_diff import (
     PAIR_LABELS,
     git_branch_trees,
@@ -681,7 +682,12 @@ def build_pair_report(  # noqa: C901, PLR0912, PLR0913, PLR0915 - windowed pair 
         report.warnings.extend(review_index.warnings)
 
     in_scope: list[tuple[datetime, dict]] = []
+    # held from the window the collections read, not the report's: a run before it is never read
+    since = held_since(record)
+    held = held_unpaired(record, since) if since is not None else set()
     for pair in dedupe_pairs(record.pairs).values():
+        if pair["id"] in held:
+            continue  # a later run may still end it (#4527)
         failed_at = parse_time(pair["failed_at"])
         if failed_at is None or not window.since <= failed_at < window.until:
             continue

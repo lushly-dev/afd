@@ -94,6 +94,8 @@ __all__ = [
     "extract_ci_failing_tests",
     "extract_runner_image_digest",
     "extract_tested_base",
+    "held_since",
+    "held_unpaired",
     "is_kept_test_name",
     "pair_id",
     "pair_rank",
@@ -755,6 +757,58 @@ def _later_unread(
     return any(item > after for item in unread.get(key, ()))
 
 
+def held_since(record: Record) -> datetime | None:
+    """The latest start of the CI window a machine's last collection read (`state["ci"]
+    ["start"]`), among machines whose last one read GitHub. A run created before it may never
+    be read again (a machine may stop collecting), so it holds no pair in a report or a replay:
+    at worst a pair another machine's wider window will still pair counts until then, as it
+    did before #4527. While some machine still collects, the start moves on and every hold
+    ends; if all stop, holds stay until one collects again. None when no collection wrote
+    one: nothing is held."""
+    starts = [
+        moment
+        for state in record.states.values()
+        if isinstance(ci := state.get("ci"), dict)
+        and ci.get("status") != "absent"
+        and (moment := parse_time(ci.get("start"))) is not None
+    ]
+    return max(starts) if starts else None
+
+
+def held_unpaired(record: Record, window_start: datetime | None) -> set[str]:
+    """The ids of CI `superseded` and `unresolved` pair lines a later run of their workflow on
+    their pull request may still end: one created in the window whose jobs are not on record
+    (`_unread_runs`). A line written before that run was listed stays, since no line withdraws
+    a pair, so the collection's counts and the report leave it out until the run is read and
+    the pair is made again (#4527), as a failure with no line is held (#4471)."""
+    unread = _unread_runs(record, window_start)
+    if not unread:
+        return set()
+    run_pr: dict[int, int] = {
+        run["run"]: run["pr"] for run in record.runs.values() if run.get("pr") is not None
+    }
+    held: set[str] = set()
+    for ident, line in record.pairs.items():
+        if line.get("source") != "ci" or line.get("label") not in ("superseded", "unresolved"):
+            continue
+        failed_at = parse_time(line.get("failed_at"))
+        try:
+            run = int(line["failed_run"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        pr = line.get("pr") if line.get("pr") is not None else run_pr.get(run)
+        workflow, where = line.get("workflow"), line.get("where")
+        if failed_at is None or pr is None or not isinstance(workflow, str):
+            continue
+        if not isinstance(where, str):
+            continue
+        after = (failed_at, run, line.get("failed_attempt") or 0)
+        key = (_wf_file(workflow), where, pr)
+        if any(item > after for item in unread.get(key, ())):
+            held.add(ident)
+    return held
+
+
 def _group_days(items: list[_Obs]) -> set[str]:
     days: set[str] = set()
     for obs in items:
@@ -1089,8 +1143,9 @@ def collect_pairs(  # noqa: C901 - pair collection orchestration
     pairs_count = 0
     unresolved_count = 0
     superseded_count = 0
+    held = held_unpaired(collection.record, collection.start) if "ci" in want_sources else set()
     for line in dedupe_pairs(collection.record.pairs).values():
-        if line["source"] not in want_sources:
+        if line["source"] not in want_sources or line["id"] in held:
             continue
         failed_at = parse_time(line["failed_at"])
         if failed_at is None or not (collection.start <= failed_at <= collection.now):

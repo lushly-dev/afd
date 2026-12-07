@@ -1277,6 +1277,11 @@ def _collect(  # noqa: PLR0913, C901, PLR0912, PLR0915 - one collection, start t
         if "ci" in sources and found.get("ci", {}).get("status") != "absent"
         else None
     )
+    if isinstance(state.get("ci"), dict) and found.get("ci", {}).get("status") not in (
+        None,
+        "absent",
+    ):
+        state["ci"]["start"] = _iso(start)  # what a report holds a pair by (#4527)
     state["collected_at"] = stamp(record_now())
     save_state(folder, state)
     data = {

@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from botcore.commands.gate_outcome import github, pairs, record
-from tests.test_gate_outcome import NOW, REPO, Bench, collect_cmd, day, ok, sha
+from tests.test_gate_outcome import NOW, REPO, Bench, collect_cmd, day, ok, report_cmd, sha
 from tests.test_gate_outcome_pairs import _add_pr_run, _init_repo, _load
 from tests.test_gate_outcome_pairs_regressions import _runner_header
 
@@ -117,6 +117,116 @@ def test_a_failure_is_not_superseded_while_a_later_run_on_its_pull_request_is_un
     (pair,) = _load(bench).pairs.values()
     assert pair["label"] != "superseded"
     assert pair["passed_run"] == later
+
+
+def _in_report(label: str = "superseded", days: int = 7) -> int:
+    rows = ok(report_cmd(days=days, by="check", where="pull_request"))["rows"]
+    return sum(row.get("labels", {}).get(label, 0) for row in rows)
+
+
+def _superseded_in_report() -> int:
+    return _in_report()
+
+
+def _list_unread_later_run(bench: Bench, pr: int, head: str, base: str) -> int:
+    """Two hours on, a run of the same workflow on `pr` is listed, and GitHub will not give its
+    jobs."""
+    bench.monkeypatch.setattr(record, "now", lambda: NOW + timedelta(hours=2))
+    later = _add_pr_run(
+        bench, pr=pr, head_sha=head, base_sha=base, conclusion="success",
+        created=NOW + timedelta(hours=1),
+    )  # fmt: skip
+    bench.github.fail[f"repos/{REPO}/actions/runs/{later}/attempts/1/jobs"] = github.Answer(
+        502, None, "Bad Gateway (HTTP 502)"
+    )
+    return later
+
+
+def test_a_superseded_pair_written_before_its_later_run_was_listed_is_held_while_it_is_unread(
+    bench: Bench,
+) -> None:
+    """#4527: the failure was written `superseded` on a closed pull request, then a later run of
+    its workflow on that pull request was listed with its jobs unread. Nothing withdraws the
+    pair line, so the report and the collection's counts leave it out until that run is read."""
+    _init_repo(bench)
+    tip = sha(4527)
+    _add_pr_run(
+        bench, pr=527, head_sha=sha(45271), base_sha=tip, conclusion="failure", created=day(3)
+    )
+    bench.github.pulls[527] = {"number": 527, "state": "closed"}
+    first = ok(collect_cmd(since_days=7))
+    assert first["superseded"] == 1
+    assert _superseded_in_report() == 1
+
+    _list_unread_later_run(bench, 527, sha(45272), tip)
+    held = ok(collect_cmd(since_days=7))
+    (line,) = _load(bench).pairs.values()
+    assert line["label"] == "superseded"  # the line stays; it is not counted as one
+    assert held["superseded"] == 0
+    assert _superseded_in_report() == 0
+
+    # once its jobs are read, the failure pairs with its pass
+    bench.github.fail.clear()
+    read = ok(collect_cmd(since_days=7))
+    assert read["superseded"] == 0
+    assert read["pairs"] == 1
+    assert _superseded_in_report() == 0
+
+
+def test_a_held_pair_counts_again_once_its_unread_later_run_leaves_every_collections_window(
+    bench: Bench,
+) -> None:
+    """The report holds a pair by the window the collections read, never its own: a later run
+    no collection will read again holds nothing, however wide the report's window (#4527)."""
+    _init_repo(bench)
+    tip = sha(4528)
+    _add_pr_run(
+        bench, pr=528, head_sha=sha(45281), base_sha=tip, conclusion="failure", created=day(3)
+    )
+    bench.github.pulls[528] = {"number": 528, "state": "closed"}
+    ok(collect_cmd(since_days=7))
+    _list_unread_later_run(bench, 528, sha(45282), tip)
+    ok(collect_cmd(since_days=7))
+    assert _in_report(days=30) == 0  # held while a collection may still read the run
+
+    # ten days on, the run is outside every collection's window, never read
+    bench.monkeypatch.setattr(record, "now", lambda: NOW + timedelta(days=10))
+    ok(collect_cmd(since_days=7))
+    assert _in_report(days=30) == 1
+
+
+def test_an_unresolved_pair_is_held_while_a_later_run_on_its_pull_request_is_unread(
+    bench: Bench,
+) -> None:
+    _init_repo(bench)
+    tip = sha(4529)
+    _add_pr_run(
+        bench, pr=529, head_sha=sha(45291), base_sha=tip, conclusion="failure", created=day(16)
+    )
+    bench.github.pulls[529] = {"number": 529, "state": "open"}
+    first = ok(collect_cmd(since_days=30))
+    assert first["unresolved"] == 1
+    assert _in_report("unresolved", days=30) == 1
+
+    _list_unread_later_run(bench, 529, sha(45292), tip)
+    held = ok(collect_cmd(since_days=30))
+    assert held["unresolved"] == 0
+    assert _in_report("unresolved", days=30) == 0
+
+
+def test_pairs_are_held_by_the_latest_window_a_machine_that_read_github_collected() -> None:
+    """A machine that stopped collecting, or a wide window long ago, never holds a pair for
+    good: the latest start counts, and a machine whose GitHub was absent counts for none."""
+    rec = record.Record()
+    rec.states = {
+        "retired": {"ci": {"status": "read", "start": "2026-09-01T00:00:00Z"}},
+        "active": {"ci": {"status": "read", "start": "2026-11-30T00:00:00Z"}},
+        "signed-out": {"ci": {"status": "absent", "start": "2026-12-05T00:00:00Z"}},
+        "old": {"ci": {"status": "partly"}},  # before ci.start was kept
+    }
+    assert pairs.held_since(rec) == record.parse_time("2026-11-30T00:00:00Z")
+    rec.states = {"old": {"ci": {"status": "read"}}}
+    assert pairs.held_since(rec) is None
 
 
 # ── #4472: failed jobs' logs ──────────────────────────────────────────────
