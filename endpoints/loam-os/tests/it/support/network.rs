@@ -32,11 +32,16 @@ pub(crate) type Relay = Arc<Mutex<Option<MachineEnd>>>;
 
 /// Start a relay: the host's ends, which have had its hello, and the machine's.
 pub(crate) fn open() -> Result<(RelayIo, Relay), RuntimeError> {
+    open_at(RELAY_PORT)
+}
+
+/// [`open`], the relay saying it listens on `port`.
+pub(crate) fn open_at(port: u16) -> Result<(RelayIo, Relay), RuntimeError> {
     let fail = |error: io::Error| RuntimeError::new(error.to_string());
     let (from_machine, mut to_host) = io::pipe().map_err(fail)?;
     let (from_host, to_machine) = io::pipe().map_err(fail)?;
     to_host
-        .write_all(&encode(frame::HELLO, 0, RELAY_PORT.to_string().as_bytes()))
+        .write_all(&encode(frame::HELLO, 0, port.to_string().as_bytes()))
         .map_err(fail)?;
     let relay: Relay = Arc::new(Mutex::new(Some(MachineEnd {
         to_host,

@@ -49,7 +49,12 @@ Three things, in the container file's last section, owned by root:
   ([#3262](https://github.com/lushly-dev/afd/issues/3262)). On Docker the host starts each step
   through it as root; it runs the step as the machine's user and keeps the step's exit code where
   the step cannot write, so a host that restarted can settle a run from it. The host uses it, and
-  gives the machine the `SETUID` and `SETGID` it needs, only for an image with the label. The [unit's README](../README.md#restart-and-a-journal-that-is-down) says
+  gives the machine the `SETUID` and `SETGID` it needs, only for an image with the label. It also
+  keeps each step's output in `/var/lib/loam-os/steps` (root's, mode 0700), and with the label
+  `dev.lushly.loam-os.step-wait="1"` the host may ask it whether a step a restart left running is
+  still alive and follow that step to its end
+  ([#4464](https://github.com/lushly-dev/afd/issues/4464)); for that the relay can also listen on
+  the port its first argument names. The [unit's README](../README.md#restart-and-a-journal-that-is-down) says
   how, and the build checks its syntax with the image's Node.
 - **The C++ build's dependencies**, the two files `packages/cpp/cmake/AfdDependencies.cmake` pins
   (`json.tar.xz` and `doctest.h`), in `/opt/afd-dependencies` with `AFD_DEPENDENCY_CACHE` pointing

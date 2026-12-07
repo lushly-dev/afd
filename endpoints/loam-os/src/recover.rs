@@ -14,9 +14,12 @@
 //! and volumes that carry its dispatch id ([`crate::runtime::MADE_BY_LABEL`]), which are removed; a `run-start`
 //! with no run started nothing.
 //!
-//! A step still running when the host restarted is not taken up again: neither Docker nor Podman
-//! keeps a way to wait for an `exec` another process started, so the rebuild stops what the run
-//! left running and the run is lost unless the runtime kept its codes.
+//! A step still running when the host restarted is taken up again where the machine can follow it
+//! (#4464): its codes kept every step before it as 0 and the step wrapper says it still runs
+//! ([`Runtime::step_running`]), so the run stays `running`, its machine `busy`, and it is handed
+//! back to the supervisor, which follows that step and runs the rest. Elsewhere neither Docker nor
+//! Podman keeps a way to wait for an `exec` another process started, so the rebuild stops what the
+//! run left running and the run is lost unless the runtime kept its codes.
 //!
 //! [The record]: ../../docs/features/active/loam-os/loam-os.proposal.md#the-record
 
@@ -34,7 +37,8 @@ use crate::machines::{iso, now_ms, parse, records_unreadable, records_unwritable
 use crate::records::{MachineRecord, MachineState, Records, RunRecord, RunState};
 use crate::runtime::Owner;
 use crate::runtime::{MachineDisk, Runtime, RuntimeError, SHARED_MOUNT, cache_volume_name};
-use crate::supervisor::{SUPERVISOR, Supervision};
+use crate::source::Source;
+use crate::supervisor::{Dirs, Job, Resume, SUPERVISOR, Supervision};
 
 /// A run's `reason` when the host's start found it in flight and the runtime kept no end of it.
 pub const LOST_AT_START: &str = "host-restarted";
@@ -95,6 +99,19 @@ pub(crate) struct Recover<'a> {
     pub(crate) disk: &'a DiskGauge,
     /// The workspace's id: the rebuild reads, stops and removes only what carries it.
     pub(crate) host: &'a str,
+    /// What a run whose step still runs is handed back to the supervisor with; `None` for a host
+    /// built with no state, whose runs are settled as before (#4464).
+    pub(crate) resume: Option<Resuming<'a>>,
+}
+
+/// What the rebuild hands a run whose step still runs back to the supervisor with (#4464): what
+/// `run-start` gives a run's job.
+pub(crate) struct Resuming<'a> {
+    pub(crate) records: Arc<dyn Records>,
+    pub(crate) source: Arc<dyn Source>,
+    pub(crate) dirs: Dirs,
+    /// The host's shared lifecycle lock ([`Job::lifecycle`]).
+    pub(crate) lifecycle: &'a Arc<Mutex<()>>,
 }
 
 /// Whether the records hold something a rebuild must account for, given the runs this host's
@@ -330,6 +347,78 @@ impl Recover<'_> {
         Ok(Verdict::Kept(kept.0, kept.1))
     }
 
+    /// Hand the run in flight `run` back to the supervisor when one of its steps still runs in
+    /// its machine's container `container` (#4464): `kept` holds a 0 for every step before it and
+    /// nothing for it, the step wrapper says it still runs, and nothing holds the run or its
+    /// machine for a stop. `Ok(false)` when it is to be settled as before. Only a run an earlier
+    /// host process left: one this supervisor let go has a reason of its own.
+    fn taken_up(
+        &self,
+        resuming: &Resuming<'_>,
+        supervision: &Supervision,
+        run: &RunRecord,
+        machine: &MachineRecord,
+        container: &str,
+        kept: &BTreeMap<String, i32>,
+    ) -> Result<Option<String>, RuntimeError> {
+        if machine.state != MachineState::Busy
+            || machine.stop_pending
+            || machine
+                .last_run
+                .as_deref()
+                .is_some_and(|last| last != run.id)
+            || run.stop_unconfirmed == Some(true)
+            || run.stop.is_some()
+            || supervision.deferred_reason(&run.id).is_some()
+            || supervision.deferred_stop(&run.id).is_some()
+        {
+            return Ok(None);
+        }
+        let Some(index) = run
+            .steps
+            .iter()
+            .position(|step| !kept.contains_key(&step.label))
+        else {
+            return Ok(None);
+        };
+        if run.steps[..index]
+            .iter()
+            .any(|step| kept.get(&step.label) != Some(&0))
+        {
+            return Ok(None);
+        }
+        let label = run.steps[index].label.clone();
+        let seen = std::time::Instant::now();
+        let running = match self.runtime.step_running(container, &run.id, &label) {
+            Ok(Some(running)) => running,
+            Ok(None) => return Ok(None),
+            Err(error) if error.is_missing() => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let Some(spec) = crate::machines::container_spec(self.config, machine, self.host) else {
+            return Ok(None);
+        };
+        let job = Job {
+            run: run.clone(),
+            machine: machine.clone(),
+            config: self.config.clone(),
+            runtime: Arc::clone(self.runtime),
+            source: Arc::clone(&resuming.source),
+            records: Arc::clone(&resuming.records),
+            dirs: resuming.dirs.clone(),
+            replace_work: false,
+            spec,
+            lifecycle: Arc::clone(resuming.lifecycle),
+            resume: Some(Resume {
+                index,
+                running,
+                kept: kept.clone(),
+                seen,
+            }),
+        };
+        Ok(supervision.submit(job).then_some(label))
+    }
+
     /// `host-recover`.
     #[allow(clippy::too_many_lines)]
     pub(crate) fn recover(&self, input: Value, cx: &Cx) -> Outcome {
@@ -401,6 +490,9 @@ impl Recover<'_> {
         let mut settled = Vec::new();
         // The containers this rebuild has stopped already: one stop of each.
         let mut confirmed: BTreeSet<String> = BTreeSet::new();
+        // The runs handed back to the supervisor, with the step each is in (#4464).
+        let mut resumed: Vec<Value> = Vec::new();
+        let mut resumed_machines: BTreeSet<String> = BTreeSet::new();
 
         for run in runs.iter().filter(|run| run.state == RunState::Running) {
             if held.contains(&run.id) {
@@ -418,13 +510,17 @@ impl Recover<'_> {
                 continue;
             }
             let here = container.as_deref().filter(|name| present.contains(name));
-            let kept = match here {
+            let read_kept = || match here {
                 Some(name) => match self.runtime.kept_exits(name, &run.id) {
-                    Ok(kept) => kept,
-                    Err(error) if error.is_missing() => BTreeMap::new(),
-                    Err(error) => return unavailable(self.runtime.as_ref(), &error),
+                    Ok(kept) => Ok(kept),
+                    Err(error) if error.is_missing() => Ok(BTreeMap::new()),
+                    Err(error) => Err(error),
                 },
-                None => BTreeMap::new(),
+                None => Ok(BTreeMap::new()),
+            };
+            let mut kept = match read_kept() {
+                Ok(kept) => kept,
+                Err(error) => return unavailable(self.runtime.as_ref(), &error),
             };
             let mut ended = run.clone();
             // How the host saw it end, kept on its machine in the write before the run's own:
@@ -433,6 +529,26 @@ impl Recover<'_> {
                 .get(&run.machine)
                 .and_then(|machine| machine.settling.clone())
                 .filter(|settling| settling.run == run.id);
+            // A step that still runs is followed, not stopped: the run stays as it is.
+            if seen.is_none()
+                && let (Some(name), Some(machine), Some(resuming)) =
+                    (here, machines.get(&run.machine), self.resume.as_ref())
+            {
+                match self.taken_up(resuming, supervision, run, machine, name, &kept) {
+                    Ok(Some(step)) => {
+                        resumed.push(json!({ "id": run.id, "machine": run.machine, "step": step }));
+                        resumed_machines.insert(run.machine.clone());
+                        continue;
+                    }
+                    // A step that ended since its codes were read kept its code just now: read
+                    // them again, so the run is settled from it rather than lost.
+                    Ok(None) => match read_kept() {
+                        Ok(again) => kept = again,
+                        Err(error) => return unavailable(self.runtime.as_ref(), &error),
+                    },
+                    Err(error) => return unavailable(self.runtime.as_ref(), &error),
+                }
+            }
             let verdict = match (from_kept(run, &kept), here, machines.get(&run.machine)) {
                 _ if seen.is_some() => Verdict::Seen,
                 (Some(codes), Some(name), Some(machine)) => {
@@ -593,6 +709,7 @@ impl Recover<'_> {
             .iter()
             .filter(|run| run.state == RunState::Running && held.contains(&run.id))
             .map(|run| run.machine.as_str())
+            .chain(resumed_machines.iter().map(String::as_str))
             .collect();
         for machine in machines.values_mut() {
             if !machine.state.is_active() {
@@ -801,7 +918,10 @@ impl Recover<'_> {
         if !removed.is_empty() {
             self.disk.invalidate();
         }
-        let changed = !settled.is_empty() || !changed_machines.is_empty() || !removed.is_empty();
+        let changed = !settled.is_empty()
+            || !changed_machines.is_empty()
+            || !removed.is_empty()
+            || !resumed.is_empty();
         if at_start && changed {
             // What a crashed create left was there to remove: the host did restart over it.
             supervision.set_restarted(iso(now));
@@ -819,6 +939,7 @@ impl Recover<'_> {
                 }
                 value
             }).collect::<Vec<_>>(),
+            "resumed": resumed,
             "machines": changed_machines.iter().filter_map(|id| machines.get(id)).map(|machine| json!({
                 "id": machine.id,
                 "state": machine.state,

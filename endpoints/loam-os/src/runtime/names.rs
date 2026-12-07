@@ -40,6 +40,12 @@ pub const MADE_BY_LABEL: &str = "dev.lushly.loam-os.made-by";
 /// it kept, only in a container that does.
 pub const STEP_EXITS_LABEL: &str = "dev.lushly.loam-os.step-exits";
 
+/// The label the session image carries when its step wrapper also keeps each step's output and
+/// can say whether a step still runs and follow it ([`super::STEP`]'s `--alive` and `--wait`,
+/// #4464): the host takes up a step a restart left running only in a container that carries it as
+/// well as [`STEP_EXITS_LABEL`].
+pub const STEP_WAIT_LABEL: &str = "dev.lushly.loam-os.step-wait";
+
 /// A machine's mounts, in the order the host makes them: the checkout, build output kept while
 /// the machine lives, and package caches (the proposal's [A machine]).
 ///
