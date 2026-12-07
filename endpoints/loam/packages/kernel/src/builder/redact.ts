@@ -109,7 +109,8 @@ export function redactBuilderResultData(
 	data: Record<string, unknown> | undefined
 ): Record<string, unknown> | undefined {
 	if (!data) return data;
-	if (command === 'app-draft-read') return redactDraftReadData(data);
+	// Step 10: an export's files are journaled as their digests, as a draft read's are (D215).
+	if (command === 'app-draft-read' || command === 'app-export') return redactDraftReadData(data);
 	// D215: a version's manifest is journaled as its digest, as a read's file content is (step 8).
 	if (command === 'app-version-list' && Array.isArray(data.versions))
 		return { ...data, versions: data.versions.map(redactVersion) };
@@ -139,13 +140,19 @@ function redactVersion(version: unknown): unknown {
  * never truncates the entry into `unreplayable: true`.
  */
 export function redactBuilderRecord(record: JournalRecord): JournalRecord {
-	if (record.command === 'app-draft-write' && record.context?.oversized === true) {
-		const artifact = (record.input as { artifact?: unknown } | null)?.artifact;
+	if (record.context?.oversized !== true) return record;
+	const input = record.input as { artifact?: unknown } | null;
+	if (record.command === 'app-draft-write') {
+		const artifact = input?.artifact;
 		return {
 			...record,
 			input: typeof artifact === 'string' && artifact.length <= 128 ? { artifact } : {},
 		};
 	}
+	// Step 10: an oversized import or import part keeps nothing of its input, as a replay matches it (its
+	// `oversizedInput`, which keeps a document's or an artifact's id, and neither names one).
+	if (record.command === 'app-import' || record.command === 'app-import-chunk')
+		return { ...record, input: {} };
 	return record;
 }
 
@@ -155,6 +162,8 @@ export function redactBuilderRecord(record: JournalRecord): JournalRecord {
  * - `app-artifact-get`: the artifact whose metadata (title, report) was read
  * - `app-artifact-list`: every artifact listed (titles)
  * - `app-check` (step 5): the artifact checked, whose report quotes its manifest and files
+ * - `app-export` (step 10): the artifact whose files it returns
+ * - `app-import` and `app-import-finish` (step 10): the artifact made, whose title the package gave
  */
 export function artifactTaintSources(
 	command: string,
@@ -166,11 +175,20 @@ export function artifactTaintSources(
 	if (typeof data !== 'object' || data === null || Array.isArray(data)) return [];
 	const record = data as Record<string, unknown>;
 	// A worker's console is the author's text (3.3): every entry the log answers is content from the artifact.
-	if (command === 'app-draft-read' || command === 'app-check' || command === 'app-draft-log-list') {
+	if (
+		command === 'app-draft-read' ||
+		command === 'app-check' ||
+		command === 'app-draft-log-list' ||
+		command === 'app-export'
+	) {
 		const id = (input as { artifact?: unknown } | null)?.artifact;
 		return typeof id === 'string' && id.length > 0 ? [`artifact:${id}`] : [];
 	}
-	if (command === 'app-artifact-get') {
+	if (
+		command === 'app-artifact-get' ||
+		command === 'app-import' ||
+		command === 'app-import-finish'
+	) {
 		const artifact = record.artifact as { id?: unknown } | null | undefined;
 		return typeof artifact?.id === 'string' && artifact.id.length > 0
 			? [`artifact:${artifact.id}`]

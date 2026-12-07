@@ -302,6 +302,8 @@ export async function purgePersonStore(
 		OUTCOME_LABELS_TABLE,
 		APPROVAL_HEALTH_TABLE,
 		PAGEHIDE_SAVE_TABLE,
+		// D220 with D215: a person's unfinished app imports (`app_artifact_import`).
+		'app_artifact_import',
 	]) {
 		const rows = await listTable<{ id: string; person?: string }>(store, table);
 		for (const row of rows) {
