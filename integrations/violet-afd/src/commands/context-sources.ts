@@ -27,7 +27,8 @@ export function contextMillis(context: Pick<CommandContext, 'now'>): number {
  * same source gives the same ids, otherwise from `nanoid`.
  */
 export function contextId(context: Pick<CommandContext, 'random'>, length = ID_LENGTH): string {
-	const random = context.random;
+	// Bound, so a host class's random method keeps its receiver and private fields (#4459)
+	const random = context.random?.bind(context);
 	if (!random) return nanoid(length);
 	let id = '';
 	for (let i = 0; i < length; i++) {

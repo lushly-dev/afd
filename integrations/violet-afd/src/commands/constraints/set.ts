@@ -12,7 +12,7 @@ import { analysisFailure, collectRefs, coreScope, resolveBoundScope } from '../n
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
-/** The constraint-list checks violet-import-tree and violet-export-tree share; the work is violet-core's */
+/** The constraint-list checks, kept on this module's exports; the work is violet-core's */
 export { findDuplicateConstraintIds, validateConstraintSemantics };
 
 // =============================================================================

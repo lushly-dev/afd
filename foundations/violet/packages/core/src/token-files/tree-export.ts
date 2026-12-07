@@ -13,7 +13,6 @@ import {
 	assertInBoundSubtree,
 	boundRootOrInput,
 	isVisibleSource,
-	sanitizeResolutionError,
 } from '../analysis/scope.js';
 import { selectSubtree } from '../analysis/subtree.js';
 import {
@@ -21,11 +20,7 @@ import {
 	validateConstraintSemantics,
 } from '../constraint-mutations.js';
 import { type CssValueMetadata, checkCssTokenValue } from '../css/token-value.js';
-import {
-	InheritanceResolutionError,
-	resolveAncestorTokenMap,
-	resolveNodeTokenMap,
-} from '../engine/resolver.js';
+import { resolveAncestorTokenMap, resolveNodeTokenMap } from '../engine/resolver.js';
 import { TokenDomainError } from '../tokens.js';
 import { type Constraint, ConstraintSchema } from '../types/constraint.js';
 import { ErrorCodes } from '../types/error-codes.js';
@@ -35,6 +30,7 @@ import { type TokenMetadata, TokenMetadataSchema } from '../types/token.js';
 import { validateTokenId } from '../types/token-id.js';
 import { VIOLET_EXTENSION_KEY, dtcgTypeToCategory } from './flatten.js';
 import { byCodePoint, fileNames, nodeIdFromFileName } from './names.js';
+import { resolveForScope } from './scoped-resolve.js';
 
 /** Input for writing a tree as files */
 export const TokenTreeExportInputSchema = z.object({
@@ -285,30 +281,6 @@ function serializeConstraints(
 		invalid.push(`${nodeId}: ${semanticError.message}`);
 	}
 	return parsed.sort((a, b) => byCodePoint(a.id, b.id));
-}
-
-/**
- * A resolver's answer, with a bound caller's inheritance failure (a cycle or depth limit) told as
- * the registry tells it: `CIRCULAR_REFERENCE`, with no node of another branch named. An unbound
- * caller's failure passes through.
- */
-async function resolveForScope<T>(
-	bound: ResolvedBoundScope | null | undefined,
-	resolve: () => Promise<T>,
-): Promise<T> {
-	try {
-		return await resolve();
-	} catch (error) {
-		if (bound && error instanceof InheritanceResolutionError) {
-			throw new TokenDomainError(
-				ErrorCodes.CIRCULAR_REFERENCE,
-				sanitizeResolutionError(error, bound),
-				'Remove the copy or include that creates the loop, then try again',
-				{ retryable: false },
-			);
-		}
-		throw error;
-	}
 }
 
 /** Up to ten entries, then `; …` when there are more */
