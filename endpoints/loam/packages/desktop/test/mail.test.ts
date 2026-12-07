@@ -370,6 +370,7 @@ function inMailApp<T>(action: MailAction, selector = '', value = ''): Promise<T 
 							waitingBusy?: boolean;
 							screeningBusy?: boolean;
 							storiesBusy?: boolean;
+							replysetBusy?: boolean;
 					  })
 					| null;
 				if (action === 'state') {
@@ -395,6 +396,7 @@ function inMailApp<T>(action: MailAction, selector = '', value = ''): Promise<T 
 						waitingBusy: reply?.waitingBusy ?? null,
 						screeningBusy: reply?.screeningBusy ?? null,
 						storiesBusy: reply?.storiesBusy ?? null,
+						replysetBusy: reply?.replysetBusy ?? null,
 						waiting,
 						outcomes,
 					});
@@ -409,32 +411,34 @@ function inMailApp<T>(action: MailAction, selector = '', value = ''): Promise<T 
 					| (HTMLElement & { value?: string; disabled?: boolean })
 					| null;
 				if (!target) return null;
-				// The app's buttons are drawn on the next frame, but its actions check its busy state at once and do
-				// nothing while an action runs (`changing`, `waitingBusy`, and the screening's and stories' own, which
-				// lock changes too): a button still drawn enabled then takes a press and drops it (#4307). Ready, and
-				// pressed, only when the element's own state agrees with what is drawn.
+				// The app's controls are drawn on the next frame, but its actions check its busy state at once and do
+				// nothing while an action runs (`changing`, `waitingBusy`, the screening's and stories' own, and V9's,
+				// which lock changes too): a button still drawn enabled then takes a press and drops it (#4307), and a
+				// reply's field still drawn writable drops what is typed while V9's Save and its read again run (#4604).
+				// Ready, and acted on, only when the element's own state agrees with what is drawn, checked again in the
+				// same script that acts, as the app can turn busy between two scripts.
 				const idle =
-					!reply.changing && !reply.waitingBusy && !reply.screeningBusy && !reply.storiesBusy;
-				if (action === 'enabled')
-					return idle && !target.disabled && !target.hasAttribute('disabled') ? true : null;
-				if (action === 'editable')
-					return idle &&
-						!target.disabled &&
-						!target.hasAttribute('disabled') &&
-						!target.hasAttribute('readonly')
-						? true
-						: null;
+					!reply.changing &&
+					!reply.waitingBusy &&
+					!reply.screeningBusy &&
+					!reply.storiesBusy &&
+					!reply.replysetBusy;
+				const enabled = idle && !target.disabled && !target.hasAttribute('disabled');
+				const editable = enabled && !target.hasAttribute('readonly');
+				if (action === 'enabled') return enabled ? true : null;
+				if (action === 'editable') return editable ? true : null;
 				if (action === 'text') return (target.textContent ?? '').trim();
 				if (action === 'type') {
+					if (!editable) return null;
 					target.value = value;
 					target.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
 				} else if (action === 'check') {
 					// A click on the host reaches no control inside its shadow root: the person's change is set and sent.
-					if (target.disabled || target.hasAttribute('disabled')) return null;
+					if (!enabled) return null;
 					(target as HTMLElement & { checked?: boolean }).checked = true;
 					target.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
 				} else {
-					if (!idle || target.disabled || target.hasAttribute('disabled')) return null;
+					if (!enabled) return null;
 					target.click();
 				}
 				return true;
@@ -447,9 +451,9 @@ function inMailApp<T>(action: MailAction, selector = '', value = ''): Promise<T 
 }
 
 /**
- * Types into, or presses, the mail app's `selector`, retrying while the surface is replaced or still rendering (the
- * shell can mount a new `mail-reply` as the app opens), and saying what the app held if it never could. A press that
- * found nothing pressed nothing, so a retry never presses twice.
+ * Types into, checks or presses the mail app's `selector`, retrying while the surface is replaced, still rendering (the
+ * shell can mount a new `mail-reply` as the app opens) or busy, and saying what the app held if it never could. An
+ * action that found nothing, or found the app busy, did nothing, so a retry never acts twice.
  */
 async function act(
 	action: 'type' | 'check' | 'press',

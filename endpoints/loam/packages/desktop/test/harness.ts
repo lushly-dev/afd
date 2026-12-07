@@ -222,7 +222,9 @@ export async function pollPageJob(
 	}
 	const timeoutMs = options.timeoutMs ?? 120_000;
 	const basePollMs = options.pollMs ?? 25;
-	const deadline = Date.now() + timeoutMs;
+	// Monotonic: a runner's wall clock can be stepped back, and a stall then read out shorter than its grace.
+	const now = () => performance.now();
+	const deadline = now() + timeoutMs;
 	// A command out this long when the budget ends is a stall of the session; one out less, a poll that happened to be
 	// running as a job still pending in the page ran out of time (#4432).
 	const stallMs = Math.min(5_000, timeoutMs / 2);
@@ -242,11 +244,11 @@ export async function pollPageJob(
 		sentAt: number,
 		inFlight: Promise<unknown>
 	): Promise<Error> => {
-		if (stage === 'poll' && Date.now() - sentAt < stallMs) {
+		if (stage === 'poll' && now() - sentAt < stallMs) {
 			let timer: ReturnType<typeof setTimeout> | undefined;
-			// A timer can fire a millisecond early by `Date.now()`, so it is re-armed until the whole grace has passed.
+			// A timer can fire up to a millisecond early by this clock, so it is re-armed until the whole grace has passed.
 			const graceOver = (resolve: (answered: boolean) => void) => {
-				const graceMs = stallMs - (Date.now() - sentAt);
+				const graceMs = stallMs - (now() - sentAt);
 				if (graceMs <= 0) resolve(false);
 				else timer = setTimeout(() => graceOver(resolve), graceMs);
 			};
@@ -258,9 +260,9 @@ export async function pollPageJob(
 				new Promise<boolean>(graceOver),
 			]);
 			clearTimeout(timer);
-			if (answeredInGrace) return unsettled(Date.now() - sentAt);
+			if (answeredInGrace) return unsettled(Math.round(now() - sentAt));
 		}
-		const outstandingMs = Date.now() - sentAt;
+		const outstandingMs = Math.round(now() - sentAt);
 		const note = await (options.onStall ?? (() => processNote()))().catch(() => '');
 		return new WebDriverStallError(options.label, stage, timeoutMs, outstandingMs, note);
 	};
@@ -275,8 +277,8 @@ export async function pollPageJob(
 		stage: 'start' | 'poll',
 		onCancel?: () => void
 	): Promise<T> => {
-		const remaining = deadline - Date.now();
-		const sentAt = Date.now();
+		const remaining = deadline - now();
+		const sentAt = now();
 		if (options.signal?.aborted) {
 			onCancel?.();
 			return Promise.reject(
@@ -317,7 +319,7 @@ export async function pollPageJob(
 		});
 	};
 	const sleepBudget = (ms: number): Promise<void> => {
-		const wait = Math.min(ms, Math.max(0, deadline - Date.now()));
+		const wait = Math.min(ms, Math.max(0, deadline - now()));
 		if (wait <= 0) return Promise.resolve();
 		return new Promise<void>((resolve) => {
 			const onAbort = () => {
@@ -351,7 +353,7 @@ export async function pollPageJob(
 			void cleanup(id);
 			throw new Error(`${options.label} aborted while pending in the page`);
 		}
-		if (attempts > 0 && Date.now() >= deadline) {
+		if (attempts > 0 && now() >= deadline) {
 			await cleanup(id);
 			throw unsettled();
 		}
@@ -377,7 +379,7 @@ export async function pollPageJob(
 				`${options.label} lost its in-page job ${id} (the page reloaded or navigated while it was pending)`
 			);
 		}
-		if (Date.now() >= deadline) {
+		if (now() >= deadline) {
 			await cleanup(id);
 			throw unsettled();
 		}

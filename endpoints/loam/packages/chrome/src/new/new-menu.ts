@@ -166,6 +166,10 @@ async function focusEditor(host: NewHost, tab: string): Promise<void> {
 
 const template = html<LoamNewMenu>`<violet-menu label="New"></violet-menu>`;
 
+/*
+ * New slots no trigger into its menu, so the menu's anchor is the button's box only when it fills the host. Left empty,
+ * it has no size: the panel opens over the button, and WebKit neither paints the panel nor gives it the pointer (#4572).
+ */
 const styles = css`
 	/* Over the New button, so the menu's panel opens from it; the panel alone takes the pointer. */
 	:host {
@@ -183,6 +187,10 @@ const styles = css`
 		--violet-menu-padding: var(--violet-space-inline-hairline);
 		--violet-menu-gap: var(--violet-space-inline-hairline);
 		--violet-menu-min-inline-size: calc(var(--violet-shell-size-sidebar-min) * 1.1);
+	}
+	violet-menu::part(anchor) {
+		display: flex;
+		block-size: 100%;
 	}
 	violet-menu::part(panel) {
 		pointer-events: auto;
