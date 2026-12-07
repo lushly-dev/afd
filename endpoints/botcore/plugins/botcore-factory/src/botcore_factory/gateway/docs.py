@@ -67,11 +67,14 @@ issue.
 
 ## Reviews
 
-review-record {branch, head, lanes} keeps the review of one exact head in one repository: each lane
-is {lane, model, effort, verdict: pass|fail, fixed?, deferred?}, lane, model and effort one line of
-at most 100 characters each, and a lane once whatever its case (LANE_REPEATED). The record passes
-only when every lane passes, and a passing record needs a lane other than self or self-review
-(REVIEW_NOT_INDEPENDENT). Recording the same head again replaces it; a later commit has none.
+review-record {branch, head, lanes, base?} keeps the review of one exact head in one repository:
+each lane is {lane, model, effort, verdict: pass|fail, fixed?, deferred?}, lane, model and effort
+one line of at most 100 characters each, and a lane once whatever its case (LANE_REPEATED). The
+record passes only when every lane passes, and a passing record needs a lane other than self or
+self-review (REVIEW_NOT_INDEPENDENT). base, when given, is the commit the reviewed diff began at
+(git diff base head; not the head itself): it is kept and returned, so a reader choosing lanes from
+that diff need not trust a base it is handed; a record without one stays valid. Recording the same
+head again replaces it; a later commit has none.
 factory/review is published by that rule, whatever verdict a record stores. review-get {head} reads
 it (NOT_FOUND when none); a lane whose adapter sets review_source = "gateway" reads it at
 lane-enqueue and before it validates. Each push of that head through branch-push publishes it as the

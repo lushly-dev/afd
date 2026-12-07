@@ -152,6 +152,40 @@ def test_a_session_records_the_review_of_the_branch_it_hands_off(run):
     ]
 
 
+def test_the_reviewed_base_is_kept_and_returned(run):
+    gateway = run()
+    base = "a" * 40
+    lanes = [SELF, INDEPENDENT]
+    made = gateway(
+        "cell", "review-record", repo=REPO, branch="fix/a", head=HEAD, lanes=lanes, base=base
+    )
+    assert made.success and made.data["record"]["base"] == base
+    got = gateway("lane", "review-get", repo=REPO, head=HEAD)
+    assert (got.data["head"], got.data["base"]) == (HEAD, base)
+
+
+def test_a_record_without_a_base_stays_valid_and_shows_none(run):
+    gateway = run()
+    lanes = [SELF, INDEPENDENT]
+    made = gateway("cell", "review-record", repo=REPO, branch="fix/a", head=HEAD, lanes=lanes)
+    assert made.success and "base" not in made.data["record"]
+    got = gateway("lane", "review-get", repo=REPO, head=HEAD)
+    assert got.data["verdict"] == "pass" and "base" not in got.data
+
+
+@pytest.mark.parametrize("base", [HEAD, "abc123", "A" * 40])
+def test_a_base_that_is_the_head_or_not_a_full_sha_is_refused(run, base):
+    gateway = run()
+    lanes = [SELF, INDEPENDENT]
+    result = gateway(
+        "cell", "review-record", repo=REPO, branch="fix/a", head=HEAD, lanes=lanes, base=base
+    )
+    assert result.error.code == "VALIDATION_ERROR"
+    if base == HEAD:
+        assert "reviewed diff's base" in result.error.suggestion
+    assert gateway("cell", "review-get", repo=REPO, head=HEAD).error.code == "NOT_FOUND"
+
+
 # ── the GitHub port ─────────────────────────────────────────────────────
 
 

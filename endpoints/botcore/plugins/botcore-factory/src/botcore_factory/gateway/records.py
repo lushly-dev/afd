@@ -439,9 +439,22 @@ def gateway_audit(
 
 
 def review_record(
-    gateway: Gateway, repo: str, branch: str, head: str, lanes: list[dict[str, Any]]
+    gateway: Gateway,
+    repo: str,
+    branch: str,
+    head: str,
+    lanes: list[dict[str, Any]],
+    base: str | None = None,
 ) -> CommandResult[Any]:
     gateway.repo(repo)
+    if base == head:
+        raise refuse(
+            "VALIDATION_ERROR",
+            "A review's base is the commit its diff began at, so it cannot be the head",
+            "Pass the reviewed diff's base (the branch's merge-base with main), or leave base out "
+            "when the head adds nothing to main (it has nothing to review), then call "
+            "review-record again",
+        )
     gateway.text(
         **{f"lanes[{i}]": " ".join(str(v) for v in lane.values()) for i, lane in enumerate(lanes)}
     )
@@ -474,15 +487,22 @@ def review_record(
         "lanes": lanes,
         "recordedAt": iso(gateway.now()),
     }
+    if base is not None:  # The commit the review's diff began at; a record without one is valid.
+        record["base"] = base
     reviews = dict(gateway.state.get("reviews", {}))
     reviews[review_key(repo, head)] = record
     gateway.spend("review-record")
     gateway.state.put("reviews", reviews)
     return success(
-        {"record": {key: record[key] for key in ("head", "verdict", "lanes")}},
+        {"record": {key: record[key] for key in ("head", "verdict", "lanes")} | _base(record)},
         reasoning=f"Recorded a {verdict} review of {head[:12]}; {REVIEW} is published when "
         "the head is pushed",
     )
+
+
+def _base(record: dict[str, Any]) -> dict[str, Any]:
+    """The record's reviewed base, when it was recorded with one (#4456)."""
+    return {"base": record["base"]} if record.get("base") is not None else {}
 
 
 def review_get(gateway: Gateway, repo: str, head: str) -> CommandResult[Any]:
@@ -496,7 +516,7 @@ def review_get(gateway: Gateway, repo: str, head: str) -> CommandResult[Any]:
             "after review has none",
         )
     return success(
-        {key: record[key] for key in ("head", "verdict", "lanes", "recordedAt")},
+        {key: record[key] for key in ("head", "verdict", "lanes", "recordedAt")} | _base(record),
         reasoning=f"{head[:12]} was reviewed: {record['verdict']}",
     )
 
