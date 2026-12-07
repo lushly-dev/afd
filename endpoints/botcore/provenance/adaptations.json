@@ -2897,10 +2897,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "80c19d146d3b29923b99b5f15f96ae8f44bc56a296efe7352c467b74db335fb9",
+      "current_import_sha256": "cd5af8340d31564a6b80be7901a6bf185631246f8fa484cbbda789099002489e",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Hold a breaking issue in dispatch until its unit's major window opens: parent epic, major_windows adapter field, breaking label (lushly-dev/afd#4144); Breaking-issue hold after review: same-repository parents, epic and gap validation shared with scripts/issue-labels.mjs, the configured windows file in messages (lushly-dev/afd#4144); Factory dispatch reads a whole-number float gap like the release check (afd#4144); Outside trust intake (lushly-dev/afd#4149): the author rule, issue authors and dated acceptance read from gh and the gateway, the gateway's refusal of intake:accepted on every route but owner, and the trusted-author list shared with ci-ok's pullRequests rule"
+      "import_reason": "Hold a breaking issue in dispatch until its unit's major window opens: parent epic, major_windows adapter field, breaking label (lushly-dev/afd#4144); Breaking-issue hold after review: same-repository parents, epic and gap validation shared with scripts/issue-labels.mjs, the configured windows file in messages (lushly-dev/afd#4144); Factory dispatch reads a whole-number float gap like the release check (afd#4144); Outside trust intake (lushly-dev/afd#4149): the author rule, issue authors and dated acceptance read from gh and the gateway, the gateway's refusal of intake:accepted on every route but owner, and the trusted-author list shared with ci-ok's pullRequests rule; Cover a cell's own breaking claim and an outside account's breaking issue (#4457)"
     },
     {
       "path": "plugins/botcore-factory/tests/test_lane.py",
