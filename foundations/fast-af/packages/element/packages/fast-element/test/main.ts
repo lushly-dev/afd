@@ -51,6 +51,10 @@ export {
     ensureScopedRegistrySupport,
     supportsScopedRegistries,
 } from "../src/scoped/index.js";
+
+/** Loads the scoped registry polyfill the way a host script would, outside fast-element. */
+export const loadScopedRegistryPolyfill = () =>
+    import("@webcomponents/scoped-custom-element-registry");
 export {
     diffSchemas,
     disableDefinitionSchema,

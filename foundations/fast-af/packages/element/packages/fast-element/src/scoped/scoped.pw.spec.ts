@@ -148,6 +148,118 @@ test.describe("scoped custom element registries", () => {
         expect(result).toEqual({ available: true, loadedWhenNeeded: true });
     });
 
+    test("scopes a root attached with only the standard customElementRegistry option (#4329)", async ({
+        page,
+    }) => {
+        await page.goto("/");
+
+        const result = await page.evaluate(async () => {
+            // @ts-expect-error: Client module.
+            const { ensureScopedRegistrySupport, uniqueElementName } = await import(
+                "/main.js"
+            );
+
+            await ensureScopedRegistrySupport();
+
+            const tag = uniqueElementName();
+            class ScopedOnly extends HTMLElement {}
+            const registry = new CustomElementRegistry();
+            registry.define(tag, ScopedOnly);
+
+            const host = document.createElement("div");
+            document.body.append(host);
+            const root = host.attachShadow({
+                mode: "open",
+                customElementRegistry: registry,
+            } as ShadowRootInit);
+            root.innerHTML = `<${tag}></${tag}>`;
+            const scoped = root as ShadowRoot & {
+                customElementRegistry?: CustomElementRegistry | null;
+            };
+            const output = {
+                rootRegistry: scoped.customElementRegistry === registry,
+                upgraded: root.querySelector(tag) instanceof ScopedOnly,
+                definedGlobally: customElements.get(tag) !== undefined,
+            };
+            host.remove();
+            return output;
+        });
+
+        expect(result).toEqual({
+            rootRegistry: true,
+            upgraded: true,
+            definedGlobally: false,
+        });
+    });
+
+    test("maps the standard option when the polyfill was loaded before fast-element (#4329)", async ({
+        page,
+    }) => {
+        await page.goto("/");
+
+        const result = await page.evaluate(async () => {
+            // @ts-expect-error: Client module.
+            const {
+                ensureScopedRegistrySupport,
+                loadScopedRegistryPolyfill,
+                supportsScopedRegistries,
+                uniqueElementName,
+            } = await import("/main.js");
+
+            const polyfilled = !supportsScopedRegistries();
+            if (polyfilled) {
+                // A host script loads the polyfill without fast-element's loader.
+                await loadScopedRegistryPolyfill();
+            }
+            await ensureScopedRegistrySupport();
+
+            const tag = uniqueElementName();
+            class ScopedOnly extends HTMLElement {}
+            const registry = new CustomElementRegistry();
+            registry.define(tag, ScopedOnly);
+
+            const attach = (init: Record<string, unknown>) => {
+                const host = document.createElement("div");
+                document.body.append(host);
+                const root = host.attachShadow({
+                    mode: "open",
+                    ...init,
+                } as ShadowRootInit);
+                root.innerHTML = `<${tag}></${tag}>`;
+                const scoped = root as ShadowRoot & {
+                    customElementRegistry?: CustomElementRegistry | null;
+                };
+                const output = {
+                    rootRegistry: scoped.customElementRegistry === registry,
+                    upgraded: root.querySelector(tag) instanceof ScopedOnly,
+                };
+                host.remove();
+                return output;
+            };
+
+            const scope = globalThis as typeof globalThis & {
+                __scopedRegistryPolyfillApplied?: boolean;
+            };
+            return {
+                // Only the loader's own polyfill path sets the flag, so it stays unset when
+                // the polyfill loaded elsewhere is mapped instead.
+                loadedAgain:
+                    polyfilled && scope.__scopedRegistryPolyfillApplied !== undefined,
+                standard: attach({ customElementRegistry: registry }),
+                // Only the polyfill reads the older key; native browsers ignore it.
+                legacy: polyfilled
+                    ? attach({ registry })
+                    : { rootRegistry: true, upgraded: true },
+            };
+        });
+
+        expect(result).toEqual({
+            loadedAgain: false,
+            standard: { rootRegistry: true, upgraded: true },
+            legacy: { rootRegistry: true, upgraded: true },
+        });
+    });
+
     test("upgrades template children against each host's own scoped registry", async ({
         page,
     }) => {
