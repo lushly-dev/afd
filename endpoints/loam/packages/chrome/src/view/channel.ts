@@ -2,7 +2,8 @@
  * @fileoverview The shell's end of a sandbox proxy (phase 1 specification, 6.1 and 6.3): the outer iframe,
  * the check on every message, and JSON-RPC over it. A view and a handler frame each speak through one.
  * Whatever arrives is untrusted, so only a message from this frame's window, from the sandbox's origin,
- * of the shape JSON-RPC says, is read at all.
+ * of the shape JSON-RPC says, is read at all. A worker app's handler worker speaks the same JSON-RPC over
+ * its app port instead (`port-channel.ts`, phase 7 specification, 3.4).
  */
 
 import type { FrameAdmit, FrameRefusal } from '@lushly-dev/loam-kernel';
@@ -37,7 +38,7 @@ interface RpcError {
 	data?: unknown;
 }
 
-interface RpcMessage {
+export interface RpcMessage {
 	jsonrpc: '2.0';
 	id?: unknown;
 	method?: unknown;
@@ -109,11 +110,14 @@ export function rpcErrorOf(cause: unknown): RpcError {
 	};
 }
 
-export class ProxyChannel {
-	readonly frame: HTMLIFrameElement;
-	readonly #view: Window;
-	readonly #sandboxOrigin: string;
-	readonly #html: string;
+type Outgoing = Omit<RpcMessage, 'jsonrpc'>;
+
+/**
+ * JSON-RPC to one frame or worker over a shared channel, with per-call `MessagePort`s beside it (#860). Every message
+ * that arrives passes the kernel's `admit` before anything reads it. A subclass says how a message is posted on the
+ * shared channel and what else closing it ends; it feeds what arrives there to `receive`.
+ */
+export abstract class RpcChannel {
 	readonly #admit: FrameAdmit | undefined;
 	readonly #pending = new Map<
 		number,
@@ -121,41 +125,33 @@ export class ProxyChannel {
 	>();
 	readonly #ports = new Set<MessagePort>();
 	#nextId = 1;
-	#sentHtml = false;
 	#closed = false;
 	onRequest: RequestHandler = (method) =>
 		Promise.reject({ code: 'VIEW_CALL_REFUSED', message: `No method ${method}` });
 	onNotification: NotificationHandler = () => {};
 
-	constructor({ document, sandboxOrigin, title, html, admit }: ChannelOptions) {
-		this.#view = document.defaultView ?? window;
-		this.#sandboxOrigin = sandboxOrigin;
-		this.#html = html;
+	constructor(admit?: FrameAdmit) {
 		this.#admit = admit;
-		const frame = document.createElement('iframe');
-		// Before `src`, so the document it loads has these flags from its first byte.
-		frame.setAttribute('sandbox', PROXY_SANDBOX);
-		frame.setAttribute('referrerpolicy', 'no-referrer');
-		frame.title = title;
-		const url = new URL('/sandbox/proxy.html', sandboxOrigin);
-		url.searchParams.set('host', this.#view.location.origin);
-		url.searchParams.set('title', title);
-		frame.src = url.href;
-		this.frame = frame;
-		this.#view.addEventListener('message', this.#onMessage);
 	}
 
-	#onMessage = (event: MessageEvent): void => {
-		if (event.source !== this.frame.contentWindow || event.origin !== this.#sandboxOrigin) return;
-		this.#dispatch(event.data, (message) => this.#post(message));
-	};
+	/** Posts one whole message on the shared channel. Never called once the channel is closed. */
+	protected abstract send(message: RpcMessage, transfer?: Transferable[]): void;
+
+	/** What else closing ends: the frame, the port. */
+	protected abstract dispose(): void;
+
+	/** A method on the shared channel the channel answers itself, before `onRequest` or `onNotification`. */
+	protected intercept(_method: string): boolean {
+		return false;
+	}
+
+	/** A message that arrived on the shared channel, as it came. */
+	protected receive(data: unknown): void {
+		this.#dispatch(data, (message) => this.post(message));
+	}
 
 	/** The kernel's gate first, then JSON-RPC dispatch. With `handler`, scoped to a per-call port (requests only). */
-	#dispatch(
-		data: unknown,
-		send: (message: Omit<RpcMessage, 'jsonrpc'>) => void,
-		handler?: RequestHandler
-	): void {
+	#dispatch(data: unknown, send: (message: Outgoing) => void, handler?: RequestHandler): void {
 		const m = data as RpcMessage | null | undefined;
 		const refused = this.#admit?.(data);
 		if (refused) {
@@ -168,9 +164,8 @@ export class ProxyChannel {
 		}
 		if (typeof m !== 'object' || m?.jsonrpc !== '2.0') return;
 		if (typeof m.method === 'string') {
-			if (!handler && m.method === PROXY_READY) this.#sendHtml();
-			else if (isId(m.id))
-				void this.#answer(m.id, m.method, m.params, handler ?? this.onRequest, send);
+			if (!handler && this.intercept(m.method)) return;
+			if (isId(m.id)) void this.#answer(m.id, m.method, m.params, handler ?? this.onRequest, send);
 			else if (!handler) this.onNotification(m.method, m.params);
 			return;
 		}
@@ -185,18 +180,12 @@ export class ProxyChannel {
 		else waiting.resolve(result);
 	}
 
-	#sendHtml(): void {
-		if (this.#sentHtml) return;
-		this.#sentHtml = true;
-		this.#post({ method: RESOURCE_READY, params: { html: this.#html } });
-	}
-
 	async #answer(
 		id: number | string,
 		method: string,
 		params: unknown,
 		handler: RequestHandler,
-		send: (message: Omit<RpcMessage, 'jsonrpc'>) => void
+		send: (message: Outgoing) => void
 	): Promise<void> {
 		try {
 			send({ id, result: await handler(method, params) });
@@ -205,12 +194,9 @@ export class ProxyChannel {
 		}
 	}
 
-	#post(message: Omit<RpcMessage, 'jsonrpc'>, transfer?: Transferable[]): void {
+	protected post(message: Outgoing, transfer?: Transferable[]): void {
 		if (this.#closed) return;
-		const payload = { jsonrpc: '2.0' as const, ...message };
-		const target = this.frame.contentWindow;
-		if (transfer) target?.postMessage(payload, this.#sandboxOrigin, transfer);
-		else target?.postMessage(payload, this.#sandboxOrigin);
+		this.send({ jsonrpc: '2.0', ...message }, transfer);
 	}
 
 	/** Answer JSON-RPC requests on a per-call `MessagePort` transferred to the frame (#860). */
@@ -221,7 +207,7 @@ export class ProxyChannel {
 		}
 		const handler: RequestHandler =
 			onRequest ?? ((method, params) => this.onRequest(method, params));
-		const send = (message: Omit<RpcMessage, 'jsonrpc'>) => {
+		const send = (message: Outgoing) => {
 			if (this.#ports.has(port)) port.postMessage({ jsonrpc: '2.0', ...message });
 		};
 		port.onmessage = ({ data }) => {
@@ -260,15 +246,15 @@ export class ProxyChannel {
 					reject(error);
 				},
 			});
-			this.#post({ id, method, params }, transfer);
+			this.post({ id, method, params }, transfer);
 		});
 	}
 
 	notify(method: string, params: unknown): void {
-		this.#post({ method, params });
+		this.post({ method, params });
 	}
 
-	/** Stop listening, remove the frame, and fail whatever was waiting. */
+	/** Stop listening, end what the channel holds, and fail whatever was waiting. */
 	close(): void {
 		if (this.#closed) return;
 		this.#closed = true;
@@ -277,9 +263,60 @@ export class ProxyChannel {
 			port.close();
 		}
 		this.#ports.clear();
-		this.#view.removeEventListener('message', this.#onMessage);
-		this.frame.remove();
+		this.dispose();
 		for (const waiting of this.#pending.values()) waiting.reject(new ChannelClosed());
 		this.#pending.clear();
+	}
+}
+
+/** A sandbox proxy's channel: the outer iframe on the sandbox origin, read only from that frame's window. */
+export class ProxyChannel extends RpcChannel {
+	readonly frame: HTMLIFrameElement;
+	readonly #view: Window;
+	readonly #sandboxOrigin: string;
+	readonly #html: string;
+	#sentHtml = false;
+
+	constructor({ document, sandboxOrigin, title, html, admit }: ChannelOptions) {
+		super(admit);
+		this.#view = document.defaultView ?? window;
+		this.#sandboxOrigin = sandboxOrigin;
+		this.#html = html;
+		const frame = document.createElement('iframe');
+		// Before `src`, so the document it loads has these flags from its first byte.
+		frame.setAttribute('sandbox', PROXY_SANDBOX);
+		frame.setAttribute('referrerpolicy', 'no-referrer');
+		frame.title = title;
+		const url = new URL('/sandbox/proxy.html', sandboxOrigin);
+		url.searchParams.set('host', this.#view.location.origin);
+		url.searchParams.set('title', title);
+		frame.src = url.href;
+		this.frame = frame;
+		this.#view.addEventListener('message', this.#onMessage);
+	}
+
+	#onMessage = (event: MessageEvent): void => {
+		if (event.source !== this.frame.contentWindow || event.origin !== this.#sandboxOrigin) return;
+		this.receive(event.data);
+	};
+
+	protected override intercept(method: string): boolean {
+		if (method !== PROXY_READY) return false;
+		if (!this.#sentHtml) {
+			this.#sentHtml = true;
+			this.post({ method: RESOURCE_READY, params: { html: this.#html } });
+		}
+		return true;
+	}
+
+	protected send(message: RpcMessage, transfer?: Transferable[]): void {
+		const target = this.frame.contentWindow;
+		if (transfer) target?.postMessage(message, this.#sandboxOrigin, transfer);
+		else target?.postMessage(message, this.#sandboxOrigin);
+	}
+
+	protected dispose(): void {
+		this.#view.removeEventListener('message', this.#onMessage);
+		this.frame.remove();
 	}
 }

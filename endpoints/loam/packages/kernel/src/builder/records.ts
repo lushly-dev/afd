@@ -18,6 +18,23 @@ export const ARTIFACT_VERSION_TABLE = 'app_artifact_version';
  */
 export const ARTIFACT_STORE_TABLE = 'app_artifact_store';
 
+/** The per-person record of the last preview a person confirmed, by artifact (3.7's baseline). */
+export const ARTIFACT_BASELINE_TABLE = 'app_artifact_baseline';
+
+export interface ArtifactBaselineV1 {
+	id: string;
+	workspace: string;
+	artifact: string;
+	person: string;
+	grants: string[];
+	commands: string[];
+	digest: string;
+	at: number;
+}
+
+export const baselineId = (workspace: string, artifact: string, person: string): string =>
+	`${encodeURIComponent(workspace)}/${artifact}/${encodeURIComponent(person)}`;
+
 /** Artifact id syntax (5.1): `art_` and 20 lowercase RFC 4648 base-32 characters, never reused. */
 export const ARTIFACT_ID_PATTERN = /^art_[a-z2-7]{20}$/;
 

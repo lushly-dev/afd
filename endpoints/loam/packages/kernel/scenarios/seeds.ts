@@ -41,6 +41,7 @@
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { MockAuthAdapter } from '@lushly-dev/afd-auth';
 import { MemoryJournalSink } from '@lushly-dev/afd-core';
 import { createInProcessLauncher } from '@lushly-dev/loam-copilot';
@@ -54,7 +55,11 @@ import type {
 	ProjectionV5,
 } from '@lushly-dev/loam-manifest';
 import { type DataAdapter, MemoryAdapter } from '@lushly-dev/local-db';
-import { ARTIFACT_TABLE, type StoredAppArtifactV1 } from '../src/builder/records.js';
+import {
+	type AppCheckPortV1,
+	ARTIFACT_TABLE,
+	type StoredAppArtifactV1,
+} from '../src/builder/records.js';
 import { type CopilotHostV1, createCopilotHost } from '../src/copilot/host.js';
 import type { CopilotOptionsV1, CopilotProviderV1 } from '../src/copilot/types.js';
 import { DOCUMENT_TABLE, documentContentKey } from '../src/documents/document-types.js';
@@ -267,6 +272,8 @@ async function p4Base(
 		agentMembers?: readonly AgentMemberV1[];
 		/** Seeded deployer-installed agent packs (`p5-base`'s step 12 fixtures). */
 		packs?: ReadonlyArray<{ projection: ProjectionPackV5; manifest: PackManifestV1 }>;
+		/** Phase 7's builder: the CLI's `app-check` (D213) and a handler worker in Node (`worker-host.ts`, step 6). */
+		builder?: true;
 	} = {}
 ): Promise<SeededKernel> {
 	const { mailfix, mailfixb } = extra;
@@ -296,6 +303,8 @@ async function p4Base(
 				},
 			}
 		: served.ports;
+	const builder = extra.builder ? await builderOptions() : undefined;
+	if (builder) Object.assign(ports, { openHandlerWorker: builder.openHandlerWorker });
 	const store: DataAdapter = new MemoryAdapter();
 	const { summary } = await store.batch([
 		...[...P4_PROJECTS, ...(extra.extraProjects ?? [])].map((record) => ({
@@ -347,6 +356,7 @@ async function p4Base(
 		host: 'test',
 		...(extra.copilot ? { copilot: extra.copilot } : {}),
 		...(extra.identity ? extra.identity : {}),
+		...(builder ? { appCheck: builder.appCheck } : {}),
 		deployment,
 		ports,
 	});
@@ -463,6 +473,8 @@ export async function p5Base(options: {
 	identity?: { identity: IdentityV1; membership: MembershipV1 };
 	/** `false`: no sandbox origin. */
 	sandbox?: false;
+	/** Phase 7's builder (`p7-base`): the CLI's check and a Node handler worker. */
+	builder?: true;
 }): Promise<SeededKernel> {
 	const provider = createScenarioProvider({
 		...(options.scripts ? { extra: options.scripts } : {}),
@@ -479,6 +491,7 @@ export async function p5Base(options: {
 	const extra = options.overlay ?? {};
 	const seeded = await p4Base({
 		...(options.sandbox === false ? { sandbox: false as const } : {}),
+		...(options.builder ? { builder: true as const } : {}),
 		extraProjects: [P5_RESTRICTED_PROJECT],
 		agentMembers: P5_AGENT_MEMBERS,
 		...(P5_OVERLAY_FILE.packs ? { packs: P5_OVERLAY_FILE.packs } : {}),
@@ -531,13 +544,36 @@ export async function p5Base(options: {
 	};
 }
 
+/** Phase 7's builder on a seed (step 6): the CLI's check, loaded by path (D213), and a Node handler worker. */
+async function builderOptions(): Promise<{
+	appCheck: () => Promise<AppCheckPortV1>;
+	openHandlerWorker: NonNullable<KernelPorts['openHandlerWorker']>;
+}> {
+	const [cli, { validateCommandSurface }, { openNodeHandlerWorker }] = await Promise.all([
+		import(pathToFileURL(join(LOAM, 'packages/cli/src/check.ts')).href) as Promise<
+			Pick<AppCheckPortV1, 'checkApp' | 'parseManifestToml'>
+		>,
+		import('@lushly-dev/afd-testing/browser'),
+		import('./worker-host.js'),
+	]);
+	const port: AppCheckPortV1 = {
+		checkApp: cli.checkApp,
+		parseManifestToml: cli.parseManifestToml,
+		surface: (commands) => validateCommandSurface(commands as never).findings as never,
+	};
+	return {
+		appCheck: async () => port,
+		openHandlerWorker: (_instance, code, options) => openNodeHandlerWorker(code, options),
+	};
+}
+
 /**
  * `p7-base` from phase 7's step 4: `p5-base` plus the seeded Groceries draft (`art_groceriesaaaaaaaaaaa`,
- * checked headless at revision 3, owned by Ada). `P7_AUTONOMY` (`groceries-item-add` -> `act`) waits for
- * step 6 because `autonomy-set` requires `groceries` to be a loaded worker app instance.
+ * checked headless at revision 3, owned by Ada), with step 6's builder: the CLI's check runs on it as seeded, so its
+ * report and bundles are the check's own, and a preview starts its handlers in a Node handler worker.
  */
 export async function p7Base(): Promise<SeededKernel> {
-	const seeded = await p5Base({ provider: true });
+	const seeded = await p5Base({ provider: true, builder: true });
 	if (!seeded.store) throw new Error('p7-base: p5-base provided no store');
 	const at = new Date(3).toISOString();
 	const groceries: StoredAppArtifactV1 = {
@@ -563,6 +599,11 @@ export async function p7Base(): Promise<SeededKernel> {
 		updatedAt: at,
 	};
 	await seeded.store.create(ARTIFACT_TABLE, groceries as never);
+	// The check as `app-check` runs it, which stays at revision 3: the report and the bundles a preview loads.
+	const checked = await seeded.kernel.call('app-check', { artifact: GROCERIES.id });
+	const report = (checked.data as { report?: { ok?: boolean } } | undefined)?.report;
+	if (!checked.success || report?.ok !== true)
+		throw new Error(`p7-base: app-check: ${JSON.stringify(checked.error ?? report)}`);
 	return seeded;
 }
 

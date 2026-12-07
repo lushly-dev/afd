@@ -257,10 +257,10 @@ describe('section 10: a bad app is reported and never stops the kernel', () => {
 		expect((await statusOf(kernel, 'probe'))?.error?.code).toBe('APP_PACKAGE_UNAVAILABLE');
 	});
 
-	it('P7-A8: refuses a worker app (runtime = "worker") with APP_WORKER_UNAVAILABLE, never loading it as a frame app', async () => {
+	/** A version 5 worker app's manifest, read valid by `readManifest`: its handlers and its resource are `.js` bundles. */
+	const workerManifest = () => {
 		const view = probeViewManifest('workerapp');
-		// Read as valid version 5 by `readManifest`: its handlers and its resource are built `.js` bundles.
-		const worker = {
+		return {
 			...view,
 			manifest_version: 5,
 			view: { runtime: 'worker', handlers: 'dist/handlers.js' },
@@ -268,15 +268,96 @@ describe('section 10: a bad app is reported and never stops the kernel', () => {
 				...view.ui,
 				resources: [{ uri: 'ui://workerapp/main', path: 'dist/view.js', title: 'Probe' }],
 			},
-		};
-		const { kernel } = await boot([entry('workerapp')], {
-			'apps/workerapp/': { manifest: worker as unknown as ManifestV1 },
+		} as unknown as ManifestV1;
+	};
+
+	it('P7-A4: a deployment worker app (runtime = "worker") loads, as a view app with no frame, and opens its handlers in a handler worker', async () => {
+		const opened: Array<{ instance: string; code: string }> = [];
+		const ports = createFixturePorts({
+			'apps/workerapp/': {
+				manifest: workerManifest(),
+				files: { 'dist/handlers.js': '/* handlers */', 'dist/view.js': '/* view */' },
+			},
 		});
+		const { kernel } = await createTestKernel({
+			deployment: probeDeployment([entry('workerapp')], 'https://sandbox.loam.test'),
+			ports: {
+				...ports,
+				async openHandlerWorker(instance, code) {
+					opened.push({ instance, code });
+					throw new Error('no worker in Node');
+				},
+			},
+			environment: createFixedEnvironment(),
+		});
+		kernels.push(kernel);
 		const status = await statusOf(kernel, 'workerapp');
-		expect(status?.state).toBe('refused');
+		expect(status?.state, JSON.stringify(status?.error)).toBe('ready');
+		expect(kernel.appPort('workerapp')).toBeDefined();
+		// Never D61's frame: the handlers bundle goes to a handler worker, read through the app's own files.
+		const ran = await kernel.call('workerapp-note', { text: 'hi' });
+		expect(ran.success, JSON.stringify(ran)).toBe(false);
+		expect(opened).toEqual([{ instance: 'workerapp', code: '/* handlers */' }]);
+		expect(ports.framesOpened).toEqual([]);
+	});
+
+	it("P7-A4: a worker app names no other app's command, whatever its `[[calls]]` says (4.7)", async () => {
+		const ports = createFixturePorts({
+			// Open to apps, so only the caller being a worker app refuses it.
+			'apps/probe/': {
+				manifest: {
+					...PROBE_MANIFEST,
+					// `expose.apps` is read from version 3 on (phase 5 specification, 9.1).
+					manifest_version: 3,
+					commands: (PROBE_MANIFEST.commands ?? []).map((command) =>
+						command.name === 'probe-list'
+							? { ...command, expose: { ...command.expose, apps: true } }
+							: command
+					),
+				} as unknown as ManifestV1,
+				definition: probeDefinition(),
+			},
+			'apps/workerapp/': {
+				manifest: {
+					...workerManifest(),
+					grants: [
+						...(workerManifest().grants ?? []),
+						{ name: 'calls', reason: 'Lists the probe.' },
+					],
+					calls: [{ app: 'probe', commands: ['probe-list'] }],
+				} as unknown as ManifestV1,
+				files: { 'dist/handlers.js': '', 'dist/view.js': '' },
+			},
+		});
+		const { kernel } = await createTestKernel({
+			deployment: probeDeployment(
+				[entry('probe'), entry('workerapp')],
+				'https://sandbox.loam.test'
+			),
+			ports: {
+				...ports,
+				openHandlerWorker: async () => Promise.reject(new Error('no worker in Node')),
+			},
+			environment: createFixedEnvironment(),
+		});
+		kernels.push(kernel);
+		const status = await statusOf(kernel, 'workerapp');
+		expect(status?.state, JSON.stringify(status?.error)).toBe('ready');
+		const called = await kernel.appPort('workerapp').call('probe-list', {});
+		expect(called.success).toBe(false);
+		expect(called.error?.code).toBe('CALL_NOT_GRANTED');
+	});
+
+	it('P7-A4: a worker app fails with APP_WORKER_UNAVAILABLE where the host cannot start a worker', async () => {
+		const { kernel } = await boot(
+			[entry('workerapp')],
+			{ 'apps/workerapp/': { manifest: workerManifest() } },
+			'https://sandbox.loam.test'
+		);
+		const status = await statusOf(kernel, 'workerapp');
+		expect(status?.state).toBe('failed');
 		expect(status?.error?.code).toBe('APP_WORKER_UNAVAILABLE');
-		expect(status?.error?.suggestion).toContain('runtime = "frame"');
-		expect(() => kernel.appPort('workerapp')).toThrow(/no port/);
+		expect(status?.error?.suggestion).toBeTruthy();
 	});
 
 	it('P7-A8: a refused worker app’s detail carries the worker trust line (D212), as checkApp reports it', async () => {

@@ -721,8 +721,6 @@ export function createRelayCallerLookup(
 							const url = new URL('app-manifest.json', new URL(entry.package, baseUrl)).href;
 							const read = readManifest(await ports.fetchJson(url));
 							if (!read.ok || read.manifest.plugin.id !== entry.app) return;
-							// A worker app runs nowhere yet (phase 7's step 6), so it calls nothing (fail closed).
-							if (read.manifest.view?.runtime === 'worker') return;
 							manifests.set(instance, read.manifest);
 							for (const exp of read.manifest.ui?.experiments ?? []) {
 								experimentStages.set(`${read.manifest.plugin.id}.${exp.id}`, exp.stage);

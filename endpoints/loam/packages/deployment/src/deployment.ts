@@ -670,16 +670,11 @@ export async function writeDeployment(
 			),
 		]);
 	}
-	// The sandbox origin frames a view, a mounted instance's `ui://` view where the deployer let it render one
-	// (`views = true`, phase 5 specification, 9.3; D169), and the copilot's runtime (3.2): a deployment that lists a
-	// provider names it, since `'none'` would refuse the frame.
-	const anyView =
-		analysis.instances.some(({ rawKind }) => rawKind === 'view') ||
-		projection.apps.some((app) => (app as { views?: unknown }).views === true);
-	const frameSrc =
-		(anyView || projection.copilot !== undefined) && projection.sandbox_origin
-			? projection.sandbox_origin
-			: "'none'";
+	// The sandbox origin frames a view, a mounted instance's `ui://` view (phase 5 specification, 9.3; D169), the
+	// copilot's runtime (3.2) and the renderer frame of a worker app (phase 7 specification, 3.2). The builder opens a
+	// draft as a worker app in any shell, whatever the deployment lists, so `frame-src` names the sandbox origin
+	// whenever the deployment sets one (phase 7, step 6). Without one it is `'none'`, and worker apps are unavailable.
+	const frameSrc = projection.sandbox_origin ?? "'none'";
 	const source = await readFile(join(dist, 'index.html'), 'utf8');
 	const connected = desktop ? withDesktopConnectSrc(source) : source;
 	if (connected === undefined) {

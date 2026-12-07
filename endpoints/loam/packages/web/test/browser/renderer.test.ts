@@ -3,8 +3,10 @@
  * as Chromium: the built renderer frame (`dist/sandbox/renderer/`), served over HTTPS under `rendererFramePolicy` as
  * every host serves it, with a worker view started as the shell starts one. The worker and a nested worker have no
  * `RTCPeerConnection`, and every exit of 0.3 is refused, with a listener per exit that sees nothing; the frame acts
- * only on its parent's two messages. A handler worker is step 3's (3.4); the bootstrap's names are
- * `renderer/test/bundle.test.ts`'s; the desktop's webviews are `desktop/test/renderer.test.ts`'s.
+ * only on its parent's two messages. A handler worker (3.4) starts from `handlers.html` through the shell's own
+ * `openHandlerWorker`, with a handlers bundle on the SDK's remote entry, and answers a call whose store request comes
+ * back on the call's port. The bootstrap's names are `renderer/test/bundle.test.ts`'s; the desktop's webviews are
+ * `desktop/test/renderer.test.ts`'s.
  */
 import { createSocket, type Socket } from 'node:dgram';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -13,8 +15,10 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { rendererFramePolicy } from '@lushly-dev/loam-cli/frame-policy';
+import { REMOTE_ENTRY_GLOBAL, REMOTE_ENTRY_SOURCE } from '@lushly-dev/loam-sdk/remote-bundle';
 import type { Browser, BrowserContext, Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { bundlePage } from './bundle';
 import { DIST, launchEngine, localhostCertificate, newEngineContext } from './harness';
 
 /** The exits of 0.3 that reach a host by URL, each with its own listener. */
@@ -55,6 +59,8 @@ const TYPES: Record<string, string> = {
 	'index.html': 'text/html; charset=utf-8',
 	'bootstrap.js': 'text/javascript; charset=utf-8',
 	'kit.js': 'text/javascript; charset=utf-8',
+	'handlers.html': 'text/html; charset=utf-8',
+	'handlers.js': 'text/javascript; charset=utf-8',
 };
 
 function listen(server: Server): Promise<string> {
@@ -386,5 +392,140 @@ parent.postMessage({ sibling: 'posted' }, '*');
 			expect(answered, exit).toBe('answered');
 			expect(listeners[exit].connections, exit).toBeGreaterThan(0);
 		}
+	});
+});
+
+/**
+ * A handlers bundle as `app-check` builds one (5.3): the SDK's remote entry as a classic script, then the author's
+ * code. Its handler logs, writes through `ctx.store`, and answers with what of WebRTC its worker has.
+ */
+const HANDLERS_BUNDLE = `${REMOTE_ENTRY_SOURCE};
+${REMOTE_ENTRY_GLOBAL}.serveWorkerHandlers({
+	async 'item-add'(input, ctx) {
+		console.info('adding ' + input.name);
+		await ctx.store.put('item:' + input.name, { name: input.name });
+		return {
+			success: true,
+			data: {
+				added: input.name,
+				RTCPeerConnection: typeof RTCPeerConnection,
+				webkitRTCPeerConnection: typeof webkitRTCPeerConnection,
+				store: typeof ctx.store,
+			},
+		};
+	},
+});
+`;
+
+describe('P7-A3: a handler worker, through the shell', () => {
+	it('P7-A3: handlers.html started by the shell’s openHandlerWorker reports ready, answers a call whose store write crosses the call’s port, logs to onLog, and its worker has no RTCPeerConnection', async () => {
+		await page.addScriptTag({ content: await bundlePage('worker-shell') });
+		const heard = await page.evaluate(
+			async ({ sandboxOrigin, code }) => {
+				const shell = (
+					window as unknown as {
+						loamTestPage: {
+							openHandlerWorker(options: unknown): Promise<{
+								ready: Promise<string[]>;
+								call(
+									request: unknown,
+									signal?: AbortSignal,
+									onRequest?: (method: string, params: unknown) => Promise<unknown>
+								): Promise<unknown>;
+								close(): void;
+							}>;
+						};
+					}
+				).loamTestPage;
+				const within = <T>(promise: Promise<T>, what: string) =>
+					Promise.race([
+						promise,
+						new Promise<never>((_, reject) =>
+							setTimeout(() => reject(new Error(`${what} timed out`)), 20_000)
+						),
+					]);
+				const logs: unknown[] = [];
+				const admitted: unknown[] = [];
+				const requests: Array<{ method: string; params: unknown }> = [];
+				const handlers = await shell.openHandlerWorker({
+					document,
+					sandboxOrigin,
+					title: 'groceries handlers',
+					code,
+					admit: (message: unknown) => {
+						admitted.push(message);
+						return undefined;
+					},
+					onLog: (line: unknown) => logs.push(line),
+				});
+				const frame = document.querySelector('iframe[title="groceries handlers"]');
+				const element = {
+					sandbox: frame?.getAttribute('sandbox'),
+					hidden: (frame as HTMLIFrameElement | null)?.hidden,
+					ariaHidden: frame?.getAttribute('aria-hidden'),
+					src: (frame as HTMLIFrameElement | null)?.src,
+				};
+				const ready = await within(handlers.ready, 'ready');
+				const result = await within(
+					handlers.call(
+						{
+							callId: 'call-1',
+							command: 'item-add',
+							input: { name: 'eggs' },
+							context: { traceId: 'trace-1', config: {}, grants: ['store'] },
+						},
+						undefined,
+						async (method, params) => {
+							requests.push({ method, params });
+							return null;
+						}
+					),
+					'the call'
+				);
+				// The log line is posted before the store request, on the app port: by the answer it has arrived.
+				await new Promise((done) => setTimeout(done, 100));
+				handlers.close();
+				return {
+					element,
+					ready,
+					result,
+					requests,
+					logs,
+					admittedMethods: admitted.map(
+						(message) => (message as { method?: string }).method ?? 'reply'
+					),
+					removed: !document.contains(frame),
+				};
+			},
+			{ sandboxOrigin, code: HANDLERS_BUNDLE }
+		);
+		expect(heard.element).toEqual({
+			sandbox: 'allow-scripts',
+			hidden: true,
+			ariaHidden: 'true',
+			src: `${sandboxOrigin}/sandbox/renderer/handlers.html`,
+		});
+		expect(heard.ready).toEqual(['item-add']);
+		expect(heard.result).toEqual({
+			success: true,
+			data: {
+				added: 'eggs',
+				RTCPeerConnection: 'undefined',
+				webkitRTCPeerConnection: 'undefined',
+				store: 'object',
+			},
+		});
+		expect(heard.requests).toEqual([
+			{
+				method: 'dev.loam/store',
+				params: { callId: 'call-1', op: 'put', key: 'item:eggs', value: { name: 'eggs' } },
+			},
+		]);
+		expect(heard.logs).toEqual([{ level: 'info', text: 'adding eggs' }]);
+		// Every JSON-RPC message from the worker passed the kernel's gate: the ready, the store request and the answer.
+		expect(heard.admittedMethods).toEqual(['dev.loam/handlers-ready', 'dev.loam/store', 'reply']);
+		expect(heard.removed).toBe(true);
+		expect(asked).toContain('/sandbox/renderer/handlers.html');
+		expect(asked).toContain('/sandbox/renderer/handlers.js');
 	});
 });

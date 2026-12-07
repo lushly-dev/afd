@@ -466,18 +466,20 @@ export function createTaint(deps: TaintDeps): Taint {
 	): Promise<ResultLabelsV1> {
 		// A shell read that lists a mounted catalog carries its server's words: content whole from each (the review's B1).
 		// A `per-part` instance's words alone are its claims, which taint nothing (5.1, the re-check).
-		const words =
-			labels.mode === 'trusted'
-				? deps.mountWordsOf(name, input, result)
-				: { whole: [], vouched: [] };
+		// Read whatever the labels: a draft's answer (phase 7's 3.7) keeps its artifact's source even when its result was
+		// already content, or past the label walker's depth.
+		const words = deps.mountWordsOf(name, input, result);
 		if (words.whole.length > 0) {
-			labels = {
-				mode: 'whole',
-				source: words.whole[0] as string,
-				counts: { content: 1, server: 0, trusted: 0 },
-				sources: [...new Set([...labels.sources, ...words.whole])],
-			};
-		} else if (words.vouched.length > 0) {
+			labels =
+				labels.mode === 'trusted'
+					? {
+							mode: 'whole',
+							source: words.whole[0] as string,
+							counts: { content: 1, server: 0, trusted: 0 },
+							sources: [...new Set([...labels.sources, ...words.whole])],
+						}
+					: { ...labels, mode: 'whole', sources: mergeSources(labels.sources, words.whole) };
+		} else if (labels.mode === 'trusted' && words.vouched.length > 0) {
 			labels = {
 				mode: 'per-part',
 				source: words.vouched[0] as string,

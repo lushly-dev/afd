@@ -933,10 +933,12 @@ export class AppSurfaces implements ShellApps {
 		}
 		if (stale()) return;
 		const frame = this.#create<LoamViewFrame>('loam-view-frame');
+		const surface = port.surface({ scope: this.#surfaceScope });
 		frame.configure({
 			port,
 			// The view's broker is its surface's, so its calls run in the scope it opened in: a boundary (3.6).
-			view: port.surface({ scope: this.#surfaceScope }).view,
+			view: surface.view,
+			worker: surface.worker,
 			scope: this.#surfaceScope,
 			route: this.#state?.path ?? '',
 			source: view.packageViewSource(port),

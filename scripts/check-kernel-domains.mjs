@@ -30,7 +30,8 @@ export const DOMAIN_RULES = Object.freeze({
 	copilot: { runtime: ['core', 'scope', 'copilot'], typeOnly: [] },
 	inbound: { runtime: ['core', 'scope', 'inbound'], typeOnly: [] },
 	server: { runtime: ['core', 'scope', 'server'], typeOnly: [] },
-	builder: { runtime: ['core', 'scope', 'builder'], typeOnly: [] },
+	// A preview runs a draft as a worker app, on `apps`' frame host, routing and limits (phase 7 specification, 3.7).
+	builder: { runtime: ['core', 'scope', 'apps', 'builder'], typeOnly: [] },
 	late: {
 		runtime: [
 			'core',

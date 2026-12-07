@@ -6,6 +6,7 @@
 import { createAuthMutationCommands } from '@lushly-dev/afd-auth/commands';
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type { DirectCommandRegistry } from '@lushly-dev/afd-server/direct';
 import { ICONS_V1 } from '@lushly-dev/loam-manifest';
 import * as z from 'zod/mini';
 import { APPEARANCE_DENSITIES, APPEARANCE_THEMES } from '../appearance.js';
@@ -177,6 +178,8 @@ export async function createLateParts(
 	};
 	endIfDisposed();
 	const packs = createPacksRuntime({ scope: deps.scope });
+	/** The registries `copy: 'preview'` reaches, by interface, built again once a preview opens or ends (7.2). */
+	let previewRegistries: Map<string, DirectCommandRegistry> | undefined;
 	const builder = createArtifactParts({
 		...deps,
 		isHostedOwner: (person, call) => {
@@ -185,6 +188,11 @@ export async function createLateParts(
 		},
 		replaying: () => deps.internals?.replaying === true,
 		kit: DOCUMENT_KIT,
+		// Step 6's preview (phase 7's 3.7, 7.2) reads the kernel's own of these, in the builder's chunk.
+		preview: deps,
+		previewChanged: () => {
+			previewRegistries = undefined;
+		},
 	});
 	let trust: TrustWiring | undefined; // Phase 6's trust records (6.1, 6.3, A5), wired once the commands are built.
 	// The editor owner after a call that may move it (documents specification, 5.4); built below, with its scope.
@@ -215,7 +223,11 @@ export async function createLateParts(
 	): (ZodCommandDefinition & { approval?: unknown }) | undefined =>
 		(deps.apps().commands.find((each) => each.name === name) ??
 			byName.get(name) ??
-			deps.definitionOf?.(name)) as (ZodCommandDefinition & { approval?: unknown }) | undefined;
+			deps.definitionOf?.(name) ??
+			// A preview's, which only `copy: 'preview'` reaches and whose name no loaded app holds (3.7).
+			builder.previewDefinitionOf(name)) as
+			| (ZodCommandDefinition & { approval?: unknown })
+			| undefined;
 	/** A native or view app's `confirm_prompt` (phase 4's 7.2); a mounted tool's is refused. */
 	const confirmPromptOf = (command: string) => confirmPromptFor(deps.apps(), command);
 	// The port reads its list from here, so `apps` does not hold it (2.4): set once both chunks load, before any app.
@@ -394,7 +406,11 @@ export async function createLateParts(
 			drafts,
 			ensureEditor: (project) => editorParts.ensure(project),
 			// Phase 4's 7.2: a change of person withdraws the leaving person's pending confirmations, built below.
-			personLeft: (person, context) => confirmations.withdraw(context, () => true, person),
+			// And ends the leaving person's previews (phase 7's 7.2: this person's session only).
+			personLeft: (person, context) => {
+				builder.endPreviews();
+				return confirmations.withdraw(context, () => true, person);
+			},
 			// Phase 6 (#3834): a person-changing settle or sign-in rediscovers mounted instances once `startInstances` has run.
 			onPersonChange: (person) => {
 				rediscoverAfterAuth = person !== null;
@@ -757,6 +773,7 @@ export async function createLateParts(
 			appAsk: (command, call) => deps.apps().documentAppAsk?.(command, call, appActive),
 			askedFor: (command) => confirmPromptOf(command) ?? released.askedFor(command),
 			previewFor: released.previewFor,
+			factsFor: (command, input, call) => builder.confirmationFacts(command, input, call),
 			release: released.release,
 			...packPromptBindings(packs, deps),
 			// Phase 5's `ask` of a command that declares none (its 6.1, 6.2), in the shell's words.
@@ -1185,6 +1202,17 @@ export async function createLateParts(
 			(name) => byName.get(name) ?? []
 		),
 		lateScope,
+		preview(iface, build) {
+			if (iface === 'apps') return undefined;
+			const on = iface === 'mcp' ? 'agent' : iface;
+			previewRegistries ??= new Map();
+			let registry = previewRegistries.get(on);
+			if (!registry) {
+				registry = build(on, builder.previewDefinitions());
+				previewRegistries.set(on, registry);
+			}
+			return registry;
+		},
 		authGate: (held) =>
 			createAuthGate(deps.auth, held, {
 				identity: deps.identity ?? { mode: 'local' },

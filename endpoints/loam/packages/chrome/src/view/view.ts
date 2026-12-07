@@ -4,8 +4,9 @@
  */
 
 import { css, type FASTElement } from '@lushly-dev/fast-element';
-import type { AppPort, MountedUiSlotV1 } from '@lushly-dev/loam-kernel';
+import type { AppPort, HandlerFrame, MountedUiSlotV1 } from '@lushly-dev/loam-kernel';
 import type { DocumentRefV1 } from '@lushly-dev/loam-sdk';
+import type { HandlerWorkerOptions } from './handler-worker.js';
 import {
 	documentViewSource,
 	LoamViewFrame,
@@ -23,6 +24,14 @@ export {
 	type ViewFrameOptions,
 	type ViewSource,
 } from './view-frame.js';
+
+/**
+ * A worker app's handler worker (phase 7 specification, 3.4), from the `worker` chunk, which only a worker app's call
+ * loads: the same `HandlerFrame` as `openHandlerFrame`'s.
+ */
+export async function openHandlerWorker(options: HandlerWorkerOptions): Promise<HandlerFrame> {
+	return (await import('./worker.js')).openHandlerWorker(options);
+}
 
 let defined: Promise<void> | null = null;
 
@@ -51,10 +60,12 @@ export async function documentView(
 	const { person, ...rest } = options;
 	// A tab's editor, never an embed, is bound to its person (#3157).
 	const bound = person === true && document.readOnly !== true ? { person: true } : {};
+	const surface = port.surface({ scope: document.scope, readOnly: document.readOnly, ...bound });
 	frame.configure({
 		...rest,
 		port,
-		view: port.surface({ scope: document.scope, readOnly: document.readOnly, ...bound }).view,
+		view: surface.view,
+		worker: surface.worker,
 		source: documentViewSource(port, document, resource),
 		heading: document.title,
 		resource,

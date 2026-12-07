@@ -60,7 +60,7 @@ describe('webPorts', () => {
 	it('opens a handler frame from the view chunk, on the sandbox origin, only when asked', async () => {
 		const frame = {} as HandlerFrame;
 		const openHandlerFrame = vi.fn(() => frame);
-		const loadView = vi.fn(async () => ({ openHandlerFrame }));
+		const loadView = vi.fn(async () => ({ openHandlerFrame, openHandlerWorker: vi.fn() }));
 		const ports = webPorts(page, BASE, 'https://sandbox.example', loadView, noMount);
 		expect(loadView).not.toHaveBeenCalled();
 		await expect(ports.openHandlerFrame('hello', '<p>')).resolves.toBe(frame);
@@ -72,6 +72,30 @@ describe('webPorts', () => {
 		});
 	});
 
+	it("opens a worker app's handler worker from the view chunk, with the kernel's gate and log (phase 7, 3.4)", async () => {
+		const frame = {} as HandlerFrame;
+		const openHandlerWorker = vi.fn(async () => frame);
+		const loadView = vi.fn(async () => ({ openHandlerFrame: vi.fn(), openHandlerWorker }));
+		const ports = webPorts(page, BASE, 'https://sandbox.example', loadView, noMount);
+		expect(loadView).not.toHaveBeenCalled();
+		const admit = vi.fn(() => undefined);
+		const onLog = vi.fn();
+		await expect(
+			ports.openHandlerWorker?.('groceries', 'self.x = 1;', { admit, onLog })
+		).resolves.toBe(frame);
+		expect(openHandlerWorker).toHaveBeenCalledWith({
+			document: page,
+			sandboxOrigin: 'https://sandbox.example',
+			title: 'groceries handlers',
+			code: 'self.x = 1;',
+			admit,
+			onLog,
+		});
+		await expect(
+			webPorts(page, BASE, null, loadView, noMount).openHandlerWorker?.('x', '', {})
+		).rejects.toThrow(/sandbox origin/);
+	});
+
 	it("forwards the kernel's frame gate to the view chunk (phase 4's section 11)", async () => {
 		const frame = {} as HandlerFrame;
 		const openHandlerFrame = vi.fn(() => frame);
@@ -79,7 +103,7 @@ describe('webPorts', () => {
 			page,
 			BASE,
 			'https://sandbox.example',
-			async () => ({ openHandlerFrame }),
+			async () => ({ openHandlerFrame, openHandlerWorker: vi.fn() }),
 			noMount
 		);
 		const admit = vi.fn(() => undefined);

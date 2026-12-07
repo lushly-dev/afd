@@ -24,7 +24,7 @@ import type { KernelFieldContext } from '../context-fields.js';
 import { kernelFailure, LoamKernelError } from '../errors.js';
 import type { AppKeybinding } from '../keybindings.js';
 import { createKernelLimits } from '../limits.js';
-import type { AppPort, CommandSummary, KernelPorts } from '../types.js';
+import type { AppPort, CommandSummary, FrameAdmit, HandlerFrame, KernelPorts } from '../types.js';
 import { defineAppCommand, type ManifestCommand } from './definitions.js';
 import { createDocumentCallController } from './document-calls.js';
 import {
@@ -49,6 +49,12 @@ import { createStoreQuota } from './store.js';
 import { pageDecided } from './support.js';
 import { type AppsHost, type AppsHostInput, layoutNamesOf } from './types.js';
 import { createViewBroker } from './view-broker.js';
+import {
+	createWorkerLog,
+	createWorkerViewBroker,
+	isWorkerManifest,
+	workerNames,
+} from './worker.js';
 
 export {
 	CALL_META_KEY,
@@ -110,6 +116,14 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 		}
 	};
 	const shellOrigin = originOf(ports.baseUrl);
+	// Deployer-chosen, from the deployment's list or the desktop owner's through the trusted host (phase 7's 3.1).
+	const source = deployment.host?.kind === 'desktop' ? 'host' : 'deployment';
+	const workerUnavailable = () =>
+		new LoamKernelError({
+			code: 'APP_WORKER_UNAVAILABLE',
+			message: 'This shell cannot start a worker app',
+			suggestion: 'Use another browser or the desktop',
+		});
 
 	const packageUrlOf = (entry: ProjectionAppV1): string =>
 		new URL(entry.package, ports.baseUrl).href;
@@ -140,8 +154,16 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 	): { port: AppPort; invoke: NativeHost['invoke'] } {
 		const names = (manifest.commands ?? []).map((command) => command.name);
 		let native: NativeHost | undefined;
+		// A worker app (phase 7 specification, 3.1 to 3.4; D190 to D192): its view through the renderer, its handlers in a
+		// handler worker, and its console's lines cut and counted, and kept by no one outside a preview (3.3).
+		const worker = isWorkerManifest(manifest)
+			? {
+					names: workerNames(manifest),
+					log: createWorkerLog({ now: () => host.clock(), keep: () => false }),
+				}
+			: undefined;
 		const viewHost =
-			record.kind === 'view'
+			record.kind === 'view' && !worker
 				? createViewBroker({
 						manifest,
 						sandboxOrigin: deployment.sandbox_origin,
@@ -171,6 +193,20 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 				);
 			},
 			...(viewHost ? { view: viewHost.brokerFor } : {}),
+			// Its view's broker (3.3): the renderer frame's calls through the port's routing, its console to the broker's log.
+			...(worker
+				? {
+						worker: (call, readResource) =>
+							createWorkerViewBroker({
+								sandboxOrigin: deployment.sandbox_origin ?? null,
+								call,
+								readResource,
+								log: worker.log,
+								manifest,
+								limits: host.limits,
+							}),
+					}
+				: {}),
 		});
 		if (record.kind === 'native') {
 			const entryPath = manifest.native?.entry;
@@ -196,6 +232,22 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 			readHandlersHtml: () => port.readResource(manifest.view?.handlers ?? ''),
 			visibleToApp: (name) => visibleToApp(manifest, name),
 			nestedClient,
+			// A worker app's handlers run in a handler worker, never D61's frame (3.4), serving short names (4.7).
+			...(worker
+				? {
+						async open(admit: FrameAdmit): Promise<HandlerFrame> {
+							const start = ports.openHandlerWorker;
+							if (!start) throw workerUnavailable();
+							const code = await port.readResource(manifest.view?.handlers ?? '');
+							return start(record.instance, code, {
+								admit,
+								onLog: (line) => worker.log.push(line),
+							});
+						},
+						handlerName: worker.names.short,
+						ownName: worker.names.own,
+					}
+				: {}),
 		});
 		hosts.push(frame);
 		return {
@@ -384,6 +436,15 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 		record.commands = definitions.map((definition) => definition.name);
 		records.set(entry.instance, record);
 
+		// A host that cannot start a worker offers no worker app (3.6): nothing falls back to a frame.
+		if (isWorkerManifest(manifest) && !ports.openHandlerWorker) {
+			record.state = 'failed';
+			record.error = errorOf(
+				'APP_WORKER_UNAVAILABLE',
+				'This shell cannot start a worker app',
+				'Use another browser or the desktop'
+			);
+		}
 		if (kind === 'view') {
 			const origin = deployment.sandbox_origin;
 			const sandboxOrigin = origin ? originOf(origin) : undefined;
@@ -448,7 +509,7 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 
 		if (read === undefined) {
 			settle(
-				baseRecord(entry, undefined, undefined),
+				baseRecord(entry, undefined, undefined, source),
 				'refused',
 				errorOf(
 					'APP_PACKAGE_UNAVAILABLE',
@@ -460,13 +521,13 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 		}
 		if (!read.ok) {
 			const rawKind = (raw.raw as { plugin?: { kind?: unknown } } | undefined)?.plugin?.kind;
-			const record = baseRecord(entry, undefined, rawKind);
+			const record = baseRecord(entry, undefined, rawKind, source);
 			record.warnings.push(...read.warnings);
 			settle(record, 'refused', refusalError(read.refusals));
 			return;
 		}
 		const admitted = read.manifest;
-		const record = baseRecord(entry, admitted, undefined);
+		const record = baseRecord(entry, admitted, undefined, source);
 		record.warnings.push(...read.warnings);
 		const refusal = kindRefusal(entry, admitted) ?? claim;
 		if (refusal) {
@@ -481,7 +542,7 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 		} catch (cause) {
 			// One app's failure never stops the shell or another app (D66).
 			settle(
-				baseRecord(entry, undefined, undefined),
+				baseRecord(entry, undefined, undefined, source),
 				'refused',
 				errorOf(
 					'MANIFEST_INVALID',

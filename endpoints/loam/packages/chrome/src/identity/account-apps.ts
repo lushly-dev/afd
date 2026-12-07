@@ -114,10 +114,12 @@ export async function showAppTab(
 		const view = await import('../view/view.js');
 		await view.defineViewFrame();
 		frame = globalThis.document.createElement('loam-view-frame') as LoamViewFrame;
+		const bound = port.surface({ scope });
 		frame.configure({
 			port,
 			// The frame's broker is its surface's, closed over the workspace (D83).
-			view: port.surface({ scope }).view,
+			view: bound.view,
+			worker: bound.worker,
 			scope,
 			route: '',
 			source: view.packageViewSource(port),

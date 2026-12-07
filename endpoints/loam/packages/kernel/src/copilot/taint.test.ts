@@ -621,6 +621,25 @@ describe('P5-A4: the review’s paths to the model (B1, B6, B9, B11, B12)', () =
 		expect(await taint.sourcesOf('cps_00000000000000b1')).toEqual(['work', 'memo']);
 	});
 
+	it("P7-A4: keeps a draft's artifact source on a result already given as content (phase 7's 3.7)", async () => {
+		const store = new MemoryAdapter();
+		await session(store, 'cps_00000000000000a6');
+		const taint = taintOver(
+			store,
+			() => ({ mounted: false, instance: 'probe' }),
+			() => ({ whole: ['artifact:art_aaaaaaaaaaaaaaaaaaaa'], vouched: [] })
+		);
+		const trace = { session: 'cps_00000000000000a6', turn: 1, call: 'cpc_0001' };
+		// Past the label walker's depth, so already content whole before the artifact's source is read.
+		let deep: Record<string, unknown> = { text: 'from the draft' };
+		for (let index = 0; index < 40; index += 1) deep = { deep };
+		await taint.record('probe-call', {}, { trace } as never, async () => ({
+			success: true,
+			data: deep,
+		}));
+		expect(taint.take(trace)?.sources).toContain('artifact:art_aaaaaaaaaaaaaaaaaaaa');
+	});
+
 	it('taints from a stored outcome an inbox read returns, and from one with no labels kept (B9)', async () => {
 		const store = new MemoryAdapter();
 		await session(store, 'cps_00000000000000b9');

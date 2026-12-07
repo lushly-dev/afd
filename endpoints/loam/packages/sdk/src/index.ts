@@ -214,6 +214,13 @@ export interface ConfirmationRecordV1 {
 	session?: string;
 	/** The copilot call's trace, which the shell's run carries (phase 5 specification, 3.2, 6.2). */
 	trace?: { session: string; turn: number; call: string };
+	/**
+	 * An `app-preview`'s grants, with the reasons its manifest gives (phase 7 specification, section 6). The reasons and
+	 * titles are the draft author's words, so an agent reads only the names (3.7).
+	 */
+	grants?: Array<{ name: string; reason?: string }>;
+	/** An `app-preview`'s commands, as its manifest declares them (phase 7 specification, section 6). */
+	commands?: Array<{ name: string; title?: string }>;
 }
 
 /** A mounted command's preview on its confirmation (phase 5 specification, 7.2). */

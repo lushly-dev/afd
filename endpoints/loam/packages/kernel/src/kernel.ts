@@ -724,8 +724,8 @@ export async function createKernelParts(
 				paletteCommands: () => registries.palette.listCommands(),
 				journaled: journals,
 				// A top-level call past the queue, journaled as its own: a confirmed run, or `palette-run`'s (phase 4's 7.1, 7.2).
-				runNow: (iface, name, input, fields) =>
-					execute(iface, name, input, {}, fields as KernelCallFields),
+				runNow: (iface, name, input, fields, made = {}) =>
+					execute(iface, name, input, made, fields as KernelCallFields),
 				recordOrder: (traceId, resource) => order.store(traceId, resource),
 				suspendOrder: (traceId) => order.suspend(traceId),
 				emit,
@@ -1054,7 +1054,10 @@ export async function createKernelParts(
 				? appsRegistry()
 				: iface === 'mcp'
 					? (registries.mcp ?? registries.agent)
-					: registries[iface];
+					: // The person's preview copy of a draft (phase 7's 7.2): `late/`'s registry of the open previews' commands.
+						callOptions.copy
+						? lateParts?.preview(iface, build)
+						: registries[iface];
 		if (runsOn === undefined) return failure(runtimeUnavailable('no app has loaded yet'));
 		let rerun: NestedRerunV1['rerun'] | undefined;
 		if (fields.parent !== undefined && runsOn.hasCommand(name)) {

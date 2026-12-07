@@ -2,7 +2,7 @@
  * @fileoverview `webPorts`: how the kernel reaches a package from a page (phase 1 specification, 9.4).
  * `importNative` takes an absolute URL, since a relative one would resolve against this chunk, and
  * stays under `script-src 'self'`. A handler frame is the chrome's, in the view chunk, which only a call
- * of a view app's command loads. A mounted transport is in the `mount` chunk, which loads only when a
+ * of a view app's command loads; so is a worker app's handler worker (phase 7 specification, 3.4). A mounted transport is in the `mount` chunk, which loads only when a
  * deployment's mounted instance is discovered, after first paint (7.3).
  */
 
@@ -22,6 +22,18 @@ export interface ViewChunk {
 		html: string;
 		admit?: FrameAdmit;
 	}): HandlerFrame;
+	/**
+	 * A worker app's handler worker (phase 7 specification, 3.4): the renderer frame's `handlers.html`, from the chrome's
+	 * `worker` chunk, which the view chunk loads only then.
+	 */
+	openHandlerWorker(options: {
+		document: Document;
+		sandboxOrigin: string;
+		title: string;
+		code: string;
+		admit?: FrameAdmit;
+		onLog?(line: unknown): void;
+	}): Promise<HandlerFrame>;
 }
 
 /** What the `mount` chunk gives this port. */
@@ -141,6 +153,18 @@ export function webPorts(
 				title: `${instance} handlers`,
 				html,
 				...(admit ? { admit } : {}),
+			});
+		},
+		async openHandlerWorker(instance, code, { admit, onLog } = {}) {
+			if (!sandboxOrigin) throw new Error('This deployment has no sandbox origin');
+			const { openHandlerWorker } = await loadView();
+			return openHandlerWorker({
+				document,
+				sandboxOrigin,
+				title: `${instance} handlers`,
+				code,
+				...(admit ? { admit } : {}),
+				...(onLog ? { onLog } : {}),
 			});
 		},
 		async mountTransport(entry, url) {

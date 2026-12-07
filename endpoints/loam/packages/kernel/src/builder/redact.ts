@@ -145,7 +145,8 @@ export function artifactTaintSources(
 	const data = (result as { data?: unknown }).data;
 	if (typeof data !== 'object' || data === null || Array.isArray(data)) return [];
 	const record = data as Record<string, unknown>;
-	if (command === 'app-draft-read' || command === 'app-check') {
+	// A worker's console is the author's text (3.3): every entry the log answers is content from the artifact.
+	if (command === 'app-draft-read' || command === 'app-check' || command === 'app-draft-log-list') {
 		const id = (input as { artifact?: unknown } | null)?.artifact;
 		return typeof id === 'string' && id.length > 0 ? [`artifact:${id}`] : [];
 	}

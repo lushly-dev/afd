@@ -676,6 +676,8 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 					input: jsonOf(input),
 					...enforcedFields(asked.enforced),
 					...(preview ? { preview } : {}),
+					// Phase 7's section 6: an `app-preview`'s grants and commands, which the person reads before confirming.
+					...(await deps.factsFor?.(name, input, call)),
 					header: headerOf(opener, asked.title, scope, call).slice(0, 200),
 					prompt: asked.prompt,
 					title: asked.title,

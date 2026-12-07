@@ -206,6 +206,9 @@ export const SHELL_INPUTS: Readonly<Record<string, unknown>> = {
 	'app-artifact-delete': { artifact: 'art_aaaaaaaaaaaaaaaaaaaa' },
 	'app-kit-list': {},
 	'app-check': { artifact: 'art_aaaaaaaaaaaaaaaaaaaa' },
+	// Its step 6 (3.3, 7.2): the preview of a checked draft, and its console.
+	'app-preview': { artifact: 'art_aaaaaaaaaaaaaaaaaaaa', revision: 1 },
+	'app-draft-log-list': { artifact: 'art_aaaaaaaaaaaaaaaaaaaa' },
 };
 
 /**

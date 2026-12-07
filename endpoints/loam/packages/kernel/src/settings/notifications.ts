@@ -669,6 +669,11 @@ export function createNotifications(deps: NotificationDeps): Notifications {
 			// A preview is the person's alone (phase 5's 7.2): an agent reads which read it is, never its data or digest.
 			if (!reader.human && record.preview)
 				record.preview = { command: record.preview.command } as typeof record.preview;
+			// A draft's grant reasons and command titles are its author's prose (phase 7's 3.7): an agent reads names alone.
+			if (!reader.human) {
+				if (record.grants) record.grants = record.grants.map(({ name }) => ({ name }));
+				if (record.commands) record.commands = record.commands.map(({ name }) => ({ name }));
+			}
 			if (!reader.one && record.input !== undefined) record.input = summaryOf(record.input);
 			// And its stored outcome, as its input (step 6's second round, 8): a large result never breaks a page.
 			if (!reader.one && record.result !== undefined) record.result = summaryOf(record.result);

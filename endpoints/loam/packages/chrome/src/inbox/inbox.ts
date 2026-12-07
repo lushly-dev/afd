@@ -14,7 +14,7 @@
 import type { KernelEvent, LoamKernel } from '@lushly-dev/loam-kernel';
 import type { ConfirmationRecordV1, NotificationV1 } from '@lushly-dev/loam-sdk';
 import type { LoamShell } from '../elements/shell.js';
-import { previewWords } from '../preview-words.js';
+import { previewWords, visible } from '../preview-words.js';
 import { cutWords } from './inbox-cut.js';
 import { accessChanged, ownerWords } from './inbox-words.js';
 
@@ -472,6 +472,21 @@ export class LoamInbox extends HTMLElement {
 						// A released mounted command's preview, as text (phase 5 specification, 7.2); a list cuts a long one (#2801).
 						...previewWords(this.#whole.get(notice.id)?.preview ?? asked.preview).map((line) =>
 							el('p', { class: 'body preview' }, line)
+						),
+						// An `app-preview`'s grants and commands (phase 7's section 6), the draft author's words shown as text.
+						...(asked.grants ?? []).map((grant) =>
+							el(
+								'p',
+								{ class: 'body preview' },
+								`Grant ${grant.name}: ${visible(grant.reason ?? '')}`
+							)
+						),
+						...(asked.commands ?? []).map((command) =>
+							el(
+								'p',
+								{ class: 'body preview' },
+								`Command ${command.name}${command.title ? `: ${visible(command.title)}` : ''}`
+							)
 						),
 						...(this.#cutPreview(notice)
 							? [

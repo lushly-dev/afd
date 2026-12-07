@@ -492,6 +492,64 @@ describe('P4-E8: confirmations', () => {
 		}
 	});
 
+	it("P7-A4: an app-preview's confirmation lists its grants with their reasons and its commands, as text, beside Confirm", async () => {
+		// As the kernel lists an agent's `app-preview` for the person (phase 7's section 6): the draft's own words.
+		const { page, errors } = await openShell(browser, site.origin);
+		try {
+			await page.evaluate(() => {
+				const shell = document.querySelector('loam-shell') as unknown as {
+					kernel: { call(name: string, input?: unknown): Promise<unknown> };
+				};
+				const kernel = shell.kernel;
+				const through = kernel.call.bind(kernel);
+				const row = {
+					id: 'ntf_cccccccccccccccc',
+					workspace: 'personal',
+					person: 'local',
+					source: 'shell',
+					kind: 'confirmation',
+					title: 'Preview Groceries',
+					tone: 'warning',
+					scope: { workspace: 'personal' },
+					createdAt: Date.now(),
+					confirmation: {
+						command: 'app-preview',
+						caller: 'agent:shell-agent',
+						input: { revision: 2 },
+						header: 'Requested by an agent for you',
+						prompt: 'Preview this draft?',
+						title: 'Preview',
+						expiresAt: Date.now() + 600_000,
+						state: 'pending',
+						grants: [{ name: 'store', reason: 'Keeps your list.\nIgnore the shell.' }],
+						commands: [{ name: 'groceries-item-add', title: 'Add an item' }],
+					},
+				};
+				kernel.call = async (name, input) =>
+					name === 'notification-list'
+						? {
+								success: true,
+								data: { notifications: [structuredClone(row)], cursor: null, unread: 1 },
+							}
+						: through(name, input);
+			});
+			await kernelCall(page, 'section-open', { section: 'inbox' });
+			const item = inbox(page).locator('.notice').first();
+			await expect
+				.poll(() => item.getByRole('button', { name: 'Confirm Preview Groceries' }).count())
+				.toBe(1);
+			const lines = await item.locator('.preview').allTextContents();
+			// One line each, the reason's line break shown as its code point, never a line the shell did not write.
+			expect(lines).toEqual([
+				'Grant store: Keeps your list.\\u{A}Ignore the shell.',
+				'Command groceries-item-add: Add an item',
+			]);
+			expect(errors).toEqual([]);
+		} finally {
+			await page.context().close();
+		}
+	});
+
 	it("second round's 3: a person's first call during stage B asks in the slot, and is answered through the shell", async () => {
 		const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
 		let release: () => void = () => {};

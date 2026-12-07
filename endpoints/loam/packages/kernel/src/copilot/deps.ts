@@ -103,6 +103,13 @@ export interface CopilotDeps {
 		input: unknown,
 		context: CommandContext
 	): Promise<CommandResult<never> | undefined>;
+	/** Phase 7's 3.7: a ceiling of a command's own inputs (`app-preview` past the baseline), from `late/`'s builder. */
+	ceilingOf?(
+		name: string,
+		input: unknown,
+		context: CommandContext,
+		tainted: boolean
+	): Promise<string | undefined>;
 	/** Whether the journal records a call of `name` (approval health counts what a replay sees). Absent: all. */
 	journaled?(name: string, context?: CommandContext): boolean;
 	/** A command that declares a `confirm_prompt` (phase 4's 7.2). */

@@ -473,11 +473,18 @@ export interface CopilotWiringRefs {
 	/** Builder hooks (phase 7's 3.7 taint + preflight before autonomy enforcement). */
 	builder?: {
 		taintSources(name: string, input: unknown, result: CommandResult): string[];
+		previewDefinitionOf?(name: string): { mutation?: boolean } | undefined;
 		preflight(
 			name: string,
 			input: unknown,
 			context: CommandContext
 		): Promise<CommandResult<never> | undefined>;
+		ceilingOf?(
+			name: string,
+			input: unknown,
+			context: CommandContext,
+			tainted: boolean
+		): Promise<string | undefined>;
 	};
 }
 
@@ -503,7 +510,9 @@ export function copilotPartsOf(
 		workspace: scope.workspace.id,
 		options: deps.copilot,
 		kit: DOCUMENT_KIT,
-		isMutation: deps.isMutation,
+		// A preview's own command (3.7) by its definition, which the kernel's map of mutations does not hold.
+		isMutation: (name) =>
+			deps.isMutation(name) || refs.builder?.previewDefinitionOf?.(name)?.mutation === true,
 		isMounted: (name) => apps().owners.get(name)?.recorded === true,
 		instanceOf: (name) => apps().owners.get(name)?.instance,
 		// 7.3: a unit's submit names its server's tool; the shell's name for it is the instance's own.
@@ -584,6 +593,9 @@ export function copilotPartsOf(
 			);
 		},
 		journaled: (name, context) => deps.journaled?.(name, context) ?? true,
+		// Phase 7's 3.7: an agent's `app-preview` beyond the person's confirmed baseline asks.
+		ceilingOf: async (name, input, context, tainted) =>
+			refs.builder?.ceilingOf?.(name, input, context, tainted),
 		declares: (name) => refs.confirmPromptOf(name) !== undefined,
 		personSession: refs.personSession,
 		confirmationOf: (id, person, options = {}) => {

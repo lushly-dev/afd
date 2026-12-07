@@ -5,7 +5,7 @@
  */
 
 import { attr, css, FASTElement, html, observable, when } from '@lushly-dev/fast-element';
-import type { AppPort, ViewBroker } from '@lushly-dev/loam-kernel';
+import type { AppPort, ViewBroker, WorkerViewBroker } from '@lushly-dev/loam-kernel';
 import type { DocumentChangeV1, DocumentRefV1, EventHintV1 } from '@lushly-dev/loam-sdk';
 import { ProxyChannel } from './channel.js';
 import { viewFonts } from './fonts.js';
@@ -71,6 +71,8 @@ export interface ViewFrameOptions {
 	 * to the port's unbound broker, which hears no linked call and is for tests alone (T4).
 	 */
 	view: ViewBroker | undefined;
+	/** A worker app's view broker from the same surface as `view`, its binding with it (phase 7 specification, 3.3). */
+	worker?: WorkerViewBroker | undefined;
 	source: ViewSource;
 	/** The app's title: the frame's name. */
 	heading: string;
@@ -172,6 +174,8 @@ export class LoamViewFrame extends FASTElement {
 	#options: ViewFrameOptions | null = null;
 	#channel: ProxyChannel | null = null;
 	#host: ViewHost | null = null;
+	/** A worker app's view, in the `worker` chunk: what ends it. */
+	#stop: (() => void) | undefined;
 	#selection: string | null | undefined;
 	/** The shell's faces for the frame (`styles.css.fonts`, 6.2), once read. */
 	#fonts = '';
@@ -227,7 +231,8 @@ export class LoamViewFrame extends FASTElement {
 
 	/** Focus enters the view, as Enter on its tab asks (5.8). */
 	override focus(options?: FocusOptions): void {
-		this.#channel?.frame.focus(options);
+		// A worker app's renderer frame has no channel here.
+		(this.#channel?.frame ?? this.shadowRoot?.querySelector('iframe'))?.focus(options);
 	}
 
 	/** Another call changed the document (5.7). */
@@ -287,6 +292,11 @@ export class LoamViewFrame extends FASTElement {
 	}
 
 	async #start(options: ViewFrameOptions): Promise<void> {
+		// A worker app's view is a renderer frame, never a view frame, in a chunk of its own (phase 7 specification, 3.3).
+		if (options.port.manifest?.view?.runtime === 'worker') {
+			this.#stop = (await import('./worker.js')).startWorkerView(this, options);
+			return;
+		}
 		const broker = options.view;
 		const sandboxOrigin = broker?.sandboxOrigin;
 		if (!broker || !sandboxOrigin) {
@@ -429,6 +439,7 @@ export class LoamViewFrame extends FASTElement {
 	}
 
 	#close(): void {
+		this.#stop?.();
 		this.#resize?.disconnect();
 		this.#appearance?.disconnect();
 		this.#resize = null;

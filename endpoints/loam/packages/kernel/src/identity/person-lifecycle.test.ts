@@ -223,6 +223,25 @@ describe('D184: purgePersonStore and collectPersonExport', () => {
 		]);
 	});
 
+	it("P7-A4: purges the person's preview baselines (app_artifact_baseline), and keeps another person's", async () => {
+		const store = new MemoryAdapter();
+		for (const person of [BEA, OLU])
+			await store.create('app_artifact_baseline', {
+				id: `acme/art_beaaaaaaaaaaaaaaaaaa/${person}`,
+				workspace: 'acme',
+				artifact: 'art_beaaaaaaaaaaaaaaaaaa',
+				person,
+				grants: ['store'],
+				commands: [],
+				digest: 'd',
+				at: 0,
+			});
+		await purgePersonStore(store, BEA, { workspace: 'acme', stripProjectAccess: false });
+		expect(
+			(await store.list<{ person: string }>('app_artifact_baseline')).data.map((r) => r.person)
+		).toEqual([OLU]);
+	});
+
 	it('collectPersonExport returns only own personal records (without kernel-only fields) and own redacted journal entries', async () => {
 		const store = new MemoryAdapter();
 		const journal = new MemoryJournalSink();

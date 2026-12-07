@@ -221,17 +221,9 @@ function kindFindings(
 			suggestion: 'Name the app the package holds, or point `package` at the right one.',
 		});
 	}
-	// A worker app (manifest version 5, phase 7's 3.3 and 3.4): no shell runs one before phase 7's step 6, so it is
-	// refused here as the kernel refuses it at boot, and nothing reads its grants (`kindRefusal` in the kernel).
-	if (manifest.view?.runtime === 'worker') {
-		found.push({
-			code: 'APP_WORKER_UNAVAILABLE',
-			key: appKey(id, '/package'),
-			message: `\`${manifest.plugin.id}\` is a worker app (\`[view] runtime = "worker"\`), and this shell does not run worker apps yet.`,
-			suggestion:
-				'Leave it out of the deployment until the shell runs worker apps, or pack it with `runtime = "frame"` and `.html` entries.',
-		});
-	}
+	// A worker app (manifest version 5, `kind = "view"` with `[view] runtime = "worker"`, phase 7's 3.3 and 3.4; D221)
+	// is a view app here: its `.js` bundles are copied with the rest of its package, its grants are read, and a
+	// sandbox origin is required as for any view (the renderer frame is served there, 3.6).
 	const { kind } = manifest.plugin;
 	if (kind === 'mounted') {
 		if (entry.audience === undefined) {
