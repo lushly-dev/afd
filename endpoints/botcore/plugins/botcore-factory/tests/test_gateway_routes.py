@@ -6036,3 +6036,157 @@ def test_issue_get_dates_intake_accepted_and_leaves_an_undated_one_undated(run, 
     gateway("owner", "issue-label", repo=REPO, number=103, add=[ACCEPTED])
     got = gateway("foreman", "issue-get", repo=REPO, number=103).data
     assert got["accepted"] == {"at": None, "editedAt": None}  # The fake world dates nothing.
+
+
+# ── #4343: the author rule in issue-claim's preflight ─────────────────────
+
+TRUSTED_PATH = "scripts/policy/trusted-authors.json"
+TRUSTED = json.dumps({"schemaVersion": 1, "issues": [{"kind": "user", "login": "example-owner"}]})
+
+
+def _trusting(run, **github):
+    """A gateway whose configuration names the trusted-author list, read from main."""
+    files = github.pop("files", {TRUSTED_PATH: TRUSTED})
+    return run(labels=LABELS, trustedAuthors={REPO: TRUSTED_PATH}, files=files, **github)
+
+
+def _accept(gateway, number: int, at: str | None, edited: str | None = None) -> None:
+    def change(data):
+        issue = next(i for i in data["issues"] if i["number"] == number)
+        issue["labels"].append(ACCEPTED)
+        issue["acceptedAt"], issue["editedAt"] = at, edited
+
+    gateway.edit(change)
+
+
+# The cell route does not serve issue-claim: a cell claims at cell-register, which holds it.
+@pytest.mark.parametrize("route", ["session", "foreman", "lane", "owner"])
+def test_issue_claim_refuses_an_outside_issue_the_owner_has_not_accepted(run, route):
+    gateway = _trusting(run)
+    holder = {**HOLDER, "branch": f"t3/{route}-outside"}
+    before = gateway.github()
+    refused = gateway(route, "issue-claim", repo=REPO, numbers=[103], holder=holder)
+    assert refused.error.code == "NOT_DISPATCHABLE", refused.error
+    assert "example-stranger" in refused.error.message and ACCEPTED in refused.error.message
+    assert "owner" in refused.error.suggestion
+    # Refused before any write: no claim comment, no status label.
+    after = gateway.github()
+    assert after["issues"] == before["issues"]
+    # All or none: a trusted issue claimed with it is not claimed either.
+    both = gateway(route, "issue-claim", repo=REPO, numbers=[101, 103], holder=holder)
+    assert both.error.code == "NOT_DISPATCHABLE"
+    assert gateway.github()["issues"] == before["issues"]
+
+
+def test_issue_claim_takes_an_outside_issue_once_accepted_and_not_edited_since(run):
+    gateway = _trusting(run)
+    _accept(gateway, 103, at="2030-01-02T00:00:00Z", edited="2030-01-01T00:00:00Z")
+    claimed = gateway("session", "issue-claim", repo=REPO, numbers=[103], holder=HOLDER)
+    assert claimed.success, claimed.error
+    issue = next(i for i in gateway.github()["issues"] if i["number"] == 103)
+    assert "status:in-progress" in issue["labels"]
+
+
+@pytest.mark.parametrize(
+    ("at", "edited"),
+    [(None, None), ("2030-01-02T00:00:00Z", "2030-01-03T00:00:00Z")],
+    ids=["undated", "edited-after"],
+)
+def test_issue_claim_refuses_an_acceptance_undated_or_older_than_the_last_edit(run, at, edited):
+    gateway = _trusting(run)
+    _accept(gateway, 103, at=at, edited=edited)
+    refused = gateway("session", "issue-claim", repo=REPO, numbers=[103], holder=HOLDER)
+    assert refused.error.code == "NOT_DISPATCHABLE", refused.error
+    assert "edited after" in refused.error.message
+
+
+def test_issue_claim_takes_a_trusted_author_s_issue(run):
+    gateway = _trusting(run)
+    assert gateway("session", "issue-claim", repo=REPO, numbers=[101], holder=HOLDER).success
+
+
+@pytest.mark.parametrize(
+    "files",
+    # Missing, misshapen, and content GitHub gives that is not text (the fake's stand-in).
+    [{}, {TRUSTED_PATH: "{not json"}, {TRUSTED_PATH: 1}],
+    ids=["missing", "misshapen", "not-text"],
+)
+def test_issue_claim_trusts_no_one_when_the_list_is_missing_or_unusable(run, files):
+    gateway = _trusting(run, files=files)
+    refused = gateway("session", "issue-claim", repo=REPO, numbers=[101], holder=HOLDER)
+    assert refused.error.code == "NOT_DISPATCHABLE", refused.error
+    assert refused.error.details["trustedAuthors"]["problem"]
+    # As the lane does with such a list, an issue the owner has accepted still goes ahead.
+    _accept(gateway, 101, at="2030-01-02T00:00:00Z")
+    accepted = gateway("session", "issue-claim", repo=REPO, numbers=[101], holder=HOLDER)
+    assert accepted.success, accepted.error
+
+
+def test_issue_claim_s_refusal_spends_no_write(run):
+    gateway = _trusting(run, writesPerHour={"session": 1})
+    refused = gateway("session", "issue-claim", repo=REPO, numbers=[103], holder=HOLDER)
+    assert refused.error.code == "NOT_DISPATCHABLE"
+    claimed = gateway("session", "issue-claim", repo=REPO, numbers=[101], holder=HOLDER)
+    assert claimed.success, claimed.error
+
+
+@pytest.mark.parametrize("status", ["status:planned", "status:in-progress"])
+def test_issue_label_refuses_to_plan_or_start_an_outside_issue_the_owner_has_not_accepted(
+    run, status
+):
+    gateway = _trusting(run)
+    before = gateway.github()["issues"]
+    for route in ("foreman", "owner"):
+        refused = gateway(route, "issue-label", repo=REPO, number=103, add=[status])
+        assert refused.error.code == "NOT_DISPATCHABLE", (route, refused.error)
+        assert "nothing was labelled" in refused.error.message
+    assert gateway.github()["issues"] == before
+    # Other labels, a trusted author's issue, and the owner accepting it in the same call pass.
+    assert gateway("foreman", "issue-label", repo=REPO, number=103, add=["area:core"]).success
+    assert gateway("foreman", "issue-label", repo=REPO, number=101, add=[status]).success
+    both = gateway("owner", "issue-label", repo=REPO, number=103, add=[ACCEPTED, status])
+    assert both.success, both.error
+
+
+def test_issue_label_plans_an_outside_issue_once_accepted_and_judges_the_labels_it_leaves(run):
+    gateway = _trusting(run)
+    _accept(gateway, 103, at="2030-01-02T00:00:00Z")
+    planned = gateway("foreman", "issue-label", repo=REPO, number=103, add=["status:planned"])
+    assert planned.success, planned.error
+    # Taking the acceptance off in the same call leaves it unaccepted: refused.
+    dropped = gateway(
+        "foreman",
+        "issue-label",
+        repo=REPO,
+        number=103,
+        add=["status:in-progress"],
+        remove=[ACCEPTED],
+    )
+    assert dropped.error.code == "NOT_DISPATCHABLE", dropped.error
+
+
+def test_issue_claim_has_no_author_rule_for_a_repository_the_configuration_names_no_list(run):
+    gateway = run(labels=LABELS)
+    assert gateway("session", "issue-claim", repo=REPO, numbers=[103], holder=HOLDER).success
+
+
+def test_trusted_authors_must_name_a_served_repository_and_a_path_inside_it():
+    base = {
+        k: v for k, v in fixture().items() if k in {"bot", "owner", "repositories", "ownerEmails"}
+    }
+    with pytest.raises(ValueError, match="does not serve"):
+        GatewayConfig.model_validate({**base, "trustedAuthors": {"other/repo": TRUSTED_PATH}})
+    for path in ("/etc/passwd", "../x.json", "a//b.json", ""):
+        with pytest.raises(ValueError, match="relative path"):
+            GatewayConfig.model_validate({**base, "trustedAuthors": {REPO: path}})
+
+
+def test_issue_label_judges_an_acceptance_already_there_as_it_stands(run):
+    """Adding intake:accepted again writes no new event, so a triager's undated label stays
+    undated: the owner's call that also plans the issue is refused."""
+    gateway = _trusting(run)
+    _accept(gateway, 103, at=None)
+    refused = gateway(
+        "owner", "issue-label", repo=REPO, number=103, add=[ACCEPTED, "status:planned"]
+    )
+    assert refused.error.code == "NOT_DISPATCHABLE", refused.error

@@ -39,6 +39,7 @@ from botcore_factory.gateway.github import (
     GitHubUnavailable,
     HeadMoved,
     MergeMethodNotAllowed,
+    UnusableFile,
 )
 from botcore_factory.gateway.secrets import STATELESS_GITHUB_TOKEN
 from botcore_factory.labels import ACCEPTED
@@ -82,10 +83,13 @@ class GitHubApp:
         key_mtime: float | None = None,
         read_only_token_mtime: float | None = None,
         read_only_token_path: Path | None = None,
+        owner: str | None = None,
     ) -> None:
         self.app_id = app_id
         self.installation_id = installation_id
         self.bot = bot
+        #: The owner's login: with the App's own, the only actor whose intake:accepted counts.
+        self.owner = owner
         self.data_dir = data_dir
         self._key = private_key
         self._key_mtime = key_mtime
@@ -293,7 +297,7 @@ class GitHubApp:
         issue["type"] = (node.get("issueType") or {}).get("name")
         issue["parent"] = _parent(node.get("parent"), repo)
         issue["subIssues"] = int((node.get("subIssuesSummary") or {}).get("total") or 0)
-        issue["acceptedAt"], issue["editedAt"] = _intake_times(node)
+        issue["acceptedAt"], issue["editedAt"] = _intake_times(node, self.owner, self.bot)
         closing = (node.get("closedByPullRequestsReferences") or {}).get("nodes") or []
         issue["closedBy"] = sorted(
             pull["number"]
@@ -372,6 +376,21 @@ class GitHubApp:
 
     def repo_labels(self, repo: str) -> list[str]:
         return [label["name"] for label in self._pages(f"/repos/{repo}/labels")]
+
+    def file(self, repo: str, path: str) -> str | None:
+        # No ref: GitHub reads the default branch, so no branch's copy of a policy file counts.
+        body = self._call("GET", f"/repos/{repo}/contents/{quote(path)}", none=(404,))
+        if body is None:
+            return None
+        if not isinstance(body, dict) or body.get("type") != "file":
+            raise UnusableFile(f"{path} is not a file")
+        if body.get("encoding") != "base64" or not isinstance(body.get("content"), str):
+            # GitHub gives no content for a file over 1 MB: read it as unusable, not as absent.
+            raise UnusableFile(f"GitHub gave no content for {path}, as for a file over 1 MB")
+        try:
+            return base64.b64decode(body["content"]).decode("utf-8")
+        except ValueError as exc:  # UnicodeDecodeError and binascii.Error are ValueErrors.
+            raise UnusableFile(f"{path} is not UTF-8 text: {exc}") from None
 
     def comments(self, repo: str, number: int) -> list[dict[str, Any]]:
         rows = self._pages(f"/repos/{repo}/issues/{number}/comments")
@@ -937,17 +956,39 @@ def _login(user: dict[str, Any] | None) -> str | None:
     return f"{login}[bot]" if bot and login and not login.endswith("[bot]") else login
 
 
-def _intake_times(node: dict[str, Any]) -> tuple[str | None, str | None]:
+def _accepter(actor: object, owner: str | None, bot: str) -> bool:
+    """Whether ``actor`` is the owner, as a ``User``, or the App, as a ``Bot``: a Mannequin or
+    an organisation with the owner's login is not the owner, and no user's login is the App."""
+    if not isinstance(actor, dict) or not isinstance(actor.get("login"), str):
+        return False
+    kind = actor.get("__typename")
+    if kind == "User":
+        return owner is not None and actor["login"].lower() == owner.lower()
+    return kind == "Bot" and (_login(actor) or "").lower() == bot.lower()
+
+
+def _intake_times(
+    node: dict[str, Any], owner: str | None, bot: str
+) -> tuple[str | None, str | None]:
     """When ``intake:accepted`` was last added, and when the title or body was last edited:
-    each None when GitHub's answer does not show it."""
+    each None when GitHub's answer does not show it.
+
+    Only an acceptance the owner or the App added counts (#4343): when anyone else added the
+    label last, as a collaborator with triage permission can on GitHub, the acceptance is
+    undated and the issue stays held. GitHub dates events to the second, so when another
+    actor's add shares the last second, which came last is unknown and it is undated too."""
     events = [e for e in ((node.get("intakeEvents") or {}).get("nodes") or []) if e]
-    accepted = [
-        e["createdAt"]
+    added = [
+        e
         for e in events
         if e.get("__typename") == "LabeledEvent"
         and (e.get("label") or {}).get("name") == ACCEPTED
         and e.get("createdAt")
     ]
+    latest = max((e["createdAt"] for e in added), default=None)
+    final = [e for e in added if e["createdAt"] == latest]
+    owned = bool(final) and all(_accepter(e.get("actor"), owner, bot) for e in final)
+    accepted = [latest] if latest is not None and owned else []
     edits = [
         e["createdAt"]
         for e in events
@@ -1161,7 +1202,7 @@ _CLOSED_BY = """closedByPullRequestsReferences(first: 50, includeClosedPrs: true
     intakeEvents: timelineItems(last: 100, itemTypes: [LABELED_EVENT, RENAMED_TITLE_EVENT]) {
       nodes {
         __typename
-        ... on LabeledEvent { createdAt label { name } }
+        ... on LabeledEvent { createdAt label { name } actor { __typename login } }
         ... on RenamedTitleEvent { createdAt }
       }
     }

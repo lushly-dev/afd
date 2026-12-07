@@ -29,6 +29,15 @@ pull request does not merge, an outside comment is not direction, and a fork's w
   Live since 2026-12-07, when the gateway host was reinstalled from `main` (4b690249a), which
   carries all of it; checked there: the `foreman` route's `issue-label` is refused the label with
   `FORBIDDEN`. `intake:accepted` exists on GitHub.
+- **Claims and the label's actor** ([#4343](https://github.com/lushly-dev/afd/issues/4343),
+  items 2 and 3): the gateway's `issue-claim`, which `scripts/issue-claim.mjs` calls, refuses an
+  outside issue the owner has not accepted (`NOT_DISPATCHABLE`), before any write, and so does
+  `issue-label` when it adds `status:planned` or `status:in-progress`. It reads the
+  list from the repository's default branch, at the path its configuration's `trustedAuthors`
+  names, so no branch's copy counts. The dated read counts `intake:accepted` only when the owner
+  (as a user) or the gateway's App (as a bot) added it last, and no other actor added it in the
+  same second, so a collaborator with triage permission who adds it on GitHub leaves the issue
+  held.
 - **Pull requests** ([#4150](https://github.com/lushly-dev/afd/issues/4150), #4236): `ci-ok`
   fails a pull request from a fork or from an author off the `pullRequests` list, and one that
   changes the list without the owner's approval comment at its head.
@@ -49,8 +58,17 @@ pull request does not merge, an outside comment is not direction, and a fork's w
 
 ## Not done
 
+- **The rest of [#4343](https://github.com/lushly-dev/afd/issues/4343)**: undated reads in
+  `issue-labels.mjs check`/`dispatch` and the unnumbered `issue-check`; lane-host recovery that
+  does not recheck acceptance; ingest that supersedes an older hand-off before the newer one's
+  check; and the dated read's 100-event timeline depth.
 - **The author check from a workflow the change cannot edit** ([#4230](https://github.com/lushly-dev/afd/issues/4230)).
 - **Tests for a cell's own breaking issue and a breaking issue from an outside account** ([#4457](https://github.com/lushly-dev/afd/issues/4457)).
+
+## Before #4343's claim check holds in production
+
+- Redeploy the gateway from `main` and add `"trustedAuthors": {"lushly-dev/afd": "scripts/policy/trusted-authors.json"}`
+  to its `gateway.json`. Without the key, `issue-claim` and `issue-label` apply no author rule.
 
 ## Known gaps
 
@@ -59,6 +77,7 @@ login (account ids would close it); `gh` reads an author that is neither a user 
 user; anything an agent files through the gateway is trusted as written; a session signed in as
 the owner can add the label with `gh`; the rule runs in the caller's tree; a branch that is neither
 a repair nor a factory branch can edit the list, which `ci-ok` now holds for the owner's
-approval; and the claim's and release's label writes, which #4243 made single-label writes and
-[#4165](https://github.com/lushly-dev/afd/issues/4165) still tracks. The owner token no longer
-sits on the gateway host (#4169), and install and import no longer write it back (#4175).
+approval. The claim's and release's label writes became single-label writes in #4243, and
+[#4165](https://github.com/lushly-dev/afd/issues/4165) closed once only the owner route could add
+the label. The owner token no longer sits on the gateway host (#4169), and install and import no
+longer write it back (#4175).

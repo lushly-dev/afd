@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import subprocess
@@ -21,6 +22,7 @@ from botcore_factory.gateway.github import (
     GitHubUnavailable,
     HeadMoved,
     MergeMethodNotAllowed,
+    UnusableFile,
 )
 from botcore_factory.gateway.github_app import GitHubApp, read_private_key
 from botcore_factory.gateway.uploads import ensure_mirror, mirror_path
@@ -28,6 +30,7 @@ from botcore_factory.gateway.uploads import ensure_mirror, mirror_path
 REPO = "example-org/example-repo"
 BOT = "example-factory[bot]"
 OWNER = "owner@example.com"
+OWNER_LOGIN = "example-owner"
 #: A branch's commits as GitHub lists them: its own, then a base merge by the factory.
 COMMITS = [
     {
@@ -102,6 +105,7 @@ def github(key_pair, tmp_path):
         data_dir=tmp_path / "data",
         transport=httpx.MockTransport(mock),
         clock=clock,
+        owner=OWNER_LOGIN,
     )
     return app, mock, clock
 
@@ -1742,6 +1746,7 @@ def test_one_issue_read_dates_intake_accepted_and_the_last_edit(github):
                 "__typename": "LabeledEvent",
                 "createdAt": "2030-01-02T00:00:00Z",
                 "label": {"name": "intake:accepted"},
+                "actor": {"__typename": "User", "login": OWNER_LOGIN},
             },
             {
                 "__typename": "LabeledEvent",
@@ -1763,3 +1768,147 @@ def test_one_issue_read_dates_intake_accepted_and_the_last_edit(github):
     assert "lastEditedAt" in query and "LABELED_EVENT" in query and "RENAMED_TITLE_EVENT" in query
     undated = app.issue(REPO, 6)
     assert (undated["acceptedAt"], undated["editedAt"]) == (None, None)
+
+
+def _accepted_by(*adds):
+    """An issue whose ``intake:accepted`` was added by each ``(at, typename, login)`` in turn."""
+    nodes = [
+        {
+            "__typename": "LabeledEvent",
+            "createdAt": at,
+            "label": {"name": "intake:accepted"},
+            "actor": {"__typename": typename, "login": login} if login else None,
+        }
+        for at, typename, login in adds
+    ]
+    return {"intakeEvents": {"nodes": nodes}}
+
+
+@pytest.mark.parametrize(
+    ("adds", "accepted"),
+    [
+        # The owner, or the App on the owner route (GraphQL drops the bot's [bot]), dates it.
+        ([("2030-01-02T00:00:00Z", "User", OWNER_LOGIN.upper())], "2030-01-02T00:00:00Z"),
+        ([("2030-01-02T00:00:00Z", "Bot", BOT.removesuffix("[bot]"))], "2030-01-02T00:00:00Z"),
+        # A collaborator with triage permission, or an actor GitHub no longer shows, does not.
+        ([("2030-01-02T00:00:00Z", "User", "example-triager")], None),
+        ([("2030-01-02T00:00:00Z", "User", None)], None),
+        # A user whose login merely ends like the App's is not the App, and the owner's login
+        # on another actor type (an imported Mannequin, an organisation) is not the owner.
+        ([("2030-01-02T00:00:00Z", "User", BOT)], None),
+        ([("2030-01-02T00:00:00Z", "Mannequin", OWNER_LOGIN)], None),
+        ([("2030-01-02T00:00:00Z", "Organization", OWNER_LOGIN)], None),
+        ([("2030-01-02T00:00:00Z", "Bot", OWNER_LOGIN)], None),
+        # In the same second, which add came last is unknown: another actor's voids it either way.
+        (
+            [
+                ("2030-01-02T00:00:00Z", "User", OWNER_LOGIN),
+                ("2030-01-02T00:00:00Z", "User", "example-triager"),
+            ],
+            None,
+        ),
+        (
+            [
+                ("2030-01-02T00:00:00Z", "User", "example-triager"),
+                ("2030-01-02T00:00:00Z", "User", OWNER_LOGIN),
+            ],
+            None,
+        ),
+        (
+            [
+                ("2030-01-02T00:00:00Z", "User", OWNER_LOGIN),
+                ("2030-01-02T00:00:00Z", "Bot", BOT.removesuffix("[bot]")),
+            ],
+            "2030-01-02T00:00:00Z",
+        ),
+        # Only the last add counts: a collaborator's re-add after the owner's voids it.
+        (
+            [
+                ("2030-01-02T00:00:00Z", "User", OWNER_LOGIN),
+                ("2030-01-03T00:00:00Z", "User", "example-triager"),
+            ],
+            None,
+        ),
+        (
+            [
+                ("2030-01-03T00:00:00Z", "User", "example-triager"),
+                ("2030-01-02T00:00:00Z", "User", OWNER_LOGIN),
+            ],
+            None,
+        ),
+    ],
+    ids=[
+        "owner",
+        "app",
+        "triager",
+        "no-actor",
+        "user-named-like-the-app",
+        "mannequin-owner",
+        "organization-owner",
+        "bot-owner",
+        "same-second-owner-first",
+        "same-second-triager-first",
+        "same-second-owner-and-app",
+        "re-added",
+        "unordered",
+    ],
+)
+def test_only_the_owner_s_or_the_app_s_intake_accepted_is_dated(github, adds, accepted):
+    """#4343: the label's actor decides whether an acceptance counts, not the label alone."""
+    app, mock, _ = github
+    mock.graphql.append({"data": {"repository": {"issue": _issue(5) | _accepted_by(*adds)}}})
+    assert app.issue(REPO, 5)["acceptedAt"] == accepted
+    query = json.loads(mock.requests[-1].content)["query"]
+    assert "actor { __typename login }" in query
+
+
+def test_the_app_counts_alone_when_no_owner_is_configured(key_pair, tmp_path):
+    mock = MockGitHub()
+    app = GitHubApp(
+        app_id=5,
+        installation_id=7,
+        private_key=key_pair[0],
+        bot=BOT,
+        data_dir=tmp_path / "data",
+        transport=httpx.MockTransport(mock),
+        clock=Clock(),
+    )
+    at = "2030-01-02T00:00:00Z"
+    mock.graphql += [
+        {"data": {"repository": {"issue": _issue(5) | _accepted_by((at, "User", OWNER_LOGIN))}}},
+        {
+            "data": {
+                "repository": {"issue": _issue(6) | _accepted_by((at, "Bot", "example-factory"))}
+            }
+        },
+    ]
+    assert app.issue(REPO, 5)["acceptedAt"] is None
+    assert app.issue(REPO, 6)["acceptedAt"] == at
+
+
+def test_file_reads_the_default_branch_and_fails_closed_on_what_it_cannot_read(github):
+    app, mock, _ = github
+    path = "scripts/policy/trusted-authors.json"
+    url = f"/repos/{REPO}/contents/{path}"
+    encoded = base64.b64encode(b'{"schemaVersion": 1}').decode()
+    mock.routes[("GET", url)] = httpx.Response(
+        200, json={"type": "file", "encoding": "base64", "content": encoded}
+    )
+    assert app.file(REPO, path) == '{"schemaVersion": 1}'
+    assert "ref" not in mock.requests[-1].url.params  # The default branch, never a branch's copy.
+    mock.routes[("GET", url)] = httpx.Response(404, json={"message": "Not Found"})
+    assert app.file(REPO, path) is None
+    for body in (
+        [{"type": "file"}],  # A directory listing.
+        {"type": "submodule"},
+        {"type": "file", "encoding": "none", "content": ""},  # Over GitHub's 1 MB limit.
+        {"type": "file", "encoding": "base64", "content": base64.b64encode(b"\xff").decode()},
+    ):
+        mock.routes[("GET", url)] = httpx.Response(200, json=body)
+        with pytest.raises(UnusableFile):
+            app.file(REPO, path)
+    # A refusal is not an unusable file: it fails the caller as itself.
+    mock.routes[("GET", url)] = httpx.Response(403, json={"message": "Resource not accessible"})
+    with pytest.raises(GitHubRefused) as refused:
+        app.file(REPO, path)
+    assert not isinstance(refused.value, UnusableFile)

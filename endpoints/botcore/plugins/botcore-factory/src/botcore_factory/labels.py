@@ -206,12 +206,22 @@ def load_trusted_authors(path: Path) -> Trust:
     """The list at ``path``. Never raises: a list that is missing, unreadable or misshapen
     trusts no one, and ``problem`` says why."""
     try:
-        return parse_trusted_authors(path.read_text(encoding="utf-8"))
-    except RecursionError:
-        return Trust(frozenset(), "cannot use the trusted-author list: it is nested too deeply")
+        text = path.read_text(encoding="utf-8")
     except (OSError, ValueError) as exc:
         reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc)
         return Trust(frozenset(), f"cannot use the trusted-author list: {reason}")
+    return trust_from_text(text)
+
+
+def trust_from_text(text: str) -> Trust:
+    """The list in ``text``, as the gateway reads it from main. Never raises: a misshapen list
+    trusts no one, and ``problem`` says why."""
+    try:
+        return parse_trusted_authors(text)
+    except RecursionError:
+        return Trust(frozenset(), "cannot use the trusted-author list: it is nested too deeply")
+    except ValueError as exc:
+        return Trust(frozenset(), f"cannot use the trusted-author list: {exc}")
 
 
 class DefinitionsError(ValueError):

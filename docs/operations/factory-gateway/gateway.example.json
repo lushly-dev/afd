@@ -8,5 +8,8 @@
 		"lushly-dev/afd": "rebase",
 		"lushly-dev/lushly": "rebase"
 	},
+	"trustedAuthors": {
+		"lushly-dev/afd": "scripts/policy/trusted-authors.json"
+	},
 	"githubApp": { "appId": 0, "installationId": 0 }
 }
