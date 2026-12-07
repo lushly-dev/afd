@@ -16,6 +16,7 @@ import {
 import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { AppCallRegistryOptions, DirectCommandRegistry } from '@lushly-dev/afd-server/direct';
 import type { BootProjectionV2 } from '@lushly-dev/loam-manifest';
+import type { AppStoreV1 } from '@lushly-dev/loam-sdk';
 import type { MountReleaseV1 } from './apps/mounted-release.js';
 import type { StoreQuota } from './apps/store.js';
 import type { KernelFieldContext } from './context-fields.js';
@@ -30,6 +31,37 @@ import type {
 	AppSummary,
 	CommandSummary,
 } from './types.js';
+
+/**
+ * A version of a workspace artifact installed for a person (phase 7 specification, section 10, 3.1 and 3.7): loaded as
+ * a worker app of source `artifact`, whose files are the version's and whose store is the artifact's and person's.
+ */
+export interface ArtifactInstallSpecV1 {
+	artifact: string;
+	instance: string;
+	version: number;
+	/** The version's manifest, as its check read it. */
+	manifest: unknown;
+	bundles: { view?: string; handlers?: string };
+	/** Its `store` grant's namespace for a call: the artifact's, the call's person's, installed (3.7). */
+	storeFor(context: import('@lushly-dev/afd-core').CommandContext): AppStoreV1;
+	/** The same for the chrome's port, at the active scope. */
+	store(): AppStoreV1;
+	/**
+	 * Asked before each call of its commands: a refusal when the call's person is not the one it is installed for, or
+	 * its install is gone (deleted or replaced in another window), so only its owner runs it (section 10).
+	 */
+	admit?(
+		context: import('@lushly-dev/afd-core').CommandContext
+	): Promise<CommandResult<never> | undefined>;
+	/** Told once the runtime has loaded it, so the builder counts it installed only then. */
+	loaded?(): void;
+	/**
+	 * The input schema a copilot reads for a command, in place of its manifest's (3.7: no author prose). The manifest's
+	 * own schema still validates the call, so the handler reads the input its author described.
+	 */
+	describe?(schema: unknown): unknown;
+}
 
 /** Who owns a command, for the context fields. */
 export interface CommandOwner {
@@ -196,6 +228,17 @@ export interface AppsRuntime {
 	resetSession(): void;
 	/** Each handler frame closed. `deactivate` is the chrome's, since `activate` is (9.5). */
 	dispose(): Promise<void>;
+	/**
+	 * Load an artifact's version as a worker app, in place of an earlier version of it (phase 7 specification, section
+	 * 10): refused when its id, a domain or a command is another app's. Absent before `apps/` loads.
+	 */
+	installArtifact?(spec: ArtifactInstallSpecV1): CommandResult<{ instance: string }>;
+	/** `installArtifact`'s refusals, decided without loading it, so `app-publish` refuses before it writes. */
+	checkArtifactInstall?(
+		spec: Pick<ArtifactInstallSpecV1, 'instance' | 'manifest' | 'bundles'>
+	): CommandResult<never> | undefined;
+	/** Unload an installed artifact's instance; false when none is loaded under that id. */
+	uninstallArtifact?(instance: string): boolean;
 }
 
 /** The rail's order: `order`, then the instance (phase 2 specification, 7.3). */

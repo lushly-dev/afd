@@ -8,7 +8,12 @@
  * of the builder's definitions, redaction SHA-256, or default kit allow-list.
  */
 
-import type { CommandContext, CommandResult, JournalRecord } from '@lushly-dev/afd-core';
+import type {
+	CommandContext,
+	CommandResult,
+	JournalRecord,
+	JournalSink,
+} from '@lushly-dev/afd-core';
 import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { BatchOperation, DataAdapter } from '@lushly-dev/local-db';
 import { regex as zRegex } from 'zod/mini';
@@ -37,6 +42,7 @@ import {
 	type AppCheckReportV1,
 	ARTIFACT_BASELINE_TABLE,
 	ARTIFACT_ID_PATTERN,
+	ARTIFACT_INSTALL_TABLE,
 	ARTIFACT_LIMITS,
 	ARTIFACT_STORE_TABLE,
 	ARTIFACT_TABLE,
@@ -51,6 +57,7 @@ import {
 	validateMetadataText,
 } from './records.js';
 import { artifactTaintSources, redactBuilderRecord, redactBuilderResultData } from './redact.js';
+import { createVersionCommands } from './versions.js';
 
 /** Per-store serialization queue so multiple kernels sharing a store never interleave artifact mutations. */
 const storeQueues = new WeakMap<object, Promise<unknown>>();
@@ -86,6 +93,10 @@ export interface ArtifactCommandDeps {
 	preview?: PreviewKernelDeps | undefined;
 	/** The preview registry changed: `late/` builds it again from {@link BuilderParts.previewDefinitions}. */
 	previewChanged?(): void;
+	/** The kernel's journal, which `app-usage-get` reads (section 12). */
+	journal?: Pick<JournalSink, 'read'> | undefined;
+	/** The person the shell is for, whose installed versions the apps runtime loads (section 10). */
+	person?(): string | undefined;
 }
 
 export interface BuilderParts {
@@ -120,6 +131,7 @@ export interface BuilderParts {
 const shownArtifact = ({
 	workspace: _w,
 	bundles: _b,
+	remote: _r,
 	...artifact
 }: StoredAppArtifactV1): AppArtifactV1 => structuredClone(artifact);
 
@@ -127,6 +139,7 @@ const shownMetadata = ({
 	workspace: _w,
 	files: _f,
 	bundles: _b,
+	remote: _r,
 	...meta
 }: StoredAppArtifactV1): AppArtifactMetadataV1 => structuredClone(meta);
 
@@ -221,6 +234,20 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 
 	const maxInputBytes = (): number => deps.limits?.values().inputBytes ?? LIMIT_DEFAULTS.inputBytes;
 
+	/** The artifact's row when the caller owns it, or the refusal (`APP_ARTIFACT_NOT_FOUND`, `APP_NOT_OWNER`). */
+	async function owned(
+		id: string | undefined,
+		context: CommandContext
+	): Promise<{ row: StoredAppArtifactV1; person: string } | { refusal: CommandResult<never> }> {
+		if (id === undefined) return { refusal: missingArtifactId() };
+		const person = kit.personOf(context);
+		const row = await findArtifact(id);
+		if (!row || !canSeeRecord(row, person, deps.isHostedOwner(person, context)))
+			return { refusal: notFound() };
+		if (row.owner !== person) return { refusal: notOwner() };
+		return { row, person };
+	}
+
 	// Step 6: `app-preview` and `app-draft-log-list`, over the same owner rule as `app-draft-read`.
 	const previews = createPreviewCommands({
 		store,
@@ -232,16 +259,35 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 		changed: () => deps.previewChanged?.(),
 		serial,
 		findArtifact,
-		async owned(id, context) {
+		owned,
+		// An installed copy of the same artifact runs beside its preview (7.2), so it holds no id against it.
+		installedOf: (instance) => published.installedArtifactOf(instance),
+	});
+
+	// Step 8: versions, publish to self and usage (5.2, section 10, section 12).
+	const published = createVersionCommands({
+		store,
+		workspace,
+		kit,
+		apps: deps.apps,
+		limits: deps.limits,
+		journal: deps.journal,
+		person: () => deps.person?.(),
+		serial,
+		findArtifact,
+		owned,
+		async visible(id, context) {
 			if (id === undefined) return { refusal: missingArtifactId() };
 			const person = kit.personOf(context);
 			const row = await findArtifact(id);
 			if (!row || !canSeeRecord(row, person, deps.isHostedOwner(person, context)))
 				return { refusal: notFound() };
-			if (row.owner !== person) return { refusal: notOwner() };
 			return { row, person };
 		},
+		endPreview: (artifact) => previews.endPreview(artifact),
 	});
+	// The versions installed for the shell's person, which the apps runtime loads with the deployment's (section 10).
+	scope.installed = () => published.installedFor(() => deps.person?.());
 
 	const idSchema = z.string().check(zRegex(ARTIFACT_ID_PATTERN));
 	const ID_JSON: JsonSchema = { type: 'string', pattern: ARTIFACT_ID_PATTERN.source };
@@ -685,7 +731,7 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 				const { row, nextFiles, inverseFiles, bound } = checked;
 				const nextRevision = row.revision + 1;
 				// A write ends the last check: its report and its bundles were of the previous revision.
-				const { bundles: _checked, ...unchecked } = row;
+				const { bundles: _checked, remote: _remote, ...unchecked } = row;
 				const updated: StoredAppArtifactV1 = {
 					...unchecked,
 					draft: 'editing',
@@ -815,6 +861,18 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 						path: `/${ARTIFACT_STORE_TABLE}/${encodeURIComponent(r.id)}`,
 					});
 				}
+				// The owner's installs of its self versions, which go with them (section 10); another person's stay.
+				for (const r of (
+					await store.list<{ id: string; workspace: string; artifact: string; person: string }>(
+						ARTIFACT_INSTALL_TABLE
+					)
+				).data) {
+					if (r.workspace === workspace && r.artifact === row.id && r.person === row.owner)
+						ops.push({
+							method: 'DELETE',
+							path: `/${ARTIFACT_INSTALL_TABLE}/${encodeURIComponent(r.id)}`,
+						});
+				}
 				// And every person's preview baseline of it (3.7): a later artifact never inherits one.
 				for (const b of (
 					await store.list<{ id: string; workspace: string; artifact: string }>(
@@ -832,6 +890,7 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 					throw new Error(`The store could not delete artifact '${row.id}'`);
 				}
 				previews.endPreview(row.id);
+				published.uninstall(row.id);
 				return kit.success({});
 			}),
 	});
@@ -901,13 +960,13 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 				}
 				const [port, { checkArtifact }] = loaded;
 				const kitSource = deps.kitAllowList ?? (() => DEFAULT_KIT_ELEMENTS);
-				const { report, bundles } = checkArtifact(row.files, port, { kit: kitSource() });
-				const { bundles: _previous, ...rest } = row;
+				const { report, bundles, remote } = checkArtifact(row.files, port, { kit: kitSource() });
+				const { bundles: _previous, remote: _remote, ...rest } = row;
 				const updated: StoredAppArtifactV1 = {
 					...rest,
 					draft: report.ok ? 'checked' : 'editing',
 					check: report,
-					...(report.ok ? { bundles } : {}),
+					...(report.ok ? { bundles, ...(remote !== undefined ? { remote } : {}) } : {}),
 					updatedAt: new Date(kit.callNow(context)).toISOString(),
 				};
 				const path = `/${ARTIFACT_TABLE}/${encodeURIComponent(row.id)}`;
@@ -946,7 +1005,9 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 			const checked = await validateDraftWrite(parsed.data, context, true);
 			return 'refusal' in checked ? checked.refusal : undefined;
 		}
-		return previews.preflight(name, input, context);
+		return (
+			(await previews.preflight(name, input, context)) ?? published.preflight(name, input, context)
+		);
 	};
 
 	return {
@@ -960,16 +1021,20 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 			appKitList,
 			appCheck,
 			...previews.commands,
+			...published.commands,
 		] as unknown as ZodCommandDefinition[],
 		redactResultData: redactBuilderResultData,
 		redactRecord: redactBuilderRecord,
 		taintSources: (command, input, result) => [
 			...artifactTaintSources(command, input, result),
 			...previews.taintOf(command),
+			...published.taintOf(command, input, result),
 		],
 		preflight,
 		ceilingOf: previews.ceilingOf,
-		confirmationFacts: previews.confirmationFacts,
+		confirmationFacts: async (name, input, context) =>
+			(await previews.confirmationFacts(name, input, context)) ??
+			published.confirmationFacts(name, input, context),
 		previewDefinitions: previews.definitions,
 		previewDefinitionOf: previews.definitionOf,
 		endPreviews: previews.endPreviews,

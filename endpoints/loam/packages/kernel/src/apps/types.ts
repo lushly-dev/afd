@@ -100,7 +100,14 @@ export interface AppsHost {
 	 */
 	scope: Pick<
 		ScopeRuntime,
-		'active' | 'allows' | 'projects' | 'workspaceApps' | 'oversized' | 'callable' | 'opensIn'
+		| 'active'
+		| 'allows'
+		| 'projects'
+		| 'workspaceApps'
+		| 'oversized'
+		| 'callable'
+		| 'opensIn'
+		| 'installed'
 	>;
 }
 

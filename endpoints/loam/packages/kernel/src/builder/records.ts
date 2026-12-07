@@ -210,13 +210,37 @@ export interface StoredAppArtifactV1 extends AppArtifactV1 {
 	 * version; never shown by a read.
 	 */
 	bundles?: { view?: string; handlers?: string };
+	/** The remote entry's version those bundles begin with (5.3), which `app-publish`'s digest covers. */
+	remote?: string;
 }
 
 /** Version row as persisted in {@link ARTIFACT_VERSION_TABLE}, with a store key and workspace. */
 export interface StoredAppVersionV1 extends AppVersionV1 {
 	id: string;
 	workspace: string;
+	/** The remote entry's version its bundles begin with, which its digest covers (5.3). */
+	remote?: string;
 }
+
+/**
+ * Workspace store table of the versions installed for a person (section 10, milestone A: `app-publish` installs its
+ * version for its owner): one row per artifact and person, naming the version that person runs.
+ */
+export const ARTIFACT_INSTALL_TABLE = 'app_artifact_install';
+
+/** One person's install of one artifact's version (section 10). */
+export interface ArtifactInstallV1 {
+	id: string;
+	workspace: string;
+	artifact: string;
+	person: string;
+	version: number;
+	at: string;
+}
+
+/** Store key of a row in {@link ARTIFACT_INSTALL_TABLE}. */
+export const installId = (workspace: string, artifact: string, person: string): string =>
+	`${encodeURIComponent(workspace)}/${artifact}/${encodeURIComponent(person)}`;
 
 /** One worker-app `store` grant row in {@link ARTIFACT_STORE_TABLE} (3.7). */
 export interface ArtifactStoreRecordV1 {

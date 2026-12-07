@@ -102,6 +102,11 @@ export interface ScopeRuntime {
 	 */
 	opensIn(instance: string, levels: readonly string[], project: string | undefined): boolean;
 	/**
+	 * The artifact versions installed for the shell's person (phase 7 specification, section 10), which `apps/` loads
+	 * with the deployment's apps: set by `late/`'s builder, so `apps` imports none of it. Absent: none.
+	 */
+	installed?(): Promise<readonly import('../apps-runtime.js').ArtifactInstallSpecV1[]>;
+	/**
 	 * The trace IDs of calls the kernel's own 256 KiB bound refused (documents specification, 4.4), so
 	 * `apps.redact` journals them without their input. Set by `late/` at that check, consumed by the
 	 * redaction, and never read from a result, so no app can ask for it. Absent until a refusal.

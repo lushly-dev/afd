@@ -110,7 +110,27 @@ export function redactBuilderResultData(
 ): Record<string, unknown> | undefined {
 	if (!data) return data;
 	if (command === 'app-draft-read') return redactDraftReadData(data);
+	// D215: a version's manifest is journaled as its digest, as a read's file content is (step 8).
+	if (command === 'app-version-list' && Array.isArray(data.versions))
+		return { ...data, versions: data.versions.map(redactVersion) };
+	if (command === 'app-publish' && data.version !== undefined)
+		return { ...data, version: redactVersion(data.version) };
 	return data;
+}
+
+/** A shown version with its manifest replaced by its digest (D215). Idempotent. */
+function redactVersion(version: unknown): unknown {
+	if (typeof version !== 'object' || version === null || Array.isArray(version)) return version;
+	const { manifest, ...rest } = version as Record<string, unknown>;
+	if (
+		manifest === undefined ||
+		(typeof manifest === 'object' &&
+			manifest !== null &&
+			'digest' in manifest &&
+			'bytes' in manifest)
+	)
+		return version;
+	return { ...rest, manifest: sha256TextDigest(JSON.stringify(manifest)) };
 }
 
 /**

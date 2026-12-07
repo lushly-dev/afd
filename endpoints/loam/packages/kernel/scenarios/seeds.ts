@@ -65,6 +65,7 @@ import type { CopilotOptionsV1, CopilotProviderV1 } from '../src/copilot/types.j
 import { DOCUMENT_TABLE, documentContentKey } from '../src/documents/document-types.js';
 import { createKernel } from '../src/kernel.js';
 import type { MembershipV1 } from '../src/scope/access.js';
+import { AUTONOMY_TABLE } from '../src/scope/phase4-records.js';
 import type { AgentMemberV1, ProjectV1 } from '../src/scope/records.js';
 import { scopeKeyOf, storeRecordId } from '../src/scope/store-id.js';
 import { AGENT_MEMBER_TABLE } from '../src/scope/tables.js';
@@ -80,7 +81,7 @@ import {
 	mountedMailfix,
 } from './mailfix-mount.js';
 import { createScenarioProvider } from './model-scripts.js';
-import { GROCERIES } from './p7-drafts.js';
+import { GROCERIES, P7_AUTONOMY } from './p7-drafts.js';
 
 export interface SeededKernel {
 	kernel: LoamKernel;
@@ -604,6 +605,24 @@ export async function p7Base(): Promise<SeededKernel> {
 	const report = (checked.data as { report?: { ok?: boolean } } | undefined)?.report;
 	if (!checked.success || report?.ok !== true)
 		throw new Error(`p7-base: app-check: ${JSON.stringify(checked.error ?? report)}`);
+	// P7_AUTONOMY (step 8): the owner's row for Groceries' plugin, which `autonomy-set` cannot write while no version is
+	// installed, so it is written as `autonomy-set` keeps it. It backs nothing until `app-publish` installs Groceries,
+	// whose settle then finds it backed.
+	for (const [instance, command, mode] of P7_AUTONOMY) {
+		const rowId = `workspace/-/${instance}/${command}`;
+		await seeded.store.create(AUTONOMY_TABLE, {
+			id: `personal/${rowId}`,
+			rowId,
+			workspace: 'personal',
+			level: 'workspace',
+			instance,
+			command,
+			app: `plugin:${GROCERIES.instance}`,
+			mode,
+			updatedAt: 3,
+			updatedBy: GROCERIES.owner,
+		} as never);
+	}
 	return seeded;
 }
 

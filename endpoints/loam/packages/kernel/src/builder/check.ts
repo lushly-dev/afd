@@ -18,6 +18,7 @@ import {
 	REMOTE_ENTRY_EXPORTS,
 	REMOTE_ENTRY_GLOBAL,
 	REMOTE_ENTRY_SOURCE,
+	REMOTE_ENTRY_VERSION,
 } from '@lushly-dev/loam-sdk/remote-bundle';
 import type { Node } from 'acorn';
 import { SHELL_COMMAND_NAMES } from '../shell-command-names.js';
@@ -115,6 +116,7 @@ export const SHELL_REMOTE_ENTRY: RemoteEntryV1 = Object.freeze({
 	global: REMOTE_ENTRY_GLOBAL,
 	source: REMOTE_ENTRY_SOURCE,
 	exports: REMOTE_ENTRY_EXPORTS,
+	version: REMOTE_ENTRY_VERSION,
 });
 
 export interface ArtifactCheckOptionsV1 {
@@ -128,6 +130,8 @@ export interface ArtifactCheckV1 {
 	report: AppCheckReportV1;
 	/** The linked bundles, when the check passed. */
 	bundles: { view?: string; handlers?: string };
+	/** The version of the remote entry the bundles begin with, when the check passed (5.3's digest reads it). */
+	remote?: string;
 }
 
 type Raw = Record<string, unknown>;
@@ -725,5 +729,9 @@ ${message}`;
 			...(bundles.handlers !== undefined ? { handlers: utf8Length(bundles.handlers) } : {}),
 		},
 	};
-	return { report, bundles: ok ? bundles : {} };
+	return {
+		report,
+		bundles: ok ? bundles : {},
+		...(ok && remote.version !== undefined ? { remote: remote.version } : {}),
+	};
 }

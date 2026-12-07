@@ -44,6 +44,14 @@ export const KERNEL_CONTEXT_FIELDS: NonNullable<DirectRegistryOptions['contextFi
 		// confirmation's reason, sources and chain among it, though the replay holds no copilot session. Unbounded, as the
 		// session's taint is: the gate writes it past this schema, and a replay that checks it must take what was written.
 		{ name: 'taint', meta: 'dev.loam/taint', schema: z.array(id), journal: true },
+		// Where a person's call came from when its registry does not say (phase 7 specification, section 12): the console's
+		// form or an app's view, set by the kernel alone, journaled for `app-usage-get`.
+		{
+			name: 'surface',
+			meta: 'dev.loam/surface',
+			schema: z.literal(['console', 'view']),
+			journal: true,
+		},
 	]);
 
 /** What the kernel sets for a call. */
@@ -69,6 +77,8 @@ export interface KernelCallFields {
 	principal?: KernelPrincipalV1;
 	/** Stage B's own move of an old appearance record (phase 4 specification, 3.6): the kernel's alone. */
 	migration?: true;
+	/** The console's form or an app's view (phase 7 specification, section 12), for `app-usage-get`. */
+	surface?: 'console' | 'view';
 }
 
 /** The fields a handler reads back from its command context. */

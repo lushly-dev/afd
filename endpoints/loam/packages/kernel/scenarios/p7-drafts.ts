@@ -218,7 +218,8 @@ export const P7_SEEDS: Readonly<Record<string, P7SeedV1>> = Object.freeze({
 			'Groceries, a checked headless draft at revision 3, owned by Ada; the act row for groceries-item-add',
 		drafts: [GROCERIES],
 		publishedToSelf: [],
-		registeredBy: 'step 4 (artifact); step 8 (P7_AUTONOMY, once Groceries is installed)',
+		registeredBy:
+			'step 4 (artifact); step 8 (P7_AUTONOMY, which backs Groceries once it is installed)',
 	},
 	'p7-team': {
 		base: 'p7-base',

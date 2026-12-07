@@ -129,8 +129,8 @@ const RUNS_7: Readonly<Record<string, string>> = Object.freeze({
 	'draft-checked-before-run': 'now',
 	'draft-on-console': 'now',
 	// Step 8: versions, publish to self and usage.
-	'publish-to-self': 'step 8',
-	'usage-by-surface': 'step 8',
+	'publish-to-self': 'now',
+	'usage-by-surface': 'now',
 	// Step 9: the builder profile, whose session plays `build-pantry`.
 	'describe-an-app': 'step 9',
 	// Step 10: export and import.

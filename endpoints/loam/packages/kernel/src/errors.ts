@@ -255,7 +255,10 @@ export type LoamKernelErrorCode =
 	| 'APP_CHECK_FAILED'
 	| 'APP_INSTANCE_CONFLICT'
 	| 'APP_PREVIEW_UNCONFIRMED'
-	| 'APP_PREVIEW_GRANT_REFUSED';
+	| 'APP_PREVIEW_GRANT_REFUSED'
+	// Its step 8: versions, publish to self and usage (5.2, section 10, section 12).
+	| 'APP_VERSION_NOT_FOUND'
+	| 'APP_INSTANCE_NOT_FOUND';
 
 /**
  * In a failure's `details`: the page decided this and not a command, as an import or a frame's deadline

@@ -1309,7 +1309,14 @@ export async function createKernelParts(
 				if (performShellKey === perform) performShellKey = undefined;
 			};
 		},
-		call: (name, input, callOptions) => run('palette', name, input, callOptions),
+		call: (name, input, callOptions) =>
+			run(
+				'palette',
+				name,
+				input,
+				callOptions,
+				callOptions?.surface === 'console' ? { surface: 'console' } : undefined
+			),
 		listCommands: () => summarize(registries.palette),
 		subscribe(listener) {
 			listeners.add(listener);

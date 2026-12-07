@@ -17,11 +17,16 @@ import {
 } from '@lushly-dev/loam-manifest';
 import { checkManifest, needsInput } from '@lushly-dev/loam-manifest/validate';
 import type { AppDefinitionV1 } from '@lushly-dev/loam-sdk';
-import type { AppCommandRowV1, AppsRuntime, CommandOwner } from '../apps-runtime.js';
+import type {
+	AppCommandRowV1,
+	AppsRuntime,
+	ArtifactInstallSpecV1,
+	CommandOwner,
+} from '../apps-runtime.js';
 import { ADMISSION, type AdmissionV1, appCallGranted } from '../call-grant.js';
 import { INTERNAL_COMMANDS } from '../commands.js';
 import type { KernelFieldContext } from '../context-fields.js';
-import { kernelFailure, LoamKernelError } from '../errors.js';
+import { kernelFailure, LoamKernelError, type LoamKernelErrorCode } from '../errors.js';
 import type { AppKeybinding } from '../keybindings.js';
 import { createKernelLimits } from '../limits.js';
 import type { AppPort, CommandSummary, FrameAdmit, HandlerFrame, KernelPorts } from '../types.js';
@@ -150,8 +155,9 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 		manifest: ManifestV5,
 		packageUrl: string,
 		config: Readonly<Record<string, unknown>>,
-		granted: ReadonlySet<string>
-	): { port: AppPort; invoke: NativeHost['invoke'] } {
+		granted: ReadonlySet<string>,
+		artifact?: ArtifactInstallSpecV1
+	): { port: AppPort; invoke: NativeHost['invoke']; dispose?(): void } {
 		const names = (manifest.commands ?? []).map((command) => command.name);
 		let native: NativeHost | undefined;
 		// A worker app (phase 7 specification, 3.1 to 3.4; D190 to D192): its view through the renderer, its handlers in a
@@ -207,6 +213,20 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 							}),
 					}
 				: {}),
+			// An installed artifact's (phase 7's section 10): its version's built files, and its store, the person's (3.7).
+			...(artifact
+				? {
+						artifact: {
+							file: (path: string) =>
+								path === manifest.view?.handlers
+									? artifact.bundles.handlers
+									: manifest.ui?.resources?.some((resource) => resource.path === path)
+										? artifact.bundles.view
+										: undefined,
+							...(granted.has('store') ? { store: artifact.store() } : {}),
+						},
+					}
+				: {}),
 		});
 		if (record.kind === 'native') {
 			const entryPath = manifest.native?.entry;
@@ -248,10 +268,18 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 						ownName: worker.names.own,
 					}
 				: {}),
+			...(artifact
+				? { storeFor: (context: CommandContext) => artifact.storeFor(context), workspaceOnly: true }
+				: {}),
 		});
 		hosts.push(frame);
 		return {
 			port,
+			dispose() {
+				const at = hosts.indexOf(frame);
+				if (at >= 0) hosts.splice(at, 1);
+				void frame.dispose();
+			},
 			async invoke(name, input, context) {
 				const result = await frame.invoke(name, input, context);
 				viewHost?.notifyCall(
@@ -604,9 +632,175 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 		host.onPacks(await loadPackManifests(packEntries, ports));
 	}
 
+	/** An installed artifact's own command names and its host's teardown, by instance (phase 7's section 10). */
+	const installed = new Map<string, () => void>();
+
+	/**
+	 * Unload an installed artifact: its commands, its owner rows, its handler worker and its record. A later version
+	 * taking its place (`replaced`) keeps the app open.
+	 */
+	function uninstallArtifact(instance: string, rebuild = true, replaced = false): boolean {
+		const record = records.get(instance);
+		const teardown = installed.get(instance);
+		if (record?.source !== 'artifact' || !teardown) return false;
+		const names = new Set(record.commands);
+		for (let index = commands.length - 1; index >= 0; index--)
+			if (names.has((commands[index] as ZodCommandDefinition).name)) commands.splice(index, 1);
+		for (const name of names) owners.delete(name);
+		records.delete(instance);
+		installed.delete(instance);
+		teardown();
+		// The shell no longer shows an app it does not hold.
+		if (!replaced && host.state.activeApp() === instance) host.state.setActiveApp(null);
+		if (rebuild) host.setCommands(commands);
+		return true;
+	}
+
+	/**
+	 * Load an artifact's version as a worker app of source `artifact` (phase 7 specification, section 10, 3.1, 3.7;
+	 * D190, D221), in place of an earlier version of the same artifact. Its id, domains and commands may be no other
+	 * app's: the artifact is the one refused (5.3).
+	 */
+	function checkArtifactInstall(
+		spec: Pick<ArtifactInstallSpecV1, 'instance' | 'manifest' | 'bundles'>
+	): CommandResult<never> | undefined {
+		const manifest = spec.manifest as ManifestV5;
+		const refuse = (code: LoamKernelErrorCode, message: string, suggestion: string) =>
+			kernelFailure(code, message, suggestion) as CommandResult<never>;
+		if (!isWorkerManifest(manifest) || spec.bundles.handlers === undefined)
+			return refuse(
+				'APP_RUNTIME_REFUSED',
+				`The version of '${spec.instance}' is not a worker app`,
+				'Set `runtime = "worker"` in `[view]`, with `kind = "view"`, and publish again'
+			);
+		if (!ports.openHandlerWorker)
+			return refuse(
+				'APP_WORKER_UNAVAILABLE',
+				'This shell cannot start a worker app',
+				'Use another browser or the desktop'
+			);
+		const instance = spec.instance;
+		// 5.3: the instance id is the plugin id, and `plugin.domains` is `[plugin.id]` (D59).
+		if (
+			manifest.plugin.id !== instance ||
+			(manifest.plugin.domains ?? []).some((domain) => domain !== instance)
+		)
+			return refuse(
+				'APP_INSTANCE_CONFLICT',
+				`The manifest's plugin id and domains must be the artifact's id '${instance}'`,
+				`Set plugin.id to '${instance}' and plugin.domains to ['${instance}'], then run app-check`
+			);
+		const names = new Set([instance, ...(manifest.plugin.domains ?? [])]);
+		const held = [...records.values()].find(
+			(record) =>
+				record.instance !== instance &&
+				[record.instance, record.app, ...(record.manifest?.plugin.domains ?? [])].some((name) =>
+					names.has(name)
+				)
+		);
+		const own = records.get(instance);
+		if (
+			held ||
+			(own !== undefined && own.source !== 'artifact') ||
+			[...names].some((name) => SHELL_DOMAINS_V1.includes(name))
+		)
+			return refuse(
+				'APP_INSTANCE_CONFLICT',
+				`The id '${instance}' is held by the loaded app '${held?.instance ?? instance}'`,
+				'Rename the artifact in the builder'
+			);
+		const taken = (manifest.commands ?? []).find(
+			(command) =>
+				host.taken.has(command.name) ||
+				(owners.get(command.name) !== undefined && owners.get(command.name)?.instance !== instance)
+		);
+		if (taken)
+			return refuse(
+				'APP_COMMAND_CONFLICT',
+				`The command '${taken.name}' is held by the shell or another app`,
+				'Rename the command, or the app'
+			);
+		return undefined;
+	}
+
+	function installArtifact(
+		spec: ArtifactInstallSpecV1,
+		rebuild = true
+	): CommandResult<{ instance: string }> {
+		const refused = checkArtifactInstall(spec);
+		if (refused) return refused;
+		const manifest = spec.manifest as ManifestV5;
+		const instance = spec.instance;
+		const own = records.get(instance);
+		const entry = { instance, app: instance, package: '' } as ProjectionAppV1;
+		const record = baseRecord(entry, manifest, undefined, 'artifact');
+		const granted = new Set(
+			record.detail.grants.filter((grant) => grant.served).map((grant) => grant.name)
+		);
+		const { port, invoke, dispose } = hostFor(record, manifest, '', {}, granted, spec);
+		let definitions: ZodCommandDefinition[];
+		try {
+			// Only the person it is installed for runs it, and only while its install stands (section 10).
+			const admitted: NativeHost['invoke'] = async (name, input, context) =>
+				(await spec.admit?.(context)) ?? invoke(name, input, context);
+			definitions = (manifest.commands ?? []).map((command) => {
+				const definition = defineAppCommand(
+					command,
+					manifest.plugin.version,
+					gated(record, command.name, admitted)
+				);
+				return spec.describe && command.input_schema !== undefined
+					? {
+							...definition,
+							jsonSchema: spec.describe(command.input_schema) as typeof definition.jsonSchema,
+						}
+					: definition;
+			});
+		} catch (cause) {
+			dispose?.();
+			return kernelFailure(
+				'APP_RUNTIME_REFUSED',
+				`A command's schema cannot be used: ${cause instanceof Error ? cause.message : String(cause)}`,
+				'Run app-check on the draft and publish again'
+			);
+		}
+		if (own) uninstallArtifact(instance, false, true);
+		const { initial, declared } = firstLayout(manifest);
+		for (const name of layoutNamesOf(host, instance))
+			host.state.registerAppLayout(name, initial, declared);
+		for (const definition of definitions) {
+			commands.push(definition);
+			owners.set(definition.name, {
+				app: instance,
+				instance,
+				needsInput: needsInput(definition.jsonSchema),
+			});
+		}
+		record.port = port;
+		record.commands = definitions.map((definition) => definition.name);
+		records.set(instance, record);
+		installed.set(instance, () => dispose?.());
+		if (rebuild) host.setCommands(commands);
+		spec.loaded?.();
+		return { success: true, data: { instance } };
+	}
+
+	// The artifact versions installed for the shell's person (phase 7's section 10), loaded with the deployment's apps,
+	// so the boot's settle of autonomy rows sees them. One that cannot load is left out, never the shell (D66).
+	// Awaited only when the builder gives them, so a deployment without it boots with the same turns as before.
+	let installs: readonly ArtifactInstallSpecV1[] = [];
+	if (host.scope.installed)
+		try {
+			installs = await host.scope.installed();
+		} catch {}
+	for (const spec of installs) installArtifact(spec, false);
+
 	const ops = createOperations(records, host);
 	return {
 		...ops,
+		installArtifact,
+		checkArtifactInstall,
+		uninstallArtifact: (instance) => uninstallArtifact(instance),
 		storeQuota: host.storeQuota,
 		commands,
 		owners,

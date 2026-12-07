@@ -11,7 +11,7 @@ import type { Actor, CommandContext, CommandResult } from '@lushly-dev/afd-core'
 import { failure } from '@lushly-dev/afd-core';
 import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { ManifestV5, ProjectionAppV1 } from '@lushly-dev/loam-manifest';
-import type { AppStoreV1, LoamClientV1, ScopeV1 } from '@lushly-dev/loam-sdk';
+import type { LoamClientV1, ScopeV1 } from '@lushly-dev/loam-sdk';
 import type { DataAdapter } from '@lushly-dev/local-db';
 import { takeCall } from '../apps/call-rate.js';
 import { defineAppCommand } from '../apps/definitions.js';
@@ -30,18 +30,13 @@ import {
 } from '../apps/worker.js';
 import type { KernelCallFields } from '../context-fields.js';
 import { LoamKernelError, type LoamKernelErrorCode } from '../errors.js';
-import { jsonBytes, type KernelLimits, LIMIT_DEFAULTS, measureJson } from '../limits.js';
-import { scopeKeyOf } from '../scope/store-id.js';
+import { type KernelLimits, LIMIT_DEFAULTS, measureJson } from '../limits.js';
 import type { FrameAdmit, HandlerFrame, KernelPorts, WorkerViewBroker } from '../types.js';
-import {
-	ARTIFACT_STORE_TABLE,
-	ARTIFACT_TABLE,
-	type ArtifactBaselineV1,
-	type ArtifactStoreRecordV1,
-	artifactStoreRecordId,
-	type StoredAppArtifactV1,
-} from './records.js';
+import { ARTIFACT_TABLE, type ArtifactBaselineV1, type StoredAppArtifactV1 } from './records.js';
 import { sha256TextDigest } from './redact.js';
+import { createArtifactStore } from './store.js';
+
+export { createArtifactStore };
 
 /** What an unconfirmed preview may call beyond its granted `store`, `clock` and `random` (3.7). */
 export const PREVIEW_UNCONFIRMED_CALLS: ReadonlySet<string> = new Set([
@@ -162,100 +157,6 @@ const refusal = (
 	details?: Record<string, unknown>
 ): CommandResult<never> =>
 	failure({ code, message, suggestion, retryable: false, ...(details ? { details } : {}) });
-
-/** Each namespace's writes, one after another, so two writes never both pass the quota on one reading (#876). */
-const chains = new Map<string, Promise<unknown>>();
-/**
- * A preview's `store` grant (3.7): the namespace `(artifact, person, preview)` in `app_artifact_store`, which no version
- * carries, held to `storeBytes` as an instance's store is. A key is the call's scope's, as everywhere (D77).
- */
-export function createArtifactStore(options: {
-	adapter: DataAdapter;
-	workspace: string;
-	artifact: string;
-	person: string;
-	copy: 'installed' | 'preview';
-	scope: ScopeV1;
-	now(): number;
-	limits?: KernelLimits | undefined;
-}): AppStoreV1 {
-	const { adapter, workspace, artifact, person, copy } = options;
-	const scopeKey = scopeKeyOf(options.scope);
-	const idOf = (key: string) =>
-		artifactStoreRecordId({ workspace, artifact, person, copy, scopeKey, key });
-	const mine = (row: ArtifactStoreRecordV1) =>
-		row.workspace === workspace &&
-		row.artifact === artifact &&
-		row.person === person &&
-		row.copy === copy;
-	const rows = async () =>
-		(await adapter.list<ArtifactStoreRecordV1>(ARTIFACT_STORE_TABLE)).data.filter(mine);
-	const namespace = JSON.stringify([workspace, artifact, person, copy]);
-	const serial = <T>(work: () => Promise<T>): Promise<T> => {
-		const run = (chains.get(namespace) ?? Promise.resolve()).then(work, work);
-		const settled = run.catch(() => {});
-		chains.set(namespace, settled);
-		void settled.then(() => {
-			if (chains.get(namespace) === settled) chains.delete(namespace);
-		});
-		return run;
-	};
-	return {
-		async get<T>(key: string): Promise<T | undefined> {
-			const row = await adapter.get<ArtifactStoreRecordV1>(ARTIFACT_STORE_TABLE, idOf(key));
-			return row && mine(row) ? (structuredClone(row.value) as T) : undefined;
-		},
-		put: (key: string, value: unknown): Promise<void> =>
-			serial(async () => {
-				const id = idOf(key);
-				const limit = (options.limits?.values() ?? LIMIT_DEFAULTS).storeBytes;
-				const held = await rows();
-				const used = held
-					.filter((row) => row.id !== id)
-					.reduce((sum, row) => sum + jsonBytes({ key: row.key, value: row.value }), 0);
-				const bytes = jsonBytes({ key, value });
-				if (used + bytes > limit)
-					throw new LoamKernelError({
-						code: 'QUOTA_EXCEEDED',
-						message: `This preview's store would hold over ${limit} bytes`,
-						suggestion: 'Store less, or delete what the preview no longer needs',
-						details: { kind: 'store', limit, used, rpcCode: -32603 },
-					});
-				const body: ArtifactStoreRecordV1 = {
-					id,
-					workspace,
-					artifact,
-					person,
-					copy,
-					scopeKey,
-					key,
-					value: structuredClone(value),
-					updatedAt: options.now(),
-				};
-				const path = `/${ARTIFACT_STORE_TABLE}/${encodeURIComponent(id)}`;
-				const { summary } = await adapter.batch([
-					{ method: 'DELETE', path },
-					{ method: 'PUT', path, body },
-				]);
-				if (summary.failed > 0)
-					throw new Error(`The store could not write the preview's key '${key}'`);
-			}),
-		delete: (key: string): Promise<void> =>
-			serial(async () => {
-				await adapter.batch([
-					{ method: 'DELETE', path: `/${ARTIFACT_STORE_TABLE}/${encodeURIComponent(idOf(key))}` },
-				]);
-			}),
-		async list(prefix?: string) {
-			return (await rows())
-				.filter(
-					(row) => row.scopeKey === scopeKey && (prefix === undefined || row.key.startsWith(prefix))
-				)
-				.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
-				.map((row) => ({ key: row.key, value: structuredClone(row.value) }));
-		},
-	};
-}
 
 export type PreviewRuntime = ReturnType<typeof createPreviewRuntime>;
 
