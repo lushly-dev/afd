@@ -122,9 +122,17 @@ privilege) is a `VALIDATION_ERROR`, and every refusal carries a suggestion.
   limits and expiry), its last ten runs and `runsTotal`, and once destroyed `destroyedBy` and
   `reason`. A machine not destroyed also has `processCount`, the processes running in it beside
   its own idle ones, counted from outside (`top`), `null` when the runtime does not answer; and
-  `usage { diskGb, peakMemoryGb }`, the disk at the supervisor's last measure and the most memory
-  any run used, from the runs' records and, while the host runs, the supervisor's measures of a
-  run in progress; both `null` before the first run. A machine held for a stop the runtime did
+  `usage { diskGb, peakMemoryGb, peakAnonGb, oomKills }`, the disk at the supervisor's last
+  measure, the most memory any run used, from the runs' records and, while the host runs, the
+  supervisor's measures of a run in progress; all `null` before the first run. `peakMemoryGb` is
+  the control group's `memory.peak`, which counts the page cache, so a run that reads and writes
+  much reaches its whole `memoryGb`; `peakAnonGb` is the most a measure found it using that the
+  kernel cannot give back (anonymous and shared memory and the kernel's own less its reclaimable
+  slab, from `memory.stat`). Measures are samples, so it is a lower bound on what the run needed:
+  a spike between two, such as the one the kernel stopped at the limit, is missed. `oomKills`
+  counts the kernel's kills at the limit since the machine's container started. A record written
+  with these fields cannot be read by a Loam OS host from before them (`RECORDS_UNREADABLE`), so
+  a host is not rolled back past this change. A machine held for a stop the runtime did
   not confirm has `held: true` ([Clearing](#clearing)).
 - `machine-list` filters by `repository`, `for` and `state` (`active` is every state but
   `destroyed`) and pages by id with `limit` and `cursor`.

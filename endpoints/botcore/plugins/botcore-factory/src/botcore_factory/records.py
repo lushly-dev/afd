@@ -39,15 +39,21 @@ kind                    required fields                                     writ
                         them), flaky (the suites that passed only on
                         their single retry, from the validate command's
                         ``botcore-factory-flaky:`` lines), logPath,
-                        peakMemoryGb (solo validation host memory drop, GiB),
+                        peakMemoryGb (solo validation host memory drop, GiB;
+                        in machine mode, the machine's ``memory.peak``,
+                        which counts the page cache), peakAnonGb and
+                        oomKills (machine mode: the most memory the kernel
+                        cannot give back, GB, sampled so a lower bound,
+                        and the kernel's kills at the machine's limit),
                         availableMemoryGb (host free memory when solo validation
                         started, GiB),
                         testChanges (authoritative,
                         run from the base's clean checkout on the folded
                         commit, lushly-dev/afd#1387)
 ``rerun``               branch, attempt, reason (main-moved | restart |     the lane loop
-                        slot-needed | disk-full); optional detail (why
-                        main's move needs a new validation)
+                        slot-needed | disk-full | memory); optional detail (why
+                        main's move needs a new validation); with memory,
+                        the machine's peakMemoryGb, peakAnonGb and oomKills
 ``base-advanced``       branch, attempt, previous, base: main moved under   the lane loop
                         a validated branch and nothing it changed can touch
                         what was validated; optional head; with reason

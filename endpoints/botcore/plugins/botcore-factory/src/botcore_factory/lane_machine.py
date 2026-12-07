@@ -26,6 +26,14 @@ MACHINE_HOLD_TIMEOUT_MINUTES = 30.0
 #: Pause with ``lane-error`` after this many ``lost`` runs with ``reason == "checkout-failed"``
 #: for the same ``(branch, head)`` (lushly-dev/afd#2923, #3347).
 MAX_CHECKOUT_FAILED_RETRIES = 2
+#: Eject after this many memory stops at the same ``head``: the first holds the branch
+#: and pauses the lane, since the stop may be the lane size's limit and not the branch's fault
+#: (a branch near the limit is held rather than ejected); the second, after the operator raised
+#: the size or chose to resume, is the branch's, so a branch that always needs more cannot
+#: hold the lane in a loop. The count is kept per head, not per ``head@base``: the lane stays
+#: paused until resumed, ``main`` usually moves meanwhile, and a branch's memory barely depends
+#: on the base (lushly-dev/afd#4524).
+MAX_MEMORY_STOPS = 2
 #: Lines asked of each ``run-log`` page: the host's most (``PAGE_MAX`` in loam-os's runs.rs).
 RUN_LOG_PAGE_LINES = 1_000
 #: The most ``run-log`` pages the lane reads of one step, so a host whose cursor never ends
@@ -535,22 +543,34 @@ def _exited_zero(run: dict[str, Any], label: str | None) -> bool:
     return False
 
 
-def _machine_peak_memory_gb(host: LoamOsHost, machine_id: str | None) -> float | None:
-    """Read ``machine.usage.peakMemoryGb`` from ``machine-get`` (runs.rs omits run.usage)."""
+#: ``machine-get``'s ``machine.usage`` fields the ``validated`` record carries, as they are.
+_USAGE_FIELDS = ("peakMemoryGb", "peakAnonGb", "oomKills")
+
+
+def _machine_memory(host: LoamOsHost, machine_id: str | None) -> dict[str, float | int]:
+    """Read ``machine.usage``'s memory from ``machine-get`` (runs.rs omits run.usage):
+    ``peakMemoryGb`` (the control group's peak, page cache and all, so a busy machine reads its
+    whole limit), ``peakAnonGb`` (the most a measure found it using that the kernel cannot give
+    back: a sampled lower bound on its demand) and ``oomKills`` (the kernel's kills at the
+    limit). Only the fields the host gave."""
     if not machine_id:
-        return None
+        return {}
     with contextlib.suppress(WorldError):
         got = host.machine_get(machine_id)
         if not got.success:
-            return None
+            return {}
         mach = got.data.get("machine") if isinstance(got.data.get("machine"), dict) else got.data
         if isinstance(mach, dict):
             usage = mach.get("usage")
             if isinstance(usage, dict):
-                peak = usage.get("peakMemoryGb")
-                if isinstance(peak, (int, float)):
-                    return round(float(peak), 2)
-    return None
+                memory: dict[str, float | int] = {}
+                for key in _USAGE_FIELDS:
+                    value = usage.get(key)
+                    if isinstance(value, bool) or not isinstance(value, (int, float)):
+                        continue
+                    memory[key] = int(value) if key == "oomKills" else round(float(value), 2)
+                return memory
+    return {}
 
 
 def _validate_flaky(
@@ -612,7 +632,7 @@ def _record_passed_validation(
     host: LoamOsHost,
     run_id: str,
     log_loc: str,
-    peak_memory_gb: float | None,
+    memory: dict[str, float | int],
 ) -> None:
     """Record a passed machine run on ``entry`` and release the host validation lock. Suites
     that passed only on their single retry go on the record, wake the foreman and are named on
@@ -634,7 +654,7 @@ def _record_passed_validation(
         logPath=log_loc or None,
         machineRun=run_id,
         machineId=entry.get("machineId"),
-        **({"peakMemoryGb": peak_memory_gb} if peak_memory_gb is not None else {}),
+        **memory,
         **({"flaky": flaky} if flaky else {}),
         **({"testChanges": entry["testChanges"]} if entry.get("testChanges") is not None else {}),
     )
@@ -646,6 +666,8 @@ def _record_passed_validation(
     entry.pop("run", None)
     entry.pop("hostFaultCount", None)
     entry.pop("hostFaultKey", None)
+    entry.pop("memoryStopCount", None)
+    entry.pop("memoryStopKey", None)
     if log_loc:
         entry["logPath"] = log_loc
     entry["state"] = "validated"
@@ -683,7 +705,7 @@ def poll_validation(step: Step, entry: dict[str, Any]) -> None:
     if state == "running" or run.get("ended") is False:
         return
 
-    peak_memory_gb = _machine_peak_memory_gb(host, entry.get("machineId"))
+    memory = _machine_memory(host, entry.get("machineId"))
     fault = str(run.get("fault") or ("host" if state == "lost" else "branch"))
     limit = str(run.get("limit") or "")
     reason = str(run.get("reason") or "")
@@ -696,7 +718,7 @@ def poll_validation(step: Step, entry: dict[str, Any]) -> None:
 
     # 1. Passed
     if state == "passed":
-        _record_passed_validation(step, entry, host, run_id, log_loc, peak_memory_gb)
+        _record_passed_validation(step, entry, host, run_id, log_loc, memory)
         return
 
     output = _run_log_text(host, run_id, run)
@@ -713,6 +735,15 @@ def poll_validation(step: Step, entry: dict[str, Any]) -> None:
             f"Loam OS host ran out of disk validating {entry['branch']} ({run_id}): "
             f"{reason or 'host-disk-full'}. Free disk on the Loam OS host, then lane-resume"
         )
+
+    # 2b. over-limit on memory -> held (requeue + lane-error), not ejected: the stop may be the
+    #     lane size's limit rather than the branch's fault. Ejected on a repeat at the same head
+    #     (MAX_MEMORY_STOPS), so a branch that always needs more cannot loop. A memory stop in
+    #     the install step takes this path too: it is the machine's limit, not an invalid entry.
+    if state == "over-limit" and limit == "memory":
+        _hold_memory_stop(step, entry, run_id, reason, memory)
+        _eject_failed_validation(step, entry, host, run, run_id, log_loc, memory, output)
+        return
 
     # 3. fault: network -> once requeue + lane-error; second time on same attempt ejects
     if fault == "network":
@@ -758,8 +789,45 @@ def poll_validation(step: Step, entry: dict[str, Any]) -> None:
         step.eject(entry, "entry-invalid", output, log_loc or None, machine_run=run_id)
         return
 
-    # 6. Branch failure: failed, timed-out (no auto-retry), or over-limit memory/disk.
-    _eject_failed_validation(step, entry, host, run, run_id, log_loc, peak_memory_gb, output)
+    # 6. Branch failure: failed, timed-out (no auto-retry), over-limit on disk, or a repeated
+    #    memory stop (2b).
+    _eject_failed_validation(step, entry, host, run, run_id, log_loc, memory, output)
+
+
+def _hold_memory_stop(
+    step: Step,
+    entry: dict[str, Any],
+    run_id: str,
+    reason: str,
+    memory: dict[str, float | int],
+) -> None:
+    """Hold a branch whose run the host stopped at its machine's memory limit: destroy the
+    machine, requeue it and pause the lane with ``lane-error`` (raised), as a full host disk
+    does. The count is kept per ``head``; at ``MAX_MEMORY_STOPS`` it returns without
+    holding and the caller ejects it as over its limit (lushly-dev/afd#4524)."""
+    qkey = str(entry.get("head") or entry.get("validatedHead"))
+    count = int(entry.get("memoryStopCount", 0)) if entry.get("memoryStopKey") == qkey else 0
+    count += 1
+    entry["memoryStopKey"] = qkey
+    entry["memoryStopCount"] = count
+    if count >= MAX_MEMORY_STOPS:
+        return
+    size = step.config.machine_size or "default"
+    limit = reason or "the kernel killed a process at the machine's memory limit"
+    anon = memory.get("peakAnonGb")
+    demand = (
+        f"; at least {anon} GB besides the page cache, sampled, so a spike can be higher"
+        if anon is not None
+        else ""
+    )
+    destroy_machine(step.world, entry, reason="memory", force=True)
+    step.requeue(entry, "memory", detail=f"{run_id}: {limit}", measures=memory)
+    raise LaneTrouble(
+        f"Held {entry['branch']}: its Loam OS run ({run_id}) hit the `{size}` lane size's "
+        f"memory limit ({limit}{demand}). Raise the size's memoryGb on the Loam OS host, or "
+        f"lane-resume to validate it once more at this size (a second memory stop at "
+        f"{entry.get('head')} ejects it)"
+    )
 
 
 def _ran_validate(run: dict[str, Any]) -> bool:
@@ -782,7 +850,7 @@ def _eject_failed_validation(
     run: dict[str, Any],
     run_id: str,
     log_loc: str,
-    peak_memory_gb: float | None,
+    memory: dict[str, float | int],
     output: str,
 ) -> None:
     """Record a branch's failed machine run and eject it. Suites that passed only on their
@@ -811,7 +879,7 @@ def _eject_failed_validation(
         logPath=log_loc or None,
         machineRun=run_id,
         machineId=entry.get("machineId"),
-        **({"peakMemoryGb": peak_memory_gb} if peak_memory_gb is not None else {}),
+        **memory,
         **({"flaky": flaky} if flaky else {}),
         **({"testChanges": entry["testChanges"]} if entry.get("testChanges") is not None else {}),
     )

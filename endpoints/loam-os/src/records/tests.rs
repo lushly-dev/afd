@@ -406,3 +406,50 @@ fn an_interrupted_backfill_retries_until_ready_marker_exists() {
         b"v2\n"
     );
 }
+
+#[test]
+fn usage_keeps_the_larger_peaks_and_kills_and_the_latest_disk() {
+    let first = UsageRecord {
+        disk_bytes: Some(10),
+        peak_memory_bytes: Some(17_179_869_184),
+        peak_anon_bytes: Some(6_000_000_000),
+        oom_kills: Some(0),
+    };
+    let later = UsageRecord {
+        disk_bytes: Some(4),
+        peak_memory_bytes: Some(17_000_000_000),
+        peak_anon_bytes: Some(4_000_000_000),
+        oom_kills: Some(1),
+    };
+    assert_eq!(
+        first.then(later),
+        UsageRecord {
+            disk_bytes: Some(4),
+            peak_memory_bytes: Some(17_179_869_184),
+            peak_anon_bytes: Some(6_000_000_000),
+            oom_kills: Some(1),
+        }
+    );
+    // A measure that read no memory leaves what earlier ones found.
+    let disk_only = UsageRecord {
+        disk_bytes: Some(5),
+        ..UsageRecord::default()
+    };
+    assert_eq!(first.then(disk_only).peak_anon_bytes, Some(6_000_000_000));
+    assert_eq!(first.then(disk_only).oom_kills, Some(0));
+}
+
+#[test]
+fn a_usage_recorded_before_the_anon_peak_still_loads() {
+    let old: UsageRecord =
+        serde_json::from_str(r#"{"diskBytes":1,"peakMemoryBytes":17179869184}"#).unwrap();
+    assert_eq!(old.peak_anon_bytes, None);
+    assert_eq!(old.oom_kills, None);
+    let new = serde_json::to_string(&UsageRecord {
+        peak_anon_bytes: Some(2),
+        oom_kills: Some(0),
+        ..UsageRecord::default()
+    })
+    .unwrap();
+    assert_eq!(new, r#"{"peakAnonBytes":2,"oomKills":0}"#);
+}

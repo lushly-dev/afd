@@ -135,21 +135,36 @@ pub struct UsageRecord {
     /// bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk_bytes: Option<u64>,
-    /// The most memory it used, in bytes.
+    /// The most memory it used, in bytes, as its control group's `memory.peak` says. That counts
+    /// the page cache, so a machine that reads and writes much reaches its whole limit (#4524).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peak_memory_bytes: Option<u64>,
+    /// The most memory the kernel cannot give back that a measure found it using, in bytes: a
+    /// lower bound on what it needed. Sampled at each measure, so a spike between two can go
+    /// unseen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_anon_bytes: Option<u64>,
+    /// The processes the kernel killed at its memory limit since its container started, at the
+    /// last measure that read the count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oom_kills: Option<u64>,
 }
 
 impl UsageRecord {
-    /// `self` with what `later` measured: its disk, and the larger peak.
+    /// `self` with what `later` measured: its disk, and the larger peaks and kill count.
     #[must_use]
     pub fn then(self, later: Self) -> Self {
-        Self {
-            disk_bytes: later.disk_bytes.or(self.disk_bytes),
-            peak_memory_bytes: match (self.peak_memory_bytes, later.peak_memory_bytes) {
+        fn larger(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+            match (a, b) {
                 (Some(a), Some(b)) => Some(a.max(b)),
                 (a, b) => a.or(b),
-            },
+            }
+        }
+        Self {
+            disk_bytes: later.disk_bytes.or(self.disk_bytes),
+            peak_memory_bytes: larger(self.peak_memory_bytes, later.peak_memory_bytes),
+            peak_anon_bytes: larger(self.peak_anon_bytes, later.peak_anon_bytes),
+            oom_kills: larger(self.oom_kills, later.oom_kills),
         }
     }
 }

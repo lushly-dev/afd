@@ -874,7 +874,8 @@ impl Machines<'_> {
                 .clone()
                 .unwrap_or_else(|| container_name(&record.id));
             machine["processCount"] = json!(self.runtime.process_count(&container).ok());
-            // What the host measured during its runs: the last disk measure, and the most memory.
+            // What the host measured during its runs: the last disk measure, the most memory with and
+            // without the page cache, and the kernel's kills at the memory limit.
             let recorded = runs
                 .iter()
                 .filter_map(|run| run.usage)
@@ -886,6 +887,8 @@ impl Machines<'_> {
             machine["usage"] = json!({
                 "diskGb": usage.disk_bytes.map(gb),
                 "peakMemoryGb": usage.peak_memory_bytes.map(gb),
+                "peakAnonGb": usage.peak_anon_bytes.map(gb),
+                "oomKills": usage.oom_kills,
             });
         }
         success(json!({ "machine": machine }))

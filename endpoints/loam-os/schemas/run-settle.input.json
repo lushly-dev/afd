@@ -15,7 +15,9 @@
 			"description": "What the run's machine used, as the supervisor measured it",
 			"properties": {
 				"diskBytes": { "type": "integer", "minimum": 0 },
-				"peakMemoryBytes": { "type": "integer", "minimum": 0 }
+				"peakMemoryBytes": { "type": "integer", "minimum": 0 },
+				"peakAnonBytes": { "type": "integer", "minimum": 0 },
+				"oomKills": { "type": "integer", "minimum": 0 }
 			},
 			"additionalProperties": false
 		},

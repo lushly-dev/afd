@@ -703,7 +703,7 @@ impl Meter {
                 }
                 self.usage = self.usage.then(UsageRecord {
                     disk_bytes: disk.machine_bytes,
-                    peak_memory_bytes: None,
+                    ..UsageRecord::default()
                 });
                 if let (Some(limit), Some(bytes)) = (self.disk_limit, disk.machine_bytes)
                     && bytes > limit
@@ -721,8 +721,10 @@ impl Meter {
         if let Ok(memory) = &sample.memory {
             self.oom_kills = Some(memory.oom_kills);
             self.usage = self.usage.then(UsageRecord {
-                disk_bytes: None,
                 peak_memory_bytes: memory.peak_bytes,
+                peak_anon_bytes: memory.anon_bytes,
+                oom_kills: Some(memory.oom_kills),
+                ..UsageRecord::default()
             });
         }
         supervision.set_usage(&self.id, self.usage);

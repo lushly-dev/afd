@@ -1236,6 +1236,20 @@ branches ([#2925](https://github.com/lushly-dev/afd/issues/2925)).
     whole of the `lane` size's 16 GiB (the records count in decimal GB). So they ran at the
     memory limit: a risk that a larger branch is stopped for memory, not only a measure of size. The planted branches took 3.2 min (the
     Linux-only failure) and 13 to 15 min (the probe).
+    - **2026-12-07, the cause ([#4524](https://github.com/lushly-dev/afd/issues/4524)).** The
+      17.18 GB is the limit, not the demand. The host read the peak from the control group's
+      `memory.peak`, which counts the page cache, and 89 to 96 GB of disk reads and writes fill
+      that cache to the limit. Real demand is now recorded beside it: each measure also reads
+      `memory.stat` (anonymous and shared memory and the kernel's own less its reclaimable slab,
+      leaving out what the kernel gives back on demand), so `machine-get` gives
+      `usage.peakAnonGb`, a sampled lower bound, and `usage.oomKills`, and the lane's `validated`
+      and memory `rerun` records carry both beside `peakMemoryGb`. The lane holds a branch stopped
+      for memory, in install or validate, instead of ejecting it: it requeues it (`rerun`
+      `memory`) and pauses with `lane-error`, naming the limit and the demand, so the operator
+      raises the size or resumes; a second memory stop at the same head ejects it, whatever the
+      base. A host is not rolled back past this change: its older binary cannot read records with
+      the new fields. Not yet seen on the lane host: what `peakAnonGb` a full validation reaches,
+      which decides whether the `lane` size's 16 GB needs raising.
 - **Item 5, after the run.** Read on 2026-12-06 at about 20:11Z, while the lane still ran one
   machine. This is not a reading after the run had ended.
   - **`host-status`:** nothing unlisted (0 containers, 0 volumes); one machine active, none held;

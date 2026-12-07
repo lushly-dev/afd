@@ -354,8 +354,13 @@ pub struct Memory {
     /// Processes the kernel killed at the machine's memory limit since its container started.
     pub oom_kills: u64,
     /// The most memory it has used since its container started, in bytes, when the kernel
-    /// reports it (`memory.peak`, Linux 5.19 and later).
+    /// reports it (`memory.peak`, Linux 5.19 and later). It counts the page cache, which a busy
+    /// machine fills to its limit, so it says little of what the machine needed (#4524).
     pub peak_bytes: Option<u64>,
+    /// What it uses now that the page cache does not cover, in bytes: anonymous and shared
+    /// memory and the kernel's own for the group (`memory.stat`). `None` when the stats do not
+    /// say.
+    pub anon_bytes: Option<u64>,
 }
 
 /// One process in a machine, as the runtime's own process listing reports it from outside

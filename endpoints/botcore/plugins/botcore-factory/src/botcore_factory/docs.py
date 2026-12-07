@@ -109,10 +109,13 @@ failed on a full disk (`ENOSPC`, "No space left on device", read from the whole 
 from a test's own row or name): the validation runs again on resuming (`rerun` `disk-full`)
 and counts no ejection, once per attempt, and coverage stays owed; it paused and ejected nothing;
 in `validate_in = "machine"` mode, also host-side `host-disk-full`, the first `fault: network` on
-an attempt (the next on that attempt ejects), repeated `HEAD_NOT_FOUND` or host-fault / checkout
-failures for the same `(branch, queuedHead, base)` (pausing on the 2nd failure, after 1 retry),
-`HOST_FULL` / `POLICY_CONFLICT` / `RUNTIME_UNAVAILABLE` / `JOURNAL_UNAVAILABLE` past the 30-minute
-hold limit, or missing host configuration (`IMAGE_UNKNOWN`, `SIZE_UNKNOWN`, `POLICY_UNKNOWN`,
+an attempt (the next on that attempt ejects), a run stopped at the machine's memory limit
+(`rerun` `memory`, naming the limit and `peakAnonGb`; raise the size or resume, and a second
+memory stop at the same head ejects, whatever the base), repeated `HEAD_NOT_FOUND` or
+host-fault / checkout failures for the same `(branch, queuedHead, base)` (pausing on the 2nd
+failure, after 1 retry), `HOST_FULL` / `POLICY_CONFLICT` / `RUNTIME_UNAVAILABLE` /
+`JOURNAL_UNAVAILABLE` past the 30-minute hold limit, or missing host configuration
+(`IMAGE_UNKNOWN`, `SIZE_UNKNOWN`, `POLICY_UNKNOWN`,
 `REPOSITORY_NOT_ALLOWED`);
 `lane_resume`), `queue-room` (`cell_register`),
 `merged` (`detail` ends `through the merge queue` when it went through one),
@@ -223,9 +226,10 @@ socket. Steps drop host `path` and `CARGO_TARGET_DIR`, take timeouts up to 6 hou
 and carry explicit per-step network policies (`install`: `registries`, `validate` and `coverage`:
 `none`, configurable via `machine_step_policies` and `machine_step_timeouts`). The lane polls
 `run-get` on a 15-second beat (recording `log.location.path` and `machine-get`'s
-`machine.usage.peakMemoryGb`), holds and retries on `HOST_FULL`, `POLICY_CONFLICT`,
-`RUNTIME_UNAVAILABLE`, and `JOURNAL_UNAVAILABLE`, reuses a slot's machine across reruns only when
-`machine-get` confirms every run on it was started by the lane (replacing it if any foreign run
+`machine.usage` `peakMemoryGb`, `peakAnonGb` and `oomKills`), holds and retries on `HOST_FULL`,
+`POLICY_CONFLICT`, `RUNTIME_UNAVAILABLE`, and `JOURNAL_UNAVAILABLE`, reuses a slot's machine
+across reruns only when `machine-get` confirms every run on it was started by the lane
+(replacing it if any foreign run
 ran), destroys the machine whenever the slot frees (`push_and_open`, `eject`, `land`,
 `release_slot`, non-`main-moved` requeues, `lane-drop`, holds, and `lane-stop --force` including
 queued entries and `coveragePending`), and adopts active runs via `machine-get` after a lane

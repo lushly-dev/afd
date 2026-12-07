@@ -467,6 +467,7 @@ fn head_steps(head: &Value, allowed_host: Option<&str>) -> BTreeMap<String, Step
                     .collect(),
                 hangs: step["hangs"] == json!(true),
                 memory_bytes: None,
+                cache_bytes: None,
                 plants: false,
                 oom: step["exceeds"] == json!("memory"),
                 // A terabyte, past any size's disk: the host must stop it.
