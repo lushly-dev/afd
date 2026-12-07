@@ -388,8 +388,96 @@ test('the release tag token is narrow, late and reaches only the tag push', () =
 		const nextStep = job.indexOf('\n      - ', push);
 		const env = job.slice(job.lastIndexOf('\n      - ', push), nextStep);
 		assert.match(env, /TAG_TOKEN: \$\{\{ steps\.tag-token\.outputs\.token \}\}/);
-		assert.match(env, /GIT_CONFIG_VALUE_0=\n/, 'clears the credential checkout stored');
 		assert.match(env, /add-mask::\$credential/);
+	}
+});
+
+test('release jobs keep no credential in git config; only the tag push gives git one (#4278)', () => {
+	const workflow = read('.github/workflows/release.yml');
+	const body = workflow.slice(workflow.indexOf('\njobs:\n'));
+	const starts = [...body.matchAll(/^ {2}([a-z][a-z-]*):$/gm)];
+	const jobs = Object.fromEntries(
+		starts.map((match, index) => [match[1], body.slice(match.index, starts[index + 1]?.index)])
+	);
+	assert.ok(jobs.release && jobs.recover, 'the release and recover jobs are found');
+	const stepsOf = (job) => job.split(/\n(?= {6}- )/).slice(1);
+	const checkouts = Object.entries(jobs).flatMap(([name, job]) =>
+		stepsOf(job)
+			.filter((step) => /uses: actions\/checkout@/.test(step))
+			.map((step) => [name, /\n {10}persist-credentials: false\n/.test(`${step}\n`)])
+	);
+	assert.deepEqual(
+		new Set(checkouts.map(([name]) => name)),
+		new Set(Object.keys(jobs)),
+		'the checkout of every job is read'
+	);
+	// version-prs runs main's tip, not the frozen source, and pushes its branches with the persisted
+	// credential when the App token is missing (release-version-pr.mjs). Once it stops, this fails.
+	assert.deepEqual(
+		checkouts.filter(([, off]) => !off).map(([name]) => name),
+		['version-prs'],
+		'only version-prs persists the checkout credential'
+	);
+	for (const [name, pusher] of [
+		['release', 'node scripts/release-finalize.mjs'],
+		['recover', 'node scripts/release-recover.mjs\n'],
+	]) {
+		const steps = stepsOf(jobs[name]);
+		const push = steps.filter((step) => step.includes(pusher));
+		assert.equal(push.length, 1, `${name}: one tag push step`);
+		const [step] = push;
+		// The App's token, or GITHUB_TOKEN when it was not created: git has no stored fallback now.
+		assert.match(step, /printf 'x-access-token:%s' "\$\{TAG_TOKEN:-\$GH_TOKEN\}"/);
+		assert.match(step, /\n {10}GH_TOKEN: \$\{\{ secrets\.GITHUB_TOKEN \}\}\n/);
+		assert.doesNotMatch(step, /if \[ -n "\$TAG_TOKEN" \]/, 'the fallback is not skipped');
+		assert.match(step, /\n {10}export GIT_CONFIG_COUNT=1\n/);
+		assert.match(step, /export GIT_CONFIG_KEY_0=http\.https:\/\/github\.com\/\.extraheader\n/);
+		assert.match(step, /export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic \$credential"/);
+		for (const other of steps.filter((candidate) => candidate !== step))
+			assert.doesNotMatch(
+				other,
+				/GIT_CONFIG_|extraheader|credential\.helper|insteadOf/,
+				`${name}: only the tag push gives git a credential`
+			);
+	}
+});
+
+test('release jobs run nothing but the npm upload with the OIDC request variables (#4278)', () => {
+	const workflow = read('.github/workflows/release.yml');
+	const body = workflow.slice(workflow.indexOf('\njobs:\n'));
+	const starts = [...body.matchAll(/^ {2}([a-z][a-z-]*):$/gm)];
+	const jobs = Object.fromEntries(
+		starts.map((match, index) => [match[1], body.slice(match.index, starts[index + 1]?.index)])
+	);
+	const uploads = {
+		release: ['Publish approved npm artifacts'],
+		recover: ['Reconcile original artifacts and complete publication'],
+	};
+	// Every job that can request an OIDC token is checked here.
+	assert.deepEqual(
+		Object.keys(jobs).filter((name) => /\n {6}id-token: write\n/.test(jobs[name])),
+		Object.keys(uploads)
+	);
+	for (const [name, allowed] of Object.entries(uploads)) {
+		const job = jobs[name];
+		assert.match(
+			job,
+			/\n {4}defaults:\n {6}run:\n {8}shell: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL bash -e \{0\}\n/,
+			`${name}: run steps start without the OIDC request variables`
+		);
+		const steps = job.split(/\n(?= {6}- )/).slice(1);
+		const own = steps
+			.filter((step) => /\n {8}shell: /.test(step))
+			.map((step) => step.match(/- name: (.+)/)?.[1]);
+		assert.deepEqual(own, allowed, `${name}: only the upload keeps them`);
+		// A composite action's run steps keep their own shell, so the install is a step of this job.
+		const setup = steps.filter((step) => step.includes('uses: ./.github/actions/'));
+		assert.equal(setup.length, 1, `${name}: one local action`);
+		assert.match(`${setup[0]}\n`, /setup-node-pnpm\n[\s\S]*\n {10}install: 'false'\n/);
+		assert.ok(
+			steps.some((step) => /\n {8}run: pnpm install --frozen-lockfile\n/.test(`${step}\n`)),
+			`${name}: installs in a run step`
+		);
 	}
 });
 

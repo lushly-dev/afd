@@ -145,16 +145,30 @@ jobs:
       pull-requests: write
       id-token: write
       statuses: write
+    # id-token: write puts the OIDC request variables, with which a process can mint a token npm
+    # trusts, in every step's environment. Run steps start without them (bash's default `-e` shell
+    # otherwise); only the upload step, which publishes through trusted publishing, keeps them (#4278).
+    defaults:
+      run:
+        shell: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL bash -e {0}
 
     steps:
+      # No credential stays in git config, where the gate, the packs and the installed code they run
+      # could read it; only the tag push gets one, through its environment (#4278).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
+      # The install runs here rather than in the composite action, whose steps keep their own shell.
       - name: Setup Node.js and pnpm
         uses: ./.github/actions/setup-node-pnpm
         with:
           registry-url: 'https://registry.npmjs.org'
+          install: 'false'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
 
       - name: Inspect durable publication claim
         id: claim-status
@@ -221,6 +235,8 @@ jobs:
       - name: Publish approved npm artifacts
         id: publish
         if: steps.intent.outputs.publishable == 'true'
+        # Trusted publishing requests the npm token through OIDC.
+        shell: bash -e {0}
         run: pnpm publish:npm --plan "$RUNNER_TEMP/npm-plan.json" --receipt "$RUNNER_TEMP/npm-publication.json"
         env:
           NPM_CONFIG_PROVENANCE: true
@@ -228,7 +244,7 @@ jobs:
       # GITHUB_TOKEN cannot create a ref at a commit whose workflow files differ from main's, which a
       # workflow change merged during the release causes (#952). This token is created late and
       # reaches only the next step. Without the App, or if the token cannot be created, the push
-      # uses GITHUB_TOKEN as before.
+      # uses GITHUB_TOKEN, which that step also passes to git in its environment.
       - name: Create release tag token
         id: tag-token
         if: steps.intent.outputs.publishable == 'true' && vars.RELEASE_TAG_APP_CLIENT_ID != ''
@@ -243,15 +259,13 @@ jobs:
       - name: Push release tags and create GitHub Releases
         if: steps.intent.outputs.publishable == 'true'
         run: |
-          if [ -n "$TAG_TOKEN" ]; then
-            # The empty value drops the credential actions/checkout stored; git sends only the App's.
-            credential=$(printf 'x-access-token:%s' "$TAG_TOKEN" | base64 -w0)
-            echo "::add-mask::$credential"
-            export GIT_CONFIG_COUNT=2
-            export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader GIT_CONFIG_VALUE_0=
-            export GIT_CONFIG_KEY_1=http.https://github.com/.extraheader
-            export GIT_CONFIG_VALUE_1="AUTHORIZATION: basic $credential"
-          fi
+          # The checkout persisted no credential, so this is git's only one: the App's token, or
+          # GITHUB_TOKEN when the App's was not created.
+          credential=$(printf 'x-access-token:%s' "${TAG_TOKEN:-$GH_TOKEN}" | base64 -w0)
+          echo "::add-mask::$credential"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $credential"
           node scripts/release-finalize.mjs "$RUNNER_TEMP/npm-publication.json" "$RUNNER_TEMP/npm-plan.json"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -413,13 +427,24 @@ jobs:
       actions: read
       statuses: write
       id-token: write
+    # As in the release job: run steps start without the OIDC request variables, which only the step
+    # that uploads keeps (#4278).
+    defaults:
+      run:
+        shell: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL bash -e {0}
     steps:
+      # No credential stays in git config, which the frozen worktree shares: only the finish step
+      # gives git one, through its environment (#4278).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: ./.github/actions/setup-node-pnpm
         with:
           registry-url: 'https://registry.npmjs.org'
+          install: 'false'
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
       - name: Quality gate
         run: pnpm check:all
       - name: Configure release tag author
@@ -438,7 +463,7 @@ jobs:
       # GITHUB_TOKEN cannot create a ref at a commit whose workflow files differ from main's, which a
       # workflow change merged during the release causes (#952). This token is created late and
       # reaches only the next step. Without the App, or if the token cannot be created, the push
-      # uses GITHUB_TOKEN as before.
+      # uses GITHUB_TOKEN, which that step also passes to git in its environment.
       - name: Create release tag token
         id: tag-token
         if: vars.RELEASE_TAG_APP_CLIENT_ID != ''
@@ -451,16 +476,16 @@ jobs:
           permission-workflows: write
 
       - name: Reconcile original artifacts and complete publication
+        # An evidence recovery uploads the remaining artifacts through trusted publishing (OIDC).
+        shell: bash -e {0}
         run: |
-          if [ -n "$TAG_TOKEN" ]; then
-            # The empty value drops the credential actions/checkout stored; git sends only the App's.
-            credential=$(printf 'x-access-token:%s' "$TAG_TOKEN" | base64 -w0)
-            echo "::add-mask::$credential"
-            export GIT_CONFIG_COUNT=2
-            export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader GIT_CONFIG_VALUE_0=
-            export GIT_CONFIG_KEY_1=http.https://github.com/.extraheader
-            export GIT_CONFIG_VALUE_1="AUTHORIZATION: basic $credential"
-          fi
+          # The checkout persisted no credential, so this is git's only one: the App's token, or
+          # GITHUB_TOKEN when the App's was not created.
+          credential=$(printf 'x-access-token:%s' "${TAG_TOKEN:-$GH_TOKEN}" | base64 -w0)
+          echo "::add-mask::$credential"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $credential"
           node scripts/release-recover.mjs
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -230,6 +230,9 @@ export function createPublishPlan({
 	artifactsDirectory,
 	exclude = [],
 	pack,
+	// What reads the pnpm version: a stranded repack passes one with no credential (#4278).
+	environment = process.env,
+	command = run,
 }) {
 	const intent = readIntent(root);
 	const sourceRevision = run('git', ['rev-parse', 'HEAD'], root).trim();
@@ -282,8 +285,8 @@ export function createPublishPlan({
 		// same source (a stranded claim, #4161) must use the same ones to reproduce the bytes.
 		toolchain: {
 			node: process.version,
-			pnpm: run('pnpm', ['--version'], root, {
-				env: { ...process.env, ...PNPM_NO_INSTALL_ENV },
+			pnpm: command('pnpm', ['--version'], root, {
+				env: { ...environment, ...PNPM_NO_INSTALL_ENV },
 			}).trim(),
 		},
 		artifacts,
