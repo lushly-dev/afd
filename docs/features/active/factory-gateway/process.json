@@ -69,7 +69,7 @@
 			]
 		},
 		"G2": {
-			"landed": false,
+			"landed": true,
 			"files": [
 				{
 					"path": ".claude/skills/prepare-pr/SKILL.md",
