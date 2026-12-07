@@ -957,7 +957,66 @@ on past a missed match, stopped at `ideas-match`, which passed the deadline. A c
 more, is inferred to pass it too. The largest size measured whole is 25 000. The kind's bound admits 400 000 wordings
 of this shape, and the store's match alone takes about twice the deadline at that size on this machine. Nothing yet
 refuses earlier. Whether to add a limit with a clear refusal, or to make capture fit, is #4534. The figures on an idle
-run machine, with the 1-minute load, stay open in #4369.
+run machine, with the 1-minute load, follow.
+
+**On an idle run machine (#4369, 2026-12-07).** Both cases above, `capture_at_25k`, `_100k` and `_400k` and
+`records_scale::ideas_capture_at_25k`, `_100k` and `_400k`, ran on shadow-3 at `92bdfa09d`, with nothing else running
+on it: Ubuntu, an Intel Core i7-4930K from 2013 (12 threads), SATA SSDs, release. The 1-minute load during the
+timings was 1.0 to 3.7; before the 25 000 runs the build had left it at 6.7. This processor is slower than #4022's
+Apple M4: the store's match at 25 000 took 4.5 s here against 2.0 s there. Read these figures as a slow machine's,
+not a typical one's. All are words alone (meaning off) unless a row says otherwise.
+
+| Ideas | Case | Result (1-minute load) |
+| --- | --- | --- |
+| 25 000 | `ideas-match`, 64 statements, through the host | 6 532 and 6 442 ms (3.7, 3.3) |
+| 25 000 | Whole capture | Warm-up 16 214 ms (2.9); median 15 862 ms of three, 15 652 to 16 394 ms (2.2 to 2.7); replay 7 274 ms (2.1). Every outcome as expected; the case's checks passed |
+| 25 000 | Store's match alone | 4 511 to 4 786 ms (1.2); step 4 chosen 2 679 ms against 9 185 ms by lane |
+| 100 000 | `ideas-match` through the host | 10 636 and 10 661 ms (1.2) |
+| 100 000 | Whole capture | Warm-up 21 484 ms (1.2); median 21 849 ms of three, 21 730 to 22 563 ms (1.1 to 1.2); replay 12 418 ms (1.1). Every outcome as expected; the case's checks passed |
+| 100 000 | Store's match alone | 8 289 to 8 321 ms (1.2); step 4 chosen 4 718 ms against 11 919 ms by lane; 15.4 s with 256-dimension vectors (1.7) |
+| 400 000 | `ideas-match` through the host | Past the deadline twice (1.6, 1.4) |
+| 400 000 | Whole capture | Past the deadline on the warm-up (`OUTCOME_UNKNOWN`; 1.4 going in, 1.3 after), where the case stops |
+| 400 000 (2 908 536 postings) | Store's match alone | 19 450 to 19 546 ms (1.0); step 4 chosen 9 977 ms against 14 788 ms by lane and 8 441 ms forced by term; 51.3 s with 256-dimension vectors (1.7) |
+
+Rebuilding the wording lane with `store-records-reindex` took 25 s at 25 000, 236 s at 100 000 and 1 908 s at
+400 000.
+
+What the idle runs add to the three findings:
+
+1. **On Linux an empty-store capture is mostly waiting on the disk, and its processor time mostly reopens SQLite
+   connections.** `capture::sixty_four_in_one_call_and_sixty_five_refused` was run alone in release. It makes one
+   unkeyed 64-item capture into an empty store, then one refused call and one `ideas-guide`. Under `/usr/bin/time`
+   the whole test, fixture included, took 5.2 s of wall time and 1.1 s of processor time (0.9 s user, 0.2 s
+   system); that run's load was not recorded. The five runs with the gate timed below took 5.1 to 6.4 s, at a
+   1-minute load of 5 to 7 left by their build.
+   - **The disk.** In a separate run under `strace -f -w -c`, the test's 149 `fsync` calls took about 26 ms each,
+     3.9 s in all, and 7 `fdatasync` calls 0.2 s more. strace slows a run and does not say which call synced, so
+     this shows that syncing is most of the wall time, not exactly how much of it each put pays. The embedded
+     store's connections run `synchronous=FULL` (`store-embedded/src/connection.rs`), so each committed write
+     transaction syncs.
+   - **Reopened connections.** A profile (`perf`, frame pointers) puts about 44% of the processor time in the
+     host's per-call probe. `Stores::space` reads it twice on every store call, through `has_embedded_move_evidence`
+     (24%) and `EmbeddedStores::current_identity` (20%), each by `read_embedded_fast_probe_with_limit`. Another 20%
+     is in the move gate's `verify_handle_binding` → `read_path_meta_snapshot`. Each of these opens a new read-only
+     SQLite connection to read `meta`, and opening one parses the schema (`sqlite3Init`, 39%).
+   - **The gate.** Timing added to `move_gate::check_unlocked`, and then removed, counted 207 calls with a median
+     of 1.6 ms, 0.27 s in all, against 5 to 7 ms a call on the busy Windows machine. Most of that is the reopened
+     connection in `verify_handle_binding` above; the gate's other checks (`observe_unlocked`) are about 5% of the
+     processor time.
+2. **The host's match is about 2 s slower than the store's, and that is not yet explained.** It held at both sizes:
+   6.5 s against 4.5 s at 25 000, and 10.6 s against 8.3 s at 100 000, far less than the busy machine's 3 to 9 s.
+   The per-call cost above does not account for it: `ideas-match` makes no puts and fewer than 70 read-only store
+   calls (one match, a read for each hit shown, and the pending counts' finds).
+   The two cases' seeds still differ, so the reader and view are not shown to be the cause either.
+3. **The cost of the plan choice is smaller here than on the busy machine.** At 400 000 the chosen step 4 took
+   9 977 ms, 18% more than forcing by term (8 441 ms), where on Hero it took 56% more. The counts took 6.5 s.
+
+**What this states, measured idle.** On this slow machine a whole capture, words alone, fits the 25-second deadline
+up to 100 000 ideas, with about 3 s to spare at that size. At 400 000 the host's `ideas-match` alone passes the
+deadline, and so does the capture. The largest size measured whole is 100 000, and 400 000 is measured to fail. With
+vectors the store's match alone takes 15.4 s at 100 000, so a capture with meaning on was not shown to fit there. No
+limit has been added yet. Whether to add one, to make capture fit, or both, is
+[#4534](https://github.com/lushly-dev/afd/issues/4534).
 
 ### Amendments from the write quota (D212)
 
