@@ -17,7 +17,7 @@ from afd import CommandResult, error, success
 from botcore.context import current_call
 
 from botcore_factory.gateway import claims as claim_rules
-from botcore_factory.gateway import service_merge, service_refs, service_workflow
+from botcore_factory.gateway import service_merge, service_refs, service_reviews, service_workflow
 from botcore_factory.gateway.cache import CachedGitHub
 from botcore_factory.gateway.claims import (
     IN_PROGRESS,
@@ -38,7 +38,6 @@ from botcore_factory.gateway.github import (
     comment_url,
 )
 from botcore_factory.gateway.intake import read_trust, unaccepted
-from botcore_factory.gateway.reviews import review_key, review_refusal
 from botcore_factory.gateway.secrets import CLOSING_KEYWORD, check_text, ref_is_well_formed
 from botcore_factory.gateway.state import GatewayState, journal_size
 from botcore_factory.labels import ACCEPTED, Trust
@@ -52,12 +51,20 @@ VERIFICATION_DAYS = 7
 #: stopped lane by its last report for that long, then as never reported; the next heartbeat
 #: for the repository drops it from state.json.
 LANE_REPORT_DAYS = 7
-REVIEW = "factory/review"
 QUEUE_PREFIX = "refs/factory/queue/"
 HEADS_PREFIX = "refs/heads/"
 RETRY_MS = 2000
 _T = TypeVar("_T")
 MERGEABLE = {"MERGEABLE": "clean", "CONFLICTING": "conflict", "BLOCKED": "blocked"}
+
+
+def _pushed_branch(ref: str) -> str | None:
+    """The branch a pushed ref is (``refs/heads/<branch>`` or the lane's
+    ``refs/factory/queue/<branch>``), the name a review record keeps; None for any other ref."""
+    for prefix in (HEADS_PREFIX, QUEUE_PREFIX):
+        if ref.startswith(prefix):
+            return ref[len(prefix) :]
+    return None
 
 
 class Refusal(Exception):
@@ -134,7 +141,7 @@ def _actor() -> dict[str, Any]:
 class Gateway:
     """One route's view of the gateway: the same GitHub, config and state, the route's rules."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - the shared state and the mirror reads it is given
         self,
         github: GitHub,
         config: GatewayConfig,
@@ -144,6 +151,7 @@ class Gateway:
         contains: Callable[[str, str, str], bool] | None = None,
         inspect: Callable[[str, str, int, int], dict[str, Any] | None] | None = None,
         merged_from: Callable[[str, str, Callable[[str], bool]], list[str]] | None = None,
+        rebased_from: Callable[[str, str, list[str]], str | None] | None = None,
     ) -> None:
         #: One cache per process: the server wraps its port once and every route shares it.
         self.scans = (
@@ -169,6 +177,11 @@ class Gateway:
         #: main, nearest first (``uploads.mirror_merged_from``); a review of one of them carries
         #: to ``head``. Without it no review carries.
         self._merged_from = merged_from
+        #: ``rebased_from(repo, head, candidates)``: the first of a branch's reviewed heads,
+        #: newest first, that ``head`` is a clean rebase of onto main
+        #: (``uploads.mirror_rebased_from``, #4595); its review carries to ``head``. Without it
+        #: no review carries across a rebase.
+        self._rebased_from = rebased_from
 
     # ── shared rules ──────────────────────────────────────────────────────
 
@@ -1074,7 +1087,7 @@ class Gateway:
             self._update_ref_with_pending(
                 repo, ref, head, current, ref_key, pushed_refs, pushed_head, pushed_prev
             )
-            published = self._publish_review(repo, head)
+            published = service_reviews.publish_review(self, repo, head, branch=_pushed_branch(ref))
         else:
             if ref.startswith(HEADS_PREFIX) and pending_matched and pending_entry is not None:
                 pushed_refs[ref_key] = {
@@ -1084,7 +1097,9 @@ class Gateway:
                 }
                 self.state.put("pushedRefs", pushed_refs)
             # Reconcile any recorded review check whose publication failed on an earlier try.
-            published = self._publish_review(repo, head, reconcile=True)
+            published = service_reviews.publish_review(
+                self, repo, head, reconcile=True, branch=_pushed_branch(ref)
+            )
         self.consume_upload(bundle)
         return success(
             {
@@ -1159,56 +1174,6 @@ class Gateway:
         self, repo: str, ref: str, expected_head: str | None = None
     ) -> CommandResult[Any]:
         return service_refs.ref_delete(self, repo, ref, expected_head)
-
-    def _publish_review(
-        self, repo: str, head: str, *, reconcile: bool = False
-    ) -> list[dict[str, Any]]:
-        reviewed, record = self._review_for(repo, head)
-        if record is None:
-            return []
-        refused = review_refusal(record, reviewed)
-        conclusion = "success" if refused is None else "failure"
-        summary = refused or "pass"
-        if reviewed != head:
-            summary += f" (the review of {reviewed}, carried across a clean merge of main)"
-        if reconcile:
-            existing = self.github.check_runs(repo, head)
-            mine = [
-                run
-                for run in existing
-                if run.get("name") == REVIEW and run.get("app") == self.config.bot
-            ]
-            if (
-                mine
-                and mine[-1].get("status") == "completed"
-                and mine[-1].get("conclusion") == conclusion
-            ):
-                return []
-            self.spend("branch-push")
-        self.github.create_check_run(
-            repo,
-            head,
-            {"name": REVIEW, "conclusion": conclusion, "summary": summary},
-        )
-        return [{"name": REVIEW, "conclusion": conclusion}]
-
-    def _review_for(self, repo: str, head: str) -> tuple[str, dict[str, Any] | None]:
-        """The review that answers for ``head``: its own record, or else the record of the
-        nearest commit it was made from by clean merges of main (a merge that adds only what
-        main already holds needs no new review). The head reviewed, and its record or None."""
-        reviews = self.state.get("reviews", {})
-        record = reviews.get(review_key(repo, head))
-        if record is not None or self._merged_from is None:
-            return head, record
-        try:
-            chain = self._merged_from(repo, head, lambda c: review_key(repo, c) in reviews)
-        except Exception:  # noqa: BLE001 - the ref is already pushed; a failed walk carries nothing
-            chain = []
-        for commit in chain:
-            carried = reviews.get(review_key(repo, commit))
-            if carried is not None:
-                return commit, carried
-        return head, None
 
     def pr_open(
         self,
