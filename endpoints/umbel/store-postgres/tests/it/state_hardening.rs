@@ -30,6 +30,7 @@ use umbel_store_postgres::{
 };
 use umbel_testkit_pg::PgCluster;
 
+use crate::state_hardening_expiry::expiry_overlap_never_admits;
 use crate::support::open_runtime_and_admin;
 
 pub(crate) fn setup_hardening_env() -> (
@@ -798,47 +799,20 @@ fn bytes_admit_database_clock_holds_across_replacement_at_expiry_and_lookup_reti
     let limits_a = Arc::new(umbel_store_postgres::PgLimitStore::new(db_ctx.clone()));
     let limits_b = Arc::new(umbel_store_postgres::PgLimitStore::new(db_ctx.clone()));
 
-    // 1. Replacement charge at expiry: seed a short-window charge (300ms) filling cap=100, and
-    //    keep refreshing with overlapping replacement charges every 80ms while concurrent
-    //    coalesced readers hammer `bytes_admit`. Because `bytes_admit` brackets the
+    // 1. Replacement charge at expiry: seed a short-window charge filling cap=100, and keep
+    //    refreshing with overlapping replacement charges while concurrent coalesced readers hammer
+    //    `bytes_admit`, past the first charge's expiry. Because `bytes_admit` brackets the
     //    `REPEATABLE READ` snapshot with `[statement_timestamp(), clock_timestamp()]` in a single
     //    simple query and requires full `Admission` equality at both endpoints, no reader may ever
     //    see `Allowed` or a hybrid `retry_after_ms` while the quota stays continuously full.
-    let key_exp = "k-db-expiry-overlap";
-    limits_b
-        .bytes_add(key_exp, 100, 300, 0)
-        .expect("initial short-window charge");
-    let stop_exp = Arc::new(AtomicBool::new(false));
-    let saw_allowed_exp = Arc::new(AtomicBool::new(false));
-    let mut exp_readers = Vec::new();
-    for _ in 0..8 {
-        let l = Arc::clone(&limits_a);
-        let s = Arc::clone(&stop_exp);
-        let saw = Arc::clone(&saw_allowed_exp);
-        exp_readers.push(std::thread::spawn(move || {
-            while !s.load(Ordering::Relaxed) {
-                match l.bytes_admit(key_exp, 100, 300, 0).expect("expiry admit") {
-                    Admission::Allowed => saw.store(true, Ordering::Release),
-                    Admission::Refused { .. } => {}
-                }
-            }
-        }));
-    }
-    for _ in 0..6 {
-        std::thread::sleep(Duration::from_millis(80));
-        limits_b
-            .bytes_add(key_exp, 100, 300, 0)
-            .expect("replacement charge before expiry");
-    }
-    stop_exp.store(true, Ordering::Relaxed);
-    for r in exp_readers {
-        r.join().expect("expiry reader");
-    }
-    assert!(
-        !saw_allowed_exp.load(Ordering::Acquire),
-        "coalesced Database-clock bytes_admit must never return Allowed while overlapping \
-         replacement charges keep the quota continuously full across expiry"
-    );
+    //
+    //    The quota is only provably full while each replacement lands inside the previous charge's
+    //    window. Each charge's database stamp lies inside its `bytes_add` call, so a charge started
+    //    at `s` covers at least `[s, s + window)`, and the next one is in force by the time its call
+    //    returns. A loaded runner can stall a replacement past the window, and then `Allowed` is the
+    //    right answer (#4269). So each attempt measures its gaps and, when one is too long, runs
+    //    again; it only judges reads whose call ended inside proven coverage.
+    expiry_overlap_never_admits(&limits_a, &limits_b);
 
     // 2. Lookup-key retirement concurrency: seed a continuously live charge (60s window), rotate
     //    `state_lookup`, then concurrently reindex + retire `state_lookup_prev` while readers
