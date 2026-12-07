@@ -113,23 +113,32 @@ pub(crate) fn append(
         .ok_or_else(|| "the journal appended an entry it did not write".to_owned())
 }
 
-/// The entries of `log` within `range`, across closed and active segments. Call it from a
-/// blocking thread.
+/// The entries of `log` within `range`, across closed and active segments: those between `from`
+/// and `to`, then at most the `last` of them, in `seq` order, as [`JournalRange::select`] reads
+/// them (#4123). With `last`, only that many entries are kept while the segments stream past.
+/// Call it from a blocking thread.
 pub(crate) fn read_range(
     log: &dyn EventLog,
     range: JournalRange,
     lock_timeout_ms: u64,
 ) -> Result<Vec<JournalEntry>, String> {
     let after = range.from.map_or(0, |from| from.saturating_sub(1));
-    let mut entries = Vec::new();
+    let keep = range
+        .last
+        .map(|last| usize::try_from(last).unwrap_or(usize::MAX));
+    let mut entries = std::collections::VecDeque::new();
     log.read_journal(after, &mut |view| {
-        if range.contains(view.seq()) {
-            entries.push(entry_of(view).map_err(StateError::Invalid)?);
+        if !range.contains(view.seq()) || keep == Some(0) {
+            return Ok(());
+        }
+        entries.push_back(entry_of(view).map_err(StateError::Invalid)?);
+        if keep.is_some_and(|keep| entries.len() > keep) {
+            entries.pop_front();
         }
         Ok(())
     })
     .map_err(|error| failure(&error, lock_timeout_ms))?;
-    Ok(entries)
+    Ok(entries.into())
 }
 
 /// A segmented [`JournalSink`] bound to a workspace's `state/` layout and `[journal]`

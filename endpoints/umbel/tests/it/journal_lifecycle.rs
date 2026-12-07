@@ -672,6 +672,34 @@ sync = "group"
         read_all.iter().map(|e| e.seq).collect::<Vec<_>>(),
         (1..=10).collect::<Vec<_>>()
     );
+
+    // `last` keeps the range's last entries, in `seq` order, across closed segments and the
+    // active file, as the `afd` sinks do (#4123).
+    for (range, expected) in [
+        (JournalRange::new().last(3), vec![8, 9, 10]),
+        (JournalRange::new().last(1), vec![10]),
+        (JournalRange::new().from(2).to(5).last(2), vec![4, 5]),
+        (JournalRange::new().to(6).last(10), (1..=6).collect()),
+        (JournalRange::new().last(0), vec![]),
+        (JournalRange::new().from(11).last(3), vec![]),
+    ] {
+        let seqs: Vec<u64> = sink
+            .read(range)
+            .await
+            .unwrap()
+            .iter()
+            .map(|e| e.seq)
+            .collect();
+        assert_eq!(seqs, expected, "{range:?}");
+        assert_eq!(
+            seqs,
+            range
+                .select(&read_all)
+                .iter()
+                .map(|e| e.seq)
+                .collect::<Vec<_>>()
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
