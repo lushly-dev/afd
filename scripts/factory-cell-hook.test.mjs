@@ -883,6 +883,17 @@ describe('factory-cell-hook: cell detection, anti-spoofing, and interactive isol
 	});
 });
 
+/**
+ * The password `git credential fill` answered with, as one of the fixture's own values, `(none)`
+ * or `(redacted)`. A mismatch then never prints a real credential that a machine's own helper
+ * (Apple Git's built-in osxkeychain, say) supplied into the test log (#4303).
+ */
+function filledPassword(output, known) {
+	const password = /^password=(.*)$/mu.exec(output)?.[1];
+	if (password === undefined) return '(none)';
+	return known.includes(password) ? password : '(redacted)';
+}
+
 describe('factory-cell-hook: credential provenance & SessionStart descriptor security', () => {
 	it('Claude integration: SessionStart records session proof and PreToolUse requires it (or matching GH_TOKEN)', () => {
 		const dir = makeTempWorktree('cell/claude-flow');
@@ -1832,17 +1843,22 @@ describe('factory-cell-hook: a cell holds only the read-only token from its firs
 			// The account's own helper holds the owner's token; outside a cell git would use it.
 			const account = join(session.root, 'account.gitconfig');
 			const helper = `!f() { echo username=owner; echo password=${OWNER}; }; f`;
-			writeFileSync(account, `[credential]\n\thelper = "${helper}"\n`);
+			// An empty helper first clears any a system or built-in config named (Apple Git's
+			// osxkeychain), so the baseline asks the fixture's helper alone on every git.
+			writeFileSync(account, `[credential]\n\thelper =\n\thelper = "${helper}"\n`);
 			// The fixture's worktree is no real repository, so git runs beside it.
 			const fill = `cd '${session.root}' && GIT_CONFIG_GLOBAL='${account}' git credential fill`;
 			const asked = 'protocol=https\nhost=github.com\n\n';
-			// Apple's git reads a built-in config that names the keychain helper first;
-			// without it the baseline asks the fixture's helper alone, never a real one.
-			assert.match(
-				session.bash(`unset GIT_CONFIG_COUNT; export GIT_CONFIG_NOSYSTEM=1; ${fill}`, asked),
-				new RegExp(`password=${OWNER}`, 'u')
+			// The baseline is git outside a cell: without the guard's GIT_CONFIG_COUNT, and
+			// without the machine's system config, which the empty helper above also overrides.
+			assert.equal(
+				filledPassword(
+					session.bash(`unset GIT_CONFIG_COUNT; export GIT_CONFIG_NOSYSTEM=1; ${fill}`, asked),
+					[OWNER]
+				),
+				OWNER
 			);
-			assert.match(session.bash(fill, asked), new RegExp(`password=${session.secret}`, 'u'));
+			assert.equal(filledPassword(session.bash(fill, asked), [session.secret]), session.secret);
 			assert.equal(
 				session
 					.bash(`cd '${session.root}' && git ls-remote --get-url git@github.com:o/r.git`)
@@ -2000,8 +2016,8 @@ describe('factory-cell-hook: a cell holds only the read-only token from its firs
 					input: `protocol=https\nhost=${host}\n\n`,
 					encoding: 'utf8',
 				});
-			assert.match(fill('github.com').stdout, new RegExp(`password=${session.secret}`, 'u'));
-			assert.doesNotMatch(fill('git.example').stdout, /password=/u);
+			assert.equal(filledPassword(fill('github.com').stdout, [session.secret]), session.secret);
+			assert.equal(filledPassword(fill('git.example').stdout, [session.secret]), '(none)');
 			assert.equal(kept.GIT_SSH_COMMAND, 'false');
 		} finally {
 			rmSync(session.root, { recursive: true, force: true });

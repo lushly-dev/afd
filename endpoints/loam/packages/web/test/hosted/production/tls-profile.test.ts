@@ -7,16 +7,16 @@
  * request logs on stdout carry route patterns only; `SIGTERM` shuts down cleanly.
  */
 
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SMTPServer } from 'smtp-server';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
 	createTestCa,
 	freePort,
+	privateTempRoot,
 	probeTls,
 	runLoamHost,
 	type StartedChildHost,
@@ -39,7 +39,7 @@ afterAll(async () => {
 
 describe('P6-H9: the production profile on TLS files (section 9)', () => {
 	it('P6-H9: serves HTTPS with HSTS, delivers SMTP over STARTTLS, refuses plain remote smtp://, reloads cert on SIGHUP, passes read-only doctor while running, and exits 0 on health', async () => {
-		const root = await mkdtemp(join(tmpdir(), 'loam-p6-h9-'));
+		const root = await privateTempRoot('loam-p6-h9-');
 		cleanups.push(() => rm(root, { recursive: true, force: true }));
 		const data = join(root, 'data');
 		await mkdir(data, { mode: 0o700 });

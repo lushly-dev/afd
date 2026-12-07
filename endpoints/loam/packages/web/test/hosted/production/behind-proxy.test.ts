@@ -10,8 +10,7 @@
  *   past the limit, every request from that socket is refused (`429`) whatever those headers say.
  */
 
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { StreamableHttpTransport } from '@lushly-dev/afd-client/streamable-http';
@@ -36,6 +35,7 @@ import { packUmbel, untilInstance } from '../../mounted/support';
 import {
 	createTestCa,
 	freePort,
+	privateTempRoot,
 	probeTls,
 	runLoamHost,
 	type StartedChildHost,
@@ -67,7 +67,7 @@ let clientId: string;
 const opened: ShellPage[] = [];
 
 beforeAll(async () => {
-	root = await mkdtemp(join(tmpdir(), 'loam-p6-h10-'));
+	root = await privateTempRoot('loam-p6-h10-');
 	data = join(root, 'data');
 	await mkdir(data, { mode: 0o700 });
 

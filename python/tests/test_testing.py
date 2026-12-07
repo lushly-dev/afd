@@ -670,6 +670,8 @@ class TestLazyFixtureExports:
         (tmp_path / "conftest.py").write_text(
             'pytest_plugins = ["afd.testing"]\n', encoding="utf-8"
         )
+        # An ini file of its own stops config discovery inside tmp_path too.
+        (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
         (tmp_path / "test_plugin_discovery.py").write_text(
             "def test_all_three(command_context, isolated_registry, mock_server):\n"
             "    assert command_context is not None\n"
@@ -678,7 +680,26 @@ class TestLazyFixtureExports:
             encoding="utf-8",
         )
         proc = subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", str(tmp_path)],
+            # Keep the inner pytest inside tmp_path: rootdir and conftest discovery
+            # otherwise scan the shared temp root, whose siblings other processes
+            # create and delete (#4302).
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "-q",
+                "--rootdir",
+                str(tmp_path),
+                # A config file above tmp_path (one in the home folder, which holds
+                # %TEMP% on Windows) would otherwise set confcutdir there and list
+                # every folder between.
+                "--confcutdir",
+                str(tmp_path),
+                "-p",
+                "no:cacheprovider",
+                str(tmp_path),
+            ],
+            cwd=tmp_path,
             capture_output=True,
             text=True,
             check=False,
